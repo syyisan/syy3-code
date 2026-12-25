@@ -117,6 +117,7 @@ export class ThreadImportService extends Context.Service<
   {
     readonly importThread: (
       input: OrchestratorMcpThreadImportInput & {
+        readonly projectId: ProjectId;
         readonly runtimeMode: RuntimeMode;
         readonly interactionMode: ProviderInteractionMode;
         readonly linkOrigin: OrchestrationV2LinkOrigin | undefined;
@@ -124,12 +125,19 @@ export class ThreadImportService extends Context.Service<
          * Prepares the thread's checkout, only when this import creates the thread. A failure
          * refuses the handoff for good, except one about the upload.
          */
-        readonly workspace?: Effect.Effect<
-          ImportedWorkspace,
-          OrchestratorMcpFailure | ThreadImportUploadError
-        >;
+        readonly workspace?: (
+          threadId: ThreadId,
+        ) => Effect.Effect<ImportedWorkspace, OrchestratorMcpFailure | ThreadImportUploadError>;
       },
     ) => Effect.Effect<OrchestratorMcpThreadImportResult, ThreadImportError>;
+    /**
+     * Refuses a handoff for good when it has no place to land here. One that already landed is not
+     * refused: it fails undecided, so its source keeps asking.
+     */
+    readonly refuseImport: (
+      source: OrchestratorMcpThreadImportInput["source"],
+      reason: string,
+    ) => Effect.Effect<never, ThreadImportRefusedError | ThreadImportWriteError>;
   }
 >()("t3/orchestration-v2/ThreadImportService") {}
 
@@ -186,6 +194,23 @@ const make = Effect.gen(function* () {
     return yield* new ThreadImportRefusedError({ threadId, reason: saved.error ?? reason });
   });
 
+  const refuseImport: ThreadImportService["Service"]["refuseImport"] = Effect.fn(
+    "ThreadImportService.refuseImport",
+  )(function* (source, reason) {
+    const threadId = yield* importedThreadId(source);
+    return yield* imports.withLock(
+      threadId,
+      threads.getThreadShell(threadId).pipe(
+        Effect.mapError((cause) => new ThreadImportWriteError({ threadId, cause })),
+        Effect.flatMap((existing) =>
+          existing === null
+            ? refuse(threadId, reason)
+            : Effect.fail(new ThreadImportWriteError({ threadId, cause: reason })),
+        ),
+      ),
+    );
+  });
+
   const historyEvents = (
     threadId: ThreadId,
     messages: OrchestratorMcpThreadImportInput["messages"],
@@ -238,7 +263,7 @@ const make = Effect.gen(function* () {
           workspace =
             input.workspace === undefined
               ? undefined
-              : yield* input.workspace.pipe(
+              : yield* input.workspace(threadId).pipe(
                   Effect.catchTags({
                     OrchestratorMcpFailure: (error) => refuse(threadId, error.message),
                   }),
@@ -405,7 +430,7 @@ const make = Effect.gen(function* () {
             ),
           );
 
-  return ThreadImportService.of({ importThread });
+  return ThreadImportService.of({ importThread, refuseImport });
 });
 
 export const layer = Layer.effect(ThreadImportService, make);

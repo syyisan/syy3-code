@@ -79,6 +79,7 @@
     "saxes": "6.0.0",
     "stream-chain": "^4.2.5",
     "stream-json": "3.7.0",
+    "tar": "7.5.24",
     "transcribe-cpp": "0.4.1",
     "undici": "catalog:",
     "yaml": "catalog:",

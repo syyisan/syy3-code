@@ -1,0 +1,320 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { describe, expect, it } from "@effect/vitest";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
+import * as Path from "effect/Path";
+import * as PlatformError from "effect/PlatformError";
+import * as Tar from "tar";
+
+import { MAX_HANDOFF_BUNDLE_BYTES } from "./HandoffGit.ts";
+import * as HandoffScratch from "./HandoffScratch.ts";
+
+const makeRoot = Effect.gen(function* () {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-handoff-scratch-" });
+  const scratch = path.join(root, "scratch");
+  const folder = path.join(scratch, "thread");
+  const landing = path.join(root, "there", "landing");
+  yield* fs.makeDirectory(folder, { recursive: true });
+  yield* fs.makeDirectory(landing, { recursive: true });
+  return { fs, path, root, scratch, folder, landing };
+});
+
+interface Crafted {
+  readonly path: string;
+  readonly type?: Tar.HeaderData["type"];
+  readonly linkpath?: string;
+  readonly body?: string;
+  /** What the header claims, when that is not the body's size. */
+  readonly size?: number;
+  readonly mode?: number;
+}
+
+/** An archive as a hostile sender would write it: any name, any kind, no checks. */
+const craft = (entries: ReadonlyArray<Crafted>, start: Crafted = { path: "./" }) => {
+  const blocks: Array<Buffer> = [];
+  const add = ({ path, type, linkpath, body = "", size, mode = 0o644 }: Crafted) => {
+    const bytes = Buffer.from(body);
+    const header = new Tar.Header({
+      path,
+      type: type ?? (path.endsWith("/") ? "Directory" : "File"),
+      mode,
+      size: size ?? bytes.byteLength,
+      ...(linkpath === undefined ? {} : { linkpath }),
+    });
+    const block = Buffer.alloc(512);
+    header.encode(block, 0);
+    blocks.push(block, bytes, Buffer.alloc((512 - (bytes.byteLength % 512)) % 512));
+  };
+  add(start);
+  for (const entry of entries) add(entry);
+  return Buffer.concat([...blocks, Buffer.alloc(1024)]);
+};
+
+const unpackCrafted = Effect.fnUntraced(function* (archive: Uint8Array) {
+  const { fs, path, root, landing } = yield* makeRoot;
+  const file = path.join(root, "upload.tar");
+  yield* fs.writeFile(file, archive);
+  const before = (yield* fs.readDirectory(root, { recursive: true })).toSorted();
+  const result = yield* Effect.result(HandoffScratch.unpack(file, landing));
+  const after = (yield* fs.readDirectory(root, { recursive: true })).toSorted();
+  return { result, wrote: after.filter((name) => !before.includes(name)) };
+});
+
+describe("HandoffScratch", () => {
+  it.live("a packed folder unpacks with its files, empty folders, modes and dates", () =>
+    Effect.gen(function* () {
+      const { fs, path, scratch, folder, landing, root } = yield* makeRoot;
+      yield* fs.makeDirectory(path.join(folder, "a", "empty"), { recursive: true });
+      const long = "n".repeat(180);
+      const bytes = new Uint8Array(200_000).map((_, index) => index % 251);
+      yield* fs.writeFile(path.join(folder, "a", "data.bin"), bytes);
+      yield* fs.writeFileString(path.join(folder, "@日本語 メモ.md"), "メモ");
+      yield* fs.writeFileString(path.join(folder, long), "long");
+      yield* fs.writeFileString(path.join(folder, "run.sh"), "#!/bin/sh\n");
+      yield* fs.chmod(path.join(folder, "run.sh"), 0o700);
+      yield* fs.utimes(path.join(folder, "run.sh"), 1_700_000_000, 1_700_000_000);
+      yield* fs.writeFileString(path.join(folder, ".gitignore"), "*.log\n!kept.log\n");
+      yield* fs.writeFileString(path.join(folder, "a", ".gitignore"), "local.txt\n");
+      for (const name of ["drop.log", "kept.log", ".env", ".env.local", "a/local.txt"])
+        yield* fs.writeFileString(path.join(folder, name), name);
+      yield* fs.makeDirectory(path.join(folder, "node_modules", "x"), { recursive: true });
+
+      const packed = yield* HandoffScratch.pack(scratch, folder, root);
+      yield* HandoffScratch.unpack(packed.bundlePath, landing);
+      expect((yield* fs.readDirectory(landing, { recursive: true })).toSorted()).toEqual(
+        [
+          ".gitignore",
+          "@日本語 メモ.md",
+          "a",
+          "a/.gitignore",
+          "a/data.bin",
+          "a/empty",
+          "kept.log",
+          long,
+          "run.sh",
+        ].toSorted(),
+      );
+      expect(Buffer.compare(yield* fs.readFile(path.join(landing, "a", "data.bin")), bytes)).toBe(
+        0,
+      );
+      const script = yield* fs.stat(path.join(landing, "run.sh"));
+      // A file only its owner could read is not opened to others.
+      expect(script.mode & 0o777).toBe(0o700);
+      expect(Option.getOrThrow(script.mtime).getTime()).toBe(1_700_000_000_000);
+      // The source keeps everything.
+      expect(yield* fs.readFileString(path.join(folder, ".env"))).toBe(".env");
+      expect(yield* fs.exists(path.join(folder, "a", "local.txt"))).toBe(true);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.live("an empty folder moves", () =>
+    Effect.gen(function* () {
+      const { fs, scratch, folder, landing, root } = yield* makeRoot;
+      const packed = yield* HandoffScratch.pack(scratch, folder, root);
+      yield* HandoffScratch.unpack(packed.bundlePath, landing);
+      expect(yield* fs.readDirectory(landing)).toEqual([]);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  const link = { path: "link", type: "SymbolicLink" } as const;
+  it.live.each<readonly [string, Uint8Array]>([
+    ["a parent path", craft([{ path: "../escaped", body: "x" }])],
+    ["a parent path inside", craft([{ path: "a/" }, { path: "a/../../escaped", body: "x" }])],
+    ["an absolute path", craft([{ path: "/tmp/escaped", body: "x" }])],
+    ["an absolute path after the dot", craft([{ path: ".//tmp/escaped", body: "x" }])],
+    ["a backslash path", craft([{ path: "..\\escaped", body: "x" }])],
+    ["a drive path", craft([{ path: "C:/escaped", body: "x" }])],
+    ["a data stream", craft([{ path: "notes.md:hidden", body: "x" }])],
+    ["a symbolic link", craft([{ ...link, linkpath: ".." }])],
+    [
+      "a file written through a symbolic link",
+      craft([
+        { ...link, linkpath: ".." },
+        { path: "link/escaped", body: "x" },
+      ]),
+    ],
+    ["a hard link", craft([{ path: "link", type: "Link", linkpath: "../upload.tar" }])],
+    ["a device", craft([{ path: "null", type: "CharacterDevice" }])],
+    ["a pipe", craft([{ path: "pipe", type: "FIFO" }])],
+    ["a Git folder", craft([{ path: ".git/" }])],
+    ["a Git folder in capitals", craft([{ path: "a/" }, { path: "a/.GIT/" }])],
+    ["a control character", craft([{ path: "a\nb", body: "x" }])],
+    [
+      "the same file twice",
+      craft([
+        { path: "a", body: "1" },
+        { path: "./a", body: "2" },
+      ]),
+    ],
+    [
+      "a file as a folder",
+      craft([
+        { path: "a", body: "1" },
+        { path: "a/b", body: "2" },
+      ]),
+    ],
+    ["an unlisted parent folder", craft([{ path: "a/b/c", body: "x" }])],
+    ["another start", craft([], { path: "a", body: "x" })],
+    ["a good file before a bad one", craft([{ path: "ok", body: "1" }, { path: "../no" }])],
+    ["a body cut short", craft([{ path: "a", body: "x", size: 5_000 }])],
+    ["nothing", new Uint8Array()],
+    ["junk", new TextEncoder().encode("./ not an archive")],
+    ["a compressed start", new Uint8Array([0x1f, 0x8b, 8, 0, 0, 0, 0, 0])],
+  ])("an archive with %s is refused and writes nothing", ([, archive]) =>
+    Effect.gen(function* () {
+      const { result, wrote } = yield* unpackCrafted(archive);
+      expect(result).toMatchObject({
+        _tag: "Failure",
+        failure: { message: "The No project folder could not be unpacked safely." },
+      });
+      expect(wrote).toEqual([]);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.live("an archive over the size or entry limit is refused and writes nothing", () =>
+    Effect.gen(function* () {
+      const large = new Uint8Array(MAX_HANDOFF_BUNDLE_BYTES + 1);
+      large.set(craft([{ path: "a", body: "x" }]));
+      const names = Array.from({ length: HandoffScratch.MAX_SCRATCH_ENTRIES + 1 }, (_, index) => ({
+        path: `f${index}`,
+      }));
+      for (const archive of [large, craft(names)]) {
+        const { result, wrote } = yield* unpackCrafted(archive);
+        expect(result._tag).toBe("Failure");
+        expect(wrote).toEqual([]);
+      }
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.live.each(["CON", "nul.txt", "a/", "end.", "end ", "what?.md", "GIT~1", "com1.log"])(
+    "Windows refuses the name %j before writing, and other systems keep it",
+    (name) =>
+      Effect.gen(function* () {
+        const archive =
+          name === "a/"
+            ? craft([{ path: "a/" }, { path: "a/aux.c", body: "x" }])
+            : craft([{ path: name, body: "x" }]);
+        const refused = yield* unpackCrafted(archive).pipe(
+          Effect.provideService(HostProcess.Platform, "win32"),
+        );
+        expect(refused.result).toMatchObject({
+          failure: { message: expect.stringContaining("Windows") },
+        });
+        expect(refused.wrote).toEqual([]);
+        const kept = yield* unpackCrafted(archive).pipe(
+          Effect.provideService(HostProcess.Platform, "linux"),
+        );
+        expect(kept.result._tag).toBe("Success");
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.live.each([
+    [
+      { path: "Notes.md", body: "1" },
+      { path: "notes.md", body: "2" },
+    ],
+    [{ path: "Src/" }, { path: "src/" }, { path: "src/a", body: "2" }],
+  ])("names a case-insensitive disk would merge stop the move", (entries) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const folded = (target: string) =>
+        path.join(path.dirname(target), path.basename(target).toLowerCase());
+      const { result } = yield* unpackCrafted(craft(entries)).pipe(
+        Effect.provideService(FileSystem.FileSystem, {
+          ...fs,
+          writeFile: (target, data, options) => fs.writeFile(folded(target), data, options),
+          makeDirectory: (target, options) => fs.makeDirectory(folded(target), options),
+        }),
+      );
+      expect(result).toMatchObject({
+        failure: { message: expect.stringContaining("differ only by case") },
+      });
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.live("a full disk says so", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const { root, landing, path } = yield* makeRoot;
+      const file = path.join(root, "upload.tar");
+      yield* fs.writeFile(file, craft([{ path: "a", body: "x" }]));
+      const failure = yield* HandoffScratch.unpack(file, landing).pipe(
+        Effect.provideService(FileSystem.FileSystem, {
+          ...fs,
+          writeFile: (target) =>
+            Effect.fail(
+              PlatformError.systemError({
+                _tag: "Unknown",
+                module: "FileSystem",
+                method: "writeFile",
+                pathOrDescriptor: target,
+                cause: Object.assign(new Error("no space"), { code: "ENOSPC" }),
+              }),
+            ),
+        }),
+        Effect.flip,
+      );
+      expect(failure.message).toContain("enough free space");
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.live("packs only a thread's own folder, without links or Git repositories", () =>
+    Effect.gen(function* () {
+      const { fs, path, root, scratch, folder } = yield* makeRoot;
+      const outside = path.join(root, "outside");
+      yield* fs.makeDirectory(path.join(outside, "in"), { recursive: true });
+      yield* fs.writeFileString(path.join(outside, "secret"), "secret");
+      const refuses = (target: string | null, message: string) =>
+        HandoffScratch.pack(scratch, target, root).pipe(
+          Effect.flip,
+          Effect.map((error) => {
+            expect(error.reason).toBe("refused");
+            expect(error.message).toContain(message);
+          }),
+        );
+      yield* refuses(null, "its own No project folder");
+      yield* refuses(scratch, "its own No project folder");
+      yield* refuses(outside, "its own No project folder");
+      yield* refuses(path.join(scratch, "..", "outside"), "its own No project folder");
+      yield* fs.symlink(outside, path.join(scratch, "replaced"));
+      yield* refuses(path.join(scratch, "replaced"), "its own No project folder");
+
+      const item = path.join(folder, "item");
+      yield* fs.symlink(path.join(outside, "secret"), item);
+      yield* refuses(folder, "links or special files");
+      yield* fs.remove(item);
+      yield* fs.link(path.join(outside, "secret"), item);
+      yield* refuses(folder, "links or special files");
+      yield* fs.remove(item);
+      yield* fs.makeDirectory(path.join(folder, "clone", ".git"), { recursive: true });
+      yield* refuses(folder, "exclude Git repositories");
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.live("packs nothing over the size or entry limit", () =>
+    Effect.gen(function* () {
+      const { fs, path, root, scratch, folder } = yield* makeRoot;
+      const large = path.join(folder, "large.bin");
+      yield* fs.writeFileString(large, "");
+      yield* fs.truncate(large, MAX_HANDOFF_BUNDLE_BYTES + 1);
+      const refusal = HandoffScratch.pack(scratch, folder, root).pipe(
+        Effect.flip,
+        Effect.map((error) => error.message),
+      );
+      expect(yield* refusal).toContain("50 MiB or 10,000 entries");
+      yield* fs.remove(large);
+      yield* Effect.forEach(
+        Array.from({ length: HandoffScratch.MAX_SCRATCH_ENTRIES + 1 }, (_, index) => `${index}`),
+        (name) => fs.writeFileString(path.join(folder, name), ""),
+        { concurrency: 64, discard: true },
+      );
+      expect(yield* refusal).toContain("50 MiB or 10,000 entries");
+      expect(yield* fs.exists(path.join(root, "scratch.tar"))).toBe(false);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+});

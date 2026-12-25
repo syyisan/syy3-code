@@ -379,6 +379,10 @@ it.effect(
     }),
 );
 
+/** As the real one answers a move that names its project. */
+const toNamedProject: HandoffImport.HandoffImport["Service"]["destination"] = ({ projectId }) =>
+  projectId === undefined ? Effect.die("no project") : Effect.succeed({ projectId });
+
 it.effect("a launch steps an inherited mode down to the provider's, and refuses one it lacks", () =>
   Effect.gen(function* () {
     // Pi offers no Auto; a mode a provider lacks would run as Supervised.
@@ -1208,7 +1212,11 @@ it.effect("a launch binds only an existing checkout that is one of the project's
         Stream.unwrap,
         Stream.runCollect,
         Effect.provide(
-          Layer.mergeAll(dependencies, imports, Layer.mock(HandoffImport.HandoffImport)({})),
+          Layer.mergeAll(
+            dependencies,
+            imports,
+            Layer.mock(HandoffImport.HandoffImport)({ destination: toNamedProject }),
+          ),
         ),
       );
     expect(imported.at(-1)?.result).toMatchObject({ projectId, created: true });
@@ -1591,7 +1599,7 @@ it.effect("a client that is not a linked environment cannot import a thread", ()
           Layer.mergeAll(
             dependencies,
             Layer.mock(ThreadImportService.ThreadImportService)({}),
-            Layer.mock(HandoffImport.HandoffImport)({}),
+            Layer.mock(HandoffImport.HandoffImport)({ destination: toNamedProject }),
           ),
         ),
       );
@@ -1650,7 +1658,7 @@ it.effect("an import takes a repeated subagent branch once, and refuses two comm
                 importThread: (input) =>
                   Effect.gen(function* () {
                     if (!landed && input.workspace !== undefined) {
-                      yield* input.workspace.pipe(
+                      yield* input.workspace(ThreadId.make("thread:imported")).pipe(
                         Effect.catchTags({
                           OrchestratorMcpFailure: ({ message }) => {
                             refused.push(message);
@@ -1674,6 +1682,7 @@ it.effect("an import takes a repeated subagent branch once, and refuses two comm
                   }),
               }),
               Layer.mock(HandoffImport.HandoffImport)({
+                destination: toNamedProject,
                 applyBundle: (input) => {
                   applied.push(input.subagentBranches);
                   return Effect.succeed({
@@ -1774,7 +1783,7 @@ it.effect.each([
                   });
                 },
               }),
-              Layer.mock(HandoffImport.HandoffImport)({}),
+              Layer.mock(HandoffImport.HandoffImport)({ destination: toNamedProject }),
             ),
           ),
         );
@@ -1822,7 +1831,7 @@ it.effect(
               Layer.mock(ThreadImportService.ThreadImportService)({
                 importThread: (input) => Effect.sync(() => imported.push(input)) as never,
               }),
-              Layer.mock(HandoffImport.HandoffImport)({}),
+              Layer.mock(HandoffImport.HandoffImport)({ destination: toNamedProject }),
             ),
           ),
         );

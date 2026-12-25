@@ -60,6 +60,7 @@ import {
 import * as ProviderReplayHarness from "../../orchestration-v2/testkit/ProviderReplayHarness.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import * as ManagedProjectFolders from "../../project/ManagedProjectFolders.ts";
+import * as GitWorkflow from "../../git/GitWorkflowService.ts";
 import * as ProjectService from "../../project/ProjectService.ts";
 import * as RepositoryIdentityResolver from "../../project/RepositoryIdentityResolver.ts";
 import * as DocumentText from "../../provider/DocumentText.ts";
@@ -169,6 +170,18 @@ const layerProjects = (projects: ReadonlyArray<Project>) =>
               .resolve(project.workspaceRoot)
               .pipe(Effect.map((repositoryIdentity) => ({ ...project, repositoryIdentity }))),
           ).pipe(Effect.map((listed) => ({ projects: listed, nextCursor: null }))),
+        getByWorkspaceRoot: (root: string) =>
+          Effect.succeed(
+            Option.fromNullishOr(projects.find((project) => project.workspaceRoot === root)),
+          ),
+        // The No project project exists already, as after the first thread without a project.
+        bootstrap: ({ workspaceRoot }: { readonly workspaceRoot: string }) =>
+          Effect.fromNullishOr(
+            projects.find((project) => project.workspaceRoot === workspaceRoot),
+          ).pipe(
+            Effect.map((project) => ({ project, created: false })),
+            Effect.orDie,
+          ),
       } as unknown as ProjectService.ProjectService["Service"]);
     }),
   );
@@ -234,7 +247,6 @@ const unusedServices = Layer.mergeAll(
   Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
   Layer.mock(SecretRequests.SecretRequests)({}),
   Layer.mock(ThreadLaunch.ThreadLaunchService)({}),
-  Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({ namedProjectsRoot: "/p" }),
   Layer.mock(SourceControlRepositoryService.SourceControlRepositoryService)({}),
   Layer.mock(RemoteDelegation.RemoteDelegation)({}),
   Layer.mock(PeerForwarding.PeerForwarding)({}),
@@ -309,6 +321,16 @@ const serveBox = (
     ).pipe(
       Layer.provide(HandoffImport.layer.pipe(Layer.provide(HandoffGit.layer))),
       Layer.provide(
+        ManagedProjectFolders.layer.pipe(
+          Layer.provide(
+            Layer.mock(GitWorkflow.GitWorkflowService)({
+              repositoryRoot: () => Effect.succeed(null),
+            }),
+          ),
+          Layer.provide(ServerConfig.layerTest(process.cwd(), stateDir)),
+        ),
+      ),
+      Layer.provide(
         layerProjects(projects).pipe(Layer.provideMerge(RepositoryIdentityResolver.layer)),
       ),
       Layer.provide(
@@ -354,9 +376,13 @@ const makeLaptop = (
     readonly unusableUpload?: boolean;
     /** Damages the first move's bundle before it is uploaded. */
     readonly damageFirstBundle?: "junk" | "cut off" | "with another base";
+    /** Runs before each import (by call number from 0) leaves for the box. */
+    readonly beforeSend?: (call: number) => Effect.Effect<void>;
   },
   // Runs after each settle reads a thread's turns, before it acts on them.
   afterSettleReadsTurns?: Effect.Effect<void>,
+  /** Whether its project is the No project one. */
+  scratch = false,
 ) =>
   Effect.gen(function* () {
     const linking = yield* layerLinkingEnvironment(laptop).pipe(Layer.build);
@@ -379,6 +405,7 @@ const makeLaptop = (
             Effect.gen(function* () {
               const peer = yield* PeerForwarding.PeerForwarding;
               const importCalls = yield* Ref.make(0);
+              const sentImports = yield* Ref.make(0);
               return PeerForwarding.PeerForwarding.of({
                 ...peer,
                 call: (scope, tool, environmentId, input) => {
@@ -398,7 +425,16 @@ const makeLaptop = (
                           },
                         }
                       : input;
-                  const answered = peer.call(scope, tool, environmentId, sent).pipe(
+                  const beforeSend =
+                    tool.name === "t3_thread_import" ? onImport?.beforeSend : undefined;
+                  const leaving =
+                    beforeSend === undefined
+                      ? Effect.void
+                      : Ref.getAndUpdate(sentImports, (count) => count + 1).pipe(
+                          Effect.flatMap(beforeSend),
+                        );
+                  const answered = leaving.pipe(
+                    Effect.andThen(peer.call(scope, tool, environmentId, sent)),
                     Effect.tap(() =>
                       tool.name === "t3_thread_import" && lostImportReplies !== undefined
                         ? Ref.getAndUpdate(lostImportReplies, (count) =>
@@ -535,6 +571,12 @@ const makeLaptop = (
             Effect.succeed(
               taskFolder !== undefined && target.startsWith(taskFolder.root) ? taskFolder : null,
             ),
+        }),
+      ),
+      Layer.provide(
+        Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+          namedProjectsRoot: "/p",
+          isScratchProject: () => Effect.succeed(scratch),
         }),
       ),
       Layer.provide(
@@ -730,7 +772,7 @@ it.live.each([
         );
         yield* fileSystem.writeFileString(path.join(laptopRepo, "notes.md"), "# findings\n");
 
-        expect(yield* a.handoff.options(threadId)).toEqual([
+        expect((yield* a.handoff.options(threadId)).options).toEqual([
           {
             environmentId: box.environmentId,
             label: "Box",
@@ -1324,6 +1366,299 @@ it.live("a move with Git LFS files to an older box says to update it", () =>
   ).pipe(Effect.provide(layerTestHost)),
 );
 
+/** A No project thread on the laptop, in its own folder with files, linked to a box. */
+const makeScratchMove = Effect.fnUntraced(function* (options: {
+  readonly beforeImportWrite?: Effect.Effect<void, EventSink.EventSinkWriteError>;
+  readonly lostImportReplies?: number;
+  readonly onImport?: (move: {
+    readonly boxAttachments: string;
+  }) => NonNullable<Parameters<typeof makeLaptop>[8]>;
+}) {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const root = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-scratch-handoff-" });
+  const scratch = path.join(root, "laptop-state", "scratch");
+  const folder = path.join(scratch, "login");
+  yield* fileSystem.makeDirectory(path.join(folder, "results"), { recursive: true });
+  yield* fileSystem.writeFileString(path.join(folder, "results", "notes.md"), "# findings");
+  yield* fileSystem.writeFileString(path.join(folder, ".gitignore"), "private.txt");
+  yield* fileSystem.writeFileString(path.join(folder, "private.txt"), "private");
+  yield* fileSystem.writeFileString(path.join(scratch, "other-thread.txt"), "other");
+  const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+  const boxState = path.join(root, "box-state");
+  const boxScratch = path.join(boxState, "scratch");
+  const b = yield* serveBox(
+    root,
+    boxState,
+    turns,
+    [projectAt("project:box-scratch", boxScratch)],
+    undefined,
+    options.beforeImportWrite,
+  );
+  const a = yield* makeLaptop(
+    scratch,
+    turns,
+    undefined,
+    options.lostImportReplies === undefined
+      ? undefined
+      : yield* Ref.make(options.lostImportReplies),
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    options.onImport?.({ boxAttachments: b.attachmentsDir }),
+    undefined,
+    true,
+  );
+  yield* seedThread(a, folder);
+  yield* linkTo(a.links, b, "auto");
+  return {
+    a,
+    b,
+    folder,
+    boxScratch,
+    boxFolders: fileSystem
+      .readDirectory(boxScratch)
+      .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed([]))),
+    pendingUploads: fileSystem
+      .readDirectory(b.attachmentsDir)
+      .pipe(Effect.map((files) => files.filter((file) => file.startsWith("pending-")))),
+    move: a.handoff.start({ threadId, environmentId: box.environmentId }),
+    handoffState: a.orchestrator
+      .getThreadProjection(threadId)
+      .pipe(Effect.map(({ thread }) => thread.handoff)),
+    /** The thread takes turns here again and its files are as they were. */
+    expectStillHere: Effect.gen(function* () {
+      expect(yield* fileSystem.readFileString(path.join(folder, "results", "notes.md"))).toBe(
+        "# findings",
+      );
+      expect(yield* fileSystem.readFileString(path.join(folder, "private.txt"))).toBe("private");
+      yield* a.orchestrator.dispatch({
+        type: "message.dispatch",
+        createdBy: "user",
+        creationSource: "web",
+        commandId: CommandId.make("command:send:still-here"),
+        threadId,
+        messageId: MessageId.make("message:still-here"),
+        text: "Still here?",
+        attachments: [],
+        dispatchMode: { type: "start_immediately" },
+      });
+      const { messages } = yield* a.orchestrator.getThreadProjection(threadId);
+      expect(messages.some(({ text }) => text.includes("LAPTOP_QUESTION"))).toBe(true);
+    }),
+  };
+});
+
+it.live("moves only this No project folder and resumes once after a lost reply", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const { a, b, folder, boxScratch, boxFolders, pendingUploads, move, handoffState } =
+        yield* makeScratchMove({ lostImportReplies: 2 });
+      expect(yield* a.handoff.options(threadId)).toEqual({
+        scratch: true,
+        options: [
+          { environmentId: box.environmentId, label: "Box", projectId: null, reason: null },
+        ],
+      });
+      // Links are refused before anything is sent, and the thread stays usable.
+      const link = path.join(folder, "hardlink");
+      yield* fileSystem.link(path.join(folder, "results", "notes.md"), link);
+      expect((yield* Effect.flip(move)).reason).toBe("refused");
+      expect((yield* handoffState)?.state).toBe("failed");
+      yield* fileSystem.remove(link);
+
+      yield* Effect.flip(move);
+      expect(yield* handoffState).toMatchObject({ state: "departing", confirmingImport: true });
+      // The box already has it, so confirming needs neither the folder nor another upload.
+      yield* fileSystem.remove(folder, { recursive: true });
+      yield* a.handoff.settle(threadId);
+      const moved = yield* handoffState;
+      if (moved?.state !== "departed") return yield* Effect.die("not departed");
+      const there = yield* idle(b.orchestrator, moved.threadId);
+      expect((yield* b.orchestrator.getShellSnapshot()).threads).toHaveLength(1);
+      expect(there.runs).toHaveLength(1);
+      expect(there.thread.projectId).toBe("project:box-scratch");
+      expect(there.messages.some(({ text }) => text.includes("LAPTOP_QUESTION"))).toBe(true);
+      const cwd = there.thread.worktreePath!;
+      expect(path.dirname(cwd)).toBe(boxScratch);
+      expect(yield* boxFolders).toEqual([path.basename(cwd)]);
+      expect(yield* fileSystem.readFileString(path.join(cwd, "results", "notes.md"))).toBe(
+        "# findings",
+      );
+      expect((yield* fileSystem.readDirectory(cwd)).toSorted()).toEqual([".gitignore", "results"]);
+      expect(yield* pendingUploads).toEqual([]);
+    }),
+  ).pipe(Effect.provide(layerTestHost)),
+);
+
+it.live("a No project move sends its folder again when the box lost the upload", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const { b, boxFolders, pendingUploads, move } = yield* makeScratchMove({
+        onImport: ({ boxAttachments }) => ({
+          beforeSend: (call) =>
+            call > 0
+              ? Effect.void
+              : fileSystem
+                  .readDirectory(boxAttachments)
+                  .pipe(
+                    Effect.flatMap(
+                      Effect.forEach((file) => fileSystem.remove(path.join(boxAttachments, file))),
+                    ),
+                    Effect.asVoid,
+                    Effect.orDie,
+                  ),
+        }),
+      });
+      const moved = yield* move;
+      if (moved.state !== "departed") return yield* Effect.die("not departed");
+      const { worktreePath } = (yield* idle(b.orchestrator, moved.threadId)).thread;
+      expect(yield* boxFolders).toEqual([path.basename(worktreePath!)]);
+      expect(yield* fileSystem.exists(path.join(worktreePath!, "results", "notes.md"))).toBe(true);
+      expect(yield* pendingUploads).toEqual([]);
+    }),
+  ).pipe(Effect.provide(layerTestHost)),
+);
+
+it.live("a box that keeps losing the folder is not sent it without end", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const sent = yield* Ref.make(0);
+      const { a, b, move, handoffState, expectStillHere } = yield* makeScratchMove({
+        onImport: ({ boxAttachments }) => ({
+          beforeSend: () =>
+            fileSystem
+              .readDirectory(boxAttachments)
+              .pipe(
+                Effect.flatMap(
+                  Effect.forEach((file) =>
+                    fileSystem
+                      .remove(path.join(boxAttachments, file))
+                      .pipe(Effect.andThen(Ref.update(sent, (count) => count + 1))),
+                  ),
+                ),
+                Effect.asVoid,
+                Effect.orDie,
+              ),
+        }),
+      });
+      yield* Effect.flip(move);
+      for (let retry = 0; retry < 5; retry++) yield* a.handoff.settle(threadId);
+      expect(yield* Ref.get(sent)).toBe(4);
+      expect((yield* handoffState)?.state).toBe("departing");
+      expect((yield* b.orchestrator.getShellSnapshot()).threads).toEqual([]);
+      yield* a.handoff.cancel({ threadId });
+      yield* expectStillHere;
+    }),
+  ).pipe(Effect.provide(layerTestHost)),
+);
+
+it.live(
+  "a No project move leaves one folder when the box could not write the thread at first",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const path = yield* Path.Path;
+        const failures = yield* Ref.make(2);
+        const { a, b, boxFolders, move, handoffState } = yield* makeScratchMove({
+          beforeImportWrite: Ref.getAndUpdate(failures, (count) => Math.max(0, count - 1)).pipe(
+            Effect.flatMap((count) =>
+              count > 0
+                ? Effect.fail(
+                    new EventSink.EventSinkWriteError({ eventCount: 1, cause: "disk full" }),
+                  )
+                : Effect.void,
+            ),
+          ),
+        });
+        yield* Effect.flip(move);
+        expect(yield* boxFolders).toEqual([]);
+        yield* a.handoff.settle(threadId);
+        const moved = yield* handoffState;
+        if (moved?.state !== "departed") return yield* Effect.die("not departed");
+        const { worktreePath } = (yield* idle(b.orchestrator, moved.threadId)).thread;
+        expect(yield* boxFolders).toEqual([path.basename(worktreePath!)]);
+      }),
+    ).pipe(Effect.provide(layerTestHost)),
+);
+
+it.live("a No project move the box cannot store or unpack keeps the thread here", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const junk = yield* Ref.make(true);
+      const { b, boxFolders, move, handoffState, expectStillHere } = yield* makeScratchMove({
+        onImport: ({ boxAttachments }) => ({
+          beforeSend: () =>
+            Ref.get(junk).pipe(
+              Effect.flatMap((damaged) =>
+                damaged
+                  ? fileSystem
+                      .readDirectory(boxAttachments)
+                      .pipe(
+                        Effect.flatMap(
+                          Effect.forEach((file) =>
+                            fileSystem.writeFileString(path.join(boxAttachments, file), "junk"),
+                          ),
+                        ),
+                      )
+                  : Effect.void,
+              ),
+              Effect.asVoid,
+              Effect.orDie,
+            ),
+        }),
+      });
+      expect((yield* Effect.flip(move)).message).toBe(
+        "The No project folder could not be unpacked safely.",
+      );
+      expect((yield* handoffState)?.state).toBe("failed");
+      expect(yield* boxFolders).toEqual([]);
+
+      // The upload itself fails.
+      yield* fileSystem.remove(b.attachmentsDir, { recursive: true });
+      yield* fileSystem.writeFileString(b.attachmentsDir, "not a folder");
+      expect((yield* Effect.flip(move)).message).toContain("refused the upload");
+      expect((yield* handoffState)?.state).toBe("failed");
+      expect((yield* b.orchestrator.getShellSnapshot()).threads).toEqual([]);
+      yield* expectStillHere;
+    }),
+  ).pipe(Effect.provide(layerTestHost)),
+);
+
+it.live("a No project move to an older box says to update it and keeps the thread here", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { b, move, handoffState, expectStillHere } = yield* makeScratchMove({
+        onImport: () => ({
+          answerBefore: (input) =>
+            typeof input === "object" && input !== null && "scratch" in input
+              ? new OrchestratorMcpFailure({
+                  code: "invalid_request",
+                  message:
+                    "Invalid parameters for tool 't3_thread_import': Unknown argument \"scratch\". Accepted arguments: source, projectId, bundle, messages.",
+                })
+              : undefined,
+        }),
+      });
+      expect((yield* Effect.flip(move)).message).toBe(
+        "The other machine runs an older version that cannot receive No project threads. Update syy3code there, then move again.",
+      );
+      expect((yield* handoffState)?.state).toBe("failed");
+      expect((yield* b.orchestrator.getShellSnapshot()).threads).toEqual([]);
+      yield* expectStillHere;
+    }),
+  ).pipe(Effect.provide(layerTestHost)),
+);
+
 it.live("a thread outside git does not arrive without its files", () =>
   Effect.scoped(
     Effect.gen(function* () {
@@ -1342,7 +1677,7 @@ it.live("a thread outside git does not arrive without its files", () =>
       yield* seedThread(a, laptopFolder);
 
       // The picker offers no destination it would refuse once accepted.
-      expect(yield* a.handoff.options(threadId)).toEqual([
+      expect((yield* a.handoff.options(threadId)).options).toEqual([
         {
           environmentId: box.environmentId,
           label: "Box",
@@ -1531,7 +1866,7 @@ it.live("a move offers every checkout there that has the thread's repository", (
       yield* linkTo(a.links, b, "full-access");
       yield* seedThread(a, laptopRepo);
 
-      expect(yield* a.handoff.options(threadId)).toMatchObject([
+      expect((yield* a.handoff.options(threadId)).options).toMatchObject([
         {
           environmentId: box.environmentId,
           projectId: null,
@@ -2503,7 +2838,7 @@ it.live(
         yield* linkTo(a.links, b, "full-access");
         yield* a.handoff.start_();
         yield* createThread(a, laptopRepo);
-        expect(yield* a.handoff.options(threadId)).toMatchObject([
+        expect((yield* a.handoff.options(threadId)).options).toMatchObject([
           { environmentId: box.environmentId, projectId: null, projectSelectionRequired: true },
         ]);
         const send = (id: string, text: string) =>
