@@ -1,5 +1,6 @@
 import { RegistryContext } from "@effect/atom-react";
-import { AtomRegistry } from "effect/reactivity";
+import { Atom, AtomRegistry } from "effect/reactivity";
+import type { ReactNode } from "react";
 import "~/index.css";
 import { EnvironmentId } from "@t3tools/contracts";
 import { expect, it, vi } from "vite-plus/test";
@@ -14,6 +15,26 @@ vi.mock(import("~/state/device"), async (original) => ({
 vi.mock(import("./DevicePhoneViewport"), () => ({
   DevicePhoneViewport: () => <></>,
 }));
+vi.mock(import("./deviceStreamSession"), async (original) => {
+  const real = await original();
+  return {
+    ...real,
+    deviceStreamSessionAtom: Atom.family(
+      (key: Parameters<typeof real.deviceStreamSessionAtom>[0]) => {
+        const atom = real.deviceStreamSessionAtom(key);
+        if (key.deviceId !== "canvas-device") return atom;
+        return Atom.map(atom, (session) => ({
+          ...session,
+          state: {
+            ...session.state,
+            status: "streaming" as const,
+            mjpegUrl: null,
+          },
+        }));
+      },
+    ),
+  };
+});
 import { DeviceStreamView } from "./DeviceStreamView";
 
 const access = { httpBase: "http://test", wsBase: "ws://test", query: {}, credentials: true };
@@ -51,9 +72,9 @@ function setup() {
     },
   );
   return {
-    view: () => (
+    view: (content: ReactNode = view()) => (
       <RegistryContext.Provider value={registry}>
-        <div style={{ width: 400, height: 800 }}>{view()}</div>
+        <div style={{ width: 400, height: 800 }}>{content}</div>
       </RegistryContext.Provider>
     ),
     [Symbol.dispose]() {
@@ -98,6 +119,34 @@ function view() {
 
 // router: false because the device view renders no links and never navigates.
 const options = { router: false } as const;
+
+it.each([
+  ["iPhone 18 Pro", "Flat", "3D"],
+  ["iPhone Duo", "3D", "Flat"],
+])("opens %s in %s and can switch to %s", async (deviceName, initial, other) => {
+  using input = setup();
+  await using screen = await render(
+    input.view(
+      <DeviceStreamView
+        hostId="local"
+        environmentId={EnvironmentId.make("test")}
+        deviceId="canvas-device"
+        deviceName={deviceName}
+        platform="ios"
+        visible
+        allowPhoneView
+      />,
+    ),
+    options,
+  );
+  await expect
+    .element(screen.getByRole("button", { name: initial }))
+    .toHaveAttribute("aria-pressed", "true");
+  await userEvent.click(screen.getByRole("button", { name: other }));
+  await expect
+    .element(screen.getByRole("button", { name: other }))
+    .toHaveAttribute("aria-pressed", "true");
+});
 
 function flatPointer(container: HTMLElement) {
   const surface = container.querySelector("canvas")!.parentElement!.parentElement!;
