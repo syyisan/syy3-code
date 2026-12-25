@@ -9,6 +9,7 @@ import {
   type OrchestrationV2AppThread,
   type OrchestrationV2ThreadHandoff,
   type OrchestratorMcpImportedMessage,
+  type OrchestratorMcpThreadImportInput,
   type ProjectId,
   type RuntimeMode,
   type ThreadGroup,
@@ -803,12 +804,16 @@ const make = Effect.gen(function* () {
         args: typeof importArgs & {
           readonly group?: ThreadGroup;
           readonly toolOverrides?: ThreadToolOverrides;
+          readonly pin?: OrchestratorMcpThreadImportInput["pin"];
         },
       ) =>
         forwarding.call(scope, ProjectToolkit.tools.t3_thread_import, handoff.environmentId, args);
       const newerArgs = {
         ...(thread.group ? { group: thread.group } : {}),
         ...(thread.toolOverrides === undefined ? {} : { toolOverrides: thread.toolOverrides }),
+        ...(thread.pinnedAt
+          ? { pin: { pinnedAt: thread.pinnedAt, orderKey: thread.pinOrderKey ?? null } }
+          : {}),
       };
       // An older peer refuses arguments it does not know. Resend without the ones it named.
       const importThere = importWith({ ...importArgs, ...newerArgs }).pipe(
@@ -818,7 +823,7 @@ const make = Effect.gen(function* () {
             (importArgs.subagentBranches !== undefined &&
               refusesArgument(error, "subagentBranches")),
           (error) => {
-            const { group, toolOverrides } = newerArgs;
+            const { group, toolOverrides, pin } = newerArgs;
             return importWith({
               ...(refusesArgument(error, "subagentBranches")
                 ? argsFor(extras.map(staysBehind))
@@ -827,6 +832,7 @@ const make = Effect.gen(function* () {
               ...(toolOverrides && !refusesArgument(error, "toolOverrides")
                 ? { toolOverrides }
                 : {}),
+              ...(pin && !refusesArgument(error, "pin") ? { pin } : {}),
             });
           },
         ),

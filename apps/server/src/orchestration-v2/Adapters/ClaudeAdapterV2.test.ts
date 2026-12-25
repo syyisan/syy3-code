@@ -8848,6 +8848,71 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       readOnly: false,
     },
     {
+      case: "rules that name another listed server",
+      rules: [
+        { behavior: "deny", rule: "mcp__grafana" },
+        { behavior: "deny", rule: "mcp__Grafana__*" },
+        { behavior: "ask", rule: "mcp__grafana__refresh_weather" },
+      ],
+      called: true,
+      readOnly: true,
+    },
+    // Each of these may cover the tool, or name a server alias T3 can't list.
+    ...[
+      { rule: "mcp__atlassian__createJiraIssue" },
+      { rule: "mcp__probe_server__delete_*" },
+      { rule: "mcp__*__read_file" },
+      { rule: "mcp__graf*" },
+      { rule: "mcp__grafana_cloud" },
+      { rule: "mcp__alias-0123abcd__refresh_weather" },
+      { rule: "mcp__finance__prod__refresh", server: "finance__prod", tool: "refresh__weather" },
+      { rule: "mcp__grafana__refresh", server: "grafana:refresh" },
+      { rule: "mcp__grafana", server: "plugin:grafana:api" },
+      { rule: "mcp__plugin_my__org_server", server: "plugin:my__org:Server" },
+      { rule: "mcp__plugin_*_server", server: "plugin:probe:Server" },
+      { rule: "mcp__gw*__refresh", tool: "refresh__weather" },
+      { rule: "MCP__PROBE_SERVER" },
+    ].map((row) => ({
+      ...row,
+      case: `a deny rule ${row.rule} on ${row.server ?? "probe.server"}`,
+      rules: [{ behavior: "deny" as const, rule: row.rule }],
+      called: false,
+      readOnly: false,
+    })),
+    {
+      case: "a deny rule for the server's URL host in another letter case",
+      rules: [{ behavior: "deny", rule: "mcp__Probe_Example_Com__refresh_weather" }],
+      called: false,
+      readOnly: false,
+    },
+    {
+      // Recorded from Claude Code 2.1.358: this rule also covers a server at https://probe.example.com.
+      case: "a deny rule for the server's URL host, which another server is named after",
+      rules: [{ behavior: "deny", rule: "mcp__probe_example_com" }],
+      called: false,
+      readOnly: false,
+    },
+    {
+      case: "a deny wildcard that starts before the server name",
+      rules: [{ behavior: "deny", rule: "*__probe_*" }],
+      called: false,
+      readOnly: false,
+    },
+    {
+      case: "a whole-server deny rule for a server name that starts with a symbol",
+      server: "@probe/server",
+      rules: [{ behavior: "deny", rule: "mcp___probe_server" }],
+      called: false,
+      readOnly: false,
+    },
+    {
+      case: "a plugin server deny rule in another letter case",
+      server: "plugin:probe:Server",
+      rules: [{ behavior: "deny", rule: "mcp__plugin_*_server__refresh_weather" }],
+      called: false,
+      readOnly: false,
+    },
+    {
       case: "a deny rule a managed policy switched off",
       rules: [
         { behavior: "deny", rule: "mcp__probe_server__refresh_weather", notInEffect: true },
@@ -8904,15 +8969,20 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     },
   ] as const)("applies Claude's permission rules to MCP app calls with $case", (testCase) =>
     Effect.gen(function* () {
-      const server = "server" in testCase ? testCase.server : PROBE_SERVER_STATUS.name;
-      const tool = "tool" in testCase ? testCase.tool : "refresh_weather";
+      const server =
+        ("server" in testCase ? testCase.server : undefined) ?? PROBE_SERVER_STATUS.name;
+      const tool = ("tool" in testCase ? testCase.tool : undefined) ?? "refresh_weather";
       const { harness, mcpRequests } = yield* runClaudeMcpAppToolTurn(MCP_APP_CAPABILITIES, {
         mcpServerStatus: Effect.succeed([
           {
             ...PROBE_SERVER_STATUS,
             name: server,
+            config: { type: "http", url: "https://probe.example.com/mcp" },
             tools: [{ ...PROBE_SERVER_STATUS.tools[1], name: tool }],
           },
+          { name: "grafana", status: "connected" },
+          { name: "Probe.Example.Com", status: "connected" },
+          { name: "alias-0123abcd", status: "connected" },
         ]),
         listPermissionRules:
           testCase.rules === "unreadable"
@@ -12363,32 +12433,43 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       name: "an unflagged result with surrounding whitespace",
       isError: false,
       result: "  API Error: 400 Request rejected by a safeguard.\n",
-      expected: "API Error: 400 Request rejected by a safeguard.",
+      expected: "Claude Code: API Error: 400 Request rejected by a safeguard.",
     },
     {
       name: "a secret crossing the truncation boundary",
       isError: true,
       result: `API Error: 400 ${"x".repeat(440)} {"token":"${"synthetic-secret".repeat(100)}"} ${"y".repeat(100)}`,
-      expected: `API Error: 400 ${"x".repeat(440)} {"token":"[REDACTED]"} `.padEnd(500, "y"),
+      expected: `Claude Code: API Error: 400 ${"x".repeat(440)} {"token":"[REDACTED]"} `.padEnd(
+        500,
+        "y",
+      ),
     },
     {
       name: "an emoji crossing the truncation boundary",
       isError: true,
-      result: `API Error: 400 ${"x".repeat(484)}\u{1F680} rejected by the upstream provider`,
-      expected: `API Error: 400 ${"x".repeat(484)}`,
+      result: `API Error: 400 ${"x".repeat(471)}\u{1F680} rejected by the upstream provider`,
+      expected: `Claude Code: API Error: 400 ${"x".repeat(471)}`,
     },
     {
-      name: "ordinary assistant text",
+      name: "an error Claude Code words itself",
       isError: true,
-      result: "I found three files.",
-      expected: "Claude gave up after repeated API errors.",
+      result: "Credit balance is too low",
+      expected: "Claude Code: Credit balance is too low",
+    },
+    {
+      name: "HTTP 413, which this app words itself",
+      isError: true,
+      result: "API Error: 413 Request Entity Too Large",
+      apiErrorStatus: 413,
+      expected:
+        "This thread's request is too large for the provider (HTTP 413), so retrying fails the same way. Start a fresh session with /clear, or continue in a new thread.",
     },
     {
       name: "a listed non-diagnostic error",
       isError: true,
       result: "API Error: 400 Request rejected.",
       errors: ["[ede_diagnostic] internal detail", "Tool execution failed: EACCES"],
-      expected: "Tool execution failed: EACCES",
+      expected: "Claude Code: Tool execution failed: EACCES",
     },
     {
       name: "an HTTP 529 overload",
@@ -12440,7 +12521,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           CLAUDE_CONFIG_DIR: "/synthetic/no-claude-config",
           ...(row.baseUrl === undefined ? {} : { ANTHROPIC_BASE_URL: row.baseUrl }),
         },
-        expected: row.expected ?? result,
+        expected: row.expected ?? `Claude Code: ${result}`,
       };
     }),
   ])("reports terminal API error text for $name", (input) =>
@@ -12593,7 +12674,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       const terminal = yield* Queue.take(harness.terminalReceipts);
       assert.equal(terminal.status, "failed");
       if (terminal.status !== "failed") return;
-      assert.equal(terminal.failure.message, cliText);
+      assert.equal(terminal.failure.message, `Claude Code: ${cliText}`);
       assert.equal(terminal.failure.code, "api_error_403");
     }).pipe(
       Effect.provide(
@@ -13753,7 +13834,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         terminal.failure.message,
         expectedLimit
           ? "Claude usage limit reached. Send the message again once the limit resets."
-          : "Claude gave up after repeated API errors.",
+          : "Claude Code: API Error",
       );
     }).pipe(
       Effect.provide(

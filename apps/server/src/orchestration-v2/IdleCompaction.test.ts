@@ -17,6 +17,7 @@ import {
   ProviderTurnId,
   RunId,
   ScheduledTaskId,
+  type ScheduledTask,
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts";
@@ -830,6 +831,13 @@ describe("IdleCompactionService", () => {
     // The timer for the cache expiry still waits.
     { label: "while the cache is warm", nextRunInMs: 30 * MINUTE_MS, waits: true, dispatches: 0 },
     {
+      label: "after expiry, but another task continues the thread while the cache is warm",
+      nextRunInMs: 6 * 60 * MINUTE_MS,
+      otherTaskNextRunInMs: 30 * MINUTE_MS,
+      waits: true,
+      dispatches: 0,
+    },
+    {
       label: "after the cache expires, unless idle threads wait for the user to return",
       nextRunInMs: 2 * 60 * MINUTE_MS,
       mode: "onReturn",
@@ -877,6 +885,39 @@ describe("IdleCompactionService", () => {
         visibleTurnItems: [],
         updatedAt: at(),
       };
+      const task: ScheduledTask = {
+        id: taskId,
+        title: "Daily check",
+        prompt: "Check the build",
+        enabled: true,
+        schedule: { type: "interval", everyMs: test.nextRunInMs },
+        projectId: data.thread.projectId,
+        threadId,
+        sendMode: "queue",
+        threadMode: "threadMode" in test ? test.threadMode : "continue",
+        workspaceStrategy: { type: "root" },
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        createdBy: "user",
+        creationSource: "web",
+        createdAt: DateTime.formatIso(at(-MINUTE_MS)),
+        updatedAt: DateTime.formatIso(at()),
+        lastRunAt: DateTime.formatIso(at(-MINUTE_MS)),
+        nextRunAt: DateTime.formatIso(at(test.nextRunInMs)),
+        lastRunStatus: "succeeded",
+        lastRunError: null,
+        runCount: 1,
+      };
+      const tasks = [task];
+      if ("otherTaskNextRunInMs" in test) {
+        tasks.push({
+          ...task,
+          id: ScheduledTaskId.make("task-2"),
+          schedule: { type: "interval", everyMs: test.otherTaskNextRunInMs },
+          nextRunAt: DateTime.formatIso(at(test.otherTaskNextRunInMs)),
+        });
+      }
       let dispatches = 0;
       const done = yield* Deferred.make<void>();
       const tracer = Tracer.make({
@@ -925,31 +966,8 @@ describe("IdleCompactionService", () => {
         BackgroundCompactionService.layer,
         Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({}),
         Layer.mock(ScheduledTaskService.ScheduledTaskService)({
-          findSettled: () =>
-            Effect.succeed({
-              id: taskId,
-              title: "Daily check",
-              prompt: "Check the build",
-              enabled: true,
-              schedule: { type: "interval", everyMs: test.nextRunInMs },
-              projectId: data.thread.projectId,
-              threadId,
-              sendMode: "queue",
-              threadMode: "threadMode" in test ? test.threadMode : "continue",
-              workspaceStrategy: { type: "root" },
-              modelSelection,
-              runtimeMode: "full-access",
-              interactionMode: "default",
-              createdBy: "user",
-              creationSource: "web",
-              createdAt: DateTime.formatIso(at(-MINUTE_MS)),
-              updatedAt: DateTime.formatIso(at()),
-              lastRunAt: DateTime.formatIso(at(-MINUTE_MS)),
-              nextRunAt: DateTime.formatIso(at(test.nextRunInMs)),
-              lastRunStatus: "succeeded",
-              lastRunError: null,
-              runCount: 1,
-            }),
+          list: () => Effect.succeed({ tasks }),
+          findSettled: () => Effect.succeed(task),
         }),
       );
       yield* Effect.gen(function* () {
