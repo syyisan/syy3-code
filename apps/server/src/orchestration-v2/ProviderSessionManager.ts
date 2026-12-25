@@ -96,6 +96,10 @@ const MAX_VIEWED_IDLE_OWN_PROCESSES = 4;
 const NO_NATIVE_RESUME_IDLE_TIMEOUT_MS = 30 * 60 * 1000;
 const DEFAULT_MAX_IDLE_PIN_MS = 4 * 60 * 60 * 1000;
 const RELEASE_SCOPE_CLOSE_TIMEOUT_MS = 30 * 1000;
+/** How much streamed output a crash can lose. Each save stores the whole tail, so keep it rare. */
+const LIVE_OUTPUT_SAVE_INTERVAL_MS = 45 * 1000;
+/** Leaves the rest of the launcher's 5 s shutdown deadline to the sessions' own cleanup. */
+const SHUTDOWN_OUTPUT_SAVE_TIMEOUT_MS = 1_500;
 /** Past adapters' own 10 s stop fallbacks, so they settle first when the provider answers at all. */
 export const PROVIDER_INTERRUPT_TIMEOUT_MS = 15 * 1000;
 
@@ -405,6 +409,7 @@ interface LiveSessionEntry {
   /** Native ids of prepared copies not yet applied or discarded. */
   readonly readyCompactions: Ref.Ref<ReadonlySet<string>>;
   readonly requestEventPermit: Semaphore.Semaphore;
+  readonly unsavedOutput: UnsavedOutput;
   readonly scope: Scope.Closeable;
   /** Increases with every open, so a late release can tell a replacement took its session id. */
   readonly openGeneration: number;
@@ -420,6 +425,12 @@ interface LiveSessionEntry {
   readonly openScopes: Set<Scope.Scope>;
   /** The machine's address each thread's connection was opened from, to notice that it is dead. */
   readonly internetAddressByThread: Map<ThreadId, string | undefined>;
+}
+
+/** Commands whose streamed output is newer than their stored row. */
+interface UnsavedOutput {
+  readonly commands: Map<string, CommandOutputHub.CommandOutputTarget>;
+  saveScheduled: boolean;
 }
 
 interface IdleThreadUnload {
@@ -1502,7 +1513,13 @@ export const layerWithOptions = (
               ...(item.nodeId === null ? {} : { nodeId: item.nodeId }),
               driver,
               occurredAt: now,
-              payload: { ...item, status: "interrupted", completedAt: now, updatedAt: now },
+              payload: {
+                // The row holds only a command's first output; the rest ends with the process.
+                ...(yield* commandOutput.withLiveOutput(item)),
+                status: "interrupted",
+                completedAt: now,
+                updatedAt: now,
+              },
             });
             yield* eventSink.writeIfTurnItemUnchanged({ expected: item, events });
           }
@@ -1515,6 +1532,95 @@ export const layerWithOptions = (
           openToolCalls: pending.length,
         });
       });
+
+      // Rows keep only a command's first output while the rest streams from memory, so store the
+      // tail before that memory goes. The row stays running: its process may outlive this session.
+      const saveLiveOutput = Effect.fn("ProviderSessionManager.saveLiveOutput")(function* (
+        entry: LiveSessionEntry,
+      ) {
+        const { providerSessionId, driver, instanceId } = entry.runtime;
+        const { commands } = entry.unsavedOutput;
+        const save = Effect.fnUntraced(function* (
+          key: string,
+          target: CommandOutputHub.CommandOutputTarget,
+        ) {
+          // Only a rejected write reads again: the row changed since, or has just settled.
+          for (let attempt = 0; attempt < 3; attempt++) {
+            const item = yield* projectionStore.getTurnItem(target);
+            if (
+              item?.type === "command_execution" &&
+              item.output === undefined &&
+              isOrchestrationV2WorkActive(item.status)
+            ) {
+              // This provider's running rows hold no output, or the first one is still on its way.
+              return;
+            }
+            commands.delete(key);
+            if (item?.type !== "command_execution") return;
+            const live = yield* commandOutput.withLiveOutput(item);
+            if (live.output === item.output) return;
+            const now = yield* DateTime.now;
+            const { committed } = yield* eventSink
+              .writeIfTurnItemUnchanged({
+                expected: item,
+                events: [
+                  {
+                    id: yield* idAllocator.allocate.event({
+                      threadId: item.threadId,
+                      providerSessionId,
+                    }),
+                    type: "turn-item.updated",
+                    threadId: item.threadId,
+                    ...(item.runId === null ? {} : { runId: item.runId }),
+                    ...(item.nodeId === null ? {} : { nodeId: item.nodeId }),
+                    driver,
+                    providerInstanceId: instanceId,
+                    occurredAt: now,
+                    payload: { ...live, updatedAt: now },
+                  },
+                ],
+              })
+              .pipe(Effect.onError(() => Effect.sync(() => commands.set(key, target))));
+            if (committed) return;
+            commands.set(key, target);
+          }
+        });
+        yield* Effect.forEach(
+          [...commands],
+          ([key, target]) =>
+            save(key, target).pipe(
+              Effect.catchCause((cause) =>
+                Effect.logWarning("orchestration-v2.live-command-output-save-failed", {
+                  providerSessionId,
+                  itemId: target.itemId,
+                  cause,
+                }),
+              ),
+            ),
+          { discard: true },
+        );
+      });
+
+      const noteUnsavedOutput = (
+        entry: LiveSessionEntry,
+        { threadId, itemId }: CommandOutputHub.CommandOutputTarget,
+      ) =>
+        Effect.suspend(() => {
+          const { unsavedOutput } = entry;
+          unsavedOutput.commands.set(itemId, { threadId, itemId });
+          if (unsavedOutput.saveScheduled) return Effect.void;
+          unsavedOutput.saveScheduled = true;
+          return Effect.sleep(Duration.millis(LIVE_OUTPUT_SAVE_INTERVAL_MS)).pipe(
+            Effect.andThen(
+              Effect.suspend(() => {
+                unsavedOutput.saveScheduled = false;
+                return saveLiveOutput(entry);
+              }),
+            ),
+            Effect.forkIn(layerScope),
+            Effect.asVoid,
+          );
+        });
 
       // Background native subagents die with the process too, often after their run completed,
       // so run finalization does not end them. One started or resumed after the release belongs
@@ -1942,6 +2048,8 @@ export const layerWithOptions = (
                   if (input.cancelIdleFiber !== false) {
                     yield* cancelIdleFiber(entry.idleFiber);
                   }
+                  // Ending these rows stores their output too.
+                  const endsToolCalls = releasedProviderThreads.length > 0;
                   const afterDrain = Effect.forEach(
                     releasedProviderThreads,
                     (thread) =>
@@ -1949,11 +2057,17 @@ export const layerWithOptions = (
                         Effect.andThen(writeReleasedSubagentEvents(thread, releasedAt)),
                       ),
                     { discard: true },
-                  ).pipe(logReleaseFailure(input.providerSessionId));
+                  ).pipe(
+                    logReleaseFailure(input.providerSessionId),
+                    Effect.andThen(endsToolCalls ? Effect.void : saveLiveOutput(entry)),
+                  );
                   if (input.gracefulSubscribers === true) {
                     yield* endSubscribers(entry, afterDrain);
                   } else if (input.reason === "server_shutdown") {
                     yield* interruptSubscribers(entry);
+                    yield* saveLiveOutput(entry).pipe(
+                      Effect.timeoutOption(SHUTDOWN_OUTPUT_SAVE_TIMEOUT_MS),
+                    );
                   } else {
                     yield* failSubscribers(
                       entry,
@@ -1976,6 +2090,8 @@ export const layerWithOptions = (
                     ...detachedThread,
                   };
                   const recorded = yield* Effect.exit(writeReleaseRecords(records));
+                  // Without subscribers nothing ran `afterDrain`.
+                  if (input.reason !== "server_shutdown") yield* saveLiveOutput(entry);
                   if (Exit.isFailure(recorded)) {
                     yield* retryReleaseRecords(records);
                     return yield* recorded;
@@ -3693,6 +3809,21 @@ export const layerWithOptions = (
         return { persist, cancel };
       };
 
+      // Only once pinned, so frequent output of a running turn never restarts timers.
+      const refreshPinnedIdle = (entry: LiveSessionEntry) =>
+        Ref.get(sessions).pipe(
+          Effect.flatMap((current) => {
+            const { providerSessionId } = entry.runtime;
+            const latest = current.get(sessionKey(providerSessionId));
+            return latest?.runtime !== entry.runtime || latest.pinnedSinceMs === null
+              ? Effect.void
+              : observeActivity(
+                  providerSessionId,
+                  touchActivity(providerSessionId, { providerActivity: true }),
+                );
+          }),
+        );
+
       const startEventPump = (
         entry: LiveSessionEntry,
         sessionClosed: Deferred.Deferred<void>,
@@ -3709,7 +3840,10 @@ export const layerWithOptions = (
             if (shutdownSignal.received) return Effect.void;
             // Live output bypasses persistence and subscribers so floods cannot delay domain events.
             if (nativeEvent.type === "command_output.delta") {
-              return commandOutput.append(nativeEvent);
+              return refreshPinnedIdle(entry).pipe(
+                Effect.andThen(commandOutput.append(nativeEvent)),
+                Effect.andThen(noteUnsavedOutput(entry, nativeEvent)),
+              );
             }
             // A query process can exit under a live session, after the run's last event.
             if (nativeEvent.type === "background_work.lost") {
@@ -3753,10 +3887,13 @@ export const layerWithOptions = (
               event.type === "turn_item.updated" &&
               event.turnItem.type === "command_execution" &&
               !isOrchestrationV2WorkActive(event.turnItem.status)
-                ? commandOutput.finish({
-                    threadId: event.turnItem.threadId,
-                    itemId: event.turnItem.id,
-                  })
+                ? commandOutput
+                    .finish({ threadId: event.turnItem.threadId, itemId: event.turnItem.id })
+                    .pipe(
+                      Effect.andThen(
+                        Effect.sync(() => entry.unsavedOutput.commands.delete(event.turnItem.id)),
+                      ),
+                    )
                 : Effect.void;
             // Metadata can change, and an extension can post a notice, while idle without extending
             // the runtime's lifetime.
@@ -4181,6 +4318,7 @@ export const layerWithOptions = (
                 preparingCompactions,
                 readyCompactions,
                 requestEventPermit: yield* Semaphore.make(1),
+                unsavedOutput: { commands: new Map(), saveScheduled: false },
                 scope: sessionScope,
                 openGeneration: yield* Ref.updateAndGet(openGenerations, (last) => last + 1),
                 idleGeneration: 0,

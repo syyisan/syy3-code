@@ -1,4 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off
+import * as NodeFS from "node:fs";
 import * as NodeModule from "node:module";
 import {
   FileFinder,
@@ -1941,6 +1942,111 @@ it.effect("rereads the folders that changed since the last symlink scan", () =>
     yield* fs.rename(staged, path.join(cwd, "tree"));
     expect(yield* listLinks).toEqual(["late/link", "tree/sub/link"]);
   }).pipe(Effect.scoped, Effect.provide(testLayer)),
+);
+
+it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+  "opens no remembered folder that became a link onto another share",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      yield* TestClock.setTime(4_102_444_800_000);
+      const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "t3-replaced-folders-" });
+      const outside = yield* fs.makeTempDirectoryScoped({ prefix: "t3-replaced-outside-" });
+      const directories = ["early", "early/sub", "late", "nested/deep", "zone"];
+      for (const directory of directories) {
+        yield* fs.makeDirectory(path.join(cwd, directory), { recursive: true });
+        yield* fs.makeDirectory(path.join(outside, directory), { recursive: true });
+      }
+      yield* fs.makeDirectory(path.join(cwd, "local"));
+      let emit: ((events: ReadonlyArray<WatchEvent>) => void) | undefined;
+      const finder = {
+        destroy: () => undefined,
+        waitForIndexReady: async () => ({ ok: true, value: true }),
+        getScanProgressAsync: async () => ({ ok: true, value: { isScanning: false } }),
+        watchAsync: async (onBatch: (events: ReadonlyArray<WatchEvent>) => void) => {
+          emit = onBatch;
+          return { ok: true, value: () => undefined };
+        },
+        directorySearchAsync: async () => ({
+          ok: true,
+          value: { items: directories.map((relativePath) => ({ relativePath })) },
+        }),
+        mixedSearchAsync: async () => ({ ok: true, value: { items: [], totalMatched: 0 } }),
+      } as unknown as FileFinder;
+
+      const require = NodeModule.createRequire(import.meta.url);
+      const nodeFs: {
+        statSync: (target: string, ...rest: Array<never>) => unknown;
+      } = require("node:fs");
+      const nodeFsPromises: {
+        readdir: (target: string, ...rest: Array<never>) => Promise<unknown>;
+      } = require("node:fs/promises");
+      const { statSync } = nodeFs;
+      const { readdir } = nodeFsPromises;
+      const opened = new Set<string>();
+      let whenStamped: (relative: string) => void = () => {};
+      const note = (target: string) => {
+        const relative = path.relative(cwd, target);
+        if (!relative.startsWith("..")) opened.add(relative);
+        return relative;
+      };
+      yield* Effect.acquireRelease(
+        Effect.sync(() => {
+          nodeFs.statSync = (target, ...rest) => {
+            const relative = note(target);
+            const stats = statSync(target, ...rest);
+            whenStamped(relative);
+            return stats;
+          };
+          nodeFsPromises.readdir = (target, ...rest) => {
+            note(target);
+            return readdir(target, ...rest);
+          };
+          NodeModule.syncBuiltinESMExports();
+        }),
+        () =>
+          Effect.sync(() => {
+            nodeFs.statSync = statSync;
+            nodeFsPromises.readdir = readdir;
+            NodeModule.syncBuiltinESMExports();
+          }),
+      );
+      const replace = (directory: string) => {
+        NodeFS.renameSync(path.join(cwd, directory), path.join(outside, `old-${directory}`));
+        NodeFS.symlinkSync(`/${outside}/${directory}`, path.join(cwd, directory));
+      };
+
+      yield* Effect.gen(function* () {
+        const index = yield* WorkspaceSearchIndex.make(cwd).pipe(
+          Effect.provideService(WorkspaceSearchIndex.FileFinderCreate, () => ({
+            ok: true,
+            value: finder,
+          })),
+        );
+        const openedByScan = Effect.gen(function* () {
+          opened.clear();
+          emit?.([{ kind: "created", path: path.join(outside, "unrelated") }]);
+          yield* index.list();
+          return [...opened].toSorted();
+        });
+        expect(yield* openedByScan).toEqual(["", ...directories]);
+        replace("early");
+        replace("nested");
+        expect(yield* openedByScan).toEqual(["", "late", "zone"]);
+        // Replaced after this scan looked at it, before it is read.
+        const reads: string[] = [];
+        yield* fs.symlink(path.join(cwd, "local"), path.join(cwd, "late", "link"));
+        whenStamped = (relative) => {
+          if (relative !== "zone") return;
+          whenStamped = () => {};
+          replace("late");
+          opened.clear();
+        };
+        reads.push(...(yield* openedByScan));
+        expect(reads).not.toContain("late");
+      }).pipe(Effect.provideService(HostProcess.Platform, "win32"));
+    }).pipe(Effect.scoped, Effect.provide(testLayer)),
 );
 
 it.live("restricts warmup regex ranges to matched literal paths and skips empty results", () =>

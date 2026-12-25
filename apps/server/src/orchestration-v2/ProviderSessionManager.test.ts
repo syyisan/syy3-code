@@ -894,6 +894,7 @@ function layerTest(input: {
   readonly projectServiceLayer?: Layer.Layer<ProjectService.ProjectService>;
   readonly installationGateLayer?: Layer.Layer<ProviderInstallationGate.ProviderInstallationGate>;
   readonly portDiscoveryLayer?: Layer.Layer<PortScanner.PortDiscovery>;
+  readonly commandOutputLayer?: Layer.Layer<CommandOutputHub.CommandOutputHub>;
   readonly toolCallSweepGate?: ToolCallSweepGate;
   readonly releaseReadGate?: ReleaseReadGate;
 }) {
@@ -1000,9 +1001,10 @@ function layerTest(input: {
         Layer.mergeAll(
           AgentPullRequestEnds.layer,
           layerRegistry.pipe(Layer.provideMerge(McpProviderSessions.layer)),
-          CommandOutputHub.layer.pipe(
-            Layer.provide(Layer.merge(layerConfiguredEventSink, layerTestStores)),
-          ),
+          input.commandOutputLayer ??
+            CommandOutputHub.layer.pipe(
+              Layer.provide(Layer.merge(layerConfiguredEventSink, layerTestStores)),
+            ),
           layerConfiguredEventSink,
           IdAllocator.layer,
           layerProviderEventIngestorTest,
@@ -9533,4 +9535,274 @@ it.effect(
         Effect.scoped,
       );
     }),
+);
+
+it.effect("ProviderSessionManagerV2 refreshes a pinned idle session on command_output.delta", () =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make(emptyState);
+    const probes = yield* Queue.unbounded<boolean>();
+    const appended = yield* Queue.unbounded<string>();
+    const eventStreamsEnded = yield* Queue.unbounded<ProviderSessionId>();
+    const hasPendingBackgroundWork = Queue.offer(probes, true).pipe(Effect.as(true));
+    const commandOutputLayer = Layer.succeed(CommandOutputHub.CommandOutputHub, {
+      append: ({ chunk }) => Queue.offer(appended, chunk).pipe(Effect.asVoid),
+      finish: () => Effect.void,
+      subscribe: () => Stream.empty,
+      withLiveOutput: Effect.succeed,
+    });
+
+    yield* Effect.gen(function* () {
+      const eventSink = yield* EventSink.EventSinkV2;
+      const idAllocator = yield* IdAllocator.IdAllocatorV2;
+      const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+      const now = yield* DateTime.now;
+      const projectId = yield* idAllocator.allocate.project({
+        fixtureName: "provider-session-manager-delta-pin",
+      });
+      const threadId = yield* idAllocator.allocate.thread({
+        fixtureName: "provider-session-manager-delta-pin",
+        projectId,
+      });
+      const providerSessionId = yield* idAllocator.allocate.providerSession({
+        providerInstanceId: modelSelection.instanceId,
+        threadId,
+      });
+      const itemId = idAllocator.derive.turnItemFromProviderItem({
+        driver: CODEX_DRIVER,
+        nativeItemId: "sh_long",
+      });
+      yield* eventSink.write({
+        events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+      });
+      yield* manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
+      const events = (yield* Ref.get(state)).eventQueues.get(String(providerSessionId))!;
+      const emitDelta = (chunk: string) =>
+        Queue.offer(events, {
+          type: "command_output.delta",
+          driver: CODEX_DRIVER,
+          threadId,
+          itemId,
+          chunk,
+        }).pipe(Effect.andThen(Queue.take(appended)));
+      const nextIdleCheck = TestClock.adjust("1 minute").pipe(
+        Effect.andThen(
+          Effect.raceFirst(
+            Queue.take(probes).pipe(Effect.as("probed" as const)),
+            Queue.take(eventStreamsEnded).pipe(Effect.as("released" as const)),
+          ),
+        ),
+      );
+
+      // Delta output refreshes a pinned idle session so active background shells stay live past maxIdlePinMs.
+      for (const chunk of ["step 1\n", "step 2\n", "step 3\n"]) {
+        assert.equal(yield* nextIdleCheck, "probed");
+        assert.equal(yield* emitDelta(chunk), chunk);
+      }
+      assert.isTrue(yield* manager.isLive(providerSessionId));
+
+      // Once silent for maxIdlePinMs, the pin expires and releases the session.
+      assert.equal(yield* nextIdleCheck, "probed");
+      assert.equal(yield* nextIdleCheck, "probed");
+      assert.equal(yield* nextIdleCheck, "probed");
+      assert.equal(yield* Queue.take(eventStreamsEnded), providerSessionId);
+      assert.isFalse(yield* manager.isLive(providerSessionId));
+    }).pipe(
+      Effect.provide(
+        layerTest({
+          state,
+          capabilities: ExclusiveCapabilities,
+          idleTimeoutMs: 60_000,
+          maxIdlePinMs: 2 * 60_000,
+          backgroundTasksEndWithProcess: false,
+          hasPendingBackgroundWork,
+          eventStreamsEnded,
+          commandOutputLayer,
+        }),
+      ),
+      Effect.scoped,
+    );
+  }),
+);
+
+it.effect(
+  "ProviderSessionManagerV2 keeps a running command's live output when its process ends",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      yield* Effect.gen(function* () {
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+        const { threadId, providerSessionId, seededToolCalls, writeToolCall } =
+          yield* openSessionWithBackgroundCommand("provider-session-manager-live-output");
+        const { toolName: _, type: __, ...base } = seededToolCalls.cutOff;
+        yield* writeToolCall({
+          ...base,
+          type: "command_execution",
+          input: "serve",
+          output: "starting\n",
+        });
+        const runtime = Option.getOrThrow(yield* manager.get(providerSessionId));
+        const subscription = yield* runtime.subscribeEvents!();
+        const drained = yield* subscription.events.pipe(
+          Stream.take(1),
+          Stream.runDrain,
+          Effect.forkScoped,
+        );
+        const queue = (yield* Ref.get(state)).eventQueues.get(String(providerSessionId))!;
+        yield* Queue.offer(queue, {
+          type: "command_output.delta",
+          driver: CODEX_DRIVER,
+          threadId,
+          itemId: base.id,
+          chunk: "starting\nready\n",
+          replace: true,
+        });
+        // Persisted after the delta, so the delta has reached the hub.
+        yield* Queue.offer(queue, {
+          type: "provider_session.updated",
+          driver: CODEX_DRIVER,
+          providerSession: runtime.providerSession,
+        });
+        yield* Fiber.join(drained);
+
+        yield* manager.detach({ providerSessionId, threadId, detail: "Workspace changed." });
+        const { turnItems } = yield* projectionStore.getThreadProjection(threadId);
+        assert.deepInclude(
+          turnItems.find(({ id }) => id === base.id),
+          { status: "interrupted", output: "starting\nready\n" },
+        );
+      }).pipe(
+        Effect.provide(
+          layerTest({ state, idleTimeoutMs: 60_000, capabilities: ExclusiveCapabilities }),
+        ),
+        Effect.scoped,
+      );
+    }),
+);
+
+/** A runtime like OpenCode's: its commands run on a server that outlives the session. */
+const outlivingCommandHarness = Effect.fn("outlivingCommandHarness")(function* (name: string) {
+  const state = yield* Ref.make(emptyState);
+  const layer = layerTest({
+    state,
+    idleTimeoutMs: 60 * 60_000,
+    capabilities: ExclusiveCapabilities,
+    backgroundTasksEndWithProcess: false,
+  });
+  const open = Effect.gen(function* () {
+    const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+    const eventSink = yield* EventSink.EventSinkV2;
+    const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+    const { threadId, providerSessionId, seededToolCalls, writeToolCall } =
+      yield* openSessionWithBackgroundCommand(name);
+    const { toolName: _, type: __, ...base } = seededToolCalls.cutOff;
+    const row = {
+      ...base,
+      type: "command_execution" as const,
+      input: "serve",
+      output: "starting\n",
+    };
+    yield* writeToolCall(row);
+    const afterSequence = yield* eventSink.latestSequence({ threadId });
+    const runtime = Option.getOrThrow(yield* manager.get(providerSessionId));
+    const queue = (yield* Ref.get(state)).eventQueues.get(String(providerSessionId))!;
+    /** Resolves once the delta has reached the live output. */
+    const stream = (chunk: string) =>
+      Effect.gen(function* () {
+        const subscription = yield* runtime.subscribeEvents!();
+        const drained = yield* subscription.events.pipe(
+          Stream.take(1),
+          Stream.runDrain,
+          Effect.forkScoped,
+        );
+        yield* Queue.offer(queue, {
+          type: "command_output.delta",
+          driver: CODEX_DRIVER,
+          threadId,
+          itemId: row.id,
+          chunk,
+        });
+        yield* Queue.offer(queue, {
+          type: "provider_session.updated",
+          driver: CODEX_DRIVER,
+          providerSession: runtime.providerSession,
+        });
+        yield* Fiber.join(drained);
+      }).pipe(Effect.scoped);
+    const stored = projectionStore.getTurnItem({ threadId, itemId: row.id });
+    /** Outputs of the row's writes since the session opened. */
+    const saves = Effect.gen(function* () {
+      const last = yield* eventSink.latestSequence({ threadId });
+      if (last === afterSequence) return [];
+      return yield* eventSink.stream({ threadId, afterSequence }).pipe(
+        Stream.takeUntil(({ sequence }) => sequence >= last),
+        Stream.runCollect,
+        Effect.map((events) =>
+          Array.from(events).flatMap(({ event }) =>
+            event.type === "turn-item.updated" &&
+            event.payload.id === row.id &&
+            event.payload.type === "command_execution"
+              ? [event.payload.output ?? ""]
+              : [],
+          ),
+        ),
+      );
+    });
+    return { manager, threadId, providerSessionId, row, stream, stored, saves, writeToolCall };
+  });
+  return { layer, open };
+});
+
+it.effect.each(["detach", "server shutdown", "close"] as const)(
+  "ProviderSessionManagerV2 stores the live output of a command that outlives the session on %s",
+  (release) =>
+    Effect.gen(function* () {
+      const harness = yield* outlivingCommandHarness("provider-session-manager-outliving-output");
+      yield* Effect.gen(function* () {
+        const { manager, threadId, providerSessionId, stream, stored, saves } = yield* harness.open;
+        yield* stream("ready\n");
+        if (release === "detach") {
+          yield* manager.detach({ providerSessionId, threadId, detail: "Thread settled." });
+        } else if (release === "close") {
+          yield* manager.close(providerSessionId);
+        } else {
+          yield* manager.shutdown;
+        }
+        assert.deepInclude(yield* stored, { status: "running", output: "ready\n" });
+        assert.deepEqual(yield* saves, ["ready\n"]);
+      }).pipe(Effect.provide(harness.layer), Effect.scoped);
+    }),
+);
+
+it.effect("ProviderSessionManagerV2 saves streaming output rarely, and only when it changed", () =>
+  Effect.gen(function* () {
+    const harness = yield* outlivingCommandHarness("provider-session-manager-periodic-output");
+    yield* Effect.gen(function* () {
+      const { stream, stored, saves, writeToolCall, row } = yield* harness.open;
+      // Ten minutes of the 2 s polls that each stored a row before.
+      for (let poll = 0; poll < 300; poll += 1) {
+        yield* stream(`${poll}\n`);
+        yield* TestClock.adjust("2 seconds");
+      }
+      const written = yield* saves;
+      assert.isAtLeast(written.length, 12);
+      assert.isAtMost(written.length, 14);
+      assert.equal(new Set(written).size, written.length);
+
+      yield* TestClock.adjust("45 seconds");
+      const settled = (yield* saves).length;
+      assert.deepInclude(yield* stored, {
+        status: "running",
+        output: Array.from({ length: 300 }, (_, poll) => `${poll}\n`).join(""),
+      });
+      yield* TestClock.adjust("10 minutes");
+      assert.lengthOf(yield* saves, settled);
+
+      // A save due after the command ended leaves its final row alone.
+      yield* stream("late\n");
+      yield* writeToolCall({ ...row, status: "completed", output: "final\n" });
+      yield* TestClock.adjust("45 seconds");
+      assert.deepInclude(yield* stored, { status: "completed", output: "final\n" });
+    }).pipe(Effect.provide(harness.layer), Effect.scoped);
+  }),
 );

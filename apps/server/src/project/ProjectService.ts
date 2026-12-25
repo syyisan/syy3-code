@@ -184,6 +184,8 @@ export class ProjectService extends Context.Service<
      * project, which turn start recreates the worktree from; anything else, or a failure, is `cwd`.
      */
     readonly workspaceScanDirectory: (cwd: string) => Effect.Effect<string>;
+    /** The folders people chose: each project's own and the ones added to it by hand. */
+    readonly chosenFolders: Effect.Effect<ReadonlyArray<string>, ProjectOperationError>;
     readonly snapshot: Effect.Effect<ProjectSnapshot, ProjectOperationError>;
     /**
      * A page of active projects in creation order, each with its repository
@@ -526,8 +528,8 @@ export const make = Effect.gen(function* () {
 
   const workspaceScanDirectory = Effect.fn("ProjectService.workspaceScanDirectory")(
     function* (cwd: string) {
-      if (yield* fileSystem.exists(cwd).pipe(Effect.orElseSucceed(() => true))) return cwd;
       if (!(yield* isManagedWorktreePath(cwd))) return cwd;
+      if (yield* fileSystem.exists(cwd).pipe(Effect.orElseSucceed(() => true))) return cwd;
       const snapshot = yield* Effect.flatten(
         threadProjections.readShellSnapshot({ worktreePath: cwd }),
       );
@@ -988,6 +990,15 @@ export const make = Effect.gen(function* () {
       Effect.mapError((cause) => new ProjectOperationError({ operation: "list-projects", cause })),
     );
 
+  const chosenFolders = Effect.map(listRows, (rows) =>
+    rows.flatMap((row) => [
+      row.workspaceRoot,
+      ...(row.trackedFolders ?? [])
+        .filter((folder) => folder.discovered !== true)
+        .map((folder) => folder.path),
+    ]),
+  );
+
   const snapshot = Effect.gen(function* () {
     const rows = yield* listRows;
     const hydrated = yield* Effect.forEach(rows, hydrate, { concurrency: 8 });
@@ -1030,6 +1041,7 @@ export const make = Effect.gen(function* () {
     getById,
     getByWorkspaceRoot,
     workspaceScanDirectory,
+    chosenFolders,
     snapshot,
     listPage,
     getShell,

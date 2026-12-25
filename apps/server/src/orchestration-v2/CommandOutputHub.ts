@@ -52,9 +52,15 @@ interface Subscriber {
 export type CommandOutputTarget = OrchestrationV2SubscribeCommandOutputInput;
 
 export interface CommandOutputHubShape {
-  readonly append: (input: CommandOutputTarget & { readonly chunk: string }) => Effect.Effect<void>;
+  readonly append: (
+    input: CommandOutputTarget & { readonly chunk: string; readonly replace?: boolean | undefined },
+  ) => Effect.Effect<void>;
   /** Retains the tail briefly for settlements without output; otherwise rows use persisted output. */
   readonly finish: (input: CommandOutputTarget) => Effect.Effect<void>;
+  /** A running row that stores its output does so once, so reads of it take the live tail. */
+  readonly withLiveOutput: <Item extends OrchestrationV2TurnItem>(
+    item: Item,
+  ) => Effect.Effect<Item>;
   readonly subscribe: (
     input: CommandOutputTarget,
   ) => Stream.Stream<OrchestrationV2CommandOutputFrame, OrchestrationV2CommandOutputError>;
@@ -111,11 +117,15 @@ export const make = Effect.gen(function* () {
   const finished = new Map<string, TerminalOutputScreenState>();
   const subscribers = new Map<string, Set<Subscriber>>();
 
-  const wakeAll = (key: string, chunk: string) =>
+  const wakeAll = (key: string, chunk: string, replace = false) =>
     Effect.forEach(
       subscribers.get(key) ?? [],
       (subscriber) => {
-        if (!subscriber.needsReplace) {
+        if (replace) {
+          subscriber.needsReplace = true;
+          subscriber.overflowed = false;
+          subscriber.pendingAppend = "";
+        } else if (!subscriber.needsReplace) {
           subscriber.pendingAppend += chunk;
           if (subscriber.pendingAppend.length > COMMAND_OUTPUT_MAX_APPEND_CHARS) {
             subscriber.needsReplace = true;
@@ -128,12 +138,14 @@ export const make = Effect.gen(function* () {
       { discard: true },
     );
 
-  const append: CommandOutputHubShape["append"] = ({ chunk, ...target }) =>
+  const append: CommandOutputHubShape["append"] = ({ chunk, replace, ...target }) =>
     Effect.suspend(() => {
       if (chunk.length === 0) return Effect.void;
       const key = commandKey(target);
       const tail = appendTerminalOutputScreen(
-        tails.get(key) ?? EMPTY_TERMINAL_OUTPUT_SCREEN,
+        replace === true
+          ? EMPTY_TERMINAL_OUTPUT_SCREEN
+          : (tails.get(key) ?? EMPTY_TERMINAL_OUTPUT_SCREEN),
         chunk,
       );
       setBounded(tails, key, tail, MAX_LIVE_COMMANDS, (oldest) => {
@@ -143,7 +155,7 @@ export const make = Effect.gen(function* () {
           subscriber.pendingAppend = "";
         }
       });
-      return wakeAll(key, chunk);
+      return wakeAll(key, chunk, replace === true);
     });
 
   const finish: CommandOutputHubShape["finish"] = (target) =>
@@ -313,7 +325,22 @@ export const make = Effect.gen(function* () {
       ),
     );
 
-  return CommandOutputHub.of({ append, finish, subscribe });
+  const withLiveOutput: CommandOutputHubShape["withLiveOutput"] = (item) =>
+    Effect.sync(() => {
+      // A row without stored output belongs to a provider whose running rows never had any.
+      if (
+        item.type !== "command_execution" ||
+        item.output === undefined ||
+        !isOrchestrationV2WorkActive(item.status)
+      ) {
+        return item;
+      }
+      const key = commandKey({ threadId: item.threadId, itemId: item.id });
+      const tail = tails.get(key) ?? finished.get(key);
+      return tail === undefined ? item : { ...item, output: formatTerminalOutput(tail).text };
+    });
+
+  return CommandOutputHub.of({ append, finish, subscribe, withLiveOutput });
 });
 
 export const layer: Layer.Layer<

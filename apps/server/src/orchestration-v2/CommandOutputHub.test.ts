@@ -153,6 +153,7 @@ const writeCommandItem = (
         },
       ],
     });
+    return item;
   });
 
 const subscribeFrames = (threadId: ThreadId) =>
@@ -377,6 +378,47 @@ layer("CommandOutputHub", (it) => {
         running: false,
       });
       assert.equal(yield* Queue.take(frames), "ended");
+    }),
+  );
+
+  it.effect("a replacing delta resets a stale live tail without duplicating output", () =>
+    Effect.gen(function* () {
+      const hub = yield* CommandOutputHub.CommandOutputHub;
+      const threadId = yield* seedThread;
+      yield* writeCommandItem(threadId, { status: "running" });
+      yield* hub.append({ threadId, itemId: ITEM_ID, chunk: "retained\n" });
+      const existing = yield* subscribeFrames(threadId);
+      assert.equal((yield* takeFrame(existing)).text, "retained\n");
+      // A throttled append is still queued when the replacement arrives.
+      yield* hub.append({ threadId, itemId: ITEM_ID, chunk: "stale\n" });
+      yield* hub.append({ threadId, itemId: ITEM_ID, chunk: "retained\nmore\n", replace: true });
+      yield* TestClock.adjust("1 second");
+      assert.deepEqual(yield* takeFrame(existing), {
+        kind: "replace",
+        text: "retained\nmore\n",
+        truncated: false,
+        running: true,
+      });
+      const late = yield* subscribeFrames(threadId);
+      assert.equal((yield* takeFrame(late)).text, "retained\nmore\n");
+    }),
+  );
+
+  it.effect("only a running row that stores its output reads the live tail", () =>
+    Effect.gen(function* () {
+      const hub = yield* CommandOutputHub.CommandOutputHub;
+      const threadId = yield* seedThread;
+      const running = yield* writeCommandItem(threadId, { status: "running", output: "first\n" });
+      assert.equal(yield* hub.withLiveOutput(running), running);
+      yield* hub.append({ threadId, itemId: ITEM_ID, chunk: "first\nready\n" });
+      assert.deepInclude(yield* hub.withLiveOutput(running), { output: "first\nready\n" });
+      yield* hub.finish({ threadId, itemId: ITEM_ID });
+      assert.deepInclude(yield* hub.withLiveOutput(running), { output: "first\nready\n" });
+
+      const settled = { ...running, status: "completed" as const, output: "done\n" };
+      assert.equal(yield* hub.withLiveOutput(settled), settled);
+      const withoutOutput = yield* writeCommandItem(threadId, { status: "running" });
+      assert.equal(yield* hub.withLiveOutput(withoutOutput), withoutOutput);
     }),
   );
 });

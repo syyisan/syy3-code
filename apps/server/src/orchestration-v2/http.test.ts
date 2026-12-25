@@ -40,7 +40,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
 import { ProjectEnrichmentService } from "../project/ProjectEnrichmentService.ts";
 import * as OrchestrationHttp from "./http.ts";
-import { OrchestratorProjectionError } from "./Orchestrator.ts";
+import { OrchestratorProjectionError, OrchestratorV2 } from "./Orchestrator.ts";
 import { EventSinkV2 } from "./EventSink.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
@@ -293,6 +293,22 @@ it.effect("exports full history with size, scope, and missing-thread checks", ()
       WHERE turn_item_id = ${commandItemId}
     `;
     const fill = (bytes: number) => sql`printf('%.*c', ${bytes}, 'x')`;
+    // A running command exports its live tail, which can be shorter than what its row stores.
+    const byteFloor = Context.get(services, OrchestratorV2).getTranscriptByteFloor(
+      thread.id,
+      PROVIDER_SEND_TURN_MAX_FILE_BYTES,
+    );
+    const setCommandStatus = (status: string) => sql`
+      UPDATE orchestration_v2_projection_turn_items SET status = ${status}
+      WHERE turn_item_id = ${commandItemId}
+    `;
+    yield* setCommandPayload(sql`json_set(
+      payload_json, '$.output', ${fill(PROVIDER_SEND_TURN_MAX_FILE_BYTES + 1)}
+    )`);
+    expect(yield* byteFloor).toBeGreaterThan(PROVIDER_SEND_TURN_MAX_FILE_BYTES);
+    yield* setCommandStatus("running");
+    expect(yield* byteFloor).toBe(0);
+    yield* setCommandStatus("completed");
     // Stored bytes the export drops do not count, and neither does a row SQLite cannot parse:
     // only what the export keeps can reject it.
     yield* setCommandPayload(sql`json_set(

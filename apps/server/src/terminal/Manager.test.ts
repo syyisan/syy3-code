@@ -10,7 +10,6 @@ import {
   type TerminalWriteInput,
   ProjectId,
   ThreadId,
-  TaskFolderError,
   TerminalCwdNotFoundError,
   TerminalCwdStatError,
   TerminalAttachStreamEvent,
@@ -725,7 +724,7 @@ it.layer(
       const path = yield* Path.Path;
       const cwd = path.resolve("/worktrees/feature");
       const elsewhere = path.resolve("/elsewhere");
-      const cause = new TaskFolderError({ operation: "create", detail: "Remove the link." });
+      const refusal = { entry: path.join(cwd, ".git"), unresolved: false };
       const prepareLaunch = yield* makePrepareTerminalLaunch(() =>
         Effect.succeed({
           id: ThreadId.make("thread-1"),
@@ -736,14 +735,53 @@ it.layer(
       ).pipe(
         Effect.provide(
           Layer.mock(ThreadWorktreeRestore)({
-            refusal: (_thread, folder) => Effect.succeed(folder === elsewhere ? undefined : cause),
+            refusal: (_thread, folder) =>
+              Effect.succeed(folder === elsewhere ? undefined : refusal),
           }),
         ),
       );
       const refused = yield* prepareLaunch(openInput({ cwd })).pipe(Effect.flip);
-      assert.deepEqual(refused, new TerminalCwdStatError({ cwd, cause }));
+      assert.instanceOf(refused, TerminalCwdStatError);
+      // The message is what the terminal shows.
+      for (const said of [cwd, `${refusal.entry} may lead onto another network share`]) {
+        assert.include(refused.message, said);
+      }
       yield* prepareLaunch(openInput({ cwd: path.resolve("/worktrees/beside") })).pipe(Effect.flip);
       yield* prepareLaunch(openInput({ cwd: elsewhere }));
+    }),
+  );
+
+  it.effect("asks about the folder of a terminal without a worktree or a thread", () =>
+    Effect.gen(function* () {
+      const cwd = "/project/away";
+      const thread = {
+        id: ThreadId.make("thread-1"),
+        projectId: ProjectId.make("project-1"),
+        worktreePath: null,
+        branch: null,
+      };
+      for (const [owner, unresolved] of [
+        [thread, false],
+        [null, false],
+        [thread, true],
+        [null, true],
+      ] as const) {
+        const prepareLaunch = yield* makePrepareTerminalLaunch(() => Effect.succeed(owner)).pipe(
+          Effect.provide(
+            Layer.mock(ThreadWorktreeRestore)({
+              refusal: (_thread, folder) =>
+                Effect.succeed(folder?.endsWith("away") ? { entry: cwd, unresolved } : undefined),
+            }),
+          ),
+        );
+        const refused = yield* prepareLaunch(openInput({ cwd })).pipe(Effect.flip);
+        assert.equal(
+          refused._tag,
+          unresolved ? "TerminalCwdNotFoundError" : "TerminalCwdStatError",
+        );
+        const input = openInput({ cwd: "/project" });
+        assert.deepEqual((yield* prepareLaunch(input)).input, input);
+      }
     }),
   );
 
