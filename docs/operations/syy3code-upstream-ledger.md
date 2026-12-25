@@ -331,6 +331,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#1077 ファイルのリンク、長いパス、動画と写真、色分け、RTF のプレビュー](upstream-ledger/syy3-1077.md)
 - [#1087 CLI の doctor と thread](upstream-ledger/syy3-1087.md)
 - [#1084 実機とシミュレーターの一覧、エディターの起動](upstream-ledger/syy3-1084.md)
+- [#1089 設定の画面とテーマ](upstream-ledger/syy3-1089.md)
 
 ## 台帳の書き方
 
