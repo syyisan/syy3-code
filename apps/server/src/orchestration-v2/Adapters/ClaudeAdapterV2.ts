@@ -232,6 +232,10 @@ import {
   type CompiledClaudeModelSelection,
 } from "../../claudeModelOptions.ts";
 import * as ServerConfig from "../../config.ts";
+import {
+  claudeProjectSettingsWithheld,
+  claudeSettingSourcesFor,
+} from "../../provider/claudeProjectSettings.ts";
 import * as PortScanner from "../../preview/PortScanner.ts";
 import * as ProcessRunner from "../../processRunner.ts";
 import * as ServerSettings from "../../serverSettings.ts";
@@ -4354,11 +4358,18 @@ export const resolveClaudeModeAvailability = Effect.fn("ClaudeAdapterV2.resolveM
     // Keep the payload intact so the SDK also honors managedSourcesBehavior.
     const remote = yield* readBypassSettings(path.join(homePath, "remote-settings.json"));
     const home = customHome ? yield* readBypassSettings(path.join(homePath, "settings.json")) : {};
+    const { settingSources, withheld } = yield* claudeSettingSourcesFor(
+      customHome ? ["project", "local"] : ["user", "project", "local"],
+      cwd,
+    ).pipe(
+      Effect.provideService(FileSystem.FileSystem, fileSystem),
+      Effect.provideService(Path.Path, path),
+    );
     const resolved = yield* Effect.tryPromise({
       try: async () =>
         (await loadClaudeAgentSdk()).resolveSettings({
           ...(cwd === null ? {} : { cwd }),
-          settingSources: customHome ? ["project", "local"] : ["user", "project", "local"],
+          settingSources,
           serverManagedSettings: claudeSdkBypassSettings(remote),
         }),
       catch: (cause) => queryRunnerError(cause, "resolveSettings"),
@@ -4389,9 +4400,11 @@ export const resolveClaudeModeAvailability = Effect.fn("ClaudeAdapterV2.resolveM
               : "settings",
       );
     }
-    const autoDisabled = sources.some((source) => source.autoDisabled);
+    // A project file left unread may turn either mode off, so neither counts as available.
+    if (withheld) autoDisabledBy.add("project-settings");
+    const autoDisabled = withheld || sources.some((source) => source.autoDisabled);
     return {
-      bypassDisabled: sources.some((source) => source.bypassDisabled),
+      bypassDisabled: withheld || sources.some((source) => source.bypassDisabled),
       autoDisabled,
       ...(autoDisabled
         ? {
@@ -6835,6 +6848,16 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
     });
   const routeModelCatalog = adapterOptions.routeModelCatalog ?? Effect.succeed;
 
+  const projectSettingsFile = Effect.fnUntraced(
+    function* (folder: string, name: "settings.json" | "settings.local.json") {
+      return (yield* claudeProjectSettingsWithheld(folder, name))
+        ? []
+        : [path.join(folder, ".claude", name)];
+    },
+    Effect.provideService(FileSystem.FileSystem, fileSystem),
+    Effect.provideService(Path.Path, path),
+  );
+
   // Claude Code's own subagent TTL setting, in its precedence order. Unset or unreadable means
   // Anthropic's default applies.
   const resolveSubagentPromptCacheTtl = Effect.fn("ClaudeAdapterV2.resolveSubagentPromptCacheTtl")(
@@ -6843,11 +6866,18 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
         adapterOptions.environment.CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL,
       );
       if (Option.isSome(fromEnvironment)) return fromEnvironment.value;
+      const { settingSources } = yield* claudeSettingSourcesFor(
+        customHome ? ["project", "local"] : ["user", "project", "local"],
+        cwd,
+      ).pipe(
+        Effect.provideService(FileSystem.FileSystem, fileSystem),
+        Effect.provideService(Path.Path, path),
+      );
       const resolved = yield* Effect.tryPromise({
         try: async () =>
           (await loadClaudeAgentSdk()).resolveSettings({
             ...(cwd === null ? {} : { cwd }),
-            settingSources: customHome ? ["project", "local"] : ["user", "project", "local"],
+            settingSources,
           }),
         catch: (cause) => queryRunnerError(cause, "resolveSettings"),
       }).pipe(Effect.orElseSucceed(() => undefined));
@@ -6874,9 +6904,11 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
         ...(cwd === null || localDirectory === null
           ? []
           : [
-              path.join(localDirectory, ".claude", "settings.local.json"),
-              ...(localDirectory === cwd ? [] : [path.join(cwd, ".claude", "settings.local.json")]),
-              path.join(cwd, ".claude", "settings.json"),
+              ...(yield* projectSettingsFile(localDirectory, "settings.local.json")),
+              ...(localDirectory === cwd
+                ? []
+                : yield* projectSettingsFile(cwd, "settings.local.json")),
+              ...(yield* projectSettingsFile(cwd, "settings.json")),
             ]),
         path.join(homePath, "settings.json"),
       ];

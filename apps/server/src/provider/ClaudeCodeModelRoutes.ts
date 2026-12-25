@@ -9,6 +9,7 @@ import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 
 import { claudeLocalSettingsDirectory } from "./Drivers/ClaudeHome.ts";
+import { claudeSettingSourcesFor } from "./claudeProjectSettings.ts";
 import { type ClaudeModelCatalog, withClaudeCodeModelRoutes } from "./ClaudeModelCatalog.ts";
 import { loadClaudeAgentSdk } from "./providerSdkImports.ts";
 
@@ -48,6 +49,9 @@ export const resolveClaudeModelSettingsKey = Effect.fn("resolveClaudeModelSettin
   // The SDK reads the local file from cwd, Claude Code from the main checkout's root. No key, so
   // no routes, when that root file touches model settings.
   const localDirectory = cwd === null ? null : yield* claudeLocalSettingsDirectory(cwd);
+  // A project file left unread may point an alias at another model, so there is no key either.
+  // Checking cwd is enough: only Windows withholds files, and there `localDirectory` is cwd.
+  if ((yield* claudeSettingSourcesFor(settingSources, cwd)).withheld) return undefined;
   const sdk = yield* Effect.tryPromise({
     try: loadClaudeAgentSdk,
     catch: (cause) => new ClaudeModelSettingsReadError({ cause }),

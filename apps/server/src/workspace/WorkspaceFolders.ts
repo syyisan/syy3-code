@@ -266,7 +266,11 @@ const folderProbes = Effect.fnUntraced(function* (
   // A T3 project can start below a Git root, where its own scan cannot see the .gitmodules file.
   const isDeclaredSubmodule = Effect.fnUntraced(function* (folder: string) {
     for (let parent = path.dirname(folder); ; parent = path.dirname(parent)) {
-      if ((yield* gitEntry(parent)) !== undefined) {
+      // A `.git` this may not follow still owns the folder.
+      const owns =
+        (yield* gitEntry(parent)) !== undefined ||
+        (yield* probe(leadsToShare(path.join(parent, ".git"))));
+      if (owns) {
         const declarations = yield* declared(path.join(parent, ".gitmodules")).pipe(
           Effect.orElseSucceed((): ReadonlyArray<string> => []),
         );

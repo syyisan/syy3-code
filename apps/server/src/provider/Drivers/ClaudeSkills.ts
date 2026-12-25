@@ -14,6 +14,11 @@ import { parse as parseYamlDocument } from "yaml";
 
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 
+import {
+  agentPathLeadsToForeignShare,
+  entryLeadsToForeignShare,
+  settingsPathLeadsToForeignShare,
+} from "../../workspace/foreignShareLinks.ts";
 import { claudeAccountConfigPath, readClaudeOauthAccount } from "../claudeResetCredits.ts";
 import { quoteColonPlainScalars, quoteSpecialValues } from "./skillFrontmatter.ts";
 
@@ -24,6 +29,8 @@ type ClaudeSkillRoot = {
   readonly scope: ClaudeSkillScope;
   readonly prefix?: string;
   readonly synced?: boolean;
+  /** The project this folder comes with. Absent for one the user chose. */
+  readonly project?: string;
 };
 
 const FRONTMATTER_PATTERN = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/;
@@ -172,9 +179,12 @@ const findRepositoryRoot = Effect.fnUntraced(function* (
   const path = yield* Path.Path;
   let current = path.resolve(cwd);
   while (true) {
-    const isRoot = yield* fileSystem
-      .exists(path.join(current, ".git"))
-      .pipe(Effect.orElseSucceed(() => false));
+    // A link onto another share still marks the root, but is not followed.
+    const isRoot =
+      (yield* entryLeadsToForeignShare(current, ".git")) ||
+      (yield* fileSystem
+        .exists(path.join(current, ".git"))
+        .pipe(Effect.orElseSucceed(() => false)));
     if (isRoot) {
       return current;
     }
@@ -186,16 +196,25 @@ const findRepositoryRoot = Effect.fnUntraced(function* (
   }
 });
 
-const findPluginRepositoryRoot = Effect.fnUntraced(function* (cwd: string) {
+/** `userProjects` are folders the user registered: a repository on a share one of them is on may be read. */
+const findPluginRepositoryRoot = Effect.fnUntraced(function* (
+  cwd: string,
+  userProjects: ReadonlyArray<string>,
+) {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const root = yield* findRepositoryRoot(cwd);
-  if (root === undefined) return undefined;
+  if (root === undefined || (yield* entryLeadsToForeignShare(root, ".git"))) return root;
   const gitFile = yield* fileSystem
     .readFileString(path.join(root, ".git"))
     .pipe(Effect.orElseSucceed(() => ""));
   if (!gitFile.trim().startsWith("gitdir:")) return root;
   const gitDirectory = path.resolve(root, gitFile.trim().slice(7).trim());
+  const leadsToShare = (target: string) =>
+    agentPathLeadsToForeignShare({ target, folders: [root, ...userProjects] });
+  for (const name of ["commondir", "gitdir"]) {
+    if (yield* leadsToShare(path.join(gitDirectory, name))) return root;
+  }
   const commonFile = yield* fileSystem
     .readFileString(path.join(gitDirectory, "commondir"))
     .pipe(Effect.orElseSucceed(() => ""));
@@ -204,8 +223,10 @@ const findPluginRepositoryRoot = Effect.fnUntraced(function* (cwd: string) {
     .pipe(Effect.orElseSucceed(() => ""));
   if (!commonFile.trim() || !worktreeFile.trim()) return root;
   const commonDirectory = path.resolve(gitDirectory, commonFile.trim());
+  const backlink = path.resolve(gitDirectory, worktreeFile.trim());
+  if (yield* leadsToShare(backlink)) return root;
   const backlinkPath = yield* fileSystem
-    .realPath(path.resolve(gitDirectory, worktreeFile.trim()))
+    .realPath(backlink)
     .pipe(Effect.orElseSucceed(() => undefined));
   const worktreeGitPath = yield* fileSystem
     .realPath(path.join(root, ".git"))
@@ -324,6 +345,17 @@ const readSkillSettings = Effect.fn("readSkillSettings")(function* (
     Effect.flatMap((settings) => decodeLaunchArgSkillSettings(settings ?? {})),
     Effect.orElseSucceed(() => undefined),
   );
+  const userSettingsPath = path.join(configDirPath, "settings.json");
+  // The user's own settings and the managed ones may be on any share.
+  const projectSettingsLeadToShare = Effect.fnUntraced(function* (settingsPath: string) {
+    if (settingsPath === userSettingsPath || managedPaths.has(settingsPath)) return false;
+    const claudeDirectory = path.dirname(settingsPath);
+    return yield* settingsPathLeadsToForeignShare(
+      path.dirname(claudeDirectory),
+      path.basename(claudeDirectory),
+      path.basename(settingsPath),
+    );
+  });
   const settingsPaths = claudeSettingsPaths(
     path,
     configDirPath,
@@ -338,6 +370,8 @@ const readSkillSettings = Effect.fn("readSkillSettings")(function* (
     "--settings",
     ...managedPaths,
   ]) {
+    if (settingsPath !== "--settings" && (yield* projectSettingsLeadToShare(settingsPath)))
+      continue;
     const parsed =
       settingsPath === "--settings" ? launchArgSettings : yield* readSettingsFile(settingsPath);
     if (parsed !== undefined && managedPaths.has(settingsPath) && blocksSkillsDirPlugins(parsed)) {
@@ -689,8 +723,16 @@ const discoverPluginSkillRoots = Effect.fn("discoverPluginSkillRoots")(function*
       : yield* fileSystem.realPath(cwd).pipe(Effect.orElseSucceed(() => path.resolve(cwd)));
   // Install records repeat project paths, often hundreds of times per discovery.
   const projectRepositoryRoots = new Map<string, string | undefined>();
+  const userProjects = [
+    ...new Set(
+      Object.values(installed?.plugins ?? {})
+        .flat()
+        .flatMap((entry) => Option.toArray(decodeInstalledPlugin(entry)))
+        .flatMap(({ projectPath }) => (projectPath === undefined ? [] : [projectPath])),
+    ),
+  ];
   const repositoryRoot =
-    workspace === undefined ? undefined : yield* findPluginRepositoryRoot(workspace);
+    workspace === undefined ? undefined : yield* findPluginRepositoryRoot(workspace, userProjects);
   const knownMarketplaces = yield* fileSystem
     .readFileString(path.join(pluginsPath, "known_marketplaces.json"))
     .pipe(
@@ -774,7 +816,10 @@ const discoverPluginSkillRoots = Effect.fn("discoverPluginSkillRoots")(function*
           if (projectPath === workspace) return true;
           if (repositoryRoot === undefined) return false;
           if (!projectRepositoryRoots.has(projectPath)) {
-            projectRepositoryRoots.set(projectPath, yield* findPluginRepositoryRoot(projectPath));
+            projectRepositoryRoots.set(
+              projectPath,
+              yield* findPluginRepositoryRoot(projectPath, userProjects),
+            );
           }
           return projectRepositoryRoots.get(projectPath) === repositoryRoot;
         }),
@@ -1083,7 +1128,8 @@ export const discoverClaudeSkills = Effect.fn("discoverClaudeSkills")(function* 
     syncedSkillsHidden,
     skillsDirPluginsBlocked,
   } = yield* readSkillSettings(configDirPath, cwd, env, config.launchArgs ?? "");
-  const managedDirectory = claudeManagedDirectory(path, yield* HostProcess.Platform, env);
+  const platform = yield* HostProcess.Platform;
+  const managedDirectory = claudeManagedDirectory(path, platform, env);
   // Claude applies its settings `env` over the inherited environment.
   const settingsEnv = yield* readClaudeSettingsEnv(config, cwd, env);
   const effectiveEnv: NodeJS.ProcessEnv = {
@@ -1124,7 +1170,15 @@ export const discoverClaudeSkills = Effect.fn("discoverClaudeSkills")(function* 
       ? [{ directory: path.join(managedDirectory, ".claude", "skills"), scope: "user" as const }]
       : []),
     { directory: path.join(configDirPath, "skills"), scope: "user" },
-    ...(cwd ? [{ directory: path.join(cwd, ".claude", "skills"), scope: "project" as const }] : []),
+    ...(cwd
+      ? [
+          {
+            directory: path.join(cwd, ".claude", "skills"),
+            scope: "project" as const,
+            project: cwd,
+          },
+        ]
+      : []),
     ...claudeLaunchArgDirectories(config.launchArgs)
       .filter((directory) => directory && (cwd || path.isAbsolute(directory)))
       .map((directory) => ({
@@ -1148,6 +1202,11 @@ export const discoverClaudeSkills = Effect.fn("discoverClaudeSkills")(function* 
 
   const skillsByName = new Map<string, ServerProviderSkill>();
   for (const root of roots) {
+    const leadsToShare = (...below: ReadonlyArray<string>) =>
+      root.project === undefined || platform !== "win32"
+        ? Effect.succeed(false)
+        : settingsPathLeadsToForeignShare(root.project, ".claude", "skills", ...below);
+    if (yield* leadsToShare()) continue;
     const singleSkill =
       root.prefix !== undefined &&
       (yield* fileSystem
@@ -1164,6 +1223,7 @@ export const discoverClaudeSkills = Effect.fn("discoverClaudeSkills")(function* 
       const skillPath = singleSkill
         ? path.join(root.directory, "SKILL.md")
         : path.join(root.directory, entry, "SKILL.md");
+      if (yield* leadsToShare(entry, "SKILL.md")) continue;
       const contents = yield* fileSystem
         .readFileString(skillPath)
         .pipe(Effect.orElseSucceed(() => undefined));

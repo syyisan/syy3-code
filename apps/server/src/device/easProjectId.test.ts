@@ -1,5 +1,6 @@
 import { expect, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
@@ -354,4 +355,52 @@ it.effect("does not guess between apps that name different Expo projects", () =>
       Option.none(),
     );
   }).pipe(Effect.scoped, Effect.provide(layer)),
+);
+
+const LINKED_CONFIGS = [
+  { link: "app.config.ts", target: "app.config.ts" },
+  { link: "app.json", target: "app.json" },
+  { link: "apps", target: "apps" },
+  { link: "packages/linked", target: "apps/one" },
+];
+
+it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+  "does not follow a link onto another share, which leaves the project unknown",
+  () =>
+    Effect.forEach(LINKED_CONFIGS, (row) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const json = JSON.stringify({ expo: { extra: { eas: { projectId: ID_A } } } });
+        const share = yield* workspace({
+          "app.config.ts": `export default { extra: { eas: { projectId: "${ID_A}" } } };`,
+          "app.json": json,
+          "apps/one/app.json": json,
+        });
+        const root = yield* workspace({ "packages/own/app.json": json });
+        const link = path.join(root, row.link);
+        yield* fs.symlink(`/${share}/${row.target}`, link);
+        const opened: Array<string> = [];
+        const note = (target: string) => {
+          if (target === link || target.startsWith(`${link}/`)) opened.push(target);
+        };
+        const recording = FileSystem.FileSystem.of({
+          ...fs,
+          exists: (target) => Effect.suspend(() => (note(target), fs.exists(target))),
+          stat: (target) => Effect.suspend(() => (note(target), fs.stat(target))),
+          readFileString: (target, encoding) =>
+            Effect.suspend(() => (note(target), fs.readFileString(target, encoding))),
+          readDirectoryEntries: (target) =>
+            Effect.suspend(() => (note(target), fs.readDirectoryEntries(target))),
+        });
+        const found = (platform: NodeJS.Platform) =>
+          findEasProjectId(root).pipe(
+            Effect.provideService(FileSystem.FileSystem, recording),
+            Effect.provideService(HostProcess.Platform, platform),
+          );
+        expect(yield* found("win32")).toEqual(Option.none());
+        expect(opened).toEqual([]);
+        expect(yield* found("linux")).toEqual(Option.some(ID_A));
+      }),
+    ).pipe(Effect.scoped, Effect.provide(layer)),
 );

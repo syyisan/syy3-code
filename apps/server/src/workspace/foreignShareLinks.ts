@@ -6,6 +6,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import { isNetworkPath } from "@t3tools/shared/path";
 import * as Effect from "effect/Effect";
 import * as Path from "effect/Path";
+import * as Schema from "effect/Schema";
 
 import { canonicalPath } from "./canonicalPath.ts";
 
@@ -115,23 +116,26 @@ export async function findForeignShareLink(
   return step.value;
 }
 
-/** `findForeignShareLink` for Effect callers. A link that cannot be read counts as one. */
-export const leadsToForeignShare = Effect.fnUntraced(function* (input: {
-  readonly from: string;
-  readonly target: string;
-  readonly trustedRoots: ReadonlyArray<string>;
-  readonly linkedRoot?: { readonly written: string; readonly real: string };
-  readonly cache?: LinkCache | undefined;
-}) {
+/** An entry on the way to a path could not be read, so where the path leads is unknown. */
+export class UnreadableLinkError extends Schema.TaggedError<UnreadableLinkError>()(
+  "UnreadableLinkError",
+  { cause: Schema.Defect() },
+) {}
+
+type LinkWalkInput = Omit<ShareWalk, "path"> & { readonly cache?: LinkCache | undefined };
+
+const readsOntoForeignShare = Effect.fnUntraced(function* (input: LinkWalkInput) {
   const path = yield* Path.Path;
   const platform = yield* HostProcess.Platform;
-  return yield* Effect.promise(() =>
-    findForeignShareLink({ ...input, path, platform }).then(
-      (link) => link !== null,
-      () => true,
-    ),
-  );
+  return yield* Effect.tryPromise({
+    try: async () => (await findForeignShareLink({ ...input, path, platform })) !== null,
+    catch: (cause) => new UnreadableLinkError({ cause }),
+  });
 });
+
+/** `findForeignShareLink` for Effect callers. A link that cannot be read counts as one. */
+export const leadsToForeignShare = (input: LinkWalkInput) =>
+  readsOntoForeignShare(input).pipe(Effect.orElseSucceed(() => true));
 
 /** Absolute host paths can have links anywhere below the drive root. */
 export const absolutePathLeadsToForeignShare = Effect.fnUntraced(function* (
@@ -259,35 +263,42 @@ const noShareCheck: ProjectShareCheck = () => Effect.succeed(false);
  * Links are followed from where the project really is, as Windows does; it is resolved once per
  * check. `namedShares: "refuse"` also refuses paths naming another share, for ones a file wrote.
  */
-export const makeProjectShareCheck = Effect.fnUntraced(function* (
+export const makeProjectLinkCheck = Effect.fnUntraced(function* (
   projectRoot: string,
   options?: { readonly namedShares: "refuse" },
 ) {
   if ((yield* HostProcess.Platform) !== "win32") return noShareCheck;
   const path = yield* Path.Path;
   const folder = yield* resolveTrustedFolder(projectRoot);
-  const check = Effect.fnUntraced(
-    function* (file: string) {
-      const walk = walkFromFolder(path, folder, file, options?.namedShares ?? "trust");
-      return walk === true || (yield* leadsToForeignShare(walk));
-    },
-    Effect.provideService(Path.Path, path),
-  );
   let warned = false;
   // One line per check, since a lookup asks about dozens of files. Names only, not whole paths.
-  return (file: string) =>
-    check(file).pipe(
-      Effect.tap((leads) => {
-        if (!leads || warned) return Effect.void;
-        warned = true;
-        return Effect.logWarning(
-          folder.real === null
-            ? "Skipped a project's files: its folder could not be resolved"
-            : "Skipped a project's file: it may lead onto another share",
-          { project: path.basename(folder.written), file: path.basename(file) },
-        );
-      }),
+  const warn = (file: string) =>
+    Effect.suspend(() => {
+      if (warned) return Effect.void;
+      warned = true;
+      return Effect.logWarning(
+        folder.real === null
+          ? "Skipped a project's files: its folder could not be resolved"
+          : "Skipped a project's file: it may lead onto another share",
+        { project: path.basename(folder.written), file: path.basename(file) },
+      );
+    });
+  return (file: string): Effect.Effect<boolean, UnreadableLinkError> => {
+    const walk = walkFromFolder(path, folder, file, options?.namedShares ?? "trust");
+    return (walk === true ? Effect.succeed(true) : readsOntoForeignShare(walk)).pipe(
+      Effect.provideService(Path.Path, path),
+      Effect.tap((leads) => (leads ? warn(file) : Effect.void)),
+      Effect.tapError(() => warn(file)),
     );
+  };
+});
+
+/** `makeProjectLinkCheck` for callers to whom a path that cannot be checked is one to skip. */
+export const makeProjectShareCheck = Effect.fnUntraced(function* (
+  ...args: Parameters<typeof makeProjectLinkCheck>
+) {
+  const check = yield* makeProjectLinkCheck(...args);
+  return (file: string) => check(file).pipe(Effect.orElseSucceed(() => true));
 });
 
 /** `makeProjectShareCheck` for a single file. */
@@ -314,6 +325,25 @@ export const entryLeadsToForeignShare = Effect.fnUntraced(function* (folder: str
     ),
   );
   return isLink && (yield* projectFileLeadsToForeignShare({ workspaceRoot: folder, target }));
+});
+
+/**
+ * Whether a step of `segments`, from `folder` down, is a link onto a share `folder` is not on. For
+ * settings a folder brings along. Links in the home folder are the user's own, so they are trusted.
+ */
+export const settingsPathLeadsToForeignShare = Effect.fnUntraced(function* (
+  folder: string,
+  ...segments: ReadonlyArray<string>
+) {
+  if ((yield* HostProcess.Platform) !== "win32") return false;
+  const path = yield* Path.Path;
+  if (path.relative(yield* HostProcess.HomeDirectory, folder) === "") return false;
+  let current = folder;
+  for (const segment of segments) {
+    if (yield* entryLeadsToForeignShare(current, segment)) return true;
+    current = path.join(current, segment);
+  }
+  return false;
 });
 
 /**
