@@ -26,9 +26,9 @@ client ID cannot connect.
 
 ## Get the MCP URL
 
-In **Settings → Environments**, open a saved environment's menu and choose
-**Copy MCP URL**. The URL is the environment's address followed by `/mcp`, for
-example:
+In **Settings → Environments**, use **Copy MCP URL** in the current
+environment's details or in a saved environment's menu. The URL is the
+environment's address followed by `/mcp`, for example:
 
 ```text
 https://<environment-address>/mcp

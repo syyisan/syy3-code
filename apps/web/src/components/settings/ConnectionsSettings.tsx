@@ -153,6 +153,7 @@ import {
   CloudLinkRow,
   TransportSecurityRows,
   CloudRemoteEnvironmentRows,
+  LocalEnvironmentMcpUrlRow,
   SavedBackendListRow,
 } from "./SavedEnvironmentRows";
 import { AddEnvironmentDialog } from "./AddEnvironmentDialog";
@@ -1441,6 +1442,9 @@ function ConnectionsSettingsContent({
                   ) : undefined
                 }
               />
+            ) : null}
+            {isPrimaryAccess && accessEnvironment ? (
+              <LocalEnvironmentMcpUrlRow entry={accessEnvironment.entry} />
             ) : null}
             {canManageLocalBackend && desktopBridge ? (
               <>

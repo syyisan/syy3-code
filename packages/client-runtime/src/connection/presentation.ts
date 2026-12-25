@@ -255,8 +255,11 @@ export function environmentMcpUrl(input: {
   readonly entry: ConnectionCatalogEntry;
   readonly relayHttpBaseUrl?: string | undefined;
   readonly connectedTarget?: ConnectionTarget | null | undefined;
+  readonly requireAgentSignIn?: boolean;
 }): string | null {
-  const relayMcpUrl = input.relayHttpBaseUrl ? mcpUrlFromBase(input.relayHttpBaseUrl) : null;
+  const relayMcpUrl = input.relayHttpBaseUrl
+    ? mcpUrlFromBase(input.relayHttpBaseUrl, input.requireAgentSignIn)
+    : null;
   if (relayMcpUrl !== null) return relayMcpUrl;
   const connectedRouteId = input.connectedTarget ? connectionRouteId(input.connectedTarget) : null;
   const routes = connectionRoutes(input.entry);
@@ -265,19 +268,22 @@ export function environmentMcpUrl(input: {
   );
   for (const route of connectedRoute ? [connectedRoute, ...routes] : routes) {
     const httpBaseUrl = routeHttpBaseUrl(route);
-    const mcpUrl = httpBaseUrl === null ? null : mcpUrlFromBase(httpBaseUrl);
+    const mcpUrl =
+      httpBaseUrl === null ? null : mcpUrlFromBase(httpBaseUrl, input.requireAgentSignIn);
     if (mcpUrl !== null) return mcpUrl;
   }
   return null;
 }
 
-function mcpUrlFromBase(httpBaseUrl: string): string | null {
+function mcpUrlFromBase(httpBaseUrl: string, requireAgentSignIn = false): string | null {
   let url: URL;
   try {
     url = new URL(httpBaseUrl);
   } catch {
     return null;
   }
+  if (requireAgentSignIn && url.protocol !== "https:" && !isLocalLoopbackHost(url.hostname))
+    return null;
   url.pathname = "/mcp";
   url.search = "";
   url.hash = "";
