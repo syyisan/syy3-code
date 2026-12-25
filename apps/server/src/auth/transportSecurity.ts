@@ -16,25 +16,36 @@ export type RequestTransportKind = "loopback" | "tailscale" | "tunnel" | "lan-or
 
 const TUNNEL_HEADERS = ["cf-connecting-ip", "cf-ray"] as const;
 
-const firstForwardedFor = (
+/** Drops the port and brackets a proxy may add, and the IPv4-mapped prefix. */
+const bareAddress = (value: string): string =>
+  value
+    .trim()
+    .replace(/^"(.*)"$/, "$1")
+    .replace(/^\[([^\]]*)\](?::\d+)?$/, "$1")
+    .replace(/^([\d.]+):\d+$/, "$1")
+    .replace(/^::ffff:/i, "");
+
+/**
+ * Every client address the proxies in front of this server reported. A `Forwarded` element that
+ * names no client counts as an unknown address, so it never passes for this machine.
+ */
+const forwardedAddresses = (
   headers: HttpServerRequest.HttpServerRequest["headers"],
-): string | undefined => {
-  const forwarded = headers["x-forwarded-for"];
-  if (typeof forwarded !== "string") return undefined;
-  return forwarded
-    .split(",")[0]
-    ?.trim()
-    .replace(/^\[|\]$/g, "");
-};
+): ReadonlyArray<string> => [
+  ...(headers["x-forwarded-for"]?.split(",") ?? []).map(bareAddress),
+  ...(headers["forwarded"]?.split(",") ?? []).map((element) =>
+    bareAddress(/(?:^|;)\s*for=([^;]*)/i.exec(element)?.[1] ?? ""),
+  ),
+];
 
 const isTailscaleAddress = (address: string): boolean =>
   isSharedAddressSpaceHost(address) || isTailnetHost(address);
 
 /**
  * Classifies the request by transport origin. A loopback peer with forwarding
- * headers is a local proxy (Tailscale Serve, cloudflared): the client it
- * forwards for decides the kind, so a tunnel through a local process is still
- * a tunnel.
+ * headers is a local proxy (Tailscale Serve, cloudflared): the clients it
+ * forwards for decide the kind, so a tunnel through a local process is still
+ * a tunnel. A sender can add entries of its own, so every one of them counts.
  */
 export const classifyRequestTransport = (
   request: Pick<HttpServerRequest.HttpServerRequest, "remoteAddress" | "headers">,
@@ -45,13 +56,12 @@ export const classifyRequestTransport = (
   }
   const peer = Option.getOrUndefined(request.remoteAddress);
   if (peer === undefined) return "lan-or-proxy";
-  const normalizedPeer = peer.replace(/^::ffff:/i, "");
+  const normalizedPeer = bareAddress(peer);
   if (isTailscaleAddress(normalizedPeer)) return "tailscale";
   if (isLocalLoopbackHost(normalizedPeer)) {
-    const forwarded = firstForwardedFor(headers);
-    if (forwarded === undefined) return "loopback";
-    if (isTailscaleAddress(forwarded)) return "tailscale";
-    if (isLocalLoopbackHost(forwarded)) return "loopback";
+    const remote = forwardedAddresses(headers).filter((address) => !isLocalLoopbackHost(address));
+    if (remote.length === 0) return "loopback";
+    if (remote.every(isTailscaleAddress)) return "tailscale";
     return "lan-or-proxy";
   }
   return "lan-or-proxy";

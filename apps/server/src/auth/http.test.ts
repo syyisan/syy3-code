@@ -337,6 +337,13 @@ it.effect.each([
   { mode: "require", from: "100.72.10.4", headers: {}, refused: true },
   { mode: "require", from: "192.168.1.20", headers: {}, refused: true },
   { mode: "require", from: "127.0.0.1", headers: { "cf-ray": "8f1b" }, refused: true },
+  {
+    mode: "require",
+    from: "127.0.0.1",
+    headers: { "x-forwarded-for": "127.0.0.1, 203.0.113.9" },
+    refused: true,
+  },
+  { mode: "require", from: "127.0.0.1", headers: { forwarded: "for=203.0.113.9" }, refused: true },
   { mode: "prefer", from: "192.168.1.20", headers: {}, refused: false },
   { mode: "off", from: "192.168.1.20", headers: {}, refused: false },
 ] as const)("conversation routes with E2EE $mode from $from $headers: refused $refused", (input) =>
