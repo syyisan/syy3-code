@@ -191,6 +191,34 @@ describe("welcomeSetupFor", () => {
     expect(welcomeSetupFor({ ...provider, setup: canSetUp })).toBe(null);
   });
 
+  it("sends a CLI that lost its files to Settings, which can put them back", () => {
+    const { compatibilityAdvisory: _advisory, ...healthy } = provider;
+    const broken: ServerProvider = {
+      ...healthy,
+      installed: false,
+      version: null,
+      status: "error",
+      auth: { status: "unknown" },
+      message: "Could not start Codex CLI (`codex`). Check Settings.",
+      setup: { canInstall: true, canAuthenticate: true },
+      versionAdvisory: {
+        status: "unknown",
+        currentVersion: null,
+        latestVersion: null,
+        updateCommand: "npm install -g @openai/codex@latest",
+        canUpdate: true,
+        needsReinstall: true,
+        checkedAt: provider.checkedAt,
+        message: null,
+      },
+    };
+    expect(shouldShowProviderStatusBanner(broken, false)).toBe(true);
+    expect(welcomeSetupFor(broken)).toBe(null);
+    expect(getProviderStatusMessage(broken)).toBe(
+      "Codex does not start. An update that was cut off can cause this.",
+    );
+  });
+
   it("does not offer setup before the provider's first check has finished", () => {
     const notCheckedYet = {
       installed: false,

@@ -741,6 +741,47 @@ describe("resolveComposerProviderSelection", () => {
     },
   );
 
+  it("names a broken CLI that a thread with no chosen provider passes over", () => {
+    const broken = entry("codex", "codex", {
+      installed: false,
+      status: "error",
+      auth: { status: "unknown" },
+      versionAdvisory: {
+        status: "unknown",
+        currentVersion: null,
+        latestVersion: null,
+        updateCommand: "npm install -g @openai/codex@latest",
+        canUpdate: true,
+        needsReinstall: true,
+        checkedAt: now,
+        message: null,
+      },
+    });
+    const claude = entry("claudeAgent");
+    const select = (
+      entries: ReadonlyArray<ReturnType<typeof entry>>,
+      chosen: ProviderInstanceId | null = null,
+    ) =>
+      resolveComposerProviderSelection({
+        entries,
+        candidateInstanceIds: [chosen],
+        lockedProvider: null,
+        lockedInstanceId: null,
+      });
+
+    const automatic = select([broken, claude]);
+    expect(automatic.selectedProviderEntry).toBe(claude);
+    expect(automatic.passedOverBrokenEntry).toBe(broken);
+    expect(select([broken]).passedOverBrokenEntry).toBe(broken);
+
+    // Someone who chose Claude, or would have got it anyway, is not told about Codex.
+    expect(select([broken, claude], claude.instanceId).passedOverBrokenEntry).toBeUndefined();
+    expect(select([claude, broken]).passedOverBrokenEntry).toBeUndefined();
+    // Neither is anyone about a CLI that was never installed.
+    const missing = entry("codex", "codex", { installed: false, status: "error" });
+    expect(select([missing, claude]).passedOverBrokenEntry).toBeUndefined();
+  });
+
   it("keeps a signed-out selection instead of silently switching providers", () => {
     const signedOutEntry = entry("antigravity", "google_work", {
       status: "error",
