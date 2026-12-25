@@ -41,7 +41,6 @@ import {
   mergeIssueListPage,
   type IssueListTarget,
 } from "./issues.ts";
-import { EnvironmentRegistry } from "../connection/registry.ts";
 import { EnvironmentQueryStore } from "./queryPersistence.ts";
 
 function entry(overrides: Partial<IssueListEntry> & { key: string }): IssueListEntry {
