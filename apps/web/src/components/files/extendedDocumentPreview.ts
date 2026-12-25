@@ -299,6 +299,14 @@ type OdfContext = {
   readonly listEnds: Map<string, number>;
   /** The notes of the page, which follow its text. */
   readonly notes: string[];
+  /** The slide being read; undefined for a text document. */
+  readonly slide: OdfSlide | undefined;
+};
+type OdfSlide = {
+  readonly number: number;
+  readonly name: string;
+  /** The last numbered list of the open shape or cell, which the next one of its kind continues. */
+  run: { readonly kind: string; readonly last: number } | undefined;
 };
 const NO_LIST = { style: "", level: 0 };
 const isOdfParagraph = (node: XmlNode) => node.name === "text:p" || node.name === "text:h";
@@ -350,8 +358,25 @@ function odfMarked(html: string, { format, heading }: OdfContext): string {
     return format.bold === false ? `<span data-odf-normal-weight>${marked}</span>` : marked;
   return format.bold ? `<strong>${marked}</strong>` : marked;
 }
+// Impress saves slide fields as placeholders and shows an unnamed slide's "pageN" as "Slide N".
+function odfSlideField(node: XmlNode, slide: OdfSlide | undefined): string | undefined {
+  if (!slide) return undefined;
+  if (node.name === "text:page-number" && text(node) === "<number>") return String(slide.number);
+  if (
+    (node.name === "loext:page-name" || node.name === "text:page-name") &&
+    text(node) === "<slide-name>"
+  )
+    return slide.name && slide.name !== `page${slide.number}`
+      ? slide.name
+      : // oxlint-disable-next-line t3code/no-untranslated-copy -- text of the slide itself, as Impress writes it
+        `Slide ${slide.number}`;
+  return undefined;
+}
 async function odfHtml(node: XmlNode, archive: JSZip, context: OdfContext): Promise<string> {
   const { imageAlt, inRepeatedRow } = context;
+  const slideField = odfSlideField(node, context.slide);
+  if (slideField !== undefined)
+    return context.format.hidden ? "" : boundedMarkup(odfMarked(escape(slideField), context));
   if (
     context.format.hidden &&
     ["#text", "text:s", "text:tab", "text:line-break", "text:note", "draw:image"].includes(
@@ -426,6 +451,8 @@ async function odfHtml(node: XmlNode, archive: JSZip, context: OdfContext): Prom
       "table:covered-table-cell",
     ].includes(node.name) ||
     (node.name === "text:section" && node.attrs["text:display"]?.trim() === "none") ||
+    // LibreOffice marks objects hidden on screen "none", or "printer" when they still print.
+    ["none", "printer"].includes(node.attrs["drawooo:display"]?.trim() ?? "") ||
     odfHiddenLayers.has(node.attrs["draw:layer"] ?? "")
   )
     return "";
@@ -447,6 +474,8 @@ async function odfHtml(node: XmlNode, archive: JSZip, context: OdfContext): Prom
     imageAlt: childImageAlt,
     inRepeatedRow: repeatedRow,
   };
+  if (context.slide && (node.name.startsWith("draw:") || node.name === "table:table-cell"))
+    context.slide.run = undefined;
   for (const child of node.children) children += await odfHtml(child, archive, childContext);
   const { hidden } = childContext.format;
   if (paragraph && hidden && !children) return "";
@@ -480,7 +509,10 @@ async function odfHtml(node: XmlNode, archive: JSZip, context: OdfContext): Prom
     const start = continueOdfList(node, numbered, childContext);
     if (start !== undefined) attributes += ` start="${start}"`;
     if (/^[aAiI]$/.test(numbered.format)) attributes += ` type="${numbered.format}"`;
-  } else if (node.name === "text:list" && number) attributes += " data-odf-unmarked";
+  } else if (node.name === "text:list") {
+    if (number) attributes += " data-odf-unmarked";
+    if (context.slide && childContext.list.level === 1) context.slide.run = undefined;
+  }
   const itemNumber = tag === "li" && context.list.number?.format ? context.list.number : undefined;
   if (itemNumber) {
     const { format, prefix, suffix } = itemNumber;
@@ -518,17 +550,25 @@ async function odfHtml(node: XmlNode, archive: JSZip, context: OdfContext): Prom
   return markup.repeat(count);
 }
 // Records where a numbered list ends, and returns its first number unless that is 1. A list split by a
-// paragraph continues the one it names, or the last one in its style and level.
+// paragraph continues the one it names, or the last one in its style and level. Impress also counts the
+// numbered lists of a shape or table cell as one run, over plain paragraphs, until a bullet list or
+// another number format or start breaks it.
 function continueOdfList(
   node: XmlNode,
   number: OdfListNumber,
-  { list, listEnds }: OdfContext,
+  { list, listEnds, slide }: OdfContext,
 ): number | undefined {
   const styleKey = `${list.style}\n${list.level}`;
+  const continueNumbering = node.attrs["text:continue-numbering"];
   const continueKey =
-    node.attrs["text:continue-list"] ??
-    (node.attrs["text:continue-numbering"] === "true" ? styleKey : undefined);
-  const continued = continueKey === undefined ? undefined : listEnds.get(continueKey);
+    node.attrs["text:continue-list"] ?? (continueNumbering === "true" ? styleKey : undefined);
+  const kind = [number.format, number.prefix, number.suffix, number.start ?? 1].join("\n");
+  const continued =
+    continueKey !== undefined
+      ? listEnds.get(continueKey)
+      : list.level === 1 && continueNumbering === undefined && slide?.run?.kind === kind
+        ? slide.run.last
+        : undefined;
   let start = continued === undefined ? number.start : continued + 1;
   let seen = continued !== undefined;
   let last = (start ?? 1) - 1;
@@ -539,6 +579,7 @@ function continueOdfList(
     seen = true;
   }
   listEnds.set(styleKey, last);
+  if (slide && list.level === 1) slide.run = { kind, last };
   if (node.attrs["xml:id"]) listEnds.set(node.attrs["xml:id"], last);
   return start;
 }
@@ -671,9 +712,12 @@ export async function openDocument(
   const rendered = [];
   for (const page of pages) {
     const notes: string[] = [];
-    const html = await odfHtml(page, archive, { ...context, listEnds: new Map(), notes });
+    const name = page.attrs["draw:name"]?.trim() ?? "";
+    const slide =
+      kind === "odp" ? { number: rendered.length + 1, name, run: undefined } : undefined;
+    const html = await odfHtml(page, archive, { ...context, listEnds: new Map(), notes, slide });
     rendered.push({
-      title: page.attrs["draw:name"] || undefined,
+      title: name ? page.attrs["draw:name"] : undefined,
       html: notes.length ? `${html}${boundedMarkup("<hr>")}${notes.join("")}` : html,
     });
   }
