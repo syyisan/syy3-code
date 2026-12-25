@@ -300,7 +300,11 @@ import {
   submitComposerDraft,
 } from "./composerSubmission";
 import { ComposerPromptLengthValidation } from "./ComposerPromptLengthValidation";
-import { notifyIfDraftWorkPending, pendingDraftWork } from "./pendingDraftWork";
+import {
+  notifyIfDraftWorkPending,
+  notifyVoiceInputHoldsSend,
+  pendingDraftWork,
+} from "./pendingDraftWork";
 import { wslImagePasteReader } from "./composerFocusRedirect";
 import { importComposerThreadAttachment } from "./composerThreadImport";
 import { observeResize } from "~/lib/observeResize";
@@ -2894,10 +2898,13 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     if (
       (activePendingProgress?.isLastQuestion && otherQuestionVoiceActive) ||
       // Sending clears the prompt, and with it the citation whose comment is still being dictated.
-      (!activePendingProgress && hasActiveCitationVoiceInput(composerDraftTargetKey)) ||
-      submissionBlocked ||
-      !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)
+      (!activePendingProgress && hasActiveCitationVoiceInput(composerDraftTargetKey))
     ) {
+      event?.preventDefault();
+      notifyVoiceInputHoldsSend(m);
+      return false;
+    }
+    if (submissionBlocked || !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)) {
       event?.preventDefault();
       return false;
     }

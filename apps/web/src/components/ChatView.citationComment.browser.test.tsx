@@ -16,7 +16,7 @@ import { AppRoot } from "~/AppRoot";
 import "~/components/ChatView";
 import { composerTargetKey, useComposerDraftStore } from "~/composerDraftStore";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
-import { usePendingUserInputAnswers } from "~/questionAttachments";
+import { questionAttachmentDraftId, usePendingUserInputAnswers } from "~/questionAttachments";
 import { getRouter } from "~/router";
 import {
   dispatchedCommands,
@@ -80,6 +80,19 @@ async function openThread(thread: FakeThread) {
   return Object.assign(app, { router });
 }
 
+function threadWithOpenQuestion(name: string): FakeThread {
+  const thread = threadWithQuestion(name, "Which one?");
+  const items = thread.items.map((item) =>
+    item.type === "user_input_request"
+      ? {
+          ...item,
+          questions: item.questions.map((entry) => ({ ...entry, allowCustomAnswer: true })),
+        }
+      : item,
+  );
+  return { ...thread, items };
+}
+
 async function typeCitationComment(text: string) {
   await userEvent.click(page.getByRole("button", { name: "Add comment to citation" }));
   await expect.element(page.getByLabelText("Comment on selected text")).toHaveFocus();
@@ -103,16 +116,7 @@ it("keeps an unsaved citation comment when something else edits the same draft",
 });
 
 it("keeps an unsaved comment in a question's answer, not in another thread's draft", async () => {
-  const asked = threadWithQuestion("thread-comment-question", "Which one?");
-  const items = asked.items.map((item) =>
-    item.type === "user_input_request"
-      ? {
-          ...item,
-          questions: item.questions.map((entry) => ({ ...entry, allowCustomAnswer: true })),
-        }
-      : item,
-  );
-  const thread = { ...asked, items };
+  const thread = threadWithOpenQuestion("thread-comment-question");
   const other = threadWithHistory("thread-comment-other", 1);
   using _environment = installFakeEnvironment([thread, other]);
   const answerKey = userInputDraftKey(
@@ -148,8 +152,35 @@ it("does not send the prompt while a comment on one of its citations is being di
   await userEvent.keyboard("{Enter}");
   expect(promptOf(thread)).toBe(prompt);
   expect(sent()).toEqual([]);
+  await expect.element(page.getByText("Finish voice input")).toBeVisible();
 
   voice.activeOwner = JSON.stringify(["citation", "another-draft", "href", 0]);
   await userEvent.keyboard("{Enter}");
   await vi.waitFor(() => expect(sent()).toHaveLength(1));
+});
+
+it("says why an answer is not sent while a comment on one of its citations is being dictated", async () => {
+  const thread = threadWithOpenQuestion("thread-comment-answer-dictating");
+  using _environment = installFakeEnvironment([thread], { acceptCommands: true });
+  const requestId = RuntimeRequestId.make(`${thread.id}-request`);
+  usePendingUserInputAnswers.setState({
+    [userInputDraftKey(ENVIRONMENT_ID, thread.id, requestId)]: {
+      choice: { customAnswer: commented(thread, "") },
+    },
+  });
+  await using _app = await openThread(thread);
+  await expect.element(page.getByRole("button", { name: "Add comment to citation" })).toBeVisible();
+  const before = dispatchedCommands().length;
+
+  voice.activeOwner = JSON.stringify([
+    "citation",
+    questionAttachmentDraftId(ENVIRONMENT_ID, thread.id, requestId, "choice"),
+    "href",
+    0,
+  ]);
+  await userEvent.click(page.getByTestId("composer-editor"));
+  await userEvent.keyboard("{Enter}");
+
+  await expect.element(page.getByText("Finish voice input")).toBeVisible();
+  expect(dispatchedCommands()).toHaveLength(before);
 });
