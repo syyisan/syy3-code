@@ -1,4 +1,5 @@
 import { Connection } from "@t3tools/client-runtime/connection";
+import type { ServerConfigSubscriptionOptions } from "@t3tools/client-runtime/state/server";
 import { ShellSnapshotLoader } from "@t3tools/client-runtime/state/shell";
 import {
   BoundedThreadSnapshotLoader,
@@ -14,6 +15,19 @@ import { isGuestPage } from "../guestPage";
 import * as Runtime from "../lib/runtime";
 import * as BackgroundActivityReporter from "../lib/backgroundActivityReporter";
 import * as ConnectionPlatform from "./platform";
+
+/**
+ * The session and the config state share one subscription only while these match.
+ * `providerStatusDeltas` stays off: those events carry no inference server status.
+ */
+export const WEB_SERVER_CONFIG_SUBSCRIPTION_OPTIONS = {
+  environmentThemes: true,
+  usageLimitSources: true,
+  hostPressure: true,
+  usageLimitsCommand: true,
+  providerCatalogsOnDemand: true,
+  providerCatalogDigests: true,
+} satisfies ServerConfigSubscriptionOptions;
 
 const layerProvidedConnectionPlatform = ConnectionPlatform.layer.pipe(Layer.provide(Runtime.layer));
 
@@ -33,14 +47,7 @@ type ConnectionLayerSource =
   | typeof BackgroundActivityReporter.layer;
 
 const layerProvidedClientConnection = layerSnapshotLoader.pipe(
-  Layer.provideMerge(
-    Connection.layerWithOptions({
-      environmentThemes: true,
-      usageLimitSources: true,
-      hostPressure: true,
-      usageLimitsCommand: true,
-    }),
-  ),
+  Layer.provideMerge(Connection.layerWithOptions(WEB_SERVER_CONFIG_SUBSCRIPTION_OPTIONS)),
   Layer.provideMerge(
     Layer.mergeAll(
       Runtime.layer,
