@@ -12,6 +12,7 @@ import {
   FileIcon,
   FolderIcon,
   ImageIcon,
+  KeyRoundIcon,
   PaperclipIcon,
   PlayIcon,
   XIcon,
@@ -832,15 +833,18 @@ export function ComposerAttachInput({
 export function ComposerAttachButton({
   onOpenPicker,
   onPickFolder,
+  onAddSecret,
 }: {
   readonly onOpenPicker: () => void;
-  /** Present when a folder can be attached; the button then opens a Files / Folder menu. */
+  /** Present when a folder can be attached; the button then opens a menu. */
   readonly onPickFolder?: (() => void) | undefined;
+  /** Present when the environment can keep a key out of chat; the button then opens a menu. */
+  readonly onAddSecret?: (() => void) | undefined;
 }) {
   const gt = useGT();
   // The clip's weight sits in its upper loop; 1px down reads as centered on the row.
   const icon = <PaperclipIcon className="translate-y-px" />;
-  if (onPickFolder === undefined) {
+  if (onPickFolder === undefined && onAddSecret === undefined) {
     return (
       <Tooltip>
         <TooltipTrigger
@@ -863,38 +867,45 @@ export function ComposerAttachButton({
       </Tooltip>
     );
   }
+  const label =
+    onAddSecret === undefined
+      ? gt("Attach files or a folder")
+      : onPickFolder === undefined
+        ? gt("Attach files or a secret")
+        : gt("Attach");
   return (
     <Menu>
       <Tooltip>
         <TooltipTrigger
           render={
             <MenuTrigger
-              render={
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon-sm"
-                  aria-label={gt("Attach files or a folder")}
-                />
-              }
+              render={<Button type="button" variant="ghost" size="icon-sm" aria-label={label} />}
             />
           }
         >
           {icon}
         </TooltipTrigger>
-        <TooltipPopup>
-          <T>Attach files or a folder</T>
-        </TooltipPopup>
+        <TooltipPopup>{label}</TooltipPopup>
       </Tooltip>
       <MenuPopup align="start" {...composerFloatingLayerProps}>
         <MenuItem onClick={onOpenPicker}>
           <FileIcon />
           <T context="attach menu item, opens a file picker">Files…</T>
         </MenuItem>
-        <MenuItem onClick={onPickFolder}>
-          <FolderIcon />
-          <T context="attach menu item, opens a folder picker">Folder…</T>
-        </MenuItem>
+        {onPickFolder ? (
+          <MenuItem onClick={onPickFolder}>
+            <FolderIcon />
+            <T context="attach menu item, opens a folder picker">Folder…</T>
+          </MenuItem>
+        ) : null}
+        {onAddSecret ? (
+          <MenuItem onClick={onAddSecret}>
+            <KeyRoundIcon />
+            <T context="attach menu item, opens a dialog to add an API key or password to the message">
+              Secret…
+            </T>
+          </MenuItem>
+        ) : null}
       </MenuPopup>
     </Menu>
   );

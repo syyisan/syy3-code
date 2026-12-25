@@ -1,6 +1,7 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
+import * as NodeUtil from "node:util";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import {
   OrchestratorMcpRequestSecretInput,
@@ -9,6 +10,7 @@ import {
   SecretProviderId,
   SecretProviderKind,
   SecretRef,
+  SecretRequestError,
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts";
@@ -21,6 +23,7 @@ import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
 import * as Tracer from "effect/Tracer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
@@ -36,6 +39,7 @@ const threadId = ThreadId.make("thread-orchestrator");
 const turnItemId = TurnItemId.make("turn-item:secret-request:1");
 const projectId = ProjectId.make("project-1");
 const decodeSecretInput = Schema.decodeUnknownEffect(OrchestratorMcpRequestSecretInput);
+const encodeSecretRequestError = Schema.encodeEffect(Schema.toCodecJson(SecretRequestError));
 const decodeSecretInputExit = Schema.decodeUnknownExit(OrchestratorMcpRequestSecretInput);
 
 const FAKE_KIND = SecretProviderKind.make("fake");
@@ -76,7 +80,11 @@ const withService = <A, E>(
   options: {
     readonly threadId?: ThreadId;
     readonly delivery?: "file";
-    readonly fields?: ReadonlyArray<{ readonly name: string; readonly label: string }>;
+    readonly fields?: ReadonlyArray<{
+      readonly name: string;
+      readonly label: string;
+      readonly optional?: boolean;
+    }>;
     readonly directory?: string;
     readonly runStatus?: string;
     readonly removeFails?: boolean;
@@ -570,6 +578,7 @@ it.effect("a fields request keeps each value apart and delivers one file per fie
           assert.deepEqual((dispatched[0] as { fields?: unknown }).fields, [
             { name: "email", label: "Email" },
             { name: "password", label: "Password" },
+            { name: "host", label: "Host", optional: true },
           ]);
           assert.notInclude(JSON.stringify(dispatched), "hunter2");
           const saved = yield* service.saveToFile({ threadId, turnItemId });
@@ -587,6 +596,8 @@ it.effect("a fields request keeps each value apart and delivers one file per fie
         fields: [
           { name: "email", label: "Email" },
           { name: "password", label: "Password" },
+          // Left empty: no value is stored and `files` leaves it out.
+          { name: "host", label: "Host", optional: true },
         ],
       },
     );
@@ -805,6 +816,55 @@ it.effect("a pasted secret goes straight to an owner-only file, with no card", (
     yield* TestClock.setTime(Option.getOrThrow(mtime).getTime() + SECRET_FILE_TTL_MS + 1);
     yield* withService(() => Effect.void, { directory });
     assert.isFalse(yield* fs.exists(file));
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect("a pasted secret that cannot be written stays out of the error, traces and logs", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const directory = yield* fs.makeTempDirectoryScoped({ prefix: "secret-files-test-" });
+    // A file where the secrets folder goes makes every write fail.
+    yield* fs.writeFileString(path.join(directory, "files"), "");
+    const pasted = "sk-or-v1-FAKE0001";
+    const spans: Array<Tracer.NativeSpan> = [];
+    const tracer = Tracer.make({
+      span: (options) => {
+        const span = new Tracer.NativeSpan(options);
+        spans.push(span);
+        return span;
+      },
+    });
+    const logs: Array<string> = [];
+    const logger = Logger.make(({ message, cause }) => {
+      logs.push(NodeUtil.inspect([message, cause], { depth: 10 }));
+    });
+    const failed = yield* withService(
+      ({ service, dispatched, stored }) =>
+        Effect.gen(function* () {
+          const error = yield* service
+            .savePasted({
+              threadId,
+              requestNamespace: "composer",
+              requestKey: "key-1",
+              value: pasted,
+            })
+            .pipe(
+              Effect.tapError((error) => Effect.logWarning(error)),
+              Effect.flip,
+            );
+          assert.deepEqual(dispatched, []);
+          assert.deepEqual(valuesOf(stored), []);
+          return error;
+        }).pipe(Effect.withTracer(tracer), Effect.provide(Logger.layer([logger]))),
+      { directory },
+    );
+    assert.equal(failed.reason, "store_failed");
+    const wire = yield* encodeSecretRequestError(failed);
+    const traces = spans.map((span) => [span.name, [...span.attributes], span.status]);
+    assert.isNotEmpty(logs);
+    assert.isNotEmpty(traces);
+    assert.notInclude(NodeUtil.inspect([failed, wire, traces, logs], { depth: 12 }), pasted);
   }).pipe(Effect.provide(NodeServices.layer)),
 );
 

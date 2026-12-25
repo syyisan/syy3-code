@@ -8,10 +8,17 @@ import {
   type ServerSettings,
 } from "@t3tools/contracts";
 import { builtInSecretProviderDefinitions } from "@t3tools/secret-provider-definitions/registry";
+import {
+  formatComposerContextHref,
+  toComposerContextId,
+} from "@t3tools/shared/composerContextReferences";
+import type { Nodes, Root } from "mdast";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { mFallback, msg } from "gt-i18n";
 import type { MFunctionType } from "gt-i18n/types";
+import remarkParse from "remark-parse";
+import { unified, type Processor } from "unified";
 
 export type SecretRequestItem = Extract<
   OrchestrationV2TurnItem,
@@ -49,6 +56,8 @@ export interface SecretRequestInput {
   readonly placeholder: string;
   /** Masked, with a toggle to show it. */
   readonly secret: boolean;
+  /** May be left empty. */
+  readonly optional: boolean;
 }
 
 export function secretRequestInputs(
@@ -62,15 +71,20 @@ export function secretRequestInputs(
         label: item.label,
         placeholder: item.placeholder ?? resolve(SECRET_REQUEST_DEFAULT_PLACEHOLDER),
         secret: true,
+        optional: false,
       },
     ];
   }
-  return item.fields.map((field) => ({
-    key: field.name,
-    label: field.label,
-    placeholder: field.placeholder ?? "",
-    secret: field.secret !== false,
-  }));
+  return item.fields.map((field) => {
+    const optional = field.optional === true;
+    return {
+      key: field.name,
+      label: optional ? resolve(msg("{label} (optional)", { label: field.label })) : field.label,
+      placeholder: field.placeholder ?? "",
+      secret: field.secret !== false,
+      optional,
+    };
+  });
 }
 
 // Backticks, <angle brackets> and markdown link targets (balanced parentheses allowed) keep their
@@ -294,7 +308,7 @@ export type SecretRequestReply =
   | { readonly type: "reference"; readonly source: SecretRequestSource; readonly reference: string }
   | { readonly type: "decline" };
 
-/** Null until every input has a value, or while a reference is not `source`'s syntax. */
+/** Null until every required input (and at least one) has a value, or while a reference is not `source`'s syntax. */
 export function secretRequestAnswerInput(
   item: Pick<SecretRequestItem, "id" | "threadId" | "label" | "placeholder" | "fields">,
   answer: SecretRequestReply,
@@ -308,10 +322,13 @@ export function secretRequestAnswerInput(
         : undefined;
     return reference === undefined ? null : { ...base, answer: { type: "reference", reference } };
   }
-  const entries = secretRequestInputs(item).map(
-    (input) => [input.key, secretRequestValue(answer.values, input.key).trim()] as const,
-  );
-  if (entries.some(([, value]) => value.length === 0)) return null;
+  const entries: Array<readonly [string, string]> = [];
+  for (const input of secretRequestInputs(item)) {
+    const value = secretRequestValue(answer.values, input.key).trim();
+    if (value.length > 0) entries.push([input.key, value]);
+    else if (!input.optional) return null;
+  }
+  if (entries.length === 0) return null;
   if (item.fields === undefined) {
     return { ...base, answer: { type: "save", secret: entries[0]?.[1] ?? "" } };
   }
@@ -473,4 +490,117 @@ export function detectPastedSecret(text: string): PastedSecret | null {
   const name = matchPastedKey(value);
   if (name === null) return null;
   return { value, name: assignment?.[1] ?? name };
+}
+
+/** Keep detected lines out of draft text, retaining each original for an explicit plain paste. */
+export function detectPastedSecrets(text: string, formatted = text) {
+  // Link restoration preserves line breaks. Detect on plain labels and retain formatting only on other lines.
+  const lines = formatted === text ? null : formatted.split(/\r\n?|\n/);
+  let index = 0;
+  const secrets: Array<PastedSecret & { text: string }> = [];
+  const remaining = text.replace(
+    /([^\r\n]*)(\r\n?|\n|$)/g,
+    (whole, line: string, ending: string) => {
+      const restored = lines?.[index++];
+      const secret = detectPastedSecret(line);
+      if (!secret) return restored === undefined ? whole : restored + ending;
+      secrets.push({ ...secret, text: line });
+      return "";
+    },
+  );
+  return secrets.length === 0 ? null : { secrets, text: remaining.trim() ? remaining : "" };
+}
+
+/** A key name must work as an env var and must not itself look like a key. */
+export function pastedSecretNameProblem(name: string, taken: readonly string[]) {
+  if (!/^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(name) || detectPastedSecret(name)) return "invalid";
+  return taken.includes(name) ? "taken" : null;
+}
+
+/** What `secrets.storePasted` saves: a typed key, or one read through a secret provider. */
+export type PastedSecretSource =
+  | { readonly value: string }
+  | { readonly reference: SecretReference };
+
+/** A `NAME=value` line typed as a secret: the caller shows which part it saves. */
+export function pastedSecretAssignment(text: string) {
+  const match =
+    /^(?:export[ \t]+)?([A-Za-z_][A-Za-z0-9_]{0,63})[ \t]*=[ \t]*([^\s=][^\r\n]*)$/.exec(
+      text.trim(),
+    );
+  if (match === null) return null;
+  const name = match[1]!;
+  const detected = detectPastedSecret(text);
+  return {
+    name,
+    value: detected?.value ?? match[2]!.replace(/^(["'])([^\r\n]*)\1$/, "$2").trim(),
+    /** Lower-case text before "=" is as likely part of a password as a variable name. */
+    likely: detected !== null || /^[A-Z][A-Z0-9_]+$/.test(name),
+  };
+}
+
+/** What the message carries in place of a stored key; the file path is all the agent needs. */
+export const pastedSecretReference = (name: string, file: string) =>
+  `${name} (saved in \`${file}\`; read it inside commands and never print it)`;
+
+const PASTED_SECRET_REFERENCE_FILE =
+  /\b([A-Za-z_][A-Za-z0-9_]{0,63}) \(saved in `([^`\r\n]+[\\/]secrets[\\/]files[\\/][0-9a-f]{32})`; read it inside commands and never print it\)/g;
+
+export function pastedSecretReferenceFiles(text: string) {
+  if (!text.includes("never print it)")) return [];
+  return Array.from(text.matchAll(PASTED_SECRET_REFERENCE_FILE), (match) => ({
+    name: match[1]!,
+    file: match[2]!,
+    start: match.index,
+    end: match.index + match[0].length,
+  }));
+}
+
+// Remark omits a leading BOM from its offsets.
+const BOM = "\uFEFF";
+let markdownParser: Processor<Root> | undefined;
+
+/** Code, links and images, where a chip would not render. */
+function chipExclusionRanges(markdown: string) {
+  const ranges: Array<{ readonly start: number; readonly end: number }> = [];
+  const sourceOffset = markdown.startsWith(BOM) ? 1 : 0;
+  const visit = (node: Nodes) => {
+    switch (node.type) {
+      case "code":
+      case "inlineCode":
+      case "link":
+      case "linkReference":
+      case "image":
+      case "imageReference": {
+        const start = node.position?.start.offset;
+        const end = node.position?.end.offset;
+        if (start !== undefined && end !== undefined) {
+          ranges.push({ start: start + sourceOffset, end: end + sourceOffset });
+        }
+        return;
+      }
+      default:
+        if ("children" in node) for (const child of node.children) visit(child);
+    }
+  };
+  visit((markdownParser ??= unified().use(remarkParse)).parse(markdown));
+  return ranges;
+}
+
+/**
+ * A sent message's display copy: each saved-key reference becomes a `secret` context link named
+ * by its key, whose id indexes `secrets`. Only display copies change; the prompt keeps the path.
+ */
+export function linkPastedSecretReferences(text: string) {
+  const secrets = pastedSecretReferenceFiles(text);
+  if (secrets.length === 0) return { text, secrets };
+  const excluded = chipExclusionRanges(text);
+  let linked = text;
+  for (let index = secrets.length - 1; index >= 0; index--) {
+    const { name, start, end } = secrets[index]!;
+    if (excluded.some((range) => range.start <= start && start < range.end)) continue;
+    const href = formatComposerContextHref("secret", toComposerContextId(String(index)));
+    linked = linked.slice(0, start) + `[${name}](${href})` + linked.slice(end);
+  }
+  return { text: linked, secrets };
 }
