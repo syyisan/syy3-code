@@ -12,6 +12,8 @@ import * as VcsProcess from "../../vcs/VcsProcess.ts";
 import { MAX_HANDOFF_BUNDLE_BYTES } from "./HandoffGit.ts";
 
 export const MAX_SCRATCH_ENTRIES = 10_000;
+export const FILES_NEED_FULL_ACCESS =
+  "This link does not have full access, so only the conversation can move, not the files in this thread's folder. Link the machines again with full access on the other machine, or copy the files there yourself and take them out of this folder, then move the thread again.";
 const tooLarge = new ThreadHandoffError({
   reason: "refused",
   message: "The No project folder exceeds the move limit of 50 MiB or 10,000 entries.",
@@ -44,16 +46,10 @@ const WINDOWS_DEVICE = /^(?:con|prn|aux|nul|conin\$|conout\$|(?:com|lpt)[0-9¹²
 const invalidOnWindows = (name: string) =>
   WINDOWS_DEVICE.test(name) || /[<>"|?*]|[. ]$/.test(name) || /^git~\d+$/i.test(name);
 
-// What a provider loads from its working folder, or one below it, as settings, hooks, MCP servers,
-// plugins or skills. Text such as AGENTS.md is not here.
-const AGENT_FOLDER =
-  /^\.(?:agents?|antigravity|claude|codex|cursor|fx|gemini|grok|kiro|muse|noname|omp|opencode|pi)(?:[-.].*)?$/;
-const AGENT_FILE = /^(?:\.?mcp\.json|\.?ssh\.json|opencode\.jsonc?)$/;
-const configuresAgent = (name: string) => AGENT_FOLDER.test(name) || AGENT_FILE.test(name);
-
+/** Names a move never carries: `pack` leaves them out, and `unpack` refuses them. */
 const leftOut = (name: string) => {
-  const lower = name.toLowerCase();
-  return lower === "node_modules" || lower === ".env" || lower.startsWith(".env.");
+  const folded = fold(name);
+  return folded === "node_modules" || folded === ".env" || folded.startsWith(".env.");
 };
 
 /** Asks Git, from an empty repository in `outDir`, which paths the folder's .gitignore files name. */
@@ -84,12 +80,19 @@ const ignoredByGit = Effect.fn("HandoffScratch.ignoredByGit")(
     const made = yield* git(["init", "--quiet", "--template="]);
     // ./ avoids leading : pathspec magic; check-ignore rejects --literal-pathspecs.
     const answer = yield* git(
-      ["check-ignore", "-z", "--stdin"],
+      ["check-ignore", "-v", "-z", "--stdin"],
       paths.map((entry) => `./${entry}\0`).join(""),
     );
     // 1 says that nothing is ignored.
     if (made.exitCode !== 0 || answer.exitCode > 1) return yield* unreadableRules();
-    return new Set(answer.stdout.split("\0").map((entry) => entry.slice(2)));
+    // Source, line, rule and path of each match. Git versions differ on whether a path that a `!`
+    // rule keeps is listed, so the rule decides.
+    const fields = answer.stdout.split("\0");
+    const ignored = new Set<string>();
+    for (let at = 0; at + 3 < fields.length; at += 4) {
+      if (!fields[at + 2]!.startsWith("!")) ignored.add(fields[at + 3]!.slice(2));
+    }
+    return ignored;
   },
   Effect.mapError((cause) => unreadableRules(cause)),
 );
@@ -105,7 +108,17 @@ const unsupported = new ThreadHandoffError({
   message: "A No project move cannot include links or special files.",
 });
 
-export const pack = Effect.fn("HandoffScratch.pack")(
+const unreadable = (cause: PlatformError.PlatformError) =>
+  Effect.fail(
+    new ThreadHandoffError({
+      reason: "failed",
+      message: "Could not read the No project folder.",
+      cause,
+    }),
+  );
+
+/** What of a thread's own folder a move carries. `outDir` is a temporary folder. */
+export const contents = Effect.fn("HandoffScratch.contents")(
   function* (root: string, folder: string | null, outDir: string) {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
@@ -124,6 +137,7 @@ export const pack = Effect.fn("HandoffScratch.pack")(
     // Include the root for an empty folder. Prefix each name so tar treats a leading @ literally.
     const paths = ["./"];
     let bytes = 0;
+    let hasFiles = false;
     let hasRules = false;
     let level = [""];
     while (level.length) {
@@ -155,12 +169,25 @@ export const pack = Effect.fn("HandoffScratch.pack")(
         const directory = type === "Directory";
         if (!directory && type !== "File") return yield* unsupported;
         if (directory) level.push(relative);
-        else bytes += Number((yield* fs.lstat(path.join(folder, relative))).size);
+        else {
+          hasFiles = true;
+          bytes += Number((yield* fs.lstat(path.join(folder, relative))).size);
+        }
         if (bytes > MAX_HANDOFF_BUNDLE_BYTES || paths.length > MAX_SCRATCH_ENTRIES)
           return yield* tooLarge;
         paths.push(`./${relative}`);
       }
     }
+    return { folder, paths, hasFiles };
+  },
+  Effect.catchTags({ PlatformError: unreadable }),
+);
+
+export const pack = Effect.fn("HandoffScratch.pack")(
+  function* (root: string, source: string | null, outDir: string) {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const { folder, paths, hasFiles } = yield* contents(root, source, outDir);
     const bundlePath = path.join(outDir, "scratch.tar");
     let refused = false;
     yield* Effect.tryPromise({
@@ -193,18 +220,9 @@ export const pack = Effect.fn("HandoffScratch.pack")(
     if (refused) return yield* unsupported;
     const bundleBytes = Number((yield* fs.stat(bundlePath)).size);
     if (bundleBytes > MAX_HANDOFF_BUNDLE_BYTES) return yield* tooLarge;
-    return { bundlePath, bundleBytes };
+    return { bundlePath, bundleBytes, hasFiles };
   },
-  Effect.catchTags({
-    PlatformError: (cause) =>
-      Effect.fail(
-        new ThreadHandoffError({
-          reason: "failed",
-          message: "Could not read the No project folder.",
-          cause,
-        }),
-      ),
-  }),
+  Effect.catchTags({ PlatformError: unreadable }),
 );
 
 interface Entry {
@@ -248,7 +266,7 @@ const readEntries = (archive: Uint8Array): ReadonlyArray<Entry> | null => {
       if (
         (entry.type !== "File" && !directory) ||
         (directory && entry.size > 0) ||
-        segments.some(invalidName) ||
+        segments.some((name) => invalidName(name) || leftOut(name)) ||
         seen.has(path) ||
         // pack lists a folder before what is in it, so an unlisted parent never adds folders.
         (parent !== "" && seen.get(parent) !== "directory") ||
@@ -298,35 +316,13 @@ const readEntries = (archive: Uint8Array): ReadonlyArray<Entry> | null => {
   return refused || !ended ? null : entries;
 };
 
-/** Why work from a link below full access may not bring these entries, or null. */
-const refusedWhenFenced = (entries: ReadonlyArray<Entry>) => {
-  const repositoryFiles = new Map<string, Set<string>>();
-  for (const { path } of entries) {
-    const segments = path.split("/").map(fold);
-    if (segments.some(configuresAgent)) {
-      return `This link is paired below full access, so it cannot bring "${path}", which agents load as their own settings or tools. Remove it from the folder, or pair the machines with full access, then move the thread again.`;
-    }
-    const name = segments.pop()!;
-    const parent = segments.join("/");
-    const names = repositoryFiles.get(parent) ?? new Set();
-    repositoryFiles.set(parent, names.add(name));
-  }
-  // Git takes a folder with these for a repository.
-  for (const names of repositoryFiles.values()) {
-    if (names.has("head") && (names.has("objects") || names.has("commondir"))) {
-      return "This link is paired below full access, so it cannot bring a folder that is itself a Git repository. Remove it from the folder, or pair the machines with full access, then move the thread again.";
-    }
-  }
-  return null;
-};
-
 // An archive is held in memory while it is checked, so only one is at a time.
 const unpacking = Semaphore.makeUnsafe(1);
 
 /**
  * Writes an uploaded archive into the empty folder `cwd`. The archive comes from another machine,
  * so all of it is read and checked in memory first: a refused one writes nothing.
- * `fenced` says it came over a link below full access.
+ * `fenced` says it came over a link below full access, which brings folders but no files.
  */
 export const unpack = Effect.fn("HandoffScratch.unpack")(function* (
   file: string,
@@ -343,8 +339,9 @@ export const unpack = Effect.fn("HandoffScratch.unpack")(function* (
   }
   const entries = readEntries(yield* fs.readFile(file).pipe(Effect.mapError(unsafe)));
   if (entries === null) return yield* unsafe();
-  const notAllowed = fenced ? refusedWhenFenced(entries) : null;
-  if (notAllowed !== null) return yield* refusal(notAllowed);
+  if (fenced && entries.some((entry) => !entry.directory)) {
+    return yield* refusal(FILES_NEED_FULL_ACCESS);
+  }
   const unwritable = windows
     ? entries.find((entry) => entry.path.split("/").some(invalidOnWindows))
     : undefined;

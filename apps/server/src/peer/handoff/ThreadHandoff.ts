@@ -751,6 +751,16 @@ const make = Effect.gen(function* () {
           Effect.provideService(Path.Path, path),
           Effect.provideService(VcsProcess.VcsProcess, processes),
         );
+        // The other machine refuses this too; asking first sends it nothing.
+        const link = yield* links
+          .get(handoff.environmentId)
+          .pipe(Effect.orElseSucceed(Option.none));
+        if (archive.hasFiles && Option.isSome(link) && link.value.access !== "full-access") {
+          return yield* new ThreadHandoffError({
+            reason: "refused",
+            message: HandoffScratch.FILES_NEED_FULL_ACCESS,
+          });
+        }
         return yield* upload(scope, handoff.environmentId, archive);
       });
       let scratch = handoff.sentScratch;
@@ -1050,6 +1060,25 @@ const make = Effect.gen(function* () {
         notGit &&
         records.thread.worktreePath !== null &&
         (yield* managedFolders.isScratchProject(records.thread.projectId));
+      const { projectId, worktreePath } = records.thread;
+      const hasFiles =
+        scratch && listed.some((link) => link.access !== "full-access")
+          ? yield* Effect.gen(function* () {
+              const project = yield* Effect.flatten(
+                Effect.map(projects.getById(projectId), Effect.fromOption),
+              );
+              const tempDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-handoff-" });
+              return yield* HandoffScratch.contents(project.workspaceRoot, worktreePath, tempDir);
+            }).pipe(
+              Effect.scoped,
+              Effect.map((found) => found.hasFiles),
+              // The move itself says what is wrong with the folder.
+              Effect.orElseSucceed(() => false),
+              Effect.provideService(FileSystem.FileSystem, fileSystem),
+              Effect.provideService(Path.Path, path),
+              Effect.provideService(VcsProcess.VcsProcess, processes),
+            )
+          : false;
       const options = yield* Effect.forEach(
         listed,
         (link) =>
@@ -1067,7 +1096,14 @@ const make = Effect.gen(function* () {
                       : "This link is read-only, so nothing can be moved over it.",
               };
             }
-            if (scratch) return { ...destination, projectId: null, reason: null };
+            if (scratch) {
+              const refused = hasFiles && link.access !== "full-access";
+              return {
+                ...destination,
+                projectId: null,
+                reason: refused ? HandoffScratch.FILES_NEED_FULL_ACCESS : null,
+              };
+            }
             if (notGit) {
               return {
                 ...destination,

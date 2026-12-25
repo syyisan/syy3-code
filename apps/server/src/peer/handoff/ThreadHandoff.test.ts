@@ -78,6 +78,7 @@ import { descriptorOf, layerLinkingEnvironment, linkTo, servePeer } from "../Pee
 import * as RemoteDelegation from "../RemoteDelegation.ts";
 import * as HandoffGit from "./HandoffGit.ts";
 import * as HandoffImport from "./HandoffImport.ts";
+import * as HandoffScratch from "./HandoffScratch.ts";
 import * as ThreadHandoff from "./ThreadHandoff.ts";
 import * as PeerLinkRequests from "../PeerLinkRequests.ts";
 
@@ -1368,6 +1369,7 @@ it.live("a move with Git LFS files to an older box says to update it", () =>
 
 /** A No project thread on the laptop, in its own folder with files, linked to a box. */
 const makeScratchMove = Effect.fnUntraced(function* (options: {
+  readonly access?: "auto";
   readonly beforeImportWrite?: Effect.Effect<void, EventSink.EventSinkWriteError>;
   readonly lostImportReplies?: number;
   readonly onImport?: (move: {
@@ -1411,7 +1413,7 @@ const makeScratchMove = Effect.fnUntraced(function* (options: {
     true,
   );
   yield* seedThread(a, folder);
-  yield* linkTo(a.links, b, "auto");
+  yield* linkTo(a.links, b, options.access ?? "full-access");
   return {
     a,
     b,
@@ -1631,6 +1633,36 @@ it.live("a No project move the box cannot store or unpack keeps the thread here"
       expect((yield* handoffState)?.state).toBe("failed");
       expect((yield* b.orchestrator.getShellSnapshot()).threads).toEqual([]);
       yield* expectStillHere;
+    }),
+  ).pipe(Effect.provide(layerTestHost)),
+);
+
+it.live("only an empty No project folder moves over a link below full access", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const { a, b, folder, move, handoffState, pendingUploads, expectStillHere } =
+        yield* makeScratchMove({ access: "auto" });
+      const reason = a.handoff
+        .options(threadId)
+        .pipe(Effect.map(({ options }) => options[0]?.reason));
+      expect(yield* reason).toBe(HandoffScratch.FILES_NEED_FULL_ACCESS);
+      expect((yield* Effect.flip(move)).message).toBe(HandoffScratch.FILES_NEED_FULL_ACCESS);
+      expect((yield* handoffState)?.state).toBe("failed");
+      expect(yield* pendingUploads).toEqual([]);
+      expect((yield* b.orchestrator.getShellSnapshot()).threads).toEqual([]);
+      yield* expectStillHere;
+
+      for (const name of [".gitignore", "private.txt", path.join("results", "notes.md")])
+        yield* fileSystem.remove(path.join(folder, name));
+      expect(yield* reason).toBeNull();
+      yield* idle(a.orchestrator, threadId);
+      yield* move;
+      const moved = yield* handoffState;
+      if (moved?.state !== "departed") return yield* Effect.die("not departed");
+      const there = yield* idle(b.orchestrator, moved.threadId);
+      expect(there.messages.some(({ text }) => text.includes("LAPTOP_QUESTION"))).toBe(true);
     }),
   ).pipe(Effect.provide(layerTestHost)),
 );

@@ -12,6 +12,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as PlatformError from "effect/PlatformError";
 
 import * as PendingUploadOwners from "../../assets/PendingUploadOwners.ts";
 import { createPendingAttachmentId } from "../../attachmentStore.ts";
@@ -24,14 +25,14 @@ import * as HandoffGit from "./HandoffGit.ts";
 import * as HandoffImport from "./HandoffImport.ts";
 import * as HandoffScratch from "./HandoffScratch.ts";
 
-const layer = Layer.merge(HandoffImport.layer, PendingUploadOwners.layer).pipe(
+const layerServices = Layer.merge(HandoffImport.layer, PendingUploadOwners.layer).pipe(
   Layer.provide(Layer.mock(HandoffGit.HandoffGit)({})),
   Layer.provide(Layer.mock(RepositoryIdentityResolver.RepositoryIdentityResolver)({})),
   Layer.provide(ServerSettings.layerTest()),
   Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-handoff-import-" })),
   Layer.provideMerge(VcsProcess.layer),
-  Layer.provideMerge(NodeServices.layer),
 );
+const layer = layerServices.pipe(Layer.provideMerge(NodeServices.layer));
 
 it.effect("checks bundle ownership before looking up the upload", () =>
   Effect.gen(function* () {
@@ -212,4 +213,88 @@ it.effect("a refused No project move does not name folders of this machine", () 
     expect(failed.message).toContain("No project");
     expect(failed.message).not.toContain("/home");
   }).pipe(Effect.scoped, Effect.provide(layer)),
+);
+
+/** A move of a folder with one file, uploaded here, and the service that places it. */
+const uploadedMove = Effect.gen(function* () {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const { attachmentsDir, baseDir } = yield* ServerConfig.ServerConfig;
+  const owners = yield* PendingUploadOwners.PendingUploadOwners;
+  const sent = path.join(baseDir, "sent", "thread");
+  const landing = path.join(baseDir, "scratch", "moved");
+  yield* fs.makeDirectory(sent, { recursive: true });
+  yield* fs.writeFileString(path.join(sent, "notes.md"), "theirs");
+  const { bundlePath } = yield* HandoffScratch.pack(path.dirname(sent), sent, baseDir);
+  const attachmentId = createPendingAttachmentId("tar");
+  yield* fs.makeDirectory(attachmentsDir, { recursive: true });
+  yield* fs.copyFile(bundlePath, path.join(attachmentsDir, `${attachmentId}.tar`));
+  yield* owners.record(attachmentId, sender.uploadOwner);
+  const folders = Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+    namedProjectsRoot: "/unused",
+    ensureScratchProject: Effect.succeed({ projectId: ProjectId.make("scratch") }),
+    folderForThread: () =>
+      fs
+        .makeDirectory(landing, { recursive: true })
+        .pipe(Effect.as(Option.some(landing)), Effect.orDie),
+  });
+  return { landing, folders, input: { ...scratchMove, scratch: attachmentId } };
+});
+
+it.effect("a link below full access brings no files, and leaves no folder", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const handoffs = yield* HandoffImport.HandoffImport;
+    const { landing, folders, input } = yield* uploadedMove;
+    const { workspace } = yield* handoffs
+      .destination(input, { ...sender, fenced: true })
+      .pipe(Effect.provide(folders));
+    const refused = yield* workspace!(ThreadId.make("thread:import:1")).pipe(Effect.flip);
+    expect(refused).toMatchObject({
+      code: "invalid_request",
+      message: HandoffScratch.FILES_NEED_FULL_ACCESS,
+    });
+    expect(yield* fs.exists(landing)).toBe(false);
+  }).pipe(Effect.scoped, Effect.provide(layer)),
+);
+
+it.effect("a folder that cannot be removed again is not named to the sender", () =>
+  Effect.gen(function* () {
+    const real = yield* FileSystem.FileSystem;
+    let locked = false;
+    const fileSystem = FileSystem.make({
+      ...real,
+      remove: (target, options) =>
+        Effect.suspend(() =>
+          locked
+            ? Effect.fail(
+                PlatformError.systemError({
+                  _tag: "PermissionDenied",
+                  module: "FileSystem",
+                  method: "remove",
+                }),
+              )
+            : real.remove(target, options),
+        ),
+    });
+    yield* Effect.gen(function* () {
+      const handoffs = yield* HandoffImport.HandoffImport;
+      const { landing, folders, input } = yield* uploadedMove;
+      const { workspace } = yield* handoffs
+        .destination(input, sender)
+        .pipe(Effect.provide(folders));
+      const landed = yield* workspace!(ThreadId.make("thread:import:1"));
+      locked = true;
+      expect(yield* landed.undo).toBeNull();
+      locked = false;
+      expect(yield* real.exists(landing)).toBe(true);
+    }).pipe(
+      Effect.provide(
+        layerServices.pipe(
+          Layer.provideMerge(Layer.succeed(FileSystem.FileSystem, fileSystem)),
+          Layer.provideMerge(NodeServices.layer),
+        ),
+      ),
+    );
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );

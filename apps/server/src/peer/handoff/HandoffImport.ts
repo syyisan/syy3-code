@@ -206,8 +206,11 @@ const make = Effect.gen(function* () {
         if (Option.isNone(claimed)) return yield* refused("Could not create a No project folder.");
         const folder = claimed.value;
         const undo = fileSystem.remove(folder, { recursive: true }).pipe(
+          // Its path is not the sender's to know, so it is told here only.
+          Effect.catch((cause) =>
+            Effect.logWarning("handoff.scratch-folder-kept", { folder, cause }),
+          ),
           Effect.as(null),
-          Effect.orElseSucceed(() => folder),
         );
         yield* HandoffScratch.unpack(bundlePath, folder, { fenced }).pipe(
           Effect.provideService(FileSystem.FileSystem, fileSystem),

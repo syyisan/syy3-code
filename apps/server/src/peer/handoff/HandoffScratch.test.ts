@@ -8,6 +8,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
+import { ChildProcessSpawner } from "effect/process";
 import * as Tar from "tar";
 
 import * as VcsProcess from "../../vcs/VcsProcess.ts";
@@ -324,71 +325,28 @@ describe("HandoffScratch", () => {
     }).pipe(Effect.scoped, Effect.provide(layer)),
   );
 
-  it.live.each([
-    ".claude/settings.json",
-    ".CLAUDE/Settings.json",
-    "a/b/.claude/skills/x/SKILL.md",
-    ".agent\u017f/skills.json",
-    ".cl\u200daude/settings.json",
-    ".claude-plugin/plugin.json",
-    ".codex/config.toml",
-    ".cursor/mcp.json",
-    ".gemini/settings.json",
-    ".grok/config.toml",
-    ".kiro/agents/x.json",
-    ".fx/mcp.json",
-    ".omp/config.yml",
-    ".opencode/plugin/x.ts",
-    ".pi/extensions/x.ts",
-    ".mcp.json",
-    ".vscode/mcp.json",
-    "a/opencode.jsonc",
-  ])("work from a link below full access cannot bring %s", (file) =>
+  it.live("work from a link below full access brings folders but no files", () =>
     Effect.gen(function* () {
-      const segments = file.split("/");
-      const archive = craft([
-        { path: "notes.md", body: "x" },
-        ...segments.slice(1).map((_, index) => ({
-          path: `${segments.slice(0, index + 1).join("/")}/`,
-        })),
-        { path: file, body: "x" },
-      ]);
-      const { result, wrote } = yield* unpackCrafted(archive, { fenced: true });
+      const withFile = craft([{ path: "a/" }, { path: "a/notes.md", body: "x" }]);
+      const { result, wrote } = yield* unpackCrafted(withFile, { fenced: true });
       expect(result).toMatchObject({
-        failure: { code: "invalid_request", message: expect.stringContaining("full access") },
+        failure: { code: "invalid_request", message: HandoffScratch.FILES_NEED_FULL_ACCESS },
       });
       expect(wrote).toEqual([]);
-      expect((yield* unpackCrafted(archive)).result._tag).toBe("Success");
+      expect((yield* unpackCrafted(withFile)).result._tag).toBe("Success");
+      for (const empty of [craft([]), craft([{ path: "a/" }, { path: "a/b/" }])])
+        expect((yield* unpackCrafted(empty, { fenced: true })).result._tag).toBe("Success");
     }).pipe(Effect.scoped, Effect.provide(layer)),
   );
 
-  it.live.each([
-    ["HEAD", "config", "objects/", "refs/"],
-    ["a/", "a/head", "a/config", "a/Objects/", "a/refs/"],
-    ["HEAD", "commondir", "b/", "b/config"],
-  ])("work from a link below full access cannot bring a bare repository", (names) =>
-    Effect.gen(function* () {
-      const archive = craft(names.map((path) => ({ path })));
-      const { result, wrote } = yield* unpackCrafted(archive, { fenced: true });
-      expect(result).toMatchObject({
-        failure: { message: expect.stringContaining("Git repository") },
-      });
-      expect(wrote).toEqual([]);
-    }).pipe(Effect.scoped, Effect.provide(layer)),
-  );
-
-  it.live("work from a link below full access brings ordinary files", () =>
-    Effect.gen(function* () {
-      const archive = craft([
-        { path: "AGENTS.md", body: "x" },
-        { path: ".gitignore", body: "x" },
-        { path: ".cursorignore", body: "x" },
-        { path: "claude/" },
-        { path: "claude/settings.json", body: "{}" },
-        { path: "HEAD", body: "x" },
-      ]);
-      expect((yield* unpackCrafted(archive, { fenced: true })).result._tag).toBe("Success");
-    }).pipe(Effect.scoped, Effect.provide(layer)),
+  it.live.each([".env", ".ENV", "a/.env.local", "node_modules/", "a/Node_Modules/"])(
+    "refuses %s, which is never sent, over any link",
+    (name) =>
+      Effect.gen(function* () {
+        const { result, wrote } = yield* unpackCrafted(craft([{ path: "a/" }, { path: name }]));
+        expect(result).toMatchObject({ failure: { code: "invalid_request" } });
+        expect(wrote).toEqual([]);
+      }).pipe(Effect.scoped, Effect.provide(layer)),
   );
 
   it.live("extended headers have their own limits", () =>
@@ -460,6 +418,37 @@ describe("HandoffScratch", () => {
       for (const name of [...left, ...ignored]) expect(landed).not.toContain(name);
       for (const name of kept) expect(landed).toContain(name);
       expect(yield* fs.exists(path.join(folder, ".git"))).toBe(false);
+    }).pipe(Effect.scoped, Effect.provide(layer)),
+  );
+
+  it.live("a file Git lists for a rule that keeps it still moves", () =>
+    Effect.gen(function* () {
+      const { fs, path, root, scratch, folder, landing } = yield* makeRoot;
+      for (const name of [".gitignore", "own.key", "public.key"])
+        yield* fs.writeFileString(path.join(folder, name), "x");
+      // Older Git names a path whichever rule matched last; only -v tells which one it was.
+      const git = Layer.mock(VcsProcess.VcsProcess)({
+        run: ({ args }) => {
+          const matches = [
+            ["*.key", "./own.key"],
+            ["!public.key", "./public.key"],
+          ].map(([rule, name]) =>
+            args.includes("-v")
+              ? `.gitignore\u00001\u0000${rule}\u0000${name}\u0000`
+              : `${name}\u0000`,
+          );
+          return Effect.succeed({
+            exitCode: ChildProcessSpawner.ExitCode(0),
+            stdout: args.includes("check-ignore") ? matches.join("") : "",
+            stderr: "",
+            stdoutTruncated: false,
+            stderrTruncated: false,
+          });
+        },
+      });
+      const packed = yield* HandoffScratch.pack(scratch, folder, root).pipe(Effect.provide(git));
+      yield* HandoffScratch.unpack(packed.bundlePath, landing, trusted);
+      expect((yield* fs.readDirectory(landing)).toSorted()).toEqual([".gitignore", "public.key"]);
     }).pipe(Effect.scoped, Effect.provide(layer)),
   );
 

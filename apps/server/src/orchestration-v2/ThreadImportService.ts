@@ -101,7 +101,7 @@ export type ThreadImportError =
 export interface ImportedWorkspace {
   readonly worktreePath: string;
   readonly branch: string | null;
-  /** Returns the checkout's path when it had to stay. */
+  /** Returns the checkout's path when it had to stay and the sender may be told it. */
   readonly undo: Effect.Effect<string | null>;
   /** Spends what it was made from (a pending upload), only after the thread is durably written. */
   readonly commit?: Effect.Effect<void>;
