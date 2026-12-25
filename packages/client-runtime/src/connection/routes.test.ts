@@ -194,11 +194,11 @@ describe("serverIdentityKey on learned routes", () => {
     mergeLearnedRoutes({ entry, activeRoute, reported, allowInsecure: true });
 
   it.each([
-    ["a LAN address", "http://192.168.1.10:3773/", 4],
-    ["a public http address", "http://box.example.net:3773/", 4],
-    ["a Tailscale address the server also reports", "http://100.64.0.5:3773/", 2],
-    ["a custom domain the server reports as Tailscale", "https://box.example.com/", 2],
-  ])("keeps the key when paired at %s and gives it to every learned route", (_, url, count) => {
+    ["LAN", "http://192.168.1.10:3773/", 4],
+    ["public", "http://box.example.net:3773/", 4],
+    ["tailnet", "http://100.64.0.5:3773/", 2],
+    ["custom domain", "https://box.example.com/", 2],
+  ])("uses one key for an environment paired at %s", (_, url, count) => {
     const paired = withServerKey(direct("paired", url), "key-1");
     const routes = learnOver(paired);
     expect(keysOf(routes)).toEqual(Array.from({ length: count }, () => "key-1"));
