@@ -338,7 +338,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#1058 ワークフローの画面の表示と操作](upstream-ledger/syy3-1058.md)
 - [#1090 作業ツリーの準備が終わる前にエージェントが動き出す](upstream-ledger/syy3-1090.md)
 - [#1062 閉じた後のフォーカス、Escape、ショートカット](upstream-ledger/syy3-1062.md)
-- [#1068 翻訳と、言語ごとの日付・数の表示（前半）](upstream-ledger/syy3-1068.md)
+- [#1068 翻訳と、言語ごとの日付・数の表示](upstream-ledger/syy3-1068.md)
 
 ## 台帳の書き方
 
