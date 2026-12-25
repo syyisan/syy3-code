@@ -866,6 +866,9 @@ describe("review comment context parsing", () => {
     expect(isFileQuoteReviewComment(quote)).toBe(true);
     expect(resolveReviewCommentSectionTitle(quote)).toBe("File excerpt");
     expect(reviewCommentContextLabel(quote)).toBe("config.ts L2 to L4");
+    const translate = (message: string, values?: Record<string, unknown>) =>
+      message === "L{start} to L{end}" ? `L${values?.start}〜L${values?.end}` : message;
+    expect(reviewCommentContextLabel(quote, translate)).toBe("config.ts L2〜L4");
     const record = reviewCommentContextRecord(quote);
     const payload = projectComposerContextForProvider({
       text: `Please check ${formatComposerContextReference(record)}`,
