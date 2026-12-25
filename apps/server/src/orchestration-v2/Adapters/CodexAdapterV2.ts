@@ -9644,8 +9644,12 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
         );
 
         const reloadThreadUnloadedByStop = Effect.fn("CodexAdapterV2.reloadThreadUnloadedByStop")(
-          function* (threadId: string, turnInput: ProviderAdapter.ProviderAdapterV2TurnInput) {
-            const stdioMcpServers = yield* readStdioMcpServers(turnInput.runtimePolicy.cwd);
+          function* (
+            threadId: string,
+            appThreadId: ThreadId | null,
+            turnInput?: ProviderAdapter.ProviderAdapterV2TurnInput,
+          ) {
+            const stdioMcpServers = yield* readStdioMcpServers(turnInput?.runtimePolicy.cwd);
             const models = adapterOptions.models === undefined ? [] : yield* adapterOptions.models;
             // Like withLoadedThread, resume with the thread's saved model and cwd.
             yield* resumeNativeThread(threadId, stdioMcpServers, {
@@ -9654,10 +9658,11 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 backgroundCompaction: yield* backgroundCompactionEnabled,
                 lateBackgroundCompaction: supportsCompactionThreshold,
                 mcpToolRefresh: supportsMcpToolRefresh,
-                threadId: turnInput.threadId,
-                mcpSession: yield* mcpSessions.read(turnInput.threadId),
+                threadId: appThreadId,
+                mcpSession: yield* readMcpSession(appThreadId),
                 stdioMcpServers,
-                reasoningEffort: codexReasoningEffort(models, turnInput.modelSelection),
+                reasoningEffort:
+                  turnInput && codexReasoningEffort(models, turnInput.modelSelection),
               }),
             }).pipe(withAppServerDeadline("thread/resume"));
           },
@@ -9690,7 +9695,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               yield* reportStartupPhase();
             }
             if (threadsUnloadedByStop.has(threadId)) {
-              yield* reloadThreadUnloadedByStop(threadId, turnInput);
+              yield* reloadThreadUnloadedByStop(threadId, turnInput.threadId, turnInput);
             }
             const mcpSession = yield* mcpSessions.read(turnInput.threadId);
             const models = adapterOptions.models === undefined ? [] : yield* adapterOptions.models;
@@ -10522,6 +10527,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           compactThread: Effect.fn("CodexAdapterV2.compactThread")(
             function* (turnInput) {
               const threadId = yield* getNativeThreadId(turnInput.providerThread);
+              if (threadsUnloadedByStop.has(threadId)) {
+                yield* reloadThreadUnloadedByStop(threadId, turnInput.threadId, turnInput);
+              }
               yield* Ref.update(pendingRootTurns, (current) =>
                 new Map(current).set(threadId, { turnInput }),
               );
@@ -10553,6 +10561,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           injectHistory: Effect.fn("CodexAdapterV2.injectHistory")(
             function* (input) {
               const threadId = yield* getNativeThreadId(input.providerThread);
+              if (threadsUnloadedByStop.has(threadId)) {
+                yield* reloadThreadUnloadedByStop(threadId, input.providerThread.appThreadId);
+              }
               return yield* client
                 .request("thread/inject_items", {
                   threadId,
@@ -11323,7 +11334,11 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   // Codex reloads a subagent's thread itself when its parent uses it again.
                   if (context.subagent !== null) continue;
                   // The tool has ended, so a failed reload only leaves it to the next turn.
-                  yield* reloadThreadUnloadedByStop(threadId, context.input).pipe(
+                  yield* reloadThreadUnloadedByStop(
+                    threadId,
+                    context.input.threadId,
+                    context.input,
+                  ).pipe(
                     Effect.catch((cause) =>
                       Effect.logWarning("orchestration-v2.codex-stop-reload-failed", {
                         providerSessionId: input.providerSessionId,

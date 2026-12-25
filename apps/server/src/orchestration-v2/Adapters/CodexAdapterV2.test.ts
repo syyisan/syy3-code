@@ -11728,6 +11728,8 @@ describe("CodexAdapterV2 post-settle continuation", () => {
   it.effect.each([
     { name: "ends with its thread, which loads again", scenario: "unloaded" },
     { name: "stays ended when the reload has to wait for the next turn", scenario: "reload_fails" },
+    { name: "stays ended when a compaction has to reload", scenario: "reload_fails_compact" },
+    { name: "stays ended when added history has to reload", scenario: "reload_fails_inject" },
     { name: "stays running until Force stop unloads its thread", scenario: "never_closes" },
     { name: "stays running while newer work uses the thread", scenario: "newer_turn" },
     { name: "ends when its own turn is stopped", scenario: "running" },
@@ -11735,6 +11737,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
   ] as const)("Stop and a persistent tool: it $name", ({ scenario }) =>
     Effect.gen(function* () {
       const running = scenario === "running" || scenario === "running_never_closes";
+      const reloadFails = scenario.startsWith("reload_fails");
       const neverCloses = scenario === "never_closes" || scenario === "running_never_closes";
       const MONITOR = "persistent-monitor";
       const NEWER_TURN = "codex-persistent-newer-turn";
@@ -11835,15 +11838,36 @@ describe("CodexAdapterV2 post-settle continuation", () => {
             ...(scenario === "running_never_closes"
               ? [...unsubscribed(6), inbound("thread/closed", {}), ...reload(7, loaded)]
               : []),
-            ...(scenario === "unloaded" || scenario === "reload_fails"
-              ? [inbound("thread/closed", {})]
-              : []),
+            ...(scenario === "unloaded" || reloadFails ? [inbound("thread/closed", {})] : []),
             ...(scenario === "unloaded" ? reload(5, loaded) : []),
-            ...(scenario === "reload_fails"
+            ...(reloadFails
               ? [
                   ...reload(5, { error: { code: -32603, message: "cannot load" } }),
                   ...reload(7, loaded),
-                  ...newerTurnStart(9),
+                  ...(scenario === "reload_fails_compact"
+                    ? exchange(
+                        9,
+                        "thread/compact/start",
+                        { threadId: BG_NATIVE_THREAD },
+                        { result: {} },
+                      )
+                    : scenario === "reload_fails_inject"
+                      ? exchange(
+                          9,
+                          "thread/inject_items",
+                          {
+                            threadId: BG_NATIVE_THREAD,
+                            items: [
+                              {
+                                type: "message",
+                                role: "user",
+                                content: [{ type: "input_text", text: "Earlier work" }],
+                              },
+                            ],
+                          },
+                          { result: {} },
+                        )
+                      : newerTurnStart(9)),
                 ]
               : []),
           ],
@@ -11923,9 +11947,31 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         assert.equal(yield* harness.hasPendingBackgroundWork, false);
       }
       if (scenario === "reload_fails") yield* startTurn("attempt-codex-persistent-next", 2);
+      if (scenario === "reload_fails_compact") {
+        yield* harness.runtime.compactThread!({
+          ...makeCodexTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make("attempt-codex-persistent-compact"),
+            text: "/compact",
+          }),
+          runOrdinal: 2,
+          providerTurnOrdinal: 2,
+        });
+      }
+      if (scenario === "reload_fails_inject") {
+        assert.isTrue(
+          yield* harness.runtime.injectHistory!({
+            providerThread: harness.providerThread,
+            messages: [],
+            context: "Earlier work",
+          }),
+        );
+      }
       assert.equal(
         requests.filter((method) => method === "thread/resume").length,
-        scenario === "reload_fails" ? 2 : scenario === "unloaded" || running ? 1 : 0,
+        reloadFails ? 2 : scenario === "unloaded" || running ? 1 : 0,
       );
     }).pipe(
       Effect.scoped,
