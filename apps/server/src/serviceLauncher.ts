@@ -1842,6 +1842,7 @@ export class Launcher {
           if ((await this.#serviceStartDiskSpaceBlocker()) !== undefined) return;
           // A check that fails cannot tell, so the retry decides.
           if (await stillLacksRoom().catch(() => false)) return;
+          if (this.#stopRequested) return;
           this.#clearTimer();
           await this.#claimServing();
           await retry();

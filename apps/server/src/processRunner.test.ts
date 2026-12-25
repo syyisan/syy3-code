@@ -497,7 +497,8 @@ const spawnLauncherServer = (commands: string, stdin: number | "ignore" = "ignor
       const program = Effect.gen(function* () {
         const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
         ${commands}
-        yield* Effect.never;
+        // Its timer keeps this process alive, which a launcher without running commands does not.
+        yield* Effect.sleep("1 hour");
       });
       await Effect.runPromise(program.pipe(
         Effect.scoped,
