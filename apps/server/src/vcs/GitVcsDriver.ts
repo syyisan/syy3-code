@@ -911,7 +911,6 @@ const gitSupportsRemergeDiff = (versionOutput: string): boolean => {
   return major > 2 || (major === 2 && Number(match[2]) >= 36);
 };
 
-/** Folds as Git's core.ignorecase does, which covers ASCII letters only. */
 const GIT_PATH_ESCAPES: Readonly<Record<string, string>> = {
   a: "\x07",
   b: "\b",
@@ -933,6 +932,7 @@ const gitPathBytes = (quoted: string) =>
         )
     : quoted;
 
+/** Folds as Git's core.ignorecase does, which covers ASCII letters only. */
 const foldAsciiCase = (value: string) => value.replace(/[A-Z]/g, (c) => c.toLowerCase());
 
 export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* () {
