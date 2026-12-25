@@ -723,7 +723,9 @@ export function openRtf(bytes: ArrayBuffer): OfficeWorkerResult {
     heldLines.length = state.lineStart;
     checkLength();
   };
-  let nestedRowEnd = -1;
+  // The html up to the last nested row, and the tabs flushed after it. Reading the end of html
+  // instead would copy the whole page for every row.
+  let nestedRow: { html: string; tabs: number } | undefined;
   const finishPage = () => {
     // A page break consumes pending lines from every enclosing text box.
     if (state.lineStart) {
@@ -735,7 +737,7 @@ export function openRtf(bytes: ArrayBuffer): OfficeWorkerResult {
     pages.push({ title: undefined, html: `<p data-rtf-whitespace>${html}</p>` });
     completedLength += html.length;
     html = "";
-    nestedRowEnd = -1;
+    nestedRow = undefined;
   };
   let run = "";
   let fallback = 0;
@@ -764,6 +766,7 @@ export function openRtf(bytes: ArrayBuffer): OfficeWorkerResult {
     if (state.italic) span = `<em>${span}</em>`;
     if (state.underline) span = `<u>${span}</u>`;
     html += span;
+    if (nestedRow && /^\t+$/.test(span)) nestedRow.tabs += span.length;
     run = "";
   };
   const emit = (value: string, skip = hidden()) => {
@@ -1000,8 +1003,8 @@ export function openRtf(bytes: ArrayBuffer): OfficeWorkerResult {
       else if (word === "intbl" || word === "pard")
         state.paragraph.inTable = word === "intbl" || state.storyInTable;
       else if (word === "shptxt") {
-        // nestedRowEnd points into the outer lines, which stay held while the box is open.
-        if (heldLines.length > state.lineStart) nestedRowEnd = -1;
+        // The nested row is in the outer lines, which stay held while the box is open.
+        if (heldLines.length > state.lineStart) nestedRow = undefined;
         // Paragraph breaks inside the box must leave the outer paragraph pending.
         state.lineStart = heldLines.length;
         state.paragraph.textBox = true;
@@ -1047,13 +1050,13 @@ export function openRtf(bytes: ArrayBuffer): OfficeWorkerResult {
       else if (word === "cell" || word === "nestcell") emit("\t", state.skip);
       else if (word === "nestrow" && (!state.skip || state.nestedTableProperties)) {
         html += "<br>";
-        nestedRowEnd = html.length;
+        nestedRow = { html, tabs: 0 };
       } else if (!state.skip && word === "row") {
         // A cell holding only a nested table ends after the nested row's break; skip its empty line.
-        if (nestedRowEnd >= 0 && /^\t*$/.test(html.slice(nestedRowEnd)))
-          html = html.slice(0, nestedRowEnd);
+        if (nestedRow && html.length === nestedRow.html.length + nestedRow.tabs)
+          html = nestedRow.html;
         else html += "<br>";
-        nestedRowEnd = -1;
+        nestedRow = undefined;
       } else if (!hidden() && word === "line") holdLine();
       else if (!hidden() && word === "par") {
         html += lineBreak();
