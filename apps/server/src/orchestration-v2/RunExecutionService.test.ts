@@ -4914,7 +4914,7 @@ function runBackgroundItemScenario(
   options?: {
     readonly onIngest?: (
       event: ProviderAdapter.ProviderAdapterV2Event,
-      write: { readonly inSharedCommit: boolean },
+      write: { readonly inSharedCommit: boolean; readonly keepLaterEnd?: boolean | undefined },
     ) => Effect.Effect<void>;
     // Consumes through the real commit coordinator, as the event sink does.
     readonly batched?: boolean;
@@ -5020,7 +5020,12 @@ function runBackgroundItemScenario(
             ingestNormalized: (input) => {
               const write = Effect.gen(function* () {
                 const event = input.event;
-                yield* options?.onIngest?.(event, { inSharedCommit }) ?? Effect.void;
+                yield* (
+                  options?.onIngest?.(event, {
+                    inSharedCommit,
+                    keepLaterEnd: input.keepLaterEnd,
+                  }) ?? Effect.void
+                );
                 if (event.type === "turn_item.updated") {
                   yield* Ref.update(observed, (current) => [
                     ...current,
@@ -5145,6 +5150,56 @@ function runBackgroundItemScenario(
     return yield* Ref.get(observed);
   });
 }
+
+// The driver error a full disk leaves under SqlError.
+const diskFull = new SqlError({
+  reason: classifySqliteError(
+    Object.assign(new Error("database or disk is full"), { errcode: 13 }),
+  ),
+});
+
+it.effect.each([
+  { failure: "refused by a full disk", cause: diskFull, failing: "completed", stored: 1 },
+  { failure: "that can never succeed", cause: new Error("bad row"), failing: "running", stored: 0 },
+] as const)(
+  "a native child that outlived its root still settles after a write $failure",
+  ({ cause, failing, stored }) =>
+    Effect.gen(function* () {
+      let rootEnded = false;
+      let attempts = 0;
+      const failed = yield* Deferred.make<void>();
+      const scenario = yield* runBackgroundItemScenario(
+        `failed-write-${failing}`,
+        (ids) => [
+          childThreadCreatedEvent(ids),
+          subagentEvent(ids, "running"),
+          rootTerminalEvent(ids, "completed"),
+          subagentEvent(ids, "running"),
+          subagentEvent(ids, "completed"),
+        ],
+        {
+          onIngest: (event, write) => {
+            if (event.type === "turn.terminal") rootEnded = true;
+            if (
+              !rootEnded ||
+              event.type !== "subagent.updated" ||
+              event.subagent.status !== failing
+            )
+              return Effect.void;
+            attempts++;
+            // Only a write held by the outage can store a snapshot late.
+            if (attempts > 1) return Effect.sync(() => assert.isTrue(write.keepLaterEnd));
+            return Effect.andThen(Deferred.succeed(failed, undefined), Effect.die(cause));
+          },
+        },
+      ).pipe(Effect.forkChild);
+      yield* Deferred.await(failed);
+      yield* TestClock.adjust("30 seconds");
+      const observed = yield* Fiber.join(scenario);
+      assert.deepEqual(observed.slice(-1), ["subagent:completed"]);
+      assert.equal(attempts, 1 + stored);
+    }),
+);
 
 it.effect("keeps a failed root's still-running native children live while the run settles", () =>
   Effect.gen(function* () {
