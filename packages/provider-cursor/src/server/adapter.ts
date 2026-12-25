@@ -1064,6 +1064,7 @@ interface ActiveCursorTextSegment {
 // A segment's first text and its completion emit at once; later chunks coalesce
 // into one full-text snapshot per interval instead of one per token.
 const CURSOR_TEXT_FLUSH_INTERVAL = "50 millis";
+const INTERRUPT_TIMEOUT_MS = 10_000;
 
 interface ActiveCursorTextStream {
   current: ActiveCursorTextSegment | null;
@@ -3825,9 +3826,10 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
                 });
               }
               context.interrupted = true;
-              yield* context.run.cancel;
-              const stopped = yield* Deferred.await(context.completed).pipe(
-                Effect.timeoutOption("10 seconds"),
+              // Cursor can keep the run open after it accepts the cancel, or never answer it.
+              const stopped = yield* context.run.cancel.pipe(
+                Effect.andThen(Deferred.await(context.completed)),
+                Effect.timeoutOption(INTERRUPT_TIMEOUT_MS),
               );
               if (Option.isSome(stopped)) {
                 return;
@@ -3837,18 +3839,25 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
                 providerThreadId: turnInput.providerThread.id,
                 providerTurnId: turnInput.providerTurnId,
               });
-              yield* finalizeTurn({ context, status: "interrupted" });
+              // The turn stays open: its tools may still run, and the user decides whether to Force stop.
+              return yield* new ProviderAdapter.ProviderAdapterInterruptTimeoutError({
+                driver: CursorAgentSdk.CURSOR_PROVIDER,
+                providerThreadId: turnInput.providerThread.id,
+                providerTurnId: turnInput.providerTurnId,
+                timeoutMs: INTERRUPT_TIMEOUT_MS,
+              });
             },
             (effect, turnInput) =>
               effect.pipe(
-                Effect.mapError(
-                  (cause) =>
-                    new ProviderAdapter.ProviderAdapterInterruptError({
-                      driver: CursorAgentSdk.CURSOR_PROVIDER,
-                      providerThreadId: turnInput.providerThread.id,
-                      providerTurnId: turnInput.providerTurnId,
-                      cause,
-                    }),
+                Effect.mapError((cause) =>
+                  cause._tag === "ProviderAdapterInterruptTimeoutError"
+                    ? cause
+                    : new ProviderAdapter.ProviderAdapterInterruptError({
+                        driver: CursorAgentSdk.CURSOR_PROVIDER,
+                        providerThreadId: turnInput.providerThread.id,
+                        providerTurnId: turnInput.providerTurnId,
+                        cause,
+                      }),
                 ),
               ),
           ),

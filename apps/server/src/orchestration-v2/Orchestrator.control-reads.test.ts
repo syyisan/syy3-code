@@ -587,6 +587,61 @@ it.effect("a change to a thread's tool overrides waits for its work and replaces
   }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect.each(["thread.settle", "thread.archive"] as const)(
+  "%s ends the background work of a shared session",
+  (type) =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const outbox = yield* EffectOutbox.EffectOutboxV2;
+      const now = yield* DateTime.now;
+      const threadId = ThreadId.make(`thread:ends-background:${type}`);
+      const sessionId = ProviderSessionId.make(`session:ends-background:${type}`);
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make(`create:ends-background:${type}`),
+        threadId,
+        projectId: ProjectId.make("project:ends-background"),
+        title: "Ends background work",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "web",
+      });
+      yield* projections.apply({
+        id: EventId.make(`session:ends-background:${type}`),
+        type: "provider-session.attached",
+        threadId,
+        occurredAt: now,
+        payload: {
+          id: sessionId,
+          driver: adapter.driver,
+          providerInstanceId: instanceId,
+          status: "ready",
+          cwd: "/repo",
+          model: modelSelection.model,
+          capabilities: CodexProviderCapabilitiesV2,
+          createdAt: now,
+          updatedAt: now,
+          lastError: null,
+        },
+      });
+
+      const commandId = CommandId.make(`ends-background:${type}`);
+      yield* orchestrator.dispatch({ type, commandId, threadId });
+
+      assert.deepEqual(
+        (yield* outbox.listByCommandId(commandId)).flatMap(({ request }) =>
+          request.type === "provider-session.detach" ? [request.stopBackgroundWork] : [],
+        ),
+        [true],
+      );
+    }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("marks a never-visited thread's first completion unread", () =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
