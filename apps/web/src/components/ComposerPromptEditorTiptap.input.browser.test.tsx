@@ -1509,10 +1509,12 @@ describe("composer context undo lifetime", () => {
       targetKey,
       mountKey,
       answer,
+      literal = true,
     }: {
       targetKey: string;
       mountKey?: string | undefined;
       answer?: string | undefined;
+      literal?: boolean | undefined;
     }) {
       const [drafts, setDrafts] = useState<
         Record<string, { value: string; files: ComposerFileAttachment[] }>
@@ -1535,7 +1537,8 @@ describe("composer context undo lifetime", () => {
         draftKey: targetKey,
         editorRef,
         richTextEnabled,
-        literalText: answer !== undefined,
+        literalText: answer !== undefined && literal,
+        answeringQuestion: answer !== undefined,
         value: answer ?? draft.value,
         cursor: 0,
         contextRecords: new Map(
@@ -1583,8 +1586,8 @@ describe("composer context undo lifetime", () => {
       initialValue,
       show: (targetKey: string, mountKey?: string) =>
         screen.rerender(createElement(Composer, { targetKey, mountKey })),
-      showAnswer: (targetKey: string, answer: string) =>
-        screen.rerender(createElement(Composer, { targetKey, answer })),
+      showAnswer: (targetKey: string, answer: string, literal?: boolean) =>
+        screen.rerender(createElement(Composer, { targetKey, answer, literal })),
       setExternalDraft: async (
         key: string,
         next: { value: string; files: ComposerFileAttachment[] },
@@ -1705,6 +1708,21 @@ describe("composer context undo lifetime", () => {
     expect(composer.draft()).toEqual({ value: composer.initialValue, files: [file] });
   });
 
+  it("keeps an unedited draft's file for undo after an answer borrows the editor and the chat changes", async () => {
+    await using composer = await mountComposer("Draft B");
+    await composer.showAnswer("a", "", false);
+    await composer.show("a");
+    await composer.undo();
+    expect(composer.draft()).toEqual({ value: composer.initialValue, files: [file] });
+
+    await composer.deleteDraft();
+    await composer.show("b");
+    await composer.show("a");
+    await composer.undo();
+    expect(composer.draft()).toEqual({ value: composer.initialValue, files: [file] });
+    expect(composer.draft().files[0]?.file).toBe(file.file);
+  });
+
   it("keeps redo after remounting with the caret inside styled text", async () => {
     await using composer = await mountComposer("**bold** x", false, true);
     const placeCaret = (position: (editor: Editor) => number) =>
@@ -1772,6 +1790,102 @@ describe("composer context undo lifetime", () => {
     expect(retainedA.files.size).toBe(0);
     await composer.undo();
     expect(composer.draft()).toEqual({ value: "Externally updated", files: [] });
+  });
+
+  function QuestionComposer({
+    answering,
+    skills = [],
+    initialDraft = "",
+  }: {
+    answering: boolean;
+    skills?: ReadonlyArray<ServerProviderSkill>;
+    initialDraft?: string;
+  }) {
+    const [draft, setDraft] = useState(initialDraft);
+    const [answer, setAnswer] = useState("");
+    return createElement(ComposerPromptEditor, {
+      draftKey: "a",
+      answeringQuestion: answering,
+      editorRef: createRef<ComposerPromptEditorHandle>(),
+      richTextEnabled: true,
+      value: answering ? answer : draft,
+      cursor: answering ? answer.length : draft.length,
+      contextRecords: new Map(),
+      skills,
+      disabled: false,
+      placeholder: "",
+      onChange: (value) => (answering ? setAnswer(value) : setDraft(value)),
+      onPaste: () => {},
+    });
+  }
+
+  // regression: issue #1053 undo after answering a question replaced the draft with the answer
+  it("keeps the draft and its undo history while a question answer takes over the composer", async () => {
+    await using _history = { [Symbol.asyncDispose]: async () => clearAllComposerDraftHistory() };
+    const undo = isMacPlatform(navigator.platform) ? "{Meta>}z{/Meta}" : "{Control>}z{/Control}";
+    await using screen = await render(createElement(QuestionComposer, { answering: false }));
+    const editor = () => editorIn(screen.container);
+    const value = () => serializeEditorDoc(editor().state.doc).value;
+    const focusEnd = async () => {
+      // ProseMirror rewrites the DOM caret 20ms after focus; run that before typing.
+      using _timers = fakeTimers();
+      await act(async () => {
+        editor().commands.focus("end");
+      });
+      await vi.waitFor(() => expect(document.activeElement).toBe(editor().view.dom));
+      vi.runOnlyPendingTimers();
+    };
+    await focusEnd();
+    await userEvent.keyboard("Keep this");
+    await act(async () => {
+      const clipboardData = new DataTransfer();
+      clipboardData.setData("text/plain", " draft");
+      editor().view.dom.dispatchEvent(
+        new ClipboardEvent("paste", { clipboardData, cancelable: true }),
+      );
+    });
+    expect(value()).toBe("Keep this draft");
+
+    await screen.rerender(createElement(QuestionComposer, { answering: true }));
+    expect(value()).toBe("");
+    // Undo in the answer does not reach back into the draft.
+    await focusEnd();
+    await userEvent.keyboard(undo);
+    expect(value()).toBe("");
+    await userEvent.keyboard("x{Backspace}");
+    expect(value()).toBe("");
+
+    await screen.rerender(createElement(QuestionComposer, { answering: false }));
+    expect(value()).toBe("Keep this draft");
+    await focusEnd();
+    // The answer's last deletion does not join this one with the paste before it.
+    await userEvent.keyboard("{Backspace}");
+    await userEvent.keyboard(undo);
+    expect(value()).toBe("Keep this draft");
+    await userEvent.keyboard(undo);
+    expect(value()).toBe("Keep this");
+
+    // A later question starts without the last answer's history.
+    await screen.rerender(createElement(QuestionComposer, { answering: true }));
+    await focusEnd();
+    await userEvent.keyboard(undo);
+    expect(value()).toBe("");
+  });
+
+  it("restores the draft with skill chips for the current skills", async () => {
+    await using _history = { [Symbol.asyncDispose]: async () => clearAllComposerDraftHistory() };
+    const draft = "$babysit go";
+    await using screen = await render(
+      createElement(QuestionComposer, { answering: false, skills: [babysit], initialDraft: draft }),
+    );
+    const editor = () => editorIn(screen.container);
+    expect(editor().state.doc.textContent).toBe(" go");
+
+    await screen.rerender(createElement(QuestionComposer, { answering: true, skills: [babysit] }));
+    await screen.rerender(createElement(QuestionComposer, { answering: true }));
+    await screen.rerender(createElement(QuestionComposer, { answering: false }));
+    expect(editor().state.doc.textContent).toBe(draft);
+    expect(serializeEditorDoc(editor().state.doc).value).toBe(draft);
   });
 });
 
