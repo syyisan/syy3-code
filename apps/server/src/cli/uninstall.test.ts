@@ -383,6 +383,106 @@ it.layer(Layer.mergeAll(NodeServices.layer, NetService.layer))("t3 uninstall com
       }),
   );
 
+  for (const { scope, flags } of [
+    { scope: "the program", flags: [] },
+    { scope: "everything", flags: ["--all"] },
+  ]) {
+    it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+      `removes ${scope} with aliases of its launcher, and nothing of a T3 Code install beside it`,
+      () =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const homeDir = yield* fs.realPath(
+            yield* fs.makeTempDirectoryScoped({ prefix: "syy3-uninstall-alias-" }),
+          );
+          const write = Effect.fn(function* (file: string, contents: string) {
+            yield* fs.makeDirectory(path.dirname(file), { recursive: true });
+            yield* fs.writeFileString(file, contents);
+            return file;
+          });
+          const link = Effect.fn(function* (target: string, file: string) {
+            yield* fs.makeDirectory(path.dirname(file), { recursive: true });
+            yield* fs.symlink(target, file);
+            return file;
+          });
+          const baseDir = path.join(homeDir, APP_HOME_DIR_NAME);
+          const installed = yield* write(path.join(baseDir, "runtime/versions/1.0.0/t3"), "");
+          const launcher = yield* link(
+            installed,
+            path.join(homeDir, ".local/bin", APP_CLI_COMMAND),
+          );
+          const alias = yield* link(launcher, path.join(homeDir, "alias-bin", APP_CLI_COMMAND));
+
+          const otherRuntime = yield* write(
+            path.join(homeDir, ".t3/runtime/versions/1.0.0/t3"),
+            "other runtime",
+          );
+          const otherData = yield* write(path.join(homeDir, ".t3/userdata/statev2.sqlite"), "data");
+          const otherLauncher = yield* link(otherRuntime, path.join(homeDir, "other-bin/t3"));
+          // A name of ours for their launcher is not ours to delete, even when our record lists it.
+          const otherAlias = yield* link(
+            otherLauncher,
+            path.join(homeDir, "other-bin", APP_CLI_COMMAND),
+          );
+          yield* write(
+            path.join(baseDir, "runtime/launchers"),
+            [launcher, otherLauncher, otherAlias, ""].join("\n"),
+          );
+          vi.spyOn(BootService, "layer").mockReturnValue(
+            Layer.succeed(
+              BootService.BootService,
+              BootService.BootService.of({
+                status: Effect.succeed({
+                  supported: false,
+                  installed: false,
+                  current: false,
+                  unitPath: "",
+                  logPath: "",
+                }),
+                withStopped: (operation) => operation,
+                restart: Effect.die("unexpected restart"),
+                install: () => Effect.die("unexpected install"),
+                uninstall: Effect.die("unexpected uninstall"),
+              }),
+            ),
+          );
+
+          yield* Command.runWith(uninstallCommand, { version: packageJson.version })([
+            "--base-dir",
+            baseDir,
+            "--yes",
+            ...flags,
+          ]).pipe(
+            Effect.provideService(HostProcess.Platform, "linux"),
+            Effect.provideService(HostProcess.HomeDirectory, homeDir),
+            Effect.provideService(HostProcess.Environment, {
+              PATH: ["alias-bin", ".local/bin", "other-bin"]
+                .map((directory) => path.join(homeDir, directory))
+                .join(":"),
+            }),
+            Effect.provideService(HostProcess.IsExecutable, true),
+            Effect.provideService(HostProcess.InvokedAs, alias),
+            Effect.provide(
+              Layer.mergeAll(
+                ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} })),
+                Layer.fresh(TestConsole.layer),
+              ),
+            ),
+          );
+
+          assert.isFalse(yield* fs.exists(path.join(baseDir, "runtime")));
+          for (const removed of [launcher, alias]) {
+            assert.isFalse(yield* fs.readLink(removed).pipe(Effect.isSuccess), removed);
+          }
+          assert.equal(yield* fs.readLink(otherLauncher), otherRuntime);
+          assert.equal(yield* fs.readLink(otherAlias), otherLauncher);
+          assert.equal(yield* fs.readFileString(otherRuntime), "other runtime");
+          assert.equal(yield* fs.readFileString(otherData), "data");
+        }),
+    );
+  }
+
   it.effect(
     "collectCompleteRemovalCandidates excludes T3/M3 paths and shared homes across platforms",
     () =>
