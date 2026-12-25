@@ -617,6 +617,9 @@ it("opens another chapter of a book that stopped, and does not blame a book the 
   await expect.element(screen.getByText("This book can’t be displayed")).toBeVisible();
   await screen.getByRole("button", { name: "Next chapter" }).click();
   await expect.element(screen.getByTitle("book.epub: Last")).toBeVisible();
+  await vi.waitFor(async () =>
+    expect(await inChapter(() => document.body.textContent, "book.epub: Last")).toBe("Chapter 2"),
+  );
   await screen.unmount();
   expect(hasUnfinishedMark("book")).toBe(false);
 });
