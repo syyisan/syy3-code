@@ -99,6 +99,7 @@ import {
   type ProviderDiffFilePaths,
   type ProviderFilterOptionPage,
   type ProviderListCursor,
+  type ProviderChangeRequestStack,
   type ProviderChangeRequestSummary,
   type ProviderChangeRequestWatchFingerprint,
   type PullRequestProviderApi,
@@ -220,6 +221,15 @@ export class PullRequestService extends Context.Service<
     ) => Effect.Effect<PullRequestSummary, PullRequestError>;
     /** Whether the reference's host batches summary reads; false when it cannot be resolved. */
     readonly batchesReads: (input: PullRequestRef) => Effect.Effect<boolean>;
+    /** Whether the host's plain merge also lands every open stack layer below; false when unknown. */
+    readonly mergeLandsStack: (input: PullRequestRef) => Effect.Effect<boolean>;
+    /**
+     * Joins the PR to a native stack with the open PRs its base branch chain names. Null when
+     * nothing below it can be stacked on, or the host has no such step.
+     */
+    readonly linkStack: (
+      input: PullRequestRef,
+    ) => Effect.Effect<PullRequestStack | null, PullRequestError>;
     readonly stack: (
       input: PullRequestRef,
       options?: {
@@ -523,6 +533,22 @@ function mayHaveWritten(exit: Exit.Exit<unknown, PullRequestError>): boolean {
   );
 }
 
+const toStack = (stack: ProviderChangeRequestStack | null): PullRequestStack | null =>
+  stack === null
+    ? null
+    : {
+        id: stack.id,
+        number: stack.number,
+        url: stack.url,
+        base: stack.base,
+        layers: stack.layers.map((layer) => ({
+          ...layer,
+          number: layer.number,
+          headBranch: layer.headBranch,
+          state: layer.state,
+        })),
+      };
+
 function toPullRequestErrorWith(
   requirementOf: UnavailableRequirementOf,
 ): (operation: string) => (error: PullRequestProviderError) => PullRequestError {
@@ -661,6 +687,11 @@ function withRateLimitBackoff(
     ...(api.getChangeRequestStack === undefined
       ? {}
       : { getChangeRequestStack: wrap("getChangeRequestStack", api.getChangeRequestStack) }),
+    ...(api.linkChangeRequestStack === undefined
+      ? {}
+      : {
+          linkChangeRequestStack: interactive("linkChangeRequestStack", api.linkChangeRequestStack),
+        }),
     ...(api.getChangeRequestWatchFingerprint === undefined
       ? {}
       : {
@@ -2079,25 +2110,7 @@ export const make = Effect.gen(function* () {
           host: project.host,
           number: input.number,
           includeDetails: options?.includeDetails !== false,
-        }).pipe(
-          Effect.mapError(toPullRequestError("stack")),
-          Effect.map((stack): PullRequestStack | null =>
-            stack === null
-              ? null
-              : {
-                  id: stack.id,
-                  number: stack.number,
-                  url: stack.url,
-                  base: stack.base,
-                  layers: stack.layers.map((layer) => ({
-                    ...layer,
-                    number: layer.number,
-                    headBranch: layer.headBranch,
-                    state: layer.state,
-                  })),
-                },
-          ),
-        );
+        }).pipe(Effect.mapError(toPullRequestError("stack")), Effect.map(toStack));
       }),
     );
 
@@ -3438,6 +3451,16 @@ export const make = Effect.gen(function* () {
     Effect.orElseSucceed(() => false),
   );
 
+  const mergeLandsStack: PullRequestService["Service"]["mergeLandsStack"] = Effect.fn(
+    "PullRequestService.mergeLandsStack",
+  )(
+    function* (input) {
+      const { capabilities } = (yield* requireProject(input)).api;
+      return capabilities.stacks === true && capabilities.stackActions !== true;
+    },
+    Effect.orElseSucceed(() => false),
+  );
+
   const stack: PullRequestService["Service"]["stack"] = (input, options) =>
     options?.bypassCache === true
       ? stackUncached(input, options)
@@ -4330,6 +4353,30 @@ export const make = Effect.gen(function* () {
     return input.replyWithSummary === true ? summary : undefined;
   });
 
+  const linkStack: PullRequestService["Service"]["linkStack"] = Effect.fn(
+    "PullRequestService.linkStack",
+  )(function* (input) {
+    const project = yield* requireProject(input);
+    const link = project.api.linkChangeRequestStack;
+    if (link === undefined) return null;
+    const stack = yield* link({
+      cwd: project.project.workspaceRoot,
+      repository: project.repository,
+      host: project.host,
+      number: input.number,
+    }).pipe(Effect.mapError(toPullRequestError("linkStack")), Effect.map(toStack));
+    if (stack === null) return null;
+    // Every layer's held stack read is now stale, not just this one's.
+    for (const { number } of stack.layers) {
+      const ref = { ...input, number };
+      yield* readCache.invalidate(refScope(ref));
+      bumpRefEpoch(ref);
+    }
+    listingsEpoch = ++epochCounter;
+    yield* SubscriptionRef.set(pullRequestRefreshes, listingsEpoch);
+    return stack;
+  });
+
   const credentialCached =
     <I extends PullRequestRef, Args extends ReadonlyArray<unknown>, A, E>(
       read: (input: I, ...args: Args) => Effect.Effect<A, E>,
@@ -4469,7 +4516,9 @@ export const make = Effect.gen(function* () {
     }),
     summary: credentialCached(summary),
     batchesReads,
+    mergeLandsStack,
     stack: credentialCached(stack),
+    linkStack: credentialCached(linkStack),
     subscribeMerges: PubSub.subscribe(mergedPullRequests).pipe(
       Effect.map((subscription) => Stream.fromSubscription(subscription)),
     ),

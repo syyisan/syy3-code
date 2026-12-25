@@ -6,6 +6,7 @@ import {
 import { removeAgentCredits } from "@t3tools/source-control-core/server/mergeMessage";
 import { KnownWorkflowRuns, makeChecksRevalidator } from "./gitHubConditionalChecks.ts";
 import { runGitHubStackAction, type GitHubStackActionError } from "./githubStackActions.ts";
+import { linkGitHubPullRequestStack } from "./githubStackLink.ts";
 import * as Cache from "effect/Cache";
 import * as Arr from "effect/Array";
 import * as Context from "effect/Context";
@@ -738,6 +739,13 @@ export class GitHubPullRequestApi extends Context.Service<
     readonly getPullRequestStack: (input: {
       readonly cwd: string;
       readonly includeDetails?: boolean;
+      readonly repository: string;
+      readonly host: string;
+      readonly number: number;
+    }) => Effect.Effect<GitHubPullRequestStack | null, GitHubPullRequestApiError>;
+
+    /** Null when it cannot be stacked: nothing open sits below it, or the host has no stacks. */
+    readonly linkPullRequestStack: (input: {
       readonly repository: string;
       readonly host: string;
       readonly number: number;
@@ -2702,6 +2710,10 @@ export const make = Effect.gen(function* () {
         }),
       );
     }),
+
+    linkPullRequestStack: Effect.fn("GitHubPullRequestApi.linkPullRequestStack")((input) =>
+      linkGitHubPullRequestStack(input).pipe(Effect.provideService(GitHubRest.GitHubRest, api)),
+    ),
 
     getPullRequestConversation: Effect.fn("GitHubPullRequestApi.getPullRequestConversation")(
       function* (input, cursor) {

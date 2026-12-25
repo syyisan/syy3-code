@@ -3858,6 +3858,45 @@ it.effect("a refused merge notifies readers so they re-read the conflicting stat
   }),
 );
 
+it.effect("linking a stack refreshes the held stack of every layer in it", () =>
+  Effect.gen(function* () {
+    let linked = false;
+    const lower = { projectId: "p1" as ProjectId, repository: "acme/web", number: 1 };
+    const stack = {
+      id: "stack-1",
+      number: 7,
+      url: "https://github.com/acme/web/stack/7",
+      base: "main",
+      layers: [1, 2].map((number) => ({
+        number,
+        headBranch: `layer-${number}`,
+        state: "open" as const,
+      })),
+    };
+    const base = fakePullRequestProvider(SourceControlProviderKind.make("github"));
+    const service = yield* makeService({
+      projects: [project({ id: "p1", title: "web", workspaceRoot: "/a", repository: "acme/web" })],
+      providers: [
+        {
+          ...base,
+          capabilities: { ...base.capabilities, stacks: true, stackActions: true },
+          getChangeRequestStack: () => Effect.sync(() => (linked ? stack : null)),
+          linkChangeRequestStack: () =>
+            Effect.sync(() => {
+              linked = true;
+              return stack;
+            }),
+        },
+      ],
+    });
+
+    assert.isNull(yield* service.stack(lower));
+    assert.isFalse(yield* service.mergeLandsStack(lower));
+    assert.strictEqual((yield* service.linkStack({ ...lower, number: 2 }))?.number, 7);
+    assert.strictEqual((yield* service.stack(lower))?.number, 7);
+  }),
+);
+
 it.effect("a label change that fails partway notifies readers so they re-read the labels", () =>
   Effect.gen(function* () {
     let labels = ["documentation", "needs review"];
