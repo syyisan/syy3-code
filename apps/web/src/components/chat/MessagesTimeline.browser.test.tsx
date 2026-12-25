@@ -3911,6 +3911,7 @@ describe("MessagesTimeline thread find", () => {
     const scroller = await vi.waitFor(() => {
       const node = screen.container.querySelector<HTMLElement>(".messages-timeline-scroll");
       expect(node!.scrollTop).toBeGreaterThan(200);
+      expect(screen.container.querySelector('[data-in-view="true"]')).not.toBeNull();
       return node!;
     });
     const scrollTo = (top: number) =>
@@ -3947,6 +3948,81 @@ describe("MessagesTimeline thread find", () => {
     await scrollTo(300);
     await scrollTo(200);
     expect(loads).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps the row being read in place when earlier turns land after a single scroll from the end", async () => {
+    setup();
+    const turn = (index: number, repeats = 4) =>
+      message(
+        `Turn ${index}\n\n${"body line\n\n".repeat(repeats)}`,
+        { role: index % 2 === 0 ? "user" : "assistant" },
+        `single-scroll-${index}`,
+      );
+    const latest = Array.from({ length: 16 }, (_, index) => turn(100 + index));
+    // Give the seam row a different height so ResizeObserver always reports a size change after prepend.
+    const older = Array.from({ length: 16 }, (_, index) => turn(84 + index, index === 15 ? 6 : 4));
+    const loads = vi.fn();
+    let finishLoad: (() => void) | null = null;
+    const base = {
+      ...baseProps(),
+      routeThreadKey: "environment-local:thread-prefetch-single-scroll",
+    };
+
+    function Timeline() {
+      const [loading, setLoading] = useState(false);
+      const [entries, setEntries] = useState(latest);
+      return (
+        <div style={{ height: 480, width: 720 }}>
+          <MessagesTimeline
+            {...base}
+            liveFollowEnabled={false}
+            timelineEntries={entries}
+            historyControls={{
+              hasMoreHistory: true,
+              loading,
+              error: null,
+              onLoadEarlier: () => {
+                loads();
+                setLoading(true);
+                finishLoad = () => {
+                  setLoading(false);
+                  setEntries([...older, ...latest]);
+                };
+              },
+            }}
+          />
+        </div>
+      );
+    }
+
+    await using screen = await renderElement(<Timeline />);
+    const scroller = await vi.waitFor(() => {
+      const node = screen.container.querySelector<HTMLElement>(".messages-timeline-scroll");
+      expect(node!.scrollTop).toBeGreaterThan(200);
+      expect(screen.container.querySelector('[data-in-view="true"]')).not.toBeNull();
+      return node!;
+    });
+    await act(() => {
+      scroller.scrollTop = 420;
+      scroller.dispatchEvent(new Event("scroll"));
+    });
+    await vi.waitFor(() => expect(loads).toHaveBeenCalledTimes(1));
+
+    const viewportTop = scroller.getBoundingClientRect().top;
+    const reading = [
+      ...screen.container.querySelectorAll<HTMLElement>("[data-timeline-row-id]"),
+    ].find((row) => row.getBoundingClientRect().bottom > viewportTop + 1)!;
+    const rowId = reading.dataset.timelineRowId!;
+    const topBefore = reading.getBoundingClientRect().top;
+    const heightBefore = scroller.scrollHeight;
+
+    await act(() => finishLoad?.());
+    await vi.waitFor(() => {
+      expect(scroller.scrollHeight).toBeGreaterThan(heightBefore + 1_000);
+      expect(base.listRef.current?.getState().sizes.has("entry-single-scroll-99")).toBe(true);
+      const row = screen.container.querySelector(`[data-timeline-row-id="${rowId}"]`);
+      expect(Math.abs(row!.getBoundingClientRect().top - topBefore)).toBeLessThanOrEqual(2);
+    });
   });
 
   it("prefetches a detached history gap when scrolling down toward it", async () => {
