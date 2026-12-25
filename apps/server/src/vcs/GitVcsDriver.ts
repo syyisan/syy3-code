@@ -738,6 +738,8 @@ const CHECKPOINT_RECOVERY_MAX_CANDIDATES = 64;
 const CHECKPOINT_RECOVERY_TIMEOUT = "5 seconds";
 const CHECKPOINT_PREPARATION_TIMEOUT_MS = 5 * 60_000;
 const STALE_CHECKPOINT_SCRATCH_MAX_AGE_MS = 60 * 60_000;
+const CHECKPOINT_PREPARATION_PREFIX = "t3-checkpoint-prep-";
+const CHECKPOINT_PREPARATION_ENTRIES = new Set(["index", "index.lock", "worktree"]);
 const CHECKPOINT_INDEX_PREFIX = "t3-checkpoint-index-t";
 const parseCheckpointIndexCreatedAt = (name: string): number | null => {
   if (!name.startsWith(CHECKPOINT_INDEX_PREFIX)) return null;
@@ -1585,6 +1587,8 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
     | {
         cwd: string;
         indexPath: string;
+        gitCommonDir: string;
+        stamp: string;
         head: string;
         config: string;
         checksum: string;
@@ -1592,13 +1596,41 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         bytes: Uint8Array;
       }
     | undefined;
+  // Changes when HEAD moves or the repository's config is written. Only decides whether to prepare
+  // again, so what it misses is harmless: a capture compares HEAD and the config itself.
+  const preparationStamp = (indexPath: string, gitCommonDir: string) => {
+    const gitDirectory = path.dirname(indexPath);
+    return Effect.forEach(
+      [
+        path.join(gitDirectory, "HEAD"),
+        path.join(gitDirectory, "logs", "HEAD"),
+        path.join(gitCommonDir, "config"),
+      ],
+      (file) =>
+        fileSystem.stat(file).pipe(
+          Effect.map(
+            ({ size, mtime }) =>
+              `${size}:${Option.match(mtime, { onNone: () => "", onSome: (at) => at.getTime() })}`,
+          ),
+          Effect.orElseSucceed(() => ""),
+        ),
+    ).pipe(Effect.map((stats) => stats.join("|")));
+  };
   const prepareCheckpoint = Effect.fn(prepareOperation)(
     function* (cwd: string) {
+      const ready = prepared;
+      if (
+        ready?.cwd === cwd &&
+        ready.stamp === (yield* preparationStamp(ready.indexPath, ready.gitCommonDir)) &&
+        ready.checksum === (yield* captureIndexes.checksum(ready.indexPath))
+      )
+        return;
       const { head, indexPath, gitCommonDir, prefix } = yield* resolveCaptureRepository(
         cwd,
         prepareOperation,
       );
       if (!head || !indexPath || prefix !== "") return;
+      const stamp = yield* preparationStamp(indexPath, gitCommonDir);
       const source = yield* fileSystem.open(indexPath, { flag: "r" });
       const { size, mtime } = yield* source.stat;
       if (size < 44n || size > IN_PROCESS_INDEX_MAX_BYTES || Option.isNone(mtime)) return;
@@ -1616,7 +1648,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
       const directory = yield* fileSystem.makeTempDirectoryScoped({
         // TMPDIR can be inside the project and get staged by a concurrent capture.
         directory: gitCommonDir,
-        prefix: "t3-checkpoint-prep-",
+        prefix: CHECKPOINT_PREPARATION_PREFIX,
       });
       const workTree = path.join(directory, "worktree");
       yield* fileSystem.makeDirectory(workTree);
@@ -1660,7 +1692,17 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
       const directFlagged = indexHasFlaggedEntries(bytes);
       if (directFlagged === true) return;
       if (directFlagged === null && (yield* scanIndexFlags(cwd, { args, env }))) return;
-      prepared = { cwd, indexPath, head, config: config.stdout, checksum, indexTime, bytes };
+      prepared = {
+        cwd,
+        indexPath,
+        gitCommonDir,
+        stamp,
+        head,
+        config: config.stdout,
+        checksum,
+        indexTime,
+        bytes,
+      };
     },
     (effect) => effect.pipe(Effect.scoped, Effect.ignore),
   );
@@ -1720,6 +1762,8 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
     for (const [dir, prefix, recursive] of [
       [sharedObjects, "tmp_objdir-t3-checkpoint-", true],
       [gitCommonDir, CHECKPOINT_INDEX_PREFIX, false],
+      // A preparation takes seconds, so an hour without a write means its server was killed.
+      [gitCommonDir, CHECKPOINT_PREPARATION_PREFIX, true],
     ] as const) {
       const entries = yield* fileSystem
         .readDirectory(dir)
@@ -1739,6 +1783,8 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
             .pipe(Effect.orElseSucceed(() => null));
           if (
             kids === null ||
+            (prefix === CHECKPOINT_PREPARATION_PREFIX &&
+              !kids.every((kid) => CHECKPOINT_PREPARATION_ENTRIES.has(kid))) ||
             (yield* Effect.forEach(kids, (c) => isOld(path.join(target, c)), {
               concurrency: 16,
             })).includes(false)
