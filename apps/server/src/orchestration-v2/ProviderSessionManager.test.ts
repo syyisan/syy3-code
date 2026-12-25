@@ -9553,3 +9553,130 @@ it.effect(
       );
     }),
 );
+
+/** A runtime like OpenCode's: its commands run on a server that outlives the session. */
+const outlivingCommandHarness = Effect.fn("outlivingCommandHarness")(function* (name: string) {
+  const state = yield* Ref.make(emptyState);
+  const layer = layerTest({
+    state,
+    idleTimeoutMs: 60 * 60_000,
+    capabilities: ExclusiveCapabilities,
+    backgroundTasksEndWithProcess: false,
+  });
+  const open = Effect.gen(function* () {
+    const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+    const eventSink = yield* EventSink.EventSinkV2;
+    const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+    const { threadId, providerSessionId, seededToolCalls, writeToolCall } =
+      yield* openSessionWithBackgroundCommand(name);
+    const { toolName: _, type: __, ...base } = seededToolCalls.cutOff;
+    const row = {
+      ...base,
+      type: "command_execution" as const,
+      input: "serve",
+      output: "starting\n",
+    };
+    yield* writeToolCall(row);
+    const afterSequence = yield* eventSink.latestSequence({ threadId });
+    const runtime = Option.getOrThrow(yield* manager.get(providerSessionId));
+    const queue = (yield* Ref.get(state)).eventQueues.get(String(providerSessionId))!;
+    /** Resolves once the delta has reached the live output. */
+    const stream = (chunk: string) =>
+      Effect.gen(function* () {
+        const subscription = yield* runtime.subscribeEvents!();
+        const drained = yield* subscription.events.pipe(
+          Stream.take(1),
+          Stream.runDrain,
+          Effect.forkScoped,
+        );
+        yield* Queue.offer(queue, {
+          type: "command_output.delta",
+          driver: CODEX_DRIVER,
+          threadId,
+          itemId: row.id,
+          chunk,
+        });
+        yield* Queue.offer(queue, {
+          type: "provider_session.updated",
+          driver: CODEX_DRIVER,
+          providerSession: runtime.providerSession,
+        });
+        yield* Fiber.join(drained);
+      }).pipe(Effect.scoped);
+    const stored = projectionStore.getTurnItem({ threadId, itemId: row.id });
+    /** Outputs of the row's writes since the session opened. */
+    const saves = Effect.gen(function* () {
+      const last = yield* eventSink.latestSequence({ threadId });
+      if (last === afterSequence) return [];
+      return yield* eventSink.stream({ threadId, afterSequence }).pipe(
+        Stream.takeUntil(({ sequence }) => sequence >= last),
+        Stream.runCollect,
+        Effect.map((events) =>
+          Array.from(events).flatMap(({ event }) =>
+            event.type === "turn-item.updated" &&
+            event.payload.id === row.id &&
+            event.payload.type === "command_execution"
+              ? [event.payload.output ?? ""]
+              : [],
+          ),
+        ),
+      );
+    });
+    return { manager, threadId, providerSessionId, row, stream, stored, saves, writeToolCall };
+  });
+  return { layer, open };
+});
+
+it.effect.each(["detach", "server shutdown", "close"] as const)(
+  "ProviderSessionManagerV2 stores the live output of a command that outlives the session on %s",
+  (release) =>
+    Effect.gen(function* () {
+      const harness = yield* outlivingCommandHarness("provider-session-manager-outliving-output");
+      yield* Effect.gen(function* () {
+        const { manager, threadId, providerSessionId, stream, stored, saves } = yield* harness.open;
+        yield* stream("ready\n");
+        if (release === "detach") {
+          yield* manager.detach({ providerSessionId, threadId, detail: "Thread settled." });
+        } else if (release === "close") {
+          yield* manager.close(providerSessionId);
+        } else {
+          yield* manager.shutdown;
+        }
+        assert.deepInclude(yield* stored, { status: "running", output: "ready\n" });
+        assert.deepEqual(yield* saves, ["ready\n"]);
+      }).pipe(Effect.provide(harness.layer), Effect.scoped);
+    }),
+);
+
+it.effect("ProviderSessionManagerV2 saves streaming output rarely, and only when it changed", () =>
+  Effect.gen(function* () {
+    const harness = yield* outlivingCommandHarness("provider-session-manager-periodic-output");
+    yield* Effect.gen(function* () {
+      const { stream, stored, saves, writeToolCall, row } = yield* harness.open;
+      // Ten minutes of the 2 s polls that each stored a row before.
+      for (let poll = 0; poll < 300; poll += 1) {
+        yield* stream(`${poll}\n`);
+        yield* TestClock.adjust("2 seconds");
+      }
+      const written = yield* saves;
+      assert.isAtLeast(written.length, 12);
+      assert.isAtMost(written.length, 14);
+      assert.equal(new Set(written).size, written.length);
+
+      yield* TestClock.adjust("45 seconds");
+      const settled = (yield* saves).length;
+      assert.deepInclude(yield* stored, {
+        status: "running",
+        output: Array.from({ length: 300 }, (_, poll) => `${poll}\n`).join(""),
+      });
+      yield* TestClock.adjust("10 minutes");
+      assert.lengthOf(yield* saves, settled);
+
+      // A save due after the command ended leaves its final row alone.
+      yield* stream("late\n");
+      yield* writeToolCall({ ...row, status: "completed", output: "final\n" });
+      yield* TestClock.adjust("45 seconds");
+      assert.deepInclude(yield* stored, { status: "completed", output: "final\n" });
+    }).pipe(Effect.provide(harness.layer), Effect.scoped);
+  }),
+);
