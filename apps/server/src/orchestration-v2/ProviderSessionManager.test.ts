@@ -2154,6 +2154,37 @@ describe("ProviderSessionManagerV2 after the provider's settings changed", () =>
     }),
   );
 
+  it.effect("keeps a session whose finished work owes a wake, but not past the idle timeout", () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const registeredAdapter = yield* Ref.make<RegisteredAdapter>({ settings: "old" });
+      const owesWake = yield* Ref.make(true);
+      yield* Effect.gen(function* () {
+        const { manager, open, providerSessionId } = yield* setup;
+        const original = yield* open;
+        yield* Ref.set(registeredAdapter, { settings: "new" });
+        assert.strictEqual(yield* open, original);
+        assert.equal(yield* manager.releaseIdleInstances([modelSelection.instanceId]), 1);
+        yield* Ref.set(owesWake, false);
+        const reopened = yield* open;
+        assert.notStrictEqual(reopened, original);
+
+        yield* Ref.set(owesWake, true);
+        yield* TestClock.adjust("61 seconds");
+        assert.isFalse(yield* manager.isLive(providerSessionId));
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            idleTimeoutMs: 60_000,
+            registeredAdapter,
+            releaseOnNetworkChange: Effect.map(Ref.get(owesWake), (owes) => !owes),
+          }),
+        ),
+      );
+    }),
+  );
+
   it.effect("keeps a session that waits for an approval, then reopens once it is answered", () =>
     Effect.gen(function* () {
       const state = yield* Ref.make(emptyState);
