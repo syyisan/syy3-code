@@ -10,6 +10,7 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
@@ -106,16 +107,37 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("VendorCliInsta
     }).pipe(Effect.scoped, Effect.provide(testLayer)),
   );
 
-  it.live("fails with the exit code and none of the script's output", () =>
-    Effect.gen(function* () {
+  it.live("fails with the exit code, and logs the output without its secrets", () => {
+    const logged: Array<unknown> = [];
+    const captureLogs = Logger.make<unknown, void>(({ message }) => void logged.push(message));
+    return Effect.gen(function* () {
       const { service, env, finished } = yield* makeHarness(
         `echo "Downloading https://downloads.example/cli?token=hunter2"\necho "Proxy http://alice:hunter3@proxy.example:8080 refused"\necho "Unsupported platform" >&2\nexit 3\n`,
       );
       const started = yield* service.start({ driver: "codex", env });
       const done = yield* finished("codex", started.operationId);
       assert.strictEqual(done.phase, "failed");
-      // Every subscriber sees this message, so it names the CLI and the exit code only.
-      assert.strictEqual(done.message, "The Codex installer failed (exit code 3).");
+      // Every subscriber sees this message, so it never quotes the script.
+      assert.strictEqual(
+        done.message,
+        "The Codex installer failed (exit code 3). The server log has its last output.",
+      );
+      const log = JSON.stringify(logged);
+      assert.include(log, "Unsupported platform");
+      assert.notMatch(log, /hunter|alice/);
+    }).pipe(Effect.scoped, Effect.provide(Layer.merge(testLayer, Logger.layer([captureLogs]))));
+  });
+
+  it.live("names a known reason", () =>
+    Effect.gen(function* () {
+      const { service, env, finished } = yield* makeHarness(
+        `echo "curl: (6) Could not resolve host: claude.ai" >&2\nexit 6\n`,
+      );
+      const started = yield* service.start({ driver: "claudeAgent", env });
+      assert.match(
+        (yield* finished("claudeAgent", started.operationId)).message ?? "",
+        /exit code 6\)\. .*internet connection and DNS\.$/,
+      );
     }).pipe(Effect.scoped, Effect.provide(testLayer)),
   );
 

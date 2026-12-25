@@ -15,7 +15,7 @@ import * as Path from "effect/Path";
 import type { ShellEnvironmentPatch } from "@t3tools/contracts";
 import * as HostProcess from "./HostProcess.ts";
 import * as Context from "effect/Context";
-const SHELL_ENV_NAME_PATTERN = /^[A-Z0-9_]+$/;
+const SHELL_ENV_NAME_PATTERN = /^[A-Za-z0-9_]+$/;
 const WINDOWS_PATH_DELIMITER = ";";
 const POSIX_PATH_DELIMITER = ":";
 const WINDOWS_SHELL_CANDIDATES = ["pwsh.exe", "powershell.exe"] as const;
@@ -1634,6 +1634,56 @@ export const resolveWindowsEnvironment = Effect.fn("shell.resolveWindowsEnvironm
     ? { ...baselinePatch, ...profiledPatch }
     : baselinePatch;
 });
+
+/** Values can hold a user name and password: never log them. */
+export const PROXY_ENV_NAMES = [
+  "HTTP_PROXY",
+  "http_proxy",
+  "HTTPS_PROXY",
+  "https_proxy",
+  "ALL_PROXY",
+  "all_proxy",
+  "NO_PROXY",
+  "no_proxy",
+] as const;
+
+const LOOPBACK_HOSTS = ["127.0.0.1", "localhost", "::1"];
+
+function withLoopbackHosts(noProxy: string): string {
+  const hosts = noProxy.split(/[\s,]+/u).filter((host) => host !== "");
+  if (hosts.includes("*")) return noProxy;
+  const present = new Set(hosts.map((host) => host.toLowerCase()));
+  return [noProxy.trim(), ...LOOPBACK_HOSTS.filter((host) => !present.has(host))]
+    .filter((part) => part !== "")
+    .join(",");
+}
+
+/**
+ * Copies the proxy variables `env` sets in neither letter case. Tools disagree on which spelling
+ * wins, so filling in the other one could replace a proxy that was set, or turned off, on purpose.
+ */
+export function fillProxyEnvironment(
+  env: NodeJS.ProcessEnv,
+  shellEnvironment: Readonly<Partial<Record<string, string | null>>>,
+): void {
+  const missing = PROXY_ENV_NAMES.filter(
+    (name) => env[name.toUpperCase()] === undefined && env[name.toLowerCase()] === undefined,
+  );
+  let copiedProxy = false;
+  for (const name of missing) {
+    const value = shellEnvironment[name];
+    if (!value) continue;
+    env[name] = value;
+    if (name.toUpperCase() !== "NO_PROXY") copiedProxy = true;
+  }
+  if (!copiedProxy) return;
+  // Agents reach this app's own MCP server on loopback. A tool reads only one of the spellings, so
+  // the one that is missing takes over the other's hosts.
+  const upper = env.NO_PROXY ?? env.no_proxy ?? "";
+  const lower = env.no_proxy ?? env.NO_PROXY ?? "";
+  env.NO_PROXY = withLoopbackHosts(upper);
+  env.no_proxy = withLoopbackHosts(lower);
+}
 
 export function applyShellEnvironment(
   env: NodeJS.ProcessEnv,

@@ -25,7 +25,7 @@ import * as ServerConfig from "../config.ts";
 import * as ExternalLauncher from "../process/externalLauncher.ts";
 import { AGENT_THREAD_ENV } from "../preview/PortScanner.ts";
 import * as PreviewBrowserHost from "../preview/PreviewBrowserHost.ts";
-import { resolveBaseDir } from "../os-jank.ts";
+import { resolveOwnBaseDir } from "../upstreamHome.ts";
 import { readLiveServerRuntimeState } from "../serverRuntimeState.ts";
 import {
   authLocationFlags,
@@ -66,7 +66,7 @@ const runStep = Effect.fn("browserSetup.runStep")(function* (
 const setupBaseDir = Effect.fn("browserSetup.baseDir")(function* (explicit: Option.Option<string>) {
   const env = yield* HostProcess.Environment;
   const raw = Option.getOrUndefined(explicit) ?? env.T3CODE_HOME;
-  if (raw !== undefined || env.SUDO_USER === undefined) return yield* resolveBaseDir(raw);
+  if (raw !== undefined || env.SUDO_USER === undefined) return yield* resolveOwnBaseDir(raw);
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const entry = yield* spawner
     .string(
@@ -75,7 +75,7 @@ const setupBaseDir = Effect.fn("browserSetup.baseDir")(function* (explicit: Opti
     .pipe(Effect.orElseSucceed(() => ""));
   const home = entry.trim().split(":")[5];
   const path = yield* Path.Path;
-  return home ? path.join(home, APP_HOME_DIR_NAME) : yield* resolveBaseDir(undefined);
+  return home ? path.join(home, APP_HOME_DIR_NAME) : yield* resolveOwnBaseDir(undefined);
 });
 
 // One `apt-cache policy` call for every name: each call loads the whole package cache, which takes about a second.

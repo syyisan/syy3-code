@@ -618,6 +618,41 @@ describe("DesktopBackendConfiguration", () => {
     );
   });
 
+  it.effect.each([true, false])(
+    "resolveWsl refuses T3 Code's own home without staging a runtime or retrying (probe answers: %s)",
+    (probeAnswers) =>
+      withPackagedWslHarness(
+        {
+          archiveHash: "d".repeat(64),
+          wsl: () => ({
+            prepareRuntime: () => {
+              throw new Error("a refused home must not get a runtime");
+            },
+            probeRuntime: () =>
+              probeAnswers
+                ? {
+                    ok: true,
+                    resolvedPath: "/usr/bin",
+                    t3Home: "/home/test/link",
+                    upstreamHome: "/home/test/.t3",
+                  }
+                : { ok: false, reason: "WSL login-shell PATH could not be resolved" },
+            ensureNodePty: () => ({ ok: false, upstreamHome: "/home/test/.t3" }),
+          }),
+        },
+        () =>
+          Effect.gen(function* () {
+            const configuration = yield* DesktopBackendConfiguration.DesktopBackendConfiguration;
+            const config = yield* configuration.resolveWsl({ port: 5000, distro: "Ubuntu" });
+            const failure = Option.getOrThrow(config.preflightFailure);
+
+            assert.include(failure.reason, "leads to /home/test/.t3, where T3 Code or M3 Code");
+            assert.isTrue(failure.fatal);
+            assert.equal(failure.retryLimit, 1);
+          }),
+      ),
+  );
+
   it.effect("resolveWsl keeps WSL retryable when the mounted fallback fails transiently", () => {
     const stagedAppRoot = "/home/test/.t3/wsl-runtime/cache";
     return withPackagedWslHarness(

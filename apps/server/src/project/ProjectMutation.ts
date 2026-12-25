@@ -1,8 +1,11 @@
-import { type ProjectMutation } from "@t3tools/contracts";
+import { type ProjectMutation, ProjectMutationError } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
 
+import { type ServerRuntimeStartupError } from "../serverRuntimeStartup.ts";
+import { WorkspacePathsError } from "../workspace/WorkspacePaths.ts";
 import { type ProjectCloneTracker } from "./ProjectCloneTracker.ts";
-import { type ProjectService } from "./ProjectService.ts";
+import { type ProjectService, type ProjectServiceError } from "./ProjectService.ts";
 
 type ProjectMutations = Pick<ProjectService["Service"], "create" | "delete" | "update">;
 
@@ -84,3 +87,66 @@ export const mutateProjectWithClone = Effect.fn("mutateProjectWithClone")(functi
     Effect.uninterruptible,
   );
 });
+
+const isWorkspacePathsError = Schema.is(WorkspacePathsError);
+const isPlatformError = Schema.is(
+  Schema.Struct({
+    reason: Schema.Struct({
+      _tag: Schema.String,
+      cause: Schema.optional(Schema.Struct({ code: Schema.optional(Schema.String) })),
+    }),
+  }),
+);
+
+function describeFolderFailure(cause: unknown): string {
+  if (!isPlatformError(cause)) return "";
+  const code = cause.reason.cause?.code;
+  if (cause.reason._tag === "PermissionDenied" || code === "EACCES" || code === "EPERM") {
+    return ": the server does not have permission";
+  }
+  if (code === "ENOTDIR" || code === "EEXIST") return ": part of the path is a file, not a folder";
+  if (code === "EROFS") return ": the disk is read-only";
+  if (code === "ENOSPC") return ": the disk is full";
+  return code === undefined ? "" : ` (${code})`;
+}
+
+function workspaceFailureMessage(error: WorkspacePathsError): string {
+  switch (error._tag) {
+    case "WorkspaceRootNotExistsError":
+      return `The folder does not exist: ${error.normalizedWorkspaceRoot}`;
+    case "WorkspaceRootNotDirectoryError":
+      return `This is a file, not a folder: ${error.normalizedWorkspaceRoot}`;
+    case "WorkspaceRootCreateFailedError":
+      return `Could not create the folder ${error.normalizedWorkspaceRoot}${describeFolderFailure(error.cause)}.`;
+    case "WorkspaceRootStatFailedError":
+      return `Could not open the folder ${error.normalizedWorkspaceRoot}${describeFolderFailure(error.cause)}.`;
+    case "WorkspacePathOutsideRootError":
+      return error.message;
+  }
+}
+
+/**
+ * `canReadPaths` is the caller's filesystem:read. Without it, neither the message nor the cause may
+ * say how a path resolved on this machine or what is there.
+ */
+export function projectMutationError(
+  mutation: ProjectMutation,
+  cause: ProjectServiceError | ServerRuntimeStartupError,
+  canReadPaths: boolean,
+): ProjectMutationError {
+  const message =
+    cause._tag === "ProjectNotEmptyError" || cause._tag === "ProjectInvalidError"
+      ? cause.message
+      : canReadPaths && cause._tag === "ProjectConflictError"
+        ? `This folder is already a project: ${cause.workspaceRoot}`
+        : canReadPaths &&
+            cause._tag === "ProjectOperationError" &&
+            isWorkspacePathsError(cause.cause)
+          ? workspaceFailureMessage(cause.cause)
+          : "Failed to mutate project.";
+  return new ProjectMutationError({
+    commandId: mutation.commandId,
+    message,
+    ...(canReadPaths ? { cause } : {}),
+  });
+}

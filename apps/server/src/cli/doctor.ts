@@ -41,6 +41,7 @@ const lockServerHome = Effect.fn("runDoctor.lockServerHome")(function* (paths: {
   yield* ServerOwnership.holdServerOwnershipLock(paths.serverRuntimeStatePath).pipe(
     Effect.catchTags({
       ServerAlreadyRunningError: Effect.fn("runDoctor.nameServerHolder")(function* (cause) {
+        if (cause.upstream) return yield* cause;
         const owner = yield* readPersistedServerRuntimeState(paths.serverRuntimeStatePath).pipe(
           Effect.map(Option.filter((state) => isProcessAlive(state.pid))),
           Effect.orElseSucceed(() => Option.none()),

@@ -3,11 +3,13 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import {
   buildEnvironmentCaptureCommand,
   extractEnvironmentValues,
+  fillProxyEnvironment,
   listExistingPosixCliDirs,
   listLoginShellCandidates,
   makeWindowsPathReader,
   mergePathEntries,
   mergePathValues,
+  PROXY_ENV_NAMES,
   readEnvironmentFromLoginShell,
   readPathFromLaunchctl,
   readUserLoginShell,
@@ -50,6 +52,7 @@ const LOGIN_SHELL_ENV_NAMES = [
   "FNM_MULTISHELL_PATH",
   "JAVA_HOME",
   "T3CODE_FEATURE_FLAGS",
+  ...PROXY_ENV_NAMES,
 ] as const;
 const LOGIN_SHELL_TIMEOUT = Duration.seconds(15);
 const SLOW_LOGIN_SHELL_TIMEOUT_MS = 20_000;
@@ -104,6 +107,7 @@ function applyLoginShellEnvironment(
   if (!env.JAVA_HOME && shellEnvironment.JAVA_HOME) {
     env.JAVA_HOME = shellEnvironment.JAVA_HOME;
   }
+  fillProxyEnvironment(env, shellEnvironment);
   // A headless server (systemd, launchd) reads no profile, yet flags belong where users export them.
   if (env.T3CODE_FEATURE_FLAGS === undefined && shellEnvironment.T3CODE_FEATURE_FLAGS) {
     env.T3CODE_FEATURE_FLAGS = shellEnvironment.T3CODE_FEATURE_FLAGS;

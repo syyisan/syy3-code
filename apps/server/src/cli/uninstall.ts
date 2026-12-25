@@ -494,7 +494,10 @@ export const uninstallCommand = Command.make("uninstall", {
   Command.withHandler((flags) =>
     Effect.gen(function* () {
       const logLevel = yield* GlobalFlag.LogLevel;
-      const config = yield* resolveCliAuthConfig(flags, logLevel, { leaveDirectories: true });
+      const config = yield* resolveCliAuthConfig(flags, logLevel, {
+        leaveDirectories: true,
+        allowUpstreamHome: true,
+      });
       return yield* runUninstall({
         baseDir: config.baseDir,
         complete: flags.all,

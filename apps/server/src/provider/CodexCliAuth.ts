@@ -14,6 +14,7 @@ import * as CodexErrors from "effect-codex-app-server/errors";
 import type * as CodexSchema from "effect-codex-app-server/schema";
 
 import { withCodexAppServerClient } from "./CodexProvider.ts";
+import { logCliFailure, withCliFailureReason } from "./cliFailure.ts";
 
 const METHODS: ReadonlyArray<ProviderAuthMethod> = [
   { id: "chatgpt", name: "ChatGPT account", description: null, type: "agent" },
@@ -28,6 +29,10 @@ const DEVICE_CODE_DISABLED =
   /device code login is not enabled|device code request failed with status 40[34]/i;
 const DEVICE_CODE_DISABLED_DETAIL =
   "ChatGPT refused device code sign-in. Turn on device code sign-in for Codex in ChatGPT security settings, or use an API key.";
+
+/** Codex's own words for a failure, with the end of its stderr when it exited. */
+const failureText = (cause: unknown): string =>
+  typeof cause === "string" ? cause : cause instanceof Error ? cause.message : "";
 
 type LoginCompleted = CodexSchema.V2AccountLoginCompletedNotification;
 
@@ -57,6 +62,18 @@ export const makeCodexCliAuth = Effect.fn("makeCodexCliAuth")(function* (options
       ...(cause === undefined ? {} : { cause }),
     });
 
+  const failureWithReason = (operation: string, detail: string, cause: unknown) =>
+    failure(operation, withCliFailureReason(detail, failureText(cause)), cause);
+  const logFailure = (error: ProviderSetupError) => {
+    const output = failureText(error.cause);
+    if (output === "") return Effect.void;
+    return logCliFailure("Codex sign-in or sign-out failed.", {
+      output,
+      env: options.launch.environment ?? {},
+      annotations: { instanceId: options.instanceId, operation: error.operation },
+    });
+  };
+
   const openClient = (operation: string) =>
     withCodexAppServerClient({ ...options.launch, cwd: process.cwd() }).pipe(
       Effect.map(({ client }) => client),
@@ -64,21 +81,21 @@ export const makeCodexCliAuth = Effect.fn("makeCodexCliAuth")(function* (options
       Effect.mapError((cause) =>
         isSpawnError(cause)
           ? failure(operation, "Codex is not installed. Install Codex, then sign in.", cause)
-          : failure(operation, "Could not start Codex. Try again.", cause),
+          : failureWithReason(operation, "Could not start Codex. Try again.", cause),
       ),
     );
 
   const stopped = (client: CodexClient.CodexAppServerClient["Service"]) =>
     client.awaitTermination.pipe(
       Effect.mapError((cause) =>
-        failure("start", "Codex stopped before sign-in finished. Start again.", cause),
+        failureWithReason("start", "Codex stopped before sign-in finished. Start again.", cause),
       ),
     );
 
   const loginFailure = (message: string | null | undefined, cause: unknown) =>
     message && DEVICE_CODE_DISABLED.test(message)
       ? failure("start", DEVICE_CODE_DISABLED_DETAIL, cause)
-      : failure("start", "Codex could not finish ChatGPT sign-in. Start again.", cause);
+      : failureWithReason("start", "Codex could not finish ChatGPT sign-in. Start again.", cause);
 
   const confirm = Effect.fnUntraced(function* (
     client: CodexClient.CodexAppServerClient["Service"],
@@ -89,7 +106,7 @@ export const makeCodexCliAuth = Effect.fn("makeCodexCliAuth")(function* (options
       .request("account/read", { refreshToken: false })
       .pipe(
         Effect.mapError((cause) =>
-          failure("verify", "Codex could not confirm the sign-in. Try again.", cause),
+          failureWithReason("verify", "Codex could not confirm the sign-in. Try again.", cause),
         ),
       );
     if (!read.account)
@@ -194,7 +211,7 @@ export const makeCodexCliAuth = Effect.fn("makeCodexCliAuth")(function* (options
     const client = yield* openClient("start");
     if (methodId === "apiKey") return yield* signInWithApiKey(client, context);
     return yield* signInWithChatGpt(client, context);
-  });
+  }, Effect.tapError(logFailure));
 
   const logout = Effect.scoped(
     Effect.gen(function* () {
@@ -203,7 +220,7 @@ export const makeCodexCliAuth = Effect.fn("makeCodexCliAuth")(function* (options
         .request("account/logout", undefined)
         .pipe(
           Effect.mapError((cause) =>
-            failure("logout", "Codex could not sign out. Try again.", cause),
+            failureWithReason("logout", "Codex could not sign out. Try again.", cause),
           ),
         );
     }),
@@ -212,6 +229,7 @@ export const makeCodexCliAuth = Effect.fn("makeCodexCliAuth")(function* (options
       duration: "30 seconds",
       orElse: () => Effect.fail(failure("logout", "Codex did not finish signing out in time.")),
     }),
+    Effect.tapError(logFailure),
     Effect.andThen(options.onChanged),
     Effect.as("Signed out of Codex."),
   );
