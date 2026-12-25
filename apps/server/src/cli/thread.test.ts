@@ -1156,6 +1156,17 @@ it("titles from a long first line without splitting an emoji", () => {
   assert.strictEqual(title, `${"a".repeat(78)}…`);
 });
 
+it.each([
+  ["an accented letter", "e\u0301"],
+  ["a Myanmar vowel sign", "\u1000\u102b"],
+  ["a flag", "🇺🇸"],
+  ["a joined emoji", "👨‍👩‍👧"],
+])("titles from a long first line without cutting through %s", (_name, cluster) => {
+  const kept = "a".repeat(80 - cluster.length);
+  const title = titleFromMessage(`${kept}${cluster} and the rest of a long first line`);
+  assert.strictEqual(title, `${kept}…`);
+});
+
 const git = Effect.fn("test.git")(function* (cwd: string, args: ReadonlyArray<string>) {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const exitCode = yield* spawner.exitCode(ChildProcess.make("git", args, { cwd }));

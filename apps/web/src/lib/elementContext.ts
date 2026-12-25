@@ -7,6 +7,7 @@ import {
   type PickedElementStackFrame,
   type PreviewAnnotationPayload,
 } from "@t3tools/contracts";
+import { graphemePrefix } from "@t3tools/shared/graphemes";
 
 const ELEMENT_CONTEXT_HTML_PREVIEW_LIMIT = 4000;
 const ELEMENT_CONTEXT_STYLES_LIMIT = 4000;
@@ -24,7 +25,7 @@ export interface ElementContextSelection {
 
 export function truncateString(value: string, limit: number): string {
   if (value.length <= limit) return value;
-  return `${value.slice(0, Math.max(0, limit - 1))}…`;
+  return `${graphemePrefix(value, limit - 1)}…`;
 }
 
 export function clampPageUrl(pageUrl: string): string {

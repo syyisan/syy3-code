@@ -43,3 +43,52 @@ export function graphemeBounds(text: string, index: number): { start: number; en
   }
   return { start, end };
 }
+
+/**
+ * Up to `limit` UTF-16 units of `text` without splitting a flag, joined emoji or accented letter.
+ * A first cluster longer than `limit` is cut between code points so some text is always kept.
+ */
+export function graphemePrefix(text: string, limit: number): string {
+  if (limit <= 0) return "";
+  if (text.length <= limit) return text;
+
+  // Adjacent ASCII units break except for CRLF. Non-ASCII needs the full cluster rules.
+  if (
+    Number.isInteger(limit) &&
+    text.charCodeAt(limit - 1) < 128 &&
+    text.charCodeAt(limit) < 128 &&
+    !(text[limit - 1] === "\r" && text[limit] === "\n")
+  ) {
+    return text.slice(0, limit);
+  }
+
+  // Include the code point at the cut without copying a potentially huge tail into ICU.
+  const end = graphemeBounds(text.slice(0, limit + 2), limit).start;
+  return end > 0 ? text.slice(0, end) : text.slice(0, limit).replace(/[\uD800-\uDBFF]$/u, "");
+}
+
+/** `graphemePrefix` for limits that count code points instead of UTF-16 units. */
+export function graphemePrefixByCodePoints(text: string, limit: number): string {
+  let units = 0;
+  let count = 0;
+  for (const character of text) {
+    if (count++ === limit) return graphemePrefix(text, units);
+    units += character.length;
+  }
+  return text;
+}
+
+/**
+ * Up to the last `limit` UTF-16 units of `text`, without the half of a cluster the cut runs through.
+ * A final cluster longer than `limit` is cut between code points so some text is always kept.
+ */
+export function graphemeSuffix(text: string, limit: number): string {
+  if (limit <= 0) return "";
+  if (text.length <= limit) return text;
+  const start = text.length - limit;
+  // A flag needs the indicators before the cut to pair up; 64 units cover any real cluster.
+  const from = Math.max(0, start - 64);
+  const bounds = graphemeBounds(text.slice(from), start - from);
+  const cut = from + bounds.start === start ? start : from + bounds.end;
+  return cut < text.length ? text.slice(cut) : text.slice(start).replace(/^[\uDC00-\uDFFF]/u, "");
+}

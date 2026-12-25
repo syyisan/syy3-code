@@ -9,6 +9,7 @@ import {
 } from "effect/http";
 
 import { APP_NAME } from "@t3tools/shared/appIdentity";
+import { graphemePrefix } from "@t3tools/shared/graphemes";
 /** Where a text generator is reached, with its key already read from wherever settings keep it. */
 export interface TextGeneratorConnection {
   readonly baseUrl: string;
@@ -57,7 +58,7 @@ const describeStatus = (label: string, status: number, message: string | undefin
         : status === 429
           ? "is rate-limiting requests"
           : `returned HTTP ${status}`;
-  const detail = message?.trim().slice(0, 300);
+  const detail = graphemePrefix(message?.trim() ?? "", 300);
   return `${label} ${reason}${detail ? `: ${detail}` : "."}`;
 };
 

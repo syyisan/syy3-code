@@ -1,6 +1,7 @@
 import { boundedZip } from "@t3tools/client-runtime/zip/bounded-zip";
 import JSZip from "jszip";
 import { checkZipDirectory } from "@t3tools/client-runtime/zip/directory";
+import { graphemePrefix } from "@t3tools/shared/graphemes";
 import { SaxesParser } from "saxes";
 import {
   JAPANESE_BUILT_IN_FORMATS,
@@ -419,8 +420,6 @@ const escapeAttribute = (value: string) =>
     .replaceAll('"', "&quot;")
     .replace(/[\t\n\r]/g, (space) => `&#${space.charCodeAt(0)};`);
 
-const cellGraphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
-
 /** Whether a formula in the sheet holds a result a calculation left: anything but 0, false and nothing. */
 function hasCalculatedResult(xml: string) {
   if (!/<(?:[^\s<>/:]+:)?f[\s/>]/.test(xml)) return false;
@@ -684,11 +683,7 @@ function boundedWorksheet(
       ].toSorted((a, b) => b.length - a.length)[0]!;
       // Part of a number is another number, and formulas would add it up, so numbers stay whole beside the text budget.
       const number = cell.number && !cell.text && shown.length <= 64;
-      let limit = number ? shown.length : Math.min(4096, budget.remaining);
-      // Many cells can share one huge string, so segment only a short stretch around the limit.
-      if (shown.length > limit)
-        limit = cellGraphemes.segment(shown.slice(0, limit + 256)).containing(limit)!.index;
-      const kept = shown.slice(0, limit);
+      const kept = number ? shown : graphemePrefix(shown, Math.min(4096, budget.remaining));
       if (!number) budget.remaining -= kept.length;
       if (kept.length < shown.length) {
         truncated = true;

@@ -11,6 +11,7 @@ import { memo, useEffect, useEffectEvent, useRef, useState, type RefObject } fro
 import { assistantCitationsToPlainText } from "@t3tools/shared/assistantCitations";
 import { replaceComposerContextReferences } from "@t3tools/shared/composerContextReferences";
 import { composerFileLinksToPlainText } from "@t3tools/shared/composerInlineTokens";
+import { graphemePrefix } from "@t3tools/shared/graphemes";
 
 import { RelativeTime } from "../RelativeTime";
 import { m, type MessageResolver } from "~/i18n/messages";
@@ -22,7 +23,6 @@ import { useSavedSecretExpired } from "./savedSecretTimes";
 import { modelMentionKey, modelMentionKeysAtom } from "./ModelMentionChip";
 
 const SNIPPET_MAX_CHARS = 90;
-const snippetGraphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 const COMPOSER_TEXTBOX_SELECTOR = 'textarea, [role="textbox"]';
 const NO_MODEL_KEYS: ReadonlySet<string> = new Set();
 
@@ -87,9 +87,7 @@ export function stashEntrySnippet(
     .replace(/\s+/g, " ");
   if (trimmed.length > 0) {
     if (trimmed.length <= SNIPPET_MAX_CHARS) return trimmed;
-    const end =
-      snippetGraphemes.segment(trimmed).containing(SNIPPET_MAX_CHARS)?.index ?? SNIPPET_MAX_CHARS;
-    return `${trimmed.slice(0, end).trimEnd()}…`;
+    return `${graphemePrefix(trimmed, SNIPPET_MAX_CHARS).trimEnd()}…`;
   }
   const imageCount = entry.attachments.length + entry.droppedImageNames.length;
   const fileCount = entry.files?.length ?? 0;

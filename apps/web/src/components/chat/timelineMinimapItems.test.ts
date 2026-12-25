@@ -210,3 +210,19 @@ it("keeps adjacent badge labels apart, linked or not", () => {
   });
   expect(preview?.assistantText).toBe("build coverage license");
 });
+
+it.each([
+  ["an emoji", "🎉", 1],
+  ["a flag", "🇯🇵", 2],
+])("does not split %s at the preview source limit", (_name, cluster, unitsBefore) => {
+  const linkStart = "[Build log](https://example.com/builds/1042/log?sig=";
+  const linkEnd = ") ";
+  const pad = "a".repeat(1_500 - unitsBefore - linkStart.length - linkEnd.length);
+  const preview = resolveTimelineMinimapPreview({
+    id: "turn-1",
+    rowIndex: 0,
+    userText: `${linkStart}${pad}${linkEnd}${cluster} the release build passed`,
+    assistantText: null,
+  });
+  expect(preview?.userText).toBe("Build log");
+});

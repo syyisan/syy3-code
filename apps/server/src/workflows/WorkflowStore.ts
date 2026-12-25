@@ -7,7 +7,7 @@ import {
   WorkflowRunStatus,
   WorkflowStep,
 } from "@t3tools/contracts";
-import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
+import { graphemePrefix } from "@t3tools/shared/graphemes";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -122,23 +122,6 @@ interface ReferenceRow {
 export const jsonText = (value: Schema.Json): string => JSON.stringify(value);
 export const jsonValue = (text: string): Schema.Json => JSON.parse(text) as Schema.Json;
 
-const textGraphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
-
-// Cut between grapheme clusters so a flag, joined emoji, or combining mark is never split.
-const cutGraphemes = (text: string, maxLength: number): string => {
-  if (maxLength <= 0) return "";
-  if (text.length <= maxLength) return text;
-  let end = 0;
-  for (const { index, segment } of textGraphemes.segment(text)) {
-    if (index + segment.length > maxLength) break;
-    end = index + segment.length;
-  }
-  if (end === 0) {
-    end = splitsSurrogatePair(text, maxLength) ? maxLength - 1 : maxLength;
-  }
-  return text.slice(0, end);
-};
-
 // A list shows a run's result as one line, so a larger one is sent as that line alone.
 const LISTED_RESULT_BYTES = 2_000;
 const LISTED_LINE_KEPT = 300;
@@ -149,7 +132,7 @@ const listedLine = (text: string, kept = LISTED_LINE_KEPT) => {
     .trim();
   if (line.length <= kept) return line;
   // One short of `kept`, so the ellipsis keeps it within.
-  return `${cutGraphemes(line, kept - 1)}…`;
+  return `${graphemePrefix(line, kept - 1)}…`;
 };
 const shortenResult = (result: Schema.Json): Schema.Json => {
   if (typeof result === "string") return listedLine(result);
@@ -198,9 +181,9 @@ const WAKE_REDONE_AFTER = Duration.seconds(30);
 // Long enough for a sender's retries, short enough that the table stays small.
 // Enough to read what a step said; the page that shows it is not a place for a whole report.
 const STEP_RESULT_KEPT = 8_000;
-const stepResultCut = (text: string) => `${cutGraphemes(text, STEP_RESULT_KEPT)}…`;
+const stepResultCut = (text: string) => `${graphemePrefix(text, STEP_RESULT_KEPT)}…`;
 const DETAIL_KEPT = 2_000;
-export const detailCut = (text: string) => cutGraphemes(text, DETAIL_KEPT);
+export const detailCut = (text: string) => graphemePrefix(text, DETAIL_KEPT);
 const SIGNAL_IDS_KEPT = Duration.days(7);
 const REFERENCE_TITLE_KEPT = 300;
 const idsKeptUntil = Effect.map(DateTime.now, (at) =>
@@ -767,7 +750,7 @@ export const make = Effect.gen(function* () {
       return true;
     }),
     runTitle: Effect.fn("WorkflowStore.runTitle")(function* (runId, title) {
-      const kept = cutGraphemes(title, 200);
+      const kept = graphemePrefix(title, 200);
       yield* write(runId, sql`UPDATE workflow_runs SET title = ${kept} WHERE run_id = ${runId}`);
     }),
     runTags: Effect.fn("WorkflowStore.runTags")(function* (runId, tags) {
@@ -1474,7 +1457,7 @@ export const make = Effect.gen(function* () {
     referenceNoted: Effect.fn("WorkflowStore.referenceNoted")(function* (runId, step, reference) {
       const at = yield* now;
       const addressJson = jsonText(reference.address);
-      const title = cutGraphemes(reference.title, REFERENCE_TITLE_KEPT);
+      const title = graphemePrefix(reference.title, REFERENCE_TITLE_KEPT);
       const changed = yield* sql
         .withTransaction(
           Effect.gen(function* () {

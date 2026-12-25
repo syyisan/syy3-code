@@ -1,7 +1,6 @@
 import {
   assistantCitationsToPlainText,
   collectAssistantCitations,
-  splitsSurrogatePair,
 } from "@t3tools/shared/assistantCitations";
 import { GITHUB_ALERT_MARKER } from "@t3tools/shared/markdownGithubAlerts";
 import { scriptNumber } from "@t3tools/shared/scriptNumber";
@@ -10,6 +9,7 @@ import {
   isAttachmentOnlyBootstrapPrompt,
   replaceComposerContextReferences,
 } from "@t3tools/shared/composerContextReferences";
+import { graphemePrefix } from "@t3tools/shared/graphemes";
 import type { Nodes } from "hast";
 
 import { isEscapedAlertQuote, isMarkdownHardBreak, markdownTree } from "~/markdown/wordsHast";
@@ -215,7 +215,7 @@ function markdownMinimapPreview(
   options?: { escapeHtml?: boolean; singleTilde?: boolean },
 ) {
   if (markdown === null) return null;
-  const compact = markdownNodeText(markdownTree(markdown.slice(0, 1_500), options))
+  const compact = markdownNodeText(markdownTree(graphemePrefix(markdown, 1_500), options))
     .replace(/\s+/g, " ")
     .trim();
   return compact.length > 0 ? compact : null;
@@ -235,7 +235,7 @@ function userMessagePreview(text: string) {
     markdown = markdown.replace(source, () => hide(assistantCitationsToPlainText(source)));
   const preview = markdownMinimapPreview(markdown, { escapeHtml: true, singleTilde: false });
   const line = preview?.replace(/[\uE000-\uF8FF]/g, (token) => hidden.get(token) ?? token);
-  return line ? line.slice(0, splitsSurrogatePair(line, 1_500) ? 1_499 : 1_500) : null;
+  return line ? graphemePrefix(line, 1_500) : null;
 }
 
 export function resolveTimelineMinimapPreview(

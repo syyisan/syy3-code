@@ -22,6 +22,7 @@ import {
   pairVsCodeThemes,
   parseThemeImport,
   resolveThemeLabelCollisions,
+  truncateThemeName,
 } from "../../vscodeThemeImport";
 import { Alert } from "../ui/alert";
 import { Button } from "../ui/button";
@@ -379,12 +380,13 @@ function ThemeImportBody({
     preferredName?: string | null,
   ): ThemeDefinition => {
     // renameTheme leaves the collection behind: updating a collection replaces every theme in it.
+    const name = truncateThemeName(preferredName ?? "").trimEnd();
     if (
-      preferredName &&
-      preferredName.toLowerCase() !== theme.label.toLowerCase() &&
-      !isReservedThemeId(themeIdFromName(preferredName.slice(0, 48)))
+      name &&
+      name.toLowerCase() !== theme.label.toLowerCase() &&
+      !isReservedThemeId(themeIdFromName(name))
     ) {
-      const candidate = renameTheme(theme, preferredName.slice(0, 48));
+      const candidate = renameTheme(theme, name);
       if (!isCopyNameTaken(candidate)) return candidate;
     }
     for (let copy = 1; copy < 100; copy += 1) {
