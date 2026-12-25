@@ -10,7 +10,7 @@ import {
   EnvironmentId,
   EventId,
   GuestShareId,
-  type GuestStreamEvent,
+  GuestStreamEvent,
   MessageId,
   type OrchestrationV2ThreadHistoryPage,
   type OrchestrationV2TurnItem,
@@ -32,9 +32,11 @@ import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { boundedSnapshotProjection } from "@t3tools/shared/orchestrationV2BoundedSnapshot";
 import * as Path from "effect/Path";
 import * as NodeFSP from "node:fs/promises";
 import { expect, vi } from "vite-plus/test";
@@ -631,6 +633,108 @@ it.effect("tells the guest nothing about the other threads that acted here", () 
     // The rest of the tool's result stays.
     assert.include(JSON.stringify(details), "message-1");
     assert.notInclude(sent, secret);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+const encodeStreamEvent = Schema.encodeEffect(
+  Schema.fromJsonString(Schema.toCodecJson(GuestStreamEvent)),
+);
+const decodeStreamEvent = Schema.decodeEffect(
+  Schema.fromJsonString(Schema.toCodecJson(GuestStreamEvent)),
+);
+
+it.effect("sends a compact stream that restores to exactly what the plain one shows", () =>
+  Effect.gen(function* () {
+    const { orchestrator, guestShares, credential } = yield* shareThread;
+    const { token: session } = yield* guestShares.redeem({ credential, name: "Sam" });
+    const secret = "PRIVATE-ELSEWHERE";
+    const other = {
+      environmentId: EnvironmentId.make(secret),
+      threadId: ThreadId.make(secret),
+      title: secret,
+    };
+    yield* writeItem("item:compact-command", {
+      type: "command_execution",
+      status: "completed",
+      input: "ls",
+      output: "auth.ts",
+      savedOutputPath: `/home/${secret}/log.txt`,
+    });
+    yield* writeItem("item:compact-edit", {
+      type: "file_change",
+      status: "failed",
+      fileName: "src/auth.ts",
+      diffStr: `+${secret}`,
+      oldStr: secret,
+      newStr: secret,
+    });
+    yield* writeItem("item:compact-question", {
+      type: "user_input_request",
+      status: "completed",
+      requestId: RuntimeRequestId.make("request:compact"),
+      questions: [],
+      answeredBy: other,
+    });
+    yield* writeItem("item:compact-stop", {
+      type: "run_interrupt_request",
+      status: "completed",
+      message: "Stopped",
+      stoppedBy: other,
+    });
+    yield* writeItem("item:compact-send", {
+      type: "dynamic_tool",
+      status: "completed",
+      toolName: "mcp__t3-code__t3_thread_send",
+      input: {},
+      output: JSON.stringify({ messageId: "message-1", link: `https://t3.test/${secret}` }),
+    });
+    yield* orchestrator.dispatch({
+      type: "message.dispatch",
+      commandId: CommandId.make("notice-compact"),
+      threadId,
+      messageId: MessageId.make("message:notice-compact"),
+      text: "A thread ended",
+      notification: {
+        source: { kind: "system" },
+        outcome: "completed",
+        summary: "A thread ended",
+        threads: [other],
+      },
+      attachments: [],
+      dispatchMode: { type: "queue_after_active" },
+      createdBy: "agent",
+      creationSource: "server",
+    });
+
+    const snapshotOf = Effect.fn(function* (
+      options?: Parameters<GuestShareService.GuestShareService["Service"]["stream"]>[1],
+    ) {
+      const events = yield* guestShares.stream(session, options);
+      const opening = Array.from(yield* Stream.runCollect(Stream.take(events, 2)))[1]!;
+      const wire = yield* encodeStreamEvent(opening);
+      const event = yield* decodeStreamEvent(wire);
+      if (event.type !== "thread" || event.item.kind !== "snapshot") {
+        return assert.fail("Expected the thread snapshot second.");
+      }
+      return { wire, item: event.item };
+    });
+    const plain = yield* snapshotOf();
+    const compact = yield* snapshotOf({
+      compactTurnItems: true,
+      dedupeBodies: true,
+      compactIds: true,
+    });
+
+    assert.strictEqual(compact.item.turnItemsOmitLocalVisible, true);
+    assert.isBelow(compact.wire.length, plain.wire.length);
+    assert.include(plain.wire, "item:compact-send");
+    assert.include(compact.wire, "item:compact-send");
+    assert.notInclude(plain.wire, secret);
+    assert.notInclude(compact.wire, secret);
+    assert.deepStrictEqual(
+      boundedSnapshotProjection(compact.item),
+      boundedSnapshotProjection(plain.item),
+    );
   }).pipe(Effect.provide(layerTest)),
 );
 

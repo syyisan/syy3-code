@@ -2978,6 +2978,14 @@ describe("AssetAccess", () => {
         expect(unchanged.headers.get("etag")).toBe(etag);
         expect(unchanged.headers.get("vary")).toBe("Accept-Encoding");
         expect(yield* Effect.promise(() => unchanged.text())).toBe("");
+
+        // The link is checked before the validator, so a held copy cannot outlive it.
+        yield* TestClock.adjust("2 days");
+        const expired = yield* Effect.promise(() =>
+          handler(new Request(url, { headers: { "if-none-match": etag! } })),
+        );
+        expect(expired.status).toBe(404);
+        expect(expired.headers.get("etag")).toBeNull();
       }),
     ),
   );

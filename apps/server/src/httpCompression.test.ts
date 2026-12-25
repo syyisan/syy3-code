@@ -340,6 +340,90 @@ const status = (url: string, headers: Record<string, string>) =>
     return Effect.sync(() => request.destroy());
   });
 
+describe("which responses are compressed", () => {
+  const body = JSON.stringify({ rows: Array.from({ length: 200 }, (_, id) => ({ id })) });
+  const json = HttpServerResponse.text(body, { contentType: "application/json" });
+  const serve = Effect.gen(function* () {
+    const routes = Layer.mergeAll(
+      HttpRouter.add("GET", "/api/auth/session", json),
+      HttpRouter.add("GET", "/oauth/token", json),
+      HttpRouter.add("GET", "/api/connect/link-state", json),
+      HttpRouter.add("GET", "/api/peer-link/client-pairing", json),
+      HttpRouter.add("GET", "/api/voice/cloud/keys", json),
+      HttpRouter.add("GET", "/api/authors", json),
+      HttpRouter.add(
+        "GET",
+        "/shot.png",
+        HttpServerResponse.text(body, { contentType: "image/png" }),
+      ),
+      ServerHttp.layerHttpCompression,
+    ).pipe(Layer.provideMerge(NodeHttpPlatform.layer));
+    const services = yield* Layer.build(
+      HttpRouter.serve(routes, { disableListenLog: true, disableLogger: true }).pipe(
+        Layer.provideMerge(NodeHttpServer.layerTest),
+      ),
+    );
+    const address = Context.get(services, HttpServer.HttpServer).address;
+    if (address._tag === "UnixPathAddress") return yield* Effect.die("expected TCP address");
+    return `http://127.0.0.1:${address.port}`;
+  });
+
+  it.effect(
+    "never compresses an answer that can hold a credential, however its path is spelled",
+    () =>
+      Effect.gen(function* () {
+        const base = yield* serve;
+        for (const path of [
+          "/api/auth/session",
+          "/api/auth/session?echo=guess",
+          "/api//auth/session",
+          "/api/%61uth/session",
+          "/oauth/token",
+          "/api/connect/link-state",
+          "/api/peer-link/client-pairing",
+          "/api/voice/cloud/keys",
+        ]) {
+          const response = yield* rawGet(`${base}${path}`, { "accept-encoding": "zstd, br, gzip" });
+          expect([path, response.status, response.headers["content-encoding"]]).toEqual([
+            path,
+            200,
+            undefined,
+          ]);
+          expect(response.body.toString()).toBe(body);
+        }
+        // A path that only starts with the same letters is an ordinary one.
+        const other = yield* rawGet(`${base}/api/authors`, { "accept-encoding": "gzip" });
+        expect(other.headers["content-encoding"]).toBe("gzip");
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("answers with zstd only a client that names it, and leaves images alone", () =>
+    Effect.gen(function* () {
+      const base = yield* serve;
+      for (const [accept, encoding] of [
+        [undefined, undefined],
+        ["identity", undefined],
+        ["gzip", "gzip"],
+        ["gzip, deflate, br", "br"],
+        ["*", "br"],
+        ["gzip, *;q=0.1", "br"],
+        ["zstd;q=0, gzip", "gzip"],
+        ["gzip, deflate, br, zstd", "zstd"],
+      ] as const) {
+        const response = yield* rawGet(
+          `${base}/api/authors`,
+          accept === undefined ? {} : { "accept-encoding": accept },
+        );
+        expect([accept, response.headers["content-encoding"]]).toEqual([accept, encoding]);
+        expect(response.headers.vary).toContain("Accept-Encoding");
+      }
+      const image = yield* rawGet(`${base}/shot.png`, { "accept-encoding": "zstd, br, gzip" });
+      expect(image.headers["content-encoding"]).toBeUndefined();
+      expect(image.body.toString()).toBe(body);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+});
+
 describe("HTTP compression with a starved libuv pool", () => {
   it.live.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
     "still answers /.well-known/t3/environment to clients that accept gzip",
