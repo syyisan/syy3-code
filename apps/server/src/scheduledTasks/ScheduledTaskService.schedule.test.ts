@@ -14,8 +14,10 @@ import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 import * as Tracer from "effect/Tracer";
@@ -1229,4 +1231,48 @@ it.effect("a dispatch that never returns does not stop other due tasks", () =>
       expect((yield* Ref.get(launched)).filter((title) => title === "Hangs")).toHaveLength(1);
     }).pipe(Effect.provide(ScheduledTaskService.layer.pipe(Layer.provide(layerDependencies))));
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect(
+  "open task lists name the new time zone after it changes, even with no task to move",
+  () =>
+    Effect.gen(function* () {
+      yield* Effect.acquireRelease(Effect.sync(hostZone), (zone) =>
+        Effect.sync(() => setHostZone(zone)),
+      );
+      setHostZone("Asia/Tokyo");
+      yield* Effect.gen(function* () {
+        const service = yield* ScheduledTaskService.ScheduledTaskService;
+        const zones = yield* Queue.unbounded<string | undefined>();
+        yield* service.subscribeList().pipe(
+          Stream.runForEach(({ timeZone }) => Queue.offer(zones, timeZone)),
+          Effect.forkScoped,
+        );
+        expect(yield* Queue.take(zones)).toBe("Asia/Tokyo");
+        yield* TestClock.adjust("6 seconds");
+        setHostZone("Europe/Paris");
+        yield* TestClock.adjust("6 seconds");
+        expect(yield* Queue.take(zones)).toBe("Europe/Paris");
+        expect(yield* Queue.size(zones)).toBe(0);
+      }).pipe(
+        Effect.provide(
+          ScheduledTaskService.layer.pipe(
+            Layer.provide(
+              Layer.mergeAll(
+                NodeCrypto.layer,
+                Scheduler.layer,
+                ServerSettings.layerTest(),
+                ManagedPolicy.layerTest(),
+                Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
+                Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+                  namedProjectsRoot: "/projects",
+                }),
+                Layer.mock(ThreadManagementService.ThreadManagementService)({}),
+                Layer.mock(SecretRequests.SecretRequests)({}),
+              ),
+            ),
+          ),
+        ),
+      );
+    }).pipe(Effect.scoped, Effect.provide(SqlitePersistence.layerMemory)),
 );
