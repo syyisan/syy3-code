@@ -20,7 +20,7 @@ import {
   type RateTable,
 } from "./usagePricing.ts";
 
-export function makeUsageDayFormatter(timeZone: string): (timestampMs: number) => string {
+export function makeUsageDayFormatter(timeZone: string): (timestampMs: number) => string | null {
   let format: Intl.DateTimeFormat;
   try {
     format = new Intl.DateTimeFormat("en-CA", {
@@ -83,14 +83,17 @@ export function makeUsageDayFormatter(timeZone: string): (timestampMs: number) =
     return label;
   };
   return (timestampMs) => {
+    if (!Number.isFinite(timestampMs) || Math.abs(timestampMs) > MAX_DATE_MS) {
+      return null;
+    }
     const slot = Math.floor(timestampMs / slotMs);
     let day = days.get(slot);
     if (day === undefined && slotMs === QUARTER_HOUR_MS) {
       day = fillLocalDay(slot);
     }
     if (day === undefined) {
-      const first = formatUsageDay(format, slot * slotMs);
-      const last = formatUsageDay(format, (slot + 1) * slotMs - 1);
+      const first = formatUsageDay(format, Math.max(-MAX_DATE_MS, slot * slotMs));
+      const last = formatUsageDay(format, Math.min(MAX_DATE_MS, (slot + 1) * slotMs - 1));
       day = first === last ? first : null;
       days.set(slot, day);
     }
@@ -148,7 +151,7 @@ export function usageTimestampFilter(
       return timestampMs >= options.sinceTimeMs && timestampMs < options.untilTimeMs;
     }
     const day = toDay(timestampMs);
-    return day >= options.sinceDay && day <= options.untilDay;
+    return day !== null && day >= options.sinceDay && day <= options.untilDay;
   };
 }
 
@@ -228,6 +231,9 @@ export function mergeUsageCopies(held: UsageRecord, copy: UsageRecord): UsageRec
     held.reportedCostUsd === null || copy.reportedCostUsd === null
       ? (held.reportedCostUsd ?? copy.reportedCostUsd)
       : Math.max(held.reportedCostUsd, copy.reportedCostUsd);
+  const heldModelCalls = held.modelCalls ?? 0;
+  const copyModelCalls = copy.modelCalls ?? 0;
+  const modelCalls = Math.max(heldModelCalls, copyModelCalls);
   if (
     b.uncachedInputTokens <= a.uncachedInputTokens &&
     b.cachedInputTokens <= a.cachedInputTokens &&
@@ -235,6 +241,7 @@ export function mergeUsageCopies(held: UsageRecord, copy: UsageRecord): UsageRec
     b.outputTokens <= a.outputTokens &&
     b.reasoningTokens <= a.reasoningTokens &&
     (copy.cacheCreation1hTokens ?? 0) <= (held.cacheCreation1hTokens ?? 0) &&
+    copyModelCalls <= heldModelCalls &&
     reportedCostUsd === held.reportedCostUsd
   ) {
     return held;
@@ -246,6 +253,7 @@ export function mergeUsageCopies(held: UsageRecord, copy: UsageRecord): UsageRec
   return {
     ...held,
     ...(cacheCreation1hTokens > 0 ? { cacheCreation1hTokens } : {}),
+    ...(modelCalls > 1 ? { modelCalls } : {}),
     totals: {
       uncachedInputTokens: Math.max(a.uncachedInputTokens, b.uncachedInputTokens),
       cachedInputTokens: Math.max(a.cachedInputTokens, b.cachedInputTokens),
@@ -268,8 +276,13 @@ function smallestGrokCopy(held: UsageRecord, copy: UsageRecord): UsageRecord {
     held.reportedCostUsd === null || copy.reportedCostUsd === null
       ? (held.reportedCostUsd ?? copy.reportedCostUsd)
       : Math.min(held.reportedCostUsd, copy.reportedCostUsd);
+  const modelCalls =
+    held.modelCalls !== undefined && copy.modelCalls !== undefined
+      ? Math.min(held.modelCalls, copy.modelCalls)
+      : (held.modelCalls ?? copy.modelCalls);
   return {
     ...held,
+    ...(modelCalls !== undefined && modelCalls > 1 ? { modelCalls } : {}),
     totals: {
       uncachedInputTokens: Math.min(a.uncachedInputTokens, b.uncachedInputTokens),
       cachedInputTokens: Math.min(a.cachedInputTokens, b.cachedInputTokens),
@@ -295,7 +308,7 @@ interface Contribution {
 export class UsageAggregator {
   readonly #buckets = new Map<string, MutableBucket>();
   readonly #seen = new Map<string, Contribution>();
-  readonly #toDay: (timestampMs: number) => string;
+  readonly #toDay: (timestampMs: number) => string | null;
   readonly #hourlyWindow: { readonly sinceTimeMs: number; readonly untilTimeMs: number } | null;
   readonly #options: AggregateOptions;
   #lastBucket: {
@@ -368,8 +381,9 @@ export class UsageAggregator {
 
     const day = this.#toDay(record.timestampMs);
     if (
-      this.#hourlyWindow === null &&
-      (day < this.#options.sinceDay || day > this.#options.untilDay)
+      day === null ||
+      (this.#hourlyWindow === null &&
+        (day < this.#options.sinceDay || day > this.#options.untilDay))
     ) {
       return null;
     }
@@ -503,8 +517,11 @@ export class UsageAggregator {
     this.#seen.clear();
     const buckets: UsageBucket[] = [];
     for (const [key, bucket] of this.#buckets) {
-      const [day = "", hourStart = "", provider = "", model = "", sourcePath = ""] =
-        key.split("\u0000");
+      const [day = "", hourStart = "", provider = ""] = key.split("\u0000", 3);
+      const modelStart = day.length + hourStart.length + provider.length + 3;
+      const sourceSeparator = key.lastIndexOf("\u0000");
+      const model = key.slice(modelStart, sourceSeparator);
+      const sourcePath = key.slice(sourceSeparator + 1);
       const category = bucket.categoryCostUsd;
       const fastCostUsd = roundUsd(bucket.fastCostUsd);
       const ultrafastCostUsd = roundUsd(bucket.ultrafastCostUsd);
