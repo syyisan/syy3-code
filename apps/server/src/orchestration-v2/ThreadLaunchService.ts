@@ -1727,11 +1727,9 @@ const make = Effect.gen(function* () {
                   worktreeRemoved: true,
                 });
             }).pipe(
-              // An in-flight repository add must record its checkout before removal reads the folder.
-              (cleanup) =>
-                removedTaskFolder === null
-                  ? cleanup
-                  : withWorkspaceLease(path.resolve(removedPath), cleanup),
+              // An in-flight repository add must record its checkout before removal reads the folder,
+              // and a turn or terminal opening the worktree must not run while its files move out.
+              (cleanup) => withWorkspaceLease(path.resolve(removedPath), cleanup),
               Effect.catchCause((removeCause) =>
                 Effect.logWarning("Failed to remove an abandoned thread worktree", {
                   commandId: input.commandId,

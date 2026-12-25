@@ -4290,6 +4290,43 @@ it.effect(
     }),
 );
 
+it.effect("holds the worktree's lease while a cancelled setup removes it", () =>
+  Effect.gen(function* () {
+    const entered = yield* Deferred.make<void>();
+    const harness = makeHarness({
+      runSetup: () => Deferred.succeed(entered, undefined).pipe(Effect.andThen(Effect.never)),
+    });
+    let held: boolean | undefined;
+    harness.removeWorktree.mockImplementation(({ path }) =>
+      Effect.gen(function* () {
+        let joined = false;
+        yield* withWorkspaceLease(
+          path,
+          Effect.sync(() => {
+            joined = true;
+          }),
+        ).pipe(Effect.forkDetach({ startImmediately: true }));
+        held = !joined;
+      }),
+    );
+    yield* Effect.gen(function* () {
+      const launches = yield* ThreadLaunch.ThreadLaunchService;
+      const tracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
+      const launched = yield* launches.launch(
+        launchInput({
+          command: "launch:cancel-leased",
+          thread: "thread:cancel-leased",
+          message: "Start",
+          workspace: { type: "worktree", baseRef: "main", branch: "feature/leased" },
+        }),
+      );
+      yield* Deferred.await(entered);
+      assert.isTrue(yield* tracker.cancel(launched.threadId));
+      assert.isTrue(held);
+    }).pipe(Effect.provide(harness.layer));
+  }),
+);
+
 it.effect("says a taken branch name in the user's words when the setup is retried", () => {
   const detail = 'Branch "ho/wt1" already exists. Use another branch name, then try again.';
   const harness = makeHarness({

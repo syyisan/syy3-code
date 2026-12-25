@@ -1,12 +1,9 @@
 // @effect-diagnostics nodeBuiltinImport:off globalDate:off - Update leases coordinate Node server processes.
-import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
-import * as NodeUtil from "node:util";
-import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { check, lock } from "proper-lockfile";
 import * as Effect from "effect/Effect";
@@ -14,7 +11,7 @@ import * as Ref from "effect/Ref";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 
-import { windowsProcessStart } from "../process/windowsJob.ts";
+import { processStart, recordedProcessRuns } from "../process/processStart.ts";
 import type {
   Installation,
   InstallingMarker,
@@ -36,9 +33,6 @@ class MachineLockError extends Schema.TaggedError<MachineLockError>()("MachineLo
   held: Schema.Boolean,
   cause: Schema.Defect(),
 }) {}
-
-const platform = HostProcess.Platform.defaultValue();
-const execFile = NodeUtil.promisify(NodeChildProcess.execFile);
 
 const LOCK_DIRECTORY_NAME = "t3code-provider-updates";
 const temporaryLockDirectory = () => NodePath.join(NodeOS.tmpdir(), LOCK_DIRECTORY_NAME);
@@ -82,46 +76,6 @@ export const machineLockFile = (lockKey: string, directory = lockDirectory()) =>
 export const sharedLockFile = (lockKey: string, folder: string) =>
   NodePath.join(folder, `.t3code-update-${hash(lockKey)}`);
 
-// A record without a start time to compare stops counting before its PID is likely reused.
-const UNIDENTIFIED_INSTALLER_MAX_MS = 60 * 60_000;
-
-/**
- * When a live process started, which tells it from a later one with its PID; `null` if unknown.
- *
- * @internal
- */
-export const processStart = async (
-  pid: number,
-  os = platform,
-  windowsStart = windowsProcessStart,
-): Promise<string | null | undefined> => {
-  if (os === "linux") {
-    try {
-      const boot = await NodeFSP.readFile("/proc/sys/kernel/random/boot_id", "utf8");
-      const stat = await NodeFSP.readFile(`/proc/${pid}/stat`, "utf8");
-      // The name in parentheses can hold spaces; the state follows it, then 18 fields to the start.
-      const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
-      return fields[0] === "Z" ? undefined : `${boot.trim()}:${fields[19]}`;
-    } catch (cause) {
-      return ["ENOENT", "ESRCH"].includes((cause as { code?: string }).code ?? "")
-        ? undefined
-        : null;
-    }
-  }
-  try {
-    process.kill(pid, 0);
-  } catch (cause) {
-    if ((cause as { code?: unknown }).code === "ESRCH") return undefined;
-  }
-  if (os === "win32") return windowsStart(pid);
-  return await execFile("ps", ["-o", "lstart=", "-p", String(pid)], {
-    env: { ...process.env, LC_ALL: "C", TZ: "UTC" },
-  }).then(
-    ({ stdout }) => stdout.trim() || undefined,
-    () => null,
-  );
-};
-
 const installerFile = (lockedFile: string) => `${lockedFile}.installer`;
 
 /** Whether an installer recorded beside this lock still runs, though its server may be gone. */
@@ -129,11 +83,7 @@ const installerRuns = async (lockedFile: string) => {
   try {
     const file = installerFile(lockedFile);
     const [pid, recorded] = (await NodeFSP.readFile(file, "utf8")).split("\n");
-    if (!(Number(pid) > 1)) return false;
-    const started = await processStart(Number(pid));
-    if (started === undefined) return false;
-    if (started !== null && recorded) return started === recorded;
-    return Date.now() - (await NodeFSP.stat(file)).mtimeMs < UNIDENTIFIED_INSTALLER_MAX_MS;
+    return await recordedProcessRuns({ pid: Number(pid), start: recorded || null }, file);
   } catch {
     return false;
   }

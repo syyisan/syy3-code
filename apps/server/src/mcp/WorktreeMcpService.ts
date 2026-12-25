@@ -34,6 +34,7 @@ import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsStatusBroadcaster from "../vcs/VcsStatusBroadcaster.ts";
 import { keptWorktreeNote } from "../vcs/worktreeRemoval.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
+import { withWorkspaceLease } from "../workspace/workspaceLease.ts";
 import type { McpInvocationScope, McpThreadInvocationScope } from "./McpInvocationContext.ts";
 import { dispatchFailure, unavailable } from "./threadAccess.ts";
 
@@ -400,6 +401,8 @@ const make = Effect.gen(function* () {
                   deleteBranchIn: worktree.deleteBranchIn,
                 }),
         ).pipe(
+          // The checkout can already be open somewhere, and neither removal takes this lease itself.
+          (removal) => withWorkspaceLease(worktreePath, removal),
           withRepositoryHooksNow,
           Effect.ignoreCause({ log: true }),
           Effect.andThen(fileSystem.exists(createdFolder).pipe(Effect.orElseSucceed(() => true))),
