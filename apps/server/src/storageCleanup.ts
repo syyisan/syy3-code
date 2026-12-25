@@ -394,15 +394,17 @@ const make = Effect.gen(function* () {
     const resolved = path.resolve(target);
     return isWindows ? resolved.toLowerCase() : resolved;
   };
-  const inside = (root: string, target: string) => {
-    const relative = path.relative(pathKey(root), pathKey(target));
-    return (
-      relative !== "" &&
-      relative !== ".." &&
-      !relative.startsWith(`..${path.sep}`) &&
-      !path.isAbsolute(relative)
-    );
-  };
+  const insideKey = (rootKey: string, targetKey: string) =>
+    targetKey.length > rootKey.length &&
+    targetKey.startsWith(rootKey) &&
+    (rootKey.endsWith(path.sep) || targetKey[rootKey.length] === path.sep);
+  const inside = (root: string, target: string) => insideKey(pathKey(root), pathKey(target));
+  // Most stored worktree paths are long gone, and off Windows realPath lstats every ancestor
+  // before it fails, so one lookup settles those first. Untraced: it runs for every thread.
+  const realPathIfPresent = Effect.fnUntraced(function* (target: string) {
+    if (!(yield* fs.exists(target).pipe(Effect.orElseSucceed(() => true)))) return null;
+    return yield* fs.realPath(target).pipe(Effect.orElseSucceed(() => target));
+  });
   // pnpm imports packages by clone or reflink when its store shares a device
   // with the worktree. Those files have one link but share blocks with the
   // store, so removing them frees almost nothing. A store on another device
@@ -710,14 +712,17 @@ const make = Effect.gen(function* () {
         IS NOT NULL
     `.pipe(NodeSqliteClient.readOnly);
     const referenced = new Set<string>();
-    for (const row of rows) {
-      const resolved = path.resolve(row.worktreePath);
-      referenced.add(pathKey(resolved));
-      if (isWslSharePath(row.worktreePath)) continue;
-      referenced.add(
-        pathKey(yield* fs.realPath(resolved).pipe(Effect.orElseSucceed(() => resolved))),
-      );
-    }
+    yield* Effect.forEach(
+      rows,
+      Effect.fnUntraced(function* (row) {
+        const resolved = path.resolve(row.worktreePath);
+        referenced.add(pathKey(resolved));
+        if (isWslSharePath(row.worktreePath)) return;
+        const realPath = yield* realPathIfPresent(resolved);
+        if (realPath !== null) referenced.add(pathKey(realPath));
+      }),
+      { concurrency: 8, discard: true },
+    );
     const referencedAncestors = new Set<string>();
     for (let ancestor of referenced) {
       while (roots.some((root) => inside(root, ancestor))) {
@@ -1674,13 +1679,15 @@ const make = Effect.gen(function* () {
     // Threads may store one checkout through different symlinked spellings; compare real paths.
     // Keys are only compared, never opened, so they take pathKey's Windows case folding.
     const canonicalPaths = new Map<string, string>();
+    const missingPaths = new Set<string>();
     const canonical = Effect.fnUntraced(function* (target: string) {
       if (isWslSharePath(target)) return pathKey(target);
       const resolved = path.resolve(target);
       const cached = canonicalPaths.get(resolved);
       if (cached !== undefined) return cached;
-      const realPath = yield* fs.realPath(resolved).pipe(Effect.orElseSucceed(() => resolved));
-      const key = pathKey(realPath);
+      const realPath = yield* realPathIfPresent(resolved);
+      if (realPath === null) missingPaths.add(resolved);
+      const key = pathKey(realPath ?? resolved);
       canonicalPaths.set(resolved, key);
       return key;
     });
@@ -1745,14 +1752,27 @@ const make = Effect.gen(function* () {
       return branch;
     });
     // A cwd in a deleted folder cannot be resolved, so stored spellings are compared too.
+    const occupiesKey = (
+      worktreeKeys: ReadonlyArray<string>,
+      targetKey: string,
+      canonicalKey: string,
+    ) => {
+      for (const worktreeKey of worktreeKeys) {
+        if (
+          targetKey === worktreeKey ||
+          canonicalKey === worktreeKey ||
+          insideKey(worktreeKey, targetKey) ||
+          insideKey(worktreeKey, canonicalKey)
+        )
+          return true;
+      }
+      return false;
+    };
     const occupies = Effect.fnUntraced(function* (
       worktreePaths: ReadonlyArray<string>,
       target: string,
     ) {
-      const targets = [path.resolve(target), yield* canonical(target)];
-      return worktreePaths.some((worktree) =>
-        targets.some((cwd) => pathKey(cwd) === pathKey(worktree) || inside(worktree, cwd)),
-      );
+      return occupiesKey(worktreePaths.map(pathKey), pathKey(target), yield* canonical(target));
     });
     const hasTerminal = Effect.fnUntraced(function* (worktreePaths: ReadonlyArray<string>) {
       for (const terminal of yield* terminals.listMetadata) {
@@ -1767,8 +1787,10 @@ const make = Effect.gen(function* () {
       return false;
     });
     const liveThreads = snapshot.threads.filter((thread) => thread.worktreePath !== null);
-    const liveKeys = yield* Effect.forEach(liveThreads, (thread) =>
-      canonical(thread.worktreePath!),
+    const liveKeys = yield* Effect.forEach(
+      liveThreads,
+      (thread) => canonical(thread.worktreePath!),
+      { concurrency: 8 },
     );
     const groups = Map.groupBy(liveThreads, (_thread, index) => liveKeys[index]!);
     const deletedKeys = yield* Effect.forEach(deletedThreads, (thread) =>
@@ -1840,6 +1862,7 @@ const make = Effect.gen(function* () {
         const taskFolder = yield* taskFolders.find(worktreePath);
         // Terminals, sessions and project folders anywhere in a task folder protect all of it.
         const guardedPath = taskFolder?.root ?? worktreePath;
+        if (missingPaths.has(guardedPath)) return;
         const guardedPaths =
           taskFolder === null ? worktreePaths : [guardedPath, yield* canonical(guardedPath)];
         const exists = yield* fs.exists(guardedPath).pipe(
@@ -1853,10 +1876,18 @@ const make = Effect.gen(function* () {
           ),
         );
         // Threads bound to another checkout or a subdirectory inside the removed folder share it.
-        const threadsElsewhereInFolder = (keys: ReadonlyArray<string>) =>
-          Effect.filter(keys, (key) =>
-            key === worktreeKey ? Effect.succeed(false) : occupies(guardedPaths, key),
-          ).pipe(Effect.map((nested) => nested.length));
+        // A key is resolved again on first use: its folder may since have become a link into this one.
+        // Untraced, and reads the cache directly: it visits every thread for every folder on disk.
+        const threadsElsewhereInFolder = Effect.fnUntraced(function* (keys: ReadonlyArray<string>) {
+          const guardedKeys = [...new Set(guardedPaths.map(pathKey))];
+          let count = 0;
+          for (const key of keys) {
+            if (key === worktreeKey) continue;
+            const latestKey = canonicalPaths.get(key) ?? (yield* canonical(key));
+            if (occupiesKey(guardedKeys, key, latestKey)) count++;
+          }
+          return count;
+        });
         if (!exists) return;
         if (deleted && !settings.worktreeOnDelete) return keep("no rules apply");
         const elsewhere = yield* threadsElsewhereInFolder(liveKeys);
@@ -2833,15 +2864,24 @@ const make = Effect.gen(function* () {
           );
         });
         if (refs.length > 0) {
-          yield* git.execute({
-            operation: "StorageCleanup.deleteCheckpointRefs",
-            cwd,
-            // Remove a symbolic checkpoint itself, never its branch/tag target.
-            args: ["update-ref", "--no-deref", "-z", "--stdin"],
-            stdin: refs.map((ref) => `delete ${ref}\0\0`).join(""),
-            // NTFS locks and unlinks one file per ref, so a large backlog outlasts the default.
-            ...(isWindows ? { timeoutMs: 300_000 } : {}),
-          });
+          yield* git
+            .execute({
+              operation: "StorageCleanup.deleteCheckpointRefs",
+              cwd,
+              // Remove a symbolic checkpoint itself, never its branch/tag target.
+              args: [
+                "-c",
+                "hook.reference-transaction.enabled=false",
+                "update-ref",
+                "--no-deref",
+                "-z",
+                "--stdin",
+              ],
+              stdin: refs.map((ref) => `delete ${ref}\0\0`).join(""),
+              // NTFS locks and unlinks one file per ref, so a large backlog outlasts the default.
+              ...(isWindows ? { timeoutMs: 300_000 } : {}),
+            })
+            .pipe(Effect.provideService(GitVcsDriver.RepositoryHooks, { _tag: "none" }));
           yield* Effect.logInfo("storage cleanup removed checkpoint refs", {
             refCount: refs.length,
           });

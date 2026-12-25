@@ -1407,6 +1407,15 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
       : []),
   ] as const;
 
+  // A checkpoint is not the user's Git command, so its ref writes don't run their hooks.
+  const updateRef = [
+    "-c",
+    "core.hooksPath=/dev/null",
+    "-c",
+    "hook.reference-transaction.enabled=false",
+    "update-ref",
+  ] as const;
+
   // Checkpoints must handle existing paths beyond Windows MAX_PATH, even when
   // core.longpaths is disabled in the user's Git configuration.
   const longPaths = hostPlatform === "win32" ? ["-c", "core.longpaths=true"] : [];
@@ -3164,7 +3173,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         yield* execute({
           operation,
           cwd: input.cwd,
-          args: [...durableWrite, "update-ref", input.checkpointRef, commitOid],
+          args: [...durableWrite, ...updateRef, input.checkpointRef, commitOid],
         });
         // A later capture must not start from an index that tracks ignored files.
         if (captureIndex !== undefined && keptIndex && replaced.length === 0) {
@@ -3316,7 +3325,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         yield* execute({
           operation,
           cwd: input.cwd,
-          args: [...durableWrite, "update-ref", input.checkpointRef, commit.stdout.trim()],
+          args: [...durableWrite, ...updateRef, input.checkpointRef, commit.stdout.trim()],
         });
       },
     ),
@@ -3359,7 +3368,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         operation: VcsProcess.CHECKPOINT_CAPTURE_OPERATION,
         cwd: input.cwd,
         // An empty old value creates the ref only if it is absent.
-        args: [...durableWrite, "update-ref", input.toCheckpointRef, commit, ""],
+        args: [...durableWrite, ...updateRef, input.toCheckpointRef, commit, ""],
       }).pipe(
         Effect.as(true),
         Effect.catch((error) =>
@@ -4518,7 +4527,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
             execute({
               operation: "GitVcsDriver.checkpoints.deleteCheckpointRefs",
               cwd: input.cwd,
-              args: ["update-ref", "-d", checkpointRef],
+              args: [...updateRef, "-d", checkpointRef],
             }).pipe(
               // Another Git command can hold a ref lock for a moment.
               Effect.retry({
@@ -4561,7 +4570,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
             operation: "GitVcsDriver.checkpoints.clearCheckpointRefs.delete",
             cwd: input.cwd,
             // Remove a symbolic checkpoint itself, never its branch/tag target.
-            args: ["update-ref", "--no-deref", "-z", "--stdin"],
+            args: [...updateRef, "--no-deref", "-z", "--stdin"],
             stdin: refs.map((ref) => `delete ${ref}\0\0`).join(""),
             ...(hostPlatform === "win32" ? { timeoutMs: 300_000 } : {}),
           });

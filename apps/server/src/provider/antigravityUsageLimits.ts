@@ -60,7 +60,7 @@ const CliUsageBucket = Schema.Struct({
 
 const CliUsageGroup = Schema.Struct({
   name: Schema.optional(Schema.String),
-  description: Schema.optional(Schema.String),
+  description: Schema.optional(Schema.Unknown),
   buckets: Schema.optional(Schema.Array(CliUsageBucket)),
 });
 
@@ -168,6 +168,24 @@ function extractJsonPayload(stdout: string): string {
     if (line && line.startsWith("{")) return line;
   }
   return trimmed;
+}
+
+function isManagedAccountWithoutQuota(output: typeof CliUsageOutput.Type): boolean {
+  if (output.status !== undefined && output.status !== "SUCCESS") {
+    return false;
+  }
+  const groups = output.command?.data?.groups;
+  if (!groups || groups.length === 0) {
+    return false;
+  }
+  return (
+    groups.every((group) => (group.buckets?.length ?? 0) === 0) &&
+    groups.some(
+      ({ description }) =>
+        typeof description === "string" &&
+        /contact your administrator for usage details/i.test(description),
+    )
+  );
 }
 
 /** Parse the quota command JSON emitted by both supported agy invocations. */
@@ -374,8 +392,25 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
       });
     }
 
-    const windows = yield* parseAntigravityCliUsageOutput(stdout, requestedAt);
+    const output = yield* decodeCliUsageJson(extractJsonPayload(stdout));
+    const windows = cliUsageWindows(output, requestedAt);
     if (windows.length === 0) {
+      // Managed accounts can return SUCCESS with instructions instead of quota readings.
+      // An unexplained empty result is still a failed probe, so it preserves the last good limits.
+      if (isManagedAccountWithoutQuota(output)) {
+        return {
+          ...makeUnavailableUsageLimits({
+            checkedAt,
+            reason: "unsupported",
+            message:
+              "Google does not report remaining quota for this account. Ask your administrator for usage details.",
+          }),
+          externalUsage: {
+            label: "Antigravity quota",
+            url: "https://docs.cloud.google.com/gemini-enterprise/client/team/admin/manage-antigravity",
+          },
+        };
+      }
       yield* Effect.logWarning("Antigravity usage command returned no quota windows.");
       return makeUnavailableUsageLimits({
         checkedAt,
