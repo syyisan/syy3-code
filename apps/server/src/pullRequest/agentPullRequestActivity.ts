@@ -4,10 +4,10 @@ import type { PullRequestActivity, SourceControlProviderKind } from "@t3tools/co
  * Agents do not see GitLab approvals yet: the read tool and the watch message cannot say that an
  * approval is no longer current, and that wording waits for an eval.
  */
-export function agentPullRequestActivity(
-  activity: PullRequestActivity,
+export function agentPullRequestActivity<Activity extends PullRequestActivity>(
+  activity: Activity,
   provider: SourceControlProviderKind,
-): PullRequestActivity {
+): Activity {
   return provider === "gitlab"
     ? { ...activity, comments: activity.comments.filter((comment) => comment.kind !== "review") }
     : activity;

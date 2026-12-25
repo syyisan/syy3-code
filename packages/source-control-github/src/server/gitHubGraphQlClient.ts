@@ -22,6 +22,11 @@ const DEFAULT_MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
 /** Added to the answer, never sent: names the credential an errored answer was given to. */
 const CREDENTIAL_SOURCE_HEADER = "x-t3code-credential-source";
 const isCredentialSource = Schema.is(GitHubCredentials.GitHubCredentialSource);
+const hasQueryCost = Schema.is(
+  Schema.Struct({
+    rateLimit: Schema.Struct({ cost: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)) }),
+  }),
+);
 
 /** One client serves all hosts; each call must supply its target. */
 export class GitHubGraphQlTarget extends Context.Service<
@@ -86,10 +91,19 @@ export class GitHubGraphQlAuth extends GraphQLMiddleware.Service<
         execute: Effect.fn("GitHubGraphQlAuth.execute")(function* ({ request, next }) {
           const target = yield* GitHubGraphQlTarget;
           const host = normalizeHost(target.host);
+          // Effect has already rendered all aliases. Add one root field to the generated
+          // query so each batch reports its cost once and the result schemas stay unchanged.
+          const query =
+            request.kind === "query"
+              ? request.query.replace(/^query \w+(?:\([^{}]*\))?\{/, "$&rateLimit{cost} ")
+              : request.query;
           yield* Effect.annotateCurrentSpan({
             "github.kind": "graphql",
-            "github.graphql.query_hash": queryHash(request.query),
+            "github.graphql.operation_name": request.operationName,
+            "github.graphql.query_hash": queryHash(query),
           });
+          // The policy can retry with a personal credential on the same span.
+          let cost = 0;
           const response = yield* policy.request(
             {
               host,
@@ -98,11 +112,16 @@ export class GitHubGraphQlAuth extends GraphQLMiddleware.Service<
               allowReserve: target.allowReserve ?? (yield* SourceControlRateLimit.Interactive),
             },
             (headers, source) =>
-              next({ ...request, headers: Headers.setAll(request.headers, headers) }).pipe(
+              next({ ...request, query, headers: Headers.setAll(request.headers, headers) }).pipe(
+                Effect.tap(({ data }) => {
+                  if (request.kind !== "query" || !hasQueryCost(data)) return Effect.void;
+                  cost += data.rateLimit.cost;
+                  return Effect.annotateCurrentSpan("github.graphql.cost", cost);
+                }),
                 Effect.map((answer) => {
                   const status = answer.status;
                   const responseHeaders = answer.headers ?? Headers.empty;
-                  const rateLimited = GitHubRequestPolicy.isRateLimited({
+                  const limit = GitHubRequestPolicy.rateLimitTag({
                     status: status ?? 200,
                     headers: responseHeaders,
                     ...(answer.errors === undefined ? {} : { graphqlErrors: answer.errors }),
@@ -110,8 +129,8 @@ export class GitHubGraphQlAuth extends GraphQLMiddleware.Service<
                   const withheld = (answer.errors ?? []).some(
                     (error) => error["type"] === "NOT_FOUND" || error["type"] === "FORBIDDEN",
                   );
-                  return rateLimited
-                    ? { _tag: "RateLimited" as const, status, headers: responseHeaders }
+                  return limit
+                    ? { _tag: limit, status, headers: responseHeaders }
                     : {
                         _tag: "Ok" as const,
                         // The source is local; never trust one GitHub's answer carries.
@@ -169,18 +188,13 @@ const refused = Effect.fn("gitHubGraphQlClient.refused")(function* (
     reason.cause.response !== undefined
       ? yield* reason.cause.response.text.pipe(Effect.orElseSucceed(() => ""))
       : "";
-  const tag = GitHubRequestPolicy.isRateLimited({
+  const limit = GitHubRequestPolicy.rateLimitTag({
     status: status ?? 200,
     headers,
     body,
     ...(reason._tag === "ResponseError" ? { graphqlErrors: reason.errors } : {}),
-  })
-    ? "RateLimited"
-    : status === 401
-      ? "Unauthorized"
-      : status === 404
-        ? "NotFound"
-        : "Failed";
+  });
+  const tag = limit ?? (status === 401 ? "Unauthorized" : status === 404 ? "NotFound" : "Failed");
   return { _tag: tag, status: status ?? 200, headers } as const;
 });
 

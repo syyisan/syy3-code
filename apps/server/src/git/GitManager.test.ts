@@ -3686,6 +3686,63 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
     }),
   );
 
+  it.effect("finds a fork PR when the branch tracks another local branch", () =>
+    Effect.gen(function* () {
+      const repoDir = yield* makeTempDir("t3code-git-manager-");
+      yield* initRepo(repoDir);
+      const originDir = yield* createBareRemote();
+      const forkDir = yield* createBareRemote();
+      const branch = "feature/local-track";
+      yield* runGit(repoDir, ["remote", "add", "origin", originDir]);
+      yield* runGit(repoDir, ["push", "-u", "origin", "main"]);
+      yield* runGit(repoDir, ["remote", "add", "fork", forkDir]);
+      yield* runGit(repoDir, ["checkout", "-b", branch, "--track", "main"]);
+      yield* runGit(repoDir, ["commit", "--allow-empty", "-m", "Fork feature"]);
+      yield* runGit(repoDir, ["push", "fork", branch]);
+      yield* configureVisibleRemoteUrlWithLocalRewrite(
+        repoDir,
+        "origin",
+        "git@github.com:owner/repo.git",
+        originDir,
+      );
+      yield* configureVisibleRemoteUrlWithLocalRewrite(
+        repoDir,
+        "fork",
+        "git@github.com:alice/repo.git",
+        forkDir,
+      );
+
+      const { manager } = yield* makeManager({
+        providerScenario: {
+          prListByHeadSelector: {
+            [branch]: [
+              {
+                number: 42,
+                title: "Fork feature",
+                url: "https://github.com/owner/repo/pull/42",
+                baseRefName: "main",
+                headRefName: branch,
+                state: "open",
+                isCrossRepository: true,
+                headRepositoryNameWithOwner: "alice/repo",
+                headRepositoryOwnerLogin: "alice",
+              },
+            ],
+          },
+        },
+      });
+
+      const status = yield* manager.status({ cwd: repoDir });
+      const remoteStatus = yield* manager.remoteStatus({ cwd: repoDir });
+      const branchPullRequest = yield* manager.branchPullRequest({ cwd: repoDir, branch });
+      expect({
+        status: status.pr?.number ?? null,
+        remoteStatus: remoteStatus?.pr?.number ?? null,
+        branchPullRequest: branchPullRequest?.number ?? null,
+      }).toEqual({ status: 42, remoteStatus: 42, branchPullRequest: 42 });
+    }),
+  );
+
   it.effect(
     "status does not inherit a release PR from a plain git branch's non-default base upstream",
     () =>
@@ -5926,6 +5983,36 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
             isCrossRepository: true,
             headRepositoryNameWithOwner: "pingdotgg/codething-mvp",
             headRepositoryOwnerLogin: "pingdotgg",
+          },
+          headContext,
+        ),
+      ).toBe(true);
+    }),
+  );
+
+  it.effect("matches a same-repo PR when the remote URL still uses a renamed repository slug", () =>
+    Effect.sync(() => {
+      // origin is https://github.com/octo/old-name; GitHub lists the PR under the current name.
+      const headContext = {
+        headBranch: "feature/renamed",
+        headRepositoryNameWithOwner: "octo/old-name",
+        headRepositoryOwnerLogin: "octo",
+        isCrossRepository: false,
+      };
+
+      expect(
+        GitManager.matchesBranchHeadContext(
+          {
+            number: 169,
+            title: "Draft PR",
+            url: "https://github.com/octo/new-name/pull/169",
+            baseRefName: "main",
+            headRefName: "feature/renamed",
+            state: "open",
+            updatedAt: Option.none(),
+            isCrossRepository: false,
+            headRepositoryNameWithOwner: "octo/new-name",
+            headRepositoryOwnerLogin: "octo",
           },
           headContext,
         ),
