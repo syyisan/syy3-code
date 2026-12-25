@@ -5918,6 +5918,52 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
     }),
   );
 
+  it.effect("clears a subagent lost with the server before its parent's turn ends", () =>
+    Effect.gen(function* () {
+      const { runtime, thread } = yield* resumed([
+        ...launchedAndRunning,
+        ...reconnected({}, undefined, { content: [], finish: undefined }),
+      ]);
+      const seen: Array<ProviderAdapter.ProviderAdapterV2Event> = [];
+      const reported = yield* Deferred.make<void>();
+      yield* runtime.events.pipe(
+        Stream.tap((ev) => {
+          seen.push(ev);
+          return ev.type === "background_work.lost"
+            ? Deferred.succeed(reported, undefined)
+            : Effect.void;
+        }),
+        Stream.runDrain,
+        Effect.forkScoped,
+      );
+      yield* runtime.startTurn(withLineage(thread));
+      yield* Deferred.await(reported);
+      // A run stops reading provider events at an interrupted terminal, so later updates are lost.
+      const end = seen.findIndex((ev) => ev.type === "turn.terminal");
+      const terminal = seen[end];
+      assert.equal(terminal?.type === "turn.terminal" ? terminal.status : null, "interrupted");
+      const beforeEnd = seen.slice(0, end);
+      const listed = beforeEnd.flatMap((ev) =>
+        ev.type === "provider_thread.updated" && ev.providerThread.appThreadId === threadId
+          ? [ev.providerThread.pendingBackgroundTasks ?? []]
+          : [],
+      );
+      assert.isTrue(listed.some((tasks) => tasks.length === 1));
+      assert.lengthOf(listed.at(-1) ?? [], 0);
+      const lost = beforeEnd
+        .flatMap((ev) => (ev.type === "subagent.updated" ? [ev.subagent] : []))
+        .at(-1);
+      assert.equal(lost?.status, "interrupted");
+      assert.include(lost?.result ?? "", "lost its connection to OpenCode");
+      assert.deepEqual(
+        seen.flatMap((ev) =>
+          ev.type === "background_work.lost" ? ev.tasks.map((task) => task.taskId) : [],
+        ),
+        ["call-background"],
+      );
+    }),
+  );
+
   it.effect(
     "reports a background subagent lost with the OpenCode server after its parent's turn",
     () =>
