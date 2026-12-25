@@ -33,6 +33,7 @@ import { usePullRequestLinking } from "../hooks/usePullRequestLinking";
 import { useComposerSelection } from "./chat/useComposerSelection";
 import { useComposerFocus } from "./chat/useComposerFocus";
 import { useProjectCloneBanner } from "./chat/useProjectCloneBanner";
+import { useMissingDiffBannerItem } from "./chat/useMissingDiffBanner";
 import { useAttachmentPreviewHandoff } from "./chat/useAttachmentPreviewHandoff";
 import {
   applyOptimisticUserMessagesAction,
@@ -3117,7 +3118,23 @@ export default function ChatView(props: ChatViewProps) {
     messages,
   );
   const threadHandoffBannerItem = useThreadHandoffBannerItem(activeThreadShell);
+  const missingDiffBannerItem = useMissingDiffBannerItem({
+    // A scratch folder is plain on purpose, and a clone or worktree still being made is not one yet.
+    folderWithoutGit:
+      knownIsGitRepo === false &&
+      !diffAvailable &&
+      activeProject?.isScratch !== true &&
+      projectCloneBannerItem === null &&
+      worktreeSetup === null
+        ? gitStatusCwd
+        : null,
+    environmentId,
+    threadKey: routeThreadKey,
+    checkpoints,
+    checkpointScopes,
+  });
   const composerBannerItems = (() => {
+    const missingDiffItems = missingDiffBannerItem === null ? [] : [missingDiffBannerItem];
     const handoffItems = threadHandoffBannerItem === null ? [] : [threadHandoffBannerItem];
     const fallbackSelection = draftFallback?.selection;
     const defaultSelection =
@@ -3198,6 +3215,7 @@ export default function ChatView(props: ChatViewProps) {
         ...heldSendItems,
         ...systemComposerBannerItems,
         ...handoffItems,
+        ...missingDiffItems,
       ];
     }
     return [
@@ -3210,6 +3228,7 @@ export default function ChatView(props: ChatViewProps) {
       ...heldSendItems,
       ...systemComposerBannerItems,
       ...handoffItems,
+      ...missingDiffItems,
       branchMismatchBannerItem(
         {
           mismatchKey: activeBranchMismatchKey,

@@ -857,86 +857,94 @@ it.effect("skips post-turn captures that waited out another capture's timeout in
   }),
 );
 
-it.effect("keeps the pre-rewind snapshot of a folder a failed rewind could not put back", () => {
-  const targets = ["first", "second"].map((name) => ({
-    scope: { id: CheckpointScopeId.make(`checkpoint-scope:rewind:${name}`), cwd: `/repo/${name}` },
-    checkpoint: {
-      ordinalWithinScope: 1,
-      ref: CheckpointRef.make(`refs/t3/test/rewind/${name}`),
-      status: "ready" as const,
-    },
-  }));
-  const failure = new VcsProcessTimeoutError({
-    operation: "test.restore",
-    command: "git",
-    cwd: "/repo",
-    timeoutMs: 30000,
-  });
-  const preRewindRefs = new Map<string, string>();
-  const captured: Array<{ readonly cwd: string; readonly ref: string }> = [];
-  const existing = new Set<string>();
-  const deleted: Array<{ readonly cwd: string; readonly ref: string }> = [];
-  const layerTest = CheckpointService.layer.pipe(
-    Layer.provide(
-      Layer.mergeAll(
-        IdAllocator.layer,
-        CheckpointRefsTestkit.layerCheckpointRefsWithoutRows,
-        layerNoTrackedFolders,
-        Layer.mock(CheckpointStore.CheckpointStore)({
-          hasCheckpointRef: (input) =>
-            Effect.sync(
-              () =>
-                targets.some((target) => target.checkpoint.ref === input.checkpointRef) ||
-                existing.has(input.checkpointRef),
-            ),
-          captureCheckpoint: (input) =>
-            Effect.sync(() => {
-              captured.push({ cwd: input.cwd, ref: input.checkpointRef });
-              existing.add(input.checkpointRef);
-              preRewindRefs.set(input.cwd, input.checkpointRef);
-              return null;
-            }),
-          snapshotIndex: () => Effect.succeed(Effect.void),
-          // The second folder's rewind fails, and then so does putting the first one back.
-          restoreCheckpoint: (input) =>
-            input.checkpointRef === targets[1]!.checkpoint.ref ||
-            input.checkpointRef === preRewindRefs.get("/repo/first")
-              ? Effect.fail(failure)
-              : Effect.succeed(true),
-          deleteCheckpointRefs: (input) =>
-            Effect.sync(() => {
-              for (const ref of input.checkpointRefs) {
-                existing.delete(ref);
-                deleted.push({ cwd: input.cwd, ref });
-              }
-            }),
-        }),
+it.effect("keeps the pre-rewind snapshot of a folder a failed rewind could not put back", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    // Putting a folder back creates it on the real disk.
+    const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-rewind-kept-" });
+    const first = path.join(root, "first");
+    const second = path.join(root, "second");
+    const targets = [first, second].map((cwd) => ({
+      scope: { id: CheckpointScopeId.make(`checkpoint-scope:rewind:${path.basename(cwd)}`), cwd },
+      checkpoint: {
+        ordinalWithinScope: 1,
+        ref: CheckpointRef.make(`refs/t3/test/rewind/${path.basename(cwd)}`),
+        status: "ready" as const,
+      },
+    }));
+    const failure = new VcsProcessTimeoutError({
+      operation: "test.restore",
+      command: "git",
+      cwd: root,
+      timeoutMs: 30000,
+    });
+    const preRewindRefs = new Map<string, string>();
+    const captured: Array<{ readonly cwd: string; readonly ref: string }> = [];
+    const existing = new Set<string>();
+    const deleted: Array<{ readonly cwd: string; readonly ref: string }> = [];
+    const layerTest = CheckpointService.layer.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          CheckpointRefsTestkit.layerCheckpointRefsWithoutRows,
+          layerNoTrackedFolders,
+          Layer.mock(CheckpointStore.CheckpointStore)({
+            hasCheckpointRef: (input) =>
+              Effect.sync(
+                () =>
+                  targets.some((target) => target.checkpoint.ref === input.checkpointRef) ||
+                  existing.has(input.checkpointRef),
+              ),
+            captureCheckpoint: (input) =>
+              Effect.sync(() => {
+                captured.push({ cwd: input.cwd, ref: input.checkpointRef });
+                existing.add(input.checkpointRef);
+                preRewindRefs.set(input.cwd, input.checkpointRef);
+                return null;
+              }),
+            snapshotIndex: () => Effect.succeed(Effect.void),
+            // The second folder's rewind fails, and then so does putting the first one back.
+            restoreCheckpoint: (input) =>
+              input.checkpointRef === targets[1]!.checkpoint.ref ||
+              input.checkpointRef === preRewindRefs.get(first)
+                ? Effect.fail(failure)
+                : Effect.succeed(true),
+            deleteCheckpointRefs: (input) =>
+              Effect.sync(() => {
+                for (const ref of input.checkpointRefs) {
+                  existing.delete(ref);
+                  deleted.push({ cwd: input.cwd, ref });
+                }
+              }),
+          }),
+        ),
       ),
-    ),
-    Layer.provideMerge(NodeCrypto.layer),
-  );
-  return Effect.gen(function* () {
-    const checkpoints = yield* CheckpointService.CheckpointServiceV2;
-    const result = yield* Effect.result(
-      checkpoints.restore({ targets, scopes: targets.map((target) => target.scope) }),
+      Layer.provideMerge(NodeCrypto.layer),
     );
-    assert.strictEqual(result._tag, "Failure");
-    assert.deepEqual(deleted, [{ cwd: "/repo/second", ref: preRewindRefs.get("/repo/second")! }]);
+    yield* Effect.gen(function* () {
+      const checkpoints = yield* CheckpointService.CheckpointServiceV2;
+      const result = yield* Effect.result(
+        checkpoints.restore({ targets, scopes: targets.map((target) => target.scope) }),
+      );
+      assert.strictEqual(result._tag, "Failure");
+      assert.deepEqual(deleted, [{ cwd: second, ref: preRewindRefs.get(second)! }]);
 
-    // A retry starts from a half-restored folder, so it leaves the kept snapshot as it is and
-    // takes one of its own.
-    const kept = preRewindRefs.get("/repo/first")!;
-    yield* Effect.result(
-      checkpoints.restore({ targets, scopes: targets.map((target) => target.scope) }),
-    );
-    assert.deepEqual(
-      captured.map(({ cwd }) => cwd),
-      ["/repo/first", "/repo/second", "/repo/first", "/repo/second"],
-    );
-    assert.strictEqual(captured.filter(({ ref }) => ref === kept).length, 1);
-    assert.isTrue(existing.has(kept));
-  }).pipe(Effect.provide(layerTest));
-});
+      // A retry starts from a half-restored folder, so it leaves the kept snapshot as it is and
+      // takes one of its own.
+      const kept = preRewindRefs.get(first)!;
+      yield* Effect.result(
+        checkpoints.restore({ targets, scopes: targets.map((target) => target.scope) }),
+      );
+      assert.deepEqual(
+        captured.map(({ cwd }) => cwd),
+        [first, second, first, second],
+      );
+      assert.strictEqual(captured.filter(({ ref }) => ref === kept).length, 1);
+      assert.isTrue(existing.has(kept));
+    }).pipe(Effect.provide(layerTest));
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
 
 const layerRealGit = CheckpointService.layer.pipe(
   Layer.provide(

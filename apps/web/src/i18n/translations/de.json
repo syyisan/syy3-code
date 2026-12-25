@@ -14273,5 +14273,10 @@
   "b4db2e80cb31a12c": "Entfernen von {count, plural, one {{count} Thread} other {{count} Threads}} aus der Gruppe rückgängig gemacht",
   "79c933ab2af428a8": "{count, plural, =1 {Aus Gruppe entfernt,} other {{count} aus Gruppe entfernt,}}",
   "01cc0939f22dd416": "Entfernen aus der Gruppe konnte nicht rückgängig gemacht werden",
-  "b0db8192a3cf587f": "Die Gruppe existiert nicht mehr."
+  "b0db8192a3cf587f": "Die Gruppe existiert nicht mehr.",
+  "27554598ce033e3a": "Keine Diffs in diesem Ordner",
+  "f837248462bee092": "Er ist kein Git-Repository, daher lassen sich Änderungen des Agenten weder als Diff anzeigen noch rückgängig machen.",
+  "901adfa1a9592baa": "Hinweis zu fehlenden Diffs schließen",
+  "58f9ebe4452ec507": "Die letzte Runde hat keinen Diff",
+  "57acb9396978f789": "Der Stand der Dateien konnte nicht rechtzeitig erfasst werden, daher lassen sich die Änderungen dieser Runde weder anzeigen noch rückgängig machen. Die Änderungen in den Dateien bleiben erhalten."
 }

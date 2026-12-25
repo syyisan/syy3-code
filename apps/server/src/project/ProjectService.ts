@@ -329,6 +329,35 @@ export const make = Effect.gen(function* () {
         ),
       );
 
+  // A folder nobody can list opens as an empty project whose agents and Git all fail.
+  const rejectUnreadableFolder = Effect.fn("ProjectService.rejectUnreadableFolder")(function* (
+    projectId: ProjectId,
+    workspaceRoot: string,
+  ) {
+    yield* fileSystem.readDirectory(workspaceRoot).pipe(
+      // Listing needs only read permission; reaching anything inside also needs search.
+      Effect.andThen(fileSystem.stat(`${workspaceRoot}/.`)),
+      Effect.catchIf(
+        (cause) => cause.reason._tag !== "PermissionDenied",
+        () => Effect.void,
+      ),
+      Effect.mapError(
+        (cause) =>
+          new ProjectOperationError({
+            operation: "normalize-workspace",
+            projectId,
+            workspaceRoot,
+            cause: new WorkspacePaths.WorkspaceRootStatFailedError({
+              workspaceRoot,
+              normalizedWorkspaceRoot: workspaceRoot,
+              phase: "validate-existing",
+              cause,
+            }),
+          }),
+      ),
+    );
+  });
+
   const rejectWorktreeContainer = Effect.fn("ProjectService.rejectWorktreeContainer")(function* (
     projectId: ProjectId,
     workspaceRoot: string,
@@ -626,6 +655,7 @@ export const make = Effect.gen(function* () {
         workspaceRoot: input.workspaceRoot,
         createIfMissing: input.createWorkspaceRootIfMissing ?? false,
       });
+      yield* rejectUnreadableFolder(input.projectId, workspaceRoot);
       yield* rejectWorktreeContainer(input.projectId, workspaceRoot);
       const trackedFolders = yield* normalizeTrackedFolders(
         input.projectId,
@@ -668,6 +698,7 @@ export const make = Effect.gen(function* () {
               workspaceRoot: input.workspaceRoot,
             });
       if (workspaceRoot !== previousRoot) {
+        yield* rejectUnreadableFolder(input.projectId, workspaceRoot);
         yield* rejectWorktreeContainer(input.projectId, workspaceRoot);
       }
       const command = {

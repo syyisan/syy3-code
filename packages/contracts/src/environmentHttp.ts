@@ -183,6 +183,8 @@ export class EnvironmentRequestInvalidError extends Schema.TaggedError<Environme
   {
     code: Schema.Literal("invalid_request"),
     reason: EnvironmentRequestInvalidReason,
+    /** A reason safe to show the user, when the failure has one. Absent from older servers. */
+    detail: Schema.optionalKey(Schema.String),
     traceId: TrimmedNonEmptyString,
   },
   { httpApiStatus: 400 },
@@ -192,7 +194,7 @@ export class EnvironmentRequestInvalidError extends Schema.TaggedError<Environme
   }
 
   override get message(): string {
-    return `The environment rejected the request (${this.reason}).`;
+    return this.detail?.trim() || `The environment rejected the request (${this.reason}).`;
   }
 }
 

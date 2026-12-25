@@ -14286,5 +14286,10 @@
   "b4db2e80cb31a12c": "Undid ungroup of {count, plural, one {{count} thread} other {{count} threads}}",
   "79c933ab2af428a8": "{count, plural, =1 {Ungrouped,} other {Ungrouped {count},}}",
   "01cc0939f22dd416": "Failed to undo ungroup",
-  "b0db8192a3cf587f": "The group no longer exists."
+  "b0db8192a3cf587f": "The group no longer exists.",
+  "27554598ce033e3a": "No diffs in this folder",
+  "f837248462bee092": "It is not a Git repository, so changes made by the agent cannot be shown as a diff or reverted.",
+  "901adfa1a9592baa": "Dismiss notice about missing diffs",
+  "58f9ebe4452ec507": "The last turn has no diff",
+  "57acb9396978f789": "The state of the files could not be recorded in time, so the changes in this turn cannot be shown or reverted. The files keep their changes."
 }

@@ -44,13 +44,15 @@ import {
 vi.mock("@anthropic-ai/claude-agent-sdk", { spy: true });
 
 const FORK_SESSION_ID = "11111111-1111-4111-8111-111111111111";
+// The SDK resolves the folder and stores its sessions under that path; on Windows it gains a drive.
+const SESSION_CWD = NodePath.resolve("/repo");
 
 const sessionEntry = (uuid: string, parentUuid: string | null, message: unknown) => ({
   type: parentUuid === null ? "user" : "assistant",
   uuid,
   parentUuid,
   sessionId: FORK_SESSION_ID,
-  cwd: "/repo",
+  cwd: SESSION_CWD,
   isSidechain: false,
   timestamp: "2026-10-01T00:00:00.000Z",
   message,
@@ -68,7 +70,7 @@ const writeClaudeSession = Effect.fnUntraced(function* (
 ) {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const projectDir = path.join(configDir, "projects", "-repo");
+  const projectDir = path.join(configDir, "projects", SESSION_CWD.replace(/[^a-zA-Z0-9]/g, "-"));
   yield* fileSystem.makeDirectory(projectDir, { recursive: true });
   yield* fileSystem.writeFileString(
     path.join(projectDir, `${FORK_SESSION_ID}.jsonl`),
@@ -102,7 +104,7 @@ it.effect.each([
       const environment = { ...process.env, CLAUDE_CONFIG_DIR: configDir };
       const fork = runner.forkSession({
         sessionId: FORK_SESSION_ID,
-        options: { dir: "/repo" },
+        options: { dir: SESSION_CWD },
         environment,
         threadId: ThreadId.make("thread-fork-config-dir"),
         providerSessionId: ProviderSessionId.make("session-fork-config-dir"),
@@ -213,7 +215,7 @@ it.effect.each([
       const input = {
         sessionId: FORK_SESSION_ID,
         agentId: "a1",
-        dir: "/repo",
+        dir: SESSION_CWD,
         environment,
         threadId: ThreadId.make("thread-subagent-config-dir"),
         providerSessionId: ProviderSessionId.make("session-subagent-config-dir"),
@@ -260,7 +262,7 @@ it.effect("gives up on a history worker that floods stdout", () =>
         runner.subagentModel({
           sessionId: FORK_SESSION_ID,
           agentId: "a1",
-          dir: "/repo",
+          dir: SESSION_CWD,
           environment: process.env,
           threadId: ThreadId.make("thread-flooding-worker"),
           providerSessionId: ProviderSessionId.make("session-flooding-worker"),
@@ -329,7 +331,7 @@ it.effect("forked Claude sessions keep their compaction chain", () =>
       const runner = yield* ClaudeAgentSdkQueryRunner;
       const forked = yield* runner.forkSession({
         sessionId: FORK_SESSION_ID,
-        options: { dir: "/repo" },
+        options: { dir: SESSION_CWD },
         environment: { ...process.env, CLAUDE_CONFIG_DIR: configDir },
         threadId: ThreadId.make("thread-fork-compaction"),
         providerSessionId: ProviderSessionId.make("session-fork-compaction"),
@@ -415,7 +417,11 @@ it.effect("resumes a session whose history exceeds the status-probe output limit
     const session = yield* runner.open({
       ...resumedMcpQueryInput,
       resume: true,
-      options: { ...options, cwd: "/repo", env: { ...process.env, CLAUDE_CONFIG_DIR: configDir } },
+      options: {
+        ...options,
+        cwd: SESSION_CWD,
+        env: { ...process.env, CLAUDE_CONFIG_DIR: configDir },
+      },
     });
     yield* Effect.addFinalizer(() => session.close.pipe(Effect.orDie));
     assert.equal(querySpy.mock.calls.length, 1);
@@ -499,7 +505,7 @@ it.effect.each([
         options: {
           ...options,
           ...(testCase.pinned === undefined ? {} : { resumeSessionAt: uuid(testCase.pinned) }),
-          cwd: "/repo",
+          cwd: SESSION_CWD,
           env: { ...process.env, CLAUDE_CONFIG_DIR: configDir },
         },
       });
@@ -530,7 +536,7 @@ const openResumed = (environment: NodeJS.ProcessEnv, resumeSessionAt?: string) =
       options: {
         ...options,
         ...(resumeSessionAt === undefined ? {} : { resumeSessionAt }),
-        cwd: "/repo",
+        cwd: SESSION_CWD,
         env: environment,
       },
     });

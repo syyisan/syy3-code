@@ -28,6 +28,7 @@ import { Command } from "effect/cli";
 import { FetchHttpClient } from "effect/http";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import * as TestClock from "effect/testing/TestClock";
+import * as TestConsole from "effect/testing/TestConsole";
 
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import { cli } from "../binCli.ts";
@@ -50,6 +51,7 @@ import * as ServerOwnership from "../serverOwnership.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
+import { reportCliFailure } from "./plainError.ts";
 
 const layerCliRuntime = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, NetService.layer);
 const runCli = (args: ReadonlyArray<string>) =>
@@ -521,6 +523,52 @@ it.effect("tells the user to pass --force when a live server refuses a nonempty 
     assert.include(error.message, "not empty");
     assert.include(error.message, "--force");
   }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect("prints why a project was not added, without a stack trace", () =>
+  Effect.gen(function* () {
+    const { baseDir, workspaceRoot } = yield* makeProjectLookupFixture();
+    const missing = NodePath.join(baseDir, "missing");
+    const add = (path: string) =>
+      runCli(["project", "add", path, "--base-dir", baseDir]).pipe(
+        Effect.catchCause(reportCliFailure),
+      );
+    yield* add(missing);
+    yield* add(workspaceRoot);
+
+    // A running server refuses with its own reason, or with none.
+    yield* persistServerRuntimeState({
+      path: NodePath.join(baseDir, "userdata", "server-runtime.json"),
+      state: yield* makePersistedServerRuntimeState({
+        config: { host: "127.0.0.1", devUrl: undefined },
+        port: 3_773,
+      }),
+    });
+    const other = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped();
+    for (const detail of ["The folder holds worktrees.", undefined]) {
+      const fetch: typeof globalThis.fetch = async (_input, init) =>
+        init?.method === "POST"
+          ? Response.json(
+              {
+                _tag: "EnvironmentRequestInvalidError",
+                code: "invalid_request",
+                reason: "invalid_command",
+                traceId: "trace-refused",
+                ...(detail === undefined ? {} : { detail }),
+              },
+              { status: 400 },
+            )
+          : Response.json({ projects: [], updatedAt: "2026-01-01T00:00:00.000Z" });
+      yield* add(other).pipe(Effect.provideService(FetchHttpClient.Fetch, fetch));
+    }
+
+    assert.deepEqual(yield* TestConsole.errorLines, [
+      `The folder does not exist: ${missing}`,
+      `An active project already exists for '${workspaceRoot}'.`,
+      "The folder holds worktrees.",
+      "Server request failed (invalid_request, trace trace-refused).",
+    ]);
+  }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, TestConsole.layer))),
 );
 
 const makeProjectLookupFixture = Effect.fn("ProjectCliTest.makeProjectLookupFixture")(function* () {

@@ -2,7 +2,7 @@ import * as Arr from "effect/Array";
 import * as Context from "effect/Context";
 import * as Queue from "effect/Queue";
 import * as Tracer from "effect/Tracer";
-import { assert, it } from "@effect/vitest";
+import { assert, describe, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
@@ -41,6 +41,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 import * as ProjectEnrichmentService from "./ProjectEnrichmentService.ts";
 import * as ProjectFaviconResolver from "./ProjectFaviconResolver.ts";
+import { projectFailureReason } from "./ProjectMutation.ts";
 import * as ProjectService from "./ProjectService.ts";
 import * as RepositoryIdentityResolver from "./RepositoryIdentityResolver.ts";
 import * as T3ProjectFileLoader from "./T3ProjectFileLoader.ts";
@@ -1181,6 +1182,48 @@ it.effect("resolves a restored icon immediately after reselecting its saved path
     }).pipe(Effect.provide(layerTestFor(metadata)));
   }).pipe(Effect.provide(NodeServices.layer)),
 );
+
+// Windows ignores the folder's mode.
+describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("folder access", () => {
+  it.effect.each([
+    { access: "neither list nor enter", mode: 0o000 },
+    { access: "list but not enter", mode: 0o400 },
+  ])("refuses a folder the server can $access, as a new project and as a new root", ({ mode }) =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const readable = yield* fileSystem.makeTempDirectoryScoped({ prefix: "project-readable-" });
+      const locked = yield* fileSystem.makeTempDirectoryScoped({ prefix: "project-locked-" });
+      yield* fileSystem.chmod(locked, mode);
+      yield* Effect.addFinalizer(() => fileSystem.chmod(locked, 0o700).pipe(Effect.orDie));
+      yield* Effect.gen(function* () {
+        const service = yield* ProjectService.ProjectService;
+        const projectId = ProjectId.make("project:locked");
+        const create = (workspaceRoot: string) =>
+          service.create({
+            commandId: CommandId.make(`command:locked:create:${workspaceRoot}`),
+            projectId,
+            title: "Locked",
+            workspaceRoot,
+          });
+        const message = `Could not open the folder ${locked}: the server does not have permission.`;
+        const refused = yield* create(locked).pipe(Effect.flip);
+        assert.equal(projectFailureReason(refused, true), message);
+        assert.isUndefined(projectFailureReason(refused, false));
+        assert.isTrue(Option.isNone(yield* service.getById(projectId)));
+
+        yield* create(readable);
+        const moved = yield* service
+          .update({
+            commandId: CommandId.make("command:locked:move"),
+            projectId,
+            workspaceRoot: locked,
+          })
+          .pipe(Effect.flip);
+        assert.equal(projectFailureReason(moved, true), message);
+      }).pipe(Effect.provide(layerTest));
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+});
 
 it.effect("refuses a worktree container as a new project and as a new workspace root", () =>
   Effect.gen(function* () {

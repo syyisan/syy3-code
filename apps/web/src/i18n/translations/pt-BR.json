@@ -14272,5 +14272,10 @@
   "b4db2e80cb31a12c": "Remoção do grupo desfeita em {count, plural, one {{count} thread} other {{count} threads}}",
   "79c933ab2af428a8": "{count, plural, =1 {Removida do grupo,} other {{count} removidas do grupo,}}",
   "01cc0939f22dd416": "Falha ao desfazer a remoção do grupo",
-  "b0db8192a3cf587f": "O grupo não existe mais."
+  "b0db8192a3cf587f": "O grupo não existe mais.",
+  "27554598ce033e3a": "Sem diffs nesta pasta",
+  "f837248462bee092": "Ela não é um repositório Git, então as alterações do agente não podem ser exibidas como diff nem revertidas.",
+  "901adfa1a9592baa": "Dispensar aviso de diffs indisponíveis",
+  "58f9ebe4452ec507": "O último turno não tem diff",
+  "57acb9396978f789": "Não foi possível registrar o estado dos arquivos a tempo, então as alterações deste turno não podem ser exibidas nem revertidas. Os arquivos mantêm suas alterações."
 }

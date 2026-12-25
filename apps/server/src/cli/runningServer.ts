@@ -17,6 +17,7 @@ import { outsideServiceUpdate } from "../cloud/serviceUpdateGuard.ts";
 import * as ServerConfig from "../config.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as ServerOwnership from "../serverOwnership.ts";
+import { plainError } from "./plainError.ts";
 import {
   clearPersistedServerRuntimeState,
   readLiveServerRuntimeState,
@@ -27,6 +28,7 @@ export class RunningServerUnreachableError extends Schema.TaggedError<RunningSer
   "RunningServerUnreachableError",
   { origin: Schema.String, cause: Schema.Defect() },
 ) {
+  readonly [plainError] = true;
   override get message(): string {
     return `The ${APP_NAME} server at ${this.origin} is running but refused the connection, so nothing was changed. Retry, or restart the server and retry.`;
   }
@@ -36,6 +38,7 @@ export class RunningServerNoReplyError extends Schema.TaggedError<RunningServerN
   "RunningServerNoReplyError",
   { origin: Schema.String, cause: Schema.Defect() },
 ) {
+  readonly [plainError] = true;
   override get message(): string {
     return `The ${APP_NAME} server at ${this.origin} did not reply, so the change may or may not have been made. Check the current state before you retry.`;
   }

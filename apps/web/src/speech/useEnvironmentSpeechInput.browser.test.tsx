@@ -654,6 +654,7 @@ it("finishes an off-screen recording with the keyboard while Settings is open", 
 it("reopens setup on a running download without abandoning it", async () => {
   setup({ destination: "env-a" });
   mocks.modelState = "missing-model";
+  mocks.settings = { speechLanguage: "en" };
   mocks.statusModelId = "english";
   mocks.models = [catalogModel("english", ["en"], true)];
   let finish = () => {};
