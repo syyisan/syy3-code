@@ -289,6 +289,8 @@ interface ActiveTurn {
   interruptAttempts: number;
   interruptConfirmed: boolean;
   unsent: boolean;
+  /** Set while the turn's command may still end it; completes once it no longer can. */
+  openCommand: Deferred.Deferred<void> | undefined;
   readonly steers: Map<string, SteerAdmission>;
   readonly settledInbox: Set<string>;
   steerReconciliation: Fiber.Fiber<void> | undefined;
@@ -807,6 +809,7 @@ const LOST_BACKGROUND = `${APP_NAME} lost its connection to OpenCode while this 
 const INVENTORY_TIMEOUT = "5 seconds";
 const MCP_TOOL_RELOAD_SETTLE = "250 millis";
 const ACTIVE_CHECK_TIMEOUT = "5 seconds";
+const COMMAND_CHECK_INTERVAL = "5 seconds";
 // Other failures may still have admitted the prompt.
 const CLEAR_PROMPT_REJECTIONS: ReadonlySet<string> = new Set([
   "InvalidRequestError",
@@ -815,6 +818,10 @@ const CLEAR_PROMPT_REJECTIONS: ReadonlySet<string> = new Set([
   "CommandNotFoundError",
   "SkillNotFoundError",
 ]);
+
+// Any other failed reply, such as a proxy's timeout, says nothing about the command itself.
+const endedCommand = (cause: { readonly _tag: string }) =>
+  cause._tag === "CommandExecutionError" || CLEAR_PROMPT_REJECTIONS.has(cause._tag);
 
 export const OPENCODE_2_STILL_STOPPING =
   "OpenCode is still stopping the previous turn. Send the message again in a moment.";
@@ -1974,6 +1981,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       interruptAttempts: 0,
       interruptConfirmed: false,
       unsent: false,
+      openCommand: undefined,
       steers: new Map(),
       settledInbox: new Set(),
       steerReconciliation: undefined,
@@ -3334,7 +3342,8 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       }
       const target = requestTurn(asking);
       if (target !== undefined && !target.turn.awaitingStart) {
-        yield* releaseCommand(asking);
+        // A subagent's question can arrive before its parent's start.
+        if (target.turn === state.active) yield* releaseCommand(state.sessionId);
         if (asked.type === "permission") return yield* onPermissionAsked(asked.request);
         return yield* onFormCreated(asked.form);
       }
@@ -4683,6 +4692,9 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           Effect.gen(function* () {
             if (state.active !== turn) return;
             if (sessionId in active) {
+              // The gap may have dropped the start.
+              busy.add(sessionId);
+              yield* releaseCommand(sessionId);
               return yield* clearHeldEnd(turn);
             }
             const lost = settlesLost ? yield* settleLost(state, turn) : [];
@@ -5674,18 +5686,20 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         if (!CLEAR_PROMPT_REJECTIONS.has(cause._tag)) markUnsettled(state);
         yield* finishTurn(
           state,
-          {
-            status: "failed",
-            failure: makeProviderFailure({
-              ...(missing
-                ? {
-                    message:
-                      "The OpenCode session no longer exists. Send the message again to continue in a new session.",
-                  }
-                : { cause }),
-              class: "provider_error",
-            }),
-          },
+          turn.interrupted && !missing
+            ? { status: "interrupted" }
+            : {
+                status: "failed",
+                failure: makeProviderFailure({
+                  ...(missing
+                    ? {
+                        message:
+                          "The OpenCode session no longer exists. Send the message again to continue in a new session.",
+                      }
+                    : { cause }),
+                  class: "provider_error",
+                }),
+              },
           missing ? "broken" : "reusable",
         );
       }
@@ -5710,41 +5724,49 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         if (owned) openCommands.delete(sessionId);
         return owned;
       });
-      const run = yield* Effect.gen(function* () {
-        yield* client.session.command({ sessionID, ...command });
-        // A command that never prompts the model starts no execution, so no event ends its turn.
-        const idle = () => state.active === turn && !busy.has(sessionId);
+      const closed = yield* Deferred.make<void>();
+      turn.openCommand = closed;
+      // Otherwise the execution's events, or the reconnect that missed them, end the turn.
+      const idle = () =>
+        state.active === turn && !busy.has(sessionId) && turn.heldEnd === undefined;
+      const endingWith = (failure: Parameters<typeof makeProviderFailure>[0]): TurnTerminal =>
+        turn.interrupted
+          ? { status: "interrupted" }
+          : { status: "failed", failure: makeProviderFailure(failure) };
+      // Its outcome is unknown, so fail it visibly; a trailing execution end is swallowed and the next turn rechecks.
+      const settleUnchecked = (message: string, cause?: { readonly _tag: string }) =>
+        Effect.logWarning(message).pipe(
+          Effect.andThen(
+            lock.withPermit(
+              Effect.suspend(() => {
+                if (!idle()) return Effect.void;
+                markUnsettled(state);
+                return finishTurn(
+                  state,
+                  endingWith({
+                    ...(cause === undefined
+                      ? {
+                          message: `${APP_NAME} couldn't confirm how the OpenCode command ended.`,
+                        }
+                      : { cause }),
+                    class: "provider_error",
+                  }),
+                );
+              }),
+            ),
+          ),
+        );
+      // A command that never prompts the model starts no execution, so no event ends its turn.
+      const settleReply = Effect.fnUntraced(function* (cause?: { readonly _tag: string }) {
         if (!idle()) return;
         const active = yield* client.session
           .active()
           .pipe(Effect.timeout(ACTIVE_CHECK_TIMEOUT), Effect.option);
-        // Its outcome is unknown, so fail it visibly; a trailing execution end is swallowed and the next turn rechecks.
-        const settleUnchecked = (message: string) =>
-          Effect.logWarning(message).pipe(
-            Effect.andThen(
-              lock.withPermit(
-                Effect.suspend(() => {
-                  // A held end means an execution ran during the check and owns the turn.
-                  if (!idle() || turn.heldEnd !== undefined) return Effect.void;
-                  markUnsettled(state);
-                  return finishTurn(
-                    state,
-                    turn.interrupted
-                      ? { status: "interrupted" }
-                      : {
-                          status: "failed",
-                          failure: makeProviderFailure({
-                            message: `${APP_NAME} couldn't confirm how the OpenCode command ended.`,
-                            class: "provider_error",
-                          }),
-                        },
-                  );
-                }),
-              ),
-            ),
-          );
         if (active._tag === "None") {
-          return yield* settleUnchecked("Could not check whether an OpenCode command started.");
+          return yield* settleUnchecked(
+            "Could not check whether an OpenCode command started.",
+            cause,
+          );
         }
         if (sessionId in active.value) return;
         // An execution that already ended left history behind; its events may still trail this reply.
@@ -5762,43 +5784,112 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           Effect.option,
         );
         if (ran._tag === "None") {
-          return yield* settleUnchecked("Could not check whether an OpenCode command ran.");
+          return yield* settleUnchecked("Could not check whether an OpenCode command ran.", cause);
         }
-        if (ran.value._tag === "Some") return;
+        if (ran.value._tag === "Some") {
+          if (cause === undefined || ran.value.value.type !== "user") return;
+          return yield* settleUnchecked("An OpenCode command failed after it prompted.", cause);
+        }
         return yield* lock.withPermit(
           Effect.suspend(() =>
             idle()
-              ? endExecution(state, turn, {
-                  status: turn.interrupted ? "interrupted" : "completed",
-                })
+              ? endExecution(
+                  state,
+                  turn,
+                  cause === undefined
+                    ? { status: turn.interrupted ? "interrupted" : "completed" }
+                    : endingWith({ cause, class: "provider_error" }),
+                )
               : Effect.void,
           ),
         );
-      }).pipe(
+      });
+      const settleFailure = Effect.fnUntraced(function* (cause: { readonly _tag: string }) {
+        if (cause._tag === "SessionNotFoundError") {
+          return yield* lock.withPermit(failSubmission(state, turn, cause));
+        }
+        let idleChecks = 0;
+        const unowned = () => idle() && streamFailure === undefined;
+        while (unowned()) {
+          const asking =
+            !turn.interrupted &&
+            [...pending.values()].some((entry) => entry.turn === turn && !entry.answering);
+          if (asking) {
+            idleChecks = 0;
+          } else if (endedCommand(cause)) {
+            return yield* settleReply(cause);
+          } else {
+            const active = yield* client.session
+              .active()
+              .pipe(Effect.timeout(ACTIVE_CHECK_TIMEOUT), Effect.option);
+            const working =
+              active._tag === "None" ||
+              Object.keys(active.value).some((id) => requestTurn(id)?.turn === turn);
+            idleChecks = working ? 0 : idleChecks + 1;
+            // The command can still be between its answer and its execution, so one check is not enough.
+            if (idleChecks === 2) {
+              return yield* settleUnchecked("An OpenCode command stopped without a reply.");
+            }
+          }
+          yield* Effect.sleep(COMMAND_CHECK_INTERVAL);
+        }
+      });
+      const run = yield* client.session.command({ sessionID, ...command }).pipe(
+        Effect.andThen(settleReply()),
         Effect.catch((cause) =>
           Effect.gen(function* () {
             if (yield* takeReply) return yield* cause;
             yield* Effect.logWarning("An OpenCode command failed after it started.", cause);
-            yield* lock.withPermit(
-              Effect.suspend(() =>
-                // Otherwise the execution's events, or the reconnect that missed them, end the turn.
-                state.active !== turn ||
-                (cause._tag !== "SessionNotFoundError" &&
-                  (busy.has(sessionId) ||
-                    turn.heldEnd !== undefined ||
-                    streamFailure !== undefined))
-                  ? Effect.void
-                  : failSubmission(state, turn, cause),
-              ),
-            );
+            yield* settleFailure(cause);
           }),
         ),
         Effect.ensuring(takeReply),
+        Effect.ensuring(
+          Effect.suspend(() => {
+            turn.openCommand = undefined;
+            return Deferred.succeed(closed, undefined);
+          }),
+        ),
         Effect.forkIn(sessionScope),
       );
       yield* Fiber.join(run).pipe(
         Effect.raceFirst(Deferred.await(released)),
         Effect.onInterrupt(() => takeReply),
+      );
+    });
+
+    const stopCommand = Effect.fnUntraced(function* (
+      state: ThreadState,
+      turn: ActiveTurn,
+      closed: Deferred.Deferred<void>,
+    ) {
+      const { sessionId } = state;
+      turn.interruptConfirmed = true;
+      const started = openCommands.get(sessionId) ?? (yield* Deferred.make<void>());
+      openCommands.set(sessionId, started);
+      yield* Effect.forEach(
+        [...pending.values()].filter((entry) => entry.turn === turn),
+        (entry) => stopStaleRequest(entry.sessionId, entry.native),
+        { discard: true },
+      );
+      // Cancelling a question can let the command go on to prompt the model.
+      yield* Deferred.await(closed).pipe(
+        Effect.raceFirst(Deferred.await(started)),
+        Effect.timeoutOption(INTERRUPT_TIMEOUT),
+      );
+      if (openCommands.get(sessionId) === started) yield* releaseCommand(sessionId);
+      if (state.active === turn && busy.has(sessionId)) {
+        yield* client.session
+          .interrupt({ sessionID: Session.ID.make(sessionId) })
+          .pipe(Effect.timeout(INTERRUPT_TIMEOUT));
+        return;
+      }
+      yield* lock.withPermit(
+        Effect.suspend(() => {
+          if (state.active !== turn) return Effect.void;
+          markUnsettled(state);
+          return finishTurn(state, { status: "interrupted" });
+        }),
       );
     });
 
@@ -6382,6 +6473,15 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           }
           if (!reply.value.interrupted && state.active === turn && turn.unsent) {
             return yield* lock.withPermit(finishTurn(state, { status: "interrupted" }));
+          }
+          // A command that waits on a question before its execution starts has nothing to interrupt.
+          if (
+            !reply.value.interrupted &&
+            state.active === turn &&
+            turn.openCommand !== undefined &&
+            !busy.has(sessionId)
+          ) {
+            return yield* stopCommand(state, turn, turn.openCommand);
           }
           // OpenCode can drop a run without an end event, such as when its disk is full.
           // Before the run's start is seen, an idle session may still be about to run the prompt.

@@ -4508,6 +4508,31 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
   const executionStarted = event("session.execution.started", { sessionID: SESSION });
   const executionSucceeded = event("session.execution.succeeded", { sessionID: SESSION });
   const commandReplied = reply("session.command", null);
+  const nothingRan = [
+    ...noneActive,
+    out("message.list", { sessionID: SESSION, order: "desc", limit: "1" }),
+    reply("message.list", { data: [], cursor: {} }),
+  ];
+  const formCancelled = [
+    out("session.form.cancel", "<any>"),
+    reply("session.form.cancel", null),
+  ] as const;
+  const stopIdle = [
+    out("session.interrupt", { sessionID: SESSION }),
+    reply("session.interrupt", { interrupted: false }),
+    ...formCancelled,
+  ] as const;
+  const passTime = TestClock.adjust("1 second");
+  const askSent = [
+    out("message.list", { sessionID: SESSION, order: "desc", limit: "1" }),
+    reply("message.list", { data: [], cursor: {} }),
+    out("session.command", { sessionID: SESSION, name: "ask", text: "" }),
+  ] as const;
+  const askListed = [
+    out("command.list", "<any>"),
+    reply("command.list", { location: { directory: WORK }, data: [{ name: "ask" }] }),
+  ] as const;
+  const timedOut = reply("session.command", { status: 504, body: { message: "Timed out" } });
   it.effect.each<{
     readonly name: string;
     readonly before?: ReadonlyArray<ProviderReplayEntry>;
@@ -4515,6 +4540,10 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
     readonly after: ReadonlyArray<ProviderReplayEntry>;
     /** Holds the command's reply back until the turn has ended. */
     readonly lateReply?: true;
+    /** Fails the command's reply while the question is open. */
+    readonly timedOut?: true;
+    /** Lets time pass before the answer and until the turn ends. */
+    readonly advance?: true;
     readonly status: "completed" | "failed" | "interrupted";
   }>([
     {
@@ -4575,20 +4604,67 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
     {
       name: "the answer, then a reply with no execution",
       action: "answer",
-      after: [
-        ...formAnswered,
-        commandReplied,
-        ...noneActive,
-        out("message.list", { sessionID: SESSION, order: "desc", limit: "1" }),
-        reply("message.list", { data: [], cursor: {} }),
-      ],
+      after: [...formAnswered, commandReplied, ...nothingRan],
       status: "completed",
     },
     {
       name: "the answer, then a failed reply with no execution",
       action: "answer",
+      after: [...formAnswered, reply("session.command", commandFailed), ...nothingRan],
+      status: "failed",
+    },
+    {
+      name: "Stop that OpenCode confirms, then a failed reply with no execution",
+      action: "stop",
+      after: [
+        out("session.interrupt", { sessionID: SESSION }),
+        reply("session.interrupt", { interrupted: true }),
+        reply("session.command", commandFailed),
+        ...nothingRan,
+      ],
+      status: "interrupted",
+    },
+    {
+      name: "Stop with nothing running, then a failed reply",
+      action: "stop",
+      after: [...stopIdle, reply("session.command", commandFailed), ...nothingRan],
+      status: "interrupted",
+    },
+    {
+      name: "Stop with nothing running, then an execution the cancelled question let start",
+      action: "stop",
+      after: [
+        ...stopIdle,
+        executionStarted,
+        out("session.interrupt", { sessionID: SESSION }),
+        reply("session.interrupt", { interrupted: true }),
+        event("session.execution.interrupted", { sessionID: SESSION, reason: "user" }),
+        reply("session.command", commandFailed),
+      ],
+      status: "interrupted",
+    },
+    {
+      name: "Stop with nothing running, then no reply",
+      action: "stop",
       // The next turn first checks that the command left nothing running.
-      after: [...formAnswered, reply("session.command", commandFailed), ...noneActive],
+      after: [...stopIdle, ...noneActive],
+      advance: true,
+      status: "interrupted",
+    },
+    {
+      name: "a reply that timed out while the question was open, the answer, then the end",
+      timedOut: true,
+      action: "answer",
+      after: [...formAnswered, executionStarted, executionSucceeded],
+      advance: true,
+      status: "completed",
+    },
+    {
+      name: "a reply that timed out while the question was open, the answer, then nothing",
+      timedOut: true,
+      action: "answer",
+      after: [...formAnswered, ...noneActive, ...noneActive, ...noneActive],
+      advance: true,
       status: "failed",
     },
   ])("ends a command that waits on its own question once: $name", (scenario) =>
@@ -4598,13 +4674,11 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
       const ended = [yield* Deferred.make<void>(), yield* Deferred.make<void>()] as const;
       const { runtime, thread } = yield* resumed(
         [
-          out("command.list", "<any>"),
-          reply("command.list", { location: { directory: WORK }, data: [{ name: "ask" }] }),
-          out("message.list", { sessionID: SESSION, order: "desc", limit: "1" }),
-          reply("message.list", { data: [], cursor: {} }),
-          out("session.command", { sessionID: SESSION, name: "ask", text: "" }),
+          ...askListed,
+          ...askSent,
           ...(scenario.before ?? []),
           event("form.created", { form: colorForm }),
+          ...(scenario.timedOut ? [timedOut] : []),
           ...scenario.after,
           out("session.prompt", "<any>"),
           promptAccepted,
@@ -4613,9 +4687,13 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
         ],
         {
           beforeResponse: (path) =>
-            scenario.lateReply && path.endsWith("/command") && path !== "/api/command"
-              ? Deferred.await(ended[0])
-              : Effect.void,
+            !path.endsWith(`${SESSION}/command`)
+              ? Effect.void
+              : scenario.lateReply
+                ? Deferred.await(ended[0])
+                : scenario.timedOut
+                  ? Deferred.await(asked).pipe(Effect.asVoid)
+                  : Effect.void,
         },
       );
       yield* runtime.events.pipe(
@@ -4634,6 +4712,15 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
       // The command's reply is still open here, so this returns only once the question is out.
       yield* runtime.startTurn({ ...input, message: { ...input.message, text: "/ask" } });
       const request = yield* Deferred.await(asked);
+      if (scenario.advance) {
+        yield* passTime.pipe(Effect.repeat({ times: 20 }));
+        assert.lengthOf(terminals, 0);
+        yield* passTime.pipe(
+          Effect.forever,
+          Effect.raceFirst(Deferred.await(ended[0])),
+          Effect.forkScoped,
+        );
+      }
       if (scenario.action === "answer") {
         yield* runtime.respondToRuntimeRequest({
           requestId: request.id,
@@ -4654,6 +4741,160 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
       });
       yield* Deferred.await(ended[1]);
       assert.deepEqual(terminals, [scenario.status, "completed"]);
+    }).pipe(Effect.scoped),
+  );
+
+  const reconnectedRunning = (forms: ReadonlyArray<unknown>) =>
+    [
+      { type: "runtime_exit", status: "success" },
+      out("event.subscribe"),
+      out("session.active"),
+      replyData("session.active", { [SESSION]: { type: "running" } }),
+      out("message.list", { sessionID: SESSION, order: "desc", limit: "50" }),
+      reply("message.list", { data: [], cursor: {} }),
+      out("permission.list", { sessionID: SESSION }),
+      replyData("permission.list", []),
+      out("session.form.list", { sessionID: SESSION }),
+      replyData("session.form.list", forms),
+    ] as const;
+
+  it.effect(
+    "keeps a command's turn open when a reconnect missed its start and its reply fails",
+    () =>
+      Effect.gen(function* () {
+        const gate = makeProviderReplayGate(["end"]);
+        const answered = yield* Deferred.make<void>();
+        const relisted = yield* Deferred.make<void>();
+        let lists = 0;
+        const { runtime, thread } = yield* resumed(
+          [
+            ...askListed,
+            ...askSent,
+            event("form.created", { form: colorForm }),
+            timedOut,
+            ...reconnectedRunning([colorForm]),
+            ...formAnswered,
+            event("session.execution.succeeded", { sessionID: SESSION }, "end"),
+          ],
+          {
+            replayGate: gate,
+            beforeResponse: (path) =>
+              path.endsWith(`${SESSION}/command`)
+                ? Deferred.await(answered)
+                : path.endsWith(`${SESSION}/form`) && ++lists === 2
+                  ? Deferred.succeed(relisted, undefined).pipe(Effect.asVoid)
+                  : Effect.void,
+          },
+        );
+        const request = yield* requestOf(runtime).pipe(Effect.forkScoped);
+        const terminal = yield* terminalOf(runtime).pipe(Effect.forkScoped);
+        const input = turnInput(thread);
+        yield* runtime.startTurn({ ...input, message: { ...input.message, text: "/ask" } });
+        const asked = yield* Fiber.join(request);
+        yield* Deferred.await(relisted);
+        yield* passTime.pipe(Effect.repeat({ times: 3 }));
+        yield* runtime.respondToRuntimeRequest({
+          requestId: asked!.id,
+          answers: { [colorForm.fields[0]!.key]: "Red" },
+        });
+        yield* Deferred.succeed(answered, undefined);
+        yield* passTime.pipe(Effect.repeat({ times: 3 }));
+        gate.release("end");
+        assert.equal((yield* Fiber.join(terminal))?.status, "completed");
+      }).pipe(Effect.scoped),
+  );
+
+  it.effect("returns from a command whose start only a reconnect shows", () =>
+    Effect.gen(function* () {
+      const gate = makeProviderReplayGate(["end"]);
+      const { runtime, thread } = yield* resumed(
+        [
+          ...askListed,
+          ...askSent,
+          reply("session.command", "<hang>"),
+          ...reconnectedRunning([]),
+          event("session.execution.succeeded", { sessionID: SESSION }, "end"),
+        ],
+        { replayGate: gate },
+      );
+      const terminal = yield* terminalOf(runtime).pipe(Effect.forkScoped);
+      const input = turnInput(thread);
+      yield* runtime.startTurn({ ...input, message: { ...input.message, text: "/ask" } });
+      gate.release("end");
+      assert.equal((yield* Fiber.join(terminal))?.status, "completed");
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("shows the next command's question after one failed without an execution", () =>
+    Effect.gen(function* () {
+      const nextForm = { ...colorForm, id: "frm_0eb79ab35001fkvFECSh3wNEXT" };
+      const { runtime, thread } = yield* resumed([
+        ...askListed,
+        ...askSent,
+        event("form.created", { form: colorForm }),
+        ...formAnswered,
+        reply("session.command", commandFailed),
+        ...nothingRan,
+        ...askListed,
+        ...askSent,
+        event("form.created", { form: nextForm }),
+        ...formAnswered,
+        commandReplied,
+        ...nothingRan,
+      ]);
+      const requests = yield* Queue.unbounded<OrchestrationV2RuntimeRequest>();
+      const terminals = yield* Queue.unbounded<string>();
+      yield* runtime.events.pipe(
+        Stream.runForEach((event) =>
+          event.type === "runtime_request.updated" && event.runtimeRequest.status === "pending"
+            ? Queue.offer(requests, event.runtimeRequest)
+            : event.type === "turn.terminal"
+              ? Queue.offer(terminals, event.status)
+              : Effect.void,
+        ),
+        Effect.forkScoped,
+      );
+      const input = turnInput(thread);
+      const message = { ...input.message, text: "/ask" };
+      const next = {
+        attemptId: RunAttemptId.make("attempt:opencode2-adapter:next"),
+        providerTurnOrdinal: 2,
+        runOrdinal: 2,
+      };
+      for (const [turn, status] of [
+        [{ ...input, message }, "failed"],
+        [{ ...input, message, ...next }, "completed"],
+      ] as const) {
+        yield* runtime.startTurn(turn);
+        yield* runtime.respondToRuntimeRequest({
+          requestId: (yield* Queue.take(requests)).id,
+          answers: { [colorForm.fields[0]!.key]: "Red" },
+        });
+        assert.equal(yield* Queue.take(terminals), status);
+      }
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("returns from a command when its subagent asks before the command's start", () =>
+    Effect.gen(function* () {
+      const gate = makeProviderReplayGate(["started"]);
+      const { runtime, thread } = yield* resumed(
+        [
+          ...askListed,
+          ...askSent,
+          event("session.created", childCreated(CHILD)),
+          event("form.created", { form: { ...colorForm, sessionID: CHILD } }),
+          event("session.execution.started", { sessionID: SESSION }, "started"),
+          executionSucceeded,
+          commandReplied,
+        ],
+        { replayGate: gate },
+      );
+      const terminal = yield* terminalOf(runtime).pipe(Effect.forkScoped);
+      const input = turnInput(thread);
+      yield* runtime.startTurn({ ...input, message: { ...input.message, text: "/ask" } });
+      gate.release("started");
+      assert.equal((yield* Fiber.join(terminal))?.status, "completed");
     }).pipe(Effect.scoped),
   );
 
