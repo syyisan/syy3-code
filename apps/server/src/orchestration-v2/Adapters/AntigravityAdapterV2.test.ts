@@ -4496,6 +4496,77 @@ describe("AntigravityAdapterV2 work after the prompt ends", () => {
       }).pipe(Effect.provide(layerSession)),
     );
 
+    it.effect.each([
+      { label: "requeues a steer the agent had not reached when it exits", stepEnds: false },
+      { label: "never resends a steer the agent may have read when it exits", stepEnds: true },
+    ])("$label", ({ stepEnds }) =>
+      Effect.gen(function* () {
+        const exits = yield* Deferred.make<void>();
+        const opened = yield* openSessionWithRunningCommand(
+          {},
+          undefined,
+          { agentVersion: "1.5.11", holdsFirstPrompt: true },
+          {
+            initialToolCalls: [],
+            skipInitialReply: true,
+            skipInitialUsage: true,
+            onSteerPrompt: () =>
+              Deferred.await(exits).pipe(
+                Effect.andThen(
+                  Effect.fail(
+                    new EffectAcpErrors.AcpTransportError({
+                      detail: "agent exited",
+                      cause: "exit",
+                    }),
+                  ),
+                ),
+              ),
+          },
+        );
+        const { session, providerThread, usage, send, startTurn, until } = opened;
+        const steerId = MessageId.make("message-antigravity-exit-steer");
+        yield* startTurn(1, false);
+        yield* send({
+          sessionUpdate: "agent_thought_chunk",
+          content: { type: "text", text: "Checking the files." },
+        });
+        const started = yield* until(
+          (event) => event.type === "turn_item.updated" && event.turnItem.type === "reasoning",
+        );
+        const providerTurnId = started.flatMap((event) =>
+          event.type === "provider_turn.updated" ? [event.providerTurn.id] : [],
+        )[0]!;
+        yield* session.steerTurn({
+          threadId: ThreadId.make("thread-antigravity-wake"),
+          runId: RunId.make("run-antigravity-wake-1"),
+          providerThread,
+          providerTurnId,
+          message: makeSteerMessage(steerId, "Also check tests"),
+        });
+        yield* send({
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "Both files look good." },
+        });
+        if (stepEnds) yield* send(usage);
+        yield* Deferred.succeed(exits, undefined);
+        const run = yield* until((event) => event.type === "turn.terminal");
+        const ended = run.at(-1);
+        assert.equal(ended?.type === "turn.terminal" && ended.status, "failed");
+        const steers = run.flatMap((event) =>
+          event.type === "steer.updated" ? [[event.status, event.unconfirmed === true]] : [],
+        );
+        assert.deepEqual(
+          steers,
+          stepEnds
+            ? [
+                ["pending", false],
+                ["cancelled", true],
+              ]
+            : [["pending", false]],
+        );
+      }).pipe(Effect.provide(layerSession)),
+    );
+
     it.effect("does not anchor on pre-tool progress narration cleared by a tool call", () =>
       Effect.gen(function* () {
         const opened = yield* openSessionWithRunningCommand(

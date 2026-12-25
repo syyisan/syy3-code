@@ -4820,7 +4820,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           context: ActiveAcpTurn,
           messageId: MessageId,
           status: "pending" | "completed" | "cancelled",
-          atPromptStart = false,
+          options?: { readonly atPromptStart?: true; readonly unconfirmed?: true },
         ) =>
           emitProviderEvent({
             type: "steer.updated",
@@ -4829,7 +4829,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             runId: context.input.runId,
             messageId,
             status,
-            ...(atPromptStart ? { atPromptStart: true } : {}),
+            ...options,
           });
 
         const emitPendingSteer = Effect.fnUntraced(function* (
@@ -4845,6 +4845,8 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           context: ActiveAcpTurn,
           settledStatus: "completed" | "interrupted" | "failed" | "cancelled",
         ) {
+          // The model step ahead of the steers ended, so the agent may already have read them.
+          const mayHaveRead = context.completedPreSteerStep !== null;
           context.completedPreSteerStep = null;
           for (const steer of context.pendingPromptSteers.splice(0)) {
             const everDispatched = yield* Deferred.isDone(steer.dispatched);
@@ -4859,6 +4861,10 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             // Interrupted, failed, cancelled, or unaccepted: leave pending so orchestration
             // either reports delivery unconfirmed on Stop or requeues the unread steer.
             if (everDispatched) yield* emitPendingSteer(context, steer);
+            // One the agent may have read is reported instead: resending it would run it twice.
+            if (inFlight && mayHaveRead) {
+              yield* emitSteerStatus(context, steer.messageId, "cancelled", { unconfirmed: true });
+            }
           }
         });
 
@@ -4883,7 +4889,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           for (const steer of ready) {
             yield* emitPendingSteer(context, steer);
             steer.released = true;
-            yield* emitSteerStatus(context, steer.messageId, "completed", true);
+            yield* emitSteerStatus(context, steer.messageId, "completed", { atPromptStart: true });
           }
         });
 
@@ -13240,8 +13246,9 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                         context,
                         () =>
                           runPromptAttempt({ prompt: steerPrompt }).pipe(
-                            Effect.tapError(() =>
-                              trackedSteer !== undefined
+                            Effect.tapError((error) =>
+                              // An agent that died, unlike one that refused the steer, may have read it.
+                              trackedSteer !== undefined && error._tag === "AcpRequestError"
                                 ? runRuntimeCallbackAtGeneration(
                                     generation,
                                     Effect.gen(function* () {
