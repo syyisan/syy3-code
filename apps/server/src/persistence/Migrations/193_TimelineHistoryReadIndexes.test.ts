@@ -129,7 +129,7 @@ describe("193_TimelineHistoryReadIndexes", () => {
       yield* runMigrations();
       const upstream = yield* schema;
       // An earlier build of this fork adopted the database, and did not know this migration.
-      yield* sql`DELETE FROM effect_sql_migrations WHERE migration_id = 193`;
+      yield* sql`DELETE FROM effect_sql_migrations WHERE migration_id >= 193`;
       yield* sql.unsafe(`UPDATE ${BUCKETS} SET item_count = item_count + 3`);
       yield* runMigrations();
       assert.deepEqual(yield* schema, upstream);

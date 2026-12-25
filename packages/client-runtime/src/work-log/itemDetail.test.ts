@@ -1,15 +1,18 @@
 import { describe, expect, it } from "vite-plus/test";
 import {
+  EnvironmentId,
   ProviderDriverKind,
   ThreadId,
   TurnItemId,
   type OrchestrationV2TurnItem,
 } from "@t3tools/contracts";
+import { formatHostedThreadLink } from "@t3tools/shared/threadLinks";
 import * as DateTime from "effect/DateTime";
 
 import {
   fileReadExcerpt,
   isJsonToolText,
+  threadActionReference,
   turnItemOutputImages,
   turnItemOutputText,
 } from "./itemDetail.ts";
@@ -570,5 +573,48 @@ describe("file search output text", () => {
     expect(turnItemOutputText(searchItem([{ fileName: "a.ts" }, { fileName: "b.ts" }]))).toBe(
       "a.ts\nb.ts",
     );
+  });
+});
+
+describe("threadActionReference", () => {
+  const here = EnvironmentId.make("environment-a");
+  const there = EnvironmentId.make("environment-b");
+  const target = ThreadId.make("thread-target");
+  const link = formatHostedThreadLink({ environmentId: there, threadId: target }, "Target");
+  const action = (
+    toolName: string,
+    input: unknown,
+    output: unknown = { threadId: target },
+    status: "completed" | "running" = "completed",
+  ) => threadActionReference({ ...toolItem(output), toolName, input, status }, here);
+
+  it("names the thread a finished call wrote to, launched or stopped", () => {
+    for (const tool of ["send", "send_attachments", "launch", "interrupt"]) {
+      expect(action(`t3-code.t3_thread_${tool}`, {})).toEqual({
+        threadId: target,
+        environmentId: here,
+      });
+    }
+    expect(action("t3-code.t3_thread_read", {})).toBeNull();
+    expect(action("other.t3_thread_send", {})).toBeNull();
+    expect(action("t3-code.t3_thread_send", {}, { threadId: target }, "running")).toBeNull();
+    expect(
+      action("t3-code.t3_thread_send", {}, { isError: true, structuredContent: {} }),
+    ).toBeNull();
+    // Attachments sent without a target go to the calling thread.
+    expect(
+      action("t3-code.t3_thread_send_attachments", {}, { threadId: toolItem(null).threadId }),
+    ).toBeNull();
+  });
+
+  it("finds the thread's environment in the call or its link, and guesses neither", () => {
+    const elsewhere = { threadId: target, environmentId: there };
+    expect(action("t3-code.t3_thread_send", { environmentId: there })).toEqual(elsewhere);
+    expect(action("t3-code.t3_thread_send", {}, { threadId: target, link })).toEqual(elsewhere);
+    const summarized = { truncated: true, summary: "Long message" };
+    expect(action("t3-code.t3_thread_send", summarized, { threadId: target, link })).toEqual(
+      elsewhere,
+    );
+    expect(action("t3-code.t3_thread_send", summarized)).toBeNull();
   });
 });

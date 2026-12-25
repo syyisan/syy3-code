@@ -4426,7 +4426,6 @@
       "v": "v"
     }
   ],
-  "ded43a280aed9f20": "Ouvrir le fil",
   "7635dd64bbbe10ec": "Ouvrir l’automatisation",
   "3e903a446c979cfb": "Route SSH trouvée",
   "b028c9ac0d586abf": "Toujours aucune route SSH",
@@ -4799,8 +4798,6 @@
   "9996d9dac573001a": "Ouvrir sur {label}",
   "15a601a94893277f": "Impossible d’ouvrir le fil parent",
   "5eb43f554a5b7a58": "Le fil parent a été supprimé",
-  "d1f659af28eca0ed": "Délégué depuis {label}. Connectez-vous-y pour ouvrir le fil parent.",
-  "3b1f3d0fcd1c9fd7": "Délégué depuis un environnement associé. Connectez-vous-y pour ouvrir le fil parent.",
   "96fc2108d6a798dc": "Ouvrir l’agent parent sur {label}",
   "bc5f7c6821578b8f": "Agents précédents",
   "8bcded34eb7e7f09": "Impossible de fusionner en retour",
@@ -14154,6 +14151,35 @@
   "bc3f191764da4bf1": "limites d’utilisation quota agent relire délai minutes",
   "169640874766a9b7": "limites d’utilisation quota automatique arrière-plan interrogation minuterie",
   "095cc989ec10d2aa": "Tailscale fonctionne sans MagicDNS, l’hôte n’a donc aucun nom de tailnet à proposer. Activez MagicDNS dans la console d’administration Tailscale.",
+  "54ab11b8c14f1fbf": "Ouvrir l’exécution du workflow : {title}",
+  "00fcdba5017ad845": "Fil source",
+  "73580242b63c12fb": "Fork de {title}",
+  "8675ad397bb2cf28": "Démarré par {title}",
+  "2025fc2a5f89a7fb": "Ouvrir le fil {title}",
+  "7ff1ee304a1429ab": "Ouvrir l’agent parent dans un environnement associé",
+  "69744bc492c68cb2": "Ouvrir le fil d’origine",
+  "4da66b2dadc99889": [
+    {
+      "t": "span",
+      "i": 1,
+      "c": "réponse de"
+    },
+    " ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    }
+  ],
+  "e81410ff3d09c895": [
+    "Planifiée par",
+    " ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
   "57d56412c193b916": "La version {version} n’a pas pu démarrer sur cette machine ; le serveur est donc revenu à la version précédente. ({reason})",
   "486d9eb3533121f3": "La version {version} a mis trop de temps à démarrer ; le serveur est donc revenu à la version précédente. ({reason})",
   "9ec577fead7fbef6": "La base de données n’a pas pu être sauvegardée avant la mise à jour vers {version} ; le serveur est donc resté sur la version précédente. ({reason})",

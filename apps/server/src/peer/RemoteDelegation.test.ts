@@ -3377,6 +3377,10 @@ it.effect("a linked question outlives a restart there, and its answer brings the
         "queued",
       );
       expect(asked.subagents.find((task) => task.id === started)?.result).toBeNull();
+      // The notice names the thread that asked, so a client can open it.
+      expect(
+        asked.messages.find((message) => message.id === wake)?.notification?.threads,
+      ).toMatchObject([{ environmentId: expect.any(String), threadId: remoteThreadId }]);
 
       yield* a.sink.write({ events: [requestEvent("package-manager", "message", "resolved")] });
       yield* a.orchestrator.dispatch({

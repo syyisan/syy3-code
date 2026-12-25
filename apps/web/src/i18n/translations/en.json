@@ -4427,7 +4427,6 @@
       "v": "v"
     }
   ],
-  "ded43a280aed9f20": "Open thread",
   "7635dd64bbbe10ec": "Open automation",
   "3e903a446c979cfb": "SSH route found",
   "b028c9ac0d586abf": "Still no SSH route",
@@ -4800,8 +4799,6 @@
   "9996d9dac573001a": "Open on {label}",
   "15a601a94893277f": "Could not open the parent thread",
   "5eb43f554a5b7a58": "The parent thread was deleted",
-  "d1f659af28eca0ed": "Delegated from {label}. Connect to it to open the parent thread.",
-  "3b1f3d0fcd1c9fd7": "Delegated from a linked environment. Connect to it to open the parent thread.",
   "96fc2108d6a798dc": "Open parent agent on {label}",
   "bc5f7c6821578b8f": "Previous agents",
   "8bcded34eb7e7f09": "Could not merge back",
@@ -14168,6 +14165,35 @@
   "bc3f191764da4bf1": "usage limits quota agent reread cooldown minutes",
   "169640874766a9b7": "usage limits quota automatic background polling timer",
   "095cc989ec10d2aa": "Tailscale is running without MagicDNS, so the host has no tailnet name to offer. Turn on MagicDNS in the Tailscale admin console.",
+  "54ab11b8c14f1fbf": "Open workflow run: {title}",
+  "00fcdba5017ad845": "Source thread",
+  "73580242b63c12fb": "Forked from {title}",
+  "8675ad397bb2cf28": "Started by {title}",
+  "2025fc2a5f89a7fb": "Open thread {title}",
+  "7ff1ee304a1429ab": "Open parent agent on a linked environment",
+  "69744bc492c68cb2": "Open original thread",
+  "4da66b2dadc99889": [
+    {
+      "t": "span",
+      "i": 1,
+      "c": "answered by"
+    },
+    " ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    }
+  ],
+  "e81410ff3d09c895": [
+    "Scheduled by",
+    " ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
   "57d56412c193b916": "Version {version} could not start on this machine, so the server went back to the previous version. ({reason})",
   "486d9eb3533121f3": "Version {version} took too long to start, so the server went back to the previous version. ({reason})",
   "9ec577fead7fbef6": "The database could not be backed up before updating to {version}, so the server stayed on the previous version. ({reason})",

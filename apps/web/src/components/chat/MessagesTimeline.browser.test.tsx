@@ -1223,6 +1223,45 @@ describe("MessagesTimeline work rows", () => {
     await vi.waitFor(() => expect(screen.text()).toContain("Which extras?None selected"));
   });
 
+  it("names the thread whose agent answered a question or stopped the run, and opens it", async () => {
+    setup();
+    const onOpenThread = vi.fn();
+    const updatedAt = DateTime.makeUnsafe(CREATED_AT);
+    const answeredBy = { threadId: ThreadId.make("thread-answerer"), title: "Release lead" };
+    const stoppedBy = {
+      environmentId: EnvironmentId.make("environment-linked"),
+      threadId: ThreadId.make("thread-stopper"),
+      title: "Night watch",
+    };
+    await using screen = await renderTimeline(
+      deriveTimelineEntriesFromVisibleTurnItems({
+        visibleTurnItems: [
+          v2Item("user_input_request", {
+            updatedAt,
+            requestId: "question",
+            questions: [{ id: "target", header: "Target", question: "Which target?", options: [] }],
+            questionAnswer: {
+              requestId: "question",
+              answers: { target: "staging" },
+              attachmentsByQuestionId: {},
+              questionTextById: { target: "Which target?" },
+            },
+            answeredBy,
+          }),
+          v2Item("run_interrupt_request", { updatedAt, ordinal: 1, stoppedBy }),
+          v2Item("run_interrupt_result", { updatedAt, ordinal: 2, message: null }),
+        ],
+        optimisticMessages: [],
+      }),
+      { onOpenThread },
+    );
+    await click(screen.button("Open thread Release lead"));
+    expect(onOpenThread).toHaveBeenLastCalledWith(answeredBy.threadId, ENVIRONMENT_ID);
+    expect(screen.button(/Which target\?/).getAttribute("aria-expanded")).toBe("false");
+    await click(screen.button("Open thread Night watch"));
+    expect(onOpenThread).toHaveBeenLastCalledWith(stoppedBy.threadId, stoppedBy.environmentId);
+  });
+
   it("wraps fetched file reads and highlights more lines as they scroll into view", async () => {
     setup();
     const path = "/repo/src/a/long/path/to/worker.ts";
@@ -2999,23 +3038,23 @@ describe("MessagesTimeline agent messages", () => {
       ],
       { onOpenThread },
     );
-    const row = screen.button(/^Agent/);
-    expect(row.textContent).toContain("Review finished");
+    // The sender's name opens its thread in one click, without unfolding the message.
+    await click(screen.button("Agent"));
+    expect(onOpenThread).toHaveBeenLastCalledWith(SENDER_THREAD_ID, ENVIRONMENT_ID);
+    // The linked sender shows the title it sent; the opener decides how to reach it.
+    await click(screen.button("Release lead"));
+    expect(onOpenThread).toHaveBeenLastCalledWith(
+      SENDER_THREAD_ID,
+      EnvironmentId.make("environment-linked"),
+    );
+    const row = screen.button("Review finished");
     expect(row.getAttribute("aria-expanded")).toBe("false");
     expect(screen.text()).not.toContain("drops the index");
-    expect(screen.buttons("Open thread")).toHaveLength(0);
 
     await click(row);
     expect(screen.text()).toContain("The migration drops the index before backfilling it.");
-    await click(screen.button("Open thread"));
-    expect(onOpenThread).toHaveBeenCalledWith(SENDER_THREAD_ID, ENVIRONMENT_ID);
-
-    await click(screen.button(/^Agent/));
+    await click(row);
     expect(screen.text()).not.toContain("drops the index");
-
-    // The linked sender shows the title it sent, and its thread cannot be opened from here.
-    await click(screen.button(/^Release lead/));
-    expect(screen.buttons("Open thread")).toHaveLength(0);
   });
 
   it("leaves messages sent by syy3code as full bubbles", async () => {
@@ -3039,7 +3078,7 @@ describe("MessagesTimeline agent messages", () => {
       },
     );
     await vi.waitFor(() =>
-      expect(screen.button(/^Agent/).getAttribute("aria-expanded")).toBe("true"),
+      expect(screen.button("Checked the next file.").getAttribute("aria-expanded")).toBe("true"),
     );
     const { range } = collectThreadFindRanges(screen.container, "drops the index")[0]!;
     const body = screen.container.querySelector("[data-user-message-body]")!;

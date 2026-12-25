@@ -4426,7 +4426,6 @@
       "v": "v"
     }
   ],
-  "ded43a280aed9f20": "Öppna tråd",
   "7635dd64bbbe10ec": "Öppna automatisering",
   "3e903a446c979cfb": "SSH-rutt hittad",
   "b028c9ac0d586abf": "Fortfarande ingen SSH-rutt",
@@ -4799,8 +4798,6 @@
   "9996d9dac573001a": "Öppna på {label}",
   "15a601a94893277f": "Kunde inte öppna den överordnade tråden",
   "5eb43f554a5b7a58": "Den överordnade tråden togs bort",
-  "d1f659af28eca0ed": "Delegerad från {label}. Anslut till den för att öppna den överordnade tråden.",
-  "3b1f3d0fcd1c9fd7": "Delegerad från en länkad miljö. Anslut till den för att öppna den överordnade tråden.",
   "96fc2108d6a798dc": "Öppna den överordnade agenten på {label}",
   "bc5f7c6821578b8f": "Tidigare agenter",
   "8bcded34eb7e7f09": "Kunde inte merga tillbaka",
@@ -14162,6 +14159,35 @@
   "bc3f191764da4bf1": "användningsgränser kvot agent läs om väntetid minuter",
   "169640874766a9b7": "användningsgränser kvot automatisk bakgrund avfrågning timer",
   "095cc989ec10d2aa": "Tailscale körs utan MagicDNS, så värden har inget tailnet-namn att erbjuda. Slå på MagicDNS i Tailscales administrationskonsol.",
+  "54ab11b8c14f1fbf": "Öppna arbetsflödeskörning: {title}",
+  "00fcdba5017ad845": "Källtråd",
+  "73580242b63c12fb": "Forkad från {title}",
+  "8675ad397bb2cf28": "Startad av {title}",
+  "2025fc2a5f89a7fb": "Öppna tråden {title}",
+  "7ff1ee304a1429ab": "Öppna den överordnade agenten i en länkad miljö",
+  "69744bc492c68cb2": "Öppna den ursprungliga tråden",
+  "4da66b2dadc99889": [
+    {
+      "t": "span",
+      "i": 1,
+      "c": "besvarad av"
+    },
+    " ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    }
+  ],
+  "e81410ff3d09c895": [
+    "Schemalagd av",
+    " ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
   "57d56412c193b916": "Version {version} kunde inte starta på den här datorn, så servern gick tillbaka till den tidigare versionen. ({reason})",
   "486d9eb3533121f3": "Version {version} tog för lång tid att starta, så servern gick tillbaka till den tidigare versionen. ({reason})",
   "9ec577fead7fbef6": "Databasen kunde inte säkerhetskopieras före uppdateringen till {version}, så servern ligger kvar på den tidigare versionen. ({reason})",

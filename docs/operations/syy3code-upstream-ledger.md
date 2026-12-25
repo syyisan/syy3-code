@@ -262,6 +262,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#841 とても長いスレッドでのエージェントの切り替え](upstream-ledger/syy3-841-switch.md)
 - [#841 残りの性能の改善: 作業フォルダーの移動、文字コードの判定](upstream-ledger/syy3-841-rest.md)
 - [#841 PR と issue の読み取り（5 件）](upstream-ledger/syy3-841-pr-reads.md)
+- [#841 来た元のスレッドを 1 回で開く（`62957`）](upstream-ledger/syy3-841-62957.md)
 - [#841 入れていないもの（issue のコメントから写した分）](upstream-ledger/syy3-841-pending.md)
 - [#852 長い会話の履歴をページで読む](upstream-ledger/syy3-852.md)
 - [#86 Antigravity の利用量の記録](upstream-ledger/syy3-86.md)

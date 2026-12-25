@@ -74,6 +74,7 @@ const state = vi.hoisted(() => ({
   providers: null as unknown as Atom.Writable<ReadonlyArray<ServerProvider>>,
   settings: null as unknown as UnifiedSettings,
   upsert: vi.fn(),
+  linkedOpen: "linked" as "linked" | "unavailable",
 }));
 const secondaryId = EnvironmentId.make("secondary");
 const permissions = new Map<string, Atom.Writable<boolean>>();
@@ -202,6 +203,10 @@ vi.mock(import("../../state/environments"), async (original) => ({
   ...(await original()),
   useEnvironment: ((id: EnvironmentId) =>
     id === secondaryId ? secondaryEnvironment() : environment()) as never,
+}));
+vi.mock(import("../../state/linkedThreadView"), async (original) => ({
+  ...(await original()),
+  readLinkedThreadOpen: async () => state.linkedOpen,
 }));
 vi.mock(import("../../state/entities"), async (original) => ({
   ...(await original()),
@@ -432,6 +437,46 @@ describe("ScheduledTasksSettings", () => {
     await screen.rerender(<ScheduledTasksSettings />);
     await expect.element(screen.getByText("Succeeded", { exact: true })).toBeVisible();
   });
+
+  it("links the thread whose agent scheduled a task, unless the task runs in it", async () => {
+    setup();
+    const createdFrom = { threadId: ThreadId.make("scheduler"), title: "Release lead" };
+    state.tasks = [{ ...task, createdFrom }];
+    await using screen = await render(<ScheduledTasksSettings />, {
+      router: "/settings/scheduled-tasks",
+    });
+    await expect.element(screen.getByText(/Scheduled by/)).toBeVisible();
+    await expect
+      .element(screen.getByRole("link", { name: "Release lead" }))
+      .toHaveAttribute("href", `/${environmentId}/scheduler`);
+
+    state.tasks = [{ ...task, createdFrom: { ...createdFrom, threadId: task.threadId! } }];
+    await screen.rerender(<ScheduledTasksSettings />);
+    await expect.element(screen.getByText(/Scheduled by/)).not.toBeInTheDocument();
+  });
+
+  it.each([
+    { linkedOpen: "linked", pathname: "/linked/laptop/elsewhere/scheduler" },
+    // Scheduling from there took no link back, so nothing says one was removed.
+    { linkedOpen: "unavailable", pathname: "/elsewhere/scheduler" },
+  ] as const)(
+    "opens the scheduling thread on another machine when $linkedOpen",
+    async ({ linkedOpen, pathname }) => {
+      setup();
+      state.linkedOpen = linkedOpen;
+      const createdFrom = {
+        environmentId: EnvironmentId.make("elsewhere"),
+        threadId: ThreadId.make("scheduler"),
+        title: "Release lead",
+      };
+      state.tasks = [{ ...task, createdFrom }];
+      await using screen = await render(<ScheduledTasksSettings />, {
+        router: "/settings/scheduled-tasks",
+      });
+      await screen.getByRole("link", { name: "Release lead" }).click();
+      await vi.waitFor(() => expect(screen.router?.state.location.pathname).toBe(pathname));
+    },
+  );
 
   it("waits for every machine before saying there are no tasks", async () => {
     setup();
