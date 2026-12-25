@@ -2,7 +2,6 @@ import { APP_NAME } from "@t3tools/shared/appIdentity";
 import { CLI_RELEASE_REPOSITORY } from "@t3tools/shared/cliRelease";
 import type {
   AgentMessage,
-  AgentOptions,
   InteractionUpdate,
   McpServerConfig,
   RunResult,
@@ -354,7 +353,7 @@ export function makeCursorAgentOptions(input: {
   readonly runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy;
   readonly threadId: ThreadId;
   readonly platform: NodeJS.Platform;
-}): AgentOptions {
+}): CursorAgentSdk.CursorAgentSdkOpenInput["options"] {
   const policy = cursorRuntimeAgentPolicy(input.runtimePolicy, input.platform);
   return {
     model: cursorSdkModelSelection(input.modelSelection, input.models, input.sdkModels),
@@ -3292,12 +3291,11 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
                       (yield* runCheckpointed())
                     ? ("native" as const)
                     : undefined;
-            if (turnInput.resume === true && resume === undefined) {
-              return yield* new ProviderAdapter.ProviderResumeUnsupportedError({
-                driver: CursorAgentSdk.CURSOR_PROVIDER,
-                providerThreadId: turnInput.providerThread.id,
-              });
-            }
+            const resumeUnsupported = new ProviderAdapter.ProviderResumeUnsupportedError({
+              driver: CursorAgentSdk.CURSOR_PROVIDER,
+              providerThreadId: turnInput.providerThread.id,
+            });
+            if (turnInput.resume === true && resume === undefined) return yield* resumeUnsupported;
             const pendingUpdates: Array<InteractionUpdate> = [];
             let context: ActiveCursorTurn | null = null;
             let starting = true;
@@ -3340,8 +3338,6 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
                 ...mcpServers,
               };
               for (const name of blocked) delete turnMcpServers[name];
-              // The SDK does not report when a prepared run sends its prompt, so record the offer here.
-              yield* turnInput.onPromptOffer ?? Effect.void;
               const sdkRun = yield* agent.session
                 .send({
                   message,
@@ -3368,8 +3364,17 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
                   },
                   onBackgroundShell: (shell) => onBackgroundShell(turnInput, shell),
                   onStartupPhase: (phase) => (starting ? emitStartupPhase(phase) : Effect.void),
+                  ...(turnInput.onPromptOffer === undefined
+                    ? {}
+                    : { onPromptReady: turnInput.onPromptOffer }),
                 })
-                .pipe(Effect.mapError(classifyCursorRejection(turnInput.modelSelection, platform)));
+                .pipe(
+                  Effect.mapError((error) =>
+                    CursorAgentSdk.cursorHasNothingToResume(error)
+                      ? resumeUnsupported
+                      : classifyCursorRejection(turnInput.modelSelection, platform)(error),
+                  ),
+                );
               return {
                 sdkRun,
                 mcpServers,

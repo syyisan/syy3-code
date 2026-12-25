@@ -1,6 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off -- A loopback fake of Cursor's backend drives the real SDK.
-import * as NodeHttp from "node:http";
-
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import type { InteractionUpdate } from "@cursor/sdk";
@@ -35,7 +32,6 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
-import { vi } from "vite-plus/test";
 
 import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
 import * as TestProviderHost from "@t3tools/provider-testing/TestProviderHost";
@@ -53,20 +49,9 @@ import {
 } from "./adapter.ts";
 import * as CursorAgentSdk from "./CursorAgentSdk.ts";
 import * as CursorSdk from "./CursorSdk.ts";
+import { cursorTestHome, fakeCursorBackend, protoPath } from "./fakeCursorBackend.testkit.ts";
 import { loadCursorSdk } from "./sdk.ts";
 import { cursorWorkspaceMcpServers } from "./workspaceMcpServers.ts";
-
-// The SDK reads CURSOR_BACKEND_URL once when it loads, before any test body runs. The server
-// stays bound for the whole file: a released port can be taken by another test process.
-const cursorBackendServer = await vi.hoisted(async () => {
-  const NodeHttp = await import("node:http");
-  const server = NodeHttp.createServer();
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  server.unref();
-  const address = server.address();
-  process.env.CURSOR_BACKEND_URL = `http://127.0.0.1:${typeof address === "object" && address !== null ? address.port : 0}`;
-  return server;
-});
 
 const { Agent, ConfigurationError } = loadCursorSdk();
 
@@ -1770,6 +1755,7 @@ describe("CursorAdapterV2", () => {
       const workspace = yield* fileSystem.makeTempDirectoryScoped({ prefix: "cursor-v2-steer-" });
       const sentMessages: Array<string> = [];
       const resumedRuns: Array<number> = [];
+      let nothingToResume = false;
       // Cursor keeps a cancelled run in the conversation only once it saved a checkpoint.
       const checkpointedRuns = new Set<string>();
       const runEnds: Array<Deferred.Deferred<"finished" | "cancelled">> = [];
@@ -1801,6 +1787,14 @@ describe("CursorAdapterV2", () => {
                 ),
               send: (input) =>
                 Effect.gen(function* () {
+                  if (input.resume === true && nothingToResume) {
+                    return yield* new CursorAgentSdk.CursorAgentSdkRunnerError({
+                      method: "run.start",
+                      cause: Object.assign(new Error("The agent has no interrupted turn."), {
+                        code: "resume_not_interrupted",
+                      }),
+                    });
+                  }
                   if (input.resume === true) resumedRuns.push(sentMessages.length + 1);
                   sentMessages.push(
                     typeof input.message === "string" ? input.message : input.message.text,
@@ -2027,6 +2021,19 @@ describe("CursorAdapterV2", () => {
         "as gemini-4-neon",
         "native resume after compaction must not mark invalidated runtime instructions delivered",
       );
+
+      checkpointedRuns.add("native-cursor-run-12");
+      yield* interruptRunning;
+      nothingToResume = true;
+      const answered = yield* Effect.flip(runtime.resumeTurn!(resumeInput(13)));
+      assert(answered._tag === "ProviderAdapterTurnStartError");
+      assert.strictEqual(
+        (answered.cause as { readonly _tag?: string })._tag,
+        "ProviderResumeUnsupportedError",
+        "Cursor's last step already answered the stopped turn",
+      );
+      yield* runtime.startTurn(turnInput(13, "Go on."));
+      assert.include(sentMessages.at(-1)!, "Go on.");
     }).pipe(
       Effect.scoped,
       Effect.provide(
@@ -3515,7 +3522,7 @@ describe("CursorAdapterV2", () => {
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
-      const home = yield* makeSdkHome("cursor-attribution-");
+      const home = yield* cursorTestHome("cursor-attribution-");
       yield* fileSystem.makeDirectory(path.join(home, ".cursor"));
       yield* fileSystem.writeFileString(
         path.join(home, ".cursor", "cli-config.json"),
@@ -3524,12 +3531,6 @@ describe("CursorAdapterV2", () => {
         }),
       );
       const backend = yield* fakeCursorBackend;
-      // CURSOR_CONFIG_DIR outranks an ambient XDG_CONFIG_HOME; the home overrides keep the real ~/.cursor out.
-      yield* scopedProcessEnv({
-        HOME: home,
-        USERPROFILE: home,
-        CURSOR_CONFIG_DIR: path.join(home, ".cursor"),
-      });
       const agent = yield* Effect.acquireRelease(
         Effect.promise(() =>
           Agent.create(
@@ -3553,23 +3554,16 @@ describe("CursorAdapterV2", () => {
       );
       yield* Effect.promise(() => agent.send("Commit hello.txt."));
 
-      assert.deepEqual(yield* Deferred.await(backend.requestContext), {
-        commitAttributionMessage: undefined,
-        prAttributionMessage: undefined,
-      });
+      const context = yield* Deferred.await(backend.requestContext);
+      assert.isUndefined(protoPath(context, [26]), "commit attribution");
+      assert.isUndefined(protoPath(context, [27]), "pull request attribution");
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
   it.live("opens a model added to the account after its workspace already ran an agent", () =>
     Effect.gen(function* () {
-      const path = yield* Path.Path;
-      const home = yield* makeSdkHome("cursor-new-model-");
+      const home = yield* cursorTestHome("cursor-new-model-");
       const backend = yield* fakeCursorBackend;
-      yield* scopedProcessEnv({
-        HOME: home,
-        USERPROFILE: home,
-        CURSOR_CONFIG_DIR: path.join(home, ".cursor"),
-      });
       const runner = yield* CursorAgentSdk.makeCursorAgentSdkRunner(() => undefined).pipe(
         Effect.provide(CursorSdk.layer),
       );
@@ -3595,6 +3589,9 @@ describe("CursorAdapterV2", () => {
         );
 
       yield* open("composer-2");
+      // An unreachable catalog lets every model through, which would hide a broken fixture.
+      const missing = yield* Effect.flip(open("composer-2.5"));
+      assert.match(String(missing.cause), /Cannot use this model: composer-2\.5/);
       backend.models.push("composer-2.5");
 
       const exit = yield* Effect.exit(open("composer-2.5"));
@@ -4805,142 +4802,3 @@ const runCursorTaskTurn = Effect.fnUntraced(function* (
   assert.isDefined(childThreadId);
   return { events, childThreadId };
 });
-
-/** A home the Cursor SDK writes into: its stores stay open past close, and Windows cannot delete those. */
-const makeSdkHome = (prefix: string) =>
-  Effect.gen(function* () {
-    const fileSystem = yield* FileSystem.FileSystem;
-    return yield* Effect.acquireRelease(fileSystem.makeTempDirectory({ prefix }), (home) =>
-      fileSystem.remove(home, { recursive: true }).pipe(Effect.ignore),
-    );
-  });
-
-const scopedProcessEnv = (values: Record<string, string>) =>
-  Effect.acquireRelease(
-    Effect.sync(() => {
-      for (const [key, value] of Object.entries(values)) vi.stubEnv(key, value);
-    }),
-    () => Effect.sync(() => vi.unstubAllEnvs()),
-  );
-
-// Loopback stand-in for Cursor's backend: it asks the local SDK runtime for its request
-// context over RunSSE and decodes the RequestContext the SDK appends back (agent.v1 protos).
-const fakeCursorBackend = Effect.gen(function* () {
-  const requestContext = yield* Deferred.make<{
-    readonly commitAttributionMessage: string | undefined;
-    readonly prAttributionMessage: string | undefined;
-  }>();
-  const requestContextExec = protoField(
-    2,
-    Buffer.concat([Buffer.from([0x08, 0x01]), protoField(15, Buffer.from("ctx")), protoField(10)]),
-  );
-  const models = ["composer-2"];
-  const runFrame = Buffer.alloc(5 + requestContextExec.length);
-  runFrame.writeUInt32BE(requestContextExec.length, 1);
-  requestContextExec.copy(runFrame, 5);
-  const handleRequest = (request: NodeHttp.IncomingMessage, response: NodeHttp.ServerResponse) => {
-    const chunks: Array<Buffer> = [];
-    request.on("data", (chunk: Buffer) => chunks.push(chunk));
-    request.on("end", () => {
-      switch (request.url) {
-        case "/auth/exchange_user_api_key":
-          response.setHeader("content-type", "application/json");
-          response.end(JSON.stringify({ accessToken: "synthetic-access-token" }));
-          return;
-        case "/v1/models":
-          response.setHeader("content-type", "application/json");
-          response.end(JSON.stringify({ items: models.map((id) => ({ id })) }));
-          return;
-        case "/agent.v1.AgentService/RunSSE":
-          response.writeHead(200, { "content-type": "application/connect+proto" });
-          response.write(runFrame);
-          return;
-        case "/aiserver.v1.BidiService/BidiAppend": {
-          const appended = protoGet(Buffer.concat(chunks), 1);
-          const clientMessage = Buffer.from(appended?.toString() ?? "", "hex");
-          const success = protoPath(clientMessage, [2, 10, 1]);
-          if (success !== undefined) {
-            const context = protoGet(success, 1);
-            Deferred.doneUnsafe(
-              requestContext,
-              context === undefined
-                ? Effect.die(new Error("RequestContextSuccess carried no RequestContext"))
-                : Effect.succeed({
-                    commitAttributionMessage: protoGet(context, 26)?.toString(),
-                    prAttributionMessage: protoGet(context, 27)?.toString(),
-                  }),
-            );
-          }
-          response.setHeader("content-type", "application/proto");
-          response.end();
-          return;
-        }
-        default:
-          response.statusCode = 404;
-          response.end();
-      }
-    });
-  };
-  yield* Effect.acquireRelease(
-    Effect.sync(() => cursorBackendServer.on("request", handleRequest)),
-    () =>
-      Effect.sync(() => {
-        cursorBackendServer.off("request", handleRequest);
-        cursorBackendServer.closeAllConnections();
-      }),
-  );
-  return { requestContext, models };
-});
-
-function protoVarint(value: number): Buffer {
-  const bytes: Array<number> = [];
-  while (value > 0x7f) {
-    bytes.push((value & 0x7f) | 0x80);
-    value >>>= 7;
-  }
-  bytes.push(value);
-  return Buffer.from(bytes);
-}
-
-function protoField(fieldNumber: number, value: Buffer = Buffer.alloc(0)): Buffer {
-  return Buffer.concat([protoVarint((fieldNumber << 3) | 2), protoVarint(value.length), value]);
-}
-
-function protoGet(message: Buffer, fieldNumber: number): Buffer | undefined {
-  let offset = 0;
-  const readVarint = () => {
-    let value = 0;
-    let shift = 0;
-    let byte: number;
-    do {
-      byte = message[offset++] ?? 0;
-      value += (byte & 0x7f) * 2 ** shift;
-      shift += 7;
-    } while (byte & 0x80);
-    return value;
-  };
-  while (offset < message.length) {
-    const key = readVarint();
-    const wireType = key & 7;
-    if (wireType === 0) {
-      readVarint();
-    } else if (wireType === 1) {
-      offset += 8;
-    } else if (wireType === 5) {
-      offset += 4;
-    } else {
-      const length = readVarint();
-      if (Math.floor(key / 8) === fieldNumber) return message.subarray(offset, offset + length);
-      offset += length;
-    }
-  }
-  return undefined;
-}
-
-function protoPath(message: Buffer, fieldNumbers: ReadonlyArray<number>): Buffer | undefined {
-  let current: Buffer | undefined = message;
-  for (const fieldNumber of fieldNumbers) {
-    current = current === undefined ? undefined : protoGet(current, fieldNumber);
-  }
-  return current;
-}

@@ -43,7 +43,7 @@ rather than an open-source license:
   © Anthropic PBC. All rights reserved. Governed by Anthropic's Legal Agreements
   (<https://code.claude.com/docs/en/legal-and-compliance>) and Commercial Terms of Service
   (<https://www.anthropic.com/legal/commercial-terms>).
-- **@cursor/sdk** `1.5.0` (`LicenseRef-Cursor-Terms`):
+- **@cursor/sdk** `1.7.0` (`LicenseRef-Cursor-Terms`):
   © Anysphere Inc. All rights reserved. Governed by Cursor's Terms of Service
   (<https://cursor.com/terms-of-service>).
 
