@@ -6639,6 +6639,21 @@ describe("OpenCodeAdapterV2", () => {
     );
     assert.isUndefined(openCodeBoundaryAfterProviderTurn([first, synthetic, third], third.id));
   });
+
+  it("skips prompts OpenCode never received when choosing a boundary", () => {
+    const first = providerTurn({ id: "turn:first", ordinal: 1, nativeId: "msg-user-1" });
+    const dropped = {
+      ...providerTurn({ id: "turn:dropped", ordinal: 2, nativeId: "session:attempt:2" }),
+      promptDropped: true as const,
+    };
+    const third = providerTurn({ id: "turn:third", ordinal: 3, nativeId: "msg-user-3" });
+
+    assert.isUndefined(openCodeBoundaryAfterProviderTurn([first, dropped], first.id));
+    assert.equal(
+      openCodeBoundaryAfterProviderTurn([first, dropped, third], first.id),
+      "msg-user-3",
+    );
+  });
 });
 
 it.effect.each([false, true])(
