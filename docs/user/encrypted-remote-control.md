@@ -14,7 +14,12 @@ Turn it on and off from the same switch. A connection that is already open stays
 
 The setting applies to everything the host serves: the app's own page, pairing, live sessions,
 uploads and downloads, previews, linked environments and the `/mcp` address. Apps and agents on the
-host itself connect as before.
+host itself still connect. Two setups on the same computer count as another device and are refused,
+unless they connect over Tailscale or SSH:
+
+- An app or agent in a container with its own network, such as Docker's default bridge.
+- The desktop app on Windows when the host runs inside WSL and WSL uses its default NAT network.
+  Mirrored networking lets the app use `localhost` instead.
 
 If you run a proxy or relay on the host, have it report each
 client's address (`X-Forwarded-For` or `Forwarded`). The host cannot tell the visitors of a relay
