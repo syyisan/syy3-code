@@ -283,6 +283,34 @@ describe("connectionSecurityBadge", () => {
     });
   });
 
+  // The desktop app reaches the servers it starts inside WSL at the WSL network's own address.
+  it.each([
+    ["a WSL server beside the primary one", "local:wsl:default", undefined, "local"],
+    ["a WSL primary server", null, true, "local"],
+    ["a saved machine at the same address", "bearer:172.28.1.2", undefined, "unencrypted"],
+    ["a page's server the desktop app did not start", null, undefined, "unencrypted"],
+  ])("marks %s correctly", (_, connectionId, startedByDesktopApp, kind) => {
+    const route = {
+      environmentId: TARGET.environmentId,
+      label: TARGET.label,
+      httpBaseUrl: "http://172.28.1.2:3773",
+      wsBaseUrl: "ws://172.28.1.2:3773",
+    };
+    const target =
+      connectionId === null
+        ? new PrimaryConnectionTarget({
+            ...route,
+            ...(startedByDesktopApp && { startedByDesktopApp }),
+          })
+        : new BearerConnectionTarget({ ...route, connectionId });
+    const profile =
+      connectionId === null
+        ? Option.none()
+        : Option.some(new BearerConnectionProfile({ ...route, connectionId }));
+    const entry: ConnectionCatalogEntry = { target, profile, enabled: true };
+    expect(connectionSecurityBadge({ entry, connectedTarget: target })).toEqual({ kind });
+  });
+
   it("marks relay routes as TLS terminated at the tunnel", () => {
     const entry: ConnectionCatalogEntry = {
       ...ENTRY,

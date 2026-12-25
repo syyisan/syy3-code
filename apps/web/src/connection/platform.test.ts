@@ -484,6 +484,12 @@ describe("primary connection", () => {
           target: { httpBaseUrl: `${origin}/`, wsBaseUrl: "ws://192.168.1.20:3773/" },
         });
         expect(target.serverIdentityKey ?? null).toBe(key);
+        expect(target.startedByDesktopApp).toBeUndefined();
+        const desktop = yield* loadPrimaryConnectionRegistration({
+          source: "desktop-managed",
+          target: { httpBaseUrl: `${origin}/`, wsBaseUrl: "ws://192.168.1.20:3773/" },
+        });
+        expect(desktop.target.startedByDesktopApp).toBe(true);
       }),
   );
 });

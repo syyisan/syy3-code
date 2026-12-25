@@ -508,6 +508,7 @@ export const loadPrimaryConnectionRegistration = Effect.fn(
       httpBaseUrl: resolved.target.httpBaseUrl,
       wsBaseUrl: resolved.target.wsBaseUrl,
       ...(serverIdentityKey === null ? {} : { serverIdentityKey }),
+      ...(resolved.source === "desktop-managed" ? { startedByDesktopApp: true as const } : {}),
     }),
   });
 });
