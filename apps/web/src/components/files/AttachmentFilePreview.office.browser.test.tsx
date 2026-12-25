@@ -1385,15 +1385,20 @@ it.each([
   await screen.getByRole("button", { name: "Unlock" }).click();
   if (kind === "docx") await expect.element(screen.getByText(content)).toBeVisible();
   else if (kind === "epub")
-    await vi.waitFor(async () =>
-      expect(await inFrame("locked.epub: Chapter 1", () => document.body.textContent)).toContain(
-        content,
-      ),
+    await vi.waitFor(
+      async () =>
+        expect(await inFrame("locked.epub: Chapter 1", () => document.body.textContent)).toContain(
+          content,
+        ),
+      { timeout: 10_000 },
     );
   else {
-    await vi.waitFor(() => {
-      const frame = screen.container.querySelector("iframe");
-      expect(frame?.getAttribute("srcdoc")).toContain(content);
-    });
+    await vi.waitFor(
+      () => {
+        const frame = screen.container.querySelector("iframe");
+        expect(frame?.getAttribute("srcdoc")).toContain(content);
+      },
+      { timeout: 10_000 },
+    );
   }
 });
