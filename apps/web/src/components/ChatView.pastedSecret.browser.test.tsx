@@ -369,6 +369,38 @@ it("waits for an input method to finish composing before it inserts a saved key"
   expect(textWhenEnded).not.toContain("GITHUB_TOKEN");
 });
 
+it("pastes keys as they were, each on its own line of a mixed paste", async () => {
+  const thread = threadWithHistory("plain-lines", 1);
+  using _environment = installFakeEnvironment([thread], {
+    acceptCommands: true,
+    pastedSecretFiles: true,
+  });
+  onboarded();
+  await using _app = await openThread(thread);
+  const editor = page.getByTestId("composer-editor");
+  await userEvent.click(editor);
+  const second = `ghp_${"zY9xW8vU7tS6rQ5pN4mL3kJ2hG1fE0dC".repeat(2).slice(0, 36)}`;
+  const lines = ["HOST=example.test", `FIRST_TOKEN=${KEY}`, `SECOND_TOKEN=${second}`, "PORT=3000"];
+  paste(editor.element(), lines.join("\n"));
+  await expect.element(page.getByRole("button", { name: "SECOND_TOKEN" })).toBeVisible();
+  // Typing on after the paste moves nothing before it.
+  await userEvent.keyboard(" and go");
+
+  for (const name of ["FIRST_TOKEN", "SECOND_TOKEN"]) {
+    await userEvent.click(page.getByRole("button", { name }));
+    await userEvent.click(page.getByRole("button", { name: "Paste as is" }));
+    await userEvent.click(page.getByRole("button", { name: "Paste as is" }));
+    await expect.element(page.getByRole("button", { name })).not.toBeInTheDocument();
+  }
+  await userEvent.click(editor);
+  await userEvent.keyboard("{Enter}");
+  await vi.waitFor(() =>
+    expect(dispatchedCommands()).toContainEqual(
+      expect.objectContaining({ type: "message.dispatch", text: `${lines.join("\n")} and go` }),
+    ),
+  );
+});
+
 it("saves a key added in another thread while the first thread's key is still being saved", async () => {
   const first = threadWithHistory("switch-from", 1);
   const second = threadWithHistory("switch-to", 1);

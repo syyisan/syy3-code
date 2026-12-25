@@ -363,6 +363,8 @@ import {
   getPendingKeys,
   hasPendingKeys,
   isPendingKey,
+  movePastedKeyPlaces,
+  pastedKeyOffset,
   usePendingKeys,
 } from "./pendingKeys";
 import { PastedSecretChips } from "./PastedSecretChips";
@@ -4032,7 +4034,26 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       return true;
     }
     if (!canStorePastedSecrets || !acceptsComposerText) return false;
-    setPendingKeys((current) => appendPendingKeys(current, paste.secrets));
+    /** Without `start`, the rest of the paste is not in the draft where a line could go back. */
+    const holdKeys = (start: number | null, rest: string) => {
+      const prompt = promptRef.current;
+      const placed = start !== null && rest === paste.text && prompt.startsWith(rest, start);
+      setPendingKeys((current) =>
+        appendPendingKeys(
+          current,
+          paste.secrets.map(({ at, ending, ...secret }) => ({
+            ...secret,
+            ...(placed && {
+              place: {
+                before: prompt.slice(0, start + at),
+                after: prompt.slice(start + at),
+                ending,
+              },
+            }),
+          })),
+        ),
+      );
+    };
     const remaining = importPastedComposerText(
       { ...clipboard, text: paste.text },
       importContextFragment,
@@ -4042,6 +4063,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       !clipboard.hasCopiedContext &&
       foldPastedText(remaining, false, selection ?? undefined)
     ) {
+      holdKeys(null, remaining);
       return true;
     }
     if (selection && (remaining || selection.start !== selection.end)) {
@@ -4052,6 +4074,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     } else {
       focusComposer();
     }
+    holdKeys(selection?.start ?? promptRef.current.length - remaining.length, remaining);
     return true;
   };
   const removeKey = useStableCallback((id: number) =>
@@ -4059,7 +4082,23 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   );
   const pastePlainKey = useStableCallback((id: number) => {
     const item = keys.find((key) => key.id === id);
-    if (item && insertComposerTextAtEnd(item.text, { ensureLeadingBoundary: true })) removeKey(id);
+    if (!item) return;
+    const previous = promptRef.current;
+    const at = pastedKeyOffset(item.place, previous);
+    const boundary = item.place?.ending || (/^\S/.test(previous.slice(at ?? Infinity)) ? " " : "");
+    const inserted =
+      at === null
+        ? insertComposerTextAtEnd(item.text, { ensureLeadingBoundary: true })
+        : insertComposerText(item.text + boundary, at, { ensureLeadingBoundary: true });
+    if (!inserted) return;
+    setPendingKeys((current) =>
+      movePastedKeyPlaces(
+        current.filter((key) => key.id !== id),
+        { id, at: at ?? previous.length },
+        previous,
+        promptRef.current,
+      ),
+    );
   });
   const renameKey = useStableCallback((id: number, name: string) => {
     setPendingKeys((current) => current.map((key) => (key.id === id ? { ...key, name } : key)));

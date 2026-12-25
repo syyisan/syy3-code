@@ -24,6 +24,15 @@ export type PastedKey = {
   readonly text: string;
   /** Saved by reading this through a secret provider; `value` then holds the reference text. */
   readonly reference?: SecretReference;
+  /** Where the pasted line was; without it the line goes back at the end. */
+  readonly place?: PastedKeyPlace;
+};
+
+/** A gap in the draft, known by the text on both sides, and the line break the line had. */
+export type PastedKeyPlace = {
+  readonly before: string;
+  readonly after: string;
+  readonly ending: string;
 };
 
 /** Names the machine a key goes to when it isn't the one this app runs with. */
