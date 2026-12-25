@@ -1,3 +1,6 @@
+import * as NodeV8 from "node:v8";
+import * as NodeVM from "node:vm";
+
 import { SourceControlProviderKind } from "@t3tools/contracts";
 import { assert, it, describe } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -380,6 +383,99 @@ describe("VcsStatusBroadcaster", () => {
     },
   );
 
+  it.effect("a subscriber that stops reading does not keep every change it missed", () => {
+    const state: Parameters<typeof layerTestFor>[0] = {
+      currentLocalStatus: baseLocalStatus,
+      currentRemoteStatus: null,
+      localStatusCalls: 0,
+      remoteStatusCalls: 0,
+      localInvalidationCalls: 0,
+      remoteInvalidationCalls: 0,
+      fileSystem: FileSystem.makeNoop({ realPath: (cwd) => Effect.succeed(cwd) }),
+    };
+    const statusWithInsertions = (insertions: number): VcsStatusLocalResult => ({
+      ...baseLocalStatus,
+      hasWorkingTreeChanges: true,
+      workingTree: { files: [], insertions, deletions: 0 },
+    });
+    return Effect.gen(function* () {
+      const broadcaster = yield* VcsStatusBroadcaster.VcsStatusBroadcaster;
+      const snapshotSeen = yield* Deferred.make<void>();
+      const resumeReading = yield* Deferred.make<void>();
+      const updates = yield* Queue.unbounded<VcsStatusStreamEvent>();
+      yield* broadcaster.streamStatus({ cwd: "/repo", includeRemote: false }).pipe(
+        Stream.runForEach((event) =>
+          event._tag === "snapshot"
+            ? Deferred.succeed(snapshotSeen, undefined).pipe(
+                Effect.andThen(Deferred.await(resumeReading)),
+              )
+            : Queue.offer(updates, event),
+        ),
+        Effect.forkScoped,
+      );
+      yield* Deferred.await(snapshotSeen);
+
+      // Like a client that stopped acknowledging chunks while its repository kept changing.
+      const missed = 200;
+      for (let insertions = 1; insertions <= missed; insertions++) {
+        state.currentLocalStatus = statusWithInsertions(insertions);
+        yield* broadcaster.refreshLocalStatus("/repo");
+      }
+      const latest = missed + 1;
+      state.currentLocalStatus = statusWithInsertions(latest);
+      yield* broadcaster.refreshLocalStatus("/repo");
+      yield* Deferred.succeed(resumeReading, undefined);
+
+      let delivered = 0;
+      while (true) {
+        const update = yield* Queue.take(updates);
+        delivered += 1;
+        if (update._tag === "localUpdated" && update.local.workingTree.insertions === latest) {
+          break;
+        }
+      }
+      // The reader only needs the newest status; holding every missed change grows without bound.
+      assert.isAtMost(delivered, 2);
+    }).pipe(Effect.provide(layerTestFor(state)));
+  });
+
+  it.effect("a subscriber blocked on its snapshot does not keep the changes it missed", () => {
+    const state: Parameters<typeof layerTestFor>[0] = {
+      currentLocalStatus: baseLocalStatus,
+      currentRemoteStatus: null,
+      localStatusCalls: 0,
+      remoteStatusCalls: 0,
+      localInvalidationCalls: 0,
+      remoteInvalidationCalls: 0,
+      fileSystem: FileSystem.makeNoop({ realPath: (cwd) => Effect.succeed(cwd) }),
+    };
+    return Effect.gen(function* () {
+      const broadcaster = yield* VcsStatusBroadcaster.VcsStatusBroadcaster;
+      const snapshotSeen = yield* Deferred.make<void>();
+      yield* broadcaster.streamStatus({ cwd: "/repo", includeRemote: false }).pipe(
+        Stream.runForEach(() =>
+          Deferred.succeed(snapshotSeen, undefined).pipe(Effect.andThen(Effect.never)),
+        ),
+        Effect.forkScoped,
+      );
+      yield* Deferred.await(snapshotSeen);
+
+      const published: Array<WeakRef<VcsStatusLocalResult["workingTree"]>> = [];
+      for (let insertions = 1; insertions <= 200; insertions++) {
+        const workingTree = { files: [], insertions, deletions: 0 };
+        published.push(new WeakRef(workingTree));
+        state.currentLocalStatus = { ...baseLocalStatus, hasWorkingTreeChanges: true, workingTree };
+        yield* broadcaster.refreshLocalStatus("/repo");
+      }
+      yield* eventLoopTurn;
+      collectGarbage();
+
+      const retained = published.filter((ref) => ref.deref() !== undefined).length;
+      // At most the recent changes kept for a reader that keeps up, plus the cached status.
+      assert.isAtMost(retained, 20);
+    }).pipe(Effect.provide(layerTestFor(state)));
+  });
+
   it.effect("keeps a watched cwd's snapshot until its last subscriber leaves", () => {
     const state = {
       currentLocalStatus: baseLocalStatus,
@@ -689,10 +785,8 @@ describe("VcsStatusBroadcaster", () => {
       state.currentLocalStatus = { ...baseLocalStatus, refName: "feature/next" };
       const update = yield* branches.pipe(Effect.forkScoped({ startImmediately: true }));
       yield* broadcaster.refreshBranchStatus({ cwd: "/repo" });
-      assert.deepEqual(
-        update.pollUnsafe(),
-        Exit.succeed([{ refName: "feature/next", isRepo: true }]),
-      );
+      // The detailed read is still held, so the branch arrives without waiting for it.
+      assert.deepEqual(yield* Fiber.join(update), [{ refName: "feature/next", isRepo: true }]);
       state.beforeLocalStatus = Effect.void;
       yield* Deferred.succeed(resume, undefined);
       yield* Fiber.join(details);
@@ -3798,6 +3892,14 @@ describe("VcsStatusBroadcaster", () => {
   });
 });
 
+NodeV8.setFlagsFromString("--expose-gc");
+const collectGarbage = NodeVM.runInNewContext("gc") as () => void;
+// WeakRefs created in a job keep their targets alive until it ends.
+const eventLoopTurn = Effect.promise(
+  // oxlint-disable-next-line t3code/no-real-time-wait-in-tests -- a zero-delay macrotask boundary that ends the job holding the WeakRef targets, not a wait for time
+  () => new Promise<void>((resolve) => setImmediate(resolve)),
+);
+
 const newState = (): Parameters<typeof layerTestFor>[0] => ({
   fileSystem: FileSystem.makeNoop({ realPath: (cwd) => Effect.succeed(cwd) }),
   currentLocalStatus: baseLocalStatus,
@@ -3932,3 +4034,137 @@ it.effect("does not replay older queued branches after a new subscriber snapshot
     yield* Fiber.join(subscriber);
   }).pipe(Effect.provide(layerTestFor(state)));
 });
+
+it.effect.each([
+  // One pending change more than the backlog keeps, so the reader gets the latest state instead.
+  { missed: 17, keepsEvery: false },
+  { missed: 16, keepsEvery: true },
+])(
+  "a reader that missed $missed changes ends on the latest local and remote status",
+  ({ missed, keepsEvery }) => {
+    const state = newState();
+    return Effect.gen(function* () {
+      const b = yield* VcsStatusBroadcaster.VcsStatusBroadcaster;
+      yield* b.refreshStatus("/repo");
+      const snapshotSeen = yield* Deferred.make<void>();
+      const resumeReading = yield* Deferred.make<void>();
+      const received = yield* Queue.unbounded<VcsStatusStreamEvent>();
+      yield* b.streamStatus({ cwd: "/repo", includeRemote: false }).pipe(
+        Stream.runForEach((event) =>
+          Queue.offer(received, event).pipe(
+            Effect.andThen(
+              event._tag === "snapshot"
+                ? Deferred.succeed(snapshotSeen, undefined).pipe(
+                    Effect.andThen(Deferred.await(resumeReading)),
+                  )
+                : Effect.void,
+            ),
+          ),
+        ),
+        Effect.forkScoped,
+      );
+      yield* Deferred.await(snapshotSeen);
+
+      // Odd changes are local and even ones remote; an unchanged half publishes nothing.
+      for (let index = 1; index <= missed; index++) {
+        if (index % 2 === 0) {
+          state.currentRemoteStatus = { ...baseRemoteStatus, aheadCount: index };
+          yield* b.refreshStatus("/repo");
+        } else {
+          state.currentLocalStatus = {
+            ...baseLocalStatus,
+            hasWorkingTreeChanges: true,
+            workingTree: { files: [], insertions: index, deletions: 0 },
+          };
+          yield* b.refreshLocalStatus("/repo");
+        }
+      }
+      const lastLocal = missed % 2 === 0 ? missed - 1 : missed;
+      const lastRemote = missed % 2 === 0 ? missed : missed - 1;
+      yield* Deferred.succeed(resumeReading, undefined);
+
+      let current: VcsStatusResult | null = null;
+      let updates = -1;
+      while (current?.workingTree.insertions !== lastLocal || current.aheadCount !== lastRemote) {
+        current = applyGitStatusStreamEvent(current, yield* Queue.take(received));
+        updates += 1;
+      }
+      assert.equal(updates, keepsEvery ? missed : 3);
+
+      // The reader is live again: the next change arrives on its own.
+      state.currentLocalStatus = {
+        ...baseLocalStatus,
+        workingTree: { files: [], insertions: 1_000, deletions: 0 },
+      };
+      yield* b.refreshLocalStatus("/repo");
+      current = applyGitStatusStreamEvent(current, yield* Queue.take(received));
+      assert.equal(current.workingTree.insertions, 1_000);
+      assert.equal(current.aheadCount, lastRemote);
+    }).pipe(Effect.provide(layerTestFor(state)));
+  },
+);
+
+it.effect("a branch reader that falls behind gets the latest branch and then live changes", () => {
+  const state = newState();
+  return Effect.gen(function* () {
+    const b = yield* VcsStatusBroadcaster.VcsStatusBroadcaster;
+    const snapshotSeen = yield* Deferred.make<void>();
+    const resumeReading = yield* Deferred.make<void>();
+    const received = yield* Queue.unbounded<string | null>();
+    let first = true;
+    yield* b.streamBranchStatus({ cwd: "/repo" }).pipe(
+      Stream.runForEach(({ refName }) => {
+        if (!first) return Queue.offer(received, refName);
+        first = false;
+        return Deferred.succeed(snapshotSeen, undefined).pipe(
+          Effect.andThen(Deferred.await(resumeReading)),
+        );
+      }),
+      Effect.forkScoped,
+    );
+    yield* Deferred.await(snapshotSeen);
+    for (let index = 1; index <= 200; index++) {
+      state.branchRead = () => Effect.succeed(`branch-${index}`);
+      yield* b.refreshBranchStatus({ cwd: "/repo" });
+    }
+    yield* Deferred.succeed(resumeReading, undefined);
+    assert.equal(yield* Queue.take(received), "branch-200");
+    state.branchRead = () => Effect.succeed("after-catch-up");
+    yield* b.refreshBranchStatus({ cwd: "/repo" });
+    assert.equal(yield* Queue.take(received), "after-catch-up");
+  }).pipe(Effect.provide(layerTestFor(state)));
+});
+
+it.effect(
+  "a branch subscriber blocked on its snapshot does not keep the branches it missed",
+  () => {
+    const state = newState();
+    return Effect.gen(function* () {
+      const b = yield* VcsStatusBroadcaster.VcsStatusBroadcaster;
+      const snapshotSeen = yield* Deferred.make<void>();
+      yield* b.streamBranchStatus({ cwd: "/repo" }).pipe(
+        Stream.runForEach(() =>
+          Deferred.succeed(snapshotSeen, undefined).pipe(Effect.andThen(Effect.never)),
+        ),
+        Effect.forkScoped,
+      );
+      yield* Deferred.await(snapshotSeen);
+      yield* eventLoopTurn;
+      collectGarbage();
+      const heapBefore = NodeV8.getHeapStatistics().used_heap_size;
+
+      const branchNameLength = 100_000;
+      for (let index = 0; index < 200; index++) {
+        const refName = `${index}-`.padEnd(branchNameLength, "x");
+        state.branchRead = () => Effect.succeed(refName);
+        yield* b.refreshBranchStatus({ cwd: "/repo" });
+      }
+      yield* eventLoopTurn;
+      collectGarbage();
+
+      // Holding every missed branch would keep 200 names; the backlog keeps at most 16 and the latest.
+      const grown = NodeV8.getHeapStatistics().used_heap_size - heapBefore;
+      assert.isBelow(grown, 50 * branchNameLength);
+    }).pipe(Effect.provide(layerTestFor(state)));
+  },
+);
