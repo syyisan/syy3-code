@@ -10,7 +10,7 @@ import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Socket from "effect/socket/Socket";
-import type { NonEmptyReadonlyArray } from "effect/Array";
+import * as Arr from "effect/Array";
 import { ed25519, x25519 } from "@noble/curves/ed25519.js";
 import { hkdf } from "@noble/hashes/hkdf.js";
 import { sha256 } from "@noble/hashes/sha2.js";
@@ -44,6 +44,8 @@ const SERVER_HELLO_TYPE = 0xc2;
 const NONCE_PREFIX_LENGTH = 16;
 /** Rekeying is out of scope for v1; close long before the counter space thins. */
 const MAX_RECORD_COUNTER = 2 ** 32 - 1;
+/** Encryption blocks the event loop, so a large write lets other work run after this many bytes. */
+const WRITE_SLICE_BYTES = 1024 * 1024;
 export const E2EE_HANDSHAKE_TIMEOUT = "15 seconds";
 
 export const E2EE_IDENTITY_MISMATCH_CODE = "E2EE_IDENTITY_MISMATCH";
@@ -313,10 +315,11 @@ const encryptRecord = Effect.fnUntraced(function* (
   }
   const counter = session.sendCounter;
   session.sendCounter += 1;
-  return yield* aead.encrypt(session.sendKey, plaintext, {
+  const ciphertext = yield* aead.encrypt(session.sendKey, plaintext, {
     nonce: nextNonce(counter),
     aad: aad(direction, counter),
   });
+  return encodeRecord(ciphertext, counter);
 });
 
 const decryptRecord = Effect.fnUntraced(function* (
@@ -353,6 +356,9 @@ const encodeRecord = (ciphertext: Uint8Array, counter: number): Uint8Array =>
 
 interface ActiveConnection {
   readonly session: E2eeSession;
+  readonly writeLock: Semaphore.Semaphore;
+  /** Fails once the connection is over, so a write never outlives it. */
+  readonly ended: Deferred.Deferred<never, Socket.SocketError>;
 }
 
 interface E2eeSocketConfig {
@@ -390,50 +396,53 @@ const makeE2eeSocket = Effect.fn("socketE2ee.makeSocket")(function* (
     yield* Deferred.make<ActiveConnection, Socket.SocketError>(),
   );
   const random = yield* SecureRandom.SecureRandom;
-  const writeLock = Semaphore.makeUnsafe(1);
   const encoder = new TextEncoder();
   const decoder = new TextDecoder();
 
+  // The peer accepts only the next counter and joins consecutive parts into one
+  // message. So one permit covers the whole write, and an interrupt waits for it.
+  const sendRecords = Effect.fnUntraced(
+    function* (
+      writer: Socket.Writer,
+      connection: ActiveConnection,
+      chunks: ReadonlyArray<Uint8Array | string>,
+    ) {
+      const direction = config.role === "client" ? DIRECTION_C2S : DIRECTION_S2C;
+      let index = 0;
+      while (index < chunks.length) {
+        if (index > 0) yield* Effect.yieldNow;
+        if (Deferred.isDoneUnsafe(connection.ended)) return yield* Deferred.await(connection.ended);
+        const records: Array<Uint8Array> = [];
+        let bytes = 0;
+        while (index < chunks.length && bytes < WRITE_SLICE_BYTES) {
+          const chunk = chunks[index++]!;
+          const plaintext = typeof chunk === "string" ? encoder.encode(chunk) : chunk;
+          records.push(yield* encryptRecord(connection.session, config.aead, plaintext, direction));
+          bytes += plaintext.length;
+        }
+        if (Arr.isArrayNonEmpty(records)) {
+          yield* Effect.raceFirst(writer.writeAll(records), Deferred.await(connection.ended));
+        }
+      }
+    },
+    Effect.mapError(
+      (error) => new Socket.SocketError({ reason: new Socket.SocketWriteError({ cause: error }) }),
+    ),
+    // The peer may have missed a counter, so nothing more can be sent on this connection.
+    (send, _writer, connection) =>
+      Effect.tapCause(send, (cause) => Deferred.failCause(connection.ended, cause)),
+    Effect.uninterruptible,
+  );
+
   // The writer is acquired independently of the reader, so it sends only once
-  // the current connection's handshake is done. A write that races a reconnect
-  // may carry the old session's keys onto the new connection, which the peer
-  // rejects, closing the socket and triggering a fresh reconnect.
-  const writerLoop = (
+  // the current connection's handshake is done.
+  const writeRecords = Effect.fnUntraced(function* (
     writer: Socket.Writer,
-    chunk: Uint8Array | string | Socket.CloseEvent,
-  ): Effect.Effect<void, Socket.SocketError> => {
-    if (typeof chunk !== "string" && !(chunk instanceof Uint8Array)) {
-      return writer.write(chunk);
-    }
-    const plaintext = typeof chunk === "string" ? encoder.encode(chunk) : chunk;
-    // Counter assignment, encryption and the write must be one atomic step:
-    // concurrent writers would otherwise reorder records or stamp the wrong counter.
-    const send = Effect.flatMap(Ref.get(tickets), (ticket) =>
-      Effect.flatMap(Deferred.await(ticket), (connection) =>
-        writeLock.withPermit(
-          Effect.gen(function* () {
-            const direction = config.role === "client" ? DIRECTION_C2S : DIRECTION_S2C;
-            const counter = connection.session.sendCounter;
-            const ciphertext = yield* encryptRecord(
-              connection.session,
-              config.aead,
-              plaintext,
-              direction,
-            );
-            yield* writer.write(encodeRecord(ciphertext, counter));
-          }),
-        ),
-      ),
-    );
-    return Effect.catchIf(
-      send,
-      () => true,
-      (error) =>
-        Effect.fail(
-          new Socket.SocketError({ reason: new Socket.SocketWriteError({ cause: error }) }),
-        ),
-    );
-  };
+    chunks: ReadonlyArray<Uint8Array | string>,
+  ) {
+    const connection = yield* Deferred.await(yield* Ref.get(tickets));
+    yield* connection.writeLock.withPermit(sendRecords(writer, connection, chunks));
+  });
 
   /** When this connection's scope closes, make later writers wait for the next handshake. */
   const retireTicket = (ticket: Deferred.Deferred<ActiveConnection, Socket.SocketError>) =>
@@ -490,7 +499,7 @@ const makeE2eeSocket = Effect.fn("socketE2ee.makeSocket")(function* (
     };
     // Key confirmation: an empty record under the c2s key before any RPC.
     const confirm = yield* encryptRecord(session, config.aead, new Uint8Array(0), DIRECTION_C2S);
-    yield* writer.write(encodeRecord(confirm, 0));
+    yield* writer.write(confirm);
     return session;
   });
 
@@ -583,8 +592,17 @@ const makeE2eeSocket = Effect.fn("socketE2ee.makeSocket")(function* (
         return yield* socketError;
       }
       const session = outcome.success;
-      yield* Deferred.succeed(ticket, { session });
-      yield* Effect.addFinalizer(() => retireTicket(ticket));
+      const ended = yield* Deferred.make<never, Socket.SocketError>();
+      yield* Deferred.succeed(ticket, { session, writeLock: Semaphore.makeUnsafe(1), ended });
+      yield* Effect.addFinalizer(() =>
+        Effect.andThen(
+          retireTicket(ticket),
+          Deferred.fail(
+            ended,
+            new Socket.SocketError({ reason: new Socket.SocketCloseError({ code: 1006 }) }),
+          ),
+        ),
+      );
       const direction = config.role === "client" ? DIRECTION_S2C : DIRECTION_C2S;
       const decryptChunk = (chunk: Uint8Array | string) =>
         typeof chunk === "string"
@@ -605,15 +623,17 @@ const makeE2eeSocket = Effect.fn("socketE2ee.makeSocket")(function* (
       return {
         upgrade: reader.upgrade,
         pull: Effect.map(
-          Effect.flatMap(reader.pull, (batch) => Effect.forEach(batch, decryptChunk)),
-          (frames) => frames as NonEmptyReadonlyArray<string>,
-        ),
+          Effect.flatMap(Effect.raceFirst(reader.pull, Deferred.await(ended)), (batch) =>
+            Effect.forEach(batch, decryptChunk),
+          ),
+          (frames) => frames as Arr.NonEmptyReadonlyArray<string>,
+        ).pipe(Effect.tapError((error) => Deferred.fail(ended, error))),
       } satisfies Socket.Reader;
     }),
     writer: Effect.map(socket.writer, (writer) => ({
-      write: (chunk) => writerLoop(writer, chunk),
-      writeAll: (chunks) =>
-        Effect.forEach(chunks, (chunk) => writerLoop(writer, chunk), { discard: true }),
+      write: (chunk) =>
+        Socket.isCloseEvent(chunk) ? writer.write(chunk) : writeRecords(writer, [chunk]),
+      writeAll: (chunks) => writeRecords(writer, chunks),
     })),
   });
 });
