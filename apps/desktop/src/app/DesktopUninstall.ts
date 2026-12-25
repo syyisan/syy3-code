@@ -423,7 +423,12 @@ export const make = Effect.gen(function* () {
       hasBackgroundService,
       cliCommandPath: cliState.installedPath,
       ...(existingPaths.includes(environment.path.resolve(environment.baseDir))
-        ? { homeWork: yield* findAppHomeWork(environment.baseDir) }
+        ? {
+            homeWork: yield* findAppHomeWork(environment.baseDir).pipe(
+              Effect.provideService(FileSystem.FileSystem, fs),
+              Effect.provideService(Path.Path, environment.path),
+            ),
+          }
         : {}),
     };
     return plan;
