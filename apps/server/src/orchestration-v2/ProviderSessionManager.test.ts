@@ -841,6 +841,27 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
   });
 });
 
+type RegisteredAdapter = { readonly settings: string } | null;
+
+function layerRebuildableRegistry(
+  adapter: ProviderAdapter.ProviderAdapterV2["Service"],
+  registered: Ref.Ref<RegisteredAdapter>,
+) {
+  const built = new WeakMap<object, ProviderAdapter.ProviderAdapterV2["Service"]>();
+  return Layer.succeed(ProviderAdapterRegistry.ProviderAdapterRegistryV2, {
+    get: (instanceId) =>
+      Effect.flatMap(Ref.get(registered), (current) => {
+        if (current === null) {
+          return new ProviderAdapterRegistry.ProviderAdapterRegistryLookupError({ instanceId });
+        }
+        const existing = built.get(current) ?? { ...adapter };
+        built.set(current, existing);
+        return Effect.succeed(existing);
+      }),
+    list: () => Effect.succeed([adapter.instanceId]),
+  });
+}
+
 function layerTest(input: {
   readonly state: Ref.Ref<TestProviderRuntimeState>;
   readonly idleTimeoutMs?: number;
@@ -881,6 +902,8 @@ function layerTest(input: {
   readonly archive?: Effect.Effect<void, ProviderAdapter.ProviderAdapterProtocolError>;
   readonly spawnBeforeOpen?: boolean;
   readonly programReplaced?: Effect.Effect<boolean>;
+  /** The adapter the registry has now. A new object stands for a rebuild, null for none. */
+  readonly registeredAdapter?: Ref.Ref<RegisteredAdapter>;
   readonly releaseOnNetworkChange?: Effect.Effect<boolean>;
   readonly scopeCloseReached?: Deferred.Deferred<void>;
   readonly scopeCloseGate?: Deferred.Deferred<void>;
@@ -963,7 +986,13 @@ function layerTest(input: {
       ...(input.eventStreamsEnded === undefined
         ? {}
         : { eventStreamsEnded: input.eventStreamsEnded }),
-    }).pipe(Effect.map(ProviderAdapterRegistry.layerSingle)),
+    }).pipe(
+      Effect.map((adapter) =>
+        input.registeredAdapter === undefined
+          ? ProviderAdapterRegistry.layerSingle(adapter)
+          : layerRebuildableRegistry(adapter, input.registeredAdapter),
+      ),
+    ),
   );
   const layerConfiguredMcpRegistry =
     input.pauseResolve === undefined
@@ -2032,6 +2061,149 @@ describe("ProviderSessionManagerV2 after an outside update replaced the program"
           layerTest({ state, idleTimeoutMs: 60_000, programReplaced: Ref.get(replaced) }),
         ),
       );
+    }),
+  );
+});
+
+describe("ProviderSessionManagerV2 after the provider's settings changed", () => {
+  const setup = Effect.gen(function* () {
+    const eventSink = yield* EventSink.EventSinkV2;
+    const idAllocator = yield* IdAllocator.IdAllocatorV2;
+    const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+    const now = yield* DateTime.now;
+    const threadId = ThreadId.make("thread-provider-settings-changed");
+    const providerSessionId = idAllocator.derive.providerSession({
+      providerInstanceId: modelSelection.instanceId,
+    });
+    const providerThread = makeProviderThread({ idAllocator, threadId, providerSessionId, now });
+    yield* eventSink.write({
+      events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+    });
+    const open = Effect.scoped(
+      manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy }),
+    );
+    return {
+      eventSink,
+      idAllocator,
+      manager,
+      now,
+      threadId,
+      providerSessionId,
+      providerThread,
+      open,
+    };
+  });
+
+  it.effect.each([
+    { process: "a shared", capabilities: CodexCapabilities },
+    { process: "its own", capabilities: ExclusiveCapabilities },
+  ])("reopens an idle session in $process process with the new settings", ({ capabilities }) =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const registeredAdapter = yield* Ref.make<RegisteredAdapter>({ settings: "old" });
+      yield* Effect.gen(function* () {
+        const { open } = yield* setup;
+        const original = yield* open;
+        assert.strictEqual(yield* open, original);
+        // While the provider is being rebuilt there is nothing to reopen with.
+        yield* Ref.set(registeredAdapter, null);
+        assert.strictEqual(yield* open, original);
+        yield* Ref.set(registeredAdapter, { settings: "new" });
+        const reopened = yield* open;
+        assert.notStrictEqual(reopened, original);
+        assert.strictEqual(yield* open, reopened);
+        assert.deepInclude(yield* Ref.get(state), { openCount: 2, closeCount: 1 });
+      }).pipe(
+        Effect.provide(
+          layerTest({ state, idleTimeoutMs: 60_000, registeredAdapter, capabilities }),
+        ),
+      );
+    }),
+  );
+
+  it.effect("keeps a running turn or background work, then reopens once they end", () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const registeredAdapter = yield* Ref.make<RegisteredAdapter>({ settings: "old" });
+      const pending = yield* Ref.make(false);
+      yield* Effect.gen(function* () {
+        const { manager, open, providerSessionId, providerThread } = yield* setup;
+        const original = yield* open;
+        yield* Ref.set(registeredAdapter, { settings: "new" });
+        const during = yield* manager.holdForTurnStart(
+          { providerSessionId, providerThreadId: providerThread.id, runOrdinal: 1 },
+          open,
+        );
+        assert.strictEqual(during, original);
+        yield* Ref.set(pending, true);
+        assert.strictEqual(yield* open, original);
+        assert.deepInclude(yield* Ref.get(state), { openCount: 1, closeCount: 0 });
+        yield* Ref.set(pending, false);
+        assert.notStrictEqual(yield* open, original);
+        assert.deepInclude(yield* Ref.get(state), { openCount: 2, closeCount: 1 });
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            idleTimeoutMs: 60_000,
+            registeredAdapter,
+            hasPendingBackgroundWork: Ref.get(pending),
+          }),
+        ),
+      );
+    }),
+  );
+
+  it.effect("keeps a session that waits for an approval, then reopens once it is answered", () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const registeredAdapter = yield* Ref.make<RegisteredAdapter>({ settings: "old" });
+      yield* Effect.gen(function* () {
+        const context = yield* setup;
+        const { eventSink, idAllocator, now, threadId, open } = context;
+        const original = yield* open;
+        const approval = yield* makePendingRuntimeRequestEvents(context);
+        yield* eventSink.write({ events: approval.events });
+        yield* Ref.set(registeredAdapter, { settings: "new" });
+        assert.strictEqual(yield* open, original);
+        assert.deepInclude(yield* Ref.get(state), { openCount: 1, closeCount: 0 });
+        const answered = yield* Effect.forEach(
+          approval.events.filter((event) => event.type === "runtime-request.updated"),
+          (event) =>
+            Effect.map(idAllocator.allocate.event({ threadId }), (id) => ({
+              ...event,
+              id,
+              payload: { ...event.payload, status: "resolved" as const, resolvedAt: now },
+            })),
+        );
+        yield* eventSink.write({ events: answered });
+        assert.notStrictEqual(yield* open, original);
+        assert.deepInclude(yield* Ref.get(state), { openCount: 2, closeCount: 1 });
+      }).pipe(Effect.provide(layerTest({ state, idleTimeoutMs: 60_000, registeredAdapter })));
+    }),
+  );
+
+  it.effect("leaves the session to another thread that is starting on it", () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const registeredAdapter = yield* Ref.make<RegisteredAdapter>({ settings: "old" });
+      yield* Effect.gen(function* () {
+        const { manager, open, threadId, providerSessionId } = yield* setup;
+        const original = yield* Effect.scoped(
+          Effect.gen(function* () {
+            const starting = yield* manager.open({
+              threadId,
+              providerSessionId,
+              modelSelection,
+              runtimePolicy,
+            });
+            yield* Ref.set(registeredAdapter, { settings: "new" });
+            assert.strictEqual(yield* open, starting);
+            return starting;
+          }),
+        );
+        assert.notStrictEqual(yield* open, original);
+      }).pipe(Effect.provide(layerTest({ state, idleTimeoutMs: 60_000, registeredAdapter })));
     }),
   );
 });
