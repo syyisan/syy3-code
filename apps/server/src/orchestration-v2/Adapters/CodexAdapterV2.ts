@@ -7064,13 +7064,15 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                     updated.delete(context.nativeTurnId);
                     return updated;
                   });
-                  yield* terminalizeRunningDynamicTools(
-                    context,
-                    context.nativeTurnId,
-                    "interrupted",
-                    completedAt,
-                    true,
-                  );
+                  if (threadsUnloadedByStop.has(payload.threadId)) {
+                    yield* terminalizeRunningDynamicTools(
+                      context,
+                      context.nativeTurnId,
+                      "interrupted",
+                      completedAt,
+                      true,
+                    );
+                  }
                   yield* releaseSettledTurnIfIdle(context.nativeTurnId);
                 }
               }).pipe(Effect.orDie, turnTerminalizationPermit.withPermits(1)),
