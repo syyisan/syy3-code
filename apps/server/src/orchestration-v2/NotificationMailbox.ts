@@ -37,6 +37,14 @@ export function isUnreadSteer(item: OrchestrationV2TurnItem) {
   );
 }
 
+/**
+ * Whether a message was meant for the turn it was sent into, so a rewind of that turn discards it.
+ * Reports of finished work are not: they stay true after the rewind.
+ */
+export const isSentToTurn = (
+  message: Pick<OrchestrationV2ConversationMessage, "delegatedCompletion" | "notification">,
+) => message.delegatedCompletion === undefined && message.notification === undefined;
+
 /** Closes a steer nobody will resend and tells the person who sent it. */
 export function unconfirmedSteerItems(input: {
   readonly item: OrchestrationV2TurnItem;
