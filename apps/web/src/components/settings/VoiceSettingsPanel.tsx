@@ -1092,7 +1092,7 @@ function SpeechModelSummaryRow({
       ? gt("Verifying download…")
       : model.state === "downloading"
         ? gt("{percent}% downloaded", {
-            percent: Math.round((model.downloaded / model.size) * 100),
+            percent: speechModelDownloadPercent(model.downloaded, model.size),
           })
         : model.state === "downloadable"
           ? gt("Not downloaded")

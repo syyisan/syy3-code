@@ -703,9 +703,12 @@ it("caps progress while downloading, recovers from a failed poll, and reports a 
         </SettingsScopeProvider>
       );
       await using screen = await render(panel("first"));
+      await expect.element(screen.getByText("99% downloaded")).toBeVisible();
+      await userEvent.click(screen.getByRole("button", { name: "Advanced", exact: true }));
       const progress = screen.getByRole("progressbar", { name: "Tiny download progress" });
       await expect.element(progress).toHaveAttribute("aria-valuenow", "99");
       expect(progress.element().querySelector("div")?.style.width).toBe("99%");
+      await userEvent.click(screen.getByRole("button", { name: "Advanced", exact: true }));
       installed.resolve(Response.json({ models: [{ ...model, state: "installed" }] }));
       await expect.element(screen.getByRole("button", { name: "Use model" })).toBeVisible();
       expect(readModels.mock.calls.map(([withBenchmarks]) => withBenchmarks)).toEqual([
