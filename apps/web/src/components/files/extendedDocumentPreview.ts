@@ -6,7 +6,14 @@ import {
   notebookPlainText,
   notebookStreamText,
 } from "@t3tools/shared/notebookOutput";
-import { rtfStyleFlag, rtfSymbolField, type RtfCharacterStyle } from "@t3tools/shared/rtf";
+import {
+  rtfCodePageDecoder,
+  rtfFontDecoder,
+  rtfStyleFlag,
+  rtfSymbolField,
+  type RtfCharacterStyle,
+  type RtfDecoder,
+} from "@t3tools/shared/rtf";
 import { rtfDropDownChoices } from "@t3tools/shared/rtfFormField";
 
 import {
@@ -613,21 +620,6 @@ const RTF_CHARACTERS = new Map([
   ["rtlmark", "\u200f"],
 ]);
 
-const rtfCodePageLabel = (codePage: number) =>
-  (
-    {
-      0: "windows-1252",
-      866: "ibm866",
-      65001: "utf-8",
-      932: "shift_jis",
-      936: "gbk",
-      949: "euc-kr",
-      950: "big5",
-      874: "windows-874",
-      10000: "macintosh",
-    } as Record<number, string>
-  )[codePage] ?? `windows-${codePage}`;
-
 // LibreOffice saves ruby text as EQ \\o\\ad(\\s\\up 9(reading),base) with an empty result.
 // Only formatting, escapes and plain \u characters may be in it: breaks, notes and nested fields
 // would change the text around the field. No two alternatives may match the same text, or a field
@@ -665,15 +657,15 @@ export function openRtf(bytes: ArrayBuffer): OfficeWorkerResult {
     font: 0,
     fontTable: false,
     fontFile: false,
-    decoder: new TextDecoder("windows-1252"),
+    decoder: new TextDecoder("windows-1252") as RtfDecoder,
     // Where the html of an open EQ field's code starts.
     equationStart: undefined as number | undefined,
   };
   // A font's \cpg, else its \fcharset, encodes the bytes written in that font. A \cpg inside
   // \fontfile encodes the font's file name instead.
   const characterStyles = new Map<number, RtfCharacterStyle>();
-  const fontCharsets = new Map<number, TextDecoder>();
-  const fontCodePages = new Map<number, TextDecoder>();
+  const fontCharsets = new Map<number, RtfDecoder>();
+  const fontCodePages = new Map<number, RtfDecoder>();
   let defaultFont = 0;
   const stack: (typeof state)[] = [];
   let html = "";
@@ -810,35 +802,14 @@ export function openRtf(bytes: ArrayBuffer): OfficeWorkerResult {
           fontCodePages.delete(arg);
         }
       } else if (word === "fcharset" && state.fontTable) {
-        const label = (
-          {
-            0: "windows-1252",
-            1: state.decoder.encoding,
-            77: "macintosh",
-            128: "shift_jis",
-            129: "euc-kr",
-            134: "gbk",
-            136: "big5",
-            161: "windows-1253",
-            162: "windows-1254",
-            163: "windows-1258",
-            177: "windows-1255",
-            178: "windows-1256",
-            186: "windows-1257",
-            204: "windows-1251",
-            222: "windows-874",
-            238: "windows-1250",
-            255: "ibm866",
-          } as Record<number, string>
-        )[arg];
-        if (label) fontCharsets.set(state.font, new TextDecoder(label));
+        const fontDecoder = rtfFontDecoder(arg);
+        if (fontDecoder) fontCharsets.set(state.font, fontDecoder);
+        else if (arg === 1) fontCharsets.delete(state.font);
       } else if (word === "fontfile") state.fontFile = true;
       else if (word === "cpg" && state.fontTable && !state.fontFile) {
-        try {
-          fontCodePages.set(state.font, new TextDecoder(rtfCodePageLabel(arg)));
-        } catch {
-          // An unknown font code page leaves the font on its \fcharset.
-        }
+        // An unknown font code page leaves the font on its \fcharset.
+        const fontDecoder = rtfCodePageDecoder(arg);
+        if (fontDecoder) fontCodePages.set(state.font, fontDecoder);
       } else if (word === "fldinst") {
         state.skip = true;
         const field = stack.at(-1);
@@ -889,12 +860,12 @@ export function openRtf(bytes: ArrayBuffer): OfficeWorkerResult {
         }
       } else if (word === "sbasedon" && state.definedStyle) state.definedStyle.basedOn = arg;
       else if (word === "mac") state.decoder = new TextDecoder("macintosh");
+      else if (word === "pc") state.decoder = rtfCodePageDecoder(437)!;
+      else if (word === "pca") state.decoder = rtfCodePageDecoder(850)!;
       else if (word === "ansicpg") {
-        try {
-          state.decoder = new TextDecoder(rtfCodePageLabel(arg));
-        } catch {
-          throw new PreviewError({ code: "rtf-code-page" });
-        }
+        const documentDecoder = rtfCodePageDecoder(arg);
+        if (!documentDecoder) throw new PreviewError({ code: "rtf-code-page" });
+        state.decoder = documentDecoder;
       } else if (word === "b") state.bold = arg !== 0;
       else if (word === "i") state.italic = arg !== 0;
       else if (word === "ul") state.underline = arg !== 0;
