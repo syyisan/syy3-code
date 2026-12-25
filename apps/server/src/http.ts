@@ -595,7 +595,7 @@ const CREDENTIAL_PATH_PATTERN =
  * compressed size would then help guess the secret (BREACH), so these go out as they are. A path
  * that does not parse counts as one.
  */
-export const answersWithCredentials = (request: HttpServerRequest.HttpServerRequest): boolean => {
+const answersWithCredentials = (request: HttpServerRequest.HttpServerRequest): boolean => {
   const url = requestUrl(request);
   if (Option.isNone(url)) return true;
   try {
