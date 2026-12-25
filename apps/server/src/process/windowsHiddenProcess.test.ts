@@ -7,7 +7,11 @@ import { expect, it, vi } from "@effect/vitest";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { windowsSystem32Path } from "@t3tools/shared/windowsSystem";
 
-import { quoteWindowsArgument, windowsEnvironmentBlock } from "./windowsHiddenProcess.ts";
+import {
+  quoteWindowsArgument,
+  startWindowsHiddenProcess,
+  windowsEnvironmentBlock,
+} from "./windowsHiddenProcess.ts";
 
 it.each([
   ["install", "install"],
@@ -24,6 +28,26 @@ it.each([
 it("writes a sorted environment without unset names or case duplicates", () => {
   const block = windowsEnvironmentBlock({ b: "2", PATH: "x", Path: "y", A: "é", GONE: undefined });
   expect(block.toString("utf16le")).toBe("A=é\0b=2\0PATH=x\0\0");
+});
+
+it("keeps the program it started when cleaning up after it fails", () => {
+  let created = 0;
+  const load = (({ funcName, paramsValue }: { funcName: string; paramsValue: Array<unknown> }) => {
+    if (/^(?:TerminateProcess|CloseHandle|LocalFree)$/.test(funcName)) throw new Error(funcName);
+    if (funcName === "CreateProcessW") {
+      const started = paramsValue.at(-1) as Buffer;
+      started.writeBigInt64LE(100n, 0);
+      started.writeUInt32LE((created += 1), 16);
+    }
+    if (funcName === "GetExitCodeProcess") (paramsValue[1] as Buffer).writeUInt32LE(5);
+    if (funcName === "WaitForSingleObject") return 0;
+    return /^(?:CreateFileW|LocalAlloc)$/.test(funcName) ? 8n : 1;
+  }) as unknown as typeof import("ffi-rs").load;
+  const program = startWindowsHiddenProcess(
+    { file: "C:\\tool.exe", commandLine: "", env: {}, stdout: "out", stderr: "err" },
+    () => ({ DataType: {} as typeof import("ffi-rs").DataType, load, open: () => {} }),
+  );
+  expect([created, program.pid, program.poll(), program.poll()]).toEqual([2, 2, 5, 5]);
 });
 
 it.skipIf(HostProcess.Platform.defaultValue() !== "win32").each([

@@ -63,9 +63,14 @@ export const windowsEnvironmentBlock = (env: NodeJS.ProcessEnv) => {
  * outlives this process; Node offers only one or the other. Its parent is a suspended copy that ends
  * without having run, because `taskkill /T`, which stops the app's server, follows parent PIDs.
  */
-export function startWindowsHiddenProcess(command: WindowsHiddenCommand): WindowsHiddenProcess {
+export function startWindowsHiddenProcess(
+  command: WindowsHiddenCommand,
+  /** @internal */
+  ffi: () => Pick<typeof import("ffi-rs"), "DataType" | "load" | "open"> = () =>
+    requireForFfi("ffi-rs") as typeof import("ffi-rs"),
+): WindowsHiddenProcess {
   if (!NodePath.win32.isAbsolute(command.file)) throw new Error("Expected an absolute path.");
-  const { DataType, load, open } = requireForFfi("ffi-rs") as typeof import("ffi-rs");
+  const { DataType, load, open } = ffi();
   open({ library: KERNEL32, path: "kernel32.dll" });
   const call = (
     funcName: string,
@@ -85,6 +90,13 @@ export function startWindowsHiddenProcess(command: WindowsHiddenCommand): Window
       ),
       paramsValue: [...params],
     }) as bigint | number;
+
+  // Once the program runs, an error here would make the caller start it a second time.
+  const release = (funcName: string, params: ReadonlyArray<bigint | number>) => {
+    try {
+      call(funcName, params);
+    } catch {}
+  };
 
   // SECURITY_ATTRIBUTES whose bInheritHandle is set.
   const inheritable = Buffer.alloc(24);
@@ -160,7 +172,7 @@ export function startWindowsHiddenProcess(command: WindowsHiddenCommand): Window
         started,
       ]);
       if (ok === 0) throw new Error(`Could not start ${command.file}.`);
-      call("CloseHandle", [started.readBigInt64LE(8)]);
+      release("CloseHandle", [started.readBigInt64LE(8)]);
       return { process: started.readBigInt64LE(0), pid: started.readUInt32LE(16) };
     };
     // It inherits the standard handles under the same values, and the program takes them from it.
@@ -172,7 +184,7 @@ export function startWindowsHiddenProcess(command: WindowsHiddenCommand): Window
       startup.writeBigInt64LE(parentAttribute(parent.process), 104);
       program = create(EXTENDED_STARTUPINFO_PRESENT);
     } finally {
-      call("TerminateProcess", [parent.process, 1]);
+      release("TerminateProcess", [parent.process, 1]);
     }
     const { pid, process } = program;
     let exitCode: number | undefined;
@@ -183,12 +195,12 @@ export function startWindowsHiddenProcess(command: WindowsHiddenCommand): Window
         if (call("WaitForSingleObject", [process, 0]) === WAIT_TIMEOUT) return undefined;
         const code = Buffer.alloc(4);
         call("GetExitCodeProcess", [process, code]);
-        call("CloseHandle", [process]);
+        release("CloseHandle", [process]);
         return (exitCode = code.readUInt32LE(0));
       },
     };
   } finally {
-    for (const handle of handles) call("CloseHandle", [handle]);
-    if (attributes !== 0n) call("LocalFree", [attributes]);
+    for (const handle of handles) release("CloseHandle", [handle]);
+    if (attributes !== 0n) release("LocalFree", [attributes]);
   }
 }
