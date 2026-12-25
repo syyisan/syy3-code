@@ -404,12 +404,14 @@ it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
         yield* fs.makeDirectory(path.dirname(link), { recursive: true });
         yield* fs.symlink(`/${share}`, link);
         assert.isTrue(Option.isNone(yield* onWindows(findRemoved(thread))), name);
-        const replaced = name === worktreePath || name === project;
+        const replaced = !name.endsWith("node_modules");
         if (replaced) {
           // Turn start and terminals run in the folder once this succeeds.
           const refused = yield* onWindows(restore(thread)).pipe(Effect.flip);
           assert.include(refused.message, "may lead onto another network share", name);
-          assert.isFalse(yield* onWindows(isManaged(worktreePath)), name);
+          if (!name.endsWith(".git")) {
+            assert.isFalse(yield* onWindows(isManaged(worktreePath)), name);
+          }
         } else {
           assert.isUndefined(yield* onWindows(restore(thread)), name);
         }
@@ -537,6 +539,15 @@ it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
         const restore = yield* WorktreeRestore.makeRestoreMissingWorktree(() => Effect.void);
         assert.isUndefined(yield* restore({ ...thread, projectId }));
         assert.include((yield* restore(thread).pipe(Effect.flip)).message, "another network share");
+        // So is a `.git` link there, or any in a checkout kept outside the worktrees directory.
+        yield* fs.remove(worktreePath);
+        const outside = path.join(baseDir, "outside");
+        for (const checkout of [worktreePath, outside]) {
+          yield* fs.makeDirectory(checkout);
+          yield* fs.symlink(`/${share}`, path.join(checkout, ".git"));
+        }
+        assert.isUndefined(yield* restore({ ...thread, projectId }));
+        assert.isUndefined(yield* restore({ ...thread, worktreePath: outside }));
       }).pipe(
         Effect.provideService(Path.Path, withShareNames(path)),
         Effect.provideService(HostProcess.Platform, "win32"),
@@ -563,6 +574,55 @@ it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
         yield* restore.restore(thread);
       }).pipe(Effect.provideService(HostProcess.Platform, "win32"));
       assert.isTrue(yield* fs.exists(path.join(worktreePath, ".git")));
+    }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+  "judges the folder a terminal opens in, not only the thread's worktree",
+  () =>
+    Effect.gen(function* () {
+      const { fs, path, baseDir, workspaceRoot, worktreePath, thread } = yield* fixture;
+      const share = path.join(baseDir, "share");
+      const app = path.join(worktreePath, "app");
+      const api = path.join(worktreePath, "api");
+      const sub = path.join(app, "sub");
+      const outside = path.join(baseDir, "outside");
+      yield* fs.makeDirectory(share);
+      yield* fs.makeDirectory(app, { recursive: true });
+      for (const link of [api, sub, outside]) yield* fs.symlink(`/${share}`, link);
+      const store = yield* TaskFolderStore.TaskFolderStore;
+      const refusals = Effect.fnUntraced(function* (projectRoot: string, repositoryPath: string) {
+        yield* store.put({
+          root: worktreePath,
+          projectId: thread.projectId,
+          projectRoot,
+          anchor: baseDir,
+          projectPath: app,
+          projectIsWorktree: true,
+          repositories: [{ repositoryPath, worktreePath: api, name: "api" }],
+        });
+        const restore = yield* WorktreeRestore.ThreadWorktreeRestore;
+        const refused: Array<string> = [];
+        for (const folder of [app, api, sub, outside]) {
+          const refusal = yield* restore.refusal({ ...thread, worktreePath: app }, folder);
+          if (refusal !== undefined) refused.push(folder);
+        }
+        return refused;
+      });
+      yield* Effect.gen(function* () {
+        // A repository inside the project allows no share of its own.
+        const named = `/${workspaceRoot}`;
+        assert.deepEqual(yield* refusals(named, `${named}/api`), [api, sub]);
+        // A repository added from a share keeps its worktree usable there.
+        assert.deepEqual(yield* refusals(workspaceRoot, `/${baseDir}/added`), [sub]);
+      }).pipe(
+        Effect.provide(
+          Layer.fresh(WorktreeRestore.layerThreadWorktreeRestore).pipe(
+            Layer.provide(Layer.succeed(Path.Path, withShareNames(path))),
+          ),
+        ),
+        Effect.provideService(HostProcess.Platform, "win32"),
+      );
     }).pipe(Effect.provide(layerTest)),
 );
 

@@ -8,7 +8,6 @@ import {
   NT_PATH_PATTERN,
   resolveShown,
   type ShareWalk,
-  type TrustedFolder,
   walkFromFolder,
   walkToForeignShare,
 } from "@t3tools/shared/foreignShareLinks";
@@ -134,11 +133,13 @@ export const workspacePathLeadsToForeignShare = Effect.fnUntraced(function* (inp
 const resolveTrustedFolder = Effect.fnUntraced(function* (folder: string) {
   const path = yield* Path.Path;
   const written = resolveShown(path, folder);
-  const real = yield* canonicalPath(written).pipe(
-    Effect.map((resolved) => resolveShown(path, resolved)),
-    Effect.orElseSucceed(() => null),
-  );
-  return { written, real } satisfies TrustedFolder;
+  const resolved = yield* Effect.result(canonicalPath(written));
+  if (resolved._tag === "Success") {
+    return { written, real: resolveShown(path, resolved.success), unreadable: undefined };
+  }
+  const cause = resolved.failure;
+  // A folder that is gone holds no files; any other failure says nothing about them.
+  return { written, real: null, unreadable: cause.reason._tag === "NotFound" ? undefined : cause };
 });
 
 export type ProjectShareCheck = (file: string) => Effect.Effect<boolean>;
@@ -171,7 +172,13 @@ export const makeProjectLinkCheck = Effect.fnUntraced(function* (
     });
   return (file: string): Effect.Effect<boolean, UnreadableLinkError> => {
     const walk = walkFromFolder(path, folder, file, options?.namedShares ?? "trust");
-    return (walk === true ? Effect.succeed(true) : readsOntoForeignShare(walk)).pipe(
+    const leads =
+      walk !== true
+        ? readsOntoForeignShare(walk)
+        : folder.unreadable === undefined
+          ? Effect.succeed(true)
+          : Effect.fail(new UnreadableLinkError({ cause: folder.unreadable }));
+    return leads.pipe(
       Effect.provideService(Path.Path, path),
       Effect.tap((leads) => (leads ? warn(file) : Effect.void)),
       Effect.tapError(() => warn(file)),
