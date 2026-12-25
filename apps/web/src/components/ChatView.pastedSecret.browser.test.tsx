@@ -368,3 +368,55 @@ it("waits for an input method to finish composing before it inserts a saved key"
   expect(editor.element().textContent).toContain("日本");
   expect(textWhenEnded).not.toContain("GITHUB_TOKEN");
 });
+
+it("saves a key added in another thread while the first thread's key is still being saved", async () => {
+  const first = threadWithHistory("switch-from", 1);
+  const second = threadWithHistory("switch-to", 1);
+  using _environment = installFakeEnvironment([first, second], {
+    acceptCommands: true,
+    pastedSecretFiles: true,
+  });
+  const firstSaved = Promise.withResolvers<{ file: string }>();
+  const stored: Array<{ readonly threadId: string }> = [];
+  using _store = answerRpc(
+    WS_METHODS.secretsStorePasted,
+    (input: { readonly threadId: string }) => {
+      stored.push(input);
+      return input.threadId === first.id
+        ? Effect.promise(() => firstSaved.promise)
+        : Effect.succeed({ file: FILE });
+    },
+  );
+  onboarded();
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${first.id}`] }),
+  );
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, { router: false });
+  const editor = page.getByTestId("composer-editor");
+  await userEvent.click(editor);
+  paste(editor.element(), KEY);
+  await userEvent.click(page.getByRole("button", { name: "Secure key" }));
+  await expect.poll(() => stored).toEqual([{ threadId: first.id, value: KEY }]);
+
+  await router.navigate({
+    to: "/$environmentId/$threadId",
+    params: { environmentId: ENVIRONMENT_ID, threadId: second.id },
+  });
+  const dialog = await openAddSecret();
+  await userEvent.fill(dialog.value, "another made-up value");
+  await userEvent.fill(dialog.name, "SECOND_KEY");
+  await userEvent.keyboard("{Enter}");
+
+  await expect.poll(() => dialog.editor.element().textContent).toContain("SECOND_KEY");
+  firstSaved.resolve({ file: FILE });
+  await router.navigate({
+    to: "/$environmentId/$threadId",
+    params: { environmentId: ENVIRONMENT_ID, threadId: first.id },
+  });
+  await expect.element(page.getByRole("button", { name: "Secure key" })).toBeEnabled();
+  expect(stored).toEqual([
+    { threadId: first.id, value: KEY },
+    { threadId: second.id, value: "another made-up value" },
+  ]);
+});

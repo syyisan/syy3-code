@@ -681,6 +681,7 @@ const LazyComposerAddProviderDialog = lazy(() =>
 
 const NO_PROVIDER_SKILLS: ServerProvider["skills"] = [];
 const NO_PROVIDER_SLASH_COMMANDS: ServerProvider["slashCommands"] = [];
+const NO_SAVING_KEY_DRAFTS: ReadonlySet<string> = new Set();
 
 // Component-local cursor clamp cache: avoids re-tokenizing unchanged prompts on caret moves
 // and reuses already-bounded selections emitted by the Tiptap editor on edits.
@@ -1150,8 +1151,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     reportFailure: false,
     reportDefect: false,
   });
-  const [savingKeys, setSavingKeys] = useState(false);
-  const savingRef = useRef(false);
+  // Drafts save on their own: one composer shows several drafts in turn, and a save outlives a switch.
+  const [savingKeyDrafts, setSavingKeyDrafts] = useState<ReadonlySet<string>>(NO_SAVING_KEY_DRAFTS);
+  const savingKeys = savingKeyDrafts.has(attachmentTargetKey);
   const attachmentBlockReason =
     (keys.length
       ? duplicateNames
@@ -4135,28 +4137,36 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       toastManager.add({ type: "error", title: gt("Could not secure all keys. Try again.") });
     }
   };
-  // A key added while another save runs is saved right after it instead of being left pending.
-  const queuedSave = useRef<{ readonly insertAt?: Parameters<typeof saveKeys>[1] } | null>(null);
+  /** Drafts with a save running. A key added meanwhile is saved right after it, at `insertAt`. */
+  type KeySave = { queued: { readonly insertAt?: Parameters<typeof saveKeys>[1] } | null };
+  const runningKeySaves = useRef(new Map<string, KeySave>());
   const secureKeys = function secure(
     pending: typeof keys = keys,
     insertAt?: Parameters<typeof saveKeys>[1],
   ) {
     if (!canStorePastedSecrets || duplicateNames) return;
-    if (savingRef.current) {
-      queuedSave.current = insertAt === undefined ? {} : { insertAt };
+    const draftKey = attachmentTargetKey;
+    const running = runningKeySaves.current.get(draftKey);
+    if (running) {
+      running.queued = insertAt === undefined ? {} : { insertAt };
       return;
     }
-    savingRef.current = true;
-    setSavingKeys(true);
-    const draftKey = attachmentTargetKey;
+    const save: KeySave = { queued: null };
+    runningKeySaves.current.set(draftKey, save);
+    setSavingKeyDrafts((current) => new Set(current).add(draftKey));
     pendingDraftWork.begin(draftKey);
     void saveKeys(pending, insertAt).finally(() => {
       pendingDraftWork.end(draftKey);
-      savingRef.current = false;
-      setSavingKeys(false);
-      const queued = queuedSave.current;
-      queuedSave.current = null;
-      if (queued !== null) secure(getPendingKeys(draftKey), queued.insertAt);
+      runningKeySaves.current.delete(draftKey);
+      setSavingKeyDrafts((current) => new Set([...current].filter((key) => key !== draftKey)));
+      // Off screen the references could not be inserted, so the keys wait for the draft to return.
+      if (
+        save.queued !== null &&
+        composerMountedRef.current &&
+        attachmentTargetKeyRef.current === draftKey
+      ) {
+        secure(getPendingKeys(draftKey), save.queued.insertAt);
+      }
     });
   };
   const secureKeysStable = useStableCallback(secureKeys);
