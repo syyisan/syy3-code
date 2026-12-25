@@ -8714,6 +8714,8 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
       { origin: "https://github.com/acme/old-app.git", name: "its old name" },
       { origin: "git@github-work:acme/app.git", name: "an SSH alias" },
       { origin: "git@github-work:acme/old-app.git", name: "an SSH alias and its old name" },
+      { origin: "git@github.com-work:acme/app.git", name: "a dotted SSH alias" },
+      { origin: "ssh://git@ssh.github.com:443/acme/app.git", name: "GitHub's SSH endpoint" },
     ])("opens our own pull request as before when origin has $name", ({ origin }) =>
       Effect.gen(function* () {
         const app = { url: `${OURS}.git`, sshUrl: "git@github.com:acme/app.git" };

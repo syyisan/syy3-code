@@ -513,6 +513,16 @@ function isPullRequestWorktreeLocalBranchName(branch: string): boolean {
 const isBranchNamedForPullRequest = (branch: string, number: number) =>
   branch.startsWith(`t3code/pr-${number}/`) || branch.startsWith(`t3code-pr-${number}-`);
 
+/**
+ * True for an SSH host that can stand for `host`: an SSH config alias (`github-work`,
+ * `github.com-work`) or the host's own SSH endpoint (`ssh.github.com`).
+ */
+const isSshAliasOf = (sshHost: string, host: string) =>
+  !sshHost.includes(".") ||
+  sshHost.endsWith(`.${host}`) ||
+  // An additional dot is a real DNS host, never an alias.
+  (sshHost.startsWith(`${host}-`) && !sshHost.slice(host.length).includes("."));
+
 const isCommitSha = (value: string) => /^[0-9a-f]{7,64}$/i.test(value);
 
 function resolvePullRequestWorktreeLocalBranchName(
@@ -1480,13 +1490,30 @@ export const make = Effect.gen(function* () {
     }
 
     const provider = yield* changeRequestProvider(cwd, pullRequest.url);
-    const keyed = (keys: ReadonlyArray<string>) => remotes.find(({ key }) => keys.includes(key));
+    const linkHost = URL.parse(pullRequest.url)?.hostname ?? link.host;
+    const remoteNames = remotes.map((remote) => ({
+      ...remote,
+      isAlias: isSshRemoteUrl(remote.url) && isSshAliasOf(remote.host, linkHost),
+      repository: parseRepositoryNameWithOwnerFromRemoteUrl(remote.url, provider),
+    }));
+    const keyed = (keys: ReadonlyArray<string>) =>
+      remoteNames.find(({ key }) => keys.includes(key));
+    const named = (repository: string) =>
+      keyed([canonicalRemoteKey(`https://${link.host}/${repository}`)]) ??
+      remoteNames.find(
+        (remote) => remote.isAlias && remote.repository?.toLowerCase() === repository.toLowerCase(),
+      );
+    // A checkout of a fork that opened a pull request in its parent holds the head already.
+    const headRepository = resolveHeadRepositoryNameWithOwner(pullRequest);
+    const headRemote = headRepository === null ? undefined : named(headRepository);
     const repositoryKey = sourceControlDefinitions.canonicalRepositoryKey(pullRequestKey);
     // The exact key first: TanStack Source's private companion shares its repository's canonical key.
     let remote =
-      remotes.find(
+      remoteNames.find(
         ({ url }) => sourceControlDefinitions.repositoryKeyFromRemote(url) === pullRequestKey,
-      ) ?? keyed([repositoryKey]);
+      ) ??
+      keyed([repositoryKey]) ??
+      named(link.repository);
     if (remote === undefined) {
       const current = [
         repositoryKey,
@@ -1494,26 +1521,15 @@ export const make = Effect.gen(function* () {
       ];
       const hosts = new Set(current.map((key) => key.split("/", 1)[0]));
       remote = keyed(current);
-      for (const candidate of remotes) {
+      for (const candidate of remoteNames) {
         if (remote !== undefined) break;
-        const onSameHost =
-          hosts.has(candidate.host) ||
-          // An SSH config alias such as `git@github-work:owner/repo.git`.
-          (isSshRemoteUrl(candidate.url) && !candidate.host.includes("."));
-        if (!onSameHost) continue;
-        const name = parseRepositoryNameWithOwnerFromRemoteUrl(candidate.url, provider);
-        if (name === null) continue;
-        const renamed = yield* hostRepositoryKeys(cwd, pullRequest.url, name);
+        if (!hosts.has(candidate.host) && !candidate.isAlias) continue;
+        if (candidate.repository === null) continue;
+        const renamed = yield* hostRepositoryKeys(cwd, pullRequest.url, candidate.repository);
         if (renamed.some((key) => current.includes(key))) remote = candidate;
       }
     }
 
-    // A checkout of a fork that opened a pull request in its parent holds the head already.
-    const headRepository = resolveHeadRepositoryNameWithOwner(pullRequest);
-    const headRemote =
-      headRepository === null
-        ? undefined
-        : keyed([canonicalRemoteKey(`https://${link.host}/${headRepository}`)]);
     const isFromOtherRepository =
       remote?.name !== primaryRemote &&
       headRemote?.name !== primaryRemote &&
