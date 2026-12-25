@@ -5908,12 +5908,13 @@ describe("PiAdapterV2", () => {
       },
     });
     const started = yield* takeEvent((event) => event.type === "background_work.updated");
-    assert.isTrue(started.type === "background_work.updated" && started.pending);
+    if (started.type !== "background_work.updated") return yield* Effect.die("Missing async run");
+    assert.isTrue(started.pending);
     yield* fake.emit({ type: "agent_end", messages: [], willRetry: false });
     yield* fake.emit({ type: "agent_settled" });
     yield* takeEvent((event) => event.type === "turn.terminal");
     yield* emitSnapshot("complete");
-    return { runtime, takeEvent };
+    return { runtime, takeEvent, providerThread, providerTurnId: started.providerTurnId };
   });
 
   it.effect("keeps an idle session's settled async run pending until Pi's completion wake", () =>
@@ -5964,6 +5965,37 @@ describe("PiAdapterV2", () => {
       const released = yield* takeEvent((event) => event.type === "background_work.updated");
       assert.isTrue(released.type === "background_work.updated" && !released.pending);
       assert.isFalse(yield* runtime.hasPendingBackgroundWork!);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("ends Pi when Stop arrives before the wake of a settled async run", () =>
+    Effect.gen(function* () {
+      const fake = yield* makeFakePi;
+      const { runtime, takeEvent, providerThread, providerTurnId } =
+        yield* settleAsyncRunAfterTurn(fake);
+      yield* fake.emit({
+        type: "extension_ui_request",
+        id: "status-barrier",
+        method: "setStatus",
+        statusKey: "barrier",
+        statusText: "done",
+      });
+      yield* takeEvent(
+        (event) =>
+          event.type === "provider_session.updated" &&
+          (event.providerSession.extensionStatuses ?? []).some(
+            (status) => status.key === "barrier",
+          ),
+      );
+      yield* runtime.interruptTurn({
+        providerThread,
+        providerTurnId,
+        requestRuntimeRestart: true,
+      });
+      yield* takeEvent(
+        (event) =>
+          event.type === "provider_session.updated" && event.providerSession.status === "stopped",
+      );
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 

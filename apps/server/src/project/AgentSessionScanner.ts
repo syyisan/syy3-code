@@ -1172,12 +1172,16 @@ export const make = Effect.gen(function* () {
         normalizeForWorktreeMatch(ancestor, foldWorktreeCase),
       ),
     );
+  const isWithin = (candidatePath: string, directory: string) =>
+    normalizeForWorktreeMatch(candidatePath, foldWorktreeCase).startsWith(
+      normalizeForWorktreeMatch(directory, foldWorktreeCase),
+    );
   const isT3OwnedPath = (candidatePath: string, t3Dirs = configuredT3Dirs) =>
-    [t3Dirs.baseDir, t3Dirs.upstreamHomeDir].some((directory) =>
-      normalizeForWorktreeMatch(candidatePath, foldWorktreeCase).startsWith(
-        normalizeForWorktreeMatch(directory, foldWorktreeCase),
-      ),
-    ) || isT3ManagedWorktree(candidatePath, t3Dirs.worktreesDir, foldWorktreeCase);
+    isWithin(candidatePath, t3Dirs.baseDir) ||
+    // Projects created by name in T3 Code are the user's own, and keep this path once moved here.
+    (isWithin(candidatePath, t3Dirs.upstreamHomeDir) &&
+      !isWithin(candidatePath, path.join(t3Dirs.upstreamHomeDir, "projects"))) ||
+    isT3ManagedWorktree(candidatePath, t3Dirs.worktreesDir, foldWorktreeCase);
   // Scratch roots are never discovered, but one the user added as a project imports like any other.
   const isExcludedProjectPath = (
     candidatePath: string,

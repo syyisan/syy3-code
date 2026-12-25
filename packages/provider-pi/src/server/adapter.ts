@@ -4735,7 +4735,13 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
                 Effect.gen(function* () {
                   if (pendingWake !== null) {
                     yield* stopPendingWake(pendingWake);
-                  } else if (!closed && (piAsyncRuns.size > 0 || hasOutlivedOpenTools())) {
+                  } else if (
+                    !closed &&
+                    (piAsyncRuns.size > 0 ||
+                      // A finished async run whose result Pi has yet to wake on.
+                      asyncCompletionWakeHolds.size > 0 ||
+                      hasOutlivedOpenTools())
+                  ) {
                     // Pi cannot cancel an outlived tool or async run, and cancelling each OMP job
                     // instead would wake the idle agent with its result.
                     stopRequested = true;

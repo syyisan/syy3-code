@@ -1212,6 +1212,7 @@ it.layer(NodeServices.layer)("AgentSessionScanner", (it) => {
           const projects = [
             path.join(homeDir, "code", "my-project"),
             path.join(homeDir, ".t3-tools", "my-tool"),
+            path.join(realUpstreamHome, "projects", "my-site"),
           ];
           const cwds = [path.join(realUpstreamHome, "scratch", "new-chat"), ...projects];
           for (const [index, cwd] of cwds.entries()) {
