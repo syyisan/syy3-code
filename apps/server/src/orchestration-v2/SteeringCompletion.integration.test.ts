@@ -64,6 +64,7 @@ import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import { userFacingDispatchErrorMessage } from "./UserFacingErrors.ts";
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
@@ -4271,7 +4272,14 @@ it.effect("keeps a scheduled steer queued behind a request that lands after the 
 
       // Once the request is answered, the waiting copy joins the turn without stopping it.
       yield* setRequest("resolved");
+      const sql = yield* SqlClient.SqlClient;
+      // A finished turn that cannot be decoded does not stop the steer, because it is never read.
+      yield* sql`INSERT INTO orchestration_v2_projection_provider_turns
+        (provider_turn_id, provider_thread_id, thread_id, node_id, ordinal, status, payload_json)
+        VALUES ('provider-turn:old', 'provider-thread:old', ${threadId}, 'node:old', 0, 'completed', '{}')`;
       assert.isTrue(yield* steerQueued("after-request", queued.id));
+      yield* sql`DELETE FROM orchestration_v2_projection_provider_turns
+        WHERE provider_turn_id = 'provider-turn:old'`;
       yield* worker.drain();
       const prompts = () => steered.map((text) => text.split("\n").at(-1));
       assert.deepEqual(prompts(), ["check on the subagents"]);
@@ -4290,6 +4298,7 @@ it.effect("keeps a scheduled steer queued behind a request that lands after the 
           Layer.provide(
             CommandReceiptStore.layer.pipe(Layer.provide(SqlitePersistence.layerMemory)),
           ),
+          Layer.provideMerge(SqlitePersistence.layerMemory),
         ),
       ),
     );
