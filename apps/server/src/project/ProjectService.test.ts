@@ -1449,6 +1449,10 @@ it.effect("only starts one background folder scan per root while discovery is bl
       created_at: "2026-10-01T00:00:00.000Z",
       updated_at: "2026-10-01T00:00:00.000Z",
     }));
+    for (const { workspace_root } of rows) {
+      yield* fs.makeDirectory(workspace_root);
+      yield* fs.writeFileString(path.join(workspace_root, "t3.json"), "{}");
+    }
     yield* sql`INSERT INTO projection_projects ${sql.insert(rows)}`;
     const entered = yield* Deferred.make<void>();
     const release = yield* Deferred.make<void>();
@@ -1479,6 +1483,8 @@ it.effect("only starts one background folder scan per root while discovery is bl
     yield* TestClock.adjust("31 seconds");
     yield* service.getById(blocked);
     yield* service.getById(healthy);
+    // Lets the forked syncs decide while the first scan still holds its folder.
+    yield* TestClock.adjust("1 second");
     // Scans run one at a time in order, so a repeated one would come before the healthy one.
     yield* Deferred.succeed(release, undefined);
     yield* Deferred.await(healthyScan);
