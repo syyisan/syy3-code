@@ -296,6 +296,24 @@ describe("DevicePanel discovery warning", () => {
   });
 });
 
+describe("DevicePanel device list", () => {
+  it.each([
+    ["ios", "iOS Simulators", "iOS Devices"],
+    ["android", "Android Emulators", "Android Devices"],
+  ] as const)("does not call a real %s device a virtual one", async (platform, virtual, real) => {
+    setup();
+    currentState = { ...deviceState, devices: [{ ...phone, platform }] };
+    await using screen = await render(devicePanel(threadA), { container });
+    await expect.element(screen.getByRole("heading", { name: virtual })).toBeVisible();
+    await expect.element(screen.getByText(/Physical/)).not.toBeInTheDocument();
+
+    currentState = { ...deviceState, devices: [{ ...phone, platform, physical: true }] };
+    await screen.rerender(devicePanel(threadA));
+    await expect.element(screen.getByRole("heading", { name: real })).toBeVisible();
+    await expect.element(screen.getByText(/Physical/)).toBeVisible();
+  });
+});
+
 describe("DevicePanel stopping devices", () => {
   const tablet = { ...phone, id: "tablet", name: "Tablet", booted: true } as const;
   const usbPhone = {
