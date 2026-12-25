@@ -11564,6 +11564,26 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             ...(atPromptStart ? { atPromptStart: true } : {}),
           });
 
+        /** The reply a successful result carries, unless it only repeats a notice. */
+        const replyFromResult = (context: ActiveClaudeTurnContext, message: SDKMessage) => {
+          if (
+            message.type === "result" &&
+            ((message.subtype === "success" && message.is_error) ||
+              terminalStatusFromResult(message) === "failed" ||
+              // A /compact's result text reports the compaction ("Not enough messages to
+              // compact."), which its compaction item already carries; it is not a reply.
+              (message.subtype === "success" && message.local_command === "compact"))
+          )
+            return null;
+          const reply = resultTextFromSdkMessage(message);
+          return reply === null ||
+            reply.text.length === 0 ||
+            context.assistant.noticeTexts.has(reply.text) ||
+            context.assistant.noticeTexts.has(normalizeClaudeResultText(reply.text))
+            ? null
+            : reply;
+        };
+
         // A held result's usage joins the steered segments once another result settles the turn.
         const absorbHeldResult = (context: ActiveClaudeTurnContext) => {
           if (context.heldResult === undefined) return;
@@ -14766,26 +14786,11 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             });
           }
 
-          const resultText =
-            message.type === "result" &&
-            ((message.subtype === "success" && message.is_error) ||
-              terminalStatusFromResult(message) === "failed")
-              ? null
-              : resultTextFromSdkMessage(message);
+          const resultText = replyFromResult(context, message);
           if (
-            // A /compact's result text reports the compaction ("Not enough messages to
-            // compact."), which its compaction item already carries; it is not a reply.
-            !(
-              message.type === "result" &&
-              message.subtype === "success" &&
-              message.local_command === "compact"
-            ) &&
-            context.assistant.emittedNativeItemIds.size === 0 &&
-            context.assistant.fallbackText.length === 0 &&
             resultText !== null &&
-            resultText.text.length > 0 &&
-            !context.assistant.noticeTexts.has(resultText.text) &&
-            !context.assistant.noticeTexts.has(normalizeClaudeResultText(resultText.text))
+            context.assistant.emittedNativeItemIds.size === 0 &&
+            context.assistant.fallbackText.length === 0
           ) {
             context.assistant.fallbackText = resultText.text;
             context.assistant.fallbackNativeItemId = resultText.nativeItemId;
@@ -17228,6 +17233,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                     entry.subtype === "task_notification" &&
                     opaqueReplayTombstones.has(entry.task_id),
                 );
+                let shownBefore = context.assistant.emittedNativeItemIds.size;
                 for (const entry of drained) {
                   if (
                     !(yield* Ref.get(wakeBuffers)).get(nativeThreadId)?.messages.includes(entry)
@@ -17238,6 +17244,21 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                     yield* handleSdkMessage({ query: querySession.query, message: entry });
                   } else if (entry !== settlingResult) {
                     // Its turn is part of this run: keep its usage and release the notice it answered.
+                    const shown = context.assistant.emittedNativeItemIds.size;
+                    const reply = shown === shownBefore ? replyFromResult(context, entry) : null;
+                    shownBefore = shown;
+                    if (reply !== null) {
+                      // Only the result holds this reply. The turn's fallback would drop it once a
+                      // later wake writes a message.
+                      const at = yield* DateTime.now;
+                      yield* publishAssistantArtifacts({
+                        context,
+                        ...reply,
+                        status: "completed",
+                        startedAt: at,
+                        completedAt: at,
+                      });
+                    }
                     context.heldResult = entry;
                     absorbHeldResult(context);
                     yield* releaseHeldTurnNotifications(

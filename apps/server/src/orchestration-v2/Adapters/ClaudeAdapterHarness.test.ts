@@ -771,62 +771,104 @@ describe("ClaudeAdapterV2 with a scripted Claude", () => {
       }).pipe(Effect.provide(layerAdapterTest)),
   );
 
-  it.effect("keeps a replayed wake running when only the earlier wake's result is buffered", () =>
+  it.effect.each([
+    { reply: "a message", messages: [F.assistantText("First done.")] },
+    { reply: "only its result", messages: [] },
+  ])(
+    "keeps a replayed wake running after an earlier wake that replied with $reply",
+    ({ messages }) =>
+      Effect.gen(function* () {
+        const h = yield* makeClaudeHarness();
+        const commands = ["first", "second"].map((name) => ({
+          taskId: `task-${name}`,
+          toolUseId: `toolu_${name}`,
+          runId: `run-${name}`,
+        }));
+        yield* h.startTurn("Run both commands in the background, then reply.");
+        yield* h.claude.emitAll([
+          ...commands.map((command) =>
+            F.taskStarted({
+              ...command,
+              description: WAKE_TASK_DESCRIPTION,
+              isBackgrounded: true,
+              taskType: "local_bash",
+            }),
+          ),
+          ...commands.map((command) => F.taskNotification({ ...command, summary: WAKE_SUMMARY })),
+          turnOneResult,
+        ]);
+        yield* h.awaitTerminal(1);
+
+        yield* h.claude.emitAndWait(F.init());
+        yield* h.claude.emitAll(messages);
+        yield* h.claude.emitAndWait(
+          F.result({
+            result: "First done.",
+            origin: { kind: "task-notification", runId: "run-first" },
+          }),
+        );
+        yield* h.claude.emitAndWait(F.init());
+        yield* h.claude.emitAndWait(F.assistantText("Second is being handled."));
+        yield* h.awaitContinuation(1);
+        const wake = yield* h.startWakeTurn("Background task completed.", {
+          providerTurnOrdinal: 2,
+        });
+        yield* h.claude.emitAndWait(F.assistantText("Second done."));
+        yield* h.claude.emitAndWait(
+          F.result({
+            result: "Second done.",
+            origin: { kind: "task-notification", runId: "run-second" },
+          }),
+        );
+        yield* h.awaitTerminal(2);
+        assert.deepEqual(
+          {
+            texts: h.harness
+              .eventsOf("message.updated")
+              .flatMap((e) => (e.message.runId === wake.runId ? [e.message.text] : [])),
+            roster: h.publishedRoster().map((task) => task.taskId),
+            pending: yield* h.hasPendingBackgroundWork,
+          },
+          {
+            texts: ["First done.", "Second is being handled.", "Second done."],
+            roster: [],
+            pending: false,
+          },
+        );
+      }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("shows each reply of two replayed wakes that wrote no message", () =>
     Effect.gen(function* () {
       const h = yield* makeClaudeHarness();
-      const commands = ["first", "second"].map((name) => ({
-        taskId: `task-${name}`,
-        toolUseId: `toolu_${name}`,
-        runId: `run-${name}`,
-      }));
-      yield* h.startTurn("Run both commands in the background, then reply.");
+      const command = { taskId: "task-only", toolUseId: "toolu_only", runId: "run-only" };
+      yield* h.startTurn("Run it in the background, then reply.");
       yield* h.claude.emitAll([
-        ...commands.map((command) =>
-          F.taskStarted({
-            ...command,
-            description: WAKE_TASK_DESCRIPTION,
-            isBackgrounded: true,
-            taskType: "local_bash",
-          }),
-        ),
-        ...commands.map((command) => F.taskNotification({ ...command, summary: WAKE_SUMMARY })),
+        F.taskStarted({
+          ...command,
+          description: WAKE_TASK_DESCRIPTION,
+          isBackgrounded: true,
+          taskType: "local_bash",
+        }),
         turnOneResult,
       ]);
       yield* h.awaitTerminal(1);
-
-      yield* h.claude.emitAndWait(F.init());
-      yield* h.claude.emitAndWait(F.assistantText("First done."));
-      yield* h.claude.emitAndWait(
-        F.result({
-          result: "First done.",
-          origin: { kind: "task-notification", runId: "run-first" },
-        }),
-      );
-      yield* h.claude.emitAndWait(F.init());
-      yield* h.claude.emitAndWait(F.assistantText("Second is being handled."));
+      yield* h.claude.emitAll([
+        F.taskNotification({ ...command, summary: WAKE_SUMMARY }),
+        ...["First done.", "Second done."].flatMap((result) => [
+          F.init(),
+          F.result({ result, origin: { kind: "task-notification", runId: "run-only" } }),
+        ]),
+      ]);
       yield* h.awaitContinuation(1);
+      yield* yieldTicks(50);
       const wake = yield* h.startWakeTurn("Background task completed.", { providerTurnOrdinal: 2 });
-      yield* h.claude.emitAndWait(F.assistantText("Second done."));
-      yield* h.claude.emitAndWait(
-        F.result({
-          result: "Second done.",
-          origin: { kind: "task-notification", runId: "run-second" },
-        }),
-      );
       yield* h.awaitTerminal(2);
       assert.deepEqual(
-        {
-          texts: h.harness
-            .eventsOf("message.updated")
-            .flatMap((e) => (e.message.runId === wake.runId ? [e.message.text] : [])),
-          roster: h.publishedRoster().map((task) => task.taskId),
-          pending: yield* h.hasPendingBackgroundWork,
-        },
-        {
-          texts: ["First done.", "Second is being handled.", "Second done."],
-          roster: [],
-          pending: false,
-        },
+        h.harness
+          .eventsOf("message.updated")
+          .flatMap((e) => (e.message.runId === wake.runId ? [e.message.text] : [])),
+        ["First done.", "Second done."],
       );
     }).pipe(Effect.provide(layerAdapterTest)),
   );
