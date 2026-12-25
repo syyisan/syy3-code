@@ -296,20 +296,28 @@ function routeAddressKey(route: ConnectionRoute): string | null {
 
 const T3_CONNECT_NAME = "Remote Connect";
 
-/** The route's label in English. Display sites use `connectionRouteLabelText`. */
+/** @public The route's label in English, for clients that do not translate it. */
 export function connectionRouteLabel(route: ConnectionRoute): string {
+  return connectionRouteLabelText(route);
+}
+
+/** @public */
+export function connectionRouteLabelText(
+  route: ConnectionRoute,
+  resolve: MFunctionType = mFallback,
+): string {
   switch (connectionRouteKind(route)) {
     case "relay":
       return T3_CONNECT_NAME;
     case "loopback":
-      return msg("This device");
+      return resolve(msg("This device"));
     case "lan":
       return "LAN";
     case "tailnet":
       // Tailscale Serve answers over HTTPS on the machine's name; the same machine's
       // plain address is another route, so the two are told apart.
       return routeHttpBaseUrl(route)?.startsWith("https:") === true
-        ? msg("Tailscale HTTPS")
+        ? resolve(msg("Tailscale HTTPS"))
         : "Tailscale";
     case "vpn":
       return "VPN";
@@ -320,22 +328,7 @@ export function connectionRouteLabel(route: ConnectionRoute): string {
         : "SSH";
     }
     case "public":
-      return routeHostname(route) ?? msg("Remote link");
-  }
-}
-
-/** @public */
-export function connectionRouteLabelText(
-  route: ConnectionRoute,
-  resolve: MFunctionType = mFallback,
-): string {
-  switch (connectionRouteKind(route)) {
-    case "loopback":
-      return resolve(msg("This device"));
-    case "public":
       return routeHostname(route) ?? resolve(msg("Remote link"));
-    default:
-      return connectionRouteLabel(route);
   }
 }
 

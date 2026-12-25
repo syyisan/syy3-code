@@ -323,6 +323,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#1040 ワークフローの見回りと監視が止まる、同じ依頼が二度走る不具合](upstream-ledger/syy3-1040.md)
 - [#1047 エージェント向け MCP ツールの働き](upstream-ledger/syy3-1047.md)
 - [#1048 取り込んだセッションのブランチ、履歴、引き継ぎの表示](upstream-ledger/syy3-1048.md)
+- [#1075 client-runtime と shared の古い修正](upstream-ledger/syy3-1075.md)
 - [#1041 GitHub の PR と Issue の修正](upstream-ledger/1041.md)
 - [#1073 デスクトップアプリの古い修正](upstream-ledger/syy3-1073.md)
 - [#1073 自分でビルドした画面を読み込む機能](upstream-ledger/syy3-1073-own-ui.md)

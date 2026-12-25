@@ -88,7 +88,7 @@ export function matchComposerThreadItems(
     (shell) =>
       (shell.environmentId === input.environmentId ||
         input.linkedEnvironments.has(shell.environmentId)) &&
-      shell.id !== input.excludeThreadId &&
+      !(shell.environmentId === input.environmentId && shell.id === input.excludeThreadId) &&
       shell.archivedAt === null &&
       shell.handoff?.state !== "departed" &&
       shell.delegatedFrom == null &&

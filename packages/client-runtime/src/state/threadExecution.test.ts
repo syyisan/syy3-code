@@ -22,6 +22,8 @@ import {
   usageLimitBlockedRun,
   usageLimitNoticeResetAt,
 } from "@t3tools/shared/orchestrationV2ThreadError";
+import { decodeOptions, mFallback } from "gt-i18n";
+import type { MFunctionType } from "gt-i18n/types";
 import { describe, expect, it } from "vite-plus/test";
 
 import { v2Projection } from "./orchestrationV2TestFixtures.ts";
@@ -36,6 +38,7 @@ import {
   deriveThreadActivityRun,
   deriveThreadRuntime,
   formatModelSelectionEffort,
+  formatProviderSubagentStatus,
   formatSubagentEffort,
   isBackgroundWorkStopPending,
   limitRecoveryResumesAt,
@@ -1036,7 +1039,58 @@ describe("presentProviderGoal", () => {
   });
 });
 
+// A Japanese catalogue for a few messages only, keyed by source message like the real one.
+const JAPANESE_COPY: Record<string, string> = {
+  "{minutes}m {seconds}s": "{minutes}分{seconds}秒",
+  "{first}, {rest}": "{first}、{rest}",
+};
+const japaneseCopy = ((encodedMsg: string, options?: Parameters<MFunctionType>[1]) => {
+  const vars: Record<string, unknown> = { ...decodeOptions(encodedMsg), ...options };
+  const translated = JAPANESE_COPY[String(vars.$_source)];
+  return translated === undefined
+    ? mFallback(encodedMsg, options)
+    : translated.replace(/\{(\w+)\}/g, (_, key: string) => String(vars[key]));
+}) as MFunctionType;
+
+describe("duration units follow the app language", () => {
+  it("in the goal usage line", () => {
+    expect(
+      presentProviderGoal(
+        { objective: "Ship the feature", status: "paused", timeUsedSeconds: 125 },
+        false,
+        japaneseCopy,
+      ).usage,
+    ).toBe("2分5秒");
+  });
+
+  it("in the provider subagent status", () => {
+    expect(
+      formatProviderSubagentStatus(
+        {
+          status: "completed",
+          startedAt: "2026-07-28T10:00:00.000Z",
+          completedAt: "2026-07-28T10:02:05.000Z",
+        },
+        0,
+        japaneseCopy,
+      ),
+    ).toBe("Completed in 2分5秒");
+  });
+});
+
 describe("presentPendingBackgroundWork", () => {
+  it("separates several kinds of work the way the app language does", () => {
+    const tasks = (["command", "monitor", "subagent"] as const).map((kind) => ({
+      taskId: kind,
+      kind,
+      description: kind,
+    }));
+    expect(presentPendingBackgroundWork(tasks)?.title).toMatch(/^Waiting on [^,]+, [^,]+ and /);
+    expect(presentPendingBackgroundWork(tasks, japaneseCopy)?.title).toMatch(
+      /^Waiting on [^,、]+、[^,、]+ and /,
+    );
+  });
+
   it("names a command by its script, not the shell that wraps it", () => {
     const presentation = presentPendingBackgroundWork([
       {

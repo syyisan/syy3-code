@@ -10,7 +10,7 @@ import type { ClientSettings } from "@t3tools/contracts/settings";
 import { isUncPath } from "@t3tools/shared/path";
 
 import type { EnvironmentProject } from "./models.ts";
-import { normalizeProjectPathForComparison } from "./projects.ts";
+import { normalizeProjectPathForComparison, preferredPathSeparator } from "./projects.ts";
 import { scratchProjectDefaultLabel } from "./scratchProjectTitle.ts";
 import { mFallback, msg } from "gt-i18n";
 import type { MFunctionType } from "gt-i18n/types";
@@ -69,13 +69,17 @@ function deriveRepositoryRelativeProjectPath(
     return "";
   }
 
-  const separator = normalizedRootPath.includes("\\") ? "\\" : "/";
-  const rootPrefix = `${normalizedRootPath}${separator}`;
+  const separator = preferredPathSeparator(normalizedRootPath);
+  // A volume root such as `/` or `d:\` already ends with its separator.
+  const rootPrefix = normalizedRootPath.endsWith(separator)
+    ? normalizedRootPath
+    : `${normalizedRootPath}${separator}`;
   if (!normalizedProjectPath.startsWith(rootPrefix)) {
     return null;
   }
 
-  return normalizedProjectPath.slice(rootPrefix.length).replaceAll("\\", "/");
+  const relativePath = normalizedProjectPath.slice(rootPrefix.length);
+  return separator === "\\" ? relativePath.replaceAll("\\", "/") : relativePath;
 }
 
 /** The project's workspace root is its repository's git top-level, not a sub-folder. */
@@ -268,9 +272,31 @@ export function deriveProjectGroupLabel(input: {
   readonly groupKey: string;
   readonly representative: Pick<EnvironmentProject, "title" | "repositoryIdentity">;
   readonly members: ReadonlyArray<
-    Pick<EnvironmentProject, "title" | "hasCustomTitle" | "repositoryIdentity">
+    Pick<EnvironmentProject, "title" | "hasCustomTitle" | "repositoryIdentity"> &
+      Partial<Pick<EnvironmentProject, "workspaceRoot">>
   >;
 }): string {
+  // A rename reaches only the checkouts that exist at that moment; one added later, on any
+  // environment, still has its folder title. A renamed subfolder doesn't name the repository,
+  // and without a workspace root a member cannot be told apart from one.
+  const isSubfolderOfRepositoryGroup = (member: (typeof input.members)[number]) =>
+    member.repositoryIdentity != null &&
+    input.groupKey === repositoryGroupingKeyOf(member.repositoryIdentity) &&
+    member.workspaceRoot !== undefined &&
+    Boolean(
+      deriveRepositoryRelativeProjectPath({ ...member, workspaceRoot: member.workspaceRoot }),
+    );
+  const renamedTitles = uniqueNonEmptyValues(
+    input.members
+      .filter((member) => member.hasCustomTitle === true && !isSubfolderOfRepositoryGroup(member))
+      .map((member) => member.title),
+  );
+  if (
+    renamedTitles.length === 1 &&
+    input.members.every((member) => member.workspaceRoot !== undefined)
+  ) {
+    return renamedTitles[0]!;
+  }
   const sharedTitles = uniqueNonEmptyValues(input.members.map((member) => member.title));
   const sharedDisplayNames = uniqueNonEmptyValues(
     input.members.map((member) =>

@@ -357,7 +357,7 @@ function visibleModels(provider: ServerProvider, preferences: ModelPreferences) 
   const rank = new Map(order.map((slug, index) => [slug, index]));
   const rankOf = (model: ServerProviderModel) => rank.get(model.slug) ?? order.length;
   return provider.models
-    .filter((model) => model.isCustom || !preferences?.hiddenModels.includes(model.slug))
+    .filter((model) => model.isCustom || !preferences?.hiddenModels?.includes(model.slug))
     .toSorted((a, b) => rankOf(a) - rankOf(b));
 }
 
