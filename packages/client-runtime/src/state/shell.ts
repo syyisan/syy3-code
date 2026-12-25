@@ -81,6 +81,12 @@ export interface EnvironmentShellState {
 export const shellSnapshotSequence = (state: EnvironmentShellState): number | undefined =>
   Option.getOrUndefined(state.snapshot)?.snapshotSequence;
 
+/** The same event log never goes back, so its lower snapshot is not a rewind. */
+export const sameShellEventLog = (
+  previous: OrchestrationV2ShellSnapshot | null,
+  next: OrchestrationV2ShellSnapshot,
+): boolean => next.eventLogId !== undefined && next.eventLogId === previous?.eventLogId;
+
 interface ShellCommandDispatch {
   readonly session: RpcSession;
   readonly history: EnvironmentShellState["commandHistory"];
@@ -521,15 +527,11 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
         (fromHttp && session === undefined) ||
         ((waiting || fromHttp) && session !== next.commandHistory?.synchronizedSession);
       const previousSequence = previousSnapshot?.snapshotSequence;
-      // A replay marker can move the held cursor past the rows' own sequence. The same event log
-      // never goes back, so its lower snapshot is not a rewind.
-      const sameEventLog =
-        nextSnapshot.eventLogId !== undefined &&
-        nextSnapshot.eventLogId === previousSnapshot?.eventLogId;
       // A refresh at the held cursor on the synchronized socket may predate its pending receipts.
       const rewound =
         authoritative &&
-        !sameEventLog &&
+        // A replay marker can move the held cursor past the rows' own sequence.
+        !sameShellEventLog(previousSnapshot, nextSnapshot) &&
         previousSequence !== undefined &&
         (nextSnapshot.snapshotSequence < previousSequence ||
           (bootstrap && nextSnapshot.snapshotSequence === previousSequence));

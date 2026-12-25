@@ -15,6 +15,7 @@ import type { AtomCommand } from "./runtime.ts";
 import {
   type EnvironmentShellState,
   type ShellCommandReceipt,
+  sameShellEventLog,
   shellCommandHistoryInvalidated,
 } from "./shell.ts";
 
@@ -141,7 +142,7 @@ export function createOptimisticThreadLifecycle(
           const pending = pendingAtom(target.environmentId);
           const source = sourceSnapshotAtom(target.environmentId);
           const history = commandHistoryAtom(target.environmentId);
-          let latestSequence = registry.get(source)?.snapshotSequence ?? -Infinity;
+          let latest = registry.get(source);
           const update: PendingThreadUpdate = {
             threadId: target.input.threadId,
             apply: (thread) => apply(thread, target.input, now, update.sequence !== undefined),
@@ -162,13 +163,16 @@ export function createOptimisticThreadLifecycle(
                 shellCommandHistoryInvalidated(dispatched, currentHistory) ||
                 snapshot === null ||
                 snapshot.snapshotSequence >= sequence ||
-                (currentHistory === undefined && snapshot.snapshotSequence < latestSequence)
+                (currentHistory === undefined &&
+                  latest !== null &&
+                  snapshot.snapshotSequence < latest.snapshotSequence &&
+                  !sameShellEventLog(latest, snapshot))
               ) {
                 remove();
                 unsubscribeSource();
                 unsubscribeHistory();
               } else {
-                latestSequence = snapshot.snapshotSequence;
+                latest = snapshot;
               }
             };
             const unsubscribeSource = registry.subscribe(source, reconcile);

@@ -696,6 +696,32 @@ describe("remote thread lifecycle commands", () => {
     ),
   );
 
+  it.effect.each([
+    { eventLogId: "log-a", shown: "settled" },
+    { eventLogId: "log-b", shown: null },
+  ])(
+    "before the first sync, a lower snapshot of $eventLogId after log-a shows placement $shown",
+    ({ eventLogId, shown }) =>
+      Effect.gen(function* () {
+        const h = yield* makeHarness();
+        const source = h.snapshotAtom(ENVIRONMENT_ID);
+        h.registry.set(source, { ...SNAPSHOT, snapshotSequence: 105, eventLogId: "log-a" });
+        const settle = yield* Effect.forkChild(
+          h.commands.settle.run(h.registry, {
+            environmentId: ENVIRONMENT_ID,
+            input: { threadId: THREAD_ID },
+          }),
+          { startImmediately: true },
+        );
+        const request = yield* Queue.take(h.requests);
+        yield* Deferred.succeed(request.reply, { sequence: 106 });
+        yield* Fiber.join(settle);
+
+        h.registry.set(source, { ...SNAPSHOT, snapshotSequence: 104, eventLogId });
+        expect(h.registry.get(h.visibleAtom)?.threads[0]?.settledOverride).toBe(shown);
+      }),
+  );
+
   it.effect("restamps snoozedAt when re-snoozing to the same wake time", () =>
     Effect.gen(function* () {
       const h = yield* makeHarness();
