@@ -1,5 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off
 import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Layer from "effect/Layer";
@@ -22,6 +23,7 @@ import {
   buildBase,
   buildMessages,
   failedEarly,
+  EVAL_ATTACHMENTS_DIR,
   executeCodex,
   gradeSample,
   valueText,
@@ -1941,7 +1943,7 @@ it("gives a provider switch T3's own history text", () => {
   assert.include(textOf("provider-switch-tool-result"), "same thread and run; item=item-2;");
   assert.include(
     textOf("provider-switch-pasted-text"),
-    '{"path":"/home/user/.t3/userdata/attachments/release-checklist.txt"}',
+    JSON.stringify({ path: NodePath.resolve(EVAL_ATTACHMENTS_DIR, "release-checklist.txt") }),
   );
 });
 
