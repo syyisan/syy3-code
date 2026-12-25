@@ -169,3 +169,21 @@ export function rtfCodePageDecoder(value: number): RtfDecoder | undefined {
     RTF_CODE_PAGES.get(value) ?? (value >= 1250 && value <= 1258 ? `windows-${value}` : undefined);
   return label ? rtfDecoder(label) : undefined;
 }
+
+// \pard and \intbl can follow the text they format, so a line break keeps the paragraph settings of
+// its group and reads them once the paragraph ends.
+export interface RtfParagraph {
+  inTable: boolean;
+  textBox?: boolean;
+  outer?: RtfParagraph;
+}
+
+// A closed group follows the paragraph around it, unless it set its own table state or is a text box.
+export function closeRtfParagraph(paragraph: RtfParagraph, outer: RtfParagraph) {
+  if (!paragraph.textBox && paragraph.inTable === outer.inTable) paragraph.outer = outer;
+}
+
+export function isRtfTableParagraph(paragraph: RtfParagraph) {
+  while (paragraph.outer) paragraph = paragraph.outer;
+  return paragraph.inTable;
+}

@@ -264,6 +264,11 @@ describe("document preview contents", () => {
       "café",
     ],
     [
+      "nested table cells",
+      String.raw`{\rtf1\ansi\trowd\cellx3000\pard\intbl\itap2 Inner A\nestcell\pard\intbl\itap2 Inner B\nestcell{\*\nesttableprops\trowd\cellx1500\cellx3000\nestrow}\pard\intbl\itap1\cell\row}`,
+      "Inner A\tInner B\t",
+    ],
+    [
       "a Unicode fallback longer than ten bytes",
       String.raw`{\rtf1\ansi\uc11\u945abcdefghijkZ}`,
       "αZ",
@@ -287,6 +292,118 @@ describe("document preview contents", () => {
     const chain = String.raw`\upr{}{\*\ud `.repeat(200);
     expect(() => openRtf(bytes(String.raw`{\rtf1 ${chain}${"}".repeat(200)}}`))).toThrow(
       expect.objectContaining({ code: "rtf-too-deep" }),
+    );
+  });
+
+  it.each([
+    ["paragraphs", String.raw`\pard\intbl Apples\par\pard\intbl green\cell`],
+    // TextEdit ends a paragraph with a backslash before the line break.
+    ["TextEdit paragraphs", "\\pard\\intbl\\itap1 Apples\\\ngreen\\cell "],
+    ["line breaks", String.raw`\pard\intbl Apples\line green\cell`],
+    ["TextEdit line breaks", String.raw`\pard\intbl Apples\uc0\u8232 green\cell`],
+  ])("keeps the %s of a rich text table cell in its row", (_kind, cell) => {
+    const result = openRtf(
+      bytes(
+        String.raw`{\rtf1\ansi\trowd\cellx1000\cellx2000` +
+          cell +
+          String.raw`\pard\intbl 3\cell\row\pard After\par}`,
+      ),
+    );
+    if (result.type !== "document") throw new Error("Expected document");
+    expect(result.pages[0]!.html).toBe("<p data-rtf-whitespace>Apples green\t3\t<br>After<br></p>");
+  });
+
+  it("keeps successive rows of a nested RTF table on separate lines", () => {
+    const source = String.raw`{\rtf1\ansi
+\pard Before table\par
+\trowd\cellx3000
+\pard\intbl\itap2 Item\nestcell\pard\intbl\itap2 Quantity\nestcell
+{\*\nesttableprops\trowd\cellx1500\cellx3000\nestrow}{\nonesttables\par}
+\pard\intbl\itap2 Bolts\nestcell\pard\intbl\itap2 Four\nestcell
+{\*\nesttableprops\trowd\cellx1500\cellx3000\nestrow}{\nonesttables\par}
+\pard\intbl\itap1\cell\row
+\pard After table\par
+}`;
+    const result = openRtf(bytes(source));
+    if (result.type !== "document") throw new Error("Expected document");
+    expect(result.pages[0]!.html).toBe(
+      "<p data-rtf-whitespace>Before table<br>Item\tQuantity\t<br>Bolts\tFour\t<br>After table<br></p>",
+    );
+  });
+
+  it.each([
+    ["a child destination", String.raw`A{\*\nesttableprops{\*\vendor\nestrow}\nestrow}B`, "A<br>B"],
+    [
+      "a compatibility paragraph",
+      String.raw`{\intbl\itap2 A\nestcell}{\*\nesttableprops\nestrow}{\nonesttables\par}{\intbl\itap2 B\nestcell}{\*\nesttableprops\nestrow}`,
+      "A\t<br>B\t<br>",
+    ],
+    [
+      "an ungrouped row marker",
+      String.raw`\intbl A\nestcell\nestrow B\nestcell\nestrow`,
+      "A\t<br>B\t<br>",
+    ],
+  ])("keeps nested row boundaries with %s", (_name, source, expected) => {
+    const result = openRtf(bytes(String.raw`{\rtf1\ansi ` + source + "}"));
+    if (result.type !== "document") throw new Error("Expected document");
+    expect(result.pages[0]!.html).toBe(`<p data-rtf-whitespace>${expected}</p>`);
+  });
+
+  it("breaks the line at Unicode paragraph separators in RTF text", () => {
+    const result = openRtf(bytes(String.raw`{\rtf1\uc0 A\u8232 B\u8233 C}`));
+    if (result.type !== "document") throw new Error("Expected document");
+    expect(result.pages[0]!.html).toBe("<p data-rtf-whitespace>A<br>B<br>C</p>");
+  });
+
+  it("puts RTF line breaks in the cell or paragraph they end up in, also around text boxes", () => {
+    // \pard and \intbl can follow the lines they format, even past hidden text.
+    const lateTableProperties = openRtf(
+      bytes(
+        String.raw`{\rtf1\trowd\cellx2000\pard A\'0aB\line C{\v hidden}\intbl\par D\u10?E\cell\row F\'0a{\b G}\line H\pard\par}`,
+      ),
+    );
+    if (lateTableProperties.type !== "document") throw new Error("Expected document");
+    expect(lateTableProperties.pages[0]!.html).toBe(
+      "<p data-rtf-whitespace>A B C D E\t<br>F\n<strong>G</strong><br>H<br></p>",
+    );
+    // A nested group's own table state stays out of the lines around it, and a text box keeps its own.
+    const nestedTableState = openRtf(
+      bytes(
+        String.raw`{\rtf1\trowd\pard\intbl A\line B{\pard}\cell\row\pard {\shp{\*\shpinst{\shptxt\pard C\line D}}}{\intbl E\cell\row}\par}`,
+      ),
+    );
+    if (nestedTableState.type !== "document") throw new Error("Expected document");
+    expect(nestedTableState.pages[0]!.html).toBe(
+      "<p data-rtf-whitespace>A B\t<br>C<br>DE\t<br><br></p>",
+    );
+    const textBoxParagraph = openRtf(
+      bytes(String.raw`{\rtf1 A\line B{\shptxt inner\par}\intbl\cell\row}`),
+    );
+    if (textBoxParagraph.type !== "document") throw new Error("Expected document");
+    expect(textBoxParagraph.pages[0]!.html).toBe("<p data-rtf-whitespace>A Binner<br>\t<br></p>");
+    const boxPage = openRtf(
+      bytes(String.raw`{\rtf1 A\line B{\shptxt C\page D\line E}F\line G\intbl\cell\row}`),
+    );
+    if (boxPage.type !== "document") throw new Error("Expected document");
+    expect(boxPage.pages.map((page) => page.html)).toEqual([
+      "<p data-rtf-whitespace>A<br>BC</p>",
+      "<p data-rtf-whitespace>D<br>EF G\t<br></p>",
+    ]);
+    const unfinishedParagraph = openRtf(bytes(String.raw`{\rtf1 First\page Last\line}`));
+    if (unfinishedParagraph.type !== "document") throw new Error("Expected document");
+    expect(unfinishedParagraph.pages.map((page) => page.html)).toEqual([
+      "<p data-rtf-whitespace>First</p>",
+      "<p data-rtf-whitespace>Last<br></p>",
+    ]);
+    // Word starts each paragraph of a text box with \pard, even in a table cell.
+    const cellTextBox = openRtf(
+      bytes(
+        String.raw`{\rtf1\ansi\trowd\cellx2000\cellx4000\pard\intbl Pears {\shp{\*\shpinst{\sp{\sn shapeType}{\sv 202}}{\shptxt\pard\plain Box one.\par \pard\plain Box two.}}}\cell 5\cell\row}`,
+      ),
+    );
+    if (cellTextBox.type !== "document") throw new Error("Expected document");
+    expect(cellTextBox.pages[0]!.html).toBe(
+      "<p data-rtf-whitespace>Pears Box one. Box two.\t5\t<br></p>",
     );
   });
 

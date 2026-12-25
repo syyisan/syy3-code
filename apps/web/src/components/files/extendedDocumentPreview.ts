@@ -7,12 +7,15 @@ import {
   notebookStreamText,
 } from "@t3tools/shared/notebookOutput";
 import {
+  closeRtfParagraph,
+  isRtfTableParagraph,
   rtfCodePageDecoder,
   rtfFontDecoder,
   rtfStyleFlag,
   rtfSymbolField,
   type RtfCharacterStyle,
   type RtfDecoder,
+  type RtfParagraph,
 } from "@t3tools/shared/rtf";
 import { rtfDropDownChoices } from "@t3tools/shared/rtfFormField";
 
@@ -623,6 +626,9 @@ const RTF_CHARACTERS = new Map([
 const RTF_UNDERLINE_WORD =
   /^(?:ul|uld|uldash|uldashd|uldashdd|uldb|ulhair|ulhwave|ulldash|ulth|ulthd|ulthdash|ulthdashd|ulthdashdd|ulthldash|ululdbwave|ulw|ulwave)$/;
 
+// Text on either side of these belongs to different paragraphs, cells or pages.
+const RTF_LINE_SCOPE_END = /^(?:cell|nestcell|row|nestrow|sect|column|page)$/;
+
 // LibreOffice saves ruby text as EQ \\o\\ad(\\s\\up 9(reading),base) with an empty result.
 // Only formatting, escapes and plain \u characters may be in it: breaks, notes and nested fields
 // would change the text around the field. No two alternatives may match the same text, or a field
@@ -643,6 +649,7 @@ export function openRtf(bytes: ArrayBuffer): OfficeWorkerResult {
   if (!source.startsWith("{\\rtf")) throw new PreviewError({ code: "rtf-invalid" });
   let state = {
     skip: false,
+    nestedTableProperties: false,
     // \v and \deleted written in the run win over its character style's.
     deleted: undefined as boolean | undefined,
     hiddenText: undefined as boolean | undefined,
@@ -653,6 +660,11 @@ export function openRtf(bytes: ArrayBuffer): OfficeWorkerResult {
     inheritedHidden: false,
     stylesheet: false,
     definedStyle: undefined as RtfCharacterStyle | undefined,
+    paragraph: { inTable: false } as RtfParagraph,
+    // The first held line of the open text box; the lines before it belong to the text around it.
+    lineStart: 0,
+    // A text box in a cell stays in that cell after its own \pard.
+    storyInTable: false,
     bold: false,
     italic: false,
     underline: false,
@@ -674,11 +686,46 @@ export function openRtf(bytes: ArrayBuffer): OfficeWorkerResult {
   let html = "";
   const pages: { title: undefined; html: string }[] = [];
   let completedLength = 0;
+  // A table cell's lines share its column, so the row stays on one line.
+  const lineBreak = () => (state.paragraph.inTable ? " " : "<br>");
+  // \pard and \intbl can follow the text they format, so the text before each \line or encoded
+  // line break waits here until its paragraph ends.
+  const heldLines: { html: string; end: string; paragraph: RtfParagraph }[] = [];
+  const holdLine = (end = "<br>") => {
+    heldLines.push({ html, end, paragraph: state.paragraph });
+    // Count each break as a space until its paragraph ends.
+    completedLength += html.length + 1;
+    html = "";
+  };
+  const checkLength = () => {
+    if (completedLength + html.length + run.length > 8 * 1024 * 1024)
+      throw new PreviewError({ code: "rtf-too-much-content" });
+  };
+  const resolveLines = () => {
+    if (heldLines.length <= state.lineStart) return;
+    let resolved = "";
+    for (let i = state.lineStart; i < heldLines.length; i++) {
+      const line = heldLines[i]!;
+      resolved += line.html + (isRtfTableParagraph(line.paragraph) ? " " : line.end);
+      completedLength -= line.html.length + 1;
+    }
+    html = resolved + html;
+    heldLines.length = state.lineStart;
+    checkLength();
+  };
+  let nestedRowEnd = -1;
   const finishPage = () => {
+    // A page break consumes pending lines from every enclosing text box.
+    if (state.lineStart) {
+      for (const group of stack) group.lineStart = 0;
+      state.lineStart = 0;
+    }
+    resolveLines();
     if (pages.length >= 500) throw new PreviewError({ code: "rtf-too-many-pages" });
     pages.push({ title: undefined, html: `<p data-rtf-whitespace>${html}</p>` });
     completedLength += html.length;
     html = "";
+    nestedRowEnd = -1;
   };
   let run = "";
   let fallback = 0;
@@ -697,8 +744,7 @@ export function openRtf(bytes: ArrayBuffer): OfficeWorkerResult {
   };
   const flush = () => {
     decodeBytes();
-    if (completedLength + html.length + run.length > 8 * 1024 * 1024)
-      throw new PreviewError({ code: "rtf-too-much-content" });
+    checkLength();
     if (!run) return;
     let span = run;
     if (state.bold) span = `<strong>${span}</strong>`;
@@ -713,15 +759,21 @@ export function openRtf(bytes: ArrayBuffer): OfficeWorkerResult {
       return;
     }
     if (skip) return;
+    if (value === "\n" || value === "\r") {
+      flush();
+      holdLine(value);
+      return;
+    }
     decodeBytes();
     run += escape(value);
-    if (completedLength + html.length + run.length > 8 * 1024 * 1024)
-      throw new PreviewError({ code: "rtf-too-much-content" });
+    checkLength();
   };
   const emitByte = (value: number) => {
-    if (fallback > 0) fallback--;
+    if (value === 10 || value === 13) emit(String.fromCharCode(value));
+    else if (fallback > 0) fallback--;
     else if (!hidden()) encoded[encodedLength++] = value;
   };
+  const nestedTablePropertiesHeader = /[\r\n]*\\\*[\r\n]*\\nesttableprops(?![A-Za-z])/y;
   // OpenOffice and StarWriter star the character style of a text run: {\*\cs7 text}.
   const keptOptionalDestination = /\*[\r\n]*\\(?:shpinst(?![A-Za-z])|cs-?\d)/y;
   // \upr pairs an ANSI group with a {\*\ud} Unicode group; find where the Unicode text starts.
@@ -742,6 +794,7 @@ export function openRtf(bytes: ArrayBuffer): OfficeWorkerResult {
   const enterGroup = () => {
     if (stack.length > 100) throw new PreviewError({ code: "rtf-too-deep" });
     stack.push({ ...state });
+    state.paragraph = { inTable: state.paragraph.inTable };
     state.definedStyle = undefined;
     state.inheritedDeleted = state.styleDeleted;
     state.inheritedHidden = state.styleHidden;
@@ -752,11 +805,16 @@ export function openRtf(bytes: ArrayBuffer): OfficeWorkerResult {
       flush();
       fallback = 0;
       enterGroup();
+      // Only this destination's own row marker can render while its contents are skipped.
+      nestedTablePropertiesHeader.lastIndex = i;
+      state.nestedTableProperties = !state.skip && nestedTablePropertiesHeader.test(source);
     } else if (char === "}") {
       flush();
       fallback = 0;
       const parent = stack.pop();
       if (!parent) throw new PreviewError({ code: "rtf-damaged" });
+      if (state.paragraph.textBox) resolveLines();
+      closeRtfParagraph(state.paragraph, parent.paragraph);
       const { equationStart } = state;
       state = parent;
       if (equationStart !== undefined && state.equationStart === undefined) {
@@ -795,7 +853,10 @@ export function openRtf(bytes: ArrayBuffer): OfficeWorkerResult {
         // A backslash before a line break is \par; TextEdit ends paragraphs this way.
         else if (next === "\n" || next === "\r") {
           if (fallback > 0) fallback--;
-          else if (!hidden()) html += "<br>";
+          else if (!hidden()) {
+            html += lineBreak();
+            resolveLines();
+          }
         }
         i++;
         continue;
@@ -812,6 +873,8 @@ export function openRtf(bytes: ArrayBuffer): OfficeWorkerResult {
         fallback--;
         continue;
       }
+      if (RTF_LINE_SCOPE_END.test(word!) && (!state.skip || state.nestedTableProperties))
+        resolveLines();
       if (word === "fonttbl") {
         state.fontTable = true;
         state.skip = true;
@@ -863,6 +926,7 @@ export function openRtf(bytes: ArrayBuffer): OfficeWorkerResult {
           // Shape properties, and the drawing that repeats a shape for older readers.
           "sp",
           "shprslt",
+          "nonesttables",
           "header",
           "headerl",
           "headerr",
@@ -900,7 +964,17 @@ export function openRtf(bytes: ArrayBuffer): OfficeWorkerResult {
       else if (word === "ulnone") state.underline = false;
       else if (word === "deleted") (state.definedStyle ?? state).deleted = arg !== 0;
       else if (word === "v") (state.definedStyle ?? state).hiddenText = arg !== 0;
-      else if (word === "plain") {
+      // \intbl is a paragraph property, so it lasts until \pard resets the paragraph.
+      else if (word === "intbl" || word === "pard")
+        state.paragraph.inTable = word === "intbl" || state.storyInTable;
+      else if (word === "shptxt") {
+        // nestedRowEnd points into the outer lines, which stay held while the box is open.
+        if (heldLines.length > state.lineStart) nestedRowEnd = -1;
+        // Paragraph breaks inside the box must leave the outer paragraph pending.
+        state.lineStart = heldLines.length;
+        state.paragraph.textBox = true;
+        state.storyInTable = state.paragraph.inTable;
+      } else if (word === "plain") {
         if (state.definedStyle) state.definedStyle.deleted = state.definedStyle.hiddenText = false;
         state = {
           ...state,
@@ -918,20 +992,34 @@ export function openRtf(bytes: ArrayBuffer): OfficeWorkerResult {
       } else if (word === "uc") state.uc = Math.max(0, arg);
       else if (word === "u") {
         fallback = 0;
-        // TextEdit writes a soft line break as U+2028, where Chromium does not break the line.
-        if (arg !== 0x2028) emit(String.fromCharCode(arg < 0 ? arg + 65536 : arg));
+        const code = arg < 0 ? arg + 65536 : arg;
+        // Chromium does not break lines at Unicode line and paragraph separators.
+        if (code !== 0x2028 && code !== 0x2029) emit(String.fromCharCode(code));
         else if (!hidden()) {
           flush();
-          html += "<br>";
+          if (code === 0x2028) holdLine();
+          else {
+            html += lineBreak();
+            resolveLines();
+          }
         }
         fallback = state.uc;
       } else if (!hidden() && word === "page") finishPage();
-      else if (word === "cell") emit("\t", state.skip);
-      else if (
-        (!state.skip && word === "row") ||
-        (!hidden() && (word === "par" || word === "line"))
-      )
+      else if (word === "cell" || word === "nestcell") emit("\t", state.skip);
+      else if (word === "nestrow" && (!state.skip || state.nestedTableProperties)) {
         html += "<br>";
+        nestedRowEnd = html.length;
+      } else if (!state.skip && word === "row") {
+        // A cell holding only a nested table ends after the nested row's break; skip its empty line.
+        if (nestedRowEnd >= 0 && /^\t*$/.test(html.slice(nestedRowEnd)))
+          html = html.slice(0, nestedRowEnd);
+        else html += "<br>";
+        nestedRowEnd = -1;
+      } else if (!hidden() && word === "line") holdLine();
+      else if (!hidden() && word === "par") {
+        html += lineBreak();
+        resolveLines();
+      }
       // Writers usually end the paragraph before these breaks; a second break would add a blank line.
       else if (!hidden() && (word === "sect" || word === "column")) {
         if (html && !html.endsWith("<br>")) html += "<br>";
@@ -955,6 +1043,7 @@ export function openRtf(bytes: ArrayBuffer): OfficeWorkerResult {
   }
   if (stack.length) throw new PreviewError({ code: "rtf-damaged" });
   flush();
+  resolveLines();
   if (html || !pages.length) finishPage();
   return { type: "document", navigation: "page", pages };
 }
