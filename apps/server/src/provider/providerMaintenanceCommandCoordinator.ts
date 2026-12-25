@@ -14,6 +14,7 @@ import * as Ref from "effect/Ref";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 
+import { windowsProcessStart } from "../process/windowsJob.ts";
 import type {
   Installation,
   InstallingMarker,
@@ -81,12 +82,20 @@ export const machineLockFile = (lockKey: string, directory = lockDirectory()) =>
 export const sharedLockFile = (lockKey: string, folder: string) =>
   NodePath.join(folder, `.t3code-update-${hash(lockKey)}`);
 
-// Windows has no cheap start time, so there a record stops counting before its PID is likely reused.
+// A record without a start time to compare stops counting before its PID is likely reused.
 const UNIDENTIFIED_INSTALLER_MAX_MS = 60 * 60_000;
 
-/** When a live process started, which tells it from a later one with its PID; `null` if unknown. */
-const processStart = async (pid: number): Promise<string | null | undefined> => {
-  if (platform === "linux") {
+/**
+ * When a live process started, which tells it from a later one with its PID; `null` if unknown.
+ *
+ * @internal
+ */
+export const processStart = async (
+  pid: number,
+  os = platform,
+  windowsStart = windowsProcessStart,
+): Promise<string | null | undefined> => {
+  if (os === "linux") {
     try {
       const boot = await NodeFSP.readFile("/proc/sys/kernel/random/boot_id", "utf8");
       const stat = await NodeFSP.readFile(`/proc/${pid}/stat`, "utf8");
@@ -104,7 +113,7 @@ const processStart = async (pid: number): Promise<string | null | undefined> => 
   } catch (cause) {
     if ((cause as { code?: unknown }).code === "ESRCH") return undefined;
   }
-  if (platform === "win32") return null;
+  if (os === "win32") return windowsStart(pid);
   return await execFile("ps", ["-o", "lstart=", "-p", String(pid)], {
     env: { ...process.env, LC_ALL: "C", TZ: "UTC" },
   }).then(
