@@ -14292,5 +14292,6 @@
   "f0f888a891dccb98": "{names} stayed on {environment}. Add them again before you send.",
   "b40630508868a5a7": "Key expired",
   "104cd34ee14e94f9": "This key was deleted after 24 hours. Remove it and add the key again.",
-  "870a9b66c28a3668": "{name} (expired)"
+  "870a9b66c28a3668": "{name} (expired)",
+  "7de40e4d22dc9db4": "This connection is not encrypted. Others on the network could read the key while it is sent."
 }

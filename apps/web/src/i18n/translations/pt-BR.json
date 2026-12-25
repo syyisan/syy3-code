@@ -14278,5 +14278,6 @@
   "f0f888a891dccb98": "{names}: ficaram em {environment}. Adicione-as novamente antes de enviar.",
   "b40630508868a5a7": "Chave expirada",
   "104cd34ee14e94f9": "Esta chave foi excluída após 24 horas. Remova-a e adicione a chave novamente.",
-  "870a9b66c28a3668": "{name} (expirada)"
+  "870a9b66c28a3668": "{name} (expirada)",
+  "7de40e4d22dc9db4": "Esta conexão não é criptografada. Outras pessoas na rede podem ler a chave durante o envio."
 }

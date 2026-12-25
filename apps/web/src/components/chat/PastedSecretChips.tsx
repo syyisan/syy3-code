@@ -1,8 +1,10 @@
+import { connectionSecurityBadge } from "@t3tools/client-runtime/connection";
 import {
   pastedSecretNameProblem,
   secretRequestPrivacyNote,
 } from "@t3tools/client-runtime/secret-request";
 import type { EnvironmentId, SecretReference } from "@t3tools/contracts";
+import * as Option from "effect/Option";
 import { T, useGT, useMessages } from "gt-react";
 import {
   ChevronDownIcon,
@@ -12,7 +14,12 @@ import {
   TriangleAlertIcon,
 } from "lucide-react";
 import { useState } from "react";
-import { useEnvironmentLabel, usePrimaryEnvironmentId } from "../../state/environments";
+import {
+  useEnvironment,
+  useEnvironmentLabel,
+  usePrimaryEnvironmentId,
+} from "../../state/environments";
+import { usePreparedConnection } from "../../state/session";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
@@ -35,16 +42,40 @@ export type PastedKeyPlace = {
   readonly ending: string;
 };
 
-/** Names the machine a key goes to when it isn't the one this app runs with. */
+/** Shown before a key is sent over a connection the environment's security badge calls unencrypted. */
+export function UnencryptedKeyNotice({ environmentId }: { readonly environmentId: EnvironmentId }) {
+  const environment = useEnvironment(environmentId);
+  const prepared = usePreparedConnection(environmentId);
+  if (environment === null) return null;
+  const badge = connectionSecurityBadge({
+    entry: environment.entry,
+    connectedTarget: Option.getOrNull(prepared)?.target ?? null,
+  });
+  if (badge?.kind !== "unencrypted") return null;
+  return (
+    <p className="flex items-start gap-1.5 text-xs text-warning-foreground">
+      <TriangleAlertIcon aria-hidden className="mt-px size-3.5 shrink-0" />
+      <T>
+        This connection is not encrypted. Others on the network could read the key while it is sent.
+      </T>
+    </p>
+  );
+}
+
+/** Names the machine a key goes to when it isn't the one this app runs with, and an open route. */
 export function SecretDestination({ environmentId }: { readonly environmentId: EnvironmentId }) {
   const gt = useGT();
   const primary = usePrimaryEnvironmentId();
   const environment = useEnvironmentLabel(environmentId);
-  if (environmentId === primary || environment === null) return null;
   return (
-    <p className="text-xs text-muted-foreground">
-      {gt("The key is saved on {environment}.", { environment })}
-    </p>
+    <>
+      {environmentId === primary || environment === null ? null : (
+        <p className="text-xs text-muted-foreground">
+          {gt("The key is saved on {environment}.", { environment })}
+        </p>
+      )}
+      <UnencryptedKeyNotice environmentId={environmentId} />
+    </>
   );
 }
 
