@@ -515,6 +515,13 @@ it("offers Cancel only while the running action can be stopped", async () => {
 
   await act(() => appAtomRegistry.set(state, running));
   await expect.element(page.getByText("Pushing...")).toBeVisible();
+  const label = page.getByText("Pushing...", { exact: true }).element();
+  const spinner = label.parentElement!.querySelector("svg")!;
+  const center = (element: Element) => {
+    const rect = element.getBoundingClientRect();
+    return rect.top + rect.height / 2;
+  };
+  expect(Math.abs(center(label) - center(spinner))).toBeLessThan(1);
   await expect.element(button).not.toBeInTheDocument();
   await act(() => appAtomRegistry.set(state, EMPTY_VCS_ACTION_STATE));
 });
