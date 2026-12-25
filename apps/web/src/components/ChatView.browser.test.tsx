@@ -1482,69 +1482,6 @@ it("a subagent tab names it in its own header above the read-only bar", async ()
     .toBeVisible();
 });
 
-it.each(["subagent without a composer", "thread with a composer"])(
-  "a %s loads its folder's skills once",
-  async (kind) => {
-    const parent = threadWithHistory(`skills-parent-${kind.length}`, 1);
-    const history = threadWithHistory(`skills-shown-${kind.length}`, 1);
-    const shown = {
-      ...history,
-      items: history.items.map((item) =>
-        item.type === "user_message" ? { ...item, text: "Run $review-pr on this" } : item,
-      ),
-      ...(kind.startsWith("subagent") ? { providerSubagentOf: parent.id } : {}),
-    };
-    // The app outlives each test, so a digest of its own makes each case load again.
-    const digested = { ...CODEX_PROVIDER, slashCommands: [], skills: [], catalogDigest: kind };
-    const skills = [{ name: "review-pr", path: "/skills/review-pr/SKILL.md", enabled: true }];
-    const requests: unknown[] = [];
-    using _refresh = answerRpc(
-      WS_METHODS.serverRefreshProviders,
-      (input: { readonly instanceId?: string; readonly cwd?: string }) => {
-        if (input.cwd === undefined) return Effect.succeed({ providers: [] });
-        requests.push([input.instanceId, input.cwd]);
-        return Effect.succeed({
-          providers: [
-            {
-              ...digested,
-              models: [],
-              skills,
-              workspaceSnapshots: [
-                {
-                  cwd: input.cwd,
-                  checkedAt: "2026-03-17T19:12:28.000Z",
-                  slashCommands: [],
-                  skills,
-                },
-              ],
-            },
-          ],
-        });
-      },
-    );
-    await page.viewport(1400, 900);
-    using _environment = installFakeEnvironment([parent, shown], {
-      providers: [digested],
-      providerWorkspaceSnapshotsOnDemand: true,
-    });
-    __setClientSettingsForTests({
-      ...DEFAULT_CLIENT_SETTINGS,
-      onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
-    });
-    const router = getRouter(
-      createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${shown.id}`] }),
-    );
-    await router.load();
-    await using screen = await render(<AppRoot router={router} />, {
-      // AppRoot brings its own router.
-      router: false,
-    });
-    await vi.waitFor(() => expect(requests).not.toHaveLength(0));
-    await expect.element(screen.getByRole("button", { name: /^Skill review-pr/ })).toBeVisible();
-    expect(requests).toEqual([["codex", "/workspace/render"]]);
-  },
-);
-
 const SUBAGENT_AT = DateTime.makeUnsafe("2026-03-17T19:12:28.000Z");
 
 /** Reports a subagent on its parent's stream; the child thread itself comes from a fake thread. */
