@@ -78,6 +78,20 @@ export function graphemePrefixByCodePoints(text: string, limit: number): string 
   return text;
 }
 
+const isFlagIndicator = (text: string, index: number) =>
+  text.charCodeAt(index) === 0xd83c &&
+  text.charCodeAt(index + 1) >= 0xdde6 &&
+  text.charCodeAt(index + 1) <= 0xddff;
+
+/** `index`, moved back to the start of its flag when it is inside a run of flags. */
+function flagPairStart(text: string, index: number): number {
+  const at = isFlagIndicator(text, index - 1) ? index - 1 : index;
+  if (!isFlagIndicator(text, at)) return index;
+  let run = at;
+  while (isFlagIndicator(text, run - 2)) run -= 2;
+  return at - ((at - run) % 4);
+}
+
 /**
  * Up to the last `limit` UTF-16 units of `text`, without the half of a cluster the cut runs through.
  * A final cluster longer than `limit` is cut between code points so some text is always kept.
@@ -86,8 +100,8 @@ export function graphemeSuffix(text: string, limit: number): string {
   if (limit <= 0) return "";
   if (text.length <= limit) return text;
   const start = text.length - limit;
-  // A flag needs the indicators before the cut to pair up; 64 units cover any real cluster.
-  const from = Math.max(0, start - 64);
+  // 64 units cover any real cluster, but flags pair up from the start of their run.
+  const from = flagPairStart(text, Math.max(0, start - 64));
   const bounds = graphemeBounds(text.slice(from), start - from);
   const cut = from + bounds.start === start ? start : from + bounds.end;
   return cut < text.length ? text.slice(cut) : text.slice(start).replace(/^[\uDC00-\uDFFF]/u, "");
