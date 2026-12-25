@@ -1453,6 +1453,8 @@ it.effect.each([
       yield* driver.checkpoints.captureCheckpoint({ cwd: captureCwd, checkpointRef });
       afterPublish = Effect.void;
       if (failsBetween) {
+        // An unchanged folder can reuse its tree and never reach the failing write-tree.
+        yield* write("nested/small.txt", "captured by nobody\n");
         failing = true;
         yield* Effect.flip(
           driver.checkpoints.captureCheckpoint({ cwd: captureCwd, checkpointRef }),
@@ -1553,25 +1555,23 @@ it.effect("a capture through a kept index skips the index rebuild and its scan",
       ["rev-parse", "log", "config"],
       ["commit-tree", "update-ref"],
     ];
-    assert.deepStrictEqual(rebuilt, [
-      ...start,
-      "read-tree",
-      "ls-files",
-      "add",
-      "write-tree",
-      ...end,
-    ]);
-    // HEAD lacks untracked.txt, so check-ignore runs; the last diff-tree checks .gitattributes.
-    assert.deepStrictEqual(commands, [
-      ...start,
-      "diff-tree",
-      "check-ignore",
-      "cat-file",
-      "add",
-      "write-tree",
-      "diff-tree",
-      ...end,
-    ]);
+    assert.deepStrictEqual(rebuilt, [...start, "read-tree", "add", "write-tree", ...end]);
+    // HEAD lacks untracked.txt, so check-ignore runs.
+    const staged = [...start, "diff-tree", "check-ignore", "cat-file", "add"];
+    // Some Git versions rewrite the index on a no-op add, which costs a write-tree.
+    assert.deepInclude(
+      [
+        [...staged, ...end],
+        [...staged, "write-tree", ...end],
+      ],
+      commands,
+    );
+
+    commands = [];
+    yield* fs.writeFileString(path.join(cwd, "untracked.txt"), "edited\n");
+    yield* withHome(driver.checkpoints.captureCheckpoint({ cwd, checkpointRef }));
+    // The last diff-tree checks .gitattributes.
+    assert.deepStrictEqual(commands, [...staged, "write-tree", "diff-tree", ...end]);
   }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
 );
 
@@ -1675,6 +1675,47 @@ it.effect.each(["sha1", "sha256"] as const)(
       assert.deepEqual(yield* fs.readFile(path.join(cwd, ".git/index")), originalIndex);
       yield* git(["fsck", "--full"]);
     }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
+);
+
+it.effect("a linked worktree reuses its index scan across clean-head probes", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const driver = yield* GitVcsDriver.makeVcsDriverShape();
+    const sandbox = yield* fs.makeTempDirectoryScoped({ prefix: "t3-clean-head-worktree-" });
+    const cwd = path.join(sandbox, "repo");
+    yield* fs.makeDirectory(cwd);
+    const { git } = yield* makeCheckpointFixture(driver, cwd);
+    // Keep the checkout byte-for-byte, so the worktree's index is clean on every host.
+    yield* git(["config", "core.autocrlf", "false"]);
+    // The worktree checks out HEAD, so its index is clean while the main checkout is not.
+    const worktree = path.join(sandbox, "linked");
+    yield* git(["worktree", "add", "-b", "linked", worktree]);
+    // Drop the cache-tree extension now, so flagging later rewrites the index at the same size.
+    yield* git(["-C", worktree, "update-index", "--assume-unchanged", "file.txt"]);
+    yield* git(["-C", worktree, "update-index", "--no-assume-unchanged", "file.txt"]);
+
+    let scans = 0;
+    const liveProcess = yield* VcsProcess.VcsProcess;
+    const countingDriver = yield* GitVcsDriver.makeVcsDriverShape().pipe(
+      Effect.provideService(VcsProcess.VcsProcess, {
+        run: (input) => {
+          if (input.args.includes("ls-files") && input.args.includes("-v")) scans += 1;
+          return liveProcess.run(input);
+        },
+      }),
+    );
+    assert.notStrictEqual(yield* countingDriver.checkpoints.resolveCleanHead(worktree), null);
+    assert.notStrictEqual(yield* countingDriver.checkpoints.resolveCleanHead(worktree), null);
+    assert.strictEqual(scans, 0);
+
+    // Give the flagged index the cached index's timestamps, as a coarse clock would.
+    const index = path.join(cwd, ".git", "worktrees", "linked", "index");
+    const before = yield* fs.stat(index);
+    yield* git(["-C", worktree, "update-index", "--assume-unchanged", "file.txt"]);
+    yield* fs.utimes(index, Option.getOrThrow(before.atime), Option.getOrThrow(before.mtime));
+    assert.strictEqual(yield* countingDriver.checkpoints.resolveCleanHead(worktree), null);
+  }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
 );
 
 it.effect("checkpoint capture skips untracked nested repositories without a commit", () =>
@@ -2494,12 +2535,18 @@ it.effect.each([1_700_000_000, 1_700_000_000.9999])(
       yield* fileSystem.utimes(indexPath, timestamp, timestamp);
       const originalIndex = yield* fileSystem.readFile(indexPath);
       const originalIndexMtime = (yield* fileSystem.stat(indexPath)).mtime;
+      yield* driver.checkpoints.prepareCheckpoint!(cwd);
+      yield* fileSystem.writeFileString(path.join(cwd, "new.txt"), "during draft\n");
       yield* fileSystem.writeFileString(filePath, "after!\n");
       yield* fileSystem.utimes(filePath, timestamp, timestamp);
 
       yield* driver.checkpoints.captureCheckpoint({ cwd, checkpointRef });
 
       assert.strictEqual((yield* git(["show", `${checkpointRef}:file.txt`])).stdout, "after!\n");
+      assert.strictEqual(
+        (yield* git(["show", `${checkpointRef}:new.txt`])).stdout,
+        "during draft\n",
+      );
       assert.deepEqual(yield* fileSystem.readFile(indexPath), originalIndex);
       assert.deepEqual((yield* fileSystem.stat(indexPath)).mtime, originalIndexMtime);
     }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
@@ -3069,16 +3116,21 @@ it.effect.each(["missing", "invalid", "corrupt"] as const)(
 const captureRecordingGitCommands = Effect.fn("test.captureRecordingGitCommands")(function* (
   cwd: string,
   checkpointRef: CheckpointRef,
-  options?: { readonly echoesPathFormat?: boolean },
+  options?: {
+    readonly echoesPathFormat?: boolean;
+    readonly preparation?: "prepared" | "configured hook" | "committed" | "unborn";
+  },
 ) {
   const liveProcess = yield* VcsProcess.VcsProcess;
   const commands: Array<string | undefined> = [];
+  const operations = new Set<string>();
   const driver = yield* GitVcsDriver.makeVcsDriverShape().pipe(
     Effect.provideService(VcsProcess.VcsProcess, {
       run: (input) => {
         let index = 0;
         while (input.args[index] === "-C" || input.args[index] === "-c") index += 2;
         commands.push(input.args[index]);
+        operations.add(input.operation);
         const result = liveProcess.run(input);
         return options?.echoesPathFormat === true && input.args.includes("--show-toplevel")
           ? result.pipe(
@@ -3091,35 +3143,49 @@ const captureRecordingGitCommands = Effect.fn("test.captureRecordingGitCommands"
       },
     }),
   );
+  if (options?.preparation === "prepared" || options?.preparation === "configured hook") {
+    yield* driver.checkpoints.prepareCheckpoint!(cwd);
+    assert.deepStrictEqual([...operations], ["GitVcsDriver.checkpoints.prepareCheckpoint"]);
+    assert.strictEqual(commands.includes("read-tree"), options.preparation === "prepared");
+    commands.length = 0;
+  }
   yield* withHome(driver.checkpoints.captureCheckpoint({ cwd, checkpointRef }));
   return commands;
 });
 
-it.effect.each(["committed", "unborn"] as const)(
+it.effect.each(["committed", "prepared", "configured hook", "unborn"] as const)(
   "checkpoint capture reads the repository with one rev-parse (HEAD=%s)",
   (head) =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       const driver = yield* GitVcsDriver.makeVcsDriverShape();
-      const cwd = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-checkpoint-processes-" });
+      const cwd = yield* fileSystem
+        .makeTempDirectoryScoped({ prefix: "t3-checkpoint-processes-" })
+        .pipe(Effect.flatMap(fileSystem.realPath));
       const git = (args: ReadonlyArray<string>) =>
         driver.execute({ operation: "checkpoint-test", cwd, args });
       const checkpointRef = CheckpointRef.make("refs/t3/checkpoints/test");
-      if (head === "committed") {
+      if (head !== "unborn") {
         yield* makeCheckpointFixture(driver, cwd);
       } else {
         yield* git(["init"]);
         yield* fileSystem.writeFileString(path.join(cwd, "file.txt"), "unstaged\n");
       }
 
-      const commands = yield* captureRecordingGitCommands(cwd, checkpointRef);
+      if (head === "configured hook") {
+        yield* git(["config", "hook.example.event", "post-index-change"]);
+        yield* git(["config", "hook.example.command", "true"]);
+      }
+      const commands = yield* captureRecordingGitCommands(cwd, checkpointRef, {
+        preparation: head,
+      });
 
       assert.deepStrictEqual(commands, [
         "rev-parse",
-        ...(head === "committed" ? ["log"] : []),
+        ...(head !== "unborn" ? ["log"] : []),
         "config",
-        ...(head === "committed" ? ["read-tree", "ls-files"] : []),
+        ...(head === "committed" || head === "configured hook" ? ["read-tree"] : []),
         "add",
         "write-tree",
         "commit-tree",
@@ -3137,18 +3203,18 @@ it.effect.each(["committed", "unborn"] as const)(
         .split(" ");
       assert.deepStrictEqual(
         parents,
-        head === "committed" ? [(yield* git(["rev-parse", "HEAD"])).stdout.trim()] : [],
+        head !== "unborn" ? [(yield* git(["rev-parse", "HEAD"])).stdout.trim()] : [],
       );
     }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
 );
 
 // Git before 2.31 echoes --path-format, which takes the same fallback as a newline in the path.
 it.effect.each([
-  { checkout: "repository", index: "clean", listings: 1 },
+  { checkout: "repository", index: "clean", listings: 0 },
   { checkout: "repository", index: "invalid", listings: 0 },
   { checkout: "repository", index: "corrupt", listings: 2 },
-  { checkout: "repository", index: "force-added", listings: 2 },
-  { checkout: "linked worktree", index: "force-added", listings: 2 },
+  { checkout: "repository", index: "force-added", listings: 1 },
+  { checkout: "linked worktree", index: "force-added", listings: 1 },
 ] as const)(
   "checkpoint capture without parsed paths reads a $index index in a $checkout",
   ({ checkout, index, listings }) =>
@@ -3229,7 +3295,6 @@ it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
         "config",
         "rev-parse",
         "read-tree",
-        "ls-files",
         "add",
         "write-tree",
         "commit-tree",

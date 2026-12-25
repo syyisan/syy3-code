@@ -129,6 +129,81 @@ export const IssueCrossReference = Schema.Struct({
 })
 export interface IssueCrossReference extends Schema.Struct.Type<typeof IssueCrossReference.fields> {}
 
+/** The connection type for Reactor. */
+export const ReactorsReactorConnection = Schema.Struct({
+  /** Identifies the total count of items in the connection. */
+  totalCount: Shared.Int
+})
+export interface ReactorsReactorConnection extends Schema.Struct.Type<typeof ReactorsReactorConnection.fields> {}
+
+/** A user is an individual's account on GitHub that owns repositories and can make new content. */
+export const NamedNodesUser = Schema.Struct({
+  __typename: Schema.Literal("User"),
+  /** The username used to login. */
+  login: Schema.String
+})
+export interface NamedNodesUser extends Schema.Struct.Type<typeof NamedNodesUser.fields> {}
+
+/** A special type of user which takes actions on behalf of GitHub Apps. */
+export const Bot = Schema.Struct({
+  __typename: Schema.Literal("Bot"),
+  /** The username of the actor. */
+  login: Schema.String
+})
+export interface Bot extends Schema.Struct.Type<typeof Bot.fields> {}
+
+/** An account on GitHub, with one or more owners, that has repositories, members and teams. */
+export const Organization = Schema.Struct({
+  __typename: Schema.Literal("Organization"),
+  /** The organization's login name. */
+  login: Schema.String
+})
+export interface Organization extends Schema.Struct.Type<typeof Organization.fields> {}
+
+/** A placeholder user for attribution of imported data on GitHub. */
+export const Mannequin = Schema.Struct({
+  __typename: Schema.Literal("Mannequin"),
+  /** The username of the actor. */
+  login: Schema.String
+})
+export interface Mannequin extends Schema.Struct.Type<typeof Mannequin.fields> {}
+
+/** Types that can be assigned to reactions. */
+export const ReactorOther = Schema.Struct({
+  __typename: GraphQL.otherTypename<Shared.Typename.Reactor>()(["User", "Bot", "Organization", "Mannequin"])
+})
+export interface ReactorOther extends Schema.Struct.Type<typeof ReactorOther.fields> {}
+
+/** The connection type for Reactor. */
+export const NamedReactorConnection = Schema.Struct({
+  /** A list of nodes. */
+  nodes: Schema.NullOr(Schema.Array(Schema.NullOr(Schema.Union([
+    NamedNodesUser,
+    Bot,
+    Organization,
+    Mannequin,
+    ReactorOther
+  ]))))
+})
+export interface NamedReactorConnection extends Schema.Struct.Type<typeof NamedReactorConnection.fields> {}
+
+/**
+ * `fragment PageReactionGroup on ReactionGroup`
+ *
+ * A group of emoji reactions to a particular piece of content.
+ */
+export const PageReactionGroup = Schema.Struct({
+  /** Identifies the emoji reaction. */
+  content: GraphQL.enumLiterals(Shared.ReactionContent.literals),
+  /** Whether or not the authenticated user has left a reaction on the subject. */
+  viewerHasReacted: Schema.Boolean,
+  /** Reactors to the reaction subject with the emotion represented by this reaction group. */
+  reactors: ReactorsReactorConnection,
+  /** Reactors to the reaction subject with the emotion represented by this reaction group. */
+  named: NamedReactorConnection
+})
+export interface PageReactionGroup extends Schema.Struct.Type<typeof PageReactionGroup.fields> {}
+
 /**
  * The category of a planning status, which decides whether the issue is open or
  * closed. Issue statuses are in preview and only available to accounts enrolled in the preview.
@@ -302,70 +377,6 @@ export const IssueLabelsLabelConnection = Schema.Struct({
 })
 export interface IssueLabelsLabelConnection extends Schema.Struct.Type<typeof IssueLabelsLabelConnection.fields> {}
 
-/** A user is an individual's account on GitHub that owns repositories and can make new content. */
-export const ReactorsNodesUser = Schema.Struct({
-  __typename: Schema.Literal("User"),
-  /** The username used to login. */
-  login: Schema.String
-})
-export interface ReactorsNodesUser extends Schema.Struct.Type<typeof ReactorsNodesUser.fields> {}
-
-/** A special type of user which takes actions on behalf of GitHub Apps. */
-export const Bot = Schema.Struct({
-  __typename: Schema.Literal("Bot"),
-  /** The username of the actor. */
-  login: Schema.String
-})
-export interface Bot extends Schema.Struct.Type<typeof Bot.fields> {}
-
-/** An account on GitHub, with one or more owners, that has repositories, members and teams. */
-export const Organization = Schema.Struct({
-  __typename: Schema.Literal("Organization"),
-  /** The organization's login name. */
-  login: Schema.String
-})
-export interface Organization extends Schema.Struct.Type<typeof Organization.fields> {}
-
-/** A placeholder user for attribution of imported data on GitHub. */
-export const Mannequin = Schema.Struct({
-  __typename: Schema.Literal("Mannequin"),
-  /** The username of the actor. */
-  login: Schema.String
-})
-export interface Mannequin extends Schema.Struct.Type<typeof Mannequin.fields> {}
-
-/** Types that can be assigned to reactions. */
-export const ReactorOther = Schema.Struct({
-  __typename: GraphQL.otherTypename<Shared.Typename.Reactor>()(["User", "Bot", "Organization", "Mannequin"])
-})
-export interface ReactorOther extends Schema.Struct.Type<typeof ReactorOther.fields> {}
-
-/** The connection type for Reactor. */
-export const ReactorConnection = Schema.Struct({
-  /** Identifies the total count of items in the connection. */
-  totalCount: Shared.Int,
-  /** A list of nodes. */
-  nodes: Schema.NullOr(Schema.Array(Schema.NullOr(Schema.Union([
-    ReactorsNodesUser,
-    Bot,
-    Organization,
-    Mannequin,
-    ReactorOther
-  ]))))
-})
-export interface ReactorConnection extends Schema.Struct.Type<typeof ReactorConnection.fields> {}
-
-/** A group of emoji reactions to a particular piece of content. */
-export const ReactionGroup = Schema.Struct({
-  /** Identifies the emoji reaction. */
-  content: GraphQL.enumLiterals(Shared.ReactionContent.literals),
-  /** Whether or not the authenticated user has left a reaction on the subject. */
-  viewerHasReacted: Schema.Boolean,
-  /** Reactors to the reaction subject with the emotion represented by this reaction group. */
-  reactors: ReactorConnection
-})
-export interface ReactionGroup extends Schema.Struct.Type<typeof ReactionGroup.fields> {}
-
 /** Information about pagination in a connection. */
 export const CommentsPageInfoPageInfo = Schema.Struct({
   /** When paginating backwards, are there more items? */
@@ -388,7 +399,7 @@ export const IssueDetailRepositoryIssueCommentsNodesIssueComment = Schema.Struct
   /** The HTTP URL for this issue comment */
   url: Shared.URI,
   /** A list of reactions grouped by content left on the subject. */
-  reactionGroups: Schema.optionalKey(Schema.NullOr(Schema.Array(ReactionGroup)))
+  reactionGroups: Schema.optionalKey(Schema.NullOr(Schema.Array(PageReactionGroup)))
 })
 export interface IssueDetailRepositoryIssueCommentsNodesIssueComment extends Schema.Struct.Type<typeof IssueDetailRepositoryIssueCommentsNodesIssueComment.fields> {}
 
@@ -600,7 +611,7 @@ export const IssueDetailRepositoryIssueIssue = Schema.Struct({
   /** Indicates if the object can be reopened by the viewer. */
   viewerCanReopen: Schema.optionalKey(Schema.Boolean),
   /** A list of reactions grouped by content left on the subject. */
-  reactionGroups: Schema.optionalKey(Schema.NullOr(Schema.Array(ReactionGroup))),
+  reactionGroups: Schema.optionalKey(Schema.NullOr(Schema.Array(PageReactionGroup))),
   /** A list of comments associated with the Issue. */
   comments: IssueDetailRepositoryIssueCommentsIssueCommentConnection,
   /** List of open pull requests referenced from this issue */
@@ -630,11 +641,11 @@ export const IssueDetail = GraphQL.query("IssueDetail", {
     ],
     selections: [
       { name: "viewer", body: ["{login}"] },
-      { name: "repository", body: ["(owner:$", "owner", " name:$", "name", "){viewerPermission@include(if:$", "page", ")issue(number:$", "number", "){...IssueRow assignees(first:100){pageInfo{hasNextPage endCursor}nodes{login name avatarUrl}}labels(first:100){pageInfo{hasNextPage endCursor}nodes{name color}}body viewerCanUpdate@include(if:$", "page", ")viewerCanClose@include(if:$", "page", ")viewerCanReopen@include(if:$", "page", ")...Reactions@include(if:$", "page", ")comments(last:100){totalCount pageInfo{hasPreviousPage startCursor}nodes{id author{__typename login avatarUrl}body createdAt url...Reactions@include(if:$", "page", ")}}closedByPullRequestsReferences(first:20 includeClosedPrs:true){pageInfo{hasNextPage endCursor}nodes{number title url state isDraft repository{nameWithOwner}}}timelineItems(last:100 itemTypes:[CLOSED_EVENT REOPENED_EVENT LABELED_EVENT UNLABELED_EVENT ASSIGNED_EVENT UNASSIGNED_EVENT RENAMED_TITLE_EVENT CROSS_REFERENCED_EVENT])@include(if:$", "page", "){nodes{__typename...on ClosedEvent{id createdAt actor{__typename login avatarUrl}}...on ReopenedEvent{id createdAt actor{__typename login avatarUrl}}...on LabeledEvent{id createdAt actor{__typename login avatarUrl}label{name}}...on UnlabeledEvent{id createdAt actor{__typename login avatarUrl}label{name}}...on AssignedEvent{id createdAt actor{__typename login avatarUrl}assignee{__typename...on User{login name}...on Bot{login}}}...on UnassignedEvent{id createdAt actor{__typename login avatarUrl}assignee{__typename...on User{login name}...on Bot{login}}}...on RenamedTitleEvent{id createdAt actor{__typename login avatarUrl}currentTitle}...IssueCrossReference}}}}"] }
+      { name: "repository", body: ["(owner:$", "owner", " name:$", "name", "){viewerPermission@include(if:$", "page", ")issue(number:$", "number", "){...IssueRow assignees(first:100){pageInfo{hasNextPage endCursor}nodes{login name avatarUrl}}labels(first:100){pageInfo{hasNextPage endCursor}nodes{name color}}body viewerCanUpdate@include(if:$", "page", ")viewerCanClose@include(if:$", "page", ")viewerCanReopen@include(if:$", "page", ")reactionGroups@include(if:$", "page", "){...PageReactionGroup}comments(last:100){totalCount pageInfo{hasPreviousPage startCursor}nodes{id author{__typename login avatarUrl}body createdAt url reactionGroups@include(if:$", "page", "){...PageReactionGroup}}}closedByPullRequestsReferences(first:20 includeClosedPrs:true){pageInfo{hasNextPage endCursor}nodes{number title url state isDraft repository{nameWithOwner}}}timelineItems(last:100 itemTypes:[CLOSED_EVENT REOPENED_EVENT LABELED_EVENT UNLABELED_EVENT ASSIGNED_EVENT UNASSIGNED_EVENT RENAMED_TITLE_EVENT CROSS_REFERENCED_EVENT])@include(if:$", "page", "){nodes{__typename...on ClosedEvent{id createdAt actor{__typename login avatarUrl}}...on ReopenedEvent{id createdAt actor{__typename login avatarUrl}}...on LabeledEvent{id createdAt actor{__typename login avatarUrl}label{name}}...on UnlabeledEvent{id createdAt actor{__typename login avatarUrl}label{name}}...on AssignedEvent{id createdAt actor{__typename login avatarUrl}assignee{__typename...on User{login name}...on Bot{login}}}...on UnassignedEvent{id createdAt actor{__typename login avatarUrl}assignee{__typename...on User{login name}...on Bot{login}}}...on RenamedTitleEvent{id createdAt actor{__typename login avatarUrl}currentTitle}...IssueCrossReference}}}}"] }
     ],
     fragments: [
       { name: "IssueRow", body: ["on Issue{number title url state stateReason createdAt updatedAt closedAt author{__typename login avatarUrl...on User{name}}}"] },
-      { name: "Reactions", body: ["on Reactable{__typename reactionGroups{content viewerHasReacted reactors(first:10){totalCount nodes{__typename...on User{login}...on Bot{login}...on Organization{login}...on Mannequin{login}}}}}"] },
+      { name: "PageReactionGroup", body: ["on ReactionGroup{content viewerHasReacted reactors{totalCount}named:reactors(first:10){nodes{__typename...on User{login}...on Bot{login}...on Organization{login}...on Mannequin{login}}}}"] },
       { name: "IssueCrossReference", body: ["on CrossReferencedEvent{id createdAt actor{__typename login avatarUrl}source{__typename...on PullRequest{number title url state isDraft repository{nameWithOwner}}...on Issue{number url repository{nameWithOwner}}}}"] }
     ]
   },
@@ -716,6 +727,19 @@ export declare namespace IssueMentions {
   export type Result = typeof IssueMentions.result.Type
 }
 
+/** A group of emoji reactions to a particular piece of content. */
+export const ReactionGroup = Schema.Struct({
+  /** Identifies the emoji reaction. */
+  content: GraphQL.enumLiterals(Shared.ReactionContent.literals),
+  /** Whether or not the authenticated user has left a reaction on the subject. */
+  viewerHasReacted: Schema.Boolean,
+  /** Reactors to the reaction subject with the emotion represented by this reaction group. */
+  reactors: ReactorsReactorConnection,
+  /** Reactors to the reaction subject with the emotion represented by this reaction group. */
+  named: NamedReactorConnection
+})
+export interface ReactionGroup extends Schema.Struct.Type<typeof ReactionGroup.fields> {}
+
 /** Represents a comment on an Issue. */
 export const IssueCommentsRepositoryIssueCommentsNodesIssueComment = Schema.Struct({
   /** The Node ID of the IssueComment object */
@@ -767,10 +791,11 @@ export const IssueComments = GraphQL.query("IssueComments", {
     ],
     selections: [
       { name: "viewer", body: ["{login}"] },
-      { name: "repository", body: ["(owner:$", "owner", " name:$", "name", "){issue(number:$", "number", "){comments(last:100 before:$", "cursor", "){pageInfo{hasPreviousPage startCursor}nodes{id author{__typename login avatarUrl}body createdAt url...Reactions}}}}"] }
+      { name: "repository", body: ["(owner:$", "owner", " name:$", "name", "){issue(number:$", "number", "){comments(last:100 before:$", "cursor", "){pageInfo{hasPreviousPage startCursor}nodes{id author{__typename login avatarUrl}body createdAt url...Reactions...Reactors}}}}"] }
     ],
     fragments: [
-      { name: "Reactions", body: ["on Reactable{__typename reactionGroups{content viewerHasReacted reactors(first:10){totalCount nodes{__typename...on User{login}...on Bot{login}...on Organization{login}...on Mannequin{login}}}}}"] }
+      { name: "Reactions", body: ["on Reactable{__typename reactionGroups{content viewerHasReacted reactors{totalCount}}}"] },
+      { name: "Reactors", body: ["on Reactable{__typename reactionGroups{named:reactors(first:10){nodes{__typename...on User{login}...on Bot{login}...on Organization{login}...on Mannequin{login}}}}}"] }
     ]
   },
   variables: {

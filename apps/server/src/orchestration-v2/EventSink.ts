@@ -1048,8 +1048,10 @@ const layerBase: Layer.Layer<
     });
 
     // Appends the events only if the stored payload still matches, in one transaction.
-    const writeIfStoredPayloadMatches = <E>(
+    // `expected` was decoded, so defaults fill what its row left out: compare a re-encoded row.
+    const writeIfStoredPayloadMatches = <E, E2>(
       readStoredPayload: Effect.Effect<ReadonlyArray<{ readonly payload_json: string }>, E>,
+      reencode: (payloadJson: string) => Effect.Effect<string, E2>,
       expectedJson: string,
       events: ReadonlyArray<OrchestrationV2DomainEvent>,
     ) =>
@@ -1057,7 +1059,11 @@ const layerBase: Layer.Layer<
         projectedThreadIds(events),
         Effect.gen(function* () {
           const rows = yield* readStoredPayload;
-          if (rows[0]?.payload_json !== expectedJson) {
+          const storedJson = rows[0]?.payload_json;
+          if (
+            storedJson === undefined ||
+            (storedJson !== expectedJson && (yield* reencode(storedJson)) !== expectedJson)
+          ) {
             return {
               committed: false as const,
               storedEvents: [] as ReadonlyArray<OrchestrationV2StoredEvent>,
@@ -1087,6 +1093,10 @@ const layerBase: Layer.Layer<
           WHERE provider_thread_id = ${input.expected.id}
           LIMIT 1
         `,
+        (payloadJson) =>
+          ProjectionStore.decodeProviderThreadPayload(payloadJson).pipe(
+            Effect.flatMap(ProjectionStore.encodeProviderThreadPayload),
+          ),
         expectedJson,
         input.events,
       );
@@ -1107,6 +1117,10 @@ const layerBase: Layer.Layer<
           WHERE turn_item_id = ${input.expected.id}
           LIMIT 1
         `,
+        (payloadJson) =>
+          ProjectionStore.decodeTurnItemPayload(payloadJson).pipe(
+            Effect.flatMap(ProjectionStore.encodeTurnItemPayload),
+          ),
         expectedJson,
         input.events,
       );
@@ -1127,6 +1141,10 @@ const layerBase: Layer.Layer<
           WHERE subagent_id = ${input.expected.id}
           LIMIT 1
         `,
+        (payloadJson) =>
+          ProjectionStore.decodeSubagentPayload(payloadJson).pipe(
+            Effect.flatMap(ProjectionStore.encodeSubagentPayload),
+          ),
         expectedJson,
         input.events,
       );

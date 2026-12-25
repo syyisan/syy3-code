@@ -75,6 +75,30 @@ fragment IssueCrossReference on CrossReferencedEvent {
   }
 }
 
+fragment PageReactionGroup on ReactionGroup {
+  content
+  viewerHasReacted
+  reactors {
+    totalCount
+  }
+  named: reactors(first: 10) {
+    nodes {
+      ... on User {
+        login
+      }
+      ... on Bot {
+        login
+      }
+      ... on Organization {
+        login
+      }
+      ... on Mannequin {
+        login
+      }
+    }
+  }
+}
+
 # Reactions, the viewer's permissions and the timeline are over a third of a long issue's wait, and
 # only the issue page (`$page`) shows them. Any other reader takes its links from `IssueMentions`.
 query IssueDetail($owner: String!, $name: String!, $number: Int!, $page: Boolean!) {
@@ -110,7 +134,9 @@ query IssueDetail($owner: String!, $name: String!, $number: Int!, $page: Boolean
       viewerCanUpdate @include(if: $page)
       viewerCanClose @include(if: $page)
       viewerCanReopen @include(if: $page)
-      ...Reactions @include(if: $page)
+      reactionGroups @include(if: $page) {
+        ...PageReactionGroup
+      }
       comments(last: 100) {
         totalCount
         pageInfo {
@@ -126,7 +152,9 @@ query IssueDetail($owner: String!, $name: String!, $number: Int!, $page: Boolean
           body
           createdAt
           url
-          ...Reactions @include(if: $page)
+          reactionGroups @include(if: $page) {
+            ...PageReactionGroup
+          }
         }
       }
       closedByPullRequestsReferences(first: 20, includeClosedPrs: true) {
@@ -296,6 +324,7 @@ query IssueComments($owner: String!, $name: String!, $number: Int!, $cursor: Str
           createdAt
           url
           ...Reactions
+          ...Reactors
         }
       }
     }

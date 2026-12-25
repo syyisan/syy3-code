@@ -208,6 +208,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#435 負荷の高いマシンから重いスレッドを移す提案](upstream-ledger/syy3-435.md)
 - [#436 デスクトップ通知を減らす設定と、プッシュの中止](upstream-ledger/436.md)
 - [#437 描画・キャッシュ・検索・読み取りの性能](upstream-ledger/437.md)
+- [#437・#420 性能の改善の残り](upstream-ledger/syy3-437-rest.md)
 - [#439 リンク先の機械での作業ツリーの分離](upstream-ledger/syy3-439.md)
 - [#451 更新が保留の間の単独のサーバーの起動](upstream-ledger/451.md)
 - [#464 内容検索が git の設定に左右される不具合](upstream-ledger/464.md)
