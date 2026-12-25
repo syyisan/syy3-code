@@ -57,6 +57,13 @@ model.
   Stored grants are never expanded when scopes split. Auth responses preserve legacy `scopes`
   alongside exact `permissions` so older clients and servers stay compatible.
 
+- **`remoteTransportPolicy` is checked once, in front of the router.**
+  [`transportPolicy.ts`](../../apps/server/src/auth/transportPolicy.ts) holds every request and
+  upgrade to it before a route is looked up, so a route must not check it again and a new one needs
+  nothing. It runs before authentication because it judges how a peer arrived, not who it is. The
+  few routes that answer on every transport are named there, each with its reason. A second HTTP
+  listener would need the same layer.
+
 ## Non-standard principals
 
 - **Guest links are not sessions.** [GuestShareService](../../apps/server/src/guest/GuestShareService.ts)

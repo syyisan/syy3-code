@@ -118,6 +118,8 @@ function headline(
       return resolve(msg("{host} runs an older {appName}", { appName: APP_NAME, host }));
     case "server_key_mismatch":
       return resolve(msg("{host} showed a different encryption key than the saved one", { host }));
+    case "transport_not_allowed":
+      return resolve(msg("{host} does not accept this kind of connection", { host }));
     case "clock_skew":
       return resolve(msg("This device's clock is off"));
     case "session_expired":
@@ -255,6 +257,16 @@ function steps(
     // `keyHelp` is the whole answer, and retrying cannot fix it.
     case "server_key_mismatch":
       return [];
+    case "transport_not_allowed":
+      return [
+        resolve(msg("Connect to {host} over Tailscale or SSH.", { host })),
+        resolve(
+          msg(
+            "Or on {host}, open Settings > Sharing & access and turn off Private transports only. Then retry.",
+            { host },
+          ),
+        ),
+      ];
     case "clock_skew":
       return [
         resolve(
@@ -473,6 +485,7 @@ function helpSection(
     case "clock_skew":
       return "the-clock-is-off";
     case "server_key_mismatch":
+    case "transport_not_allowed":
     case "session_pending":
     case "approval_pending":
     case "session_expired":

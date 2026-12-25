@@ -316,10 +316,32 @@ export const make = Effect.gen(function* () {
         onFailure: (mapped) =>
           Effect.fail(
             mapped._tag === "ConnectionBlockedError" &&
-              (mapped.reason === "authentication" || mapped.reason === "permission")
+              (mapped.reason === "authentication" ||
+                mapped.reason === "permission" ||
+                mapped.failureCause === "transport_not_allowed")
               ? mapped
               : transportError,
           ),
+      }),
+    );
+
+  // A page's own server is dialed with its cookie, so no request before the socket can name a
+  // refused transport. The descriptor is public and refused the same way.
+  const explainPrimaryHandshakeFailure = (
+    prepared: PreparedConnection,
+    transportError: ConnectionAttemptError,
+  ) =>
+    fetchRemoteEnvironmentDescriptor({
+      httpBaseUrl: prepared.httpBaseUrl,
+      timeoutMs: ROUTE_CHECK_TIMEOUT_MS,
+      hedge: false,
+    }).pipe(
+      Effect.mapError((error) => mapRemoteEnvironmentError(error)),
+      Effect.provideService(HttpClient.HttpClient, httpClient),
+      Effect.matchEffect({
+        onSuccess: () => Effect.fail(transportError),
+        onFailure: (mapped) =>
+          Effect.fail(mapped.failureCause === "transport_not_allowed" ? mapped : transportError),
       }),
     );
 
@@ -359,6 +381,14 @@ export const make = Effect.gen(function* () {
               error.reason === "transport",
             (transportError) =>
               probeDirectBearerHandshakeFailure(prepared, directBearerToken!, transportError),
+          ),
+          Effect.catchIf(
+            (error) =>
+              prepared.target._tag === "PrimaryConnectionTarget" &&
+              prepared.httpAuthorization === null &&
+              error._tag === "ConnectionTransientError" &&
+              error.reason === "transport",
+            (transportError) => explainPrimaryHandshakeFailure(prepared, transportError),
           ),
         );
         // The server closes a socket when its session expires, unless the same key renewed it.

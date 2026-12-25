@@ -2,7 +2,11 @@ import { Headers } from "effect/http";
 import * as Option from "effect/Option";
 import { describe, expect, it } from "@effect/vitest";
 
-import { classifyRequestTransport, isPrivateTransport } from "./transportSecurity.ts";
+import {
+  classifyRequestTransport,
+  isPrivateTransport,
+  isSameAddressRequest,
+} from "./transportSecurity.ts";
 
 const request = (headers: Record<string, string>, remoteAddress?: string) => ({
   headers: Headers.fromInput(headers),
@@ -97,5 +101,20 @@ describe("classifyRequestTransport", () => {
     expect(isPrivateTransport("tailscale")).toBe(true);
     expect(isPrivateTransport("tunnel")).toBe(false);
     expect(isPrivateTransport("lan-or-proxy")).toBe(false);
+  });
+});
+
+describe("isSameAddressRequest", () => {
+  const between = (peer: string, localAddress: string, headers: Record<string, string> = {}) =>
+    isSameAddressRequest({ ...request(headers, peer), source: { socket: { localAddress } } });
+
+  it("is true only when both ends share an address and no proxy names a client", () => {
+    expect(between("192.168.1.60", "192.168.1.60")).toBe(true);
+    expect(between("::ffff:192.168.1.60", "192.168.1.60")).toBe(true);
+    expect(between("192.168.1.61", "192.168.1.60")).toBe(false);
+    for (const header of ["x-forwarded-for", "forwarded", "cf-ray", "cf-connecting-ip"]) {
+      expect(between("192.168.1.60", "192.168.1.60", { [header]: "x" }), header).toBe(false);
+    }
+    expect(isSameAddressRequest({ ...request({}, "192.168.1.60"), source: {} })).toBe(false);
   });
 });

@@ -198,6 +198,7 @@ import * as ServerEnvironment from "./environment/ServerEnvironment.ts";
 import * as DirectEndpoints from "./environment/DirectEndpoints.ts";
 import * as RemoteOpenTargets from "./environment/RemoteOpenTargets.ts";
 import * as AuthHttp from "./auth/http.ts";
+import * as TransportPolicy from "./auth/transportPolicy.ts";
 import * as ReplayMarkers from "./auth/replayMarkers.ts";
 import * as ServerSecretStore from "./auth/ServerSecretStore.ts";
 import * as ServerE2eeIdentity from "./auth/ServerE2eeIdentity.ts";
@@ -1129,6 +1130,8 @@ const layerMakeRoutes = Layer.mergeAll(
     ),
   ),
   Layer.provide(ProviderMaintenanceRunner.layer),
+  // Before every route above, whatever it answers.
+  Layer.provide(TransportPolicy.layer.pipe(Layer.provide(layerServerSettings))),
   Layer.provide(layerCommandReadiness),
   Layer.provide(ServerHttp.layerBrowserApiCors),
   Layer.provide(ServerHttp.layerHttpCompression),

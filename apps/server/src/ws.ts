@@ -273,11 +273,7 @@ import * as EventLoopMonitor from "./observability/EventLoopMonitor.ts";
 import * as BackgroundPolicy from "./background/BackgroundPolicy.ts";
 import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
 import * as ServerE2eeIdentity from "./auth/ServerE2eeIdentity.ts";
-import {
-  classifyRequestTransport,
-  requiresE2ee,
-  transportAllowedByPolicy,
-} from "./auth/transportSecurity.ts";
+import { classifyRequestTransport, requiresE2ee } from "./auth/transportSecurity.ts";
 import { changesProjectMcpServers } from "./auth/projectMcpServerChanges.ts";
 import { requiredScopeForDeviceList, rpcAuthorizationError } from "./auth/RpcAuthorization.ts";
 import * as RpcAuthorization from "./auth/RpcAuthorization.ts";
@@ -4308,22 +4304,9 @@ export const layer = Layer.unwrap(
         }
         const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
         const sessions = yield* SessionStore.SessionStore;
-        // Transport policy runs before authentication: it describes how the
-        // peer reached the server, not who it claims to be.
         const settingsService = yield* ServerSettings.ServerSettingsService;
         const currentSettings = yield* settingsService.getSettings.pipe(Effect.orDie);
         const transport = classifyRequestTransport(request);
-        if (!transportAllowedByPolicy(transport, currentSettings.remoteTransportPolicy)) {
-          return HttpServerResponse.jsonUnsafe(
-            {
-              code: "REMOTE_TRANSPORT_NOT_ALLOWED",
-              message:
-                "This host only accepts remote connections over private end-to-end-encrypted transports (Tailscale or SSH). Connect over one of those, or change the policy on the host.",
-              transport,
-            },
-            { status: 403 },
-          );
-        }
         const e2eeRequested = url.value.searchParams.get(SOCKET_E2EE_QUERY_PARAM) === "1";
         const e2eeIdentity = yield* Effect.serviceOption(ServerE2eeIdentity.ServerE2eeIdentity);
         // A client asking for E2EE the server cannot offer must fail loudly:

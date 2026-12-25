@@ -68,6 +68,25 @@ export const classifyRequestTransport = (
 };
 
 /**
+ * Whether both ends of the connection have the same address, as when this machine's own agents and
+ * CLI reach a server bound to its LAN address. Never true for a request that names a proxy's client.
+ */
+export const isSameAddressRequest = (
+  request: Pick<HttpServerRequest.HttpServerRequest, "remoteAddress" | "headers" | "source">,
+): boolean => {
+  const { headers, source } = request;
+  if (
+    [...TUNNEL_HEADERS, "x-forwarded-for", "forwarded"].some((name) => headers[name] !== undefined)
+  ) {
+    return false;
+  }
+  const peer = Option.getOrUndefined(request.remoteAddress);
+  const local = (source as { readonly socket?: { readonly localAddress?: string } }).socket
+    ?.localAddress;
+  return peer !== undefined && local !== undefined && bareAddress(peer) === bareAddress(local);
+};
+
+/**
  * Whether a `require` host refuses to send conversation content outside E2EE. Only traffic from
  * this machine is exempt, which includes its desktop app, its CLI and SSH port-forwards.
  */
