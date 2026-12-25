@@ -808,7 +808,21 @@ const boxClaude: ServerProvider = {
   auth: { status: "authenticated" },
   checkedAt: "2026-09-13T00:00:00.000Z",
   models: [
-    { slug: "claude-sonnet-4-6", name: "Claude Sonnet", isCustom: false, capabilities: null },
+    {
+      slug: "claude-sonnet-4-6",
+      name: "Claude Sonnet",
+      isCustom: false,
+      capabilities: {
+        optionDescriptors: [
+          {
+            id: "effort",
+            label: "Effort",
+            type: "select",
+            options: [{ id: "high", label: "High" }],
+          },
+        ],
+      },
+    },
   ],
   slashCommands: [],
   skills: [],
