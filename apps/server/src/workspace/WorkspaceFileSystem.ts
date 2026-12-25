@@ -36,6 +36,11 @@ import { makeIsServerInternalPath } from "../auth/serverInternalPaths.ts";
 import * as KnownWorkspaces from "./KnownWorkspaces.ts";
 import * as WorkspaceEntries from "./WorkspaceEntries.ts";
 import * as WorkspacePaths from "./WorkspacePaths.ts";
+import {
+  CopyAccessRightsReference,
+  type CopyAccessRights,
+  type RestoreAccessRights,
+} from "./fileAccessRights.ts";
 import { fileHeaderMimeType } from "./fileHeaderMimeType.ts";
 import {
   absolutePathLeadsToForeignShare,
@@ -266,11 +271,30 @@ async function fileVersion(filePath: string, platform: NodeJS.Platform): Promise
   return platform === "win32" ? version : `${version}:${stat.ctimeNs}`;
 }
 
+interface StagedReplacement {
+  readonly path: string;
+  readonly restoreRights: RestoreAccessRights;
+}
+
+async function discardStaged({ path, restoreRights }: StagedReplacement): Promise<void> {
+  const remove = () => NodeFSP.rm(path, { force: true });
+  // On Windows the copied rights can forbid deleting even the copy.
+  await remove()
+    .catch(() => restoreRights().then(remove))
+    .catch(() => undefined);
+}
+
 /**
  * Writes the new text beside the file, to be renamed over it. Null when there is no file yet, or
- * when a rename would cut a hard link or change the owner, or the drive or folder does not allow it.
+ * when a rename would cut a hard link or change the owner or the access rights, or the drive or
+ * folder does not allow it. The save then writes into the file itself, which changes none of them.
  */
-async function stageReplacement(filePath: string, contents: string): Promise<string | null> {
+async function stageReplacement(
+  filePath: string,
+  contents: string,
+  platform: NodeJS.Platform,
+  copyRights: CopyAccessRights,
+): Promise<StagedReplacement | null> {
   let stat: NodeFS.Stats;
   try {
     // A rename also replaces a file that this process may not write, so opening it asks first.
@@ -286,22 +310,38 @@ async function stageReplacement(filePath: string, contents: string): Promise<str
     throw error;
   }
   if (!stat.isFile() || stat.nlink > 1) return null;
-  const staged = NodePath.join(
-    NodePath.dirname(filePath),
-    `.t3-save-${NodeCrypto.randomUUID()}.tmp`,
-  );
+  const path = NodePath.join(NodePath.dirname(filePath), `.t3-save-${NodeCrypto.randomUUID()}.tmp`);
+  let staged: StagedReplacement = { path, restoreRights: async () => undefined };
   try {
-    await NodeFSP.writeFile(staged, contents, { flag: "wx", mode: 0o600, flush: true });
-    const { uid, gid } = await NodeFSP.lstat(staged);
-    if (uid === stat.uid && gid === stat.gid) {
-      await NodeFSP.chmod(staged, stat.mode & 0o777);
+    if (platform === "win32") {
+      // Empty until it has the rights, since the folder's own may let more people read it.
+      await (await NodeFSP.open(path, "wx")).close();
+      const restoreRights = await copyRights(filePath, path);
+      if (restoreRights === null) {
+        await discardStaged(staged);
+        return null;
+      }
+      staged = { path, restoreRights };
+      // Windows copies the attributes and the alternate streams along, and keeps the rights.
+      await NodeFSP.copyFile(filePath, path);
+      // Only "r+" keeps them: creating the file anew drops the streams, and fails on a hidden one.
+      await NodeFSP.truncate(path);
+      await NodeFSP.writeFile(path, contents, { flag: "r+", flush: true });
       return staged;
     }
-    await NodeFSP.rm(staged, { force: true });
+    await NodeFSP.writeFile(path, contents, { flag: "wx", mode: 0o600, flush: true });
+    const { uid, gid } = await NodeFSP.lstat(path);
+    if (uid === stat.uid && gid === stat.gid && (await copyRights(filePath, path)) !== null) {
+      await NodeFSP.chmod(path, stat.mode & 0o777);
+      return staged;
+    }
+    await discardStaged(staged);
     return null;
   } catch (error) {
-    await NodeFSP.rm(staged, { force: true }).catch(() => undefined);
-    if (REPLACE_REFUSED.has(errorCode(error))) return null;
+    await discardStaged(staged);
+    const code = errorCode(error);
+    // Another program can keep the file from being read while it still lets it be written.
+    if (REPLACE_REFUSED.has(code) || (platform === "win32" && code === "EBUSY")) return null;
     throw error;
   }
 }
@@ -426,15 +466,16 @@ async function saveFile(
   contents: string,
   expectedVersion: string | null,
   platform: NodeJS.Platform,
+  copyRights: CopyAccessRights,
 ): Promise<boolean> {
   const isExpected = async () =>
     expectedVersion === null || (await fileVersion(filePath, platform)) === expectedVersion;
-  const staged = await stageReplacement(filePath, contents);
+  const staged = await stageReplacement(filePath, contents, platform, copyRights);
   try {
     if (!(await isExpected())) return false;
     if (staged !== null) {
       try {
-        await NodeFSP.rename(staged, filePath);
+        await NodeFSP.rename(staged.path, filePath);
         return true;
       } catch (error) {
         // Windows refuses while another program has the file open, Linux when it is a mount point.
@@ -467,7 +508,7 @@ async function saveFile(
     }
     return true;
   } finally {
-    if (staged !== null) await NodeFSP.rm(staged, { force: true }).catch(() => undefined);
+    if (staged !== null) await discardStaged(staged);
   }
 }
 
@@ -1002,6 +1043,7 @@ export const make = Effect.gen(function* () {
     return { relativePath: target.relativePath, realTargetPath };
   });
 
+  const copyRights = yield* CopyAccessRightsReference;
   const sweptFolders = new Set<string>();
   const writeTarget = Effect.fn("WorkspaceFileSystem.writeTarget")(function* (
     input: ProjectWriteFileInput,
@@ -1063,7 +1105,7 @@ export const make = Effect.gen(function* () {
       ),
     );
     const saved = yield* Effect.tryPromise({
-      try: () => saveFile(realTargetPath, contents, expectedVersion, platform),
+      try: () => saveFile(realTargetPath, contents, expectedVersion, platform, copyRights),
       catch: (cause) =>
         new WorkspaceFileSystemOperationError({
           workspaceRoot: input.cwd,
