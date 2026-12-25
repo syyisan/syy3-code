@@ -421,6 +421,41 @@ const escapeAttribute = (value: string) =>
 
 const cellGraphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
+/** Whether a formula in the sheet holds a result a calculation left: anything but 0, false and nothing. */
+function hasCalculatedResult(xml: string) {
+  if (!/<(?:[^\s<>/:]+:)?f[\s/>]/.test(xml)) return false;
+  const parser = xmlParser();
+  const found = Symbol("Calculated result");
+  let formula = false;
+  let reading = false;
+  let value = "";
+  parser.on("opentag", (tag) => {
+    if (!SPREADSHEET_NAMESPACES.has(tag.uri)) return;
+    if (tag.local === "c") {
+      formula = false;
+      value = "";
+    } else if (tag.local === "f") formula = true;
+    else if (tag.local === "v") reading = true;
+  });
+  const read = (chunk: string) => {
+    if (reading) value += chunk;
+  };
+  parser.on("text", read);
+  parser.on("cdata", read);
+  parser.on("closetag", (tag) => {
+    if (!SPREADSHEET_NAMESPACES.has(tag.uri)) return;
+    if (tag.local === "v") reading = false;
+    if (tag.local === "c" && formula && value.trim() && Number(value) !== 0) throw found;
+  });
+  try {
+    parser.write(xml).close();
+  } catch (cause) {
+    if (cause !== found) throw cause;
+    return true;
+  }
+  return false;
+}
+
 /**
  * A sheet within the limits. With `savedResults`, a formula whose result the file holds becomes that result: the engine
  * recalculates every formula it reads, and where it differs from Excel (rows a filter hides, for one) it shows another
@@ -1015,12 +1050,15 @@ async function boundWorkbook(archive: JSZip) {
   const workbook = xmlParser();
   // Writers that cannot calculate, such as XlsxWriter, save 0 for every formula and ask for this instead.
   let recalculates = false;
+  let calculated = false;
   let date1904 = false;
   workbook.on("opentag", (tag) => {
     if (tag.local === "workbookPr")
       date1904 = ["1", "true"].includes(tag.attributes.date1904?.value ?? "");
-    if (tag.local === "calcPr")
+    if (tag.local === "calcPr") {
       recalculates = ["1", "true"].includes(tag.attributes.fullCalcOnLoad?.value ?? "");
+      calculated = tag.attributes.calcId !== undefined;
+    }
     if (tag.local !== "sheet") return;
     const id = Object.values(tag.attributes).find((attribute) => attribute.local === "id")?.value;
     if (otherSheets.has(id ?? "")) {
@@ -1076,6 +1114,16 @@ async function boundWorkbook(archive: JSZip) {
     parser.write(shared).close();
   }
   const budget = { remaining: 1024 * 1024, cells: 0 };
+  // Apache POI saves the same 0 without asking. Nothing names the program that calculated the workbook then, but
+  // LibreOffice leaves its name out too, so only a workbook without one other result is calculated.
+  if (!recalculates && !calculated) {
+    recalculates = true;
+    for (const path of new Set(sheetPaths))
+      if (hasCalculatedResult((await archive.file(path)?.async("string")) ?? "")) {
+        recalculates = false;
+        break;
+      }
+  }
   const bounded = new Map<string, { truncated: boolean; gridlines: boolean }>();
   for (const path of new Set(sheetPaths)) {
     const file = archive.file(path);

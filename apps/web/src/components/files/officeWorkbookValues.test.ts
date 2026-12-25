@@ -108,11 +108,34 @@ describe("results a workbook saved", () => {
     const formulas = rows(
       `<c r="A1"><v>2</v></c><c r="B1"><f>A1*2</f></c><c r="C1"><f>A1*3</f><v></v></c><c r="D1"><f>A1*4</f><v>0</v></c>`,
     );
-    expect((await openSheet(formulas)).show("B1", "C1", "D1")).toEqual(["4", "6", "0"]);
+    const saved = await openSheet(formulas, { workbook: '<calcPr calcId="191029"/>' });
+    expect(saved.show("B1", "C1", "D1")).toEqual(["4", "6", "0"]);
     const recalculated = await openSheet(formulas, {
       workbook: '<calcPr calcId="124519" fullCalcOnLoad="1"/>',
     });
     expect(recalculated.show("B1", "C1", "D1")).toEqual(["4", "6", "8"]);
+  });
+
+  it("calculates a workbook Apache POI saved without evaluating it", async () => {
+    const sheet = await openSheet(
+      rows(
+        `<c r="A1" t="n"><v>120.0</v></c><c r="B1" t="n"><f>A1*2</f><v>0.0</v></c><c r="C1" t="str"><f>"x"&amp;A1</f><v></v></c><c r="D1" t="b"><f>A1=120</f><v>0</v></c>`,
+      ),
+    );
+    expect(sheet.show("B1", "C1", "D1")).toEqual(["240", "x120", "TRUE"]);
+  });
+
+  it("shows the results LibreOffice saved, zeros included", async () => {
+    // It names no calculation engine either, but one result that is not 0 tells that it calculated.
+    const sheet = await openSheet(
+      rows(
+        `<c r="A1"><v>120</v></c><c r="B1"><f aca="false">A1*2</f><v>0</v></c><c r="C1"><f aca="false">A1*3</f><v>361</v></c>`,
+      ),
+      {
+        workbook: '<calcPr iterateCount="100" refMode="A1" iterate="false" iterateDelta="0.0001"/>',
+      },
+    );
+    expect(sheet.show("B1", "C1")).toEqual(["0", "361"]);
   });
 
   it("calculates a shared formula's cell without a result when the first cell has one", async () => {
