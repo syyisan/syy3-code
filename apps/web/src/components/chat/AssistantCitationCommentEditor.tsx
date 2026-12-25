@@ -22,7 +22,10 @@ import { assistantCitationCommentChanged } from "./assistantCitationCommentDismi
 
 /** Lets the popover settle the editor's draft when the popover itself is dismissed. */
 export type AssistantCitationCommentEditorHandle = {
-  /** False when nothing is being dictated; otherwise `settle` gets the comment once it is transcribed. */
+  /**
+   * False when nothing is being dictated; otherwise `settle` gets the comment once it is transcribed.
+   * Voice input that is still preparing is cancelled, so it cannot start recording once closed.
+   */
   finish: (settle: (comment: string) => void) => boolean;
   /** Cancels any active dictation when the popover itself is dismissed via Escape. */
   cancelDictation: () => void;
@@ -122,6 +125,7 @@ export function AssistantCitationCommentEditor({
   };
   useImperativeHandle(editorRef, () => ({
     finish: (settle) => {
+      if (speech.preparing) speech.cancel();
       if (!speech.blocksSubmission || speech.preparing) return false;
       speech.submitAfterDictation((text) => {
         if (mountedRef.current) settle(text);

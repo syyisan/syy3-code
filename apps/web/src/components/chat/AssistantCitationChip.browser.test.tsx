@@ -33,6 +33,7 @@ const mocks = vi.hoisted(() => ({
   formattingLocale: undefined as string | undefined,
   transcribeCalls: 0,
   transcript: null as Promise<string> | null,
+  microphoneReady: undefined as Promise<void> | undefined,
 }));
 const preparedConnection = vi.hoisted(() => ({
   environmentId: "environment",
@@ -91,7 +92,7 @@ vi.mock(import("../../speech/browserVoiceInput"), () => ({
   createBrowserVoiceInputPlatform: (() => ({
     recorder: {
       uri: "blob:recording",
-      prepareToRecordAsync: async () => {},
+      prepareToRecordAsync: async () => mocks.microphoneReady,
       record() {},
       stop: async () => {},
     },
@@ -156,6 +157,7 @@ function useDictation() {
   chooseTranscriptCleanup(false);
   mocks.transcribeCalls = 0;
   mocks.transcript = null;
+  mocks.microphoneReady = undefined;
 }
 
 function mount(
@@ -705,5 +707,77 @@ describe("citation comment voice persistence across thread switches", () => {
     expect(textarea()).toBeNull();
     await finishEscaped("must not be written after escape");
     expect(storedPrompts["thread-keepalive"]).toBe(expectedSaved);
+  });
+
+  async function openNewCitation(
+    storedPrompts: Record<string, string>,
+    editorRef: React.RefObject<ComposerPromptEditorHandle | null>,
+    sourceAnchor: AssistantCitationSourceAnchor,
+  ) {
+    await act(async () =>
+      editorRef.current?.requestCitationComment({
+        previousValue: "See ",
+        value: storedPrompts["thread-a"]!,
+        citationStart: "See ".length,
+        sourceAnchor,
+        insertedSpaces: { before: false, after: true },
+      }),
+    );
+  }
+
+  it("does not start recording after the box is clicked away while the microphone prepares", async () => {
+    using source = setup();
+    useDictation();
+    let microphoneReady = () => {};
+    mocks.microphoneReady = new Promise((resolve) => (microphoneReady = resolve));
+    const storedPrompts = { "thread-a": `See ${serializeAssistantCitation(citation)} ` };
+    const editorRef = createRef<ComposerPromptEditorHandle>();
+    await using _screen = await render(
+      <CitationVoiceHarness
+        activeThread="thread-a"
+        storedPrompts={storedPrompts}
+        editorRef={editorRef}
+      />,
+    );
+    await openNewCitation(storedPrompts, editorRef, source.sourceAnchor);
+    const start = page.getByRole("button", { name: "Start voice input" });
+    await act(async () => (start.element() as HTMLElement).click());
+    await expect
+      .element(page.getByLabelText("Comment on selected text"))
+      .toHaveAttribute("readonly");
+
+    await act(async () => document.body.click());
+    expect(textarea()).toBeNull();
+    // Input that goes on without its box shows in the indicator, named after its thread.
+    expect(page.getByRole("button", { name: "Thread A" }).query()).toBeNull();
+    await act(async () => microphoneReady());
+    expect(page.getByRole("button", { name: "Finish voice input" }).query()).toBeNull();
+  });
+
+  it("does not bring a discarded comment back when its new citation is undone", async () => {
+    using source = setup();
+    const cited = `See ${serializeAssistantCitation(citation)} `;
+    const storedPrompts = { "thread-a": cited, "thread-b": "Thread B draft" };
+    const editorRef = createRef<ComposerPromptEditorHandle>();
+    const harness = (activeThread: string) => (
+      <CitationVoiceHarness
+        activeThread={activeThread}
+        storedPrompts={storedPrompts}
+        editorRef={editorRef}
+      />
+    );
+    await using screen = await render(harness("thread-a"));
+    await openNewCitation(storedPrompts, editorRef, source.sourceAnchor);
+    await typeComment("Discarded");
+    await clickButton("Cancel");
+    await clickButton("Discard");
+    expect(storedPrompts["thread-a"]).toBe("See ");
+
+    await userEvent.click(page.getByTestId("composer-editor"));
+    await userEvent.keyboard("{ControlOrMeta>}z{/ControlOrMeta}");
+    await vi.waitFor(() => expect(storedPrompts["thread-a"]).toBe(cited));
+    await screen.rerender(harness("thread-b"));
+
+    expect(storedPrompts["thread-a"]).toBe(cited);
   });
 });

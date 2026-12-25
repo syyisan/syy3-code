@@ -635,6 +635,8 @@ function ComposerCitationNodeView({ node, editor, getPos }: NodeViewProps) {
   const removeOnCancel = commentTarget?.removeOnCancel;
   const onRemove = () => {
     if (!removeOnCancel) return;
+    // Undo restores this node under the same key, so a kept comment would come back with it.
+    commentContext.onOpenChange(citeKey, false);
     const pos = nodePos();
     if (pos === null) return;
     const { doc } = editor.state;
