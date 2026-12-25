@@ -152,3 +152,69 @@ it("completes @mentions, also in parentheses, and !references on Enter, and Esca
   expect(onCancel).not.toHaveBeenCalled();
   expect(onSave).not.toHaveBeenCalled();
 });
+
+const editorAt = (value: string, current?: string, saving = false) => (
+  <PullRequestMarkdownEditor
+    value={value}
+    {...(current === undefined ? {} : { current })}
+    cwd="/repo"
+    environmentId={secondary}
+    completionScope={null}
+    label="Description"
+    saving={saving}
+    onSave={onSave}
+    onCancel={onCancel}
+  />
+);
+
+it("follows the host's text until the draft is edited", async () => {
+  setup();
+  permissions.allowed.add(secondary);
+  await using screen = await render(editorAt("First"));
+  await screen.rerender(editorAt("Second"));
+  await expect.element(screen.getByRole("textbox")).toHaveValue("Second");
+  await expect.element(screen.getByRole("alert")).not.toBeInTheDocument();
+});
+
+it.each([
+  ["the live text", (host: string) => editorAt(host)],
+  ["the text it opened with", (host: string) => editorAt("First", host)],
+])(
+  "keeps an edited draft when the host's text changes under %s, and saves over it only once told to",
+  async (_, editor) => {
+    setup();
+    permissions.allowed.add(secondary);
+    await using screen = await render(editor("First"));
+    const field = screen.getByRole("textbox");
+    await field.fill("My draft");
+    await screen.rerender(editor("Changed by someone else"));
+    await expect.element(field).toHaveValue("My draft");
+    await expect.element(screen.getByText("Changed by someone else")).toBeVisible();
+    await expect.element(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+    await field.click();
+    await userEvent.keyboard("{Control>}{Enter}{/Control}");
+    expect(onSave).not.toHaveBeenCalled();
+
+    await screen.getByRole("button", { name: "Keep my draft" }).click();
+    await expect.element(screen.getByRole("alert")).not.toBeInTheDocument();
+    await screen.getByRole("button", { name: "Save" }).click();
+    expect(onSave).toHaveBeenCalledExactlyOnceWith("My draft");
+
+    await screen.rerender(editor("Changed again"));
+    await screen.getByRole("button", { name: "Discard my draft and use the new text" }).click();
+    await expect.element(field).toHaveValue("Changed again");
+  },
+);
+
+it("does not take its own save for someone else's change", async () => {
+  setup();
+  permissions.allowed.add(secondary);
+  await using screen = await render(editorAt("First"));
+  const field = screen.getByRole("textbox");
+  await field.fill("My draft");
+  // The shown text is the one being saved, then goes back when the save fails.
+  await screen.rerender(editorAt("My draft", undefined, true));
+  await screen.rerender(editorAt("First"));
+  await expect.element(field).toHaveValue("My draft");
+  await expect.element(screen.getByRole("alert")).not.toBeInTheDocument();
+});

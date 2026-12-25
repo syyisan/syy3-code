@@ -46,10 +46,16 @@ import {
   type PullRequestCompletionScope,
 } from "./PullRequestMarkdownTextarea";
 
+interface UnsentEdit {
+  readonly id: string;
+  readonly text: string;
+  /** The comment as it was when the edit began, or as the reader last accepted it. */
+  readonly base: string;
+}
 interface UnsentReply {
   readonly text: string;
   readonly open: boolean;
-  readonly edit?: { readonly id: string; readonly text: string } | null;
+  readonly edit?: UnsentEdit | null;
 }
 const NO_REPLY: UnsentReply = { text: "", open: false };
 // The diff viewer remounts a file's conversations when a push re-keys it, so drafts live outside.
@@ -287,8 +293,7 @@ export function ReviewThreadCard({
   const setReply = (text: string) => keepUnsentReply(replyKey, { text });
   const setReplying = (open: boolean) => keepUnsentReply(replyKey, { open });
   const editingId = edit?.id ?? null;
-  const setEdit = (next: { id: string; text: string } | null) =>
-    keepUnsentReply(replyKey, { edit: next });
+  const setEdit = (next: UnsentEdit | null) => keepUnsentReply(replyKey, { edit: next });
   const [savingEdit, setSavingEdit] = useState(false);
   const sendingRef = useRef(false);
   const replyRef = useRef<HTMLTextAreaElement>(null);
@@ -469,13 +474,19 @@ export function ReviewThreadCard({
                     className="mt-1"
                     autoFocus={justOpened === "edit"}
                     value={edit?.text ?? comment.body}
-                    onDraftChange={(text) => setEdit({ id: comment.id, text })}
+                    base={edit?.base ?? comment.body}
+                    current={comment.body}
+                    onDraftChange={(text, base) => setEdit({ id: comment.id, text, base })}
                     cwd={workspaceRoot}
                     environmentId={environmentId}
                     completionScope={completionScope}
                     label={gt("Edit comment")}
                     saving={savingEdit}
-                    onSave={(body) => void saveEdit(comment.id, body)}
+                    onSave={(body) => {
+                      // An untouched draft follows the host without reporting it here.
+                      setEdit({ id: comment.id, text: body, base: edit?.base ?? comment.body });
+                      void saveEdit(comment.id, body);
+                    }}
                     onCancel={() => setEdit(null)}
                   />
                 ) : (
@@ -491,7 +502,7 @@ export function ReviewThreadCard({
                         aria-label={gt("Edit comment")}
                         onClick={() => {
                           setJustOpened("edit");
-                          setEdit({ id: comment.id, text: comment.body });
+                          setEdit({ id: comment.id, text: comment.body, base: comment.body });
                         }}
                       />
                     ) : null}
