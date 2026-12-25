@@ -12,7 +12,11 @@ import * as TestClock from "effect/testing/TestClock";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
-import { VcsProcessSpawnError, VcsProcessTimeoutError } from "@t3tools/contracts";
+import {
+  VcsProcessExitError,
+  VcsProcessSpawnError,
+  VcsProcessTimeoutError,
+} from "@t3tools/contracts";
 import { firstNonEmptyLine } from "@t3tools/source-control-core/server/discovery";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { SpawnExecutableResolution } from "@t3tools/shared/shell";
@@ -2624,4 +2628,208 @@ it.effect("exposes fixed not-found details only for repository lookup", () =>
       ),
     ),
   ),
+);
+
+it.effect("sends a repository named without its server where Settings says it goes", () => {
+  const three = "http://forgejo.local:3000";
+  const four = "http://forgejo.local:4000";
+  let servers = [three, four];
+  let defaultHost = four;
+  const asked: Array<string> = [];
+  return Effect.gen(function* () {
+    const cli = yield* ForgejoCli.make;
+    const spec = yield* ForgejoSourceControlProvider.makeDiscovery.pipe(
+      Effect.provideService(ForgejoCli.ForgejoCli, cli),
+    );
+    assert.strictEqual(spec.type, "managed-cli");
+    if (spec.type !== "managed-cli") return;
+    const resolve = cli
+      .resolveRepository({ cwd: "/new", repository: "maria/new" })
+      .pipe(Effect.result);
+
+    // Several servers: gt's default instance, for the request and in Settings.
+    const toDefault = yield* resolve;
+    assert.strictEqual(toDefault._tag === "Success" && toDefault.success.baseUrl, four);
+    assert.deepStrictEqual(
+      (yield* spec.probe("/new")).auth.host,
+      Option.some("forgejo.local:4000"),
+    );
+
+    // A default without an account decides nothing, and both say what to set.
+    defaultHost = "http://gone.local";
+    const undecided = yield* resolve;
+    assert.strictEqual(
+      undecided._tag === "Failure" && undecided.failure.detail,
+      ForgejoCli.NO_DEFAULT_GT_SERVER,
+    );
+    const unsettled = (yield* spec.probe("/new")).auth;
+    assert.strictEqual(unsettled.status, "unknown");
+    assert.deepStrictEqual(unsettled.detail, Option.some(ForgejoCli.NO_DEFAULT_GT_SERVER));
+
+    // One server answers for itself, whatever the default says, and gt is not asked for it.
+    servers = [three];
+    asked.length = 0;
+    const only = yield* resolve;
+    assert.strictEqual(only._tag === "Success" && only.success.baseUrl, three);
+    assert.deepStrictEqual(
+      (yield* spec.probe("/new")).auth.host,
+      Option.some("forgejo.local:3000"),
+    );
+    assert.notInclude(asked, "config");
+  }).pipe(
+    Effect.provideService(HostProcess.HomeDirectory, "/home/maria"),
+    Effect.provideService(SpawnExecutableResolution, (command) =>
+      command === "gt" ? onPath(command) : undefined,
+    ),
+    Effect.provideService(
+      FileSystem.FileSystem,
+      FileSystem.makeNoop({ exists: () => Effect.succeed(false) }),
+    ),
+    Effect.provideService(
+      HttpClient.HttpClient,
+      HttpClient.make(() => {
+        throw new Error("gt must handle its own HTTP request");
+      }),
+    ),
+    Effect.provide(
+      TestSourceControlHost.layer({
+        process: {
+          run: (input) => {
+            if (input.command === "git")
+              return Effect.succeed(
+                processOutput("", { exitCode: ChildProcessSpawner.ExitCode(2) }),
+              );
+            asked.push(input.args[0] ?? "");
+            return Effect.succeed(
+              processOutput(
+                input.args[0] === "version"
+                  ? "gt version 2.0.0 (2026-11-18)"
+                  : input.args[0] === "config"
+                    ? `${defaultHost}\n`
+                    : encodeJson(
+                        servers.map((host) => ({
+                          host,
+                          user: "maria",
+                          active: true,
+                          verified: true,
+                          error: null,
+                        })),
+                      ),
+              ),
+            );
+          },
+        },
+      }),
+    ),
+  );
+});
+
+it.effect(
+  "treats a gt that is not the Gitea CLI as not installed, and a broken one as unknown",
+  () => {
+    let version: "rejected" | "answered" | "timed out" = "rejected";
+    return Effect.gen(function* () {
+      const cli = yield* ForgejoCli.make;
+      const resolved = yield* cli
+        .resolveRepository({ cwd: "/repo", repository: "http://forgejo.local:3000/maria/project" })
+        .pipe(Effect.result);
+      assert.strictEqual(resolved._tag, "Failure");
+      if (resolved._tag === "Failure") assert.strictEqual(resolved.failure.reason, "wrong-cli");
+      const spec = yield* ForgejoSourceControlProvider.makeDiscovery.pipe(
+        Effect.provideService(ForgejoCli.ForgejoCli, cli),
+      );
+      assert.strictEqual(spec.type, "managed-cli");
+      if (spec.type !== "managed-cli") return;
+      const probed = yield* spec.probe("/repo");
+      assert.strictEqual(probed.executable, "gt");
+      assert.strictEqual(probed.status, "missing");
+      assert.strictEqual(probed.installHint, ForgejoSourceControlProvider.discovery.installHint);
+      const unknownRemote = {
+        cwd: "/repo",
+        context: {
+          provider: {
+            kind: SourceControlProviderKind.make("unknown"),
+            name: "forgejo.local",
+            baseUrl: "http://forgejo.local:3000",
+          },
+          remoteName: "origin",
+          remoteUrl: "http://forgejo.local:3000/maria/project.git",
+        },
+      };
+      assert.isNull(yield* spec.refineUnknownRemote(unknownRemote));
+      // The Gitea CLI answers `version`, so its failing account list is a failure to report.
+      version = "answered";
+      const broken = yield* cli
+        .resolveRepository({ cwd: "/repo", repository: "http://forgejo.local:3000/maria/project" })
+        .pipe(Effect.result);
+      assert.strictEqual(broken._tag, "Failure");
+      if (broken._tag === "Failure") {
+        assert.isUndefined(broken.failure.reason);
+        assert.include(broken.failure.detail, "`gt auth status` failed");
+      }
+      const refined = yield* spec.refineUnknownRemote(unknownRemote).pipe(Effect.result);
+      assert.strictEqual(refined._tag, "Failure");
+      // A gt that could not be asked says nothing about which program it is.
+      version = "timed out";
+      const unasked = yield* cli
+        .resolveRepository({ cwd: "/repo", repository: "http://forgejo.local:3000/maria/project" })
+        .pipe(Effect.result);
+      assert.strictEqual(unasked._tag, "Failure");
+      if (unasked._tag === "Failure") assert.isUndefined(unasked.failure.reason);
+      const unsettled = yield* spec.refineUnknownRemote(unknownRemote).pipe(Effect.result);
+      assert.strictEqual(unsettled._tag, "Failure");
+    }).pipe(
+      Effect.provideService(HostProcess.HomeDirectory, "/home/maria"),
+      Effect.provideService(SpawnExecutableResolution, (command) =>
+        command === "gt" ? onPath(command) : undefined,
+      ),
+      Effect.provideService(
+        FileSystem.FileSystem,
+        FileSystem.makeNoop({ exists: () => Effect.succeed(false) }),
+      ),
+      Effect.provideService(
+        HttpClient.HttpClient,
+        HttpClient.make(() => {
+          throw new Error("gt must handle its own HTTP request");
+        }),
+      ),
+      Effect.provide(
+        TestSourceControlHost.layer({
+          process: {
+            run: (input) => {
+              if (input.command === "git") return Effect.succeed(processOutput(""));
+              assert.strictEqual(input.command, "gt");
+              if (version === "answered" && input.args[0] === "version")
+                return Effect.succeed(processOutput("gt version 2.0.0 (2026-11-18)"));
+              if (version === "timed out" && input.args[0] === "version")
+                return Effect.fail(
+                  new VcsProcessTimeoutError({
+                    operation: input.operation,
+                    command: input.command,
+                    cwd: input.cwd,
+                    timeoutMs: 30_000,
+                  }),
+                );
+              // Graphite's gt prints its help and exits 1 for every command gt is asked.
+              return input.allowNonZeroExit
+                ? Effect.succeed(
+                    processOutput("Graphite is a command line tool", {
+                      exitCode: ChildProcessSpawner.ExitCode(1),
+                    }),
+                  )
+                : Effect.fail(
+                    new VcsProcessExitError({
+                      operation: input.operation,
+                      command: input.command,
+                      cwd: input.cwd,
+                      exitCode: 1,
+                      detail: "Process exited with a non-zero status.",
+                    }),
+                  );
+            },
+          },
+        }),
+      ),
+    );
+  },
 );

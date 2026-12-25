@@ -77,6 +77,10 @@ use the full URL. If you have multiple `gt` accounts on one server, select the a
 `gt auth switch`. Git push and clone also need Git credentials or an SSH key
 for that server.
 
+With several `gt` servers and no `fj` login, newly published repositories go to `gt`'s default server.
+Choose it with `gt config set default_host https://your-server`. Graphite's CLI is also named `gt`;
+syy3code does not use it for Forgejo or Gitea.
+
 ### GitLab
 
 Install [GitLab CLI](https://gitlab.com/gitlab-org/cli), then sign in:
