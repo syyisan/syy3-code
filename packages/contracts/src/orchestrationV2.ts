@@ -746,7 +746,7 @@ export const OrchestrationV2AppThread = Schema.Struct({
       }),
     ),
   ),
-  /** Repositories a completed rewind left as they were: none had a snapshot to go back to. */
+  /** Repositories and submodules a completed rewind could not restore, so they keep their changes. */
   rollbackUnrestored: Schema.optional(
     Schema.NullOr(
       Schema.Struct({

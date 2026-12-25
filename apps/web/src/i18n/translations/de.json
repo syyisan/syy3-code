@@ -3747,7 +3747,7 @@
   "d226ee7c6afacac0": "Warte, bis die Anhänge vorbereitet sind, bevor du zurückspulst.",
   "164ccef2f6f8f0e0": "Schaffe im Eingabefeld Platz für die Anhänge dieser Nachricht, bevor du zurückspulst.",
   "a1a6c1ef08a738c3": "Einige Repositorys wurden nicht zurückgespult",
-  "a2bc145cd8bf6c29": "{count, plural, one {{repositories} hatte keinen Snapshot von vor diesen Runden und behält daher die Änderungen. Prüfe dort die nicht committeten Änderungen.} other {{repositories} hatten keinen Snapshot von vor diesen Runden und behalten daher die Änderungen. Prüfe dort die nicht committeten Änderungen.}}",
+  "4715a999372050e7": "{count, plural, one {{repositories} konnte nicht zurückgespult werden und behält daher die Änderungen. Prüfe dort die nicht committeten Änderungen.} other {{repositories} konnten nicht zurückgespult werden und behalten daher die Änderungen. Prüfe dort die nicht committeten Änderungen.}}",
   "52d1d17102318779": "Thread-Zustand konnte nicht zurückgesetzt werden.",
   "08160f331ed1531c": "Der Anbieter für {model} ist nicht verfügbar.",
   "59362fd6489ab5f9": "Anhang ''{name}'' konnte nicht hochgeladen werden.",

@@ -320,6 +320,8 @@ export interface CheckpointServiceV2Shape {
     readonly targets: ReadonlyArray<CheckpointRestoreTarget>;
     /** Every folder of the thread with checkpoints of its own; a restore leaves the others' alone. */
     readonly scopes: ReadonlyArray<Pick<OrchestrationV2CheckpointScope, "id" | "cwd">>;
+    /** Called once the restore succeeded, for a submodule that keeps changes it should have undone. */
+    readonly onSubmoduleLeft?: (cwd: string) => void;
   }) => Effect.Effect<void, CheckpointServiceV2Error>;
   /** The paths a restore of this checkpoint writes, relative to the scope's folder. */
   readonly listCheckpointPaths: (input: {
@@ -1134,7 +1136,10 @@ export const layer: Layer.Layer<
         const snapshots: Array<{
           readonly folder: Omit<CheckpointStore.RestoreCheckpointInput, "fallbackToHead">;
           readonly restoreIndex: Effect.Effect<void, CheckpointStoreError>;
+          /** Named now: a rewind to before one was added makes Git forget it, and its ref stays. */
+          readonly submodules: ReadonlyArray<string>;
         }> = [];
+        const left: Array<string> = [];
         // A snapshot that could not be put back is the only copy of the folder's pre-rewind state.
         const unrecovered = new Set<string>();
         yield* Effect.forEach(
@@ -1160,9 +1165,11 @@ export const layer: Layer.Layer<
                 };
                 const preRewindRef = yield* choosePreRewindRef(target.scope);
                 const restoreIndex = yield* checkpointStore.snapshotIndex(folder);
+                const submodules: Array<string> = [];
                 yield* checkpointStore.captureCheckpoint({
                   ...folder,
                   checkpointRef: preRewindRef,
+                  onSubmodule: (cwd) => void submodules.push(cwd),
                   beforeRestoring: target.checkpoint.ref,
                 });
                 yield* Cache.invalidate(preparationAttempts, folder.cwd);
@@ -1173,6 +1180,7 @@ export const layer: Layer.Layer<
                     recoverableFrom: [target.checkpoint.ref],
                   },
                   restoreIndex,
+                  submodules,
                 });
                 // What this process knew of the folder no longer holds.
                 repositoryStates.delete(target.scope.id);
@@ -1182,6 +1190,10 @@ export const layer: Layer.Layer<
                   fallbackToHead: false,
                   recoverableFrom: [preRewindRef],
                   keepIgnoreRulesOf: preRewindRef,
+                  onSubmoduleLeft: ({ cwd, intact }) => {
+                    left.push(cwd);
+                    if (!intact) unrecovered.add(preRewindRef);
+                  },
                 });
                 if (!restored) return yield* Effect.fail("Checkpoint ref is unavailable.");
               }),
@@ -1231,19 +1243,37 @@ export const layer: Layer.Layer<
             Effect.suspend(() =>
               Effect.forEach(
                 snapshots.filter(({ folder }) => !unrecovered.has(folder.checkpointRef)),
-                ({ folder: snapshot }) =>
+                ({ folder: snapshot, submodules }) =>
                   withWorkspaceLock(
                     snapshot.cwd,
-                    checkpointStore.deleteCheckpointRefs({
-                      cwd: snapshot.cwd,
-                      checkpointRefs: [snapshot.checkpointRef],
-                    }),
-                  ).pipe(Effect.ignore({ log: true })),
+                    Effect.forEach(
+                      [...submodules, snapshot.cwd],
+                      (cwd) =>
+                        fileSystem.exists(path.join(cwd, ".git")).pipe(
+                          Effect.flatMap((exists) =>
+                            exists || cwd === snapshot.cwd
+                              ? checkpointStore.deleteCheckpointRefs({
+                                  cwd,
+                                  checkpointRefs: [snapshot.checkpointRef],
+                                })
+                              : Effect.void,
+                          ),
+                          Effect.ignore({ log: true }),
+                        ),
+                      { discard: true },
+                    ),
+                  ),
                 { discard: true },
               ),
             ),
           ),
         );
+        if (input.onSubmoduleLeft === undefined || left.length === 0) return;
+        // One with checkpoints of its own is another target, or was already reported as left.
+        const own = new Set(yield* Effect.forEach(input.scopes, ({ cwd }) => realPath(cwd)));
+        for (const cwd of new Set(left)) {
+          if (!own.has(yield* realPath(cwd))) input.onSubmoduleLeft(cwd);
+        }
       },
       Effect.scoped,
     );
