@@ -26,6 +26,7 @@ import {
   type OrchestrationV2ProviderThread,
   type OrchestrationV2ProviderTurn,
   type OrchestrationV2RuntimeRequest,
+  type OrchestrationV2TurnItem,
   type ProviderReplayEntry,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
@@ -45,6 +46,7 @@ import { TestClock } from "effect/testing";
 
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as InferenceGateway from "@t3tools/provider-core/server/inferenceGateway";
+import { PROVIDER_RETRY_BUDGET_MS } from "@t3tools/provider-core/server/failure";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
 import { htmlRenderFromToolItem, sentMessageFromToolItem } from "@t3tools/shared/toolOutput";
@@ -7616,23 +7618,25 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
             out("session.prompt", { sessionID: SESSION, id: PROMPT_ID, text: "<any>" }),
             promptAccepted,
             ...(() => {
-              const frames: Array<ProviderReplayEntry> = reconnected({}, "succeeded", {
-                content: [
-                  {
-                    type: "tool",
-                    id: "call-image-gap",
-                    name: "experimental_image_generate",
-                    executed: false,
-                    state: {
-                      status: "completed",
-                      input: { prompt: "A tree" },
-                      content: [{ type: "text", text: "Job launched" }],
-                      metadata: { jobID: "image_gap", path: "/tmp/image", model: "test/image" },
+              const frames: Array<ProviderReplayEntry> = [
+                ...reconnected({}, "succeeded", {
+                  content: [
+                    {
+                      type: "tool",
+                      id: "call-image-gap",
+                      name: "experimental_image_generate",
+                      executed: false,
+                      state: {
+                        status: "completed",
+                        input: { prompt: "A tree" },
+                        content: [{ type: "text", text: "Job launched" }],
+                        metadata: { jobID: "image_gap", path: "/tmp/image", model: "test/image" },
+                      },
+                      time: { created: 2, ran: 2, completed: 2 },
                     },
-                    time: { created: 2, ran: 2, completed: 2 },
-                  },
-                ],
-              });
+                  ],
+                }),
+              ];
               if (source !== "history")
                 frames.splice(
                   2,
@@ -9615,6 +9619,158 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
           ),
         );
       }
+    }),
+  );
+
+  type TurnTerminalEvent = Extract<
+    ProviderAdapter.ProviderAdapterV2Event,
+    { type: "turn.terminal" }
+  >;
+  /** Starts a turn and hands its events over one by one, so a test can move the clock between them. */
+  const watchRetryTurn = Effect.fn("watchRetryTurn")(function* (
+    runtime: ProviderAdapter.ProviderAdapterV2SessionRuntime,
+    thread: OrchestrationV2ProviderThread,
+  ) {
+    const rows = yield* Queue.unbounded<OrchestrationV2TurnItem & { type: "error" }>();
+    const terminals: Array<TurnTerminalEvent> = [];
+    const ended = yield* Deferred.make<TurnTerminalEvent>();
+    yield* runtime.events.pipe(
+      Stream.runForEach((event) =>
+        Effect.gen(function* () {
+          if (event.type === "turn_item.updated" && event.turnItem.type === "error")
+            yield* Queue.offer(rows, event.turnItem);
+          if (event.type !== "turn.terminal") return;
+          terminals.push(event);
+          yield* Deferred.succeed(ended, event);
+        }),
+      ),
+      Effect.forkScoped,
+    );
+    yield* runtime.startTurn(turnInput(thread));
+    return { nextErrorRow: Queue.take(rows), terminals, ended: Deferred.await(ended) };
+  });
+  const retryAnnounced = (
+    attempt: number,
+    delayMs: number,
+    error: Record<string, unknown>,
+  ): ProviderReplayEntry =>
+    event("session.retry.scheduled", {
+      sessionID: SESSION,
+      assistantMessageID: ASSISTANT,
+      attempt,
+      at: 1 + delayMs,
+      error,
+    });
+  const assistantText = (step: "started" | "ended", label: string) =>
+    event(
+      `session.text.${step}`,
+      {
+        sessionID: SESSION,
+        assistantMessageID: ASSISTANT,
+        ordinal: 0,
+        ...(step === "ended" ? { text: "DONE" } : {}),
+      },
+      label,
+    );
+  const heartbeats = (labels: ReadonlyArray<string>) =>
+    labels.map((label) => event("server.heartbeat", {}, label));
+  // Heartbeats keep the event stream from reconnecting while the clock moves.
+  const passHeartbeats = Effect.fnUntraced(function* (
+    gate: ProviderReplayGate,
+    tickMs: number,
+    labels: ReadonlyArray<string>,
+    next: string,
+  ) {
+    for (const [index, label] of labels.entries()) {
+      yield* TestClock.adjust(tickMs);
+      gate.release(label);
+      yield* Effect.promise(() => gate.waitForReached(labels[index + 1] ?? next));
+    }
+  });
+
+  it.effect("fails a turn whose provider retries outlast the retry budget", () =>
+    Effect.gen(function* () {
+      const error = {
+        type: "provider.transport",
+        message: "Can't reach llm-proxy.invalid. Check the network connection.",
+      };
+      const retryDelayMs = 30_000;
+      const attempts = Array.from(
+        { length: PROVIDER_RETRY_BUDGET_MS / retryDelayMs },
+        (_, index) => index + 1,
+      );
+      const gate = makeProviderReplayGate(attempts.map((attempt) => `retry ${attempt}`));
+      const { runtime, thread } = yield* resumed(
+        [
+          ...promptSeq(),
+          event("session.execution.started", { sessionID: SESSION }),
+          ...attempts.flatMap((attempt) => [
+            event(
+              "session.step.started",
+              {
+                sessionID: SESSION,
+                assistantMessageID: ASSISTANT,
+                agent: "build",
+                model: { providerID: "opencode", id: "big-pickle", variant: "default" },
+                started: 1,
+              },
+              `retry ${attempt}`,
+            ),
+            retryAnnounced(attempt + 1, retryDelayMs, error),
+          ]),
+          ...req("session.interrupt", { sessionID: SESSION }, { interrupted: true }),
+          event("session.execution.interrupted", { sessionID: SESSION }),
+        ],
+        { replayGate: gate },
+      );
+      const turn = yield* watchRetryTurn(runtime, thread);
+      for (const attempt of attempts) {
+        gate.release(`retry ${attempt}`);
+        assert.equal((yield* turn.nextErrorRow).retry?.attempt, attempt);
+        assert.lengthOf(turn.terminals, 0);
+        yield* TestClock.adjust(retryDelayMs);
+      }
+      const terminal = yield* turn.ended.pipe(
+        Effect.timeoutOption("5 seconds"),
+        TestClock.withLive,
+      );
+      assert.isTrue(Option.isSome(terminal), "the turn is still retrying after the retry budget");
+      assert.deepInclude(Option.getOrThrow(terminal), { status: "failed" });
+    }),
+  );
+
+  it.effect("keeps a turn through an announced wait past the retry budget and a recovery", () =>
+    Effect.gen(function* () {
+      const error = { type: "provider.rate-limit", message: "Rate limit exceeded.", status: 429 };
+      const tickMs = 30_000;
+      const budgetTicks = PROVIDER_RETRY_BUDGET_MS / tickMs;
+      // The announced wait, then all but the last tick of the budget its attempt gets.
+      const waiting = Array.from({ length: 2 * budgetTicks - 1 }, (_, index) => `wait ${index}`);
+      const quiet = Array.from({ length: budgetTicks + 1 }, (_, index) => `quiet ${index}`);
+      const gate = makeProviderReplayGate([...waiting, "recovered", ...quiet, "done"]);
+      const { runtime, thread } = yield* resumed(
+        [
+          ...promptSeq(),
+          event("session.execution.started", { sessionID: SESSION }),
+          retryAnnounced(2, PROVIDER_RETRY_BUDGET_MS, error),
+          ...heartbeats(waiting),
+          assistantText("started", "recovered"),
+          ...heartbeats(quiet),
+          assistantText("ended", "done"),
+          execOk(),
+        ],
+        { replayGate: gate },
+      );
+      const turn = yield* watchRetryTurn(runtime, thread);
+      assert.equal((yield* turn.nextErrorRow).status, "running");
+      yield* passHeartbeats(gate, tickMs, waiting, "recovered");
+      assert.lengthOf(turn.terminals, 0);
+      gate.release("recovered");
+      assert.equal((yield* turn.nextErrorRow).status, "completed");
+      yield* passHeartbeats(gate, tickMs, quiet, "done");
+      assert.lengthOf(turn.terminals, 0);
+      gate.release("done");
+      assert.deepInclude(yield* turn.ended, { status: "completed", failure: null });
     }),
   );
 
