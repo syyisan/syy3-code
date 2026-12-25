@@ -10,6 +10,7 @@ import * as NodeZlib from "node:zlib";
 import { afterEach, assert, beforeEach, describe, it } from "@effect/vitest";
 import { totalTokens, type TranscriptUsageFormat } from "@t3tools/provider-core/server/usage";
 import * as Schema from "effect/Schema";
+import { vi } from "vite-plus/test";
 
 import { TEST_FORMATS } from "./usageTestFormats.ts";
 import {
@@ -652,6 +653,66 @@ describe("readTranscriptRecords resume", () => {
       second.records.map((record) => record.totals.outputTokens),
       [9, 7, 13],
     );
+  });
+
+  // A file system decides inode reuse and birth times, so the test states them.
+  it.each([
+    {
+      name: "a reused inode with a later birth time",
+      births: [1n, 2n],
+      ctimes: [5n, 6n],
+      resumed: false,
+    },
+    { name: "an appended file", births: [1n, 1n], ctimes: [5n, 6n], resumed: true },
+    {
+      name: "an appended file without birth times",
+      births: [0n, 0n],
+      ctimes: [5n, 6n],
+      resumed: true,
+    },
+    {
+      name: "an appended file whose birth time mirrors ctime",
+      births: [5n, 6n],
+      ctimes: [5n, 6n],
+      resumed: true,
+    },
+    {
+      name: "an appended file first read in its creation tick",
+      births: [5n, 5n],
+      ctimes: [5n, 6n],
+      resumed: true,
+    },
+  ])("resumes $name: $resumed", async ({ births, ctimes, resumed }) => {
+    const path = NodePath.join(dir, "session.jsonl");
+    await NodeFSP.writeFile(path, `${claudeLine(1, 100)}\n`);
+    const probe = await NodeFSP.open(path);
+    const prototype = Object.getPrototypeOf(probe) as NodeFSP.FileHandle;
+    const actualStat = probe.stat;
+    await probe.close();
+    let scan = 0;
+    const stat = vi.spyOn(prototype, "stat").mockImplementation(async function (
+      this: NodeFSP.FileHandle,
+    ) {
+      return Object.assign(await actualStat.call(this, { bigint: true }), {
+        birthtimeNs: births[scan]!,
+        ctimeNs: ctimes[scan]!,
+      }) as never;
+    });
+    try {
+      const first = await readTranscriptRecords(path, TEST_FORMATS.claude);
+      assert.isNotNull(first);
+      scan = 1;
+      await NodeFSP.appendFile(path, `${claudeLine(2, 200)}\n`);
+      const second = await readTranscriptRecords(path, TEST_FORMATS.claude, first.position);
+      assert.isNotNull(second);
+      assert.strictEqual(second.resumed, resumed);
+      assert.deepStrictEqual(
+        second.records.map((record) => record.totals.outputTokens),
+        resumed ? [200] : [100, 200],
+      );
+    } finally {
+      stat.mockRestore();
+    }
   });
 
   it("re-parses from the start when the file shrank below the resume point", async () => {
