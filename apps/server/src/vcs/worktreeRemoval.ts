@@ -34,6 +34,7 @@ export const WORKTREE_REMOVE_TIMEOUT_MS = 5 * 60_000;
 // Each attempt moves every file out and back, so a large worktree does not repeat that for long.
 const IN_USE_RETRY_WINDOW_MS = 30_000;
 const RUNNING_REMOVAL_CHECKS = 50;
+const PUT_BACK_PASSES = 3;
 const RUNNING_REMOVAL_CHECK_INTERVAL = "100 millis";
 
 /**
@@ -235,24 +236,30 @@ const renameFolder = Effect.fnUntraced(function* (source: string, target: string
   yield* fileSystem.chmod(target, mode);
 }, Effect.uninterruptible);
 
-/** Whether everything in `from` is now in `to`. What `to` already has is newer, so it stays. */
+/**
+ * Moves everything in `from` to `to`. What `to` already has is newer, so it stays: "conflict".
+ * "unfinished" is a folder that something kept writing into, for another undo to finish.
+ */
 const putBack = Effect.fnUntraced(function* (
   from: string,
   to: string,
 ): Effect.fn.Return<
-  boolean,
+  "moved" | "conflict" | "unfinished",
   PlatformError.PlatformError | MoveIfAbsentError | RemoveEmptyDirectoryError,
   FileSystem.FileSystem | Path.Path
 > {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const moveEntries = Effect.gen(function* () {
-    let emptied = true;
-    for (const { name, type } of yield* fileSystem.readDirectoryEntries(from)) {
+    let conflict = false;
+    let unfinished = false;
+    for (const { name, type: listed } of yield* fileSystem.readDirectoryEntries(from)) {
       const source = path.join(from, name);
       const target = path.join(to, name);
+      // Not every file system lists what an entry is.
+      const type = listed === "Unknown" ? (yield* fileSystem.lstat(source)).type : listed;
       if (type !== "Directory") {
-        if (!(yield* moveIfAbsent(source, target))) emptied = false;
+        if (!(yield* moveIfAbsent(source, target))) conflict = true;
         continue;
       }
       const existing = yield* fileSystem.lstat(target).pipe(
@@ -260,12 +267,26 @@ const putBack = Effect.fnUntraced(function* (
         Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(null)),
       );
       if (existing === null) yield* renameFolder(source, target);
-      else if (existing !== "Directory" || !(yield* putBack(source, target))) emptied = false;
+      else if (existing !== "Directory") conflict = true;
+      else {
+        const result = yield* putBack(source, target);
+        if (result === "conflict") conflict = true;
+        if (result === "unfinished") unfinished = true;
+      }
     }
+    if (unfinished) return "unfinished" as const;
+    if (conflict) return "conflict" as const;
     // Only an empty folder goes, so files that reached it since the listing stay.
-    return emptied && (yield* removeEmptyDirectory(from));
+    return (yield* removeEmptyDirectory(from)) ? ("moved" as const) : null;
   });
-  return yield* withWritableFolder(from, withWritableFolder(to, moveEntries));
+  const moveAll = Effect.gen(function* () {
+    for (let pass = 0; pass < PUT_BACK_PASSES; pass++) {
+      const result = yield* moveEntries;
+      if (result !== null) return result;
+    }
+    return "unfinished" as const;
+  });
+  return yield* withWritableFolder(from, withWritableFolder(to, moveAll));
 });
 
 const RemovalMark = Schema.Struct({
@@ -305,11 +326,16 @@ export const undoStoppedRemoval = Effect.fn("WorktreeRemoval.undoStoppedRemoval"
   // A worker whose server crashed stops at its next file, so a new server rarely waits here.
   for (let checks = 0; removal !== null && removal.pid !== null; checks++) {
     const { pid, start } = removal;
-    // A mark that is gone by now names nothing left to put back.
     const runs = yield* Effect.promise(() =>
       recordedProcessRuns({ pid, start }, mark).catch(() => false),
     );
-    if (!runs) break;
+    if (!runs) {
+      // It may have finished, mark and all, after the mark was read.
+      const { aside } = removal;
+      removal = yield* readRemovalMark(mark);
+      if (removal === null || removal.aside === aside) break;
+      continue;
+    }
     if (checks === RUNNING_REMOVAL_CHECKS)
       return yield* PlatformError.systemError({
         _tag: "Busy",
@@ -324,10 +350,12 @@ export const undoStoppedRemoval = Effect.fn("WorktreeRemoval.undoStoppedRemoval"
   if (removal === null) return;
   const { aside } = removal;
   const root = yield* fileSystem.realPath(worktreePath);
+  const isWindows = yield* HostProcess.isWindows;
+  const fold = (value: string) => (isWindows ? value.toLowerCase() : value);
   // A mark cut short while it was written names no such folder, and nothing had moved yet.
   if (
-    path.dirname(aside) === path.dirname(root) &&
-    path.basename(aside).startsWith(`${path.basename(root)}.removing-`)
+    fold(path.dirname(aside)) === fold(path.dirname(root)) &&
+    fold(path.basename(aside)).startsWith(fold(`${path.basename(root)}.removing-`))
   ) {
     // The worker made a folder. Whatever took its place is not the worktree's, nor what it links to.
     const found = yield* fileSystem.lstat(aside).pipe(
@@ -336,7 +364,14 @@ export const undoStoppedRemoval = Effect.fn("WorktreeRemoval.undoStoppedRemoval"
     );
     if (found === "Directory") {
       yield* Effect.logWarning("undoing a stopped worktree removal", { worktreePath, aside });
-      if (!(yield* putBack(aside, root)))
+      const result = yield* putBack(aside, root);
+      if (result === "unfinished")
+        // The mark stays, so the next undo returns what arrived since.
+        return yield* Effect.logWarning(
+          "something still writes to files a stopped worktree removal moved",
+          { worktreePath, aside },
+        );
+      if (result === "conflict")
         yield* Effect.logWarning(
           "kept files a stopped worktree removal moved and that exist again",
           { worktreePath, aside },

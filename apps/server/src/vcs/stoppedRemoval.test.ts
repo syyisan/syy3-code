@@ -19,7 +19,7 @@ import { isRegisteredAdminDir, REMOVAL_MARK, undoStoppedRemoval } from "./worktr
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
-  return { ...actual, link: vi.fn(actual.link) };
+  return { ...actual, link: vi.fn(actual.link), lstat: vi.fn(actual.lstat) };
 });
 
 const isWindows = HostProcess.Platform.defaultValue() === "win32";
@@ -68,27 +68,98 @@ const childProcess = Effect.acquireRelease(
   ({ stop }) => Effect.promise(stop),
 );
 
-it.live("keeps a file that reaches the moved folder after it was listed", () =>
+it.live.each(["once", "without end"] as const)(
+  "loses no file that reaches the moved folder after it was listed, %s",
+  (arrives) =>
+    Effect.gen(function* () {
+      const { worktree, adminDir, aside, mark, fileSystem } = yield* stopped;
+      write(NodePath.join(aside, "src", "old.txt"), "old");
+      NodeFS.mkdirSync(NodePath.join(worktree, "src"));
+      let written = 0;
+      const arrive = (folder: string) => {
+        if (folder !== NodePath.join(aside, "src")) return;
+        if (arrives === "once" && written > 0) return;
+        NodeFS.writeFileSync(NodePath.join(folder, `late-${written++}.txt`), "late");
+      };
+      yield* undoStoppedRemoval(worktree, adminDir).pipe(
+        Effect.provideService(FileSystem.FileSystem, {
+          ...fileSystem,
+          readDirectoryEntries: (folder) =>
+            fileSystem
+              .readDirectoryEntries(folder)
+              .pipe(Effect.tap(() => Effect.sync(() => arrive(folder)))),
+        }),
+      );
+      assert.equal(read(NodePath.join(worktree, "src", "old.txt")), "old");
+      assert.equal(read(NodePath.join(worktree, "src", "late-0.txt")), "late");
+      if (arrives === "once") assert.isFalse(NodeFS.existsSync(aside));
+      else {
+        assert.equal(read(NodePath.join(aside, "src", `late-${written - 1}.txt`)), "late");
+        // Found again by the next undo, once nothing writes there any more.
+        assert.isTrue(NodeFS.existsSync(mark));
+        yield* undoStoppedRemoval(worktree, adminDir);
+        assert.isFalse(NodeFS.existsSync(aside));
+      }
+      assert.isFalse(NodeFS.existsSync(mark));
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.live("moves a folder whose kind the file system does not list", () =>
   Effect.gen(function* () {
     const { worktree, adminDir, aside, fileSystem } = yield* stopped;
-    write(NodePath.join(aside, "src", "old.txt"), "old");
-    NodeFS.mkdirSync(NodePath.join(worktree, "src"));
-    const late = NodePath.join(aside, "src", "late.txt");
+    write(NodePath.join(aside, "whole", "a.txt"), "a");
+    write(NodePath.join(aside, "split", "b.txt"), "b");
+    NodeFS.mkdirSync(NodePath.join(worktree, "split"));
     yield* undoStoppedRemoval(worktree, adminDir).pipe(
       Effect.provideService(FileSystem.FileSystem, {
         ...fileSystem,
         readDirectoryEntries: (folder) =>
           fileSystem
             .readDirectoryEntries(folder)
-            .pipe(
-              Effect.tap(() =>
-                Effect.sync(() => folder.endsWith("src") && NodeFS.writeFileSync(late, "late")),
-              ),
-            ),
+            .pipe(Effect.map((entries) => entries.map(({ name }) => ({ name, type: "Unknown" })))),
       }),
     );
-    assert.equal(read(late), "late");
-    assert.equal(read(NodePath.join(worktree, "src", "old.txt")), "old");
+    assert.equal(read(NodePath.join(worktree, "whole", "a.txt")), "a");
+    assert.equal(read(NodePath.join(worktree, "split", "b.txt")), "b");
+    assert.isFalse(NodeFS.existsSync(aside));
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.live("knows its folder on Windows when the mark spells it in another case", () =>
+  Effect.gen(function* () {
+    const { root, worktree, adminDir, aside, mark } = yield* stopped;
+    const spelled = NodePath.join(root, "WORKTREE.removing-abc123");
+    NodeFS.renameSync(aside, spelled);
+    write(NodePath.join(spelled, "moved.txt"), "moved");
+    NodeFS.writeFileSync(mark, spelled);
+    yield* undoStoppedRemoval(worktree, adminDir).pipe(
+      Effect.provideService(HostProcess.Platform, "win32"),
+    );
+    assert.equal(read(NodePath.join(worktree, "moved.txt")), "moved");
+    assert.isFalse(NodeFS.existsSync(spelled));
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.live("has nothing to undo when the removal finishes while its process is looked for", () =>
+  Effect.gen(function* () {
+    const { worktree, adminDir, aside, mark, fileSystem } = yield* stopped;
+    NodeFS.writeFileSync(mark, JSON.stringify({ aside, pid: process.pid, start: "earlier" }));
+    yield* undoStoppedRemoval(worktree, adminDir).pipe(
+      Effect.provideService(FileSystem.FileSystem, {
+        ...fileSystem,
+        readFileString: (file, encoding) =>
+          fileSystem.readFileString(file, encoding).pipe(
+            Effect.tap(() =>
+              Effect.sync(() => {
+                if (file !== mark) return;
+                for (const folder of [aside, worktree, adminDir])
+                  NodeFS.rmSync(folder, { recursive: true });
+              }),
+            ),
+          ),
+      }),
+    );
+    assert.isFalse(NodeFS.existsSync(worktree));
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
@@ -222,6 +293,42 @@ it.live("finishes moving a file whose earlier return stopped between its two ste
     yield* undoStoppedRemoval(worktree, adminDir);
     assert.equal(read(NodePath.join(worktree, "file.txt")), "content");
     assert.isFalse(NodeFS.existsSync(aside));
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.live("never copies a file into place, where a stop would leave part of it", () =>
+  Effect.gen(function* () {
+    const { worktree, adminDir, aside } = yield* stopped;
+    write(NodePath.join(aside, "big.txt"), "content");
+    const { ino } = NodeFS.statSync(NodePath.join(aside, "big.txt"), { bigint: true });
+    const link = vi.mocked(NodeFSP.link);
+    const real = link.getMockImplementation()!;
+    link.mockImplementation(async () => {
+      throw Object.assign(new Error("ENOTSUP"), { code: "ENOTSUP" });
+    });
+    yield* Effect.addFinalizer(() => Effect.sync(() => link.mockImplementation(real)));
+    yield* undoStoppedRemoval(worktree, adminDir);
+    const target = NodePath.join(worktree, "big.txt");
+    assert.equal(NodeFS.statSync(target, { bigint: true }).ino, ino);
+    assert.equal(read(target), "content");
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.live("keeps both files on a file system that numbers every file 0", () =>
+  Effect.gen(function* () {
+    const { worktree, adminDir, aside } = yield* stopped;
+    write(NodePath.join(aside, "notes.txt"), "old");
+    write(NodePath.join(worktree, "notes.txt"), "new");
+    const lstat = vi.mocked(NodeFSP.lstat);
+    const real = lstat.getMockImplementation()!;
+    lstat.mockImplementation((async (...args: Parameters<typeof NodeFSP.lstat>) => {
+      const stat = await real(...args);
+      return Object.assign(stat, { ino: typeof stat.ino === "bigint" ? 0n : 0 });
+    }) as typeof NodeFSP.lstat);
+    yield* Effect.addFinalizer(() => Effect.sync(() => lstat.mockImplementation(real)));
+    yield* undoStoppedRemoval(worktree, adminDir);
+    assert.equal(read(NodePath.join(worktree, "notes.txt")), "new");
+    assert.equal(read(NodePath.join(aside, "notes.txt")), "old");
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 

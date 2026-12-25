@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Effect's FileSystem has no exclusive copy.
+// @effect-diagnostics nodeBuiltinImport:off - the last look and the rename must follow each other without a pause.
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 
@@ -26,21 +26,16 @@ const place = async (source: string, target: string, isWindows: boolean) => {
     } catch (cause) {
       if (codeOf(cause) === "EEXIST") throw cause;
       // Some file systems have no hard links, and each reports that with another code.
-      return await NodeFSP.copyFile(source, target, NodeFS.constants.COPYFILE_EXCL);
     }
-  }
-  // Windows does not say whether a link is a junction, so there it moves as it is, below.
-  if (info.isSymbolicLink() && !isWindows)
+  } else if (info.isSymbolicLink() && !isWindows) {
+    // Windows does not say whether a link is a junction, so there it moves as it is, below.
     return await NodeFSP.symlink(await NodeFSP.readlink(source), target);
-  const taken = await NodeFSP.lstat(target).then(
-    () => true,
-    (cause) => {
-      if (codeOf(cause) === "ENOENT") return false;
-      throw cause;
-    },
-  );
-  if (taken) throw Object.assign(new Error(`EEXIST: ${target}`), { code: "EEXIST" });
-  return await NodeFSP.rename(source, target);
+  }
+  // No rename refuses a taken name, so only another program can still get between these two. A copy
+  // could refuse, but one that is killed leaves half a file that the next undo takes for a new one.
+  if (NodeFS.lstatSync(target, { throwIfNoEntry: false }) !== undefined)
+    throw Object.assign(new Error(`EEXIST: ${target}`), { code: "EEXIST" });
+  NodeFS.renameSync(source, target);
 };
 
 /** Whether an earlier move that was stopped before its last step already put `source` there. */
@@ -50,7 +45,8 @@ const alreadyPlaced = async (source: string, target: string) => {
   );
   if (from!.isSymbolicLink() && to!.isSymbolicLink())
     return (await NodeFSP.readlink(source)) === (await NodeFSP.readlink(target));
-  return from!.isFile() && from!.ino === to!.ino && from!.dev === to!.dev;
+  // Some file systems number every file 0, which tells none from another.
+  return from!.isFile() && from!.ino !== 0n && from!.ino === to!.ino && from!.dev === to!.dev;
 };
 
 /**
