@@ -1,12 +1,10 @@
 import { graphemePrefix } from "@t3tools/shared/graphemes";
 import type { ProjectTrackedFolder } from "@t3tools/contracts";
-import { hasTrailingPathSeparator } from "@t3tools/client-runtime/state/projects";
 import {
-  fileBasename,
-  isAbsolutePath,
-  normalizeProjectPathForDispatch,
-  workspaceRelativeFilePath,
-} from "@t3tools/shared/path";
+  hasTrailingPathSeparator,
+  resolveProjectPathForDispatch,
+} from "@t3tools/client-runtime/state/projects";
+import { fileBasename, isAbsolutePath, workspaceRelativeFilePath } from "@t3tools/shared/path";
 
 /** Relative to the project folder when inside it, absolute otherwise. */
 export function trackedFolderDisplayPath(path: string, workspaceRoot: string): string {
@@ -22,6 +20,7 @@ export function resolveTrackedFolderInput(input: {
   readonly query: string;
   readonly listedDirectoryPath: string | null;
   readonly exactEntryPath: string | null;
+  readonly platform: string;
 }): ProjectTrackedFolder | null {
   const query = input.query.trim();
   if (query.length === 0) return null;
@@ -33,7 +32,7 @@ export function resolveTrackedFolderInput(input: {
         ? query
         : null);
   if (rawPath === null) return null;
-  const path = normalizeProjectPathForDispatch(rawPath);
+  const path = resolveProjectPathForDispatch(rawPath, null, input.platform);
   // `ProjectTrackedFolder.name` takes at most 128 characters.
   const basename = fileBasename(path).trimStart();
   const name = graphemePrefix(basename, 128).trimEnd();
