@@ -542,11 +542,16 @@ it.effect("lets the event loop run while a write waits for another connection's 
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
-it.effect.each([
+const flushCases = [
   { mount: "NFS", type: 0x6969, platform: "linux", checks: 1, flushes: true },
   { mount: "a local disk", type: 0xef53, platform: "linux", checks: 1, flushes: false },
   { mount: "NFS outside Linux", type: 0x6969, platform: "darwin", checks: 0, flushes: false },
-] as const)(
+] as const;
+
+// Windows cannot sync a file opened for reading, so a real flush never finishes there.
+it.effect.each(
+  flushCases.filter(({ flushes }) => !flushes || HostProcess.Platform.defaultValue() !== "win32"),
+)(
   "flushes the database files while a write waits only on Linux NFS: $mount",
   ({ type, platform, checks, flushes }) =>
     Effect.gen(function* () {
