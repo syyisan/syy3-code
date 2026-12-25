@@ -554,7 +554,7 @@ export const make = Effect.fn("VendorCliInstallation.make")(function* (
           { uninterruptible: true },
         );
         running.set(driver, { operationId, env: input.env, fiber });
-        return next;
+        return { ...next, newlyStarted: true };
       }).pipe(Effect.uninterruptible),
     );
   });

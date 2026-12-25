@@ -284,7 +284,7 @@ function setup(
     .mockImplementation(async ({ input }: { input: { instanceId: string } }) => {
       const started = install({ operationId: `${input.instanceId}-install` });
       setInstall(input.instanceId, started);
-      return AsyncResult.success(started);
+      return AsyncResult.success({ ...started, newlyStarted: true });
     });
   state.startProviderAuth.mockReset();
   state.onDone.mockReset();
@@ -297,7 +297,7 @@ function signInsStartWith(interactions: Record<string, Partial<ProviderAuthState
     async ({ input }: { input: { instanceId: string } }) => {
       const started = signIn(input.instanceId, interactions[input.instanceId] ?? {});
       setAuth(input.instanceId, started);
-      return AsyncResult.success(started);
+      return AsyncResult.success({ ...started, newlyStarted: true });
     },
   );
 }
@@ -681,6 +681,33 @@ it("stops the installs and the sign-in it started when the page is left before s
     environmentId: primaryId,
     input: { instanceId: "claudeAgent", flowId: "claudeAgent-flow" },
   });
+});
+
+it("leaves running what it joined, such as an install Settings started", async () => {
+  setup([
+    agent("claudeAgent", "Claude Code", signedOut),
+    agent("codex", "Codex", notInstalled),
+    agent("antigravity", "Antigravity", notInstalled),
+  ]);
+  // Without the mark, the page joined this work or the server is too old to say.
+  state.startProviderInstall.mockResolvedValueOnce(
+    AsyncResult.success(install({ operationId: "codex-install", newlyStarted: false })),
+  );
+  state.startProviderInstall.mockResolvedValueOnce(
+    AsyncResult.success(install({ operationId: "antigravity-install" })),
+  );
+  state.startProviderAuth.mockResolvedValueOnce(
+    AsyncResult.success(signIn("claudeAgent", { newlyStarted: false })),
+  );
+  {
+    await using _screen = await mountWelcome();
+    await click("Set up all");
+    await vi.waitFor(() => expect(state.startProviderInstall).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(state.startProviderAuth).toHaveBeenCalledOnce());
+  }
+  await act(async () => {});
+  expect(state.cancelProviderInstall).not.toHaveBeenCalled();
+  expect(state.cancelProviderAuth).not.toHaveBeenCalled();
 });
 
 it("keeps the other agents' installs running when Start finishes setup", async () => {

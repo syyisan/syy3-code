@@ -200,6 +200,8 @@ export function useWelcomeSetup({
   // The flow and operation ids each agent's current sign-in and install starts return.
   const heldFlowsRef = useRef(new Map<ProviderInstanceId, Promise<string | null>>());
   const heldInstallsRef = useRef(new Map<ProviderInstanceId, Promise<string | null>>());
+  // The flows and operations this page began. Others were already running for someone else.
+  const begunRef = useRef(new Set<string>());
   // Set once the page unmounts, so no sign-in starts on its behalf afterwards.
   const closedRef = useRef(false);
   // The sign-in method the user picked under Other ways to sign in.
@@ -232,13 +234,19 @@ export function useWelcomeSetup({
     return result._tag === "Success" ? result.value : null;
   };
 
+  const noteBegun = (id: string | null, newlyStarted: boolean | undefined) => {
+    if (id !== null && newlyStarted) begunRef.current.add(id);
+    return id;
+  };
+
   // Nobody is left to finish a sign-in once the page closes. An install that a finished setup
   // leaves behind still ends by itself.
   const stopStarted = useEffectEvent(() => {
     for (const [instanceId, held] of heldFlowsRef.current) {
       const ended = readAuth(instanceId);
       void held.then((flowId) => {
-        if (flowId === null || (ended?.flowId === flowId && !isAuthRunning(ended))) return;
+        if (flowId === null || !begunRef.current.has(flowId)) return;
+        if (ended?.flowId === flowId && !isAuthRunning(ended)) return;
         void cancelAuth({ environmentId, input: { instanceId, flowId } });
       });
     }
@@ -248,7 +256,7 @@ export function useWelcomeSetup({
       const result = appAtomRegistry.get(installAtom(instanceId));
       const ended = result._tag === "Success" ? result.value : null;
       void held.then((operationId) => {
-        if (operationId === null) return;
+        if (operationId === null || !begunRef.current.has(operationId)) return;
         if (ended?.operationId === operationId && !isInstallRunning(ended)) return;
         void cancelInstall({ environmentId, input: { instanceId, operationId } });
       });
@@ -312,7 +320,9 @@ export function useWelcomeSetup({
     const instanceId = provider.instanceId;
     const request = startInstall({ environmentId, input: { instanceId } });
     const runningId = (result: Awaited<typeof request>) =>
-      result._tag === "Success" && isInstallRunning(result.value) ? result.value.operationId : null;
+      result._tag === "Success" && isInstallRunning(result.value)
+        ? noteBegun(result.value.operationId, result.value.newlyStarted)
+        : null;
     heldInstallsRef.current.set(instanceId, request.then(runningId));
     setInstalls((current) => withEntry(current, instanceId, undefined));
     setInstallErrors((current) => withEntry(current, instanceId, undefined));
@@ -421,7 +431,9 @@ export function useWelcomeSetup({
       },
     });
     const runningId = (result: Awaited<typeof request>) =>
-      result._tag === "Success" && isAuthRunning(result.value) ? result.value.flowId : null;
+      result._tag === "Success" && isAuthRunning(result.value)
+        ? noteBegun(result.value.flowId, result.value.newlyStarted)
+        : null;
     heldFlowsRef.current.set(instanceId, request.then(runningId));
     const result = await request;
     setStartingSignIn((current) => withId(current, instanceId, false));

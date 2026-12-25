@@ -326,6 +326,8 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("VendorCliInsta
       yield* fs.readFileString(`${home}/ready`);
       const joined = yield* service.start({ instanceId, driver: "claudeAgent", env });
       assert.strictEqual(joined.operationId, first.operationId);
+      assert.deepEqual([first.newlyStarted, joined.newlyStarted], [true, undefined]);
+      assert.isUndefined((yield* service.state("claudeAgent")).newlyStarted);
       // Without the vendor folder on PATH, the CLI the script installs stays out of reach.
       const other = { HOME: home, PATH: `${home}/empty` };
       const refused = yield* Effect.flip(
