@@ -200,6 +200,7 @@ it("shows the saved age again when changing it fails, but keeps a newer edit", a
   await userEvent.fill(daysInput(screen), "6");
   await userEvent.keyboard("{Enter}");
   await userEvent.fill(daysInput(screen), "7");
+  await userEvent.keyboard("{Enter}");
   await failSave(1);
   await expect.element(daysInput(screen)).toHaveValue("7");
 });
