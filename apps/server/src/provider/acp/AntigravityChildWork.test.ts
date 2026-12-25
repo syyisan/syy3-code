@@ -13,6 +13,7 @@ import {
   describeAntigravitySubagentLaunches,
   readAntigravityChildrenAtWork,
   readAntigravityChildWork,
+  readAntigravityDetachedChildrenAtWork,
   readAntigravityPendingReply,
   readAntigravitySubagentTranscript,
   transcriptToSubagentEntries,
@@ -220,9 +221,12 @@ const detachedChildProfile = (input: {
     return profile;
   });
 
+const childrenAtWork = (input: Parameters<typeof readAntigravityChildrenAtWork>[0]) =>
+  readAntigravityChildrenAtWork(input).pipe(Effect.map((report) => report.atWork));
+
 /** The child's launch call ids still counted as at work. */
 const childAtWork = (profileDirectory: string) =>
-  readAntigravityChildrenAtWork({
+  childrenAtWork({
     profileDirectory,
     rootSessionId: ROOT,
     toolCallIds: ["call_child"],
@@ -726,7 +730,7 @@ it.layer(NodeServices.layer)("readAntigravityChildWork", (it) => {
       );
 
       expect(
-        yield* readAntigravityChildrenAtWork({
+        yield* childrenAtWork({
           profileDirectory: profile,
           rootSessionId: ROOT,
           toolCallIds: ["call_alive"],
@@ -773,7 +777,7 @@ it.layer(NodeServices.layer)("readAntigravityChildWork", (it) => {
           rootSessionId: ROOT,
           toolCallIds: ["call_alive", "call_killed"],
         }),
-      ).toEqual(["call_alive"]);
+      ).toEqual({ atWork: ["call_alive"], parked: [], ended: ["call_killed"] });
     }),
   );
 
@@ -818,12 +822,85 @@ it.layer(NodeServices.layer)("readAntigravityChildWork", (it) => {
       });
 
       expect(
-        yield* readAntigravityChildrenAtWork({
+        yield* childrenAtWork({
           profileDirectory: profile,
           rootSessionId: ROOT,
           toolCallIds: ["call_idle"],
         }),
       ).toEqual([]);
+    }),
+  );
+
+  it.effect("counts a reported child the parent messaged again as at work under its launch", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const profile = yield* fs.makeTempDirectoryScoped({ prefix: "t3-agy-revived-" });
+      const done = "0a591388-d9d9-439d-a2a0-90932fd25b39";
+      const writeJson = (segments: ReadonlyArray<string>, value: unknown) => {
+        const file = path.join(profile, "antigravity-acp", "brain", ...segments);
+        return fs
+          .makeDirectory(path.dirname(file), { recursive: true })
+          .pipe(Effect.andThen(fs.writeFileString(file, JSON.stringify(value))));
+      };
+      const fromParent = (child: string, name: string, toolName: string, timestamp: string) =>
+        writeJson([child, ".system_generated", "messages", `${name}.json`], {
+          sender: ROOT,
+          timestamp,
+          content: LAUNCH.prompt,
+          sourceMetadata: {
+            tool: {
+              conversationId: ROOT,
+              toolCall: {
+                id: `call_${name}_${child.slice(0, 4)}`,
+                name: toolName,
+                argumentsJson: JSON.stringify({
+                  TypeName: "self",
+                  Role: LAUNCH.role,
+                  Prompt: LAUNCH.prompt,
+                }),
+              },
+            },
+          },
+        });
+      // Shapes as agy 1.5.24 writes them: both children reported, then `send_message` woke one.
+      for (const child of [CHILD, done]) {
+        yield* writeJson([ROOT, ".system_generated", "subagents", `${child}.json`], {
+          conversationId: child,
+          subagentDescriptor: { typeName: "self", role: LAUNCH.role },
+          state: "SUBAGENT_STATE_ALIVE",
+        });
+        yield* fromParent(child, "launch", "invoke_subagent", "2026-12-04T16:17:25.315055262Z");
+        yield* writeJson([ROOT, ".system_generated", "messages", `report-${child}.json`], {
+          sender: child,
+          timestamp: "2026-12-04T16:20:41.556634806Z",
+          content: "37",
+        });
+      }
+      yield* fromParent(CHILD, "wake", "send_message", "2026-12-04T16:21:22.949806116Z");
+
+      const callId = `call_launch_${CHILD.slice(0, 4)}`;
+      expect(
+        yield* childrenAtWork({
+          profileDirectory: profile,
+          rootSessionId: ROOT,
+          toolCallIds: [callId, `call_launch_${done.slice(0, 4)}`],
+        }),
+      ).toEqual([callId]);
+      expect(
+        yield* readAntigravityDetachedChildrenAtWork({
+          profileDirectory: profile,
+          rootSessionId: ROOT,
+        }),
+      ).toEqual([
+        {
+          nativeTaskId: callId,
+          childSessionId: CHILD,
+          title: LAUNCH.role,
+          prompt: LAUNCH.prompt,
+          parked: false,
+        },
+      ]);
     }),
   );
 
@@ -914,7 +991,7 @@ it.layer(NodeServices.layer)("readAntigravityChildWork", (it) => {
 
         // shard-1 is parked on mentions and retired is killed; only shard-2 keeps call_batch active.
         expect(
-          yield* readAntigravityChildrenAtWork({
+          yield* childrenAtWork({
             profileDirectory: profile,
             rootSessionId: ROOT,
             toolCallIds: ["call_batch", "call_retired"],
@@ -961,7 +1038,7 @@ it.layer(NodeServices.layer)("readAntigravityChildWork", (it) => {
           }),
         );
         expect(
-          yield* readAntigravityChildrenAtWork({
+          yield* childrenAtWork({
             profileDirectory: profile,
             rootSessionId: ROOT,
             toolCallIds: ["call_batch", "call_retired", "call_classic"],
@@ -993,7 +1070,14 @@ it.layer(NodeServices.layer)("readAntigravityChildWork", (it) => {
             rootSessionId: ROOT,
             toolCallIds: ["call_batch", "call_retired", "call_classic"],
           }),
-        ).toEqual([]);
+        ).toMatchObject({ atWork: [], parked: ["call_batch"], ended: ["call_retired"] });
+        // One `swarm add` that launched both workers is one task, waiting because both are.
+        expect(
+          (yield* readAntigravityDetachedChildrenAtWork({
+            profileDirectory: profile,
+            rootSessionId: ROOT,
+          })).map((child) => [child.nativeTaskId, child.parked]),
+        ).toEqual([["call_batch", true]]);
 
         const batchChildren = yield* read(profile, "call_batch");
         expect(batchChildren.map((child) => [child.role, child.prompt])).toEqual([
@@ -1039,11 +1123,11 @@ it.layer(NodeServices.layer)("readAntigravityChildWork", (it) => {
 
         // Roster-only working matches work even when subagents/ does not exist.
         expect(
-          yield* readAntigravityChildrenAtWork({
+          yield* childrenAtWork({
             profileDirectory: profile,
             rootSessionId: ROOT,
             toolCallIds: ["call_worker_1"],
-            childSessionIds: new Map([["call_worker_1", workingWorker]]),
+            childSessionIds: new Map([["call_worker_1", [workingWorker]]]),
           }),
         ).toEqual(["call_worker_1"]);
 
@@ -1071,11 +1155,11 @@ it.layer(NodeServices.layer)("readAntigravityChildWork", (it) => {
           }),
         );
         expect(
-          yield* readAntigravityChildrenAtWork({
+          yield* childrenAtWork({
             profileDirectory: profile,
             rootSessionId: ROOT,
             toolCallIds: ["call_worker_1", "call_classic"],
-            childSessionIds: new Map([["call_worker_1", workingWorker]]),
+            childSessionIds: new Map([["call_worker_1", [workingWorker]]]),
           }),
         ).toEqual(["call_worker_1", "call_classic"]);
 
@@ -1083,14 +1167,73 @@ it.layer(NodeServices.layer)("readAntigravityChildWork", (it) => {
         // without discarding already-confirmed working members from members.json.
         yield* writeFile([ROOT, ".system_generated", "messages", "corrupt.json"], "{not valid");
         expect(
-          yield* readAntigravityChildrenAtWork({
+          yield* childrenAtWork({
             profileDirectory: profile,
             rootSessionId: ROOT,
             toolCallIds: ["call_worker_1", "call_classic"],
-            childSessionIds: new Map([["call_worker_1", workingWorker]]),
+            childSessionIds: new Map([["call_worker_1", [workingWorker]]]),
           }),
         ).toEqual(["call_worker_1"]);
       }),
+  );
+
+  it.effect("names a batch's model only when its children report the same one", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const transcript = (model: string) =>
+        `${JSON.stringify({ step_index: 1, type: "PLANNER_RESPONSE", status: "DONE", model, content: "Done." })}\n`;
+      const sibling = "b468c0f3831a2560ee2fd50a8b927226";
+      const siblingLogs = (profile: string) =>
+        path.join(profile, "antigravity-acp", "brain", sibling, ".system_generated", "logs");
+      const profile = yield* fs.makeTempDirectoryScoped({ prefix: "t3-agy-batch-model-" });
+      yield* makeProfile({
+        profile,
+        transcript: transcript("gemini-4-neon-low"),
+        steps: (logUri) => [
+          [1, 15, plannerStep(["call-a"])],
+          [
+            2,
+            127,
+            invokeStep({
+              callId: "call-a",
+              launches: [LAUNCH, LAUNCH],
+              children: [
+                { id: CHILD, logUri },
+                {
+                  id: sibling,
+                  logUri: NodeURL.pathToFileURL(path.join(siblingLogs(profile), "transcript.jsonl"))
+                    .href,
+                },
+              ],
+            }),
+          ],
+        ],
+      });
+      const writeSibling = (model: string) =>
+        fs
+          .makeDirectory(siblingLogs(profile), { recursive: true })
+          .pipe(
+            Effect.andThen(
+              fs.writeFileString(
+                path.join(siblingLogs(profile), "transcript.jsonl"),
+                transcript(model),
+              ),
+            ),
+          );
+      const readModel = readAntigravitySubagentTranscript({
+        profileDirectory: profile,
+        rootSessionId: ROOT,
+        nativeTaskId: `${ROOT}:1`,
+        launch: { title: null, prompt: "Readme check" },
+        siblings: [],
+      }).pipe(Effect.map(({ model }) => model));
+
+      yield* writeSibling("gemini-4-neon-low");
+      expect(yield* readModel).toBe("gemini-4-neon-low");
+      yield* writeSibling("gemini-4-neon-high");
+      expect(yield* readModel).toBeUndefined();
+    }),
   );
 
   it.effect("shares one transcript budget across the batch", () =>
@@ -1662,7 +1805,7 @@ it.layer(NodeServices.layer)("readAntigravityChildWork", (it) => {
             .join("\n") + "\n",
         );
 
-        const detached = yield* readAntigravitySubagentTranscript({
+        const { entries: detached } = yield* readAntigravitySubagentTranscript({
           profileDirectory: profile,
           rootSessionId: ROOT,
           nativeTaskId: "call_sub_1",
@@ -1680,7 +1823,7 @@ it.layer(NodeServices.layer)("readAntigravityChildWork", (it) => {
         expect(detached.every((entry) => entry.itemId.startsWith(`${CHILD}:`))).toBe(true);
 
         // Direct childSessionId fallback works even when no subagents/ inbox record exists (e.g. swarm worker).
-        const direct = yield* readAntigravitySubagentTranscript({
+        const { entries: direct } = yield* readAntigravitySubagentTranscript({
           profileDirectory: profile,
           rootSessionId: ROOT,
           nativeTaskId: "call_swarm_unknown",
@@ -1864,6 +2007,109 @@ it.layer(NodeServices.layer)("readAntigravityChildWork", (it) => {
             content: "Done.",
           }),
         );
+        expect(yield* childAtWork(profile)).toEqual(STOPPED);
+      }),
+  );
+
+  it.effect(
+    "keeps a coordinator at work while a grandchild the root woke directly after its idle notice still runs",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const grandchild = "7c1e93de-c853-4e8c-8c0f-239a29e5bb04";
+        // /teamwork interview: the Interviewer asks the root directly and goes idle (agy reports
+        // that to the coordinator), then the root answers the Interviewer with send_message.
+        const profile = yield* detachedChildProfile({
+          lastStep: {
+            step_index: 1,
+            source: "MODEL",
+            type: "PLANNER_RESPONSE",
+            status: "DONE",
+            created_at: "2026-12-06T23:14:00Z",
+            content: "Waiting for the Interviewer.",
+          },
+          parentMessages: [
+            {
+              id: "status",
+              recipient: ROOT,
+              sender: CHILD,
+              priority: "MESSAGE_PRIORITY_HIGH",
+              timestamp: "2026-12-06T23:13:59.665Z",
+              content: "STATUS: interview started",
+              sourceMetadata: {
+                tool: {
+                  conversationId: CHILD,
+                  toolCall: { id: "call_status", name: "send_message" },
+                },
+              },
+            },
+          ],
+        });
+        const write = (segments: ReadonlyArray<string>, body: string) => {
+          const file = path.join(profile, "antigravity-acp", "brain", ...segments);
+          return fs
+            .makeDirectory(path.dirname(file), { recursive: true })
+            .pipe(Effect.andThen(fs.writeFileString(file, body)));
+        };
+        const idleNotice = (id: string, timestamp: string) =>
+          write(
+            [CHILD, ".system_generated", "messages", `${id}.json`],
+            JSON.stringify({
+              id,
+              sender: "system",
+              recipient: CHILD,
+              timestamp,
+              content: "Subagent Interviewer has gone idle.",
+              sourceMetadata: { conversationId: grandchild, rootConversationId: ROOT },
+            }),
+          );
+        yield* write(
+          [CHILD, ".system_generated", "subagents", `${grandchild}.json`],
+          JSON.stringify({
+            conversationId: grandchild,
+            subagentDescriptor: { typeName: "self", role: "Interviewer" },
+            state: "SUBAGENT_STATE_ALIVE",
+          }),
+        );
+        yield* write(
+          [grandchild, ".system_generated", "messages", "launch.json"],
+          JSON.stringify({
+            id: "launch",
+            sender: CHILD,
+            recipient: grandchild,
+            timestamp: "2026-12-06T23:13:58Z",
+            content: "Interview the user through the root agent.",
+            sourceMetadata: {
+              tool: {
+                conversationId: CHILD,
+                toolCall: { id: "call_interviewer", name: "invoke_subagent" },
+              },
+            },
+          }),
+        );
+        yield* idleNotice("interviewer-idle", "2026-12-06T23:15:00Z");
+        yield* write(
+          [grandchild, ".system_generated", "messages", "answers.json"],
+          JSON.stringify({
+            id: "answers",
+            sender: ROOT,
+            recipient: grandchild,
+            priority: "MESSAGE_PRIORITY_HIGH",
+            timestamp: "2026-12-06T23:16:00Z",
+            content: "Answers: 1) yes 2) no",
+            sourceMetadata: {
+              tool: {
+                conversationId: ROOT,
+                toolCall: { id: "call_answers", name: "send_message" },
+              },
+              rootConversationId: ROOT,
+            },
+          }),
+        );
+        expect(yield* childAtWork(profile)).toEqual(AT_WORK);
+        // The Interviewer's next idle notice settles the tree again.
+        yield* idleNotice("interviewer-idle-2", "2026-12-06T23:17:00Z");
         expect(yield* childAtWork(profile)).toEqual(STOPPED);
       }),
   );

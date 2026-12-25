@@ -56,6 +56,7 @@ import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderRuntimeRecovery from "./ProviderRuntimeRecoveryService.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
+import { runOutcome } from "./RestartBackgroundNote.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
@@ -1934,6 +1935,32 @@ const seedAwaitedCommand = Effect.fnUntraced(function* () {
     ordinal: 3,
     userMessageId: MessageId.make("message:later"),
   };
+  const roster = (
+    pendingBackgroundTasks: NonNullable<OrchestrationV2ProviderThread["pendingBackgroundTasks"]>,
+  ) => ({
+    id: EventId.make(`roster:${pendingBackgroundTasks.length}`),
+    type: "provider-thread.updated" as const,
+    threadId,
+    occurredAt: now,
+    payload: {
+      id: providerThreadId,
+      appThreadId: threadId,
+      ownerNodeId: null,
+      driver,
+      providerInstanceId,
+      providerSessionId,
+      nativeThreadRef: { driver, nativeId: "native-thread", strength: "strong" as const },
+      nativeConversationHeadRef: null,
+      status: "idle" as const,
+      firstRunOrdinal: 1,
+      lastRunOrdinal: 3,
+      handoffIds: [],
+      forkedFrom: null,
+      pendingBackgroundTasks,
+      createdAt: now,
+      updatedAt: now,
+    },
+  });
   yield* endHost;
   yield* sink.write({
     events: [
@@ -1960,32 +1987,7 @@ const seedAwaitedCommand = Effect.fnUntraced(function* () {
       runEvent("awaiting-ended", "run.updated", awaiting),
       runEvent("later", "run.created", later),
       messageEvent("later-message", { ...message, id: later.userMessageId, runId: later.id }),
-      {
-        id: EventId.make("roster"),
-        type: "provider-thread.updated",
-        threadId,
-        occurredAt: now,
-        payload: {
-          id: providerThreadId,
-          appThreadId: threadId,
-          ownerNodeId: null,
-          driver,
-          providerInstanceId,
-          providerSessionId,
-          nativeThreadRef: { driver, nativeId: "native-thread", strength: "strong" },
-          nativeConversationHeadRef: null,
-          status: "idle",
-          firstRunOrdinal: 1,
-          lastRunOrdinal: 3,
-          handoffIds: [],
-          forkedFrom: null,
-          pendingBackgroundTasks: [
-            { taskId: "build", kind: "command", awaited: true, runId: awaiting.id },
-          ],
-          createdAt: now,
-          updatedAt: now,
-        },
-      },
+      roster([{ taskId: "build", kind: "command", awaited: true, runId: awaiting.id }]),
     ],
   });
   const wait = threads.waitForThread({
@@ -1995,7 +1997,7 @@ const seedAwaitedCommand = Effect.fnUntraced(function* () {
     untilDelegatedWorkSettled: true,
     timeoutMs: 15_000,
   });
-  return { threads, sink, now, awaiting, later, message, wait, runEvent, messageEvent };
+  return { threads, sink, now, awaiting, later, message, wait, roster, runEvent, messageEvent };
 });
 
 it.effect(
@@ -2156,6 +2158,134 @@ it.effect(
       });
       expect((yield* waitFor(sourced.id)).resultRun?.id).toBe(continuation.id);
     }).pipe(Effect.provide(layerRestartWait)),
+);
+
+it.effect(
+  "waitForThread answers for a finished run while a restart reruns an earlier run's command",
+  () =>
+    Effect.gen(function* () {
+      const recovery = yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService;
+      const { threads, sink, now, awaiting, later, message, runEvent, messageEvent } =
+        yield* seedAwaitedCommand();
+      yield* recovery.reconcile("startup");
+      const continuation: OrchestrationV2Run = {
+        ...awaiting,
+        id: RunId.make("continuation"),
+        ordinal: 4,
+        userMessageId: MessageId.make("message:continuation"),
+        restartContinuationOfRunId: later.id,
+      };
+      yield* sink.commitCommand({
+        commandId: CommandId.make("continued"),
+        threadId: awaiting.threadId,
+        commandType: "message.dispatch",
+        acceptedAt: now,
+        events: [
+          runEvent("continuation", "run.created", {
+            ...continuation,
+            status: "running",
+            completedAt: null,
+          }),
+        ],
+        effects: [],
+        cancelUnsettledEffects: {
+          effectTypes: ["provider-runtime.continue"],
+          reason: "The continuation ran.",
+        },
+      });
+      const waitFor = (runId: RunId) =>
+        threads.waitForThread({
+          threadId: awaiting.threadId,
+          projectId: ProjectId.make("project:promoted"),
+          runId,
+          untilDelegatedWorkSettled: true,
+          timeoutMs: 1000,
+        });
+
+      const waiter = yield* waitFor(later.id).pipe(Effect.forkChild);
+      yield* TestClock.adjust(1000);
+      const waited = yield* Fiber.join(waiter);
+      expect({ timedOut: waited.timedOut, resultRun: waited.resultRun?.id }).toEqual({
+        timedOut: false,
+        resultRun: later.id,
+      });
+      expect(runOutcome(waited.resultRun!)).toBe("completed");
+
+      // The rerun command finishes and wakes the agent, which reports for the earlier run.
+      const wake: OrchestrationV2Run = {
+        ...awaiting,
+        id: RunId.make("wake"),
+        ordinal: 5,
+        userMessageId: MessageId.make("message:wake"),
+      };
+      yield* sink.write({
+        events: [
+          runEvent("continuation-done", "run.updated", continuation),
+          runEvent("wake", "run.created", wake),
+          messageEvent("message:wake", {
+            ...message,
+            id: wake.userMessageId,
+            runId: wake.id,
+            notification: {
+              source: { kind: "command", commandCount: 1 },
+              outcome: "completed",
+              summary: "Build finished",
+            },
+          }),
+        ],
+      });
+      expect((yield* waitFor(later.id)).resultRun?.id).toBe(later.id);
+      expect((yield* waitFor(awaiting.id)).resultRun?.id).toBe(wake.id);
+    }).pipe(Effect.provide(layerRestartWait)),
+);
+
+it.effect("waitForThread answers for the continuation of a continuation of a finished run", () =>
+  Effect.gen(function* () {
+    const { threads, sink, awaiting, later, roster, runEvent } = yield* seedAwaitedCommand();
+    const restartCancelledBackgroundWork = [
+      {
+        id: "build",
+        kind: "shell" as const,
+        label: "build",
+        awaited: true as const,
+        runId: awaiting.id,
+      },
+    ];
+    const first: OrchestrationV2Run = {
+      ...awaiting,
+      id: RunId.make("continuation-1"),
+      ordinal: 4,
+      userMessageId: MessageId.make("message:continuation-1"),
+      restartContinuationOfRunId: later.id,
+      restartCancelledBackgroundWork,
+    };
+    const second: OrchestrationV2Run = {
+      ...awaiting,
+      id: RunId.make("continuation-2"),
+      ordinal: 5,
+      userMessageId: MessageId.make("message:continuation-2"),
+      restartContinuationOfRunId: first.id,
+    };
+    yield* sink.write({
+      events: [
+        runEvent("lost-1", "run.updated", { ...later, restartCancelledBackgroundWork }),
+        runEvent("continuation-1", "run.created", first),
+        runEvent("continuation-2", "run.created", second),
+        roster([]),
+      ],
+    });
+    const waited = yield* threads.waitForThread({
+      threadId: awaiting.threadId,
+      projectId: ProjectId.make("project:promoted"),
+      runId: second.id,
+      untilDelegatedWorkSettled: true,
+      timeoutMs: 1000,
+    });
+    expect({ timedOut: waited.timedOut, resultRun: waited.resultRun?.id }).toEqual({
+      timedOut: false,
+      resultRun: second.id,
+    });
+  }).pipe(Effect.provide(layerRestartWait)),
 );
 
 it.effect("waitForThread reports a removed queued run as cancelled, not a later wake's reply", () =>
@@ -3124,8 +3254,8 @@ it.effect.each([
         Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({
           isLive: () => Effect.succeed(true),
           otherWorkingThreads: () => Effect.succeed(others.map((id) => ThreadId.make(id))),
-          releaseUnlessBusy: () =>
-            Effect.sync(() => teardowns.push("release")).pipe(
+          releaseUnlessBusy: ({ retireProcess }) =>
+            Effect.sync(() => teardowns.push(retireProcess ? "release" : "keep process")).pipe(
               Effect.andThen(
                 "releaseHangs" in row ? Effect.never : Effect.succeed(!("siblingBusy" in row)),
               ),

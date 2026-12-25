@@ -1,5 +1,6 @@
 import {
   CommandId,
+  ProviderDriverKind,
   type RunId,
   idleCompactionOf,
   isProviderAvailable,
@@ -70,7 +71,10 @@ import {
   type ServerSettings as ServerSettingsValues,
 } from "@t3tools/contracts";
 import { AutomaticCheck } from "@t3tools/provider-core/server/managedProvider";
-import { expandAssistantCitationsForProvider } from "@t3tools/shared/assistantCitations";
+import {
+  expandAssistantCitationsForProvider,
+  splitsSurrogatePair,
+} from "@t3tools/shared/assistantCitations";
 import {
   getProviderOptionCurrentValue,
   selectableProviderOptionChoices,
@@ -110,6 +114,7 @@ import {
   delegatedTaskReportRuns,
   monitorUpdateRunIds,
 } from "@t3tools/provider-core/server/subagentProjection";
+import { graphemePrefix } from "@t3tools/shared/graphemes";
 import {
   DispatchModeLimit,
   type DispatchModeRefusal,
@@ -427,6 +432,8 @@ function capabilityModelOption(descriptor: ProviderOptionDescriptor): Orchestrat
   };
 }
 
+const ACP_DRIVER_KIND = ProviderDriverKind.make("acpRegistry");
+
 const advertisedModel = (provider: ServerProvider, model: string) =>
   provider.models.find((candidate) => candidate.slug === model) ??
   provider.models.find((candidate) =>
@@ -465,6 +472,39 @@ export const withWorkspaceModels = (
       });
 
 const withV = (version: string) => (version.startsWith("v") ? version : `v${version}`);
+
+/**
+ * On the generic ACP driver an unlisted model can belong to the catalog another picked option
+ * switches to (an agent's provider choice). Returns the listed model whose descriptors offer that
+ * switch; the ACP session checks the model against the catalog the agent advertises after applying
+ * it. Other drivers hand an unknown slug straight to their CLI, so they keep the up-front refusal.
+ */
+export const modelCatalogSwitchedByOptions = (
+  provider: ServerProvider,
+  model: string,
+  options: ReadonlyArray<ProviderOptionSelection> | undefined,
+) => {
+  if (
+    provider.driver !== ACP_DRIVER_KIND ||
+    options === undefined ||
+    advertisedModel(provider, model) !== undefined
+  ) {
+    return undefined;
+  }
+  return provider.models.find((candidate) =>
+    options.some((selection) => {
+      const descriptor = candidate.capabilities?.optionDescriptors?.find(
+        (entry) => entry.id === selection.id,
+      );
+      return (
+        descriptor?.type === "select" &&
+        descriptor.role === undefined &&
+        descriptor.currentValue !== selection.value &&
+        descriptor.options.some((choice) => choice.id === selection.value)
+      );
+    }),
+  );
+};
 
 /** A provider that lists no models accepts any slug. */
 export const requireAdvertisedModel = (provider: ServerProvider, model: string) => {
@@ -534,14 +574,18 @@ export function savedModelOptions(
   settings: Pick<ServerSettingsValues, "defaultModelSelection" | "fallbackModelSelection">,
   provider: ServerProvider,
   model: string,
+  optionCatalogModel?: ServerProvider["models"][number],
 ): ReadonlyArray<ProviderOptionSelection> | undefined {
+  const descriptors = (advertisedModel(provider, model) ?? optionCatalogModel)?.capabilities
+    ?.optionDescriptors;
+  // Without a list to match them against, none of the saved options can be told apart.
+  if (descriptors === undefined) return undefined;
   const saved = [settings.defaultModelSelection, settings.fallbackModelSelection].find(
     (selection) => selection !== null && selectsModel(selection, provider, model),
   );
-  const descriptors = advertisedModel(provider, model)?.capabilities?.optionDescriptors;
   return withoutAgentModePicks(
     knownOptions(withLegacyUltracodeEffort(descriptors, saved?.options), descriptors),
-    descriptors ?? [],
+    descriptors,
   );
 }
 
@@ -587,8 +631,9 @@ export const validateModelOptions = (
   provider: ServerProvider,
   model: string,
   options: ReadonlyArray<ProviderOptionSelection> | undefined,
+  descriptorModel: ServerProviderModel | undefined = advertisedModel(provider, model),
 ): Effect.Effect<ReadonlyArray<ProviderOptionSelection> | undefined, OrchestratorMcpFailure> => {
-  const descriptors = advertisedModel(provider, model)?.capabilities?.optionDescriptors;
+  const descriptors = descriptorModel?.capabilities?.optionDescriptors;
   const normalized = withLegacyUltracodeEffort(descriptors, options);
   if (normalized === undefined) return Effect.undefined;
   const invalid = invalidOptionSelections(normalized, descriptors);
@@ -954,25 +999,6 @@ function stableOperationMessageId(input: {
   );
 }
 
-const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
-
-function graphemePrefix(text: string, maxLength: number): string {
-  const kept: string[] = [];
-  let length = 0;
-  let next = "";
-  for (const { segment } of graphemes.segment(text)) {
-    if (length + segment.length > maxLength) {
-      next = segment;
-      break;
-    }
-    kept.push(segment);
-    length += segment.length;
-  }
-  // Segmenter splits some dependent vowel signs (Myanmar ါ) off their letter; drop the letter too.
-  while (kept.length > 0 && /^\p{M}/u.test(next)) next = kept.pop() ?? "";
-  return kept.join("");
-}
-
 function threadTitle(input: {
   readonly parentTitle: string;
   readonly prompt: string | undefined;
@@ -1216,10 +1242,16 @@ function runExecutedModel(
 }
 
 function threadRun(
+  scope: Pick<McpInvocationScope, "client">,
   projection: Pick<OrchestrationV2ThreadProjection, "providerTurns">,
   run: OrchestrationV2Run,
 ): OrchestratorMcpThreadRun {
   const executedModel = runExecutedModel(projection, run);
+  // Agents here have no use for it; a linked environment records it on its task.
+  const executedEffort =
+    scope.client?.senderThread === undefined
+      ? undefined
+      : latestProviderTurnForAttempt(projection.providerTurns, run.activeAttemptId)?.effort;
   return {
     runId: run.id,
     ordinal: run.ordinal,
@@ -1227,6 +1259,7 @@ function threadRun(
     providerInstanceId: run.modelSelection.instanceId,
     model: run.modelSelection.model,
     ...(executedModel === null ? {} : { executedModel }),
+    ...(executedEffort === undefined ? {} : { executedEffort }),
     requestedAt: DateTime.formatIso(run.requestedAt),
     startedAt: run.startedAt === null ? null : DateTime.formatIso(run.startedAt),
     completedAt: run.completedAt === null ? null : DateTime.formatIso(run.completedAt),
@@ -1337,6 +1370,11 @@ function textPageEnd(text: string | null, offset: number, maxChars: number): num
   return end - 1 > offset ? end - 1 : end + 1;
 }
 
+/** An offset inside a surrogate pair reads from the pair's start, so no half character is sent. */
+function textPageStart(text: string | null, offset: number): number {
+  return text !== null && splitsSurrogatePair(text, offset) ? offset - 1 : offset;
+}
+
 function timelineItem(input: {
   readonly row: OrchestrationV2ThreadProjection["visibleTurnItems"][number];
   readonly maxChars: number;
@@ -1345,7 +1383,7 @@ function timelineItem(input: {
 }): OrchestratorMcpThreadTimelineItem {
   const itemText = turnItemText(input.row.item);
   const text = itemText === null ? null : withoutWebhookUrlToken(itemText);
-  const offset = input.textOffset ?? 0;
+  const offset = textPageStart(text, input.textOffset ?? 0);
   const end = textPageEnd(text, offset, input.maxChars);
   const textTruncated = text !== null && text.length > end;
   const messageId =
@@ -1979,10 +2017,21 @@ const make = Effect.gen(function* () {
         `Provider ${instanceId} has no model available for inheritance.`,
       );
     }
-    if (requestedModel !== undefined) yield* requireAdvertisedModel(provider, model);
+    const optionCatalogModel =
+      requestedModel === undefined
+        ? undefined
+        : modelCatalogSwitchedByOptions(provider, model, input.target?.options);
+    if (requestedModel !== undefined && optionCatalogModel === undefined) {
+      yield* requireAdvertisedModel(provider, model);
+    }
     const advertised = advertisedModel(provider, model);
-    const descriptors = advertised?.capabilities?.optionDescriptors;
-    const validatedOptions = validateModelOptions(provider, model, input.target?.options);
+    const descriptors = (advertised ?? optionCatalogModel)?.capabilities?.optionDescriptors;
+    const validatedOptions = validateModelOptions(
+      provider,
+      model,
+      input.target?.options,
+      optionCatalogModel,
+    );
     // A retry replays its accepted command even if the catalog no longer accepts its options.
     const requestedOptions = yield* input.skipAgentModeRefusal === true
       ? validatedOptions.pipe(Effect.orElseSucceed(() => undefined))
@@ -2013,6 +2062,7 @@ const make = Effect.gen(function* () {
         resolveProjectSettings(settings, input.parent.thread.projectId).settings,
         provider,
         model,
+        optionCatalogModel,
       );
     }
     if (requestedOptions !== undefined || antigravityTarget !== undefined) {
@@ -4031,7 +4081,7 @@ const make = Effect.gen(function* () {
       const recentRuns = target.runs
         .toSorted((left, right) => right.ordinal - left.ordinal)
         .slice(0, effectiveRunLimit)
-        .map((run) => threadRun(target, run));
+        .map((run) => threadRun(scope, target, run));
       const { items, start } = timelineItemsWithinBudget(
         {
           thread,

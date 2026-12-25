@@ -135,6 +135,8 @@ export const ProviderAuthState = Schema.Struct({
   ),
   interaction: ForwardCompatibleOptional(Schema.NullOr(ProviderAuthInteraction)),
   credentialOwner: ForwardCompatibleOptional(Schema.Literals(["provider", "t3"])),
+  /** Set on a start's reply when that start began the flow. Joining one, or an older server, omits it. */
+  newlyStarted: Schema.optionalKey(Schema.Boolean),
 });
 export type ProviderAuthState = typeof ProviderAuthState.Type;
 
@@ -173,6 +175,8 @@ export const ProviderInstallState = Schema.Struct({
   source: Schema.optionalKey(Schema.NullOr(Schema.Literals(["managed", "local"]))),
   canRemove: Schema.Boolean,
   message: Schema.NullOr(Schema.String),
+  /** Set on a start's reply when that start began the operation, as on `ProviderAuthState`. */
+  newlyStarted: Schema.optionalKey(Schema.Boolean),
 });
 export type ProviderInstallState = typeof ProviderInstallState.Type;
 

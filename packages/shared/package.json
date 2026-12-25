@@ -3,6 +3,10 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./turnFoldReplies": {
+      "types": "./src/turnFoldReplies.ts",
+      "import": "./src/turnFoldReplies.ts"
+    },
     "./directoryEntries": {
       "types": "./src/directoryEntries.ts",
       "import": "./src/directoryEntries.ts"
@@ -30,6 +34,10 @@
     "./appIdentity": {
       "types": "./src/appIdentity.ts",
       "import": "./src/appIdentity.ts"
+    },
+    "./linuxDesktopFiles": {
+      "types": "./src/linuxDesktopFiles.ts",
+      "import": "./src/linuxDesktopFiles.ts"
     },
     "./appHomeWork": {
       "types": "./src/appHomeWork.ts",

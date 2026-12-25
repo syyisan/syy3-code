@@ -33,6 +33,7 @@ import * as Queue from "effect/Queue";
 import * as Arr from "effect/Array";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
+import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Exit from "effect/Exit";
 import * as Deferred from "effect/Deferred";
@@ -3302,8 +3303,115 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
         `EXPLAIN QUERY PLAN ${query}`,
         params,
       );
-      assert.notInclude(plan.map((row) => row.detail).join("\n"), "TEMP B-TREE");
+      const details = plan.map((row) => row.detail).join("\n");
+      assert.notInclude(details, "TEMP B-TREE");
+      // Without this index every claim reads the whole backlog of a large deletion.
+      assert.include(details, "orchestration_v2_effect_outbox_claim_live_idx");
     }).pipe(Effect.provide(Layer.fresh(layerEffectOutboxProvided))),
+  );
+
+  it.effect("cleans up every deleted thread once across competing workers and a restart", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const directory = yield* fs.makeTempDirectoryScoped({ prefix: "t3-deleted-cleanup-" });
+      const file = `${directory}/statev2.sqlite`;
+      // A connection and queue of its own, as another server process has.
+      const connect = Layer.build(
+        Layer.fresh(
+          EffectOutbox.layer.pipe(Layer.provideMerge(SqlitePersistence.layerFromPath(file))),
+        ),
+      ).pipe(Effect.map((context) => Context.get(context, EffectOutbox.EffectOutboxV2)));
+
+      const types = [
+        "scheduled-tasks.cleanup",
+        "terminal.cleanup",
+        "thread-content.purge",
+      ] as const;
+      const threads = Array.from({ length: 40 }, (_, index) => `deleted-${index}`);
+      const jobsOf = (thread: string) => types.map((type) => `effect:${thread}:${type}`);
+      const finished: Array<string> = [];
+
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const outboxes = [yield* connect, yield* connect];
+          const [outbox] = outboxes;
+          for (const thread of threads) {
+            yield* outbox!.enqueue(
+              types.map((type) => ({
+                id: `effect:${thread}:${type}`,
+                commandId: CommandId.make(`command:${thread}`),
+                threadId: ThreadId.make(`thread:${thread}`),
+                request: { type },
+              })),
+            );
+          }
+          // Each worker finishes some jobs, retries one, and dies holding one.
+          yield* Effect.forEach(
+            [0, 1, 2, 3],
+            (worker) =>
+              Effect.gen(function* () {
+                const queue = outboxes[worker % 2]!;
+                const workerId = `before-restart-${worker}`;
+                for (let step = 0; step < 8; step++) {
+                  const job = yield* queue.claimNext({ workerId, lane: "housekeeping" });
+                  assert.isTrue(Option.isSome(job));
+                  if (Option.isNone(job)) return;
+                  const lease = { effectId: job.value.id, workerId };
+                  if (step === 0) {
+                    yield* queue.retry({ ...lease, error: "busy", delayMs: 0 });
+                  } else if (step < 7) {
+                    assert.isTrue(yield* queue.succeed(lease));
+                    finished.push(job.value.id);
+                  }
+                }
+              }),
+            { concurrency: "unbounded", discard: true },
+          );
+        }),
+      );
+
+      const outboxes = [yield* connect, yield* connect];
+      assert.deepEqual(yield* outboxes[0]!.reconcileAfterProcessLoss, {
+        requeued: 4,
+        cancelled: 0,
+      });
+      yield* outboxes[1]!.enqueue([
+        {
+          id: "effect:z-archived:terminal.cleanup",
+          commandId: CommandId.make("command:archived"),
+          threadId: ThreadId.make("thread:archived"),
+          request: { type: "terminal.cleanup" },
+        },
+      ]);
+      const live = yield* outboxes[0]!.claimNext({ workerId: "live", lane: "housekeeping" });
+      assert.equal(Option.getOrThrow(live).id, "effect:z-archived:terminal.cleanup");
+      yield* outboxes[0]!.succeed({ effectId: Option.getOrThrow(live).id, workerId: "live" });
+
+      yield* Effect.forEach(
+        [0, 1, 2, 3],
+        (worker) =>
+          Effect.gen(function* () {
+            const queue = outboxes[worker % 2]!;
+            const workerId = `after-restart-${worker}`;
+            while (true) {
+              const job = yield* queue.claimNext({ workerId, lane: "housekeeping" });
+              // Another worker can hold the last threads' jobs, and takes the rest of them.
+              if (Option.isNone(job)) return;
+              assert.isTrue(yield* queue.succeed({ effectId: job.value.id, workerId }));
+              finished.push(job.value.id);
+            }
+          }),
+        { concurrency: "unbounded", discard: true },
+      );
+
+      assert.deepEqual(finished.toSorted(), threads.flatMap(jobsOf).toSorted());
+      for (const thread of threads) {
+        assert.deepEqual(
+          finished.filter((id) => id.startsWith(`effect:${thread}:`)),
+          jobsOf(thread),
+        );
+      }
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
   it.effect("keeps later thread effects behind an earlier effect waiting to retry", () =>

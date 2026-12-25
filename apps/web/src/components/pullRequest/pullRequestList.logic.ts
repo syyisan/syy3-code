@@ -399,6 +399,7 @@ export interface PullRequestStatsTarget {
   readonly input: {
     readonly refs: ReadonlyArray<{
       readonly projectId: ProjectId;
+      readonly host: string;
       readonly repository: string;
       readonly number: number;
     }>;
@@ -433,7 +434,7 @@ export function pullRequestStatsKeysToRequest(
         entry.additions === 0 &&
         entry.deletions === 0 &&
         !requested.has(key) &&
-        !statsByRow.has(pullRequestDiffStatKey(entry))
+        readPullRequestDiffStat(statsByRow, entry) === undefined
       );
     }),
   );
@@ -458,6 +459,7 @@ export function pullRequestStatsBatches(
       key,
       ref: {
         projectId: entry.projectId,
+        host: entry.host,
         repository: entry.repository,
         number: entry.number,
       },
@@ -591,6 +593,7 @@ export function mergePullRequestDiffStats(
   stats: ReadonlyArray<{
     readonly environmentId: string;
     readonly projectId: string;
+    readonly host?: string | undefined;
     readonly repository: string;
     readonly number: number;
     readonly additions: number;
@@ -611,9 +614,19 @@ export function mergePullRequestDiffStats(
 export const pullRequestDiffStatKey = (row: {
   readonly environmentId: string;
   readonly projectId: string;
+  readonly host?: string | undefined;
   readonly repository: string;
   readonly number: number;
-}) => `${row.environmentId} ${row.projectId} ${row.repository.toLowerCase()} ${row.number}`;
+}) =>
+  `${row.environmentId} ${row.projectId} ${row.host?.toLowerCase() ?? ""} ${row.repository.toLowerCase()} ${row.number}`;
+
+/** Older servers send counts without a host; those stand for the repository on any host. */
+export const readPullRequestDiffStat = <Stat>(
+  statsByRow: ReadonlyMap<string, Stat>,
+  row: Parameters<typeof pullRequestDiffStatKey>[0],
+) =>
+  statsByRow.get(pullRequestDiffStatKey(row)) ??
+  statsByRow.get(pullRequestDiffStatKey({ ...row, host: undefined }));
 
 export const pullRequestProjectRefKey = (environmentId: EnvironmentId, projectId: ProjectId) =>
   JSON.stringify([environmentId, projectId]);
@@ -702,6 +715,25 @@ export function mergePullRequestLists(
   };
 }
 
+/** A continuation answered with the cursors it asked with read nothing new, so it is read again. */
+export function samePullRequestListCursors(
+  left: Readonly<Record<string, PullRequestListCursors>>,
+  right: Readonly<Record<string, PullRequestListCursors>> | null,
+): boolean {
+  if (right === null) return false;
+  const flatten = (cursors: Readonly<Record<string, PullRequestListCursors>>) =>
+    Object.entries(cursors)
+      .flatMap(([environmentId, byRepository]) =>
+        Object.entries(byRepository).map(([key, cursor]) => `${environmentId} ${key} ${cursor}`),
+      )
+      .toSorted();
+  const leftKeys = flatten(left);
+  const rightKeys = flatten(right);
+  return (
+    leftKeys.length === rightKeys.length && leftKeys.every((key, index) => key === rightKeys[index])
+  );
+}
+
 /** Project errors do not count: the priority reads cover the same projects and are skipped here. */
 export function pullRequestListAnsweredEmpty(view: {
   readonly data: MergedPullRequestList | null;
@@ -775,19 +807,19 @@ export function resolveSelectedEnvironmentId<Id extends string>(
 
 /** Host search also matches bodies and commits absent from visible row fields. */
 export function scorePullRequestMatch(entry: PullRequestListEntry, query: string): number {
-  const needle = query.trim().toLowerCase();
+  const needle = foldPullRequestCompletionSearch(query.trim());
   if (needle.length === 0) return 0;
   const number = needle.replace(/^#/u, "");
   if (String(entry.number) === number) return 100;
 
-  const title = entry.title.toLowerCase();
+  const title = foldPullRequestCompletionSearch(entry.title);
   const terms = needle.split(/\s+/u).filter((term) => term.length > 0);
   if (title === needle) return 90;
   if (title.includes(needle)) return 80;
   if (terms.length > 1 && terms.every((term) => title.includes(term))) return 70;
-  if (entry.headBranch.toLowerCase().includes(needle)) return 60;
-  if ((entry.author?.login ?? "").toLowerCase().includes(needle)) return 50;
-  if (entry.repository.toLowerCase().includes(needle)) return 40;
+  if (foldPullRequestCompletionSearch(entry.headBranch).includes(needle)) return 60;
+  if (foldPullRequestCompletionSearch(entry.author?.login ?? "").includes(needle)) return 50;
+  if (foldPullRequestCompletionSearch(entry.repository).includes(needle)) return 40;
   if (terms.some((term) => title.includes(term))) return 30;
   return 10;
 }
@@ -952,7 +984,7 @@ export function withDiffStat<
   statsByRow: ReadonlyMap<string, { readonly additions: number; readonly deletions: number }>,
 ): Entry {
   if (entry.additions !== 0 || entry.deletions !== 0) return entry;
-  const stat = statsByRow.get(pullRequestDiffStatKey(entry));
+  const stat = readPullRequestDiffStat(statsByRow, entry);
   return stat === undefined ? entry : { ...entry, ...stat };
 }
 

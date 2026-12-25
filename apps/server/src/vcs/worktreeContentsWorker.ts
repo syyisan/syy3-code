@@ -9,18 +9,52 @@ export const WORKTREE_IN_USE_EXIT_CODE = 75;
 const isInUse = (cause: unknown) =>
   ["EBUSY", "EPERM", "EACCES"].includes((cause as NodeJS.ErrnoException | null)?.code ?? "");
 
+/** The server that asked for a removal, and what the mark it finds after a crash needs. */
+export interface RemovalServer {
+  readonly mark: string;
+  readonly pid: number;
+  /** When this process started (see `processStart`), or null when that is unknown. */
+  readonly workerStart: string | null;
+}
+
 /**
- * Removes a worktree's folder, or leaves it as it was. Deleting in place cannot be undone when
- * it stops partway, so every file is first moved into a folder beside the worktree and each
- * emptied directory removed. A file that cannot move, or a directory a running process keeps
- * writing into, stops that, and everything moves back. Only a folder that is gone is deleted.
+ * Removes a worktree's folder, or leaves it as it was. Every file first moves into a folder beside
+ * it, which `server.mark` names so `undoStoppedRemoval` can finish for a killed worker. A file that
+ * cannot move, or a folder a process keeps writing into, stops that, and everything moves back.
  */
-export function removeWorktreeContents(worktreePath: string, made: string[] = []) {
+export function removeWorktreeContents(
+  worktreePath: string,
+  made: string[] = [],
+  server?: RemovalServer,
+) {
   // `made` receives every folder this makes beside the worktree, for the caller to report.
   // Electron's `node:fs` never unlinks `.asar` files; `original-fs` is its unpatched fs.
   const fs =
     (process.getBuiltinModule("original-fs") as typeof NodeFS | undefined) ??
     process.getBuiltinModule("node:fs");
+  // A crashed server does not take this process with it, and its successor may already be undoing
+  // the move. Leave the rest to that.
+  const stopWithServer = () => {
+    if (server === undefined) return;
+    try {
+      process.kill(server.pid, 0);
+    } catch {
+      process.exit(1);
+    }
+  };
+  const writeMark = (aside: string) => {
+    if (server === undefined) return;
+    const owner = { pid: process.pid, start: server.workerStart };
+    // Renamed into place, so another server never reads half a mark and takes this for stopped.
+    const draft = `${server.mark}.${process.pid}`;
+    try {
+      fs.writeFileSync(draft, JSON.stringify({ aside, ...owner }), { flush: true });
+      fs.renameSync(draft, server.mark);
+    } catch (cause) {
+      fs.rmSync(draft, { force: true });
+      throw cause;
+    }
+  };
   // Links move as links, so nothing outside the tree is followed. `from` goes only once empty.
   const movedLinks: string[] = [];
   // What stays aside while putting back, because another process has since taken its path.
@@ -50,6 +84,18 @@ export function removeWorktreeContents(worktreePath: string, made: string[] = []
     }
     return true;
   };
+  /** Puts a file back unless its path is taken, even since `isTaken` looked. */
+  const putBackFile = (source: string, target: string) => {
+    try {
+      fs.linkSync(source, target);
+    } catch (cause) {
+      if ((cause as NodeJS.ErrnoException).code === "EEXIST") blocked.push(source);
+      // No hard links here.
+      else fs.renameSync(source, target);
+      return;
+    }
+    fs.unlinkSync(source);
+  };
   const moveTree = (from: string, to: string) => {
     const blockedBefore = blocked.length;
     const { mode } = fs.statSync(from);
@@ -59,11 +105,13 @@ export function removeWorktreeContents(worktreePath: string, made: string[] = []
     // `.git` moves last, so a worktree whose move was killed is still one.
     entries.sort((a, b) => Number(a.name === ".git") - Number(b.name === ".git"));
     for (const entry of entries) {
+      stopWithServer();
       const source = NodePath.join(from, entry.name);
       const target = NodePath.join(to, entry.name);
       if (restoring && entry.isDirectory() && putBackWhole(source, target)) continue;
       if (restoring && isTaken(entry, target)) blocked.push(source);
       else if (entry.isDirectory()) moveTree(source, target);
+      else if (restoring && entry.isFile()) putBackFile(source, target);
       else {
         fs.renameSync(source, target);
         if (entry.isSymbolicLink()) movedLinks.push(target);
@@ -111,6 +159,7 @@ export function removeWorktreeContents(worktreePath: string, made: string[] = []
       }
     };
     inspect(worktreePath);
+    stopWithServer();
     fs.renameSync(worktreePath, to);
     // Moving file by file notices what is written meanwhile, so this looks again before deleting.
     const findNew = (directory: string): string | undefined => {
@@ -141,6 +190,8 @@ export function removeWorktreeContents(worktreePath: string, made: string[] = []
     try {
       asides.push(fs.mkdtempSync(prefix));
       made.push(asides[0]!);
+      // Nothing has moved yet, so a full disk that has no room for the mark needs none.
+      writeMark(asides[0]!);
       moveTree(worktreePath, asides[0]!);
     } catch (cause) {
       if ((cause as NodeJS.ErrnoException).code !== "ENOSPC") throw cause;
@@ -153,7 +204,20 @@ export function removeWorktreeContents(worktreePath: string, made: string[] = []
     const aside = asides[0];
     try {
       restoring = true;
-      if (aside !== undefined) moveTree(aside, worktreePath);
+      if (aside !== undefined) {
+        // First, because the mark is only found through it.
+        const gitFile = NodePath.join(aside, ".git");
+        const gitTarget = NodePath.join(worktreePath, ".git");
+        if (
+          fs.existsSync(worktreePath) &&
+          // Not `existsSync`, which misses a link whose target is gone.
+          fs.lstatSync(gitFile, { throwIfNoEntry: false }) &&
+          !fs.lstatSync(gitTarget, { throwIfNoEntry: false })
+        )
+          fs.renameSync(gitFile, gitTarget);
+        moveTree(aside, worktreePath);
+      }
+      if (server !== undefined) fs.rmSync(server.mark, { force: true });
       if (blocked.length > 0)
         throw new Error(
           `something else is now where these were: ${blocked.slice(0, 5).join(", ")}`,
@@ -179,10 +243,10 @@ export function removeWorktreeContents(worktreePath: string, made: string[] = []
 }
 
 /** Runs in the child process. Its caller keeps only the end of stderr, so where files are goes last. */
-export function runWorktreeContentsRemoval(worktreePath: string) {
+export function runWorktreeContentsRemoval(worktreePath: string, server: RemovalServer) {
   const made: string[] = [];
   try {
-    removeWorktreeContents(worktreePath, made);
+    removeWorktreeContents(worktreePath, made, server);
   } catch (cause) {
     process.stderr.write(`${NodeUtil.inspect(cause)}\n`);
     const left = made.filter((folder) => process.getBuiltinModule("node:fs").existsSync(folder));

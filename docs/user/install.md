@@ -305,6 +305,9 @@ workflows, and database backups, that folder holds work of yours:
   Commits on a worktree's branch stay in the project's own repository, unless that
   project is in one of the folders above.
 
+On Linux, both also remove syy3code from the app launcher. An entry that opens another AppImage,
+or that you edited, stays.
+
 Both ways show what they will delete before you confirm. First:
 
 1. Commit your work in worktrees, and push the projects you created in syy3code.

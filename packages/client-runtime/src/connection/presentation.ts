@@ -11,6 +11,7 @@ import {
 
 import { type MarkedText, resolveMarkedText } from "../errors/translatable.ts";
 import type { ConnectionCatalogEntry } from "./catalog.ts";
+import { isDesktopLocalConnectionTarget } from "./desktopLocal.ts";
 import type { ConnectionTarget, SupervisorConnectionState } from "./model.ts";
 import { connectionRouteId, connectionRoutes, routeHttpBaseUrl } from "./routes.ts";
 
@@ -99,6 +100,12 @@ export function connectionSecurityBadge(input: {
       return { kind: "tls-tunnel" };
     case "PrimaryConnectionTarget":
     case "BearerConnectionTarget": {
+      if (
+        isDesktopLocalConnectionTarget(target) ||
+        (target._tag === "PrimaryConnectionTarget" && target.startedByDesktopApp === true)
+      ) {
+        return { kind: "local" };
+      }
       const httpBaseUrl =
         target._tag === "PrimaryConnectionTarget"
           ? target.httpBaseUrl

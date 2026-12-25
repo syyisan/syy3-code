@@ -19,6 +19,28 @@ interface PendingThreadUpdate {
   sequence?: number;
 }
 
+const appliedRows = new WeakMap<
+  object,
+  { readonly source: OrchestrationV2ThreadShell; readonly row: OrchestrationV2ThreadShell }
+>();
+
+/**
+ * `apply(source)`, or the row it gave last time for the same `update` and `source`, so a change
+ * to one thread leaves the rows of the others waiting as they are. Held per update, not per row:
+ * readers can briefly see different updates for one row.
+ */
+export function applyOnce(
+  update: object,
+  source: OrchestrationV2ThreadShell,
+  apply: (source: OrchestrationV2ThreadShell) => OrchestrationV2ThreadShell,
+): OrchestrationV2ThreadShell {
+  const held = appliedRows.get(update);
+  if (held?.source === source) return held.row;
+  const row = apply(source);
+  appliedRows.set(update, { source, row });
+  return row;
+}
+
 type Threads = OrchestrationV2ShellSnapshot["threads"];
 const releasedThreads = new WeakMap<Threads, Threads>();
 const releasedRows = new WeakMap<Threads[number], Threads[number]>();
@@ -67,7 +89,7 @@ export function createOptimisticThreadLifecycle(
         ...snapshot,
         threads: snapshot.threads.map((thread) =>
           (byThread.get(thread.id) ?? []).reduce(
-            (current, update) => update.apply(current),
+            (current, update) => applyOnce(update, current, update.apply),
             thread,
           ),
         ),
@@ -115,6 +137,8 @@ export function createOptimisticThreadLifecycle(
           // Stays applied after the reply until a snapshot at or past its sequence replaces it.
           const confirm = (sequence: number) => {
             update.sequence = sequence;
+            // `apply` shows an accepted update differently.
+            appliedRows.delete(update);
             registry.update(pending, (current) => [...current]);
             const reconcile = (snapshot: OrchestrationV2ShellSnapshot | null) => {
               if (snapshot === null || snapshot.snapshotSequence >= sequence) {

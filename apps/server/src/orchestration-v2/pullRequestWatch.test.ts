@@ -1406,8 +1406,8 @@ Review triggered.
     assert.deepEqual(evaluatePullRequestWatch(report.next, detail(), comments).changes, []);
   });
 
-  it("cuts a long remark in the wake message without splitting an emoji", () => {
-    const body = `${"x".repeat(196)}🚀 and more`;
+  it("cuts a long remark in the wake message without splitting a flag", () => {
+    const body = `${"x".repeat(195)}🇯🇵 and more`;
     const report = evaluatePullRequestWatch(watch(), detail(), [
       remark("reviewer", "2026-10-02T12:06:00Z", body),
     ]);
@@ -1419,7 +1419,7 @@ Review triggered.
       report,
     });
     assert.isTrue(text.isWellFormed());
-    assert.include(text, `"${"x".repeat(196)}..."`);
+    assert.include(text, `"${"x".repeat(195)}..."`);
   });
 
   it.each([
@@ -1440,8 +1440,8 @@ Review triggered.
     ],
     [
       "code spans and fences",
-      "Replace `<div>` with ``<span>``:\n~~~html\n<p>Done</p>\n~~~\r\nor\r\n```html\r\n<b>Done</b>\r\n```",
-      "Replace `<div>` with ``<span>``: ~~~html <p>Done</p> ~~~ or ```html <b>Done</b> ```",
+      "Replace `<div>` with ``<span>``:\n~~~html\n<p>Done</p>\n~~~\r\nor\r\n```html\r\n<b>Done</b>\r\n    ```\r\n<div>KEEP</div>\r\n   ```\r\n<i>after</i>",
+      "Replace `<div>` with ``<span>``: ~~~html <p>Done</p> ~~~ or ```html <b>Done</b> ``` <div>KEEP</div> ``` after",
     ],
     [
       "indented code",

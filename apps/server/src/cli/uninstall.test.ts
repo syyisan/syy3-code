@@ -11,11 +11,17 @@ import * as Path from "effect/Path";
 import * as TestConsole from "effect/testing/TestConsole";
 import { Command } from "effect/cli";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import {
+  APPIMAGE_URL_HANDLER_COMMENT,
+  LAUNCHER_ENTRY_FILE,
+  signLauncherEntry,
+} from "@t3tools/shared/linuxDesktopFiles";
 import * as NetService from "@t3tools/shared/Net";
 import {
   APP_CLI_COMMAND,
   APP_CLI_SHIM_MARKER,
   APP_HOME_DIR_NAME,
+  APP_ID,
   APP_NAME,
   APP_PROFILE_NAME,
   APP_SERVICE_NAME,
@@ -123,15 +129,26 @@ it.layer(Layer.mergeAll(NodeServices.layer, NetService.layer))("t3 uninstall com
   it.effect.each([
     {
       label: "names another home's service it leaves installed",
+      installedBaseDir: "/home/me/.t3",
       otherFromRead: 1,
       removed: [],
       output: "--base-dir '/home/me/.t3'",
     },
     {
       label: "leaves a service that serves another home by the time it is removed",
+      installedBaseDir: "/home/me/.t3",
       otherFromRead: 2,
       removed: [],
       output: "Left the background service: it now serves another T3 home.",
+    },
+    {
+      // A unit that names no home T3 Code can read, such as a quoted Environment= line.
+      label: "names a service whose home it cannot read instead of saying nothing is installed",
+      installedBaseDir: undefined,
+      otherFromRead: Infinity,
+      removed: [],
+      output:
+        "A syy3code service definition was found, but its data folder could not be determined, so it was not removed. Check /home/me/.config/systemd/user/t3code.service.",
     },
   ])("$label", (input) =>
     Effect.gen(function* () {
@@ -147,7 +164,9 @@ it.layer(Layer.mergeAll(NodeServices.layer, NetService.layer))("t3 uninstall com
               supported: true,
               installed: true,
               current: true,
-              installedBaseDir: "/home/me/.t3",
+              ...(input.installedBaseDir === undefined
+                ? {}
+                : { installedBaseDir: input.installedBaseDir }),
               ...(++reads >= input.otherFromRead ? { otherBaseDir: "/home/me/.t3" } : {}),
               unitPath: "/home/me/.config/systemd/user/t3code.service",
               logPath: "/home/me/.t3/userdata/logs/boot-service.log",
@@ -396,6 +415,95 @@ it.layer(Layer.mergeAll(NodeServices.layer, NetService.layer))("t3 uninstall com
         assert.include(output, `${APP_NAME} has been completely uninstalled.`);
       }),
   );
+
+  describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("on Linux", () => {
+    it.effect.each([
+      { entry: "opens the AppImage of the removed command", target: "shim", edited: false },
+      { entry: "opens the AppImage that opens links", target: "handler", edited: false },
+      { entry: "opens an AppImage that is gone", target: "gone", edited: false },
+      { entry: "opens another AppImage", target: "other", edited: false, kept: true },
+      { entry: "was edited by hand", target: "shim", edited: true, kept: true },
+    ])("--all clears the Linux app list and link handlers: the entry $entry", (scenario) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const homeDir = yield* fs.realPath(
+          yield* fs.makeTempDirectoryScoped({ prefix: "syy3-uninstall-launcher-" }),
+        );
+        const write = Effect.fn(function* (file: string, contents: string) {
+          yield* fs.makeDirectory(path.dirname(file), { recursive: true });
+          yield* fs.writeFileString(file, contents);
+          return file;
+        });
+        const appImage = (name: string) => path.join(homeDir, "It's here", `${name}.AppImage`);
+        for (const name of ["shim", "handler", "other"]) yield* write(appImage(name), "app");
+        const script = (comment: string, name: string) =>
+          `#!/bin/sh\n${comment}\napp='${appImage(name).replaceAll("'", `'"'"'`)}'\n`;
+        yield* write(
+          path.join(homeDir, ".local/bin", APP_CLI_COMMAND),
+          script(`# ${APP_CLI_SHIM_MARKER}`, "shim"),
+        );
+        const data = path.join(homeDir, ".local/share");
+        const handlers = path.join(data, APP_ID);
+        yield* write(
+          path.join(handlers, "open-url"),
+          script(APPIMAGE_URL_HANDLER_COMMENT, "handler"),
+        );
+        yield* fs.symlink("/opt/gone/syy3code", path.join(handlers, "t3code"));
+        const devHandlers = path.join(data, `${APP_ID}.dev`);
+        const notOurs = yield* write(path.join(devHandlers, "open-url"), "#!/bin/sh\necho mine\n");
+        const entry = yield* write(
+          path.join(data, "applications", LAUNCHER_ENTRY_FILE),
+          signLauncherEntry(`[Desktop Entry]\nTryExec=${appImage(scenario.target)}\n`).replace(
+            "[Desktop Entry]\n",
+            scenario.edited ? "[Desktop Entry]\nName=Mine\n" : "[Desktop Entry]\n",
+          ),
+        );
+        vi.spyOn(BootService, "layer").mockReturnValue(
+          Layer.mock(BootService.BootService)({
+            status: Effect.succeed({
+              supported: false,
+              installed: false,
+              current: false,
+              unitPath: "",
+              logPath: "",
+            }),
+          }),
+        );
+
+        const output = yield* Command.runWith(uninstallCommand, { version: packageJson.version })([
+          "--base-dir",
+          path.join(homeDir, APP_HOME_DIR_NAME),
+          "--all",
+          "--yes",
+        ]).pipe(
+          Effect.andThen(TestConsole.logLines),
+          Effect.map((lines) => lines.join("\n")),
+          Effect.provideService(HostProcess.Platform, "linux"),
+          Effect.provideService(HostProcess.HomeDirectory, homeDir),
+          Effect.provideService(HostProcess.Environment, {}),
+          Effect.provideService(HostProcess.IsExecutable, false),
+          Effect.provide(
+            Layer.mergeAll(
+              ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} })),
+              Layer.fresh(TestConsole.layer),
+            ),
+          ),
+        );
+
+        assert.strictEqual(yield* fs.exists(entry), scenario.kept === true);
+        assert.strictEqual(
+          output.includes(`Left ${entry}: it opens ${appImage("other")}.`),
+          scenario.target === "other",
+        );
+        assert.isFalse(yield* fs.exists(handlers));
+        assert.isTrue(yield* fs.exists(notOurs));
+        for (const name of ["shim", "handler", "other"]) {
+          assert.isTrue(yield* fs.exists(appImage(name)));
+        }
+      }),
+    );
+  });
 
   for (const { scope, flags, pruned } of [
     { scope: "the program", flags: [], pruned: false },

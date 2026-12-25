@@ -1,3 +1,4 @@
+import { graphemePrefix } from "@t3tools/shared/graphemes";
 import {
   isDeliveredProviderTurn,
   latestProviderTurnForAttempt,
@@ -33,10 +34,7 @@ function compactLabel(value: unknown, maxLength = MAX_LABEL_LENGTH): string | un
   const text = value.replaceAll(/\s+/g, " ").trim();
   if (text.length === 0) return undefined;
   if (text.length <= maxLength) return text;
-  // Half an emoji serializes to a lone surrogate escape, which provider JSON parsers reject.
-  const last = text.charCodeAt(maxLength - 2);
-  const end = last >= 0xd800 && last <= 0xdbff ? maxLength - 2 : maxLength - 1;
-  return `${text.slice(0, end)}…`;
+  return `${graphemePrefix(text, maxLength - 1)}…`;
 }
 
 /** A bounded label that keeps its id suffix whole whenever it fits. */
@@ -393,6 +391,25 @@ export function carriesAwaitedWorkOf(
   return (source.restartCancelledBackgroundWork ?? []).some(
     (work) => work.runId !== undefined && isAwaitedWork(work) && owns(work.runId),
   );
+}
+
+function awaitedWorkOwners(
+  source: Pick<OrchestrationV2Run, "id" | "restartCancelledBackgroundWork">,
+): ReadonlyArray<RunId> {
+  return (source.restartCancelledBackgroundWork ?? [])
+    .filter(isAwaitedWork)
+    .map((work) => work.runId ?? source.id);
+}
+
+/**
+ * The runs whose work the continuation of `source` carries on. Lost work is recorded on the
+ * thread's latest run, so a completed source can be linked only to restart an earlier run's work.
+ */
+export function restartContinuedRunIds(
+  source: Pick<OrchestrationV2Run, "id" | "status" | "restartCancelledBackgroundWork">,
+): ReadonlyArray<RunId> {
+  const owners = awaitedWorkOwners(source);
+  return source.status === "completed" && owners.length > 0 ? owners : [source.id, ...owners];
 }
 
 export function runOutcome(

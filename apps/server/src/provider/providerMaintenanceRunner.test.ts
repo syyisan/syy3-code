@@ -1223,6 +1223,21 @@ describe("providerMaintenanceRunner", () => {
   it.effect.each([
     { name: "current", probe: {}, skip: true },
     { name: "failed", probe: { status: "error" }, skip: false },
+    {
+      name: "current but signed out",
+      probe: { status: "error", auth: { status: "unauthenticated" } },
+      skip: true,
+    },
+    {
+      name: "signed out without a version",
+      probe: { status: "error", auth: { status: "unauthenticated" }, version: null },
+      skip: false,
+    },
+    {
+      name: "signed out and behind",
+      probe: { status: "error", auth: { status: "unauthenticated" }, version: "2.1.309" },
+      skip: false,
+    },
     { name: "behind", probe: { version: "2.1.309" }, skip: false },
     { name: "unknown", probe: { version: null }, skip: false },
     {
@@ -1429,6 +1444,42 @@ describe("providerMaintenanceRunner", () => {
       );
     },
   );
+
+  it.effect("an update that leaves the provider unable to start reports the probe's reason", () => {
+    const probeMessage =
+      "Codex app-server provider probe failed: Codex App Server process exited with code 1: Error: Missing optional dependency @openai/codex-linux-x64. Reinstall Codex: npm install -g @openai/codex@latest.";
+    return Effect.gen(function* () {
+      const { registry, providersRef } = yield* makeRegistry(baseProvider);
+      const updater = yield* makeTestRunner({
+        ...registry,
+        refreshAfterUpdate: () =>
+          Ref.updateAndGet(providersRef, (providers) =>
+            providers.map((provider) => ({
+              ...provider,
+              installed: true,
+              version: null,
+              status: "error" as const,
+              auth: { status: "unknown" as const },
+              message: probeMessage,
+            })),
+          ),
+      });
+
+      const result = yield* updater.updateProvider(CODEX_DRIVER);
+      assert.include(
+        result.providers[0]?.updateState?.message ?? "",
+        "Missing optional dependency",
+      );
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          layerNonWindowsPlatform,
+          layerLatestVersionHttpClient("1.0.0"),
+          layerMockSpawner(() => ({ stdout: "updated" })),
+        ),
+      ),
+    );
+  });
 
   it.effect("spawns the updater with the environment its capabilities declare", () => {
     const seen: Array<NodeJS.ProcessEnv | undefined> = [];
@@ -3181,6 +3232,18 @@ it.effect("fails a manual update and drops an auto-update when provider work sta
         return yield* Fiber.join(fiber);
       });
 
+    // The state of an installer another server left running is not put back once it has ended.
+    yield* registry.setProviderMaintenanceActionState({
+      instanceIds: [CODEX_INSTANCE_ID],
+      action: "update",
+      state: {
+        status: "running",
+        startedAt: "2026-04-10T00:00:00.000Z",
+        finishedAt: null,
+        message: "An update is already running.",
+        output: null,
+      },
+    });
     assert.isUndefined((yield* runBusy(true)).providers[0]?.updateState);
     const manual = (yield* runBusy(false)).providers[0]?.updateState;
     assert.strictEqual(manual?.status, "failed");

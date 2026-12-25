@@ -38,6 +38,45 @@ export function findRevertCheckpoint(
   );
 }
 
+/**
+ * The latest turn, when a snapshot of its files is missing: it has no diff, and its changes cannot
+ * be reverted. A folder without Git is not one, nor is a turn the loaded records cannot settle.
+ * A turn dismissed earlier also covers those after it, until one is recorded again.
+ */
+export function findUnrecordedLatestTurn(
+  projection: Pick<OrchestrationV2ThreadProjection, "checkpoints" | "checkpointScopes">,
+  dismissedTurnCount: number | null,
+): number | null {
+  const repositories = repositoryCheckpointScopeIds(projection.checkpointScopes);
+  const own = projection.checkpoints.filter(
+    (checkpoint) => !repositories.has(checkpoint.scopeId) && checkpoint.status !== "stale",
+  );
+  const lacksSnapshot = (turn: (typeof own)[number]) =>
+    turn.status === "error" ||
+    (turn.status === "ready" &&
+      // The snapshot before the turn has a record of its own only when no earlier turn left one.
+      own.some(
+        (before) =>
+          before.runId === null &&
+          before.scopeId === turn.scopeId &&
+          before.ordinalWithinScope === turn.ordinalWithinScope - 1 &&
+          (before.status === "missing" || before.status === "error"),
+      ));
+  let latest: { readonly turnCount: number; readonly lacksSnapshot: boolean } | null = null;
+  let recordedSinceDismissal = dismissedTurnCount === null;
+  for (const turn of own) {
+    if (turn.runId === null || turn.appRunOrdinal === null) continue;
+    const lacking = lacksSnapshot(turn);
+    if (dismissedTurnCount !== null && turn.appRunOrdinal > dismissedTurnCount && !lacking) {
+      recordedSinceDismissal = true;
+    }
+    if (latest === null || turn.appRunOrdinal > latest.turnCount) {
+      latest = { turnCount: turn.appRunOrdinal, lacksSnapshot: lacking };
+    }
+  }
+  return latest?.lacksSnapshot === true && recordedSinceDismissal ? latest.turnCount : null;
+}
+
 export interface ThreadCheckpointSummary {
   readonly checkpointId?: CheckpointId;
   readonly scopeId?: CheckpointScopeId;

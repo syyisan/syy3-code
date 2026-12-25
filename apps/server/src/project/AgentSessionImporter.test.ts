@@ -1170,7 +1170,7 @@ it.effect("does not import the conversation a thread left for its compacted copy
   }).pipe(Effect.scoped, Effect.provide(persistence)),
 );
 
-it.effect("does not certify new native history after a partial import retry", () =>
+it.effect("certifies new native history only with its messages after a partial import retry", () =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const projections = yield* ProjectionStore.ProjectionStoreV2;
@@ -1189,17 +1189,18 @@ it.effect("does not certify new native history after a partial import retry", ()
       { role: "user", text: "Continue outside T3", createdAt: timestamp },
       { role: "assistant", text: "Native continuation", createdAt: timestamp },
     );
-    // The thread holds only the original messages, so the continued transcript stays unrecorded.
     expect(yield* (yield* makeImporter([continued])).run).toEqual({
       importedCount: 0,
-      skippedCount: 1,
+      skippedCount: 0,
     });
-    expect(yield* runtimes.list()).toEqual([]);
     expect(
       (yield* projections.getThreadRecords(threadId, ["messages"])).messages.map(
         (message) => message.text,
       ),
-    ).toEqual(["Fix it", "Fixed"]);
+    ).toEqual(["Fix it", "Fixed", "Continue outside T3", "Native continuation"]);
+    expect(Option.getOrThrow(yield* runtimes.getByThreadId({ threadId }))).toMatchObject({
+      runtimePayload: { importedTranscripts: [continued.source] },
+    });
   }).pipe(Effect.scoped, Effect.provide(persistence)),
 );
 
@@ -1248,6 +1249,7 @@ it.effect("re-import counts a transcript with the same messages in another order
     const projections = yield* ProjectionStore.ProjectionStoreV2;
     const first = candidate(CODEX_MODEL_SELECTION, "reordered");
     yield* (yield* makeImporter([first])).run;
+    yield* startRun(importId(first));
 
     const reordered = candidate(CODEX_MODEL_SELECTION, first.source.providerSessionId);
     reordered.source.mtimeMs = 4;
@@ -1261,6 +1263,278 @@ it.effect("re-import counts a transcript with the same messages in another order
         (message) => message.text,
       ),
     ).toEqual(["Fix it", "Fixed"]);
+  }).pipe(Effect.scoped, Effect.provide(persistence)),
+);
+
+const startRun = Effect.fn(function* (threadId: ThreadId) {
+  const projections = yield* ProjectionStore.ProjectionStoreV2;
+  const sink = yield* EventSink.EventSinkV2;
+  const { thread } = yield* projections.getThreadRecords(threadId, []);
+  yield* sink.write({
+    events: [
+      {
+        id: EventId.make(`${threadId}:run`),
+        type: "run.updated",
+        threadId,
+        occurredAt: now,
+        payload: {
+          id: RunId.make(`${threadId}:run`),
+          threadId,
+          ordinal: 1,
+          providerInstanceId: thread.providerInstanceId,
+          modelSelection: thread.modelSelection,
+          providerThreadId: null,
+          userMessageId: MessageId.make(`${threadId}:prompt`),
+          rootNodeId: null,
+          activeAttemptId: null,
+          status: "queued",
+          requestedAt: now,
+          startedAt: null,
+          completedAt: null,
+          checkpointId: null,
+          contextHandoffId: null,
+        },
+      },
+    ],
+  });
+});
+
+function continuedOutside(first: ReturnType<typeof candidate>) {
+  const continued = structuredClone(first);
+  continued.source.size = 200;
+  continued.source.mtimeMs = 3;
+  continued.thread.messages.push(
+    { role: "user", text: "Continue in the terminal", createdAt: timestamp },
+    { role: "assistant", text: "Continued in the terminal", createdAt: timestamp },
+  );
+  return continued;
+}
+
+it.effect("re-import brings a continued transcript into an import thread with no runs", () =>
+  Effect.gen(function* () {
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const first = candidate(CODEX_MODEL_SELECTION, "continued-outside");
+    const threadId = importId(first);
+    yield* (yield* makeImporter([first])).run;
+    const continued = continuedOutside(first);
+
+    expect(yield* (yield* makeImporter([continued])).run).toEqual({
+      importedCount: 0,
+      skippedCount: 0,
+    });
+    const expected = ["Fix it", "Fixed", "Continue in the terminal", "Continued in the terminal"];
+    expect(yield* messageTexts(threadId)).toEqual(expected);
+
+    // A capped window moves every later message into another slot.
+    const windowed = continuedOutside(continued);
+    windowed.source.size = 300;
+    windowed.thread.messages.splice(1, 2);
+    windowed.thread.messages.push({ role: "user", text: "Thanks", createdAt: timestamp });
+    windowed.thread.omittedMessageCount = 2;
+    expect(yield* (yield* makeImporter([windowed])).run).toMatchObject({ skippedCount: 0 });
+    const windowedTexts = windowed.thread.messages.map((message) => message.text);
+    expect((yield* messageTexts(threadId)).toSorted()).toEqual(windowedTexts.toSorted());
+    const { turnItems } = yield* projections.getThreadRecords(threadId, ["turnItems"]);
+    expect(
+      turnItems
+        .toSorted((left, right) => left.ordinal - right.ordinal)
+        .flatMap((item) => ("text" in item ? [item.text] : [])),
+    ).toEqual(windowedTexts);
+    expect(turnItems.filter((item) => item.type === "system_notice")).toHaveLength(1);
+  }).pipe(Effect.scoped, Effect.provide(persistence)),
+);
+
+const minute = (value: number) => `2026-09-01T10:${String(value).padStart(2, "0")}:00.000Z`;
+
+const messageTimes = (threadId: ThreadId) =>
+  Effect.flatMap(ProjectionStore.ProjectionStoreV2, (projections) =>
+    projections.getThreadRecords(threadId, ["messages"]),
+  ).pipe(
+    Effect.map(({ messages }) =>
+      messages.map(({ text, createdAt }) => [text, DateTime.formatIso(createdAt)]),
+    ),
+  );
+
+const timesOf = ({ thread }: ReturnType<typeof candidate>) =>
+  thread.messages.map(({ text, createdAt }) => [text, createdAt]);
+
+/** A transcript whose capped window moved: slot 2 holds a later "ok" than it did before. */
+function shiftedWindow(sessionId: string) {
+  const first = candidate(CODEX_MODEL_SELECTION, sessionId);
+  first.thread.messages = [
+    { role: "user", text: "Fix it", createdAt: minute(0) },
+    { role: "assistant", text: "Fixed", createdAt: minute(1) },
+    { role: "user", text: "ok", createdAt: minute(2) },
+    { role: "assistant", text: "Tested", createdAt: minute(3) },
+  ];
+  const windowed = structuredClone(first);
+  windowed.source.size = 300;
+  windowed.source.mtimeMs = 4;
+  windowed.thread.omittedMessageCount = 3;
+  windowed.thread.messages = [
+    { role: "user", text: "Fix it", createdAt: minute(0) },
+    { role: "assistant", text: "Pushed", createdAt: minute(5) },
+    { role: "user", text: "ok", createdAt: minute(6) },
+    { role: "assistant", text: "Merged", createdAt: minute(7) },
+  ];
+  return { first, windowed };
+}
+
+it.effect("re-import gives a repeated message in a shifted window its own time", () =>
+  Effect.gen(function* () {
+    const { first, windowed } = shiftedWindow("shifted-window");
+    yield* (yield* makeImporter([first])).run;
+
+    expect(yield* (yield* makeImporter([windowed])).run).toEqual({
+      importedCount: 0,
+      skippedCount: 0,
+    });
+    // Every message's time decides its place once the thread is read back after a restart.
+    expect(yield* messageTimes(importId(first))).toEqual(timesOf(windowed));
+  }).pipe(Effect.scoped, Effect.provide(persistence)),
+);
+
+it.effect.each([
+  { name: "out of order", texts: ["Fix it", "Pushed", "ok", "Merged"] },
+  { name: "in order", texts: ["Fix it", "ok", "ok", "ok"] },
+])("re-import puts right an old time stored earlier, with the messages $name", ({ texts }) =>
+  Effect.gen(function* () {
+    const sink = yield* EventSink.EventSinkV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const { windowed } = shiftedWindow("stale-time");
+    windowed.thread.messages.forEach((message, index) => {
+      message.text = texts[index]!;
+    });
+    const threadId = importId(windowed);
+    yield* (yield* makeImporter([windowed])).run;
+    const { messages } = yield* projections.getThreadRecords(threadId, ["messages"]);
+    yield* sink.write({
+      events: [
+        {
+          id: EventId.make(`${threadId}:stale-time`),
+          type: "message.updated",
+          threadId,
+          occurredAt: now,
+          payload: { ...messages[2]!, createdAt: DateTime.makeUnsafe(minute(2)) },
+        },
+      ],
+    });
+
+    expect(yield* (yield* makeImporter([windowed])).run).toEqual({
+      importedCount: 0,
+      skippedCount: 0,
+    });
+    expect(yield* messageTimes(threadId)).toEqual(timesOf(windowed));
+  }).pipe(Effect.scoped, Effect.provide(persistence)),
+);
+
+it.effect("re-import records a thread that has runs by its messages, whatever their times", () =>
+  Effect.gen(function* () {
+    const runtimes = yield* ProviderSessionRuntime.ProviderSessionRuntimeRepository;
+    const first = candidate(CODEX_MODEL_SELECTION, "times-with-runs");
+    const threadId = importId(first);
+    yield* (yield* makeImporter([first])).run;
+    yield* startRun(threadId);
+    const retimed = structuredClone(first);
+    retimed.source.size = 200;
+    for (const message of retimed.thread.messages) message.createdAt = minute(5);
+
+    expect(yield* (yield* makeImporter([retimed])).run).toEqual({
+      importedCount: 0,
+      skippedCount: 0,
+    });
+    expect(Option.getOrThrow(yield* runtimes.getByThreadId({ threadId }))).toMatchObject({
+      runtimePayload: { importedTranscripts: [retimed.source] },
+    });
+  }).pipe(Effect.scoped, Effect.provide(persistence)),
+);
+
+it.effect("re-import leaves an import thread that has runs at its stored messages", () =>
+  Effect.gen(function* () {
+    const first = candidate(CODEX_MODEL_SELECTION, "continued-in-app");
+    const threadId = importId(first);
+    yield* (yield* makeImporter([first])).run;
+    yield* startRun(threadId);
+
+    expect(yield* (yield* makeImporter([continuedOutside(first)])).run).toEqual({
+      importedCount: 0,
+      skippedCount: 1,
+    });
+    expect(yield* messageTexts(threadId)).toEqual(["Fix it", "Fixed"]);
+  }).pipe(Effect.scoped, Effect.provide(persistence)),
+);
+
+it.effect("re-import leaves a run-less thread that holds messages from elsewhere", () =>
+  Effect.gen(function* () {
+    const sink = yield* EventSink.EventSinkV2;
+    const first = candidate(CODEX_MODEL_SELECTION, "continued-in-v1");
+    const threadId = importId(first);
+    yield* (yield* makeImporter([first])).run;
+    yield* sink.write({
+      events: ImportedHistory.importedMessageEvents({
+        prefix: "migration:v1",
+        threadId,
+        index: 2,
+        message: { role: "user", text: "Continue in V1", createdAt: timestamp },
+      }),
+    });
+
+    expect(yield* (yield* makeImporter([continuedOutside(first)])).run).toEqual({
+      importedCount: 0,
+      skippedCount: 1,
+    });
+    expect(yield* messageTexts(threadId)).toEqual(["Fix it", "Fixed", "Continue in V1"]);
+  }).pipe(Effect.scoped, Effect.provide(persistence)),
+);
+
+it.effect.each([
+  { change: "deleted", transcript: "continued" },
+  { change: "deleted", transcript: "unchanged" },
+  { change: "no longer an import", transcript: "unchanged" },
+])("re-import skips a thread $change while its $transcript transcript is read", (scenario) =>
+  Effect.gen(function* () {
+    const sink = yield* EventSink.EventSinkV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const runtimes = yield* ProviderSessionRuntime.ProviderSessionRuntimeRepository;
+    const first = candidate(CODEX_MODEL_SELECTION, "deleted-meanwhile");
+    const threadId = importId(first);
+    yield* (yield* makeImporter([first])).run;
+    const { thread } = yield* projections.getThreadRecords(threadId, []);
+    const commands = yield* ThreadCommandExecutor.make;
+    const reread =
+      scenario.transcript === "continued" ? continuedOutside(first) : structuredClone(first);
+    reread.source.size = 200;
+    const importer = yield* makeImporter([reread], undefined, undefined, {
+      ...commands,
+      withLock: (id, effect) =>
+        sink
+          .write({
+            events: [
+              scenario.change === "deleted"
+                ? {
+                    id: EventId.make(`${threadId}:deleted`),
+                    type: "thread.deleted",
+                    threadId,
+                    occurredAt: now,
+                    payload: { ...thread, deletedAt: now },
+                  }
+                : {
+                    id: EventId.make(`${threadId}:native`),
+                    type: "thread.metadata-updated",
+                    threadId,
+                    occurredAt: now,
+                    payload: { ...thread, historyOrigin: "native" },
+                  },
+            ],
+          })
+          .pipe(Effect.orDie, Effect.andThen(commands.withLock(id, effect))),
+    });
+
+    expect(yield* importer.run).toEqual({ importedCount: 0, skippedCount: 1 });
+    expect(yield* messageTexts(threadId)).toEqual(["Fix it", "Fixed"]);
+    expect(Option.getOrThrow(yield* runtimes.getByThreadId({ threadId }))).toMatchObject({
+      runtimePayload: { importedTranscripts: [first.source] },
+    });
   }).pipe(Effect.scoped, Effect.provide(persistence)),
 );
 
@@ -1393,6 +1667,7 @@ it.effect(
       expect(opened[1]).toMatchObject({
         threadId,
         initialNativeThreadId: source.source.providerSessionId,
+        requireExistingSession: true,
         runtimePolicy: { cwd: "/workspace/project" },
       });
       // Forks keep run-less history only for this origin.

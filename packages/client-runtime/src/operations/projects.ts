@@ -11,13 +11,19 @@ import type {
   SourceControlRepositoryInfo,
 } from "@t3tools/contracts";
 import { SourceControlProviderKind } from "@t3tools/contracts";
-import { cloneUrlRepositoryPath, isScpLikeCloneUrl } from "@t3tools/shared/cloneUrl";
+import {
+  cloneUrlRepositoryPath,
+  isScpLikeCloneUrl,
+  withoutScpQuery,
+} from "@t3tools/shared/cloneUrl";
 import {
   isAbsolutePath,
   isExplicitRelativePath,
   isHostPath,
   newProjectFolderName,
 } from "@t3tools/shared/path";
+import { parseUrl } from "@t3tools/shared/url";
+import { parseGitRemoteHost } from "@t3tools/source-control-core/shared/definition";
 import * as Arr from "effect/Array";
 import * as Option from "effect/Option";
 import * as Order from "effect/Order";
@@ -33,7 +39,7 @@ import {
   resolveProjectPathForDispatch,
 } from "../state/projects.ts";
 import type { EnvironmentProject } from "../state/models.ts";
-import { sourceControlClients } from "../sourceControlClients.ts";
+import { readHostCredentialSettings, sourceControlClients } from "../sourceControlClients.ts";
 import type { SourceControlDefinition } from "../sourceControlClients.ts";
 import { mFallback, msg } from "gt-i18n";
 import type { MFunctionType } from "gt-i18n/types";
@@ -144,10 +150,48 @@ export function githubIncompleteOwnerRepositoryMessage(
   return resolve(msg("Enter the full owner/repository name."));
 }
 
-export function normalizePastedCloneUrl(input: string): string {
+/** What an environment knows about servers whose name does not say which host they run. */
+export interface KnownSourceControlHosts {
+  readonly discovery: SourceControlDiscoveryResult | null;
+  readonly settings: Pick<ServerSettings, "sourceControlHosts"> | null | undefined;
+  readonly projects: ReadonlyArray<Pick<EnvironmentProject, "repositoryIdentity">>;
+}
+
+function knownProviderKind(
+  url: string,
+  { discovery, settings, projects }: KnownSourceControlHosts,
+): SourceControlProviderKind | undefined {
+  const host = parseUrl(url)?.host;
+  if (!host) return undefined;
+  return (
+    discovery?.sourceControlProviders.find(
+      ({ auth }) =>
+        Option.getOrNull(auth.host) === host || auth.accounts?.some((entry) => entry.host === host),
+    )?.kind ??
+    // Discovery does not report a token saved for a self-hosted server.
+    sourceControlClients.definitions.find(({ kind, credentials }) => {
+      if (!credentials || !settings) return false;
+      const { tokens } = readHostCredentialSettings(settings, kind);
+      return Object.hasOwn(tokens, host) && tokens[host];
+    })?.kind ??
+    projects.find(
+      ({ repositoryIdentity: identity }) =>
+        identity?.provider !== undefined &&
+        identity.provider !== "unknown" &&
+        parseGitRemoteHost(identity.locator.remoteUrl)?.host === host,
+    )?.repositoryIdentity?.provider
+  );
+}
+
+export function normalizePastedCloneUrl(input: string, known?: KnownSourceControlHosts): string {
   const trimmed = input.trim();
   if (REPOSITORY_SHORTHAND.test(trimmed)) return defaultHostCloneUrl(trimmed) ?? trimmed;
-  return sourceControlClients.repositoryUrlFromPage(trimmed) ?? trimmed;
+  return (
+    sourceControlClients.repositoryUrlFromPage(
+      trimmed,
+      known && knownProviderKind(trimmed, known),
+    ) ?? trimmed
+  );
 }
 
 export function getDefaultCloneUrl(
@@ -258,9 +302,13 @@ export function getCloneDirectoryName(repositoryOrRemoteUrl: string | null | und
     !trimmed.includes("://") && (isHostPath(trimmed) || isExplicitRelativePath(trimmed));
   const withoutQuery = isLocalPath
     ? trimmed
-    : trimmed.split(isScpLikeCloneUrl(trimmed) ? "?" : /[?#]/, 1)[0]!;
+    : isScpLikeCloneUrl(trimmed)
+      ? withoutScpQuery(trimmed)
+      : trimmed.split(/[?#]/, 1)[0]!;
   const schemeIndex = withoutQuery.indexOf("://");
-  const hasHost = schemeIndex >= 0 || /^[^/\\:]+@[^/\\:]+:/.test(withoutQuery);
+  const hasHost =
+    (schemeIndex >= 0 && !/^file:\/\/\//i.test(withoutQuery)) ||
+    /^[^/\\:]+@[^/\\:]+:/.test(withoutQuery);
   const pathPart = schemeIndex >= 0 ? withoutQuery.slice(schemeIndex + "://".length) : withoutQuery;
   const segments = pathPart.split(/[/\\:]+/).filter((segment) => segment.trim().length > 0);
   if (hasHost && segments.length < 2) {

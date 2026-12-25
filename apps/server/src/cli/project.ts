@@ -9,8 +9,8 @@ import {
   ProjectId,
 } from "@t3tools/contracts";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
-import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { graphemePrefix } from "@t3tools/shared/graphemes";
 import { normalizeFileMetadataPath } from "@t3tools/shared/path";
 import * as Console from "effect/Console";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -34,7 +34,7 @@ import * as ProjectEnrichmentService from "../project/ProjectEnrichmentService.t
 import * as ProjectFaviconResolver from "../project/ProjectFaviconResolver.ts";
 import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
 import * as ProjectService from "../project/ProjectService.ts";
-import { projectMutationOperation } from "../project/ProjectMutation.ts";
+import { projectFailureReason, projectMutationOperation } from "../project/ProjectMutation.ts";
 import * as T3ProjectFileLoader from "../project/T3ProjectFileLoader.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
@@ -74,11 +74,14 @@ export class ProjectLiveServerDeclaredResponseError extends Schema.TaggedError<P
     operation: Schema.Literal("callLiveServer"),
     code: Schema.String,
     traceId: Schema.String,
+    /** The server's reason, when it gave one. */
+    detail: Schema.optional(Schema.String),
     cause: Schema.Defect(),
   },
 ) {
+  readonly [plainError] = true;
   override get message(): string {
-    return `Server request failed (${this.code}, trace ${this.traceId}).`;
+    return this.detail ?? `Server request failed (${this.code}, trace ${this.traceId}).`;
   }
 }
 
@@ -102,6 +105,7 @@ export class ProjectTitleEmptyError extends Schema.TaggedError<ProjectTitleEmpty
     title: Schema.String,
   },
 ) {
+  readonly [plainError] = true;
   override get message(): string {
     return "Project title cannot be empty.";
   }
@@ -114,6 +118,7 @@ export class ProjectIdentifierEmptyError extends Schema.TaggedError<ProjectIdent
     identifier: Schema.String,
   },
 ) {
+  readonly [plainError] = true;
   override get message(): string {
     return "Project identifier cannot be empty.";
   }
@@ -143,6 +148,7 @@ export class ProjectAmbiguousError extends Schema.TaggedError<ProjectAmbiguousEr
     workspaceRoots: Schema.Array(Schema.String),
   },
 ) {
+  readonly [plainError] = true;
   override get message(): string {
     return `'${this.identifier}' matches several projects (${this.workspaceRoots.join(", ")}). Use a project id or one of those paths.`;
   }
@@ -156,6 +162,7 @@ export class ProjectAlreadyExistsError extends Schema.TaggedError<ProjectAlready
     workspaceRoot: Schema.String,
   },
 ) {
+  readonly [plainError] = true;
   override get message(): string {
     return `An active project already exists for '${this.workspaceRoot}'.`;
   }
@@ -169,6 +176,7 @@ export class ProjectTooManyTrackedFoldersError extends Schema.TaggedError<Projec
     max: Schema.Number,
   },
 ) {
+  readonly [plainError] = true;
   override get message(): string {
     return `--track names ${this.count} folders, but a project tracks at most ${this.max}.`;
   }
@@ -178,6 +186,7 @@ export class ProjectPathTrailingWhitespaceError extends Schema.TaggedError<Proje
   "ProjectPathTrailingWhitespaceError",
   { operation: Schema.Literal("addProject") },
 ) {
+  readonly [plainError] = true;
   override get message(): string {
     return "Project paths cannot end in whitespace. Rename the folder before adding it.";
   }
@@ -187,6 +196,7 @@ export class ProjectTrackedFolderEmptyError extends Schema.TaggedError<ProjectTr
   "ProjectTrackedFolderEmptyError",
   { operation: Schema.Literal("addProject") },
 ) {
+  readonly [plainError] = true;
   override get message(): string {
     return "--track folder path cannot be empty.";
   }
@@ -201,8 +211,19 @@ export class ProjectNotEmptyError extends Schema.TaggedError<ProjectNotEmptyErro
     cause: Schema.Defect(),
   },
 ) {
+  readonly [plainError] = true;
   override get message(): string {
     return `Project ${this.projectId} (${this.title}) is not empty. Pass --force to remove it and its threads.`;
+  }
+}
+
+export class ProjectRefusedError extends Schema.TaggedError<ProjectRefusedError>()(
+  "ProjectRefusedError",
+  { detail: Schema.String, cause: Schema.Defect() },
+) {
+  readonly [plainError] = true;
+  override get message(): string {
+    return this.detail;
   }
 }
 
@@ -210,6 +231,7 @@ export class ProjectPathEmptyError extends Schema.TaggedError<ProjectPathEmptyEr
   "ProjectPathEmptyError",
   { operation: Schema.Literal("addProject") },
 ) {
+  readonly [plainError] = true;
   override get message(): string {
     return "Project path cannot be empty.";
   }
@@ -229,6 +251,7 @@ export const ProjectCommandError = Schema.Union([
   ProjectTrackedFolderEmptyError,
   ProjectNotEmptyError,
   ProjectPathEmptyError,
+  ProjectRefusedError,
 ]);
 export type ProjectCommandError = typeof ProjectCommandError.Type;
 
@@ -239,6 +262,7 @@ function projectCommandErrorFromServerAnswer<E>(cause: E) {
       operation: "callLiveServer",
       code: cause.code,
       traceId: cause.traceId,
+      ...("detail" in cause && cause.detail?.trim() ? { detail: cause.detail.trim() } : {}),
       cause,
     });
   }
@@ -250,6 +274,12 @@ function projectCommandErrorFromServerAnswer<E>(cause: E) {
     });
   }
   return cause;
+}
+
+/** Says why a folder was refused; a failure without a reason to give passes through. */
+function projectCommandRefusal<E>(cause: E) {
+  const detail = projectFailureReason(cause, true);
+  return detail === undefined ? cause : new ProjectRefusedError({ detail, cause });
 }
 
 const projectCommandUuid = SecureRandom.SecureRandom.pipe(
@@ -455,7 +485,12 @@ const runProjectMutation = Effect.fn("runProjectMutation")(function* (
             return yield* run({
               snapshot: yield* projects.snapshot,
               dispatch: (command) =>
-                projectMutationOperation(projects, command).pipe(Effect.asVoid),
+                projectMutationOperation(projects, command).pipe(
+                  Effect.asVoid,
+                  Effect.mapError((cause) =>
+                    isProjectServiceNotEmptyError(cause) ? cause : projectCommandRefusal(cause),
+                  ),
+                ),
             });
           }).pipe(
             Effect.provide(
@@ -514,7 +549,9 @@ const projectAddCommand = Command.make("add", {
           command: ProjectCliDispatchCommand,
         ) => Effect.Effect<void, Error, FileSystem.FileSystem | HttpClient.HttpClient | Path.Path>;
       }) {
-        const workspaceRoot = yield* normalizeWorkspaceRootForProjectCommand(flags.workspaceRoot);
+        const workspaceRoot = yield* normalizeWorkspaceRootForProjectCommand(
+          flags.workspaceRoot,
+        ).pipe(Effect.mapError(projectCommandRefusal));
         // Stored project roots are trimmed, so saving this path could register its sibling.
         if (workspaceRoot !== workspaceRoot.trimEnd()) {
           return yield* new ProjectPathTrailingWhitespaceError({ operation: "addProject" });
@@ -531,7 +568,7 @@ const projectAddCommand = Command.make("add", {
             const name = (path.basename(resolved) || resolved).trim() || "folder";
             return {
               path: resolved,
-              name: name.slice(0, splitsSurrogatePair(name, 128) ? 127 : 128).trim(),
+              name: graphemePrefix(name, 128).trim(),
             };
           })
           .filter(

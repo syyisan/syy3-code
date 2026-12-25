@@ -1,5 +1,9 @@
 import { useAtomValue } from "@effect/atom-react";
 import { composerModelMentionsToPlainText } from "@t3tools/client-runtime/composer-model-mentions";
+import {
+  linkPastedSecretReferences,
+  pastedSecretReferenceFiles,
+} from "@t3tools/client-runtime/secret-request";
 import type { EnvironmentId } from "@t3tools/contracts";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { BookmarkIcon, FileIcon, FileTextIcon } from "lucide-react";
@@ -7,6 +11,7 @@ import { memo, useEffect, useEffectEvent, useRef, useState, type RefObject } fro
 import { assistantCitationsToPlainText } from "@t3tools/shared/assistantCitations";
 import { replaceComposerContextReferences } from "@t3tools/shared/composerContextReferences";
 import { composerFileLinksToPlainText } from "@t3tools/shared/composerInlineTokens";
+import { graphemePrefix } from "@t3tools/shared/graphemes";
 
 import { RelativeTime } from "../RelativeTime";
 import { m, type MessageResolver } from "~/i18n/messages";
@@ -14,6 +19,7 @@ import { isElementOfAnyWindow, useOwnerWindow } from "~/lib/ownerWindow";
 import { cn } from "~/lib/utils";
 import { type PromptStashEntry } from "../../promptStashStore";
 import { ComposerBanner } from "./ComposerBanner";
+import { useSavedSecretExpired } from "./savedSecretTimes";
 import { modelMentionKey, modelMentionKeysAtom } from "./ModelMentionChip";
 
 const SNIPPET_MAX_CHARS = 90;
@@ -68,7 +74,10 @@ export function stashEntrySnippet(
   const trimmed = assistantCitationsToPlainText(
     composerModelMentionsToPlainText(
       composerFileLinksToPlainText(
-        replaceComposerContextReferences(entry.prompt, (reference) => reference.label),
+        replaceComposerContextReferences(
+          linkPastedSecretReferences(entry.prompt).text,
+          (reference) => reference.label,
+        ),
       ),
       (_source, { instanceId, model }) =>
         modelKeys.has(modelMentionKey(instanceId, model)) ? model : undefined,
@@ -78,10 +87,7 @@ export function stashEntrySnippet(
     .replace(/\s+/g, " ");
   if (trimmed.length > 0) {
     if (trimmed.length <= SNIPPET_MAX_CHARS) return trimmed;
-    // Never end on a lone high surrogate, the first half of an emoji.
-    const last = trimmed.charCodeAt(SNIPPET_MAX_CHARS - 1);
-    const end = last >= 0xd800 && last <= 0xdbff ? SNIPPET_MAX_CHARS - 1 : SNIPPET_MAX_CHARS;
-    return `${trimmed.slice(0, end)}…`;
+    return `${graphemePrefix(trimmed, SNIPPET_MAX_CHARS).trimEnd()}…`;
   }
   const imageCount = entry.attachments.length + entry.droppedImageNames.length;
   const fileCount = entry.files?.length ?? 0;
@@ -107,6 +113,15 @@ export function stashEntrySnippet(
           count: attachmentCount,
         }),
       );
+}
+
+function ExpiredKeyNote({ prompt }: { prompt: string }) {
+  const expired = useSavedSecretExpired(pastedSecretReferenceFiles(prompt).map((ref) => ref.file));
+  return expired ? (
+    <span className="shrink-0 text-warning-foreground">
+      <T>Key expired</T>
+    </span>
+  ) : null;
 }
 
 /** Window capture gives the open menu priority over composer key handlers. */
@@ -187,6 +202,13 @@ export const ComposerStashMenu = memo(function ComposerStashMenu(props: {
       return;
     }
     if (event.key === "Enter") {
+      if (event.shiftKey || event.altKey || event.metaKey || event.ctrlKey) {
+        // A focused restore button would otherwise fire its native click.
+        if (drawer.contains(target) && target.closest("[data-stash-restore]")) {
+          event.preventDefault();
+        }
+        return;
+      }
       // Enter on a restore button follows the highlight, which can move without focus.
       if (
         drawer.contains(target) &&
@@ -249,7 +271,7 @@ export const ComposerStashMenu = memo(function ComposerStashMenu(props: {
       view.document.removeEventListener("pointerdown", onPointerDown, true);
       view.removeEventListener("keydown", onKeyDown, true);
     };
-  }, [view]);
+  }, [composerFormRef, view]);
 
   return (
     <ComposerBanner.Root
@@ -329,6 +351,7 @@ export const ComposerStashMenu = memo(function ComposerStashMenu(props: {
                   </button>
                 </ComposerBanner.Content>
                 <ComposerBanner.Actions>
+                  <ExpiredKeyNote prompt={entry.prompt} />
                   {entry.pendingImageCount ? (
                     <span className="shrink-0 text-muted-foreground">
                       {gt(

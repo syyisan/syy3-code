@@ -2014,7 +2014,7 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
         );
         const fiber = yield* Effect.forkIn(Effect.interruptible(work), serviceScope);
         running = { operationId, fiber };
-        return next;
+        return { ...next, newlyStarted: true };
       }).pipe(Effect.uninterruptible),
     );
   }).pipe(Effect.mapError(wrapFailure("start", "Could not start the Antigravity installation.")));

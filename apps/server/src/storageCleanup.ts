@@ -70,8 +70,12 @@ import { CHECKPOINT_REFS_PREFIX } from "./vcs/VcsDriver.ts";
 import {
   annexedAdminDir,
   isLinkedWorktree,
+  isRegisteredAdminDir,
+  linkedAdminDir,
   refuseLockedWorktree,
+  REMOVAL_MARK,
   removeLinkedWorktree,
+  undoStoppedRemoval,
   WORKTREE_REMOVE_TIMEOUT_MS,
 } from "./vcs/worktreeRemoval.ts";
 import * as TaskFolders from "./workspace/TaskFolders.ts";
@@ -1621,7 +1625,10 @@ const make = Effect.gen(function* () {
     // The checks a single worktree passes before removal, for one checkout of a task folder.
     const inspectCheckout = Effect.fn("StorageCleanup.inspectCheckout")(
       function* (
-        checkoutPath: string,
+        {
+          worktreePath: checkoutPath,
+          repositoryPath,
+        }: { readonly worktreePath: string; readonly repositoryPath: string },
         phase: "teardown" | "remove",
         rules: WorktreeCleanupRules,
         settingsChanged: Effect.Effect<boolean, ServerSettingsError>,
@@ -1631,11 +1638,24 @@ const make = Effect.gen(function* () {
         mergedHead?: string,
       ) {
         const gitlinks: Gitlink[] = [];
-        const reason =
+        const moved =
           (yield* worktreePathReason(checkoutPath)) ??
           ((yield* branchChanged(checkoutPath, undefined, mergedHead))
             ? "repository or branch changed"
-            : null) ??
+            : null);
+        if (moved !== null) return { keep: moved, force: false, bytes: null };
+        // Its missing files would count as local changes and keep it forever.
+        const adminDir = Option.getOrNull(yield* linkedAdminDir(checkoutPath));
+        if (
+          adminDir !== null &&
+          (yield* isRegisteredAdminDir({
+            adminDir,
+            worktreePath: checkoutPath,
+            repository: repositoryPath,
+          }))
+        )
+          yield* undoStoppedRemoval(checkoutPath, adminDir);
+        const reason =
           (yield* localChangesReason(checkoutPath, rules, nestedCheckouts, gitlinks)) ??
           (yield* unshippedReason);
         if (reason !== null) return { keep: reason, force: false, bytes: null };
@@ -2134,7 +2154,7 @@ const make = Effect.gen(function* () {
                     Effect.ignore,
                     Effect.andThen(
                       inspectCheckout(
-                        checkout.worktreePath,
+                        checkout,
                         phase,
                         settings,
                         settingsChangedSinceCheck,
@@ -2461,6 +2481,21 @@ const make = Effect.gen(function* () {
         const mergedHead = detached ? head.commitSha : undefined;
         if (taskFolder !== null)
           return yield* removeTaskFolder(taskFolder, head.commitSha, mergedHead, trackedHeads);
+        // Its missing files would count as local changes and keep it forever.
+        const stoppedAdminDir = Option.getOrNull(yield* linkedAdminDir(worktreePath));
+        if (
+          stoppedAdminDir !== null &&
+          (yield* fs.exists(path.join(stoppedAdminDir, REMOVAL_MARK))) &&
+          (yield* isRegisteredAdminDir({
+            adminDir: stoppedAdminDir,
+            worktreePath,
+            repository: project.workspaceRoot,
+          }))
+        )
+          yield* withWorkspaceLease(
+            worktreePath,
+            undoStoppedRemoval(worktreePath, stoppedAdminDir),
+          );
         // A full status walks the whole checkout, so only a removable worktree pays for it.
         const changes = yield* localChangesReason(worktreePath, settings);
         if (changes !== null) {
@@ -2836,12 +2871,21 @@ const make = Effect.gen(function* () {
         prefixes.size <= 64
           ? [...prefixes].map((prefix) => prefix.slice(0, -1))
           : [`${CHECKPOINT_REFS_PREFIX}/`];
+      // Live threads' refs can outgrow any output cap, so keep only owned refs as lines arrive.
+      const ownedRefs: string[] = [];
       const result = yield* git
         .execute({
           operation: "StorageCleanup.listCheckpointRefs",
           cwd,
           args: ["for-each-ref", "--format=%(refname)", ...patterns],
-          maxOutputBytes: 16 * 1024 * 1024,
+          appendTruncationMarker: true,
+          keepLineCallbacksAfterTruncation: true,
+          progress: {
+            onStdoutLine: (ref) => {
+              if (prefixes.has(ref.slice(0, ref.lastIndexOf("/") + 1))) ownedRefs.push(ref);
+              return Effect.void;
+            },
+          },
         })
         .pipe(
           Effect.catch((cause) => Effect.logWarning("checkpoint ref cleanup failed", { cause })),
@@ -2854,7 +2898,7 @@ const make = Effect.gen(function* () {
           if (!current.has(ownerByPrefix.get(prefix)!.threadId)) prefixes.delete(prefix);
         }
         yield* CheckpointCaptureIndex.removeForScopes(fs, path, commonDir, prefixes);
-        const refs = result.stdout.split("\n").filter((ref) => {
+        const refs = ownedRefs.filter((ref) => {
           const ordinalStart = ref.lastIndexOf("/") + 1;
           const prefix = ref.slice(0, ordinalStart);
           if (!prefixes.has(prefix)) return false;
@@ -2886,8 +2930,6 @@ const make = Effect.gen(function* () {
             refCount: refs.length,
           });
         }
-        // A cut-off listing can hide refs of any scope; the next sweep lists what is left.
-        if (result.stdoutTruncated) return;
         for (const scopeId of scopeIds) {
           if (current.has(ownerByScope.get(scopeId)!.threadId)) cleanedScopeIds.add(scopeId);
         }

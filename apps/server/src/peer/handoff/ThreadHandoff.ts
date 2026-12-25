@@ -41,15 +41,18 @@ import { ProjectToolkit } from "../../mcp/toolkits/project/tools.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagement from "../../orchestration-v2/ThreadManagementService.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
+import * as ManagedProjectFolders from "../../project/ManagedProjectFolders.ts";
 import * as ProjectService from "../../project/ProjectService.ts";
 import * as RepositoryIdentityResolver from "../../project/RepositoryIdentityResolver.ts";
 import { forkParked } from "../../serverActivation.ts";
 import * as TaskFolders from "../../workspace/TaskFolders.ts";
 import { projectFolders } from "../../workspace/WorkspaceFolders.ts";
+import * as VcsProcess from "../../vcs/VcsProcess.ts";
 import * as PeerForwarding from "../PeerForwarding.ts";
 import * as PeerLinks from "../PeerLinks.ts";
 import * as HandoffGit from "./HandoffGit.ts";
-import { reasonRefusedForGood } from "./HandoffImport.ts";
+import { reasonRefusedForGood, wantsNewUpload } from "./HandoffImport.ts";
+import * as HandoffScratch from "./HandoffScratch.ts";
 
 /** What the thread there starts with, unless the move names its own. */
 const DEFAULT_CONTINUATION =
@@ -61,7 +64,7 @@ const LFS_DOWNLOAD_GUIDANCE =
 type HandoffState = OrchestrationV2ThreadHandoff["state"];
 
 /**
- * Moves a thread to a linked environment with its conversation and git work. One copy stays
+ * Moves a thread to a linked environment with its conversation and files. One copy stays
  * live: this one takes no turns while moving and only reads once moved; a failed move releases
  * it. An agent can only ask, with a card in its thread: the user accepts it and picks the
  * machine. Accepted mid-turn, it waits for the turn to end, and a message before then cancels.
@@ -69,10 +72,13 @@ type HandoffState = OrchestrationV2ThreadHandoff["state"];
 export class ThreadHandoff extends Context.Service<
   ThreadHandoff,
   {
-    /** Where the thread can go: linked environments with a project of its repository. */
+    /** Where the thread can go: linked environments that can accept the move. */
     readonly options: (
       threadId: ThreadId,
-    ) => Effect.Effect<ReadonlyArray<ThreadHandoffOption>, ThreadHandoffError>;
+    ) => Effect.Effect<
+      { readonly options: ReadonlyArray<ThreadHandoffOption>; readonly scratch: boolean },
+      ThreadHandoffError
+    >;
     /**
      * Shows a card in the calling agent's thread asking its user to move it. Nothing moves
      * until a client answers with `start`; `environmentId` is a suggestion the user may change.
@@ -164,6 +170,13 @@ const staysBehind = (extra: HandoffGit.HandoffExtra): HandoffGit.HandoffExtra =>
 // What an older peer answers a bundle with Git LFS pointers.
 const LFS_TOO_NEW = "Thread moves do not support repositories with Git LFS files.";
 
+/**
+ * How often one move sends its No project folder again. After that the move stays "departing" and
+ * its retries only ask about the last upload: an earlier import may still land there, so only the
+ * user can end the wait, with "Keep it here".
+ */
+const MAX_SCRATCH_REPLACEMENTS = 3;
+
 // Older peers returned invalid_request for conflicts that prove the thread already landed.
 const ALREADY_IMPORTED_REFUSAL = /^This handoff was already imported /;
 
@@ -171,8 +184,9 @@ const fromRemote = (cause: OrchestratorMcpFailure) => {
   const reason = reasonRefusedForGood(cause) ?? cause.message;
   return new ThreadHandoffError({
     reason: "failed",
-    message:
-      reason === LFS_TOO_NEW
+    message: refusesArgument(cause, "scratch")
+      ? "The other machine runs an older version that cannot receive No project threads. Update syy3code there, then move again."
+      : reason === LFS_TOO_NEW
         ? "The other machine runs an older version that cannot receive Git LFS files. Update syy3code there, then move again."
         : reason,
     cause,
@@ -226,10 +240,12 @@ const make = Effect.gen(function* () {
   const threads = yield* ThreadManagement.ThreadManagementService;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const projects = yield* ProjectService.ProjectService;
+  const managedFolders = yield* ManagedProjectFolders.ManagedProjectFolders;
   const repositoryIdentities = yield* RepositoryIdentityResolver.RepositoryIdentityResolver;
   const forwarding = yield* PeerForwarding.PeerForwarding;
   const links = yield* PeerLinks.PeerLinks;
   const git = yield* HandoffGit.HandoffGit;
+  const processes = yield* VcsProcess.VcsProcess;
   const taskFolders = yield* TaskFolders.TaskFolders;
   const httpClient = yield* HttpClient.HttpClient;
   const fileSystem = yield* FileSystem.FileSystem;
@@ -321,34 +337,43 @@ const make = Effect.gen(function* () {
         : (yield* repositoryIdentities
             .resolve(here.workspaceRoot)
             .pipe(Effect.orElseSucceed(() => null)))?.canonicalKey;
+    const listProjects = Effect.gen(function* () {
+      const found: Array<
+        ThreadHandoffProjectChoice & {
+          readonly repositoryIdentity?: { readonly canonicalKey: string } | null | undefined;
+        }
+      > = [];
+      let cursor: number | null = 0;
+      while (cursor !== null) {
+        const page: {
+          readonly projects: Readonly<typeof found>;
+          readonly nextCursor: number | null;
+        } = yield* forwarding
+          .call(scope, ProjectToolkit.tools.t3_project_list, environmentId, { limit: 100, cursor })
+          .pipe(Effect.mapError(fromRemote));
+        found.push(...page.projects);
+        cursor = page.nextCursor;
+      }
+      return found;
+    });
+    const choices = (found: Effect.Success<typeof listProjects>) => [
+      ...new Map(
+        found.map(({ id, title, workspaceRoot }) => [id, { id, title, workspaceRoot }]),
+      ).values(),
+    ];
     if (key === undefined) {
+      // The client lists projects itself only where it has its own connection.
+      const projectChoices = choices(yield* listProjects.pipe(Effect.orElseSucceed(() => [])));
       return {
         projectId: null,
         projectSelectionRequired: true,
         reason: "Choose the destination project for this thread.",
+        ...(projectChoices.length > 0 ? { projectChoices } : {}),
       } as const;
     }
-    const matchesById = new Map<ProjectId, ThreadHandoffProjectChoice>();
-    let cursor: number | null = 0;
-    while (cursor !== null) {
-      const page: {
-        readonly projects: ReadonlyArray<
-          ThreadHandoffProjectChoice & {
-            readonly repositoryIdentity?: { readonly canonicalKey: string } | null | undefined;
-          }
-        >;
-        readonly nextCursor: number | null;
-      } = yield* forwarding
-        .call(scope, ProjectToolkit.tools.t3_project_list, environmentId, { limit: 100, cursor })
-        .pipe(Effect.mapError(fromRemote));
-      for (const { id, title, workspaceRoot, repositoryIdentity } of page.projects) {
-        if (repositoryIdentity?.canonicalKey === key) {
-          matchesById.set(id, { id, title, workspaceRoot });
-        }
-      }
-      cursor = page.nextCursor;
-    }
-    const matches = [...matchesById.values()];
+    const matches = choices(
+      (yield* listProjects).filter((project) => project.repositoryIdentity?.canonicalKey === key),
+    );
     if (matches.length === 1) return { projectId: matches[0]!.id, reason: null } as const;
     return {
       projectId: null,
@@ -361,15 +386,24 @@ const make = Effect.gen(function* () {
     } as const;
   });
 
-  /** The project there with this thread's repository, or the one named. */
+  /**
+   * The project there with this thread's repository, or the one named; undefined when the thread
+   * moves with its No project folder. One that became a Git checkout moves with its history.
+   */
   const remoteProject = Effect.fn("ThreadHandoff.remoteProject")(function* (
     scope: McpInvocationContext.McpThreadInvocationScope,
     environmentId: EnvironmentId,
-    projectId: ProjectId,
+    thread: OrchestrationV2AppThread,
     requested: ProjectId | undefined,
   ) {
+    if (
+      thread.worktreePath !== null &&
+      (yield* managedFolders.isScratchProject(thread.projectId)) &&
+      !(yield* git.canPack(thread.worktreePath))
+    )
+      return undefined;
     if (requested !== undefined) return requested;
-    const match = yield* inspectRemoteProject(scope, environmentId, projectId);
+    const match = yield* inspectRemoteProject(scope, environmentId, thread.projectId);
     if (match.projectId !== null) return match.projectId;
     return yield* new ThreadHandoffError({ reason: "project_required", message: match.reason });
   });
@@ -537,14 +571,22 @@ const make = Effect.gen(function* () {
   const upload = Effect.fn("ThreadHandoff.upload")(function* (
     scope: McpInvocationContext.McpThreadInvocationScope,
     environmentId: EnvironmentId,
-    packed: HandoffGit.HandoffPackage,
+    packed: Pick<HandoffGit.HandoffPackage, "bundlePath" | "bundleBytes"> & {
+      /** Absent for a No project folder. */
+      readonly snapshot?: string;
+    },
   ) {
+    const mimeType =
+      packed.snapshot === undefined ? "application/x-tar" : "application/x-git-bundle";
     const prepared = yield* forwarding
       .call(scope, AttachmentToolkit.tools.t3_attachment_prepare_upload, environmentId, {
         upload: {
           type: "file",
-          name: `${packed.snapshot.slice(0, 12)}.bundle`,
-          mimeType: "application/x-git-bundle",
+          name:
+            packed.snapshot === undefined
+              ? "scratch.tar"
+              : `${packed.snapshot.slice(0, 12)}.bundle`,
+          mimeType,
           sizeBytes: packed.bundleBytes,
         },
       })
@@ -569,7 +611,7 @@ const make = Effect.gen(function* () {
     const response = yield* httpClient
       .execute(
         HttpClientRequest.post(`${resolved.url}${prepared.relativeUrl}`).pipe(
-          HttpClientRequest.setBody(HttpBody.uint8Array(bytes, "application/x-git-bundle")),
+          HttpClientRequest.setBody(HttpBody.uint8Array(bytes, mimeType)),
         ),
       )
       .pipe(
@@ -597,12 +639,14 @@ const make = Effect.gen(function* () {
 
   /** The move itself, from `departing`: package, send, import, then mark departed. */
   const recovering = new Map<ThreadId, string>();
+  const scratchReplacements = new Map<string, number>();
   const departOnce = Effect.fn("ThreadHandoff.depart")(function* (
     thread: OrchestrationV2AppThread,
     handoff: Extract<OrchestrationV2ThreadHandoff, { state: "departing" }>,
   ) {
     const threadId = thread.id;
     const stopRecovering = () => {
+      scratchReplacements.delete(handoff.handoffId);
       if (recovering.get(threadId) === handoff.handoffId) recovering.delete(threadId);
     };
     let uncertain = handoff.confirmingImport === true;
@@ -628,12 +672,11 @@ const make = Effect.gen(function* () {
     if (uncertain) recovering.set(threadId, handoff.handoffId);
     const scope = scopeFor(thread);
     const result = yield* Effect.gen(function* () {
-      const projectId = yield* remoteProject(
-        scope,
-        handoff.environmentId,
-        thread.projectId,
-        handoff.projectId,
-      );
+      const projectId =
+        handoff.sentScratch !== undefined
+          ? undefined
+          : (handoff.projectId ??
+            (yield* remoteProject(scope, handoff.environmentId, thread, undefined)));
       const project = yield* projects.getById(thread.projectId).pipe(
         Effect.map(Option.getOrUndefined),
         Effect.orElseSucceed(() => undefined),
@@ -643,7 +686,7 @@ const make = Effect.gen(function* () {
       // project's folders when it runs in the project folder itself. A retry confirming an
       // import skips them: the attempt that sent it already found them clean.
       const taskFolder =
-        thread.worktreePath === null || handoff.confirmingImport === true
+        projectId === undefined || thread.worktreePath === null || handoff.confirmingImport === true
           ? null
           : yield* taskFolders
               .find(thread.worktreePath)
@@ -653,7 +696,7 @@ const make = Effect.gen(function* () {
                 ),
               );
       const trackedFolders =
-        handoff.confirmingImport === true
+        projectId === undefined || handoff.confirmingImport === true
           ? []
           : taskFolder !== null
             ? taskFolder.repositories.map(({ worktreePath, name }) => ({
@@ -701,8 +744,38 @@ const make = Effect.gen(function* () {
       // A retry still confirms the import it sent when the checkout is gone since.
       const orSentBundle = <E>(error: E) =>
         handoff.sentBundle === undefined ? Effect.fail(error) : Effect.undefined;
+      const uploadScratch = Effect.gen(function* () {
+        if (project === undefined) {
+          return yield* new ThreadHandoffError({
+            reason: "refused",
+            message: "The No project folder is unavailable.",
+          });
+        }
+        const archive = yield* HandoffScratch.pack(
+          project.workspaceRoot,
+          thread.worktreePath,
+          tempDir,
+        ).pipe(
+          Effect.provideService(FileSystem.FileSystem, fileSystem),
+          Effect.provideService(Path.Path, path),
+          Effect.provideService(VcsProcess.VcsProcess, processes),
+        );
+        // The other machine refuses this too; asking first sends it nothing.
+        const link = yield* links
+          .get(handoff.environmentId)
+          .pipe(Effect.orElseSucceed(Option.none));
+        if (archive.hasFiles && Option.isSome(link) && link.value.access !== "full-access") {
+          return yield* new ThreadHandoffError({
+            reason: "refused",
+            message: HandoffScratch.FILES_NEED_FULL_ACCESS,
+          });
+        }
+        return yield* upload(scope, handoff.environmentId, archive);
+      });
+      let scratch = handoff.sentScratch;
+      if (projectId === undefined && scratch === undefined) scratch = yield* uploadScratch;
       const packed =
-        cwd === undefined
+        projectId === undefined || cwd === undefined
           ? undefined
           : yield* git
               .pack({
@@ -749,7 +822,7 @@ const make = Effect.gen(function* () {
       const sent = uploaded ?? handoff.sentBundle;
       const continuation =
         handoff.continuationPrompt ??
-        (sent === undefined
+        (sent === undefined && scratch === undefined
           ? "This thread was moved here with its conversation. Continue where it left off."
           : DEFAULT_CONTINUATION);
       const withReports = yield* conversation(threadId);
@@ -769,7 +842,7 @@ const make = Effect.gen(function* () {
             threadId,
             handoffId: handoff.handoffId,
           },
-          projectId,
+          ...(projectId === undefined ? {} : { projectId }),
           title: thread.title,
           modelSelection: thread.modelSelection,
           runtimeMode,
@@ -807,7 +880,13 @@ const make = Effect.gen(function* () {
           readonly pin?: OrchestratorMcpThreadImportInput["pin"];
         },
       ) =>
-        forwarding.call(scope, ProjectToolkit.tools.t3_thread_import, handoff.environmentId, args);
+        // Suspended: a resend names the newest upload of the folder.
+        Effect.suspend(() =>
+          forwarding.call(scope, ProjectToolkit.tools.t3_thread_import, handoff.environmentId, {
+            ...args,
+            ...(scratch === undefined ? {} : { scratch }),
+          }),
+        );
       const newerArgs = {
         ...(thread.group ? { group: thread.group } : {}),
         ...(thread.toolOverrides === undefined ? {} : { toolOverrides: thread.toolOverrides }),
@@ -844,6 +923,7 @@ const make = Effect.gen(function* () {
             ...handoff,
             confirmingImport: true,
             ...(sent === undefined ? {} : { sentBundle: sent }),
+            ...(scratch === undefined ? {} : { sentScratch: scratch }),
           },
           "confirming-import",
         ).pipe(
@@ -859,6 +939,28 @@ const make = Effect.gen(function* () {
       }
       yield* requireActive;
       let reply = yield* Effect.result(importThere);
+      // The upload is gone there, as after a restart. A lost reply alone sends nothing again: the
+      // thread may be there already, and the folder may be gone here.
+      const replacements = scratchReplacements.get(handoff.handoffId) ?? 0;
+      if (
+        scratch !== undefined &&
+        reply._tag === "Failure" &&
+        reply.failure.code === "orchestration_error" &&
+        wantsNewUpload(reply.failure) &&
+        replacements < MAX_SCRATCH_REPLACEMENTS
+      ) {
+        uncertain = true;
+        scratchReplacements.set(handoff.handoffId, replacements + 1);
+        yield* requireActive;
+        const replacement = yield* uploadScratch;
+        scratch = replacement;
+        yield* move(
+          { ...handoff, confirmingImport: true, sentScratch: replacement },
+          `replace-scratch:${replacement}`,
+        ).pipe(Effect.uninterruptible);
+        yield* requireActive;
+        reply = yield* Effect.result(importThere);
+      }
       if (reply._tag === "Success") return reply.success;
       if (reply.failure.code === "orchestration_error") {
         uncertain = true;
@@ -963,7 +1065,30 @@ const make = Effect.gen(function* () {
         ));
       // The move would refuse it once accepted, so no destination is offered.
       const notGit = cwd !== undefined && !(yield* git.canPack(cwd));
-      return yield* Effect.forEach(
+      const scratch =
+        notGit &&
+        records.thread.worktreePath !== null &&
+        (yield* managedFolders.isScratchProject(records.thread.projectId));
+      const { projectId, worktreePath } = records.thread;
+      const hasFiles =
+        scratch && listed.some((link) => link.access !== "full-access")
+          ? yield* Effect.gen(function* () {
+              const project = yield* Effect.flatten(
+                Effect.map(projects.getById(projectId), Effect.fromOption),
+              );
+              const tempDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-handoff-" });
+              return yield* HandoffScratch.contents(project.workspaceRoot, worktreePath, tempDir);
+            }).pipe(
+              Effect.scoped,
+              Effect.map((found) => found.hasFiles),
+              // The move itself says what is wrong with the folder.
+              Effect.orElseSucceed(() => false),
+              Effect.provideService(FileSystem.FileSystem, fileSystem),
+              Effect.provideService(Path.Path, path),
+              Effect.provideService(VcsProcess.VcsProcess, processes),
+            )
+          : false;
+      const options = yield* Effect.forEach(
         listed,
         (link) =>
           Effect.gen(function* () {
@@ -978,6 +1103,14 @@ const make = Effect.gen(function* () {
                     : link.status !== "reachable"
                       ? "Not answering right now."
                       : "This link is read-only, so nothing can be moved over it.",
+              };
+            }
+            if (scratch) {
+              const refused = hasFiles && link.access !== "full-access";
+              return {
+                ...destination,
+                projectId: null,
+                reason: refused ? HandoffScratch.FILES_NEED_FULL_ACCESS : null,
               };
             }
             if (notGit) {
@@ -1001,6 +1134,7 @@ const make = Effect.gen(function* () {
           }),
         { concurrency: 4 },
       );
+      return { options, scratch };
     },
   );
 
@@ -1192,7 +1326,7 @@ const make = Effect.gen(function* () {
       const projectId = yield* remoteProject(
         scopeFor(thread),
         input.environmentId,
-        thread.projectId,
+        thread,
         projectHint,
       );
       const handoffId = (yield* random.uuidV4()).replaceAll("-", "");

@@ -40,7 +40,7 @@ export interface RestoreCheckpointInput {
   readonly excludePaths?: ReadonlyArray<string>;
   /** Checkpoints that can bring back what the restore removes. Untracked files none has stay. */
   readonly recoverableFrom?: ReadonlyArray<CheckpointRef>;
-  /** The checkpoint whose `.gitignore`s keep hiding the files that stay. */
+  /** The folder as it is now: its `.gitignore`s keep hiding the files that stay, staging too. */
   readonly keepIgnoreRulesOf?: CheckpointRef;
   readonly onSubmoduleLeft?: (left: VcsSubmoduleLeft) => void;
 }

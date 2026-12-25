@@ -5,6 +5,7 @@ import type {
   PullRequestStackMembership,
   PullRequestAction,
   PullRequestStackHead,
+  PullRequestActivity,
   PullRequestActor,
   PullRequestReferenceCandidate,
   PullRequestReferenceSigil,
@@ -13,9 +14,7 @@ import type {
   PullRequestChecksState,
   PullRequestCheck,
   PullRequestChecks,
-  PullRequestComment,
   PullRequestFileViewed,
-  PullRequestCommit,
   PullRequestInvolvement,
   PullRequestLabel,
   PullRequestListFilters,
@@ -25,12 +24,9 @@ import type {
   PullRequestMergeQueueRemoval,
   PullRequestMergeability,
   PullRequestOmittedFileStat,
-  PullRequestReaction,
   PullRequestReactionContent,
   PullRequestReviewCommentDraft,
   PullRequestReviewDecision,
-  PullRequestOverviewThread,
-  PullRequestReviewThread,
   PullRequestThreadCommentsResult,
   PullRequestReviewVerdict,
   PullRequestReviewerCandidateList,
@@ -47,6 +43,7 @@ import {
   PostedReviewParts,
   SourceControlProviderKind as SourceControlProviderKindSchema,
 } from "@t3tools/contracts";
+import { graphemeSuffix } from "@t3tools/shared/graphemes";
 
 export class PullRequestProviderError extends Schema.TaggedError<PullRequestProviderError>()(
   "PullRequestProviderError",
@@ -63,8 +60,11 @@ export class PullRequestProviderError extends Schema.TaggedError<PullRequestProv
     ]),
     detail: Schema.String,
     retryAt: Schema.optional(Schema.Number),
-    /** One endpoint's own limit, such as search; the host's other reads go on. */
-    rateLimitResource: Schema.optional(Schema.Literal("endpoint")),
+    /**
+     * The quota that ran out, when the provider enforces it itself, or `endpoint` for one
+     * endpoint's own limit, such as search; the host's other reads go on.
+     */
+    rateLimitResource: Schema.optional(Schema.String),
     /**
      * Why the host would not return a repository and what to change, in the reader's terms.
      * Shown beside that repository in the list; `detail` is about the failed call instead.
@@ -123,7 +123,7 @@ export interface ProviderChangeRequestWatchFingerprint {
 export interface PullRequestProviderFailure {
   readonly reason: PullRequestProviderError["reason"];
   readonly retryAt?: number | undefined;
-  readonly rateLimitResource?: "endpoint" | undefined;
+  readonly rateLimitResource?: string | undefined;
   readonly accessHint?: string | undefined;
 }
 
@@ -254,7 +254,11 @@ export interface ProviderBatchedChangeRequestPage {
 export interface ProviderCheckReference {
   readonly name: string;
   readonly url: string | null;
+  /** Opaque provider identity obtained from the host, not from the caller or the display URL. */
+  readonly nativeId?: string;
 }
+
+export type ProviderCheck = PullRequestCheck & ProviderCheckReference;
 
 export interface ProviderCheckLog {
   readonly name: string;
@@ -282,17 +286,22 @@ export function gitHubActionsJobId(url: string | null): string | null {
 }
 
 /** Keeps one minified or progress-bar line from filling the agent's context. */
-const LOG_TAIL_MAX_CHARS = 32_000;
+export const LOG_TAIL_MAX_CHARS = 32_000;
 
 /** The last `lines` lines of a log, where a failure usually is. */
 export function tailLogLines(
   text: string,
   lines: number,
+  maxChars = LOG_TAIL_MAX_CHARS,
 ): { readonly log: string; readonly truncated: boolean } {
-  const all = text.replace(/\n$/, "").split("\n");
+  const body = text.endsWith("\n") ? text.slice(0, -1) : text;
+  // Earlier lines cannot survive the character cap. The margin still shows graphemeSuffix the
+  // whole cluster it cuts through.
+  const window = lines > 0 && Number.isInteger(lines) ? body.slice(-maxChars - 1_000) : body;
+  const all = window.split("\n");
   const log = all.slice(-lines).join("\n");
-  return log.length > LOG_TAIL_MAX_CHARS
-    ? { log: log.slice(-LOG_TAIL_MAX_CHARS), truncated: true }
+  return log.length > maxChars
+    ? { log: graphemeSuffix(log, maxChars), truncated: true }
     : { log, truncated: all.length > lines };
 }
 
@@ -313,7 +322,7 @@ export interface ProviderChangeRequestDetail extends ProviderChangeRequest {
   readonly mergedBy?: PullRequestActor | null;
   readonly closedAt: string | null;
   readonly reviewers: ReadonlyArray<PullRequestActor>;
-  readonly checks: ReadonlyArray<PullRequestCheck>;
+  readonly checks: ReadonlyArray<ProviderCheck>;
   readonly mergeCapabilities: PullRequestMergeCapabilities;
   readonly viewerPermissions: PullRequestViewerPermissions;
   readonly baseComparison?: PullRequestBaseComparison;
@@ -324,18 +333,16 @@ export interface ProviderChangeRequestDetail extends ProviderChangeRequest {
   readonly mergeQueueRemoval?: PullRequestMergeQueueRemoval;
 }
 
-export interface ProviderChangeRequestActivity {
-  readonly currentApprovers?: ReadonlyArray<PullRequestActor>;
-  readonly author?: PullRequestActor | null;
-  readonly reviewers?: ReadonlyArray<PullRequestActor>;
-  readonly comments: ReadonlyArray<PullRequestComment>;
-  readonly commentCount: number;
-  readonly commentsTruncated: boolean;
-  readonly reviewThreadsTruncated?: boolean;
-  readonly reviewThreads: ReadonlyArray<PullRequestReviewThread>;
-  readonly overviewThreads?: ReadonlyArray<PullRequestOverviewThread>;
-  readonly commits: ReadonlyArray<PullRequestCommit>;
-  readonly reactions?: ReadonlyArray<PullRequestReaction>;
+export interface ProviderRemarkCursor {
+  readonly commentsAfter: string | null;
+  readonly reviewsAfter: string | null;
+}
+
+export interface ProviderChangeRequestActivity extends PullRequestActivity {
+  /** Host time in milliseconds at the first page, independent of the watch machine's clock. */
+  readonly remarksReadAt?: number;
+  /** Watches finish top-level remarks before advancing their watermark. */
+  readonly nextRemarks?: ProviderRemarkCursor;
 }
 
 export interface ProviderDiffSlice {
@@ -416,11 +423,12 @@ export interface PullRequestProviderApi {
   readonly capabilities: PullRequestCapabilities;
   /**
    * What a reader is told when this host cannot be read on the server: `missing` for no tool or
-   * credential, `unauthenticated` for one the host refused. Absent means a generic sentence.
+   * credential, `unauthenticated` for one the host refused (absent: the provider error's own
+   * detail). No `unavailableRequirement` at all means a generic sentence.
    */
   readonly unavailableRequirement?: {
     readonly missing: string;
-    readonly unauthenticated: string;
+    readonly unauthenticated?: string;
   };
   readonly mergeMessageRewrite?: (message: string) => string;
   /** Use matching checkout keys instead of `owner/name`. */
@@ -495,7 +503,12 @@ export interface PullRequestProviderApi {
 
   readonly getChangeRequestChecks?: (
     input: ProviderRepositoryRef & { readonly number: number },
-  ) => Effect.Effect<Omit<PullRequestChecks, "observedAt">, PullRequestProviderError>;
+  ) => Effect.Effect<
+    Omit<PullRequestChecks, "observedAt" | "checks"> & {
+      readonly checks: ReadonlyArray<ProviderCheck>;
+    },
+    PullRequestProviderError
+  >;
 
   readonly getChangeRequest: (
     input: ProviderRepositoryRef & { readonly number: number },
@@ -539,8 +552,10 @@ export interface PullRequestProviderApi {
     input: ProviderRepositoryRef & { readonly includeDetails?: boolean; readonly number: number },
   ) => Effect.Effect<ProviderChangeRequestStack | null, PullRequestProviderError>;
 
+  /** Conversation readers only use remarks and threads. Hosts may omit timeline metadata. */
   readonly getChangeRequestActivity: (
     input: ProviderRepositoryRef & { readonly number: number },
+    mode?: "conversation" | ProviderRemarkCursor,
   ) => Effect.Effect<ProviderChangeRequestActivity, PullRequestProviderError>;
 
   readonly getReviewThreadComments?: (
@@ -549,6 +564,7 @@ export interface PullRequestProviderApi {
       readonly threadId: string;
       readonly cursor: string;
     },
+    mode?: "conversation",
   ) => Effect.Effect<PullRequestThreadCommentsResult, PullRequestProviderError>;
 
   /** Whether a background read would go out now, past any quota reserve or pause. Sends nothing. */

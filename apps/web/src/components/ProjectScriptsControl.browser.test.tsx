@@ -1,10 +1,17 @@
 import { EnvironmentId } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
-import { expect, it } from "vite-plus/test";
+import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import { act, render } from "../../test/render";
+
+vi.mock(import("~/state/session"), async (original) => ({
+  ...(await original()),
+  readEnvironmentScope: (() => true) as never,
+  useEnvironmentScope: (() => true) as never,
+}));
+
 import ProjectScriptsControl, { type ProjectScriptActionResult } from "./ProjectScriptsControl";
 
 it.each(["edit", "dismiss", "newer import fails first"] as const)(
@@ -112,4 +119,48 @@ it("shows an import's command and auto-run badges before it is imported", async 
   const build = page.getByRole("menuitem", { name: /Shared build/ });
   await expect.element(build.getByText("echo build")).toBeVisible();
   expect(build.getByText(/^setup$/).query() === null).toBe(true);
+});
+
+it("retries a failed import on the action it already created", async () => {
+  const onAddScript = vi.fn(async (_input: unknown, onActionCreated?: (id: string) => void) => {
+    onActionCreated?.("shared-build");
+    return AsyncResult.failure<void, unknown>(Cause.fail(new Error("Shortcut write failed")));
+  });
+  const onUpdateScript = vi.fn(async () => AsyncResult.success(undefined));
+  await using screen = await render(
+    <ProjectScriptsControl
+      environmentId={EnvironmentId.make("test")}
+      displayMode="panel"
+      scripts={[
+        {
+          id: "local-check",
+          name: "Local check",
+          command: "echo local",
+          icon: "play",
+          runOnWorktreeCreate: false,
+        },
+      ]}
+      fileScripts={[{ name: "Shared build", command: "echo build" }]}
+      onRunScript={() => {}}
+      onAddScript={onAddScript}
+      onUpdateScript={onUpdateScript}
+      onDeleteScript={async () => AsyncResult.success(undefined)}
+    />,
+  );
+
+  await screen.getByRole("button", { name: "Script actions" }).click();
+  await page.getByRole("menuitem", { name: /Shared build/ }).click();
+  const name = page.getByRole("dialog").getByRole("textbox", { name: "Name" });
+  await expect.element(name).toHaveValue("Shared build");
+  await act(async () => (name.element() as HTMLElement).focus());
+  await userEvent.keyboard("{Enter}");
+
+  await vi.waitFor(() =>
+    expect(onUpdateScript).toHaveBeenCalledWith(
+      "shared-build",
+      expect.objectContaining({ name: "Shared build" }),
+      true,
+    ),
+  );
+  expect(onAddScript).toHaveBeenCalledTimes(1);
 });

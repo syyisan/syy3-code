@@ -25,15 +25,30 @@ import {
   type ProviderRepositoryRef,
 } from "@t3tools/source-control-core/server/PullRequestProvider";
 import type { GitHubCredentialSource } from "./GitHubCredentials.ts";
-import { workflowRunIdOf } from "./gitHubPullRequestJson.ts";
+import { reviewBody, workflowRunIdOf } from "./gitHubPullRequestJson.ts";
 import type {
   GitHubPullRequestCore,
-  GitHubRepositoryAccess,
   GitHubUnfinishedWorkflowRun,
   GitHubViewerAccess,
   GitHubWorkflowRunApproval,
 } from "./gitHubPullRequestJson.ts";
 import { definition } from "../shared/definition.ts";
+
+/**
+ * `review-requested:<viewer>` search rows include the viewer's team requests, which name no login,
+ * so record the viewer as requested. Search rows only: the listing fallback cannot tell whether the
+ * viewer belongs to a requested team.
+ */
+function withViewerRequested<T extends { readonly reviewRequestLogins: ReadonlyArray<string> }>(
+  item: T,
+  input: { readonly involvement: string; readonly viewer: string },
+): T {
+  const viewer = input.viewer.toLowerCase();
+  return input.involvement === "reviewing" &&
+    !item.reviewRequestLogins.some((login) => login.toLowerCase() === viewer)
+    ? { ...item, reviewRequestLogins: [...item.reviewRequestLogins, input.viewer] }
+    : item;
+}
 
 const CAPABILITIES: PullRequestCapabilities = {
   diff: true,
@@ -69,8 +84,6 @@ const CAPABILITIES: PullRequestCapabilities = {
 const UNAVAILABLE_REQUIREMENT = {
   missing:
     "No GitHub credential on the server. Set GH_TOKEN, or install the GitHub CLI (https://cli.github.com/) and run `gh auth login`.",
-  unauthenticated:
-    "GitHub has no working credential for this host. Run `gh auth login`, or check the account and hosts in Settings → Source control & issues.",
 };
 
 /**
@@ -78,9 +91,7 @@ const UNAVAILABLE_REQUIREMENT = {
  * cannot do on their own pull request: GitHub shows an outside contributor the reviewer control
  * and refuses the request behind it.
  */
-export function gitHubViewerPermissions(
-  access: GitHubViewerAccess & Pick<GitHubRepositoryAccess, "autoMergeAllowed">,
-): PullRequestViewerPermissions {
+export function gitHubViewerPermissions(access: GitHubViewerAccess): PullRequestViewerPermissions {
   return {
     ...(access.canWrite ? { stackRebase: true } : {}),
     actions: [
@@ -122,12 +133,12 @@ function gitHubProviderFailure(
     case "GitHubApiAuthenticationError":
       return { reason: "unauthenticated" };
     case "GitHubApiRateLimitError":
+    case "SourceControlRateLimitPausedError":
       return {
+        rateLimitResource: error.resource,
         reason: "rate-limited",
         ...(error.retryAt === undefined ? {} : { retryAt: error.retryAt }),
       };
-    case "SourceControlRateLimitPausedError":
-      return { reason: "rate-limited", retryAt: error.retryAt };
     case "GitHubApiResponseError":
       return {
         reason:
@@ -263,9 +274,6 @@ class SearchCoverage {
     return Hash.string(this.key);
   }
 }
-
-const rendersEmpty = (body: string): boolean =>
-  body.replace(/<!--[\s\S]*?-->/g, "").trim().length === 0;
 
 export const make = Effect.gen(function* () {
   const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
@@ -465,7 +473,7 @@ export const make = Effect.gen(function* () {
           Effect.map((page) => ({
             ...page,
             items: page.items.map((item) => ({
-              ...item,
+              ...(page.continues ? withViewerRequested(item, input) : item),
               author: withAvatar(item.author, new Map<string, string>(), input.host),
             })),
           })),
@@ -492,7 +500,7 @@ export const make = Effect.gen(function* () {
             Effect.map(unresolvedBySearch(input, batch), (unresolved) => ({
               truncated: batch.truncated,
               items: batch.items.map((item) => ({
-                ...item,
+                ...withViewerRequested(item, input),
                 author: withAvatar(item.author, new Map<string, string>(), input.host),
               })),
               unresolved,
@@ -579,7 +587,12 @@ export const make = Effect.gen(function* () {
         Effect.mapError(fail("getChangeRequest")),
       ),
 
-    getChangeRequestActivity: (input) => {
+    getChangeRequestActivity: (input, mode) => {
+      if (mode !== undefined) {
+        return cli
+          .getPullRequestConversation(input, mode === "conversation" ? undefined : mode)
+          .pipe(Effect.mapError(fail("getChangeRequestActivity")));
+      }
       const threadRead = cli.listReviewThreadComments(input).pipe(
         Effect.catchIf(
           (error) =>
@@ -632,13 +645,7 @@ export const make = Effect.gen(function* () {
             comments: [...pullRequest.comments, ...reviewThreads.comments]
               .map((comment) => ({
                 ...comment,
-                // Dismissal reasons live on timeline events; HTML-only bot reviews need that fallback too.
-                body:
-                  comment.kind === "review" &&
-                  comment.reviewState?.toUpperCase() === "DISMISSED" &&
-                  rendersEmpty(comment.body)
-                    ? (reviewThreads.dismissalsByReviewId.get(comment.id) ?? comment.body)
-                    : comment.body,
+                body: reviewBody(comment, reviewThreads.dismissalsByReviewId),
                 author: withAvatar(
                   comment.author,
                   reviewThreads.avatarsByLogin,
@@ -670,8 +677,10 @@ export const make = Effect.gen(function* () {
       );
     },
 
-    getReviewThreadComments: (input) =>
-      cli.getReviewThreadComments(input).pipe(Effect.mapError(fail("getReviewThreadComments"))),
+    getReviewThreadComments: (input, mode) =>
+      cli
+        .getReviewThreadComments(input, mode)
+        .pipe(Effect.mapError(fail("getReviewThreadComments"))),
 
     admitsRead: ({ host }) => cli.admitsRead(host),
 

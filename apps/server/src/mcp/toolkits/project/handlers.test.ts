@@ -15,6 +15,7 @@ import {
   type RuntimeMode,
   type OrchestrationV2ThreadShell,
   ThreadId,
+  VcsRepositoryDetectionError,
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -379,6 +380,10 @@ it.effect(
     }),
 );
 
+/** As the real one answers a move that names its project. */
+const toNamedProject: HandoffImport.HandoffImport["Service"]["destination"] = ({ projectId }) =>
+  projectId === undefined ? Effect.die("no project") : Effect.succeed({ projectId });
+
 it.effect("a launch steps an inherited mode down to the provider's, and refuses one it lacks", () =>
   Effect.gen(function* () {
     // Pi offers no Auto; a mode a provider lacks would run as Supervised.
@@ -717,6 +722,81 @@ it.effect(
         ],
       ]);
     }),
+);
+
+it.effect("a launch can pick the option that reveals its model on an ACP agent", () =>
+  Effect.gen(function* () {
+    const agent = ProviderInstanceId.make("acp-agent");
+    const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
+    const { projectId, dependencies } = clientLaunchHarness({
+      runtimeModeCeiling: "auto",
+      launched,
+      providers: [
+        {
+          instanceId: agent,
+          driver: ProviderDriverKind.make("acpRegistry"),
+          enabled: true,
+          installed: true,
+          status: "ready",
+          version: null,
+          auth: { status: "authenticated" },
+          checkedAt: "2026-01-01T00:00:00Z",
+          models: [
+            {
+              slug: "free-model",
+              name: "Free",
+              isCustom: false,
+              capabilities: {
+                optionDescriptors: [
+                  {
+                    id: "provider",
+                    label: "Provider",
+                    type: "select",
+                    currentValue: "free",
+                    options: [
+                      { id: "free", label: "Free" },
+                      { id: "pass", label: "Pass" },
+                    ],
+                  },
+                ],
+              },
+            },
+          ],
+          slashCommands: [],
+          skills: [],
+        },
+      ],
+    });
+    const toolkit = yield* ProjectToolkit.pipe(
+      Effect.provide(
+        McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(Layer.provide(dependencies)),
+      ),
+    );
+    const launchWith = (provider: string) =>
+      toolkit
+        .handle("t3_thread_launch", {
+          title: "Pass model",
+          projectId,
+          modelSelection: {
+            instanceId: agent,
+            model: "pass-model",
+            options: [{ id: "provider", value: provider }],
+          },
+        })
+        .pipe(
+          Stream.unwrap,
+          Stream.runCollect,
+          Effect.map((result) => result.at(-1)?.result),
+          Effect.provide(dependencies),
+        );
+
+    expect(yield* launchWith("free")).toMatchObject({ code: "model_unavailable" });
+    expect(launched).toHaveLength(0);
+    yield* launchWith("pass");
+    expect(launched.map((launch) => launch.modelSelection)).toEqual([
+      { instanceId: agent, model: "pass-model", options: [{ id: "provider", value: "pass" }] },
+    ]);
+  }),
 );
 
 it.effect("only a full-access client may pick the agent's own mode at launch", () =>
@@ -1208,7 +1288,11 @@ it.effect("a launch binds only an existing checkout that is one of the project's
         Stream.unwrap,
         Stream.runCollect,
         Effect.provide(
-          Layer.mergeAll(dependencies, imports, Layer.mock(HandoffImport.HandoffImport)({})),
+          Layer.mergeAll(
+            dependencies,
+            imports,
+            Layer.mock(HandoffImport.HandoffImport)({ destination: toNamedProject }),
+          ),
         ),
       );
     expect(imported.at(-1)?.result).toMatchObject({ projectId, created: true });
@@ -1591,7 +1675,7 @@ it.effect("a client that is not a linked environment cannot import a thread", ()
           Layer.mergeAll(
             dependencies,
             Layer.mock(ThreadImportService.ThreadImportService)({}),
-            Layer.mock(HandoffImport.HandoffImport)({}),
+            Layer.mock(HandoffImport.HandoffImport)({ destination: toNamedProject }),
           ),
         ),
       );
@@ -1650,7 +1734,7 @@ it.effect("an import takes a repeated subagent branch once, and refuses two comm
                 importThread: (input) =>
                   Effect.gen(function* () {
                     if (!landed && input.workspace !== undefined) {
-                      yield* input.workspace.pipe(
+                      yield* input.workspace(ThreadId.make("thread:imported")).pipe(
                         Effect.catchTags({
                           OrchestratorMcpFailure: ({ message }) => {
                             refused.push(message);
@@ -1674,6 +1758,7 @@ it.effect("an import takes a repeated subagent branch once, and refuses two comm
                   }),
               }),
               Layer.mock(HandoffImport.HandoffImport)({
+                destination: toNamedProject,
                 applyBundle: (input) => {
                   applied.push(input.subagentBranches);
                   return Effect.succeed({
@@ -1741,6 +1826,7 @@ it.effect.each([
         ),
       );
       const imported: Array<unknown> = [];
+      const fenced: Array<boolean> = [];
       yield* toolkit
         .handle("t3_thread_import", {
           source: {
@@ -1774,11 +1860,17 @@ it.effect.each([
                   });
                 },
               }),
-              Layer.mock(HandoffImport.HandoffImport)({}),
+              Layer.mock(HandoffImport.HandoffImport)({
+                destination: (input, sender) => {
+                  fenced.push(sender.fenced);
+                  return toNamedProject(input, sender);
+                },
+              }),
             ),
           ),
         );
       expect(imported).toEqual([kept]);
+      expect(fenced).toEqual([ceiling !== "full-access"]);
     }),
 );
 
@@ -1822,7 +1914,7 @@ it.effect(
               Layer.mock(ThreadImportService.ThreadImportService)({
                 importThread: (input) => Effect.sync(() => imported.push(input)) as never,
               }),
-              Layer.mock(HandoffImport.HandoffImport)({}),
+              Layer.mock(HandoffImport.HandoffImport)({ destination: toNamedProject }),
             ),
           ),
         );
@@ -1853,7 +1945,7 @@ it.effect(
       const launchFrom = Effect.fn("test.launchFrom")(function* (options: {
         readonly linked: boolean;
         readonly delegated: boolean;
-        readonly refusal?: "commit" | "timeout" | "repository" | "nested";
+        readonly refusal?: "commit" | "timeout" | "repository" | "unusable" | "nested";
       }) {
         const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
         const exact: Array<boolean | undefined> = [];
@@ -1877,6 +1969,16 @@ it.effect(
                   ...refused,
                   projectId,
                   repositoryCount: 2,
+                });
+              if (options.refusal === "unusable")
+                return yield* new ThreadLaunch.ThreadLaunchRepositoryUnusableError({
+                  ...refused,
+                  projectId,
+                  cause: new VcsRepositoryDetectionError({
+                    operation: "test",
+                    cwd: refused.workspaceRoot,
+                    detail: "Git's work tree is elsewhere.",
+                  }),
                 });
               if (options.refusal === "repository")
                 return yield* new ThreadLaunch.ThreadLaunchNotRepositoryError({
@@ -1941,6 +2043,11 @@ it.effect(
       const plain = yield* launchFrom({ linked: true, delegated: true, refusal: "repository" });
       expect(plain.launched).toEqual([]);
       expect(plain.result).toMatchObject({ message: expect.stringContaining("Omit isolation") });
+      const unusable = yield* launchFrom({ linked: true, delegated: true, refusal: "unusable" });
+      expect(unusable.launched).toEqual([]);
+      expect(unusable.result).toMatchObject({
+        message: expect.stringMatching(/ is not a Git repository\. .*Omit isolation/),
+      });
     }),
 );
 

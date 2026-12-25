@@ -1,6 +1,6 @@
+import { graphemePrefix } from "@t3tools/shared/graphemes";
 import { T, Var, msg, useGT, useMessages } from "gt-react";
 import { textDirection } from "~/textDirection";
-import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
 import ChatMarkdown from "../ChatMarkdown";
 import { ThreadHoverCardPopup } from "../ThreadHoverCard";
 import { AgentElapsed } from "./AgentElapsed";
@@ -31,6 +31,7 @@ import {
 } from "@t3tools/client-runtime/handoff";
 import {
   formatSubagentDisplayTitle,
+  remoteSubagentExecution,
   subagentCardDetail,
 } from "@t3tools/client-runtime/state/subagent-display";
 import {
@@ -584,12 +585,7 @@ function SubagentTimelineLink(props: {
               <span className="block truncate">
                 <ChatMarkdown
                   inline
-                  text={rawDetail.slice(
-                    0,
-                    splitsSurrogatePair(rawDetail, SUBAGENT_PREVIEW_SOURCE_LIMIT)
-                      ? SUBAGENT_PREVIEW_SOURCE_LIMIT - 1
-                      : SUBAGENT_PREVIEW_SOURCE_LIMIT,
-                  )}
+                  text={graphemePrefix(rawDetail, SUBAGENT_PREVIEW_SOURCE_LIMIT)}
                   cwd={undefined}
                   parseRawHtml={false}
                   extensions={{ preview: { fallback: detail, maxLength: 2_048, html: "text" } }}
@@ -643,8 +639,7 @@ function SubagentTimelineLink(props: {
           {...props}
           remote={remote}
           elapsed={agent ? <AgentElapsed agent={projectedSubagentsToRuntime([agent])[0]!} /> : null}
-          model={agent?.model ?? null}
-          modelSelection={agent?.modelSelection}
+          agent={agent}
           status={liveStatus}
           result={agent?.result ?? props.result}
           progress={agent?.progress ?? props.progress}
@@ -656,8 +651,7 @@ function SubagentTimelineLink(props: {
 
 function SubagentTimelineTooltip(
   props: Parameters<typeof SubagentTimelineLink>[0] & {
-    model: string | null;
-    modelSelection: OrchestrationV2Subagent["modelSelection"];
+    agent: OrchestrationV2Subagent | null;
     elapsed: ReactNode;
   },
 ) {
@@ -679,14 +673,18 @@ function SubagentTimelineTooltip(
   const childProject = useProject(
     child && childRef ? scopeProjectRef(childRef.environmentId, child.projectId) : null,
   );
+  const provider = providers.find((provider) => provider.instanceId === props.providerInstanceId);
+  const { agent } = props;
+  const execution =
+    agent !== null && props.remote !== undefined ? remoteSubagentExecution(agent, provider) : agent;
   return (
     <SubagentTooltipContent
       title={formatSubagentDisplayTitle(child?.title ?? props.title)}
-      model={props.model}
+      model={execution?.model ?? null}
       providerInstanceId={props.providerInstanceId}
       origin={props.origin}
-      modelSelection={props.modelSelection}
-      provider={providers.find((provider) => provider.instanceId === props.providerInstanceId)}
+      modelSelection={execution?.modelSelection}
+      provider={provider}
       providers={providers}
       driver={props.remote === undefined ? props.driver : undefined}
       elapsed={props.elapsed}

@@ -1,9 +1,13 @@
-// @effect-diagnostics nodeBuiltinImport:off - A synchronous digest keeps the signature check simple.
-import * as NodeCrypto from "node:crypto";
-
 import type { DesktopLauncherEntryState } from "@t3tools/contracts";
 import { APP_NAME } from "@t3tools/shared/appIdentity";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import {
+  LAUNCHER_ENTRY_FILE,
+  LAUNCHER_HOME_KEY,
+  parseDesktopEntry,
+  readOwnLauncherEntry,
+  signLauncherEntry,
+} from "@t3tools/shared/linuxDesktopFiles";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -22,12 +26,6 @@ import { makeComponentLogger } from "./DesktopObservability.ts";
 
 const { logInfo, logWarning } = makeComponentLogger("desktop-linux-launcher-entry");
 
-/** Apart from the hidden URL handler's entry, which every launch rewrites. */
-export const LAUNCHER_ENTRY_FILE = `${APP_NAME}-launcher.desktop`;
-
-const HOME_KEY = "X-Syy3code-Home";
-const SIGNATURE_KEY = "X-Syy3code-Signature";
-
 export class DesktopLinuxLauncherEntryError extends Schema.TaggedError<DesktopLinuxLauncherEntryError>()(
   "DesktopLinuxLauncherEntryError",
   { message: Schema.String },
@@ -44,26 +42,6 @@ export class DesktopLinuxLauncherEntry extends Context.Service<
     readonly refresh: Effect.Effect<void>;
   }
 >()("@t3tools/desktop/app/DesktopLinuxLauncherEntry") {}
-
-const unescapeString = (value: string): string =>
-  value.replace(/\\([\\snrt])/gu, (_, char: string) =>
-    char === "s" ? " " : char === "n" ? "\n" : char === "r" ? "\r" : char === "t" ? "\t" : char,
-  );
-
-/** The keys of the `[Desktop Entry]` group; actions and other groups are not the app itself. */
-export function parseDesktopEntry(content: string): ReadonlyMap<string, string> {
-  const keys = new Map<string, string>();
-  let inGroup = false;
-  for (const line of content.split(/\r?\n/u)) {
-    if (line.startsWith("[")) {
-      inGroup = line.trim() === "[Desktop Entry]";
-      continue;
-    }
-    const pair = inGroup ? /^([A-Za-z0-9-]+)\s*=\s*(.*)$/u.exec(line) : null;
-    if (pair) keys.set(pair[1]!, unescapeString(pair[2]!));
-  }
-  return keys;
-}
 
 const execArguments = (exec: string): ReadonlyArray<string> =>
   [...exec.matchAll(/"((?:\\.|[^"\\])*)"|(\S+)/gsu)].map((match) =>
@@ -91,18 +69,9 @@ function renderLauncherEntry(input: {
     "Terminal=false",
     "Categories=Development;",
     `StartupWMClass=${input.windowClass}`,
-    ...(home === undefined ? [] : [`${HOME_KEY}=${escapeDesktopEntryString(home)}`]),
+    ...(home === undefined ? [] : [`${LAUNCHER_HOME_KEY}=${escapeDesktopEntryString(home)}`]),
     "",
   ].join("\n");
-}
-
-const sign = (body: string): string =>
-  `${body}${SIGNATURE_KEY}=${NodeCrypto.createHash("sha256").update(body).digest("hex")}\n`;
-
-interface OwnEntry {
-  readonly content: string;
-  readonly target: string;
-  readonly t3Home: Option.Option<string>;
 }
 
 /** @public */
@@ -135,19 +104,9 @@ export const make = Effect.gen(function* () {
       ? Option.filter(environment.appImagePath, path.isAbsolute)
       : Option.none<string>();
 
-  /** Our entry as we wrote it. An edited file, or a link, belongs to the user. */
-  const readOwnEntry: Effect.Effect<Option.Option<OwnEntry>> = Effect.gen(function* () {
-    if (yield* fs.readLink(entryPath).pipe(Effect.isSuccess)) return Option.none();
-    const content = yield* fs.readFileString(entryPath);
-    const bodyLength = content.lastIndexOf(`${SIGNATURE_KEY}=`);
-    if (bodyLength < 0 || sign(content.slice(0, bodyLength)) !== content) {
-      return Option.none();
-    }
-    const keys = parseDesktopEntry(content);
-    const target = keys.get("TryExec");
-    if (target === undefined) return Option.none();
-    return Option.some({ content, target, t3Home: Option.fromUndefinedOr(keys.get(HOME_KEY)) });
-  }).pipe(Effect.orElseSucceed(() => Option.none<OwnEntry>()));
+  const readOwnEntry = readOwnLauncherEntry(entryPath).pipe(
+    Effect.provideService(FileSystem.FileSystem, fs),
+  );
 
   const occupied = Effect.gen(function* () {
     return (yield* fs.readLink(entryPath).pipe(Effect.isSuccess)) || (yield* fs.exists(entryPath));
@@ -221,7 +180,7 @@ export const make = Effect.gen(function* () {
       "icons",
       `${environment.linuxDesktopEntryName}.png`,
     );
-    return sign(
+    return signLauncherEntry(
       renderLauncherEntry({
         displayName: environment.displayName,
         appImagePath: appImage,

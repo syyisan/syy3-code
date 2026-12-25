@@ -106,6 +106,7 @@ import type {
   ProviderThreadId,
   ProviderTurnId,
   ProviderInstanceId,
+  ProviderOptionSelection,
   ResolvedMcpServer,
   RunId,
   RuntimeMode,
@@ -1656,6 +1657,8 @@ interface ActiveCodexTurnContext {
     readonly failure: OrchestrationV2ProviderFailure;
   };
   readonly nativeStartReady?: Deferred.Deferred<void>;
+  /** The effort turn/start carried. */
+  readonly effort?: ProviderOptionSelection | undefined;
   readonly input: ProviderAdapter.ProviderAdapterV2TurnInput;
   readonly projectionAppThread: OrchestrationV2AppThread;
   readonly projectionThreadId: ThreadId;
@@ -1673,6 +1676,10 @@ interface ActiveCodexTurnContext {
   latestContextUsage?: ReturnType<typeof codexProviderTurnTokenUsage>;
   readonly compactionStartUsage: Map<string, { readonly usedTokens: number } | null>;
   readonly runningWebSearchItems: Map<string, CodexWebSearchItem>;
+  readonly runningFileChangeItems: Map<
+    string,
+    Extract<CodexSchema.V2ItemStartedNotification__ThreadItem, { type: "fileChange" }>
+  >;
   // Modern approval requests omit paths; keep the kinds without retaining patch bodies.
   readonly fileChangeKindsByItem: Map<string, CodexFileChangeKinds>;
   readonly messagePhases: Map<string, "commentary" | "partial_answer" | "final_answer">;
@@ -3155,6 +3162,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               readonly turnInput: ProviderAdapter.ProviderAdapterV2TurnInput;
               readonly hasPrompt?: boolean;
               readonly startSent?: boolean;
+              readonly effort?: ProviderOptionSelection | undefined;
             }
           >(),
         );
@@ -3190,6 +3198,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
         );
         /** Completed by thread/closed after this connection unsubscribes from the native thread. */
         const threadClosings = new Map<string, Deferred.Deferred<void>>();
+        // Codex answers thread/archive for an archived thread with "no rollout found".
+        const archivedThreads = new Set<string>();
         // Codex keeps a loaded thread's config overrides across an in-place thread/resume, and
         // fails every turn once one names a stdio MCP server the config no longer defines.
         const loadedConfig = new Map<
@@ -3777,6 +3787,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           readonly nativeTurnId: string;
           readonly startedAt: DateTime.Utc;
           readonly waitForNativeStart?: boolean;
+          readonly effort?: ProviderOptionSelection | undefined;
         }) {
           const existing = (yield* Ref.get(activeTurns)).get(input.nativeTurnId);
           if (existing !== undefined) {
@@ -3793,6 +3804,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           const context: ActiveCodexTurnContext = {
             ...(input.waitForNativeStart ? { nativeStartReady: yield* Deferred.make<void>() } : {}),
             ...(input.hasPrompt ? { promptPending: true } : {}),
+            effort: input.effort,
             input: input.turnInput,
             projectionAppThread: input.turnInput.appThread,
             projectionThreadId: input.turnInput.threadId,
@@ -3813,6 +3825,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             asyncMessageIds: new Set(),
             compactionStartUsage: new Map(),
             runningWebSearchItems: new Map(),
+            runningFileChangeItems: new Map(),
           };
           const nativeThreadId = input.turnInput.providerThread.nativeThreadRef?.nativeId;
           const continuation =
@@ -3878,6 +3891,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               status: "running",
               startedAt: input.startedAt,
               completedAt: null,
+              ...(input.effort === undefined ? {} : { effort: input.effort }),
             },
           });
           if (continuation !== undefined) {
@@ -4025,6 +4039,29 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             }
             return false;
           });
+
+        // Untraced: the run's event stream calls this once per provider event.
+        const threadHasBackgroundWork = Effect.fnUntraced(function* (providerThreadId: string) {
+          const contexts = [
+            ...(yield* Ref.get(activeTurns)).values(),
+            ...(yield* Ref.get(settledTurns)).values(),
+          ];
+          for (const context of contexts) {
+            // A parent turn that ended is in neither list while its subagent still runs.
+            if (
+              context.providerThread.id !== providerThreadId &&
+              !isSubagentOfProviderThread(context, providerThreadId)
+            )
+              continue;
+            if (yield* turnHasRetainedBackgroundWork(context.nativeTurnId)) return true;
+            if (
+              context.subagent !== null &&
+              (yield* Ref.get(activeTurns)).has(context.nativeTurnId)
+            )
+              return true;
+          }
+          return false;
+        });
 
         // Threads whose failed Stop left work running after its turn ended. That turn's items already
         // read as interrupted, so the thread lists the work itself for the next Stop to reach.
@@ -4270,6 +4307,38 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               cursor = page.nextCursor;
             }
             return liveProcessIds;
+          },
+        );
+
+        /**
+         * The live terminals of a thread that no tracked command claims, and the turns with a
+         * command whose process id Codex never sent: any of those terminals may be theirs.
+         */
+        const listUnclaimedTerminals = Effect.fn("CodexAdapterV2.listUnclaimedTerminals")(
+          function* (nativeThreadId: string) {
+            const processIds = yield* listBackgroundTerminals(nativeThreadId).pipe(
+              // An older Codex cannot list terminals, so there is nothing more to try.
+              Effect.catchIf(
+                (error) =>
+                  isCodexThreadNotFoundError(error) || isCodexMethodUnsupportedError(error),
+                () => Effect.succeed(new Set<string>()),
+              ),
+              Effect.timeout("10 seconds"),
+            );
+            const contexts = new Map([
+              ...(yield* Ref.get(settledTurns)),
+              ...(yield* Ref.get(activeTurns)),
+            ]);
+            const unidentifiedTurnIds = new Set<string>();
+            for (const [turnId, items] of yield* Ref.get(runningCommandItemsByTurn)) {
+              const owner = contexts.get(turnId)?.providerThread.nativeThreadRef?.nativeId;
+              if (owner !== undefined && owner !== nativeThreadId) continue;
+              for (const item of items.values()) {
+                if (item.processId !== undefined) processIds.delete(item.processId);
+                else unidentifiedTurnIds.add(turnId);
+              }
+            }
+            return { processIds, unidentifiedTurnIds };
           },
         );
 
@@ -4668,6 +4737,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               asyncMessageIds: new Set(),
               compactionStartUsage: new Map(),
               runningWebSearchItems: new Map(),
+              runningFileChangeItems: new Map(),
             };
             beginTurnTokenUsage(activeContext);
             endSessionApprovalsOnModeChange(activeContext);
@@ -5727,17 +5797,29 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           function* (
             context: ActiveCodexTurnContext,
             item: Extract<
-              CodexSchema.V2ItemCompletedNotification__ThreadItem,
+              | CodexSchema.V2ItemStartedNotification__ThreadItem
+              | CodexSchema.V2ItemCompletedNotification__ThreadItem,
               { type: "fileChange" }
             >,
+            override?: {
+              readonly status: "cancelled" | "interrupted" | "failed";
+              readonly updatedAt: DateTime.Utc;
+            },
           ) {
             const firstChange = item.changes[0];
             if (firstChange === undefined) {
               return null;
             }
 
-            const updatedAt = yield* DateTime.now;
-            const status = codexItemStatus(item.status);
+            const updatedAt = override?.updatedAt ?? (yield* DateTime.now);
+            const status =
+              override !== undefined
+                ? {
+                    completed: true,
+                    node: override.status,
+                    turnItem: override.status,
+                  }
+                : codexItemStatus(item.status);
             const completedAt = status.completed ? updatedAt : null;
             const nodeId = idAllocator.derive.nodeFromProviderItem({
               driver: CODEX_PROVIDER,
@@ -5800,6 +5882,32 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             return { node, turnItem };
           },
         );
+
+        const emitFileChangeArtifacts = Effect.fnUntraced(function* (
+          context: ActiveCodexTurnContext,
+          item: Extract<
+            | CodexSchema.V2ItemStartedNotification__ThreadItem
+            | CodexSchema.V2ItemCompletedNotification__ThreadItem,
+            { type: "fileChange" }
+          >,
+          override?: {
+            readonly status: "cancelled" | "interrupted" | "failed";
+            readonly updatedAt: DateTime.Utc;
+          },
+        ) {
+          const artifacts = yield* buildFileChangeArtifacts(context, item, override);
+          if (artifacts === null) return;
+          yield* emitProviderEvent({
+            type: "node.updated",
+            driver: CODEX_PROVIDER,
+            node: artifacts.node,
+          });
+          yield* emitProviderEvent({
+            type: "turn_item.updated",
+            driver: CODEX_PROVIDER,
+            turnItem: artifacts.turnItem,
+          });
+        });
 
         const buildWebSearchArtifacts = Effect.fn("CodexAdapterV2.buildWebSearchArtifacts")(
           function* (input: {
@@ -6687,6 +6795,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 startedAt: context.startedAt,
                 completedAt: null,
                 tokenUsage,
+                ...(context.effort === undefined ? {} : { effort: context.effort }),
               },
             });
           }).pipe(Effect.orDie),
@@ -6857,6 +6966,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   ...goalHold.context.input,
                   providerTurnOrdinal: goalHold.context.providerTurnOrdinal + 1,
                 },
+                effort: goalHold.context.effort,
                 nativeTurnId: payload.turn.id,
                 startedAt: codexTimestamp(payload.turn.startedAt),
               });
@@ -7232,6 +7342,10 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 payload.item.id,
                 Object.fromEntries(payload.item.changes.map(({ path, kind }) => [path, kind])),
               );
+              if (!codexItemStatus(payload.item.status).completed) {
+                context.runningFileChangeItems.set(payload.item.id, payload.item);
+              }
+              yield* emitFileChangeArtifacts(context, payload.item);
               return;
             }
 
@@ -7527,20 +7641,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
 
             if (payload.item.type === "fileChange") {
               context.fileChangeKindsByItem.delete(payload.item.id);
-              const artifacts = yield* buildFileChangeArtifacts(context, payload.item);
-              if (artifacts === null) {
-                return;
-              }
-              yield* emitProviderEvent({
-                type: "node.updated",
-                driver: CODEX_PROVIDER,
-                node: artifacts.node,
-              });
-              yield* emitProviderEvent({
-                type: "turn_item.updated",
-                driver: CODEX_PROVIDER,
-                turnItem: artifacts.turnItem,
-              });
+              context.runningFileChangeItems.delete(payload.item.id);
+              yield* emitFileChangeArtifacts(context, payload.item);
               return;
             }
 
@@ -8941,6 +9043,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   executedModel,
                 ),
                 ...(executedModel === undefined ? {} : { model: executedModel }),
+                ...(input.context.effort === undefined ? {} : { effort: input.context.effort }),
               };
               if (input.context.subagent === null && !input.continueRun && !holdsForGoal) {
                 yield* reportDroppedSteers(input.context.input.runId, input.status);
@@ -9080,6 +9183,13 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 });
               }
               input.context.runningWebSearchItems.clear();
+              for (const item of input.context.runningFileChangeItems.values()) {
+                yield* emitFileChangeArtifacts(input.context, item, {
+                  status: unfinishedToolStatus,
+                  updatedAt: input.completedAt,
+                });
+              }
+              input.context.runningFileChangeItems.clear();
               yield* terminalizeRunningDynamicTools(
                 input.context,
                 input.nativeTurnId,
@@ -9497,6 +9607,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             asyncMessageIds: new Set(),
             compactionStartUsage: new Map(),
             runningWebSearchItems: new Map(),
+            runningFileChangeItems: new Map(),
           };
           const providerTurn = {
             id: context.providerTurnId,
@@ -9649,9 +9760,11 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             Effect.catchTags({
               CodexAppServerRequestError: (cause) => {
                 if (/\bsession \S+ is archived\b|\bcodex unarchive\b/i.test(cause.errorMessage)) {
-                  return client.raw
-                    .request("thread/unarchive", { threadId })
-                    .pipe(Effect.andThen(resume));
+                  return client.raw.request("thread/unarchive", { threadId }).pipe(
+                    // The retried resume can still fail, and the thread is unarchived either way.
+                    Effect.tap(() => Effect.sync(() => archivedThreads.delete(threadId))),
+                    Effect.andThen(resume),
+                  );
                 }
                 if (/\bthread \S+ is closing\b/i.test(cause.errorMessage)) {
                   const closing = threadClosings.get(threadId);
@@ -9665,14 +9778,15 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               },
             }),
             Effect.tap(() =>
-              Effect.sync(() =>
+              Effect.sync(() => {
+                archivedThreads.delete(threadId);
                 recordLoad(
                   threadId,
                   stdioMcpServers,
                   Object.hasOwn(params.config, `mcp_servers.${CODEX_T3_MCP_SERVER}`),
                   Object.hasOwn(params.config, "features.async_compaction"),
-                ),
-              ),
+                );
+              }),
             ),
             // A resume applies new settings without sending thread/settings/updated.
             Effect.tap((response) =>
@@ -9764,6 +9878,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             turnInput: ProviderAdapter.ProviderAdapterV2TurnInput,
             codexInput: ReadonlyArray<CodexSchema.V2TurnStartParams__UserInput>,
           ) {
+            // A turn writes the rollout a "no rollout found" archive did not find.
+            archivedThreads.delete(threadId);
             // A thread can reach its first turn without ensureThread or resumeThread, like a fork.
             if (!appThreadByNativeThread.has(threadId)) {
               appThreadByNativeThread.set(threadId, turnInput.threadId);
@@ -9792,8 +9908,10 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             if (
               pinned !== undefined &&
               stdioMcpServers !== undefined &&
-              (pinned.backgroundCompaction !== asyncCompaction ||
-                [...pinned.stdioServers].some((name) => !stdioMcpServers.byName.has(name)))
+              ([...pinned.stdioServers].some((name) => !stdioMcpServers.byName.has(name)) ||
+                // Unloading ends the thread's background work, so the switch waits for a later turn.
+                (pinned.backgroundCompaction !== asyncCompaction &&
+                  !(yield* threadHasBackgroundWork(turnInput.providerThread.id))))
             ) {
               // Only a fresh load drops the removed server's override or changes async compaction.
               // Like withLoadedThread, resume with the thread's saved model and cwd.
@@ -9828,7 +9946,15 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             });
             // Before the turn is pending, so a failure leaves no turn behind.
             yield* turnInput.onPromptOffer ?? Effect.void;
-            const pendingTurn = { turnInput, hasPrompt: codexInput.length > 0, startSent: false };
+            const pendingTurn = {
+              turnInput,
+              hasPrompt: codexInput.length > 0,
+              startSent: false,
+              effort:
+                turnStartParams.effort == null
+                  ? undefined
+                  : { id: "reasoningEffort", value: turnStartParams.effort },
+            };
             yield* Ref.update(pendingRootTurns, (current) => {
               const updated = new Map(current);
               updated.set(threadId, pendingTurn);
@@ -10405,28 +10531,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             }
             return false;
           }),
-          // Untraced: the run's event stream calls this once per provider event.
-          hasPendingBackgroundWorkForThread: Effect.fnUntraced(function* (providerThread) {
-            const contexts = [
-              ...(yield* Ref.get(activeTurns)).values(),
-              ...(yield* Ref.get(settledTurns)).values(),
-            ];
-            for (const context of contexts) {
-              // A parent turn that ended is in neither list while its subagent still runs.
-              if (
-                context.providerThread.id !== providerThread.id &&
-                !isSubagentOfProviderThread(context, providerThread.id)
-              )
-                continue;
-              if (yield* turnHasRetainedBackgroundWork(context.nativeTurnId)) return true;
-              if (
-                context.subagent !== null &&
-                (yield* Ref.get(activeTurns)).has(context.nativeTurnId)
-              )
-                return true;
-            }
-            return false;
-          }),
+          hasPendingBackgroundWorkForThread: (providerThread) =>
+            threadHasBackgroundWork(providerThread.id),
           ensureThread: (threadInput) =>
             rejectIfRetired.pipe(
               Effect.andThen(ensureInitialized),
@@ -10452,10 +10558,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                       runtimePolicy: threadInput.runtimePolicy,
                       reasoningEffort: codexReasoningEffort(models, threadInput.modelSelection),
                     }),
-                    // Codex tags the child's MCP calls with thread_source "subagent".
-                    ...(IdAllocator.isDelegatedTaskThread(threadInput.threadId)
-                      ? { threadSource: "subagent" }
-                      : {}),
+                    threadSource: IdAllocator.isDelegatedTaskThread(threadInput.threadId)
+                      ? "subagent"
+                      : "user",
                   })
                   .pipe(
                     Effect.tap((response) =>
@@ -10866,6 +10971,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           }),
           programReplaced: Effect.suspend(() => programReplaced),
           releaseOnNetworkChange: Effect.succeed(true),
+          isThreadArchived: (providerThread) =>
+            archivedThreads.has(providerThread.nativeThreadRef?.nativeId ?? ""),
           // Dropping this connection's subscription lets the shared app-server
           // shut the native thread (and its MCP servers) down once it is idle.
           unloadThread: Effect.fn("CodexAdapterV2.unloadThread")(
@@ -10895,7 +11002,21 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               // Archive also unloads, inline and without thread/closed; resumeNativeThread
               // unarchives it on the next turn.
               if (unloadInput.archive === true) {
-                yield* client.request("thread/archive", { threadId: nativeThreadId });
+                if (!archivedThreads.has(nativeThreadId)) {
+                  yield* client.request("thread/archive", { threadId: nativeThreadId }).pipe(
+                    Effect.tapError((cause) =>
+                      Effect.sync(() => {
+                        if (
+                          cause._tag === "CodexAppServerRequestError" &&
+                          /\bno rollout found\b/i.test(cause.errorMessage)
+                        ) {
+                          archivedThreads.add(nativeThreadId);
+                        }
+                      }),
+                    ),
+                  );
+                  archivedThreads.add(nativeThreadId);
+                }
                 loadedConfig.delete(nativeThreadId);
               } else {
                 const closing = yield* unsubscribeNativeThread(nativeThreadId);
@@ -11289,35 +11410,15 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                       threadIds.add(yield* getNativeThreadId(context.providerThread));
                   }
                   for (const threadId of threadIds) {
-                    const live = yield* listBackgroundTerminals(threadId).pipe(
-                      // An older Codex cannot list terminals, so Stop has nothing more to try.
-                      Effect.catchIf(
-                        (error) =>
-                          isCodexThreadNotFoundError(error) || isCodexMethodUnsupportedError(error),
-                        () => Effect.succeed(new Set<string>()),
-                      ),
-                      Effect.timeout("10 seconds"),
-                    );
-                    const contexts = new Map([
-                      ...(yield* Ref.get(settledTurns)),
-                      ...(yield* Ref.get(activeTurns)),
-                    ]);
-                    let sharedWithOtherTurn = false;
-                    for (const [turnId, items] of yield* Ref.get(runningCommandItemsByTurn)) {
-                      const owner = contexts.get(turnId)?.providerThread.nativeThreadRef?.nativeId;
-                      if (owner !== undefined && owner !== threadId) continue;
-                      for (const item of items.values()) {
-                        if (item.processId !== undefined) live.delete(item.processId);
-                        else if (!targetedTurnIds.has(turnId)) sharedWithOtherTurn = true;
-                      }
-                    }
-                    if (live.size === 0) continue;
-                    if (sharedWithOtherTurn) {
+                    const { processIds, unidentifiedTurnIds } =
+                      yield* listUnclaimedTerminals(threadId);
+                    if (processIds.size === 0) continue;
+                    if ([...unidentifiedTurnIds].some((id) => !targetedTurnIds.has(id))) {
                       return yield* toProtocolError(
                         "Codex did not say which background terminal belongs to the stopped command, and newer work may own it. The command may still be running.",
                       );
                     }
-                    for (const processId of live) {
+                    for (const processId of processIds) {
                       yield* terminateBackgroundTerminal(threadId, processId);
                     }
                   }
@@ -11943,9 +12044,17 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   const runningItems = yield* Ref.get(runningCommandItemsByTurn);
                   for (const context of runningSubagentTurns) {
                     const subagentThreadId = yield* getNativeThreadId(context.providerThread);
+                    let unidentified = false;
                     for (const item of runningItems.get(context.nativeTurnId)?.values() ?? []) {
-                      if (item.processId === undefined) continue;
-                      yield* terminateBackgroundTerminal(subagentThreadId, item.processId);
+                      if (item.processId === undefined) unidentified = true;
+                      else yield* terminateBackgroundTerminal(subagentThreadId, item.processId);
+                    }
+                    if (!unidentified) continue;
+                    // Unlike Stop, this may also end an earlier turn's command on the subagent's
+                    // thread: nothing there may keep writing to the restored workspace.
+                    const { processIds } = yield* listUnclaimedTerminals(subagentThreadId);
+                    for (const processId of processIds) {
+                      yield* terminateBackgroundTerminal(subagentThreadId, processId);
                     }
                   }
                   const completedAt = yield* DateTime.now;
@@ -12084,9 +12193,10 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                     Effect.catchTags({
                       CodexAppServerRequestError: (cause) =>
                         /\bsession \S+ is archived\b|\bcodex unarchive\b/i.test(cause.errorMessage)
-                          ? client.raw
-                              .request("thread/unarchive", { threadId })
-                              .pipe(Effect.andThen(fork))
+                          ? client.raw.request("thread/unarchive", { threadId }).pipe(
+                              Effect.tap(() => Effect.sync(() => archivedThreads.delete(threadId))),
+                              Effect.andThen(fork),
+                            )
                           : Effect.fail(cause),
                     }),
                   ),

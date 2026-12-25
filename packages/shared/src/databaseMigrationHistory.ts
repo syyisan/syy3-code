@@ -168,6 +168,9 @@ export const migrationManifest = [
   [192, "TurnItemFoldPlanningIndexes"],
   [193, "TimelineHistoryReadIndexes"],
   [194, "ScheduledTaskCreatedFrom"],
+  [195, "DeletedThreadCleanupClaims"],
+  [196, "WorkflowOpenedRunReceipts"],
+  [197, "PeerLinkReachabilityErrors"],
 ] as const;
 
 export type MigrationRow = { readonly id: number; readonly name: string };
@@ -181,9 +184,7 @@ export const LAST_SHARED_MIGRATION_ID = 80;
 // `pragma_table_info` before `ADD COLUMN`), or startup fails on a duplicate there.
 // An entry without a note only adds indexes.
 const upstreamOnlyMigrations = new Map<number, string>([
-  [120, "PeerLinkReachabilityErrors"],
   [121, "AgentFeedbackErrorCode"],
-  [122, "WorkflowOpenedRunReceipts"],
   // Only indexes on workflow_run_references for a key/url lookup this fork has no query for.
   [125, "WorkflowRunReferenceLookup"],
   // Only drops idx_orch_command_receipts_sequence, which no query here uses.

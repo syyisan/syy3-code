@@ -2,6 +2,7 @@ import {
   AuthProvidersManageScope,
   EnvironmentId,
   ProjectId,
+  ProviderDriverKind,
   ProviderInstanceId,
   type ServerSettings,
 } from "@t3tools/contracts";
@@ -10,6 +11,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   buildProviderEnvironmentOptions,
   buildProviderInstanceOverridePatch,
+  providerInstanceFieldsDropped,
   resolveRemoteOperateAccess,
   resolveSelectedProviderEnvironmentId,
 } from "./ProviderSettingsPanel.logic";
@@ -136,5 +138,22 @@ describe("buildProviderEnvironmentOptions", () => {
     expect(ordered.map((env) => env.environmentId)).toEqual([beta, zeta, primary, alpha]);
     // Implicit selection ignores pin order so pinning does not silently switch the active server.
     expect(resolveSelectedProviderEnvironmentId(ordered, null, null)).toBe(alpha);
+  });
+});
+
+describe("providerInstanceFieldsDropped", () => {
+  const driver = ProviderDriverKind.make("claudeAgent");
+
+  it("reports a field an older server dropped while saving", () => {
+    expect(providerInstanceFieldsDropped({ driver, inference: "local" }, { driver })).toBe(true);
+  });
+
+  it("accepts an instance saved with every field it was sent", () => {
+    expect(
+      providerInstanceFieldsDropped(
+        { driver, inference: "local", config: { binaryPath: "claude" } },
+        { driver, inference: "local", config: {} },
+      ),
+    ).toBe(false);
   });
 });

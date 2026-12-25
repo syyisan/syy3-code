@@ -55,9 +55,9 @@ describe("backgroundWorkNotification", () => {
     );
     assert.equal(
       backgroundWorkNotification([
-        { kind: "command", label: `${"a".repeat(78)}😀 and more`, outcome: "completed" },
+        { kind: "command", label: `${"a".repeat(77)}🇯🇵 and more`, outcome: "completed" },
       ]).summary,
-      `Command "${"a".repeat(78)}…" finished`,
+      `Command "${"a".repeat(77)}…" finished`,
     );
   });
 

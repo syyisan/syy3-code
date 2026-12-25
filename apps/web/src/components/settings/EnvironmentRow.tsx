@@ -24,7 +24,9 @@ import { textDirection } from "~/textDirection";
 const T3_CONNECT_NAME = "Remote Connect";
 
 export function formatDesktopSshTarget(target: DesktopSshEnvironmentTarget): string {
-  const authority = target.username ? `${target.username}@${target.hostname}` : target.hostname;
+  const host =
+    target.port && target.hostname.includes(":") ? `[${target.hostname}]` : target.hostname;
+  const authority = target.username ? `${target.username}@${host}` : host;
   return target.port ? `${authority}:${target.port}` : authority;
 }
 

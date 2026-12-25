@@ -268,6 +268,8 @@ const SERVICE_UNIT_PROGRAMS = [
   /(<string>[^<]*?[\\/]runtime[\\/]versions[\\/])([^\\/<]+)([\\/]t3<\/string>\s*<string>__service-launcher<\/string>)/,
   /(<Arguments>--headless "[^"<]*?[\\/]runtime[\\/]versions[\\/])([^\\/"<]+)([\\/]t3\.exe" "__service-launcher")/,
 ] as const;
+const SERVICE_UNIT_LAUNCHER_COPY =
+  /[\\/]runtime[\\/]launcher[\\/]t3<\/string>\s*<string>__service-launcher<\/string>/;
 
 /**
  * The unit contents with their program pointed at `version`'s runtime. A unit
@@ -285,6 +287,25 @@ function repointServiceUnit(contents: string, version: string): string {
     return contents.replace(program, () => `${prefix}${version}${suffix}`);
   }
   return contents;
+}
+
+/**
+ * A launch agent's contents with its program on the fixed launcher copy, or `undefined` for
+ * any other unit. TCC keys the agent's privacy grants to that path, so a versioned program
+ * moves there once instead of changing with every update.
+ */
+function launcherCopyServiceUnit(contents: string, version: string): string | undefined {
+  const program = SERVICE_UNIT_PROGRAMS[1];
+  const match = program.exec(contents);
+  if (match === null) return SERVICE_UNIT_LAUNCHER_COPY.test(contents) ? contents : undefined;
+  const [, prefix = "", current = "", suffix = ""] = match;
+  if (isExactServiceVersion(current) && compareExactServiceVersions(current, version) > 0) {
+    return undefined;
+  }
+  return contents.replace(
+    program,
+    () => `${prefix.replace(/versions[\\/]$/, "launcher")}${suffix}`,
+  );
 }
 
 export const SERVICE_LOG_MAX_BYTES = 10 * 1024 * 1024;
@@ -1048,6 +1069,62 @@ async function applyStagedWal(staged: string): Promise<void> {
   }
 }
 
+const allocatedBytes = ({ size, blocks }: NodeFS.Stats) => Math.min(size, blocks * 512);
+
+function isOutOfSpace(error: unknown): boolean {
+  const { code, errcode } = error as { readonly code?: unknown; readonly errcode?: unknown };
+  // SQLite reports a full disk as SQLITE_FULL; extended codes keep the primary code in the low byte.
+  return (
+    code === "ENOSPC" ||
+    code === "EDQUOT" ||
+    (typeof errcode === "number" && (errcode & 0xff) === 13)
+  );
+}
+
+// Allocated sizes are a lower bound, so this does not refuse a copy that fits on a filesystem
+// that compresses.
+async function restoreShortage(
+  mainBackup: string,
+  mainTarget: string,
+  reclaimed: number,
+): Promise<{ readonly needed: number; readonly free: number } | undefined> {
+  const files = await statDatabaseFiles(mainBackup);
+  const needed = files.reduce((total, file) => total + allocatedBytes(file), 0) - reclaimed;
+  const free = await filesystemBackupSpaceProbe.readFreeBytes(NodePath.dirname(mainTarget));
+  return free >= needed ? undefined : { needed, free };
+}
+
+/**
+ * Whether a restore that lacked room still does, without locking the database or writing. Assumes
+ * the restore can reuse the old file's space, so it never holds back a restore that would fit.
+ */
+async function restoreStillLacksRoom(
+  baseDir: string,
+  pending: PendingServiceUpdate,
+): Promise<boolean> {
+  const mainBackup = databaseBackupFile(databaseBackupDir(baseDir, pending.id), "");
+  const mainTarget = await restoreTarget(pending.dbPath);
+  const replaced = await NodeFSP.stat(mainTarget).catch(() => undefined);
+  const reclaimed = replaced === undefined ? 0 : allocatedBytes(replaced);
+  return (await restoreShortage(mainBackup, mainTarget, reclaimed)) !== undefined;
+}
+
+// Each retry would otherwise fill the disk before failing.
+async function assertRoomToRestore(
+  mainBackup: string,
+  mainTarget: string,
+  reclaimed = 0,
+): Promise<void> {
+  const shortage = await restoreShortage(mainBackup, mainTarget, reclaimed);
+  if (shortage === undefined) return;
+  const directory = NodePath.dirname(mainTarget);
+  if (await filesystemBackupSpaceProbe.canClone(mainBackup, directory).catch(() => true)) return;
+  throw Object.assign(
+    new Error(`${shortage.needed} bytes needed, ${shortage.free} bytes available`),
+    { code: "ENOSPC", restoreShortage: true },
+  );
+}
+
 // Copying over files another process holds lets it write stale pages into the restore. Under
 // SQLite's lock no such process exists, so copy in place. Otherwise rename new files into place:
 // the holder keeps the old inodes, and SQLite skips its close-time checkpoint and WAL delete
@@ -1094,6 +1171,12 @@ async function restoreDatabaseBackup(
     };
     try {
       await removeSidecars();
+      const replaced = await NodeFSP.stat(mainTarget).catch(() => undefined);
+      await assertRoomToRestore(
+        mainBackup,
+        mainTarget,
+        replaced === undefined ? 0 : allocatedBytes(replaced),
+      );
       if (lock === undefined) {
         // SQLite could not take a lock (not a database, a full disk), and nothing shows another
         // process: copy in place as before. The rename below needs room for a second copy.
@@ -1117,6 +1200,7 @@ async function restoreDatabaseBackup(
     return;
   }
 
+  await assertRoomToRestore(mainBackup, mainTarget);
   // Match the live file's mode and btrfs No_COW flag, which a copy in place keeps.
   const { mode } = await NodeFSP.stat(mainTarget);
   await NodeFSP.writeFile(staged, "", { flag: "wx", mode: mode & 0o777 });
@@ -1314,9 +1398,16 @@ async function installedRuntimeVersion(
   const unitVersion =
     unit === undefined
       ? undefined
-      : SERVICE_UNIT_PROGRAMS.map((program) => program.exec(unit)?.[2]).find(
-          (version) => version !== undefined,
-        );
+      : SERVICE_UNIT_LAUNCHER_COPY.test(unit)
+        ? (
+            await NodeFSP.readFile(
+              NodePath.join(serviceLauncherDir(baseDir), ".install-complete"),
+              "utf8",
+            ).catch(() => "")
+          ).trim()
+        : SERVICE_UNIT_PROGRAMS.map((program) => program.exec(unit)?.[2]).find(
+            (version) => version !== undefined,
+          );
   if (
     unitVersion !== undefined &&
     isExactServiceVersion(unitVersion) &&
@@ -1431,6 +1522,48 @@ export const serviceTaskName = (domain: string, userName: string) =>
 
 export const serviceLauncherLockPath = (baseDir: string) =>
   NodePath.join(baseDir, "runtime", SERVICE_LAUNCHER_LOCK_FILE);
+
+/** The launch agent's program lives here, not in a versioned directory, so its path never changes. */
+export const serviceLauncherDir = (baseDir: string) =>
+  NodePath.join(baseDir, "runtime", "launcher");
+
+/**
+ * Copies `entryPath` into `launcherDir` as the program for `version`. Each file is renamed over its
+ * predecessor, so the program never goes missing and a running launcher keeps its old inode.
+ */
+export async function publishServiceLauncher(
+  launcherDir: string,
+  entryPath: string,
+  version: string,
+): Promise<void> {
+  await NodeFSP.mkdir(launcherDir, { recursive: true });
+  const staging = await NodeFSP.mkdtemp(NodePath.join(launcherDir, ".staging-"));
+  try {
+    const entry = NodePath.join(staging, NodePath.basename(entryPath));
+    const sentinel = NodePath.join(staging, ".install-complete");
+    // cp -c clones on APFS and copies where it cannot; fs.copyFile never clones on macOS.
+    if (!(await runCp(["-c", "-p", entryPath, entry]))) {
+      await NodeFSP.rm(entry, { force: true });
+      await NodeFSP.copyFile(entryPath, entry);
+      await NodeFSP.chmod(entry, (await NodeFSP.stat(entryPath)).mode);
+    }
+    await NodeFSP.writeFile(sentinel, `${version}\n`);
+    await NodeFSP.rename(entry, NodePath.join(launcherDir, NodePath.basename(entryPath)));
+    await NodeFSP.rename(sentinel, NodePath.join(launcherDir, ".install-complete"));
+  } finally {
+    await NodeFSP.rm(staging, { recursive: true, force: true });
+  }
+}
+
+/** Moves the launcher copy to `version` unless it is already there or newer, as for repointing. */
+async function refreshServiceLauncher(baseDir: string, version: string): Promise<void> {
+  const launcherDir = serviceLauncherDir(baseDir);
+  const current = (
+    await NodeFSP.readFile(NodePath.join(launcherDir, ".install-complete"), "utf8").catch(() => "")
+  ).trim();
+  if (isExactServiceVersion(current) && compareExactServiceVersions(current, version) >= 0) return;
+  await publishServiceLauncher(launcherDir, runtimePaths(baseDir, version).entryPath, version);
+}
 
 // An exclusive SQLite transaction, like the server's owner lock: the OS drops it when the holder dies.
 async function tryAcquireSqliteLock(
@@ -1569,6 +1702,8 @@ export class Launcher {
   readonly #environment: Readonly<NodeJS.ProcessEnv>;
   readonly #stateDirOwnerPollMs: number;
   #stateDirFreeProbes = 0;
+  /** What the last logged wait for disk space was for, until a server starts. */
+  #loggedSpaceWait: "start" | "restore" | undefined;
   readonly #output: number | undefined;
   readonly #writeLog: ((line: string) => void) | undefined;
   readonly #lockPath: string | undefined;
@@ -1752,23 +1887,38 @@ export class Launcher {
   async #deferForDiskSpace(retry: () => Promise<void>): Promise<boolean> {
     const reason = await this.#serviceStartDiskSpaceBlocker();
     if (reason === undefined) return false;
-    // A stop during the probe must not arm a retry that outlives it.
-    if (this.#stopRequested) return true;
+    this.#waitForDiskSpace("start", reason, retry);
+    return true;
+  }
+
+  #waitForDiskSpace(
+    waitingTo: "start" | "restore",
+    reason: string,
+    retry: () => Promise<void>,
+    stillLacksRoom: () => Promise<boolean> = async () => false,
+  ): void {
+    // A stop during the probe or the restore must not arm a retry that outlives it.
+    if (this.#stopRequested) return;
     this.#clearTimer();
     this.#releaseServing();
-    this.#log(`[service-launcher] ${reason} Waiting for free space before retrying.\n`);
+    if (this.#loggedSpaceWait !== waitingTo) {
+      this.#loggedSpaceWait = waitingTo;
+      this.#log(`[service-launcher] ${reason} Waiting for free space before retrying.\n`);
+    }
     this.#timer = setInterval(
       () =>
         this.#enqueue(async () => {
           if (this.#child !== null || this.#stopping) return;
           if ((await this.#serviceStartDiskSpaceBlocker()) !== undefined) return;
+          // A check that fails cannot tell, so the retry decides.
+          if (await stillLacksRoom().catch(() => false)) return;
+          if (this.#stopRequested) return;
           this.#clearTimer();
           await this.#claimServing();
           await retry();
         }),
       DISK_SPACE_RETRY_MS,
     );
-    return true;
   }
 
   async #selectState(next: ServiceState, requestedAt?: number): Promise<void> {
@@ -1944,6 +2094,7 @@ export class Launcher {
       process: child,
     };
     this.#child = managed;
+    this.#loggedSpaceWait = undefined;
     child.on("message", (value) => {
       const message = decodeServiceLauncherChildMessage(value);
       if (message === undefined) return;
@@ -2146,7 +2297,9 @@ export class Launcher {
         ) {
           return;
         }
-        const repointed = repointServiceUnit(contents, version);
+        const launchAgent = launcherCopyServiceUnit(contents, version);
+        if (launchAgent !== undefined) await refreshServiceLauncher(this.#baseDir, version);
+        const repointed = launchAgent ?? repointServiceUnit(contents, version);
         if (repointed !== contents) {
           await replaceFileDurably(
             unit.path,
@@ -2299,11 +2452,23 @@ export class Launcher {
     await stagedRestorePath(pending)
       .then(removeStagedRestore)
       .catch(() => undefined);
-    if (await this.#deferForDiskSpace(() => this.#returnToPrevious(pending, status, reason)))
+    const retry = () => this.#returnToPrevious(pending, status, reason);
+    if (await this.#deferForDiskSpace(retry)) return;
+    try {
+      await restoreDatabaseBackup(this.#baseDir, pending);
+    } catch (error) {
+      if (!isOutOfSpace(error)) explainBlockedRestore(error, pending.dbPath);
+      this.#waitForDiskSpace(
+        "restore",
+        `No room to restore the database after a failed update: ${error instanceof Error ? error.message : String(error)}.`,
+        retry,
+        // Any other full disk (a quota, a clone without metadata room) shows only in a new attempt.
+        (error as { readonly restoreShortage?: boolean }).restoreShortage === true
+          ? () => restoreStillLacksRoom(this.#baseDir, pending)
+          : undefined,
+      );
       return;
-    await restoreDatabaseBackup(this.#baseDir, pending).catch((cause: unknown) =>
-      explainBlockedRestore(cause, pending.dbPath),
-    );
+    }
     const outcome = terminalUpdate({ pending, status, reason });
     const next: ServiceState = {
       ...this.#state,

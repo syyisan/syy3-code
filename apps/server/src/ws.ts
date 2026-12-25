@@ -78,6 +78,7 @@ import {
   ORCHESTRATION_PROTOCOL_VERSION,
   PROVIDER_SEND_TURN_MAX_DIRECT_FILE_BYTES,
   OrchestrationV2DispatchCommandError,
+  OrchestrationV2UpdateThreadGroupError,
   OrchestrationV2GetShellSnapshotError,
   OrchestrationV2GetThreadProjectionError,
   OrchestrationV2GetThreadTranscriptError,
@@ -857,6 +858,7 @@ function projectFileFailureContext(
   error:
     | WorkspaceFileSystem.WorkspaceFileSystemError
     | WorkspaceFileSystem.WorkspaceFileChangedError
+    | WorkspaceFileSystem.WorkspaceReservedNameError
     | WorkspacePaths.WorkspacePathOutsideRootError
     | KnownWorkspaces.UnknownWorkspaceError,
 ): {
@@ -866,6 +868,7 @@ function projectFileFailureContext(
   readonly operation?: ProjectFileOperation;
   readonly operationPath?: string;
   readonly noSpace?: boolean;
+  readonly reservedName?: string;
   readonly message?: string;
 } {
   switch (error._tag) {
@@ -894,6 +897,15 @@ function projectFileFailureContext(
       return { failure: "binary_file", resolvedPath: error.resolvedPath };
     case "WorkspaceFileChangedError":
       return { failure: "changed_on_disk", resolvedPath: error.resolvedPath };
+    case "WorkspaceReservedNameError":
+      return {
+        failure: "operation_failed",
+        resolvedPath: error.resolvedPath,
+        operation: "write-file",
+        operationPath: error.resolvedPath,
+        reservedName: error.reservedName,
+        message: error.message,
+      };
     default:
       return unexpectedCompatibilityError(error);
   }
@@ -2289,6 +2301,7 @@ export const layerWsRpc = (
 
       const handlers = ServerWsRpcGroup.of({
         [WS_METHODS.issuesList]: (input) => issues.list(input),
+        [WS_METHODS.issuesSummaries]: (input) => issues.summaries(input),
         [WS_METHODS.issuesDetail]: (input) => issues.detail(input),
         [WS_METHODS.issuesComments]: (input) => issues.comments(input),
         [WS_METHODS.issuesTemplates]: (input) => issues.templates(input),
@@ -2362,6 +2375,16 @@ export const layerWsRpc = (
             ),
           ),
         [ORCHESTRATION_V2_WS_METHODS.stopWorkflow]: (input) => threadManagement.stopWorkflow(input),
+        [ORCHESTRATION_V2_WS_METHODS.updateThreadGroup]: (input) =>
+          startup
+            .enqueueCommand(threadManagement.updateThreadGroup(input))
+            .pipe(
+              Effect.mapError((cause) =>
+                cause._tag === "OrchestrationV2UpdateThreadGroupError"
+                  ? cause
+                  : new OrchestrationV2UpdateThreadGroupError({ groupId: input.groupId, cause }),
+              ),
+            ),
         [ORCHESTRATION_V2_WS_METHODS.forceStopThread]: (input) =>
           threadManagement.forceStopThread(input),
         [ORCHESTRATION_V2_WS_METHODS.getWorkflowScript]: (input) =>
@@ -2672,6 +2695,13 @@ export const layerWsRpc = (
                         cause,
                       }),
                     ThreadLaunchNotRepositoryError: (cause) =>
+                      new OrchestrationV2ThreadLaunchError({
+                        commandId: input.commandId,
+                        projectId: input.projectId,
+                        message: cause.message,
+                        cause,
+                      }),
+                    ThreadLaunchRepositoryUnusableError: (cause) =>
                       new OrchestrationV2ThreadLaunchError({
                         commandId: input.commandId,
                         projectId: input.projectId,
@@ -3176,7 +3206,6 @@ export const layerWsRpc = (
         [WS_METHODS.threadHandoffOptions]: ({ threadId }) =>
           Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": threadId }).pipe(
             Effect.andThen(threadHandoff.options(threadId)),
-            Effect.map((options) => ({ options })),
           ),
         [WS_METHODS.threadHandoffStart]: (input) =>
           Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
@@ -4139,12 +4168,10 @@ export const layerWsRpc = (
                 initialConfig,
                 liveUpdates,
                 {
-                  resolveAvailableEditors: () =>
-                    Fiber.join(editorResult).pipe(Effect.map((value) => value.availableEditors)),
+                  // The snapshot may hold stale editors from an expired cache; deliver its refresh.
+                  resolveAvailableEditors: () => externalLauncher.resolveSettledAvailableEditors(),
                   resolveFileManagerRevealKind: () =>
-                    Fiber.join(editorResult).pipe(
-                      Effect.map((value) => value.shellRevealInFileManagerKind),
-                    ),
+                    externalLauncher.resolveSettledFileManagerRevealKind(),
                 },
                 {
                   resolve: () => Fiber.join(remoteTargets),

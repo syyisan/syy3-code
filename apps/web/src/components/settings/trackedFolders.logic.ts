@@ -1,6 +1,6 @@
+import { graphemePrefix } from "@t3tools/shared/graphemes";
 import type { ProjectTrackedFolder } from "@t3tools/contracts";
 import { hasTrailingPathSeparator } from "@t3tools/client-runtime/state/projects";
-import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
 import {
   fileBasename,
   isAbsolutePath,
@@ -36,7 +36,7 @@ export function resolveTrackedFolderInput(input: {
   const path = normalizeProjectPathForDispatch(rawPath);
   // `ProjectTrackedFolder.name` takes at most 128 characters.
   const basename = fileBasename(path).trimStart();
-  const name = basename.slice(0, splitsSurrogatePair(basename, 128) ? 127 : 128).trimEnd();
+  const name = graphemePrefix(basename, 128).trimEnd();
   if (path.length === 0 || name.length === 0) return null;
   return { path, name };
 }

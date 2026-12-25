@@ -459,6 +459,99 @@ describe("IssueService", () => {
     }),
   );
 
+  it.effect("reads linked issues together only from a tracker that can", () =>
+    Effect.gen(function* () {
+      const calls: ReadonlyArray<string>[] = [];
+      const input = {
+        projectId: "web" as ProjectId,
+        tracker: GITHUB,
+        scope: "acme/web",
+        keys: ["42", "43"],
+      };
+      const make = (tracker: Partial<IssueTrackerApi>) =>
+        makeService({
+          projects: [project({ id: "web", repository: "acme/web" })],
+          trackers: [fakeTracker(tracker)],
+        });
+      const service = yield* make({
+        getIssueSummaries: ({ keys }) =>
+          Effect.sync(() => {
+            calls.push(keys);
+            return [issue("42")];
+          }),
+      });
+      const found = yield* service.summaries(input);
+      expect(found.map(({ key, scope, tracker }) => [key, scope, tracker])).toEqual([
+        ["42", "acme/web", GITHUB],
+      ]);
+      expect(calls).toEqual([["42", "43"]]);
+      const refused = yield* Effect.exit((yield* make({})).summaries(input));
+      expect(refused._tag).toBe("Failure");
+    }),
+  );
+
+  it.effect("shares one tracker read of an issue until a write or an explicit refresh", () =>
+    Effect.gen(function* () {
+      let reads = 0;
+      const service = yield* makeService({
+        projects: [
+          project({ id: "web", repository: "acme/web" }),
+          project({ id: "worktree", repository: "acme/web" }),
+        ],
+        trackers: [
+          fakeTracker({
+            getIssue: (input) => Effect.sync(() => (reads++, issue(input.key))),
+          }),
+        ],
+      });
+      const ref = { projectId: "web" as ProjectId, tracker: GITHUB, scope: "acme/web", key: "42" };
+      // Every client and project polling one issue costs the tracker one read.
+      yield* Effect.all(
+        [
+          service.detail(ref),
+          service.detail(ref),
+          service.detail({ ...ref, projectId: "worktree" as ProjectId }),
+        ],
+        { concurrency: "unbounded" },
+      );
+      expect((yield* service.detail(ref)).projectId).toBe("web");
+      expect(reads).toBe(1);
+      yield* service.detail({ ...ref, key: "43" });
+      expect(reads).toBe(2);
+
+      yield* service.comment({ ...ref, body: "Repro attached." });
+      yield* service.detail(ref);
+      expect(reads).toBe(3);
+
+      // An explicit refresh sees what changed on the tracker itself.
+      yield* service.detail({ ...ref, refresh: true });
+      yield* service.detail(ref);
+      expect(reads).toBe(4);
+    }),
+  );
+
+  it.effect("answers a brief read from a whole issue, never the other way round", () =>
+    Effect.gen(function* () {
+      const reads: unknown[] = [];
+      const service = yield* makeService({
+        projects: [project({ id: "web", repository: "acme/web" })],
+        trackers: [
+          fakeTracker({
+            getIssue: (input) => Effect.sync(() => (reads.push(input.brief), issue(input.key))),
+          }),
+        ],
+      });
+      const ref = { projectId: "web" as ProjectId, tracker: GITHUB, scope: "acme/web", key: "42" };
+      yield* service.detail({ ...ref, brief: true });
+      yield* service.detail(ref);
+      expect(reads).toEqual([true, false]);
+      yield* service.detail({ ...ref, brief: true, refresh: true });
+      yield* service.detail(ref);
+      yield* service.detail({ ...ref, brief: true });
+      expect(reads).toEqual([true, false, true, false]);
+    }),
+  );
+
   it.effect("refuses what the tracker did not declare before calling it", () =>
     Effect.gen(function* () {
       let calls = 0;

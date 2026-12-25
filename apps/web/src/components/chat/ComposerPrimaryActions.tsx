@@ -308,14 +308,13 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
     : undefined;
   const environmentIdentificationMode = useEnvironmentIdentificationMode();
   const isMac = isMacPlatform(navigator.platform);
-  const shortcutModifiers = useShortcutModifierState();
-  const keyboard = shortcutModifiers.metaKey || shortcutModifiers.ctrlKey;
+  const key = isMac ? "metaKey" : "ctrlKey";
+  const keyboard = useShortcutModifierState()[key];
   const [pointer, setPointer] = useState<boolean | null>(null);
 
   // Paste clears shortcut hints for dictation. Over Send, preview what a click would do.
   const syncPointer: PointerEventHandler<HTMLButtonElement> = (event) => {
-    const alternate = event.metaKey || event.ctrlKey;
-    const override = alternate === keyboard ? null : alternate;
+    const override = event[key] === keyboard ? null : event[key];
     if (override !== pointer) setPointer(override);
   };
 
@@ -327,7 +326,7 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
     const capture = { capture: true, signal: controller.signal };
     const clear = () => setPointer(null);
     const onKey = (event: KeyboardEvent) => {
-      setPointer((current) => ((event.metaKey || event.ctrlKey) === current ? current : null));
+      setPointer((current) => (event[key] === current ? current : null));
     };
     view.addEventListener("keydown", onKey, capture);
     view.addEventListener("keyup", onKey, capture);

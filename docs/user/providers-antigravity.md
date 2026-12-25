@@ -130,6 +130,9 @@ wins in this order: `.gemini/skills`, `.agents/skills`, `.agent/skills`. See
 ## MCP servers
 
 Servers in `~/.gemini/config/mcp_config.json` are available in Antigravity threads.
+If syy3code's own [MCP settings](./tools.md) define a server of the same name, that one is used
+instead, so turning it off for a project or a thread also works. Changes to the file reach a
+thread the next time its agent starts.
 A new session gives its servers up to 10 seconds to finish starting before the first
 turn, so a broken server delays it. While that file lists servers, Antigravity does not write
 titles or commit messages, so syy3code uses another provider for them when one is

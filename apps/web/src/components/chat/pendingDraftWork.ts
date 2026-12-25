@@ -76,3 +76,12 @@ export function notifyIfDraftWorkPending(draftKey: string, resolve: MessageResol
   );
   return true;
 }
+
+/** Says why nothing was sent: the text still being dictated would lose the draft it lands in. */
+export function notifyVoiceInputHoldsSend(resolve: MessageResolver): void {
+  toastManager.add({
+    id: "voice-input-holds-send",
+    type: "info",
+    title: resolve(msg("Finish voice input")),
+  });
+}

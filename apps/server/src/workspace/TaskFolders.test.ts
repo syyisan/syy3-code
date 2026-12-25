@@ -32,6 +32,7 @@ import * as Queue from "effect/Queue";
 import * as Schedule from "effect/Schedule";
 import type * as Scope from "effect/Scope";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as Stream from "effect/Stream";
 
 import * as ServerConfig from "../config.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
@@ -1388,6 +1389,35 @@ it.live("refuses a forced retry after another thread takes the worktree", () =>
   ),
 );
 
+it.live("finishes removing a worktree after the client that asked disconnects", () =>
+  withState((state) =>
+    Effect.gen(function* () {
+      const { fileSystem, path, tmp, run, repository } = yield* fixture;
+      const cwd = yield* repository("shop");
+      state.workspaceRoot = cwd;
+      const parent = path.join(tmp, "worktrees");
+      const worktreePath = path.join(parent, "feature");
+      yield* run(cwd, "worktree", "add", "-q", "-b", "feature", worktreePath);
+      const taskFolders = yield* TaskFolders.TaskFolders;
+      const watching = yield* Deferred.make<void>();
+      const moving = yield* fileSystem
+        .watch(parent, { onReady: () => Deferred.doneUnsafe(watching, Effect.void) })
+        .pipe(Stream.runHead, Effect.forkScoped);
+      yield* Deferred.await(watching);
+      const request = yield* taskFolders
+        .removeWorktree({ cwd, path: worktreePath, force: true, projectCommands: "permitted" })
+        .pipe(Effect.forkScoped);
+      yield* Fiber.join(moving);
+      yield* Fiber.interrupt(request);
+
+      // The removal holds the lease until it is done.
+      yield* withWorkspaceLease(worktreePath, Effect.void);
+      assert.deepEqual(yield* fileSystem.readDirectory(parent), []);
+      assert.isFalse(yield* fileSystem.exists(path.join(cwd, ".git", "worktrees", "feature")));
+    }).pipe(Effect.scoped),
+  ),
+);
+
 it.live("keeps a nested checkout until the thread using its task folder is deleted", () =>
   withState((state) =>
     Effect.gen(function* () {
@@ -2262,6 +2292,69 @@ it.live("selects every tracked repository up to eight and none beyond", () =>
   ),
 );
 
+it.live(
+  "links the other entries of every folder on the way to a repository added deep inside a link",
+  () =>
+    withState((state) =>
+      Effect.gen(function* () {
+        const { fileSystem, path, tmp, repository, isLink } = yield* fixture;
+        const taskFolders = yield* TaskFolders.TaskFolders;
+        const shop = path.join(tmp, "shop");
+        const api = yield* repository("shop/api");
+        yield* fileSystem.makeDirectory(path.join(shop, "tools", "libs"), { recursive: true });
+        yield* fileSystem.writeFileString(path.join(shop, "tools", "libs", "notes.md"), "notes\n");
+        state.workspaceRoot = shop;
+        // Too deep for the scan to find, so someone added it as a folder.
+        state.trackedFolders = tracked(path.join(shop, "tools", "libs", "deep"));
+        const { taskFolder } = yield* create("feature", [{ path: api }]);
+        const root = taskFolder.root;
+        assert.isTrue(yield* isLink(path.join(root, "tools")));
+        state.thread = { worktreePath: root, branch: "feature" };
+        // Cloned two folders down after the task folder exists.
+        const deep = yield* repository("shop/tools/libs/deep");
+
+        yield* taskFolders.addRepository({ threadId, repositoryPath: deep });
+        assert.isTrue(yield* isLink(path.join(root, "tools", "libs", "notes.md")));
+        assert.equal(
+          yield* fileSystem.readLink(path.join(root, "tools", "libs", "notes.md")),
+          path.join(shop, "tools", "libs", "notes.md"),
+        );
+      }),
+    ),
+);
+
+it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+  "puts a link back when the folders on the way to a deep repository cannot all be opened",
+  () =>
+    withState((state) =>
+      Effect.gen(function* () {
+        const { fileSystem, path, tmp, repository } = yield* fixture;
+        const shop = path.join(tmp, "shop");
+        const api = yield* repository("shop/api");
+        const libs = path.join(shop, "tools", "libs");
+        yield* fileSystem.makeDirectory(libs, { recursive: true });
+        yield* fileSystem.writeFileString(path.join(shop, "tools", "run.sh"), "#!/bin/sh\n");
+        state.workspaceRoot = shop;
+        state.trackedFolders = tracked(path.join(libs, "deep"));
+        const { taskFolder } = yield* create("feature", [{ path: api }]);
+        const tools = path.join(taskFolder.root, "tools");
+        state.thread = { worktreePath: taskFolder.root, branch: "feature" };
+        const deep = yield* repository("shop/tools/libs/deep");
+        const { addRepository } = yield* TaskFolders.TaskFolders;
+        const add = addRepository({ threadId, repositoryPath: deep });
+
+        // Entered but not listed, so opening stops halfway.
+        yield* fileSystem.chmod(libs, 0o311);
+        yield* add.pipe(Effect.flip, Effect.ensuring(Effect.ignore(fileSystem.chmod(libs, 0o755))));
+
+        assert.equal(yield* fileSystem.readLink(tools), path.join(shop, "tools"));
+        assert.isTrue(yield* fileSystem.exists(path.join(shop, "tools", "run.sh")));
+        yield* add;
+        assert.isTrue(yield* fileSystem.exists(path.join(tools, "libs", "deep", ".git")));
+      }),
+    ),
+);
+
 it.live("adds a repository to an existing task folder on the thread's branch", () =>
   withState((state) =>
     Effect.gen(function* () {
@@ -2658,6 +2751,35 @@ it.live("restores a recorded repository the project stopped tracking as its work
       assert.isTrue(yield* isLink(path.join(root, "t3.json")));
     }),
   ),
+);
+
+it.live(
+  "names a nested checkout whose parent folder cannot be made, and leaves its record alone",
+  () =>
+    withState((state) =>
+      Effect.gen(function* () {
+        const { fileSystem, path, tmp, run, repository } = yield* fixture;
+        const shop = path.join(tmp, "shop");
+        const api = yield* repository("shop/packages/api");
+        state.workspaceRoot = shop;
+        const { taskFolder } = yield* create("feature");
+        const packages = path.join(taskFolder.root, "packages");
+
+        yield* fileSystem.remove(packages, { recursive: true });
+        yield* fileSystem.writeFileString(packages, "not a folder\n");
+        const failed = yield* (yield* TaskFolders.TaskFolders)
+          .restore({
+            taskFolder,
+            branch: "feature",
+            projectCommands: "permitted",
+            recreate: () => Effect.die("nothing is checked out without a folder for it"),
+          })
+          .pipe(Effect.flip);
+
+        assert.include(TaskFolders.taskFolderRefusal(failed), path.join(packages, "api"));
+        assert.include(yield* run(api, "worktree", "list", "--porcelain"), "refs/heads/feature");
+      }),
+    ),
 );
 
 it.live("resumes once an excluded dependency's worktree is replaced by a clone", () =>

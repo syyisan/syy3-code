@@ -484,7 +484,7 @@ describe("ProviderAuthService", () => {
   it.effect("keeps sign-in state private and accepts the owner's redirect URL", () =>
     Effect.gen(function* () {
       const { service } = yield* makeHarness();
-      const waiting = yield* service.start({ instanceId }, owner);
+      yield* service.start({ instanceId }, owner);
       const ownerStates = yield* service
         .subscribe({ instanceId }, owner)
         .pipe(Stream.take(1), Stream.runCollect);
@@ -492,7 +492,7 @@ describe("ProviderAuthService", () => {
         .subscribe({ instanceId }, otherOwner)
         .pipe(Stream.take(1), Stream.runCollect);
 
-      assert.deepStrictEqual(ownerStates, [waiting]);
+      assert.deepStrictEqual(ownerStates, [waitingAuthState]);
       assert.strictEqual(otherStates[0]?.authorizationUrl, null);
       assert.strictEqual(otherStates[0]?.flowId, null);
 
@@ -503,6 +503,16 @@ describe("ProviderAuthService", () => {
       const complete = yield* service.complete({ instanceId, flowId, callbackUrl }, owner);
       assert.strictEqual(complete.phase, "succeeded");
       assert.strictEqual(complete.authorizationUrl, null);
+    }),
+  );
+
+  it.effect("says whether a start began the sign-in or joined a running one", () =>
+    Effect.gen(function* () {
+      const { service } = yield* makeHarness();
+      const first = yield* service.start({ instanceId }, owner);
+      const joined = yield* service.start({ instanceId }, owner);
+      assert.strictEqual(joined.flowId, first.flowId);
+      assert.deepEqual([first.newlyStarted, joined.newlyStarted], [true, undefined]);
     }),
   );
 

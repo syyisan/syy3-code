@@ -668,6 +668,26 @@ describe("AcpRegistryAdapterV2", () => {
       acpRegistryPromptFailure("mistral-vibe", new Error("private defect")).message,
       "Provider turn failed.",
     );
+    const quota = (resetsAt: string) =>
+      acpRegistryPromptFailure(
+        "other-agent",
+        new EffectAcpErrors.AcpRequestError({
+          code: -32003,
+          errorMessage: "Weekly limit reached",
+          data: { resetsAt },
+        }),
+      );
+    assert.deepEqual(quota("2026-10-09T09:00:00Z"), {
+      class: "usage_limit",
+      code: "-32003",
+      message: "Weekly limit reached",
+      retryable: null,
+      resetAt: "2026-10-09T09:00:00.000Z",
+    });
+    for (const unusable of ["2026-10-09T09:00:00", "2026-02-30T09:00:00Z"]) {
+      assert.equal(quota(unusable).class, "usage_limit");
+      assert.isUndefined(quota(unusable).resetAt);
+    }
     const rejected = acpRegistryPromptFailure(
       "any-agent",
       new EffectAcpErrors.AcpRequestError({
@@ -910,6 +930,90 @@ describe("AcpRegistryAdapterV2", () => {
         storedModePick: "auto",
       }).pipe(Effect.provide(layerTest)),
     );
+
+    // Cline 3.0.76: the model catalog follows the provider option, so a ClinePass
+    // model is offered only after provider=cline-pass is applied.
+    it.effect("applies the selected provider before checking the model it offers", () => {
+      const providerOption = (currentValue: string) => ({
+        id: "provider",
+        name: "Provider",
+        category: "_provider",
+        type: "select",
+        currentValue,
+        options: ["cline", "cline-pass"].map((value) => ({ value, name: value })),
+      });
+      const clineModelOption = (currentValue: string, values: ReadonlyArray<string>) => ({
+        id: "model",
+        name: "Model",
+        category: "model",
+        type: "select",
+        currentValue,
+        options: values.map((value) => ({ value, name: value })),
+      });
+      const passModel = "cline-pass/deepseek-v4.1-flash-1017";
+      const freeModel = "cline-free/nemotron-3.5-super-vl";
+      const passCatalog = [passModel, freeModel];
+      return openWithStoredPicks({
+        setup: {
+          configOptions: [providerOption("cline"), clineModelOption(freeModel, [freeModel])],
+        },
+        storedModel: passModel,
+        storedOptions: [{ id: "provider", value: "cline-pass" }],
+        pickFrames: [
+          outbound("session/set_config_option", {
+            sessionId: "agent-session",
+            configId: "provider",
+            value: "cline-pass",
+          }),
+          answer("session/set_config_option", {
+            configOptions: [providerOption("cline-pass"), clineModelOption(freeModel, passCatalog)],
+          }),
+          outbound("session/set_config_option", {
+            sessionId: "agent-session",
+            configId: "model",
+            value: passModel,
+          }),
+          answer("session/set_config_option", {
+            configOptions: [providerOption("cline-pass"), clineModelOption(passModel, passCatalog)],
+          }),
+        ],
+      }).pipe(Effect.provide(layerTest));
+    });
+
+    it.effect("rejects a model the selected provider still does not offer", () => {
+      const providerOption = (currentValue: string) => ({
+        id: "provider",
+        name: "Provider",
+        category: "_provider",
+        type: "select",
+        currentValue,
+        options: ["cline", "cline-pass"].map((value) => ({ value, name: value })),
+      });
+      const freeModelOption = {
+        id: "model",
+        name: "Model",
+        category: "model",
+        type: "select",
+        currentValue: "free",
+        options: [{ value: "free", name: "free" }],
+      };
+      return openWithStoredPicks({
+        setup: { configOptions: [providerOption("cline"), freeModelOption] },
+        storedModel: "bogus",
+        storedOptions: [{ id: "provider", value: "cline-pass" }],
+        rejectedModel: "bogus",
+        pickFrames: [
+          outbound("session/set_config_option", {
+            sessionId: "agent-session",
+            configId: "provider",
+            value: "cline-pass",
+          }),
+          answer("session/set_config_option", {
+            configOptions: [providerOption("cline-pass"), freeModelOption],
+          }),
+        ],
+      }).pipe(Effect.provide(layerTest));
+    });
 
     const modelOption = (id: string, currentValue: string, grouped = false) => ({
       id,

@@ -13,6 +13,7 @@ import { blankCodexQuestionFences } from "@t3tools/shared/codexQuestionBlocks";
 import type { ReferenceAutolink } from "@t3tools/client-runtime/source-control-clients";
 import { expandGithubEmojiAliases } from "@t3tools/client-runtime/pull-request-markdown";
 import { resolveChangeRequestMediaUrl } from "@t3tools/client-runtime/pull-request-references";
+import { expandIndentedCodeTabs } from "@t3tools/shared/markdownListIndentation";
 import {
   GITHUB_ALERT_MARKER,
   GITHUB_ALERT_MARKER_PREFIX,
@@ -723,6 +724,8 @@ function sanitizeMath(node: Element): Element | null {
 interface Walk {
   /** Words' hast for more Markdown, rendered with the same options; `indent` as leadingWhitespace's. */
   readonly render: (markdown: string, indent: number) => Root;
+  /** Reference definitions for re-rendering `markdown`; its own come first, as the first one wins. */
+  readonly definitions: (markdown: string) => string;
   readonly source: string;
   readonly options: WordsHastOptions;
   readonly mathEnabled: boolean;
@@ -840,24 +843,26 @@ function recoverIndentedCode(
   const start = code?.position?.start.offset;
   const itemStart = item.position?.start.offset;
   if (!isElement(code, "pre") || start === undefined || itemStart === undefined) return false;
-  const value = textOf(code);
+  let value = textOf(code);
   if (!/^[\t ]/.test(value)) return false;
-  if (walk.source.slice(itemStart, start).includes("\n") || /[`~]/.test(walk.source[start]!)) {
+  if (/[\r\n]/.test(walk.source.slice(itemStart, start)) || /[`~]/.test(walk.source[start]!)) {
     return false;
   }
+  value = expandIndentedCodeTabs(value, walk.source, itemStart);
   // The trimmed first line sets where the item's content starts.
   const indent = [.../^[\t ]*/.exec(value)![0]].reduce(
     (column, character) => (character === "\t" ? (Math.floor(column / 4) + 1) * 4 : column + 1),
     0,
   );
   // The prefix keeps block syntax at the start, such as `#`, from opening a block.
-  const source = `${INLINE_PREFIX}${value.trim()}`;
+  const source = `${walk.definitions(value)}${INLINE_PREFIX}${value.trim()}`;
   const recovered = walk.render(source, indent);
-  const paragraph = recovered.children.find((child) => child.type === "element");
-  const first = isElement(paragraph, "p") ? paragraph.children[0] : undefined;
+  const block = recovered.children.find((child) => child.type === "element");
+  if (!block || !/^(?:p|h[1-6])$/.test(block.tagName)) return false;
+  const first = block.children[0];
   if (first?.type !== "text" || !first.value.startsWith(INLINE_PREFIX)) return false;
   first.value = first.value.slice(INLINE_PREFIX.length);
-  if (first.value === "") paragraph!.children.shift();
+  if (first.value === "") block.children.shift();
   transform(recovered, { ...walk, source }, inLink, inCode);
   transform(item, walk, inLink, inCode);
   let blocks = recovered.children.filter(
@@ -873,10 +878,12 @@ function recoverIndentedCode(
       ...(index > 0 ? [{ type: "text", value: "\n" } as Text] : []),
       ...(isElement(block, "p") ? block.children : [block]),
     ]);
-    const isBlank = (node: ElementContent | undefined) =>
-      node?.type === "text" && node.value.trim() === "";
-    if (at === 1 && isBlank(item.children[0])) [at, remove] = [0, 2];
-    if (at + remove === item.children.length - 1 && isBlank(item.children.at(-1))) remove++;
+    if (block.tagName === "p") {
+      const isBlank = (node: ElementContent | undefined) =>
+        node?.type === "text" && node.value.trim() === "";
+      if (at === 1 && isBlank(item.children[0])) [at, remove] = [0, 2];
+      if (at + remove === item.children.length - 1 && isBlank(item.children.at(-1))) remove++;
+    }
   }
   item.children.splice(at, remove, ...blocks);
   return true;
@@ -891,7 +898,7 @@ function isLooseList(list: Root | Element, source: string): boolean {
     (item, index) =>
       item.children.some((child) => isElement(child, "p")) ||
       (index > 0 &&
-        /\n[ \t>]*\n/.test(
+        /(?:\r\n|\r(?!\n)|\n)[ \t>]*[\r\n]/.test(
           source.slice(
             items[index - 1]!.position?.end.offset ?? 0,
             item.position?.start.offset ?? 0,
@@ -1197,9 +1204,46 @@ function imageOwnsLine(items: ElementContent[], at: number): boolean {
 const isBlockElement = (node: ElementContent | undefined) =>
   node?.type === "element" && CLOSES_PARAGRAPH.has(node.tagName);
 
+/** Where the images that end a paragraph after its text start: a caption, then its screenshots. */
+function trailingImagesStart(items: ElementContent[]): number | undefined {
+  let start: number | undefined;
+  for (let at = items.length - 1; at >= 0; at--) {
+    const item = items[at]!;
+    if (isMarkdownImage(item)) start = at;
+    else if (!isElement(item, "br") && !(item.type === "text" && !item.value.trim())) return start;
+  }
+  return undefined;
+}
+
 function breakLines(paragraph: Element, breaks: boolean) {
   const items = paragraph.children;
   let expanded: ReturnType<typeof expandChildren> | undefined;
+  // Inline elements recurse here under `breaks`; only a paragraph's own end is a caption's end.
+  const trailing =
+    paragraph.tagName === "p" || paragraph.tagName === "li"
+      ? trailingImagesStart(items)
+      : undefined;
+  const trailingImage = trailing === undefined ? undefined : items[trailing];
+  const beforeTrailing = trailing === undefined ? undefined : items[trailing - 1];
+  // A line ending before the images breaks below; kept indentation already starts a line.
+  if (
+    trailing !== undefined &&
+    beforeTrailing &&
+    !(
+      beforeTrailing.type === "element" &&
+      (beforeTrailing.tagName === "br" ||
+        (beforeTrailing.tagName === "span" && "dataLeadingWhitespace" in beforeTrailing.properties))
+    ) &&
+    !(beforeTrailing.type === "text" && /\n[ \t]*$/.test(beforeTrailing.value))
+  ) {
+    items.splice(trailing, 0, BREAK, { type: "text", value: "\n" });
+    if (beforeTrailing.type === "text") {
+      let end = beforeTrailing.value.length;
+      while (/[ \t]/.test(beforeTrailing.value[end - 1] ?? "")) end--;
+      beforeTrailing.value = beforeTrailing.value.slice(0, end);
+      if (!beforeTrailing.value) items.splice(trailing - 1, 1);
+    }
+  }
   for (let at = 0; at < items.length; at++) {
     const item = items[at]!;
     if (
@@ -1212,7 +1256,9 @@ function breakLines(paragraph: Element, breaks: boolean) {
     }
     if (item.type !== "text" || !item.value.includes("\n")) continue;
     const afterImage = imageOwnsLine(items, at - 1);
-    const beforeImage = imageOwnsLine(items, at + 1);
+    const beforeImage =
+      imageOwnsLine(items, at + 1) ||
+      (trailingImage !== undefined && items[at + 1] === trailingImage);
     const afterBlock = isBlockElement(items[at - 1]) || (at === 0 && paragraph.tagName === "li");
     const beforeBlock =
       isBlockElement(items[at + 1]) || (at === items.length - 1 && paragraph.tagName === "li");
@@ -1350,6 +1396,7 @@ function insightSource(text: string, options: RenderOptions): InsightSource | nu
   const lines = text.split(/(?<=\n)/u);
   const skipped = new Set<number>();
   for (;;) {
+    const unopened = new Set<number>();
     // Each line's offset in the message and in the source, and how much longer it got.
     const offsets: Array<{ original: number; source: number; length: number; delta: number }> = [];
     let original = 0;
@@ -1370,6 +1417,7 @@ function insightSource(text: string, options: RenderOptions): InsightSource | nu
           if (opening && !skipped.has(lineIndex)) {
             indent = opening[1] ?? "";
             opened++;
+            unopened.add(lineIndex);
             output = `> [!T3-INSIGHT-${nonce}-${lineIndex}]${ending}`;
           }
         } else {
@@ -1397,7 +1445,10 @@ function insightSource(text: string, options: RenderOptions): InsightSource | nu
       for (const child of node.children) {
         if (child.type === "text") {
           for (const found of child.value.matchAll(anywhere)) {
-            if (child === quoteStart && found.index === 0) continue;
+            if (child === quoteStart && found.index === 0) {
+              unopened.delete(Number(found[1]));
+              continue;
+            }
             skipped.add(Number(found[1]));
             stranded = true;
           }
@@ -1410,7 +1461,9 @@ function insightSource(text: string, options: RenderOptions): InsightSource | nu
       }
     };
     visit(tree, undefined);
-    if (stranded) continue;
+    // A marker the parser dropped, as in an HTML comment, opened no quote.
+    for (const lineIndex of unopened) skipped.add(lineIndex);
+    if (stranded || unopened.size > 0) continue;
     return {
       source,
       tree,
@@ -1664,7 +1717,24 @@ export function wordsHast(markdown: string, options: WordsHastOptions): Root {
   const insights = options.insights ? insightSource(text, renderOptions) : null;
   const source = insights?.source ?? text;
   const tree = insights?.tree ?? parse(source, renderOptions);
+  let documentDefinitions: ReadonlyMap<string, string> | undefined;
   const walk: Walk = {
+    definitions: (markdown) => {
+      const used = new Set(
+        Array.from(markdown.matchAll(BRACKETED_LABEL), (match) => referenceLabelKey(match[1]!)),
+      );
+      if (used.size === 0) return "";
+      const documents = (documentDefinitions ??= referenceDefinitionsByLabel(source));
+      // Only the labels the item names, and no oversized one, so many items stay cheap to reparse.
+      const named = [...used].flatMap((key) => {
+        const definition = documents.get(key);
+        return definition && definition.length <= MAX_REPEATED_DEFINITION ? [definition] : [];
+      });
+      if (named.length === 0) return "";
+      return [...markdownReferenceDefinitions(markdown), ...named]
+        .map((definition) => `${definition}\n\n`)
+        .join("");
+    },
     render: (markdown, indent) =>
       parse(markdown, {
         ...renderOptions,
@@ -1714,14 +1784,17 @@ export function codexDirectiveSources(markdown: string): CodexDirectiveSource[] 
       const name = child.properties.dataDirective;
       if (typeof name === "string" && child.position) {
         const { start, end } = child.position;
+        const attributes = directiveAttributes(child);
+        const hasLabel = textOf(child).trim().length > 0;
         found.push({
           name,
-          attributes: directiveAttributes(child),
+          attributes,
           start: start.offset!,
           end: end.offset!,
-          label: directiveLabel(markdown.slice(start.offset, end.offset)),
+          label: hasLabel ? directiveLabel(markdown, child) : "",
           inLink,
         });
+        if (name === "codex-followup" && (!hasLabel || !attributes.prompt?.trim())) continue;
       }
       visit(child, inLink || child.tagName === "a");
     }
@@ -1738,13 +1811,27 @@ export function codexDirectiveSources(markdown: string): CodexDirectiveSource[] 
 }
 
 /** The label of a directive as written, `:name[label]{…}`: brackets nest in it, and `\` escapes. */
-function directiveLabel(written: string): string {
+function directiveLabel(markdown: string, directive: Element): string {
+  const written = markdown.slice(directive.position!.start.offset, directive.position!.end.offset);
   const open = written.indexOf("[");
   if (open < 0) return "";
+  // A nested link's destination can hold `]`, so skip each positioned descendant whole.
+  const childEnds = new Map<number, number>();
+  const offset = directive.position!.start.offset!;
+  const collect = (node: Element) => {
+    for (const child of node.children) {
+      if (child.type !== "element") continue;
+      if (!child.position) collect(child);
+      else
+        childEnds.set(child.position.start.offset! - offset, child.position.end.offset! - offset);
+    }
+  };
+  collect(directive);
   let depth = 0;
   for (let index = open; index < written.length; index++) {
     const character = written[index];
-    if (character === "\\") index++;
+    if (index > open && childEnds.has(index)) index = childEnds.get(index)! - 1;
+    else if (character === "\\") index++;
     else if (character === "[") depth++;
     else if (character === "]" && --depth === 0) return written.slice(open + 1, index);
   }
@@ -1757,13 +1844,14 @@ function directiveLabel(written: string): string {
  */
 export function markdownTree(
   markdown: string,
-  options: { skipHtml?: boolean; singleTilde?: boolean; math?: boolean } = {},
+  options: { skipHtml?: boolean; escapeHtml?: boolean; singleTilde?: boolean; math?: boolean } = {},
 ): Root {
   return parse(markdown, {
     windowsPaths: true,
     autolinkBoundaries: true,
     cjk: true,
     skipHtml: options.skipHtml === true,
+    escapeHtml: options.escapeHtml === true,
     singleTilde: options.singleTilde !== false,
     math: options.math === true,
     texDelimiters: options.math === true,
@@ -1877,25 +1965,34 @@ export function markdownFootnoteCitations(markdown: string, labels: readonly str
   return numbers.flatMap((number) => labelByNumber.get(number) ?? []);
 }
 
+const BRACKETED_LABEL = /\[((?:[^\\[\]]|\\.){1,999})\]/g;
+const MAX_REPEATED_DEFINITION = 4096;
+
+const referenceLabelKey = (label: string) => label.replace(/\s+/g, " ").trim().toLowerCase();
+
 /**
  * The first definition of each label in `markdown`, as one line of Markdown. Words decides which
  * `[label]:` text defines one: each label is looked up again after the text.
  */
 export function markdownReferenceDefinitions(markdown: string): string[] {
+  return [...referenceDefinitionsByLabel(markdown).values()];
+}
+
+function referenceDefinitionsByLabel(markdown: string): Map<string, string> {
   const labels = new Map<string, string>();
   for (const match of markdown.matchAll(/\[((?:[^\\[\]]|\\.){1,999})\]:/g)) {
-    const key = match[1]!.replace(/\s+/g, " ").trim().toLowerCase();
+    const key = referenceLabelKey(match[1]!);
     // `[^1]:` is a footnote.
     if (key !== "" && !key.startsWith("^") && !labels.has(key)) labels.set(key, match[1]!);
   }
-  if (labels.size === 0) return [];
+  const definitions = new Map<string, string>();
+  if (labels.size === 0) return definitions;
   let probe = `${markdown}\n\n`;
   const lookups = new Map<number, string>();
   for (const label of labels.values()) {
     lookups.set(probe.length, label);
     probe += `[${label}]\n\n`;
   }
-  const definitions: string[] = [];
   const visit = (node: Root | Element) => {
     for (const child of node.children) {
       if (child.type !== "element") continue;
@@ -1903,7 +2000,8 @@ export function markdownReferenceDefinitions(markdown: string): string[] {
       if (child.tagName === "a" && label !== undefined) {
         const href = String(child.properties.href ?? "").replace(/[<>\\\n]/g, encodeURIComponent);
         const title = child.properties.title;
-        definitions.push(
+        definitions.set(
+          referenceLabelKey(label),
           `[${label}]: <${href}>${typeof title === "string" ? ` "${title.replace(/\s+/g, " ").replace(/["\\]/g, "\\$&")}"` : ""}`,
         );
       } else visit(child);

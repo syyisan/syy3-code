@@ -405,6 +405,45 @@ it.effect("gives up on an answer whose body never arrives", () =>
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
+it.effect("keeps a server error of a linked environment out of the link's last error", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const b = yield* servePeer(
+        box,
+        Layer.empty,
+        Layer.mergeAll(
+          HttpRouter.add(
+            "GET",
+            PEER_LINK_THREAD_ITEM_ROUTE,
+            Effect.succeed(HttpServerResponse.empty({ status: 502 })),
+          ),
+          HttpRouter.add(
+            "GET",
+            PEER_LINK_THREAD_HISTORY_ROUTE,
+            Effect.succeed(HttpServerResponse.empty({ status: 403 })),
+          ),
+        ),
+      );
+      const a = yield* makeLaptop;
+      yield* linkTo(a.links, b);
+      const lastError = a.links
+        .get(box.environmentId)
+        .pipe(Effect.map((link) => Option.getOrThrow(link).lastError));
+      const readItem = a.relay.item({ ...input, itemId: boxItem }).pipe(Effect.flip);
+
+      expect(yield* readItem).toMatchObject({ reason: "unreachable", label: "Box" });
+      expect(yield* lastError).toBeNull();
+
+      // Nor does it clear why the environment last refused.
+      yield* a.relay.historyPage({ ...input, cursor: "cursor-1" }).pipe(Effect.flip);
+      const refusal = yield* lastError;
+      expect(refusal).toContain("refused the read");
+      yield* readItem;
+      expect(yield* lastError).toBe(refusal);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
 const decodeTurnItem = Schema.decodeUnknownEffect(OrchestrationV2TurnItem);
 
 it.effect(

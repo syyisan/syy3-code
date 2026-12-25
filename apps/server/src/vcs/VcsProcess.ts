@@ -103,6 +103,22 @@ export const WORKSPACE_GIT_HARDENED_CONFIG_ARGS = [
 ] as const;
 
 /**
+ * For Git commands that are not the user's own, such as checkpoints and private copies of the
+ * index: whichever hooks they reach must not run. The `hook.` switches cover the hooks Git 2.54
+ * takes from its configuration.
+ */
+export const NO_HOOKS_CONFIG_ARGS = [
+  "-c",
+  "core.hooksPath=/dev/null",
+  "-c",
+  "hook.post-checkout.enabled=false",
+  "-c",
+  "hook.post-index-change.enabled=false",
+  "-c",
+  "hook.reference-transaction.enabled=false",
+] as const;
+
+/**
  * Append after inherited entries without changing argv or the user's config.
  * Windows env keys ignore case: read the last spelling of the count so command overrides win,
  * then update every spelling because Node may keep any one.

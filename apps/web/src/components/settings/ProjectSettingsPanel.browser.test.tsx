@@ -4,6 +4,7 @@ import type {
   UpdateProjectInput,
 } from "@t3tools/client-runtime/state/projects";
 import {
+  AuthFilesystemReadScope,
   AuthOrchestrationOperateScope,
   AuthSettingsWriteScope,
   DEFAULT_SERVER_SETTINGS,
@@ -22,13 +23,17 @@ import {
   createRouter,
   RouterProvider,
 } from "@tanstack/react-router";
+import { Schema } from "@tiptap/pm/model";
+import { EditorState } from "@tiptap/pm/state";
 import * as Cause from "effect/Cause";
+import * as Effect from "effect/Effect";
 import { AsyncResult, Atom } from "effect/reactivity";
-import { describe, expect, it, vi } from "vite-plus/test";
+import { describe, expect, it, onTestFinished, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import { act, render, type Screen } from "../../../test/render";
 import type { Project } from "../../types";
+import { draftHistoryByKey } from "../chat/composerDraftHistoryCache";
 
 type SessionResult = AsyncResult.AsyncResult<AuthSessionState, Error>;
 const state = vi.hoisted(() => ({
@@ -142,9 +147,11 @@ vi.mock(import("../files/projectFilesQueryState"), async (original) => ({
 }));
 
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
+import { pastedSecretReference } from "@t3tools/client-runtime/secret-request";
 import { DraftId, useComposerDraftStore } from "../../composerDraftStore";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { assetEnvironment } from "../../state/assets";
+import { filesystemEnvironment } from "../../state/filesystem";
 import { buildSidebarProjectSnapshots } from "../../sidebarProjectGrouping";
 import { ProjectSettingsPanel } from "./ProjectSettingsPanel";
 import { ProjectsSettings } from "./ProjectsSettings";
@@ -486,6 +493,66 @@ describe("project settings permissions", () => {
       });
       expect(useComposerDraftStore.getState().getComposerDraft(id)?.prompt).toBe(prompt);
     }
+  });
+
+  it("takes saved keys out of a draft that moves to another machine, and says so", async () => {
+    setup();
+    const draftId = DraftId.make("draft-with-saved-key");
+    const [, remoteProject] = state.projects;
+    const drafts = useComposerDraftStore.getState();
+    drafts.setLogicalProjectDraftThreadId(
+      "github.com/example/shared-repo",
+      scopeProjectRef(remoteId, remoteProject!.id),
+      draftId,
+    );
+    const reference = pastedSecretReference(
+      "DEPLOY_TOKEN",
+      "/home/me/.syy3code/userdata/secrets/files/0439a05833b753350439a05833b75335",
+    );
+    drafts.setPrompt(draftId, `Deploy with ${reference} and report`);
+    await using screen = await mountPanel();
+
+    await userEvent.click(removeCheckout(screen, "/work/remote"));
+    await vi.waitFor(() => expect(state.releaseUploads).toHaveBeenCalledOnce());
+
+    const after = useComposerDraftStore.getState();
+    expect(after.getDraftSession(draftId)?.environmentId).toBe(primaryId);
+    expect(after.getComposerDraft(draftId)?.prompt).toBe("Deploy with and report");
+    expect(state.toast).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "warning",
+        description: expect.stringContaining("DEPLOY_TOKEN"),
+      }),
+    );
+  });
+
+  it("forgets the undo history of a moved draft whose saved key was already deleted", async () => {
+    setup();
+    const draftId = DraftId.make("draft-with-deleted-key");
+    const [, remoteProject] = state.projects;
+    const drafts = useComposerDraftStore.getState();
+    drafts.setLogicalProjectDraftThreadId(
+      "github.com/example/shared-repo",
+      scopeProjectRef(remoteId, remoteProject!.id),
+      draftId,
+    );
+    drafts.setPrompt(draftId, "Deploy and report");
+    draftHistoryByKey.set(draftId, {
+      editorState: EditorState.create({ schema: new Schema({ nodes: { doc: {}, text: {} } }) }),
+      mode: "rich",
+      retained: null,
+    });
+    onTestFinished(() => void draftHistoryByKey.delete(draftId));
+    await using screen = await mountPanel();
+
+    await userEvent.click(removeCheckout(screen, "/work/remote"));
+    await vi.waitFor(() => expect(state.releaseUploads).toHaveBeenCalledOnce());
+
+    const after = useComposerDraftStore.getState();
+    expect(after.getDraftSession(draftId)?.environmentId).toBe(primaryId);
+    expect(after.getComposerDraft(draftId)?.prompt).toBe("Deploy and report");
+    expect(draftHistoryByKey.get(draftId)?.editorState).toBeNull();
+    expect(state.toast).not.toHaveBeenCalledWith(expect.objectContaining({ type: "warning" }));
   });
 
   it("rechecks every removal target after confirmation before deleting or clearing drafts", async () => {
@@ -929,4 +996,72 @@ describe("project name composition", () => {
       "日本語の名前",
     ]);
   });
+});
+
+it("shows the saved project name again after an empty name is rejected", async () => {
+  setup();
+  await using screen = await mountPanel();
+  const input = nameInput(screen);
+
+  await userEvent.fill(input, "   ");
+  await userEvent.keyboard("{Enter}");
+
+  await expect.element(input).toHaveValue("Shared repo");
+  expect(state.toast).toHaveBeenCalledWith({
+    type: "warning",
+    title: "Project title cannot be empty",
+  });
+
+  await userEvent.click(input);
+  await userEvent.keyboard("{Tab}");
+  expect(state.toast).toHaveBeenCalledOnce();
+  expect(state.update).not.toHaveBeenCalled();
+});
+
+it("returns focus to Add folder after submitting a tracked folder with Enter", async () => {
+  setup();
+  state.projects = [state.projects[0]!];
+  await grant(
+    primaryId,
+    AsyncResult.success(session([AuthOrchestrationOperateScope, AuthFilesystemReadScope])),
+  );
+  let listCalls = 0;
+  const refreshStarted = deferred<void>();
+  const refreshDone = deferred<void>();
+  const listFoldersAtom = Atom.make(
+    Effect.gen(function* () {
+      listCalls += 1;
+      if (listCalls === 1) return { folders: [] };
+      refreshStarted.resolve();
+      yield* Effect.promise(() => refreshDone.promise);
+      return { folders: [{ path: "/work/extra", name: "extra", state: "git" as const }] };
+    }),
+  );
+  const emptyScanAtom = Atom.make(AsyncResult.success({ folders: [] }));
+  const emptyBrowseAtom = Atom.make(AsyncResult.success({ parentPath: "/work", entries: [] }));
+  using _list = vi
+    .spyOn(filesystemEnvironment, "listFolders")
+    .mockReturnValue(listFoldersAtom as never);
+  using _scan = vi
+    .spyOn(filesystemEnvironment, "scanFolders")
+    .mockReturnValue(emptyScanAtom as never);
+  using _browse = vi
+    .spyOn(filesystemEnvironment, "browse")
+    .mockReturnValue(emptyBrowseAtom as never);
+
+  await using screen = await mountPanel();
+  const addFolder = screen.getByRole("button", { name: "Add folder", exact: true });
+  await expect.element(addFolder).toBeEnabled();
+  await act(() => addFolder.element().focus());
+  await userEvent.keyboard("{Enter}");
+
+  const input = page.getByRole("textbox", { name: "Folder path" });
+  await expect.element(input).toHaveFocus();
+  await userEvent.fill(input, "/work/extra");
+  await userEvent.keyboard("{Enter}");
+
+  await refreshStarted.promise;
+  refreshDone.resolve();
+
+  await expect.element(addFolder).toHaveFocus();
 });

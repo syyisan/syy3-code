@@ -527,6 +527,38 @@ describe("collectComposerInlineTokens", () => {
     ]);
   });
 
+  it.each(["docs/🧪 @abc final.md", "docs/use $ui kit.md"])(
+    "does not emit nested tokens inside a file link label: %s",
+    (path) => {
+      const link = serializeComposerFileLink(path);
+      expect(collectComposerInlineTokens(`${link} remainder`)).toEqual([
+        {
+          type: "mention",
+          value: path,
+          source: link,
+          start: 0,
+          end: link.length,
+        },
+      ]);
+    },
+  );
+
+  it("keeps only the preserved trailing file link when its label contains a bare mention", () => {
+    const path = "docs/🧪 @abc final.md";
+    const link = serializeComposerFileLink(path);
+    const confirmed = collectComposerInlineTokens(`${link} `);
+
+    expect(collectComposerInlineTokens(link, { preserveTrailingFrom: confirmed })).toEqual([
+      {
+        type: "mention",
+        value: path,
+        source: link,
+        start: 0,
+        end: link.length,
+      },
+    ]);
+  });
+
   it.each(["app/routes/posts.$postId.tsx", "pages/posts/[id].tsx"])(
     "preserves a confirmed TeX-like pill when its trailing delimiter is removed: %s",
     (path) => {
@@ -550,11 +582,14 @@ describe("collectComposerInlineTokens", () => {
     expect(collectComposerInlineTokens(source)).toEqual([]);
   });
 
-  it("still finds a formula after a mention that starts the line", () => {
-    const link = serializeComposerFileLink("app/routes/posts.$postId.tsx");
-    expect(
-      composerMathRanges(`${link} sets $x_i$`, markdownMathRanges).map((formula) => formula.source),
-    ).toEqual(["$x_i$"]);
+  it.each([
+    [`${serializeComposerFileLink("app/routes/posts.$postId.tsx")} sets $x_i$`, ["$x_i$"]],
+    ["[Fix $x$ parsing](t3-context://v1/thread/thread_1) sets $x_i$", ["$x_i$"]],
+    ["Use $ui with [posts.$b.tsx](t3-context://v1/file/ctx_1) ", []],
+  ])("ignores TeX delimiters inside file links and context references: %s", (text, formulas) => {
+    expect(composerMathRanges(text, markdownMathRanges).map((formula) => formula.source)).toEqual(
+      formulas,
+    );
   });
 });
 

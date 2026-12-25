@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { useShallow } from "zustand/react/shallow";
-import type { PastedKey } from "./PastedSecretChips";
+import type { PastedKey, PastedKeyPlace } from "./PastedSecretChips";
 
 type Keys = readonly PastedKey[];
 const empty: Keys = [];
@@ -31,6 +31,39 @@ export function isPendingKey(owner: string, key: PastedKey) {
 export function appendPendingKeys(current: Keys, incoming: readonly Omit<PastedKey, "id">[]): Keys {
   const firstId = (current.at(-1)?.id ?? 0) + 1;
   return [...current, ...incoming.map((key, index) => ({ ...key, id: firstId + index }))];
+}
+
+/** Where a pasted line belongs now, while the text on one side of its gap is unchanged; never inside a word. */
+export function pastedKeyOffset(place: PastedKeyPlace | undefined, prompt: string): number | null {
+  if (place === undefined) return null;
+  const { before, after } = place;
+  const gaps = [
+    ...(prompt === before + after || (before !== "" && prompt.startsWith(before))
+      ? [before.length]
+      : []),
+    ...(after !== "" && prompt.endsWith(after) ? [prompt.length - after.length] : []),
+    ...(before === "" && after !== "" && prompt.startsWith(after) ? [0] : []),
+  ];
+  return gaps.find((at) => !/^\S\S$/.test(prompt.slice(Math.max(at - 1, 0), at + 1))) ?? null;
+}
+
+/** Keeps the other keys' gaps, and their order, after one key's line went back into the draft. */
+export function movePastedKeyPlaces(
+  keys: Keys,
+  inserted: { readonly id: number; readonly at: number },
+  previous: string,
+  prompt: string,
+): Keys {
+  return keys.map((key) => {
+    const offset = pastedKeyOffset(key.place, previous);
+    if (key.place === undefined || offset === null) return key;
+    const follows = offset > inserted.at || (offset === inserted.at && key.id > inserted.id);
+    const at = follows ? offset + prompt.length - previous.length : offset;
+    return {
+      ...key,
+      place: { ...key.place, before: prompt.slice(0, at), after: prompt.slice(at) },
+    };
+  });
 }
 
 export function movePendingKeys(source: string, target: string) {
@@ -68,4 +101,29 @@ export function clearPendingKeysWhere(matches: (draft: string, owner: string) =>
       new Map([...state].filter(([owner, entry]) => !matches(entry.draft, owner))),
       true,
     );
+}
+
+/** Runs `discard` and holds the keys it removed, in memory only, until one of the two is called. */
+export function holdDiscardedKeys(discard: () => void) {
+  const previous = useKeys.getState();
+  discard();
+  const kept = useKeys.getState();
+  let removed = [...previous].filter(([owner]) => !kept.has(owner));
+  return {
+    restore: () => {
+      if (removed.length === 0) return;
+      const next = new Map(useKeys.getState());
+      for (const [owner, entry] of removed) {
+        next.set(owner, {
+          ...entry,
+          keys: appendPendingKeys(entry.keys, next.get(owner)?.keys ?? empty),
+        });
+      }
+      removed = [];
+      useKeys.setState(next, true);
+    },
+    forget: () => {
+      removed = [];
+    },
+  };
 }

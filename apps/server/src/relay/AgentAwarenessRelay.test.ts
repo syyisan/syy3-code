@@ -242,6 +242,7 @@ const makeTestRelay = Effect.fnUntraced(function* (
     getThreadLinkMetadata: unused,
     ensureLegacyTranscript: unused,
     dispatch: unused,
+    updateThreadGroup: unused,
     promoteSideChat: unused,
     searchThread: () => Effect.die("unused"),
     searchThreadStream: () => Stream.empty,

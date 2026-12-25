@@ -19,8 +19,15 @@ const boundedText = (value: string | null | undefined, maximumLength: number): s
 const boundedOpaqueValue = (value: string, maximumLength: number): string | undefined =>
   value.length > 0 && value === value.trim() && value.length <= maximumLength ? value : undefined;
 
-const choiceId = (value: string): string | undefined =>
-  value === "" ? ACP_EMPTY_OPTION_VALUE : boundedOpaqueValue(value, MAX_TEXT_LENGTH);
+// Longer than MAX_TEXT_LENGTH, so no advertised value is ever offered under this ID.
+export const ACP_LITERAL_EMPTY_OPTION_VALUE = `${ACP_EMPTY_OPTION_VALUE}/`.padEnd(257, "_");
+/** The T3 choice ID for an ACP select value, or undefined when T3 cannot offer it. */
+export const acpChoiceId = (value: string): string | undefined =>
+  value === ""
+    ? ACP_EMPTY_OPTION_VALUE
+    : value === ACP_EMPTY_OPTION_VALUE
+      ? ACP_LITERAL_EMPTY_OPTION_VALUE
+      : boundedOpaqueValue(value, MAX_TEXT_LENGTH);
 
 /** Mistral Vibe 3.1 sends its reasoning level under `thinking`, a category ACP reserves but never defined. */
 export const isAcpThoughtLevelOption = (
@@ -46,7 +53,7 @@ function selectChoices(
   const seen = new Set<string>();
   const choices: Array<ProviderOptionChoice> = [];
   for (const candidate of candidates) {
-    const id = choiceId(candidate.value);
+    const id = acpChoiceId(candidate.value);
     if (id === undefined || seen.has(id)) continue;
     // Past the cap only the active choice is added, as one extra row: replacing a row
     // would make a saved pick of it unknown.
@@ -55,7 +62,7 @@ function selectChoices(
     const description = boundedText(candidate.description, MAX_DESCRIPTION_LENGTH);
     choices.push({
       id,
-      label: boundedText(candidate.name, MAX_TEXT_LENGTH) || id,
+      label: boundedText(candidate.name, MAX_TEXT_LENGTH) || candidate.value || id,
       ...(description ? { description } : {}),
     });
     if (
@@ -117,7 +124,7 @@ export function acpProviderOptionDescriptors(input: {
       continue;
     }
     const currentValue =
-      option.currentValue === undefined ? undefined : choiceId(option.currentValue);
+      option.currentValue === undefined ? undefined : acpChoiceId(option.currentValue);
     const choices = selectChoices(flattenSelectChoices(option.options), currentValue);
     if (choices.length === 0) {
       seen.delete(id);
@@ -146,7 +153,7 @@ export function acpProviderOptionDescriptors(input: {
 
   const modeState = input.modeState;
   if (modeState !== undefined && !hasModeCategory) {
-    const currentValue = choiceId(modeState.currentModeId);
+    const currentValue = acpChoiceId(modeState.currentModeId);
     const choices = selectChoices(
       modeState.availableModes.map((mode) => ({
         value: mode.id,

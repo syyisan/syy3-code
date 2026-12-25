@@ -56,6 +56,40 @@ it.live("reports an installer's output and exit code, and leaves no files behind
   }).pipe(Effect.scoped),
 );
 
+it.live("removes only old, empty directories that updates cut off by a quit left behind", () =>
+  Effect.gen(function* () {
+    const directory = yield* makeDirectory;
+    const variable = platform === "win32" ? "TEMP" : "TMPDIR";
+    yield* Effect.acquireRelease(
+      Effect.sync(() => vi.stubEnv(variable, directory)),
+      () => Effect.sync(() => vi.unstubAllEnvs()),
+    );
+    const make = (name: string, file?: string) => {
+      const path = NodePath.join(directory, name);
+      NodeFS.mkdirSync(path);
+      if (file !== undefined) NodeFS.writeFileSync(NodePath.join(path, file), "");
+      return path;
+    };
+    for (const path of [
+      make("t3-provider-update-empty1"),
+      make("t3-provider-update-inUse1", "stdout"),
+      make("another-app-empty1"),
+    ]) {
+      NodeFS.utimesSync(path, 0, 0);
+    }
+    // Another server made this one a moment ago and has not opened its files yet.
+    make("t3-provider-update-fresh1");
+    yield* Effect.scoped(runNode("").pipe(Effect.flatMap((child) => child.exitCode)));
+    const left = NodeFS.readdirSync(directory);
+    assert.notInclude(left, "t3-provider-update-empty1");
+    assert.includeMembers(left, [
+      "another-app-empty1",
+      "t3-provider-update-fresh1",
+      "t3-provider-update-inUse1",
+    ]);
+  }).pipe(Effect.scoped),
+);
+
 it.live("gives the installer no stdin, so one that reads it cannot wait forever", () =>
   Effect.gen(function* () {
     const child = yield* runNode(

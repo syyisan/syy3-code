@@ -208,6 +208,7 @@ export function WelcomePage({
   // Starting before the project list loads, or while it is hidden, keeps saved picks, such as an
   // import a quit cut short.
   const keepChoicesRef = useRef(false);
+  const setupFinishedRef = useRef(false);
   const completionErrorToastIdRef = useRef<ReturnType<typeof toastManager.add> | null>(null);
   const finish = (
     projectRef?: ScopedProjectRef,
@@ -229,6 +230,7 @@ export function WelcomePage({
         }
         // Release before onDone so its own navigation is not blocked.
         holdPageRef.current = false;
+        setupFinishedRef.current = true;
         await onDone(projectRef);
         if (!keepChoicesRef.current) setImportSelection(null);
         if (importWarning) {
@@ -292,7 +294,9 @@ export function WelcomePage({
       return;
     }
     // Stored now, so after a restart mid-import these stay checked even once they exist.
-    projectImport.setSelectedKeys(new Set(selected.map((candidate) => candidate.key)));
+    projectImport.setSelectedKeys(new Set(selected.map((candidate) => candidate.key)), {
+      importing: true,
+    });
     void projectImport.runImport(selected);
   };
   const cancelable = onCancel !== undefined;
@@ -325,6 +329,7 @@ export function WelcomePage({
               label={label}
               isPrimary={isPrimary}
               setupInstanceId={setupInstanceId}
+              setupFinishedRef={setupFinishedRef}
               onImportSourceEnabled={() => scans[0]?.refresh()}
             />
             {projectsOpen ? (
@@ -513,12 +518,15 @@ function AgentsSection({
   label,
   isPrimary,
   setupInstanceId,
+  setupFinishedRef,
   onImportSourceEnabled,
 }: {
   readonly environmentId: EnvironmentId;
   readonly label: string;
   readonly isPrimary: boolean;
   readonly setupInstanceId: ProviderInstanceId | undefined;
+  // Whether the page closes because setup finished, which leaves running installs alone.
+  readonly setupFinishedRef: { readonly current: boolean };
   // The project scan only reads agents that are on, so turning one on can find more history.
   readonly onImportSourceEnabled: () => void;
 }) {
@@ -634,6 +642,7 @@ function AgentsSection({
         (provider) => provider.instanceId === instanceId && stepOf(provider) === "done",
       ),
     onCancel: closeTerminalFor,
+    setupFinishedRef,
   });
   const canSetUp = canManageProviders && serverConfig !== null;
   const toSetUp = firstClass.filter((provider) => stepOf(provider) !== "done");
@@ -1599,11 +1608,15 @@ function useProjectImport({
           : recentKeys.has(candidate.key),
       );
   const selectedKeys = new Set(selected.map((candidate) => candidate.key));
-  const setSelectedKeys = (keys: ReadonlySet<string>, { optedOut = false } = {}) =>
+  const setSelectedKeys = (
+    keys: ReadonlySet<string>,
+    { optedOut = false, importing }: { optedOut?: boolean; importing?: boolean } = {},
+  ) =>
     onImportSelectionChange({
       knownKeys: candidates.map((candidate) => candidate.key),
       keys: [...keys],
       optedOut,
+      ...((importing ?? importSelection?.importing) ? { importing: true } : {}),
     });
 
   const canWrite = scans.every((scan) => writableEnvironments.has(scan.environmentId));

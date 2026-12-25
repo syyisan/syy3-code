@@ -64,6 +64,7 @@ import {
   antigravityAuthUsesBrowser,
   buildAntigravityAcpSpawnInput,
   isAntigravitySignInRequiredError,
+  configuredMcpServerNames,
   prepareAntigravityProfile,
   resolveAntigravityInstanceDirectories,
   type AntigravityAuthConfig,
@@ -657,11 +658,17 @@ export const AntigravityDriver: ProviderDriver<
             }),
         ),
       );
+      // Unreadable settings withhold the user's global servers: one of them may be turned off.
+      const userMcpServersExcept = yield* host.settings.get.pipe(
+        Effect.map(configuredMcpServerNames),
+        Effect.orElseSucceed(() => undefined),
+      );
       const profile = yield* prepareAntigravityProfile({
         profileDirectory,
         baseEnv: processEnvironment,
         auth,
         userHome,
+        userMcpServersExcept,
       }).pipe(
         Effect.provideService(FileSystem.FileSystem, fileSystem),
         Effect.provideService(Path.Path, path),
@@ -684,7 +691,7 @@ export const AntigravityDriver: ProviderDriver<
               : cause,
         ),
       );
-      // Read after the profile is prepared: on Windows that copies the user's current mcp_config.json.
+      // Read after the profile is prepared: that copies the user's current mcp_config.json.
       const profileMcpNames = yield* readAntigravityProfileMcpNames(profileDirectory).pipe(
         Effect.provideService(FileSystem.FileSystem, fileSystem),
         Effect.provideService(Path.Path, path),
@@ -1335,7 +1342,7 @@ export const AntigravityDriver: ProviderDriver<
                   }),
               ),
             ),
-      orchestrationAdapter,
+      orchestrationAdapter: { ...orchestrationAdapter, retired: authFlow.retired },
       textGeneration,
       auth: authFlow.controller,
       invalidateCaches: installation.invalidateUpdateCheck,

@@ -19,7 +19,10 @@ Custom Cursor MCP servers and plugins are not configured in syy3code. They load 
 machine's Cursor config when the agent opens: project `.cursor/mcp.json`, user `~/.cursor/mcp.json`,
 and installed plugins under `~/.cursor/plugins`. A project's own Cursor config, including its
 `.cursor/mcp.json`, loads only in **Full access**; in the other
-[permission modes](./permission-modes.md) a checkout cannot start MCP servers. Plugin tools
+[permission modes](./permission-modes.md) a checkout cannot start MCP servers. **Full access** also
+reads the rules in every folder above the workspace, including your home folder when the workspace is
+inside it: `AGENTS.md`, `CLAUDE.md`, `CLAUDE.local.md`, and `.cursor/rules`. A rule file that is a
+link to somewhere else is skipped. Plugin tools
 can appear without a login; OAuth MCP servers still need credentials. Run `agent mcp login <server>`
 with the cwd set to the T3 project root (tokens land in
 `~/.cursor/projects/<folder-slug>/mcp-auth.json`). Cursor desktop Connections auth does not write

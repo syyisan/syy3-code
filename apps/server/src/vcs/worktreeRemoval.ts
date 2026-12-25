@@ -9,21 +9,33 @@ import * as PlatformError from "effect/PlatformError";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Result from "effect/Result";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
+import { recordedProcessRuns } from "../process/processStart.ts";
+import { commonGitDirectory, parseGitfileTarget } from "../project/worktreeContainer.ts";
 import type * as GitVcsDriver from "./GitVcsDriver.ts";
 import { retryIndexPublish } from "./GitVcsDriverCore.ts";
+import { moveIfAbsent, type MoveIfAbsentError } from "./moveIfAbsent.ts";
+import { removeEmptyDirectory, type RemoveEmptyDirectoryError } from "./removeEmptyDirectory.ts";
 import { WORKTREE_IN_USE_EXIT_CODE } from "./worktreeContentsWorker.ts";
 
 const INDEX_LIST_MAX_BYTES = 64 * 1024 * 1024;
 const STATUS_CHECK_MAX_BYTES = 64 * 1024;
 const STDERR_TAIL_CHARS = 2000;
-const CREATION_LOCK_REASON =
-  /^t3-create-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+// The last group is the key of who asked for which branch, when the creation was told.
+export const CREATION_LOCK_REASON =
+  /^t3-create-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}(?:-([0-9a-f]{16}))?$/;
+// Kept in the worktree's Git admin folder while its files move out, naming where they go. It
+// outlasts a killed server and leaves with the worktree.
+export const REMOVAL_MARK = "t3-removing";
 // Git's own removal and the checks that mirror it share one bound.
 export const WORKTREE_REMOVE_TIMEOUT_MS = 5 * 60_000;
 // Each attempt moves every file out and back, so a large worktree does not repeat that for long.
 const IN_USE_RETRY_WINDOW_MS = 30_000;
+const RUNNING_REMOVAL_CHECKS = 50;
+const PUT_BACK_PASSES = 3;
+const RUNNING_REMOVAL_CHECK_INTERVAL = "100 millis";
 
 /**
  * git-annex replaces a linked worktree's `.git` file with a symlink to its admin
@@ -116,12 +128,274 @@ export const refuseLockedWorktree = Effect.fn("WorktreeRemoval.refuseLockedWorkt
   },
 );
 
+/** A linked worktree's folder under its repository's `.git/worktrees`, read without Git. */
+export const linkedAdminDir = Effect.fn("WorktreeRemoval.linkedAdminDir")(function* (
+  worktreePath: string,
+) {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  return yield* fileSystem.readFileString(path.join(worktreePath, ".git")).pipe(
+    Effect.map((contents) =>
+      Option.map(Option.fromUndefinedOr(parseGitfileTarget(contents)), (target) =>
+        path.resolve(worktreePath, target),
+      ),
+    ),
+    Effect.catch(() => annexedAdminDir(worktreePath)),
+  );
+});
+
+/** Windows paths ignore case. Elsewhere two paths can differ only in case, so the files decide. */
+const samePath = Effect.fnUntraced(
+  function* (left: string, right: string) {
+    const fileSystem = yield* FileSystem.FileSystem;
+    if (yield* HostProcess.isWindows) {
+      const [a, b] = yield* Effect.all([fileSystem.realPath(left), fileSystem.realPath(right)]);
+      return a.toLowerCase() === b.toLowerCase();
+    }
+    const [a, b] = yield* Effect.all([fileSystem.stat(left), fileSystem.stat(right)]);
+    return a.dev === b.dev && Option.isSome(a.ino) && a.ino.value === Option.getOrUndefined(b.ino);
+  },
+  Effect.orElseSucceed(() => false),
+);
+
+/** Whether an admin folder's own `gitdir` names this worktree. */
+const pointsBackTo = Effect.fnUntraced(
+  function* (adminDir: string, worktreePath: string) {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const gitdir = yield* fileSystem.readFileString(path.join(adminDir, "gitdir"));
+    const backlink = path.resolve(adminDir, gitdir.trim());
+    // Folders, not `.git` files: a hard-linked copy of the checkout shares its `.git` file.
+    return (
+      path.basename(backlink) === ".git" && (yield* samePath(path.dirname(backlink), worktreePath))
+    );
+  },
+  Effect.orElseSucceed(() => false),
+);
+
+/**
+ * Whether `adminDir`, which a worktree's own `.git` file names, really is that worktree's folder
+ * in `repository`. Anything can write that file, so ask before acting on what the folder holds.
+ */
+export const isRegisteredAdminDir = Effect.fn("WorktreeRemoval.isRegisteredAdminDir")(
+  function* (input: {
+    readonly adminDir: string;
+    readonly worktreePath: string;
+    /** The repository, a folder in it, or another of its worktrees. */
+    readonly repository: string;
+  }) {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const holds = (gitDirectory: string) =>
+      samePath(path.join(gitDirectory, "worktrees"), path.dirname(input.adminDir));
+    let folder = path.resolve(input.repository);
+    while (!(yield* fileSystem.exists(path.join(folder, ".git")))) {
+      const isBare =
+        (yield* fileSystem.exists(path.join(folder, "HEAD"))) &&
+        (yield* fileSystem.exists(path.join(folder, "objects")));
+      if (isBare)
+        return (yield* holds(folder)) && (yield* pointsBackTo(input.adminDir, input.worktreePath));
+      const parent = path.dirname(folder);
+      if (parent === folder) return false;
+      folder = parent;
+    }
+    return (
+      (yield* holds(yield* commonGitDirectory(folder))) &&
+      (yield* pointsBackTo(input.adminDir, input.worktreePath))
+    );
+  },
+  Effect.orElseSucceed(() => false),
+);
+
+/** Runs `effect` while a read-only folder can be written, then makes it read-only again. */
+const withWritableFolder = Effect.fnUntraced(function* <A, E, R>(
+  folder: string,
+  effect: Effect.Effect<A, E, R>,
+) {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const { mode } = yield* fileSystem.stat(folder);
+  if ((mode & 0o200) !== 0) return yield* effect;
+  return yield* Effect.acquireUseRelease(
+    // Another user's folder keeps its mode, and may still take writes.
+    fileSystem.chmod(folder, mode | 0o200).pipe(Effect.ignore),
+    () => effect,
+    // Gone when `effect` removed it.
+    () => fileSystem.chmod(folder, mode).pipe(Effect.ignore),
+  );
+});
+
+/** Moving a folder to another parent needs write access to the folder itself. */
+const renameFolder = Effect.fnUntraced(function* (source: string, target: string) {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const { mode } = yield* fileSystem.stat(source);
+  if ((mode & 0o200) !== 0) return yield* fileSystem.rename(source, target);
+  yield* fileSystem.chmod(source, mode | 0o200);
+  yield* fileSystem
+    .rename(source, target)
+    .pipe(Effect.onError(() => fileSystem.chmod(source, mode).pipe(Effect.ignore)));
+  yield* fileSystem.chmod(target, mode);
+}, Effect.uninterruptible);
+
+/**
+ * Moves everything in `from` to `to`. What `to` already has is newer, so it stays: "conflict".
+ * "unfinished" is a folder that something kept writing into, for another undo to finish.
+ */
+const putBack = Effect.fnUntraced(function* (
+  from: string,
+  to: string,
+): Effect.fn.Return<
+  "moved" | "conflict" | "unfinished",
+  PlatformError.PlatformError | MoveIfAbsentError | RemoveEmptyDirectoryError,
+  FileSystem.FileSystem | Path.Path
+> {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const moveEntries = Effect.gen(function* () {
+    let conflict = false;
+    let unfinished = false;
+    for (const { name, type: listed } of yield* fileSystem.readDirectoryEntries(from)) {
+      const source = path.join(from, name);
+      const target = path.join(to, name);
+      // Not every file system lists what an entry is.
+      const type = listed === "Unknown" ? (yield* fileSystem.lstat(source)).type : listed;
+      if (type !== "Directory") {
+        if (!(yield* moveIfAbsent(source, target))) conflict = true;
+        continue;
+      }
+      const existing = yield* fileSystem.lstat(target).pipe(
+        Effect.map((info) => info.type),
+        Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(null)),
+      );
+      if (existing === null) yield* renameFolder(source, target);
+      else if (existing !== "Directory") conflict = true;
+      else {
+        const result = yield* putBack(source, target);
+        if (result === "conflict") conflict = true;
+        if (result === "unfinished") unfinished = true;
+      }
+    }
+    if (unfinished) return "unfinished" as const;
+    if (conflict) return "conflict" as const;
+    // Only an empty folder goes, so files that reached it since the listing stay.
+    return (yield* removeEmptyDirectory(from)) ? ("moved" as const) : null;
+  });
+  const moveAll = Effect.gen(function* () {
+    for (let pass = 0; pass < PUT_BACK_PASSES; pass++) {
+      const result = yield* moveEntries;
+      if (result !== null) return result;
+    }
+    return "unfinished" as const;
+  });
+  return yield* withWritableFolder(from, withWritableFolder(to, moveAll));
+});
+
+const RemovalMark = Schema.Struct({
+  aside: Schema.String,
+  pid: Schema.Int,
+  start: Schema.NullOr(Schema.String),
+});
+const decodeRemovalMark = Schema.decodeUnknownOption(Schema.fromJsonString(RemovalMark));
+
+const readRemovalMark = Effect.fnUntraced(function* (mark: string) {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const contents = yield* fileSystem
+    .readFileString(mark)
+    .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(null)));
+  if (contents === null) return null;
+  // Marks were only the folder's path before they named the worker.
+  return Option.getOrElse(decodeRemovalMark(contents), () => ({
+    aside: contents,
+    pid: null,
+    start: null,
+  }));
+});
+
+/**
+ * Puts back what a killed removal had moved (see `worktreeContentsWorker.ts`); fails while it still
+ * runs. Hold the worktree's workspace lease and check `isRegisteredAdminDir` first. The worker
+ * finishes one folder before the next, so all but the folders on one path return in one rename.
+ */
+export const undoStoppedRemoval = Effect.fn("WorktreeRemoval.undoStoppedRemoval")(function* (
+  worktreePath: string,
+  adminDir: string,
+) {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const mark = path.join(adminDir, REMOVAL_MARK);
+  let removal = yield* readRemovalMark(mark);
+  // A worker whose server crashed stops at its next file, so a new server rarely waits here.
+  for (let checks = 0; removal !== null && removal.pid !== null; checks++) {
+    const { pid, start } = removal;
+    const runs = yield* Effect.promise(() =>
+      recordedProcessRuns({ pid, start }, mark).catch(() => false),
+    );
+    if (!runs) {
+      // It may have finished, mark and all, after the mark was read.
+      const { aside } = removal;
+      removal = yield* readRemovalMark(mark);
+      if (removal === null || removal.aside === aside) break;
+      continue;
+    }
+    if (checks === RUNNING_REMOVAL_CHECKS)
+      return yield* PlatformError.systemError({
+        _tag: "Busy",
+        module: "WorktreeRemoval",
+        method: "undoStoppedRemoval",
+        pathOrDescriptor: worktreePath,
+        description: `Process ${pid} is still removing this worktree. Try again once it has finished.`,
+      });
+    yield* Effect.sleep(RUNNING_REMOVAL_CHECK_INTERVAL);
+    removal = yield* readRemovalMark(mark);
+  }
+  if (removal === null) return;
+  const { aside } = removal;
+  const root = yield* fileSystem.realPath(worktreePath);
+  const isWindows = yield* HostProcess.isWindows;
+  const fold = (value: string) => (isWindows ? value.toLowerCase() : value);
+  // A mark cut short while it was written names no such folder, and nothing had moved yet.
+  if (
+    fold(path.dirname(aside)) === fold(path.dirname(root)) &&
+    fold(path.basename(aside)).startsWith(fold(`${path.basename(root)}.removing-`))
+  ) {
+    // The worker made a folder. Whatever took its place is not the worktree's, nor what it links to.
+    const found = yield* fileSystem.lstat(aside).pipe(
+      Effect.map((info) => info.type),
+      Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(null)),
+    );
+    if (found === "Directory") {
+      yield* Effect.logWarning("undoing a stopped worktree removal", { worktreePath, aside });
+      const result = yield* putBack(aside, root);
+      if (result === "unfinished")
+        // The mark stays, so the next undo returns what arrived since.
+        return yield* Effect.logWarning(
+          "something still writes to files a stopped worktree removal moved",
+          { worktreePath, aside },
+        );
+      if (result === "conflict")
+        yield* Effect.logWarning(
+          "kept files a stopped worktree removal moved and that exist again",
+          { worktreePath, aside },
+        );
+    } else if (found !== null) {
+      yield* Effect.logWarning("left alone what replaced a stopped worktree removal's folder", {
+        worktreePath,
+        aside,
+        found,
+      });
+    }
+  }
+  yield* fileSystem.remove(mark, { force: true });
+});
+
 /**
  * Removing a worktree with `node_modules` in the server process would stall its other file I/O
  * for minutes. A child process removes the folder instead, or leaves it as it was and returns
  * why (see `removeWorktreeContents`).
  */
-const removeFolder = Effect.fn("WorktreeRemoval.removeFolder")(function* (worktreePath: string) {
+const removeFolder = Effect.fn("WorktreeRemoval.removeFolder")(function* (
+  worktreePath: string,
+  adminDir: string,
+) {
   const path = yield* Path.Path;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   // In a bundle import.meta.url is bin.mjs; development and tests use this source module.
@@ -137,6 +411,8 @@ const removeFolder = Effect.fn("WorktreeRemoval.removeFolder")(function* (worktr
         ...((yield* HostProcess.IsExecutable) ? [] : [entry]),
         "__remove-worktree-contents",
         worktreePath,
+        path.join(adminDir, REMOVAL_MARK),
+        String(process.pid),
       ],
       {
         env: { ...(yield* HostProcess.Environment), ELECTRON_RUN_AS_NODE: "1" },
@@ -296,25 +572,6 @@ export const removeLinkedWorktree = Effect.fn("WorktreeRemoval.removeLinkedWorkt
         ...(env === undefined ? {} : { env }),
       })
       .pipe(Effect.map((result) => result.stdout));
-  // Windows paths ignore case. Elsewhere two repositories' paths can differ only in case,
-  // so the files themselves are compared.
-  const samePath = (yield* HostProcess.isWindows)
-    ? (left: string, right: string) =>
-        Effect.all([fileSystem.realPath(left), fileSystem.realPath(right)]).pipe(
-          Effect.map(([a, b]) => a.toLowerCase() === b.toLowerCase()),
-          Effect.orElseSucceed(() => false),
-        )
-    : (left: string, right: string) =>
-        Effect.all([fileSystem.stat(left), fileSystem.stat(right)]).pipe(
-          Effect.map(
-            ([a, b]) =>
-              a.dev === b.dev &&
-              Option.isSome(a.ino) &&
-              a.ino.value === Option.getOrUndefined(b.ino),
-          ),
-          Effect.orElseSucceed(() => false),
-        );
-
   // A registered worktree of this repository: its `.git` file names an admin
   // directory under the common `worktrees/`, whose `gitdir` points back.
   const notAWorktree = refuse(`'${worktreePath}' is not a working tree`);
@@ -337,17 +594,10 @@ export const removeLinkedWorktree = Effect.fn("WorktreeRemoval.removeLinkedWorkt
     );
     if (!(yield* samePath(cwdCommonDir, commonDir))) return yield* notAWorktree;
   }
-  const pointsBack = yield* fileSystem.readFileString(path.join(adminDir, "gitdir")).pipe(
-    // Folders, not `.git` files: a hard-linked copy of the checkout shares its `.git` file.
-    Effect.flatMap((gitdir) => {
-      const backlink = path.resolve(adminDir, gitdir.trim());
-      return path.basename(backlink) === ".git"
-        ? samePath(path.dirname(backlink), worktreePath)
-        : Effect.succeed(false);
-    }),
-    Effect.orElseSucceed(() => false),
-  );
-  if (!pointsBack || !(yield* samePath(path.dirname(adminDir), path.join(commonDir, "worktrees"))))
+  if (
+    !(yield* pointsBackTo(adminDir, worktreePath)) ||
+    !(yield* samePath(path.dirname(adminDir), path.join(commonDir, "worktrees")))
+  )
     return yield* notAWorktree;
   // Bound like Git's own check, so `core.worktree` can't point it elsewhere.
   const boundEnv = { GIT_DIR: gitFile, GIT_WORK_TREE: worktreePath };
@@ -379,6 +629,13 @@ export const removeLinkedWorktree = Effect.fn("WorktreeRemoval.removeLinkedWorkt
         : null,
     ),
     Effect.orElseSucceed(() => null),
+  );
+  // Moving the rest aside as well would leave the first removal's files behind for good.
+  yield* refuseLockedWorktree({ ...input, adminDir });
+  yield* undoStoppedRemoval(worktreePath, adminDir).pipe(
+    Effect.mapError((cause) =>
+      refuse(`failed to undo an earlier removal of '${worktreePath}'`, cause),
+    ),
   );
   // Read before the checks below, so it does not delay the first attempt after them.
   // Windows refuses to move what another process, such as a virus scanner, has open for a moment.
@@ -429,7 +686,7 @@ export const removeLinkedWorktree = Effect.fn("WorktreeRemoval.removeLinkedWorkt
       if ((yield* Clock.currentTimeMillis) > retryUntil) return stop("it took too long");
     }
     if (!(yield* isExpected)) return { cause: replaced };
-    const failure = yield* removeFolder(worktreePath).pipe(
+    const failure = yield* removeFolder(worktreePath, adminDir).pipe(
       Effect.catch((cause) => Effect.succeed({ inUse: false as const, cause })),
       // Synchronous spawn throws (such as E2BIG) arrive as defects.
       Effect.catchDefect((cause) => Effect.succeed({ inUse: false as const, cause })),

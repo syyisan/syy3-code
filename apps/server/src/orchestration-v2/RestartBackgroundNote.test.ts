@@ -129,8 +129,8 @@ it("names a lost subagent by the id the agent resumes it with", () => {
     cancelledRosterTaskWork({
       kind: "command",
       taskId: "shell-1",
-      description: `${"d".repeat(158)}🚀 deploy`,
-    }).label.isWellFormed(),
+      description: `${"d".repeat(157)}🇯🇵 deploy`,
+    }).label.startsWith(`${"d".repeat(157)}…`),
   );
   assert.isFalse(isAwaitedWork(cancelledRosterTaskWork({ kind: "command", taskId: "shell-2" })));
   assert.isTrue(

@@ -46,6 +46,8 @@ interface FirstRunDecisionInput {
   readonly workspaceFresh: boolean;
   readonly projectCount: number;
   readonly threadCount: number;
+  /** Setup started importing projects and did not finish, so their count says nothing. */
+  readonly importUnfinished: boolean;
 }
 
 export function isFirstRunWorkspaceProvenanceAuthoritative(input: {
@@ -118,7 +120,7 @@ export function resolveFirstRunDecision(input: FirstRunDecisionInput): {
     return { decision: "pending", persistCompletion: false };
   }
 
-  if (input.projectCount > 1 || input.threadCount > 1) {
+  if (!input.importUnfinished && (input.projectCount > 1 || input.threadCount > 1)) {
     return {
       decision: "app",
       persistCompletion:
@@ -140,7 +142,7 @@ export function resolveFirstRunDecision(input: FirstRunDecisionInput): {
     return { decision: "pending", persistCompletion: false };
   }
 
-  return input.workspaceFresh
+  return input.workspaceFresh || input.importUnfinished
     ? { decision: "wizard", persistCompletion: false }
     : { decision: "app", persistCompletion: input.workspaceAuthoritative };
 }

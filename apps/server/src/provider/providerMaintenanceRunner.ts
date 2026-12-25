@@ -418,6 +418,13 @@ function isStillInstalled(provider: ServerProvider): boolean {
   return provider.installed;
 }
 
+/** A signed-out CLI also reports an error, but one that named its version did start. */
+function isBrokenProvider(provider: ServerProvider): boolean {
+  return (
+    provider.status === "error" && (provider.auth.status !== "unauthenticated" || !provider.version)
+  );
+}
+
 function makeUpdateState(input: {
   readonly status: ServerProviderUpdateState["status"];
   readonly startedAt: string | null;
@@ -617,10 +624,14 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
         { enabledOnly: true },
       );
     const stateRecipientsRef = yield* Ref.make(yield* siblingsOnInstallation(targetKey));
+    const shownUpdateState = (yield* providerRegistry.getProviders).find(
+      (candidate) => candidate.instanceId === instanceId,
+    )?.updateState;
+    // An active state belongs to an installer that has ended by the time this update gets its lock.
     const previousUpdateState =
-      (yield* providerRegistry.getProviders).find(
-        (candidate) => candidate.instanceId === instanceId,
-      )?.updateState ?? null;
+      shownUpdateState?.status === "queued" || shownUpdateState?.status === "running"
+        ? null
+        : (shownUpdateState ?? null);
 
     const startedAtRef = yield* Ref.make<string | null>(null);
     const settled = yield* Ref.make(false);
@@ -782,7 +793,7 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
                   (verified) =>
                     verified.checkedAt !== prior.checkedAt &&
                     verified.installed &&
-                    verified.status !== "error" &&
+                    !isBrokenProvider(verified) &&
                     verified.versionAdvisory?.status === "current",
                 );
               if (alreadyCurrent) {
@@ -961,13 +972,14 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
                     : verifiedProvider.version;
                 return (
                   !isStillInstalled(verifiedProvider) ||
-                  (verifiedProvider.status === "error" &&
-                    (verifiedProvider.auth.status !== "unauthenticated" ||
-                      !verifiedProvider.version)) ||
+                  isBrokenProvider(verifiedProvider) ||
                   (targetVersion !== undefined &&
                     installedVersion?.replace(/^v/, "") !== targetVersion)
                 );
               });
+            const startupFailure = verifiedProviders
+              .find((verifiedProvider) => isBrokenProvider(verifiedProvider))
+              ?.message?.trim();
             const stillOutdated =
               targetVersion === undefined &&
               verifiedProviders.some((verifiedProvider) => isOutdatedProvider(verifiedProvider));
@@ -977,7 +989,9 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
                 startedAt,
                 finishedAt,
                 message: couldNotVerify
-                  ? `Update command completed, but ${APP_NAME} could not verify the provider version.`
+                  ? startupFailure
+                    ? `Update command completed, but the provider cannot start: ${startupFailure}`
+                    : `Update command completed, but ${APP_NAME} could not verify the provider version.`
                   : stillOutdated
                     ? `Update command completed, but ${APP_NAME} still detects an outdated provider version.`
                     : needsOpenCodeServerRestart(verifiedProviders)

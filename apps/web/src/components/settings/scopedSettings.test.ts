@@ -26,6 +26,7 @@ import {
   resolveScopedSettingsTargets,
   scopedSettingsAreMixed,
   scopedSettingsSource,
+  scopedSettingsTargetMember,
   selectScopedSettingsEnvironments,
   settlePendingScopedWrites,
   type PendingScopedWrite,
@@ -193,6 +194,43 @@ describe("scoped settings targets", () => {
     expect(scopedSettingsSource([targets[0]!], ["defaultAutoPull"])).toBe("project");
     expect(scopedSettingsSource(targets, ["enableProviderUpdateChecks"])).toBe("environment");
     expect(scopedSettingsAreMixed(targets, ["defaultAutoPull"])).toBe(true);
+  });
+
+  it("pairs each target with its own environment's member when project IDs match", () => {
+    const sharedId = ProjectId.make("shared");
+    const memberA = {
+      ...laptopMember,
+      id: sharedId,
+      workspaceRoot: "/A/repo",
+      physicalProjectKey: `${laptop.environmentId}:/A/repo`,
+    };
+    const memberB = {
+      ...member,
+      id: sharedId,
+      workspaceRoot: "/B/repo",
+      physicalProjectKey: `${server.environmentId}:/B/repo`,
+    };
+    const shared = resolveSettingsScope(
+      { project: "shared-group" },
+      [
+        {
+          ...group,
+          ...memberA,
+          projectKey: "shared-group",
+          memberProjects: [memberA, memberB],
+          memberProjectRefs: [
+            { environmentId: laptop.environmentId, projectId: sharedId },
+            { environmentId: server.environmentId, projectId: sharedId },
+          ],
+        },
+      ],
+      environments,
+    );
+    const targets = resolveScopedSettingsTargets(shared, [laptop, server]);
+    expect(targets.map((target) => scopedSettingsTargetMember(shared, target))).toEqual([
+      memberA,
+      memberB,
+    ]);
   });
 });
 
@@ -688,6 +726,32 @@ describe("scoped settings writes", () => {
     ).toEqual([]);
   });
 
+  it("turns off project worktree cleanup without inheriting custom rules from the environment", () => {
+    const customEnvironment = environment("Server", {
+      settings: {
+        worktreeCleanup: {
+          mode: "custom",
+          rules: {
+            worktreeKeepWhen: "uncommitted-changes",
+            worktreeAfterDays: 7,
+            worktreeSettledAfterDays: 3,
+            worktreeOnMerge: true,
+            worktreeOnDelete: true,
+            worktreeUnchanged: true,
+          },
+        },
+        projectSettingsOverrides: {},
+      },
+    });
+    const plan = planScopedSettingsPatch(project, [customEnvironment], {
+      worktreeCleanup: { mode: "off" },
+    });
+    expect(plan.serverWrites).toHaveLength(1);
+    expect(plan.serverWrites[0]?.patch).toEqual({
+      projectSettingsOverrides: { [projectId]: { worktreeCleanup: { mode: "off" } } },
+    });
+  });
+
   // regression: #11541 device settings were written to the wrong scope
   it("scopes agent device access to projects while keeping hub and hosts environment-wide", () => {
     const plan = planScopedSettingsPatch(project, [laptop, server], {
@@ -1173,7 +1237,7 @@ describe("scoped settings mixed values", () => {
       writes = settlePendingScopedWrites(
         writes,
         { save, environmentId },
-        (id) => [saved, waiting].find((env) => env.environmentId === id)?.serverConfig?.settings,
+        (id) => [saved, waiting].find((env) => env.environmentId === id),
         result,
       );
     };
@@ -1184,6 +1248,12 @@ describe("scoped settings mixed values", () => {
     settle(waiting.environmentId, applyServerSettingsPatch(waiting.serverConfig!.settings, patch));
     expect(writes.map(({ environmentId }) => environmentId)).toEqual([waiting.environmentId]);
     expect(mixed()).toBe(false);
+
+    // Reconnected, and another device put the old value back: unchanged settings keep their object.
+    const beforeReconnect = waiting;
+    waiting = { ...waiting, connection: { phase: "connected" } };
+    expect(mixed()).toBe(true);
+    waiting = beforeReconnect;
 
     waiting = environment("Server", { settings: { defaultRuntimeMode: "approval-required" } });
     expect(mixed()).toBe(true);

@@ -1,3 +1,4 @@
+import { graphemePrefix } from "@t3tools/shared/graphemes";
 import {
   CommandId,
   MessageId,
@@ -46,7 +47,6 @@ import * as Deferred from "effect/Deferred";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import { isSlashCommand } from "@t3tools/shared/composerTrigger";
-import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
 import { stripAppImageRuntimeEnv } from "@t3tools/shared/appImageRuntimeEnv";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -92,6 +92,7 @@ import {
   currentFixedTimeSlot,
   isMissedFixedTimeRun,
   isSameSchedule,
+  makeSlotCorrections,
   nextScheduledRunAt,
   rezonedFixedTimeSlot,
 } from "./Schedule.ts";
@@ -168,12 +169,7 @@ const WEBHOOK_FILTERED_LOG_PER_MINUTE = 10;
 const WEBHOOK_DELIVERY_LOG_BODY_LIMIT = 64 * 1024;
 const WEBHOOK_DELIVERY_LOG_PROMPT_LIMIT = 64 * 1024;
 const loggedWebhookPrompt = (prompt: string) =>
-  prompt.slice(
-    0,
-    splitsSurrogatePair(prompt, WEBHOOK_DELIVERY_LOG_PROMPT_LIMIT)
-      ? WEBHOOK_DELIVERY_LOG_PROMPT_LIMIT - 1
-      : WEBHOOK_DELIVERY_LOG_PROMPT_LIMIT,
-  );
+  graphemePrefix(prompt, WEBHOOK_DELIVERY_LOG_PROMPT_LIMIT);
 const WEBHOOK_MAX_QUEUED_PER_TASK = 20;
 // Enforce the relay's per-task/minute limit here too; tunnel hostnames are public.
 const WEBHOOK_RATE_LIMIT_PER_MINUTE = 60;
@@ -2371,6 +2367,7 @@ export const layer = Layer.effect(
                     ...(webhook === undefined ? { threadId: dispatchThreadId } : {}),
                     projectId: active.projectId,
                     title: active.title,
+                    titleRenamed: true,
                     modelSelection: active.modelSelection,
                     runtimeMode: active.runtimeMode,
                     interactionMode: active.interactionMode,
@@ -2622,17 +2619,24 @@ export const layer = Layer.effect(
       if (updated.length > 0) yield* notifyChanged;
     });
 
-    // Saved slots are instants, so a zone change leaves them at the old zone's time of day.
+    const slotCorrections = makeSlotCorrections();
+    // Saved slots are instants, so a zone change leaves them at the old zone's time of day,
+    // and a clock that was ahead leaves them further away than the schedule allows.
     // A postponed run's time is a retry, not a slot, so it stays.
-    const rezoneSlots = Effect.fn("ScheduledTaskService.rezoneSlots")(function* (
+    const correctSlots = Effect.fn("ScheduledTaskService.correctSlots")(function* (
       now: DateTime.Zoned,
     ) {
       const rows = yield* sql<{
         readonly task_id: string;
         readonly schedule_json: string;
         readonly next_run_at: string;
+        readonly last_run_at: string | null;
+        readonly saved_at: string;
       }>`
-        SELECT task_id, schedule_json, next_run_at FROM scheduled_tasks
+        SELECT task_id, schedule_json, next_run_at, last_run_at,
+          -- A run that ends after the clock is put back still counted from its start.
+          MAX(updated_at, COALESCE(last_run_at, updated_at)) AS saved_at
+        FROM scheduled_tasks
         WHERE enabled = 1 AND next_run_at IS NOT NULL AND last_run_status <> 'running'
           AND usage_limit_message IS NULL
       `.pipe(NodeSqliteClient.readOnly);
@@ -2640,7 +2644,18 @@ export const layer = Layer.effect(
         const schedule = yield* Effect.option(decodeScheduleJson(row.schedule_json));
         const saved = DateTime.make(row.next_run_at);
         if (Option.isNone(schedule) || Option.isNone(saved)) continue;
-        const slot = rezonedFixedTimeSlot(schedule.value, saved.value, now);
+        const savedAt = Option.getOrUndefined(DateTime.make(row.saved_at));
+        const slot =
+          slotCorrections.correct(
+            row.task_id,
+            schedule.value,
+            saved.value,
+            now,
+            savedAt,
+            row.last_run_at === null
+              ? undefined
+              : Option.getOrUndefined(DateTime.make(row.last_run_at)),
+          ) ?? rezonedFixedTimeSlot(schedule.value, saved.value, now);
         if (slot === null) continue;
         yield* sql`
           UPDATE scheduled_tasks SET next_run_at = ${iso(slot)}, updated_at = ${iso(now)}
@@ -2658,16 +2673,24 @@ export const layer = Layer.effect(
       const nowMs = yield* Clock.currentTimeMillis;
       const now = DateTime.setZone(DateTime.makeUnsafe(nowMs), DateTime.zoneMakeLocal());
       const zone = DateTime.zoneToString(now.zone);
+      const uptimeMs = yield* yield* HostProcess.UptimeMillis;
+      const clock = slotCorrections.observe(nowMs, uptimeMs);
       const previousZone = yield* Ref.get(slotsZone);
-      if (previousZone !== zone) {
-        yield* rezoneSlots(now).pipe(
+      // Until the time catches up, a run started while the clock was ahead can still save its
+      // slot. That write ends the idle hint, so quiet polls skip the read.
+      if (
+        previousZone !== zone ||
+        clock.returned ||
+        (clock.behind && !(yield* dueTasks.isIdle(nowMs)))
+      ) {
+        yield* correctSlots(now).pipe(
           Effect.mapError((cause) =>
-            taskError("Could not move schedule tasks to the new time zone.", { cause }),
+            taskError("Could not correct the next run of schedule tasks.", { cause }),
           ),
         );
         yield* Ref.set(slotsZone, zone);
         // Lists carry the zone's name, also when no slot moved.
-        if (previousZone !== null) yield* notifyChanged;
+        if (previousZone !== null && previousZone !== zone) yield* notifyChanged;
       }
       if (yield* dueTasks.isIdle(nowMs)) return;
       const readVersion = yield* dueTasks.version;

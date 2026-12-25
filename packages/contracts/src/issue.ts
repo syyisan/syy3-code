@@ -124,6 +124,17 @@ export const IssueSummary = Schema.Struct({
 });
 export type IssueSummary = typeof IssueSummary.Type;
 
+/** One bounded read for links in the same tracker project. A missing key stays unknown. */
+export const ISSUE_SUMMARY_BATCH_LIMIT = 64;
+export const IssueSummariesInput = Schema.Struct({
+  ...IssueScopeRef.fields,
+  keys: Schema.Array(TrimmedNonEmptyString.check(Schema.isMaxLength(128))).check(
+    Schema.isMinLength(1),
+    Schema.isMaxLength(ISSUE_SUMMARY_BATCH_LIMIT),
+  ),
+});
+export type IssueSummariesInput = typeof IssueSummariesInput.Type;
+
 export const IssueListEntry = Schema.Struct({
   ...IssueSummary.fields,
   projectId: ProjectId,
@@ -251,10 +262,19 @@ export const IssueDetail = Schema.Struct({
   comments: Schema.Array(IssueComment),
   /** Where older comments carry on; null once the conversation is whole. */
   commentsCursor: Schema.NullOr(TrimmedNonEmptyString),
+  /** The issue was read but its comments were not, so `comments` is not the conversation. */
+  commentsUnavailable: Schema.optionalKey(Schema.Boolean),
   events: Schema.Array(IssueEvent),
   linkedPullRequests: Schema.Array(IssueLinkedPullRequest),
 });
 export type IssueDetail = typeof IssueDetail.Type;
+
+export const IssueDetailInput = Schema.Struct({
+  ...IssueRef.fields,
+  /** An explicit refresh reads the tracker instead of a recently shared read. */
+  refresh: Schema.optional(Schema.Boolean),
+});
+export type IssueDetailInput = typeof IssueDetailInput.Type;
 
 /** Older comments, one page past a cursor the detail or a previous page handed over. */
 export const IssueCommentsPageInput = Schema.Struct({

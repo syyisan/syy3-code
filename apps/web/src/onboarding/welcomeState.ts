@@ -11,6 +11,8 @@ export const WelcomeImportSelection = Schema.Struct({
   keys: Schema.Array(Schema.String),
   // Unchecking the main box also leaves out projects found later, until it is checked again.
   optedOut: Schema.Boolean,
+  // Set from the start of an import until setup finishes, so a restart in between returns here.
+  importing: Schema.optionalKey(Schema.Boolean),
 });
 export type WelcomeImportSelection = typeof WelcomeImportSelection.Type;
 

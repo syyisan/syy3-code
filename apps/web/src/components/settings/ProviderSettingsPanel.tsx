@@ -1,4 +1,5 @@
 import { SettingsGroup } from "./SettingsGroup";
+import { APP_BASE_NAME } from "~/branding";
 import { RefreshIcon } from "~/components/ui/refresh-icon";
 import {
   AuthSettingsWriteScope,
@@ -134,6 +135,7 @@ import {
   classifyProviderEnvironmentAccess,
   compareProviderEnvironmentBaseOrder,
   isProviderSettingsEnvironmentAvailable,
+  providerInstanceFieldsDropped,
   type ProviderEnvironmentAccess,
   type ProviderOperateAccess,
   resolveRemoteOperateAccess,
@@ -867,6 +869,20 @@ export function EnvironmentProviderSettings({
             ? (thrownErrorMessage(error, resolveNow) ?? error.message)
             : gt("The settings update failed."),
       });
+      return false;
+    }
+    if (
+      result._tag === "Success" &&
+      providerInstanceFieldsDropped(next, result.value.providerInstances?.[instanceId])
+    ) {
+      toastManager.add({
+        type: "error",
+        title: gt("Could not update provider instance"),
+        description: gt("This environment does not support this setting. Update {appName} on it.", {
+          appName: APP_BASE_NAME,
+        }),
+      });
+      return false;
     }
     return result._tag !== "Failure";
   };

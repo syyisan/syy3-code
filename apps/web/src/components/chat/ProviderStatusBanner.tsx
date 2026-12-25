@@ -17,6 +17,11 @@ import { m, type MessageResolver } from "../../i18n/messages";
 import { welcomeGuidesInstance } from "../../onboarding/welcomePage.logic";
 import { usesChatGptAccount } from "../../onboarding/welcomeSetup.logic";
 import { formatProviderDriverKindLabel } from "../../providerModels";
+import {
+  isProviderDownForUpdate,
+  isProviderReinstallCandidate,
+} from "../ProviderUpdateLaunchNotification.logic";
+import { getProviderReinstallPresentation } from "../settings/providerStatus";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { useEnvironmentLabel } from "../../state/environments";
@@ -36,6 +41,8 @@ function getIncompatibleVersion(status: ServerProvider) {
 
 export function getProviderStatusBannerKey(status: ServerProvider | null): string | null {
   if (!status || status.status === "disabled") return null;
+  // The sidebar already shows the update, and the CLI is back when it ends.
+  if (isProviderDownForUpdate(status)) return null;
   const incompatible = getIncompatibleVersion(status);
   if (incompatible) {
     return [
@@ -114,7 +121,8 @@ export function hasProviderSetup(status: ServerProvider): boolean {
  * installed, or sign in a signed-out one. Null for every other state, which keeps its usual banner.
  */
 export function welcomeSetupFor(status: ServerProvider): "install" | "signIn" | null {
-  if (isProviderCheckPending(status)) return null;
+  // Settings puts back a CLI that lost its files; Welcome would install a second one.
+  if (isProviderCheckPending(status) || isProviderReinstallCandidate(status)) return null;
   if (!status.installed) return status.setup?.canInstall === true ? "install" : null;
   return status.auth.status === "unauthenticated" && status.setup?.canAuthenticate === true
     ? "signIn"
@@ -133,8 +141,13 @@ export function getProviderStatusMessage(
   ) {
     return status.compatibilityAdvisory.message;
   }
-  if (status.message) return status.message;
+  if (isProviderDownForUpdate(status) && status.updateState?.message) {
+    return status.updateState.message;
+  }
   const providerName = status.displayName?.trim() || formatProviderDriverKindLabel(status.driver);
+  const reinstall = getProviderReinstallPresentation(status, providerName, resolve);
+  if (reinstall) return reinstall.detail;
+  if (status.message) return status.message;
   if (!status.installed && hasProviderSetup(status)) {
     return resolve(
       msg("Open provider setup to install {provider} on this environment.", {
@@ -299,7 +312,8 @@ export const ProviderStatusBanner = memo(function ProviderStatusBanner({
               </TooltipPopup>
             </Tooltip>
             <div className="flex flex-wrap items-center justify-end gap-3">
-              {onOpenProviderSetup && hasProviderSetup(status) ? (
+              {onOpenProviderSetup &&
+              (hasProviderSetup(status) || isProviderReinstallCandidate(status)) ? (
                 <InlineButton onClick={() => onOpenProviderSetup(status.instanceId)}>
                   <T>Open provider setup</T>
                 </InlineButton>

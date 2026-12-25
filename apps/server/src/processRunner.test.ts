@@ -3,6 +3,7 @@ import { isWindowsCommandNotFound } from "@t3tools/provider-core/server/snapshot
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeModule from "node:module";
+import * as NodeNet from "node:net";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import { vi } from "vite-plus/test";
@@ -480,6 +481,37 @@ describe("runProcess", () => {
 });
 
 // The server's spawner stack, as server.ts builds it.
+// Stands in for the server: leads its own process group and runs `commands` through the launcher.
+const spawnLauncherServer = (commands: string, stdin: number | "ignore" = "ignore") =>
+  NodeChildProcess.spawn(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      `import * as NodeServices from "@effect/platform-node/NodeServices";
+      import * as Effect from "effect/Effect";
+      import * as Layer from "effect/Layer";
+      import * as ChildProcess from "effect/process/ChildProcess";
+      import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+      import * as ProcessLauncher from ${JSON.stringify(import.meta.resolve("./process/ProcessLauncher.ts"))};
+      const program = Effect.gen(function* () {
+        const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+        ${commands}
+        // Its timer keeps this process alive, which a launcher without running commands does not.
+        yield* Effect.sleep("1 hour");
+      });
+      await Effect.runPromise(program.pipe(
+        Effect.scoped,
+        Effect.provide(ProcessLauncher.layerServer.pipe(Layer.provide(NodeServices.layer))),
+      ));`,
+    ],
+    {
+      cwd: `${import.meta.dirname}/..`,
+      detached: true,
+      stdio: [stdin, "ignore", "inherit"],
+    },
+  );
+
 const layerLaunched = ProcessRunner.layer.pipe(Layer.provide(ProcessLauncher.layerServer));
 
 // A command's $PPID, required to be the helper: signalling a fallback's parent would hit the test runner.
@@ -593,6 +625,197 @@ describe("ProcessRunner.layer", () => {
 
         expect(["gone", "Z"]).toContain(state);
       }).pipe(Effect.provide(layerLaunched.pipe(Layer.provideMerge(NodeServices.layer)))),
+  );
+
+  // The desktop app force-kills a hung server through its process group, while agents such as
+  // OpenCode lead their own group and would keep working with nobody left to stop them.
+  for (const { name, detached, script } of [
+    { name: "a detached command", detached: true, script: 'exec > "$0"; echo $$; exec sleep 1000' },
+    {
+      name: "what a command that is not detached left running",
+      detached: false,
+      script: `sh -c 'echo $$; exec sleep 1000' > "$0" &`,
+    },
+  ])
+    it.live.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
+      `kills ${name} when the server's whole process group is killed`,
+      () =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const fifo = `${yield* fs.makeTempDirectoryScoped()}/alive`;
+          NodeChildProcess.execFileSync("mkfifo", [fifo]);
+          // The command holds the FIFO open for as long as it lives, so its end is the command's death.
+          const reader = NodeChildProcess.spawn("cat", [fifo], {
+            stdio: ["ignore", "pipe", "ignore"],
+          });
+          const started = yield* Deferred.make<number>();
+          const died = yield* Deferred.make<void>();
+          reader.stdout.once("data", (chunk) =>
+            Deferred.doneUnsafe(started, Exit.succeed(Number(String(chunk)))),
+          );
+          reader.once("exit", () => Deferred.doneUnsafe(died, Exit.void));
+          const server = spawnLauncherServer(`
+          yield* spawner.spawn(ChildProcess.make(
+            "sh",
+            ["-c", ${JSON.stringify(script)}, ${JSON.stringify(fifo)}],
+            { detached: ${detached}, stdin: "ignore", stdout: "ignore", stderr: "ignore" },
+          ));`);
+          const serverPid = server.pid;
+          if (serverPid === undefined) return expect.fail("the server was not started");
+          let command: number | undefined;
+          yield* Effect.addFinalizer(() =>
+            Effect.sync(() => {
+              reader.kill("SIGKILL");
+              for (const target of [-serverPid, command]) {
+                try {
+                  if (target !== undefined) process.kill(target, "SIGKILL");
+                } catch {}
+              }
+            }),
+          );
+          command = yield* Deferred.await(started);
+          process.kill(-serverPid, "SIGKILL");
+
+          yield* Deferred.await(died);
+        }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    );
+
+  it.live.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
+    "the helper starts no command once the server is gone",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const directory = yield* fs.makeTempDirectoryScoped();
+        const socketPath = `${directory}/socket`;
+        const marker = `${directory}/started`;
+        const listener = NodeNet.createServer((socket) => socket.on("error", () => {}));
+        yield* Effect.acquireRelease(
+          Effect.promise(
+            () => new Promise<void>((resolve) => listener.listen(socketPath, resolve)),
+          ),
+          () => Effect.sync(() => listener.close()),
+        );
+        const { source } = yield* Effect.promise(
+          () =>
+            import(
+              /* @vite-ignore */ new URL(
+                "./internal/proxyProcessSource.js",
+                import.meta.resolve("@effect/platform-node-shared/NodeChildProcessSpawner"),
+              ).href
+            ) as Promise<{ readonly source: string }>,
+        );
+        const helper = NodeChildProcess.spawn(
+          process.execPath,
+          ["--input-type=module", "-e", source],
+          { detached: true, stdio: ["ignore", "ignore", "inherit", "ipc"] },
+        );
+        const helperPid = helper.pid;
+        if (helperPid === undefined) return expect.fail("the helper was not started");
+        const ended = Deferred.makeUnsafe<void>();
+        helper.once("exit", () => Deferred.doneUnsafe(ended, Exit.void));
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            if (helper.exitCode !== null || helper.signalCode !== null) return;
+            process.kill(-helperPid, "SIGKILL");
+          }),
+        );
+        const ready = Deferred.makeUnsafe<void>();
+        helper.once("message", () => Deferred.doneUnsafe(ready, Exit.void));
+        helper.send({ _tag: "Init", socketPath, token: "00".repeat(16) });
+        yield* Deferred.await(ready);
+
+        // Paused, so the helper reads the request and the disconnect together and is still
+        // connecting the command's stdout when the server is gone.
+        helper.kill("SIGSTOP");
+        helper.send({
+          id: 0,
+          command: "sh",
+          args: ["-c", 'echo > "$0"; exec sleep 1000', marker],
+          options: { cwd: directory, env: process.env, stdio: ["ignore", "pipe", "ignore"] },
+        });
+        helper.disconnect();
+        helper.kill("SIGCONT");
+
+        yield* Deferred.await(ended);
+        expect(yield* fs.exists(marker)).toBe(false);
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  // An editor opened from the app is unreferenced, and may hold unsaved work.
+  it.live.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
+    "leaves only an unreferenced command running when the server's whole process group is killed",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const directory = yield* fs.makeTempDirectoryScoped();
+        const [output, owned, resume, helperAlive] = [
+          "output",
+          "owned",
+          "resume",
+          "helper-alive",
+        ].map((name) => `${directory}/${name}`) as [string, string, string, string];
+        NodeChildProcess.execFileSync("mkfifo", [output, owned, resume, helperAlive]);
+        const read = (fifo: string) => {
+          const child = NodeChildProcess.spawn("cat", [fifo], {
+            stdio: ["ignore", "pipe", "ignore"],
+          });
+          const started = Deferred.makeUnsafe<void>();
+          const ended = Deferred.makeUnsafe<string>();
+          let text = "";
+          child.stdout.on("data", (chunk) => {
+            text += String(chunk);
+            Deferred.doneUnsafe(started, Exit.void);
+          });
+          child.once("close", () => Deferred.doneUnsafe(ended, Exit.succeed(text)));
+          return { child, started: Deferred.await(started), ended: Deferred.await(ended) };
+        };
+        const editor = read(output);
+        const agent = read(owned);
+        // The server and its helper hold this as their stdin, so its end is the helper's death.
+        const helper = read(helperAlive);
+        const helperStdin = NodeFS.openSync(helperAlive, "r+");
+        // The editor starts first, so a helper that kills both has signalled it before the agent.
+        const server = spawnLauncherServer(
+          `
+          const options = { detached: true, stdin: "ignore", stdout: "ignore", stderr: "ignore" };
+          const editor = yield* spawner.spawn(ChildProcess.make(
+            "sh",
+            ["-c", 'exec > "$0"; echo started; read -r _ < "$1"; echo survived', ${JSON.stringify(output)}, ${JSON.stringify(resume)}],
+            options,
+          ));
+          yield* editor.unref;
+          yield* spawner.spawn(ChildProcess.make(
+            "sh",
+            ["-c", 'exec > "$0"; echo started; exec sleep 1000', ${JSON.stringify(owned)}],
+            options,
+          ));`,
+          helperStdin,
+        );
+        NodeFS.closeSync(helperStdin);
+        const serverPid = server.pid;
+        if (serverPid === undefined) return expect.fail("the server was not started");
+        const children: Array<NodeChildProcess.ChildProcess> = [
+          editor.child,
+          agent.child,
+          helper.child,
+          server,
+        ];
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            for (const child of children) child.kill("SIGKILL");
+          }),
+        );
+        yield* editor.started;
+        yield* agent.started;
+        process.kill(-serverPid, "SIGKILL");
+        yield* agent.ended;
+        yield* helper.ended;
+        children.push(
+          NodeChildProcess.spawn("sh", ["-c", 'echo > "$0"', resume], { stdio: "ignore" }),
+        );
+
+        expect(yield* editor.ended).toBe("started\nsurvived\n");
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
   it.live.skipIf(HostProcess.Platform.defaultValue() !== "linux")(

@@ -977,7 +977,7 @@ it.effect("bounds the snapshot text even when nothing but logs and the title are
       const oversized = {
         ...snapshotResult,
         title: `t${"😀".repeat(35_000)}`,
-        consoleEntries: [{ level: "log", text: `x${"😀".repeat(35_000)}`, timestamp: "t" }],
+        consoleEntries: [{ level: "log", text: `x${"🇯🇵".repeat(17_500)}`, timestamp: "t" }],
       };
       yield* serveSnapshots("mcp-bounded-logs-client", oversized);
 
@@ -994,8 +994,7 @@ it.effect("bounds the snapshot text even when nothing but logs and the title are
       };
       expect(parsed.title.isWellFormed()).toBe(true);
       expect(parsed.title.length).toBe(2_048);
-      expect(parsed.consoleEntries[0]?.text.isWellFormed()).toBe(true);
-      expect(parsed.consoleEntries[0]?.text.length).toBe(500);
+      expect(parsed.consoleEntries[0]?.text).toBe(`x${"🇯🇵".repeat(124)}…`);
       const notice = snapshot.content[2];
       const noticeText = notice?.type === "text" ? notice.text : "";
       expect(noticeText).toContain("url or title after 2048 characters");

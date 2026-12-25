@@ -74,6 +74,34 @@ const creationTime = (process: bigint) =>
     [0, 1, 2, 3].map(() => Buffer.alloc(8)),
   )?.[0]?.readBigUInt64LE(0);
 
+/**
+ * When a running process started, as a FILETIME count; null when Windows does not say. Reads into
+ * plain buffers: `callWithBuffers` keeps its pointers allocated, and callers here poll.
+ */
+export function windowsProcessStart(pid: number): string | null {
+  try {
+    const process = call("OpenProcess", [PROCESS_QUERY_LIMITED_INFORMATION, 0, pid], true);
+    if (process === 0n) return null;
+    try {
+      const { DataType, load } = loadFfi();
+      const times = [0, 1, 2, 3].map(() => Buffer.alloc(8));
+      const ok = load({
+        library: KERNEL32,
+        funcName: "GetProcessTimes",
+        retType: DataType.I32,
+        paramsType: [DataType.BigInt, ...times.map(() => DataType.U8Array)],
+        paramsValue: [process as bigint, ...times],
+      });
+      const created = times[0]!.readBigUInt64LE(0);
+      return ok === 0 || created === 0n ? null : String(created);
+    } finally {
+      call("CloseHandle", [process], false);
+    }
+  } catch {
+    return null;
+  }
+}
+
 const parentByPid = () => {
   const parents = new Map<number, number>();
   const snapshot = call("CreateToolhelp32Snapshot", [TH32CS_SNAPPROCESS, 0], true) as bigint;

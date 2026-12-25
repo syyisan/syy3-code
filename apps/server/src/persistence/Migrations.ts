@@ -194,6 +194,9 @@ import Migration191 from "./Migrations/191_WorkflowStepMessage.ts";
 import Migration192 from "./Migrations/192_TurnItemFoldPlanningIndexes.ts";
 import Migration193 from "./Migrations/193_TimelineHistoryReadIndexes.ts";
 import Migration194 from "./Migrations/194_ScheduledTaskCreatedFrom.ts";
+import Migration195 from "./Migrations/195_DeletedThreadCleanupClaims.ts";
+import Migration196 from "./Migrations/196_WorkflowOpenedRunReceipts.ts";
+import Migration197 from "./Migrations/197_PeerLinkReachabilityErrors.ts";
 
 const migrationEntries = [
   [1, "OrchestrationEvents", Migration001],
@@ -371,6 +374,9 @@ const migrationEntries = [
   [192, "TurnItemFoldPlanningIndexes", Migration192],
   [193, "TimelineHistoryReadIndexes", Migration193],
   [194, "ScheduledTaskCreatedFrom", Migration194],
+  [195, "DeletedThreadCleanupClaims", Migration195],
+  [196, "WorkflowOpenedRunReceipts", Migration196],
+  [197, "PeerLinkReachabilityErrors", Migration197],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);

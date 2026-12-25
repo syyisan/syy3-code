@@ -83,19 +83,33 @@ function projectFailure(error: Project.ProjectServiceError) {
   return new OrchestratorMcpFailure({ code: "invalid_request", message });
 }
 
+/** Agents get the text for a missing repository; the reason Git gives is worded for the screen. */
+const worktreeCheckMessage = (error: Parameters<typeof worktreeCheckHint>[0]) =>
+  error._tag === "ThreadLaunchRepositoryUnusableError"
+    ? new ThreadLaunch.ThreadLaunchNotRepositoryError({
+        projectId: error.projectId,
+        projectTitle: error.projectTitle,
+        workspaceRoot: error.workspaceRoot,
+      }).message
+    : error.message;
+
 function worktreeCheckHint(
   error:
     | ThreadLaunch.ThreadLaunchBaseRefError
     | ThreadLaunch.ThreadLaunchBranchExistsError
     | ThreadLaunch.ThreadLaunchBranchConflictError
     | ThreadLaunch.ThreadLaunchNotRepositoryError
+    | ThreadLaunch.ThreadLaunchRepositoryUnusableError
     | ThreadLaunch.ThreadLaunchNestedRepositoriesError
     | TaskFolderError,
   strategy: { readonly startFromOrigin?: boolean | undefined },
   delegated: boolean,
 ) {
+  const noRepository =
+    error._tag === "ThreadLaunchNotRepositoryError" ||
+    error._tag === "ThreadLaunchRepositoryUnusableError";
   // The agent that reads these called delegate_task, which has no base or strategy to change.
-  if (delegated && error._tag === "ThreadLaunchNotRepositoryError")
+  if (delegated && noRepository)
     return "Omit isolation, or pass the target.projectId of a Git repository there.";
   if (error._tag === "ThreadLaunchNestedRepositoriesError")
     return "Omit isolation, or use t3_thread_launch with environmentId and a worktree workspaceStrategy to accept that.";
@@ -105,7 +119,7 @@ function worktreeCheckHint(
     return "It is the calling thread's current commit, and fetching that project's remotes did not bring it. Push it to a branch there and retry, or use t3_thread_launch with environmentId and a base that exists there.";
   if (error._tag === "TaskFolderError")
     return "Pass `repositories` paths from the project's tracked Git folders.";
-  if (error._tag === "ThreadLaunchNotRepositoryError")
+  if (noRepository)
     return `Use workspaceStrategy: {type: "root"}, or pass the projectId of a Git repository.`;
   if (error._tag === "ThreadLaunchBranchExistsError")
     return "Pass a branch name that does not exist yet, or omit branch to get a generated name.";
@@ -232,6 +246,15 @@ const unsettledImport = (error: OrchestratorMcpFailure) =>
   HandoffImport.reasonRefusedForGood(error) === null
     ? new OrchestratorMcpFailure({ code: "orchestration_error", message: error.message })
     : error;
+
+const importFailure = (error: ThreadImportService.ThreadImportError) =>
+  new OrchestratorMcpFailure({
+    code: error._tag === "ThreadImportRefusedError" ? "thread_not_found" : "orchestration_error",
+    message:
+      error._tag === "ThreadImportRefusedError"
+        ? HandoffImport.refusedForGood(error.reason)
+        : error.message,
+  });
 
 const access = Effect.gen(function* () {
   yield* readCaller();
@@ -534,7 +557,14 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
                       : undefined,
                 });
                 if (provider === undefined) return requestedSelection;
-                yield* OrchestrationMcp.requireAdvertisedModel(provider, model);
+                const optionCatalogModel = OrchestrationMcp.modelCatalogSwitchedByOptions(
+                  provider,
+                  model,
+                  requestedSelection.options,
+                );
+                if (optionCatalogModel === undefined) {
+                  yield* OrchestrationMcp.requireAdvertisedModel(provider, model);
+                }
                 // A task delegated over a link takes this environment's saved options, as a local one does.
                 const savedOptions =
                   requestedSelection.options === undefined &&
@@ -549,6 +579,7 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
                   provider,
                   model,
                   requestedSelection.options,
+                  optionCatalogModel,
                 );
                 return options === undefined || options === requestedSelection.options
                   ? requestedSelection
@@ -609,7 +640,7 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
                   (error) =>
                     new OrchestratorMcpFailure({
                       code: "invalid_request",
-                      message: `${error.message} No thread was created. ${worktreeCheckHint(error, strategy, delegated)}`,
+                      message: `${worktreeCheckMessage(error)} No thread was created. ${worktreeCheckHint(error, strategy, delegated)}`,
                     }),
                 ),
               );
@@ -827,9 +858,22 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
               code: "invalid_request",
               message: "Every message needs a createdAt that is a date.",
             });
+          const imports = yield* ThreadImportService.ThreadImportService;
+          const handoffs = yield* HandoffImport.HandoffImport;
+          const uploadOwner = McpInvocationContext.pendingUploadOwner(scope);
+          const fenced = linkOrigin !== undefined && linkOriginIsFenced(linkOrigin);
+          const { projectId, workspace: scratch } = yield* handoffs
+            .destination(input, { uploadOwner, fenced })
+            .pipe(
+              Effect.catch((error) =>
+                imports
+                  .refuseImport(input.source, error.message)
+                  .pipe(Effect.mapError(importFailure)),
+              ),
+            );
           const projects = yield* access;
           const project = yield* projects
-            .getById(input.projectId)
+            .getById(projectId)
             .pipe(Effect.mapError(unavailable), Effect.map(Option.getOrUndefined));
           if (project === undefined)
             return yield* new OrchestratorMcpFailure({
@@ -886,31 +930,34 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
             modelSelection: input.modelSelection,
             supportedRuntimeModes: provider?.supportedRuntimeModes,
           });
-          const imports = yield* ThreadImportService.ThreadImportService;
-          const handoffs = yield* HandoffImport.HandoffImport;
-          const fenced = linkOrigin !== undefined && linkOriginIsFenced(linkOrigin);
           const bundle = input.bundle;
           const workspace =
             refusedBranches !== undefined
-              ? Effect.fail(
-                  new OrchestratorMcpFailure({ code: "invalid_request", message: refusedBranches }),
-                )
+              ? () =>
+                  Effect.fail(
+                    new OrchestratorMcpFailure({
+                      code: "invalid_request",
+                      message: refusedBranches,
+                    }),
+                  )
               : bundle === undefined
-                ? undefined
-                : handoffs.applyBundle({
-                    projectId: input.projectId,
-                    repoRoot: project.workspaceRoot,
-                    handoffId: input.source.handoffId,
-                    fenced,
-                    bundle,
-                    subagentBranches,
-                    uploadOwner: McpInvocationContext.pendingUploadOwner(scope),
-                  });
+                ? scratch
+                : () =>
+                    handoffs.applyBundle({
+                      projectId,
+                      repoRoot: project.workspaceRoot,
+                      handoffId: input.source.handoffId,
+                      fenced,
+                      bundle,
+                      subagentBranches,
+                      uploadOwner,
+                    });
           // A moved thread keeps its group only where Thread groups is on.
           const { group, toolOverrides, ...moved } = input;
           return yield* imports
             .importThread({
               ...moved,
+              projectId,
               ...(subagentBranches === undefined ? {} : { subagentBranches }),
               ...(scope.threadGroups === true && group !== undefined ? { group } : {}),
               // A fenced link may not start a server this environment has off, only leave tools out.
@@ -923,21 +970,7 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
               linkOrigin,
               ...(workspace === undefined ? {} : { workspace }),
             })
-            .pipe(
-              Effect.mapError(
-                (error) =>
-                  new OrchestratorMcpFailure({
-                    code:
-                      error._tag === "ThreadImportRefusedError"
-                        ? "thread_not_found"
-                        : "orchestration_error",
-                    message:
-                      error._tag === "ThreadImportRefusedError"
-                        ? HandoffImport.refusedForGood(error.reason)
-                        : error.message,
-                  }),
-              ),
-            );
+            .pipe(Effect.mapError(importFailure));
         }).pipe(Effect.mapError(unsettledImport));
       }),
     // A moved thread carries the link that moved it, like a launch.

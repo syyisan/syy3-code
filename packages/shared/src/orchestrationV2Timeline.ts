@@ -22,6 +22,27 @@ export function withPreviousProviderTurnUsage(
   return tokenUsage === undefined ? next : { ...next, tokenUsage };
 }
 
+interface SettledReply {
+  readonly text: string;
+  readonly streaming: boolean;
+  readonly attachments?: ReadonlyArray<unknown> | undefined;
+}
+
+export function isBlankSettledReply(reply: SettledReply): boolean {
+  return !reply.streaming && (reply.attachments?.length ?? 0) === 0 && !/\S/.test(reply.text);
+}
+
+/** Runs with a real reply. Chat and find both leave out a blank settled reply in one of these. */
+export function answeredReplyRunIds<Id>(
+  replies: Iterable<{ readonly runId: Id | null | undefined; readonly blank: boolean }>,
+): ReadonlySet<Id> {
+  const runIds = new Set<Id>();
+  for (const { runId, blank } of replies) {
+    if (runId != null && !blank) runIds.add(runId);
+  }
+  return runIds;
+}
+
 type TimelineRun = Pick<OrchestrationV2Run, "id" | "status"> &
   Partial<Pick<OrchestrationV2Run, "startedAt">>;
 type TimelineRunAttempt = Pick<OrchestrationV2RunAttempt, "runId" | "rootNodeId" | "status">;
@@ -140,4 +161,16 @@ export function createOrchestrationV2TurnItemVisibility(input: {
       !interruptRuns.has(item.runId)
     );
   };
+}
+
+const INTERIM_NARRATION_START_RE =
+  /^(?:now )?(?:let me|i(?:['’]ll| will| am|['’]m) (?:now |going to )?(?:check|read|look|inspect|run|search|edit|update|fix|test|verify|start|open|create|write|build|investigate|fetch|pull|push|commit|wait|watch|review|compare|trace|find|grep|scan|query|continue|proceed|try|clean|kill|stop)|i(?:['’]m| am) (?:now |still |currently )?(?:checking|reading|looking|inspecting|running|searching|editing|updating|fixing|testing|verifying|starting|opening|creating|writing|building|investigating|fetching|pulling|pushing|committing|waiting|watching|reviewing|comparing|tracing|finding|grepping|scanning|querying|continuing|proceeding|trying|cleaning|killing|stopping))\b/i;
+// "Let me" also opens answers and sign-offs, such as "Let me be clear: ..." or "Let me know ...".
+const ANSWER_OPENER_RE =
+  /^(?:now )?let me\s+(?:just |briefly )?(?:take a (?:moment|second) to )?(?:know|be (?:clear|honest|direct|upfront|explicit)|summari[sz]e|explain|clarify|recap|answer|restate|reiterate)\b/i;
+
+/** First-person progress notes such as "Let me check" or "I'm running". English only. */
+export function looksLikeInterimNarration(text: string): boolean {
+  const trimmed = text.trim();
+  return INTERIM_NARRATION_START_RE.test(trimmed) && !ANSWER_OPENER_RE.test(trimmed);
 }

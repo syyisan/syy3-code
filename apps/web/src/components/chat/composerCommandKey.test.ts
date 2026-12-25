@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { composerTargetKey, DraftId } from "../../composerDraftStore";
 import { composerCommandKeyHandler } from "./composerCommandKey";
 
-function setup(prompt: string) {
+function setup(prompt: string, composerRichTextEnabled = true) {
   const applyPromptReplacement = vi.fn(() => true);
   const submitComposer = vi.fn();
   const input: Parameters<typeof composerCommandKeyHandler>[0] = {
@@ -18,6 +18,7 @@ function setup(prompt: string) {
       isDesktop: false,
     }),
     sendShortcut: "enter",
+    composerRichTextEnabled,
     routeKind: "draft",
     phase: "ready",
     canSteer: true,
@@ -145,6 +146,20 @@ describe("prompt suggestion keys", () => {
   });
 });
 
+it.each([
+  ["README.md", true],
+  ["README.md an", false],
+])("Escape for an @%s search without results is taken: %s", (query, taken) => {
+  const { input } = setup(`@${query}`);
+  const onKey = composerCommandKeyHandler({
+    ...input,
+    resolveActiveComposerTrigger: () => ({
+      trigger: { kind: "path", query, rangeStart: 0, rangeEnd: query.length + 1 },
+    }),
+  });
+  expect(onKey("Escape", keyEvent("Escape", false))).toBe(taken);
+});
+
 describe("composer menu arrows", () => {
   function setupOpenMenu(overrides: Partial<Parameters<typeof composerCommandKeyHandler>[0]> = {}) {
     const { input, submitComposer } = setup("/\nSecond paragraph");
@@ -225,4 +240,61 @@ describe("composer menu arrows", () => {
       expect(onSelectComposerItem).toHaveBeenCalledTimes(1);
     },
   );
+});
+
+describe.each([false, true])("composer list keys (rich text: %s)", (richText) => {
+  it.each([
+    { prompt: "1. item", key: "Enter", shift: true },
+    { prompt: "1. item", key: "Tab", shift: false },
+    { prompt: "  1. item", key: "Tab", shift: true },
+  ])("edits lists only in rich text for $key on $prompt", ({ prompt, key, shift }) => {
+    const { onKey, applyPromptReplacement, submitComposer } = setup(prompt, richText);
+    onKey(key, keyEvent(key, shift));
+    expect(applyPromptReplacement).toHaveBeenCalledTimes(richText ? 1 : 0);
+    expect(submitComposer).not.toHaveBeenCalled();
+  });
+});
+
+it("loads at most one earlier history page per ArrowUp", async () => {
+  class FakeElement {
+    readonly ownerDocument = { activeElement: this as unknown };
+  }
+  vi.stubGlobal("HTMLElement", FakeElement);
+  try {
+    const { input } = setup("", true);
+    // Agent-started pages: each load reveals no prompt to recall, only a cursor further back.
+    const cursors = ["page-1", "page-2", "page-3", "page-4"];
+    let loaded = 0;
+    const load = vi.fn(async () => {
+      loaded += 1;
+    });
+    let markReadAfterLoad!: () => void;
+    // The handler re-reads history once its page has loaded; the rest of the press is synchronous.
+    const readAfterLoad = new Promise<void>((resolve) => {
+      markReadAfterLoad = resolve;
+    });
+    const onKey = composerCommandKeyHandler({
+      ...input,
+      canRecallPromptHistory: () => true,
+      readPromptHistory: () => {
+        if (loaded > 0) markReadAfterLoad();
+        return {
+          entries: [],
+          earlier: loaded < cursors.length ? { cursor: cursors[loaded]!, load } : null,
+        };
+      },
+    });
+
+    const handled = onKey("ArrowUp", {
+      ...keyEvent("ArrowUp", false),
+      target: new FakeElement(),
+    } as unknown as KeyboardEvent);
+    await readAfterLoad;
+
+    expect(handled).toBe(true);
+    expect(input.pendingPromptHistoryRef.current).toBeNull();
+    expect(load).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });

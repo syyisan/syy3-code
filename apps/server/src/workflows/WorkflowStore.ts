@@ -7,7 +7,7 @@ import {
   WorkflowRunStatus,
   WorkflowStep,
 } from "@t3tools/contracts";
-import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
+import { graphemePrefix } from "@t3tools/shared/graphemes";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -122,23 +122,6 @@ interface ReferenceRow {
 export const jsonText = (value: Schema.Json): string => JSON.stringify(value);
 export const jsonValue = (text: string): Schema.Json => JSON.parse(text) as Schema.Json;
 
-const textGraphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
-
-// Cut between grapheme clusters so a flag, joined emoji, or combining mark is never split.
-const cutGraphemes = (text: string, maxLength: number): string => {
-  if (maxLength <= 0) return "";
-  if (text.length <= maxLength) return text;
-  let end = 0;
-  for (const { index, segment } of textGraphemes.segment(text)) {
-    if (index + segment.length > maxLength) break;
-    end = index + segment.length;
-  }
-  if (end === 0) {
-    end = splitsSurrogatePair(text, maxLength) ? maxLength - 1 : maxLength;
-  }
-  return text.slice(0, end);
-};
-
 // A list shows a run's result as one line, so a larger one is sent as that line alone.
 const LISTED_RESULT_BYTES = 2_000;
 const LISTED_LINE_KEPT = 300;
@@ -149,7 +132,7 @@ const listedLine = (text: string, kept = LISTED_LINE_KEPT) => {
     .trim();
   if (line.length <= kept) return line;
   // One short of `kept`, so the ellipsis keeps it within.
-  return `${cutGraphemes(line, kept - 1)}…`;
+  return `${graphemePrefix(line, kept - 1)}…`;
 };
 const shortenResult = (result: Schema.Json): Schema.Json => {
   if (typeof result === "string") return listedLine(result);
@@ -198,9 +181,9 @@ const WAKE_REDONE_AFTER = Duration.seconds(30);
 // Long enough for a sender's retries, short enough that the table stays small.
 // Enough to read what a step said; the page that shows it is not a place for a whole report.
 const STEP_RESULT_KEPT = 8_000;
-const stepResultCut = (text: string) => `${cutGraphemes(text, STEP_RESULT_KEPT)}…`;
+const stepResultCut = (text: string) => `${graphemePrefix(text, STEP_RESULT_KEPT)}…`;
 const DETAIL_KEPT = 2_000;
-export const detailCut = (text: string) => cutGraphemes(text, DETAIL_KEPT);
+export const detailCut = (text: string) => graphemePrefix(text, DETAIL_KEPT);
 const SIGNAL_IDS_KEPT = Duration.days(7);
 const REFERENCE_TITLE_KEPT = 300;
 const idsKeptUntil = Effect.map(DateTime.now, (at) =>
@@ -213,6 +196,21 @@ const mailAddress = (address: SignalAddress) =>
       ? ["run", address.runId, address.wait]
       : ["key", address.workflow, address.channel],
   );
+// Smallest string above every key starting with `prefix` in SQLite's UTF-8 byte order, or null when none exists.
+export const prefixUpperBound = (prefix: string): string | null => {
+  const normalized = prefix.toWellFormed();
+  for (let i = normalized.length; i > 0;) {
+    const prev = normalized.charCodeAt(i - 1);
+    const start = prev >= 0xdc00 && prev <= 0xdfff ? i - 2 : i - 1;
+    const codePoint = normalized.codePointAt(start);
+    if (codePoint !== undefined && codePoint < 0x10ffff) {
+      const next = codePoint === 0xd7ff ? 0xe000 : codePoint + 1;
+      return `${normalized.slice(0, start)}${String.fromCodePoint(next)}`;
+    }
+    i = start;
+  }
+  return null;
+};
 
 export class WorkflowStore extends Context.Service<
   WorkflowStore,
@@ -456,6 +454,10 @@ export class WorkflowStore extends Context.Service<
     readonly runExists: (runId: string) => Effect.Effect<boolean>;
     /** The run a workflow was started as under `key`, of whichever version. */
     readonly runByKey: (workflow: string, key: string) => Effect.Effect<RunRow | undefined>;
+    /** Whether a run was started under `key`, including a skipped one the sweep has deleted. */
+    readonly runSeen: (workflow: string, key: string) => Effect.Effect<boolean>;
+    /** Whether the run started under `key` was a skipped one the sweep has deleted. */
+    readonly runPruned: (workflow: string, key: string) => Effect.Effect<boolean>;
     readonly runs: (
       status: WorkflowRunStatus | undefined,
       result?: "preview",
@@ -767,7 +769,7 @@ export const make = Effect.gen(function* () {
       return true;
     }),
     runTitle: Effect.fn("WorkflowStore.runTitle")(function* (runId, title) {
-      const kept = cutGraphemes(title, 200);
+      const kept = graphemePrefix(title, 200);
       yield* write(runId, sql`UPDATE workflow_runs SET title = ${kept} WHERE run_id = ${runId}`);
     }),
     runTags: Effect.fn("WorkflowStore.runTags")(function* (runId, tags) {
@@ -1020,6 +1022,12 @@ export const make = Effect.gen(function* () {
           if (ids.length === 0) continue;
           yield* sql.withTransaction(
             Effect.gen(function* () {
+              yield* sql`
+                INSERT INTO workflow_opened_run_receipts (workflow, idempotency_key)
+                SELECT workflow, idempotency_key FROM workflow_runs
+                WHERE ${sql.in("run_id", ids)}
+                ON CONFLICT DO NOTHING
+              `;
               yield* sql`DELETE FROM workflow_steps WHERE ${sql.in("run_id", ids)}`;
               yield* sql`DELETE FROM workflow_marks WHERE ${sql.in("run_id", ids)}`;
               yield* sql`DELETE FROM workflow_run_references WHERE ${sql.in("run_id", ids)}`;
@@ -1347,6 +1355,23 @@ export const make = Effect.gen(function* () {
       );
       return rows.length > 0;
     }),
+    runSeen: Effect.fn("WorkflowStore.runSeen")(function* (workflow, key) {
+      const rows = yield* sql`
+        SELECT 1 FROM workflow_runs WHERE workflow = ${workflow} AND idempotency_key = ${key}
+        UNION ALL
+        SELECT 1 FROM workflow_opened_run_receipts
+        WHERE workflow = ${workflow} AND idempotency_key = ${key}
+        LIMIT 1
+      `.pipe(Effect.orDie);
+      return rows.length > 0;
+    }),
+    runPruned: Effect.fn("WorkflowStore.runPruned")(function* (workflow, key) {
+      const rows = yield* sql`
+        SELECT 1 FROM workflow_opened_run_receipts
+        WHERE workflow = ${workflow} AND idempotency_key = ${key}
+      `.pipe(Effect.orDie);
+      return rows.length > 0;
+    }),
     runByKey: Effect.fn("WorkflowStore.runByKey")(function* (workflow, key) {
       const rows = yield* sql<RunRow>`
         SELECT * FROM workflow_runs WHERE workflow = ${workflow} AND idempotency_key = ${key}
@@ -1356,6 +1381,7 @@ export const make = Effect.gen(function* () {
     }),
     runsWhere: Effect.fn("WorkflowStore.runsWhere")(function* (filter) {
       const prefix = filter.keyPrefix ?? null;
+      const prefixEnd = prefix === null ? null : prefixUpperBound(prefix);
       const open = (kind: string) =>
         sql`w.signalled_at IS NULL AND w.request_json IS NOT NULL AND json_extract(w.request_json, '$.kind') = ${kind}`;
       // With no filter that narrows the runs first, start from the open questions, which are
@@ -1373,9 +1399,8 @@ export const make = Effect.gen(function* () {
         ...(filter.workflow === undefined ? [] : [sql`workflow = ${filter.workflow}`]),
         ...(filter.status === undefined ? [] : [sql`status = ${filter.status}`]),
         // A range, not LIKE, which would read `%` and `_` in a key as patterns.
-        ...(prefix === null
-          ? []
-          : [sql`idempotency_key >= ${prefix} AND idempotency_key < ${`${prefix}\u{10FFFF}`}`]),
+        ...(prefix === null ? [] : [sql`idempotency_key >= ${prefix}`]),
+        ...(prefixEnd === null ? [] : [sql`idempotency_key < ${prefixEnd}`]),
         ...(filter.tag === undefined
           ? []
           : [
@@ -1474,7 +1499,7 @@ export const make = Effect.gen(function* () {
     referenceNoted: Effect.fn("WorkflowStore.referenceNoted")(function* (runId, step, reference) {
       const at = yield* now;
       const addressJson = jsonText(reference.address);
-      const title = cutGraphemes(reference.title, REFERENCE_TITLE_KEPT);
+      const title = graphemePrefix(reference.title, REFERENCE_TITLE_KEPT);
       const changed = yield* sql
         .withTransaction(
           Effect.gen(function* () {

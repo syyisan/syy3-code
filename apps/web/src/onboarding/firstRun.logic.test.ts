@@ -20,6 +20,7 @@ const freshWorkspace = {
   workspaceFresh: true,
   projectCount: 1,
   threadCount: 1,
+  importUnfinished: false,
 } as const;
 
 describe("resolveFirstRunDecision", () => {
@@ -55,6 +56,21 @@ describe("resolveFirstRunDecision", () => {
       decision: "app",
       persistCompletion: true,
     });
+  });
+
+  it("returns to the wizard while a started project import is unfinished", () => {
+    const interrupted = {
+      ...freshWorkspace,
+      projectCount: 3,
+      threadCount: 8,
+      workspaceFresh: false,
+      importUnfinished: true,
+    };
+    expect(resolveFirstRunDecision(interrupted)).toEqual({
+      decision: "wizard",
+      persistCompletion: false,
+    });
+    expect(resolveFirstRunDecision({ ...interrupted, completed: true }).decision).toBe("app");
   });
 
   it("waits when the initial welcome is pending and opens the wizard after completion", () => {

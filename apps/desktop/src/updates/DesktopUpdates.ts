@@ -1,3 +1,4 @@
+import { graphemePrefix } from "@t3tools/shared/graphemes";
 import {
   DESKTOP_UPDATE_RESTART_MARKER_FILE,
   DESKTOP_UPDATE_IN_PROGRESS_MARKER_FILE,
@@ -265,7 +266,7 @@ const {
 } = DesktopObservability.makeComponentLogger("desktop-updater");
 
 function redactMessage(message: string): string {
-  return (message.split(/[\r\n]/, 1)[0] ?? "")
+  const redacted = (message.split(/[\r\n]/, 1)[0] ?? "")
     .replace(/\b(?:https?|file):\/\/[^\s"'<>]+/gi, "[redacted URL]")
     .replace(/\b(?:Bearer|Basic)\s+[^\s,;]+/gi, "[redacted credential]")
     .replace(
@@ -275,8 +276,8 @@ function redactMessage(message: string): string {
     .replace(
       /\b[\w-]*(?:token|password|secret|credential|api[_-]?key)[\w-]*\s*[:=]\s*(?:"[^"]*"|'[^']*'|[^\s,;]+)/gi,
       "[redacted credential]",
-    )
-    .slice(0, 512);
+    );
+  return graphemePrefix(redacted, 512);
 }
 
 function summarizeCause(cause: unknown, depth: number): string {
@@ -313,7 +314,7 @@ function summarizeCause(cause: unknown, depth: number): string {
 
 export function describeUpdateErrorCause(cause: unknown): string {
   try {
-    return summarizeCause(cause, 0).slice(0, 1024);
+    return graphemePrefix(summarizeCause(cause, 0), 1024);
   } catch {
     return "UnknownError";
   }

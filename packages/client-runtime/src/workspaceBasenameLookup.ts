@@ -233,7 +233,7 @@ export async function findAgentDirectoryMatch(
 
 // A quoted string or a comment is one token, so `cd` inside either is not read as a command.
 const SHELL_TOKEN = /(?<![^\s;&|()])#[^\n]*|"[^"]*"|'[^']*'|[;&|()\n]|[ \t]+|[^\s;&|()"']+/g;
-const SHELL_NAME = /(?:^|\/)(?:ba|z|da)?sh$/;
+const SHELL_NAME = /(?:^|\/)(?:ba|z|da|k|mk|a)?sh$/;
 const CD_OPTION = /^-[LPe@]+$/;
 
 type CommandOperands = (words: ReadonlyArray<string>) => ReadonlyArray<string>;
@@ -272,8 +272,8 @@ function commandOperands(script: string, operandsOf: CommandOperands): Array<str
     const [name = "", ...rest] = words;
     operands.push(...operandsOf(words));
     if (SHELL_NAME.test(name)) {
-      const flag = rest.findIndex((word) => /^-[a-z]*c$/.test(word));
-      const inner = flag < 0 ? undefined : rest[flag + 1];
+      const flag = rest.findIndex((word) => /^-[a-zA-Z]*c$/.test(word));
+      const inner = flag < 0 ? undefined : rest[rest[flag + 1] === "--" ? flag + 2 : flag + 1];
       if (inner !== undefined && /^(["']).*\1$/s.test(inner)) {
         operands.push(...commandOperands(inner.slice(1, -1), operandsOf));
       }

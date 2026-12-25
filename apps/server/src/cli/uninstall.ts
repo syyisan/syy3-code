@@ -17,6 +17,13 @@ import {
 import { findAppHomeWork } from "@t3tools/shared/appHomeWork";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import {
+  findLinkHandlerFiles,
+  LAUNCHER_ENTRY_FILE,
+  readOwnLauncherEntry,
+  readScriptApp,
+  withEmptiedFolder,
+} from "@t3tools/shared/linuxDesktopFiles";
+import {
   isSafeAppHomeDirectory,
   isSafeAppRemovalPath,
   normalizePathForGuard,
@@ -57,6 +64,8 @@ export class CliUninstallError extends Schema.TaggedError<CliUninstallError>()(
 export interface UninstallPlan {
   readonly service: boolean;
   readonly otherHomeService: string | undefined;
+  /** The unit of an installed service whose T3 home could not be read. */
+  readonly unknownHomeService: string | undefined;
   readonly versionsDir: string;
   readonly launchers: ReadonlyArray<string>;
   readonly desktopShims: ReadonlyArray<string>;
@@ -64,6 +73,8 @@ export interface UninstallPlan {
   readonly userdataDir: string;
   readonly baseDir: string | undefined;
   readonly completePaths: ReadonlyArray<string>;
+  /** An app launcher entry left alone, because it opens an AppImage this uninstall does not know. */
+  readonly otherLauncherEntry: { readonly path: string; readonly target: string } | undefined;
 }
 
 const DESKTOP_CLI_SHIM_MARKERS = [APP_CLI_SHIM_MARKER] as const;
@@ -237,6 +248,43 @@ export const findDesktopShimLaunchers = Effect.fn("cli.uninstall.find_desktop_sh
     }
   }
   return found;
+});
+
+/**
+ * The app launcher entry and link handlers that the desktop app wrote on Linux. The entry goes only
+ * when its AppImage is gone, or is one that the removed shims or link handlers start.
+ */
+const findLinuxDesktopFiles = Effect.fn("cli.uninstall.find_linux_desktop_files")(function* (
+  desktopShims: ReadonlyArray<string>,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const homeDir = yield* HostProcess.HomeDirectory;
+  const env = yield* HostProcess.Environment;
+  const applicationsDir = path.join(
+    env.XDG_DATA_HOME?.trim() || path.join(homeDir, ".local", "share"),
+    "applications",
+  );
+  const realPath = (target: string) => fs.realPath(target).pipe(Effect.orElseSucceed(() => target));
+  const paths: Array<string> = [];
+  const apps = new Set<string>();
+  for (const shim of desktopShims) {
+    const app = readScriptApp(yield* fs.readFileString(shim).pipe(Effect.orElseSucceed(() => "")));
+    if (app !== undefined) apps.add(yield* realPath(app));
+  }
+  for (const name of [`${APP_ID}.desktop`, `${APP_ID}.dev.desktop`]) {
+    const files = yield* findLinkHandlerFiles(applicationsDir, name);
+    for (const { app } of files) apps.add(yield* realPath(app));
+    paths.push(...(yield* withEmptiedFolder(files.map((file) => file.path))));
+  }
+  const entryPath = path.join(applicationsDir, LAUNCHER_ENTRY_FILE);
+  const entry = Option.getOrUndefined(yield* readOwnLauncherEntry(entryPath));
+  if (entry === undefined) return { paths, otherEntry: undefined };
+  const targetExists = yield* fs.exists(entry.target).pipe(Effect.orElseSucceed(() => true));
+  if (targetExists && !apps.has(yield* realPath(entry.target))) {
+    return { paths, otherEntry: { path: entryPath, target: entry.target } };
+  }
+  return { paths: [...paths, entryPath], otherEntry: undefined };
 });
 
 /** Delete only launchers targeting this home's runtime/versions. */
@@ -440,6 +488,7 @@ const planUninstall = Effect.fn("cli.uninstall.plan")(function* (input: {
   const baseDirExists = yield* fs.exists(input.baseDir).pipe(Effect.orElseSucceed(() => false));
   const completePaths: Array<string> = [];
   let desktopShims: ReadonlyArray<string> = [];
+  let otherLauncherEntry: UninstallPlan["otherLauncherEntry"];
   if (input.complete) {
     desktopShims = yield* findDesktopShimLaunchers();
     const candidates = collectCompleteRemovalCandidates({ path, platform, homeDir, env });
@@ -448,10 +497,19 @@ const planUninstall = Effect.fn("cli.uninstall.plan")(function* (input: {
         completePaths.push(candidate);
       }
     }
+    if (platform === "linux") {
+      const desktopFiles = yield* findLinuxDesktopFiles(desktopShims);
+      completePaths.push(...desktopFiles.paths);
+      otherLauncherEntry = desktopFiles.otherEntry;
+    }
   }
   const plan: UninstallPlan = {
     service: servesThisHome,
     otherHomeService: servesThisHome ? undefined : installedBaseDir,
+    unknownHomeService:
+      status.supported && status.installed && installedBaseDir === undefined
+        ? status.unitPath
+        : undefined,
     versionsDir,
     launchers: [
       ...new Set([
@@ -467,6 +525,7 @@ const planUninstall = Effect.fn("cli.uninstall.plan")(function* (input: {
     userdataDir: path.join(input.baseDir, "userdata"),
     baseDir: input.complete && baseDirExists ? input.baseDir : undefined,
     completePaths,
+    otherLauncherEntry,
   };
   return plan;
 });
@@ -507,12 +566,24 @@ export const uninstallCommand = Command.make("uninstall", {
   ),
 );
 
-const logOtherHomeService = (plan: UninstallPlan) =>
-  plan.otherHomeService === undefined
-    ? Effect.void
-    : Console.log(
-        `The ${APP_NAME} service serves ${plan.otherHomeService}, so it was not removed. Pass \`${BootService.formatBootServiceBaseDirOption(plan.otherHomeService)}\` to remove it.`,
-      );
+const logLeftForOthers = Effect.fn("cli.uninstall.log_left_for_others")(function* (
+  plan: UninstallPlan,
+) {
+  if (plan.otherLauncherEntry !== undefined) {
+    yield* Console.log(
+      `Left ${plan.otherLauncherEntry.path}: it opens ${plan.otherLauncherEntry.target}. Delete it yourself if you no longer need it.`,
+    );
+  }
+  if (plan.unknownHomeService !== undefined) {
+    yield* Console.log(
+      `A ${APP_NAME} service definition was found, but its data folder could not be determined, so it was not removed. Check ${plan.unknownHomeService}.`,
+    );
+  } else if (plan.otherHomeService !== undefined) {
+    yield* Console.log(
+      `The ${APP_NAME} service serves ${plan.otherHomeService}, so it was not removed. Pass \`${BootService.formatBootServiceBaseDirOption(plan.otherHomeService)}\` to remove it.`,
+    );
+  }
+});
 
 const runUninstall = Effect.fn("cli.uninstall.run")(function* (input: {
   readonly baseDir: string;
@@ -540,7 +611,7 @@ const runUninstall = Effect.fn("cli.uninstall.run")(function* (input: {
         "  This CLI runs from a Node script, so it came with the desktop app or was built from source. Uninstall the desktop app, or delete the checkout.",
       );
     }
-    yield* logOtherHomeService(plan);
+    yield* logLeftForOthers(plan);
     return;
   }
 
@@ -682,5 +753,5 @@ const runUninstall = Effect.fn("cli.uninstall.run")(function* (input: {
       ? `${APP_NAME} has been completely uninstalled.`
       : `${APP_NAME} is uninstalled. Thanks for trying ${APP_NAME}.`,
   );
-  yield* logOtherHomeService(plan);
+  yield* logLeftForOthers(plan);
 });

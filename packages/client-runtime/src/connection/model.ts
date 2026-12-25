@@ -17,6 +17,8 @@ export class PrimaryConnectionTarget extends Schema.TaggedClass<PrimaryConnectio
     wsBaseUrl: Schema.String,
     /** As on a bearer profile: the pinned key that makes the socket end-to-end encrypted. */
     serverIdentityKey: Schema.optionalKey(Schema.String),
+    /** The desktop app runs this server on its own machine, whose WSL address is not loopback. */
+    startedByDesktopApp: Schema.optionalKey(Schema.Literal(true)),
   },
 ) {}
 

@@ -3,6 +3,7 @@ import { assert, it } from "@effect/vitest";
 import {
   CheckpointId,
   EventId,
+  isWorktreePlaceTaken,
   ProjectId,
   type ProjectTrackedFolder,
   ProviderThreadId,
@@ -10,6 +11,7 @@ import {
   ThreadId,
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
 import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -18,6 +20,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Stream from "effect/Stream";
 
 import * as ServerConfig from "../config.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
@@ -369,6 +372,75 @@ it.effect.each([{ taskFolder: false }, { taskFolder: true }])(
       assert.equal(yield* fs.readFileString(path.join(worktreePath, "staged.txt")), "staged");
       assert.equal(yield* fs.readFileString(path.join(moved, "staged.txt")), "staged");
     }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect.skipIf(!symlinksSupported)(
+  "keeps a worktree Git knows about while the drive that holds it is away",
+  () =>
+    Effect.gen(function* () {
+      const { fs, path, baseDir, workspaceRoot, worktreePath, git, restore, thread } =
+        yield* fixture;
+      const drive = path.join(baseDir, "drive");
+      yield* fs.makeDirectory(drive);
+      yield* fs.makeDirectory(path.dirname(path.dirname(worktreePath)), { recursive: true });
+      // The project's folder of worktrees sits on another drive.
+      yield* fs.symlink(drive, path.dirname(worktreePath));
+      yield* git(workspaceRoot, ["worktree", "add", "-b", thread.branch, worktreePath]);
+      yield* fs.writeFileString(path.join(worktreePath, "staged.txt"), "staged");
+      yield* git(worktreePath, ["add", "staged.txt"]);
+      yield* fs.rename(drive, `${drive}-away`);
+
+      const refused = yield* restore.restore(thread).pipe(Effect.flip);
+
+      assert.include(refused.message, "Check that its drive is connected");
+      yield* fs.rename(`${drive}-away`, drive);
+      yield* restore.restore(thread);
+      assert.equal(yield* git(worktreePath, ["status", "--porcelain"]), "A  staged.txt");
+    }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("says to move a file out of a missing worktree's place", () =>
+  Effect.gen(function* () {
+    const { fs, path, worktreePath, restore, thread } = yield* fixture;
+    yield* fs.makeDirectory(path.dirname(worktreePath), { recursive: true });
+    yield* fs.writeFileString(worktreePath, "keep me");
+    const refused = yield* restore.restore(thread).pipe(Effect.flip);
+    assert.isTrue(isWorktreePlaceTaken(refused.message), refused.message);
+    assert.equal(yield* fs.readFileString(worktreePath), "keep me");
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("says a repository's place in a task folder holds files, and leaves them", () =>
+  Effect.gen(function* () {
+    const { fs, path, baseDir, workspaceRoot, worktreePath, restore, thread } = yield* fixture;
+    const api = path.join(worktreePath, "api");
+    const notes = path.join(api, "notes.md");
+    yield* fs.makeDirectory(api, { recursive: true });
+    yield* fs.writeFileString(notes, "keep me");
+    yield* (yield* TaskFolderStore.TaskFolderStore).put({
+      root: worktreePath,
+      projectId: thread.projectId,
+      projectRoot: baseDir,
+      anchor: baseDir,
+      projectPath: worktreePath,
+      projectIsWorktree: false,
+      repositories: [{ repositoryPath: workspaceRoot, worktreePath: api, name: "api" }],
+    });
+    const refused = yield* restore.restore(thread).pipe(Effect.flip);
+    assert.include(refused.message, api);
+    assert.isTrue(isWorktreePlaceTaken(refused.message), refused.message);
+    assert.equal(yield* fs.readFileString(notes), "keep me");
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("does not suggest moving the project's own checkout when it holds the branch", () =>
+  Effect.gen(function* () {
+    const { git, workspaceRoot, restore, thread } = yield* fixture;
+    yield* git(workspaceRoot, ["switch", "-c", thread.branch]);
+    const refused = yield* restore.restore(thread).pipe(Effect.flip);
+    assert.include(refused.message, "switch --detach");
+    assert.notInclude(refused.message, "worktree move");
+  }).pipe(Effect.provide(layerTest)),
 );
 
 it.effect("leaves a managed non-Git directory with user files intact", () =>
@@ -971,6 +1043,98 @@ it.effect(
     }).pipe(Effect.provide(layerTest)),
 );
 
+it.live("gives the next turn a whole checkout after a worktree removal is stopped", () =>
+  Effect.gen(function* () {
+    const { fs, path, workspaceRoot, worktreePath, git, restore, thread } = yield* fixture;
+    // Enough files that the removal is still moving them when it is stopped.
+    yield* Effect.forEach(
+      Array.from({ length: 200 }, (_, index) => path.join(workspaceRoot, "src", `${index}`)),
+      (directory) =>
+        fs.makeDirectory(directory, { recursive: true }).pipe(
+          Effect.andThen(
+            Effect.forEach(
+              Array.from({ length: 50 }, (_, index) => path.join(directory, `${index}.txt`)),
+              (file) => fs.writeFileString(file, "tracked\n"),
+              { discard: true },
+            ),
+          ),
+        ),
+      { concurrency: 8, discard: true },
+    );
+    yield* git(workspaceRoot, ["add", "."]);
+    yield* git(workspaceRoot, ["commit", "-m", "files"]);
+    yield* git(workspaceRoot, ["worktree", "add", "-b", thread.branch, worktreePath]);
+
+    const driver = yield* GitVcsDriver.GitVcsDriver;
+    const watching = yield* Deferred.make<void>();
+    const moving = yield* fs
+      .watch(path.join(worktreePath, "src"), {
+        onReady: () => Deferred.doneUnsafe(watching, Effect.void),
+      })
+      .pipe(Stream.runHead, Effect.forkScoped);
+    yield* Deferred.await(watching);
+    const removal = yield* driver
+      .removeWorktree({ cwd: workspaceRoot, path: worktreePath, force: true })
+      .pipe(Effect.forkScoped);
+    yield* Fiber.join(moving);
+    // Closing the client or quitting the server interrupts the removal like this.
+    yield* Fiber.interrupt(removal);
+
+    yield* restore.restore(thread);
+    const missing = yield* git(worktreePath, ["ls-files", "--deleted"]);
+    assert.equal(missing.split("\n").filter(Boolean).length, 0);
+  }).pipe(Effect.scoped, Effect.provide(layerTest)),
+);
+
+it.effect("keeps files written since a worktree removal was stopped", () =>
+  Effect.gen(function* () {
+    const { fs, path, workspaceRoot, worktreePath, git, restore, thread } = yield* fixture;
+    yield* git(workspaceRoot, ["worktree", "add", "-b", thread.branch, worktreePath]);
+    const aside = `${worktreePath}.removing-abc123`;
+    yield* fs.makeDirectory(path.join(worktreePath, "src"));
+    yield* fs.makeDirectory(path.join(aside, "src"), { recursive: true });
+    yield* fs.writeFileString(path.join(worktreePath, "src", "both.txt"), "new\n");
+    yield* fs.writeFileString(path.join(aside, "src", "both.txt"), "old\n");
+    yield* fs.writeFileString(path.join(aside, "src", "moved.txt"), "moved\n");
+    yield* fs.writeFileString(path.join(aside, ".env"), "SECRET=1\n");
+    // Moving a folder needs write access to the folder itself.
+    yield* fs.makeDirectory(path.join(aside, "read-only"));
+    yield* fs.chmod(path.join(aside, "read-only"), 0o555);
+    const adminDir = yield* git(worktreePath, ["rev-parse", "--absolute-git-dir"]);
+    yield* fs.writeFileString(path.join(adminDir, "t3-removing"), aside);
+
+    yield* restore.restore(thread);
+    const read = (...file: string[]) => fs.readFileString(path.join(...file));
+    assert.equal(yield* read(worktreePath, "src", "both.txt"), "new\n");
+    assert.equal(yield* read(worktreePath, "src", "moved.txt"), "moved\n");
+    assert.equal(yield* read(worktreePath, ".env"), "SECRET=1\n");
+    assert.isTrue(yield* fs.exists(path.join(worktreePath, "read-only")));
+    assert.equal(yield* read(aside, "src", "both.txt"), "old\n");
+    assert.isFalse(yield* fs.exists(path.join(adminDir, "t3-removing")));
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("does not act on a removal that a folder outside the repository names", () =>
+  Effect.gen(function* () {
+    const { fs, path, baseDir, workspaceRoot, worktreePath, git, restore, thread } = yield* fixture;
+    yield* git(workspaceRoot, ["worktree", "add", "-b", thread.branch, worktreePath]);
+    const aside = `${worktreePath}.removing-abc123`;
+    yield* fs.makeDirectory(aside);
+    yield* fs.writeFileString(path.join(aside, "theirs.txt"), "theirs\n");
+    const forged = path.join(baseDir, "forged", "worktrees", "restore");
+    yield* fs.makeDirectory(forged, { recursive: true });
+    yield* fs.writeFileString(path.join(forged, "gitdir"), path.join(worktreePath, ".git"));
+    yield* fs.writeFileString(path.join(forged, "t3-removing"), aside);
+    // Git hides this file on Windows, which refuses to overwrite a hidden one.
+    yield* fs.remove(path.join(worktreePath, ".git"));
+    yield* fs.writeFileString(path.join(worktreePath, ".git"), `gitdir: ${forged}\n`);
+
+    yield* restore.restore(thread);
+    assert.isTrue(yield* fs.exists(path.join(aside, "theirs.txt")));
+    assert.isTrue(yield* fs.exists(path.join(forged, "t3-removing")));
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("leaves setup pending when a task folder's own folder is recreated", () =>
   Effect.gen(function* () {
     const { fs, path, workspaceRoot, worktreePath, restore, thread } = yield* fixture;
@@ -1008,6 +1172,31 @@ it.effect("leaves setup alone when only a plain task folder's repository is recr
     yield* restore.restore(thread);
     assert.isTrue(yield* fs.exists(path.join(api, ".git")));
     assert.isUndefined(yield* restore.pendingSetup(thread));
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("names the repository whose worktree could not be recreated", () =>
+  Effect.gen(function* () {
+    const { fs, path, baseDir, git, workspaceRoot, worktreePath, restore, thread } = yield* fixture;
+    const api = path.join(worktreePath, "api");
+    yield* fs.makeDirectory(worktreePath, { recursive: true });
+    yield* git(workspaceRoot, ["switch", "-c", thread.branch]);
+    yield* (yield* TaskFolderStore.TaskFolderStore).put({
+      root: worktreePath,
+      projectId: thread.projectId,
+      projectRoot: baseDir,
+      anchor: baseDir,
+      projectPath: worktreePath,
+      projectIsWorktree: false,
+      repositories: [{ repositoryPath: workspaceRoot, worktreePath: api, name: "api" }],
+    });
+    const failed = yield* restore.restore(thread).pipe(Effect.flip);
+    assert.isTrue(
+      failed.message.startsWith(
+        `Could not recreate the worktree for branch 'feature/restore' at ${api}. Branch 'feature/restore' is checked out`,
+      ),
+      failed.message,
+    );
   }).pipe(Effect.provide(layerTest)),
 );
 

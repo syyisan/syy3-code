@@ -75,6 +75,7 @@ import { readableProviderErrorMessage } from "../providerErrorMessage.ts";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
 import { t3OrchestrationSystemPrompt } from "@t3tools/provider-core/server/orchestrationInstructions";
+import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
 import { SKILL_MENTION_PATTERN } from "@t3tools/shared/composerInlineTokens";
 import { HTML_RENDER_TOOL_NAME } from "@t3tools/shared/htmlRender";
 import {
@@ -288,6 +289,8 @@ interface ActiveTurn {
   interruptAttempts: number;
   interruptConfirmed: boolean;
   unsent: boolean;
+  /** Set while the turn's command may still end it; completes once it no longer can. */
+  openCommand: Deferred.Deferred<void> | undefined;
   readonly steers: Map<string, SteerAdmission>;
   readonly settledInbox: Set<string>;
   steerReconciliation: Fiber.Fiber<void> | undefined;
@@ -502,6 +505,7 @@ const sessionRules = (
   paths: ReadonlyArray<Rule>,
   grants: ReadonlyArray<Rule>,
   mcpServerName: string | null,
+  denyNativeBrowser: boolean,
   denyNativeScheduler: boolean,
 ): ReadonlyArray<Rule> => [
   ...(policy.runtimeMode === "full-access"
@@ -525,6 +529,7 @@ const sessionRules = (
   ...(policy.interactionMode === "plan" ? [rule("edit", "deny")] : []),
   ...paths,
   ...mcpRules(mcpServerName),
+  ...(denyNativeBrowser ? [rule("browser", "deny")] : []),
   ...(denyNativeScheduler ? nativeSchedulerDenials : []),
 ];
 
@@ -804,6 +809,7 @@ const LOST_BACKGROUND = `${APP_NAME} lost its connection to OpenCode while this 
 const INVENTORY_TIMEOUT = "5 seconds";
 const MCP_TOOL_RELOAD_SETTLE = "250 millis";
 const ACTIVE_CHECK_TIMEOUT = "5 seconds";
+const COMMAND_CHECK_INTERVAL = "5 seconds";
 // Other failures may still have admitted the prompt.
 const CLEAR_PROMPT_REJECTIONS: ReadonlySet<string> = new Set([
   "InvalidRequestError",
@@ -812,6 +818,10 @@ const CLEAR_PROMPT_REJECTIONS: ReadonlySet<string> = new Set([
   "CommandNotFoundError",
   "SkillNotFoundError",
 ]);
+
+// Any other failed reply, such as a proxy's timeout, says nothing about the command itself.
+const endedCommand = (cause: { readonly _tag: string }) =>
+  cause._tag === "CommandExecutionError" || CLEAR_PROMPT_REJECTIONS.has(cause._tag);
 
 export const OPENCODE_2_STILL_STOPPING =
   "OpenCode is still stopping the previous turn. Send the message again in a moment.";
@@ -829,8 +839,10 @@ type ModelRef = ReturnType<typeof Model.Ref.make>;
 
 // msg_ IDs cannot cross sessions; include session identity because T3 IDs repeat across environments.
 // Pre-acknowledgement IDs also establish fork/rollback boundaries.
-const turnPromptId = (sessionId: string, attemptId: string) =>
-  SessionMessage.ID.make(`msg_t3_turn_${sessionId}:${attemptId}`);
+// A restored T3 database repeats attempt IDs, and OpenCode runs nothing for an ID it already holds,
+// so the ID also carries the time the turn was sent.
+const turnPromptId = (sessionId: string, attemptId: string, sentAt: DateTime.Utc) =>
+  SessionMessage.ID.make(`msg_t3_turn_${sessionId}:${attemptId}:${DateTime.toEpochMillis(sentAt)}`);
 const steerPromptId = (sessionId: string, messageId: string) =>
   SessionMessage.ID.make(`msg_t3_steer_${sessionId}:${messageId}`);
 const isOwnPrompt = (inboxId: string) => inboxId.startsWith("msg_t3_");
@@ -840,32 +852,7 @@ const promptOf = (turn: OrchestrationV2ProviderTurn) => {
   return nativeId?.startsWith("msg_") === true ? nativeId : undefined;
 };
 
-const boundaryAfter = (
-  turns: ReadonlyArray<OrchestrationV2ProviderTurn>,
-  providerThreadId: OrchestrationV2ProviderThread["id"],
-  kept: OrchestrationV2ProviderTurn | undefined,
-  prompts: ReadonlySet<string>,
-) => {
-  const later = turns
-    .filter(
-      (turn) =>
-        turn.providerThreadId === providerThreadId &&
-        (kept === undefined || turn.ordinal > kept.ordinal),
-    )
-    .toSorted((left, right) => left.ordinal - right.ordinal);
-  if (later.some((turn) => promptOf(turn) === undefined && !isWakeTurn(turn))) {
-    return Effect.fail(
-      new ProviderAdapter.ProviderAdapterProtocolError({
-        driver: OPENCODE_PROVIDER,
-        detail: `This OpenCode conversation has turns from an earlier ${APP_NAME} version, so it can't be cut there.`,
-      }),
-    );
-  }
-  return Effect.succeed(
-    later.map(promptOf).find((messageId) => messageId !== undefined && prompts.has(messageId)) ??
-      null,
-  );
-};
+const COMMAND_CURSOR = "command-cursor:";
 
 const isProviderAdapterError = Schema.is(ProviderAdapter.ProviderAdapterV2Error);
 
@@ -1113,6 +1100,8 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       );
     }
     const busy = new Set<string>();
+    /** Lets `startTurn` return while its command's reply is still open. */
+    const openCommands = new Map<string, Deferred.Deferred<void>>();
     const pending = new Map<RuntimeRequestId, PendingRequest>();
     const lock = yield* Semaphore.make(1);
     const clearing = new Map<string, Deferred.Deferred<void>>();
@@ -1144,6 +1133,13 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         );
     });
     const ownerOf = (sessionId: string) => childOwners.get(sessionId) ?? threads.get(sessionId);
+    const releaseCommand = (sessionId: string) =>
+      Effect.suspend(() => {
+        const released = openCommands.get(sessionId);
+        openCommands.delete(sessionId);
+        return released === undefined ? Effect.void : Deferred.succeed(released, undefined);
+      });
+
     const markUnsettled = (state: ThreadState) => {
       state.unsettled = true;
       state.unsettledStarted = busy.has(state.sessionId);
@@ -1985,6 +1981,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       interruptAttempts: 0,
       interruptConfirmed: false,
       unsent: false,
+      openCommand: undefined,
       steers: new Map(),
       settledInbox: new Set(),
       steerReconciliation: undefined,
@@ -2178,7 +2175,9 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           cursor,
           limit: 65536,
         });
-        output = (output + data.output).slice(-262144);
+        output += data.output;
+        const start = Math.max(0, output.length - 262144);
+        output = output.slice(splitsSurrogatePair(output, start) ? start + 1 : start);
         delta += data.output;
         const previous = cursor;
         cursor = data.cursor;
@@ -3343,6 +3342,8 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       }
       const target = requestTurn(asking);
       if (target !== undefined && !target.turn.awaitingStart) {
+        // A subagent's question can arrive before its parent's start.
+        if (target.turn === state.active) yield* releaseCommand(state.sessionId);
         if (asked.type === "permission") return yield* onPermissionAsked(asked.request);
         return yield* onFormCreated(asked.form);
       }
@@ -4183,6 +4184,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
             else state.unsettledStarted = true;
           }
           busy.add(sessionId);
+          yield* releaseCommand(sessionId);
         } else if (event.type === "unreadable.execution.ended" || executionEnd(event.type)) {
           busy.delete(sessionId);
         }
@@ -4466,10 +4468,11 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
             for (const [index, part] of message.content.entries()) {
               if (part.type === "text" || part.type === "reasoning") {
                 const block = { assistantMessageID: message.id, ordinal: ordinals[part.type]++ };
-                // OpenCode saves a block's text only when the block ends, so the last block of a
-                // response still streaming stays open and keeps the text that already arrived.
+                // OpenCode saves a block's text only when the block ends, and several can be open at
+                // once, so one without saved text stays open and keeps the text that already arrived.
                 const open =
-                  message.time.streamed === undefined && index === message.content.length - 1;
+                  part.text === "" ||
+                  (message.time.streamed === undefined && index === message.content.length - 1);
                 yield* emitText(
                   state,
                   turn,
@@ -4628,6 +4631,51 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         if (state.unsettled && !(state.sessionId in active)) state.unsettledStarted = true;
       }
       for (const childId of strays.keys()) if (!(childId in active)) strays.delete(childId);
+      const recovered = new Set<ThreadState>();
+      const recoverJobs = Effect.fnUntraced(function* (state: ThreadState) {
+        if (recovered.has(state)) return;
+        recovered.add(state);
+        if (state.pendingScriptDiscovery !== undefined || state.scriptJobs.size > 0) {
+          yield* recoverScripts(state);
+        }
+        yield* lock
+          .withPermit(recoverImages(state).pipe(Effect.timeout(INVENTORY_TIMEOUT)))
+          .pipe(Effect.ignore({ log: true }));
+      });
+      const settleLost = Effect.fnUntraced(function* (state: ThreadState, ending?: ActiveTurn) {
+        const roster = state.providerThread.pendingBackgroundTasks ?? [];
+        const lost = new Set<string>();
+        for (const call of runningCalls(state)) {
+          // The ending turn settles its own foreground calls.
+          if (!call.background && call.turn === ending) continue;
+          const child = call.child?.sessionId;
+          if (child === undefined || !(child in active)) {
+            lost.add(call.nativeId);
+            yield* settleCall(call, "interrupted", LOST_BACKGROUND);
+          }
+        }
+        const sessions = sessionsOf(state);
+        for (const session of sessions) {
+          discardWakes(session, session.wakes.splice(0));
+          session.reports.clear();
+        }
+        for (const session of sessions.toReversed()) yield* syncRoster(session);
+        return roster.filter((task) => lost.has(task.taskId));
+      });
+      const reportLost = Effect.fnUntraced(function* (
+        state: ThreadState,
+        tasks: ReadonlyArray<import("@t3tools/contracts").OrchestrationV2PendingBackgroundTask>,
+      ) {
+        // A server that only dropped its stream still reports a finished subagent to the agent.
+        if (!serverExited || tasks.length === 0) return;
+        yield* emit({
+          type: "background_work.lost",
+          driver,
+          threadId: state.providerThread.appThreadId ?? input.threadId,
+          providerThreadId: state.providerThread.id,
+          tasks,
+        });
+      });
       for (const [sessionId, state] of running) {
         const turn = state.active;
         if (turn === undefined) continue;
@@ -4637,14 +4685,22 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           delete active[Session.ID.make(sessionId)];
           busy.delete(sessionId);
         }
+        // A run stops reading events at an interrupted terminal, so lost work settles before it.
+        const settlesLost = !(sessionId in active) && background.includes(state);
+        if (settlesLost) yield* Effect.forEach(sessionsOf(state), recoverJobs, { discard: true });
         yield* lock.withPermit(
           Effect.gen(function* () {
             if (state.active !== turn) return;
             if (sessionId in active) {
+              // The gap may have dropped the start.
+              busy.add(sessionId);
+              yield* releaseCommand(sessionId);
               return yield* clearHeldEnd(turn);
             }
+            const lost = settlesLost ? yield* settleLost(state, turn) : [];
             if (ended?.outcome === "missing") {
-              return yield* finishTurn(state, { status: "interrupted" }, "broken");
+              yield* finishTurn(state, { status: "interrupted" }, "broken");
+              return yield* reportLost(state, lost);
             }
             const terminal: TurnTerminal =
               ended?.outcome === "succeeded"
@@ -4664,47 +4720,14 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
               terminal,
               ended?.idleID === undefined ? undefined : { idleID: ended.idleID },
             );
+            yield* reportLost(state, lost);
           }),
         );
       }
-      for (const state of threads.values()) {
-        if (state.pendingScriptDiscovery !== undefined || state.scriptJobs.size > 0) {
-          yield* recoverScripts(state);
-        }
-        yield* lock
-          .withPermit(recoverImages(state).pipe(Effect.timeout(INVENTORY_TIMEOUT)))
-          .pipe(Effect.ignore({ log: true }));
-      }
+      for (const state of threads.values()) yield* recoverJobs(state);
       yield* lock.withPermit(
         Effect.gen(function* () {
-          for (const state of background) {
-            const roster = state.providerThread.pendingBackgroundTasks ?? [];
-            const lost = new Set<string>();
-            for (const call of runningCalls(state)) {
-              const child = call.child?.sessionId;
-              if (child === undefined || !(child in active)) {
-                lost.add(call.nativeId);
-                yield* settleCall(call, "interrupted", LOST_BACKGROUND);
-              }
-            }
-            const sessions = sessionsOf(state);
-            for (const session of sessions) {
-              discardWakes(session, session.wakes.splice(0));
-              session.reports.clear();
-            }
-            for (const session of sessions.toReversed()) yield* syncRoster(session);
-            // A server that only dropped its stream still reports a finished subagent to the agent.
-            const tasks = serverExited ? roster.filter((task) => lost.has(task.taskId)) : [];
-            if (tasks.length > 0) {
-              yield* emit({
-                type: "background_work.lost",
-                driver,
-                threadId: state.providerThread.appThreadId ?? input.threadId,
-                providerThreadId: state.providerThread.id,
-                tasks,
-              });
-            }
-          }
+          for (const state of background) yield* reportLost(state, yield* settleLost(state));
           // Stopped off the lock this reconcile holds; one still running waits for a Stop.
           for (const thread of new Set([...strays.values()].map(rootOf))) {
             yield* Effect.forkIn(stopStrays(thread), sessionScope);
@@ -4998,6 +5021,9 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         paths,
         policy.runtimeMode === "full-access" ? [] : thread.grants,
         appThreadId === null ? null : yield* mcpServerNameFor(appThreadId),
+        // OpenCode's `browser` tools need its desktop app, which a server T3 started never has. An
+        // external server may be that desktop app, so its browser stays.
+        !connection.external,
         // External servers never receive T3's scheduler. A temporary MCP failure on a managed
         // server must not silently send a follow-up outside the thread.
         appThreadId !== null && !connection.external,
@@ -5055,6 +5081,16 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       return state;
     };
 
+    // For a turn whose end was lost, once OpenCode reports its session idle.
+    const finishLostTurn = Effect.fnUntraced(function* (state: ThreadState) {
+      // Its end may still arrive late; unsettled swallows it and makes the next turn await its start.
+      // OpenCode reported it idle, so any later start is a new run.
+      state.unsettled = true;
+      state.unsettledStarted = true;
+      busy.delete(state.sessionId);
+      yield* finishTurn(state, { status: "interrupted" });
+    });
+
     // Background reports can wake sessions into history being cut; rollback must wait for them too.
     const ensureQuiet = Effect.fnUntraced(function* (
       sessionId: string,
@@ -5084,12 +5120,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           // A run that started during the check may postdate OpenCode's answer.
           if (state.starts !== starts) return yield* stillWorking;
           if (state.active !== stopped) return;
-          // Its end may still arrive late; unsettled swallows it and makes the next turn await its start.
-          // OpenCode reported it idle, so any later start is a new run.
-          state.unsettled = true;
-          state.unsettledStarted = true;
-          busy.delete(sessionId);
-          yield* finishTurn(state, { status: "interrupted" });
+          yield* finishLostTurn(state);
         }),
       );
     });
@@ -5152,29 +5183,59 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       );
     });
 
-    // Rollback must validate full history before native mutation; forks only need prompts.
-    const userMessages = (sessionId: string, types?: ReadonlyArray<"user" | "synthetic">) =>
-      Stream.fromIterable(types ?? [undefined]).pipe(
-        Stream.flatMap((type) =>
-          OpenCode2Client.paginate(
-            {
+    // Looked up by id: listing a long session's history to find one prompt takes seconds.
+    const isPrompt = (sessionId: string, messageId: string) =>
+      client.session.message
+        .get({
+          sessionID: Session.ID.make(sessionId),
+          messageID: SessionMessage.ID.make(messageId),
+        })
+        .pipe(
+          Effect.map((message) => message.type === "user" || message.type === "synthetic"),
+          Effect.catchTags({ MessageNotFoundError: () => Effect.succeed(false) }),
+          Effect.timeout(REQUEST_REPLY_TIMEOUT),
+        );
+
+    const boundaryAfter = Effect.fnUntraced(function* (
+      sessionId: string,
+      turns: ReadonlyArray<OrchestrationV2ProviderTurn>,
+      providerThreadId: OrchestrationV2ProviderThread["id"],
+      kept: OrchestrationV2ProviderTurn | undefined,
+      operation: "fork" | "rollback",
+    ) {
+      const later = turns
+        .filter(
+          (turn) =>
+            turn.providerThreadId === providerThreadId &&
+            turn.ordinal > (kept?.ordinal ?? 0) &&
+            !turn.promptDropped &&
+            !isWakeTurn(turn),
+        )
+        .toSorted((left, right) => left.ordinal - right.ordinal);
+      for (const turn of later) {
+        const id = turn.nativeTurnRef?.nativeId;
+        if (id?.startsWith(COMMAND_CURSOR)) {
+          const cursor = id.slice(COMMAND_CURSOR.length);
+          const page = yield* client.message
+            .list({
               sessionID: Session.ID.make(sessionId),
-              limit: 100,
-              ...(type === undefined ? {} : { type }),
-            },
-            client.message.list,
-          ),
-        ),
-        Stream.runCollect,
-        Effect.map(
-          (messages) =>
-            new Set(
-              messages.flatMap((message) =>
-                message.type === "user" || message.type === "synthetic" ? [String(message.id)] : [],
-              ),
-            ),
-        ),
-      );
+              ...(cursor ? { cursor } : { order: "asc" }),
+              limit: 1,
+            })
+            .pipe(Effect.timeout(REQUEST_REPLY_TIMEOUT));
+          return page.data[0]?.id ?? null;
+        }
+        const prompt = promptOf(turn);
+        if (prompt !== undefined && (yield* isPrompt(sessionId, prompt))) return prompt;
+        if (operation === "fork" || prompt === undefined) {
+          return yield* new ProviderAdapter.ProviderAdapterProtocolError({
+            driver: OPENCODE_PROVIDER,
+            detail: `${APP_NAME} could not locate the exact turn boundary in this OpenCode conversation.`,
+          });
+        }
+      }
+      return null;
+    });
 
     const snapshotOf = Effect.fnUntraced(function* (
       providerThread: OrchestrationV2ProviderThread,
@@ -5226,6 +5287,41 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           updatedAt: snapshotAt,
         },
         messages,
+        runtimeRequests: [],
+      };
+    });
+
+    const rolledBack = Effect.fnUntraced(function* (
+      providerThread: OrchestrationV2ProviderThread,
+      sessionId: string,
+      cut: boolean,
+    ) {
+      const read = client.message
+        .list({ sessionID: Session.ID.make(sessionId), type: "user", order: "desc", limit: 1 })
+        .pipe(
+          Effect.map((page) => page.data[0]?.id),
+          Effect.timeout(REQUEST_REPLY_TIMEOUT),
+        );
+      // After a cut, a failed read must not fail the rollback; without one it is the only check.
+      const head = cut
+        ? yield* read.pipe(
+            Effect.catch((cause) =>
+              Effect.logWarning("OpenCode rollback could not read the new conversation head", {
+                sessionId,
+                cause,
+              }).pipe(Effect.as(undefined)),
+            ),
+          )
+        : yield* read;
+      return {
+        providerThread: {
+          ...providerThread,
+          providerSessionId: input.providerSessionId,
+          nativeConversationHeadRef: head === undefined ? null : ref(head, "weak"),
+          status: "idle" as const,
+          updatedAt: yield* DateTime.now,
+        },
+        messages: [],
         runtimeRequests: [],
       };
     });
@@ -5347,15 +5443,10 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       }
     });
 
-    const markBefore = (sessionId: string, before: string | null) =>
-      Effect.sync(() => {
-        const turn = threads.get(sessionId)?.active;
-        if (turn !== undefined) turn.before = before;
-      });
-
     const beginTurn = Effect.fn("OpenCode2Adapter.beginTurn")(function* (
       state: ThreadState,
       turnInput: ProviderAdapter.ProviderAdapterV2TurnInput,
+      nativeId: string,
       awaitingStart: boolean,
     ) {
       const startedAt = yield* DateTime.now;
@@ -5365,12 +5456,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         providerThreadId: turnInput.providerThread.id,
         nodeId: turnInput.rootNodeId,
         runAttemptId: turnInput.attemptId,
-        nativeTurnRef: ref(
-          isContinuation(turnInput)
-            ? wakeTurnId(state.sessionId, turnInput.attemptId)
-            : turnPromptId(state.sessionId, turnInput.attemptId),
-          "weak",
-        ),
+        nativeTurnRef: ref(nativeId, "weak"),
         ordinal: turnInput.providerTurnOrdinal,
         status: "running",
         startedAt,
@@ -5461,7 +5547,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       state: ThreadState,
       turnInput: ProviderAdapter.ProviderAdapterV2TurnInput,
     ) {
-      yield* beginTurn(state, turnInput, false);
+      yield* beginTurn(state, turnInput, wakeTurnId(state.sessionId, turnInput.attemptId), false);
       yield* lock.withPermit(
         Effect.gen(function* () {
           const index = state.wakes.findIndex(
@@ -5590,11 +5676,229 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       return mentions.filter((name) => known.has(name));
     });
 
+    const failSubmission = Effect.fnUntraced(function* (
+      state: ThreadState,
+      turn: ActiveTurn,
+      cause: { readonly _tag: string },
+    ) {
+      const missing = cause._tag === "SessionNotFoundError";
+      if (state.active === turn) {
+        if (!CLEAR_PROMPT_REJECTIONS.has(cause._tag)) markUnsettled(state);
+        yield* finishTurn(
+          state,
+          turn.interrupted && !missing
+            ? { status: "interrupted" }
+            : {
+                status: "failed",
+                failure: makeProviderFailure({
+                  ...(missing
+                    ? {
+                        message:
+                          "The OpenCode session no longer exists. Send the message again to continue in a new session.",
+                      }
+                    : { cause }),
+                  class: "provider_error",
+                }),
+              },
+          missing ? "broken" : "reusable",
+        );
+      }
+      // Forget externally deleted sessions so the next turn recreates them with handoff.
+      if (missing) threads.delete(state.sessionId);
+    });
+
+    // OpenCode replies once the whole execution ends, which may need an answer or Stop that waits for
+    // `startTurn`. A start or question lets `startTurn` return; this fiber then owns a late failure.
+    const runCommand = Effect.fnUntraced(function* (
+      state: ThreadState,
+      turn: ActiveTurn,
+      command: NonNullable<ReturnType<typeof commandOf>>,
+      before: string | null,
+    ) {
+      const { sessionId } = state;
+      const sessionID = Session.ID.make(sessionId);
+      const released = yield* Deferred.make<void>();
+      openCommands.set(sessionId, released);
+      const takeReply = Effect.sync(() => {
+        const owned = openCommands.get(sessionId) === released;
+        if (owned) openCommands.delete(sessionId);
+        return owned;
+      });
+      const closed = yield* Deferred.make<void>();
+      turn.openCommand = closed;
+      // Otherwise the execution's events, or the reconnect that missed them, end the turn.
+      const idle = () =>
+        state.active === turn && !busy.has(sessionId) && turn.heldEnd === undefined;
+      const endingWith = (failure: Parameters<typeof makeProviderFailure>[0]): TurnTerminal =>
+        turn.interrupted
+          ? { status: "interrupted" }
+          : { status: "failed", failure: makeProviderFailure(failure) };
+      // Its outcome is unknown, so fail it visibly; a trailing execution end is swallowed and the next turn rechecks.
+      const settleUnchecked = (message: string, cause?: { readonly _tag: string }) =>
+        Effect.logWarning(message).pipe(
+          Effect.andThen(
+            lock.withPermit(
+              Effect.suspend(() => {
+                if (!idle()) return Effect.void;
+                markUnsettled(state);
+                return finishTurn(
+                  state,
+                  endingWith({
+                    ...(cause === undefined
+                      ? {
+                          message: `${APP_NAME} couldn't confirm how the OpenCode command ended.`,
+                        }
+                      : { cause }),
+                    class: "provider_error",
+                  }),
+                );
+              }),
+            ),
+          ),
+        );
+      // A command that never prompts the model starts no execution, so no event ends its turn.
+      const settleReply = Effect.fnUntraced(function* (cause?: { readonly _tag: string }) {
+        if (!idle()) return;
+        const active = yield* client.session
+          .active()
+          .pipe(Effect.timeout(ACTIVE_CHECK_TIMEOUT), Effect.option);
+        if (active._tag === "None") {
+          return yield* settleUnchecked(
+            "Could not check whether an OpenCode command started.",
+            cause,
+          );
+        }
+        if (sessionId in active.value) return;
+        // An execution that already ended left history behind; its events may still trail this reply.
+        const ran = yield* OpenCode2Client.paginate(
+          { sessionID, order: "desc" as const, limit: 1 },
+          client.message.list,
+        ).pipe(
+          Stream.takeWhile((message) => message.id !== before),
+          Stream.filter(
+            (message) =>
+              message.type === "user" || message.type === "assistant" || message.type === "idle",
+          ),
+          Stream.runHead,
+          Effect.timeout(ACTIVE_CHECK_TIMEOUT),
+          Effect.option,
+        );
+        if (ran._tag === "None") {
+          return yield* settleUnchecked("Could not check whether an OpenCode command ran.", cause);
+        }
+        if (ran.value._tag === "Some") {
+          if (cause === undefined || ran.value.value.type !== "user") return;
+          return yield* settleUnchecked("An OpenCode command failed after it prompted.", cause);
+        }
+        return yield* lock.withPermit(
+          Effect.suspend(() =>
+            idle()
+              ? endExecution(
+                  state,
+                  turn,
+                  cause === undefined
+                    ? { status: turn.interrupted ? "interrupted" : "completed" }
+                    : endingWith({ cause, class: "provider_error" }),
+                )
+              : Effect.void,
+          ),
+        );
+      });
+      const settleFailure = Effect.fnUntraced(function* (cause: { readonly _tag: string }) {
+        if (cause._tag === "SessionNotFoundError") {
+          return yield* lock.withPermit(failSubmission(state, turn, cause));
+        }
+        let idleChecks = 0;
+        const unowned = () => idle() && streamFailure === undefined;
+        while (unowned()) {
+          const asking =
+            !turn.interrupted &&
+            [...pending.values()].some((entry) => entry.turn === turn && !entry.answering);
+          if (asking) {
+            idleChecks = 0;
+          } else if (endedCommand(cause)) {
+            return yield* settleReply(cause);
+          } else {
+            const active = yield* client.session
+              .active()
+              .pipe(Effect.timeout(ACTIVE_CHECK_TIMEOUT), Effect.option);
+            const working =
+              active._tag === "None" ||
+              Object.keys(active.value).some((id) => requestTurn(id)?.turn === turn);
+            idleChecks = working ? 0 : idleChecks + 1;
+            // The command can still be between its answer and its execution, so one check is not enough.
+            if (idleChecks === 2) {
+              return yield* settleUnchecked("An OpenCode command stopped without a reply.");
+            }
+          }
+          yield* Effect.sleep(COMMAND_CHECK_INTERVAL);
+        }
+      });
+      const run = yield* client.session.command({ sessionID, ...command }).pipe(
+        Effect.andThen(settleReply()),
+        Effect.catch((cause) =>
+          Effect.gen(function* () {
+            if (yield* takeReply) return yield* cause;
+            yield* Effect.logWarning("An OpenCode command failed after it started.", cause);
+            yield* settleFailure(cause);
+          }),
+        ),
+        Effect.ensuring(takeReply),
+        Effect.ensuring(
+          Effect.suspend(() => {
+            turn.openCommand = undefined;
+            return Deferred.succeed(closed, undefined);
+          }),
+        ),
+        Effect.forkIn(sessionScope),
+      );
+      yield* Fiber.join(run).pipe(
+        Effect.raceFirst(Deferred.await(released)),
+        Effect.onInterrupt(() => takeReply),
+      );
+    });
+
+    const stopCommand = Effect.fnUntraced(function* (
+      state: ThreadState,
+      turn: ActiveTurn,
+      closed: Deferred.Deferred<void>,
+    ) {
+      const { sessionId } = state;
+      turn.interruptConfirmed = true;
+      const started = openCommands.get(sessionId) ?? (yield* Deferred.make<void>());
+      openCommands.set(sessionId, started);
+      yield* Effect.forEach(
+        [...pending.values()].filter((entry) => entry.turn === turn),
+        (entry) => stopStaleRequest(entry.sessionId, entry.native),
+        { discard: true },
+      );
+      // Cancelling a question can let the command go on to prompt the model.
+      yield* Deferred.await(closed).pipe(
+        Effect.raceFirst(Deferred.await(started)),
+        Effect.timeoutOption(INTERRUPT_TIMEOUT),
+      );
+      if (openCommands.get(sessionId) === started) yield* releaseCommand(sessionId);
+      if (state.active === turn && busy.has(sessionId)) {
+        yield* client.session
+          .interrupt({ sessionID: Session.ID.make(sessionId) })
+          .pipe(Effect.timeout(INTERRUPT_TIMEOUT));
+        return;
+      }
+      yield* lock.withPermit(
+        Effect.suspend(() => {
+          if (state.active !== turn) return Effect.void;
+          markUnsettled(state);
+          return finishTurn(state, { status: "interrupted" });
+        }),
+      );
+    });
+
     const submit = Effect.fnUntraced(function* (
       sessionId: string,
       turnInput: ProviderAdapter.ProviderAdapterV2TurnInput,
       state: ThreadState,
       turn: ActiveTurn,
+      id: SessionMessage.ID,
     ) {
       const sessionID = Session.ID.make(sessionId);
       const stopped = () => state.active !== turn || turn.interrupted;
@@ -5610,7 +5914,6 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       );
       const text = turnInput.message.text.trim();
       const bare = turnInput.message.attachments.length === 0;
-      const id = turnPromptId(sessionId, turnInput.attemptId);
       const goalCommand = supportsNativeGoals() ? parseGoalCommand(turnInput.message) : null;
       if (goalCommand?.type === "show") {
         if (!sending()) return;
@@ -5633,8 +5936,14 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           // session.command neither accepts nor returns our ID; record the preceding history boundary.
           const newest = yield* client.message.list({ sessionID, order: "desc", limit: 1 });
           const before = newest.data[0]?.id ?? null;
-          yield* markBefore(sessionId, before);
           if (!sending()) return;
+          turn.before = before;
+          if (newest.cursor.previous !== undefined || before === null) {
+            turn.providerTurn = {
+              ...turn.providerTurn,
+              nativeTurnRef: ref(COMMAND_CURSOR + (newest.cursor.previous ?? ""), "weak"),
+            };
+          }
           if (goalCommand?.type === "pause" || goalCommand?.type === "clear") {
             // OpenCode rejects pausing or clearing a missing goal; Codex treats that as a no-op.
             yield* client.session.command({ sessionID, ...command }).pipe(
@@ -5646,69 +5955,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
             );
             return yield* finishControl;
           }
-          yield* client.session.command({ sessionID, ...command });
-          // A command that never prompts the model starts no execution, so no event ends its turn.
-          const idle = () => state.active === turn && !busy.has(sessionId);
-          if (!idle()) return;
-          const active = yield* client.session
-            .active()
-            .pipe(Effect.timeout(ACTIVE_CHECK_TIMEOUT), Effect.option);
-          // Its outcome is unknown, so fail it visibly; a trailing execution end is swallowed and the next turn rechecks.
-          const settleUnchecked = (message: string) =>
-            Effect.logWarning(message).pipe(
-              Effect.andThen(
-                lock.withPermit(
-                  Effect.suspend(() => {
-                    // A held end means an execution ran during the check and owns the turn.
-                    if (!idle() || turn.heldEnd !== undefined) return Effect.void;
-                    markUnsettled(state);
-                    return finishTurn(
-                      state,
-                      turn.interrupted
-                        ? { status: "interrupted" }
-                        : {
-                            status: "failed",
-                            failure: makeProviderFailure({
-                              message: `${APP_NAME} couldn't confirm how the OpenCode command ended.`,
-                              class: "provider_error",
-                            }),
-                          },
-                    );
-                  }),
-                ),
-              ),
-            );
-          if (active._tag === "None") {
-            return yield* settleUnchecked("Could not check whether an OpenCode command started.");
-          }
-          if (sessionId in active.value) return;
-          // An execution that already ended left history behind; its events may still trail this reply.
-          const ran = yield* OpenCode2Client.paginate(
-            { sessionID, order: "desc" as const, limit: 1 },
-            client.message.list,
-          ).pipe(
-            Stream.takeWhile((message) => message.id !== before),
-            Stream.filter(
-              (message) =>
-                message.type === "user" || message.type === "assistant" || message.type === "idle",
-            ),
-            Stream.runHead,
-            Effect.timeout(ACTIVE_CHECK_TIMEOUT),
-            Effect.option,
-          );
-          if (ran._tag === "None") {
-            return yield* settleUnchecked("Could not check whether an OpenCode command ran.");
-          }
-          if (ran.value._tag === "Some") return;
-          return yield* lock.withPermit(
-            Effect.suspend(() =>
-              idle()
-                ? endExecution(state, turn, {
-                    status: turn.interrupted ? "interrupted" : "completed",
-                  })
-                : Effect.void,
-            ),
-          );
+          return yield* runCommand(state, turn, command, before);
         }
       }
       const skills = yield* skillsMentioned(location, text);
@@ -5731,6 +5978,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
     });
 
     const runtime: ProviderAdapter.ProviderAdapterV2SessionRuntime = {
+      retireProcess: Effect.suspend(() => connection.retire ?? Effect.void),
       instanceId,
       driver,
       providerSessionId: input.providerSessionId,
@@ -5775,13 +6023,11 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
             policy,
             threadInput.threadId,
           );
-          const title = threadInput.title?.trim() || undefined;
-          // A session created with a title is never titled by OpenCode's own model.
+          // A session created with a title is never titled by OpenCode's own model, so leave it unset.
           const created = yield* client.session.create({
             location: Location.PublicRef.make({ directory: AbsolutePath.make(directory) }),
             model,
             permissions,
-            ...(title === undefined ? {} : { title }),
           });
           const createdAt = yield* DateTime.now;
           const providerThread: OrchestrationV2ProviderThread = {
@@ -5809,7 +6055,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
               id: created.id,
               model: created.model,
               agent: created.agent,
-              title: title ?? created.title,
+              title: created.title,
               permissions,
             },
             directory,
@@ -5938,7 +6184,8 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
                   state.unsettled = false;
                 }
               }
-              const begin = beginTurn(state, turnInput, afterUnsettled);
+              const promptId = turnPromptId(sessionId, turnInput.attemptId, yield* DateTime.now);
+              const begin = beginTurn(state, turnInput, promptId, afterUnsettled);
               if (stillStopping) {
                 (yield* begin).unsent = true;
                 return yield* finishTurn(state, {
@@ -5971,10 +6218,16 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
               }
               // Refresh stale mode rules; running subagent updates are best effort because they outlive this turn.
               yield* writeRules(state, turnInput.runtimePolicy);
-              yield* writeTitle(state, turnInput.appThread.title).pipe(
-                Effect.timeout(REQUEST_REPLY_TIMEOUT),
-                Effect.ignore({ log: true }),
-              );
+              // A root thread's seed or generated title is left to OpenCode, which titles the session itself.
+              if (
+                turnInput.appThread.titleRenamed === true ||
+                turnInput.appThread.lineage.parentThreadId !== null
+              ) {
+                yield* writeTitle(state, turnInput.appThread.title).pipe(
+                  Effect.timeout(REQUEST_REPLY_TIMEOUT),
+                  Effect.ignore({ log: true }),
+                );
+              }
               for (const call of runningCalls(state)) {
                 if (call.child === undefined) continue;
                 yield* writeRules(call.child, turnInput.runtimePolicy).pipe(
@@ -5993,39 +6246,14 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
               const turn = yield* begin;
               turn.unsent = true;
               yield* lock.withPermit(takeRunningWake(state));
-              return { state, sessionId, turn };
+              return { state, sessionId, turn, promptId };
             }),
           );
           if (started === undefined) return;
-          const { state, sessionId, turn } = started;
-          yield* submit(sessionId, turnInput, state, turn).pipe(
-            // Forget externally deleted sessions so the next turn recreates them with handoff.
-            Effect.catchTags({
-              SessionNotFoundError: () =>
-                finishTurn(
-                  state,
-                  {
-                    status: "failed",
-                    failure: makeProviderFailure({
-                      message:
-                        "The OpenCode session no longer exists. Send the message again to continue in a new session.",
-                      class: "provider_error",
-                    }),
-                  },
-                  "broken",
-                ).pipe(Effect.andThen(Effect.sync(() => threads.delete(sessionId)))),
-            }),
-            Effect.tapError((cause) =>
-              state.active === turn
-                ? Effect.gen(function* () {
-                    if (!CLEAR_PROMPT_REJECTIONS.has(cause._tag)) markUnsettled(state);
-                    yield* finishTurn(state, {
-                      status: "failed",
-                      failure: makeProviderFailure({ cause, class: "provider_error" }),
-                    });
-                  })
-                : Effect.void,
-            ),
+          const { state, sessionId, turn, promptId } = started;
+          yield* submit(sessionId, turnInput, state, turn, promptId).pipe(
+            Effect.tapError((cause) => failSubmission(state, turn, cause)),
+            Effect.catchTags({ SessionNotFoundError: () => Effect.void }),
           );
         },
         (effect, turnInput) =>
@@ -6245,6 +6473,43 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           }
           if (!reply.value.interrupted && state.active === turn && turn.unsent) {
             return yield* lock.withPermit(finishTurn(state, { status: "interrupted" }));
+          }
+          // A command that waits on a question before its execution starts has nothing to interrupt.
+          if (
+            !reply.value.interrupted &&
+            state.active === turn &&
+            turn.openCommand !== undefined &&
+            !busy.has(sessionId)
+          ) {
+            return yield* stopCommand(state, turn, turn.openCommand);
+          }
+          // OpenCode can drop a run without an end event, such as when its disk is full.
+          // Before the run's start is seen, an idle session may still be about to run the prompt.
+          if (!reply.value.interrupted && state.active === turn && busy.has(sessionId)) {
+            const starts = state.starts;
+            const active = yield* client.session.active().pipe(
+              Effect.timeout(ACTIVE_CHECK_TIMEOUT),
+              Effect.tapError(() => Effect.sync(releaseInterruptAttempt)),
+            );
+            const settledLostTurn = yield* lock.withPermit(
+              Effect.gen(function* () {
+                if (
+                  state.active !== turn ||
+                  sessionId in active ||
+                  state.starts !== starts ||
+                  // A reconnect reads what the turn missed before it settles the turn.
+                  streamFailure !== undefined
+                ) {
+                  return false;
+                }
+                for (const session of sessionsOf(state)) {
+                  if (!(session.sessionId in active)) busy.delete(session.sessionId);
+                }
+                yield* finishLostTurn(state);
+                return true;
+              }),
+            );
+            if (settledLostTurn) return yield* cancelStrandedSteers(state);
           }
           if (!reply.value.interrupted && state.active === turn) {
             releaseInterruptAttempt();
@@ -6466,15 +6731,16 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
             yield* ensureQuiet(sessionId, "roll back");
           }
           const boundary = yield* boundaryAfter(
+            sessionId,
             rollbackInput.providerThreadTurns,
             providerThread.id,
             target.type === "provider_turn" ? target.providerTurn : undefined,
-            yield* userMessages(sessionId),
+            "rollback",
           );
           if (boundary !== null) {
             yield* rollBackTo(sessionId, SessionMessage.ID.make(boundary));
           }
-          return yield* snapshotOf(providerThread, sessionId);
+          return yield* rolledBack(providerThread, sessionId, boundary !== null);
         },
         (effect, rollbackInput) =>
           effect.pipe(
@@ -6511,10 +6777,11 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
             selected === undefined
               ? null
               : yield* boundaryAfter(
+                  sourceId,
                   forkInput.sourceProviderTurns ?? [],
                   source.id,
                   selected,
-                  yield* userMessages(sourceId, ["user", "synthetic"]),
+                  "fork",
                 );
           const forked = yield* client.session.fork({
             sessionID: Session.ID.make(sourceId),
@@ -6576,6 +6843,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
   return ProviderAdapter.ProviderAdapterV2.of({
     instanceId,
     driver,
+    ...(server.retired === undefined ? {} : { retired: server.retired }),
     getCapabilities: Effect.fn("OpencodeAdapter.getCapabilities")(function () {
       return Effect.succeed({
         ...OpenCode2ProviderCapabilities,

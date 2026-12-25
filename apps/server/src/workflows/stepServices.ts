@@ -15,11 +15,12 @@ import { type StepReferences, stepReferences } from "./runReferences.ts";
 import type { WorkflowDefinition } from "./workflow.ts";
 import { WorkflowForge } from "./WorkflowForge.ts";
 import type { WorkflowError, WorkflowInputError } from "./Workflows.ts";
-import type {
-  RunParent,
-  SignalAddress,
-  WorkflowRunStatus,
-  WorkflowStore,
+import {
+  prefixUpperBound,
+  type RunParent,
+  type SignalAddress,
+  type WorkflowRunStatus,
+  type WorkflowStore,
 } from "./WorkflowStore.ts";
 
 /** The shared store as rows of JSON text. `store` puts schemas on top. */
@@ -255,8 +256,6 @@ export const layerKeyValues = Layer.effect(
   KeyValues,
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
-    // LIKE would read `%` and `_` in a prefix as patterns; a range does not.
-    const after = (prefix: string) => `${prefix}\u{10FFFF}`;
     return KeyValues.of({
       get: Effect.fn("KeyValues.get")(function* (key) {
         const rows = yield* sql<{ value_json: string }>`
@@ -277,9 +276,12 @@ export const layerKeyValues = Layer.effect(
         yield* sql`DELETE FROM workflow_store WHERE key = ${key}`.pipe(Effect.orDie);
       }),
       list: Effect.fn("KeyValues.list")(function* (prefix) {
+        // LIKE would read `%` and `_` in a prefix as patterns; a range does not.
+        const end = prefixUpperBound(prefix);
         const rows = yield* sql<{ key: string; value_json: string }>`
           SELECT key, value_json FROM workflow_store
-          WHERE key >= ${prefix} AND key < ${after(prefix)} ORDER BY key
+          WHERE ${sql.and([sql`key >= ${prefix}`, ...(end === null ? [] : [sql`key < ${end}`])])}
+          ORDER BY key
         `.pipe(Effect.orDie);
         return rows.map((row) => ({ key: row.key, valueJson: row.value_json }));
       }),

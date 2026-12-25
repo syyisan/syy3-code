@@ -66,4 +66,21 @@ describe("MiddleTruncate", () => {
       "x a b.txt",
     );
   });
+
+  it("cuts at the same letter inside a scaled popup", async () => {
+    const value = "t3/investigate-release-build-times";
+    await using screen = await render(
+      <>
+        <div>{narrow(value)}</div>
+        <div style={{ transform: "scale(0.5)" }}>{narrow(value)}</div>
+      </>,
+    );
+    const slacks = () =>
+      [...screen.container.querySelectorAll<HTMLElement>("[title] > span:first-child")].map(
+        (head) => Number.parseFloat(head.style.clipPath.split(" ")[1] ?? ""),
+      );
+
+    await expect.poll(() => slacks()[0]).toBeGreaterThan(0);
+    expect(slacks()[1]).toBeCloseTo(slacks()[0]!, 0);
+  });
 });

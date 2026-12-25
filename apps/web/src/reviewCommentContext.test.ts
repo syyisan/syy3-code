@@ -1,3 +1,4 @@
+import type { MessageResolver } from "./i18n/messages";
 import { hydratePartialDiff } from "@pierre/diffs";
 import { parsePatchFiles } from "@pierre/diffs/utils/parsePatchFiles";
 import { COMPOSER_CONTEXT_REVIEW_DIFF_MAX_CHARS } from "@t3tools/contracts";
@@ -724,6 +725,23 @@ describe("review comment context parsing", () => {
     ).toEqual({ start: 2, side: "additions", end: 4, endSide: "additions" });
   });
 
+  // The composer finds a restored comment's diff by this id, which ends in the repository's path.
+  it("keeps the whole diff scope of a comment in a deeply nested repository", () => {
+    const repositoryPath = `/repos/${"nested/".repeat(60)}`;
+    const comment = buildFileReviewComment({
+      id: "comment-deep",
+      filePath: "src/app.ts",
+      startLine: 1,
+      endLine: 1,
+      text: "check this",
+      contents: "alpha",
+    });
+    const restore = (sectionId: string) =>
+      reviewCommentFromRecord(reviewCommentContextRecord({ ...comment, sectionId })).sectionId;
+    expect(restore(`unstaged:${repositoryPath}a`)).toBe(`unstaged:${repositoryPath}a`);
+    expect(restore(`unstaged:${repositoryPath}b`)).toBe(`unstaged:${repositoryPath}b`);
+  });
+
   it("distinguishes user-typed PR Code-tab comments from generated PR context and imported findings", () => {
     const [fileDiff] = parsePatchFiles(
       [
@@ -866,6 +884,11 @@ describe("review comment context parsing", () => {
     expect(isFileQuoteReviewComment(quote)).toBe(true);
     expect(resolveReviewCommentSectionTitle(quote)).toBe("File excerpt");
     expect(reviewCommentContextLabel(quote)).toBe("config.ts L2 to L4");
+    const translate = ((message: string, values?: Record<string, unknown>) =>
+      message === "L{start} to L{end}"
+        ? `L${values?.start}〜L${values?.end}`
+        : message) as MessageResolver;
+    expect(reviewCommentContextLabel(quote, translate)).toBe("config.ts L2〜L4");
     const record = reviewCommentContextRecord(quote);
     const payload = projectComposerContextForProvider({
       text: `Please check ${formatComposerContextReference(record)}`,

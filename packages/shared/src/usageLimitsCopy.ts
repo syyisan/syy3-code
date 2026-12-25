@@ -8,6 +8,7 @@ import { mFallback, msg } from "gt-i18n";
 import type { MFunctionType } from "gt-i18n/types";
 
 import {
+  collectLimitAccounts,
   collectExternalUsageLinks as collectExternalUsageLinksWith,
   cursorUsageWindowDetails as cursorUsageWindowDetailsBase,
   type LimitPool,
@@ -89,6 +90,21 @@ export function collectLimitNotices(
   const notices = new Set<string>();
   // A failed hub read needs no notice when another report already shows the account's row.
   const failedAccounts = unshownFailedHubAccounts(presentations);
+  for (const environmentId of new Set(
+    collectLimitAccounts(presentations).map((account) => account.reportedBy),
+  )) {
+    const presentation = environmentId && presentations.get(environmentId);
+    const phase = presentation ? presentation.connection?.phase : undefined;
+    // While the app connects, the reading it saved is about to be replaced.
+    if (!presentation || !phase || phase === "connected" || phase === "connecting") continue;
+    notices.add(
+      resolve(
+        msg("{environment} is not connected. Its last known limits are included.", {
+          environment: presentation.entry.target.label,
+        }),
+      ),
+    );
+  }
   for (const presentation of presentations.values()) {
     const environmentLabel = presentation.entry.target.label;
     for (const provider of providersWithLimits(presentation.serverConfig?.providers ?? [])) {
@@ -108,6 +124,15 @@ export function collectLimitNotices(
     for (const source of presentation.serverConfig?.usageLimitSources ?? []) {
       if (source.error) {
         notices.add(`${label(environmentLabel, source.label)}: ${source.error}`);
+      } else if (source.accounts.length === 0 && source.unreadProviders?.length) {
+        notices.add(
+          resolve(
+            msg("{source}: No Codex, Claude, or Grok accounts. Skipped {providers}.", {
+              source: label(environmentLabel, source.label),
+              providers: source.unreadProviders.join(", "),
+            }),
+          ),
+        );
       } else if (
         (source.kind === "http" ? (source.quotaAccounts?.length ?? 0) : source.accounts.length) ===
         0

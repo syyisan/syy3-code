@@ -296,7 +296,7 @@ export const provisionDesktopSshEnvironment = Effect.fn(
         reason: "configuration",
         detail: m(
           msg(
-            "{label} runs {appName} {serverVersion}, but this desktop is {appVersion}, and that server could not accept its pairing. Restart the T3 server on {label} so it runs {appVersion}, then retry.",
+            "{label} runs {appName} {serverVersion}, but this desktop is {appVersion}, and that server could not accept its pairing. Restart the syy3code server on {label} so it runs {appVersion}, then retry.",
             {
               appName: APP_BASE_NAME,
               label: descriptor.label,
@@ -508,6 +508,7 @@ export const loadPrimaryConnectionRegistration = Effect.fn(
       httpBaseUrl: resolved.target.httpBaseUrl,
       wsBaseUrl: resolved.target.wsBaseUrl,
       ...(serverIdentityKey === null ? {} : { serverIdentityKey }),
+      ...(resolved.source === "desktop-managed" ? { startedByDesktopApp: true as const } : {}),
     }),
   });
 });

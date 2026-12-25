@@ -150,6 +150,17 @@ export function isProviderUpdateActive(provider: Pick<ServerProvider, "updateSta
   return provider.updateState?.status === "queued" || provider.updateState?.status === "running";
 }
 
+/** Whether a CLI cannot start only because an update is replacing it, as after a restart mid-update. */
+export function isProviderDownForUpdate(
+  provider: Pick<ServerProvider, "status" | "auth" | "updateState">,
+): boolean {
+  return (
+    provider.status === "error" &&
+    provider.auth.status !== "unauthenticated" &&
+    isProviderUpdateActive(provider)
+  );
+}
+
 function collectProviderUpdateCandidates(
   providers: ReadonlyArray<ServerProvider>,
 ): ProviderUpdateCandidate[] {

@@ -337,8 +337,14 @@ describe("detectPastedSecret", () => {
       detectPastedSecrets(`# config\r\n${assignment}\r\n${publicLine}\r\n${second}\r\nPORT=3000`),
     ).toEqual({
       secrets: [
-        { name: "GITHUB_TOKEN", value: key, text: assignment },
-        { name: "GITHUB_TOKEN", value: second, text: second },
+        { name: "GITHUB_TOKEN", value: key, text: assignment, at: 10, ending: "\r\n" },
+        {
+          name: "GITHUB_TOKEN",
+          value: second,
+          text: second,
+          at: 12 + publicLine.length,
+          ending: "\r\n",
+        },
       ],
       text: `# config\r\n${publicLine}\r\nPORT=3000`,
     });

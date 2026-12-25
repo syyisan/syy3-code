@@ -33,6 +33,7 @@ import {
   projectTurnItemForDetail,
   projectDomainEventForWire,
   projectStoredEventForWire,
+  projectThreadHandoffForWire,
   projectThreadProjectionForWire,
 } from "./WireProjection.ts";
 import { threadShellFromProjection } from "./ProjectionStore.ts";
@@ -191,6 +192,8 @@ describe("orchestration V2 wire projection", () => {
       (projectDomainEventForWire(event) as typeof event).payload.handoff,
     ]).toEqual([departing, departing, departing]);
     expect(projection.thread.handoff).toEqual({ ...departing, sentBundle });
+    const scratchMove = { handoff: { ...departing, sentScratch: "pending-1" } };
+    expect(projectThreadHandoffForWire(scratchMove).handoff).toEqual(departing);
 
     expect(shell.latestVisibleMessage).toBeNull();
     expect(JSON.stringify(shell).length).toBeLessThan(2_000);
@@ -254,6 +257,10 @@ describe("orchestration V2 wire projection", () => {
       "a".repeat(prefixBytes - 1) + marker,
     );
     expect(item.progress).toBe(progress);
+
+    const literal = "a".repeat(prefixBytes - 3) + "\uFFFD";
+    const withLiteral = projectTurnItemForWire({ ...item, progress: literal + "x".repeat(100) });
+    expect(withLiteral.type === "subagent" ? withLiteral.progress : null).toBe(literal + marker);
   });
 
   it("leaves a screenshot's bytes out of the fetched tool output", () => {

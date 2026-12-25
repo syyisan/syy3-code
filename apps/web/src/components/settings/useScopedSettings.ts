@@ -82,12 +82,7 @@ function useRunScopedPlan() {
     const save = {};
     const settle = (environmentId: EnvironmentId, saved?: ServerSettings) =>
       appAtomRegistry.update(pendingScopedWritesAtom, (writes) =>
-        settlePendingScopedWrites(
-          writes,
-          { save, environmentId },
-          (id) => readSettings(id) ?? undefined,
-          saved,
-        ),
+        settlePendingScopedWrites(writes, { save, environmentId }, readEnvironment, saved),
       );
     appAtomRegistry.update(pendingScopedWritesAtom, (writes) => [
       ...writes,

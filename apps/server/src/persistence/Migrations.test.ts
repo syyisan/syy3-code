@@ -705,10 +705,11 @@ const seedUpstreamDatabase = Effect.fn("seedUpstreamDatabase")(function* (
 });
 
 const forkOnlyIds = new Set([81, 82, 125]);
-// What an upstream ledger through migration 126 lacks: the fork-only ids, and the fork migrations after 146.
+// What an upstream ledger through migration 126 lacks: the fork-only ids, and the fork migrations
+// after 146 other than 196 and 197, which are upstream 122 and 120.
 const missingAfter126Ids = new Set([
   ...forkOnlyIds,
-  ...migrationManifest.flatMap(([id]) => (id > 146 ? [id] : [])),
+  ...migrationManifest.flatMap(([id]) => (id > 146 && id !== 196 && id !== 197 ? [id] : [])),
 ]);
 // Through migration 128 it already holds 152 and 153 (upstream 127 and 128), so only earlier fork ids remain.
 const missingAfter128Ids = new Set(
@@ -807,7 +808,7 @@ describe("upstream T3 Code database", () => {
       // Fail on the last missing migration so earlier DDL and ledger rows must roll back too.
       yield* sql`
         CREATE TRIGGER fail_adoption BEFORE INSERT ON effect_sql_migrations
-        WHEN NEW.migration_id = 125
+        WHEN NEW.migration_id = 195
         BEGIN SELECT RAISE(ABORT, 'injected failure'); END
       `;
 
@@ -827,8 +828,8 @@ describe("upstream T3 Code database", () => {
 
       assert.isTrue(Exit.isFailure(exit));
       assert.deepStrictEqual(
-        steps,
-        [...forkOnlyIds].map((_, index) => ({ current: index + 1, total: forkOnlyIds.size })),
+        steps.map((step) => [step?.current, step?.total]),
+        [...missingAfter124Ids].map((_, index) => [index + 1, missingAfter124Ids.size]),
       );
       assert.isNull(yield* Ref.get(current));
       assert.deepStrictEqual(yield* ledger, before);
@@ -846,7 +847,7 @@ describe("upstream T3 Code database", () => {
     {
       change: "an upstream-only name at a different id",
       id: 123,
-      name: "PeerLinkReachabilityErrors",
+      name: "AgentFeedbackErrorCode",
     },
     { change: "a different shared history", id: 30, name: "SiteLocalMigration" },
     { change: "a newer upstream migration", id: 200, name: "WorkflowRunReferenceSync" },

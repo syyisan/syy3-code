@@ -61,6 +61,7 @@ import {
   OrchestrationGetTurnDiffInput,
   OrchestrationGetTurnDiffResult,
 } from "./checkpointDiff.ts";
+import { ProviderOptionSelection } from "./model.ts";
 import { ModelSelection } from "./modelSelection.ts";
 import { ThreadIssueKey, ThreadIssueLink, ThreadIssueLinkSource } from "./issue.ts";
 import {
@@ -246,6 +247,8 @@ export const OrchestrationV2ThreadHandoff = Schema.Union([
     continuationPrompt: Schema.optional(Schema.String),
     confirmingImport: Schema.optionalKey(Schema.Literal(true)),
     sentBundle: Schema.optionalKey(OrchestrationV2ThreadHandoffBundle),
+    /** The uploaded folder of a No project thread, as `sentBundle` is for git work. */
+    sentScratch: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(256))),
   }),
   Schema.Struct({
     state: Schema.Literal("departed"),
@@ -625,6 +628,13 @@ const OrchestrationV2LastTitleRegeneration = Schema.Struct({
 });
 
 export const WORKSPACE_MISSING_ERROR_CODE = "t3_workspace_missing";
+
+const WORKTREE_PLACE_TAKEN_MESSAGE = " already holds files, so no worktree can go there.";
+export const worktreePlaceTakenMessage = (worktreePath: string) =>
+  worktreePath + WORKTREE_PLACE_TAKEN_MESSAGE;
+/** Whether a thread's worktree could not be recreated because of what is in its place. */
+export const isWorktreePlaceTaken = (message: string) =>
+  message.endsWith(WORKTREE_PLACE_TAKEN_MESSAGE);
 
 const MISSING_WORKSPACE_MESSAGE_PREFIX =
   "This thread's workspace folder no longer exists or is not a directory: ";
@@ -1258,6 +1268,8 @@ export const OrchestrationV2Subagent = Schema.Struct({
   model: Schema.NullOr(Schema.String),
   modelSelection: Schema.optional(ModelSelection),
   executedModel: Schema.optional(Schema.String),
+  /** The effort a linked environment reported its run used; absent from older ones. */
+  executedEffort: Schema.optional(ProviderOptionSelection),
   completionWake: Schema.optional(Schema.Literals(["always", "settled_only"])),
   completionDelivery: Schema.optional(OrchestrationV2DelegatedCompletionTaskDelivery),
   // The run whose unfinished task was cancelled, committed with its Stop.
@@ -1272,6 +1284,12 @@ export const OrchestrationV2Subagent = Schema.Struct({
     "cancelled",
     "interrupted",
   ]),
+  /**
+   * An `idle` provider-native child that is still alive and waits to be woken, such as an
+   * Antigravity swarm worker on `swarm_wait`. It stays `idle` so it holds neither its run nor its
+   * thread open; clients show it as waiting.
+   */
+  parked: Schema.optional(Schema.Literal(true)),
   progress: Schema.optional(Schema.String),
   workflow: Schema.optional(OrchestrationV2SubagentWorkflow),
   result: Schema.NullOr(Schema.String),
@@ -1283,6 +1301,13 @@ export const OrchestrationV2Subagent = Schema.Struct({
   resultOmitted: DedupedBodyMarker,
 });
 export type OrchestrationV2Subagent = typeof OrchestrationV2Subagent.Type;
+
+/** The status to show for a subagent: a parked child reads as waiting, not as finished. */
+export function orchestrationV2SubagentDisplayStatus(
+  subagent: Pick<OrchestrationV2Subagent, "status" | "parked">,
+): OrchestrationV2Subagent["status"] {
+  return subagent.status === "idle" && subagent.parked === true ? "waiting" : subagent.status;
+}
 
 export function isOrchestrationV2WorkActive(
   status: OrchestrationV2ExecutionNode["status"],
@@ -1612,6 +1637,8 @@ export const OrchestrationV2ProviderTurn = Schema.Struct({
   turnTokenUsage: Schema.optional(TurnTokenUsage),
   /** The model the provider reported running this turn's root agent, which can differ from the requested one. */
   model: Schema.optional(TrimmedNonEmptyString),
+  /** The effort this turn was sent with, named or not in the run's selection. Absent when unknown. */
+  effort: Schema.optional(ProviderOptionSelection),
   /** True when the provider dropped this turn's request before persisting it to native history. */
   promptDropped: Schema.optional(Schema.Literal(true)),
 });
@@ -4288,6 +4315,7 @@ const OrchestrationV2InternalCommand = Schema.Union([
     status: Schema.Literals(["completed", "failed", "cancelled", "interrupted"]),
     result: Schema.String,
     executedModel: Schema.optional(Schema.String),
+    executedEffort: Schema.optional(ProviderOptionSelection),
     remoteResultRunId: Schema.optional(RunId),
     /**
      * `ran-out`: the run there ended by itself; `stopped`: a stop from here reached it. Either
@@ -4448,6 +4476,7 @@ export const ORCHESTRATION_V2_WS_METHODS = {
   getNativeChildWork: "orchestration.getNativeChildWork",
   stopWorkflow: "orchestration.stopWorkflow",
   forceStopThread: "orchestration.forceStopThread",
+  updateThreadGroup: "orchestration.updateThreadGroup",
   getTurnItem: "orchestration.getTurnItem",
   getThreadHistoryPage: "orchestration.getThreadHistoryPage",
   getThreadTranscript: "orchestration.getThreadTranscript",
@@ -4602,6 +4631,9 @@ export const OrchestrationV2SettledDelegation = Schema.Struct({
   providerInstanceId: ProviderInstanceId,
   title: Schema.NullOr(Schema.String),
   model: Schema.NullOr(Schema.String),
+  modelSelection: OrchestrationV2Subagent.fields.modelSelection,
+  executedModel: OrchestrationV2Subagent.fields.executedModel,
+  executedEffort: OrchestrationV2Subagent.fields.executedEffort,
   status: Schema.Literals(["completed", "failed", "cancelled", "interrupted"]),
   startedAt: Schema.NullOr(Schema.DateTimeUtc),
   completedAt: Schema.NullOr(Schema.DateTimeUtc),
@@ -4917,6 +4949,36 @@ export class OrchestrationV2StopWorkflowError extends Schema.TaggedError<Orchest
       case "stop-failed":
         return "Failed to stop the workflow.";
     }
+  }
+}
+
+/** Changes a whole group on one environment: settled and archived members too, which no client loads. */
+export const OrchestrationV2UpdateThreadGroupInput = Schema.Struct({
+  commandId: CommandId,
+  groupId: ThreadGroup.fields.id,
+  /** What every member gets: the group's new name and icon, or null to end the group here. */
+  group: Schema.NullOr(ThreadGroup),
+});
+export type OrchestrationV2UpdateThreadGroupInput =
+  typeof OrchestrationV2UpdateThreadGroupInput.Type;
+
+export const OrchestrationV2UpdateThreadGroupResult = Schema.Struct({
+  updatedCount: Schema.Int,
+});
+export type OrchestrationV2UpdateThreadGroupResult =
+  typeof OrchestrationV2UpdateThreadGroupResult.Type;
+
+/** Some members kept the old group. Sending the change again covers them. */
+export class OrchestrationV2UpdateThreadGroupError extends Schema.TaggedError<OrchestrationV2UpdateThreadGroupError>()(
+  "OrchestrationV2UpdateThreadGroupError",
+  {
+    groupId: Schema.String,
+    detail: Schema.optional(Schema.String),
+    cause: Schema.optional(Schema.Defect()),
+  },
+) {
+  override get message(): string {
+    return this.detail ?? "Could not update every thread in the group.";
   }
 }
 
@@ -5238,6 +5300,10 @@ export const OrchestrationV2RpcSchemas = {
   stopWorkflow: {
     input: OrchestrationV2StopWorkflowInput,
     output: Schema.Void,
+  },
+  updateThreadGroup: {
+    input: OrchestrationV2UpdateThreadGroupInput,
+    output: OrchestrationV2UpdateThreadGroupResult,
   },
   forceStopThread: {
     input: OrchestrationV2ForceStopThreadInput,

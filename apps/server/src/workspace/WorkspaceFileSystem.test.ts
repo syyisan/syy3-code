@@ -1,6 +1,8 @@
 // @effect-diagnostics nodeBuiltinImport:off - FileSystem cannot create a FIFO, and reads spy on native realpath.
 import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
+import * as NodeModule from "node:module";
 import * as NodePath from "@effect/platform-node/NodePath";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -18,6 +20,7 @@ import * as ServerConfig from "../config.ts";
 import { makeFakeWslHost } from "../testUtils/fakeWsl.ts";
 import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
+import { FileAccessRights } from "./fileAccessRights.ts";
 import * as KnownWorkspaces from "./KnownWorkspaces.ts";
 import * as WorkspaceEntries from "./WorkspaceEntries.ts";
 import * as WorkspaceFileSystem from "./WorkspaceFileSystem.ts";
@@ -56,6 +59,38 @@ const injectShortReads = Effect.fn("injectShortReads")(function* (target: string
   });
   yield* Effect.addFinalizer(() => Effect.sync(() => open.mockImplementation(native.open)));
 });
+
+/** Reads and sets POSIX access lists, for which `getfacl` and `setfacl` are often not installed. */
+const linuxAccessLists = () => {
+  const koffi = NodeModule.createRequire(import.meta.url)("koffi") as typeof import("koffi");
+  const libc = koffi.load(null);
+  const get = libc.func("intptr_t lgetxattr(const char *, const char *, void *, size_t)");
+  const set = libc.func("int lsetxattr(const char *, const char *, const void *, size_t, int)");
+  return {
+    get: (target: string) => {
+      const value = Buffer.alloc(1024);
+      const length: number = get(target, "system.posix_acl_access", value, value.length);
+      return value.subarray(0, Math.max(0, length)).toString("hex");
+    },
+    /** Owner rw, one more user r, group r, others nothing. */
+    set: (target: string, kind: "access" | "default") => {
+      const value = Buffer.alloc(4 + 5 * 8);
+      value.writeUInt32LE(2);
+      [
+        [0x01, 6, 0xffffffff],
+        [0x02, 4, 12345],
+        [0x04, 4, 0xffffffff],
+        [0x10, 4, 0xffffffff],
+        [0x20, 0, 0xffffffff],
+      ].forEach(([tag, rights, id], index) => {
+        value.writeUInt16LE(tag!, 4 + index * 8);
+        value.writeUInt16LE(rights!, 6 + index * 8);
+        value.writeUInt32LE(id!, 8 + index * 8);
+      });
+      expect(set(target, `system.posix_acl_${kind}`, value, value.length, 0)).toBe(0);
+    },
+  };
+};
 
 const whitespaceFilePaths =
   HostProcess.Platform.defaultValue() === "win32"
@@ -166,11 +201,16 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
           image,
           new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
         );
+        const archive = path.join(cwd, "archive");
+        const emptyZip = new Uint8Array(22);
+        emptyZip.set([0x50, 0x4b, 0x05, 0x06]);
+        yield* fs.writeFile(archive, emptyZip);
         expect(
-          (yield* service.getMetadata({ paths: [path.join(cwd, "run"), image] })).entries,
+          (yield* service.getMetadata({ paths: [path.join(cwd, "run"), image, archive] })).entries,
         ).toEqual([
           { kind: "file", byteLength: script.length, mimeType: "text/x-python" },
           { kind: "file", byteLength: 8, mimeType: "image/png" },
+          { kind: "file", byteLength: 22, mimeType: "application/zip" },
         ]);
       }),
     );
@@ -1272,6 +1312,91 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
       }),
     );
 
+    describe.runIf(HostProcess.Platform.defaultValue() === "linux")("on Linux", () => {
+      it.effect.each([
+        { file: "has its own access list", own: true },
+        { file: "has none, in a folder with a default one", own: false },
+      ])("replaces a file without changing who may read it: it $file", ({ own }) =>
+        Effect.gen(function* () {
+          const path = yield* Path.Path;
+          const cwd = yield* makeTempDir;
+          const file = path.join(cwd, "notes.md");
+          yield* writeTextFile(cwd, "notes.md", "one\n");
+          yield* Effect.promise(() => NodeFSP.chmod(file, 0o640));
+          const lists = linuxAccessLists();
+          if (own) lists.set(file, "access");
+          else lists.set(cwd, "default");
+          const before = lists.get(file);
+          const { ino, mode } = yield* Effect.promise(() => NodeFSP.stat(file));
+
+          yield* saveOverOne(cwd);
+
+          expect(before.length > 0).toBe(own);
+          expect(lists.get(file)).toBe(before);
+          const after = yield* Effect.promise(() => NodeFSP.stat(file));
+          expect(after.mode).toBe(mode);
+          expect(after.ino).not.toBe(ino);
+        }),
+      );
+    });
+
+    it.effect.runIf(HostProcess.Platform.defaultValue() === "win32")(
+      "replaces a file without losing its access list, attributes or streams",
+      () =>
+        Effect.gen(function* () {
+          const path = yield* Path.Path;
+          const cwd = yield* makeTempDir;
+          const file = path.join(cwd, "notes.md");
+          yield* writeTextFile(cwd, "notes.md", "one\n");
+          yield* writeTextFile(cwd, "notes.md:extra", "kept");
+          const run = (command: string, ...args: ReadonlyArray<string>) =>
+            NodeChildProcess.execFileSync(command, args, { encoding: "utf8" });
+          run("icacls", file, "/inheritance:d", "/grant", "*S-1-5-32-546:(R)");
+          run("attrib", "+h", file);
+          const describe = () => [run("icacls", file), run("attrib", file)];
+          const before = describe();
+          const { ino } = yield* Effect.promise(() => NodeFSP.stat(file, { bigint: true }));
+
+          yield* saveOverOne(cwd);
+
+          expect(describe()).toEqual(before);
+          expect(yield* Effect.promise(() => NodeFSP.readFile(`${file}:extra`, "utf8"))).toBe(
+            "kept",
+          );
+          expect(yield* Effect.promise(() => NodeFSP.readFile(file, "utf8"))).toBe("mine\n");
+          const after = yield* Effect.promise(() => NodeFSP.stat(file, { bigint: true }));
+          expect(after.ino).not.toBe(ino);
+        }),
+    );
+
+    it.effect.each(["linux", "win32"] as const)(
+      "on %s, writes into the file itself when its access rights cannot be copied",
+      (platform) =>
+        Effect.gen(function* () {
+          const path = yield* Path.Path;
+          const cwd = yield* makeTempDir;
+          const file = path.join(cwd, "notes.md");
+          yield* writeTextFile(cwd, "notes.md", "one\n");
+          const { ino } = yield* Effect.promise(() => NodeFSP.stat(file, { bigint: true }));
+          const service = yield* WorkspaceFileSystem.make.pipe(
+            Effect.provide(layerKnownWorkspacesTest),
+            Effect.provideService(FileAccessRights, {
+              copy: async () => null,
+              restrictToOwner: async () => false,
+            }),
+          );
+
+          yield* service
+            .writeFile({ cwd, relativePath: "notes.md", contents: "mine\n" })
+            .pipe(Effect.provideService(HostProcess.Platform, platform));
+
+          expect(yield* Effect.promise(() => NodeFSP.readFile(file, "utf8"))).toBe("mine\n");
+          const after = yield* Effect.promise(() => NodeFSP.stat(file, { bigint: true }));
+          expect(after.ino).toBe(ino);
+          expect(yield* Effect.promise(() => NodeFSP.readdir(cwd))).toEqual(["notes.md"]);
+        }),
+    );
+
     const original = "the previous text\n".repeat(10_000);
     /** A hard-linked file, and what a save through its own handle must leave alone. */
     const linkedFile = Effect.fn("linkedFile")(function* () {
@@ -1480,6 +1605,90 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
         }
         expect(yield* identity).toEqual(before);
       }),
+    );
+
+    it.effect.each([
+      { rights: "the file's own", copies: true, restricts: true, tried: ["copy"], beside: true },
+      {
+        rights: "its owner's only",
+        copies: false,
+        restricts: true,
+        tried: ["copy", "restrict"],
+        beside: true,
+      },
+      {
+        rights: "the temporary folder's",
+        copies: false,
+        restricts: false,
+        tried: ["copy", "restrict", "restrict"],
+        beside: false,
+      },
+    ])("on Windows, keeps the previous text under $rights rights", (scenario) =>
+      Effect.gen(function* () {
+        const { path, cwd, native, read, stopWrites } = yield* linkedFile();
+        const tried: Array<{ step: string; path: string; held: string }> = [];
+        const attempt = async (step: string, target: string) => {
+          tried.push({ step, path: target, held: await native.readFile(target, "utf8") });
+        };
+        const service = yield* WorkspaceFileSystem.make.pipe(
+          Effect.provide(layerKnownWorkspacesTest),
+          Effect.provideService(FileAccessRights, {
+            copy: async (_from, to) => {
+              await attempt("copy", to);
+              return scenario.copies ? async () => undefined : null;
+            },
+            restrictToOwner: async (target) => {
+              await attempt("restrict", target);
+              return scenario.restricts;
+            },
+          }),
+        );
+        stopWrites({ restores: false });
+
+        const error = yield* service
+          .writeFile({ cwd, relativePath: "notes.md", contents: "two\n" })
+          .pipe(Effect.provideService(HostProcess.Platform, "win32"), Effect.flip);
+
+        const keptPath = tried.at(-1)!.path;
+        yield* Effect.addFinalizer(() => Effect.promise(() => native.rm(keptPath)));
+        expect(error).toMatchObject({ keptPath });
+        expect(yield* read(keptPath)).toBe(original);
+        expect(tried.map(({ step }) => step)).toEqual(scenario.tried);
+        expect(tried.every(({ held }) => held === "")).toBe(true);
+        expect(new Set(tried.map((entry) => entry.path)).size).toBe(tried.length);
+        expect(path.dirname(keptPath) === cwd).toBe(scenario.beside);
+      }),
+    );
+
+    it.effect.runIf(HostProcess.Platform.defaultValue() === "win32")(
+      "lets nobody read the kept text who cannot read the file",
+      () =>
+        Effect.gen(function* () {
+          const { path, file, cwd, save, stopWrites } = yield* linkedFile();
+          const icacls = (...args: ReadonlyArray<string>) =>
+            NodeChildProcess.execFileSync("icacls", args, { encoding: "utf8" });
+          icacls(cwd, "/grant", "*S-1-1-0:(OI)(CI)(R)");
+          // In one call, icacls leaves the entry that it turns from inherited into the file's own.
+          icacls(file, "/inheritance:d");
+          icacls(file, "/remove", "*S-1-1-0");
+          stopWrites({ restores: false });
+
+          const error = yield* Effect.flip(save("two\n"));
+
+          const keptPath = "keptPath" in error ? String(error.keptPath) : "";
+          // SDDL, since the listing indents by path length and names accounts in the system language.
+          const list = (target: string) => {
+            const saved = path.join(cwd, "rights.txt");
+            icacls(target, "/save", saved);
+            return NodeFS.readFileSync(saved, "utf16le").split(/\r?\n/)[1];
+          };
+          const everyone = /;;;WD\)/;
+          expect(list(cwd)).toMatch(everyone);
+          expect(list(file)).toMatch(/^D:P/);
+          expect(list(file)).not.toMatch(everyone);
+          expect(path.dirname(keptPath)).toBe(cwd);
+          expect(list(keptPath)).toBe(list(file));
+        }),
     );
 
     it.effect("does not touch a hard-linked file whose text it has no room to keep", () =>
@@ -1864,6 +2073,30 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
           ).toBe("new\n");
           expect(yield* fileSystem.readDirectory(cwd)).toEqual(["a\\b.md"]);
         }),
+    );
+
+    it.effect("on Windows, makes no file under a device name but still edits one", () =>
+      Effect.gen(function* () {
+        const service = yield* WorkspaceFileSystem.WorkspaceFileSystem;
+        const cwd = yield* makeTempDir;
+        const existing = "sub/AUX.c";
+        yield* writeTextFile(cwd, existing, "one\n");
+        const onWindows = Effect.provideService(HostProcess.Platform, "win32" as const);
+        const save = (relativePath: string) =>
+          service.writeFile({ cwd, relativePath, contents: "two\n" });
+
+        for (const relativePath of ["nul.txt", "PRN/notes.md", "sub/com1.log"]) {
+          const error = yield* Effect.flip(save(relativePath).pipe(onWindows));
+          expect(error._tag).toBe("WorkspaceReservedNameError");
+        }
+        yield* save(existing).pipe(onWindows);
+
+        expect(yield* Effect.promise(() => NodeFSP.readdir(cwd))).toEqual(["sub"]);
+        const read = yield* service.readFile({ cwd, relativePath: existing }).pipe(onWindows);
+        expect(read.contents).toBe("two\n");
+        yield* save("nul.txt").pipe(Effect.provideService(HostProcess.Platform, "linux"));
+        expect(yield* Effect.promise(() => NodeFSP.readdir(cwd))).toEqual(["nul.txt", "sub"]);
+      }),
     );
 
     it.effect("refuses writes into git's own folders", () =>

@@ -11,6 +11,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Scope from "effect/Scope";
+import { processStart } from "../process/processStart.ts";
 import {
   fileInstallingMarker,
   lockDirectory,
@@ -111,10 +112,33 @@ it.live("keeps an installation updating while an installer outlives its server",
     yield* Effect.promise(() =>
       NodeFSP.writeFile(NodePath.join(directory, record!), `${other.pid}\nanother start`),
     );
-    assert.strictEqual(
-      yield* marker.isInstalling(installation),
-      HostProcess.Platform.defaultValue() === "win32",
+    assert.isFalse(yield* marker.isInstalling(installation));
+
+    // Without a start time to compare, a live PID may still be the installer, so it is waited for.
+    yield* Effect.promise(() =>
+      NodeFSP.writeFile(NodePath.join(directory, record!), `${other.pid}\n`),
     );
+    assert.isTrue(yield* marker.isInstalling(installation));
+  }).pipe(Effect.scoped),
+);
+
+it.live("tells a process from a later one with its PID by when it started", () =>
+  Effect.gen(function* () {
+    const installer = yield* nodeProcess;
+    const pid = installer.pid!;
+    const started = yield* Effect.promise(() => processStart(pid));
+    assert.isString(started);
+    assert.isNotEmpty(started);
+    assert.strictEqual(yield* Effect.promise(() => processStart(pid)), started);
+
+    const onWindows = (start: string | null) =>
+      Effect.promise(() => processStart(pid, "win32", () => start));
+    assert.strictEqual(yield* onWindows("134000000000000000"), "134000000000000000");
+    assert.isNull(yield* onWindows(null));
+    const exited = new Promise((resolve) => installer.once("exit", resolve));
+    installer.kill("SIGKILL");
+    yield* Effect.promise(() => exited);
+    assert.isUndefined(yield* onWindows("134000000000000000"));
   }).pipe(Effect.scoped),
 );
 
