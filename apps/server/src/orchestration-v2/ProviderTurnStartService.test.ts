@@ -205,6 +205,7 @@ function startWithMissingWorktree(
         BackgroundCompactionService.layer,
         Layer.mock(TurnItemPositionStore.TurnItemPositionStoreV2)({}),
         FileSystem.layerNoop({
+          makeDirectory: () => Effect.void,
           exists: () => Effect.succeed(worktreeExists),
           realPath: (target: string) => {
             const resolved = realPaths[normalize(target)];
@@ -639,6 +640,7 @@ effectIt.effect("hands a checkout left by a failed recreate to the next restore 
                     pathOrDescriptor: target,
                   }),
                 ),
+              stat: () => Effect.succeed({ type: "Directory" }),
               makeDirectory: () => Effect.void,
               writeFileString: (target: string) =>
                 Effect.sync(() => pendingSetupMarkers.add(target)),
