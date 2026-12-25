@@ -398,3 +398,5 @@ git log --oneline --no-merges <基準>..FETCH_HEAD -- packages/contracts/src/orc
 
 履歴をまとめる前に、基準より後で新たに取り込んだ SHA を `imported` に追記する。週次レポートは基準以降を調べ、記録済みの SHA と現在のデフォルトブランチに取り込まれている変更を除く。
 台帳に残る移行前の PR 番号から当時の変更を確認するときは、旧リポジトリを参照する。
+
+- [#1046 ACP のフォーム、モードとモデルの選択、消したスレッドの再読み込みを直す](upstream-ledger/syy3-1046.md)
