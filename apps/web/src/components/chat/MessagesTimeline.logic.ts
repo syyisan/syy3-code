@@ -7,6 +7,11 @@ import {
   isLiveSubagentTurnItem,
   waitingOnSubagentsLabel,
 } from "@t3tools/client-runtime/state/subagentRuntime";
+import {
+  selectRetainedTurnFoldAssistantIds,
+  turnItemFoldReplyEntry,
+  type TurnFoldReplyEntry,
+} from "@t3tools/shared/turnFoldReplies";
 import * as Equal from "effect/Equal";
 import { shallow } from "zustand/vanilla/shallow";
 import { claudeResumeCompactionAge } from "@t3tools/shared/claudeCompaction";
@@ -854,7 +859,11 @@ function deriveTerminalAssistantMessageIds(timelineEntries: ReadonlyArray<Timeli
       nullTurnResponseIndex += 1;
       continue;
     }
-    if (message.role !== "assistant") {
+    if (
+      message.role !== "assistant" ||
+      (timelineEntry.projectedItem?.item.type === "assistant_message" &&
+        timelineEntry.projectedItem.item.delivery === "async")
+    ) {
       continue;
     }
 
@@ -1162,56 +1171,242 @@ function failedTimelineRunIds(
   return failed;
 }
 
-const RICH_STRUCTURE_RE = /(?:^#{1,6}\s+\S|^```|^\|.+\|\s*$)/m;
-const LIST_ITEM_RE = /^\s*(?:[-*+]|\d+\.)\s+\S/gm;
-const INTERIM_NARRATION_START_RE =
-  /^(?:now )?(?:let me|i(?:['’]ll| will| am|['’]m) (?:now |going to )?(?:check|read|look|inspect|run|search|edit|update|fix|test|verify|start|open|create|write|build|investigate|fetch|pull|push|commit|wait|watch|review|compare|trace|find|grep|scan|query|continue|proceed|try|clean|kill|stop)|i(?:['’]m| am) (?:now |still |currently )?(?:checking|reading|looking|inspecting|running|searching|editing|updating|fixing|testing|verifying|starting|opening|creating|writing|building|investigating|fetching|pulling|pushing|committing|waiting|watching|reviewing|comparing|tracing|finding|grepping|scanning|querying|continuing|proceeding|trying|cleaning|killing|stopping))\b/i;
-// "Let me" also opens answers and sign-offs, such as "Let me be clear: ..." or "Let me know ...".
-const ANSWER_OPENER_RE =
-  /^(?:now )?let me\s+(?:just |briefly )?(?:take a (?:moment|second) to )?(?:know|be (?:clear|honest|direct|upfront|explicit)|summari[sz]e|explain|clarify|recap|answer|restate|reiterate)\b/i;
-
-/** A reply long enough to be an answer rather than first-person narration between tool calls. */
-function isSubstantiveReply(text: string): boolean {
-  const trimmed = text.trim();
-  if (trimmed.length < 120) return false;
-  const shortNarration =
-    trimmed.length < 320 &&
-    !trimmed.includes("\n\n") &&
-    !RICH_STRUCTURE_RE.test(trimmed) &&
-    !trimmed.match(LIST_ITEM_RE) &&
-    INTERIM_NARRATION_START_RE.test(trimmed) &&
-    !ANSWER_OPENER_RE.test(trimmed);
-  return !shortNarration;
+function isBlankSettledReply(message: ChatMessage): boolean {
+  return (
+    message.role === "assistant" &&
+    !message.streaming &&
+    (message.attachments?.length ?? 0) === 0 &&
+    !/\S/.test(message.text)
+  );
 }
 
-/** The answer each folded wake run followed, which the fold keeps beside the wake's own reply. */
-function answersBeforeWakes(group: {
-  readonly entries: ReadonlyArray<TimelineEntry>;
-  readonly wakeSegments: ReadonlyArray<{ readonly startIndex: number }>;
-}): ReadonlySet<string> {
-  const answers = new Set<string>();
-  for (const segment of group.wakeSegments) {
-    for (let cursor = segment.startIndex - 1; cursor >= 0; cursor -= 1) {
-      const entry = group.entries[cursor]!;
-      if (entry.kind === "work" && entry.entry.itemType === "reasoning") continue;
-      const item =
-        entry.kind === "message" && entry.projectedItem?.item.type === "assistant_message"
-          ? entry.projectedItem.item
-          : undefined;
-      if (item?.delivery === "async") continue;
-      if (
-        entry.kind === "message" &&
-        entry.message.role === "assistant" &&
-        !entry.message.streaming &&
-        item?.phase !== "commentary" &&
-        isSubstantiveReply(entry.message.text)
-      ) {
-        answers.add(entry.id);
-      }
-      break;
+/** A settled empty reply says nothing once its run has a real one. */
+function withoutSupersededBlankReplies(
+  timelineEntries: ReadonlyArray<TimelineEntry>,
+): ReadonlyArray<TimelineEntry> {
+  const isBlank = (entry: TimelineEntry) =>
+    entry.kind === "message" && isBlankSettledReply(entry.message);
+  if (!timelineEntries.some(isBlank)) return timelineEntries;
+  const answeredRunIds = new Set<RunId>();
+  for (const entry of timelineEntries) {
+    if (
+      entry.kind === "message" &&
+      entry.message.role === "assistant" &&
+      entry.message.runId != null &&
+      !isBlank(entry)
+    ) {
+      answeredRunIds.add(entry.message.runId);
     }
   }
-  return answers;
+  const kept = timelineEntries.filter(
+    (entry) =>
+      entry.kind !== "message" ||
+      entry.message.runId == null ||
+      !answeredRunIds.has(entry.message.runId) ||
+      !isBlank(entry),
+  );
+  return kept.length === timelineEntries.length ? timelineEntries : kept;
+}
+
+function timelineEntryToTurnFoldReplyEntry(entry: TimelineEntry): TurnFoldReplyEntry | null {
+  if (entry.kind === "message" && entry.message.role === "assistant") {
+    if (isBlankSettledReply(entry.message)) return null;
+    const assistantItem =
+      entry.projectedItem?.item.type === "assistant_message" ? entry.projectedItem.item : undefined;
+    return {
+      kind: "assistant",
+      id: entry.id,
+      text: entry.message.text,
+      phase: assistantItem?.phase,
+      delivery: assistantItem?.delivery,
+    };
+  }
+  if (entry.kind === "work") {
+    // The server sends only the first row of a long run of work, without the tools behind it. A
+    // reply inside that run is not known to have work after it, so it stays visible.
+    const deferredWork = entry.entry.projectedItem?.item.deferredWork;
+    if (deferredWork !== undefined) return { kind: "work", count: deferredWork.itemCount };
+    if (entry.entry.questionAnswer !== undefined) return { kind: "question-answer" };
+    if (entry.entry.itemType === "reasoning") return { kind: "reasoning" };
+    return turnItemFoldReplyEntry(entry.entry.projectedItem?.item);
+  }
+  return turnItemFoldReplyEntry(entry.kind === "event" ? entry.projectedItem.item : undefined);
+}
+
+interface TurnGroup {
+  entries: Array<TimelineEntry>;
+  /** An imported V1 turn, keyed by its prompt instead of a run. */
+  runless: boolean;
+  // Entry timestamps omit startup and can collapse steered turns to an instant.
+  startBoundary: string | null;
+  anchorEntryId: string;
+  /**
+   * Each steer after the turn has produced output starts a new segment at
+   * this index into `entries`, so the steer sits between the work it split.
+   */
+  steerSegments: Array<{ startIndex: number; steer: TimelineEntry }>;
+  /** Each subagent wake run folded into this turn starts at this index into `entries`. */
+  wakeSegments: Array<{ startIndex: number; runId: RunId }>;
+}
+
+/**
+ * Groups each turn's output under the run it folds with. `foldRunId` picks the
+ * entries that take part. Also returns the last prompt's runless key.
+ */
+function groupTimelineEntriesByTurn(
+  timelineEntries: ReadonlyArray<TimelineEntry>,
+  foldRunId: (
+    entry: TimelineEntry,
+    runlessKey: RunId | null,
+    responseKey: RunId | null,
+  ) => RunId | null = timelineEntryFoldRunId,
+  separateWakeRunIds: ReadonlySet<RunId> = new Set(),
+) {
+  const promptIndexByRunId = new Map<RunId, number>();
+  for (const [index, entry] of timelineEntries.entries()) {
+    if (!timelineEntryStartsResponse(entry)) continue;
+    const runId = responseBoundaryRunId(entry);
+    if (runId !== null && !promptIndexByRunId.has(runId)) promptIndexByRunId.set(runId, index);
+  }
+  const groupsByRunId = new Map<RunId, TurnGroup>();
+  // Key runless responses per prompt to prevent V2 runs unfolding imported turns.
+  let runlessKey: RunId | null = null;
+  let responseKey: RunId | null = null;
+  let pendingBoundary: { createdAt: string; anchorEntryId: string } | null = null;
+  const wakeTargetByRunId = new Map<RunId, RunId>();
+  const foldedWakeNoticeIds = new Set<string>();
+  const wakes = createSubagentWakeMatcher();
+  let previousKey: RunId | null = null;
+  for (const [index, entry] of timelineEntries.entries()) {
+    const wake =
+      entry.kind === "work" && entry.entry.itemType === "notification" ? entry.entry : null;
+    if (
+      previousKey !== null &&
+      wake?.runId != null &&
+      wake.runId !== previousKey &&
+      !separateWakeRunIds.has(wake.runId) &&
+      wakes.matches(wake.projectedItem?.item, previousKey)
+    ) {
+      wakeTargetByRunId.set(wake.runId, previousKey);
+      foldedWakeNoticeIds.add(entry.id);
+    } else if (timelineEntryStartsResponse(entry)) {
+      const nextEntry = timelineEntries[index + 1];
+      pendingBoundary = nextEntry
+        ? { createdAt: entry.createdAt, anchorEntryId: nextEntry.id }
+        : null;
+      const boundaryRunId = responseBoundaryRunId(entry);
+      runlessKey = boundaryRunId == null ? RunId.make(`runless:${entry.id}`) : null;
+      responseKey = boundaryRunId ?? runlessKey;
+      previousKey = responseKey;
+      continue;
+    }
+    if (entry.kind === "message" && timelineEntryIsSteer(entry)) {
+      const ownSteerRunId = entry.message.runId ?? responseKey;
+      const steerRunId =
+        ownSteerRunId === null ? null : (wakeTargetByRunId.get(ownSteerRunId) ?? ownSteerRunId);
+      const group = steerRunId === null ? undefined : groupsByRunId.get(steerRunId);
+      if (group !== undefined && group.entries.length > 0) {
+        // Back-to-back steers split once, after the last of them.
+        if (group.steerSegments.at(-1)?.startIndex === group.entries.length) {
+          group.steerSegments.pop();
+        }
+        group.steerSegments.push({ startIndex: group.entries.length, steer: entry });
+      }
+      continue;
+    }
+    const ownRunId = foldRunId(entry, runlessKey, responseKey);
+    if (!ownRunId) {
+      continue;
+    }
+    // Resumed subagents keep their position and fold with their original turn.
+    const resolvedRunId =
+      responseKey !== null && (promptIndexByRunId.get(ownRunId) ?? -1) > index
+        ? responseKey
+        : ownRunId;
+    const runId = wakeTargetByRunId.get(resolvedRunId) ?? resolvedRunId;
+    if (entry.kind === "event") wakes.record(entry.projectedItem.item, runId);
+    previousKey = runId;
+    let group = groupsByRunId.get(runId);
+    if (!group) {
+      group = {
+        entries: [],
+        runless: runId === runlessKey,
+        startBoundary: pendingBoundary?.createdAt ?? null,
+        anchorEntryId: pendingBoundary?.anchorEntryId ?? entry.id,
+        steerSegments: [],
+        wakeSegments: [],
+      };
+      pendingBoundary = null;
+      groupsByRunId.set(runId, group);
+    }
+    if (foldedWakeNoticeIds.has(entry.id) && group.wakeSegments.at(-1)?.runId !== resolvedRunId) {
+      group.wakeSegments.push({ startIndex: group.entries.length, runId: resolvedRunId });
+    }
+    group.entries.push(entry);
+  }
+  return { groupsByRunId, runlessKey, foldedWakeNoticeIds };
+}
+
+function turnGroupIsStreaming(group: TurnGroup): boolean {
+  return group.entries.some((entry) => entry.kind === "message" && entry.message.streaming);
+}
+
+/**
+ * Replies the shared fold rules keep visible in settled turns. Pass the entries
+ * before tool visibility filtering: hidden tools still count as work.
+ */
+function deriveFoldRetainedAssistantEntryIds(
+  timelineEntries: ReadonlyArray<TimelineEntry>,
+  separateWakeRunIds?: ReadonlySet<RunId>,
+): ReadonlySet<string> {
+  // Cards and events that never fold are still work in the response they sit in.
+  const { groupsByRunId } = groupTimelineEntriesByTurn(
+    timelineEntries,
+    (entry, runlessKey, responseKey) =>
+      timelineEntryFoldRunId(entry, runlessKey) ??
+      (entry.kind === "work" || entry.kind === "message" ? null : responseKey),
+    separateWakeRunIds,
+  );
+  const retained = new Set<string>();
+  for (const group of groupsByRunId.values()) {
+    if (turnGroupIsStreaming(group)) continue;
+    const steerIndexes = new Set(group.steerSegments.map((segment) => segment.startIndex));
+    const wakeIndexes = new Set(group.wakeSegments.map((segment) => segment.startIndex));
+    const replies: TurnFoldReplyEntry[] = [];
+    for (let index = 0; index <= group.entries.length; index += 1) {
+      if (steerIndexes.has(index)) replies.push({ kind: "steer" });
+      if (wakeIndexes.has(index)) replies.push({ kind: "wake" });
+      const entry = group.entries[index];
+      const reply = entry === undefined ? null : timelineEntryToTurnFoldReplyEntry(entry);
+      if (reply !== null) replies.push(reply);
+    }
+    for (const id of selectRetainedTurnFoldAssistantIds(replies)) retained.add(id);
+  }
+  return retained;
+}
+
+function interruptedTimelineRunIds(entries: ReadonlyArray<TimelineEntry>): ReadonlySet<RunId> {
+  return new Set(
+    entries.flatMap((entry) =>
+      entry.kind === "event" &&
+      entry.projectedItem.item.runId !== null &&
+      (entry.projectedItem.item.type === "run_interrupt_request" ||
+        entry.projectedItem.item.type === "run_interrupt_result")
+        ? [entry.projectedItem.item.runId]
+        : [],
+    ),
+  );
+}
+
+/** Wakes that keep their own response: one still answering, stopped, or latest and not completed. */
+function separateSubagentWakeRunIds(
+  timelineEntries: ReadonlyArray<TimelineEntry>,
+  latestRun: TimelineLatestRun | null,
+  unfoldedRunIds: ReadonlySet<RunId>,
+): ReadonlySet<RunId> {
+  const separate = new Set([...unfoldedRunIds, ...interruptedTimelineRunIds(timelineEntries)]);
+  if (latestRun !== null && latestRun.status !== "completed") separate.add(latestRun.runId);
+  return separate;
 }
 
 function deriveTurnFolds(input: {
@@ -1229,12 +1424,7 @@ function deriveTurnFolds(input: {
   const interruptedRunIds = new Set<RunId>();
   // Interrupt events stay out of turn groups, but a stopped turn ran until its stop landed.
   const stoppedAtByRunId = new Map<RunId, string>();
-  const promptIndexByRunId = new Map<RunId, number>();
-  for (const [index, entry] of input.timelineEntries.entries()) {
-    if (timelineEntryStartsResponse(entry)) {
-      const runId = responseBoundaryRunId(entry);
-      if (runId !== null && !promptIndexByRunId.has(runId)) promptIndexByRunId.set(runId, index);
-    }
+  for (const entry of input.timelineEntries) {
     if (
       entry.kind === "event" &&
       entry.projectedItem.item.runId !== null &&
@@ -1252,121 +1442,27 @@ function deriveTurnFolds(input: {
     }
   }
 
-  interface TurnGroup {
-    entries: Array<TimelineEntry>;
-    terminalEntry: Extract<TimelineEntry, { kind: "message" }> | null;
-    hasStreamingMessage: boolean;
-    // Entry timestamps omit startup and can collapse steered turns to an instant.
-    startBoundary: string | null;
-    anchorEntryId: string;
-    /**
-     * Each steer after the turn has produced output starts a new segment at
-     * this index into `entries`, so the steer sits between the work it split.
-     */
-    steerSegments: Array<{ startIndex: number; steer: TimelineEntry }>;
-    wakeSegments: Array<{ startIndex: number; runId: RunId }>;
-  }
-  const groupsByRunId = new Map<RunId, TurnGroup>();
-
-  // Key runless responses per prompt to prevent V2 runs unfolding imported turns.
-  let runlessKey: RunId | null = null;
-  let responseKey: RunId | null = null;
-  let pendingBoundary: { createdAt: string; anchorEntryId: string } | null = null;
-  const wakeTargetByRunId = new Map<RunId, RunId>();
-  const foldedWakeNoticeIds = new Set<string>();
-  const wakes = createSubagentWakeMatcher();
-  let previousKey: RunId | null = null;
-  for (const [index, entry] of input.timelineEntries.entries()) {
-    const wake =
-      entry.kind === "work" && entry.entry.itemType === "notification" ? entry.entry : null;
-    if (
-      previousKey !== null &&
-      wake?.runId != null &&
-      wake.runId !== previousKey &&
-      !input.unfoldedRunIds.has(wake.runId) &&
-      !interruptedRunIds.has(wake.runId) &&
-      !(input.latestRun?.runId === wake.runId && input.latestRun.status !== "completed") &&
-      wakes.matches(wake.projectedItem?.item, previousKey)
-    ) {
-      wakeTargetByRunId.set(wake.runId, previousKey);
-      foldedWakeNoticeIds.add(entry.id);
-    } else if (timelineEntryStartsResponse(entry)) {
-      const nextEntry = input.timelineEntries[index + 1];
-      pendingBoundary = nextEntry
-        ? { createdAt: entry.createdAt, anchorEntryId: nextEntry.id }
-        : null;
-      const boundaryRunId = responseBoundaryRunId(entry);
-      runlessKey = boundaryRunId == null ? RunId.make(`runless:${entry.id}`) : null;
-      responseKey = boundaryRunId ?? runlessKey;
-      previousKey =
-        responseKey === null ? null : (wakeTargetByRunId.get(responseKey) ?? responseKey);
-      continue;
-    }
-    if (entry.kind === "message" && timelineEntryIsSteer(entry)) {
-      const ownSteerRunId = entry.message.runId ?? responseKey;
-      const steerRunId =
-        ownSteerRunId === null ? null : (wakeTargetByRunId.get(ownSteerRunId) ?? ownSteerRunId);
-      const group = steerRunId === null ? undefined : groupsByRunId.get(steerRunId);
-      if (group !== undefined && group.entries.length > 0) {
-        // Back-to-back steers split once, after the last of them.
-        if (group.steerSegments.at(-1)?.startIndex === group.entries.length) {
-          group.steerSegments.pop();
-        }
-        group.steerSegments.push({ startIndex: group.entries.length, steer: entry });
-      }
-      continue;
-    }
-    const ownRunId = timelineEntryFoldRunId(entry, runlessKey);
-    if (!ownRunId) {
-      continue;
-    }
-    // Resumed subagents keep their position and fold with their original turn.
-    const resolvedRunId =
-      responseKey !== null && (promptIndexByRunId.get(ownRunId) ?? -1) > index
-        ? responseKey
-        : ownRunId;
-    const runId = wakeTargetByRunId.get(resolvedRunId) ?? resolvedRunId;
-    if (entry.kind === "event") wakes.record(entry.projectedItem.item, runId);
-    previousKey = runId;
-    let group = groupsByRunId.get(runId);
-    if (!group) {
-      group = {
-        entries: [],
-        terminalEntry: null,
-        hasStreamingMessage: false,
-        startBoundary: pendingBoundary?.createdAt ?? null,
-        anchorEntryId: pendingBoundary?.anchorEntryId ?? entry.id,
-        steerSegments: [],
-        wakeSegments: [],
-      };
-      pendingBoundary = null;
-      groupsByRunId.set(runId, group);
-    }
-    if (foldedWakeNoticeIds.has(entry.id) && group.wakeSegments.at(-1)?.runId !== resolvedRunId) {
-      group.wakeSegments.push({ startIndex: group.entries.length, runId: resolvedRunId });
-    }
-    group.entries.push(entry);
-    if (entry.kind === "message") {
-      if (input.terminalAssistantMessageIds.has(entry.message.id)) {
-        group.terminalEntry = entry;
-      }
-      if (entry.message.streaming) {
-        group.hasStreamingMessage = true;
-      }
-    }
-  }
+  const { groupsByRunId, runlessKey, foldedWakeNoticeIds } = groupTimelineEntriesByTurn(
+    input.timelineEntries,
+    undefined,
+    separateSubagentWakeRunIds(input.timelineEntries, input.latestRun, input.unfoldedRunIds),
+  );
 
   const foldsByAnchorEntryId = new Map<string, TurnFold>();
   for (const [runId, group] of groupsByRunId) {
     if (
       input.unfoldedRunIds.has(runId) ||
       (input.runlessWorkActive && runId === runlessKey) ||
-      group.hasStreamingMessage
+      turnGroupIsStreaming(group)
     ) {
       continue;
     }
-    if (input.standaloneTrailingWorkEntryIds && group.terminalEntry) {
-      const terminalIndex = group.entries.indexOf(group.terminalEntry);
+    const terminalEntry = group.entries.findLast(
+      (entry) =>
+        entry.kind === "message" && input.terminalAssistantMessageIds.has(entry.message.id),
+    );
+    if (input.standaloneTrailingWorkEntryIds && terminalEntry) {
+      const terminalIndex = group.entries.indexOf(terminalEntry);
       for (const entry of group.entries.slice(terminalIndex + 1)) {
         if (
           entry.kind === "work" &&
@@ -1385,14 +1481,13 @@ function deriveTurnFolds(input: {
       continue;
     }
     const hiddenEntryIds = new Set<string>();
-    const terminalEntryIndex = group.terminalEntry
-      ? group.entries.findIndex((entry) => entry.id === group.terminalEntry?.id)
+    const terminalEntryIndex = terminalEntry
+      ? group.entries.indexOf(terminalEntry)
       : group.entries.length;
-    const wakeAnswerIds = answersBeforeWakes(group);
     // Folded dividers lose their place in the turn, so only the latest stays visible.
     const visibleCompactionId = group.entries.findLast(timelineEntryIsCompaction)?.id;
     for (const [index, entry] of group.entries.entries()) {
-      if (entry.id === group.terminalEntry?.id) {
+      if (entry === terminalEntry) {
         continue;
       }
       const isCompaction = timelineEntryIsCompaction(entry);
@@ -1405,8 +1500,7 @@ function deriveTurnFolds(input: {
         entry.id === visibleCompactionId ||
         timelineEntryIsPersistentResourceCard(entry) ||
         input.liveSubagentEntryIds.has(entry.id) ||
-        input.retainedAssistantReplyEntryIds.has(entry.id) ||
-        wakeAnswerIds.has(entry.id)
+        input.retainedAssistantReplyEntryIds.has(entry.id)
       ) {
         continue;
       }
@@ -1788,7 +1882,7 @@ function timelineRowEntries(
   >,
 ) {
   const visibility = input.toolCallVisibility ?? "showAll";
-  const entries = input.timelineEntries;
+  const entries = withoutSupersededBlankReplies(input.timelineEntries);
   let shown = entries;
   if (visibility === "zen") {
     const answering = input.isWorking && input.latestRun?.turnEnded !== true;
@@ -1799,6 +1893,7 @@ function timelineRowEntries(
     const terminalIds = deriveTerminalAssistantMessageIds(entries);
     const steerAnswerIds = deriveInFlightSteerAnswerIds(entries);
     const retainedReplyIds = retainedAssistantReplyEntryIds(entries);
+    const foldRetainedIds = deriveFoldRetainedAssistantEntryIds(entries);
     shown = entries.filter((entry, index) => {
       if (entry.kind !== "message") {
         return workShownAsFinalAnswerOnly(entry, input.pendingApprovalRequestIds);
@@ -1809,7 +1904,7 @@ function timelineRowEntries(
         message.id === input.revealedMessageId ||
         steerAnswerIds.has(message.id) ||
         retainedReplyIds.has(entry.id) ||
-        (terminalIds.has(message.id) &&
+        ((terminalIds.has(message.id) || foldRetainedIds.has(entry.id)) &&
           index < answeringFrom &&
           (answeringRunId === null || message.runId !== answeringRunId))
       );
@@ -1850,7 +1945,17 @@ function deriveTimelineTurnFolds(
     unfoldedRunIds: activeVisualResponseRunIds,
     runlessWorkActive: input.isWorking && input.runlessWorkActive === true,
     liveSubagentEntryIds: liveSubagentCardEntryIds(timelineEntries),
-    retainedAssistantReplyEntryIds: retainedAssistantReplyEntryIds(timelineEntries),
+    retainedAssistantReplyEntryIds: new Set([
+      ...retainedAssistantReplyEntryIds(timelineEntries),
+      ...deriveFoldRetainedAssistantEntryIds(
+        input.timelineEntries,
+        separateSubagentWakeRunIds(
+          input.timelineEntries,
+          input.latestRun ?? null,
+          activeVisualResponseRunIds,
+        ),
+      ),
+    ]),
     resolve: m,
   });
 }
@@ -1953,7 +2058,17 @@ export function deriveMessagesTimelineRows(
           unfoldedRunIds: activeVisualResponseRunIds,
           runlessWorkActive,
           liveSubagentEntryIds,
-          retainedAssistantReplyEntryIds: retainedAssistantReplyIds,
+          retainedAssistantReplyEntryIds: new Set([
+            ...retainedAssistantReplyIds,
+            ...deriveFoldRetainedAssistantEntryIds(
+              input.timelineEntries,
+              separateSubagentWakeRunIds(
+                input.timelineEntries,
+                input.latestRun ?? null,
+                activeVisualResponseRunIds,
+              ),
+            ),
+          ]),
           resolve,
           standaloneTrailingWorkEntryIds,
         });
