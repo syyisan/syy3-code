@@ -7381,7 +7381,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   context.subagent === null &&
                   continuationRequests !== undefined &&
                   !userStopped &&
-                  !(yield* Ref.get(interruptingNativeTurns)).has(payload.turnId)
+                  !(yield* Ref.get(interruptingNativeTurns)).has(payload.turnId) &&
+                  !(yield* Ref.get(terminalizedNonCompletedNativeTurns)).has(payload.turnId)
                 ) {
                   const alreadyOffered = yield* Ref.modify(
                     offeredContinuationItemsByTurn,
@@ -10987,6 +10988,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 }
               }
 
+              let commandsStopped = false;
               const cleanupInterruptState = Effect.fn("CodexAdapterV2.cleanupInterruptState")(
                 function* (stopped: boolean) {
                   yield* Ref.update(turnWaiters, (current) => {
@@ -11007,29 +11009,29 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                     const turnId = context.nativeTurnId;
                     turnsStoppingPersistentTools.delete(turnId);
                     if (settledTurnContexts.includes(context)) continue;
-                    yield* Ref.update(runningCommandItemsByTurn, (current) => {
-                      const updated = new Map(current);
-                      updated.delete(turnId);
-                      return updated;
-                    });
                     // What a failed Stop left running stays reachable for the next Stop.
-                    if (
+                    const failed =
                       !stopped &&
                       requestedInput.requestRuntimeRestart === true &&
-                      !(yield* Ref.get(activeTurns)).has(turnId)
-                    ) {
-                      if (yield* turnHasRetainedBackgroundWork(turnId)) {
-                        yield* Ref.update(settledTurns, (current) =>
-                          new Map(current).set(turnId, context),
-                        );
-                      }
-                      continue;
+                      !(yield* Ref.get(activeTurns)).has(turnId);
+                    if (!failed || commandsStopped) {
+                      yield* Ref.update(runningCommandItemsByTurn, (current) => {
+                        const updated = new Map(current);
+                        updated.delete(turnId);
+                        return updated;
+                      });
                     }
-                    yield* Ref.update(runningDynamicToolsByTurn, (current) => {
-                      const updated = new Map(current);
-                      updated.delete(turnId);
-                      return updated;
-                    });
+                    if (!failed) {
+                      yield* Ref.update(runningDynamicToolsByTurn, (current) => {
+                        const updated = new Map(current);
+                        updated.delete(turnId);
+                        return updated;
+                      });
+                    } else if (yield* turnHasRetainedBackgroundWork(turnId)) {
+                      yield* Ref.update(settledTurns, (current) =>
+                        new Map(current).set(turnId, context),
+                      );
+                    }
                   }
                 },
               );
@@ -11297,6 +11299,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 let unloaded: ReadonlyMap<string, ActiveCodexTurnContext> = new Map();
                 if (requestedInput.requestRuntimeRestart === true) {
                   yield* stopUnidentifiedCommands();
+                  commandsStopped = true;
                   unloaded = yield* unloadPersistentTools();
                 }
                 yield* turnTerminalizationPermit.withPermits(1)(
