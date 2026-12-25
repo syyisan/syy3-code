@@ -2506,6 +2506,64 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
     }),
   );
 
+  /** The models each subagent call reported, by title, until its turn ended. */
+  const subagentModels = Effect.fn("subagentModels")(function* (
+    runtime: ProviderAdapter.ProviderAdapterV2SessionRuntime,
+    thread: OrchestrationV2ProviderThread,
+  ) {
+    const models = new Map<string | null, string | null>();
+    const ended = yield* runtime.events.pipe(
+      Stream.tap((event) =>
+        Effect.sync(() => {
+          if (event.type === "subagent.updated")
+            models.set(event.subagent.title, event.subagent.model);
+        }),
+      ),
+      Stream.takeUntil((event) => event.type === "turn.terminal"),
+      Stream.runDrain,
+      Effect.forkScoped,
+    );
+    yield* runtime.startTurn(withLineage(thread));
+    yield* Fiber.join(ended);
+    return models;
+  });
+
+  it.effect("reports the child's model on a call that resumes it without naming one", () =>
+    Effect.gen(function* () {
+      const { runtime, thread } = yield* resumed([
+        ...launchedAndRunning,
+        ...callAgain({ background: true }),
+        event("session.execution.succeeded", { sessionID: CHILD }),
+        execOk(),
+      ]);
+      const models = yield* subagentModels(runtime, thread);
+      assert.isString(models.get("Sleep"));
+      assert.equal(models.get("Again"), models.get("Sleep"));
+    }),
+  );
+
+  it.effect("reports the model a child resumed after a restart runs on", () =>
+    Effect.gen(function* () {
+      const { runtime, thread } = yield* resumed([
+        ...promptSeq(),
+        event("session.execution.started", { sessionID: SESSION }),
+        ...callAgain({ background: true }),
+        event("session.execution.started", { sessionID: CHILD }),
+        event("session.step.started", {
+          sessionID: CHILD,
+          assistantMessageID: "msg_child",
+          agent: "general",
+          model: { id: "big-pickle", providerID: "opencode", variant: "default" },
+          started: 1,
+        }),
+        event("session.execution.succeeded", { sessionID: CHILD }),
+        execOk(),
+      ]);
+      const models = yield* subagentModels(runtime, thread);
+      assert.equal(models.get("Again"), "opencode/big-pickle");
+    }),
+  );
+
   it.effect("keeps a call to a finished subagent for its own run's report", () =>
     Effect.gen(function* () {
       const { runtime, thread } = yield* resumed([
