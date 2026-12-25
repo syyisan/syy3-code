@@ -218,6 +218,8 @@ reset times only when its provider's endpoint has the same address as the hub, f
 `http://127.0.0.1:8317` for both. Remove the hub from the same settings section when you no longer
 need it.
 
+If Claude threads run through the hub, also [set it up to keep Claude's prompt cache](./providers-claude.md#cliproxyapi).
+
 ## Connect an HTTP quota source
 
 In **Settings → Providers → Usage providers → Add HTTP source**, choose the environment that can
