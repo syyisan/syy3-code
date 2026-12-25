@@ -990,11 +990,11 @@ it.layer(layerProjections)("rollback history reads", (it) => {
     Effect.gen(function* () {
       const history = yield* seedRollbackHistory;
       const requestId = CommandId.make("command:submodule-left");
-      history.provider.submodulesLeft = [`${process.cwd()}/libs/sub`];
+      history.provider.submodulesLeft = [`${process.cwd()}/libs/sub`, "/elsewhere/private/linked"];
       yield* history.rollback(2, true, requestId);
       assert.deepEqual((yield* history.store.getThread(history.threadId)).rollbackUnrestored, {
         requestId,
-        repositories: ["libs/sub"],
+        repositories: ["libs/sub", "linked"],
       });
     }),
   );

@@ -1,5 +1,8 @@
+// @effect-diagnostics nodeBuiltinImport:off - Effect's FileSystem cannot name files whose names are not UTF-8.
 import { APP_NAME } from "@t3tools/shared/appIdentity";
 import * as NodeBuffer from "node:buffer";
+import type * as NodeFS from "node:fs";
+import * as NodeFSP from "node:fs/promises";
 
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
@@ -909,6 +912,27 @@ const gitSupportsRemergeDiff = (versionOutput: string): boolean => {
 };
 
 /** Folds as Git's core.ignorecase does, which covers ASCII letters only. */
+const GIT_PATH_ESCAPES: Readonly<Record<string, string>> = {
+  a: "\x07",
+  b: "\b",
+  f: "\f",
+  n: "\n",
+  r: "\r",
+  t: "\t",
+  v: "\v",
+};
+/** The bytes of a path Git printed under core.quotePath=true, one per character. */
+const gitPathBytes = (quoted: string) =>
+  quoted.startsWith('"')
+    ? quoted
+        .slice(1, -1)
+        .replace(/\\([0-7]{3}|.)/g, (_, escape: string) =>
+          escape.length === 3
+            ? String.fromCharCode(Number.parseInt(escape, 8))
+            : (GIT_PATH_ESCAPES[escape] ?? escape),
+        )
+    : quoted;
+
 const foldAsciiCase = (value: string) => value.replace(/[A-Z]/g, (c) => c.toLowerCase());
 
 export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* () {
@@ -1803,181 +1827,172 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
    * path was ignored after the checkpoint. A restore overwrites these without asking. Returned as
    * Git quotes them, which keeps the bytes of names that are not UTF-8.
    */
-  const listReplacedPaths = Effect.fnUntraced(
-    function* (input: {
-      readonly cwd: string;
-      readonly prefix: string;
-      readonly target: NonNullable<VcsDriver.VcsCaptureCheckpointInput["beforeRestoring"]>;
-      readonly scope: ReadonlyArray<string>;
-      readonly ignoreCase: boolean;
-      readonly env: NodeJS.ProcessEnv;
-    }) {
-      const operation = VcsProcess.CHECKPOINT_CAPTURE_OPERATION;
-      const fold = (name: string) => (input.ignoreCase ? foldAsciiCase(name) : name);
-      const decodePath = (quoted: string) =>
-        quoted.startsWith('"') ? unquoteGitPatchPath(quoted) : quoted;
-      const commit = yield* resolveCheckpointCommit(input.cwd, input.target);
-      if (commit === null) return [];
-      const changes = yield* execute({
-        operation,
-        cwd: input.cwd,
-        args: [
-          "-c",
-          "core.quotePath=true",
-          // Not --no-relative, which Git before 2.28 rejects.
-          "-c",
-          "diff.relative=false",
-          "diff",
-          "--cached",
-          "--raw",
-          "--no-renames",
-          "--ignore-submodules=none",
-          "--no-color",
-          "--no-ext-diff",
-          "--no-textconv",
-          "--diff-filter=AD",
-          commit,
-          "--",
-          ...input.scope,
-        ],
-        env: input.env,
-        maxOutputBytes: Number.POSITIVE_INFINITY,
-      });
-      const missing: Array<{ readonly quoted: string; readonly gitlink: boolean }> = [];
-      const addedFolded = new Set<string>();
-      const nestedRepositories = new Set<string>();
-      for (const line of changes.stdout.split("\n")) {
-        const [, before, after, status, quoted] =
-          /^:([0-7]{6}) ([0-7]{6}) [0-9a-f.]+ [0-9a-f.]+ ([AD])\t(.*)$/.exec(line) ?? [];
-        if (quoted === undefined) continue;
-        if (status === "D") missing.push({ quoted, gitlink: before === "160000" });
-        else if (after === "160000") nestedRepositories.add(decodePath(quoted));
-        else if (input.ignoreCase) addedFolded.add(foldAsciiCase(quoted));
-      }
-      if (missing.length === 0) return [];
-      const root = path.resolve(
-        yield* fileSystem.realPath(input.cwd).pipe(Effect.orElseSucceed(() => input.cwd)),
-        ...input.prefix.split("/").flatMap((part) => (part === "" ? [] : [".."])),
-      );
-      const types = new Map<string, FileSystem.File.Type | null>();
-      const typeOf = Effect.fnUntraced(function* (name: string) {
-        const known = types.get(name);
-        if (known !== undefined) return known;
-        let type = yield* fileSystem.lstat(path.join(root, name)).pipe(
-          Effect.map((info): FileSystem.File.Type | null => info.type),
-          Effect.catchIf(
-            (cause) => cause.reason._tag === "NotFound",
-            () => Effect.succeed(null),
-          ),
-        );
-        // A name that is not UTF-8 cannot be looked up here, but its folder lists it, decoded.
-        if (type === null && path.basename(name).includes("\uFFFD")) {
-          const entries = yield* fileSystem.readDirectoryEntries(
-            path.join(root, path.dirname(name)),
-          );
-          type = entries.find((entry) => entry.name === path.basename(name))?.type ?? null;
-        }
-        types.set(name, type);
-        return type;
-      });
-      const refuse = (name: string, why: string) =>
-        new VcsUnsupportedOperationError({
-          operation: VcsDriver.RESTORE_REFUSED_OPERATION,
-          kind: "git",
-          detail: `Files could not be reverted because the folder ${path.join(root, name)} is in the way and ${why}. Move it elsewhere, then try again.`,
-        });
-      // A folder's files count only when the snapshot does not have them already.
-      const checkFolder = Effect.fnUntraced(function* (name: string) {
-        const captured = new Set(
-          (yield* execute({
+  const listReplacedPaths = Effect.fnUntraced(function* (input: {
+    readonly cwd: string;
+    readonly prefix: string;
+    readonly target: NonNullable<VcsDriver.VcsCaptureCheckpointInput["beforeRestoring"]>;
+    readonly scope: ReadonlyArray<string>;
+    readonly ignoreCase: boolean;
+    readonly env: NodeJS.ProcessEnv;
+  }) {
+    const operation = VcsProcess.CHECKPOINT_CAPTURE_OPERATION;
+    const fold = (name: string) => (input.ignoreCase ? foldAsciiCase(name) : name);
+    const commit = yield* resolveCheckpointCommit(input.cwd, input.target);
+    if (commit === null) return [];
+    const changes = yield* execute({
+      operation,
+      cwd: input.cwd,
+      args: [
+        "-c",
+        "core.quotePath=true",
+        // Not --no-relative, which Git before 2.28 rejects.
+        "-c",
+        "diff.relative=false",
+        "diff",
+        "--cached",
+        "--raw",
+        "--no-renames",
+        "--ignore-submodules=none",
+        "--no-color",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--diff-filter=AD",
+        commit,
+        "--",
+        ...input.scope,
+      ],
+      env: input.env,
+      maxOutputBytes: Number.POSITIVE_INFINITY,
+    });
+    const missing: Array<{ readonly quoted: string; readonly gitlink: boolean }> = [];
+    const addedFolded = new Set<string>();
+    const nestedRepositories = new Set<string>();
+    for (const line of changes.stdout.split("\n")) {
+      const [, before, after, status, quoted] =
+        /^:([0-7]{6}) ([0-7]{6}) [0-9a-f.]+ [0-9a-f.]+ ([AD])\t(.*)$/.exec(line) ?? [];
+      if (quoted === undefined) continue;
+      if (status === "D") missing.push({ quoted, gitlink: before === "160000" });
+      else if (after === "160000") nestedRepositories.add(gitPathBytes(quoted));
+      else if (input.ignoreCase) addedFolded.add(foldAsciiCase(quoted));
+    }
+    if (missing.length === 0) return [];
+    const root = path.resolve(
+      yield* fileSystem.realPath(input.cwd).pipe(Effect.orElseSucceed(() => input.cwd)),
+      ...input.prefix.split("/").flatMap((part) => (part === "" ? [] : [".."])),
+    );
+    // Names are bytes here, one per character: two that are not UTF-8 can decode to the same text.
+    const text = (name: string) => Buffer.from(name, "latin1").toString("utf8");
+    const onDisk = (name: string) =>
+      text(name).includes("\uFFFD")
+        ? Buffer.concat([Buffer.from(root + path.sep), Buffer.from(name, "latin1")])
+        : path.join(root, text(name));
+    const readDisk = <A>(name: string, read: (target: string | Buffer) => Promise<A>) =>
+      Effect.tryPromise({
+        try: () =>
+          read(onDisk(name)).catch((cause: NodeJS.ErrnoException) => {
+            if (cause.code === "ENOENT" || cause.code === "ENOTDIR") return null;
+            throw cause;
+          }),
+        catch: (cause) =>
+          new VcsProcessExitError({
             operation,
+            command: "git add",
             cwd: input.cwd,
-            args: [
-              ...indexConfig,
-              "-c",
-              "core.quotePath=true",
-              "ls-files",
-              "--cached",
-              "--full-name",
-              "--",
-              `:(top,literal${input.ignoreCase ? ",icase" : ""})${name}`,
-            ],
-            env: input.env,
-            maxOutputBytes: Number.POSITIVE_INFINITY,
-          })).stdout
-            .split("\n")
-            .map((quoted) => fold(decodePath(quoted))),
-        );
-        const folders = [name];
-        let files = 0;
-        for (let folder = folders.pop(); folder !== undefined; folder = folders.pop()) {
-          for (const child of yield* fileSystem.readDirectoryEntries(path.join(root, folder))) {
-            if (child.name === ".git") return yield* refuse(name, "holds a Git repository");
-            const childName = `${folder}/${child.name}`;
-            if (child.type === "Directory") {
-              if (child.name.includes("\uFFFD"))
-                return yield* refuse(name, "holds a folder whose name is not UTF-8");
-              folders.push(childName);
-            } else if (!captured.has(fold(childName)) && ++files > REPLACED_FOLDER_MAX_ENTRIES) {
-              return yield* refuse(name, "holds too many files to keep a copy of");
-            }
-          }
-        }
-        return files > 0;
+            exitCode: 0,
+            detail: `Could not read the files a restore would replace: ${String(cause)}`,
+          }),
       });
-      const replaced = new Set<string>();
-      for (const { quoted, gitlink } of missing) {
-        if (input.ignoreCase && addedFolded.has(foldAsciiCase(quoted))) continue;
-        // Git quotes each byte that is not ASCII, and never the separators.
-        const quotedParts = quoted.replace(/^"(.*)"$/, "$1").split("/");
-        const quotedPrefix = (depth: number) => {
-          const prefix = quotedParts.slice(0, depth).join("/");
-          return quoted.startsWith('"') ? `"${prefix}"` : prefix;
-        };
-        let repository: string | undefined;
-        for (let depth = 1; depth <= quotedParts.length; depth++) {
-          const current = decodePath(quotedPrefix(depth));
-          if (nestedRepositories.has(current)) break;
-          const type = yield* typeOf(current);
-          if (type === null) break;
-          if (type === "Directory" && depth < quotedParts.length) {
-            if (repository === undefined && (yield* typeOf(`${current}/.git`)) !== null)
-              repository = current;
-            if (!current.includes("\uFFFD")) continue;
-            return yield* refuse(current, "its name is not UTF-8");
-          }
-          // Restoring a submodule leaves its folder alone.
-          if (type === "Directory" && gitlink) break;
-          if (type !== "File" && type !== "SymbolicLink" && type !== "Directory") break;
-          if (repository !== undefined)
-            return yield* refuse(repository, "holds a Git repository of its own");
-          if (type === "Directory") {
-            if (current.includes("\uFFFD")) return yield* refuse(current, "its name is not UTF-8");
-            if (!(yield* checkFolder(current))) break;
-          }
-          // A file or link where the checkpoint has a folder is replaced too.
-          replaced.add(quotedPrefix(depth));
-          break;
+    type DiskType = "folder" | "file" | "other";
+    const typeFrom = (entry: NodeFS.Stats | NodeFS.Dirent<Buffer>): DiskType =>
+      entry.isDirectory() ? "folder" : entry.isFile() || entry.isSymbolicLink() ? "file" : "other";
+    const types = new Map<string, DiskType | null>();
+    const typeOf = Effect.fnUntraced(function* (name: string) {
+      const known = types.get(name);
+      if (known !== undefined) return known;
+      const info = yield* readDisk(name, (target) => NodeFSP.lstat(target));
+      const type = info === null ? null : typeFrom(info);
+      types.set(name, type);
+      return type;
+    });
+    const refuse = (name: string, why: string) =>
+      new VcsUnsupportedOperationError({
+        operation: VcsDriver.RESTORE_REFUSED_OPERATION,
+        kind: "git",
+        detail: `Files could not be reverted because the folder ${path.join(root, text(name))} is in the way and ${why}. Move it elsewhere, then try again.`,
+      });
+    // A folder's files count only when the snapshot does not have them already.
+    const checkFolder = Effect.fnUntraced(function* (name: string) {
+      const captured = new Set(
+        (yield* execute({
+          operation,
+          cwd: input.cwd,
+          args: [
+            ...indexConfig,
+            "-c",
+            "core.quotePath=true",
+            "ls-files",
+            "--cached",
+            "--full-name",
+            "--",
+            // An argument cannot carry other bytes, so for those Git lists everything.
+            text(name).includes("\uFFFD")
+              ? ":(top)"
+              : `:(top,literal${input.ignoreCase ? ",icase" : ""})${text(name)}`,
+          ],
+          env: input.env,
+          maxOutputBytes: Number.POSITIVE_INFINITY,
+        })).stdout
+          .split("\n")
+          .map((quoted) => fold(gitPathBytes(quoted))),
+      );
+      const folders = [name];
+      let files = 0;
+      for (let folder = folders.pop(); folder !== undefined; folder = folders.pop()) {
+        const children = yield* readDisk(folder, (target) =>
+          NodeFSP.readdir(target, { withFileTypes: true, encoding: "buffer" }),
+        );
+        for (const child of children ?? []) {
+          const childName = `${folder}/${child.name.toString("latin1")}`;
+          if (childName.endsWith("/.git")) return yield* refuse(name, "holds a Git repository");
+          if (typeFrom(child) === "folder") folders.push(childName);
+          else if (!captured.has(fold(childName)) && ++files > REPLACED_FOLDER_MAX_ENTRIES)
+            return yield* refuse(name, "holds too many files to keep a copy of");
         }
       }
-      return [...replaced];
-    },
-    (effect, input) =>
-      effect.pipe(
-        Effect.catchTags({
-          PlatformError: (cause) =>
-            Effect.fail(
-              new VcsProcessExitError({
-                operation: VcsProcess.CHECKPOINT_CAPTURE_OPERATION,
-                command: "git add",
-                cwd: input.cwd,
-                exitCode: 0,
-                detail: `Could not read the files a restore would replace: ${cause.message}`,
-              }),
-            ),
-        }),
-      ),
-  );
+      return files > 0;
+    });
+    const replaced = new Set<string>();
+    for (const { quoted, gitlink } of missing) {
+      if (input.ignoreCase && addedFolded.has(foldAsciiCase(quoted))) continue;
+      // Git quotes each byte that is not ASCII, and never the separators.
+      const quotedParts = quoted.replace(/^"(.*)"$/, "$1").split("/");
+      const quotedPrefix = (depth: number) => {
+        const prefix = quotedParts.slice(0, depth).join("/");
+        return quoted.startsWith('"') ? `"${prefix}"` : prefix;
+      };
+      let repository: string | undefined;
+      for (let depth = 1; depth <= quotedParts.length; depth++) {
+        const current = gitPathBytes(quotedPrefix(depth));
+        if (nestedRepositories.has(current)) break;
+        const type = yield* typeOf(current);
+        if (type === null || type === "other") break;
+        if (type === "folder" && depth < quotedParts.length) {
+          if (repository === undefined && (yield* typeOf(`${current}/.git`)) !== null)
+            repository = current;
+          continue;
+        }
+        // Restoring a submodule leaves its folder alone.
+        if (type === "folder" && gitlink) break;
+        if (repository !== undefined)
+          return yield* refuse(repository, "holds a Git repository of its own");
+        if (type === "folder" && !(yield* checkFolder(current))) break;
+        // A file or link where the checkpoint has a folder is replaced too.
+        replaced.add(quotedPrefix(depth));
+        break;
+      }
+    }
+    return [...replaced];
+  });
 
   type CaptureInput = VcsDriver.VcsCaptureCheckpointInput & {
     readonly rebuildIndex?: true;
@@ -3837,7 +3852,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
 
       // A submodule without this ref was not captured, and restoring it to HEAD would lose edits.
       // The root is already restored, so a failing submodule must not hide that from the caller.
-      yield* listSubmodules(input.cwd).pipe(
+      yield* listNestedCheckouts(input.cwd).pipe(
         Effect.flatMap((submodules) =>
           Effect.forEach(
             submodules,
@@ -3888,8 +3903,11 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
                   .pipe(
                     // Half restored, it would hold neither the old files nor the new ones.
                     Effect.tapError(() => {
-                      const before = recoverableFrom?.[0];
-                      if (onSubmoduleLeft === undefined || before === undefined) return Effect.void;
+                      if (onSubmoduleLeft === undefined) return Effect.void;
+                      const before = keepIgnoreRulesOf;
+                      // Already putting a failed restore back, there is nothing else to go to.
+                      if (before === undefined)
+                        return Effect.sync(() => onSubmoduleLeft({ cwd, intact: false }));
                       return checkpoints
                         .restoreCheckpoint({
                           cwd,
@@ -3912,9 +3930,14 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
             { discard: true },
           ),
         ),
-        Effect.catch((cause) =>
-          Effect.logWarning("submodule checkpoint restore failed", { cwd: input.cwd, cause }),
-        ),
+        Effect.catch((cause) => {
+          if (input.keepIgnoreRulesOf === undefined)
+            input.onSubmoduleLeft?.({ cwd: input.cwd, intact: false });
+          return Effect.logWarning("submodule checkpoint restore failed", {
+            cwd: input.cwd,
+            cause,
+          });
+        }),
       );
 
       return true;

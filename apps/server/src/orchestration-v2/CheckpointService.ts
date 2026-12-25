@@ -105,6 +105,10 @@ export class CheckpointRestoreError extends Schema.TaggedError<CheckpointRestore
     scopeId: CheckpointScopeId,
     checkpointId: CheckpointId,
     cause: Schema.Defect(),
+    /** Submodules the failed restore changed and could not put back, and the ref that has them. */
+    notPutBack: Schema.optional(
+      Schema.Array(Schema.Struct({ cwd: Schema.String, checkpointRef: CheckpointRef })),
+    ),
   },
 ) {
   override get message(): string {
@@ -1140,6 +1144,8 @@ export const layer: Layer.Layer<
           readonly submodules: ReadonlyArray<string>;
         }> = [];
         const left: Array<string> = [];
+        const notPutBack: Array<{ readonly cwd: string; readonly checkpointRef: CheckpointRef }> =
+          [];
         // A snapshot that could not be put back is the only copy of the folder's pre-rewind state.
         const unrecovered = new Set<string>();
         yield* Effect.forEach(
@@ -1209,7 +1215,16 @@ export const layer: Layer.Layer<
                   // Git cannot run in a folder the failed restore removed.
                   fileSystem.makeDirectory(snapshot.cwd, { recursive: true }).pipe(
                     Effect.ignore,
-                    Effect.andThen(checkpointStore.restoreCheckpoint(snapshot)),
+                    Effect.andThen(
+                      checkpointStore.restoreCheckpoint({
+                        ...snapshot,
+                        onSubmoduleLeft: ({ cwd, intact }) => {
+                          if (intact) return;
+                          unrecovered.add(snapshot.checkpointRef);
+                          notPutBack.push({ cwd, checkpointRef: snapshot.checkpointRef });
+                        },
+                      }),
+                    ),
                     Effect.flatMap((restored) =>
                       restored
                         ? Effect.void
@@ -1266,6 +1281,16 @@ export const layer: Layer.Layer<
                 { discard: true },
               ),
             ),
+          ),
+          Effect.mapError((error) =>
+            notPutBack.length === 0 || !isCheckpointRestoreError(error)
+              ? error
+              : new CheckpointRestoreError({
+                  scopeId: error.scopeId,
+                  checkpointId: error.checkpointId,
+                  cause: error.cause,
+                  notPutBack,
+                }),
           ),
         );
         if (input.onSubmoduleLeft === undefined || left.length === 0) return;

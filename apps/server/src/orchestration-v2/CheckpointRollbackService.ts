@@ -128,7 +128,14 @@ const isRuntimePolicyAboveCeilingError = Schema.is(RuntimePolicyAboveCeilingErro
  * generic message.
  */
 export function rollbackFailureClientMessage(error: CheckpointRollbackExecutionError): string {
-  const message = rollbackFailureReason(error);
+  const notPutBack = isCheckpointRestoreError(error.cause) ? (error.cause.notPutBack ?? []) : [];
+  const message = [
+    rollbackFailureReason(error),
+    ...notPutBack.map(
+      ({ cwd, checkpointRef }) =>
+        `The submodule ${cwd} could not be put back as it was; Git still has its files there as ${checkpointRef}.`,
+    ),
+  ].join(" ");
   return error.setAside === undefined || error.setAside.length === 0
     ? message
     : `${message} Some of this worktree's files are still in ${error.setAside.join(", ")}.`;
@@ -855,8 +862,12 @@ export const layer: Layer.Layer<
         yield* checkpoints.restore({
           targets: restoreTargets,
           scopes: [scope, ...repositories],
-          onSubmoduleLeft: (cwd) =>
-            void unrestored.push(path.relative(scope.cwd, cwd) || path.basename(cwd)),
+          onSubmoduleLeft: (cwd) => {
+            const relative = path.relative(scope.cwd, cwd);
+            // One in a linked repository elsewhere: its path would name folders outside this one.
+            const outside = relative === "" || /^\.\.(?:[\\/]|$)/.test(relative);
+            unrestored.push(outside || path.isAbsolute(relative) ? path.basename(cwd) : relative);
+          },
         });
       }
       // Only now: until the restore succeeds, these hold the only copy of edits to tracked files.
