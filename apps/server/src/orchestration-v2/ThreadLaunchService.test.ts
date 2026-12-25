@@ -4259,7 +4259,10 @@ it.effect(
       const claimed = yield* Deferred.make<void>();
       const harness = makeHarness({
         createWorktree: (_input, options) =>
-          (options?.progress?.onWorktreeClaimed?.("/repo-worktrees/feature") ?? Effect.void).pipe(
+          (
+            options?.progress?.onWorktreeClaimed?.("/repo-worktrees/feature", "claimed-name") ??
+            Effect.void
+          ).pipe(
             Effect.andThen(Deferred.succeed(claimed, undefined)),
             Effect.andThen(Effect.never),
           ),
@@ -4278,13 +4281,53 @@ it.effect(
         yield* Deferred.await(claimed);
         assert.isTrue(yield* tracker.cancel(launched.threadId));
         assert.equal(harness.removeWorktree.mock.calls[0]?.[0].path, "/repo-worktrees/feature");
-        assert.equal(
-          harness.deleteLocalBranch.mock.calls[0]?.[0].refName,
-          harness.createWorktree.mock.calls[0]?.[0].newRefName,
+        // The name asked for can be another attempt's branch, so only the claimed one goes.
+        assert.deepEqual(
+          harness.deleteLocalBranch.mock.calls.map(([input]) => input.refName),
+          ["claimed-name"],
         );
       }).pipe(Effect.provide(harness.layer));
     }),
 );
+
+it.effect("says in the thread what an interrupted setup left, and binds the branch it got", () => {
+  const harness = makeHarness({
+    createWorktree: (_input, options) =>
+      options!
+        .retryableBy!.onLeftover({ branch: "ho/wt1", worktreePath: "/repo-worktrees/left" })
+        .pipe(Effect.as({ worktree: { path: "/repo-worktrees/new", refName: "ho/wt1-1" } })),
+  });
+  return Effect.gen(function* () {
+    const launches = yield* ThreadLaunch.ThreadLaunchService;
+    const threads = yield* ThreadManagement.ThreadManagementService;
+    const launched = yield* launches.launch(
+      launchInput({
+        command: "launch:leftover",
+        thread: "thread:leftover",
+        message: "Start",
+        workspace: { type: "worktree", baseRef: "main", branch: "ho/wt1" },
+      }),
+    );
+    yield* threads.streamStoredEventsFrom({ threadId: launched.threadId }).pipe(
+      Stream.filter(
+        ({ event }) =>
+          event.type === "thread.metadata-updated" &&
+          event.payload.worktreePath === "/repo-worktrees/new",
+      ),
+      Stream.runHead,
+    );
+    const { thread, turnItems } = yield* threads.getThreadProjection(launched.threadId);
+    assert.equal(thread.branch, "ho/wt1-1");
+    const notice = turnItems.find((item) => item.title === "Earlier worktree kept");
+    assert.equal(notice?.type, "system_notice");
+    const message = notice?.type === "system_notice" ? notice.message : "";
+    for (const part of ['"ho/wt1-1"', '"ho/wt1"', '"/repo-worktrees/left"']) {
+      assert.include(message, part);
+    }
+    assert.equal(harness.createWorktree.mock.calls[0]?.[1]?.retryableBy?.id, launched.threadId);
+    assert.equal(harness.deleteLocalBranch.mock.calls.length, 0);
+  }).pipe(Effect.provide(harness.layer));
+});
 
 it.effect("a cancelled setup keeps a worktree that holds work, and says so in the thread", () =>
   Effect.gen(function* () {

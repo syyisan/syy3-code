@@ -18,8 +18,9 @@ import { WORKTREE_IN_USE_EXIT_CODE } from "./worktreeContentsWorker.ts";
 const INDEX_LIST_MAX_BYTES = 64 * 1024 * 1024;
 const STATUS_CHECK_MAX_BYTES = 64 * 1024;
 const STDERR_TAIL_CHARS = 2000;
-const CREATION_LOCK_REASON =
-  /^t3-create-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+// The last group is the key of who asked for which branch, when the creation was told.
+export const CREATION_LOCK_REASON =
+  /^t3-create-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}(?:-([0-9a-f]{16}))?$/;
 // Git's own removal and the checks that mirror it share one bound.
 export const WORKTREE_REMOVE_TIMEOUT_MS = 5 * 60_000;
 // Each attempt moves every file out and back, so a large worktree does not repeat that for long.

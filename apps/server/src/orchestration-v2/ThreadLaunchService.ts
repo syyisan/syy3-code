@@ -616,6 +616,49 @@ const make = Effect.gen(function* () {
     ),
   );
 
+  const recordInterruptedWorktree = Effect.fn("ThreadLaunchService.recordInterruptedWorktree")(
+    function* (input: {
+      readonly commandId: CommandId;
+      readonly threadId: ThreadId;
+      readonly runId: RunId | null;
+      readonly message: string;
+    }) {
+      const now = yield* DateTime.now;
+      yield* eventSink.write({
+        events: [
+          {
+            id: yield* ids.allocate.event({ threadId: input.threadId }),
+            type: "turn-item.updated",
+            threadId: input.threadId,
+            ...(input.runId === null ? {} : { runId: input.runId }),
+            occurredAt: now,
+            payload: {
+              id: TurnItemId.make(`turn-item:${input.commandId}:interrupted-worktree`),
+              threadId: input.threadId,
+              runId: input.runId,
+              nodeId: null,
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 0,
+              status: "completed",
+              title: "Earlier worktree kept",
+              startedAt: now,
+              completedAt: now,
+              updatedAt: now,
+              type: "system_notice",
+              message: input.message,
+            },
+          },
+        ],
+      });
+    },
+    Effect.catchCause((cause) =>
+      Effect.logWarning("Could not record what an interrupted setup left", { cause }),
+    ),
+  );
+
   const readReceipt = (input: ThreadLaunchInput, commandId: CommandId) =>
     receipts
       .getByCommandId(commandId)
@@ -1141,11 +1184,12 @@ const make = Effect.gen(function* () {
         yield* setupTracker.stageStatus(threadId, "checkout", "running");
         let submoduleProgressReportedAt = Number.NEGATIVE_INFINITY;
         const progress: GitVcsDriver.CreateWorktreeProgress = {
-          onWorktreeClaimed: (path) =>
+          onWorktreeClaimed: (path, claimedBranch) =>
             Effect.sync(() => {
               createdWorktreePath = path;
-              // A task folder has already claimed the name its repositories share.
-              createdBranch ??= branch;
+              // A task folder has already claimed the name its repositories share. Not the branch
+              // asked for: an earlier attempt can still hold that one, and cleanup deletes this.
+              createdBranch ??= claimedBranch;
             }),
           onCheckoutProgress: (progress) =>
             setupTracker.stage(threadId, "checkout", { percent: progress.percent }),
@@ -1179,6 +1223,7 @@ const make = Effect.gen(function* () {
               ok ? undefined : (detail ?? "submodule checkout failed"),
             ),
         };
+        const leftovers: Array<GitVcsDriver.InterruptedWorktree> = [];
         const worktree =
           taskPlan === null
             ? (yield* git
@@ -1190,7 +1235,17 @@ const make = Effect.gen(function* () {
                     baseRefName,
                     path: null,
                   },
-                  { progress, preparedCheckout },
+                  {
+                    progress,
+                    preparedCheckout,
+                    retryableBy: {
+                      id: threadId,
+                      onLeftover: (found) =>
+                        Effect.sync(() => {
+                          leftovers.push(found);
+                        }),
+                    },
+                  },
                 )
                 .pipe(
                   Effect.catchIf(
@@ -1261,10 +1316,28 @@ const make = Effect.gen(function* () {
               : stage,
           ),
         }));
-        const leftOutDetail = TaskFolders.leftOutRepositoriesDetail(skippedRepositories);
-        yield* leftOutDetail === undefined
+        const [leftover] = leftovers;
+        const checkoutWarning =
+          leftover === undefined
+            ? TaskFolders.leftOutRepositoriesDetail(skippedRepositories)
+            : `This thread now uses branch "${branch}", because an earlier setup of its worktree was cut off and left branch "${leftover.branch}" and a locked worktree at "${leftover.worktreePath}". Both were kept as they are. If you do not need them, check that nothing in the folder is yours, then run git worktree unlock and git worktree remove on it and delete the branch.`;
+        yield* checkoutWarning === undefined
           ? setupTracker.stageStatus(threadId, "checkout", "done")
-          : setupTracker.stageStatus(threadId, "checkout", "warning", leftOutDetail);
+          : setupTracker.stageStatus(threadId, "checkout", "warning", checkoutWarning);
+        if (leftover !== undefined && checkoutWarning !== undefined) {
+          yield* Effect.logWarning("kept what an interrupted worktree setup left", {
+            threadId,
+            branch,
+            leftBranch: leftover.branch,
+            leftWorktreePath: leftover.worktreePath,
+          });
+          yield* recordInterruptedWorktree({
+            commandId: input.commandId,
+            threadId,
+            runId,
+            message: checkoutWarning,
+          });
+        }
       }
 
       // Do not rewrite reused worktrees; that could undo the original branch rename.
