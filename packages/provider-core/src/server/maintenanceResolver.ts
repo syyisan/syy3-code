@@ -1762,6 +1762,23 @@ export const invalidateLatestProviderVersion = Effect.fn("invalidateLatestProvid
   },
 );
 
+const MISSING_CLI_FILES =
+  /Cannot find (?:module|package) |ERR_MODULE_NOT_FOUND|Missing optional dependency |native binary not installed/;
+
+/** Only proof that files are gone counts: a slow computer also leaves a CLI without a version. */
+const needsReinstall = (
+  snapshot: ServerProvider,
+  currentVersion: string | null,
+  capabilities: ProviderMaintenanceCapabilities,
+) =>
+  snapshot.enabled &&
+  snapshot.status === "error" &&
+  currentVersion === null &&
+  makeTargetedProviderUpdateAction(capabilities, "0.0.0") !== null &&
+  (!snapshot.installed ||
+    capabilities.interruptedInstall === true ||
+    MISSING_CLI_FILES.test(snapshot.message ?? ""));
+
 export const enrichProviderSnapshotWithVersionAdvisory = Effect.fn(
   "enrichProviderSnapshotWithVersionAdvisory",
 )(function* (
@@ -1783,12 +1800,15 @@ export const enrichProviderSnapshotWithVersionAdvisory = Effect.fn(
   if (!shouldResolveLatestVersion) {
     return {
       ...snapshot,
-      versionAdvisory: createProviderVersionAdvisory({
-        driver: snapshot.driver,
-        currentVersion,
-        checkedAt: snapshot.checkedAt,
-        maintenanceCapabilities: capabilities,
-      }),
+      versionAdvisory: {
+        ...createProviderVersionAdvisory({
+          driver: snapshot.driver,
+          currentVersion,
+          checkedAt: snapshot.checkedAt,
+          maintenanceCapabilities: capabilities,
+        }),
+        ...(needsReinstall(snapshot, currentVersion, capabilities) ? { needsReinstall: true } : {}),
+      },
     };
   }
 

@@ -3276,6 +3276,57 @@ it.layer(
   );
 });
 
+it.effect("asks for a reinstall only when the CLI's files are known to be gone", () => {
+  const capabilities = makeProviderMaintenanceCapabilities({
+    provider: installedPackageToolProvider.driver,
+    packageName: "@example/package-tool",
+    updateExecutable: "npm",
+    updateLockKey: "npm-global:/opt/node",
+    updateArgs: ["install", "-g", "@example/package-tool@latest"],
+  });
+  const failed = {
+    ...installedPackageToolProvider,
+    version: null,
+    status: "error" as const,
+    auth: { status: "unknown" as const },
+  };
+  const reinstall = (
+    change: Partial<typeof installedPackageToolProvider>,
+    interruptedInstall = false,
+  ) =>
+    enrichProviderSnapshotWithVersionAdvisory(
+      { ...failed, ...change },
+      { ...capabilities, interruptedInstall },
+    ).pipe(Effect.map((snapshot) => snapshot.versionAdvisory?.needsReinstall ?? false));
+  return Effect.gen(function* () {
+    expect(yield* reinstall({ installed: false })).toBe(true);
+    expect(yield* reinstall({}, true)).toBe(true);
+    for (const message of [
+      "Codex exited with code 1: Error: Cannot find module 'C:\\npm\\codex.js'.",
+      "Error: Missing optional dependency @openai/codex-win32-x64.",
+    ]) {
+      expect(yield* reinstall({ message })).toBe(true);
+    }
+    for (const change of [
+      { message: "Timed out while checking Codex app-server provider status." },
+      {
+        message:
+          "Claude Agent CLI is installed but failed to run. Timed out while running command.",
+      },
+      { installed: false, status: "warning" as const },
+      { installed: false, version: "1.0.0" },
+    ]) {
+      expect(yield* reinstall(change)).toBe(false);
+    }
+  }).pipe(
+    Effect.provide(ProviderLatestVersions.layer),
+    Effect.provideService(
+      HttpClient.HttpClient,
+      HttpClient.make(() => Effect.die("a CLI without a version has nothing to compare")),
+    ),
+  );
+});
+
 it("pins only owned package-manager installs and preserves their execution context", () => {
   const capabilities = makeProviderMaintenanceCapabilities({
     provider: driver("codex"),

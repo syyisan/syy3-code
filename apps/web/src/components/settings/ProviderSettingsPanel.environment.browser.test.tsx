@@ -876,6 +876,7 @@ describe("EnvironmentProviderSettings health check interval", () => {
           latestVersion: null,
           canUpdate: true,
           canInstallVersion: true,
+          needsReinstall: true,
         },
       },
     ]);
