@@ -2064,6 +2064,166 @@ it.effect.each([
 );
 
 it.effect.each([
+  { stop: "Stop on a working parent", parentEnds: false, wakes: false },
+  { stop: "Stop on an idle parent", parentEnds: true, wakes: false },
+  { stop: "an interrupt of the parent, then of the child", parentEnds: false, wakes: false },
+  { stop: "Stop on the parent, then archiving the child", parentEnds: false, wakes: false },
+  { stop: "Stop on the child alone", parentEnds: true, wakes: true },
+] as const)("a steer dropped by $stop wakes the parent: $wakes", ({ stop, parentEnds, wakes }) =>
+  Effect.gen(function* () {
+    const { events, started, layer, startFirstTurn } = yield* nextTurnSelectionHarness(
+      `dropped-steer-${stop.replaceAll(/[ ,]+/g, "-")}`,
+    );
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const saw = (predicate: (event: OrchestrationV2DomainEvent) => boolean) =>
+        orchestrator.streamDomainEvents.pipe(
+          Stream.filter(predicate),
+          Stream.take(1),
+          Stream.runDrain,
+          Effect.forkScoped({ startImmediately: true }),
+        );
+      const parentThreadId = yield* startFirstTurn;
+      const parentTurn = started[0]!;
+      const childRunning = yield* saw(
+        (event) =>
+          event.type === "provider-turn.updated" &&
+          event.threadId !== parentThreadId &&
+          event.payload.status === "running",
+      );
+      yield* orchestrator.dispatch({
+        type: "delegated_task.request",
+        commandId: CommandId.make("delegate"),
+        parentThreadId,
+        parentRunId: parentTurn.runId,
+        parentNodeId: parentTurn.rootNodeId,
+        task: "child task",
+        modelSelection: runSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        completionWake: "settled_only",
+        createdBy: "agent",
+        creationSource: "mcp",
+      });
+      yield* worker.drain();
+      yield* Fiber.join(childRunning);
+      const childThreadId = (yield* orchestrator.getThreadProjection(parentThreadId)).subagents[0]!
+        .childThreadId!;
+      yield* (yield* ThreadCommandExecutor.ThreadCommandExecutor).withLock(
+        childThreadId,
+        Effect.void,
+      );
+      const childRunId = started[1]!.runId;
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("steer-child"),
+        threadId: childThreadId,
+        messageId: MessageId.make("message:steer-child"),
+        text: "Review the auth module",
+        attachments: [],
+        dispatchMode: { type: "steer_active", targetRunId: childRunId },
+        createdBy: "agent",
+        creationSource: "mcp",
+        senderThreadId: parentThreadId,
+      });
+      yield* worker.drain();
+      const steer = (yield* orchestrator.getThreadProjection(childThreadId)).turnItems.find(
+        (item) => item.type === "user_message" && item.inputIntent === "steer",
+      )!;
+      const unread = yield* saw(
+        (event) =>
+          event.type === "turn-item.updated" &&
+          event.payload.id === steer.id &&
+          event.payload.status === "pending",
+      );
+      yield* Queue.offer(events, {
+        type: "turn_item.updated",
+        driver,
+        turnItem: { ...steer, status: "pending", startedAt: null, completedAt: null },
+      });
+      yield* Fiber.join(unread);
+
+      if (parentEnds) {
+        const ended = yield* saw(
+          (event) =>
+            event.type === "run.updated" &&
+            event.payload.id === parentTurn.runId &&
+            event.payload.status === "completed",
+        );
+        const turn = (yield* orchestrator.getThreadProjection(parentThreadId)).providerTurns[0]!;
+        yield* Queue.offer(events, {
+          type: "provider_turn.updated",
+          driver,
+          providerTurn: { ...turn, status: "completed", completedAt: yield* DateTime.now },
+        });
+        yield* Queue.offer(events, {
+          type: "turn.terminal",
+          driver,
+          providerThreadId: turn.providerThreadId,
+          providerTurnId: turn.id,
+          runOrdinal: parentTurn.runOrdinal,
+          status: "completed",
+          failure: null,
+          threadDisposition: "reusable",
+        });
+        yield* Fiber.join(ended);
+        yield* worker.drain();
+      }
+
+      // The parent's task settles after the notice would have been sent.
+      const taskSettled = yield* saw(
+        (event) =>
+          event.type === "subagent.updated" &&
+          event.threadId === parentThreadId &&
+          (event.payload.status === "interrupted" || event.payload.status === "cancelled"),
+      );
+      if (stop === "an interrupt of the parent, then of the child") {
+        for (const [threadId, runId] of [
+          [parentThreadId, parentTurn.runId],
+          [childThreadId, childRunId],
+        ] as const) {
+          yield* orchestrator.dispatch({
+            type: "run.interrupt",
+            commandId: CommandId.make(`interrupt:${threadId}`),
+            threadId,
+            runId,
+          });
+        }
+      } else {
+        // This harness has no worker for the Stop that follows the tasks, so the child gets its own.
+        if (!wakes) {
+          yield* orchestrator.dispatch({
+            type: "thread.stop",
+            commandId: CommandId.make("stop-parent"),
+            threadId: parentThreadId,
+            stopDelegatedTasks: false,
+          });
+        }
+        yield* orchestrator.dispatch({
+          type:
+            stop === "Stop on the parent, then archiving the child"
+              ? "thread.archive"
+              : "thread.stop",
+          commandId: CommandId.make("end-child"),
+          threadId: childThreadId,
+        });
+      }
+      yield* worker.drain();
+      yield* Fiber.join(taskSettled);
+      yield* worker.drain();
+
+      const parent = yield* orchestrator.getThreadProjection(parentThreadId);
+      assert.lengthOf(
+        parent.messages.filter((message) => message.text.startsWith("Your steer to thread")),
+        wakes ? 1 : 0,
+      );
+      if (!wakes) assert.lengthOf(parent.runs, 1);
+    }).pipe(Effect.provide(layer));
+  }),
+);
+
+it.effect.each([
   "fails",
   "is force-stopped",
   "is stopped",

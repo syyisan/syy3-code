@@ -20929,6 +20929,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       if (senderThreadId === undefined || senderThreadId === threadId) continue;
       const sender = yield* projectionStore.getThreadShell(senderThreadId);
       if (sender === null || sender.archivedAt !== null || sender.deletedAt !== null) continue;
+      // Stop also disposes the sender's delegated completions, so nothing wakes it until it runs again.
+      const { runs } = yield* projectionStore.getThreadRecords(senderThreadId, ["runs"]);
+      const latest = latestStartedRun(runs);
+      if (
+        latest !== undefined &&
+        (yield* projectionStore.hasRunInterruptRequest(senderThreadId, latest.id))
+      ) {
+        continue;
+      }
       const key = `${threadId}:${message.id}`;
       yield* dispatchWithReceipt({
         type: "message.dispatch",
