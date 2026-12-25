@@ -7986,6 +7986,48 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
       }),
     );
 
+    it.effect.each([
+      [
+        "Shift_JIS",
+        "2f2f2090bf8b818f9182cc94d48d860a696e742061203d20313b0a",
+        "2f2f2090bf8b818f9182cc8be08a7a82f08c768e5a0a696e742061203d20323b0a",
+      ],
+      [
+        "EUC-JP",
+        "2f2f20c0c1b5e1bdf1a4cec8d6b9e60a696e742061203d20313b0a",
+        "2f2f20c0c1b5e1bdf1a4ceb6e2b3dba4f2b7d7bbbb0a696e742061203d20323b0a",
+      ],
+    ] as const)(
+      "shows Japanese files in %s as Japanese in the review diff and expansion",
+      ([, beforeHex, afterHex]) =>
+        Effect.gen(function* () {
+          const cwd = yield* makeTmpDir();
+          yield* initRepoWithCommit(cwd);
+          const writeMain = (hex: string) =>
+            Effect.sync(() =>
+              NodeFS.writeFileSync(NodePath.join(cwd, "main.c"), Buffer.from(hex, "hex")),
+            );
+          yield* writeMain(beforeHex);
+          yield* git(cwd, ["add", "main.c"]);
+          yield* git(cwd, ["commit", "-m", "add legacy file"]);
+          yield* writeMain(afterHex);
+          const driver = yield* GitVcsDriver.GitVcsDriver;
+
+          const preview = yield* driver.getReviewDiffPreview({ cwd });
+          const diff = preview.sources.map((source) => source.diff).join("\n");
+          assert.include(diff, "-// 請求書の番号");
+          assert.include(diff, "+// 請求書の金額を計算");
+
+          const contents = yield* driver.getReviewDiffFileContents(
+            makeReviewDiffFileContentsInput(cwd, { oldPath: "main.c", newPath: "main.c" }),
+          );
+          assert.deepStrictEqual(contents, {
+            oldContents: "// 請求書の番号\nint a = 1;\n",
+            newContents: "// 請求書の金額を計算\nint a = 2;\n",
+          });
+        }),
+    );
+
     it.effect("shows CP949-encoded Korean files as Korean in the review diff and expansion", () =>
       Effect.gen(function* () {
         const cwd = yield* makeTmpDir();

@@ -62,7 +62,7 @@ function decodeLegacy(chunks: ReadonlyArray<Uint8Array>): string | null {
 }
 
 // UTF-8 as it arrives, dropping a leading BOM as the 1 MB preview read does. Once the download
-// ends, text with replacement characters that reads as GBK or CP949 is swapped for that text.
+// ends, text with replacement characters that reads as a legacy East Asian encoding is swapped for that text.
 const decodeText = <E, R>(bytes: Stream.Stream<Uint8Array, E, R>) =>
   Stream.suspend(() => {
     const chunks: Array<Uint8Array> = [];

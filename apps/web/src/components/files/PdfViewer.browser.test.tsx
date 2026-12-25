@@ -66,17 +66,27 @@ function testPdf(
     },
     { box: "0 0 612 792", rotate: 90, text: "BT /F1 24 Tf 30 700 Td (Budget and risks) Tj ET" },
   ],
+  // Puts each page in a branch of its own, where this one is missing: pdf.js reads past a broken branch.
+  missing?: number,
 ) {
   const fonts = 3 + pages.length * 2;
+  const first = missing === undefined ? 3 : fonts + 2;
+  const step = missing === undefined ? 2 : 1;
   const objects = [
     "<< /Type /Catalog /Pages 2 0 R >>",
-    `<< /Type /Pages /Count ${pages.length} /Kids [${pages.map((_, index) => `${3 + index * 2} 0 R`).join(" ")}] >>`,
+    `<< /Type /Pages /Count ${pages.length} /Kids [${pages.map((_, index) => `${first + index * step} 0 R`).join(" ")}] >>`,
     ...pages.flatMap(({ box, rotate, text, annots = "" }, index) => [
       `<< /Type /Page /Parent 2 0 R /MediaBox [${box}] /Rotate ${rotate}${annots && ` /Annots [${annots}]`} /Resources << /Font << /F1 ${fonts} 0 R /F2 ${fonts + 1} 0 R >> >> /Contents ${4 + index * 2} 0 R >>`,
       `<< /Length ${text.length} >>\nstream\n${text}\nendstream`,
     ]),
     "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
     "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>",
+    ...(missing === undefined
+      ? []
+      : pages.map(
+          (_, index) =>
+            `<< /Type /Pages /Parent 2 0 R /Count 1 /Kids [${index === missing ? 999 : 3 + index * 2} 0 R] >>`,
+        )),
   ];
   let source = "%PDF-1.4\n";
   const offsets: number[] = [];
@@ -155,6 +165,58 @@ it("fits the width, then finds split and rotated text and jumps to its page", as
     await vi.waitFor(() => expect(region.querySelector(".pdf-find-match")).toBeNull());
   } finally {
     URL.revokeObjectURL(url);
+  }
+});
+
+it("keeps the pages around a broken one readable, searchable and reachable again", async () => {
+  const texts = ["Alpha budget", "Beta budget", "Gamma budget"];
+  const open = async (missing: number, positionKey: string, initialPage = 0) => {
+    const pages = texts.map((text) => ({
+      box: "0 0 612 792",
+      rotate: 0,
+      text: `BT /F1 24 Tf 30 700 Td (${text}) Tj ET`,
+    }));
+    const url = URL.createObjectURL(testPdf(pages, missing));
+    const container = document.createElement("div");
+    container.style.cssText = "display:flex;width:500px;height:600px";
+    const screen = await render(
+      <PdfViewer
+        src={url}
+        title="Broken PDF"
+        positionKey={positionKey}
+        initialView={{ page: initialPage, offset: 0, zoom: null, left: 0 }}
+      />,
+      { container },
+    );
+    return { screen, url, [Symbol.asyncDispose]: async () => void URL.revokeObjectURL(url) };
+  };
+  const failure = "This PDF page could not render.";
+
+  {
+    await using opened = await open(1, "broken-middle");
+    await using screen = opened.screen;
+    await expect.element(screen.getByText("1 / 3 pages"), { timeout: 10_000 }).toBeVisible();
+    await expect.element(screen.getByText("Alpha budget")).toBeVisible();
+    await screen.getByRole("button", { name: "Next page" }).click();
+    await expect.element(screen.getByText("2 / 3 pages")).toBeVisible();
+    await expect.element(screen.getByRole("alert")).toHaveTextContent(failure);
+    await screen.getByRole("button", { name: "Next page" }).click();
+    await expect.element(screen.getByText("Gamma budget")).toBeVisible();
+
+    await screen.getByRole("searchbox", { name: "Find in PDF" }).fill("budget");
+    await expect.element(screen.getByRole("status")).toHaveTextContent("1/2");
+  }
+
+  // Opening on the broken page, as a saved position does, and a broken first page.
+  for (const broken of [1, 0]) {
+    await using opened = await open(broken, `broken-${broken}`, broken);
+    await using screen = opened.screen;
+    await expect
+      .element(screen.getByText(`${broken + 1} / 3 pages`), { timeout: 10_000 })
+      .toBeVisible();
+    await expect.element(screen.getByRole("alert")).toHaveTextContent(failure);
+    await screen.getByRole("button", { name: "Next page" }).click();
+    await expect.element(screen.getByText(texts[broken + 1]!)).toBeVisible();
   }
 });
 
