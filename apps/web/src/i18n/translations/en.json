@@ -10369,7 +10369,7 @@
   "5c0c973276a61fdb": "Could not save pull request routing permission",
   "1bfcffe8411e2439": "{environment} pull request routing",
   "ae4761ddc038b102": "Machines you trust here can read PR data through each other's source control access. Enable both machines. Read and act may use broader permissions than the machine that owns them. This applies only to this device.",
-  "22543693266b9174": "T3 Code tools",
+  "4179953d149eced4": "{appName} tools",
   "4a90185128891492": "{count} always allowed",
   "3557bb84205376a5": "Revoke approval for {tool}",
   "7a5b4572ef7aeae7": "Rename environment",
@@ -14032,7 +14032,7 @@
   "b08908e6722d1f69": "Archive a thread",
   "3620df83bbb0ca02": "From its menu in the sidebar.",
   "84efb81776b1ced6": "Settled threads",
-  "28bd13def6edfb48": "Cleared from Settled.",
+  "70a342ca4c09558d": "You can archive settled threads too.",
   "981275a711677086": [
     "Archived",
     " ",

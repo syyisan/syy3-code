@@ -131,7 +131,10 @@ it.each([true, false])(
     await expect
       .element(screen.getByRole("menuitem", { name: "Allow for this session" }))
       .toBeVisible();
-    const always = screen.getByRole("menuitem", { name: "Always allow in this project" });
+    const always = screen.getByRole("menuitem", {
+      name: "Always allow in this project",
+      exact: true,
+    });
     expect(always.elements()).toHaveLength(canWriteSettings ? 1 : 0);
     if (canWriteSettings) {
       await expect
@@ -139,6 +142,10 @@ it.each([true, false])(
         .toHaveAccessibleDescription(
           "Allows every future call to this tool, whatever its arguments.",
         );
+      // In the menu itself: a tooltip never opens on touch.
+      await expect
+        .element(always.getByText("Allows every future call to this tool, whatever its arguments."))
+        .toBeVisible();
     }
     state.canWriteSettings = true;
   },

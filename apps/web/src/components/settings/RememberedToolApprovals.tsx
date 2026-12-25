@@ -7,6 +7,7 @@ import {
   type ProjectId,
 } from "@t3tools/contracts";
 import { T, useGT } from "gt-react";
+import { APP_BASE_NAME } from "../../branding";
 import { useProjects } from "../../state/entities";
 import { serverEnvironment } from "../../state/server";
 import { useEnvironmentScope } from "../../state/session";
@@ -43,7 +44,7 @@ export function RememberedToolApprovals({
   return (
     <FoldedSettingsSection
       id="remembered-tool-approvals"
-      title={gt("T3 Code tools")}
+      title={gt("{appName} tools", { appName: APP_BASE_NAME })}
       summary={gt("{count} always allowed", { count: approvals.length })}
     >
       {approvals.map((approval) => {

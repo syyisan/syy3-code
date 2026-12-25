@@ -56,7 +56,7 @@ it the choice is not shown.
 A remembered tool also runs without asking in Plan mode, and where an administrator caps the
 permission modes.
 
-To take an approval back, open **Settings → Providers** and revoke it under **T3 Code tools**. The
+To take an approval back, open **Settings → Providers** and revoke it under **syy3code tools**. The
 next call asks again, in threads that are already open too. The exception is a thread where you
 also chose **Always allow this session** for that tool: Codex keeps that choice itself, and it
 lasts until Codex's session for the thread ends. **Reset all** clears the approvals shown. Deleting
