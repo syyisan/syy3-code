@@ -758,6 +758,7 @@ function fakeSymlinkFinder(
   const finder = {
     destroy: vi.fn(),
     waitForIndexReady: vi.fn(async () => ({ ok: true as const, value: true })),
+    scanFilesAsync: async () => ({ ok: true as const, value: undefined }),
     // fff's isScanning waits on the picker lock on the JS thread.
     isScanning: () => {
       throw new Error("isScanning must not run on the JS thread");
@@ -798,6 +799,150 @@ function fakeSymlinkFinder(
 
 const listedPaths = (searchIndex: WorkspaceSearchIndex.WorkspaceSearchIndex["Service"]) =>
   searchIndex.list().pipe(Effect.map((result) => result.entries.map((entry) => entry.path)));
+
+type GitListing = "works" | "fails" | "times out" | "is cut off" | "breaks inside build";
+
+/** A repository whose exclude file hides `private/`, and a Git that lists ignored paths as told. */
+const makeExcludedWorkspace = Effect.fn("makeExcludedWorkspace")(function* (initial: GitListing) {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const vcsProcess = yield* VcsProcess.VcsProcess;
+  const cwd = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-search-exclude-" });
+  yield* vcsProcess.run({ operation: "test.gitInit", command: "git", args: ["init"], cwd });
+  const write = Effect.fnUntraced(function* (relativePath: string, contents: string) {
+    const absolutePath = path.join(cwd, relativePath);
+    yield* fileSystem.makeDirectory(path.dirname(absolutePath), { recursive: true });
+    yield* fileSystem.writeFileString(absolutePath, contents);
+  });
+  const exclude = (rules: string) => write(".git/info/exclude", rules);
+  yield* exclude("private/\nbuild/\n*.env\n");
+  yield* write(".ignore", "!build/\n");
+  const files = ["build/out.txt", "build/secret.env", "notes.txt", "private/key.txt"];
+  for (const file of files) yield* write(file, "");
+  const git = { listing: initial, listings: 0 };
+  const service: VcsProcess.VcsProcess["Service"] = {
+    ...vcsProcess,
+    run: Effect.fnUntraced(function* (input) {
+      if (input.operation !== "WorkspaceSearchIndex.listGitIgnoredPaths") {
+        return yield* vcsProcess.run(input);
+      }
+      const inside = input.args.includes("--cached");
+      if (!inside) git.listings += 1;
+      const listing =
+        git.listing === "breaks inside build" ? (inside ? "fails" : "works") : git.listing;
+      if (listing === "works") return yield* vcsProcess.run(input);
+      if (listing === "times out") yield* Effect.sleep("10 seconds");
+      return {
+        exitCode: ChildProcessSpawner.ExitCode(listing === "is cut off" ? 0 : 128),
+        stdout: "",
+        stderr: "",
+        stdoutTruncated: listing === "is cut off",
+        stderrTruncated: false,
+      };
+    }),
+  };
+  const make = () =>
+    WorkspaceSearchIndex.make(cwd).pipe(Effect.provideService(VcsProcess.VcsProcess, service));
+  const fakeIndex = () =>
+    fakeSymlinkFinder([], { indexed: files.map((file) => ({ path: file, kind: "file" })) });
+  return { cwd, exclude, git, make, fakeIndex };
+});
+const filesIn = (searchIndex: WorkspaceSearchIndex.WorkspaceSearchIndex["Service"]) =>
+  listedPaths(searchIndex).pipe(Effect.map((paths) => paths.filter((name) => /\./.test(name))));
+
+it.effect.each(["fails", "is cut off", "times out", "breaks inside build"] as const)(
+  "keeps hiding what Git ignored when a later listing %s",
+  (listing) =>
+    Effect.gen(function* () {
+      const { exclude, git, make, fakeIndex } = yield* makeExcludedWorkspace("works");
+      fakeIndex();
+      const searchIndex = yield* make();
+      expect(yield* filesIn(searchIndex)).toEqual(["build/out.txt", "notes.txt"]);
+
+      git.listing = listing;
+      const refresh = yield* Effect.forkChild(searchIndex.refresh());
+      yield* TestClock.adjust("10 seconds");
+      yield* Fiber.join(refresh);
+      expect(git.listings).toBe(2);
+      git.listing = listing === "times out" ? "fails" : listing;
+      expect(yield* filesIn(searchIndex)).toEqual(["build/out.txt", "notes.txt"]);
+
+      // The failure left the list due, so a search reads the new rules without another refresh.
+      yield* exclude("notes.txt\nprivate/\nbuild/\n*.env\n");
+      git.listing = "works";
+      yield* TestClock.adjust("30 seconds");
+      expect(yield* filesIn(searchIndex)).toEqual(["build/out.txt"]);
+    }).pipe(Effect.scoped, Effect.provide(testLayer)),
+);
+
+it.effect("lists ignored paths once outside a repository", () =>
+  Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const vcsProcess = yield* VcsProcess.VcsProcess;
+    const cwd = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-search-no-git-" });
+    fakeSymlinkFinder([], { indexed: [{ path: "notes.txt", kind: "file" }] });
+    const run = vi.fn(vcsProcess.run);
+    const searchIndex = yield* WorkspaceSearchIndex.make(cwd).pipe(
+      Effect.provideService(VcsProcess.VcsProcess, { ...vcsProcess, run }),
+    );
+
+    expect(yield* filesIn(searchIndex)).toEqual(["notes.txt"]);
+    expect(run).toHaveBeenCalledTimes(1);
+  }).pipe(Effect.scoped, Effect.provide(testLayer)),
+);
+
+it.effect("keeps hiding what Git ignored at a filesystem root when a later listing fails", () =>
+  Effect.gen(function* () {
+    const path = yield* Path.Path;
+    const { cwd, git, make } = yield* makeExcludedWorkspace("works");
+    const searchIndex = yield* make().pipe(
+      Effect.provideService(Path.Path, {
+        ...path,
+        dirname: (directory) => (directory === cwd ? cwd : path.dirname(directory)),
+      }),
+    );
+    git.listing = "fails";
+    yield* searchIndex.refresh();
+    expect(git.listings).toBe(2);
+    expect((yield* searchIndex.search("key", 50)).entries).toEqual([]);
+  }).pipe(Effect.scoped, Effect.provide(testLayer)),
+);
+
+it.effect("asks Git again at the next search when the first listing failed", () =>
+  Effect.gen(function* () {
+    const { git, make, fakeIndex } = yield* makeExcludedWorkspace("fails");
+    fakeIndex();
+    const searchIndex = yield* make();
+    git.listing = "works";
+
+    expect(yield* filesIn(searchIndex)).toEqual(["build/out.txt", "notes.txt"]);
+    yield* filesIn(searchIndex);
+    expect(git.listings).toBe(2);
+  }).pipe(Effect.scoped, Effect.provide(testLayer)),
+);
+
+it.effect("does not hold up every search while Git keeps timing out", () =>
+  Effect.gen(function* () {
+    const { git, make, fakeIndex } = yield* makeExcludedWorkspace("fails");
+    fakeIndex();
+    const searchIndex = yield* make();
+    git.listing = "times out";
+    const search = searchIndex.search("", 50, "file");
+
+    const first = yield* Effect.forkChild(search);
+    yield* TestClock.adjust("1 second");
+    yield* Fiber.join(first);
+    // The clock stands still, so none of these waits for Git, during the retry or after it.
+    for (let index = 0; index < 5; index += 1) yield* search;
+    yield* TestClock.adjust("9 seconds");
+    for (let index = 0; index < 5; index += 1) yield* search;
+    expect(git.listings).toBe(2);
+
+    git.listing = "works";
+    yield* TestClock.adjust("5 seconds");
+    expect(yield* filesIn(searchIndex)).toEqual(["build/out.txt", "notes.txt"]);
+  }).pipe(Effect.scoped, Effect.provide(testLayer)),
+);
 
 it.effect("reads symlinks again after the watcher reports a change", () =>
   Effect.scoped(
