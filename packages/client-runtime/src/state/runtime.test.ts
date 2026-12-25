@@ -365,6 +365,85 @@ it.effect("does not re-read a file patch read while its preview was revalidating
   }),
 );
 
+it.effect.each(["still on its way", "answered"] as const)(
+  "re-reads a file patch sent before its preview's read and %s when that ends",
+  (patchState) =>
+    Effect.gen(function* () {
+      const previewStarted = yield* Deferred.make<void>();
+      const patchStarted = yield* Deferred.make<void>();
+      const releasePreview = yield* Deferred.make<void>();
+      const releasePatch = yield* Deferred.make<void>();
+      let content = "before the edit";
+      let previewReads = 0;
+      let patchReads = 0;
+      const rpcSession = {
+        client: {
+          [WS_METHODS.reviewGetDiffPreview]: (input: ReviewDiffPreviewInput) =>
+            Effect.gen(function* () {
+              const diff = content;
+              if (input.file && ++patchReads === 1) {
+                yield* Deferred.succeed(patchStarted, undefined);
+                yield* Deferred.await(releasePatch);
+              } else if (!input.file && ++previewReads === 2) {
+                yield* Deferred.succeed(previewStarted, undefined);
+                yield* Deferred.await(releasePreview);
+              }
+              return {
+                cwd: input.cwd,
+                generatedAt: DateTime.makeUnsafe(previewReads),
+                sources: [
+                  {
+                    id: "working-tree",
+                    kind: "working-tree" as const,
+                    title: "Uncommitted",
+                    baseRef: "HEAD",
+                    headRef: null,
+                    diff,
+                    diffHash: diff,
+                    truncated: false,
+                    files: [{ path: "a.ts", previousPath: null, additions: 1, deletions: 0 }],
+                  },
+                ],
+              };
+            }),
+        },
+      } as unknown as RpcSession.RpcSession;
+      const harness = yield* makeEnvironmentQueryHarness(Effect.void, { rpcSession });
+      const review = createReviewEnvironmentAtoms(harness.runtime);
+      const { environmentId } = QUERY_ENVIRONMENT;
+      const previewInput = { cwd: "/project", metadataOnly: true } as const;
+      const preview = review.diffPreview({ environmentId, input: previewInput });
+      const registry = yield* mountEnvironmentQuery(preview);
+      yield* readEnvironmentQuery(registry, preview);
+      const patch = review.diffFilePatch({
+        environmentId,
+        input: {
+          request: {
+            cwd: "/project",
+            file: { sourceKind: "working-tree", path: "a.ts", previousPath: null },
+          },
+          cacheKey: "a.ts",
+          preview: previewInput,
+        },
+      });
+      registry.mount(patch);
+      yield* Deferred.await(patchStarted);
+
+      content = "after the edit";
+      registry.refresh(preview);
+      yield* Deferred.await(previewStarted);
+      if (patchState === "answered") {
+        yield* Deferred.succeed(releasePatch, undefined);
+        yield* readEnvironmentQuery(registry, patch);
+      }
+      yield* Deferred.succeed(releasePreview, undefined);
+      yield* readEnvironmentQuery(registry, preview);
+      yield* Deferred.succeed(releasePatch, undefined);
+      expect((yield* readEnvironmentQuery(registry, patch)).diff).toBe("after the edit");
+      expect(patchReads).toBe(2);
+    }),
+);
+
 const REVIEW_GROUP_PREVIEW = { cwd: "/project", metadataOnly: true };
 
 /** A server of `files`, whose reads `onRead` sees and can hold, fail or answer in part. */
