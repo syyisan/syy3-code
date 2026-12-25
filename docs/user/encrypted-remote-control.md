@@ -14,7 +14,12 @@ Turn it on and off from the same switch. A connection that is already open stays
 
 The setting applies to everything the host serves: the app's own page, pairing, live sessions,
 uploads and downloads, previews, linked environments and the `/mcp` address. Apps and agents on the
-host itself always connect.
+host itself connect as before.
+
+If you run a proxy or relay on the host, have it report each
+client's address (`X-Forwarded-For` or `Forwarded`). The host cannot tell the visitors of a relay
+that reports nothing from its own apps, whether it connects to `127.0.0.1` or to the one address the
+host listens on. Use Tailscale or SSH instead of such a relay.
 
 A device it refuses shows that the host does not accept this kind of connection, and stops trying.
 Connect over Tailscale or SSH, or turn the setting off on the host, then retry the connection. A linked

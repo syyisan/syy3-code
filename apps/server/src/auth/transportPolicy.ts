@@ -1,7 +1,7 @@
 import { DESKTOP_READINESS_PROOF_PATH } from "@t3tools/shared/desktopReadinessProof";
 import { REMOTE_TRANSPORT_NOT_ALLOWED_CODE } from "@t3tools/shared/remoteTransport";
 import * as Effect from "effect/Effect";
-import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
+import { HttpRouter, HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http";
 
 import { WEBHOOK_ROUTE_PREFIX } from "../scheduledTasks/ScheduledTaskService.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -30,13 +30,14 @@ const answersOnEveryTransport = ({ url }: HttpServerRequest.HttpServerRequest): 
 export const layer = HttpRouter.middleware(
   Effect.gen(function* () {
     const settings = yield* ServerSettings.ServerSettingsService;
+    const server = yield* HttpServer.HttpServer;
     return (httpEffect) =>
       Effect.flatMap(HttpServerRequest.HttpServerRequest, (request) => {
         const transport = classifyRequestTransport(request);
         // Allowed under every policy, so this machine's own clients never depend on the settings.
         if (
           isPrivateTransport(transport) ||
-          isSameAddressRequest(request) ||
+          isSameAddressRequest(request, server.address) ||
           answersOnEveryTransport(request)
         ) {
           return httpEffect;

@@ -1,4 +1,5 @@
 import { Headers } from "effect/http";
+import { inetAddressFromIpStringUnsafe } from "effect/net/NetAddress";
 import * as Option from "effect/Option";
 import { describe, expect, it } from "@effect/vitest";
 
@@ -105,16 +106,43 @@ describe("classifyRequestTransport", () => {
 });
 
 describe("isSameAddressRequest", () => {
-  const between = (peer: string, localAddress: string, headers: Record<string, string> = {}) =>
-    isSameAddressRequest({ ...request(headers, peer), source: { socket: { localAddress } } });
+  const between = (
+    peer: string,
+    localAddress: string,
+    { listen = "192.168.1.60", headers = {} as Record<string, string> } = {},
+  ) =>
+    isSameAddressRequest(
+      { ...request(headers, peer), source: { socket: { localAddress } } },
+      inetAddressFromIpStringUnsafe(listen, 3773),
+    );
 
-  it("is true only when both ends share an address and no proxy names a client", () => {
+  it("is true only when both ends are the address the server listens on", () => {
     expect(between("192.168.1.60", "192.168.1.60")).toBe(true);
     expect(between("::ffff:192.168.1.60", "192.168.1.60")).toBe(true);
     expect(between("192.168.1.61", "192.168.1.60")).toBe(false);
-    for (const header of ["x-forwarded-for", "forwarded", "cf-ray", "cf-connecting-ip"]) {
-      expect(between("192.168.1.60", "192.168.1.60", { [header]: "x" }), header).toBe(false);
-    }
-    expect(isSameAddressRequest({ ...request({}, "192.168.1.60"), source: {} })).toBe(false);
+    expect(between("192.168.1.61", "192.168.1.61")).toBe(false);
+    expect(
+      isSameAddressRequest(
+        { ...request({}, "192.168.1.60"), source: {} },
+        inetAddressFromIpStringUnsafe("192.168.1.60", 3773),
+      ),
+    ).toBe(false);
+  });
+
+  it.each(["0.0.0.0", "::"])("is false while the server listens on %s", (listen) => {
+    expect(between("192.168.1.60", "192.168.1.60", { listen })).toBe(false);
+  });
+
+  it.each([
+    "x-forwarded-for",
+    "x-forwarded-host",
+    "x-forwarded-proto",
+    "x-real-ip",
+    "forwarded",
+    "via",
+    "cf-ray",
+    "cf-connecting-ip",
+  ])("is false for a request with %s", (header) => {
+    expect(between("192.168.1.60", "192.168.1.60", { headers: { [header]: "x" } })).toBe(false);
   });
 });

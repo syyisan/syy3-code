@@ -1,5 +1,6 @@
 import type { E2eeMode, RemoteTransportPolicy } from "@t3tools/contracts";
 import type * as HttpServerRequest from "effect/http/HttpServerRequest";
+import { formatHost, type SocketAddress } from "effect/net/NetAddress";
 import * as Option from "effect/Option";
 
 import {
@@ -67,23 +68,26 @@ export const classifyRequestTransport = (
   return "lan-or-proxy";
 };
 
+const FORWARDING_HEADER =
+  /^(?:x-forwarded-.*|cf-.*|forwarded|via|x-real-ip|x-client-ip|true-client-ip)$/;
+
 /**
- * Whether both ends of the connection have the same address, as when this machine's own agents and
- * CLI reach a server bound to its LAN address. Never true for a request that names a proxy's client.
+ * Whether this machine reached the one address its server listens on, as its own agents and CLI do
+ * when that is a LAN address. Never true on a wildcard address, where they use loopback instead,
+ * nor for a request that carries a proxy's header.
  */
 export const isSameAddressRequest = (
   request: Pick<HttpServerRequest.HttpServerRequest, "remoteAddress" | "headers" | "source">,
+  listenAddress: SocketAddress,
 ): boolean => {
-  const { headers, source } = request;
-  if (
-    [...TUNNEL_HEADERS, "x-forwarded-for", "forwarded"].some((name) => headers[name] !== undefined)
-  ) {
-    return false;
-  }
+  if (listenAddress._tag === "UnixPathAddress") return false;
+  if (Object.keys(request.headers).some((name) => FORWARDING_HEADER.test(name))) return false;
   const peer = Option.getOrUndefined(request.remoteAddress);
-  const local = (source as { readonly socket?: { readonly localAddress?: string } }).socket
+  const local = (request.source as { readonly socket?: { readonly localAddress?: string } }).socket
     ?.localAddress;
-  return peer !== undefined && local !== undefined && bareAddress(peer) === bareAddress(local);
+  if (peer === undefined || local === undefined) return false;
+  const listening = bareAddress(formatHost(listenAddress));
+  return bareAddress(peer) === listening && bareAddress(local) === listening;
 };
 
 /**
