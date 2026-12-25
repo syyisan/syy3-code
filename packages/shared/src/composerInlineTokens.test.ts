@@ -457,6 +457,18 @@ describe("collectComposerInlineTokens", () => {
     },
   );
 
+  it("collects a file link after an unclosed bracket", () => {
+    expect(collectComposerInlineTokens("See [WIP and [app.ts](src/app.ts) please")).toEqual([
+      {
+        type: "mention",
+        value: "src/app.ts",
+        source: "[app.ts](src/app.ts)",
+        start: 13,
+        end: 33,
+      },
+    ]);
+  });
+
   it("leaves a context reference link alone", () => {
     expect(
       collectComposerInlineTokens("see [checkout.png](t3-context://v1/image/ctx_abc) ok"),
@@ -498,6 +510,25 @@ describe("collectComposerInlineTokens", () => {
       { type: "mention", value: path, source: link },
     ]);
     expect(composerFileLinksToPlainText(link)).toBe(path.slice("notes/".length));
+  });
+
+  it("keeps external links out of file chips even with matching labels", () => {
+    for (const link of [
+      "[docs](https://example.com/docs)",
+      "[reports:final.md](reports:final.md)",
+      "[guide.md](//example.com/docs/guide.md)",
+    ]) {
+      expect(collectComposerInlineTokens(`${link} `)).toEqual([]);
+      expect(composerFileLinksToPlainText(`${link} `)).toBe(`${link} `);
+    }
+  });
+
+  it("keeps a UNC path, whose leading slashes are encoded, as a file chip", () => {
+    const path = "\\\\server\\docs\\guide.md";
+    const link = serializeComposerFileLink(path);
+    expect(collectComposerInlineTokens(`${link} `)).toMatchObject([
+      { type: "mention", value: path, source: link },
+    ]);
   });
 
   // regression: #41223 the composer's `./` is not part of the mention's path
@@ -611,6 +642,9 @@ describe("composerFileLinksToPlainText", () => {
     );
     const links = "See [docs](https://example.com) and [the config](src/config.ts)";
     expect(composerFileLinksToPlainText(links)).toBe(links);
+    expect(composerFileLinksToPlainText("See [WIP and [app.ts](src/app.ts) please")).toBe(
+      "See [WIP and app.ts please",
+    );
   });
 });
 

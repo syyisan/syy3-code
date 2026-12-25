@@ -357,6 +357,28 @@ Third}`;
     );
   });
 
+  it.each([
+    ["LibreOffice", ""],
+    // Word adds a drawing that repeats the box for older readers.
+    [
+      "Word",
+      String.raw`{\shprslt{\*\do\dobxcolumn{\dptxbx{\dptxbxtext\pard Trucks leave at noon\par}}}}`,
+    ],
+    ["a plain fallback", String.raw`{\shprslt\pard Trucks leave at noon\par}`],
+  ])("shows the text of a %s rich text box once, without shape properties", (_writer, result) => {
+    for (const gap of ["", "\r\n".repeat(40)]) {
+      const html = openRtf(
+        bytes(
+          String.raw`{\rtf1\ansi Before\par{\shp{\*${gap}\shpinst\shpleft0{\sp{\sn shapeType}{\sv 202}}{\shptxt\pard Trucks leave at noon\par}}` +
+            result +
+            String.raw`}After\par}`,
+        ),
+      );
+      if (html.type !== "document") throw new Error("Expected document");
+      expect(html.pages[0]!.html).toBe("<p>Before<br>Trucks leave at noon<br>After<br></p>");
+    }
+  });
+
   it("preserves rich text page breaks and formatting without splitting hidden destinations", () => {
     const result = openRtf(
       bytes(String.raw`{\rtf1\b First\page Second\b0{\*\unknown \page hidden}\page Third\page}`),
@@ -479,6 +501,8 @@ Third}`;
         String.raw`{\rtf1\ansi\ansicpg1251{\fonttbl{\f0\fnil\fcharset0\cpg1251 Arial;}{\f1\fnil\fcharset204 Arial{\*\fontfile\cpg1252 arial.ttf};}}\f0 \'cf\'f0\'e8\f1\'e2\'e5\'f2}`,
         "<p>Привет</p>",
       ],
+      [String.raw`{\rtf1\ansi{\fonttbl{\f0\cpg1251\fcharset1 A;}}\f0 \'df}`, "<p>Я</p>"],
+      [String.raw`{\rtf1\ansi{\fonttbl{\f0\cpg1251 A;}{\f0\fcharset0 B;}}\f0 \'df}`, "<p>ß</p>"],
     ] as const) {
       const decoded = openRtf(bytes(rtf));
       if (decoded.type !== "document") throw new Error("Expected document");

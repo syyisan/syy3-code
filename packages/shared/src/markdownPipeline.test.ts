@@ -1129,6 +1129,25 @@ it("marks a <picture> image standalone exactly where a bare <img> would be", () 
   expect(standalone(`Inline ${picture} icon`)).toEqual([false]);
 });
 
+it.each([
+  ["default", CHAT_MARKDOWN_REMARK_PLUGINS],
+  ["with breaks", CHAT_MARKDOWN_REMARK_PLUGINS_WITH_BREAKS],
+] as const)("links an absolute path in an over-indented list item (%s)", (_, plugins) => {
+  const processor = unified().use(remarkParse).use(plugins);
+  const links = (markdown: string) => {
+    const urls: string[] = [];
+    const visit = (node: Root | RootContent) => {
+      if (node.type === "link") urls.push(node.url);
+      if ("children" in node) node.children.forEach(visit);
+    };
+    visit(processor.runSync(processor.parse(markdown), markdown) as Root);
+    return urls;
+  };
+  expect(links("-       /Users/me/app.ts:42")).toEqual(["/Users/me/app.ts:42"]);
+  expect(links("-       `/Users/me/app.ts:42`")).toEqual([]);
+  expect(links("    /Users/me/code.ts:42")).toEqual([]);
+});
+
 it("links complete absolute paths in prose and skips shortened ones", () => {
   const path =
     "/tmp/claude-1000/-home-user--t3-worktrees-app-t3-abc123/session/scratchpad/notes.md";

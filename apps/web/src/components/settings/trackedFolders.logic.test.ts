@@ -58,12 +58,37 @@ describe("resolveTrackedFolderInput", () => {
       { path: `/srv/${"n".repeat(127)} ${"x".repeat(40)}`, name: "n".repeat(127) },
     ],
   ])("resolves %s", (_label, input, expected) => {
-    expect(resolveTrackedFolderInput(input)).toEqual(expected);
+    expect(resolveTrackedFolderInput({ platform: "linux", ...input })).toEqual(expected);
+  });
+
+  it.each([
+    ["/srv/repos/tools/..", "linux", { path: "/srv/repos", name: "repos" }],
+    ["/srv/./repos/../tools/", "linux", { path: "/srv/tools", name: "tools" }],
+    ["C:\\repos\\tools\\..\\lib", "windows", { path: "C:\\repos\\lib", name: "lib" }],
+    [
+      "\\\\server\\share\\tools\\..\\lib",
+      "windows",
+      { path: "\\\\server\\share\\lib", name: "lib" },
+    ],
+  ])("resolves the dot segments of %s on %s", (query, platform, expected) => {
+    expect(
+      resolveTrackedFolderInput({
+        query,
+        listedDirectoryPath: null,
+        exactEntryPath: null,
+        platform,
+      }),
+    ).toEqual(expected);
   });
 
   it.each(["", "   ", "~/code/too", "relative/path"])("rejects %j without a listing", (query) => {
     expect(
-      resolveTrackedFolderInput({ query, listedDirectoryPath: null, exactEntryPath: null }),
+      resolveTrackedFolderInput({
+        query,
+        listedDirectoryPath: null,
+        exactEntryPath: null,
+        platform: "linux",
+      }),
     ).toBeNull();
   });
 });
