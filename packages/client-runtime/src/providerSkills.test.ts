@@ -108,6 +108,19 @@ describe("getProviderSkillsForSlashMenu", () => {
 });
 
 describe("getProviderSlashCommandsForSlashMenu", () => {
+  it("matches names that differ only in Unicode composition", () => {
+    const composed = "Pr\u00fcfung";
+    const decomposed = "Pru\u0308fung";
+    const skill = { name: composed, path: "/a/SKILL.md", enabled: true };
+    const twin = { name: decomposed, path: "/b/SKILL.md", enabled: true };
+    const command = { name: decomposed };
+    const commandItem = { type: "provider-slash-command", command };
+
+    expect(getProviderSkillsForSlashMenu([skill, twin], true)).toEqual([skill]);
+    expect(getProviderSlashCommandsForSlashMenu([command], [skill])).toEqual([]);
+    expect(dedupeSlashMenuItems([{ type: "skill", skill }, commandItem])).toEqual([commandItem]);
+  });
+
   it("prefers a matching native Antigravity command and keeps the skill as a fallback", () => {
     const driver = ProviderDriverKind.make("antigravity");
     const skill = { name: "review", path: "/review/SKILL.md", enabled: true };
