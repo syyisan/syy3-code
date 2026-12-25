@@ -16,9 +16,13 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 
 export const GROK_COST_USD_TICKS_PER_DOLLAR = 10_000_000_000;
 
-function grokCostTicksToUsd(ticks: unknown): number | null {
-  if (typeof ticks !== "number" || !Number.isFinite(ticks) || ticks < 0) return null;
-  return ticks / GROK_COST_USD_TICKS_PER_DOLLAR;
+// One check decides whether a cost was reported, so a turn's split cannot count a model both ways.
+function validCostTicks(ticks: unknown): number | null {
+  return typeof ticks === "number" && Number.isFinite(ticks) && ticks >= 0 ? ticks : null;
+}
+
+function grokCostTicksToUsd(ticks: number | null): number | null {
+  return ticks === null ? null : ticks / GROK_COST_USD_TICKS_PER_DOLLAR;
 }
 
 interface GrokUsageTotals {
@@ -39,10 +43,7 @@ function readGrokUsageTotals(value: unknown): GrokUsageTotals | null {
     cachedReadTokens: tokenCount(record["cachedReadTokens"]),
     cacheCreationTokens: tokenCount(record["cacheCreationTokens"]),
     reasoningTokens: tokenCount(record["reasoningTokens"]),
-    costUsdTicks:
-      typeof record["costUsdTicks"] === "number" && Number.isFinite(record["costUsdTicks"])
-        ? record["costUsdTicks"]
-        : null,
+    costUsdTicks: validCostTicks(record["costUsdTicks"]),
   };
 }
 

@@ -85,6 +85,7 @@ interface SerializedFile {
 
 interface SerializedCache {
   readonly grokTurnFallback?: boolean;
+  readonly grokCostOnce?: boolean;
   readonly piCacheWrite1h?: boolean;
   readonly version: number;
   readonly models: readonly string[];
@@ -165,6 +166,7 @@ export function makeScanCacheWriter(): (
       ...extra,
       version: USAGE_SCAN_CACHE_VERSION,
       grokTurnFallback: true,
+      grokCostOnce: true,
       piCacheWrite1h: true,
       models: tables.models,
       sessions: tables.sessions,
@@ -329,10 +331,12 @@ export function decodeScanCache(
     // Keep history for deleted rollouts, but re-parse incompatible reducer state.
     // v13: Claude 1-hour cache writes; v14: Codex request ledgers; v17: Grok turns keyed by time.
     // v15 repairs skipped Codex requests whose counters rewound; clean v14 entries stay served.
-    // `grokTurnFallback`: Grok turns with all-zero model counts; `piCacheWrite1h`: Pi and OMP writes.
+    // `grokTurnFallback`: Grok turns with all-zero model counts; `grokCostOnce`: Grok negative model
+    // costs; `piCacheWrite1h`: Pi and OMP writes.
     const legacy =
       (entry.p === "claude" && version < 13) ||
-      (entry.p === "grok" && (version < 17 || root.grokTurnFallback !== true)) ||
+      (entry.p === "grok" &&
+        (version < 17 || root.grokTurnFallback !== true || root.grokCostOnce !== true)) ||
       ((entry.p === "pi" || entry.p === "omp") && root.piCacheWrite1h !== true) ||
       (format.state !== undefined &&
         (version < 6 ||
