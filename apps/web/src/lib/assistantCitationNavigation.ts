@@ -6,7 +6,12 @@ import type {
   ScopedThreadRef,
   ThreadId,
 } from "@t3tools/contracts";
-import { useRouter, type AnyRouter, type useNavigate } from "@tanstack/react-router";
+import {
+  useRouter,
+  type AnyRouter,
+  type ParsedLocation,
+  type useNavigate,
+} from "@tanstack/react-router";
 import {
   formatAssistantCitationHref,
   MAX_CITATION_HREF_LENGTH,
@@ -57,11 +62,24 @@ export function assistantCitationFromLocation(href: string) {
   }
 }
 
+function assistantCitationHashIndex(href: string) {
+  const hashIndex = href.indexOf("#");
+  return hashIndex !== -1 && href.startsWith(CITATION_HASH_PREFIX, hashIndex + 1) ? hashIndex : -1;
+}
+
+export function selectAssistantCitationHref(location: ParsedLocation) {
+  return assistantCitationHashIndex(location.href) === -1 ? null : location.href;
+}
+
+export function selectAssistantCitationKey(location: ParsedLocation) {
+  if (assistantCitationHashIndex(location.href) === -1) return null;
+  return location.state.assistantCitationActivation ?? location.state.__TSR_key ?? null;
+}
+
 /** Return paths drop the quote hash so going back does not reveal its source again. */
 export function withoutAssistantCitationHash(href: string) {
-  const hashIndex = href.indexOf("#");
-  if (hashIndex === -1 || !href.startsWith(CITATION_HASH_PREFIX, hashIndex + 1)) return href;
-  return href.slice(0, hashIndex);
+  const hashIndex = assistantCitationHashIndex(href);
+  return hashIndex === -1 ? href : href.slice(0, hashIndex);
 }
 
 type SourceThread = Pick<OrchestrationV2ThreadShell, "lineage"> | null;
