@@ -35,3 +35,28 @@ export function rtfSymbolField(source: string, instruction: number) {
   const code = RTF_SYMBOL_FIELD.exec(field)?.[1];
   return code === undefined ? undefined : symbolGlyph(0xf000 + Number(code));
 }
+
+export interface RtfCharacterStyle {
+  basedOn?: number;
+  // null caches a chain with no setting. An explicit false overrides the enclosing style.
+  hiddenText?: boolean | null;
+  deleted?: boolean | null;
+}
+
+// Caches the answer on every style it walks, so a document pays for each \sbasedon chain once.
+export function rtfStyleFlag(
+  styles: Map<number, RtfCharacterStyle>,
+  id: number,
+  flag: "hiddenText" | "deleted",
+): boolean | null {
+  let style = styles.get(id);
+  if (!style || style[flag] !== undefined) return style?.[flag] ?? null;
+  const visited = new Set<RtfCharacterStyle>();
+  while (style && style[flag] === undefined && !visited.has(style)) {
+    visited.add(style);
+    style = style.basedOn === undefined ? undefined : styles.get(style.basedOn);
+  }
+  const value = style?.[flag] ?? null;
+  for (const entry of visited) entry[flag] = value;
+  return value;
+}
