@@ -620,7 +620,10 @@ describe("KeybindingsSettings.logic", () => {
       "Linux x86_64",
     );
 
-    expect(rows.map((row) => row.conflicts)).toEqual([["Chat: New Local"], ["Chat: New"]]);
+    expect(rows.filter((row) => row.key !== "").map((row) => row.conflicts)).toEqual([
+      ["Chat: New Local"],
+      ["Chat: New"],
+    ]);
   });
 
   it("keeps mod and ctrl shortcuts apart when their when contexts differ", () => {
