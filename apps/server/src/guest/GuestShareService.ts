@@ -13,6 +13,7 @@ import {
   type GuestSubmitRequest,
   type OrchestrationV2AppThread,
   type OrchestrationV2CommandOutputFrame,
+  type OrchestrationV2ConversationMessage,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2GetTurnItemResult,
   type OrchestrationV2ThreadHistoryPage,
@@ -21,7 +22,12 @@ import {
   TurnItemId,
 } from "@t3tools/contracts";
 import { chatMarkdownImageSources } from "@t3tools/shared/markdownPipeline";
-import { htmlRenderFromToolItem } from "@t3tools/shared/toolOutput";
+import { resolveT3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
+import {
+  htmlRenderFromToolItem,
+  THREAD_ACTION_TOOLS,
+  withoutToolOutputLink,
+} from "@t3tools/shared/toolOutput";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
@@ -220,14 +226,55 @@ const threadOf = (event: OrchestrationV2DomainEvent): OrchestrationV2AppThread |
   }
 };
 
-/** Guests see the command preview and changed filenames, without host log paths or file diffs. */
+/**
+ * Guests see the command preview and changed filenames, without host log paths or file diffs, and
+ * none of the other threads that acted here or that this one acted on.
+ */
 const guestTurnItem = (item: OrchestrationV2TurnItem): OrchestrationV2TurnItem => {
-  if (item.type === "command_execution" && item.savedOutputPath) {
-    return { ...item, savedOutputPath: null };
+  switch (item.type) {
+    case "command_execution":
+      return item.savedOutputPath ? { ...item, savedOutputPath: null } : item;
+    case "file_change": {
+      const { diffStr: _diff, oldStr: _old, newStr: _new, ...shown } = item;
+      return shown;
+    }
+    case "user_input_request": {
+      const { answeredBy: _answeredBy, ...shown } = item;
+      return shown;
+    }
+    case "run_interrupt_request": {
+      const { stoppedBy: _stoppedBy, ...shown } = item;
+      return shown;
+    }
+    case "notification": {
+      const { threads: _threads, ...shown } = item;
+      return shown;
+    }
+    case "dynamic_tool":
+      return THREAD_ACTION_TOOLS.has(resolveT3McpToolId(item.toolName) ?? "")
+        ? { ...item, output: withoutToolOutputLink(item.output) }
+        : item;
+    default:
+      return item;
   }
-  if (item.type !== "file_change") return item;
-  const { diffStr: _diff, oldStr: _old, newStr: _new, ...shown } = item;
-  return shown;
+};
+const guestMessage = (
+  message: OrchestrationV2ConversationMessage,
+): OrchestrationV2ConversationMessage => {
+  if (message.notification?.threads === undefined) return message;
+  const { threads: _threads, ...notification } = message.notification;
+  return { ...message, notification };
+};
+/** What a guest gets of an event, whose item or message may name other threads. */
+const guestEvent = (event: OrchestrationV2DomainEvent): OrchestrationV2DomainEvent => {
+  switch (event.type) {
+    case "turn-item.updated":
+      return { ...event, payload: guestTurnItem(event.payload) };
+    case "message.updated":
+      return { ...event, payload: guestMessage(event.payload) };
+    default:
+      return event;
+  }
 };
 const guestTurnItemRow = <Row extends { readonly item: OrchestrationV2TurnItem }>(
   row: Row,
@@ -579,10 +626,7 @@ const make = Effect.gen(function* () {
           if (item.kind !== "event") return [];
           if (endsShare(item.event)) return [ended];
           if (item.event.type === "turn-item.updated") rememberSent(share.id, [item.event.payload]);
-          const shown =
-            item.event.type === "turn-item.updated"
-              ? { ...item, event: { ...item.event, payload: guestTurnItem(item.event.payload) } }
-              : item;
+          const shown = { ...item, event: guestEvent(item.event) };
           const updated = threadOf(item.event);
           const view = updated === null ? null : viewOf(updated);
           return view === null
@@ -604,6 +648,7 @@ const make = Effect.gen(function* () {
       snapshotSequence: snapshot.snapshotSequence,
       projection: {
         ...snapshot.projection,
+        messages: snapshot.projection.messages.map(guestMessage),
         turnItems: snapshot.projection.turnItems.map(guestTurnItem),
         visibleTurnItems: snapshot.projection.visibleTurnItems.map(guestTurnItemRow),
       },

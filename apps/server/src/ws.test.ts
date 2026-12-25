@@ -3050,6 +3050,7 @@ it.effect("a gate script is set or changed only from a session that may use the 
   Effect.gen(function* () {
     const browser = yield* ServerBrowser.ServerBrowser;
     const stored = "test -f ready";
+    const saved: Array<unknown> = [];
     const requested = Effect.fnUntraced(function* (
       scopes: ReadonlyArray<AuthEnvironmentScope>,
       gateScript: string | null,
@@ -3060,7 +3061,9 @@ it.effect("a gate script is set or changed only from a session that may use the 
         Layer.mock(TaskFolders.TaskFolders)({}),
         Layer.mock(ScheduledTasks.ScheduledTaskService)({
           upsert: (input, guard) =>
-            guard === undefined || guard({ gateScript: stored } as never)
+            saved.push([input.createdBy, input.createdFrom]) === 0 ||
+            guard === undefined ||
+            guard({ gateScript: stored } as never)
               ? Effect.succeed({ task: { gateScript: input.gateScript } } as never)
               : Effect.fail(new ScheduledTaskError({ message: "refused" })),
         }),
@@ -3115,6 +3118,9 @@ it.effect("a gate script is set or changed only from a session that may use the 
           runtimeMode: "full-access",
           interactionMode: "default",
           gateScript,
+          // Claims an agent's thread, which only the server may say.
+          createdBy: "agent",
+          createdFrom: { threadId: "thread:forged" },
         },
         headers: Headers.empty,
       });
@@ -3129,6 +3135,10 @@ it.effect("a gate script is set or changed only from a session that may use the 
     assert.equal(yield* requested(operate, stored), "saved");
     assert.equal(yield* requested(operate, null), "saved");
     assert.equal(yield* requested([...operate, AuthTerminalOperateScope], "rm -rf build"), "saved");
+    assert.deepEqual(
+      saved,
+      Array.from({ length: 4 }, () => ["user", undefined]),
+    );
   }).pipe(
     Effect.provide(
       Layer.mergeAll(

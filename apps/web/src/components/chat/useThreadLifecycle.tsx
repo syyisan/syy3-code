@@ -538,6 +538,13 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
         activeThread?.delegatedFrom,
         detail?.thread.launchedFrom,
         ...(detail?.messages.map((message) => message.linkedSender) ?? []),
+        ...(detail?.visibleTurnItems.map(({ item }) =>
+          item.type === "user_input_request"
+            ? item.answeredBy
+            : item.type === "run_interrupt_request"
+              ? item.stoppedBy
+              : undefined,
+        ) ?? []),
       ].some((from) => from?.environmentId === threadEnvironmentId && from.threadId === threadId);
       if (open === "linked" || (open === "unavailable" && !cameFromThere)) {
         void navigate({

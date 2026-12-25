@@ -2691,7 +2691,9 @@ export const layerWsRpc = (
           scheduledTasks.subscribeList().pipe(Stream.map(withVisibleWebhookUrls)),
         [WS_METHODS.scheduledTasksUpsert]:
           /* Request instrumentation already owns the span; keep this helper in that context. */
-          Effect.fnUntraced(function* (input) {
+          Effect.fnUntraced(function* ({ createdFrom: _createdFrom, ...sent }) {
+            // Only the server knows which thread's agent saves a task; a client's save is a person's.
+            const input = { ...sent, createdBy: "user" as const };
             // The host runs a gate script itself, so setting one takes what opening a shell takes.
             // Compared with the task this save replaces: clients send an unchanged script back.
             let refused = false;

@@ -854,6 +854,7 @@ it.effect("a launch wakes its caller when the first run ends only if it asked fo
       text: expect.stringContaining(`t3_thread_read threadId ${launched[1]?.threadId}`),
       notification: {
         source: { kind: "system", launchedThreadId: launched[1]?.threadId },
+        threads: [{ threadId: launched[1]?.threadId }],
         outcome: "failed",
       },
       dispatchMode: { type: "queue_after_active" },
@@ -1009,6 +1010,7 @@ it.effect.each(["stays", "archivedAt", "deletedAt"] as const)(
           commandId: `server:launch-notice:elsewhere:${threadId}:${runId}`,
           threadId: caller.id,
           text: expect.stringContaining(`threadId ${threadId} environmentId elsewhere`),
+          notification: { threads: [{ threadId, environmentId }] },
         });
       } else {
         // Nobody is left to wake, so the other environment is not asked again.

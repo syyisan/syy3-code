@@ -101,6 +101,10 @@ export interface ThreadManagementProvenance {
   readonly creationSource: OrchestrationV2CreationSource;
 }
 
+/**
+ * What a client's command is once the server says who sent it. Only the server knows which thread
+ * acted, so the fields that name one are dropped: a person's action must not show as an agent's.
+ */
 export function withCreationProvenance(
   command: OrchestrationV2Command,
   provenance: ThreadManagementProvenance,
@@ -119,8 +123,24 @@ export function withCreationProvenance(
       } = command;
       return { ...rest, ...provenance };
     }
-    case "message.dispatch":
-    case "runtime-request.respond":
+    case "message.dispatch": {
+      const {
+        senderThreadId: _senderThreadId,
+        linkedSender: _linkedSender,
+        scheduledTaskId: _scheduledTaskId,
+        ...rest
+      } = command;
+      return { ...rest, ...provenance };
+    }
+    case "runtime-request.respond": {
+      const { answeredBy: _answeredBy, ...rest } = command;
+      return { ...rest, ...provenance };
+    }
+    case "thread.stop":
+    case "run.interrupt": {
+      const { stoppedBy: _stoppedBy, ...rest } = command;
+      return rest;
+    }
     case "thread.fork":
     case "thread.merge_back":
     case "delegated_task.request":

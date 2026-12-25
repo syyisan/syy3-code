@@ -76,7 +76,7 @@ import { providerInstanceEntriesFor } from "../../providerInstances";
 import { usePrimaryCloudLinkState } from "../../cloud/cloudLinkState";
 import { requestConfirmDialog } from "../../confirmDialog";
 import { webhookAddress } from "@t3tools/client-runtime/webhook-address";
-import { Link, useNavigate } from "@tanstack/react-router";
+import { Link, useNavigate, useRouter } from "@tanstack/react-router";
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { ScheduledRelativeLabel } from "./ScheduledRelativeLabel";
 import {
@@ -92,7 +92,7 @@ import {
 } from "../../state/entities";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import { linkedThreadRouteParams } from "../../linkedThreadSurface";
-import { useLinkedThreadOpen } from "../../state/linkedThreadView";
+import { readLinkedThreadOpen } from "../../state/linkedThreadView";
 import { useThreadTitle } from "../../state/threadTitles";
 import { textDirection } from "~/textDirection";
 import { threadReferenceRef } from "@t3tools/client-runtime/thread-origin";
@@ -1097,20 +1097,35 @@ function ScheduledTaskThreadLink({
   const gt = useGT();
   const ref = threadReferenceRef(reference, environmentId);
   const title = useThreadTitle(ref, environmentId) || reference.title?.trim() || gt("Open thread");
-  const open = useLinkedThreadOpen(environmentId, ref.environmentId);
-  const linkProps = {
-    className: "max-w-64 truncate underline underline-offset-2 hover:text-foreground",
-    dir: textDirection(title),
+  const navigate = useNavigate();
+  const router = useRouter();
+  const openElsewhere = async () => {
+    const location = router.latestLocation;
+    const open = await readLinkedThreadOpen(environmentId, ref.environmentId);
+    if (router.latestLocation !== location) return;
+    if (open === "linked") {
+      void navigate({
+        to: "/linked/$viaEnvironmentId/$linkedEnvironmentId/$linkedThreadId",
+        params: linkedThreadRouteParams({ viaEnvironmentId: environmentId, ...ref }),
+      });
+      return;
+    }
+    // Scheduling from there took no link back, so without one this client has to connect there.
+    void navigate({ to: "/$environmentId/$threadId", params: buildThreadRouteParams(ref) });
   };
-  return open === "direct" ? (
-    <Link to="/$environmentId/$threadId" params={buildThreadRouteParams(ref)} {...linkProps}>
-      {title}
-    </Link>
-  ) : (
+  return (
     <Link
-      to="/linked/$viaEnvironmentId/$linkedEnvironmentId/$linkedThreadId"
-      params={linkedThreadRouteParams({ viaEnvironmentId: environmentId, ...ref })}
-      {...linkProps}
+      to="/$environmentId/$threadId"
+      params={buildThreadRouteParams(ref)}
+      className="max-w-64 truncate underline underline-offset-2 hover:text-foreground"
+      dir={textDirection(title)}
+      onClick={(event) => {
+        if (ref.environmentId === environmentId || event.button !== 0) return;
+        // A new tab or window opens the address itself.
+        if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+        event.preventDefault();
+        void openElsewhere();
+      }}
     >
       {title}
     </Link>

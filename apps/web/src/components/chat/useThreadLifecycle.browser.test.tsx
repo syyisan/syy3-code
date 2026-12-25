@@ -11,11 +11,38 @@ const state = vi.hoisted(() => ({
   threadActions: {} as Record<string, unknown>,
   shell: null as unknown,
   markThreadRead: (() => undefined) as (target: unknown) => void,
+  linkedOpen: "unavailable" as "unavailable" | "direct",
+  detail: null as unknown,
+  shellStatus: "empty",
 }));
+
+vi.mock(import("../../state/threads"), async (importOriginal) => {
+  const actual = await importOriginal();
+  const { Atom } = await import("effect/reactivity");
+  return {
+    ...actual,
+    environmentThreadDetails: {
+      ...actual.environmentThreadDetails,
+      threadAtom: (() => Atom.make(() => state.detail)) as never,
+    },
+  };
+});
+
+vi.mock(import("../../state/shell"), async (importOriginal) => {
+  const actual = await importOriginal();
+  const { Atom } = await import("effect/reactivity");
+  return {
+    ...actual,
+    environmentShell: {
+      ...actual.environmentShell,
+      stateValueAtom: (() => Atom.make(() => ({ status: state.shellStatus }))) as never,
+    },
+  };
+});
 
 vi.mock(import("../../state/linkedThreadView"), async (importOriginal) => ({
   ...(await importOriginal()),
-  readLinkedThreadOpen: async () => "unavailable" as const,
+  readLinkedThreadOpen: async () => state.linkedOpen,
 }));
 
 vi.mock(import("../../state/session"), async (importOriginal) => ({
@@ -45,10 +72,12 @@ vi.mock(import("../../state/entities"), async (importOriginal) => ({
   ...(await importOriginal()),
   useChildThreadInputs: (() => state.childThreadInputs) as never,
   readThreadShell: (() => state.shell) as never,
+  waitForThreadShell: (async () => undefined) as never,
 }));
 
 import { render } from "../../../test/render";
 import { selectThreadRightPanelState, useRightPanelStore } from "../../rightPanelStore";
+import { ToastProvider } from "../ui/toast";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { useThreadLifecycle } from "./useThreadLifecycle";
 
@@ -60,6 +89,9 @@ function setup() {
   state.threadActions = {};
   state.shell = null;
   state.markThreadRead = () => undefined;
+  state.linkedOpen = "unavailable";
+  state.detail = null;
+  state.shellStatus = "empty";
 }
 
 function threadInput(threadId: string, branch: string) {
@@ -133,12 +165,25 @@ it.each([
 it.each([
   // Where this thread came from needed no link back, so its own page asks to connect.
   { related: "delegator", pathname: "/remote/delegator" },
+  { related: "answerer", pathname: "/remote/answerer" },
+  { related: "stopper", pathname: "/remote/stopper" },
   // Any other thread there was reached over a link that is gone, which the read-only view says.
   { related: "other", pathname: "/linked/environment%3Atest/remote/other" },
 ])("opens $related in an environment that is out of reach", async ({ related, pathname }) => {
   setup();
   const remote = EnvironmentId.make("remote");
   const thread = threadInput("child", "main");
+  const from = (id: string) => ({ environmentId: remote, threadId: ThreadId.make(id) });
+  state.detail = {
+    projection: {
+      thread: {},
+      messages: [],
+      visibleTurnItems: [
+        { item: { type: "user_input_request", answeredBy: from("answerer") } },
+        { item: { type: "run_interrupt_request", stoppedBy: from("stopper") } },
+      ],
+    },
+  };
   await using screen = await render(
     <RestoreBranchHarness
       thread={{
@@ -161,6 +206,39 @@ it.each([
   );
   await screen.getByRole("button", { name: "Open related" }).click();
   await vi.waitFor(() => expect(screen.router?.state.location.pathname).toBe(pathname));
+});
+
+it.each([
+  // Shells leave archived threads out; only a deleted one has no title either.
+  { thread: "archived", titles: { other: "Archived" }, pathname: "/environment%3Atest/other" },
+  { thread: "deleted", titles: {}, pathname: "/environment:test/child" },
+])("asks for the title of a thread the shell lacks: $thread", async ({ titles, pathname }) => {
+  setup();
+  state.linkedOpen = "direct";
+  state.shellStatus = "live";
+  const read = vi.fn(async (_input: unknown) => ({ _tag: "Success", value: titles }));
+  state.switchRef = read;
+  const thread = threadInput("child", "main");
+  await using screen = await render(
+    <ToastProvider>
+      <RestoreBranchHarness
+        thread={thread}
+        currentRouteThreadKeyRef={{ current: thread.routeThreadKey }}
+        refreshGitStatus={() => undefined}
+        focusComposer={() => undefined}
+        related={scopeThreadRef(environmentId, ThreadId.make("other"))}
+      />
+    </ToastProvider>,
+    { router: "/environment:test/child" },
+  );
+  await screen.getByRole("button", { name: "Open related" }).click();
+  await vi.waitFor(() =>
+    expect(read).toHaveBeenCalledWith({ environmentId, input: { threadIds: ["other"] } }),
+  );
+  const gone = page.getByText("This thread is no longer available");
+  if (pathname.endsWith("/child")) await expect.element(gone).toBeVisible();
+  await vi.waitFor(() => expect(screen.router?.state.location.pathname).toBe(pathname));
+  if (!pathname.endsWith("/child")) await expect.element(gone).not.toBeInTheDocument();
 });
 
 function RestoreBranchHarness(props: {

@@ -127,6 +127,29 @@ function readResult(value: unknown, budget: ResultReadBudget, depth = 0): Result
   return { data: value, failed };
 }
 
+/** A tool's result without any `link`, in every wrapper `compactDynamicToolOutput` reads through. */
+export function withoutToolOutputLink(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(withoutToolOutputLink);
+  if (Predicate.isObject(value)) {
+    return Object.fromEntries(
+      Object.entries(value).flatMap(([key, entry]) =>
+        key === "link" ? [] : [[key, withoutToolOutputLink(entry)]],
+      ),
+    );
+  }
+  if (typeof value !== "string") return value;
+  const marker = value.indexOf(TERMINAL_OUTPUT_MARKER);
+  const start = marker === -1 ? 0 : marker + TERMINAL_OUTPUT_MARKER.length;
+  try {
+    const parsed: unknown = JSON.parse(value.slice(start));
+    return typeof parsed === "object" && parsed !== null
+      ? value.slice(0, start) + JSON.stringify(withoutToolOutputLink(parsed))
+      : value;
+  } catch {
+    return value;
+  }
+}
+
 function boundedId(value: unknown): string | undefined {
   if (typeof value !== "string" || value.length > MAX_ID_LENGTH || value.trim() === "") {
     return undefined;

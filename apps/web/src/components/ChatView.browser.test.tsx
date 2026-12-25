@@ -2900,6 +2900,35 @@ it("a delegated thread names its source by the environment's current name in bot
     .toHaveTextContent("From Render scenarios");
 });
 
+it("names the thread a delegated one came from by its current title, which the shell leaves out", async () => {
+  const parentThreadId = ThreadId.make("settled-parent");
+  const delegated = {
+    ...threadWithHistory("thread-delegated-renamed", 1),
+    delegatedFrom: {
+      environmentId: ENVIRONMENT_ID,
+      threadId: parentThreadId,
+      title: "Title when delegated",
+    },
+  };
+  using _environment = installFakeEnvironment([delegated]);
+  using _titles = answerRpc(ORCHESTRATION_V2_WS_METHODS.getThreadTitles, () =>
+    Effect.succeed({ [parentThreadId]: "Renamed since" }),
+  );
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${delegated.id}`] }),
+  );
+  await router.load();
+  // AppRoot brings its own router.
+  await using _app = await render(<AppRoot router={router} />, { router: false });
+  await expect
+    .element(page.getByRole("button", { name: "Open parent thread: Renamed since" }).first())
+    .toBeVisible();
+});
+
 it("folds large logs containing thread links in both focused and redirected pastes", async () => {
   const thread = threadWithHistory("paste-thread-link", 1);
   using _environment = installFakeEnvironment([thread]);

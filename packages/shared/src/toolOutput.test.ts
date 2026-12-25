@@ -10,7 +10,31 @@ import {
   sentMessageFromToolItem,
   toolOutputImages,
   toolOutputIndicatesFailure,
+  withoutToolOutputLink,
 } from "./toolOutput.ts";
+
+it("removes the link from every wrapper a T3 result comes in, and nothing else", () => {
+  const body = { threadId: "thread-1", link: "[Private](https://t3.test/private)", note: "kept" };
+  const json = JSON.stringify(body);
+  for (const value of [
+    body,
+    json,
+    { structuredContent: body },
+    { content: [{ type: "text", text: json }] },
+    JSON.stringify({ content: [{ type: "text", text: json }] }),
+    { output: `10:00 exit 0\nCommand output:\n${json}` },
+  ]) {
+    const kept = withoutToolOutputLink(value);
+    expect(JSON.stringify(kept)).not.toContain("rivate");
+    expect(JSON.stringify(kept)).toContain("kept");
+    expect(compactDynamicToolOutput(kept, "mcp__t3-code__t3_thread_send")).toEqual({
+      threadId: "thread-1",
+    });
+  }
+  for (const value of [undefined, null, 3, "plain text", '"quoted"', { isError: true }]) {
+    expect(withoutToolOutputLink(value)).toEqual(value);
+  }
+});
 
 describe("compactDynamicToolOutput", () => {
   it("extracts IDs through the MCP result envelopes used by T3 summaries", () => {

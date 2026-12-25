@@ -1,4 +1,5 @@
 import {
+  EnvironmentId,
   EventId,
   GUEST_COMMAND_OUTPUT_ROUTE,
   GUEST_HISTORY_ROUTE,
@@ -10,6 +11,8 @@ import {
   OrchestrationV2ThreadHistoryPage,
   ProviderDriverKind,
   RunId,
+  RuntimeRequestId,
+  ThreadId,
   TurnItemId,
   type GuestShareView,
   type OrchestrationV2Run,
@@ -274,6 +277,72 @@ describe("GuestPage", () => {
     expect(socket).not.toHaveBeenCalled();
     // The composer names the thread's model, as the owner's does, with nothing to pick.
     await expect.element(screen.getByLabelText("Model: GPT-5.4")).toBeVisible();
+  });
+
+  it("offers no way to other threads by name", async () => {
+    using _page = visit(`/guest?share=${SHARE_ID}`);
+    using _session = vi
+      .spyOn(window, "fetch")
+      .mockImplementation(async () => new Response(null, { status: 204 }));
+    const other = {
+      environmentId: EnvironmentId.make("elsewhere"),
+      threadId: ThreadId.make("other"),
+    };
+    const shared: ReadonlyArray<OrchestrationV2TurnItem> = [
+      {
+        ...items[0]!,
+        createdBy: "agent",
+        creationSource: "mcp",
+        linkedSender: { ...other, title: "Release lead" },
+      } as OrchestrationV2TurnItem,
+      {
+        ...itemBase("question", 1),
+        type: "user_input_request",
+        requestId: RuntimeRequestId.make("question"),
+        questions: [{ id: "target", header: "Target", question: "Which target?", options: [] }],
+        questionAnswer: {
+          requestId: RuntimeRequestId.make("question"),
+          answers: { target: "staging" },
+          attachmentsByQuestionId: {},
+          questionTextById: { target: "Which target?" },
+        },
+        answeredBy: { ...other, title: "Answerer" },
+      },
+      {
+        ...itemBase("stop", 2),
+        type: "run_interrupt_request",
+        message: "Stopping",
+        stoppedBy: { ...other, title: "Stopper" },
+      },
+      {
+        ...itemBase("notice", 3),
+        type: "notification",
+        source: { kind: "system" },
+        outcome: "completed",
+        summary: "Night watch finished",
+        threads: [{ ...other, title: "Night watch" }],
+      },
+      { ...itemBase("stopped", 4), type: "run_interrupt_result", message: "Stopped by request" },
+    ];
+    using _stream = vi
+      .spyOn(window, "EventSource")
+      .mockImplementation(
+        fakeEventSource(opening([run("run-1", 1, "interrupted")], shared)) as never,
+      );
+    const container = document.createElement("div");
+    container.style.cssText = "height: 900px; width: 900px; display: flex; flex-direction: column;";
+    await using screen = await render(<GuestPage />, { container });
+    await expect.element(screen.getByText("Stopped by request")).toBeVisible();
+    await expect.element(screen.getByText("Release lead").first()).toBeVisible();
+    const fold = screen.getByRole("button", { name: /Worked for|Stopped after/ });
+    if (fold.query()) await userEvent.click(fold);
+    await expect.element(screen.getByText(/Which target\?/).first()).toBeVisible();
+    // The text keeps a name it cannot link.
+    await expect.element(screen.getByText("Night watch finished").first()).toBeVisible();
+    expect(screen.getByRole("button", { name: "Release lead", exact: true }).query()).toBeNull();
+    for (const title of ["Answerer", "Stopper"]) {
+      expect(screen.container.textContent).not.toContain(title);
+    }
   });
 
   it("sends attached files with the message, as form data", async () => {

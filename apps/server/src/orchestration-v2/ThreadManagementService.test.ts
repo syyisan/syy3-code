@@ -22,6 +22,7 @@ import {
   ProviderInstanceId,
   RunId,
   RuntimeRequestId,
+  ScheduledTaskId,
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts";
@@ -127,6 +128,59 @@ it("stamps authoritative provenance on commands that create threads or messages"
   expect(stamped).not.toHaveProperty("launchedFrom");
   expect(stamped).not.toHaveProperty("initialMessage");
   expect(stamped).not.toHaveProperty("workflowRun");
+});
+
+it("drops the thread a client says it acted for", () => {
+  const forged = {
+    environmentId: EnvironmentId.make("environment:elsewhere"),
+    threadId: ThreadId.make("thread:elsewhere"),
+    title: "Somewhere else",
+  };
+  const commandId = CommandId.make("command:thread-management:forged");
+  const threadId = ThreadId.make("thread:thread-management:forged");
+  const runId = RunId.make("run:thread-management:forged");
+  const commands: ReadonlyArray<OrchestrationV2Command> = [
+    {
+      type: "message.dispatch",
+      commandId,
+      threadId,
+      messageId: MessageId.make("message:thread-management:forged"),
+      text: "Hello",
+      attachments: [],
+      dispatchMode: { type: "restart_active", targetRunId: runId },
+      createdBy: "agent",
+      creationSource: "web",
+      senderThreadId: forged.threadId,
+      linkedSender: forged,
+      scheduledTaskId: ScheduledTaskId.make("task:forged"),
+    },
+    {
+      type: "runtime-request.respond",
+      commandId,
+      threadId,
+      requestId: RuntimeRequestId.make("request:forged"),
+      answers: {},
+      answeredBy: forged,
+    },
+    { type: "run.interrupt", commandId, threadId, runId, stoppedBy: forged },
+    { type: "thread.stop", commandId, threadId, stoppedBy: forged },
+  ];
+  for (const command of commands) {
+    const stamped = ThreadManagementService.withCreationProvenance(command, {
+      createdBy: "user",
+      creationSource: "web",
+    });
+    expect(stamped).toMatchObject({ type: command.type, commandId, threadId });
+    for (const field of [
+      "senderThreadId",
+      "linkedSender",
+      "scheduledTaskId",
+      "answeredBy",
+      "stoppedBy",
+    ]) {
+      expect(stamped, command.type).not.toHaveProperty(field);
+    }
+  }
 });
 
 const layerReceiptsTest = CommandReceiptStore.layer.pipe(
