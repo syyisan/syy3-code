@@ -56,6 +56,7 @@ import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderRuntimeRecovery from "./ProviderRuntimeRecoveryService.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
+import { runOutcome } from "./RestartBackgroundNote.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
@@ -2158,6 +2159,85 @@ it.effect(
     }).pipe(Effect.provide(layerRestartWait)),
 );
 
+it.effect(
+  "waitForThread answers for a finished run while a restart reruns an earlier run's command",
+  () =>
+    Effect.gen(function* () {
+      const recovery = yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService;
+      const { threads, sink, now, awaiting, later, message, runEvent, messageEvent } =
+        yield* seedAwaitedCommand();
+      yield* recovery.reconcile("startup");
+      const continuation: OrchestrationV2Run = {
+        ...awaiting,
+        id: RunId.make("continuation"),
+        ordinal: 4,
+        userMessageId: MessageId.make("message:continuation"),
+        restartContinuationOfRunId: later.id,
+      };
+      yield* sink.commitCommand({
+        commandId: CommandId.make("continued"),
+        threadId: awaiting.threadId,
+        commandType: "message.dispatch",
+        acceptedAt: now,
+        events: [
+          runEvent("continuation", "run.created", {
+            ...continuation,
+            status: "running",
+            completedAt: null,
+          }),
+        ],
+        effects: [],
+        cancelUnsettledEffects: {
+          effectTypes: ["provider-runtime.continue"],
+          reason: "The continuation ran.",
+        },
+      });
+      const waitFor = (runId: RunId) =>
+        threads.waitForThread({
+          threadId: awaiting.threadId,
+          projectId: ProjectId.make("project:promoted"),
+          runId,
+          untilDelegatedWorkSettled: true,
+          timeoutMs: 1000,
+        });
+
+      const waiter = yield* waitFor(later.id).pipe(Effect.forkChild);
+      yield* TestClock.adjust(1000);
+      const waited = yield* Fiber.join(waiter);
+      expect({ timedOut: waited.timedOut, resultRun: waited.resultRun?.id }).toEqual({
+        timedOut: false,
+        resultRun: later.id,
+      });
+      expect(runOutcome(waited.resultRun!)).toBe("completed");
+
+      // The rerun command finishes and wakes the agent, which reports for the earlier run.
+      const wake: OrchestrationV2Run = {
+        ...awaiting,
+        id: RunId.make("wake"),
+        ordinal: 5,
+        userMessageId: MessageId.make("message:wake"),
+      };
+      yield* sink.write({
+        events: [
+          runEvent("continuation-done", "run.updated", continuation),
+          runEvent("wake", "run.created", wake),
+          messageEvent("message:wake", {
+            ...message,
+            id: wake.userMessageId,
+            runId: wake.id,
+            notification: {
+              source: { kind: "command", commandCount: 1 },
+              outcome: "completed",
+              summary: "Build finished",
+            },
+          }),
+        ],
+      });
+      expect((yield* waitFor(later.id)).resultRun?.id).toBe(later.id);
+      expect((yield* waitFor(awaiting.id)).resultRun?.id).toBe(wake.id);
+    }).pipe(Effect.provide(layerRestartWait)),
+);
+
 it.effect("waitForThread reports a removed queued run as cancelled, not a later wake's reply", () =>
   Effect.gen(function* () {
     const { sink, now, active, message, wait, endHost, runEvent, messageEvent } =
@@ -3124,8 +3204,8 @@ it.effect.each([
         Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({
           isLive: () => Effect.succeed(true),
           otherWorkingThreads: () => Effect.succeed(others.map((id) => ThreadId.make(id))),
-          releaseUnlessBusy: () =>
-            Effect.sync(() => teardowns.push("release")).pipe(
+          releaseUnlessBusy: ({ retireProcess }) =>
+            Effect.sync(() => teardowns.push(retireProcess ? "release" : "keep process")).pipe(
               Effect.andThen(
                 "releaseHangs" in row ? Effect.never : Effect.succeed(!("siblingBusy" in row)),
               ),

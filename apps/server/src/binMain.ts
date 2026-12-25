@@ -22,7 +22,7 @@ export async function runCliCommand() {
   extendConnectionAttemptTimeout();
   if (command === "__remove-worktree-contents") {
     const { runWorktreeContentsRemoval } = await import("./vcs/worktreeContentsWorker.ts");
-    runWorktreeContentsRemoval(process.argv[3]!);
+    runWorktreeContentsRemoval(process.argv[3]!, process.argv[4]!, Number(process.argv[5]));
   } else if (command === "__document-text") {
     const { extractDocumentText } = await import("./provider/documentTextWorker.ts");
     try {

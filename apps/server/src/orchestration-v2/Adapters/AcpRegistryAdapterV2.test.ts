@@ -668,6 +668,26 @@ describe("AcpRegistryAdapterV2", () => {
       acpRegistryPromptFailure("mistral-vibe", new Error("private defect")).message,
       "Provider turn failed.",
     );
+    const quota = (resetsAt: string) =>
+      acpRegistryPromptFailure(
+        "other-agent",
+        new EffectAcpErrors.AcpRequestError({
+          code: -32003,
+          errorMessage: "Weekly limit reached",
+          data: { resetsAt },
+        }),
+      );
+    assert.deepEqual(quota("2026-10-09T09:00:00Z"), {
+      class: "usage_limit",
+      code: "-32003",
+      message: "Weekly limit reached",
+      retryable: null,
+      resetAt: "2026-10-09T09:00:00.000Z",
+    });
+    for (const unusable of ["2026-10-09T09:00:00", "2026-02-30T09:00:00Z"]) {
+      assert.equal(quota(unusable).class, "usage_limit");
+      assert.isUndefined(quota(unusable).resetAt);
+    }
     const rejected = acpRegistryPromptFailure(
       "any-agent",
       new EffectAcpErrors.AcpRequestError({
