@@ -9,6 +9,12 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   detectPastedSecret,
+  detectPastedSecrets,
+  linkPastedSecretReferences,
+  pastedSecretAssignment,
+  pastedSecretNameProblem,
+  pastedSecretReference,
+  pastedSecretReferenceFiles,
   secretRequestAnswerInput,
   secretRequestDisplay,
   secretRequestFailureMessage,
@@ -38,6 +44,7 @@ describe("secretRequestAnswerInput", () => {
     fields: [
       { name: "email", label: "Email", secret: false },
       { name: "password", label: "Password" },
+      { name: "host", label: "Host", optional: true },
     ],
   } as const;
   const ids = { threadId: "thread", turnItemId: "item" };
@@ -51,7 +58,7 @@ describe("secretRequestAnswerInput", () => {
     );
   });
 
-  it("answers a fields request only once every field has a value, keyed by name", () => {
+  it("answers a fields request once every required field has a value, keyed by name", () => {
     expect(
       secretRequestAnswerInput(login as never, {
         type: "save",
@@ -64,6 +71,12 @@ describe("secretRequestAnswerInput", () => {
     expect(
       secretRequestAnswerInput(login as never, { type: "save", values: { email: "a@acme.dev" } }),
     ).toBe(null);
+    expect(
+      secretRequestAnswerInput(login as never, {
+        type: "save",
+        values: { email: "a", password: "pw", host: "h:1" },
+      })?.answer,
+    ).toEqual({ type: "save", values: { email: "a", password: "pw", host: "h:1" } });
     // An unset field named like an Object.prototype member is empty, not that member.
     const named = { ...single, fields: [{ name: "constructor", label: "Key" }] } as const;
     expect(secretRequestAnswerInput(named as never, { type: "save", values: {} })).toBe(null);
@@ -315,6 +328,22 @@ describe("detectPastedSecret", () => {
     expect(detectPastedSecret(`GOOGLE_API_KEY=${aiza}`)?.name).toBe("GOOGLE_API_KEY");
   });
 
+  it("keeps duplicate keys in order and removes only detected lines from a mixed paste", () => {
+    const key = `ghp_${base62(36)}`;
+    const assignment = `export GITHUB_TOKEN = "${key}" # primary`;
+    const second = `ghp_9${base62(35)}`;
+    const publicLine = `VITE_KEY=${aiza}`;
+    expect(
+      detectPastedSecrets(`# config\r\n${assignment}\r\n${publicLine}\r\n${second}\r\nPORT=3000`),
+    ).toEqual({
+      secrets: [
+        { name: "GITHUB_TOKEN", value: key, text: assignment },
+        { name: "GITHUB_TOKEN", value: second, text: second },
+      ],
+      text: `# config\r\n${publicLine}\r\nPORT=3000`,
+    });
+  });
+
   it("leaves a NAME=value line alone when a build tool publishes that name", () => {
     for (const name of [
       "NEXT_PUBLIC_FIREBASE_API_KEY",
@@ -349,5 +378,47 @@ describe("detectPastedSecret", () => {
   it("skips a paste too long to be one key", () => {
     expect(detectPastedSecret(`ghp_${base62(36)}`.padEnd(5_000_000, "a"))).toBeNull();
     expect(detectPastedSecret(`NAME${" ".repeat(200)}=${" ".repeat(200)}x y`)).toBeNull();
+  });
+});
+
+describe("pastedSecretReference", () => {
+  const file = "/home/me/.syy3code/userdata/secrets/files/0439a05833b753350439a05833b75335";
+
+  it("is found again in a message, and shows as a chip only outside code", () => {
+    const reference = pastedSecretReference("GITHUB_TOKEN", file);
+    const text = `Use ${reference} now.\n\n\`\`\`\n${reference}\n\`\`\``;
+    expect(pastedSecretReferenceFiles(text)).toMatchObject([
+      { name: "GITHUB_TOKEN", file },
+      { name: "GITHUB_TOKEN", file },
+    ]);
+    const linked = linkPastedSecretReferences(text).text;
+    expect(linked).toMatch(/^Use \[GITHUB_TOKEN\]\(\S+\) now\./);
+    expect(linked).toContain(`\`\`\`\n${reference}\n\`\`\``);
+  });
+
+  it("ignores a reference to a file outside the secrets directory", () => {
+    const text = pastedSecretReference("GITHUB_TOKEN", "/home/me/.ssh/id_ed25519");
+    expect(pastedSecretReferenceFiles(text)).toEqual([]);
+    expect(linkPastedSecretReferences(text).text).toBe(text);
+  });
+
+  it("takes only unused names that a shell can assign", () => {
+    expect(pastedSecretNameProblem("API_KEY", [])).toBeNull();
+    expect(pastedSecretNameProblem("API_KEY", ["API_KEY"])).toBe("taken");
+    for (const name of ["2FA", "MY KEY", "A)`$(id)", "é"])
+      expect(pastedSecretNameProblem(name, []), name).toBe("invalid");
+  });
+});
+
+describe("pastedSecretAssignment", () => {
+  it.each([
+    ["OTHER_TOKEN=abc123", { name: "OTHER_TOKEN", value: "abc123", likely: true }],
+    [`export DB_PASS = "two words"`, { name: "DB_PASS", value: "two words", likely: true }],
+    ["correct=horse", { name: "correct", value: "horse", likely: false }],
+    ["QWxhZGRpbg==", null],
+    ["plain value", null],
+    ["-----BEGIN KEY-----\nA=b\n-----END KEY-----\n", null],
+  ])("reads %j", (text, expected) => {
+    expect(pastedSecretAssignment(text)).toEqual(expected);
   });
 });

@@ -185,7 +185,7 @@ export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
   isolation: Schema.optional(
     Schema.Literals(["shared", "worktree"]).annotate({
       description:
-        "'shared' (default): parent checkout. 'worktree': new prepared checkout from the parent commit, for a separate checkout or PR per child. Uncommitted edits stay out.",
+        "'shared' (default): parent checkout. 'worktree': new prepared checkout from the parent commit, for a separate checkout or PR per child. Uncommitted edits stay out. In a linked environment, that commit must already be pushed.",
     }),
   ),
   mode: Schema.optional(
@@ -962,6 +962,9 @@ const RequestSecretFields = Schema.Array(
     placeholder: Schema.optional(TrimmedNonEmptyString),
     secret: Schema.optional(Schema.Boolean).annotate({
       description: "false shows the typed value, e.g. an email.",
+    }),
+    optional: Schema.optional(Schema.Boolean).annotate({
+      description: "true: may be left empty, then missing from `files`.",
     }),
   }),
 )

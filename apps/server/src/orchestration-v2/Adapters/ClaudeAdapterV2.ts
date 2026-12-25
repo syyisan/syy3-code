@@ -2837,6 +2837,11 @@ const CLAUDE_BACKGROUND_WAIT_INSTRUCTIONS = `
 To wait for a background command or Monitor you started (tests, a build), call \`t3_background_wait\` with its task ID before you end your turn. If only the user can end it (a sign-in), add \`needsUserAction: true\`. Do not mark work you leave running, or PRs. T3 MCP tools are deferred: load one with ToolSearch before you call it.
 `;
 
+// Claude Code words every `Query.backgroundTasks` move as the user's, and only this app calls it.
+const CLAUDE_BACKGROUND_MOVE_INSTRUCTIONS = `
+
+"Manually backgrounded by user" means ${APP_NAME} moved it to deliver a message, not the user.`;
+
 // Claude 5.1+ returns text written before a tool call as a progress update, which the API
 // returns only as a summary.
 const CLAUDE_SEND_TO_USER_INSTRUCTIONS = `
@@ -3041,6 +3046,7 @@ export function makeClaudeQueryOptions(input: {
           harness: "Claude Code",
           runtimePolicy: { cwd: input.cwd, workspace: input.workspace },
         }) +
+          CLAUDE_BACKGROUND_MOVE_INSTRUCTIONS +
           (input.mcpServers?.[CLAUDE_T3_MCP_SERVER] === undefined
             ? ""
             : T3_CODE_ORCHESTRATION_INSTRUCTIONS +
@@ -7591,6 +7597,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           >;
         }>({ userTurns: new Map(), reports: new Map() });
         const backgroundedSubagentTaskIds = yield* Ref.make<ReadonlySet<string>>(new Set());
+        // By launch: Claude Code stops these subagents' tasks when they end, even after a later move
+        // to the background.
+        const foregroundLaunchedSubagentTaskIds = new Set<string>();
         // Nested subagent completions notify their owner and never wake the root.
         const nestedSubagentTaskIds = yield* Ref.make<ReadonlySet<string>>(new Set());
         const isNestedSubagentTask = (taskId: string) =>
@@ -16701,6 +16710,16 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                   ) {
                     return;
                   }
+                  // Tracked as frames arrive: handling can hold a start back, or replay an old one.
+                  if (message.type === "system" && message.subtype === "task_started") {
+                    if (message.is_backgrounded === false && !isClaudeNonSubagentTask(message)) {
+                      foregroundLaunchedSubagentTaskIds.add(message.task_id);
+                    } else {
+                      foregroundLaunchedSubagentTaskIds.delete(message.task_id);
+                    }
+                  } else if (message.type === "system" && message.subtype === "task_notification") {
+                    foregroundLaunchedSubagentTaskIds.delete(message.task_id);
+                  }
                   yield* handleSdkMessage({ query: querySession, message });
                   if (message.type === "result" && !isClaudeEmptyTaskNotificationSuccess(message)) {
                     context.endedTurn = true;
@@ -18832,7 +18851,16 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 nativeThreadId,
                 active?.nativeThreadId === nativeThreadId ? active : null,
               );
-              return { matched };
+              if (!awaited) return { matched };
+              // Marked above like any other, so a wait that needs the user shows once the main run ends.
+              // But these tasks stop when their subagent ends its turn, so they cannot wake it.
+              const wakes = matched.filter((taskId) => {
+                const owner = roster.get(taskId)?.parentTaskId;
+                return owner === undefined || !foregroundLaunchedSubagentTaskIds.has(owner);
+              });
+              return wakes.length > 0
+                ? { matched: wakes }
+                : { matched: wakes, unmatchedKind: "foreground_subagent" as const };
             },
             (effect) => sdkMessageLock.withPermits(1)(effect),
           ),

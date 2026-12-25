@@ -15,6 +15,8 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 
+import { resolveAttachmentPath } from "../attachmentStore.ts";
+import * as ServerConfig from "../config.ts";
 import {
   DEFAULT_HANDOFF_TOKEN_CAP,
   handoffTokenCapConfig,
@@ -426,21 +428,44 @@ function makeLegacyImportSummary(items: ReadonlyArray<OrchestrationV2TurnItem>):
 
 // The stored text only links to an answer the user replied to or a thread they attached, so each
 // is named the way the turn that sent the message named it.
-function withContextSources(item: OrchestrationV2TurnItem): OrchestrationV2TurnItem {
-  return item.type !== "user_message" || item.context === undefined
-    ? item
-    : {
-        ...item,
-        text: appendComposerContextEntries({
+/** Long pasted text is a file, so its message names nothing the next provider could open. */
+export function pastedTextSources(
+  item: Extract<OrchestrationV2TurnItem, { type: "user_message" }>,
+  attachmentsDir: string,
+): string {
+  return item.attachments
+    .flatMap((attachment) => {
+      if (
+        attachment.type !== "file" ||
+        !("source" in attachment) ||
+        attachment.source?._tag !== "pasted-text"
+      )
+        return [];
+      const path = resolveAttachmentPath({ attachmentsDir, attachment });
+      return path === null ? [] : [`\n[Pasted text: ${JSON.stringify({ path })}]`];
+    })
+    .join("");
+}
+
+function withContextSources(
+  item: OrchestrationV2TurnItem,
+  attachmentsDir: string,
+): OrchestrationV2TurnItem {
+  if (item.type !== "user_message") return item;
+  const text =
+    item.context === undefined
+      ? item.text
+      : appendComposerContextEntries({
           text: item.text,
           records: item.context.records,
           kinds: ["response", "thread"],
-        }),
-      };
+        });
+  return { ...item, text: text + pastedTextSources(item, attachmentsDir) };
 }
 
 const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffService.layer")(
   function* () {
+    const { attachmentsDir } = yield* ServerConfig.ServerConfig;
     const idAllocator = yield* IdAllocator.IdAllocatorV2;
     const historyBudget = handoffByteCap(
       yield* handoffTokenCapConfig.pipe(Effect.orElseSucceed(() => DEFAULT_HANDOFF_TOKEN_CAP)),
@@ -546,7 +571,9 @@ const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffServi
         });
         const selected = selectHistory({
           messages: input.deltaItems.flatMap((item) => {
-            const message = historicalMessage(limitCommandOutput(withContextSources(item)));
+            const message = historicalMessage(
+              limitCommandOutput(withContextSources(item, attachmentsDir)),
+            );
             return message === null ? [] : [message];
           }),
           coverage,
@@ -623,7 +650,9 @@ const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffServi
       const selected = selectHistory({
         messages: input.items.flatMap((item) => {
           if ("skipped" in item || "unread" in item) return [];
-          const message = historicalMessage(limitCommandOutput(withContextSources(item)));
+          const message = historicalMessage(
+            limitCommandOutput(withContextSources(item, attachmentsDir)),
+          );
           return message === null
             ? []
             : [
@@ -716,5 +745,8 @@ const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffServi
   },
 );
 
-export const layer: Layer.Layer<ContextHandoffServiceV2, never, IdAllocator.IdAllocatorV2> =
-  Layer.effect(ContextHandoffServiceV2, makeContextHandoffService());
+export const layer: Layer.Layer<
+  ContextHandoffServiceV2,
+  never,
+  IdAllocator.IdAllocatorV2 | ServerConfig.ServerConfig
+> = Layer.effect(ContextHandoffServiceV2, makeContextHandoffService());

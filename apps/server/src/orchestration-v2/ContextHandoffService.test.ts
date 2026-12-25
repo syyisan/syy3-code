@@ -1,3 +1,4 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
   ComposerContextId,
@@ -17,12 +18,17 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
+import * as ServerConfig from "../config.ts";
 import * as ContextHandoffService from "./ContextHandoffService.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
 import { ProjectionStoreThreadNotFoundError } from "./ProjectionStore.ts";
 
-const layerTest = ContextHandoffService.layer.pipe(Layer.provide(IdAllocator.layer));
+const layerTest = ContextHandoffService.layer.pipe(
+  Layer.provide(IdAllocator.layer),
+  Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-handoff-" })),
+  Layer.provide(NodeServices.layer),
+);
 
 function importedItem(
   input:
@@ -367,6 +373,62 @@ it.layer(layerTest)("ContextHandoffService token cap", (it) => {
       }),
   );
 });
+
+it.effect("names the file of a pasted text in provider handoffs and fork deltas", () =>
+  Effect.gen(function* () {
+    const service = yield* ContextHandoffService.ContextHandoffServiceV2;
+    const { attachmentsDir } = yield* ServerConfig.ServerConfig;
+    const prompt = importedItem({
+      role: "user",
+      id: "pasted",
+      text: "Use the pasted plan.",
+      ordinal: 1,
+    });
+    if (prompt.type !== "user_message") return assert.fail("Expected a user message");
+    const file = { type: "file" as const, mimeType: "text/plain", sizeBytes: 9_000 };
+    const items: ReadonlyArray<OrchestrationV2TurnItem> = [
+      {
+        ...prompt,
+        attachments: [
+          { ...file, id: "pasted-plan", name: "pasted.txt", source: { _tag: "pasted-text" } },
+          { ...file, id: "picked-file", name: "notes.txt" },
+        ],
+      },
+    ];
+    const source = {
+      targetRunId: RunId.make("run:pasted"),
+      transferId: null,
+      fromProviderThreadIds: [ProviderThreadId.make("provider-thread:source")],
+      toProviderThreadId: ProviderThreadId.make("provider-thread:target"),
+      fromProviderInstanceId: ProviderInstanceId.make("codex"),
+      toProviderInstanceId: ProviderInstanceId.make("claudeAgent"),
+      coveredRunOrdinals: { from: 1, to: 1 },
+      createdAt: DateTime.makeUnsafe("2026-01-02T00:00:00.000Z"),
+    };
+    const handoffs = [
+      yield* service.prepareProviderHandoff({
+        ...source,
+        threadId: prompt.threadId,
+        strategy: "full_thread_summary",
+        items,
+      }),
+      yield* service.prepareForkDelta({
+        ...source,
+        sourceThreadId: prompt.threadId,
+        targetThreadId: ThreadId.make("thread:target"),
+        deltaItems: items,
+      }),
+    ];
+    for (const handoff of handoffs) {
+      const text = handoff.history?.messages[0]?.text ?? "";
+      assert.match(
+        text,
+        /^Use the pasted plan\.\n\[Pasted text: \{"path":".*pasted-plan\.txt"\}\]$/,
+      );
+      assert.include(text, JSON.stringify(attachmentsDir).slice(1, -1));
+    }
+  }).pipe(Effect.provide(layerTest)),
+);
 
 it.effect("hands off only the tail of long command output in every handoff kind", () =>
   Effect.gen(function* () {

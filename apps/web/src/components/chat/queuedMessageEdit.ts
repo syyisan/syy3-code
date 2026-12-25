@@ -27,6 +27,8 @@ import {
   subscribePreparingComposerImages,
 } from "./preparingComposerImages";
 import { m } from "../../i18n/messages";
+
+import { movePendingKeys } from "./pendingKeys";
 import { discardComposerDraftContent } from "../../lib/discardComposerDraft";
 import {
   attachmentContextRecord,
@@ -160,6 +162,11 @@ export function recoverQueuedMessageEdit(
     editChanged,
     threadDraftEmpty: hasEdit && !threadHasDraft,
   });
+  // Keys can join an occupied draft without copying the original queued message back into it.
+  const movedKeys = movePendingKeys(
+    composerTargetKey(input.editTarget),
+    composerTargetKey(input.threadTarget),
+  );
   if (recovery === "kept") {
     if (draft && strippedPrompt !== undefined && strippedPrompt !== draft.prompt) {
       store.setPrompt(input.editTarget, strippedPrompt);
@@ -176,7 +183,7 @@ export function recoverQueuedMessageEdit(
   } else {
     discardQueuedEditDraft(input.editTarget);
   }
-  return recovery;
+  return movedKeys && recovery === "clean" ? "kept" : recovery;
 }
 
 /** Edits whose run left the queue and whose draft waits for the thread's composer to be free. */

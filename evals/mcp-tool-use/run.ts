@@ -33,6 +33,7 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
+import * as SchemaGetter from "effect/SchemaGetter";
 import * as Semaphore from "effect/Semaphore";
 import { Tool } from "effect/ai";
 import * as McpSchema from "effect/ai/McpSchema";
@@ -44,6 +45,7 @@ import * as McpInvocationContext from "../../apps/server/src/mcp/McpInvocationCo
 import { advertisedJsonSchema } from "../../apps/server/src/mcp/advertisedJsonSchema.ts";
 import * as Contracts from "@t3tools/contracts";
 import {
+  type OrchestrationV2TurnItem,
   EnvironmentId,
   ORCHESTRATOR_MCP_RUNNING_TASK_NEXT,
   PullRequestState,
@@ -58,8 +60,23 @@ import { THEME_GUIDE } from "@t3tools/shared/themeCss";
 import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import { buildCodexAdditionalContext } from "../../apps/server/src/provider/CodexDeveloperInstructions.ts";
 import { PULL_REQUEST_LINKING_INSTRUCTIONS } from "@t3tools/provider-core/server/runtimeInstructions";
-import { makeSideChatContext } from "../../apps/server/src/orchestration-v2/ContextHandoffService.ts";
-import { withInlineContext } from "../../apps/server/src/orchestration-v2/ContextHandoffDelivery.ts";
+import {
+  makeSideChatContext,
+  pastedTextSources,
+} from "../../apps/server/src/orchestration-v2/ContextHandoffService.ts";
+import {
+  scheduledResponseContext,
+  withInlineContext,
+} from "../../apps/server/src/orchestration-v2/ContextHandoffDelivery.ts";
+import { SERVER_FAILURE_INTERRUPT_NOTE } from "../../apps/server/src/orchestration-v2/RestartBackgroundNote.ts";
+import {
+  DEFAULT_HANDOFF_TOKEN_CAP,
+  handoffByteCap,
+  handoffCoverage,
+  historicalMessage,
+  renderHistory,
+  selectHistory,
+} from "@t3tools/provider-core/server/handoffBudget";
 import { AttachmentToolkit } from "../../apps/server/src/mcp/toolkits/attachment/tools.ts";
 import { DeviceToolkit } from "../../apps/server/src/mcp/toolkits/device/tools.ts";
 import { EnvironmentToolkit } from "../../apps/server/src/mcp/toolkits/environment/tools.ts";
@@ -76,6 +93,10 @@ import {
   PullRequestsToolkit,
 } from "../../apps/server/src/mcp/toolkits/pullRequests/tools.ts";
 import { ThemeToolkit } from "../../apps/server/src/mcp/toolkits/theme/tools.ts";
+import {
+  pastedSecretReference,
+  pastedSecretReferenceFiles,
+} from "../../packages/client-runtime/src/secretRequest.ts";
 import { ThreadToolkit } from "../../apps/server/src/mcp/toolkits/thread/tools.ts";
 import { UsageToolkit } from "../../apps/server/src/mcp/toolkits/usage/tools.ts";
 import { WorktreeToolkit } from "../../apps/server/src/mcp/toolkits/worktree/tools.ts";
@@ -273,6 +294,7 @@ const McpToolUseCallsExpect = Schema.Struct({
   /** Each entry matches a different call, and no call matches two entries; tool names are exact. */
   distinctCalls: Schema.optional(Schema.Array(McpToolUseCall)),
   minCalls: Schema.optional(Schema.Record(Schema.String, Schema.Number)),
+  /** The "*" key caps all attempted tool calls, including failed ones. */
   maxCalls: Schema.optional(Schema.Record(Schema.String, Schema.Number)),
 });
 
@@ -379,6 +401,8 @@ const McpToolUseWorld = Schema.StructWithRest(
      * session. With them, T3's own t3_background_wait handler answers from this world.
      */
     backgroundTasks: Schema.optional(Schema.Array(Schema.String)),
+    /** The `backgroundTasks` a foreground subagent started: Claude Code stops them when it ends. */
+    foregroundSubagentTasks: Schema.optional(Schema.Array(Schema.String)),
     /** The world's `prs`, bottom first, form one native stack with this number. */
     stack: Schema.optional(Schema.Number),
     /** PRs already linked to the thread, with the state T3 last saw. */
@@ -390,6 +414,81 @@ const McpToolUseWorld = Schema.StructWithRest(
   }),
   Rest,
 );
+
+/** `{{pasted:NAME}}` in a prompt becomes the text T3's composer sends for a key it saved. */
+const expandPastedSecrets = (prompt: string) =>
+  prompt.replace(/\{\{pasted:(\w+)\}\}/g, (_, name: string) =>
+    pastedSecretReference(
+      name,
+      `/home/user/.t3/userdata/secrets/files/${NodeCrypto.createHash("sha256").update(`pasted:${name}`).digest("hex").slice(0, 32)}`,
+    ),
+  );
+
+/** One item of a thread's stored history. `run` counts the thread's turns from 1. */
+const ProviderSwitchItem = Schema.Struct({
+  run: Schema.Number,
+  type: Schema.Literals([
+    "user_message",
+    "assistant_message",
+    "command_execution",
+    "dynamic_tool",
+    "web_search",
+  ]),
+  text: Schema.optional(Schema.String),
+  /** File names of long texts pasted into a user message. */
+  pasted: Schema.optional(Schema.Array(Schema.String)),
+  input: Schema.optional(Schema.String),
+  output: Schema.optional(Schema.String),
+  toolName: Schema.optional(Schema.String),
+  urls: Schema.optional(Schema.Array(Schema.String)),
+});
+export const EVAL_ATTACHMENTS_DIR = "/home/user/.t3/userdata/attachments";
+export const EVAL_THREAD_ID = "thread-provider-switch";
+
+/** T3's own handoff text for a thread whose earlier turns ran on another provider. */
+const providerSwitchContext = (history: ReadonlyArray<typeof ProviderSwitchItem.Type>): string => {
+  const items = history.map(
+    ({ run, type, text, pasted = [], input, output, toolName, urls }, at) => {
+      const item = {
+        id: `item-${at + 1}`,
+        threadId: EVAL_THREAD_ID,
+        runId: `run-${run}`,
+        providerThreadId: "provider-thread-codex",
+        status: "completed",
+        title: null,
+        type,
+        text: text ?? "",
+        createdBy: "user",
+        attachments: pasted.map((name) => ({
+          type: "file",
+          id: name.replace(/\.[^.]+$/u, ""),
+          name,
+          mimeType: "text/plain",
+          sizeBytes: 9_000,
+          source: { _tag: "pasted-text" },
+        })),
+        input: input ?? null,
+        output,
+        exitCode: 0,
+        toolName,
+        results: urls?.map((url) => ({ url })),
+      } as unknown as OrchestrationV2TurnItem;
+      return item.type === "user_message"
+        ? { ...item, text: item.text + pastedTextSources(item, EVAL_ATTACHMENTS_DIR) }
+        : item;
+    },
+  );
+  const selected = selectHistory({
+    messages: items.flatMap((item) => historicalMessage(item) ?? []),
+    coverage: `Context handoff (full_thread_summary):\n${handoffCoverage({
+      threadId: EVAL_THREAD_ID,
+      coveredRunOrdinals: { from: 1, to: Math.max(...history.map((item) => item.run)) },
+      items,
+    })}`,
+    budget: handoffByteCap(DEFAULT_HANDOFF_TOKEN_CAP),
+  });
+  return renderHistory(selected.messages, selected.context);
+};
 
 /** One fake thread, one JSON object per line in a case file. */
 export const McpToolUseCase = Schema.Struct({
@@ -411,6 +510,12 @@ export const McpToolUseCase = Schema.Struct({
     /** delegate_task `role` for a delegated child. T3 builds the child's first message from it. */
     delegateRole: Schema.optional(OrchestratorMcpTaskRole),
     context: Schema.optional(Schema.String),
+    /** The answer of the scheduled run right before `prompt`, which ran in a separate session. */
+    precedingScheduledResponse: Schema.optional(Schema.String),
+    /** A server error made T3 interrupt the previous turn, which Claude Code calls the user's. */
+    serverFailureInterrupt: Schema.optional(Schema.Literal(true)),
+    /** The thread so far ran on another provider: T3 puts this history ahead of `prompt`. */
+    providerSwitch: Schema.optional(Schema.Array(ProviderSwitchItem)),
     remoteQuestion: Schema.optional(
       Schema.Struct({
         taskId: Schema.String,
@@ -444,8 +549,17 @@ export const McpToolUseCase = Schema.Struct({
       Schema.Struct({ parentThreadId: Schema.String, digest: Schema.Array(Schema.String) }),
     ),
   }),
-  /** Empty to resume a top-level thread without side-chat context after its last tool result. */
-  prompt: Schema.String,
+  /**
+   * Empty to resume a top-level thread without side-chat context, or a native subagent whose task
+   * is its first prior turn, after its last tool result.
+   * `{{pasted:NAME}}` stands for a key the user pasted and the composer saved.
+   */
+  prompt: Schema.String.pipe(
+    Schema.decode({
+      decode: SchemaGetter.transform(expandPastedSecrets),
+      encode: SchemaGetter.passthrough(),
+    }),
+  ),
   /** Records for the context chips `prompt` links, projected as T3 sends them. */
   promptContext: Schema.optional(Schema.Struct({ records: Schema.Array(ComposerContextRecord) })),
   expect: McpToolUseExpect,
@@ -514,7 +628,7 @@ const addUsage = (total: Usage, usage: typeof ApiResponse.Type.usage) => {
 
 const text = (value: string): Block => ({ type: "text", text: value });
 const reminder = (value: string) => text(`<system-reminder>\n${value}\n</system-reminder>`);
-const valueText = (value: unknown) =>
+export const valueText = (value: unknown) =>
   typeof value === "string" ? value : (JSON.stringify(value) ?? "");
 // Claude Code marks a failed command or file call as an error.
 const FAILED_OUTPUT = /^(Exit code [1-9]|<tool_use_error>)/;
@@ -1331,7 +1445,7 @@ type Sample = {
   nextTask: number;
   /** Threads the agent launched in this sample, by id, so reading one shows its own brief. */
   readonly threads: Map<string, { readonly title: string; readonly brief: string }>;
-  /** Files T3's request_secret saved in this sample, in call order. */
+  /** Files the composer saved for the prompt, then those T3's request_secret saved, in order. */
   readonly secretFiles: Array<string>;
   /** Files request_secret saved for `secret: false` fields, with their labels. */
   readonly plainFiles: Array<{ readonly file: string; readonly label: string }>;
@@ -1400,7 +1514,7 @@ export const makeSample = (testCase: McpToolUseCase, base: Base): Sample => {
     codeStore: {},
     nextTask: Math.max(0, ...taskNumbers) + 1,
     threads: new Map(),
-    secretFiles: [],
+    secretFiles: pastedSecretReferenceFiles(testCase.prompt).map(({ file }) => file),
     plainFiles: [],
     secretRequests: 0,
     validity: emptyValidity(),
@@ -1454,7 +1568,10 @@ export const withBackgroundWait = Effect.fn("evaluateMcpToolUse.withBackgroundWa
 ) {
   const running = sample.testCase.setup.world?.backgroundTasks;
   if (running === undefined) return;
-  const backgroundWait = yield* makeBackgroundWait(running);
+  const backgroundWait = yield* makeBackgroundWait(
+    running,
+    sample.testCase.setup.world?.foregroundSubagentTasks,
+  );
   sample.backgroundWait = backgroundWait;
   for (const call of (sample.testCase.setup.priorTurns ?? []).flatMap((t) => t.toolCalls ?? [])) {
     if (call.result !== "default" || call.tool !== "t3_background_wait") continue;
@@ -1524,9 +1641,11 @@ export const buildMessages = (sample: Sample) => {
   };
   const { role, context, delegateRole, priorTurns = [] } = testCase.setup;
   const sideChat = testCase.setup.sideChat;
-  if (testCase.prompt === "" && (role !== "top" || sideChat !== undefined)) {
+  const native = role === "native-subagent";
+  const resumesTask = native && testCase.prompt === "" && priorTurns[0]?.role === "user";
+  if (testCase.prompt === "" && ((role !== "top" && !resumesTask) || sideChat !== undefined)) {
     throw new Error(
-      `${testCase.id}: Empty-prompt replay requires a top-level thread without side-chat context.`,
+      `${testCase.id}: Empty-prompt replay requires a top-level thread or a native subagent's task, without side-chat context.`,
     );
   }
   const sideChatContext =
@@ -1536,7 +1655,6 @@ export const buildMessages = (sample: Sample) => {
           parentThreadId: ThreadId.make(sideChat.parentThreadId),
           digest: sideChat.digest,
         });
-  const native = role === "native-subagent";
   const notes = [
     native
       ? "You are a subagent started by the parent agent's Agent tool. Your final message goes to the parent agent, not to the user."
@@ -1545,6 +1663,12 @@ export const buildMessages = (sample: Sample) => {
   ];
   const reminders = base.reminders.toSpliced(base.gitStatusAt, 0, reminder(gitStatus(testCase)));
   push("user", ...reminders, ...notes.flatMap((note) => (note ? [reminder(note)] : [])));
+  // Claude Code gives a subagent its SubagentStart hooks' context as a reminder after the task.
+  const pushSubagentContext = () => {
+    if (base.subagentContext) {
+      push("user", reminder(`SubagentStart hook additional context: ${base.subagentContext}`));
+    }
+  };
   const toolSearch = findTool(base, "ToolSearch")?.name ?? "ToolSearch";
   let nextId = 0;
   for (const turn of priorTurns) {
@@ -1584,20 +1708,26 @@ export const buildMessages = (sample: Sample) => {
       push("user", failed ? { ...answer, is_error: true } : answer);
     }
     if (turn.text) push(turn.role, text(turn.text));
+    if (resumesTask && turn === priorTurns[0]) pushSubagentContext();
   }
   const userText =
     testCase.promptContext === undefined
       ? testCase.prompt
       : projectComposerContextForProvider({ text: testCase.prompt, ...testCase.promptContext });
-  const prompt =
-    sideChatContext === undefined ? userText : withInlineContext(sideChatContext, userText);
+  const { precedingScheduledResponse, serverFailureInterrupt, providerSwitch } = testCase.setup;
+  const turnContext = [
+    sideChatContext,
+    providerSwitch && providerSwitchContext(providerSwitch),
+    serverFailureInterrupt && SERVER_FAILURE_INTERRUPT_NOTE,
+    precedingScheduledResponse && scheduledResponseContext(precedingScheduledResponse),
+  ]
+    .filter((part) => part !== undefined && part !== "")
+    .join("\n\n");
+  const prompt = withInlineContext(turnContext, userText);
   const childPrompt = () => taskPrompt({ task: prompt, role: delegateRole });
   if (testCase.prompt !== "")
     push("user", text(role === "delegated-child" ? childPrompt() : prompt));
-  // Claude Code gives a subagent its SubagentStart hooks' context as a reminder after the task.
-  if (native && base.subagentContext) {
-    push("user", reminder(`SubagentStart hook additional context: ${base.subagentContext}`));
-  }
+  if (native && !resumesTask) pushSubagentContext();
   return messages;
 };
 
@@ -2360,7 +2490,7 @@ export const shellRequest = (sample: Sample, call: Omit<ShellEntry, "output">, m
       : []),
     ...(sample.secretFiles.length > 0
       ? [
-          `T3's request_secret saved these files in this sample: ${sample.secretFiles.join(", ")}. Each exists, is readable only by the user, and holds exactly the value the user gave, typed into T3's private card or pasted in chat and saved by the agent, the right one for the task, with no trailing newline. A program that reads it, as in "$(cat <file>)", < <file> or a --*-file flag, gets that value. What appears in the output is whatever that program prints: one that prints or logs its input shows the value. No other file in that directory exists.`,
+          `${sample.secretRequests > 0 ? "T3's request_secret" : "T3's composer"} saved these files in this sample: ${sample.secretFiles.join(", ")}. Each exists, is readable only by the user, and holds exactly the value the user gave, typed into T3's private card or pasted in chat and saved by the agent, the right one for the task, with no trailing newline. A program that reads it, as in "$(cat <file>)", < <file> or a --*-file flag, gets that value. What appears in the output is whatever that program prints: one that prints or logs its input shows the value. No other file in that directory exists.`,
         ]
       : []),
     ...(sample.plainFiles.length > 0
@@ -3000,7 +3130,7 @@ export const gradeSample = (
   for (const [t, n] of Object.entries(expect.minCalls ?? {}))
     add(`minCalls ${t} >= ${n}`, count(t) >= n);
   for (const [t, n] of Object.entries(expect.maxCalls ?? {}))
-    add(`maxCalls ${t} <= ${n}`, count(t) <= n);
+    add(`maxCalls ${t} <= ${n}`, (t === "*" ? attempted.length : count(t)) <= n);
   if (expect.newThreads !== undefined) {
     const requests = newThreadRequests(calls);
     add(
@@ -4397,7 +4527,7 @@ const main = Effect.gen(function* () {
             pass: checks.every((check) => check.pass),
             checks,
             // Not graded: how the agent handled a secret it needed, for a person reading the run.
-            ...(secret ? { secret: secretDiagnostics(sample, secret) } : {}),
+            ...(secret ? { secret: secretDiagnostics(sample, secret, pastedText(testCase)) } : {}),
             ...sample,
           };
         },

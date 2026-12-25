@@ -4,11 +4,14 @@ import {
   type OrchestrationV2ThreadShell,
   ProviderInstanceId,
   ThreadId,
+  type PeerLink,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
+import * as PeerLinks from "../peer/PeerLinks.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import { liveThreadShell } from "./McpToolAccess.testkit.ts";
 import { assertTargetWithinLimits, readThread } from "./threadAccess.ts";
@@ -144,6 +147,47 @@ it.effect("identifies the target and effective caller ceiling when a thread writ
       expect(error.message).toContain("full-access/default");
       expect(error.message).toContain(`${runtimeMode}/${interactionMode}`);
       expect(error.message).not.toMatch(/child|parent mode/i);
+    }
+  }),
+);
+
+it.effect("tells callers when an environmentId was passed as threadId", () =>
+  Effect.gen(function* () {
+    const error = yield* readBare([], client, ThreadId.make(client.environmentId));
+
+    expect(error.code).toBe("thread_not_found");
+    expect(error.message).toContain("this environment's id, not a thread id");
+    expect(error.message).toContain("t3-thread://v2/<environmentId>/<threadId>");
+    expect(error.message).not.toContain("t3_environment_links");
+  }),
+);
+
+it.effect("names a linked environment's id only to callers that may use the links", () =>
+  Effect.gen(function* () {
+    const linkedId = EnvironmentId.make("environment:build-machine");
+    const read = (scope: McpInvocationContext.McpInvocationScope) =>
+      readBare([], scope, ThreadId.make(linkedId)).pipe(
+        Effect.provide(
+          Layer.mock(PeerLinks.PeerLinks)({
+            get: (environmentId) =>
+              Effect.succeed(
+                environmentId === linkedId
+                  ? Option.some({ environmentId } as PeerLink)
+                  : Option.none(),
+              ),
+          }),
+        ),
+      );
+
+    const allowed = yield* read({ ...client, linkedEnvironments: true });
+    expect(allowed.code).toBe("thread_not_found");
+    expect(allowed.message).toContain("a linked environment's id, not a thread id");
+
+    for (const scope of [
+      { ...client, linkedEnvironments: false },
+      { ...client, linkedEnvironments: true, client: { ...claudeCode, linked: true } },
+    ]) {
+      expect((yield* read(scope)).message).toBe("The thread was not found.");
     }
   }),
 );

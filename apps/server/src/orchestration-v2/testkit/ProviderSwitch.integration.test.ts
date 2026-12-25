@@ -4209,7 +4209,7 @@ describe("orchestration v2 provider switching", () => {
         );
         yield* ask(3);
         const sent = (turns: ReadonlyArray<CapturedTurn>) =>
-          turns.map((turn) => turn.text.includes(taskId));
+          turns.map((turn) => turn.text.includes(`(…${taskId.slice(-4)})`));
         assert.deepEqual(sent(yield* Ref.get(capturedTurns)), [false, false]);
         const retried = yield* wake(4);
         assert.equal(retried.runs.at(-1)?.status, "completed");
@@ -6587,7 +6587,9 @@ describe("orchestration v2 provider switching", () => {
             driver: CLAUDE_DRIVER,
             capabilities: ClaudeProviderCapabilitiesV2,
             modelSelection: CLAUDE_MODEL_SELECTION,
-            responseByRunOrdinal: {},
+            responseByRunOrdinal: {
+              [state === "idle" ? 3 : 4]: "Deleted A. Delete B too?",
+            },
             capturedTurns,
             nativeThreadGeneration: yield* Ref.make(0),
             ...(state === "busy"
@@ -6739,6 +6741,12 @@ describe("orchestration v2 provider switching", () => {
             assert.equal(turns[answer + 1]!.nativeThreadId, scheduled.nativeThreadId);
           }
           assert.equal(turns.at(-1)!.nativeThreadId, conversation.nativeThreadId);
+          // The conversation never saw the session's reply, so the user's next message quotes it.
+          assert.match(
+            turns.at(-1)!.text,
+            /separate scheduled run\.[\s\S]*Deleted A\. Delete B too\?[\s\S]*back to the plan$/,
+          );
+          assert.notInclude(turns[answer]!.text, "separate scheduled run");
         }).pipe(
           Effect.provide(
             ProviderReplayHarness.layerWithRegistry(
@@ -6902,6 +6910,101 @@ describe("orchestration v2 provider switching", () => {
                   access: { type: "fullAccess" },
                   networkAccess: false,
                 },
+              },
+            },
+            layerRegistry,
+          ),
+        ),
+      );
+    }),
+  );
+
+  it.live("quotes a scheduled run's question to the user's reply until a prompt is accepted", () =>
+    Effect.gen(function* () {
+      const cwd = yield* checkpointWorkspace("scheduled-question");
+      const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+      const refuseStarts = yield* Ref.make(0);
+      const layerRegistry = ProviderAdapterRegistry.layerFromAdapters([
+        makeTestAdapter({
+          instanceId: CLAUDE_MODEL_SELECTION.instanceId,
+          driver: CLAUDE_DRIVER,
+          capabilities: ClaudeProviderCapabilitiesV2,
+          modelSelection: CLAUDE_MODEL_SELECTION,
+          responseByRunOrdinal: {
+            1: "Should I publish the draft?",
+            2: "Should I retry the build?",
+            4: "Which action do you mean?",
+          },
+          capturedTurns,
+          nativeThreadGeneration: yield* Ref.make(0),
+          refuseStarts,
+          refusalCause: new ClaudeBackgroundWorkBlocksQueryReplacementError(),
+        }),
+      ]);
+      const threadId = ThreadId.make("thread:scheduled-question");
+      yield* Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const send = Effect.fn("send")(function* (name: string, text: string, scheduled = false) {
+          yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            createdBy: "user",
+            creationSource: "web",
+            commandId: CommandId.make(`command:scheduled-question:${name}`),
+            threadId,
+            messageId: MessageId.make(`message:scheduled-question:${name}`),
+            text,
+            attachments: [],
+            modelSelection: CLAUDE_MODEL_SELECTION,
+            dispatchMode: { type: "queue_after_active" },
+            ...(scheduled
+              ? { scheduledTaskId: ScheduledTaskId.make("task:build"), freshContext: true }
+              : {}),
+          });
+          yield* worker.drain();
+          yield* waitForIdle(threadId);
+        });
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make("command:scheduled-question:create"),
+          threadId,
+          projectId: ProjectId.make("project:scheduled-question"),
+          title: "Scheduled question",
+          modelSelection: CLAUDE_MODEL_SELECTION,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: cwd,
+        });
+        yield* send("first", "Check the draft");
+        yield* send("scheduled", "Check the build", true);
+        yield* Ref.set(refuseStarts, 1);
+        yield* send("refused", "yes");
+        yield* send("accepted", "yes");
+        yield* send("later", "Retry the build");
+
+        const { runs } = yield* orchestrator.getThreadProjection(threadId);
+        assert.deepEqual(
+          runs.map((run) => run.status),
+          ["completed", "completed", "failed", "completed", "completed"],
+        );
+        const turns = yield* Ref.get(capturedTurns);
+        assert.equal(turns.length, 4);
+        assert.notEqual(turns[1]?.nativeThreadId, turns[0]?.nativeThreadId);
+        assert.equal(turns[2]?.nativeThreadId, turns[0]?.nativeThreadId);
+        assert.match(turns[2]?.text ?? "", /Should I retry the build\?[\s\S]*yes$/);
+        assert.equal(turns[3]?.text, "Retry the build");
+      }).pipe(
+        Effect.provide(
+          ProviderReplayHarness.layerWithRegistry(
+            {
+              name: "scheduled-question",
+              runtimePolicyOverride: {
+                cwd,
+                approvalPolicy: "never",
+                sandboxPolicy: { type: "readOnly" },
               },
             },
             layerRegistry,

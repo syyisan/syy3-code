@@ -20,6 +20,7 @@ import {
   type DraftThreadState,
   useComposerDraftStore,
 } from "../composerDraftStore";
+import { hasPendingKeys } from "../components/chat/pendingKeys";
 import { newDraftId, newThreadId } from "../lib/utils";
 import { orderItemsByPreferredIds } from "../components/Sidebar.logic";
 import {
@@ -140,8 +141,9 @@ export function createNewThreadHandler(router: AnyRouter) {
       setModelSelection,
       setPrompt,
     } = useComposerDraftStore.getState();
-    // An image still being prepared is not in the draft yet.
+    // An image still being prepared and a pasted key not secured yet are not in the draft.
     const draftHoldsContent = (draftId: DraftId) =>
+      hasPendingKeys(draftId) ||
       composerDraftHasUserContent(getComposerDraft(draftId)) ||
       countPreparingComposerImages(draftId) > 0;
     // Never over text the user wrote: a draft can gain some while this awaits.

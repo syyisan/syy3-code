@@ -6,7 +6,7 @@ import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import type * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import { expect, it, vi } from "vite-plus/test";
-import { page } from "vite-plus/test/browser";
+import { page, userEvent } from "vite-plus/test/browser";
 
 import { AppRoot } from "~/AppRoot";
 // The route loads ChatView lazily; importing it here keeps its first transform out of the timeout.
@@ -83,6 +83,83 @@ class HeldRequest extends EventTarget {
     this.dispatchEvent(new Event("abort"));
   }
 }
+
+it("a failed upload whose chip was deleted stays cancelled on reconnect, until undo brings it back", async () => {
+  const thread = threadWithHistory("thread-upload-deleted-chip", 1);
+  using _environment = installFakeEnvironment([thread], { maxUploadBytes: 2 * GIB });
+  using _uploadUrl = answerRpc(WS_METHODS.attachmentsCreateUploadUrl, () =>
+    Effect.succeed({
+      attachmentId: "pending-deleted",
+      relativeUrl: "/api/attachments/upload/pending-deleted",
+      expiresAt: 4_102_444_800_000,
+    }),
+  );
+  HeldRequest.requests = [];
+  socket.gate = null;
+  socket.httpBaseUrl = window.location.origin;
+  using _request = stubGlobal("XMLHttpRequest", HeldRequest);
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
+  );
+  await router.load();
+  await using _screen = await render(<AppRoot router={router} />, { router: false });
+  await expect.element(page.getByText(`Answer 0 for ${thread.id}.`)).toBeVisible();
+
+  const target = scopeThreadRef(ENVIRONMENT_ID, thread.id);
+  const draftFiles = () =>
+    useComposerDraftStore
+      .getState()
+      .getComposerDraft(target)
+      ?.files.map((file) => file.id) ?? [];
+  using _draft = {
+    [Symbol.dispose]: () => {
+      releaseAttachmentUpload("deleted");
+      useComposerDraftStore.getState().clearComposerContent(target);
+    },
+  };
+  useComposerDraftStore.getState().addFiles(
+    target,
+    [
+      {
+        type: "file",
+        id: "deleted",
+        name: "notes.bin",
+        mimeType: "application/octet-stream",
+        sizeBytes: 4,
+        file: new File(["disk"], "notes.bin"),
+      },
+    ],
+    { appendReference: true },
+  );
+  await vi.waitFor(() => expect(HeldRequest.requests).toHaveLength(1));
+
+  let open!: () => void;
+  socket.gate = new Promise((resolve) => (open = resolve));
+  socket.drop();
+  HeldRequest.requests[0]!.dispatchEvent(new Event("error"));
+  await vi.waitFor(() => expect(readPreparedConnection(ENVIRONMENT_ID)).toBeNull());
+  await vi.waitFor(() => expect(readAttachmentUpload("deleted")?.status).toBe("failed"));
+
+  page.getByTestId("composer-editor").element().focus();
+  await userEvent.keyboard("{ControlOrMeta>}a{/ControlOrMeta}{Backspace}");
+  await vi.waitFor(() => expect(draftFiles()).toEqual([]));
+  expect(readAttachmentUpload("deleted")).toBeUndefined();
+
+  open();
+  await vi.waitFor(() => expect(readPreparedConnection(ENVIRONMENT_ID)).not.toBeNull(), {
+    timeout: 10_000,
+  });
+  expect(readAttachmentUpload("deleted")).toBeUndefined();
+  expect(HeldRequest.requests).toHaveLength(1);
+
+  await userEvent.keyboard("{ControlOrMeta>}z{/ControlOrMeta}");
+  await vi.waitFor(() => expect(draftFiles()).toEqual(["deleted"]));
+  await vi.waitFor(() => expect(HeldRequest.requests).toHaveLength(2));
+});
 
 it("a large upload outlives a dropped socket, and ends once the route turns out to be a tunnel", async () => {
   const thread = threadWithHistory("thread-upload-reconnect", 1);

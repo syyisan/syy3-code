@@ -704,6 +704,7 @@ export function installFakeEnvironment(
     readonly maxUploadBytes?: number;
     /** Serves each folder's skills and commands only in replies to a provider refresh. */
     readonly providerWorkspaceSnapshotsOnDemand?: boolean;
+    readonly pastedSecretFiles?: boolean;
   },
 ): Disposable {
   threads = fixtures;
@@ -717,6 +718,7 @@ export function installFakeEnvironment(
       options?.providerWorkspaceSnapshotsOnDemand,
     ),
     keybindings: options?.keybindings ?? DEFAULT_RESOLVED_KEYBINDINGS,
+    pastedSecretFiles: options?.pastedSecretFiles === true,
   };
   dispatched = [];
   acceptCommands = options?.acceptCommands === true;
