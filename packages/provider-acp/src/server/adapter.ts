@@ -4062,6 +4062,8 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             }),
           );
           yield* terminalizeCarryoverSubagents(previousCarryover, "failed");
+          const sessionId = yield* Ref.get(activeSessionId);
+          if (sessionId !== null) yield* refreshSettledBackgroundRoster(sessionId);
         });
         const handleRuntimeTerminationAtGeneration = (runtimeGeneration: number) =>
           runRuntimeCallbackAtGeneration(
