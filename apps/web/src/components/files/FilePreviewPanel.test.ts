@@ -356,10 +356,10 @@ describe("document preview contents", () => {
   });
 
   it("puts RTF line breaks in the cell or paragraph they end up in, also around text boxes", () => {
-    // \pard and \intbl can follow the lines they format, even past hidden text.
+    // \pard and \intbl can follow the lines they format, even past a hidden footnote.
     const lateTableProperties = openRtf(
       bytes(
-        String.raw`{\rtf1\trowd\cellx2000\pard A\'0aB\line C{\v hidden}\intbl\par D\u10?E\cell\row F\'0a{\b G}\line H\pard\par}`,
+        String.raw`{\rtf1\trowd\cellx2000\pard A\'0aB\line C{\v\footnote hidden}\intbl\par D\u10?E\cell\row F\'0a{\b G}\line H\pard\par}`,
       ),
     );
     if (lateTableProperties.type !== "document") throw new Error("Expected document");
@@ -680,6 +680,10 @@ Third}`;
     ["section breaks", String.raw`word\sect `],
     ["column breaks", String.raw`word\column `],
     ["nested rows", String.raw`\nestrow a\cell\row `],
+    [
+      "footnotes",
+      String.raw`word\line{\super\chftn}{\footnote\chftn note\page more\line}\sect\pard\pagebb0 `,
+    ],
     ["equations", String.raw`word{\field{\*\fldinst { EQ \\f(1,2)}}{\fldrslt }}\par `],
   ])("does not read the RTF page again for its %s", (_name, unit) => {
     const count = 50;
@@ -707,6 +711,138 @@ Third}`;
     if (result.type !== "document") throw new Error("Expected document");
     expect(result.pages[0]!.html.length).toBeGreaterThan(count * 5);
     expect(Math.max(0, ...read)).toBeLessThan(count * 2);
+  });
+
+  describe("rich text paragraphs, notes and raised text", () => {
+    const html = (source: string) => {
+      const result = openRtf(bytes(source));
+      if (result.type !== "document") throw new Error("Expected document");
+      return result.pages.map((page) =>
+        page.html.replaceAll("<p data-rtf-whitespace>", "<p>").replace(/^<p>(.*?)<\/p>/s, "$1"),
+      );
+    };
+
+    it.each([
+      [
+        "strikethrough, superscript and subscript",
+        String.raw`{\strike old} \strike on\strike0  off \striked1 dbl\striked0  plain x\super 2\nosupersub+H\sub 2\super+\nosupersub O {\sub scoped} \strike\super both\plain  reset`,
+        "<s>old</s> <s>on</s> off <s>dbl</s> plain x<sup>2</sup>+H<sub>2</sub><sup>+</sup>O <sub>scoped</sub> <sup><s>both</s></sup> reset",
+      ],
+      [
+        "text LibreOffice raises and lowers",
+        String.raw`{\pard x}{{\*\updnprop8000}\up8 2}{ and H}{{\*\updnprop8000}\dn2 2}{O, then {\up0 level} again.}\par`,
+        "x<sup>2</sup> and H<sub>2</sub>O, then level again.<br>",
+      ],
+      ["a zero-width no-break", String.raw`kit 42-\zwnbo A`, "kit 42-\u2060A"],
+    ])("shows %s", (_name, source, expected) => {
+      expect(html(String.raw`{\rtf1\ansi ` + source + "}")).toEqual([expected]);
+    });
+
+    it.each([
+      [
+        // LibreOffice marks the footnote destination with \\*; Word does not.
+        "LibreOffice",
+        String.raw`{\pard Body}{{\super \chftn{\*${"\r\n".repeat(40)}\footnote \chftn\pard\plain \s24\fi-340{` +
+          "\n" +
+          String.raw`\tab Note.}}}}{ goes on.}\par`,
+        ["Body<sup>1</sup> goes on.<br><hr><p><sup>1</sup>\tNote.</p>"],
+      ],
+      [
+        "Word",
+        String.raw`Body{\cs16\super \chftn }{\footnote \pard\plain {\cs16\super \chftn } One.} and{\chftn}{\footnote\pard {\chftn} Two.}\par`,
+        [
+          "Body<sup>1</sup> and<sup>2</sup><br><hr><p><sup>1</sup> One.</p><p><sup>2</sup> Two.</p>",
+        ],
+      ],
+      [
+        "a page break in the note",
+        String.raw`Body{\footnote First\par\page Second\par\pard\pagebb Third}`,
+        ["Body<hr><p>First<br>Second<br>Third</p>"],
+      ],
+      [
+        "a note in a table",
+        String.raw`\trowd\cellx2000\intbl Body{\footnote First\par Second}\line On\cell\row`,
+        ["Body On\t<br><hr><p>First<br>Second</p>"],
+      ],
+      [
+        "lines around a note, before their paragraph is known to be in a table",
+        String.raw`\pard A\line B{\footnote N\line M}\intbl C\cell\row`,
+        ["A BC\t<br><hr><p>N<br>M</p>"],
+      ],
+      [
+        "a last page with only a note",
+        String.raw`Body\page{\footnote First}`,
+        ["Body", "<hr><p>First</p>"],
+      ],
+      [
+        "a hidden note and a note in a note",
+        String.raw`A{\v\footnote hidden}{\footnote B{\footnote C}D}E`,
+        ["AE<hr><p>BD</p>"],
+      ],
+      [
+        "a break before and after the note",
+        String.raw`A\par{\footnote N\par}\sect B`,
+        ["A<br>B<hr><p>N<br></p>"],
+      ],
+    ])("keeps footnotes after the page text: %s", (_name, source, expected) => {
+      const pages = html(String.raw`{\rtf1\ansi ` + source + "}");
+      expect(pages.map((page) => page.replace("</p><hr>", "<hr>"))).toEqual(expected);
+    });
+
+    it("counts footnotes and the text around them against the preview size limit", () => {
+      const text = "a".repeat(1000);
+      const part = `${text}{\\footnote ${text}}`;
+      expect(() => openRtf(bytes(`{\\rtf1 ${part.repeat(4000)}}`))).not.toThrow();
+      // Quotes take six characters of markup, so this stays under the file size limit.
+      const quotes = '"'.repeat(700_000);
+      expect(() => openRtf(bytes(`{\\rtf1 ${quotes}{\\footnote ${quotes}}}`))).toThrow(
+        expect.objectContaining({ code: "rtf-too-much-content" }),
+      );
+    });
+
+    it.each([
+      [
+        String.raw`\pard\plain\pagebb First\par\pard\plain Same\par\pard\plain\pagebb Second\par`,
+        ["First<br>Same<br>", "Second<br>"],
+      ],
+      // The property lasts until \\pard, so later paragraphs also start new pages.
+      [
+        String.raw`\pard\pagebb One\par Two\par{\b Three}\par\pard Close`,
+        ["One<br>", "Two<br>", "<strong>Three</strong><br>Close"],
+      ],
+      [String.raw`\pard\pagebb A\par\line B\par\par\pard C`, ["A<br>", "<br>B<br>", "<br>C"]],
+      [String.raw`\pard\pagebb A\par\chftn B`, ["A<br>", "<sup>1</sup>B"]],
+      [String.raw`\pard\pagebb A\par\pagebb0 B`, ["A<br>B"]],
+      // A group scopes the property.
+      [String.raw`\pard A\par{\pagebb B\par}C`, ["A<br>", "B<br>C"]],
+      [String.raw`\pard\pagebb A\par{\pard B\par}C`, ["A<br>B<br>", "C"]],
+      [String.raw`\pard\pagebb A\par{\pard}B`, ["A<br>", "B"]],
+      [String.raw`\pard A\par{\pagebb}B\par C`, ["A<br>B<br>C"]],
+      [String.raw`\pard X\par\pard\pagebb A{\pagebb}B`, ["X<br>", "AB"]],
+      // A row, section or column break has no \\par, so its next paragraph still breaks.
+      [String.raw`\pard A\sect\sectd\pard\pagebb B`, ["A<br>", "B"]],
+      [String.raw`\pard A\column\pard\pagebb B`, ["A<br>", "B"]],
+      [String.raw`\pard\intbl A\cell\row\pard\pagebb B`, ["A\t<br>", "B"]],
+      // The paragraphs of a cell stay in their row.
+      [String.raw`\pard X\par\pard\intbl\pagebb A\par B\cell\row`, ["X<br>", "A B\t<br>"]],
+      // A text box is part of the paragraph that holds it.
+      [
+        String.raw`\pard X\par\pagebb{\shptxt\pard\pagebb In\par box\par}Tail`,
+        ["X<br>", "In<br>box<br>Tail"],
+      ],
+      [
+        String.raw`\pard X\par\pagebb{\field{\*\fldinst EQ \\o\\ad(\\s\\up 9(b),a)}{\fldrslt }}`,
+        ["X<br>", "<ruby>a<rt>b</rt></ruby>"],
+      ],
+    ])("starts RTF pages at paragraphs with a page break before: %s", (source, expected) => {
+      expect(html(String.raw`{\rtf1` + source + "}")).toEqual(expected);
+    });
+
+    it("opens an RTF file with more page-break paragraphs than the page limit", () => {
+      const pages = html(String.raw`{\rtf1\pagebb ` + String.raw`A\par `.repeat(600) + "}");
+      expect(pages).toHaveLength(500);
+      expect(pages.at(-1)).toBe("A<br>".repeat(101));
+    });
   });
 
   it("separates text at Word's position tabs in rich text", () => {
@@ -1947,6 +2083,44 @@ Third}`;
     expect(result.pages[0]?.html).toBe(
       '<ol><li><p>First</p></li></ol><ol start="2"><li><p>Second</p></li><li><p>Third</p></li></ol><p>Note</p><ol start="4"><li><p>Fresh</p></li></ol><ol><li><p>Fresh too</p></li></ol><ol start="7"><li><p>Seven</p></li></ol><ol><li><p>Shape</p></li></ol><table><tr><td><ol><li><p>A</p></li></ol></td><td><ol><li><p>B</p></li></ol></td></tr></table>',
     );
+  });
+
+  it("keeps text formatting from the drawing style of an ODP shape", async () => {
+    // Impress's Filled and Outlined drawing styles inherit bold text from its Shapes style.
+    const ns =
+      'xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0"';
+    const archive = new JSZip()
+      .file(
+        "styles.xml",
+        `<office:document-styles ${ns}><office:styles><style:style style:name="Graphic" style:family="graphic"/><style:style style:name="Shapes" style:family="graphic" style:parent-style-name="Graphic"><style:text-properties fo:font-size="18pt" fo:font-weight="bold"/></style:style><style:style style:name="Filled" style:family="graphic" style:parent-style-name="Shapes"><style:graphic-properties draw:fill="gradient"/></style:style><style:style style:name="Filled_20_Blue" style:display-name="Filled Blue" style:family="graphic" style:parent-style-name="Filled"><style:text-properties fo:color="#ffffff"/></style:style></office:styles></office:document-styles>`,
+      )
+      .file(
+        "content.xml",
+        `<office:document-content ${ns}><office:automatic-styles><style:style style:name="gr1" style:family="graphic" style:parent-style-name="Filled_20_Blue"><style:graphic-properties fo:min-height="0cm" fo:min-width="0cm"/><style:paragraph-properties style:writing-mode="lr-tb"/></style:style><style:style style:name="gr2" style:family="graphic"><style:text-properties style:text-underline-style="solid" style:text-line-through-style="solid" style:text-position="sub 58%"/></style:style><style:style style:name="P1" style:family="paragraph"><style:text-properties style:text-underline-style="none" style:text-line-through-style="none" style:text-position="0%"/></style:style></office:automatic-styles><office:body><office:presentation><draw:page draw:name="page1"><draw:custom-shape draw:style-name="gr1" draw:layer="layout"><text:p>Filled blue label</text:p><draw:enhanced-geometry draw:type="rectangle"/></draw:custom-shape><draw:custom-shape draw:style-name="gr2"><text:p>Old price</text:p><text:p text:style-name="P1">New price</text:p></draw:custom-shape></draw:page></office:presentation></office:body></office:document-content>`,
+      );
+    const result = await openDocument(archive, "odp");
+    if (result.type !== "document") throw new Error("Expected document");
+    expect(result.pages[0]!.html).toBe(
+      "<p><strong>Filled blue label</strong></p><p><sub><u><s>Old price</s></u></sub></p><p>New price</p>",
+    );
+  });
+
+  it("keeps bold from the presentation style of an ODP title", async () => {
+    // Impress's Sunset template makes titles bold in its title style, after the style's bullet list.
+    const ns =
+      'xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0" xmlns:presentation="urn:oasis:names:tc:opendocument:xmlns:presentation:1.0"';
+    const archive = new JSZip()
+      .file(
+        "styles.xml",
+        `<office:document-styles ${ns}><office:styles><style:style style:name="Sunset-title" style:family="presentation"><style:graphic-properties draw:fill="none"><text:list-style style:name="Sunset-title"><text:list-level-style-bullet text:level="1" text:bullet-char="●"><style:text-properties fo:font-size="45%"/></text:list-level-style-bullet></text:list-style></style:graphic-properties><style:text-properties fo:font-size="33pt" fo:font-style="normal" fo:font-weight="bold"/></style:style></office:styles></office:document-styles>`,
+      )
+      .file(
+        "content.xml",
+        `<office:document-content ${ns}><office:automatic-styles><style:style style:name="pr1" style:family="presentation" style:parent-style-name="Sunset-title"><style:graphic-properties fo:min-height="2.5cm"/></style:style></office:automatic-styles><office:body><office:presentation><draw:page draw:name="page1"><draw:frame presentation:style-name="pr1" draw:layer="layout" presentation:class="title"><draw:text-box><text:p>Quarterly results</text:p></draw:text-box></draw:frame></draw:page></office:presentation></office:body></office:document-content>`,
+      );
+    const result = await openDocument(archive, "odp");
+    if (result.type !== "document") throw new Error("Expected document");
+    expect(result.pages[0]!.html).toBe("<p><strong>Quarterly results</strong></p>");
   });
 
   it("restarts ODP list numbers when the number format changes in a text box", async () => {

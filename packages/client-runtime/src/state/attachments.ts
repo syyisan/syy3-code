@@ -229,6 +229,7 @@ export function formatAttachmentSize(
   resolve: MFunctionType = mFallback,
   locale: string | undefined,
 ): string {
+  if (sizeBytes === 0) return resolve(msg("0 bytes"));
   const kilobytes = Math.max(1, Math.ceil(sizeBytes / 1024));
   // Pick the unit after rounding, so 1023.5 KB reads "1.0 MB", not "1024 KB".
   if (kilobytes < 1024) {
