@@ -217,6 +217,7 @@ export function HostedPairingRouteSurface() {
     const result = await connectPairingEnvironment({
       host: request.host,
       pairingCode: request.token,
+      serverIdentityKey: request.serverIdentityKey,
     });
     if (result._tag === "Success") {
       setStatus("paired");

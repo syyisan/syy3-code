@@ -108,6 +108,8 @@ export function AddEnvironmentDialog({
   const [savedBackendMode, setSavedBackendMode] = useState<"remote" | "ssh">("remote");
   const [savedBackendHost, setSavedBackendHost] = useState(prefill?.host ?? "");
   const [savedBackendPairingCode, setSavedBackendPairingCode] = useState("");
+  // The key of the last pasted link. It counts only for that link's own pairing code.
+  const [pastedLink, setPastedLink] = useState<ReturnType<typeof parsePairingUrlFields>>(null);
   const [savedBackendSshHost, setSavedBackendSshHost] = useState("");
   const [savedBackendSshUsername, setSavedBackendSshUsername] = useState("");
   const [savedBackendSshPort, setSavedBackendSshPort] = useState("");
@@ -144,6 +146,7 @@ export function AddEnvironmentDialog({
       setSavedBackendMode("remote");
       setSavedBackendHost(prefill?.host ?? "");
       setSavedBackendPairingCode("");
+      setPastedLink(null);
       setSavedBackendSshHost("");
       setSavedBackendSshUsername("");
       setSavedBackendSshPort("");
@@ -227,6 +230,9 @@ export function AddEnvironmentDialog({
 
     const expected = routeTarget ?? prefill;
     const result = await connectPairing({
+      ...(pastedLink?.pairingCode === remotePairingInput.pairingCode
+        ? { serverIdentityKey: pastedLink.serverIdentityKey }
+        : {}),
       ...remotePairingInput,
       ...(expected ? { expectedEnvironmentId: expected.environmentId } : {}),
     });
@@ -348,6 +354,7 @@ export function AddEnvironmentDialog({
     if (parsedPairingUrl) {
       setSavedBackendHost(parsedPairingUrl.host);
       setSavedBackendPairingCode(parsedPairingUrl.pairingCode);
+      setPastedLink(parsedPairingUrl);
       return;
     }
     setSavedBackendHost(value);

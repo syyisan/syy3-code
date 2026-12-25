@@ -28,6 +28,7 @@ import {
   BearerConnectionProfile,
   BearerConnectionRegistration,
   type ConnectionCatalogEntry,
+  type ConnectionRoute,
   type ConnectionCredential,
   DpopConnectionCredential,
   SshConnectionProfile,
@@ -44,12 +45,23 @@ import {
 import * as Persistence from "../platform/persistence.ts";
 import * as EnvironmentRegistry from "./registry.ts";
 import { orchestrationProtocolCompatibilityError } from "./compatibility.ts";
-import { connectionRoutes, routeEntry, sshTargetKey } from "./routes.ts";
+import {
+  connectionRoutes,
+  findRouteToSameAddress,
+  isPinnedRoute,
+  routeEntry,
+  sshTargetKey,
+} from "./routes.ts";
 
 export interface PairingConnectionInput {
   readonly pairingUrl?: string;
   readonly host?: string;
   readonly pairingCode?: string;
+  /**
+   * The key from the link that `host` and `pairingCode` came from, or null when that link had none.
+   * Left out, the code was entered by itself and says nothing about a key already saved.
+   */
+  readonly serverIdentityKey?: string | null;
   readonly expectedEnvironmentId?: EnvironmentId;
 }
 
@@ -121,6 +133,18 @@ function differentMachineError(label: string) {
   });
 }
 
+/** The key saved for this address, or for the environment when the address is new. */
+function savedServerIdentityKey(
+  saved: ConnectionCatalogEntry | undefined,
+  route: ConnectionRoute,
+): string | undefined {
+  if (saved === undefined) return undefined;
+  const routes = connectionRoutes(saved);
+  const source = findRouteToSameAddress(routes, route) ?? routes.find(isPinnedRoute);
+  const profile = source === undefined ? undefined : Option.getOrUndefined(source.profile);
+  return profile?._tag === "BearerConnectionProfile" ? profile.serverIdentityKey : undefined;
+}
+
 export const preparePairingRegistration = Effect.fn(
   "clientRuntime.connection.onboarding.preparePairingRegistration",
 )(function* (input: PairingConnectionInput) {
@@ -138,27 +162,40 @@ export const preparePairingRegistration = Effect.fn(
   }
   const serverNamed = descriptor.capabilities.environmentName === true;
   const connectionId = bearerConnectionId(descriptor.environmentId, target.httpBaseUrl);
-  const route = {
-    target: new BearerConnectionTarget({
-      environmentId: descriptor.environmentId,
-      label: descriptor.label,
-      connectionId,
-    }),
-    profile: new BearerConnectionProfile({
-      connectionId,
-      environmentId: descriptor.environmentId,
-      label: descriptor.label,
-      httpBaseUrl: target.httpBaseUrl,
-      wsBaseUrl: target.wsBaseUrl,
-      // Pinned from the pairing link so every later connect verifies it.
-      ...(target.serverIdentityKey ? { serverIdentityKey: target.serverIdentityKey } : {}),
-    }),
-  };
+  const bearerTarget = new BearerConnectionTarget({
+    environmentId: descriptor.environmentId,
+    label: descriptor.label,
+    connectionId,
+  });
+  const linkProfile = new BearerConnectionProfile({
+    connectionId,
+    environmentId: descriptor.environmentId,
+    label: descriptor.label,
+    httpBaseUrl: target.httpBaseUrl,
+    wsBaseUrl: target.wsBaseUrl,
+    // Pinned from the pairing link so every later connect verifies it.
+    ...(target.serverIdentityKey ? { serverIdentityKey: target.serverIdentityKey } : {}),
+  });
+  const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
+  const linkRoute = { target: bearerTarget, profile: Option.some(linkProfile) };
   // The registry checks again under its lease; this early check keeps a refused code unspent.
   if (input.expectedEnvironmentId === undefined) {
-    const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
-    yield* registry.assertKnownAddress({ ...route, profile: Option.some(route.profile) });
+    yield* registry.assertKnownAddress(linkRoute);
   }
+  const enteredByHand = !input.pairingUrl?.trim() && input.serverIdentityKey === undefined;
+  const savedKey = enteredByHand
+    ? savedServerIdentityKey(
+        (yield* SubscriptionRef.get(registry.entries)).get(descriptor.environmentId),
+        linkRoute,
+      )
+    : undefined;
+  const route = {
+    target: bearerTarget,
+    profile:
+      savedKey === undefined
+        ? linkProfile
+        : new BearerConnectionProfile({ ...linkProfile, serverIdentityKey: savedKey }),
+  };
   const compatibilityError = orchestrationProtocolCompatibilityError(descriptor);
   // An outdated server is still saved so it can be updated from this client.
   if (compatibilityError !== null && compatibilityError.serverUpdateRequired !== true) {
@@ -317,6 +354,7 @@ export const prepareBearerConnectionUpdate = Effect.fn(
       }),
   });
   const connectionId = entry.target.connectionId;
+  const { serverIdentityKey } = entry.profile.value;
   return new BearerConnectionRegistration({
     target: new BearerConnectionTarget({
       environmentId: options.input.environmentId,
@@ -329,6 +367,8 @@ export const prepareBearerConnectionUpdate = Effect.fn(
       label,
       httpBaseUrl,
       wsBaseUrl: deriveWsBaseUrl(httpBaseUrl),
+      // The new address must still reach the same environment, so its key still applies.
+      ...(serverIdentityKey === undefined ? {} : { serverIdentityKey }),
     }),
     credential: credential.value,
   });
