@@ -167,6 +167,7 @@ export const migrationManifest = [
   [191, "WorkflowStepMessage"],
   [192, "TurnItemFoldPlanningIndexes"],
   [193, "TimelineHistoryReadIndexes"],
+  [194, "ScheduledTaskCreatedFrom"],
 ] as const;
 
 export type MigrationRow = { readonly id: number; readonly name: string };
@@ -209,8 +210,6 @@ const upstreamOnlyMigrations = new Map<number, string>([
   [172, "PullRequestWatchCandidateIndex"],
   [174, "DeletedThreadIndex"],
   [175, "RunProviderInstanceIndex"],
-  // scheduled_tasks.created_from_json, null for every task saved here.
-  [178, "ScheduledTaskCreatedFrom"],
   [179, "ContextHandoffWindowIndex"],
   // Recreated 130's thread triggers. Upstream then stopped writing updatedAt into a thread's payload.
   [180, "ScopedMessageSearchThreadTriggers"],

@@ -2532,7 +2532,6 @@
   "8fffd1cf07b7fbc6": "Ungültige Tastenkürzel-Konfiguration",
   "9e4394e5b89e57a1": "Deine Threads werden wiederhergestellt…",
   "5579a5d039c6962c": "{count, plural, one {{total} Thread wird aus der vorherigen Version migriert. Du kannst weiterarbeiten, während das läuft.} other {{total} Threads werden aus der vorherigen Version migriert. Du kannst weiterarbeiten, während das läuft.}}",
-  "f3f037069970a30b": "Install failed",
   "6d3cb458522ca1ff": "Plugins reloaded",
   "eea0c6c5371e3293": "Local path, git URL, or github:owner/repo",
   "94289a28173e294d": "Deaktivieren",
@@ -4430,7 +4429,6 @@
       "v": "v"
     }
   ],
-  "ded43a280aed9f20": "Thread öffnen",
   "7635dd64bbbe10ec": "Automatisierung öffnen",
   "3e903a446c979cfb": "SSH-Route gefunden",
   "b028c9ac0d586abf": "Weiterhin keine SSH-Route",
@@ -4802,8 +4800,6 @@
   "9996d9dac573001a": "Auf {label} öffnen",
   "15a601a94893277f": "Der übergeordnete Thread konnte nicht geöffnet werden",
   "5eb43f554a5b7a58": "Der übergeordnete Thread wurde gelöscht",
-  "d1f659af28eca0ed": "Delegiert von {label}. Verbinde dich damit, um den übergeordneten Thread zu öffnen.",
-  "3b1f3d0fcd1c9fd7": "Delegiert von einer verknüpften Umgebung. Verbinde dich damit, um den übergeordneten Thread zu öffnen.",
   "96fc2108d6a798dc": "Übergeordneten Agenten auf {label} öffnen",
   "bc5f7c6821578b8f": "Frühere Agenten",
   "8bcded34eb7e7f09": "Zurückführen fehlgeschlagen",
@@ -14156,11 +14152,43 @@
   "bc3f191764da4bf1": "nutzungslimits kontingent agent erneut lesen wartezeit minuten",
   "169640874766a9b7": "nutzungslimits kontingent automatisch hintergrund abfrage timer",
   "095cc989ec10d2aa": "Tailscale läuft ohne MagicDNS, daher kann der Host keinen Tailnet-Namen anbieten. Aktiviere MagicDNS in der Tailscale-Verwaltungskonsole.",
+  "54ab11b8c14f1fbf": "Workflow-Ausführung öffnen: {title}",
+  "00fcdba5017ad845": "Quell-Thread",
+  "73580242b63c12fb": "Geforkt von {title}",
+  "8675ad397bb2cf28": "Gestartet von {title}",
+  "2025fc2a5f89a7fb": "Thread {title} öffnen",
+  "7ff1ee304a1429ab": "Übergeordneten Agenten in einer verknüpften Umgebung öffnen",
+  "69744bc492c68cb2": "Ursprünglichen Thread öffnen",
+  "4da66b2dadc99889": [
+    {
+      "t": "span",
+      "i": 1,
+      "c": "beantwortet von"
+    },
+    " ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    }
+  ],
+  "e81410ff3d09c895": [
+    "Geplant von",
+    " ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
   "57d56412c193b916": "Version {version} konnte auf diesem Rechner nicht starten, daher ist der Server zur vorherigen Version zurückgekehrt. ({reason})",
   "486d9eb3533121f3": "Der Start von Version {version} hat zu lange gedauert, daher ist der Server zur vorherigen Version zurückgekehrt. ({reason})",
   "9ec577fead7fbef6": "Die Datenbank konnte vor der Aktualisierung auf {version} nicht gesichert werden, daher ist der Server bei der vorherigen Version geblieben. ({reason})",
   "fab2404af61f8349": "Die Dateien von Version {version} fehlen oder sind unvollständig, daher ist der Server bei der vorherigen Version geblieben. ({reason})",
   "f8f9aabc3bda2556": "Die Aktualisierung auf {version} wurde nicht abgeschlossen, daher ist der Server zur vorherigen Version zurückgekehrt. ({reason})",
   "b146bf4c43495e63": "Die Aktualisierung auf {version} wurde abgebrochen, weil ein anderer Server denselben Datenordner verwendet. ({reason})",
-  "60721d7d37bab7b8": "Nicht genügend Speicherplatz, um {path} zu speichern. Gib auf diesem Rechner Speicherplatz frei und versuche es erneut."
+  "60721d7d37bab7b8": "Nicht genügend Speicherplatz, um {path} zu speichern. Gib auf diesem Rechner Speicherplatz frei und versuche es erneut.",
+  "857fb9b5ba834f05": "Dieses Gerät hat keine Berechtigung, Plugins in dieser Umgebung zu verwalten.",
+  "117eacdd336124ba": "Aktualisiere den Server dieser Umgebung, um ihre Plugins zu öffnen.",
+  "cc5d2f5ce8ee576e": "Umgebung"
 }

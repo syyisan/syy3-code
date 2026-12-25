@@ -48,6 +48,9 @@
   "c2d01b5e4dc87bbe": "The {appName} background service is using this data folder (PID {pid}, port {port}). Stop it with `{command}` and reopen {appName}. You can also set a separate T3CODE_HOME and pair with the running server.",
   "ce2280f16dc2af42": "Another {appName} server (for example `{cli} serve`, or one started over SSH) is using this data folder (PID {pid}, port {port}, version {version}). If a {appName} app on another machine started it over SSH, that app restarts it: remove or disconnect that SSH environment there, or quit that app. Then stop the server, and reopen {appName}. You can also set a separate T3CODE_HOME and pair with the running server.",
   "99097397d2d15e8d": "Another {appName} server (for example `{cli} serve`, or one started over SSH) is using this data folder (PID {pid}, port {port}). If a {appName} app on another machine started it over SSH, that app restarts it: remove or disconnect that SSH environment there, or quit that app. Then stop the server, and reopen {appName}. You can also set a separate T3CODE_HOME and pair with the running server.",
+  "06873604593555f2": "Выключить локальное окружение?",
+  "ee662ba12a8ac7e4": "Фоновая служба уже запущена, поэтому {appName} не может запустить собственный сервер. Служба продолжит работать, и к ней можно подключиться в разделе «Настройки → Окружения».",
+  "046ab57e6df20628": "Отключить и открыть",
   "6574442caf8bfd15": "Настроить запись экрана",
   "a8210440c691b062": "Настроить универсальный доступ",
   "0cbbbd8abd25f9d4": "Настроить полный доступ к диску",
@@ -81,6 +84,10 @@
   "709219ff9ff49a4f": "{origin} запрашивает ваше местоположение",
   "8fc0b116123fb50b": "{origin} хочет видеть текст и изображения, скопированные в буфер обмена",
   "9f29c5c32fe4f81e": "Разрешите доступ для {appName} в разделе Системные настройки › Конфиденциальность и безопасность, затем перезапустите {appName}.",
+  "874c523f4d71a4a7": "Уйти",
+  "5d48de6a0ba779d3": "Остаться",
+  "174cfbcefc587482": "Покинуть эту страницу?",
+  "0ebaafb5b4c8d6df": "Внесённые изменения могут не сохраниться.",
   "c0f756221736393f": "Предпросмотр · {title}",
   "6994444f4fec4070": "Предпросмотр в браузере",
   "49de6209699eb616": "Безымянный ключ доступа",
@@ -157,9 +164,5 @@
   "a728ef6faa6a1794": "Close app",
   "82ef6eeb5a867994": "Don't ask again (remember this choice)",
   "9c1b20fbc881de5d": "Конфигурация десктопа",
-  "1b14230874f19eb9": "Изображения",
-  "874c523f4d71a4a7": "Уйти",
-  "5d48de6a0ba779d3": "Остаться",
-  "174cfbcefc587482": "Покинуть эту страницу?",
-  "0ebaafb5b4c8d6df": "Внесённые изменения могут не сохраниться."
+  "1b14230874f19eb9": "Изображения"
 }

@@ -208,6 +208,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#435 負荷の高いマシンから重いスレッドを移す提案](upstream-ledger/syy3-435.md)
 - [#436 デスクトップ通知を減らす設定と、プッシュの中止](upstream-ledger/436.md)
 - [#437 描画・キャッシュ・検索・読み取りの性能](upstream-ledger/437.md)
+- [#437・#420 性能の改善の残り](upstream-ledger/syy3-437-rest.md)
 - [#439 リンク先の機械での作業ツリーの分離](upstream-ledger/syy3-439.md)
 - [#451 更新が保留の間の単独のサーバーの起動](upstream-ledger/451.md)
 - [#464 内容検索が git の設定に左右される不具合](upstream-ledger/464.md)
@@ -262,14 +263,17 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#841 とても長いスレッドでのエージェントの切り替え](upstream-ledger/syy3-841-switch.md)
 - [#841 残りの性能の改善: 作業フォルダーの移動、文字コードの判定](upstream-ledger/syy3-841-rest.md)
 - [#841 PR と issue の読み取り（5 件）](upstream-ledger/syy3-841-pr-reads.md)
+- [#841 来た元のスレッドを 1 回で開く（`62957`）](upstream-ledger/syy3-841-62957.md)
 - [#841 入れていないもの（issue のコメントから写した分）](upstream-ledger/syy3-841-pending.md)
 - [#852 長い会話の履歴をページで読む](upstream-ledger/syy3-852.md)
 - [#86 Antigravity の利用量の記録](upstream-ledger/syy3-86.md)
 - [#896 新しい上流の修正（区切り 2: Web・デスクトップ・CI）](upstream-ledger/syy3-896-web.md)
+- [#928 上流 12-25 の修正（区切り 2: Web・デスクトップ・CLI・開発の道具）](upstream-ledger/syy3-928-2.md)
 - [#104 バックグラウンドのコンテキスト圧縮](upstream-ledger/syy3-104.md)
 - [#93 定期タスクのゲートスクリプトと送信方式](upstream-ledger/syy3-93.md)
 - [#18 Effect の更新とプロセスの起動](upstream-ledger/syy3-18.md)
 - [#896 上流 12-24〜12-25 の修正（サーバーとプロバイダー）](upstream-ledger/syy3-896-server.md)
+- [#928 上流 12-25 の修正（区切り 1: Claude とサーバー）](upstream-ledger/syy3-928-1.md)
 
 ## 台帳の書き方
 

@@ -47,6 +47,8 @@ interface ResultEnvelope {
 interface CompactToolOutput {
   isError?: true;
   threadId?: string;
+  /** The link a call that wrote to or launched `threadId` returned, which names its environment. */
+  link?: string;
   messageId?: string;
   taskId?: string;
   scheduledTaskId?: string;
@@ -125,6 +127,29 @@ function readResult(value: unknown, budget: ResultReadBudget, depth = 0): Result
   return { data: value, failed };
 }
 
+/** A tool's result without any `link`, in every wrapper `compactDynamicToolOutput` reads through. */
+export function withoutToolOutputLink(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(withoutToolOutputLink);
+  if (Predicate.isObject(value)) {
+    return Object.fromEntries(
+      Object.entries(value).flatMap(([key, entry]) =>
+        key === "link" ? [] : [[key, withoutToolOutputLink(entry)]],
+      ),
+    );
+  }
+  if (typeof value !== "string") return value;
+  const marker = value.indexOf(TERMINAL_OUTPUT_MARKER);
+  const start = marker === -1 ? 0 : marker + TERMINAL_OUTPUT_MARKER.length;
+  try {
+    const parsed: unknown = JSON.parse(value.slice(start));
+    return typeof parsed === "object" && parsed !== null
+      ? value.slice(0, start) + JSON.stringify(withoutToolOutputLink(parsed))
+      : value;
+  } catch {
+    return value;
+  }
+}
+
 function boundedId(value: unknown): string | undefined {
   if (typeof value !== "string" || value.length > MAX_ID_LENGTH || value.trim() === "") {
     return undefined;
@@ -147,7 +172,19 @@ function readEntries<T>(
   return entries;
 }
 
-export function compactDynamicToolOutput(value: unknown): CompactToolOutput | undefined {
+/** T3 tools whose call writes to, launches or stops one other thread. */
+export const THREAD_ACTION_TOOLS: ReadonlySet<string> = new Set([
+  "t3_thread_send",
+  "t3_thread_send_attachments",
+  "t3_thread_launch",
+  "t3_thread_interrupt",
+]);
+
+/** `toolName` keeps the link of a thread action, for clients. Stored results, which agents read, omit it. */
+export function compactDynamicToolOutput(
+  value: unknown,
+  toolName?: string | null,
+): CompactToolOutput | undefined {
   const budget: ResultReadBudget = {
     remainingBytes: MAX_PARSED_BYTES,
     remainingNodes: MAX_ENVELOPE_NODES,
@@ -160,6 +197,13 @@ export function compactDynamicToolOutput(value: unknown): CompactToolOutput | un
     for (const key of ["threadId", "messageId", "taskId", "scheduledTaskId"] as const) {
       const id = boundedId(data[key]);
       if (id !== undefined) output[key] = id;
+    }
+    if (
+      THREAD_ACTION_TOOLS.has(resolveT3McpToolId(toolName) ?? "") &&
+      typeof data.link === "string" &&
+      data.link.length <= 2048
+    ) {
+      output.link = data.link;
     }
     if (data.status === "rolled_back") output.status = "rolled_back";
     for (const key of ["linkedCount", "unlinkedCount"] as const) {
@@ -231,6 +275,7 @@ export function compactDynamicToolOutput(value: unknown): CompactToolOutput | un
   }
   delete output.threads;
   delete output.threadId;
+  delete output.link;
   delete output.status;
   delete output.guides;
   delete output.checks;

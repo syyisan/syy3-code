@@ -173,6 +173,7 @@ export const EnvironmentInternalErrorReason = Schema.Literals([
   "orchestration_thread_bounded_snapshot_failed",
   "orchestration_thread_history_failed",
   "preview_open_failed",
+  "plugin_operation_failed",
   "internal_error",
 ]);
 export type EnvironmentInternalErrorReason = typeof EnvironmentInternalErrorReason.Type;
@@ -929,6 +930,96 @@ class EnvironmentPreviewHttpApi extends HttpApiGroup.make("preview").add(
   }).middleware(EnvironmentAuthenticatedAuth),
 ) {}
 
+export const EnvironmentPlugin = Schema.Struct({
+  manifest: Schema.Struct({
+    id: Schema.String,
+    name: Schema.String,
+    version: Schema.String,
+    description: Schema.optional(Schema.String),
+    runtime: Schema.Struct({ type: Schema.String }),
+    slots: Schema.Array(Schema.String),
+    subscriptions: Schema.Array(Schema.String),
+  }),
+  enabled: Schema.Boolean,
+  status: Schema.String,
+  /**
+   * Path of the plugin's page on the environment's own origin, or null when it has none to show.
+   * It carries a credential for this plugin's files and sidecar only, so keep it out of logs.
+   */
+  entryUrl: Schema.NullOr(Schema.String),
+  sidecarPort: Schema.NullOr(Schema.Number),
+  errorMessage: Schema.optional(Schema.String),
+});
+export type EnvironmentPlugin = typeof EnvironmentPlugin.Type;
+
+export const EnvironmentPluginList = Schema.Struct({
+  pluginsDir: Schema.String,
+  plugins: Schema.Array(EnvironmentPlugin),
+});
+export type EnvironmentPluginList = typeof EnvironmentPluginList.Type;
+
+export const EnvironmentPluginInstallRequest = Schema.Struct({
+  source: TrimmedNonEmptyString,
+  id: Schema.optional(TrimmedNonEmptyString),
+  link: Schema.optional(Schema.Boolean),
+});
+export type EnvironmentPluginInstallRequest = typeof EnvironmentPluginInstallRequest.Type;
+
+export const EnvironmentPluginToggleRequest = Schema.Struct({
+  pluginId: TrimmedNonEmptyString,
+  enabled: Schema.Boolean,
+});
+export type EnvironmentPluginToggleRequest = typeof EnvironmentPluginToggleRequest.Type;
+
+export const EnvironmentPluginUninstallRequest = Schema.Struct({
+  pluginId: TrimmedNonEmptyString,
+});
+export type EnvironmentPluginUninstallRequest = typeof EnvironmentPluginUninstallRequest.Type;
+
+const EnvironmentPluginOperationResult = Schema.Struct({ ok: Schema.Boolean });
+const environmentPluginErrors = [EnvironmentScopeRequiredError, EnvironmentInternalError] as const;
+
+/** Plugins run code on the host, so every call needs the `environment:maintain` scope. */
+class EnvironmentPluginsHttpApi extends HttpApiGroup.make("plugins")
+  .add(
+    HttpApiEndpoint.get("list", "/api/m3-plugins", {
+      headers: OptionalBearerHeaders,
+      success: EnvironmentPluginList,
+      error: environmentPluginErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("install", "/api/m3-plugins/install", {
+      headers: OptionalBearerHeaders,
+      payload: EnvironmentPluginInstallRequest,
+      success: EnvironmentPluginOperationResult,
+      error: environmentPluginErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("toggle", "/api/m3-plugins/toggle", {
+      headers: OptionalBearerHeaders,
+      payload: EnvironmentPluginToggleRequest,
+      success: EnvironmentPluginOperationResult,
+      error: environmentPluginErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("uninstall", "/api/m3-plugins/uninstall", {
+      headers: OptionalBearerHeaders,
+      payload: EnvironmentPluginUninstallRequest,
+      success: EnvironmentPluginOperationResult,
+      error: environmentPluginErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("reload", "/api/m3-plugins/reload", {
+      headers: OptionalBearerHeaders,
+      success: EnvironmentPluginOperationResult,
+      error: environmentPluginErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  ) {}
+
 export class EnvironmentVoiceBodyLimit extends HttpApiMiddleware.Service<EnvironmentVoiceBodyLimit>()(
   "EnvironmentVoiceBodyLimit",
   { error: EnvironmentRequestInvalidError },
@@ -1197,6 +1288,7 @@ export class EnvironmentHttpApi extends HttpApi.make("environment")
   .add(EnvironmentOrchestrationHttpApi)
   .add(EnvironmentPullRequestsHttpApi)
   .add(EnvironmentPreviewHttpApi)
+  .add(EnvironmentPluginsHttpApi)
   .add(EnvironmentProjectsHttpApi)
   .add(EnvironmentVoiceHttpApi)
   .add(EnvironmentConnectHttpApi)

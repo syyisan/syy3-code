@@ -146,26 +146,28 @@ const unreachableHub = (
   );
 
 describe("CLIProxyAPI hub failures", () => {
-  it.effect("names the TLS code when the hub's certificate is not trusted", () =>
-    Effect.gen(function* () {
-      const api = yield* unreachableHub(
-        (request) =>
-          new HttpClientError.HttpClientError({
-            reason: new HttpClientError.TransportError({
-              request,
-              // Node's fetch wraps the TLS error, which carries the code, in a generic TypeError.
-              cause: new TypeError("fetch failed", {
-                cause: Object.assign(new Error("unable to get local issuer certificate"), {
-                  code: "UNABLE_TO_GET_ISSUER_CERT_LOCALLY",
+  it.effect.each(["UNABLE_TO_GET_ISSUER_CERT_LOCALLY", "UNABLE_TO_GET_ISSUER_CERT"])(
+    "names %s when the hub's certificate is not trusted",
+    (code) =>
+      Effect.gen(function* () {
+        const api = yield* unreachableHub(
+          (request) =>
+            new HttpClientError.HttpClientError({
+              reason: new HttpClientError.TransportError({
+                request,
+                // Node's fetch wraps the TLS error, which carries the code, in a generic TypeError.
+                cause: new TypeError("fetch failed", {
+                  cause: Object.assign(new Error("unable to get local issuer certificate"), {
+                    code,
+                  }),
                 }),
               }),
             }),
-          }),
-      );
-      const error = yield* Effect.flip(api.readAccounts(config));
-      expect(error.detail).toContain("UNABLE_TO_GET_ISSUER_CERT_LOCALLY");
-      expect(error.detail).toContain("NODE_EXTRA_CA_CERTS");
-    }),
+        );
+        const error = yield* Effect.flip(api.readAccounts(config));
+        expect(error.detail).toContain(`(${code})`);
+        expect(error.detail).toContain("NODE_EXTRA_CA_CERTS");
+      }),
   );
 
   // regression: #18168 Limits hub failures name their TLS, HTTP, or timeout cause

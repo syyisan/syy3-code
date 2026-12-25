@@ -2532,7 +2532,6 @@
   "8fffd1cf07b7fbc6": "Configuración de atajos de teclado no válida",
   "9e4394e5b89e57a1": "Restaurando tus hilos…",
   "5579a5d039c6962c": "{count, plural, one {Migrando {total} hilo de la versión anterior. Puedes seguir trabajando mientras termina.} other {Migrando {total} hilos de la versión anterior. Puedes seguir trabajando mientras termina.}}",
-  "f3f037069970a30b": "Install failed",
   "6d3cb458522ca1ff": "Plugins reloaded",
   "eea0c6c5371e3293": "Local path, git URL, or github:owner/repo",
   "94289a28173e294d": "Desactivar",
@@ -4426,7 +4425,6 @@
       "v": "v"
     }
   ],
-  "ded43a280aed9f20": "Abrir hilo",
   "7635dd64bbbe10ec": "Abrir automatización",
   "3e903a446c979cfb": "Ruta SSH encontrada",
   "b028c9ac0d586abf": "Sigue sin haber ruta SSH",
@@ -4799,8 +4797,6 @@
   "9996d9dac573001a": "Abrir en {label}",
   "15a601a94893277f": "No se pudo abrir el hilo principal",
   "5eb43f554a5b7a58": "El hilo principal se eliminó",
-  "d1f659af28eca0ed": "Delegado desde {label}. Conéctate para abrir el hilo principal.",
-  "3b1f3d0fcd1c9fd7": "Delegado desde un entorno vinculado. Conéctate a él para abrir el hilo principal.",
   "96fc2108d6a798dc": "Abrir el agente principal en {label}",
   "bc5f7c6821578b8f": "Agentes anteriores",
   "8bcded34eb7e7f09": "No se pudo fusionar de vuelta",
@@ -14151,11 +14147,43 @@
   "bc3f191764da4bf1": "límites de uso cuota agente releer espera minutos",
   "169640874766a9b7": "límites de uso cuota automático segundo plano sondeo temporizador",
   "095cc989ec10d2aa": "Tailscale está en ejecución sin MagicDNS, así que el host no tiene un nombre de tailnet que ofrecer. Activa MagicDNS en la consola de administración de Tailscale.",
+  "54ab11b8c14f1fbf": "Abrir la ejecución del flujo de trabajo: {title}",
+  "00fcdba5017ad845": "Hilo de origen",
+  "73580242b63c12fb": "Bifurcado de {title}",
+  "8675ad397bb2cf28": "Iniciado por {title}",
+  "2025fc2a5f89a7fb": "Abrir el hilo {title}",
+  "7ff1ee304a1429ab": "Abrir el agente principal en un entorno vinculado",
+  "69744bc492c68cb2": "Abrir el hilo original",
+  "4da66b2dadc99889": [
+    {
+      "t": "span",
+      "i": 1,
+      "c": "respondido por"
+    },
+    " ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    }
+  ],
+  "e81410ff3d09c895": [
+    "Programada por",
+    " ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
   "57d56412c193b916": "La versión {version} no pudo iniciarse en este equipo, así que el servidor volvió a la versión anterior. ({reason})",
   "486d9eb3533121f3": "La versión {version} tardó demasiado en iniciarse, así que el servidor volvió a la versión anterior. ({reason})",
   "9ec577fead7fbef6": "No se pudo hacer una copia de seguridad de la base de datos antes de actualizar a {version}, así que el servidor sigue en la versión anterior. ({reason})",
   "fab2404af61f8349": "Faltan archivos de la versión {version} o están incompletos, así que el servidor sigue en la versión anterior. ({reason})",
   "f8f9aabc3bda2556": "La actualización a {version} no terminó, así que el servidor volvió a la versión anterior. ({reason})",
   "b146bf4c43495e63": "La actualización a {version} se detuvo porque otro servidor está usando la misma carpeta de datos. ({reason})",
-  "60721d7d37bab7b8": "No hay suficiente espacio en disco para guardar {path}. Libera espacio en ese equipo e inténtalo de nuevo."
+  "60721d7d37bab7b8": "No hay suficiente espacio en disco para guardar {path}. Libera espacio en ese equipo e inténtalo de nuevo.",
+  "857fb9b5ba834f05": "Este dispositivo no tiene permiso para gestionar plugins en este entorno.",
+  "117eacdd336124ba": "Actualiza el servidor de este entorno para abrir sus plugins.",
+  "cc5d2f5ce8ee576e": "Entorno"
 }

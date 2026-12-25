@@ -48,6 +48,9 @@
   "c2d01b5e4dc87bbe": "The {appName} background service is using this data folder (PID {pid}, port {port}). Stop it with `{command}` and reopen {appName}. You can also set a separate T3CODE_HOME and pair with the running server.",
   "ce2280f16dc2af42": "Another {appName} server (for example `{cli} serve`, or one started over SSH) is using this data folder (PID {pid}, port {port}, version {version}). If a {appName} app on another machine started it over SSH, that app restarts it: remove or disconnect that SSH environment there, or quit that app. Then stop the server, and reopen {appName}. You can also set a separate T3CODE_HOME and pair with the running server.",
   "99097397d2d15e8d": "Another {appName} server (for example `{cli} serve`, or one started over SSH) is using this data folder (PID {pid}, port {port}). If a {appName} app on another machine started it over SSH, that app restarts it: remove or disconnect that SSH environment there, or quit that app. Then stop the server, and reopen {appName}. You can also set a separate T3CODE_HOME and pair with the running server.",
+  "06873604593555f2": "¿Desactivar el entorno local?",
+  "ee662ba12a8ac7e4": "El servicio en segundo plano ya está en ejecución, así que {appName} no puede iniciar su propio servidor. El servicio seguirá en ejecución y puedes conectarte a él en Ajustes → Entornos.",
+  "046ab57e6df20628": "Desactivar y abrir",
   "6574442caf8bfd15": "Configurar Grabación de pantalla",
   "a8210440c691b062": "Configurar Accesibilidad",
   "0cbbbd8abd25f9d4": "Configurar Acceso total al disco",
@@ -81,6 +84,10 @@
   "709219ff9ff49a4f": "{origin} quiere conocer tu ubicación",
   "8fc0b116123fb50b": "{origin} quiere ver el texto y las imágenes copiados al portapapeles",
   "9f29c5c32fe4f81e": "Permite {appName} en Ajustes del Sistema › Privacidad y seguridad y, después, reinicia {appName}.",
+  "874c523f4d71a4a7": "Salir",
+  "5d48de6a0ba779d3": "Permanecer",
+  "174cfbcefc587482": "¿Salir de esta página?",
+  "0ebaafb5b4c8d6df": "Es posible que los cambios que hiciste no se guarden.",
   "c0f756221736393f": "Vista previa · {title}",
   "6994444f4fec4070": "Vista previa del navegador",
   "49de6209699eb616": "Llave de acceso sin nombre",
@@ -157,9 +164,5 @@
   "a728ef6faa6a1794": "Close app",
   "82ef6eeb5a867994": "Don't ask again (remember this choice)",
   "9c1b20fbc881de5d": "Configuración de escritorio",
-  "1b14230874f19eb9": "Imágenes",
-  "874c523f4d71a4a7": "Salir",
-  "5d48de6a0ba779d3": "Permanecer",
-  "174cfbcefc587482": "¿Salir de esta página?",
-  "0ebaafb5b4c8d6df": "Es posible que los cambios que hiciste no se guarden."
+  "1b14230874f19eb9": "Imágenes"
 }

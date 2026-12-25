@@ -108,6 +108,7 @@ import {
 import {
   addPreparingComposerImages,
   cancelPreparingComposerImages,
+  getPreparingComposerImages,
 } from "./components/chat/preparingComposerImages";
 import { waitForDraftHeroTransition } from "./components/chat/draftHeroTransition";
 import { insertInlineContextReference } from "./lib/composerContextReferences";
@@ -1966,15 +1967,27 @@ function movedDraftHarness() {
   };
 }
 
-it("takes an unsent draft along when its thread moves to another machine", () => {
+it("takes an unsent draft along when its thread moves to another machine", async () => {
   const { here, there, store, depart } = movedDraftHarness();
   store.setPrompt(here, "Half-written message");
+  const preparing = {
+    id: "preparing",
+    name: "shot.png",
+    file: new File(["image"], "shot.png", { type: "image/png" }),
+    hidden: false,
+  };
+  addPreparingComposerImages(composerTargetKey(here), [preparing]);
+  onTestFinished(() => cancelPreparingComposerImages(composerTargetKey(there)));
   expect(store.getComposerDraft(here)?.prompt).toBe("Half-written message");
 
   depart();
 
   expect(store.getComposerDraft(there)?.prompt).toBe("Half-written message");
   expect(store.getComposerDraft(here)).toBeNull();
+  // The placeholder follows in a microtask, after any finished image has joined.
+  await Promise.resolve();
+  expect(getPreparingComposerImages(composerTargetKey(here))).toEqual([]);
+  expect(getPreparingComposerImages(composerTargetKey(there))).toEqual([preparing]);
 });
 
 it.each(["sent", "failed"])(

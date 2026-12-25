@@ -59,6 +59,7 @@ import { FILE_PREVIEW_SCROLL_SCRIPT, HTML_RENDER_ESCAPE_SCRIPT } from "@t3tools/
 import * as ServerConfig from "./config.ts";
 
 import { assetResponseHeaders, assetFileResponse, downloadContentDisposition } from "./http.ts";
+import { M3_PLUGIN_FRAME_ROUTE_PREFIX } from "./m3PluginFramePath.ts";
 import * as ServerHttp from "./http.ts";
 
 describe("MCP app asset responses", () => {
@@ -471,6 +472,7 @@ describe("signed URL requests", () => {
             HttpServerResponse.empty(),
           );
           yield* router.add("POST", `${WEBHOOK_ROUTE_PREFIX}/*`, HttpServerResponse.empty());
+          yield* router.add("*", `${M3_PLUGIN_FRAME_ROUTE_PREFIX}/*`, HttpServerResponse.empty());
           yield* router.add("GET", "/api/environment", HttpServerResponse.empty());
         }),
       ).pipe(Layer.provide(ServerHttp.layerUnloggedSignedRequests));
@@ -489,6 +491,7 @@ describe("signed URL requests", () => {
         HttpClientRequest.post(`${ATTACHMENT_UPLOAD_ROUTE_PREFIX}/payload.signature`),
         HttpClientRequest.post(`${ATTACHMENT_UPLOAD_ROUTE_PREFIX}/payload.signature?v=1`),
         HttpClientRequest.post(`${WEBHOOK_ROUTE_PREFIX}/task-1/webhook-token`),
+        HttpClientRequest.get(`${M3_PLUGIN_FRAME_ROUTE_PREFIX}/frame-token/index.html`),
         HttpClientRequest.head(`${ASSET_ROUTE_PREFIX}/payload.signature/image.png`),
       ]) {
         expect((yield* client.execute(request)).status).toBe(204);

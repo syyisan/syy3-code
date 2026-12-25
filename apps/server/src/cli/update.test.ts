@@ -218,18 +218,21 @@ it.layer(NodeServices.layer)("t3 update under a managed policy", (it) => {
 });
 
 it.layer(NodeServices.layer)("t3 update launcher", (it) => {
-  for (const { home: homeName, symlinked } of [
-    { home: "the physical T3 home", symlinked: false },
-    { home: "a symlink to the T3 home", symlinked: true },
+  for (const { via, symlinked, throughAlias } of [
+    { via: "the physical T3 home", symlinked: false, throughAlias: false },
+    { via: "a symlink to the T3 home", symlinked: true, throughAlias: false },
+    { via: "an alias to the launcher", symlinked: false, throughAlias: true },
   ]) {
     // POSIX symlinks and shell scripts on the real file system.
     it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
-      `updates the version a legacy symlink runs using ${homeName}`,
+      `updates the version a legacy symlink runs using ${via}`,
       () =>
         Effect.gen(function* () {
           const fs = yield* FileSystem.FileSystem;
           const path = yield* Path.Path;
-          const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-update-" });
+          const root = yield* fs.realPath(
+            yield* fs.makeTempDirectoryScoped({ prefix: "t3-update-" }),
+          );
           const home = path.join(root, "home");
           const alias = path.join(root, "home-link");
           const baseDir = symlinked ? alias : home;
@@ -244,17 +247,20 @@ it.layer(NodeServices.layer)("t3 update launcher", (it) => {
           }
           yield* fs.makeDirectory(path.dirname(launcher), { recursive: true });
           yield* fs.symlink(oldExe, launcher);
+          const command = throughAlias ? path.join(root, "t3") : launcher;
+          if (throughAlias) yield* fs.symlink("bin/t3", command);
           const script = path.join(root, "bin/t3-script");
           yield* fs.writeFileString(script, posixLauncherScript(oldExe), { mode: 0o755 });
           yield* fs.writeFileString(path.join(home, "runtime/launchers"), `${script}\n`);
 
           const repointed = yield* repointLauncher({
-            launchedAs: launcher,
+            launchedAs: command,
             baseDir,
             targetEntryPath: newExe,
           });
 
           assert.deepStrictEqual(Option.getOrUndefined(repointed), launcher);
+          if (throughAlias) assert.equal(yield* fs.readLink(command), "bin/t3");
           for (const file of [launcher, script]) {
             assert.equal(yield* fs.readFileString(file), posixLauncherScript(newExe));
           }
@@ -263,6 +269,51 @@ it.layer(NodeServices.layer)("t3 update launcher", (it) => {
         }).pipe(Effect.scoped, Effect.provideService(HostProcess.Platform, "linux")),
     );
   }
+
+  // POSIX symlinks and shell scripts on the real file system.
+  it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+    "leaves the links, scripts and runtime of another install alone",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fs.realPath(
+          yield* fs.makeTempDirectoryScoped({ prefix: "t3-update-" }),
+        );
+        const baseDir = path.join(root, ".syy3code");
+        const otherExe = path.join(root, ".t3/runtime/versions/1.0.0/t3");
+        const newExe = path.join(baseDir, "runtime/versions/2.0.0/t3");
+        for (const file of [otherExe, newExe]) {
+          yield* fs.makeDirectory(path.dirname(file), { recursive: true });
+          yield* fs.writeFileString(file, "");
+        }
+        const launcher = path.join(root, "bin/t3");
+        yield* fs.makeDirectory(path.dirname(launcher), { recursive: true });
+        yield* fs.symlink(otherExe, launcher);
+        const alias = path.join(root, "bin/syy3code");
+        yield* fs.symlink("t3", alias);
+        const script = path.join(root, "bin/t3-script");
+        yield* fs.writeFileString(script, posixLauncherScript(otherExe), { mode: 0o755 });
+        // Even when this install's record names them.
+        const record = `${launcher}\n${script}\n`;
+        yield* fs.writeFileString(path.join(baseDir, "runtime/launchers"), record);
+
+        for (const launchedAs of [alias, launcher, script, otherExe]) {
+          const repointed = yield* repointLauncher({
+            launchedAs,
+            baseDir,
+            targetEntryPath: newExe,
+          });
+          assert.isTrue(Option.isNone(repointed), launchedAs);
+        }
+
+        assert.equal(yield* fs.readLink(alias), "t3");
+        assert.equal(yield* fs.readLink(launcher), otherExe);
+        assert.equal(yield* fs.readFileString(script), posixLauncherScript(otherExe));
+        assert.equal(yield* fs.readFileString(otherExe), "");
+        assert.equal(yield* fs.readFileString(path.join(baseDir, "runtime/launchers")), record);
+      }).pipe(Effect.scoped, Effect.provideService(HostProcess.Platform, "linux")),
+  );
 
   it.effect("repoints a recorded Windows launcher outside PATH", () =>
     Effect.gen(function* () {

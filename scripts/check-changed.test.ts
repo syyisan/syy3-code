@@ -614,7 +614,7 @@ it("runs the surviving sibling test of a deleted source", () => {
 
 it("checks the i18n catalogs once a client app is affected", () => {
   using project = launcherFixture();
-  const i18n = () => project.calls().filter(({ args }) => args.join(" ") === "run i18n:check");
+  const i18n = () => project.calls().filter(({ args }) => args.includes("i18n:check"));
   project.write(project.source, "export const value = 2;\n");
   const unrelated = project.run();
   expect(unrelated.status, unrelated.stdout + unrelated.stderr).toBe(0);
@@ -622,7 +622,7 @@ it("checks the i18n catalogs once a client app is affected", () => {
 
   project.write("packages/web/src/i18n/translations/de.json", "{}\n");
   const result = project.run("run");
-  expect(i18n()).toEqual([{ args: ["run", "i18n:check"], cwd: project.root }]);
+  expect(i18n()).toEqual([{ args: ["run", "i18n:check", "apps/web"], cwd: project.root }]);
   expect(result.stdout).toContain("FAIL  i18n");
 });
 

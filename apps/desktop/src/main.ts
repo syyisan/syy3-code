@@ -2,7 +2,7 @@ import * as MacPermissions from "./permissions/MacPermissions.ts";
 import { handleStdioError } from "./app/stdioErrors.ts";
 
 for (const stream of [process.stdout, process.stderr]) {
-  stream.on("error", handleStdioError);
+  stream.on("error", (error) => handleStdioError(error, stream.fd));
 }
 
 import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
@@ -234,10 +234,28 @@ const layerDesktopShellEnvironment = DesktopShellEnvironment.layer.pipe(
   ),
 );
 
+const layerDesktopWslEnvironment = DesktopWslEnvironment.layer.pipe(
+  Layer.provide(
+    Layer.succeed(
+      DesktopWslEnvironment.WslServiceRegistry,
+      DesktopWslEnvironment.makeWslServiceRegistryReader(() => import("koffi")),
+    ),
+  ),
+);
+
+const layerDesktopCliCommand = DesktopCliCommand.layer.pipe(
+  Layer.provide(
+    Layer.succeed(
+      DesktopCliCommand.WindowsUserPathStore,
+      DesktopCliCommand.makeWindowsUserPathStore(() => import("koffi")),
+    ),
+  ),
+);
+
 const layerDesktopBackend = DesktopBackendPool.layer.pipe(
   Layer.provideMerge(DesktopAppIdentity.layer),
   Layer.provideMerge(DesktopBackendConfiguration.layer),
-  Layer.provideMerge(DesktopWslEnvironment.layer),
+  Layer.provideMerge(layerDesktopWslEnvironment),
   Layer.provideMerge(DesktopWslServerTree.layer),
   Layer.provideMerge(DesktopHostMonitor.layer),
   Layer.provideMerge(layerDesktopShellEnvironment),
@@ -258,8 +276,8 @@ const layerDesktopApplication = Layer.mergeAll(
   DesktopWebLinks.layer,
   DesktopApplicationMenu.layer,
   DesktopLinuxUrlHandler.layer,
-  DesktopCliCommand.layer,
-  DesktopUninstall.layer.pipe(Layer.provide(DesktopCliCommand.layer)),
+  layerDesktopCliCommand,
+  DesktopUninstall.layer.pipe(Layer.provide(layerDesktopCliCommand)),
 ).pipe(
   Layer.provideMerge(DesktopLinuxLauncherEntry.layer),
   Layer.provideMerge(layerDesktopSnapShot),

@@ -71,6 +71,9 @@ import { popOutThread, useReturnToMainWindow } from "../../threadPopoutActions";
 import { threadPopoutsSupported } from "../../threadPopoutStore";
 import { composerDraftHasUserContent, useComposerDraftStore } from "../../composerDraftStore";
 import { useEnvironmentScope, useEnvironmentScopeDenied } from "~/state/session";
+import { readLinkedThreadOpen } from "../../state/linkedThreadView";
+import { threadTitlesRead } from "../../state/orchestration";
+import { linkedThreadRouteParams } from "../../linkedThreadSurface";
 import { threadEnvironment } from "../../state/threads";
 import { vcsEnvironment } from "../../state/vcs";
 import { useChildThreadInputs, readThreadShell, waitForThreadShell } from "../../state/entities";
@@ -507,8 +510,10 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
   };
   const handleStopBackgroundWorkStable = useStableCallback(handleStopBackgroundWork);
   const openRelatedThreadGenerationRef = useRef(0);
+  const readThreadTitles = useAtomCommand(threadTitlesRead, { reportFailure: false });
   // A task delegated to a linked environment opens there; the default is this thread's own.
-  // `intent` comes from the rows that open a subagent, and says the thread is one.
+  // `intent` comes from the rows that open a subagent, and says the thread is one. Without it the
+  // link leads to any thread, such as where a message came from, which may be out of reach or gone.
   const onOpenRelatedThread = async (
     threadId: ThreadId,
     threadEnvironmentId: EnvironmentId = environmentId,
@@ -516,6 +521,39 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
   ) => {
     const generation = ++openRelatedThreadGenerationRef.current;
     const threadRef = scopeThreadRef(threadEnvironmentId, threadId);
+    const location = router.latestLocation;
+    const superseded = () =>
+      generation !== openRelatedThreadGenerationRef.current ||
+      currentRouteThreadKeyRef.current !== routeThreadKey ||
+      router.latestLocation !== location;
+    if (intent === undefined) {
+      const open = await readLinkedThreadOpen(environmentId, threadEnvironmentId);
+      if (superseded()) return;
+      // Work from there took a link from there to here, which never promised one back.
+      const detail =
+        threadDetailRef === null
+          ? null
+          : appAtomRegistry.get(environmentThreadDetails.threadAtom(threadDetailRef))?.projection;
+      const cameFromThere = [
+        activeThread?.delegatedFrom,
+        detail?.thread.launchedFrom,
+        ...(detail?.messages.map((message) => message.linkedSender) ?? []),
+        ...(detail?.visibleTurnItems.map(({ item }) =>
+          item.type === "user_input_request"
+            ? item.answeredBy
+            : item.type === "run_interrupt_request"
+              ? item.stoppedBy
+              : undefined,
+        ) ?? []),
+      ].some((from) => from?.environmentId === threadEnvironmentId && from.threadId === threadId);
+      if (open === "linked" || (open === "unavailable" && !cameFromThere)) {
+        void navigate({
+          to: "/linked/$viaEnvironmentId/$linkedEnvironmentId/$linkedThreadId",
+          params: linkedThreadRouteParams({ viaEnvironmentId: environmentId, ...threadRef }),
+        });
+        return;
+      }
+    }
     const isEnvironmentLive = () =>
       appAtomRegistry.get(environmentShell.stateValueAtom(threadEnvironmentId)).status === "live";
     // The shell can leave idle subagent children out, so absence is not deletion there: the
@@ -525,18 +563,23 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
         ?.shellThreadFamilies === true;
     // A just-launched child can reach this timeline before its shell syncs.
     if (!shellOmitsChildren && isEnvironmentLive() && readThreadShell(threadRef) === null) {
-      const location = router.latestLocation;
       await waitForThreadShell(threadRef, RELATED_THREAD_SHELL_WAIT_MS);
-      if (
-        generation !== openRelatedThreadGenerationRef.current ||
-        currentRouteThreadKeyRef.current !== routeThreadKey ||
-        router.latestLocation !== location
-      ) {
-        return;
-      }
+      if (superseded()) return;
     }
     const shell = readThreadShell(threadRef);
-    if (shell === null ? !shellOmitsChildren && isEnvironmentLive() : shell.deletedAt != null) {
+    let missing =
+      shell === null ? !shellOmitsChildren && isEnvironmentLive() : shell.deletedAt != null;
+    // Shells leave archived threads out too, so any thread they lack is asked for.
+    if (shell === null && intent === undefined && isEnvironmentLive()) {
+      const titles = await readThreadTitles({
+        environmentId: threadEnvironmentId,
+        input: { threadIds: [threadId] },
+      });
+      if (superseded()) return;
+      // Deleted and unknown threads are absent from the titles; a failed read says nothing.
+      missing = titles._tag === "Success" && titles.value[threadId] === undefined;
+    }
+    if (missing) {
       toastManager.add({ type: "info", title: m(msg("This thread is no longer available")) });
       return;
     }

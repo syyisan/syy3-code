@@ -48,6 +48,9 @@
   "c2d01b5e4dc87bbe": "The {appName} background service is using this data folder (PID {pid}, port {port}). Stop it with `{command}` and reopen {appName}. You can also set a separate T3CODE_HOME and pair with the running server.",
   "ce2280f16dc2af42": "Another {appName} server (for example `{cli} serve`, or one started over SSH) is using this data folder (PID {pid}, port {port}, version {version}). If a {appName} app on another machine started it over SSH, that app restarts it: remove or disconnect that SSH environment there, or quit that app. Then stop the server, and reopen {appName}. You can also set a separate T3CODE_HOME and pair with the running server.",
   "99097397d2d15e8d": "Another {appName} server (for example `{cli} serve`, or one started over SSH) is using this data folder (PID {pid}, port {port}). If a {appName} app on another machine started it over SSH, that app restarts it: remove or disconnect that SSH environment there, or quit that app. Then stop the server, and reopen {appName}. You can also set a separate T3CODE_HOME and pair with the running server.",
+  "06873604593555f2": "关闭本地环境？",
+  "ee662ba12a8ac7e4": "后台服务已在运行，因此 {appName} 无法启动自己的服务器。服务会继续运行，你可以在“设置 → 环境”中连接到它。",
+  "046ab57e6df20628": "关闭并打开",
   "6574442caf8bfd15": "设置屏幕录制",
   "a8210440c691b062": "设置辅助功能",
   "0cbbbd8abd25f9d4": "设置完全磁盘访问权限",
@@ -81,6 +84,10 @@
   "709219ff9ff49a4f": "{origin} 想要获取你的位置",
   "8fc0b116123fb50b": "{origin} 想查看复制到剪贴板的文字和图片",
   "9f29c5c32fe4f81e": "请在“系统设置 › 隐私与安全性”中允许 {appName}，然后重新启动 {appName}。",
+  "874c523f4d71a4a7": "离开",
+  "5d48de6a0ba779d3": "留下",
+  "174cfbcefc587482": "要离开此页面吗？",
+  "0ebaafb5b4c8d6df": "所做的更改可能不会保存。",
   "c0f756221736393f": "预览 · {title}",
   "6994444f4fec4070": "浏览器预览",
   "49de6209699eb616": "未命名通行密钥",
@@ -157,9 +164,5 @@
   "a728ef6faa6a1794": "Close app",
   "82ef6eeb5a867994": "Don't ask again (remember this choice)",
   "9c1b20fbc881de5d": "桌面配置",
-  "1b14230874f19eb9": "图片",
-  "874c523f4d71a4a7": "离开",
-  "5d48de6a0ba779d3": "留下",
-  "174cfbcefc587482": "要离开此页面吗？",
-  "0ebaafb5b4c8d6df": "所做的更改可能不会保存。"
+  "1b14230874f19eb9": "图片"
 }

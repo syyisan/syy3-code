@@ -102,6 +102,7 @@ export interface VcsClearCheckpointRefsInput {
 }
 
 export interface VcsCheckpointOps {
+  readonly prepareCheckpoint?: (cwd: string) => Effect.Effect<void>;
   /** The range from `previousCheckpointRef`, or null when there is none to compare with. */
   readonly captureCheckpoint: (
     input: VcsCaptureCheckpointInput,

@@ -5,6 +5,8 @@ import * as NodeNet from "node:net";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
+import { agentPathLeadsToForeignShareSync } from "../../../packages/shared/src/foreignShareLinks.ts";
+import { windowsSystem32Path } from "../../../packages/shared/src/windowsSystem.ts";
 import { createBridgeEvent, type M3BridgeEventMessage } from "../bridgeProtocol.ts";
 import {
   sanitizePluginId,
@@ -28,13 +30,39 @@ interface RunningSidecar {
   readonly port: number;
   readonly child: NodeChildProcess.ChildProcess;
   readonly startedAt: number;
+  /** Its output is closed too, so nothing it started with that output is left. */
+  readonly closed: Promise<void>;
   lastError?: string;
 }
 
 export interface PluginHostOptions {
   /** Override base M3 home directory (defaults to M3CODE_HOME or ~/.m3). */
   readonly m3HomeDir?: string;
+  readonly platform: NodeJS.Platform;
 }
+
+const SIDECAR_EXIT_GRACE_MS = 3_000;
+const SIDECAR_CLOSE_TIMEOUT_MS = 5_000;
+
+const isRunning = (child: NodeChildProcess.ChildProcess) =>
+  child.exitCode === null && child.signalCode === null;
+
+const waitFor = (
+  child: NodeChildProcess.ChildProcess,
+  event: "exit" | "close",
+  timeoutMs: number,
+): Promise<boolean> =>
+  new Promise((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      resolve(true);
+    };
+    const timer = setTimeout(() => {
+      child.off(event, done);
+      resolve(false);
+    }, timeoutMs);
+    child.once(event, done);
+  });
 
 const EMPTY_STATE: PersistedPluginsState = { plugins: {} };
 
@@ -94,6 +122,10 @@ function isGitSource(source: string): boolean {
   );
 }
 
+/** Read as a path, an address of an unknown kind would be looked up on disk and named in the error. */
+const isUnsupportedAddress = (source: string) =>
+  !isGitSource(source) && /^[a-z][a-z0-9+.-]+:/i.test(source);
+
 function normalizeGitUrl(source: string): string {
   if (source.startsWith("github:")) {
     return `https://github.com/${source.slice("github:".length).replace(/^\/+|\/+$/g, "")}.git`;
@@ -111,10 +143,31 @@ function inferIdFromSource(source: string): string {
   return sanitizePluginId(lastSegment);
 }
 
+/** The URL without its secrets. An SSH user name is part of the address, so it stays. */
+export function withoutUrlCredentials(source: string): string {
+  return source.replace(
+    /([a-z][a-z0-9+.-]+:[\\/]+)([^\\/\s]*)@/gi,
+    (_match, scheme: string, userInfo: string) =>
+      /^(git\+)?ssh:/i.test(scheme) ? `${scheme}${userInfo.split(":")[0]}@` : scheme,
+  );
+}
+
 function runGitClone(url: string, targetDir: string): Promise<void> {
+  const publicUrl = withoutUrlCredentials(url);
+  const configCount = Number(process.env.GIT_CONFIG_COUNT ?? 0) || 0;
   return new Promise((resolve, reject) => {
-    const child = NodeChildProcess.spawn("git", ["clone", "--depth", "1", url, targetDir], {
+    const child = NodeChildProcess.spawn("git", ["clone", "--depth", "1", publicUrl, targetDir], {
       stdio: ["ignore", "pipe", "pipe"],
+      // For this run only: git saves the URL it was given in the clone, and shows it in `ps`.
+      env:
+        publicUrl === url
+          ? process.env
+          : {
+              ...process.env,
+              GIT_CONFIG_COUNT: String(configCount + 1),
+              [`GIT_CONFIG_KEY_${configCount}`]: `url.${url}.insteadOf`,
+              [`GIT_CONFIG_VALUE_${configCount}`]: publicUrl,
+            },
     });
     let stderr = "";
     child.stderr?.on("data", (chunk: Buffer) => {
@@ -128,16 +181,69 @@ function runGitClone(url: string, targetDir: string): Promise<void> {
   });
 }
 
+/** `child.kill` on Windows ends only the process itself and leaves what it started. */
+function endWindowsTree(pid: number): Promise<void> {
+  return new Promise((resolve) => {
+    NodeChildProcess.execFile(
+      windowsSystem32Path(process.env, "taskkill.exe"),
+      ["/PID", String(pid), "/T", "/F"],
+      { windowsHide: true },
+      () => resolve(),
+    );
+  });
+}
+
+const hasHiddenSegment = (path: string) =>
+  path.split(/[\\/]/).some((segment) => segment.startsWith("."));
+
+/**
+ * The file `relativePath` names inside `root` (a real path), or null when it must not be served.
+ * The name is checked before anything is opened: on Windows, opening a path can contact a share.
+ */
+export async function locatePluginAsset(input: {
+  readonly path: typeof NodePath.posix;
+  readonly root: string;
+  readonly relativePath: string;
+  readonly leadsToForeignShare: (target: string) => boolean;
+  readonly realpath: (target: string) => Promise<string>;
+}): Promise<string | null> {
+  const { path, root } = input;
+  const isServable = (target: string) => {
+    const relative = path.relative(root, target);
+    return relative !== "" && !path.isAbsolute(relative) && !hasHiddenSegment(relative);
+  };
+  if (hasHiddenSegment(input.relativePath)) return null;
+  const target = path.resolve(root, input.relativePath);
+  if (!isServable(target) || input.leadsToForeignShare(target)) return null;
+  const real = await input.realpath(target);
+  return isServable(real) ? real : null;
+}
+
+interface StoredPlugin {
+  readonly rootDir: string;
+  readonly isSymlink: boolean;
+  readonly manifest: M3PluginManifest;
+  readonly enabled: boolean;
+  /** Why the folder's manifest cannot be used. */
+  readonly error?: string;
+}
+
 export class PluginHostManager {
+  private readonly platform: NodeJS.Platform;
   readonly m3HomeDir: string;
   readonly pluginsDir: string;
   readonly statePath: string;
 
   private readonly sidecars = new Map<string, RunningSidecar>();
+  private readonly startingSidecars = new Map<string, Promise<RunningSidecar | undefined>>();
+  private readonly stoppingSidecars = new Map<string, Promise<void>>();
+  /** Plugins being removed. A request meanwhile must not start their sidecar in the folder again. */
+  private readonly removing = new Set<string>();
   private readonly sidecarErrors = new Map<string, string>();
   private readonly eventSubscribers = new Set<(event: M3BridgeEventMessage) => void>();
 
-  constructor(options: PluginHostOptions = {}) {
+  constructor(options: PluginHostOptions) {
+    this.platform = options.platform;
     this.m3HomeDir = options.m3HomeDir
       ? NodePath.resolve(options.m3HomeDir)
       : resolveDefaultM3Home();
@@ -181,14 +287,28 @@ export class PluginHostManager {
     return message;
   }
 
-  private async ensureSidecarRunning(
+  private ensureSidecarRunning(
+    manifest: M3PluginManifest,
+    rootDir: string,
+  ): Promise<RunningSidecar | undefined> {
+    const starting = this.startingSidecars.get(manifest.id);
+    if (starting !== undefined) return starting;
+    if (this.removing.has(manifest.id)) return Promise.resolve(undefined);
+    const started = this.startSidecar(manifest, rootDir).finally(() =>
+      this.startingSidecars.delete(manifest.id),
+    );
+    this.startingSidecars.set(manifest.id, started);
+    return started;
+  }
+
+  private async startSidecar(
     manifest: M3PluginManifest,
     rootDir: string,
   ): Promise<RunningSidecar | undefined> {
     if (manifest.runtime.type !== "sidecar") return undefined;
 
     const existing = this.sidecars.get(manifest.id);
-    if (existing && existing.child.exitCode === null && !existing.child.killed) {
+    if (existing && isRunning(existing.child)) {
       return existing;
     }
 
@@ -206,11 +326,15 @@ export class PluginHostManager {
       stdio: ["ignore", "pipe", "pipe"],
     });
 
+    // Nothing reads the output, and unread output would block the sidecar and never close.
+    child.stdout?.resume();
+
     const running: RunningSidecar = {
       pluginId: manifest.id,
       port,
       child,
       startedAt: Date.now(),
+      closed: new Promise((resolve) => child.once("close", () => resolve())),
     };
     this.sidecars.set(manifest.id, running);
     this.sidecarErrors.delete(manifest.id);
@@ -238,7 +362,7 @@ export class PluginHostManager {
     // Brief startup settle wait so fast sidecars are listening before first proxy call.
     const healthPath = manifest.runtime.healthPath ?? "/";
     const deadline = Date.now() + 2500;
-    while (Date.now() < deadline && child.exitCode === null) {
+    while (Date.now() < deadline && isRunning(child)) {
       try {
         const response = await fetch(`http://127.0.0.1:${port}${healthPath}`, {
           signal: AbortSignal.timeout(300),
@@ -252,20 +376,123 @@ export class PluginHostManager {
     return this.sidecars.get(manifest.id);
   }
 
+  /** Resolves once the sidecar has ended: Windows cannot remove a folder a process runs in. */
   async stopSidecar(pluginId: string): Promise<void> {
+    // One that is only choosing its port has no process to stop yet.
+    if (!this.sidecars.has(pluginId)) await this.startingSidecars.get(pluginId);
     const running = this.sidecars.get(pluginId);
-    if (!running) return;
-    this.sidecars.delete(pluginId);
-    try {
-      running.child.kill("SIGTERM");
-    } catch {
-      // Ignore already exited processes.
+    if (running) {
+      this.sidecars.delete(pluginId);
+      const stopping = Promise.all([
+        this.stoppingSidecars.get(pluginId),
+        this.endSidecar(running),
+      ]).then(() => {
+        if (this.stoppingSidecars.get(pluginId) === stopping)
+          this.stoppingSidecars.delete(pluginId);
+      });
+      this.stoppingSidecars.set(pluginId, stopping);
     }
+    await this.stoppingSidecars.get(pluginId);
+  }
+
+  private async endSidecar({ child, closed }: RunningSidecar): Promise<void> {
+    if (isRunning(child) && child.pid !== undefined) {
+      const exited = waitFor(child, "exit", SIDECAR_EXIT_GRACE_MS);
+      if (this.platform === "win32") await endWindowsTree(child.pid);
+      else child.kill("SIGTERM");
+      if (!(await exited) && isRunning(child)) child.kill("SIGKILL");
+    }
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([
+      closed,
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, SIDECAR_CLOSE_TIMEOUT_MS);
+      }),
+    ]);
+    clearTimeout(timer);
   }
 
   async shutdown(): Promise<void> {
-    const ids = [...this.sidecars.keys()];
-    await Promise.all(ids.map((id) => this.stopSidecar(id)));
+    const ids = new Set([
+      ...this.sidecars.keys(),
+      ...this.startingSidecars.keys(),
+      ...this.stoppingSidecars.keys(),
+    ]);
+    await Promise.all([...ids].map((id) => this.stopSidecar(id)));
+  }
+
+  /** Reads one plugin's folder. Starts nothing. */
+  private async readPlugin(
+    entry: string,
+    state: PersistedPluginsState,
+  ): Promise<StoredPlugin | undefined> {
+    const rootDir = NodePath.join(this.pluginsDir, entry);
+    let isSymlink = false;
+    let parsedJson: unknown;
+    try {
+      const lstat = await NodeFSP.lstat(rootDir);
+      isSymlink = lstat.isSymbolicLink();
+      const stat = isSymlink ? await NodeFSP.stat(rootDir) : lstat;
+      if (!stat.isDirectory()) return undefined;
+      parsedJson = JSON.parse(
+        await NodeFSP.readFile(NodePath.join(rootDir, "plugin.json"), "utf8"),
+      );
+    } catch {
+      return undefined;
+    }
+    const validated = validatePluginManifest(parsedJson, entry);
+    if (validated.ok) {
+      const { manifest } = validated;
+      const enabled = state.plugins[manifest.id]?.enabled ?? true;
+      return { rootDir, isSymlink, manifest, enabled };
+    }
+    return {
+      rootDir,
+      isSymlink,
+      manifest: {
+        id: sanitizePluginId(entry),
+        name: entry,
+        version: "0.0.0",
+        runtime: { type: "static", entry: "index.html" },
+        slots: ["right-panel"],
+        subscriptions: [],
+      },
+      enabled: false,
+      error: validated.error,
+    };
+  }
+
+  private async pluginEntries(): Promise<ReadonlyArray<string>> {
+    try {
+      return (await NodeFSP.readdir(this.pluginsDir)).filter((entry) => !entry.startsWith("."));
+    } catch {
+      return [];
+    }
+  }
+
+  /** One plugin's folder, on or off. Unlike `list`, it starts no sidecar. */
+  private async findStored(
+    pluginId: string,
+    accept: (plugin: StoredPlugin) => boolean = () => true,
+  ): Promise<StoredPlugin | undefined> {
+    const state = await this.readState();
+    const entries = await this.pluginEntries();
+    // An installed plugin's folder usually has its id, which spares reading the others.
+    const ordered = [...entries].sort((a, b) => Number(b === pluginId) - Number(a === pluginId));
+    for (const entry of ordered) {
+      const plugin = await this.readPlugin(entry, state);
+      if (plugin?.manifest.id === pluginId && accept(plugin)) return plugin;
+    }
+    return undefined;
+  }
+
+  findEnabled(pluginId: string): Promise<StoredPlugin | undefined> {
+    return this.findStored(pluginId, (plugin) => plugin.enabled);
+  }
+
+  /** The port of this plugin's sidecar, started again if it stopped. */
+  async sidecarPortOf(plugin: StoredPlugin): Promise<number | null> {
+    return (await this.ensureSidecarRunning(plugin.manifest, plugin.rootDir))?.port ?? null;
   }
 
   async list(): Promise<{
@@ -273,59 +500,25 @@ export class PluginHostManager {
     readonly plugins: ReadonlyArray<M3PluginRecord>;
   }> {
     const state = await this.readState();
-    let entries: string[] = [];
-    try {
-      entries = await NodeFSP.readdir(this.pluginsDir);
-    } catch {
-      return { pluginsDir: this.pluginsDir, plugins: [] };
-    }
-
-    const visible = entries.filter((entry) => !entry.startsWith("."));
     const records = await Promise.all(
-      visible.map(async (entry): Promise<M3PluginRecord | undefined> => {
-        const rootDir = NodePath.join(this.pluginsDir, entry);
-        let isSymlink = false;
-        try {
-          const lstat = await NodeFSP.lstat(rootDir);
-          isSymlink = lstat.isSymbolicLink();
-          const stat = isSymlink ? await NodeFSP.stat(rootDir) : lstat;
-          if (!stat.isDirectory()) return undefined;
-        } catch {
-          return undefined;
-        }
-
-        const manifestPath = NodePath.join(rootDir, "plugin.json");
-        let parsedJson: unknown;
-        try {
-          parsedJson = JSON.parse(await NodeFSP.readFile(manifestPath, "utf8"));
-        } catch {
-          return undefined;
-        }
-
-        const validated = validatePluginManifest(parsedJson, entry);
-        if (!validated.ok) {
+      (await this.pluginEntries()).map(async (entry): Promise<M3PluginRecord | undefined> => {
+        const stored = await this.readPlugin(entry, state);
+        if (stored === undefined) return undefined;
+        const { rootDir, isSymlink, manifest, enabled, error } = stored;
+        if (error !== undefined) {
           return {
-            manifest: {
-              id: sanitizePluginId(entry),
-              name: entry,
-              version: "0.0.0",
-              runtime: { type: "static", entry: "index.html" },
-              slots: ["right-panel"],
-              subscriptions: [],
-            },
+            manifest,
             rootDir,
             enabled: false,
             status: "error",
             isSymlink,
-            entryUrl: null,
+            entryPath: null,
             sidecarPort: null,
-            errorMessage: validated.error,
+            errorMessage: error,
           };
         }
 
-        const { manifest } = validated;
         const saved = state.plugins[manifest.id];
-        const enabled = saved?.enabled ?? true;
 
         if (!enabled) {
           await this.stopSidecar(manifest.id);
@@ -335,7 +528,7 @@ export class PluginHostManager {
             enabled: false,
             status: "disabled",
             isSymlink,
-            entryUrl: null,
+            entryPath: null,
             sidecarPort: null,
             ...(saved?.installedAt ? { installedAt: saved.installedAt } : {}),
             ...(saved?.sourceUrl ? { sourceUrl: saved.sourceUrl } : {}),
@@ -351,9 +544,7 @@ export class PluginHostManager {
             enabled: true,
             status: errorMessage ? "error" : running ? "active" : "starting",
             isSymlink,
-            entryUrl: running
-              ? `/api/m3-plugins/sidecar/${encodeURIComponent(manifest.id)}/?m3_plugin_id=${encodeURIComponent(manifest.id)}`
-              : null,
+            entryPath: running ? `?m3_plugin_id=${encodeURIComponent(manifest.id)}` : null,
             sidecarPort: running?.port ?? null,
             ...(errorMessage ? { errorMessage } : {}),
             ...(saved?.installedAt ? { installedAt: saved.installedAt } : {}),
@@ -368,7 +559,7 @@ export class PluginHostManager {
           enabled: true,
           status: "active",
           isSymlink,
-          entryUrl: `/api/m3-plugins/static/${encodeURIComponent(manifest.id)}/${cleanEntry}?m3_plugin_id=${encodeURIComponent(manifest.id)}`,
+          entryPath: `${cleanEntry.split("/").map(encodeURIComponent).join("/")}?m3_plugin_id=${encodeURIComponent(manifest.id)}`,
           sidecarPort: null,
           ...(saved?.installedAt ? { installedAt: saved.installedAt } : {}),
           ...(saved?.sourceUrl ? { sourceUrl: saved.sourceUrl } : {}),
@@ -388,6 +579,9 @@ export class PluginHostManager {
     readonly id?: string;
     readonly link?: boolean;
   }): Promise<M3PluginRecord> {
+    if (isUnsupportedAddress(input.source)) {
+      throw new Error("Use a local path, an https or SSH git URL, or github:owner/repo.");
+    }
     await NodeFSP.mkdir(this.pluginsDir, { recursive: true });
     const pluginId = input.id ? sanitizePluginId(input.id) : inferIdFromSource(input.source);
     const targetDir = NodePath.join(this.pluginsDir, pluginId);
@@ -427,7 +621,7 @@ export class PluginHostManager {
           [validated.manifest.id]: {
             enabled: true,
             installedAt: new Date().toISOString(),
-            sourceUrl: input.source,
+            sourceUrl: withoutUrlCredentials(input.source),
           },
         },
       });
@@ -445,14 +639,24 @@ export class PluginHostManager {
   }
 
   async uninstall(pluginId: string): Promise<boolean> {
-    const listed = await this.list();
-    const target = listed.plugins.find((p) => p.manifest.id === pluginId);
-    if (!target) return false;
-    await this.stopSidecar(pluginId);
-    await NodeFSP.rm(target.rootDir, { recursive: true, force: true });
-    const state = await this.readState();
-    const { [pluginId]: _removed, ...rest } = state.plugins;
-    await this.writeState({ plugins: rest });
+    this.removing.add(pluginId);
+    try {
+      const target = await this.findStored(pluginId);
+      if (!target) return false;
+      await this.stopSidecar(pluginId);
+      // Windows can refuse for a moment after the processes ended, such as during a virus scan.
+      await NodeFSP.rm(target.rootDir, {
+        recursive: true,
+        force: true,
+        maxRetries: 5,
+        retryDelay: 100,
+      });
+      const state = await this.readState();
+      const { [pluginId]: _removed, ...rest } = state.plugins;
+      await this.writeState({ plugins: rest });
+    } finally {
+      this.removing.delete(pluginId);
+    }
     this.publishEvent("plugins:reloaded", { removed: pluginId });
     return true;
   }
@@ -495,23 +699,28 @@ export class PluginHostManager {
     pluginId: string,
     relativeAssetPath: string,
   ): Promise<{ readonly bytes: Uint8Array; readonly contentType: string } | null> {
-    const listed = await this.list();
-    const plugin = listed.plugins.find((p) => p.manifest.id === pluginId && p.enabled);
+    const plugin = await this.findEnabled(pluginId);
     if (!plugin) return null;
 
-    const rootReal = await NodeFSP.realpath(plugin.rootDir);
-    const cleaned = relativeAssetPath.replace(/^\/+/, "") || "index.html";
-    const resolved = NodePath.resolve(rootReal, cleaned);
-    if (!resolved.startsWith(`${rootReal}${NodePath.sep}`) && resolved !== rootReal) {
-      return null;
-    }
-
     try {
-      const bytes = await NodeFSP.readFile(resolved);
-      const ext = NodePath.extname(resolved).toLowerCase();
+      const asset = await locatePluginAsset({
+        path: NodePath,
+        root: await NodeFSP.realpath(plugin.rootDir),
+        relativePath: relativeAssetPath.replace(/^\/+/, "") || "index.html",
+        leadsToForeignShare: (target) =>
+          agentPathLeadsToForeignShareSync({
+            path: NodePath,
+            platform: this.platform,
+            target,
+            folders: [plugin.rootDir],
+          }),
+        realpath: (target) => NodeFSP.realpath(target),
+      });
+      if (asset === null) return null;
       return {
-        bytes,
-        contentType: MIME_TYPES[ext] ?? "application/octet-stream",
+        bytes: await NodeFSP.readFile(asset),
+        contentType:
+          MIME_TYPES[NodePath.extname(asset).toLowerCase()] ?? "application/octet-stream",
       };
     } catch {
       return null;

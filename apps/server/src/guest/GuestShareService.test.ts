@@ -7,6 +7,7 @@ import { assert, it } from "@effect/vitest";
 import {
   ChatAttachmentId,
   CommandId,
+  EnvironmentId,
   EventId,
   GuestShareId,
   type GuestStreamEvent,
@@ -17,6 +18,7 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   RunId,
+  RuntimeRequestId,
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts";
@@ -431,6 +433,18 @@ const writeItem = (
     | Pick<
         Extract<OrchestrationV2TurnItem, { type: "dynamic_tool" }>,
         "type" | "status" | "toolName" | "input" | "output" | "outputExpired"
+      >
+    | Pick<
+        Extract<OrchestrationV2TurnItem, { type: "user_input_request" }>,
+        "type" | "status" | "requestId" | "questions" | "answeredBy"
+      >
+    | Pick<
+        Extract<OrchestrationV2TurnItem, { type: "run_interrupt_request" }>,
+        "type" | "status" | "message" | "stoppedBy"
+      >
+    | Pick<
+        Extract<OrchestrationV2TurnItem, { type: "notification" }>,
+        "type" | "status" | "source" | "outcome" | "summary" | "threads"
       >,
 ) =>
   Effect.gen(function* () {
@@ -537,6 +551,86 @@ it.effect("gives the guest a command's detail and output, but no file diffs", ()
     for (const request of refused) {
       assert.isTrue(Exit.isFailure(yield* Effect.exit(request)));
     }
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("tells the guest nothing about the other threads that acted here", () =>
+  Effect.gen(function* () {
+    const { orchestrator, guestShares, credential } = yield* shareThread;
+    const { token: session } = yield* guestShares.redeem({ credential, name: "Sam" });
+    const secret = "PRIVATE-ELSEWHERE";
+    const other = {
+      environmentId: EnvironmentId.make(secret),
+      threadId: ThreadId.make(secret),
+      title: secret,
+    };
+    const result = JSON.stringify({ messageId: "message-1", link: `https://t3.test/${secret}` });
+    const writeAll = Effect.fn(function* (when: string) {
+      const items = [
+        yield* writeItem(`item:question-${when}`, {
+          type: "user_input_request",
+          status: "completed",
+          requestId: RuntimeRequestId.make(`request:${when}`),
+          questions: [],
+          answeredBy: other,
+        }),
+        yield* writeItem(`item:stop-${when}`, {
+          type: "run_interrupt_request",
+          status: "completed",
+          message: "Stopped",
+          stoppedBy: other,
+        }),
+        yield* writeItem(`item:notice-${when}`, {
+          type: "notification",
+          status: "completed",
+          source: { kind: "system" },
+          outcome: "completed",
+          summary: "A thread ended",
+          threads: [other],
+        }),
+        yield* writeItem(`item:send-${when}`, {
+          type: "dynamic_tool",
+          status: "completed",
+          toolName: "mcp__t3-code__t3_thread_send",
+          input: {},
+          output: { content: [{ type: "text", text: result }] },
+        }),
+      ];
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make(`notice-${when}`),
+        threadId,
+        messageId: MessageId.make(`message:notice-${when}`),
+        text: "A thread ended",
+        notification: {
+          source: { kind: "system" },
+          outcome: "completed",
+          summary: "A thread ended",
+          threads: [other],
+        },
+        attachments: [],
+        dispatchMode: { type: "queue_after_active" },
+        createdBy: "agent",
+        creationSource: "server",
+      });
+      return items;
+    });
+    const before = yield* writeAll("before");
+    const events = yield* guestShares.stream(session);
+    const during = yield* writeAll("during");
+    const details = yield* Effect.forEach(before, (id) => guestShares.item(session, id));
+    yield* orchestrator.dispatch({
+      type: "thread.guest-share.close",
+      commandId: CommandId.make("close-after-others"),
+      threadId,
+    });
+    const sent = JSON.stringify([details, Array.from(yield* Stream.runCollect(events))]);
+    for (const id of [...before, ...during]) assert.include(sent, id);
+    assert.include(sent, "message:notice-before");
+    assert.include(sent, "message:notice-during");
+    // The rest of the tool's result stays.
+    assert.include(JSON.stringify(details), "message-1");
+    assert.notInclude(sent, secret);
   }).pipe(Effect.provide(layerTest)),
 );
 

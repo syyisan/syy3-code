@@ -38,6 +38,7 @@ import {
   type ModelSelection,
   type OrchestrationV2ModelSwitch,
   type OrchestrationV2Notification,
+  type OrchestrationV2ThreadReference,
   type OrchestrationV2TurnItem,
   type OrchestrationV2RemoteTaskChild,
   type OrchestrationV2Subagent,
@@ -73,6 +74,7 @@ import { formatShortTimestamp } from "../../timestampFormat";
 import { getTriggerDisplayModelName } from "./providerIconUtils";
 import { ProviderInstanceIcon, providerTextColor } from "./ProviderInstanceIcon";
 import { cn } from "~/lib/utils";
+import { ThreadNameLink } from "./ThreadNameLink";
 import { TimelineSystemDivider } from "./TimelineSystemDivider";
 import { subagentResumedSince } from "./V2LifecycleRow.logic";
 import { Button, InlineButton } from "../ui/button";
@@ -87,6 +89,8 @@ export function V2LifecycleRow(props: {
   readonly resourceSummary?: boolean | undefined;
   readonly runs: ReadonlyArray<HandoffTimelineRun>;
   readonly onRetryWorkspacePreparation?: (() => void) | undefined;
+  /** The thread whose agent stopped the run, when a person did not. */
+  readonly stoppedBy?: OrchestrationV2ThreadReference | undefined;
   readonly onOpenThread: (
     threadId: ThreadId,
     environmentId?: EnvironmentId,
@@ -109,6 +113,16 @@ export function V2LifecycleRow(props: {
             {gt("Run interrupted")}
             {item.message ? (
               <span className="whitespace-pre-wrap opacity-70"> {item.message}</span>
+            ) : null}
+            {props.stoppedBy ? (
+              <>
+                {" "}
+                <ThreadNameLink
+                  environmentId={props.environmentId}
+                  reference={props.stoppedBy}
+                  onOpenThread={props.onOpenThread}
+                />
+              </>
             ) : null}
           </span>
         }

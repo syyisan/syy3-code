@@ -13,6 +13,7 @@ import type {
 import * as Equal from "effect/Equal";
 import {
   composerDraftHasUserContent,
+  composerTargetKey,
   resolveComposerDraftKey,
   useComposerDraftStore,
   type ComposerFileAttachment,
@@ -20,6 +21,11 @@ import {
   type ComposerThreadTarget,
 } from "../../composerDraftStore";
 import { msg } from "gt-react";
+import {
+  countPreparingComposerImages,
+  movePreparingComposerImagesToThread,
+  subscribePreparingComposerImages,
+} from "./preparingComposerImages";
 import { m } from "../../i18n/messages";
 import { discardComposerDraftContent } from "../../lib/discardComposerDraft";
 import {
@@ -96,6 +102,9 @@ function threadSendUnsettled(target: ComposerThreadTarget): boolean {
   return key !== null && state.unsettledSendsByThreadKey[key] !== undefined;
 }
 
+const hasPreparingImages = (target: ComposerThreadTarget) =>
+  countPreparingComposerImages(composerTargetKey(target)) > 0;
+
 interface QueuedMessageEditRecovery {
   readonly editTarget: ComposerThreadTarget;
   readonly threadTarget: ComposerThreadTarget;
@@ -134,11 +143,15 @@ export function recoverQueuedMessageEdit(
     modelChanged ||
     input.removedExistingAttachment === true ||
     !Equal.equals(draft?.replyTo ?? null, input.originalReplyTo) ||
+    hasPreparingImages(input.editTarget) ||
     (draft !== null &&
       (draft.prompt !== input.originalText || draft.images.length > 0 || draft.files.length > 0));
   // A cleared edit has nothing to put back, so it can only be discarded.
-  const hasEdit = composerDraftHasUserContent(recoveredDraft);
-  const threadHasDraft = composerDraftHasUserContent(store.getComposerDraft(input.threadTarget));
+  const hasEdit =
+    composerDraftHasUserContent(recoveredDraft) || hasPreparingImages(input.editTarget);
+  const threadHasDraft =
+    composerDraftHasUserContent(store.getComposerDraft(input.threadTarget)) ||
+    hasPreparingImages(input.threadTarget);
   const waits = threadHasDraft
     ? input.waitForThreadDraft === true
     : threadSendUnsettled(input.threadTarget);
@@ -152,6 +165,7 @@ export function recoverQueuedMessageEdit(
       store.setPrompt(input.editTarget, strippedPrompt);
     }
     store.moveComposerContent(input.editTarget, input.threadTarget);
+    movePreparingComposerImagesToThread(composerTargetKey(input.editTarget), input.threadTarget);
     if (modelChanged)
       store.setModelSelection(input.threadTarget, modelSelection, {
         explicit: true,
@@ -188,16 +202,23 @@ export function settleQueuedMessageEdit(
   }
   if (waitingEditTargets.has(editTarget)) return;
   waitingEditTargets.add(editTarget);
-  const unsubscribe = useComposerDraftStore.subscribe((state) => {
-    const hasEdit = composerDraftHasUserContent(state.getComposerDraft(editTarget));
+  const retry = () => {
+    const state = useComposerDraftStore.getState();
+    const hasEdit =
+      composerDraftHasUserContent(state.getComposerDraft(editTarget)) ||
+      hasPreparingImages(editTarget);
     const threadBusy =
       threadSendUnsettled(threadTarget) ||
-      composerDraftHasUserContent(state.getComposerDraft(threadTarget));
+      composerDraftHasUserContent(state.getComposerDraft(threadTarget)) ||
+      hasPreparingImages(threadTarget);
     if (hasEdit && threadBusy) return;
-    unsubscribe();
+    unsubscribeDrafts();
+    unsubscribeImages();
     waitingEditTargets.delete(editTarget);
     if (hasEdit) settleQueuedMessageEdit(input, onSettled);
-  });
+  };
+  const unsubscribeDrafts = useComposerDraftStore.subscribe(retry);
+  const unsubscribeImages = subscribePreparingComposerImages(retry);
 }
 
 export async function prepareQueuedEditAttachments(input: {

@@ -17,6 +17,12 @@ const state = vi.hoisted(() => ({
   archivedThreads: [] as unknown[],
   settledDelegations: [] as unknown[],
   sideChatStatuses: new Map<string, string | null>(),
+  linkedOpen: "linked" as "linked" | "unavailable",
+}));
+
+vi.mock(import("../../state/linkedThreadView"), async (original) => ({
+  ...(await original()),
+  readLinkedThreadOpen: async () => state.linkedOpen,
 }));
 
 vi.mock(import("../../state/query"), async (original) => ({
@@ -99,6 +105,7 @@ function setup() {
   state.archivedThreads = [];
   state.settledDelegations = [];
   state.sideChatStatuses = new Map();
+  state.linkedOpen = "linked";
   state.projection = {
     thread: {
       id: threadId,
@@ -581,42 +588,53 @@ it("explains why Merge back is unavailable before the fork completes a run", asy
   expect(screen.router?.state.location.pathname).toBe("/environment/fork");
 });
 
-it("shows a delegated-from thread's full title in its tooltip even when its environment is unavailable", async () => {
-  setup();
-  const longTitle = "Parent task delegated from another machine that has a long description";
-  state.projection = {
-    ...(state.projection as Record<string, unknown>),
-    thread: {
-      ...(state.projection as { thread: Record<string, unknown> }).thread,
-      delegatedFrom: {
-        environmentId: EnvironmentId.make("parent-env"),
-        threadId: ThreadId.make("parent-thread"),
-        title: longTitle,
+it.each([
+  // Read-only through the environment this thread is on, which links there.
+  { linkedOpen: "linked", pathname: "/linked/environment/parent-env/parent-thread" },
+  // Without a link back, the thread's own page asks to connect.
+  { linkedOpen: "unavailable", pathname: "/parent-env/parent-thread" },
+] as const)(
+  "shows a delegated-from thread's full title and opens it when $linkedOpen",
+  async (open) => {
+    setup();
+    state.linkedOpen = open.linkedOpen;
+    const longTitle = "Parent task delegated from another machine that has a long description";
+    state.projection = {
+      ...(state.projection as Record<string, unknown>),
+      thread: {
+        ...(state.projection as { thread: Record<string, unknown> }).thread,
+        delegatedFrom: {
+          environmentId: EnvironmentId.make("parent-env"),
+          threadId: ThreadId.make("parent-thread"),
+          title: longTitle,
+        },
       },
-    },
-  };
-  await using screen = await render(
-    <ThreadRelationshipsPanel
-      environmentId={environmentId}
-      threadId={threadId}
-      showLineage
-      showSideChats={false}
-    />,
-    { router: "/environment/fork" },
-  );
+    };
+    await using screen = await render(
+      <ThreadRelationshipsPanel
+        environmentId={environmentId}
+        threadId={threadId}
+        showLineage
+        showSideChats={false}
+      />,
+      { router: "/environment/fork" },
+    );
 
-  const row = screen.getByRole("button", { name: new RegExp(longTitle) });
-  await userEvent.hover(row);
-  await vi.waitFor(() =>
-    expect(document.querySelector('[data-slot="tooltip-popup"]')?.textContent).toContain(longTitle),
-  );
-  expect(document.querySelector('[data-slot="tooltip-popup"]')?.textContent).toContain(
-    "Delegated from a linked environment. Connect to it to open the parent thread.",
-  );
+    const row = screen.getByRole("button", { name: new RegExp(longTitle) });
+    await userEvent.hover(row);
+    await vi.waitFor(() =>
+      expect(document.querySelector('[data-slot="tooltip-popup"]')?.textContent).toContain(
+        longTitle,
+      ),
+    );
+    expect(document.querySelector('[data-slot="tooltip-popup"]')?.textContent).toContain(
+      "Open parent agent on a linked environment",
+    );
 
-  await row.click({ force: true });
-  expect(screen.router?.state.location.pathname).toBe("/environment/fork");
-});
+    await row.click({ force: true });
+    await vi.waitFor(() => expect(screen.router?.state.location.pathname).toBe(open.pathname));
+  },
+);
 
 it("hides a deleted fork and keeps unloaded and archived forks with their current titles", async () => {
   setup();

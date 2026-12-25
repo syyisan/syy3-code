@@ -545,6 +545,29 @@ describe("copying rendered Markdown tables", () => {
     );
   });
 
+  it("keeps line breaks in cells, outside the markers of bold text", () => {
+    const br = () => new FakeElement("BR");
+    const cell = (...children: Array<FakeElement | FakeText>) =>
+      new FakeElement("SPAN").append(...children);
+    const table = renderedTable(
+      [cell(new FakeText("Step"), br(), new FakeText("name")), new FakeText("Note")],
+      [
+        cell(new FakeText("first"), br(), new FakeText("second")),
+        new FakeElement("STRONG").append(br(), new FakeText("a"), br(), new FakeText("b "), br()),
+      ],
+      [new FakeElement("STRONG").append(br()), new FakeText("typed <br> text")],
+    );
+    const markdown = serializeTableElementToMarkdown(table as unknown as Element);
+    expect(markdown).toBe(
+      [
+        "| Step<br>name | Note |",
+        "| --- | --- |",
+        "| first<br>second | <br>**a<br>b** <br> |",
+        "| <br> | typed \\<br> text |",
+      ].join("\n"),
+    );
+  });
+
   it("copies code and diagrams in cells without markers or unescaped pipes", () => {
     const code = new FakeElement("PRE").append(
       new FakeElement("CODE").append(new FakeText("a  b")),

@@ -30,11 +30,8 @@ import {
   SidebarStageBackdrop,
   useEnvironmentStageLabel,
 } from "../SidebarStageBackdrop";
-import {
-  openPluginManager,
-  selectHasUsablePlugin,
-  usePluginManagerStore,
-} from "../m3PluginManagerStore";
+import { openPluginManager } from "../m3PluginManagerStore";
+import { useHasUsablePlugin } from "~/state/plugins";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import {
@@ -263,7 +260,7 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
   const pullRequestsSupported = usePullRequestsSupported();
   const issuesSupported = useIssuesSupported();
   const [hiddenEntries] = useHiddenNavigationEntries();
-  const hasUsablePlugin = usePluginManagerStore(selectHasUsablePlugin);
+  const hasUsablePlugin = useHasUsablePlugin();
   const closeMobileSidebar = () => {
     if (isMobile) {
       setOpenMobile(false);
