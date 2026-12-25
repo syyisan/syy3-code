@@ -525,6 +525,33 @@ describe("RpcSessionFactory", () => {
     }).pipe(Effect.scoped, Effect.provide(TestClock.layer())),
   );
 
+  it.effect("closes at once while its socket is still opening", () =>
+    Effect.gen(function* () {
+      const { factory, sockets } = yield* makeFactory();
+      const attempt = yield* Effect.forkChild(
+        Effect.scoped(
+          factory
+            .connect(PREPARED)
+            .pipe(
+              Effect.flatMap((session) =>
+                session.client[WS_METHODS.subscribeServerLifecycle]({}).pipe(Stream.runDrain),
+              ),
+            ),
+        ),
+      );
+      const socket = yield* awaitSocket(sockets);
+      yield* TestClock.adjust("1 millis");
+      expect(socket.readyState).toBe(TestWebSocket.CONNECTING);
+
+      // Like the supervisor: returning to the app drops this attempt and redials.
+      yield* Effect.forkChild(Fiber.interrupt(attempt));
+      yield* TestClock.adjust("999 millis");
+
+      expect(attempt.pollUnsafe()).toBeDefined();
+      expect(socket.readyState).toBe(TestWebSocket.CLOSED);
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+
   it.effect("replays current config and broadcasts updates to every subscriber", () =>
     Effect.gen(function* () {
       const { factory, sockets } = yield* makeFactory();
