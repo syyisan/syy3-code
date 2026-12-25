@@ -1056,6 +1056,7 @@ export const PullRequestSummaryTab = memo(function PullRequestSummaryTab({
             <PullRequestMarkdownEditor
               allowEmpty
               value={bodyScope.body}
+              current={description}
               cwd={detail.workspaceRoot}
               environmentId={environmentId}
               completionScope={completionScope}

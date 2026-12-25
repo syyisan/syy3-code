@@ -75,6 +75,7 @@ vi.mock(import("~/state/use-atom-command"), async (original) => ({
 }));
 
 import { createWorkspaceFocusController, workspaceAreaProps } from "~/lib/workspaceFocus";
+import { toastManager } from "../ui/toast";
 import { PullRequestDetailPanel } from "./PullRequestDetailPanel";
 
 const detail: PullRequestDetailView = {
@@ -222,6 +223,17 @@ it("keeps a merge and a review on the head the reader was shown until they load 
   await page.getByRole("button", { name: "Submit review" }).click();
   await vi.waitFor(() => expect(sent("verdict")).toEqual(["shown-head"]));
   expect(sent("action")).toEqual(["shown-head"]);
+
+  using toast = vi.spyOn(toastManager, "add");
+  // A reload the host never got leaves the old diff on screen, so the pin stays too.
+  command.mockResolvedValue({ _tag: "Failure", cause: new Error("offline") } as never);
+  await screen.getByRole("button", { name: "Load new commits" }).click();
+  await vi.waitFor(() =>
+    expect(toast).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ type: "error", title: "Could not load the new commits" }),
+    ),
+  );
+  await expect.element(screen.getByText(/still applies to shown-h/)).toBeVisible();
 
   // The pin moves once the reload has been asked of the host, not at the click.
   const reload = Promise.withResolvers<{ _tag: "Success"; value: undefined }>();
