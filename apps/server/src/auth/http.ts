@@ -37,7 +37,12 @@ import { HttpServerRequest, HttpServerResponse } from "effect/http";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 
 import * as EnvironmentAuth from "./EnvironmentAuth.ts";
-import { classifyRequestTransport, transportAllowedByPolicy } from "./transportSecurity.ts";
+import { E2EE_REQUIRED_CODE } from "@t3tools/shared/socketE2ee";
+import {
+  classifyRequestTransport,
+  requiresE2ee,
+  transportAllowedByPolicy,
+} from "./transportSecurity.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as SessionStore from "./SessionStore.ts";
 import { deriveAuthClientMetadata } from "./utils.ts";
@@ -263,24 +268,36 @@ export const layerAuthenticatedAuth = Layer.effect(
     // Optional so narrow test runtimes without settings skip the check; the
     // real server always provides it.
     const settingsService = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
-    return (httpEffect) =>
+    return (httpEffect, { endpoint, group }) =>
       Effect.gen(function* () {
         const request = yield* HttpServerRequest.HttpServerRequest;
         // The transport policy guards every authenticated environment request,
         // not just the WebSocket upgrade.
         if (Option.isSome(settingsService)) {
           const settings = yield* settingsService.value.getSettings.pipe(Effect.orDie);
-          if (
-            !transportAllowedByPolicy(
-              classifyRequestTransport(request),
-              settings.remoteTransportPolicy,
-            )
-          ) {
+          const transport = classifyRequestTransport(request);
+          if (!transportAllowedByPolicy(transport, settings.remoteTransportPolicy)) {
             return HttpServerResponse.jsonUnsafe(
               {
                 code: "REMOTE_TRANSPORT_NOT_ALLOWED",
                 message:
                   "This host only accepts remote connections over private end-to-end-encrypted transports (Tailscale or SSH). Connect over one of those, or change the policy on the host.",
+              },
+              { status: 403 },
+            );
+          }
+          // These routes answer with threads and their titles, which the encrypted socket serves
+          // too. Active work is only counts.
+          if (
+            group.identifier === "orchestration" &&
+            endpoint.identifier !== "activeWork" &&
+            requiresE2ee(transport, settings.e2eeMode)
+          ) {
+            return HttpServerResponse.jsonUnsafe(
+              {
+                code: E2EE_REQUIRED_CODE,
+                message:
+                  "This host requires end-to-end encryption, so it sends conversations only over an encrypted connection.",
               },
               { status: 403 },
             );
