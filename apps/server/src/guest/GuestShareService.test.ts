@@ -73,6 +73,7 @@ import * as DocumentText from "../provider/DocumentText.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as GuestShareService from "./GuestShareService.ts";
+import { makeGuestProjection } from "./guestProjection.ts";
 
 const instanceId = ProviderInstanceId.make("codex");
 const adapter = {
@@ -447,6 +448,15 @@ const writeItem = (
         "type" | "status" | "message" | "stoppedBy"
       >
     | Pick<
+        Extract<OrchestrationV2TurnItem, { type: "thread_created" }>,
+        | "type"
+        | "status"
+        | "targetThreadId"
+        | "targetRunId"
+        | "targetProviderInstanceId"
+        | "targetModel"
+      >
+    | Pick<
         Extract<OrchestrationV2TurnItem, { type: "notification" }>,
         "type" | "status" | "source" | "outcome" | "summary" | "threads"
       >,
@@ -723,6 +733,59 @@ it.effect("tells the guest nothing about the other threads that acted here", () 
     assert.include(sent, "message:notice-before");
     assert.include(sent, "message:notice-during");
     assert.notInclude(sent, secret);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("replaces an id differently in each share, and not in a way its guest can work out", () =>
+  Effect.gen(function* () {
+    const { orchestrator, guestShares, credential } = yield* shareThread;
+    const elsewhere = ThreadId.make("thread:elsewhere");
+    const created = yield* writeItem("item:created", {
+      type: "thread_created",
+      status: "completed",
+      targetThreadId: elsewhere,
+      targetRunId: null,
+      targetProviderInstanceId: instanceId,
+      targetModel: "gpt-5.1-codex",
+    });
+    const shownId = Effect.fn(function* (credential: string) {
+      const { token } = yield* guestShares.redeem({ credential, name: "Sam" });
+      const { item } = yield* guestShares.item(token, created);
+      assert(item?.type === "thread_created");
+      return item.targetThreadId;
+    });
+    const first = yield* shownId(credential);
+    yield* orchestrator.dispatch({
+      type: "thread.guest-share.close",
+      commandId: CommandId.make("close-to-share-again"),
+      threadId,
+    });
+    const { url } = yield* guestShares.create({ threadId });
+    assert.notEqual(yield* shownId(url.slice(url.indexOf("#") + 1)), first);
+    const [shareId] = credential.split(".");
+    for (const known of [shareId!, `guest-ids:${shareId}`, credential])
+      assert.notEqual(makeGuestProjection(known, threadId).hide(elsewhere), first);
+    assert.notEqual(first, elsewhere);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("names no other thread in a command's output", () =>
+  Effect.gen(function* () {
+    const { guestShares, credential } = yield* shareThread;
+    const { token: session } = yield* guestShares.redeem({ credential, name: "Sam" });
+    const command = yield* writeItem("item:links", {
+      type: "command_execution",
+      status: "completed",
+      input: "cat notes.md",
+      output: "See [Plan](t3-thread://v2/elsewhere/elsewhere)\n",
+    });
+    const frames = Array.from(
+      yield* Stream.runCollect(yield* guestShares.commandOutput(session, command)),
+    );
+    assert.deepEqual(
+      frames.map((frame) => frame.text),
+      ["See Plan\n"],
+    );
   }).pipe(Effect.provide(layerTest)),
 );
 

@@ -36,7 +36,11 @@ import {
   replaceComposerContextReferences,
 } from "@t3tools/shared/composerContextReferences";
 import { isT3McpToolName, resolveT3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
-import { compactDynamicToolOutput, withoutToolValueKeys } from "@t3tools/shared/toolOutput";
+import {
+  compactDynamicToolOutput,
+  OPENCODE_CODE_MODE_TOOL_NAME,
+  withoutToolValueKeys,
+} from "@t3tools/shared/toolOutput";
 import * as Predicate from "effect/Predicate";
 
 import { mapStrings, withoutThreadLinks } from "./guestLinks.ts";
@@ -534,6 +538,10 @@ const ITEM_THREAD_IDS = [
 /** T3 tools about the shared thread's own work. The others read or act on threads, projects and machines. */
 const OWN_WORK_TOOL =
   /^(?:html_(?:preview|render)|send_to_user|request_secret|t3_background_wait|t3_theme_\w+|(?:preview|device|ci|pull_request)_\w+|(?:un)?(?:link|watch)_(?:pull_requests?|issue)|(?:write|read)_pull_request_guides?|(?:list|read|create)_issues?|comment_on_issue|set_issue_state|list_thread_(?:pull_requests|issues))$/;
+/** Tools that run a script which can call T3 tools, under a name that does not say so. */
+const SCRIPT_TOOLS: ReadonlySet<string> = new Set([OPENCODE_CODE_MODE_TOOL_NAME, "codemode"]);
+/** A prompt's first word, or a T3 server's name and the tool after it. */
+const PROMPT_TOOL = /^\s*(@?t3[-_ ]?code\s*[:·]\s*[\w-]+|[^\s:({]+)/i;
 const REFERENCE_KEYS: ReadonlySet<string> = new Set([
   "threadId",
   "threadIds",
@@ -699,6 +707,21 @@ export const makeGuestProjection = (key: string, threadId: ThreadId) => {
         };
 
   const dynamicTool = (item: ItemOf<"dynamic_tool">): ItemOf<"dynamic_tool"> => {
+    if (item.toolName != null && SCRIPT_TOOLS.has(item.toolName)) {
+      const { output: _output, outputOmitted: _omitted, ...shown } = item;
+      const { isError, htmlRender, sentMessage } = compactDynamicToolOutput(item.output) ?? {};
+      const output = {
+        ...(isError ? { isError } : {}),
+        ...(htmlRender === undefined ? {} : { htmlRender }),
+        ...(sentMessage === undefined ? {} : { sentMessage }),
+      };
+      return {
+        ...shown,
+        title: null,
+        input: {},
+        ...(Object.keys(output).length === 0 ? {} : { output }),
+      };
+    }
     const tool = resolveT3McpToolId(item.toolName);
     if (tool === null && !isT3McpToolName(item.toolName)) return item;
     if (tool !== null && OWN_WORK_TOOL.test(tool)) {
@@ -771,6 +794,11 @@ export const makeGuestProjection = (key: string, threadId: ThreadId) => {
         return { ...item, childThreadId: null, nativeItemRef: null };
       case "dynamic_tool":
         return dynamicTool(item);
+      case "approval_request": {
+        // A provider can write a call's whole input after the tool's name.
+        const tool = item.prompt === undefined ? undefined : PROMPT_TOOL.exec(item.prompt)?.[1];
+        return isT3McpToolName(tool) ? { ...item, prompt: tool } : item;
+      }
       default:
         return item;
     }

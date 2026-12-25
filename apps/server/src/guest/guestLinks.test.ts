@@ -24,6 +24,11 @@ describe("withoutThreadLinks", () => {
     [`\`[Plan](${v2})\` and \`${v2}\``, "`Plan` and `thread`"],
     [`\`\`\`md\n[Plan](${v2})\n<${v2}>\n\`\`\`\nDone`, "```md\nPlan\nthread\n```\nDone"],
     [JSON.stringify({ link: v2 }), '{"link":"thread"}'],
+    [JSON.stringify({ link: v2, url }).replaceAll("/", "\\/"), '{"link":"thread","url":"thread"}'],
+    ...["/", ".", "/.", "-x", "/?tab=1"].map((end) => [
+      `Open https://my.server.test/${environmentId}/${environmentId}${end}`,
+      `Open thread${{ ".": ".", "/.": ".", "/?tab=1": "?tab=1" }[end] ?? ""}`,
+    ]),
     // A reply still being written ends anywhere in a link.
     [`See [Plan](${v2.slice(0, -4)}`, "See [Plan](thread"],
   ])("writes %j as %j", (text, shown) => {
@@ -51,8 +56,33 @@ describe("withoutThreadLinks", () => {
     }
   });
 
-  it("leaves other links alone", () => {
-    const text = `[Docs](https://example.test/a) https://cdn.example.test/${environmentId}/photo.png`;
+  it("keeps JSON with a quote in it readable", () => {
+    const quote = serializeAssistantCitation({
+      version: 1,
+      environmentId,
+      threadId,
+      messageId: MessageId.make("message:elsewhere"),
+      text: 'Say "ship it"\nnow',
+      start: 0,
+      end: 17,
+      prefix: "",
+      suffix: "",
+    });
+    const shown = withoutThreadLinks(JSON.stringify({ count: 1, notes: [`About ${quote}`] }));
+    expect(JSON.parse(shown)).toMatchObject({
+      count: 1,
+      notes: [expect.stringContaining('> Say "ship it"\n> now')],
+    });
+    expect(shown).not.toMatch(/elsewhere|0c66edae/);
+  });
+
+  it.each([
+    "photo.png",
+    `${environmentId}.png`,
+    `${environmentId}-small.png`,
+    `${environmentId}/a`,
+  ])("leaves other links alone, such as one to %s", (path) => {
+    const text = `[Docs](https://example.test/a) https://cdn.example.test/${environmentId}/${path}`;
     expect(withoutThreadLinks(text)).toBe(text);
   });
 });
