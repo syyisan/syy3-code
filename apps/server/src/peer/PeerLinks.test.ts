@@ -10,6 +10,7 @@ import {
 } from "@t3tools/contracts";
 import { REMOTE_TRANSPORT_NOT_ALLOWED_CODE } from "@t3tools/shared/remoteTransport";
 import { expect, it } from "@effect/vitest";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -961,7 +962,23 @@ it.live("one dropped descriptor request does not list a live peer as unreachable
       yield* a.links.link({ url: b.url, pairingCode: pairing.credential, access: "auto" });
 
       yield* Ref.set(dropNext, true);
-      expect((yield* a.links.list).map((link) => link.status)).toEqual(["reachable"]);
+      const clock = yield* Clock.Clock;
+      const waits: number[] = [];
+      const listed = yield* a.links.list.pipe(
+        Effect.provideService(
+          Clock.Clock,
+          Object.assign(Object.create(clock) as Clock.Clock, {
+            sleep: (duration: Duration.Duration) => {
+              waits.push(Duration.toMillis(duration));
+              return clock.sleep(duration);
+            },
+          }),
+        ),
+      );
+      expect(listed.map((link) => link.status)).toEqual(["reachable"]);
+      // A dead peer holds up the whole listing for this long before its second try.
+      expect(waits).toContain(500);
+      expect(waits).not.toContain(1_000);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
