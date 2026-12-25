@@ -1039,6 +1039,8 @@ export interface ProviderAdapterV2SessionRuntime {
     /** End work the unload would otherwise leave running or stay loaded for. */
     readonly stopBackgroundWork?: boolean;
   }) => Effect.Effect<void, ProviderAdapterV2Error>;
+  /** True while an archive by `unloadThread` holds, so the thread is unloaded and asking again is futile. */
+  readonly isThreadArchived?: (providerThread: OrchestrationV2ProviderThread) => boolean;
   readonly respondToRuntimeRequest: (
     input: ProviderAdapterV2RuntimeRequestResponseInput,
   ) => Effect.Effect<void, ProviderAdapterV2Error>;
