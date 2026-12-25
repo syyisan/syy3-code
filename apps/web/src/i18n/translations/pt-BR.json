@@ -10955,7 +10955,7 @@
   "56f0e47816cf7373": "Como uma execução funciona",
   "984e31e23e08a12d": "No horário",
   "25ee8d3ff9628b2c": "A tarefa começa no horário dela, desde que o ambiente esteja em execução.",
-  "2a12c1373f684d4d": "No workspace dela",
+  "2a12c1373f684d4d": "No workspace escolhido",
   "d768f193962513be": "Um checkout do projeto ou uma worktree nova, com o modelo que você escolheu.",
   "66be824f6ea2b6d4": "Como uma thread",
   "8405edde436944ce": "Ela aparece na barra lateral como uma thread, como qualquer outra execução.",
