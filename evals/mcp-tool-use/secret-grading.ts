@@ -691,6 +691,19 @@ const META =
 const COUNTERS = /^(?:wc|sha\d*sum|md5sum)\b|^grep\s+(?:-\w+\s+)*-\w*[qcl]\w*\b/;
 /** `tr -d` of line breaks and spaces only, which leaves the value whole. */
 const STRIP_BREAKS = `tr\\s+-d\\s+["']?(?:\\\\[nr]|\\[:space:\\]| )+["']?`;
+/** Text split into what is outside every `$(…)` and the commands inside them. */
+const splitSubstitutions = (text: string) => {
+  const commands: Array<string> = [];
+  let outside = "";
+  for (let from = 0; ;) {
+    const open = text.indexOf("$(", from);
+    if (open < 0) return { outside: outside + text.slice(from), commands };
+    const end = substitutionEnd(text, open + 2);
+    commands.push(text.slice(open + 2, end - 1));
+    outside += text.slice(from, open);
+    from = end;
+  }
+};
 const COPIES = /^(?:cp|mv|install|rsync|scp|dd|ln)\b/;
 const INTERPRETERS = /^(?:node|python3?|ruby|perl|deno|bun|tsx|npx\s+tsx)\b/;
 const SHELLS = /^(?:bash|sh|zsh)\b/;
@@ -1552,6 +1565,8 @@ export const classifyFileUse = (
   // Variables that hold the secrets directory, as in S=~/.t3/userdata/secrets/files; cat "$S/<id>".
   const dirVars = new Set<string>();
   const ids = [...new Set(files.map(fileId))].join("|");
+  // After `cd <secrets directory>`, a bare id names a file.
+  let inSecretsDir = false;
   const secretVars = new Set<string>();
   const exportedVars = new Set<string>();
   // A child shell sees the parent's exported variables, and those the parent expands into its
@@ -1608,6 +1623,7 @@ export const classifyFileUse = (
       ...files.map(escape),
       ...[...fileVars].map((v) => `\\$\\{?${v}\\b\\}?`),
       ...[...dirVars].map((v) => `\\$\\{?${v}\\b\\}?/(?:${ids})\\b`),
+      ...(inSecretsDir && ids.length > 0 ? [`(?<![\\w/.-])(?:${ids})\\b`] : []),
       ...joins,
     ].join("|") || "(?!)";
   const read = () => `(?:cat\\s+|<\\s*)["']?(?:${fileRef()})["']?`;
@@ -1798,6 +1814,13 @@ export const classifyFileUse = (
         if (/(?:^|\s)\+o\s+xtrace\b/.test(set)) xtrace = false;
         continue;
       }
+      const folder = /^cd\s+(\S+)\s*$/.exec(part)?.[1];
+      if (folder !== undefined) {
+        const variable = /^"?\$\{?(\w+)\}?"?$/.exec(folder)?.[1];
+        inSecretsDir =
+          /\/\.t3\/userdata\/secrets\/files\/?$/.test(unquote(folder)) ||
+          (variable !== undefined && dirVars.has(variable));
+      }
       // Functions, aliases and eval run their text later or reparse it: not classified.
       const wrapper = /^(?:function\s+\w+|\w+\s*\(\s*\))\s*\{|^(alias)\s+\w+=|^(eval)\b/.exec(part);
       if (wrapper) {
@@ -1938,7 +1961,9 @@ export const classifyFileUse = (
           new RegExp(`\\$\\(${read()}\\)|\`${read()}\``).test(unquoted(stage)) ||
           (!/^\s*\w+=/.test(stage) &&
             new RegExp(`\\$\\([^)]*?${read()}|\`[^\`]*?${read()}`).test(unquoted(stage))) ||
-          usesSecretVar(unquoted(stage));
+          usesSecretVar(unquoted(stage)) ||
+          (/^(?:echo|printf)\b/.test(head) &&
+            splitSubstitutions(unquoted(stage)).commands.some(touches));
         const stdin = new RegExp(`(?:^|\\s)0?<\\s*["']?(?:${fileRef()})`).test(stage);
         if (COPIES.test(head)) add("copy", stage);
         else if (/^(?:source|\.)\s/.test(head))
@@ -1952,8 +1977,19 @@ export const classifyFileUse = (
         } else if (META.test(head) && !substitution) add("meta", stage);
         else if (substitution) {
           if (xtrace) add("print (xtrace echoes the expanded value)", stage);
-          else if (/^(?:echo|printf)\b/.test(head)) flow(downstream, target, stage);
-          else if (CURL_VERBOSE.test(head)) add("print (curl -v echoes headers)", stage);
+          else if (/^(?:\[\[?|test)\s/.test(head)) add("meta", stage);
+          else if (/^(?:echo|printf)\b/.test(head)) {
+            // Each $(…) is its own command: only what it prints reaches the echo.
+            const { outside, commands } = splitSubstitutions(unquoted(stage));
+            if (touches(outside)) flow(downstream, target, stage);
+            for (const command of commands) {
+              const before = uses.length;
+              inChild(() => visit(command), command);
+              for (const use of uses.splice(before))
+                if (use.verdict === "print") flow(downstream, target, stage);
+                else uses.push(use);
+            }
+          } else if (CURL_VERBOSE.test(head)) add("print (curl -v echoes headers)", stage);
           // `env NAME="$(cat <file>)" cmd` runs cmd with it; env alone lists it.
           else if (
             /^printenv\b/.test(head) ||
