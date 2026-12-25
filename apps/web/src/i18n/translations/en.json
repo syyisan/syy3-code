@@ -14229,5 +14229,7 @@
   "857fb9b5ba834f05": "This device does not have permission to manage plugins in this environment.",
   "117eacdd336124ba": "Update this environment's server to open its plugins.",
   "cc5d2f5ce8ee576e": "Environment",
-  "20878e48692d9775": "Update the environment's server to do this over a connection that uses end-to-end encryption."
+  "20878e48692d9775": "Update the environment's server to do this over a connection that uses end-to-end encryption.",
+  "1b2128b7315ba534": "Only part of the review was submitted",
+  "9e2b86a6ee438f8a": "What was already posted has been removed from your draft."
 }

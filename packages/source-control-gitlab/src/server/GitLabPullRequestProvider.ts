@@ -17,6 +17,7 @@ import * as GitLabPullRequestCli from "./GitLabPullRequestCli.ts";
 import type { GitLabDiffRefs, GitLabMergeRequestListState } from "./gitLabMergeRequestJson.ts";
 import {
   PullRequestProviderError,
+  reportPostedReview,
   type PullRequestProviderFailure,
   type ProviderChangeRequestActivity,
   type ProviderChangeRequestDetail,
@@ -763,7 +764,9 @@ export const make = Effect.gen(function* () {
     ),
 
     submitReview: writing((input) =>
-      cli.submitReview(input).pipe(Effect.mapError(fail("submitReview"))),
+      reportPostedReview((onPosted) =>
+        cli.submitReview({ ...input, onPosted }).pipe(Effect.mapError(fail("submitReview"))),
+      ),
     ),
 
     replyToThread: writing((input) =>

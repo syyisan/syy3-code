@@ -11,6 +11,7 @@ import * as BitbucketApi from "./BitbucketApi.ts";
 import * as BitbucketPullRequestApi from "./BitbucketPullRequestApi.ts";
 import {
   PullRequestProviderError,
+  reportPostedReview,
   type PullRequestProviderFailure,
   type ProviderChangeRequest,
   type ProviderChangeRequestActivity,
@@ -388,15 +389,18 @@ export const make = Effect.gen(function* () {
         .pipe(Effect.mapError(fail("updateComment"))),
 
     submitReview: (input) =>
-      api
-        .submitReview({
-          repository: input.repository,
-          number: input.number,
-          verdict: input.verdict,
-          body: input.body,
-          comments: input.comments,
-        })
-        .pipe(Effect.mapError(fail("submitReview"))),
+      reportPostedReview((onPosted) =>
+        api
+          .submitReview({
+            repository: input.repository,
+            number: input.number,
+            verdict: input.verdict,
+            body: input.body,
+            comments: input.comments,
+            onPosted,
+          })
+          .pipe(Effect.mapError(fail("submitReview"))),
+      ),
 
     replyToThread: (input) =>
       api

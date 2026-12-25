@@ -15,7 +15,7 @@ import { Alert, AlertDescription, AlertTitle } from "../ui/alert";
 import { Button } from "../ui/button";
 import { Select, SelectItem, SelectPopup, SelectTrigger } from "../ui/select";
 import { toastManager } from "../ui/toast";
-import { readableFailure } from "./pullRequestDetail.logic";
+import { postedReviewParts, readableFailure } from "./pullRequestDetail.logic";
 import {
   type PendingReviewComment,
   pullRequestReviewKey,
@@ -156,12 +156,27 @@ export function PullRequestReviewForm({
     });
     onPendingChange(false);
     if (result._tag === "Failure") {
+      const failure = squashAtomCommandFailure(result);
+      const posted = postedReviewParts(failure);
+      if (posted !== null) {
+        // Sending these again would post them twice.
+        removeComments(
+          reviewKey,
+          submittedComments.slice(0, posted.comments).map((comment) => comment.id),
+        );
+        if (posted.body) clearSummary(reviewKey, submittedBody);
+      }
       toastManager.add({
         type: "error",
-        title: m(msg("The review could not be submitted")),
+        title:
+          posted === null
+            ? m(msg("The review could not be submitted"))
+            : m(msg("Only part of the review was submitted")),
         description: readableFailure(
-          squashAtomCommandFailure(result),
-          m(msg("The host refused the review. Your draft is still here to try again.")),
+          failure,
+          posted === null
+            ? m(msg("The host refused the review. Your draft is still here to try again."))
+            : m(msg("What was already posted has been removed from your draft.")),
         ),
       });
       onRefused();

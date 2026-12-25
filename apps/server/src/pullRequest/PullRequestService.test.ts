@@ -2739,6 +2739,51 @@ it.effect("routes Azure reads and writes through the requested organization's ch
   }),
 );
 
+it.effect.each(["failed", "unauthenticated"] as const)(
+  "passes on what a review had posted before it %s",
+  (reason) =>
+    Effect.gen(function* () {
+      const postedReview = { comments: 1, body: true };
+      const kind = SourceControlProviderKind.make("gitlab");
+      const service = yield* makeService({
+        projects: [
+          project({
+            id: "p1",
+            title: "p1",
+            workspaceRoot: "/p1",
+            repository: "acme/web",
+            provider: kind,
+          }),
+        ],
+        providers: [
+          fakePullRequestProvider(kind, {
+            submitReview: () =>
+              Effect.fail(
+                new PullRequestProviderError({
+                  provider: kind,
+                  operation: "submitReview",
+                  reason,
+                  detail: "refused",
+                  postedReview,
+                }),
+              ),
+          }),
+        ],
+      });
+      const error = yield* Effect.flip(
+        service.submitReview({
+          projectId: "p1" as ProjectId,
+          repository: "acme/web",
+          number: 1,
+          verdict: "comment",
+          body: "Summary",
+          comments: [],
+        }),
+      );
+      expect(error).toMatchObject({ _tag: "PullRequestOperationError", postedReview });
+    }),
+);
+
 it.effect("binds a provider that asks for it to the project's own repository key", () =>
   Effect.gen(function* () {
     const kind = SourceControlProviderKind.make("azure-devops");

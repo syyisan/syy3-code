@@ -1062,6 +1062,14 @@ export class PullRequestUnavailableError extends Schema.TaggedError<PullRequestU
   }
 }
 
+/** What a review that failed partway had already put on the host, so a retry leaves it out. */
+export const PostedReviewParts = Schema.Struct({
+  /** How many of the review's line comments were posted, counted from the first. */
+  comments: NonNegativeInt,
+  body: Schema.Boolean,
+});
+export type PostedReviewParts = typeof PostedReviewParts.Type;
+
 export class PullRequestOperationError extends Schema.TaggedError<PullRequestOperationError>()(
   "PullRequestOperationError",
   {
@@ -1069,6 +1077,7 @@ export class PullRequestOperationError extends Schema.TaggedError<PullRequestOpe
     detail: TrimmedNonEmptyString,
     reason: Schema.optional(Schema.Literal("not-found")),
     listResult: Schema.optional(PullRequestListResult),
+    postedReview: Schema.optional(PostedReviewParts),
     cause: Schema.optional(Schema.Defect()),
   },
   { httpApiStatus: 502 },

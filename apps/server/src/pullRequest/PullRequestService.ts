@@ -510,7 +510,8 @@ function toPullRequestErrorWith(
   requirementOf: UnavailableRequirementOf,
 ): (operation: string) => (error: PullRequestProviderError) => PullRequestError {
   return (operation) => (error) => {
-    if (isProviderUnusable(error)) {
+    // Only an operation error can say what was already posted.
+    if (isProviderUnusable(error) && error.postedReview === undefined) {
       const requirement = unavailableRequirement(requirementOf, error);
       return new PullRequestUnavailableError({
         reason: error.reason === "missing-tool" ? "cli-missing" : "cli-unauthenticated",
@@ -523,6 +524,7 @@ function toPullRequestErrorWith(
       operation,
       detail: error.detail,
       ...(error.reason === "not-found" ? { reason: "not-found" as const } : {}),
+      ...(error.postedReview === undefined ? {} : { postedReview: error.postedReview }),
       cause: error,
     });
   };
