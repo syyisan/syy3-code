@@ -79,7 +79,7 @@ export function resolveCodexFileCitationLink(
 
 function markdownLabel(value: string): string {
   return value
-    .replace(/[\\[\]*_`<&^]/g, "\\$&")
+    .replace(/[\\[\]*_`~<&$^]/g, "\\$&")
     .replaceAll("\r", "&#13;")
     .replaceAll("\n", "&#10;");
 }

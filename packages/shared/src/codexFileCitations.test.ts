@@ -212,10 +212,10 @@ describe("resolveCodexFileCitationLink", () => {
 describe("codexFileCitationMarkdown", () => {
   it("escapes Markdown syntax in the visible filename", () => {
     const citation = resolveCodexFileCitationLink({
-      path: "reports/*draft*_[copy]`<&.txt",
+      path: "reports/*draft*_[copy]`~<&.txt",
     });
     expect(citation && codexFileCitationMarkdown(citation)).toBe(
-      "[\\*draft\\*\\_\\[copy\\]\\`\\<\\&.txt](<./reports/*draft*_[copy]`%3C%26.txt>)",
+      "[\\*draft\\*\\_\\[copy\\]\\`\\~\\<\\&.txt](<./reports/*draft*_[copy]`~%3C%26.txt>)",
     );
   });
 
@@ -279,4 +279,15 @@ describe("codexFileCitationMarkdown", () => {
       }
     },
   );
+
+  it("keeps dollar-delimited filename text literal when math is enabled", () => {
+    const citation = resolveCodexFileCitationLink({ path: "/tmp/$x$.txt" });
+    const tree = parseMarkdownWithMath(citation ? codexFileCitationMarkdown(citation) : "");
+    const link = tree.children[0]?.type === "paragraph" ? tree.children[0].children[0] : undefined;
+    expect(link).toMatchObject({
+      type: "link",
+      url: "/tmp/$x$.txt",
+      children: [{ type: "text", value: "$x$.txt" }],
+    });
+  });
 });
