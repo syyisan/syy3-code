@@ -2329,3 +2329,55 @@ it("syncs the code block language picker with the composer editable state", asyn
   await python.click();
   expect(editor.state.doc.firstChild?.attrs.language).toBe("ts");
 });
+
+it.each([
+  {
+    label: "inside inline code as plain text",
+    value: "`sumBy` after",
+    caret: "su".length,
+    pasted: "`suGuidemBy` after",
+  },
+  {
+    label: "as a link in italic text that also holds inline code",
+    value: "*`a` bold* after",
+    caret: "a bo".length,
+    pasted: "*`a` bo[Guide](https://example.com/guide)ld* after",
+  },
+])("pastes a linked word $label", async ({ value, caret, pasted }) => {
+  await using screen = await mountEditor(value);
+  const { editor } = screen;
+  await act(async () => {
+    editor.commands.setTextSelection(caret + 1);
+  });
+  await act(async () => {
+    const clipboardData = new DataTransfer();
+    clipboardData.setData("text/plain", "Guide");
+    clipboardData.setData("text/html", '<a href="https://example.com/guide">Guide</a>');
+    editor.view.dom.dispatchEvent(new ClipboardEvent("paste", { clipboardData, cancelable: true }));
+  });
+  await act(async () => {
+    editor.commands.setTextSelection(editor.state.doc.content.size - 1);
+  });
+  expect(serializeEditorDoc(editor.state.doc).value).toBe(pasted);
+});
+
+it.each([
+  { value: "`see #4 more`", suppressed: true },
+  { value: "see #4 more", suppressed: false },
+  { value: "`see` #4 more", suppressed: false },
+])("suppresses triggers typed inside inline code in $value", async ({ value, suppressed }) => {
+  const onChange = vi.fn<ComposerPromptEditorProps["onChange"]>();
+  await using screen = await mountEditor(value, true, [], onChange);
+  const { editor } = screen;
+  await act(async () => {
+    let caret = -1;
+    editor.state.doc.descendants((node, pos) => {
+      const index = node.isText ? (node.text ?? "").indexOf("#4") : -1;
+      if (index >= 0) caret = pos + index + 2;
+    });
+    editor.commands.setTextSelection(caret);
+    typeText(editor, caret, caret, "2");
+  });
+  expect(onChange.mock.lastCall?.[0]).toBe(value.replace("#4", "#42"));
+  expect(onChange.mock.lastCall?.[3]).toBe(suppressed);
+});
