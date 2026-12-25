@@ -649,6 +649,71 @@ describe("CodexAdapterV2 late websocket interrupt recovery", () => {
 
   const childThreadId = "native-subagent-thread";
 
+  it.effect.each([
+    "start rejected",
+    "stopped while preparing",
+    "stopped between goal turns",
+  ] as const)(
+    "returns an accepted, unread steer once when the run ends outside its native turn: %s",
+    (ending) =>
+      Effect.gen(function* () {
+        let starts = 0;
+        const preparing = yield* Deferred.make<void>();
+        const { harness, thread, controller } = yield* openCodexHarness({
+          scenario: `unread-steer-${ending.replaceAll(" ", "-")}`,
+          client: {
+            onRequest: (method, _params, _controller, fallback) => {
+              if (method === "thread/goal/set")
+                return Effect.fail(codexRpcError(method, -32603, "Pause failed"));
+              if (starts === 1 && ending === "start rejected" && method === "turn/start")
+                return Effect.fail(codexRpcError(method, -32603, "Start failed"));
+              if (starts === 1 && ending === "stopped while preparing" && method === "config/read")
+                return Deferred.succeed(preparing, undefined).pipe(Effect.andThen(Effect.never));
+              return fallback();
+            },
+            onTurnStart: () =>
+              Effect.sync(() => {
+                starts++;
+              }),
+          },
+        });
+        const turn = yield* thread.startTurn("Work.");
+        yield* turn.awaitStarted();
+        yield* turn.steer("Also this.");
+        const threadId = thread.currentProviderThread().nativeThreadRef!.nativeId!;
+        const turnId = harness.providerTurns().find((item) => item.status === "running")!
+          .nativeTurnRef!.nativeId!;
+        if (ending === "stopped between goal turns") {
+          yield* controller.emitGoalUpdated({ threadId, turnId, status: "active" });
+          yield* controller.completeTurn({ threadId, turnId });
+        } else {
+          yield* controller.completeTurn({
+            threadId,
+            turnId,
+            status: "failed",
+            error: { message: "At capacity.", codexErrorInfo: "serverOverloaded" },
+          });
+          yield* TestClock.adjust("2 seconds");
+        }
+        if (ending === "stopped while preparing") yield* Deferred.await(preparing);
+        if (ending !== "start rejected") yield* turn.interrupt();
+        const terminal = yield* turn.awaitTerminal();
+        assert.equal(terminal.status, ending === "start rejected" ? "failed" : "interrupted");
+        assert.deepEqual(
+          harness
+            .events()
+            .flatMap((event) =>
+              event.type === "steer.updated"
+                ? [event.status]
+                : event.type === "turn.terminal"
+                  ? ["run ended"]
+                  : [],
+            ),
+          ["pending", "run ended"],
+        );
+      }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
   it.effect.each(["idle", "working on a later turn"] as const)(
     "Stop ends native subagents that outlived their parent turn while the root is %s",
     (root) =>

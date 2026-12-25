@@ -8578,6 +8578,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           hold: CodexGoalHold,
           status: "completed" | "interrupted",
         ) {
+          yield* reportDroppedSteers(hold.context.input.runId, status);
           yield* emitProviderEvent({
             type: "provider_turn.updated",
             driver: CODEX_PROVIDER,
@@ -9275,12 +9276,16 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                           });
                           yield* Deferred.succeed(pending, undefined);
                           yield* turnTerminalizationPermit.withPermits(1)(
-                            emitOrDeferRootTerminal({
-                              ...terminal,
-                              status,
-                              completedAt,
-                              providerRetry: state,
-                            }),
+                            reportDroppedSteers(context.input.runId, status).pipe(
+                              Effect.andThen(
+                                emitOrDeferRootTerminal({
+                                  ...terminal,
+                                  status,
+                                  completedAt,
+                                  providerRetry: state,
+                                }),
+                              ),
+                            ),
                           );
                         }),
                       ),
