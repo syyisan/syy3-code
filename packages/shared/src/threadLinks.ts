@@ -8,6 +8,7 @@ import { unified, type Processor } from "unified";
 import { DEFAULT_HOSTED_APP_URL } from "./connectAuth.ts";
 import { UNFINISHED_DRIVE_PATH } from "./markdownLinks.ts";
 import { markdownMathRanges, mayContainMath } from "./markdownMath.ts";
+import { exceedsMarkdownParseLimit } from "./markdownParseLimit.ts";
 import { remarkKeepWindowsPaths } from "./markdownWindowsPaths.ts";
 import { parseUrl } from "./url.ts";
 
@@ -532,22 +533,7 @@ function listMayAffectCode(markdown: string) {
   return /`|~~~|<(?!t3-thread:\/\/|https?:\/\/)/.test(rest);
 }
 
-// Parsing takes time quadratic in a paragraph's length for some text, such as repeated `<!--`, and
-// longer text would block the app or the server. Past this many characters only the scanner reads it.
-const PARSED_PARAGRAPH_MAX_CHARS = 8_192;
-const PARAGRAPH_END = /(?:\r\n?|\n)[ \t>]*(?=[\r\n])/g;
-
-function hasOversizedParagraph(markdown: string) {
-  if (markdown.length <= PARSED_PARAGRAPH_MAX_CHARS) return false;
-  let start = 0;
-  for (const { index } of markdown.matchAll(PARAGRAPH_END)) {
-    if (index - start > PARSED_PARAGRAPH_MAX_CHARS) return true;
-    start = index;
-  }
-  return markdown.length - start > PARSED_PARAGRAPH_MAX_CHARS;
-}
-
-function parsedLinkSource(markdown: string) {
+function parsedLinkSource(markdown: string, scanOnly: boolean) {
   const text = maskHtmlTags(markdown);
   // Parse only when an indented line could be code, when a list could end an unclosed fence,
   // when a footnote or link reference definition may appear, or when a label may exceed the flat scanner.
@@ -560,7 +546,7 @@ function parsedLinkSource(markdown: string) {
   const source = threadLinkSource(text);
   const links = new Map<number, { end: number; href: string | undefined; label: string }>();
   const formulas = mayContainMath(markdown);
-  if ((!scanCode && !scanLabels && !formulas) || hasOversizedParagraph(markdown)) {
+  if (scanOnly || (!scanCode && !scanLabels && !formulas) || exceedsMarkdownParseLimit(markdown)) {
     return { text, source, links, skippedRanges: undefined, mathRanges: [] };
   }
   const mathRanges = formulas ? formulaRanges(markdown) : [];
@@ -664,17 +650,21 @@ function readParsedThreadDestination(destination: string, decoded: string) {
   return match?.groups?.customHref ? readDestination(source, match).href : match?.groups?.angleHref;
 }
 
-/** Rewrites each link outside code `replace` answers for. `label` is a Markdown link's own text. */
+/**
+ * Rewrites each link outside code `replace` answers for. `label` is a Markdown link's own text.
+ * `scanOnly` never parses, so indented code and labels holding brackets or code are read less exactly.
+ */
 export function replaceThreadLinks(
   markdown: string,
   replace: (link: ThreadLink, label: string | undefined) => string | undefined,
+  { scanOnly = false }: { readonly scanOnly?: boolean } = {},
 ): string {
   if (!hasThreadLinks(markdown)) return markdown;
   // A leading BOM is not content: Markdown blocks such as fences start after it.
   if (markdown.startsWith("\uFEFF"))
-    return `\uFEFF${replaceThreadLinks(markdown.slice(1), replace)}`;
+    return `\uFEFF${replaceThreadLinks(markdown.slice(1), replace, { scanOnly })}`;
   // Hermes' matchAll yields matches without `groups`; exec keeps them.
-  const { text, source, links, skippedRanges, mathRanges } = parsedLinkSource(markdown);
+  const { text, source, links, skippedRanges, mathRanges } = parsedLinkSource(markdown, scanOnly);
   const basePattern = skippedRanges ? THREAD_LINK : THREAD_LINK_OUTSIDE_CODE;
   const pattern = new RegExp(
     links.size ? String.raw`${basePattern.source}|\[` : basePattern.source,

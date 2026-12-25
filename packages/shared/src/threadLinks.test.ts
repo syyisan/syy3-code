@@ -238,10 +238,42 @@ describe("thread links", () => {
     expect(replaceThreadLinks(markdown, (_link, label) => `{${label}}`)).toBe("!{Release [draft]}");
   });
 
-  it("rewrites a nested label when Markdown nesting exceeds GFM's stack", () => {
-    const quotes = ">".repeat(6000);
-    const markdown = `${quotes} [Release [draft]](https://app.t3.codes/threads/there/t1)`;
-    expect(replaceThreadLinks(markdown, () => "linked")).toBe(`${quotes} linked`);
+  // A nested label is read only by the parser, and an indented code line only told apart by it.
+  it.each([
+    ["32 nested quotes", ">".repeat(32) + " ", true],
+    ["33 nested quotes", ">".repeat(33) + " ", false],
+    ["33 list items on a line", "- ".repeat(33), false],
+    ["33 numbered items on a line", "1. ".repeat(33), false],
+    [
+      "list items nested by indentation",
+      Array.from({ length: 40 }, (_, depth) => `${"  ".repeat(depth)}- a\n`).join("") + "\n",
+      false,
+    ],
+    [
+      "lines that each nest further",
+      `${"- ".repeat(20)}a\n${" ".repeat(40)}${"- ".repeat(20)}`,
+      false,
+    ],
+    ["16,000 characters of paragraphs", "text\n\n".repeat(2_666), true],
+    ["17,000 characters of paragraphs", "text\n\n".repeat(2_833), false],
+    ["a paragraph of 8,000 characters", "text ".repeat(1_600), true],
+    ["a paragraph of 9,000 characters", "text ".repeat(1_800), false],
+  ])("parses only what is quick to parse: %s", (_name, before, parsed) => {
+    const link = "https://app.t3.codes/threads/there/t1";
+    expect(replaceThreadLinks(`${before}[Release [draft]](${link})`, () => "linked")).toBe(
+      `${before}${parsed ? "linked" : "[Release [draft]](linked)"}`,
+    );
+  });
+
+  it("does not parse when only scanning", () => {
+    const link = "https://app.t3.codes/threads/there/t1";
+    for (const start of ["", "\uFEFF"]) {
+      expect(
+        replaceThreadLinks(`${start}[Release [draft]](${link})`, () => "linked", {
+          scanOnly: true,
+        }),
+      ).toBe(`${start}[Release [draft]](linked)`);
+    }
   });
 
   it("turns a v2 link it cannot resolve into plain text, never the raw link", () => {
@@ -328,7 +360,7 @@ describe("thread links", () => {
     ["a paragraph with a tab", "Intro\n\t```"],
     ["a list paragraph", "- Intro\n      ~~~"],
     ["an HTML block", "<div>\n    ~~~\n</div>"],
-    ["deeply nested quotes", ">".repeat(6000) + " text\n\n    ~~~"],
+    ["nested quotes", ">".repeat(32) + " text\n\n    ~~~"],
   ])("rewrites the prose link after %s", (_name, before) => {
     const prose = `${before}\n\nSee `;
     expect(replaceThreadLinks(`${prose}<t3-thread://v2/local/prose>`, () => "linked")).toBe(

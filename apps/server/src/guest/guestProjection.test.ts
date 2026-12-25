@@ -154,6 +154,20 @@ describe("makeGuestProjection", () => {
     expect(shown.type === "user_message" && shown.text).toMatch(/^See \[thread\]\(.+\) first$/);
   });
 
+  it("parses a reply's links once it is complete, not for each chunk", () => {
+    const reply = (streaming: boolean) =>
+      sent(
+        item({
+          type: "assistant_message",
+          messageId: "message:1",
+          text: `[Release [draft]](https://app.t3.codes/threads/env/${SECRET})`,
+          streaming,
+        }),
+      );
+    expect(reply(true)).toContain('"text":"[Release [draft]](thread)"');
+    expect(reply(false)).toContain('"text":"Release [draft]"');
+  });
+
   it("shows that a tool acted elsewhere, but not on what", () => {
     const output = {
       content: [{ type: "text", text: JSON.stringify({ taskId: "node:own", ...other }) }],

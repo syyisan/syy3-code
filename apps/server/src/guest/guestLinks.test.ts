@@ -87,6 +87,49 @@ describe("withoutThreadLinks", () => {
   });
 });
 
+describe("withoutThreadLinks without a parse", () => {
+  const escaped = url.replace("%3A", "\\%3A").replaceAll("-", "\\-");
+  const shapesOf = (href: string) => [
+    href,
+    `<${href}>`,
+    `[Plan](${href})`,
+    `[Plan [draft]](${href})`,
+    `[Plan \`a]\` <b>](${href} "Title")`,
+    `[![Plan](${href})](${href})`,
+    `[Plan](<${href}>)`,
+    `[Plan][ref]\n\n[ref]: ${href}`,
+    `- item\n\n      ${href}`,
+    `\`\`\`\n${href}\n\`\`\``,
+    `\`${href}\``,
+    `$x ${href}$`,
+    `<a href="${href}">Plan</a>`,
+    `<!-- ${href}`,
+    `| a |\n| - |\n| ${href} |`,
+  ];
+  const shapes = [
+    ...[v2, url, escaped, `https://my.server.test/${environmentId}/${threadId}`].flatMap(shapesOf),
+    JSON.stringify({ v2, url }),
+  ];
+  const id = /elsewhere|0c66edae|04e81143/;
+
+  it.each(shapes)("names no other thread in %j", (shape) => {
+    for (const before of ["", "- ".repeat(40), "> ".repeat(40), "text\n\n".repeat(3_000)]) {
+      for (const text of [`${before}${shape}`, `${before}${shape}\n\nSee ${v2}`]) {
+        expect(withoutThreadLinks(text)).not.toMatch(id);
+        expect(withoutThreadLinks(text, { streaming: true })).not.toMatch(id);
+      }
+    }
+  });
+
+  it("names no other thread wherever a streaming text is cut", () => {
+    const text = [v2, url, escaped].flatMap(shapesOf).join("\n\n");
+    for (let end = 1; end < text.length; end += 7) {
+      const shown = withoutThreadLinks(text.slice(0, end), { streaming: true });
+      expect(shown).not.toMatch(/elsewhere|0c66edae-8a8f/);
+    }
+  });
+});
+
 describe("threadLinkFilter", () => {
   const running = { restart: false, last: false };
   const text = [
