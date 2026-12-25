@@ -757,6 +757,16 @@ describe("socketE2ee writes", () => {
     }).pipe(Effect.scoped, Effect.provide(layerE2eeCrypto)),
   );
 
+  it.live("fails a server write that starts after the connection closed", () =>
+    Effect.gen(function* () {
+      const pair = yield* connectPair();
+      yield* Scope.close(pair.serverScope, Exit.void);
+      const write = yield* Effect.exit(pair.serverWriter.write("late"));
+      assert.isTrue(Exit.isFailure(write));
+      assert.deepEqual(yield* Queue.clear(pair.serverToClient), []);
+    }).pipe(Effect.scoped, Effect.provide(layerE2eeCrypto)),
+  );
+
   const endings: ReadonlyArray<
     readonly [string, (pair: ConnectedPair) => Effect.Effect<unknown, Socket.SocketError>]
   > = [
