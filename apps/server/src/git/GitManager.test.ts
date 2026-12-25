@@ -8507,6 +8507,307 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
       }),
   );
 
+  describe("a pull request of another repository", () => {
+    const OURS = "https://github.com/acme/app";
+    const THEIRS = "https://github.com/other/lib";
+
+    /** Two repositories on one host, each with a `develop` branch and a pull request #7. */
+    const setUp = Effect.fnUntraced(function* (input: {
+      readonly origin?: string;
+      readonly pullRequest?: Partial<FakeChangeRequest>;
+      readonly repositoryCloneUrls?: FakeProviderScenario["repositoryCloneUrls"];
+    }) {
+      const repoDir = yield* makeTempDir("t3code-git-manager-");
+      yield* initRepo(repoDir);
+      const theirDir = yield* makeTempDir("t3code-git-manager-other-");
+      yield* initRepo(theirDir);
+      const oursRemote = yield* createBareRemote();
+      const theirsRemote = yield* createBareRemote();
+      const commitDevelop = Effect.fnUntraced(function* (dir: string, remote: string) {
+        yield* runGit(dir, ["checkout", "-b", "develop"]);
+        NodeFS.writeFileSync(NodePath.join(dir, "who.txt"), `${dir}\n`);
+        yield* runGit(dir, ["add", "who.txt"]);
+        yield* runGit(dir, ["commit", "-m", "Develop"]);
+        yield* runGit(dir, ["push", remote, "main", "develop", "HEAD:refs/pull/7/head"]);
+        const head = (yield* runGit(dir, ["rev-parse", "HEAD"])).stdout.trim();
+        yield* runGit(dir, ["checkout", "main"]);
+        return head;
+      });
+      const ourHead = yield* commitDevelop(repoDir, oursRemote);
+      const theirHead = yield* commitDevelop(theirDir, theirsRemote);
+      expect(ourHead).not.toBe(theirHead);
+
+      const origin = input.origin ?? `${OURS}.git`;
+      yield* runGit(repoDir, ["remote", "add", "origin", origin]);
+      for (const url of new Set([origin, `${OURS}.git`])) {
+        yield* runGit(repoDir, ["config", "--add", `url.${oursRemote}.insteadOf`, url]);
+      }
+      yield* runGit(repoDir, ["config", `url.${theirsRemote}.insteadOf`, `${THEIRS}.git`]);
+      yield* runGit(repoDir, ["fetch", "origin"]);
+      yield* runGit(repoDir, ["branch", "--set-upstream-to=origin/develop", "develop"]);
+      const { manager, providerCalls } = yield* makeManager({
+        providerScenario: {
+          pullRequest: {
+            number: 7,
+            title: "Their change",
+            url: `${THEIRS}/pull/7`,
+            baseRefName: "main",
+            headRefName: "develop",
+            headSha: theirHead,
+            state: "open",
+            ...input.pullRequest,
+          },
+          repositoryCloneUrls: input.repositoryCloneUrls ?? {
+            "other/lib": { url: `${THEIRS}.git`, sshUrl: "git@github.com:other/lib.git" },
+          },
+        },
+      });
+      const expectOwnBranchUntouched = Effect.gen(function* () {
+        expect((yield* runGit(repoDir, ["rev-parse", "develop"])).stdout.trim()).toBe(ourHead);
+        expect(
+          (yield* runGit(repoDir, [
+            "rev-parse",
+            "--abbrev-ref",
+            "develop@{upstream}",
+          ])).stdout.trim(),
+        ).toBe("origin/develop");
+      });
+      return {
+        repoDir,
+        manager,
+        providerCalls,
+        ourHead,
+        theirHead,
+        theirsRemote,
+        expectOwnBranchUntouched,
+      };
+    });
+    const sameRepositoryHead = {
+      isCrossRepository: false,
+      headRepositoryNameWithOwner: "other/lib",
+      headRepositoryOwnerLogin: "other",
+    };
+
+    it.effect.each(
+      (["worktree", "local"] as const).flatMap((mode) => [
+        { mode, head: "its own branch", pullRequest: sameRepositoryHead },
+        { mode, head: "an unnamed head", pullRequest: { isCrossRepository: false } },
+        { mode, head: "a deleted fork", pullRequest: { isCrossRepository: true } },
+        {
+          mode,
+          head: "a deleted fork, merged",
+          pullRequest: { isCrossRepository: true, state: "merged" as const },
+        },
+      ]),
+    )("opens its commit from $head, not ours of the same name or number ($mode)", (testCase) =>
+      Effect.gen(function* () {
+        const { repoDir, manager, theirHead, expectOwnBranchUntouched } = yield* setUp({
+          pullRequest: testCase.pullRequest,
+        });
+        const result = yield* preparePullRequestThread(manager, {
+          cwd: repoDir,
+          reference: `${THEIRS}/pull/7`,
+          mode: testCase.mode,
+        });
+        const checkout = result.worktreePath ?? repoDir;
+        expect((yield* runGit(checkout, ["rev-parse", "HEAD"])).stdout.trim()).toBe(theirHead);
+        expect(result.isOnPullRequestHead).toBe(true);
+        expect(result.branch).toBe("t3code/pr-7/develop");
+        yield* expectOwnBranchUntouched;
+
+        yield* runGit(repoDir, ["checkout", "main"]);
+        const again = yield* preparePullRequestThread(manager, {
+          cwd: repoDir,
+          reference: `${THEIRS}/pull/7`,
+          mode: testCase.mode,
+        });
+        expect(again).toMatchObject({ branch: result.branch, isOnPullRequestHead: true });
+        yield* expectOwnBranchUntouched;
+      }),
+    );
+
+    it.effect.each(["worktree", "local"] as const)(
+      "refuses it with a reason when its repository cannot be reached (%s)",
+      (mode) =>
+        Effect.gen(function* () {
+          const { repoDir, manager, expectOwnBranchUntouched } = yield* setUp({
+            pullRequest: sameRepositoryHead,
+            repositoryCloneUrls: {},
+          });
+          const before = (yield* runGit(repoDir, ["for-each-ref"])).stdout;
+          const error = yield* preparePullRequestThread(manager, {
+            cwd: repoDir,
+            reference: `${THEIRS}/pull/7`,
+            mode,
+          }).pipe(Effect.flip);
+          expect(error.message).toContain("Pull request #7 belongs to other/lib");
+          expect((yield* runGit(repoDir, ["for-each-ref"])).stdout).toBe(before);
+          expect((yield* runGit(repoDir, ["branch", "--show-current"])).stdout.trim()).toBe("main");
+          yield* expectOwnBranchUntouched;
+        }),
+    );
+
+    it.effect("keeps uncommitted changes when opening it in this checkout", () =>
+      Effect.gen(function* () {
+        const { repoDir, manager, expectOwnBranchUntouched } = yield* setUp({
+          pullRequest: sameRepositoryHead,
+        });
+        NodeFS.writeFileSync(NodePath.join(repoDir, "README.md"), "mine\n");
+        const error = yield* preparePullRequestThread(manager, {
+          cwd: repoDir,
+          reference: `${THEIRS}/pull/7`,
+          mode: "local",
+        }).pipe(Effect.flip);
+        expect(error.message).toContain("uncommitted changes");
+        expect(NodeFS.readFileSync(NodePath.join(repoDir, "README.md"), "utf8")).toBe("mine\n");
+        yield* expectOwnBranchUntouched;
+      }),
+    );
+
+    it.effect("does not reuse the branch of our own pull request of the same number", () =>
+      Effect.gen(function* () {
+        const { repoDir, manager, ourHead, theirHead } = yield* setUp({
+          pullRequest: { isCrossRepository: true },
+        });
+        yield* runGit(repoDir, ["branch", "t3code/pr-7/develop", ourHead]);
+        yield* runGit(repoDir, [
+          "config",
+          "branch.t3code/pr-7/develop.t3-pull-request",
+          `${OURS}/pull/7`,
+        ]);
+        const result = yield* preparePullRequestThread(manager, {
+          cwd: repoDir,
+          reference: `${THEIRS}/pull/7`,
+          mode: "worktree",
+        });
+        expect(result.branch).toBe("t3code-pr-7-develop");
+        expect(
+          (yield* runGit(result.worktreePath as string, ["rev-parse", "HEAD"])).stdout.trim(),
+        ).toBe(theirHead);
+        expect((yield* runGit(repoDir, ["rev-parse", "t3code/pr-7/develop"])).stdout.trim()).toBe(
+          ourHead,
+        );
+      }),
+    );
+
+    it.effect.each(
+      (["worktree", "local"] as const).flatMap((mode) =>
+        (["other", "origin"] as const).map((upstream) => ({ mode, upstream })),
+      ),
+    )(
+      "keeps our branch that an older version marked as its own ($mode, following $upstream)",
+      ({ mode, upstream }) =>
+        Effect.gen(function* () {
+          const { repoDir, manager, ourHead, theirHead } = yield* setUp({
+            pullRequest: sameRepositoryHead,
+          });
+          yield* runGit(repoDir, ["remote", "add", "other", `${THEIRS}.git`]);
+          yield* runGit(repoDir, ["fetch", "other"]);
+          yield* runGit(repoDir, ["branch", `--set-upstream-to=${upstream}/develop`, "develop"]);
+          yield* runGit(repoDir, ["config", "branch.develop.t3-pull-request", `${THEIRS}/pull/7`]);
+          for (let opened = 0; opened < 2; opened++) {
+            const result = yield* preparePullRequestThread(manager, {
+              cwd: repoDir,
+              reference: `${THEIRS}/pull/7`,
+              mode,
+            });
+            expect(result).toMatchObject({
+              branch: "t3code/pr-7/develop",
+              isOnPullRequestHead: true,
+            });
+            expect(
+              (yield* runGit(result.worktreePath ?? repoDir, ["rev-parse", "HEAD"])).stdout.trim(),
+            ).toBe(theirHead);
+            yield* runGit(repoDir, ["checkout", "main"]);
+          }
+          expect((yield* runGit(repoDir, ["rev-parse", "develop"])).stdout.trim()).toBe(ourHead);
+        }),
+    );
+
+    it.effect("reads a parent's pull request from the parent remote, not the fork's", () =>
+      Effect.gen(function* () {
+        const { repoDir, manager, theirHead } = yield* setUp({
+          pullRequest: { isCrossRepository: true },
+          repositoryCloneUrls: {},
+        });
+        yield* runGit(repoDir, ["remote", "add", "upstream", `${THEIRS}.git`]);
+        const result = yield* preparePullRequestThread(manager, {
+          cwd: repoDir,
+          reference: `${THEIRS}/pull/7`,
+          mode: "worktree",
+        });
+        expect(result).toMatchObject({ branch: "t3code/pr-7/develop", isOnPullRequestHead: true });
+        expect(
+          (yield* runGit(result.worktreePath as string, ["rev-parse", "HEAD"])).stdout.trim(),
+        ).toBe(theirHead);
+      }),
+    );
+
+    it.effect("asks the host about no other remote when the head is in this checkout's own", () =>
+      Effect.gen(function* () {
+        const { repoDir, manager, providerCalls, ourHead } = yield* setUp({
+          origin: "git@github.com-work:acme/app.git",
+          pullRequest: {
+            isCrossRepository: true,
+            headRepositoryNameWithOwner: "acme/app",
+            headRepositoryOwnerLogin: "acme",
+          },
+        });
+        for (const name of ["one", "two", "three"]) {
+          yield* runGit(repoDir, ["remote", "add", name, `https://github.com/${name}/lib.git`]);
+        }
+        const result = yield* preparePullRequestThread(manager, {
+          cwd: repoDir,
+          reference: `${THEIRS}/pull/7`,
+          mode: "local",
+        });
+        expect(result.branch).toBe("develop");
+        const asked = providerCalls.filter((call) => call.operation === "getRepositoryCloneUrls");
+        expect(asked.map((call) => call.repository)).not.toContain("one/lib");
+        expect((yield* runGit(repoDir, ["rev-parse", "develop"])).stdout.trim()).toBe(ourHead);
+      }),
+    );
+
+    it.effect.each([
+      { origin: "https://github.com/ACME/App.git", name: "another case" },
+      { origin: "https://github.com/acme/old-app.git", name: "its old name" },
+      { origin: "git@github-work:acme/app.git", name: "an SSH alias" },
+      { origin: "git@github-work:acme/old-app.git", name: "an SSH alias and its old name" },
+      { origin: "git@github.com-work:acme/app.git", name: "a dotted SSH alias" },
+      { origin: "ssh://git@ssh.github.com:443/acme/app.git", name: "GitHub's SSH endpoint" },
+    ])("opens our own pull request as before when origin has $name", ({ origin }) =>
+      Effect.gen(function* () {
+        const app = { url: `${OURS}.git`, sshUrl: "git@github.com:acme/app.git" };
+        const { repoDir, manager, providerCalls, ourHead } = yield* setUp({
+          origin,
+          pullRequest: { url: `${OURS}/pull/7`, isCrossRepository: false },
+          repositoryCloneUrls: { "acme/app": app, "acme/old-app": app },
+        });
+        yield* runGit(repoDir, ["checkout", "develop"]);
+        yield* runGit(repoDir, ["reset", "--hard", "main"]);
+        yield* runGit(repoDir, ["checkout", "main"]);
+        const local = yield* preparePullRequestThread(manager, {
+          cwd: repoDir,
+          reference: "7",
+          mode: "local",
+        });
+        expect(local.branch).toBe("develop");
+        expect(providerCalls.some((call) => call.operation === "checkoutChangeRequest")).toBe(true);
+
+        yield* runGit(repoDir, ["checkout", "main"]);
+        const worktree = yield* preparePullRequestThread(manager, {
+          cwd: repoDir,
+          reference: "7",
+          mode: "worktree",
+        });
+        expect(worktree.branch).toBe("develop");
+        expect(
+          (yield* runGit(worktree.worktreePath as string, ["rev-parse", "@{upstream}"])).stdout,
+        ).toBe(`${ourHead}\n`);
+      }),
+    );
+  });
+
   it.effect("prepares a worktree from the head branch when the host has no pull ref", () =>
     Effect.gen(function* () {
       const repoDir = yield* makeTempDir("t3code-git-manager-");

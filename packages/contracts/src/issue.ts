@@ -365,6 +365,8 @@ export const IssueCreateResult = Schema.Struct({
   key: TrimmedNonEmptyString,
   displayKey: TrimmedNonEmptyString,
   url: TrimmedNonEmptyString,
+  /** What could not be set on the issue once it was filed. Filing it again would duplicate it. */
+  warning: Schema.optional(TrimmedNonEmptyString),
 });
 export type IssueCreateResult = typeof IssueCreateResult.Type;
 

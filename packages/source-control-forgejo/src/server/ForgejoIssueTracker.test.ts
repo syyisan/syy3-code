@@ -399,10 +399,30 @@ describe("ForgejoIssueTracker", () => {
     }),
   );
 
+  it.effect("writes nothing to a pull request that has the number", () =>
+    Effect.gen(function* () {
+      const writes: Array<string | undefined> = [];
+      const api = yield* tracker((input) => {
+        if (input.method !== undefined && input.method !== "GET") writes.push(input.path);
+        return { stdout: encode({ ...ISSUE, pull_request: { merged: false } }) };
+      });
+      for (const write of [
+        api.comment!({ ...TARGET, body: "Hello." }),
+        api.update!({ ...TARGET, title: "Renamed" }),
+        api.setState!({ ...TARGET, state: "Closed" }),
+        api.setReaction!({ ...TARGET, content: "eyes", reacted: true }),
+      ]) {
+        expect(yield* Effect.flip(write)).toMatchObject({ reason: "not-found" });
+      }
+      expect(writes).toEqual([]);
+    }),
+  );
+
   it.effect("moves an issue to a state by its name and refuses any other name", () =>
     Effect.gen(function* () {
       const writes: unknown[] = [];
       const api = yield* tracker((input) => {
+        if (input.method === undefined) return answer(input.path);
         writes.push([input.method, input.path, input.body]);
         return { stdout: "{}" };
       });
