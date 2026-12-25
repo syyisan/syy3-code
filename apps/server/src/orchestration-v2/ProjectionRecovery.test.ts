@@ -326,6 +326,90 @@ it.effect.each(["startup", "shutdown"] as const)(
     }).pipe(Effect.provide(layerRecoveryTest)),
 );
 
+it.effect.each([
+  ["antigravity", "startup", false, null],
+  ["antigravity", "shutdown", false, null],
+  ["antigravity", "shutdown", true, "Ship it"],
+  ["codex", "startup", false, "Ship it"],
+] as const)(
+  "recovers a settled %s goal on %s with a prepared continuation %s and leaves %s",
+  ([goalDriver, trigger, prepared, kept]) =>
+    Effect.gen(function* () {
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const eventSink = yield* EventSink.EventSinkV2;
+      const recovery = yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService;
+      const now = yield* DateTime.now;
+      const kind = ProviderDriverKind.make(goalDriver);
+      const threadId = yield* createThread("settled-goal");
+      const providerSessionId = ProviderSessionId.make("session:recovery:settled-goal");
+      const providerThreadId = ProviderThreadId.make("provider-thread:recovery:settled-goal");
+      const runId = yield* createRun(threadId, "completed", { providerThreadId });
+      yield* projections.apply({
+        id: EventId.make("event:recovery:settled-goal:attached"),
+        type: "provider-session.attached",
+        threadId,
+        driver: kind,
+        providerInstanceId,
+        occurredAt: now,
+        payload: {
+          id: providerSessionId,
+          driver: kind,
+          providerInstanceId,
+          status: "ready",
+          cwd: "/workspace",
+          model: modelSelection.model,
+          capabilities: CodexProviderCapabilitiesV2,
+          createdAt: now,
+          updatedAt: now,
+          lastError: null,
+        },
+      });
+      // The settled thread lists no work, so only the goal needs recovery.
+      yield* projections.apply({
+        id: EventId.make("event:recovery:settled-goal:thread"),
+        type: "provider-thread.updated",
+        threadId,
+        occurredAt: now,
+        payload: {
+          id: providerThreadId,
+          appThreadId: threadId,
+          ownerNodeId: null,
+          driver: kind,
+          providerInstanceId,
+          providerSessionId,
+          nativeThreadRef: null,
+          nativeConversationHeadRef: null,
+          status: "idle",
+          firstRunOrdinal: 1,
+          lastRunOrdinal: 1,
+          handoffIds: [],
+          forkedFrom: null,
+          goal: { objective: "Ship it", status: "active" },
+          createdAt: now,
+          updatedAt: now,
+        },
+      });
+      if (prepared) {
+        const commandId = CommandId.make("command:recovery:settled-goal");
+        yield* eventSink.writeWithEffects({
+          commandId,
+          events: [],
+          effects: [
+            {
+              id: `effect:restart-continuation:${runId}`,
+              commandId,
+              threadId,
+              request: { type: "provider-runtime.continue", sourceRunId: runId },
+            },
+          ],
+        });
+      }
+      yield* recovery.reconcile(trigger);
+      const projection = yield* projections.getThreadProjection(threadId);
+      assert.equal(projection.providerThreads[0]?.goal?.objective ?? null, kept);
+    }).pipe(Effect.provide(layerRecoveryTest)),
+);
+
 it.effect.each(["attached", "detached", "replaced"] as const)(
   "recovers attached sessions without restoring detached errors, session=%s",
   (state) =>

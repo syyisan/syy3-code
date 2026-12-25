@@ -108,6 +108,13 @@ export function backgroundWorkHoldsCompletion(
   );
 }
 
+/** agy pursues a goal only inside its process, while Codex and others resume theirs after a restart. */
+export function providerGoalEndsWithProcess(
+  thread: Pick<OrchestrationV2ProviderThread, "driver" | "goal">,
+): boolean {
+  return thread.driver === "antigravity" && thread.goal != null;
+}
+
 /** The agent waits on work only a person can finish, such as a sign-in link, so the thread asks for input. */
 export function backgroundWorkNeedsUserAction(
   tasks: ReadonlyArray<Pick<PendingBackgroundWorkTask, "needsUserAction">>,

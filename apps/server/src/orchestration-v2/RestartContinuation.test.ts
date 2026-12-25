@@ -295,6 +295,21 @@ it.effect.each([
   "atomically records restart intent with cancellation when opt-in is %s and project override is %s",
   ([enabled, projectOverride]) =>
     Effect.gen(function* () {
+      const antigravity = ProviderDriverKind.make("antigravity");
+      const base = makeProjection();
+      const providerThread = base.providerThreads[0]!;
+      const projection = {
+        ...base,
+        providerThreads: [
+          {
+            ...providerThread,
+            driver: antigravity,
+            nativeThreadRef: { ...providerThread.nativeThreadRef!, driver: antigravity },
+            goal: { objective: "Ship it", status: "active" as const },
+          },
+        ],
+        providerSessions: [{ ...base.providerSessions[0]!, driver: antigravity }],
+      } satisfies OrchestrationV2ThreadProjection;
       let committed: Parameters<EventSink.EventSinkV2["Service"]["commitCommand"]>[0] | undefined;
       const recovery = yield* ProviderRuntimeRecovery.make.pipe(
         Effect.provide(
@@ -314,7 +329,7 @@ it.effect.each([
             Layer.mock(ProjectionStore.ProjectionStoreV2)({
               endDeletedThreadProviderWork: Effect.void,
               getRecoveryThreadIds: () => Effect.succeed([threadId]),
-              getRuntimeRecoveryProjection: () => Effect.succeed(makeProjection()),
+              getRuntimeRecoveryProjection: () => Effect.succeed(projection),
             }),
             Layer.mock(EventSink.EventSinkV2)({
               commitCommand: (input) => {
@@ -327,6 +342,7 @@ it.effect.each([
               runRecoveryOnce: Effect.succeed(false),
             }),
             Layer.mock(EffectOutbox.EffectOutboxV2)({
+              get: () => Effect.succeedNone,
               reconcileAfterProcessLoss: Effect.succeed({ requeued: 0, cancelled: 0 }),
             }),
           ),
@@ -346,6 +362,12 @@ it.effect.each([
           sourceRunId: runId,
           processLossCount: 1,
         });
+      // agy's goal ended with its process, unless the continuation pursues it further.
+      const thread = committed!.events.find((event) => event.type === "provider-thread.updated");
+      assert.equal(
+        thread?.type === "provider-thread.updated" ? thread.payload.goal?.objective : "missing",
+        (projectOverride ?? enabled) ? "Ship it" : undefined,
+      );
     }),
 );
 

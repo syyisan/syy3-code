@@ -1,3 +1,4 @@
+import { providerGoalEndsWithProcess } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as NodeUtil from "node:util";
 import { backgroundWorkStoppedMessage } from "@t3tools/shared/backgroundWorkStopped";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -1378,6 +1379,12 @@ export const layerWithOptions = (
             const sessionThreads = projection.providerThreads.filter(
               (providerThread) => providerThread.providerSessionId === providerSessionId,
             );
+            // A run cut off here decides its own goal, which its continuation can still pursue.
+            const activeRuns = sessionThreads.some(providerGoalEndsWithProcess)
+              ? (yield* projectionStore.getThreadRecords(threadId, ["runs"], {
+                  runStatuses: ["preparing", "starting", "running", "waiting"],
+                })).runs
+              : [];
             // Read before subscribers fail: a run's consumer may end this work first.
             const openItems =
               recordsLostWork && sessionThreads.length > 0
@@ -1396,6 +1403,11 @@ export const layerWithOptions = (
                 taskIds: new Set(
                   (providerThread.pendingBackgroundTasks ?? []).map((task) => task.taskId),
                 ),
+                endedGoal:
+                  providerGoalEndsWithProcess(providerThread) &&
+                  !activeRuns.some((run) => run.providerThreadId === providerThread.id)
+                    ? providerThread.goal
+                    : undefined,
                 lostTasks: noteLostWork ? (providerThread.pendingBackgroundTasks ?? []) : [],
                 lostItems: noteLostWork
                   ? openItems.filter(
@@ -1431,8 +1443,9 @@ export const layerWithOptions = (
         providerSessionId,
         providerThreadId,
         taskIds,
+        endedGoal,
       }: ReleasedProviderThread) {
-        if (taskIds.size === 0) return;
+        if (taskIds.size === 0 && endedGoal == null) return;
         for (let attempt = 0; attempt < 3; attempt++) {
           const projection = yield* projectionStore.getThreadRecords(threadId, ["providerThreads"]);
           const providerThread = projection.providerThreads.find(
@@ -1440,7 +1453,10 @@ export const layerWithOptions = (
           );
           const tasks = providerThread?.pendingBackgroundTasks ?? [];
           const remaining = tasks.filter((task) => !taskIds.has(task.taskId));
-          if (providerThread === undefined || remaining.length === tasks.length) return;
+          const goalEnded =
+            endedGoal != null && providerThread?.goal?.objective === endedGoal.objective;
+          if (providerThread === undefined || (remaining.length === tasks.length && !goalEnded))
+            return;
           const now = yield* DateTime.now;
           const { committed } = yield* eventSink.writeIfProviderThreadUnchanged({
             expected: providerThread,
@@ -1454,7 +1470,10 @@ export const layerWithOptions = (
                 occurredAt: now,
                 payload: {
                   ...providerThread,
-                  pendingBackgroundTasks: remaining,
+                  ...(remaining.length === tasks.length
+                    ? {}
+                    : { pendingBackgroundTasks: remaining }),
+                  ...(goalEnded ? { goal: null } : {}),
                   updatedAt: now,
                 },
               },
