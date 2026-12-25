@@ -346,6 +346,7 @@ interface TestProviderRuntimeState {
   readonly interruptCount: number;
   readonly resumeCount: number;
   readonly unloadedNativeThreadIds: ReadonlyArray<string>;
+  readonly stoppedNativeThreadIds: ReadonlyArray<string>;
   readonly eventQueues: ReadonlyMap<
     string,
     Queue.Queue<ProviderAdapter.ProviderAdapterV2Event, Cause.Done>
@@ -358,6 +359,7 @@ const emptyState: TestProviderRuntimeState = {
   interruptCount: 0,
   resumeCount: 0,
   unloadedNativeThreadIds: [],
+  stoppedNativeThreadIds: [],
   eventQueues: new Map(),
 };
 
@@ -811,8 +813,19 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
               ...current,
               interruptCount: current.interruptCount + 1,
             })).pipe(Effect.andThen(options.interruptTurn ?? Effect.void)),
-          unloadThread: ({ providerThread, archive }) =>
-            (options.beforeUnload ?? Effect.void).pipe(
+          unloadThread: ({ providerThread, archive, stopBackgroundWork }) =>
+            Ref.update(state, (current) =>
+              stopBackgroundWork === true
+                ? {
+                    ...current,
+                    stoppedNativeThreadIds: [
+                      ...current.stoppedNativeThreadIds,
+                      providerThread.nativeThreadRef?.nativeId ?? "",
+                    ],
+                  }
+                : current,
+            ).pipe(
+              Effect.andThen(options.beforeUnload ?? Effect.void),
               Effect.andThen(
                 Ref.update(state, (current) => ({
                   ...current,
@@ -8177,6 +8190,42 @@ it.effect(
 
         assert.deepEqual((yield* Ref.get(state)).unloadedNativeThreadIds, ["native-child-thread"]);
       }).pipe(Effect.provide(layerTest({ state, idleTimeoutMs: 1000 })), Effect.scoped);
+    }),
+);
+
+it.effect.each([
+  { ends: true, stopped: ["native-child-thread"] },
+  { ends: false, stopped: [] },
+])(
+  "ProviderSessionManagerV2 stops background work on unload only when the detach ends it ($ends)",
+  ({ ends, stopped }) =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      yield* Effect.gen(function* () {
+        const { manager, parent } = yield* makeNativeChildFixture();
+        yield* manager.detach({ ...parent, ...(ends ? { stopBackgroundWork: true } : {}) });
+
+        assert.deepEqual((yield* Ref.get(state)).stoppedNativeThreadIds, stopped);
+      }).pipe(Effect.provide(layerTest({ state, idleTimeoutMs: 1000 })), Effect.scoped);
+    }),
+);
+
+it.effect(
+  "ProviderSessionManagerV2 still detaches when the background work cannot be stopped",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      yield* Effect.gen(function* () {
+        const { manager, parent } = yield* makeNativeChildFixture();
+        yield* manager.detach({ ...parent, stopBackgroundWork: true });
+
+        assert.deepEqual((yield* Ref.get(state)).stoppedNativeThreadIds, ["native-child-thread"]);
+      }).pipe(
+        Effect.provide(
+          layerTest({ state, idleTimeoutMs: 1000, beforeUnload: Effect.die("cannot stop") }),
+        ),
+        Effect.scoped,
+      );
     }),
 );
 
