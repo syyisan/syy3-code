@@ -41,7 +41,7 @@ export interface FileSaveTarget {
   readonly relativePath: string;
 }
 
-export type FilePendingListener = (relativePath: string, pending: boolean) => void;
+export type FilePendingListener = (target: FileSaveTarget, pending: boolean) => void;
 
 export interface FileSaveSessionDeps {
   readonly debounceMs: number;
@@ -107,7 +107,7 @@ export function createFileSaveSessions(deps: FileSaveSessionDeps) {
       // The last surface's listeners outlive it: a flush that settles after
       // the session is released still has to clear the pending marker.
       onPendingChange: (pending) => {
-        for (const listener of listeners.keys()) listener(target.relativePath, pending);
+        for (const listener of listeners.keys()) listener(target, pending);
       },
       persist: (contents) => deps.persist(target, contents),
       // A successful write means the file saves again, so an earlier failure is outdated.
@@ -134,8 +134,8 @@ export function createFileSaveSessions(deps: FileSaveSessionDeps) {
           if (sessions.get(key) === session) sessions.delete(key);
           session.unsubscribeWritable();
           if (deps.readUnsaved(target) !== null) {
-            const onPendingChange: FilePendingListener = (path, pending) => {
-              for (const listener of listeners.keys()) listener(path, pending);
+            const onPendingChange: FilePendingListener = (closed, pending) => {
+              for (const listener of listeners.keys()) listener(closed, pending);
             };
             stopWaiting(key);
             closedDrafts.set(
@@ -170,7 +170,7 @@ export function createFileSaveSessions(deps: FileSaveSessionDeps) {
     session.listeners.set(onPendingChange, (session.listeners.get(onPendingChange) ?? 0) + 1);
     if (!existing) recover(target, session.coordinator);
     else if (session.coordinator.unconfirmedContents !== null) {
-      onPendingChange(target.relativePath, true);
+      onPendingChange(target, true);
     }
 
     let released = false;

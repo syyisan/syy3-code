@@ -183,6 +183,8 @@ import { setMarkdownTaskChecked } from "@t3tools/shared/markdownTaskEdits";
 import {
   changeFileSaveSession,
   dropFileDraft,
+  type FilePendingListener,
+  type FileSaveTarget,
   saveOverChangedFile,
   useFileSaveSession,
 } from "./fileSaveSessions";
@@ -221,7 +223,7 @@ interface FilePreviewPanelProps {
   onNavigateFolder: (relativePath: string, folderTrail: string, keepSource: boolean) => void;
   /** Retained descendant breadcrumb path after navigating up; see navigateFolder. */
   folderTrail: string | undefined;
-  onPendingChange: (relativePath: string, pending: boolean) => void;
+  onPendingChange: FilePendingListener;
   selectedFilePending: boolean;
   workspaceMutationId: string | null;
 }
@@ -1072,7 +1074,7 @@ interface EditableFileSurfaceProps {
   revealRequestId: number;
   wordWrap: boolean;
   onPostRender: FilePostRender;
-  onPendingChange: (relativePath: string, pending: boolean) => void;
+  onPendingChange: FilePendingListener;
   commentDraftKey: string;
   onCommentDraftChange: () => void;
   onEditorChange: (editor: FileEditor | null) => void;
@@ -1641,9 +1643,12 @@ export default function FilePreviewPanel({
   selectedFilePending,
   workspaceMutationId,
 }: FilePreviewPanelProps) {
-  const handlePendingChange = useStableCallback((path: string, pending: boolean) => {
-    if (pending) useRightPanelStore.getState().keepFile(threadRef, path);
-    onPendingChange(path, pending);
+  const handlePendingChange = useStableCallback((target: FileSaveTarget, pending: boolean) => {
+    // A save can report after this panel moved to another workspace.
+    if (pending && target.environmentId === environmentId && target.cwd === cwd) {
+      useRightPanelStore.getState().keepFile(threadRef, target.relativePath);
+    }
+    onPendingChange(target, pending);
   });
   const relativePath =
     attachment === undefined ? resolveFilePreviewPath(requestedPath, cwd) : requestedPath;
@@ -2161,7 +2166,7 @@ export default function FilePreviewPanel({
             disabled={file.isOverwriting}
             onClick={() => {
               dropFileDraft({ environmentId, cwd, relativePath });
-              handlePendingChange(relativePath, false);
+              handlePendingChange({ environmentId, cwd, relativePath }, false);
               file.refresh();
             }}
           >

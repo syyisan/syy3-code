@@ -120,7 +120,7 @@ describe("file save sessions in React", () => {
         },
       },
     ]);
-    expect(onPendingChange).toHaveBeenLastCalledWith("README.md", false);
+    expect(onPendingChange).toHaveBeenLastCalledWith(target, false);
   });
 
   it("writes a draft that failed while disconnected once the environment reconnects", async () => {
@@ -151,7 +151,7 @@ describe("file save sessions in React", () => {
       "- jam",
       "- jam",
     ]);
-    expect(onPendingChange).toHaveBeenLastCalledWith("README.md", false);
+    expect(onPendingChange).toHaveBeenLastCalledWith(target, false);
   });
 
   it("keeps a draft made while disconnected when the file changed on disk meanwhile", async () => {
