@@ -11562,6 +11562,13 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       stopped: [],
       outcome: "running",
     },
+    {
+      name: "ends when an older Codex cannot list terminals",
+      live: null,
+      newer: undefined,
+      stopped: [],
+      outcome: "interrupted",
+    },
   ] as const)(
     "Stop after the reply with an unknown process id: $name",
     ({ live, newer, stopped, outcome }) =>
@@ -11572,7 +11579,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           label,
           frame: { method, params: { threadId: BG_NATIVE_THREAD, ...params } },
         });
-        const list = (id: number, processIds: ReadonlyArray<string>) => [
+        const list = (id: number, processIds: ReadonlyArray<string> | null) => [
           {
             type: "expect_outbound" as const,
             label: `list-${id}`,
@@ -11587,7 +11594,19 @@ describe("CodexAdapterV2 post-settle continuation", () => {
             label: `list-${id}`,
             frame: {
               id,
-              result: { data: processIds.map((processId) => ({ processId })), nextCursor: null },
+              ...(processIds === null
+                ? {
+                    error: {
+                      code: -32600,
+                      message: "Invalid request: unknown variant `thread/backgroundTerminals/list`",
+                    },
+                  }
+                : {
+                    result: {
+                      data: processIds.map((processId) => ({ processId })),
+                      nextCursor: null,
+                    },
+                  }),
             },
           },
         ];
@@ -11610,7 +11629,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         const terminated: Array<string> = [];
         const harness = yield* makeCodexReplayHarness(
           makeCodexReplayTranscript({
-            scenario: `codex-bg-stop-unknown-process-${outcome}-${live.length}`,
+            scenario: `codex-bg-stop-unknown-process-${outcome}-${live?.length}`,
             entries: [
               ...backgroundExecTranscript.entries.slice(0, -4),
               inbound("item/started/command", "item/started", {

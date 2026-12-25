@@ -678,6 +678,24 @@ describe("presentRunStop", () => {
       state: null,
     },
     {
+      name: "a Stop that ended the run but not the work it left behind",
+      runs: [{ ...running, status: "interrupted" as const, completedAt: now }],
+      turnItems: [
+        { ...request, unresponsiveAt: DateTime.add(now, { seconds: 15 }) },
+        signal("run_interrupt_result", running.id),
+      ],
+      state: "unresponsive",
+    },
+    {
+      name: "a Force stop that ended a run whose Stop went unanswered",
+      runs: [{ ...running, status: "interrupted" as const, completedAt: now }],
+      turnItems: [
+        { ...request, unresponsiveAt: DateTime.subtract(now, { seconds: 15 }) },
+        signal("run_interrupt_result", running.id),
+      ],
+      state: null,
+    },
+    {
       name: "a settled run's background work still stopping",
       runs: [{ ...running, status: "completed" as const, completedAt: now }],
       turnItems: [request],

@@ -91,6 +91,7 @@ import type {
   OrchestrationV2ProviderFailure,
   OrchestrationV2ProviderRetry,
   OrchestrationV2ProviderSession,
+  OrchestrationV2PendingBackgroundTask,
   OrchestrationV2ProviderThread,
   OrchestrationV2ProviderTurn,
   OrchestrationV2PlanStep,
@@ -544,11 +545,18 @@ function isCodexActiveWriterError(error: unknown): boolean {
 // How a Codex without goals answers a goal request: the feature is off, or the method is unknown.
 function isCodexGoalsUnsupportedError(error: unknown): boolean {
   return (
+    isCodexMethodUnsupportedError(error) ||
+    (isCodexAppServerRequestError(error) &&
+      error.code === -32600 &&
+      error.errorMessage === "goals feature is disabled")
+  );
+}
+
+function isCodexMethodUnsupportedError(error: unknown): boolean {
+  return (
     isCodexAppServerRequestError(error) &&
     (error.code === -32601 ||
-      (error.code === -32600 &&
-        (error.errorMessage === "goals feature is disabled" ||
-          error.errorMessage.startsWith("Invalid request: unknown variant"))))
+      (error.code === -32600 && error.errorMessage.startsWith("Invalid request: unknown variant")))
   );
 }
 
@@ -4018,11 +4026,70 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             return false;
           });
 
+        // Threads whose failed Stop left work running after its turn ended. That turn's items already
+        // read as interrupted, so the thread lists the work itself for the next Stop to reach.
+        const stopLeftovers = new Map<string, OrchestrationV2ProviderThread>();
+        const publishStopLeftovers = Effect.fn("CodexAdapterV2.publishStopLeftovers")(function* (
+          nativeThreadId: string,
+          onlyWhenEnded: boolean,
+        ) {
+          const listed = stopLeftovers.get(nativeThreadId);
+          if (listed === undefined) return;
+          const commands = yield* Ref.get(runningCommandItemsByTurn);
+          const tools = yield* Ref.get(runningDynamicToolsByTurn);
+          const tasks: Array<OrchestrationV2PendingBackgroundTask> = [];
+          for (const context of (yield* Ref.get(settledTurns)).values()) {
+            if (
+              context.providerThread.id !== listed.id &&
+              !isSubagentOfProviderThread(context, listed.id)
+            )
+              continue;
+            for (const item of commands.get(context.nativeTurnId)?.values() ?? []) {
+              const description = trimText(item.command);
+              tasks.push({
+                taskId: item.id,
+                kind: "command",
+                ...(description ? { description } : {}),
+              });
+            }
+            for (const item of tools.get(context.nativeTurnId)?.values() ?? []) {
+              if (!isPersistentCodexDynamicTool(item)) continue;
+              tasks.push({ taskId: item.id, kind: "monitor", description: item.tool });
+            }
+          }
+          if (tasks.length > 0 && onlyWhenEnded) return;
+          if (tasks.length === 0) {
+            stopLeftovers.delete(nativeThreadId);
+            if ((listed.pendingBackgroundTasks?.length ?? 0) === 0) return;
+          }
+          const running = [...(yield* Ref.get(activeTurns)).values()].some(
+            (context) => context.providerThread.id === listed.id,
+          );
+          const providerThread: OrchestrationV2ProviderThread = {
+            ...listed,
+            goal: goalsByNativeThread.get(nativeThreadId) ?? listed.goal ?? null,
+            ...(running ? {} : { status: "idle" as const }),
+            pendingBackgroundTasks: tasks,
+            updatedAt: yield* DateTime.now,
+          };
+          if (tasks.length > 0) stopLeftovers.set(nativeThreadId, providerThread);
+          yield* emitProviderEvent({
+            type: "provider_thread.updated",
+            driver: CODEX_PROVIDER,
+            providerThread,
+            // No run listens once the turn ended.
+            ...(running ? {} : { sessionScoped: true }),
+          });
+        });
+
         const releaseSettledTurnIfIdle =
           /* Provider events include streaming deltas; avoid a span for each update. */
           Effect.fnUntraced(function* (nativeTurnId: string) {
             if (yield* turnHasRetainedBackgroundWork(nativeTurnId)) {
               return;
+            }
+            for (const nativeThreadId of stopLeftovers.keys()) {
+              yield* publishStopLeftovers(nativeThreadId, true);
             }
             // Not pending work, but a late item/completed still needs this context to route.
             if ((yield* Ref.get(unknownOutcomeCommandItemsByTurn)).has(nativeTurnId)) return;
@@ -9702,6 +9769,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               appThreadByNativeThread.set(threadId, turnInput.threadId);
               yield* reportStartupPhase();
             }
+            if (stopLeftovers.has(threadId)) stopLeftovers.set(threadId, turnInput.providerThread);
             if (threadsUnloadedByStop.has(threadId)) {
               yield* reloadThreadUnloadedByStop(threadId, turnInput.threadId, turnInput);
             }
@@ -11040,6 +11108,15 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                       );
                     }
                   }
+                  const threadId = requestedInput.providerThread.nativeThreadRef?.nativeId;
+                  if (
+                    !stopped &&
+                    requestedInput.requestRuntimeRestart === true &&
+                    threadId != null
+                  ) {
+                    stopLeftovers.set(threadId, requestedInput.providerThread);
+                    yield* publishStopLeftovers(threadId, false);
+                  }
                 },
               );
 
@@ -11213,8 +11290,11 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   }
                   for (const threadId of threadIds) {
                     const live = yield* listBackgroundTerminals(threadId).pipe(
-                      Effect.catchIf(isCodexThreadNotFoundError, () =>
-                        Effect.succeed(new Set<string>()),
+                      // An older Codex cannot list terminals, so Stop has nothing more to try.
+                      Effect.catchIf(
+                        (error) =>
+                          isCodexThreadNotFoundError(error) || isCodexMethodUnsupportedError(error),
+                        () => Effect.succeed(new Set<string>()),
                       ),
                       Effect.timeout("10 seconds"),
                     );
