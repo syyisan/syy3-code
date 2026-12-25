@@ -621,6 +621,17 @@ export function canRetainCachedPlatformRegistrationAfterRefreshFailure(
   );
 }
 
+function isRegistrationFor(
+  { registration }: CachedPlatformRegistration,
+  { target }: PrimaryEnvironmentTarget,
+): boolean {
+  return (
+    registration._tag === "PrimaryConnectionRegistration" &&
+    registration.target.httpBaseUrl === target.httpBaseUrl &&
+    registration.target.wsBaseUrl === target.wsBaseUrl
+  );
+}
+
 const REJECTED_BOOTSTRAP_RETRY_INITIAL_MS = 60_000;
 const REJECTED_BOOTSTRAP_RETRY_MAX_MS = 30 * 60_000;
 
@@ -708,7 +719,8 @@ const layerPlatformConnectionSource = Layer.effect(
         });
       } else if (primaryTopologyRead.target !== null) {
         const primaryTarget = primaryTopologyRead.target;
-        const signature = `primary|${primaryTarget.target.httpBaseUrl}|${primaryTarget.target.wsBaseUrl}`;
+        // Another tab can save a new key by opening a link, and this one must follow it.
+        const signature = `primary|${primaryTarget.target.httpBaseUrl}|${primaryTarget.target.wsBaseUrl}|${readPrimaryServerIdentityKey() ?? ""}`;
         const cached = previous.get(PRIMARY_LOCAL_ENVIRONMENT_ID);
         if (
           cached !== undefined &&
@@ -727,6 +739,10 @@ const layerPlatformConnectionSource = Layer.effect(
             const cacheEntry = { signature, registration: built.value };
             next.set(PRIMARY_LOCAL_ENVIRONMENT_ID, cacheEntry);
             registrations.push(built.value);
+          } else if (cached !== undefined && isRegistrationFor(cached, primaryTarget)) {
+            // Only the key changed; dropping the environment would clear its data over one failure.
+            next.set(PRIMARY_LOCAL_ENVIRONMENT_ID, cached);
+            registrations.push(cached.registration);
           }
         }
       }

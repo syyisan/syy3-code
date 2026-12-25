@@ -12,7 +12,8 @@ import * as Fiber from "effect/Fiber";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import { afterEach, vi } from "vite-plus/test";
-import { ClientCapabilities } from "@t3tools/client-runtime/platform";
+import * as TestClock from "effect/testing/TestClock";
+import { ClientCapabilities, PlatformConnectionSource } from "@t3tools/client-runtime/platform";
 import {
   ConnectionBlockedError,
   ConnectionTransientError,
@@ -480,6 +481,58 @@ describe("primary connection", () => {
         });
         expect(target.serverIdentityKey ?? null).toBe(key);
       }),
+  );
+});
+
+describe("primary registration while the page is open", () => {
+  it.effect("follows a key another tab saved, and survives a failed lookup on the way", () =>
+    Effect.gen(function* () {
+      const origin = "http://192.168.1.20:3773";
+      let key = "old-key";
+      let reachable = true;
+      vi.stubGlobal(
+        "window",
+        Object.assign(new EventTarget(), {
+          location: { href: `${origin}/`, origin },
+          localStorage: { getItem: () => key },
+        }),
+      );
+      vi.stubGlobal("document", new EventTarget());
+      vi.stubGlobal("fetch", async () =>
+        reachable
+          ? Response.json({
+              environmentId: "environment-1",
+              label: "Host",
+              platform: { os: "linux", arch: "x64" },
+              serverVersion: "0.0.0-test",
+              capabilities: { repositoryIdentity: true },
+            })
+          : Promise.reject(new TypeError("offline")),
+      );
+      yield* Effect.gen(function* () {
+        const source = yield* PlatformConnectionSource.PlatformConnectionSource;
+        const polls = yield* Queue.unbounded<ReadonlyArray<string | undefined>>();
+        yield* source.registrations.pipe(
+          Stream.runForEach((registrations) =>
+            Queue.offer(
+              polls,
+              registrations.map(({ target }) =>
+                target._tag === "PrimaryConnectionTarget" ? target.serverIdentityKey : undefined,
+              ),
+            ),
+          ),
+          Effect.forkScoped,
+        );
+        const poll = TestClock.adjust("3 seconds").pipe(Effect.andThen(Queue.take(polls)));
+
+        expect(yield* Queue.take(polls)).toEqual(["old-key"]);
+        key = "new-key";
+        reachable = false;
+        expect(yield* poll).toEqual(["old-key"]);
+        reachable = true;
+        expect(yield* poll).toEqual(["new-key"]);
+      }).pipe(Effect.scoped, Effect.provide(layer));
+    }),
   );
 });
 

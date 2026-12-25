@@ -50,11 +50,11 @@ SSH. Some requests also travel outside the session; see **Not covered** below.
 - **A different key.** If you see that the host "showed a different encryption key than the saved
   one", its key changed or something else answered in its place. Pair again only if you expected
   that, for example after reinstalling the host.
-- **It stopped connecting.** When a device with a saved key cannot open a session, the message also
-  says what to do if encryption is the reason. The host may have the setting off, have a new key, or
-  run a version without it. Create a new link on the host. Open it in the browser, or add the
-  environment again with it in the app. If the host is only restarting, wait; the device keeps
-  retrying.
+- **It stopped connecting.** When a device with a saved key cannot reach the host for about a
+  minute, the message also says what to do if encryption is the reason. Settings shows it right away.
+  The host may have the setting off, have a new key, or run a version without it. Create a new link
+  on the host. Open it in the browser, or add the environment again with it in the app. If the host
+  is only restarting, wait; the device keeps retrying.
 - **Turning it off.** Flip the same switch. Devices and browsers that saved the key do not connect
   again until you pair them again. That includes the one you are using, if it saved the key, so
   create a new link while you are still connected and open it on each of them.
