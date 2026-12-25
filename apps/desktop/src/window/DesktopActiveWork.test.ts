@@ -144,6 +144,7 @@ describe("DesktopActiveWork", () => {
         };
         const localAuth: DesktopLocalEnvironmentAuth.DesktopLocalEnvironmentAuth["Service"] = {
           getBearerToken: Effect.succeed("primary-token"),
+          forgetBearerToken: () => Effect.void,
         };
 
         const checker = yield* DesktopActiveWork.makeBackendPoolActiveWorkChecker({
@@ -188,6 +189,7 @@ describe("DesktopActiveWork", () => {
       };
       const localAuth: DesktopLocalEnvironmentAuth.DesktopLocalEnvironmentAuth["Service"] = {
         getBearerToken: Effect.succeed("primary-token"),
+        forgetBearerToken: () => Effect.void,
       };
 
       const checker = yield* DesktopActiveWork.makeBackendPoolActiveWorkChecker({
