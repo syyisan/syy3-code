@@ -145,7 +145,7 @@ export function SourceControlAccountSettings({
         </Button>
       </div>
       {groups.map((group) => {
-        const choice = hosts[group.host];
+        const choice = Object.hasOwn(hosts, group.host) ? hosts[group.host] : undefined;
         const enabled = choice?.enabled ?? true;
         const stalePin =
           choice?.account !== undefined && !group.selectable.includes(choice.account);
