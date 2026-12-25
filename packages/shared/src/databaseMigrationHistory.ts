@@ -168,6 +168,7 @@ export const migrationManifest = [
   [192, "TurnItemFoldPlanningIndexes"],
   [193, "TimelineHistoryReadIndexes"],
   [194, "ScheduledTaskCreatedFrom"],
+  [195, "DeletedThreadCleanupClaims"],
 ] as const;
 
 export type MigrationRow = { readonly id: number; readonly name: string };
