@@ -41,6 +41,7 @@ const state = vi.hoisted(() => ({
   assetRevisions: [] as Array<string | null>,
   mintUrl: vi.fn<() => Promise<string | null>>(),
   browserAssetMints: 0,
+  crumbWidths: null as { folder: number; file: number } | null,
   openedBrowserUrls: [] as string[],
   diffWorkersReady: true,
 }));
@@ -154,7 +155,23 @@ vi.mock(import("~/browser/openFileInPreview"), async (original) => {
 vi.mock(import("./OfficeFilePreview"), () => ({
   OfficeFilePreview: ({ src }: { src: string }) => <div data-testid="office-preview">{src}</div>,
 }));
-vi.mock(import("./FileBreadcrumbs"), () => ({ FileBreadcrumbs: () => <></> }));
+vi.mock(import("./FileBreadcrumbs"), () => ({
+  FileBreadcrumbs: ({ relativePath }) =>
+    state.crumbWidths === null ? (
+      <></>
+    ) : (
+      <>
+        <span data-file-crumb style={{ width: state.crumbWidths.folder, flexShrink: 0 }} />
+        <span
+          data-file-crumb
+          data-current-file-crumb
+          style={{ width: state.crumbWidths.file, flexShrink: 0 }}
+        >
+          {relativePath}
+        </span>
+      </>
+    ),
+}));
 vi.mock(import("./FileBrowserPanel"), () => ({
   default: ({ onRefreshSelectedFile }) => (
     <div role="tree">
@@ -261,6 +278,7 @@ function setup() {
   state.assetResources = [];
   state.assetRevisions = [];
   state.openedBrowserUrls = [];
+  state.crumbWidths = null;
   state.diffWorkersReady = true;
   let mints = 0;
   state.mintUrl.mockReset().mockImplementation(async () => `/assets/report.docx?mint=${++mints}`);
@@ -1451,6 +1469,55 @@ describe("open file in preview browser", () => {
     expect(state.openedBrowserUrls[1], "the second click reused the first signed URL").not.toBe(
       state.openedBrowserUrls[0],
     );
+  });
+});
+
+describe("document preview header", () => {
+  it("shows a document's actions in the panel's one header row", async () => {
+    using _settings = setup();
+    await using screen = await render(documentPreview("mutation-1", "revision-1"));
+    await expect.element(screen.getByTestId("office-preview")).toBeVisible();
+    const headers = screen.container.querySelectorAll("[data-surface-subheader]");
+    expect(headers).toHaveLength(1);
+    const save = screen.getByRole("button", { name: "Save file", exact: true });
+    await expect.element(save).toBeVisible();
+    expect(headers[0]!.contains(save.element())).toBe(true);
+  });
+
+  it("keeps the actions of hidden documents out of the header", async () => {
+    using _settings = setup();
+    const kept = ["report.docx", "plan.docx"];
+    const panel = (shown: string) => {
+      documentPreview("mutation-1", "revision-1");
+      return <FilePreviewPanel {...filePreview(shown).props} keptDocumentPaths={kept} />;
+    };
+    await using screen = await render(panel("report.docx"));
+    await vi.waitFor(() =>
+      expect(screen.container.querySelectorAll('[data-testid="office-preview"]')).toHaveLength(2),
+    );
+    const saves = () => screen.container.querySelectorAll('button[aria-label="Save file"]').length;
+    await vi.waitFor(() => expect(saves()).toBe(1));
+    await screen.rerender(panel("plan.docx"));
+    await vi.waitFor(() => expect(saves()).toBe(1));
+    expect(screen.container.querySelectorAll("[data-surface-subheader]")).toHaveLength(1);
+  });
+
+  it("keeps the file name in view when Save file appears beside it", async () => {
+    using _settings = setup();
+    using _style = withAppCss();
+    state.crumbWidths = { folder: 600, file: 120 };
+    const minted = Promise.withResolvers<string | null>();
+    state.mintUrl.mockReset().mockReturnValue(minted.promise);
+    await using screen = await render(sized(documentPreview("mutation-1", "revision-1")));
+    const crumb = () => screen.container.querySelector('[data-current-file-crumb="true"]')!;
+    const hidden = () =>
+      crumb().getBoundingClientRect().right -
+      crumb().closest('[data-slot="scroll-area-viewport"]')!.getBoundingClientRect().right;
+    await vi.waitFor(() => expect(hidden()).toBeLessThanOrEqual(1));
+
+    await act(() => minted.resolve("/assets/report.docx"));
+    await expect.element(screen.getByRole("button", { name: "Save file" })).toBeVisible();
+    await vi.waitFor(() => expect(hidden()).toBeLessThanOrEqual(1));
   });
 });
 
