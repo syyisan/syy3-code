@@ -1337,6 +1337,61 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
       }),
     );
 
+    it.effect.each([
+      { placed: "nothing else is there", before: null, during: null, left: null },
+      {
+        placed: "another program placed one first",
+        before: "theirs\n",
+        during: null,
+        left: "theirs\n",
+      },
+      { placed: "another program replaced it", before: null, during: "theirs\n", left: "theirs\n" },
+    ])("a new file whose write stops halfway leaves only what others wrote: $placed", (scenario) =>
+      Effect.gen(function* () {
+        const workspaceFileSystem = yield* WorkspaceFileSystem.WorkspaceFileSystem;
+        const path = yield* Path.Path;
+        const cwd = yield* makeTempDir;
+        const file = path.join(cwd, "added.md");
+        const native = yield* Effect.promise(() =>
+          vi.importActual<typeof NodeFSP>("node:fs/promises"),
+        );
+        const open = vi.mocked(NodeFSP.open);
+        yield* Effect.addFinalizer(() => Effect.sync(() => open.mockImplementation(native.open)));
+        let missed = 0;
+        open.mockImplementation(async (target, flags, mode) => {
+          const handle = await native.open(target, flags, mode).catch(async (error: unknown) => {
+            missed += 1;
+            // The first miss is the check for a file to replace, the second the save itself.
+            if (missed === 2 && scenario.before !== null) {
+              await native.writeFile(file, scenario.before);
+            }
+            throw error;
+          });
+          if (target !== file) return handle;
+          handle.writeFile = async () => {
+            await handle.write("ha", 0);
+            if (scenario.during !== null) {
+              await native.writeFile(path.join(cwd, "theirs"), scenario.during);
+              await native.rename(path.join(cwd, "theirs"), file);
+            }
+            throw failWith("EFBIG");
+          };
+          return handle;
+        });
+
+        const error = yield* Effect.flip(
+          workspaceFileSystem.writeFile({ cwd, relativePath: "added.md", contents: "half\n" }),
+        );
+
+        expect(error).toMatchObject({ operation: "write-file", cause: { code: "EFBIG" } });
+        const names = yield* Effect.promise(() => native.readdir(cwd));
+        expect(names).toEqual(scenario.left === null ? [] : ["added.md"]);
+        if (scenario.left !== null) {
+          expect(yield* Effect.promise(() => native.readFile(file, "utf8"))).toBe(scenario.left);
+        }
+      }),
+    );
+
     it.effect("puts a hard-linked file back when a write stops halfway", () =>
       Effect.gen(function* () {
         const { path, cwd, file, identity, names, save, read, stopWrites } = yield* linkedFile();
