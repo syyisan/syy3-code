@@ -119,8 +119,7 @@ export const spawnInstaller = Effect.fn("installerProcess.spawnInstaller")(funct
           ? { file: input.command, commandLine: input.args.map(quoteWindowsArgument).join(" ") }
           : {
               file: windowsSystem32Path(environment, "cmd.exe"),
-              // cmd.exe prints its own errors in the console's code page, which is read as UTF-8.
-              commandLine: `/d /s /c "${windowsSystem32Path(environment, "chcp.com")} 65001 >nul 2>&1 & ${[input.command, ...input.args].join(" ")}"`,
+              commandLine: `/d /s /c "${[input.command, ...input.args].join(" ")}"`,
             }),
         env: environment,
         stdout: NodePath.join(directory, "stdout"),

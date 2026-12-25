@@ -138,8 +138,7 @@ it.live.each([
     name: "a batch file",
     input: { command: '"C:\\a b\\npm.cmd" ^"install^"', args: [], shell: true },
     file: "C:\\Windows\\System32\\cmd.exe",
-    commandLine:
-      '/d /s /c "C:\\Windows\\System32\\chcp.com 65001 >nul 2>&1 & "C:\\a b\\npm.cmd" ^"install^""',
+    commandLine: '/d /s /c ""C:\\a b\\npm.cmd" ^"install^""',
   },
 ])("starts $name on Windows with a hidden console, outside the server's job", (testCase) =>
   Effect.gen(function* () {
@@ -161,25 +160,6 @@ it.live.each([
     assert.deepStrictEqual([child.pid, stdout.text, exitCode], [42, "added 1 package", 5]);
     assert.deepInclude(started, { file: testCase.file, commandLine: testCase.commandLine });
   }).pipe(Effect.scoped, Effect.provideService(HostProcess.Platform, "win32")),
-);
-
-it.live.skipIf(platform !== "win32")(
-  "reads what cmd.exe says about a missing program, whatever the system's code page",
-  () =>
-    Effect.gen(function* () {
-      const child = yield* spawnInstaller({
-        command: "t3-missing-tool",
-        args: [],
-        shell: true,
-        env: {},
-      });
-      const [stderr, exitCode] = yield* Effect.all(
-        [collectUint8StreamText({ stream: child.stderr }), child.exitCode],
-        { concurrency: "unbounded" },
-      );
-      assert.include(stderr.text, "t3-missing-tool");
-      assert.deepStrictEqual([stderr.invalidUtf8, exitCode], [false, 1]);
-    }).pipe(Effect.scoped),
 );
 
 it.live("falls back to Node's spawn, still without a window, when the hidden start fails", () =>

@@ -1,5 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off - A real parent process has to end for its child to outlive it.
 import * as NodeChildProcess from "node:child_process";
+import * as NodeEvents from "node:events";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -52,9 +53,9 @@ it.skipIf(HostProcess.Platform.defaultValue() !== "win32").each([
     const server = NodeChildProcess.spawn(process.execPath, ["--input-type=module", "-e", parent], {
       stdio: ["ignore", "pipe", "inherit"],
     });
-    const ended = new Promise((resolve) => server.once("exit", resolve));
+    const ended = NodeEvents.once(server, "exit");
     if (stop) {
-      await new Promise((resolve) => server.stdout.once("data", resolve));
+      await NodeEvents.once(server.stdout, "data");
       NodeChildProcess.execFileSync(windowsSystem32Path(process.env, "taskkill.exe"), [
         "/pid",
         String(server.pid),
