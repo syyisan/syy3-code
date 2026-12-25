@@ -328,19 +328,17 @@ it.each([
   async (processStarts, processExits, detail) => {
     using fixture = setup();
     const { groups } = fixture.snapshot;
-    const liveTelemetry = Atom.make<
-      AsyncResult.AsyncResult<ResourceTelemetrySnapshot, MonitorError>
-    >(
+    const liveTelemetry = Atom.make<AsyncResult.AsyncResult<ResourceMonitorSnapshot, MonitorError>>(
       AsyncResult.success({
         ...fixture.snapshot,
         groups: { ...groups, allT3: { ...groups.allT3, processStarts, processExits } },
       }),
     ).pipe(Atom.keepAlive);
-    monitor.telemetry.mockImplementation(() => liveTelemetry);
+    monitor.query.mockImplementation(() => liveTelemetry);
 
     await using screen = await render(
       <RegistryContext.Provider value={fixture.registry}>
-        <ResourceTelemetryDiagnostics environmentId={environmentId} />
+        <ResourceMonitorDiagnostics environmentId={environmentId} />
       </RegistryContext.Provider>,
     );
     const processDetail = screen.getByText(/^\d+ starts? · \d+ exits?$/);
@@ -352,7 +350,7 @@ it.each([
 it("shows process counts, I/O totals and the process scan in German", async () => {
   using fixture = setup();
   const { groups, health } = fixture.snapshot;
-  const liveTelemetry = Atom.make<AsyncResult.AsyncResult<ResourceTelemetrySnapshot, MonitorError>>(
+  const liveTelemetry = Atom.make<AsyncResult.AsyncResult<ResourceMonitorSnapshot, MonitorError>>(
     AsyncResult.success({
       ...fixture.snapshot,
       groups: {
@@ -364,13 +362,13 @@ it("shows process counts, I/O totals and the process scan in German", async () =
       health: { ...health, scannedProcessCount: 40, retainedProcessCount: 12 },
     }),
   ).pipe(Atom.keepAlive);
-  monitor.telemetry.mockImplementation(() => liveTelemetry);
+  monitor.query.mockImplementation(() => liveTelemetry);
   const translations = await getTranslationsSnapshot("de");
 
   await using screen = await render(
     <GTProvider locale="de" translations={translations}>
       <RegistryContext.Provider value={fixture.registry}>
-        <ResourceTelemetryDiagnostics environmentId={environmentId} />
+        <ResourceMonitorDiagnostics environmentId={environmentId} />
       </RegistryContext.Provider>
     </GTProvider>,
   );
