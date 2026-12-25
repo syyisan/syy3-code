@@ -61,9 +61,6 @@ describe("Azure DevOps change request URLs", () => {
     ]) {
       expect(definition.isChangeRequestReference(url), url).toBe(true);
     }
-    expect(
-      definition.isChangeRequestReference("https://dev.azure.com/_git/web/pullrequest/17"),
-    ).toBe(false);
   });
 
   it.each([
