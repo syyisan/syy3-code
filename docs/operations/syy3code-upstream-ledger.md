@@ -300,6 +300,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#959 Antigravity の途中の指示と、再起動の後の続き](upstream-ledger/syy3-959.md)
 - [#960 Antigravity の裏のコマンドを、返信の後に切り離す](upstream-ledger/syy3-960.md)
 - [#961 待機中の swarm worker の表示と、裏の作業中の目標の同期](upstream-ledger/syy3-961.md)
+- [#1044 Claude と Codex の古い修正](upstream-ledger/syy3-1044.md)
 
 ## 台帳の書き方
 
