@@ -6654,7 +6654,13 @@ describe.each(["showAll", "hideAll", "zen"] as const)(
   "a long answer before a short sign-off, with tool calls shown as %s",
   (toolCallVisibility) => {
     const time = (second: number) => new Date(Date.UTC(2026, 0, 1, 0, 0, second)).toISOString();
-    const work = (id: string, run: string, second: number, item: object): TimelineEntry => ({
+    const work = (
+      id: string,
+      run: string,
+      second: number,
+      item: object,
+      itemType: "dynamic_tool" | "notification" = "dynamic_tool",
+    ): TimelineEntry => ({
       kind: "work",
       id,
       createdAt: time(second),
@@ -6664,7 +6670,7 @@ describe.each(["showAll", "hideAll", "zen"] as const)(
         createdAt: time(second),
         label: id,
         tone: "tool",
-        itemType: "dynamic_tool",
+        itemType,
         projectedItem: { item: { id, runId: run, ...item } } as never,
       },
     });
@@ -6705,12 +6711,17 @@ describe.each(["showAll", "hideAll", "zen"] as const)(
       }),
       answer("sign-off", "initial", 7, "Waiting for the review."),
     ];
-    const wake = work("wake", "wake", 20, {
-      type: "notification",
-      source: { kind: "delegated_task", taskIds: ["review"] },
-      outcome: "completed",
-    });
-    if (wake.kind === "work") wake.entry.itemType = "notification";
+    const wake = work(
+      "wake",
+      "wake",
+      20,
+      {
+        type: "notification",
+        source: { kind: "delegated_task", taskIds: ["review"] },
+        outcome: "completed",
+      },
+      "notification",
+    );
 
     it.each([
       { state: "just started", reply: [], isWorking: true },
