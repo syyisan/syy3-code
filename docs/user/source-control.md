@@ -72,12 +72,13 @@ Servers hosted under a URL subpath, such as `https://example.com/forgejo`, use `
 fj does not preserve the subpath when checking its account.
 
 When cloning or publishing, use a full repository URL to select a specific server.
-You can use `owner/repo` when only one fj or `gt` server is configured. With multiple servers,
+You can use `owner/repo` when only one fj or `gt` server is configured. With multiple `fj` servers,
 use the full URL. If you have multiple `gt` accounts on one server, select the active one with
 `gt auth switch`. Git push and clone also need Git credentials or an SSH key
 for that server.
 
-With several `gt` servers and no `fj` login, newly published repositories go to `gt`'s default server.
+With several `gt` servers and no `fj` login, `owner/repo` and newly published repositories go to
+`gt`'s default server.
 Choose it with `gt config set default_host https://your-server`. Graphite's CLI is also named `gt`;
 syy3code does not use it for Forgejo or Gitea.
 
