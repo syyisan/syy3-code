@@ -24,7 +24,7 @@ import type {
 import { ContextChip, ContextChipLabel } from "../ContextChip";
 import { ContextChipShell } from "../contextChipParts";
 import { PierreEntryIcon } from "./PierreEntryIcon";
-import { SavedSecretChip } from "./SavedSecretChip";
+import { DraftSecretChip } from "./SavedSecretChip";
 import { SkillChipIcon } from "./SkillInlineText";
 
 type Theme = "light" | "dark";
@@ -76,7 +76,7 @@ export function CollapsedComposerPromptPreview(props: {
       case "model":
         return segment.source;
       case "secret":
-        return <SavedSecretChip key={key} name={segment.name} />;
+        return <DraftSecretChip key={key} name={segment.name} source={segment.source} />;
       case "citation":
         return (
           <ContextChip key={key} kind="citation">

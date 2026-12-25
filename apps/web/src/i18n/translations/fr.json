@@ -14275,5 +14275,8 @@
   "b0db8192a3cf587f": "Le groupe n’existe plus.",
   "bd79774d746336a8": "Des clés enregistrées ont été retirées d’un brouillon déplacé",
   "5f6a65eb29ff92ee": "{names} : restées sur la machine précédente. Ajoutez-les à nouveau avant d’envoyer.",
-  "f0f888a891dccb98": "{names} : restées sur {environment}. Ajoutez-les à nouveau avant d’envoyer."
+  "f0f888a891dccb98": "{names} : restées sur {environment}. Ajoutez-les à nouveau avant d’envoyer.",
+  "b40630508868a5a7": "Clé expirée",
+  "104cd34ee14e94f9": "Cette clé a été supprimée après 24 heures. Retirez-la et ajoutez la clé à nouveau.",
+  "870a9b66c28a3668": "{name} (expirée)"
 }

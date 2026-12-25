@@ -14276,5 +14276,8 @@
   "b0db8192a3cf587f": "Die Gruppe existiert nicht mehr.",
   "bd79774d746336a8": "Gespeicherte Schlüssel wurden aus einem verschobenen Entwurf entfernt",
   "5f6a65eb29ff92ee": "{names}: auf dem vorherigen Rechner geblieben. Füge sie vor dem Senden erneut hinzu.",
-  "f0f888a891dccb98": "{names}: auf {environment} geblieben. Füge sie vor dem Senden erneut hinzu."
+  "f0f888a891dccb98": "{names}: auf {environment} geblieben. Füge sie vor dem Senden erneut hinzu.",
+  "b40630508868a5a7": "Schlüssel abgelaufen",
+  "104cd34ee14e94f9": "Dieser Schlüssel wurde nach 24 Stunden gelöscht. Entferne ihn und füge den Schlüssel erneut hinzu.",
+  "870a9b66c28a3668": "{name} (abgelaufen)"
 }

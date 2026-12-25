@@ -368,6 +368,7 @@ import {
   usePendingKeys,
 } from "./pendingKeys";
 import { PastedSecretChips } from "./PastedSecretChips";
+import { recordSavedSecret } from "./savedSecretTimes";
 import { AddSecretDialog } from "./AddSecretDialog";
 import { useAtomValue } from "@effect/atom-react";
 import { serverEnvironment } from "../../state/server";
@@ -4132,6 +4133,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       const saved = [];
       for (const key of pending) {
         const threadId = activeThreadId ?? routeThreadRef.threadId;
+        const savedAt = Date.now();
         const result = await storeKey({
           environmentId,
           input:
@@ -4139,6 +4141,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
               ? { threadId, value: key.value }
               : { threadId, reference: key.reference },
         });
+        if (result._tag === "Success") recordSavedSecret(result.value.file, savedAt);
         if (!stillPending(key)) return;
         if (result._tag !== "Success") {
           toastManager.add({

@@ -14275,5 +14275,8 @@
   "b0db8192a3cf587f": "O grupo não existe mais.",
   "bd79774d746336a8": "Chaves salvas foram removidas de um rascunho movido",
   "5f6a65eb29ff92ee": "{names}: ficaram na máquina anterior. Adicione-as novamente antes de enviar.",
-  "f0f888a891dccb98": "{names}: ficaram em {environment}. Adicione-as novamente antes de enviar."
+  "f0f888a891dccb98": "{names}: ficaram em {environment}. Adicione-as novamente antes de enviar.",
+  "b40630508868a5a7": "Chave expirada",
+  "104cd34ee14e94f9": "Esta chave foi excluída após 24 horas. Remova-a e adicione a chave novamente.",
+  "870a9b66c28a3668": "{name} (expirada)"
 }

@@ -14283,5 +14283,8 @@
   "b0db8192a3cf587f": "Gruppen finns inte längre.",
   "bd79774d746336a8": "Sparade nycklar togs bort från ett flyttat utkast",
   "5f6a65eb29ff92ee": "{names}: kvar på den tidigare datorn. Lägg till dem igen innan du skickar.",
-  "f0f888a891dccb98": "{names}: kvar på {environment}. Lägg till dem igen innan du skickar."
+  "f0f888a891dccb98": "{names}: kvar på {environment}. Lägg till dem igen innan du skickar.",
+  "b40630508868a5a7": "Nyckeln har gått ut",
+  "104cd34ee14e94f9": "Nyckeln raderades efter 24 timmar. Ta bort den och lägg till nyckeln igen.",
+  "870a9b66c28a3668": "{name} (har gått ut)"
 }

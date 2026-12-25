@@ -1,5 +1,9 @@
 import { useAtomValue } from "@effect/atom-react";
 import { composerModelMentionsToPlainText } from "@t3tools/client-runtime/composer-model-mentions";
+import {
+  linkPastedSecretReferences,
+  pastedSecretReferenceFiles,
+} from "@t3tools/client-runtime/secret-request";
 import type { EnvironmentId } from "@t3tools/contracts";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { BookmarkIcon, FileIcon, FileTextIcon } from "lucide-react";
@@ -14,6 +18,7 @@ import { isElementOfAnyWindow, useOwnerWindow } from "~/lib/ownerWindow";
 import { cn } from "~/lib/utils";
 import { type PromptStashEntry } from "../../promptStashStore";
 import { ComposerBanner } from "./ComposerBanner";
+import { useSavedSecretExpired } from "./savedSecretTimes";
 import { modelMentionKey, modelMentionKeysAtom } from "./ModelMentionChip";
 
 const SNIPPET_MAX_CHARS = 90;
@@ -68,7 +73,10 @@ export function stashEntrySnippet(
   const trimmed = assistantCitationsToPlainText(
     composerModelMentionsToPlainText(
       composerFileLinksToPlainText(
-        replaceComposerContextReferences(entry.prompt, (reference) => reference.label),
+        replaceComposerContextReferences(
+          linkPastedSecretReferences(entry.prompt).text,
+          (reference) => reference.label,
+        ),
       ),
       (_source, { instanceId, model }) =>
         modelKeys.has(modelMentionKey(instanceId, model)) ? model : undefined,
@@ -107,6 +115,15 @@ export function stashEntrySnippet(
           count: attachmentCount,
         }),
       );
+}
+
+function ExpiredKeyNote({ prompt }: { prompt: string }) {
+  const expired = useSavedSecretExpired(pastedSecretReferenceFiles(prompt).map((ref) => ref.file));
+  return expired ? (
+    <span className="shrink-0 text-warning-foreground">
+      <T>Key expired</T>
+    </span>
+  ) : null;
 }
 
 /** Window capture gives the open menu priority over composer key handlers. */
@@ -249,7 +266,7 @@ export const ComposerStashMenu = memo(function ComposerStashMenu(props: {
       view.document.removeEventListener("pointerdown", onPointerDown, true);
       view.removeEventListener("keydown", onKeyDown, true);
     };
-  }, [view]);
+  }, [composerFormRef, view]);
 
   return (
     <ComposerBanner.Root
@@ -329,6 +346,7 @@ export const ComposerStashMenu = memo(function ComposerStashMenu(props: {
                   </button>
                 </ComposerBanner.Content>
                 <ComposerBanner.Actions>
+                  <ExpiredKeyNote prompt={entry.prompt} />
                   {entry.pendingImageCount ? (
                     <span className="shrink-0 text-muted-foreground">
                       {gt(

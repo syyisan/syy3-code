@@ -33,6 +33,8 @@ export const SecretRequestAnswerInput = Schema.Struct({
 export type SecretRequestAnswerInput = typeof SecretRequestAnswerInput.Type;
 
 export const SECRET_VALUE_MAX_LENGTH = 4096;
+/** How long the server keeps a saved secret and its file. */
+export const SECRET_TTL_MS = 24 * 60 * 60 * 1000;
 
 /** A key pasted into the composer, kept out of chat in an owner-only file like a `file` answer. */
 export const SecretStorePastedInput = Schema.Union([

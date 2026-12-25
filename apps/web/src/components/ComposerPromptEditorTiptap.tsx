@@ -142,7 +142,7 @@ import { primaryServerKeybindingsAtom } from "~/state/server";
 import { hasCommandForKeyDown } from "~/shortcuts/dispatcher";
 import { fileDisplayName } from "@t3tools/shared/path";
 import { WorkspaceEntryTooltip } from "./chat/WorkspaceEntryIcon";
-import { SavedSecretChip } from "./chat/SavedSecretChip";
+import { DraftSecretChip } from "./chat/SavedSecretChip";
 import { FileTagChipContent } from "./chat/FileTagChip";
 import { SkillChipPopover, skillPopoverDescription } from "./chat/SkillInlineText";
 import { AssistantCitationChip } from "./chat/AssistantCitationChip";
@@ -392,7 +392,7 @@ const ComposerSecretExtension = Node.create({
 function ComposerSecretNodeView({ node }: NodeViewProps) {
   return (
     <NodeViewWrapper as="span" className={CHIP_NODE_SELECTION_CLASS_NAME}>
-      <SavedSecretChip name={node.attrs.name} />
+      <DraftSecretChip name={node.attrs.name} source={node.attrs.source} />
     </NodeViewWrapper>
   );
 }

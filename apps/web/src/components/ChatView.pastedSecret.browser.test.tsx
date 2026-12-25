@@ -4,7 +4,7 @@ import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import type * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
-import { expect, it, vi } from "vite-plus/test";
+import { expect, it, onTestFinished, vi } from "vite-plus/test";
 import { cdp, page, userEvent } from "vite-plus/test/browser";
 
 import { AppRoot } from "~/AppRoot";
@@ -12,6 +12,7 @@ import { AppRoot } from "~/AppRoot";
 // takes 6-11s; importing it here keeps that out of the test's timeout.
 import "~/components/ChatView";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
+import { usePromptStashStore } from "~/promptStashStore";
 import { getRouter } from "~/router";
 import {
   ENVIRONMENT_ID,
@@ -451,4 +452,41 @@ it("saves a key added in another thread while the first thread's key is still be
     { threadId: first.id, value: KEY },
     { threadId: second.id, value: "another made-up value" },
   ]);
+});
+
+it("shows a key as expired in the draft and the stash once its file is gone", async () => {
+  const thread = threadWithHistory("expired-key", 1);
+  using _environment = installFakeEnvironment([thread], {
+    acceptCommands: true,
+    pastedSecretFiles: true,
+  });
+  using _store = answerRpc(WS_METHODS.secretsStorePasted, () => Effect.succeed({ file: FILE }));
+  onboarded();
+  const savedAt = Date.parse("2026-01-02T00:00:00.000Z");
+  vi.setSystemTime(savedAt);
+  onTestFinished(() => void vi.useRealTimers());
+  // Earlier tests leave a key they pasted as is in their drafts.
+  const key = `ghp_${"qL4wE7rT2yU9iO3pA6sD1fG8hJ5kZ0xC".repeat(2).slice(0, 36)}`;
+  {
+    await using _app = await openThread(thread);
+    const editor = page.getByTestId("composer-editor");
+    await userEvent.click(editor);
+    paste(editor.element(), key);
+    await userEvent.click(page.getByRole("button", { name: "Secure key" }));
+    await expect.poll(() => editor.element().textContent).toContain("GITHUB_TOKEN");
+    await expect.element(page.getByText("GITHUB_TOKEN (expired)")).not.toBeInTheDocument();
+    expect(kept()).not.toContain(key);
+  }
+
+  vi.setSystemTime(savedAt + 24 * 60 * 60 * 1000 + 1000);
+  await using _app = await openThread(thread);
+  await expect.element(page.getByText("GITHUB_TOKEN (expired)")).toBeVisible();
+
+  await userEvent.click(page.getByTestId("composer-editor"));
+  await userEvent.keyboard("{ControlOrMeta>}s{/ControlOrMeta}");
+  await expect.poll(() => usePromptStashStore.getState().entries).toHaveLength(1);
+  await userEvent.click(page.getByRole("button", { name: /Open stash/ }));
+  const stashed = page.getByRole("list", { name: "Stashed prompts" });
+  await expect.poll(() => stashed.element().textContent).toContain("Key expired");
+  expect(stashed.element().textContent).not.toContain("secrets/files");
 });

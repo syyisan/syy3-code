@@ -14289,5 +14289,8 @@
   "b0db8192a3cf587f": "The group no longer exists.",
   "bd79774d746336a8": "Saved keys were removed from a moved draft",
   "5f6a65eb29ff92ee": "{names} stayed on the previous machine. Add them again before you send.",
-  "f0f888a891dccb98": "{names} stayed on {environment}. Add them again before you send."
+  "f0f888a891dccb98": "{names} stayed on {environment}. Add them again before you send.",
+  "b40630508868a5a7": "Key expired",
+  "104cd34ee14e94f9": "This key was deleted after 24 hours. Remove it and add the key again.",
+  "870a9b66c28a3668": "{name} (expired)"
 }
