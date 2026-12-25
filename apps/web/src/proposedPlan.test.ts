@@ -1,6 +1,76 @@
+import { stripDisplayedPlanMarkdown } from "@t3tools/shared/proposedPlanText";
 import { describe, expect, it } from "vite-plus/test";
 
-import { buildProposedPlanMarkdownFilename } from "./proposedPlan";
+import {
+  buildCollapsedProposedPlanPreviewMarkdown,
+  buildProposedPlanMarkdownFilename,
+} from "./proposedPlan";
+
+describe("buildCollapsedProposedPlanPreviewMarkdown", () => {
+  it.each([
+    {
+      name: "closes an indented code block it cuts through",
+      plan: ["- Step", "  ```ts", "  const a = 1;", "  const b = 2;", "  ```", "", "Done."],
+      maxLines: 3,
+      preview: ["- Step", "  ```ts", "  const a = 1;", "  ```"],
+    },
+    {
+      name: "closes a code block opened on a list marker line at the item's indent",
+      plan: ["10. ```sh", "    npm i", "    npm test", "    ```", "11. Next"],
+      maxLines: 2,
+      preview: ["10. ```sh", "    npm i", "    ```"],
+    },
+    {
+      name: "adds no fence after a closed code block opened on a list marker line",
+      plan: ["- ```sh", "  npm i", "  ```", "- Next", "- More"],
+      maxLines: 4,
+      preview: ["- ```sh", "  npm i", "  ```", "- Next"],
+    },
+    {
+      name: "adds no fence after an unclosed code block that ended with its list item",
+      plan: ["- ~~~sh", "  npm i", "- Next", "", "Step 1", "Step 2"],
+      maxLines: 4,
+      preview: ["- ~~~sh", "  npm i", "- Next", "", "Step 1"],
+    },
+  ])("$name, so the ellipsis stays outside it", ({ plan, maxLines, preview }) => {
+    expect(buildCollapsedProposedPlanPreviewMarkdown(plan.join("\n"), { maxLines })).toBe(
+      [...preview, "", "..."].join("\n"),
+    );
+  });
+
+  it("keeps trailing spaces in retained code and hard-break lines", () => {
+    const plan = [
+      "# Release plan",
+      "",
+      "```python",
+      'value = """keep  ',
+      'this"""',
+      "```",
+      "",
+      "First line  ",
+      "Second line",
+      ...Array.from({ length: 21 }, (_, index) => `Step ${index + 1}`),
+    ].join("\n");
+    const displayedLines = stripDisplayedPlanMarkdown(plan).split("\n");
+    expect(buildCollapsedProposedPlanPreviewMarkdown(plan, { maxLines: 10 })).toBe(
+      [...displayedLines.slice(0, 11), "", "..."].join("\n"),
+    );
+  });
+
+  it("closes a cut tilde fence whose opener ends in a Unicode line separator", () => {
+    const plan = ["~~~python\u2028", "a = 1", "b = 2", "~~~"].join("\n");
+    expect(buildCollapsedProposedPlanPreviewMarkdown(plan, { maxLines: 2 })).toBe(
+      ["~~~python\u2028", "a = 1", "~~~", "", "..."].join("\n"),
+    );
+  });
+
+  it("adds no fence when every code block ends inside the preview, inline code included", () => {
+    const plan = ["~~~~", "```", "~~~~", "", "```npm i```", "Next", "More"].join("\n");
+    expect(buildCollapsedProposedPlanPreviewMarkdown(plan, { maxLines: 5 })).toBe(
+      ["~~~~", "```", "~~~~", "", "```npm i```", "Next", "", "..."].join("\n"),
+    );
+  });
+});
 
 describe("buildProposedPlanMarkdownFilename", () => {
   it.each([
