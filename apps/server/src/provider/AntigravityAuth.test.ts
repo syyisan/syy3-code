@@ -557,6 +557,27 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("AntigravityAuth"
     }),
   );
 
+  it.effect("teardown reports the instance as retired and explains why no process starts", () =>
+    Effect.gen(function* () {
+      const instanceScope = yield* Scope.make();
+      const { auth } = yield* makeHarness().pipe(Scope.provide(instanceScope));
+      let retiredBeforeStop = false;
+      const retired = yield* auth.retired.pipe(Effect.forkChild({ startImmediately: true }));
+      yield* auth.withProcess(
+        Effect.sync(() => {
+          retiredBeforeStop = retired.pollUnsafe() !== undefined;
+        }),
+        Effect.void,
+      );
+      assert.isUndefined(retired.pollUnsafe());
+      yield* Scope.close(instanceScope, Exit.void);
+      yield* Fiber.join(retired);
+      assert.isTrue(retiredBeforeStop);
+      const refused = yield* auth.withProcess(Effect.void, Effect.void).pipe(Effect.flip);
+      assert.include(refused.detail, "was reconfigured");
+    }).pipe(Effect.scoped),
+  );
+
   it.effect("sign-out closes admission and every process before fresh native logout", () =>
     Effect.gen(function* () {
       const harness = yield* makeHarness();

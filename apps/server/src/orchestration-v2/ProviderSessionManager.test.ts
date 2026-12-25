@@ -920,6 +920,7 @@ function layerTest(input: {
   readonly programReplaced?: Effect.Effect<boolean>;
   /** The adapter the registry has now. A new object stands for a rebuild, null for none. */
   readonly registeredAdapter?: Ref.Ref<RegisteredAdapter>;
+  readonly retired?: Deferred.Deferred<void>;
   readonly releaseOnNetworkChange?: Effect.Effect<boolean>;
   readonly scopeCloseReached?: Deferred.Deferred<void>;
   readonly scopeCloseGate?: Deferred.Deferred<void>;
@@ -1004,6 +1005,11 @@ function layerTest(input: {
         ? {}
         : { eventStreamsEnded: input.eventStreamsEnded }),
     }).pipe(
+      Effect.map((adapter) =>
+        input.retired === undefined
+          ? adapter
+          : { ...adapter, retired: Deferred.await(input.retired) },
+      ),
       Effect.map((adapter) =>
         input.registeredAdapter === undefined
           ? ProviderAdapterRegistry.layerSingle(adapter)
@@ -2166,6 +2172,32 @@ describe("ProviderSessionManagerV2 after the provider's settings changed", () =>
             idleTimeoutMs: 60_000,
             registeredAdapter,
             hasPendingBackgroundWork: Ref.get(pending),
+          }),
+        ),
+      );
+    }),
+  );
+
+  it.effect("releases a session whose process stopped with its instance, even with work open", () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const retired = yield* Deferred.make<void>();
+      const eventStreamsEnded = yield* Queue.unbounded<ProviderSessionId>();
+      yield* Effect.gen(function* () {
+        const { manager, open, providerSessionId } = yield* setup;
+        const original = yield* open;
+        yield* Deferred.succeed(retired, undefined);
+        assert.equal(yield* Queue.take(eventStreamsEnded), providerSessionId);
+        assert.isFalse(yield* manager.isLive(providerSessionId));
+        assert.notStrictEqual(yield* open, original);
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            idleTimeoutMs: 60_000,
+            retired,
+            eventStreamsEnded,
+            hasPendingBackgroundWork: Effect.succeed(true),
           }),
         ),
       );

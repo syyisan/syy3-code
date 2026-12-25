@@ -83,6 +83,8 @@ export interface AntigravityAuth {
     stop: Effect.Effect<void>,
     task: Effect.Effect<A, E, R>,
   ) => Effect.Effect<A, E | ProviderSetupError, R | Scope.Scope>;
+  /** Completes when the provider instance is torn down, which stops every owned process. */
+  readonly retired: Effect.Effect<void>;
   /** A session started outside a flow, so an earlier flow's failure no longer describes sign-in. */
   readonly onSignedInElsewhere: Effect.Effect<void>;
 }
@@ -188,6 +190,7 @@ export const makeAntigravityAuth = Effect.fn("makeAntigravityAuth")(function* <
   const usesBrowser = options.usesBrowser ?? true;
   const lock = yield* Semaphore.make(1);
   const closed = yield* Deferred.make<void>();
+  const retired = yield* Deferred.make<void>();
   const emptyState: ProviderAuthState = {
     instanceId: options.instanceId,
     phase: "idle",
@@ -242,7 +245,9 @@ export const makeAntigravityAuth = Effect.fn("makeAntigravityAuth")(function* <
             if (operation !== "idle") {
               return yield* setupError(
                 "startProcess",
-                "Antigravity sign-in or sign-out is in progress. Try again after it finishes.",
+                operation === "closed"
+                  ? "This Antigravity session belongs to a provider instance that was reconfigured. Send the message again to start a new session."
+                  : "Antigravity sign-in or sign-out is in progress. Try again after it finishes.",
               );
             }
             processes.add(owned);
@@ -698,6 +703,7 @@ export const makeAntigravityAuth = Effect.fn("makeAntigravityAuth")(function* <
   yield* Effect.addFinalizer(() =>
     Effect.gen(function* () {
       operation = "closed";
+      yield* Deferred.succeed(retired, undefined);
       const flow = activeFlow;
       activeFlow = undefined;
       if (flow) {
@@ -718,5 +724,5 @@ export const makeAntigravityAuth = Effect.fn("makeAntigravityAuth")(function* <
       : value,
   );
 
-  return { controller, withProcess, onSignedInElsewhere };
+  return { controller, withProcess, retired: Deferred.await(retired), onSignedInElsewhere };
 });
