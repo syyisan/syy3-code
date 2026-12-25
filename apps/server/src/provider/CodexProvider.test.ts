@@ -23,6 +23,7 @@ import {
   codexSupportedRuntimeModes,
   makeCodexSkillsProbe,
   mapCodexModelCapabilities,
+  parseCodexModelListResponse,
 } from "./CodexProvider.ts";
 
 const defaultCodexSettings = Schema.decodeSync(CodexSettings)({});
@@ -349,6 +350,25 @@ it("uses standard routing when the catalog has no default service tier", () => {
       currentValue: "default",
     },
   ]);
+});
+
+it("preserves Codex model display names verbatim", () => {
+  const models = parseCodexModelListResponse({
+    data: [
+      {
+        defaultReasoningEffort: "medium",
+        description: "Test model",
+        displayName: "custom-model",
+        hidden: false,
+        id: "custom-model",
+        isDefault: false,
+        model: "custom-model",
+        supportedReasoningEfforts: [],
+      },
+    ],
+  });
+
+  assert.strictEqual(models[0]?.name, "custom-model");
 });
 
 it("marks the most preferred available model as default", () => {

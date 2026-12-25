@@ -21,6 +21,7 @@ import {
 } from "../../workspace/foreignShareLinks.ts";
 import { claudeAccountConfigPath, readClaudeOauthAccount } from "../claudeResetCredits.ts";
 import { quoteColonPlainScalars, quoteSpecialValues } from "./skillFrontmatter.ts";
+import { parseGitfileTarget } from "../../project/worktreeContainer.ts";
 
 type ClaudeSkillScope = "user" | "project";
 
@@ -208,8 +209,9 @@ const findPluginRepositoryRoot = Effect.fnUntraced(function* (
   const gitFile = yield* fileSystem
     .readFileString(path.join(root, ".git"))
     .pipe(Effect.orElseSucceed(() => ""));
-  if (!gitFile.trim().startsWith("gitdir:")) return root;
-  const gitDirectory = path.resolve(root, gitFile.trim().slice(7).trim());
+  const gitFileTarget = parseGitfileTarget(gitFile);
+  if (gitFileTarget === undefined) return root;
+  const gitDirectory = path.resolve(root, gitFileTarget);
   const leadsToShare = (target: string) =>
     agentPathLeadsToForeignShare({ target, folders: [root, ...userProjects] });
   for (const name of ["commondir", "gitdir"]) {

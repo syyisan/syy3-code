@@ -2129,7 +2129,10 @@ export const layer: Layer.Layer<
             answer.phase !== "commentary" &&
             answer.phase !== "partial_answer"
           ) {
-            scheduledContext = scheduledResponseContext(answer.text);
+            scheduledContext = scheduledResponseContext(
+              answer.text,
+              session.runsQuotedSlashCommands === true,
+            );
           }
         }
       }
@@ -3003,6 +3006,7 @@ export const layer: Layer.Layer<
             budget: context.budget,
             deferInline: slashCommand,
             alreadyDeliveredItemIds: skipInHandoff(context.deliveredItemIds),
+            runsQuotedSlashCommands: session.runsQuotedSlashCommands === true,
             persist: () => Effect.void,
           }).pipe(
             Effect.as(true),
@@ -3017,6 +3021,7 @@ export const layer: Layer.Layer<
             providerThread: freshThread,
             budget: freshContext.budget,
             alreadyDeliveredItemIds: skipInHandoff(freshContext.deliveredItemIds),
+            runsQuotedSlashCommands: session.runsQuotedSlashCommands === true,
             persist: () => Effect.void,
           }).pipe(
             Effect.as(true),
@@ -3514,6 +3519,7 @@ export const layer: Layer.Layer<
           const delivery = yield* deliverContextHandoffs({
             handoffs: [...effectiveHandoffs, ...retryHandoff.handoffs],
             deferInline: compact || slashCommand,
+            runsQuotedSlashCommands: session.runsQuotedSlashCommands === true,
             providerThread: targetThread,
             runId: run.id,
             budget: deliveryTarget.budget,

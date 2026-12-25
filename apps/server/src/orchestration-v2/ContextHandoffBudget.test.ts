@@ -31,7 +31,7 @@ import {
   historicalMessage,
 } from "@t3tools/provider-core/server/handoffBudget";
 import { projectContextHandoffForWire } from "./WireProjection.ts";
-import { deliverContextHandoffs } from "./ContextHandoffDelivery.ts";
+import { deliverContextHandoffs, scheduledResponseContext } from "./ContextHandoffDelivery.ts";
 
 const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 const decodeHandoff = Schema.decodeUnknownSync(OrchestrationV2ContextHandoff);
@@ -746,6 +746,7 @@ describe("handoff delivery", () => {
       const omitted = TurnItemId.make("item:omitted-during-preparation");
       const stored: Array<string> = [];
       const result = yield* deliverContextHandoffs({
+        runsQuotedSlashCommands: false,
         handoffs: [
           {
             ...handoff,
@@ -786,6 +787,7 @@ describe("handoff delivery", () => {
         },
       };
       const result = yield* deliverContextHandoffs({
+        runsQuotedSlashCommands: false,
         handoffs: [durable],
         providerThread,
         budget: 16_000,
@@ -820,6 +822,7 @@ describe("handoff delivery", () => {
     Effect.gen(function* () {
       let delivered: ReadonlyArray<string> = [];
       yield* deliverContextHandoffs({
+        runsQuotedSlashCommands: false,
         handoffs: [{ ...handoff, history: { ...handoff.history!, messages: history } }],
         providerThread,
         budget: 49_142,
@@ -886,11 +889,19 @@ describe("handoff delivery", () => {
             statuses.push(value.delivery!.status);
           }),
       };
-      const first = yield* deliverContextHandoffs({ ...input, handoffs: [durable] });
+      const first = yield* deliverContextHandoffs({
+        runsQuotedSlashCommands: false,
+        ...input,
+        handoffs: [durable],
+      });
       assert.equal(first.context, "");
       assert.deepEqual(statuses, ["pending", "injected"]);
       assert.lengthOf(history, 3);
-      const second = yield* deliverContextHandoffs({ ...input, handoffs: [durable] });
+      const second = yield* deliverContextHandoffs({
+        runsQuotedSlashCommands: false,
+        ...input,
+        handoffs: [durable],
+      });
       assert.equal(second.context, "");
       assert.lengthOf(history, 3);
     }),
@@ -902,6 +913,7 @@ describe("handoff delivery", () => {
       Effect.gen(function* () {
         let durable = handoff;
         const result = yield* deliverContextHandoffs({
+          runsQuotedSlashCommands: false,
           handoffs: [handoff],
           providerThread,
           budget: 16_000,
@@ -930,6 +942,7 @@ describe("handoff delivery", () => {
             durable = value;
           });
         const compact = yield* deliverContextHandoffs({
+          runsQuotedSlashCommands: false,
           handoffs: [durable],
           providerThread,
           budget: 16_000,
@@ -942,6 +955,7 @@ describe("handoff delivery", () => {
         assert.equal(compact.context, "");
         assert.isUndefined((() => durable.delivery)());
         const next = yield* deliverContextHandoffs({
+          runsQuotedSlashCommands: false,
           handoffs: [durable],
           providerThread,
           budget: 16_000,
@@ -963,6 +977,7 @@ describe("handoff delivery", () => {
       }));
       let captured: ProviderAdapter.ProviderAdapterV2HistoricalContext | undefined;
       const result = yield* deliverContextHandoffs({
+        runsQuotedSlashCommands: false,
         handoffs: many,
         providerThread,
         budget: 2_500,
@@ -1001,11 +1016,17 @@ describe("handoff delivery", () => {
             durable = value;
           }),
       };
-      yield* deliverContextHandoffs({ ...input, handoffs: [durable] }).pipe(Effect.result);
+      yield* deliverContextHandoffs({
+        runsQuotedSlashCommands: false,
+        ...input,
+        handoffs: [durable],
+      }).pipe(Effect.result);
       assert.equal(durable.delivery?.status, "pending");
-      const retry = yield* deliverContextHandoffs({ ...input, handoffs: [durable] }).pipe(
-        Effect.result,
-      );
+      const retry = yield* deliverContextHandoffs({
+        runsQuotedSlashCommands: false,
+        ...input,
+        handoffs: [durable],
+      }).pipe(Effect.result);
       assert.equal(retry._tag, "Failure");
       assert.equal(calls, 1);
     }),
@@ -1027,6 +1048,7 @@ describe("handoff delivery", () => {
       };
       let delivered: ReadonlyArray<unknown> = [];
       yield* deliverContextHandoffs({
+        runsQuotedSlashCommands: false,
         handoffs: [handoff, extra],
         providerThread,
         budget: 2_500,
@@ -1065,6 +1087,7 @@ describe("handoff delivery", () => {
         modelContextWindow: 1_000_000,
       });
       const result = yield* deliverContextHandoffs({
+        runsQuotedSlashCommands: false,
         handoffs: [handoff],
         providerThread: resumed,
         budget,
@@ -1079,6 +1102,7 @@ describe("handoff delivery", () => {
     Effect.gen(function* () {
       let calls = 0;
       const result = yield* deliverContextHandoffs({
+        runsQuotedSlashCommands: false,
         handoffs: [handoff],
         providerThread,
         budget: 0,
@@ -1092,6 +1116,41 @@ describe("handoff delivery", () => {
       }).pipe(Effect.result);
       assert.equal(result._tag, "Failure");
       assert.equal(calls, 0);
+    }),
+  );
+
+  // regression: Antigravity ran `/teamwork` and `/goal` quoted in inline handoff history as user commands.
+  it.effect("breaks up quoted slash commands only for an agent that runs them", () =>
+    Effect.gen(function* () {
+      const line = "Goals /goal Swarms /swarm Agent teams /teamwork";
+      const deliver = (runsQuotedSlashCommands: boolean) =>
+        deliverContextHandoffs({
+          runsQuotedSlashCommands,
+          handoffs: [
+            {
+              ...handoff,
+              history: {
+                ...handoff.history!,
+                messages: [
+                  message("item:ask", "user", `Reply with exactly: ${line}`),
+                  message("item:reply", "assistant", line),
+                ],
+              },
+            },
+          ],
+          providerThread,
+          budget: 16_000,
+          alreadyDeliveredItemIds: new Set(),
+          persist: () => Effect.void,
+        });
+      const inert = yield* deliver(true);
+      assert.include(inert.context, "Agent teams");
+      assert.notMatch(inert.context, /(?:^|\s)\/(?:goal|swarm|teamwork)\b/u);
+      // Every other agent copies paths such as `/tmp` out of the history, so they stay as written.
+      assert.include((yield* deliver(false)).context, line);
+      const answer = "The logs are in /tmp now.";
+      assert.include(scheduledResponseContext(answer, false), answer);
+      assert.notInclude(scheduledResponseContext(answer, true), answer);
     }),
   );
 });
