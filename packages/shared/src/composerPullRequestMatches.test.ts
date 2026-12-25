@@ -205,4 +205,22 @@ describe("linked pull requests", () => {
     });
     expect(result).toEqual(linked);
   });
+
+  it("offers a linked Greek-titled pull request when the query uses medial sigma", () => {
+    const review = link("owner/other", 7);
+    const linked = composerPullRequestsFromLinks(
+      [{ ...review, snapshot: { ...review.snapshot!, title: "Έλεγχος σύνδεσης" } }],
+      "p1",
+    );
+
+    expect(
+      withLinkedComposerPullRequestsFirst({
+        keyOf,
+        matches: [],
+        linked,
+        query: "έλεγχοσ",
+        limit: 10,
+      }).map((match) => match.title),
+    ).toEqual(["Έλεγχος σύνδεσης"]);
+  });
 });
