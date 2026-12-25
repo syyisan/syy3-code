@@ -17,6 +17,9 @@ const MAX_LINKS = 63;
 export const NT_PATH_PATTERN = /^[\\/]\?\?[\\/]/;
 // `\\?\C:\` names a local drive.
 const LOCAL_DEVICE_PREFIX_PATTERN = /^[\\/]{2}\?[\\/](?=[A-Za-z]:)/;
+// No Windows file has such a name, and `lstat` reads it as another entry than opening it does:
+// `link:stream` is missing to one and follows `link` for the other.
+const AMBIGUOUS_NAME_PATTERN = /:|[. ]$/;
 
 export interface ShareWalk {
   readonly path: PathOps;
@@ -34,7 +37,10 @@ const readLinkTextSync = (candidate: string): LinkText => {
   return info?.isSymbolicLink() ? NodeFS.readlinkSync(candidate) : info && null;
 };
 
-/** Yields each path to read and takes what it is; returns the first link onto another share. */
+/**
+ * Yields each path to read and takes what it is; returns the first link onto another share, or the
+ * first path whose name does not say which entry it opens.
+ */
 export function* walkToForeignShare(input: ShareWalk): Generator<string, string | null, LinkText> {
   const { path, trustedRoots, linkedRoot } = input;
   const segmentsBelow = (folder: string, child: string) =>
@@ -45,6 +51,7 @@ export function* walkToForeignShare(input: ShareWalk): Generator<string, string 
   let links = 0;
   for (let segment = pending.shift(); segment !== undefined; segment = pending.shift()) {
     const candidate = path.join(current, segment);
+    if (AMBIGUOUS_NAME_PATTERN.test(segment)) return candidate;
     const written = yield candidate;
     if (written === undefined) return null;
     if (written === null) {
@@ -173,8 +180,8 @@ export function agentPathLeadsToForeignShareSync(input: {
   readonly folders: ReadonlyArray<string>;
 }): boolean {
   if (input.platform !== "win32") return false;
-  return pathLeavesTrustedFolders({
-    ...input,
-    folders: input.folders.map((folder) => trustedFolderSync(input.path, folder)),
-  });
+  // One folder at a time: the first that reaches the path spares opening the others.
+  return input.folders.every((folder) =>
+    pathLeavesTrustedFolders({ ...input, folders: [trustedFolderSync(input.path, folder)] }),
+  );
 }

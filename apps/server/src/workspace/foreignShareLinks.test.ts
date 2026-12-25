@@ -422,6 +422,7 @@ it.effect("judges a path from an agent by every folder its session may use", () 
       "C:\\repo\\nas": "\\\\nas.test\\work\\docs",
       "C:\\repo\\evil": "\\\\attacker.test\\s",
       "C:\\repo\\plain": "src",
+      "C:\\repo\\renamed": "\\\\?\\C:\\repo\\src.",
     };
     useLinks(links);
     vi.mocked(NodeFS.realpathSync).mockImplementation(
@@ -451,6 +452,18 @@ it.effect("judges a path from an agent by every folder its session may use", () 
       ["\\\\attacker.test\\s\\a.ts", both, true],
       ["\\\\?\\UNC\\attacker.test\\s\\a.ts", both, true],
       ["\\??\\UNC\\attacker.test\\s\\a.ts", both, true],
+      // Names that open another entry than the one a look at them finds.
+      ["C:\\repo\\src:stream", both, true],
+      ["C:\\repo\\src:stream\\a.ts", both, true],
+      ["C:\\repo\\src::$INDEX_ALLOCATION\\a.ts", both, true],
+      ["C:\\elsewhere\\a.ts:stream", both, true],
+      ["\\\\nas.test\\work\\app\\a.ts:stream", both, true],
+      ["\\\\nas.test\\work\\other\\a.ts:stream", both, true],
+      ["\\\\?\\C:\\repo\\src\\a.ts", both, false],
+      ["\\\\?\\C:\\repo\\src.\\a.ts", both, true],
+      ["\\\\?\\C:\\repo\\src \\a.ts", both, true],
+      ["C:\\repo\\renamed\\a.ts", both, true],
+      ["C:\\repo\\.git\\a b.c", both, false],
     ] as const) {
       const check = agentPathLeadsToForeignShare({ target, folders }).pipe(
         Effect.provide(fileSystem),
@@ -464,6 +477,15 @@ it.effect("judges a path from an agent by every folder its session may use", () 
       expect(yield* check.pipe(Effect.provideService(HostProcess.Platform, "linux"))).toBe(false);
       expect(checkSync("linux")).toBe(false);
     }
+
+    vi.mocked(NodeFS.realpathSync).mockClear();
+    agentPathLeadsToForeignShareSync({
+      path,
+      platform: "win32",
+      target: "C:\\repo\\src\\a.ts",
+      folders: both,
+    });
+    expect(vi.mocked(NodeFS.realpathSync).mock.calls).toEqual([["C:\\repo"]]);
   }).pipe(Effect.provide(NodePath.layerWin32)),
 );
 
