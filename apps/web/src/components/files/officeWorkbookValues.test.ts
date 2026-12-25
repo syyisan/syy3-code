@@ -148,6 +148,17 @@ describe("results a workbook saved", () => {
     );
     expect(sheet.show("B1", "B2", "B3")).toEqual(["10", "20", "31"]);
   });
+
+  it("finds a shared formula's text after a cell that has its result", async () => {
+    const sheet = await openSheet(
+      rows(
+        `<c r="A1"><v>1</v></c><c r="B1"><f t="shared" si="0"/><v>11</v></c>`,
+        `<c r="A2"><v>2</v></c><c r="B2"><f t="shared" ref="B1:B3" si="0">A2*10</f><v>20</v></c>`,
+        `<c r="A3"><v>3</v></c><c r="B3"><f t="shared" si="0"/></c>`,
+      ),
+    );
+    expect(sheet.show("B1", "B2", "B3")).toEqual(["11", "20", "30"]);
+  });
 });
 
 describe("a workbook with more text than the preview keeps", () => {

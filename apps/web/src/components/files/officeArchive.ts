@@ -511,7 +511,7 @@ function boundedWorksheet(
     shared: boolean;
     number: boolean;
     style: number | undefined;
-    formula: { start: number; end: number; group: string } | undefined;
+    formula: { start: number; end: number; group: string; master: boolean } | undefined;
     saved: boolean;
   } | null = null;
   // Shared formulas whose text went with their cell, and the ones a cell without a result still needs.
@@ -639,6 +639,7 @@ function boundedWorksheet(
         start: xml.lastIndexOf("<", parser.position - 1),
         end: 0,
         group: attribute("t") === "shared" ? (attribute("si") ?? "") : "",
+        master: attribute("ref") !== undefined,
       };
     // An empty text is a result too; without its type, an empty value means the writer left none.
     if (cell && tag.local === "v" && /\st\s*=\s*["']str["']/.test(cell.opening)) cell.saved = true;
@@ -664,7 +665,7 @@ function boundedWorksheet(
           xml.slice(cell.start, formula.start) +
           xml.slice(formula.end, end) +
           `</${cell.name}>`;
-        if (formula.group && !sharedFormulas.has(formula.group)) {
+        if (formula.group && formula.master) {
           const at = column;
           const line = cells;
           sharedFormulas.set(formula.group, () => line.set(at, whole));
