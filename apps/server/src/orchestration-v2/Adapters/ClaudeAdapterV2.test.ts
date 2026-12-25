@@ -30569,6 +30569,85 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       ),
   );
 
+  it.effect("keeps a workflow member's command when Claude moves it to the background", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeWorkflowHarness;
+      const command = "cd /repo\nvp run build";
+      NodeFS.writeFileSync(
+        NodePath.join(harness.transcriptDir, "agent-a1.jsonl"),
+        `${JSON.stringify({
+          type: "assistant",
+          uuid: "wf-line-build",
+          message: {
+            role: "assistant",
+            id: "msg_a1",
+            content: [{ type: "tool_use", id: "toolu_a1_build", name: "Bash", input: { command } }],
+          },
+        })}\n`,
+      );
+      yield* harness.runtime.startTurn(
+        makeClaudeTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make("attempt-workflow-member-command"),
+          text: "Run the workflow.",
+          attachments: [],
+        }),
+      );
+      yield* launchWorkflow({ harness, snapshotUuid: "00000000-0000-4000-8000-000000001291" });
+      const memberThreadId = workflowMemberEvents(harness.events, 1)[0]?.subagent.childThreadId;
+      const memberCommand = () =>
+        harness.events.flatMap((event) =>
+          event.type === "turn_item.updated" &&
+          event.turnItem.type === "command_execution" &&
+          event.turnItem.threadId === memberThreadId
+            ? [event.turnItem]
+            : [],
+        )[0];
+      yield* harness.until(() => memberCommand() !== undefined);
+
+      yield* harness.offerAndWait(
+        claudeSdkFrame({
+          type: "system",
+          subtype: "task_started",
+          task_id: "member-build",
+          tool_use_id: "toolu_a1_build",
+          description: command,
+          is_backgrounded: false,
+          task_type: "local_bash",
+          uuid: "00000000-0000-4000-8000-000000001292",
+          session_id: WAKE_NATIVE_SESSION,
+        }),
+      );
+      yield* harness.offerAndWait(
+        claudeSdkFrame({
+          type: "system",
+          subtype: "background_tasks_changed",
+          tasks: [{ task_id: "member-build", task_type: "local_bash", description: command }],
+          uuid: "00000000-0000-4000-8000-000000001293",
+          session_id: WAKE_NATIVE_SESSION,
+        }),
+      );
+      const build = () => publishedRoster(harness).find((task) => task.taskId === "member-build");
+      yield* harness.until(() => build() !== undefined);
+      assert.deepInclude(build(), {
+        command,
+        itemId: memberCommand()!.id,
+        sourceThreadId: memberThreadId!,
+      });
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
   it.effect("marks a workflow coordinator's script prompt and leaves a subagent brief plain", () =>
     Effect.gen(function* () {
       const harness = yield* makeWorkflowHarness;
