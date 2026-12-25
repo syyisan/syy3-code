@@ -588,12 +588,12 @@ const namesZstd = (acceptEncoding: string | undefined) =>
   acceptEncoding !== undefined && /(?:^|,)\s*zstd\s*(?:[;,]|$)/i.test(acceptEncoding);
 
 const CREDENTIAL_PATH_PATTERN =
-  /^\/(?:api\/(?:auth|connect|t3-connect|peer-link|voice\/cloud)|oauth)(?:\/|$)/;
+  /^\/(?:(?:api\/(?:auth|connect|t3-connect|peer-link|voice\/cloud)|oauth)(?:\/|$)|api\/m3-plugins\/?$)/;
 
 /**
  * Whether a response can hold a token, a pairing code or a key beside text the caller chose. Its
  * compressed size would then help guess the secret (BREACH), so these go out as they are. A path
- * that does not parse counts as one.
+ * that does not parse counts as one. The plugin list holds frame tokens; the plugins' own files do not.
  */
 const answersWithCredentials = (request: HttpServerRequest.HttpServerRequest): boolean => {
   const url = requestUrl(request);
