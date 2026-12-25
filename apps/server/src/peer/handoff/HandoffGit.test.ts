@@ -1,3 +1,6 @@
+// @effect-diagnostics nodeBuiltinImport:off - Effect's FileSystem takes no path that is not UTF-8.
+import * as NodeFS from "node:fs";
+
 import { NodeHttpServer } from "@effect/platform-node";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -299,6 +302,7 @@ it.layer(layer)("handing a thread's git work to another checkout", (it) => {
       }
       yield* write("b/d/rm-staged", "rm\n");
       yield* write("b/日本 [x]", "odd\n");
+      yield* write("c/日本", "odd\n");
       yield* sh(laptop, ["add", "."]);
       yield* sh(laptop, ["commit", "--quiet", "-m", "folders"]);
       yield* sh(laptop, ["push", "--quiet", "origin", "main"]);
@@ -380,6 +384,92 @@ it.layer(layer)("handing a thread's git work to another checkout", (it) => {
     ),
   );
 
+  // macOS and Windows cannot hold such a name on disk.
+  it.effect.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
+    "leaves a file outside sparse patterns alone when its name is not UTF-8",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fileSystem = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const handoff = yield* HandoffGit.HandoffGit;
+          const { laptop, box, outDir, root } = yield* repos;
+          const oddNames = ['"b/caf\\351"', '"b/caf\\351 edited"', '"b/caf\\351 staged "'];
+          const stage = (content: string, names: ReadonlyArray<string>) =>
+            Effect.gen(function* () {
+              const oid = yield* sh(laptop, ["rev-parse", `HEAD:${content}`]);
+              const processes = yield* VcsProcess.VcsProcess;
+              yield* processes.run({
+                operation: "HandoffGit.test",
+                command: "git",
+                cwd: laptop,
+                args: ["update-index", "--add", "--index-info"],
+                stdin: names.map((name) => `100644 ${oid}\t${name}\n`).join(""),
+              });
+            });
+          yield* stage("app.ts", oddNames);
+          yield* sh(laptop, ["commit", "--quiet", "-m", "odd names"]);
+          yield* sh(laptop, ["reset", "--quiet", "--hard"]);
+          const write = yield* sparseLaptop(laptop, "--no-cone");
+          yield* sh(box, ["pull", "--quiet"]);
+          yield* write("a/x", "edited in view\n");
+          yield* write("b/new", "new\n");
+          NodeFS.writeFileSync(
+            Buffer.concat([
+              Buffer.from(`${laptop}/b/caf`),
+              Buffer.from([0xe9]),
+              Buffer.from(" edited"),
+            ]),
+            "edited out of view\n",
+          );
+          // Only the index has this one's change.
+          yield* stage("old.ts", ['"b/caf\\351 staged "']);
+          yield* sh(laptop, ["sparse-checkout", "reapply"]);
+          const before = yield* status(laptop);
+
+          const packed = yield* handoff.pack({ cwd: laptop, handoffId: "odd", outDir });
+          const worktree = path.join(root, "box-worktree");
+          yield* handoff.apply({
+            repoRoot: box,
+            worktreePath: worktree,
+            handoffId: "odd",
+            bundlePath: packed.bundlePath,
+            branch: packed.branch,
+            tip: packed.tip,
+            snapshot: packed.snapshot,
+          });
+          assert.deepEqual(yield* status(worktree), before);
+          assert.deepEqual(before, [
+            ' M "b/caf\\351 edited"',
+            " M a/x",
+            "?? b/new",
+            'M  "b/caf\\351 staged "',
+          ]);
+          assert.equal(yield* fileSystem.readFileString(path.join(worktree, "b/new")), "new\n");
+        }),
+      ),
+  );
+
+  it.effect("does not delete files whose skip bit outlived the sparse setting", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const handoff = yield* HandoffGit.HandoffGit;
+        const { laptop, outDir } = yield* repos;
+        const write = yield* sparseLaptop(laptop, "--no-cone");
+        yield* sh(laptop, ["config", "--worktree", "core.sparseCheckout", "false"]);
+        yield* write("a/x", "edited in view\n");
+        // Without the setting, Git goes by the bit alone and does not show this edit.
+        yield* write("b/edited", "edited behind the bit\n");
+        assert.deepEqual(yield* status(laptop), [" M a/x"]);
+        const packed = yield* handoff.pack({ cwd: laptop, handoffId: "bits", outDir });
+        assert.equal(
+          yield* sh(laptop, ["diff", "--name-status", packed.tip, packed.snapshot]),
+          "M\ta/x\nM\tb/edited",
+        );
+      }),
+    ),
+  );
+
   it.effect("names the files a sparse checkout left out when a new file takes their place", () =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -390,7 +480,7 @@ it.layer(layer)("handing a thread's git work to another checkout", (it) => {
         const refused = yield* handoff
           .pack({ cwd: laptop, handoffId: "taken", outDir })
           .pipe(Effect.flip);
-        assert.include(refused.message, "in the way of new ones: c/left.");
+        assert.include(refused.message, "in the way of new ones: c/left, c/日本. Rename");
       }),
     ),
   );

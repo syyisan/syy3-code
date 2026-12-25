@@ -264,6 +264,19 @@ interface PlannedSubmodule {
 
 const CONTROL_CHARS = /[\x00-\x1f\x7f]/;
 
+/** A path from Git's quoted listing, for a message; bytes that are not UTF-8 show as U+FFFD. */
+const readableName = (quoted: string): string =>
+  quoted.startsWith('"')
+    ? quoted.slice(1, -1).replace(/(?:\\[0-7]{3})+/g, (bytes) =>
+        Buffer.from(
+          bytes
+            .slice(1)
+            .split("\\")
+            .map((octal) => Number.parseInt(octal, 8)),
+        ).toString("utf8"),
+      )
+    : quoted;
+
 const isGitMetadataSegment = (segment: string): boolean =>
   segment.replace(/[. ]+$/, "").toLowerCase() === ".git";
 
@@ -638,20 +651,21 @@ const make = Effect.gen(function* () {
     }
   });
 
-  const streamNullRecords = (
+  const streamRecords = (
     cwd: string,
     args: ReadonlyArray<string>,
     onRecord: (record: string) => void,
-    options: { readonly env?: NodeJS.ProcessEnv } = {},
+    options: { readonly env?: NodeJS.ProcessEnv; readonly separator?: string } = {},
   ) =>
     Effect.suspend(() => {
+      const { separator = "\0", ...runOptions } = options;
       const decoder = new TextDecoder("utf-8");
       let partial = "";
       return git(cwd, args, {
-        ...options,
+        ...runOptions,
         onStdoutChunk: (chunk) => {
           const text = partial + decoder.decode(chunk, { stream: true });
-          const parts = text.split("\0");
+          const parts = text.split(separator);
           partial = parts.pop() ?? "";
           for (const part of parts) {
             if (part !== "") onRecord(part);
@@ -670,7 +684,7 @@ const make = Effect.gen(function* () {
   const listTreeGitlinks = (repoRoot: string, tree: string) =>
     Effect.suspend(() => {
       const gitlinks = new Map<string, string>();
-      return streamNullRecords(repoRoot, ["ls-tree", "-r", "-z", "--full-tree", tree], (entry) => {
+      return streamRecords(repoRoot, ["ls-tree", "-r", "-z", "--full-tree", tree], (entry) => {
         if (!entry.startsWith("160000 ")) return;
         const tab = entry.indexOf("\t");
         if (tab === -1) return;
@@ -685,9 +699,9 @@ const make = Effect.gen(function* () {
       const staged = new Map<string, string>();
       const unmerged = new Set<string>();
       const unmergedFiles = new Set<string>();
-      const skipped: Array<{ readonly entryPath: string; readonly info: string }> = [];
+      let skipped = false;
       let flagged = false;
-      return streamNullRecords(
+      return streamRecords(
         repoRoot,
         ["ls-files", "-v", "--stage", "-z", "--full-name"],
         (record) => {
@@ -701,7 +715,7 @@ const make = Effect.gen(function* () {
           const stage = header[2];
           const entryPath = entry.slice(tab + 1);
           if (!sha || !entryPath) return;
-          if (record[0] === "S" || record[0] === "s") skipped.push({ entryPath, info: entry });
+          if (record[0] === "S" || record[0] === "s") skipped = true;
           if (header[0] !== "160000") {
             if (stage !== "0") unmergedFiles.add(entryPath);
             return;
@@ -721,12 +735,39 @@ const make = Effect.gen(function* () {
       );
     });
 
+  // Git's quoted form keeps the bytes of a name that is not UTF-8, and Git reads it back as is.
+  const listQuoted = (
+    cwd: string,
+    args: ReadonlyArray<string>,
+    onLine: (line: string) => void,
+    env: NodeJS.ProcessEnv,
+  ) =>
+    streamRecords(cwd, ["-c", "core.quotePath=true", "ls-files", "--full-name", ...args], onLine, {
+      env,
+      separator: "\n",
+    });
+
+  /** The entries with the skip-worktree bit: their quoted path, and their `--index-info` line. */
+  const listSkipped = (cwd: string, env: NodeJS.ProcessEnv) =>
+    Effect.suspend(() => {
+      const skipped = new Map<string, string>();
+      return listQuoted(
+        cwd,
+        ["-v", "--stage"],
+        (line) => {
+          if (line[0] !== "S" && line[0] !== "s") return;
+          skipped.set(line.slice(line.indexOf("\t") + 1), line.slice(2));
+        },
+        env,
+      ).pipe(Effect.as(skipped));
+    });
+
   /** `update-index --index-info` lines for files staged with another mode than `tipTree` gives them. */
   const listStagedModes = (repoRoot: string, tipTree: string, indexTree: string) =>
     Effect.suspend(() => {
       const staged: Array<{ readonly entryPath: string; readonly info: string }> = [];
       let header: ReadonlyArray<string> | undefined;
-      return streamNullRecords(
+      return streamRecords(
         repoRoot,
         ["diff-tree", "-r", "-z", "--raw", "--no-abbrev", "--no-renames", tipTree, indexTree],
         (record) => {
@@ -1167,7 +1208,7 @@ const make = Effect.gen(function* () {
       if (pushed) bases.push(tip);
       for (const base of bases) {
         if (unproven.size === 0) break;
-        yield* streamNullRecords(
+        yield* streamRecords(
           topLevel,
           ["ls-tree", "-r", "-t", "-z", "--full-tree", base],
           (entry) => unproven.delete(entry.slice(0, entry.indexOf("\t")).split(" ")[2] ?? ""),
@@ -1256,7 +1297,7 @@ const make = Effect.gen(function* () {
     let unstaged = false;
     if (checkout && checkout.index !== checkout.working) {
       let header = true;
-      yield* streamNullRecords(
+      yield* streamRecords(
         topLevel,
         [
           "diff-tree",
@@ -1462,35 +1503,6 @@ const make = Effect.gen(function* () {
       ),
     );
 
-  /** The entries with nothing on disk. Most of a sparse checkout shares a few missing folders. */
-  const notOnDisk = Effect.fn("HandoffGit.notOnDisk")(function* <
-    T extends { readonly entryPath: string },
-  >(topLevel: string, entries: ReadonlyArray<T>) {
-    const found = new Map<string, boolean>();
-    return yield* Effect.filter(
-      entries,
-      Effect.fnUntraced(function* ({ entryPath }) {
-        for (let end = entryPath.indexOf("/"); ; end = entryPath.indexOf("/", end + 1)) {
-          const prefix = end === -1 ? entryPath : entryPath.slice(0, end);
-          let here = found.get(prefix);
-          if (here === undefined) {
-            here = yield* fileSystem.lstat(path.join(topLevel, prefix)).pipe(
-              Effect.as(true),
-              Effect.catchIf(
-                // A parent that is a file now reports the path under it as a bad resource.
-                ({ reason }) => reason._tag === "NotFound" || reason._tag === "BadResource",
-                () => Effect.succeed(false),
-              ),
-              Effect.mapError((cause) => new HandoffGitStepError({ step: "status", cause })),
-            );
-            found.set(prefix, here);
-          }
-          if (!here || end === -1) return !here;
-        }
-      }),
-    );
-  });
-
   /**
    * `topLevel`'s working tree as a commit on top of `tip`, in a private index so the user's
    * staging is untouched. Ignored files stay behind unless the index tracks them.
@@ -1541,7 +1553,7 @@ const make = Effect.gen(function* () {
         });
       }
       const forceAdded: Array<string> = [];
-      yield* streamNullRecords(
+      yield* streamRecords(
         topLevel,
         ["ls-files", "-z", "--cached", "--ignored", "--exclude-standard", "--full-name"],
         (entry) => forceAdded.push(entry),
@@ -1591,24 +1603,33 @@ const make = Effect.gen(function* () {
             "This sparse checkout has no Git index, so files it leaves out cannot be told from deleted ones. Run git reset, then move again.",
         });
       }
-      // What a sparse checkout left out is as the index has it, not deleted. The skip bit says so to
-      // `add`, which can then take in every other change, whatever the sparse patterns say.
-      const leftOut = sparse ? yield* notOnDisk(topLevel, indexGitlinks.skipped) : [];
-      const seedLeftOut =
-        leftOut.length === 0
-          ? Effect.void
-          : git(topLevel, [...NO_HOOKS_ARGS, "update-index", "--replace", "-z", "--index-info"], {
-              env,
-              stdin: `${leftOut.map(({ info }) => info).join("\0")}\0`,
-            }).pipe(
-              Effect.andThen(
-                git(
-                  topLevel,
-                  [...NO_HOOKS_ARGS, "update-index", "--skip-worktree", "-z", "--stdin"],
-                  { env, stdin: `${leftOut.map(({ entryPath }) => entryPath).join("\0")}\0` },
-                ),
-              ),
-            );
+      const skipped = indexGitlinks.skipped
+        ? yield* listSkipped(topLevel, env)
+        : new Map<string, string>();
+      const leftOut = new Map<string, string>();
+      // An entry with the skip-worktree bit and nothing on disk was left out, not deleted. With the
+      // bit, `add` keeps it as the index has it; without the bit, `add` reads the file on disk.
+      const seedLeftOut = Effect.gen(function* () {
+        if (skipped.size === 0) return;
+        const updateIndex = (args: ReadonlyArray<string>, lines: Iterable<string>) =>
+          git(topLevel, [...NO_HOOKS_ARGS, "update-index", ...args], {
+            env,
+            stdin: `${[...lines].join("\n")}\n`,
+          });
+        yield* updateIndex(["--replace", "--index-info"], skipped.values());
+        yield* listQuoted(
+          topLevel,
+          ["--deleted"],
+          (quoted) => {
+            const info = skipped.get(quoted);
+            if (info !== undefined) leftOut.set(quoted, info);
+          },
+          env,
+        );
+        if (leftOut.size > 0) {
+          yield* updateIndex(["--skip-worktree", "--stdin"], leftOut.keys());
+        }
+      });
       // Before Git 2.34 `add` had no such option, and took in files outside the patterns anyway.
       const addSparse =
         sparse &&
@@ -1623,7 +1644,6 @@ const make = Effect.gen(function* () {
         // Preserve Git's racy-file check even if copying or read-tree advanced the timestamp.
         yield* git(topLevel, [...NO_HOOKS_ARGS, "read-tree", "--reset", tip], { env });
         yield* seedStagedModes;
-        yield* seedLeftOut;
         const seconds = (mtime.getTime() - 1) / 1000;
         yield* fileSystem
           .utimes(indexPath, seconds, seconds)
@@ -1661,19 +1681,17 @@ const make = Effect.gen(function* () {
           { env: { ...env, GIT_LITERAL_PATHSPECS: "1" } },
         );
       }
-      if (leftOut.length > 0) {
+      if (leftOut.size > 0) {
         // Git drops an entry when something new on disk takes the place of its folder.
-        const kept = new Set(
-          (yield* listIndexGitlinks(topLevel, env)).skipped.map(({ info }) => info),
-        );
-        const dropped = leftOut.filter(({ info }) => !kept.has(info));
+        const kept = yield* listSkipped(topLevel, env);
+        const dropped = [...leftOut].filter(([quoted, info]) => kept.get(quoted) !== info);
         if (dropped.length > 0) {
-          const names = dropped.slice(0, 5).map(({ entryPath }) => entryPath.slice(0, 200));
+          const names = dropped.slice(0, 5).map(([quoted]) => readableName(quoted).slice(0, 200));
           const more =
             dropped.length > names.length ? ` and ${dropped.length - names.length} more` : "";
           return yield* new HandoffGitStepError({
             step: "add",
-            detail: `Files this sparse checkout leaves out are in the way of new ones: ${names.join(", ")}${more}. Rename the new files, or delete the ones left out with git rm --sparse, then move again.`,
+            detail: `Files this checkout leaves out are in the way of new ones: ${names.join(", ")}${more}. Rename the new files, or delete the ones left out with git rm --sparse, then move again.`,
           });
         }
       }
@@ -2710,13 +2728,9 @@ const make = Effect.gen(function* () {
             // A checkout can claim the branch without moving its tip. Check again on undo.
             const branchAvailable = Effect.gen(function* () {
               let available = true;
-              yield* streamNullRecords(
-                repoRoot,
-                ["worktree", "list", "--porcelain", "-z"],
-                (field) => {
-                  if (field === `branch ${ref}`) available = false;
-                },
-              );
+              yield* streamRecords(repoRoot, ["worktree", "list", "--porcelain", "-z"], (field) => {
+                if (field === `branch ${ref}`) available = false;
+              });
               return available;
             });
             const existing = yield* git(repoRoot, ["rev-parse", "--verify", "--quiet", ref], {
