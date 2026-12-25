@@ -23,6 +23,10 @@
       "types": "./src/databaseMigrationHistory.ts",
       "import": "./src/databaseMigrationHistory.ts"
     },
+    "./upstreamHome": {
+      "types": "./src/upstreamHome.ts",
+      "import": "./src/upstreamHome.ts"
+    },
     "./appIdentity": {
       "types": "./src/appIdentity.ts",
       "import": "./src/appIdentity.ts"

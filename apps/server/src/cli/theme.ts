@@ -34,7 +34,8 @@ import {
   readPublishedThemes,
   readThemeFileGuarded,
 } from "../environmentTheme.ts";
-import { expandHomePath, resolveBaseDir } from "../os-jank.ts";
+import { expandHomePath } from "../os-jank.ts";
+import { resolveOwnBaseDir } from "../upstreamHome.ts";
 import { isProcessAlive, readPersistedServerRuntimeState } from "../serverRuntimeState.ts";
 import { baseDirFlag } from "./config.ts";
 import { APP_NAME } from "@t3tools/shared/appIdentity";
@@ -191,7 +192,7 @@ const hasLiveServer = (statePath: string) =>
 export const resolveSettingsPaths = Effect.fn(function* (explicitBaseDir: Option.Option<string>) {
   const envHome = Option.filter(yield* envT3Home, (value) => value.trim().length > 0);
   const configuredBaseDir = Option.orElse(explicitBaseDir, () => envHome);
-  const baseDir = yield* resolveBaseDir(Option.getOrUndefined(configuredBaseDir));
+  const baseDir = yield* resolveOwnBaseDir(Option.getOrUndefined(configuredBaseDir));
   const userdataPaths = yield* ServerConfig.deriveServerPaths(baseDir, undefined, {
     baseDirIsExplicit: Option.isSome(configuredBaseDir),
   });

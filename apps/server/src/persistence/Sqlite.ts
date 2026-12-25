@@ -112,8 +112,10 @@ const runMigrationsAsOwner = Effect.fn("SqlitePersistence.runMigrationsAsOwner")
   const { serverRuntimeStatePath } = yield* ServerConfig.ServerConfig;
   yield* ServerOwnership.holdServerOwnershipLock(serverRuntimeStatePath).pipe(
     Effect.catchTags({
-      ServerAlreadyRunningError: ({ stateDir }) =>
-        Effect.fail(new ServerOwnsDatabaseError({ stateDir })),
+      ServerAlreadyRunningError: (error) =>
+        Effect.fail(
+          error.upstream ? error : new ServerOwnsDatabaseError({ stateDir: error.stateDir }),
+        ),
     }),
     Effect.andThen(runMigrations()),
     Effect.scoped,

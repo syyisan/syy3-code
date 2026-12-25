@@ -321,4 +321,34 @@ it.layer(Layer.mergeAll(NodeServices.layer, NetService.layer))("service commands
       expect(output).toContain(input.otherHome ? "--base-dir '/home/me/.t3'" : "Removed");
     }),
   );
+
+  it.effect.each(["status", "uninstall"] as const)(
+    "%s still reaches a service on T3 Code's home, creating nothing there",
+    (command) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const home = yield* fs.makeTempDirectoryScoped({ prefix: "t3-service-cli-test-" });
+        const { service, uninstalls } = makeTestService(status);
+        vi.spyOn(BootService, "layer").mockReturnValue(
+          Layer.succeed(BootService.BootService, service),
+        );
+
+        yield* Command.runWith(serviceCommand, { version: packageJson.version })([
+          command,
+          "--base-dir",
+          `${home}/.t3`,
+        ]).pipe(
+          Effect.provideService(HostProcess.HomeDirectory, home),
+          Effect.provideService(HostProcess.Environment, {}),
+          Effect.provide(
+            Layer.mergeAll(
+              ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} })),
+              Layer.fresh(TestConsole.layer),
+            ),
+          ),
+        );
+        expect(uninstalls).toEqual(command === "uninstall" ? [true] : []);
+        expect(yield* fs.exists(`${home}/.t3`)).toBe(false);
+      }),
+  );
 });

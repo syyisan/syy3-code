@@ -14,6 +14,7 @@ import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
 import { m } from "../i18n/messages.ts";
 import { BACKEND_QUIT_STOP_TIMEOUT } from "./DesktopBackendManager.ts";
 import { APP_CLI_COMMAND, APP_NAME } from "@t3tools/shared/appIdentity";
+import { isUpstreamStateDir } from "@t3tools/shared/upstreamHome";
 
 // The fields of the server's `server-runtime.json` that identify the owner of a T3 home.
 const HomeOwnerRuntimeState = Schema.Struct({
@@ -91,6 +92,28 @@ export const readLiveHomeOwner = Effect.fn("DesktopHomeOwner.readLiveHomeOwner")
   return Option.flatMap(raw, decodeHomeOwner).pipe(
     Option.filter((owner) => isProcessAlive(owner.pid)),
   );
+});
+
+/** T3 Code or M3 Code holds the lock, so no command of this app can stop that server. */
+export const upstreamOwnedMessage = (baseDir: string): string =>
+  m(
+    msg(
+      "T3 Code or M3 Code is running on the data folder {folder}. {appName} cannot share it. Unset T3CODE_HOME, or set it to a separate folder for {appName}, then reopen {appName}. Nothing was changed.",
+    ),
+    { appName: APP_NAME, folder: baseDir },
+  );
+
+export const isUpstreamOwned = Effect.fn("DesktopHomeOwner.isUpstreamOwned")(function* () {
+  const { stateDir } = yield* DesktopEnvironment.DesktopEnvironment;
+  return yield* Effect.sync(() => isUpstreamStateDir(stateDir));
+});
+
+/** Why the desktop's home, whose lock another server holds, cannot be used. */
+export const describeHeldHome = Effect.fn("DesktopHomeOwner.describeHeldHome")(function* () {
+  const { baseDir } = yield* DesktopEnvironment.DesktopEnvironment;
+  return (yield* isUpstreamOwned())
+    ? upstreamOwnedMessage(baseDir)
+    : homeOwnedMessage(yield* readLiveHomeOwner(), baseDir);
 });
 
 /**

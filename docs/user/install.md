@@ -53,6 +53,12 @@ migrated by syy3code. The startup notice gives the backup path in
 cannot verify the database or another server is using it, it leaves the database
 in place and reports the startup error.
 
+If `T3CODE_HOME`, `--base-dir`, or a link leads to the folder where T3 Code or M3 Code keeps its
+own data (`~/.t3` or `~/.m3`), syy3code refuses to start, because opening that database would stop
+the other app from using it. T3 Code reads the same `T3CODE_HOME` variable, so one you set for T3
+Code applies to syy3code too. Unset it for syy3code, or give syy3code a folder of its own. A `~/.t3`
+that syy3code has already been running on keeps working.
+
 ### The `syy3code` command
 
 The desktop app includes the `syy3code` command-line tool. A new install sets it
