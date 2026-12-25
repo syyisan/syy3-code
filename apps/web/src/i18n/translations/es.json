@@ -10847,7 +10847,7 @@
   "5aedadfc9fef7d3b": "Conecta los checkouts seleccionados, o actualiza sus entornos, para restablecer esta anulación.",
   "7d0ff8d36a670261": "Conecta los entornos para restablecer estas anulaciones.",
   "1342d06aad0cd8a6": "Este ajuste ya no existe en la versión de {appName} que ejecuta este entorno.",
-  "0c0b4f6732fa1d1c": "This environment does not support this setting. Update {appName} on it.",
+  "0c0b4f6732fa1d1c": "Este entorno no admite este ajuste. Actualiza {appName} en él.",
   "af3bf76ebab013ff": "Secreto guardado; introduce un valor nuevo para reemplazarlo",
   "6d5cbb6a55929e77": "Sin definir",
   "6855de06fd5c0e7f": "Introduce un nombre.",

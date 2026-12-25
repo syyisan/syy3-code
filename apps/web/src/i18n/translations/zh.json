@@ -10865,7 +10865,7 @@
   "5aedadfc9fef7d3b": "请连接所选工作副本，或更新它们所在的环境，以重置此覆盖设置。",
   "7d0ff8d36a670261": "请连接这些环境以重置覆盖设置。",
   "1342d06aad0cd8a6": "此环境运行的 {appName} 版本中已不再有此设置。",
-  "0c0b4f6732fa1d1c": "This environment does not support this setting. Update {appName} on it.",
+  "0c0b4f6732fa1d1c": "此环境不支持此设置。请更新该环境中的 {appName}。",
   "af3bf76ebab013ff": "已保存凭据，输入新值可替换",
   "6d5cbb6a55929e77": "未设置",
   "6855de06fd5c0e7f": "请输入名称。",

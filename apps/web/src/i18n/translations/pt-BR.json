@@ -10848,7 +10848,7 @@
   "5aedadfc9fef7d3b": "Conecte os checkouts selecionados ou atualize os ambientes deles para redefinir esta substituição.",
   "7d0ff8d36a670261": "Conecte os ambientes para redefinir estas substituições.",
   "1342d06aad0cd8a6": "Esta configuração não existe mais na versão do {appName} que este ambiente executa.",
-  "0c0b4f6732fa1d1c": "This environment does not support this setting. Update {appName} on it.",
+  "0c0b4f6732fa1d1c": "Este ambiente não oferece suporte a esta configuração. Atualize o {appName} nele.",
   "af3bf76ebab013ff": "Segredo armazenado, informe um novo valor para substituir",
   "6d5cbb6a55929e77": "Não definido",
   "6855de06fd5c0e7f": "Informe um nome.",
