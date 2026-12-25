@@ -28,6 +28,9 @@ describe("redactCliOutput", () => {
     "open localhost:1455/callback?code=hunter2pass&state=x",
     "AWS_ACCESS_KEY=hunter2pass",
     "GITHUB_PAT: hunter2pass",
+    "npm publish --token hunter2pass",
+    'cli --api-key "hunter2pass"',
+    "password: correct horse hunter2pass",
   ])("removes the secret from %j", (line) => {
     const redacted = redactCliOutput(line);
     expect(redacted).not.toContain("hunter2pass");
@@ -54,6 +57,7 @@ describe("redactCliOutput", () => {
     "curl: (6) Could not resolve host: claude.ai",
     "GET https://registry.example/@scope/cli failed: exit code=1",
     "PATH=/usr/bin, no key found",
+    "error: unknown option --token",
   ])("keeps the words that explain the failure: %s", (line) => {
     expect(redactCliOutput(line)).toBe(line);
   });

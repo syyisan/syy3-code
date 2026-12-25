@@ -775,11 +775,19 @@ export function presentRunStop(
   let request:
     | Extract<ThreadStructure["turnItems"][number], { type: "run_interrupt_request" }>
     | undefined;
+  let endedAt: DateTime.Utc | undefined;
   for (const item of projection.turnItems) {
     if (item.runId !== run.id || item.status === "cancelled") continue;
-    if (item.type === "run_interrupt_result") return null;
+    if (item.type === "run_interrupt_result") endedAt = item.updatedAt;
     if (item.type === "run_interrupt_request") request = item;
   }
+  // The turn can end while work it left behind ignores the Stop, which is flagged afterwards.
+  if (
+    endedAt !== undefined &&
+    (request?.unresponsiveAt === undefined ||
+      !DateTime.isGreaterThan(request.unresponsiveAt, endedAt))
+  )
+    return null;
   if (request === undefined || (active === null && request.unresponsiveAt === undefined))
     return null;
   return {
