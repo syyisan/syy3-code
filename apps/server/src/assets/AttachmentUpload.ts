@@ -227,7 +227,11 @@ const NO_SPACE_CODES = new Set(["ENOSPC", "EDQUOT"]);
 
 /** Whether a file operation failed because the disk, or the user's quota on it, is full. */
 export function isNoSpaceError(error: PlatformError.PlatformError): boolean {
-  const { cause } = error.reason;
+  return isNoSpaceCause(error.reason.cause);
+}
+
+/** `isNoSpaceError` for what Node itself threw. */
+export function isNoSpaceCause(cause: unknown): boolean {
   return (
     cause instanceof Error &&
     "code" in cause &&

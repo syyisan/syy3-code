@@ -71,6 +71,8 @@ import {
   waitForNextEnvironmentReconnect,
   waitForDesktopUpdateTarget,
   runDesktopCommitWithReconnectObserver,
+  ServerUpdateTerminalError,
+  serverUpdateFailure,
 } from "./server.ts";
 import { errorDisplayMessage, errorI18nMessage } from "../errors/translatable.ts";
 import { runAtomCommand } from "./runtime.ts";
@@ -442,6 +444,31 @@ describe("accepted server update recovery", () => {
       });
     }),
   );
+});
+
+it("explains the service launcher's codes and passes other reasons on", () => {
+  const failure = (reason: string) =>
+    serverUpdateFailure(
+      new ServerUpdateTerminalError({ targetVersion: "9.9.9", status: "failed", reason }),
+    );
+  for (const code of [
+    "candidate-exited:1",
+    "candidate-start-failed",
+    "prepared-timeout",
+    "db-backup-failed",
+    "target-runtime-missing",
+    "invalid-prepared",
+    "rollback-interrupted",
+    "state-dir-owned",
+  ]) {
+    const { message, i18nMessage } = failure(code);
+    expect(message).toMatch(/^[A-Z].*9\.9\.9.* server .*\./);
+    expect(message.endsWith(` (${code})`)).toBe(true);
+    expect(i18nMessage).toHaveLength(1);
+  }
+  expect(failure("Archive verification failed.")).toEqual({
+    message: "Archive verification failed.",
+  });
 });
 
 it("keeps a running server update after the screen showing it closes", () => {
@@ -922,7 +949,7 @@ describe("server state projection", () => {
       const rollback = yield* Effect.flip(
         validateServerUpdateReadyEvent(result, ready("rolled-back")),
       );
-      expect(rollback.message).toBe("prepared-timeout");
+      expect(rollback.reason).toBe("prepared-timeout");
       const foreign = ready("rolled-back");
       const foreignRollback = yield* Effect.flip(
         validateServerUpdateReadyEvent(result, {

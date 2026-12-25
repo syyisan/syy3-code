@@ -5,6 +5,8 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
+import { makeProjectShareCheck, type ProjectShareCheck } from "../workspace/foreignShareLinks.ts";
+
 const CONFIG_FILES = [
   "app.config.ts",
   "app.config.mts",
@@ -154,9 +156,16 @@ const decodeAppJson = Schema.decodeUnknownOption(
  * Include JSON configs because dynamic configs may replace them only for some builds.
  * Return null for unreadable configs or ids set or changed without a literal.
  */
-const projectIdsOf = Effect.fn("easProjectId.projectIdsOf")(function* (dir: string) {
+const projectIdsOf = Effect.fn("easProjectId.projectIdsOf")(function* (
+  dir: string,
+  leadsToShare: ProjectShareCheck,
+) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
+  // A config left unread could name any project.
+  for (const file of [...CONFIG_FILES, ...JSON_CONFIG_FILES]) {
+    if (yield* leadsToShare(path.join(dir, file))) return null;
+  }
   const ids: Array<string> = [];
   const configFile = yield* Effect.findFirst(CONFIG_FILES, (file) =>
     fs.exists(path.join(dir, file)).pipe(Effect.orElseSucceed(() => false)),
@@ -225,26 +234,35 @@ export const findEasProjectId = Effect.fn("easProjectId.findEasProjectId")(funct
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  // Only a directory can be an app; a README or .DS_Store beside them is not one.
-  const children = (parent: string) =>
-    fs.readDirectoryEntries(path.join(workspaceRoot, parent)).pipe(
-      Effect.flatMap((entries) =>
-        Effect.filter(entries, ({ name, type }) =>
-          resolveEntryType(fs, path.join(workspaceRoot, parent, name), type).pipe(
-            Effect.map((kind) => kind === "Directory"),
-            Effect.orElseSucceed(() => false),
-          ),
-        ),
-      ),
-      Effect.map((kept) => kept.map(({ name }) => path.join(workspaceRoot, parent, name))),
-      Effect.orElseSucceed(() => []),
-    );
+  const leadsToShare = yield* makeProjectShareCheck(workspaceRoot);
+  // Only a directory can be an app; a README or .DS_Store beside them is not one. A link onto
+  // another share is kept unopened: it could be an app, so it makes the answer unknown.
+  const children = Effect.fnUntraced(function* (parent: string) {
+    const folder = path.join(workspaceRoot, parent);
+    if (yield* leadsToShare(folder)) return [folder];
+    const entries = yield* fs
+      .readDirectoryEntries(folder)
+      .pipe(Effect.orElseSucceed((): ReadonlyArray<FileSystem.DirectoryEntry> => []));
+    const kept = yield* Effect.filter(entries, ({ name, type }) => {
+      const child = path.join(folder, name);
+      const isDirectory = resolveEntryType(fs, child, type).pipe(
+        Effect.map((kind) => kind === "Directory"),
+        Effect.orElseSucceed(() => false),
+      );
+      return leadsToShare(child).pipe(
+        Effect.flatMap((leads) => (leads ? Effect.succeed(true) : isDirectory)),
+      );
+    });
+    return kept.map(({ name }) => path.join(folder, name));
+  });
   const directories = [
     workspaceRoot,
     ...(yield* children("apps")),
     ...(yield* children("packages")),
   ];
-  const ids = yield* Effect.forEach(directories, projectIdsOf, { concurrency: 4 });
+  const ids = yield* Effect.forEach(directories, (dir) => projectIdsOf(dir, leadsToShare), {
+    concurrency: 4,
+  });
   // An app whose project is unknown could be the one the thread works on.
   if (ids.some((found) => found === null)) return Option.none<string>();
   const distinct = new Set(ids.flatMap((found) => found ?? []));

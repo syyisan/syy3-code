@@ -718,6 +718,29 @@ const make = Effect.gen(function* () {
       );
     });
 
+  /** `update-index --index-info` lines for files staged with another mode than `tipTree` gives them. */
+  const listStagedModes = (repoRoot: string, tipTree: string, indexTree: string) =>
+    Effect.suspend(() => {
+      const staged: Array<{ readonly entryPath: string; readonly info: string }> = [];
+      let header: ReadonlyArray<string> | undefined;
+      return streamNullRecords(
+        repoRoot,
+        ["diff-tree", "-r", "-z", "--raw", "--no-abbrev", "--no-renames", tipTree, indexTree],
+        (record) => {
+          if (header === undefined) {
+            header = record.slice(1).split(" ");
+            return;
+          }
+          const [before, after, , sha] = header;
+          header = undefined;
+          const isFile = after === "100644" || after === "100755" || after === "120000";
+          const isPlainAddition = before === "000000" && after === "100644";
+          if (!isFile || before === after || isPlainAddition) return;
+          staged.push({ entryPath: record, info: `${after} ${sha}\t${record}` });
+        },
+      ).pipe(Effect.as(staged));
+    });
+
   const readGitmodules = Effect.fn("HandoffGit.readGitmodules")(function* (
     repoRoot: string,
     rev: string,
@@ -1504,17 +1527,39 @@ const make = Effect.gen(function* () {
             detail: "Its staged changes could not be read.",
           });
       }
+      // A checkout that cannot hold links or the executable bit (Git for Windows by default) shows
+      // plain files, and `add` keeps their real mode only when the index already has it.
+      const stagedModes =
+        indexTree === tipTree
+          ? []
+          : yield* Effect.filter(
+              yield* listStagedModes(topLevel, tipTree, indexTree),
+              ({ entryPath }) =>
+                fileSystem.lstat(path.join(topLevel, entryPath)).pipe(
+                  Effect.map((info) => info.type !== "Directory"),
+                  Effect.orElseSucceed(() => false),
+                ),
+            );
+      const seedStagedModes =
+        stagedModes.length === 0
+          ? Effect.void
+          : git(topLevel, [...NO_HOOKS_ARGS, "update-index", "--replace", "-z", "--index-info"], {
+              env,
+              stdin: `${stagedModes.map(({ info }) => info).join("\0")}\0`,
+            });
       const mtime = stat && Option.getOrUndefined(stat.mtime);
       if (mtime && !indexGitlinks.flagged) {
         // Keep unchanged entries' stat cache so add need not clean every large LFS asset.
         // Preserve Git's racy-file check even if copying or read-tree advanced the timestamp.
         yield* git(topLevel, [...NO_HOOKS_ARGS, "read-tree", "--reset", tip], { env });
+        yield* seedStagedModes;
         const seconds = (mtime.getTime() - 1) / 1000;
         yield* fileSystem
           .utimes(indexPath, seconds, seconds)
           .pipe(Effect.mapError((cause) => new HandoffGitStepError({ step: "index", cause })));
       } else {
         yield* git(topLevel, [...NO_HOOKS_ARGS, "read-tree", tip], { env });
+        yield* seedStagedModes;
       }
       // `:/` is the whole working tree, wherever in it the thread's checkout sits.
       yield* git(topLevel, [...NO_HOOKS_ARGS, "add", "--all", "--", ":/"], { env });

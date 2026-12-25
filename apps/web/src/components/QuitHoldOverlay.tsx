@@ -2,6 +2,7 @@ import { useGT } from "gt-react";
 import { useSyncExternalStore } from "react";
 
 import { isMacPlatform } from "../lib/utils";
+import { resetShortcutModifiers } from "../shortcutModifierState";
 
 const HOLD_HINT_LINGER_MS = 1200;
 
@@ -26,6 +27,7 @@ function subscribeQuitHint(listener: () => void): () => void {
       window.desktopBridge?.onQuitShortcut((hint) => {
         window.clearTimeout(hideTimer);
         if (hint.state === "down") {
+          resetShortcutModifiers();
           pressedMode = hint.mode;
           setVisibleMode(hint.mode);
           return;

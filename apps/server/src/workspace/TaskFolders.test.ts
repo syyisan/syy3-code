@@ -7,7 +7,7 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";
 import type * as NodeNet from "node:net";
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import { assert, it } from "@effect/vitest";
+import { assert, it, vi } from "@effect/vitest";
 import {
   EventId,
   type ManagedPolicyDocument,
@@ -36,6 +36,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as ServerConfig from "../config.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import { notingCurrentDirectoryLookup } from "../process/currentDirectoryLookup.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as TaskFolders from "./TaskFolders.ts";
 import * as TaskFolderStore from "./TaskFolderStore.ts";
@@ -766,6 +767,92 @@ it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
 );
 
 it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+  "restores no checkout that leaves the worktrees directory for another share",
+  () =>
+    withState((state) =>
+      Effect.gen(function* () {
+        const { fileSystem, path, tmp, repository } = yield* fixture;
+        state.workspaceRoot = path.join(tmp, "shop");
+        state.trackedFolders = tracked(yield* repository("shop/api"));
+        const { taskFolder } = yield* create("feature");
+        const checkout = path.join(taskFolder.root, "api");
+        const share = path.join(tmp, "share");
+        yield* fileSystem.makeDirectory(share);
+        const restore = (yield* TaskFolders.TaskFolders)
+          .restore({
+            taskFolder,
+            branch: "feature",
+            projectCommands: "permitted",
+            recreate: () => Effect.die("nothing is recreated"),
+          })
+          .pipe(Effect.provideService(HostProcess.Platform, "win32"));
+        // A thread's folder kept outside the worktrees directory is where its owner chose.
+        const elsewhere = path.join(tmp, "elsewhere");
+        yield* fileSystem.symlink(`/${share}`, elsewhere);
+        const recreated: Array<string> = [];
+        yield* (yield* TaskFolders.TaskFolders)
+          .restore({
+            taskFolder: {
+              ...taskFolder,
+              root: elsewhere,
+              projectPath: elsewhere,
+              repositories: taskFolder.repositories.map((entry) => ({
+                ...entry,
+                worktreePath: path.join(elsewhere, "api"),
+              })),
+            },
+            branch: "feature",
+            projectCommands: "permitted",
+            recreate: ({ worktreePath }) => Effect.sync(() => void recreated.push(worktreePath)),
+          })
+          .pipe(Effect.provideService(HostProcess.Platform, "win32"));
+        assert.deepEqual(recreated, [path.join(elsewhere, "api")]);
+        for (const link of [checkout, taskFolder.root]) {
+          yield* fileSystem.remove(link, { recursive: true });
+          yield* fileSystem.symlink(`/${share}`, link);
+          const refused = yield* Effect.flip(restore);
+          assert.include(refused.detail, "may lead onto another network share");
+          assert.deepEqual(yield* fileSystem.readDirectory(share), []);
+        }
+      }),
+    ),
+);
+
+it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+  "does not open a Git directory a checkout names on another share",
+  () =>
+    withState((state) =>
+      Effect.gen(function* () {
+        const { fileSystem, path, tmp, repository } = yield* fixture;
+        state.workspaceRoot = path.join(tmp, "shop");
+        state.trackedFolders = tracked(yield* repository("shop/api"));
+        const { taskFolder } = yield* create("feature");
+        const checkout = path.join(taskFolder.root, "api");
+        const linked = path.join(tmp, "linked");
+        const pointer = yield* fileSystem.readFileString(path.join(checkout, ".git"));
+        const gitDir = pointer.replace(/^gitdir:/, "").trim();
+        yield* fileSystem.symlink(`/${path.dirname(gitDir)}`, linked);
+        const restore = (yield* TaskFolders.TaskFolders).restore({
+          taskFolder,
+          branch: "feature",
+          projectCommands: "permitted",
+          recreate: () => Effect.die("an existing checkout is never recreated"),
+        });
+        yield* fileSystem.writeFileString(
+          path.join(checkout, ".git"),
+          `gitdir: ${path.join(linked, path.basename(gitDir))}\n`,
+        );
+
+        yield* restore;
+        const refused = yield* Effect.flip(
+          restore.pipe(Effect.provideService(HostProcess.Platform, "win32")),
+        );
+        assert.include(refused.detail, "is not a worktree of");
+      }),
+    ),
+);
+
+it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
   "restores a repository whose own .git links onto another share",
   () =>
     withState((state) =>
@@ -797,6 +884,51 @@ it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
       }),
     ),
 );
+
+for (const kind of ["link", "gitfile", "commondir"]) {
+  it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+    `follows no .git of a repository it only found onto another share (${kind})`,
+    () =>
+      withState((state) =>
+        Effect.gen(function* () {
+          const { fileSystem, path, tmp, repository } = yield* fixture;
+          state.workspaceRoot = path.join(tmp, "shop");
+          const api = yield* repository("shop/api");
+          state.trackedFolders = tracked(api);
+          const { taskFolder } = yield* create("feature");
+          const moved = path.join(tmp, "api-git");
+          const linked = path.join(tmp, "linked");
+          const local = path.join(tmp, "local-git");
+          yield* fileSystem.rename(path.join(api, ".git"), moved);
+          yield* fileSystem.symlink(`/${moved}`, linked);
+          if (kind === "link") {
+            yield* fileSystem.symlink(`/${moved}`, path.join(api, ".git"));
+          } else {
+            const gitDir = kind === "gitfile" ? linked : local;
+            yield* fileSystem.writeFileString(path.join(api, ".git"), `gitdir: ${gitDir}\n`);
+            yield* fileSystem.makeDirectory(local);
+            yield* fileSystem.writeFileString(path.join(local, "commondir"), `${linked}\n`);
+            // Reading this file already opens the share, even where it leads back.
+            yield* fileSystem.writeFileString(path.join(moved, "commondir"), `${local}\n`);
+          }
+          const restore = (yield* TaskFolders.TaskFolders)
+            .restore({
+              taskFolder,
+              branch: "feature",
+              projectCommands: "permitted",
+              recreate: () => Effect.void,
+            })
+            .pipe(Effect.provideService(HostProcess.Platform, "win32"));
+          state.trackedFolders = tracked(api).map((folder) => ({ ...folder, discovered: true }));
+          const refused = yield* Effect.flip(restore);
+          assert.include(refused.detail, `${path.join(api, ".git")} may lead onto another`);
+          yield* fileSystem.remove(path.join(taskFolder.root, "api"), { recursive: true });
+          state.trackedFolders = tracked(api);
+          yield* restore;
+        }),
+      ),
+  );
+}
 
 it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
   "reads .gitmodules of a repository it cannot look into, but not through a link to a share",
@@ -903,7 +1035,7 @@ it.live("adopts the checkouts a project's own layout command makes, and runs its
           worktreeLayout: {
             // A plain project's folder is no worktree, even when the command leaves a `.git` there.
             create: inSh(
-              'mkdir -p "$T3_WORKTREE_PROJECT_PATH/cache" && git init -q "$T3_WORKTREE_PROJECT_PATH" && printf %s "$T3_WORKTREE_REPOSITORIES" > "$T3_WORKTREE_PROJECT_PATH/chosen" && git -C "$T3_PROJECT_ROOT/api" worktree add -q -b "$T3_WORKTREE_BRANCH" "$T3_WORKTREE_PROJECT_PATH/api" "$T3_WORKTREE_BASE"',
+              'mkdir -p "$T3_WORKTREE_PROJECT_PATH/cache" && git init -q "$T3_WORKTREE_PROJECT_PATH" && printf %s "$T3_WORKTREE_REPOSITORIES" > "$T3_WORKTREE_PROJECT_PATH/chosen" && printf %s "$NoDefaultCurrentDirectoryInExePath" > "$T3_WORKTREE_PROJECT_PATH/cache/lookup" && git -C "$T3_PROJECT_ROOT/api" worktree add -q -b "$T3_WORKTREE_BRANCH" "$T3_WORKTREE_PROJECT_PATH/api" "$T3_WORKTREE_BASE"',
             ),
             // Cleanup never deletes files that exist only here, so the teardown clears its own.
             remove: inSh(
@@ -923,8 +1055,19 @@ it.live("adopts the checkouts a project's own layout command makes, and runs its
       assert.isTrue(unchosen?.laysOutFolder);
       yield* TaskFolders.requireSomeRepository(unchosen);
 
+      vi.stubEnv("NoDefaultCurrentDirectoryInExePath", undefined);
+      yield* Effect.addFinalizer(() => Effect.sync(() => vi.unstubAllEnvs()));
+      yield* Effect.promise(() =>
+        notingCurrentDirectoryLookup(async () => {
+          process.env.NoDefaultCurrentDirectoryInExePath = "1";
+        }),
+      );
       const { taskFolder } = yield* create("feature", undefined, "main");
 
+      assert.equal(
+        yield* fileSystem.readFileString(path.join(taskFolder.root, "cache", "lookup")),
+        "",
+      );
       assert.isFalse(taskFolder.projectIsWorktree);
       assert.deepEqual(taskFolder.repositories, [
         { repositoryPath: api, worktreePath: path.join(taskFolder.root, "api"), name: "api" },

@@ -1,6 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off -- Pure synchronous hashing keeps delivery records small without a runtime dependency.
 
 import * as NodeCrypto from "node:crypto";
+import * as NodePath from "node:path";
 import { APP_NAME } from "@t3tools/shared/appIdentity";
 import {
   type ChatAttachment,
@@ -42,6 +43,7 @@ import {
   type TurnTokenUsage,
 } from "@t3tools/contracts";
 import { AgentScope, AgentScopeThreadId } from "@t3tools/shared/AgentScope";
+import { agentPathLeadsToForeignShareSync } from "@t3tools/shared/foreignShareLinks";
 import { quoteGitPatchPath } from "@t3tools/shared/gitPatchPath";
 import { parseGrepOutput } from "@t3tools/shared/grepOutput";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -2756,15 +2758,21 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
   const random = yield* SecureRandom.SecureRandom;
   const fileSystem = yield* FileSystem.FileSystem;
   // ripgrep leaves out the filename when it searches one file, so grep output needs to know.
-  const isSearchedFile = (toolCall: AcpToolCallState, path: string | undefined, cwd?: string) => {
-    if (toolCall.kind !== "search" || path === undefined) return Effect.succeed(false);
+  const isSearchedFile = Effect.fn("AcpAdapterV2.isSearchedFile")(function* (
+    toolCall: AcpToolCallState,
+    path: string | undefined,
+    folders: ReadonlyArray<string>,
+    cwd?: string,
+  ) {
+    if (toolCall.kind !== "search" || path === undefined) return false;
     const absolute = /^(?:[/\\]|[A-Za-z]:[/\\])/.test(path);
-    if (!absolute && cwd === undefined) return Effect.succeed(false);
-    return fileSystem.stat(absolute ? path : `${cwd}/${path}`).pipe(
-      Effect.map((info) => info.type === "File"),
-      Effect.orElseSucceed(() => false),
-    );
-  };
+    if (!absolute && cwd === undefined) return false;
+    const target = absolute ? path : `${cwd}/${path}`;
+    const host = { path: NodePath, platform: hostPlatform };
+    if (agentPathLeadsToForeignShareSync({ ...host, target, folders })) return false;
+    const info = yield* fileSystem.stat(target).pipe(Effect.option);
+    return Option.isSome(info) && info.value.type === "File";
+  });
   const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const agentScope = yield* AgentScope;
   const idAllocator = yield* IdAllocator.IdAllocatorV2;
@@ -3083,11 +3091,12 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         recordObservedThreadRuntimeMode(input.threadId, input.runtimePolicy.runtimeMode);
         let latestRuntimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy =
           input.runtimePolicy;
+        const grantedFolders = () => [
+          latestRuntimePolicy.cwd ?? process.cwd(),
+          ...(latestRuntimePolicy.workspace?.extraRoots ?? []),
+        ];
         const normalizeToolCall = (toolCall: AcpToolCallState) =>
-          flavor.normalizeToolCall?.(toolCall, [
-            latestRuntimePolicy.cwd ?? process.cwd(),
-            ...(latestRuntimePolicy.workspace?.extraRoots ?? []),
-          ]) ?? toolCall;
+          flavor.normalizeToolCall?.(toolCall, grantedFolders()) ?? toolCall;
         const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
         const activeTurn = yield* Ref.make<ActiveAcpTurn | null>(null);
         const lastPromptedTurn = yield* Ref.make<ActiveAcpTurn | null>(null);
@@ -5136,7 +5145,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                       rawOutput,
                       changes,
                       path,
-                      searchedFile: yield* isSearchedFile(toolCall, path),
+                      searchedFile: yield* isSearchedFile(toolCall, path, grantedFolders()),
                       diffText,
                       monitorCommand,
                       projectAsCommandExecution,
@@ -6902,6 +6911,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               searchedFile: yield* isSearchedFile(
                 toolCall,
                 path,
+                grantedFolders(),
                 context.input.runtimePolicy.cwd ?? process.cwd(),
               ),
               diffText,

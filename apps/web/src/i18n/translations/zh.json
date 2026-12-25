@@ -14174,5 +14174,12 @@
   "1e29e5c97d73c8eb": "代理用量刷新间隔",
   "bc3f191764da4bf1": "用量限制 配额 代理 重新读取 冷却 分钟",
   "169640874766a9b7": "用量限制 配额 自动 后台 轮询 定时",
-  "095cc989ec10d2aa": "Tailscale 正在运行，但未启用 MagicDNS，因此主机没有可提供的 tailnet 名称。请在 Tailscale 管理控制台中启用 MagicDNS。"
+  "095cc989ec10d2aa": "Tailscale 正在运行，但未启用 MagicDNS，因此主机没有可提供的 tailnet 名称。请在 Tailscale 管理控制台中启用 MagicDNS。",
+  "57d56412c193b916": "版本 {version} 无法在此计算机上启动，因此服务器已恢复到先前版本。({reason})",
+  "486d9eb3533121f3": "版本 {version} 启动时间过长，因此服务器已恢复到先前版本。({reason})",
+  "9ec577fead7fbef6": "更新到 {version} 之前无法备份数据库，因此服务器仍为先前版本。({reason})",
+  "fab2404af61f8349": "版本 {version} 的文件缺失或不完整，因此服务器仍为先前版本。({reason})",
+  "f8f9aabc3bda2556": "更新到 {version} 未完成，因此服务器已恢复到先前版本。({reason})",
+  "b146bf4c43495e63": "另一个服务器正在使用同一数据文件夹，因此更新到 {version} 的操作已停止。({reason})",
+  "60721d7d37bab7b8": "磁盘空间不足，无法保存 {path}。请在该计算机上释放一些空间，然后重试。"
 }

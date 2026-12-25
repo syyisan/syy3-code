@@ -604,6 +604,43 @@ it.layer(NodeServices.layer)("WorkspaceFolders", (it) => {
   );
 
   it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+    "knows a submodule whose owner keeps its .git on another share",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const owner = yield* makeTempDir;
+        const outside = yield* makeTempDir;
+        const workspaceRoot = path.join(owner, "wrapper");
+        const gitDir = path.join(owner, "modules", "lib");
+        for (const folder of ["objects", "refs"]) {
+          yield* fs.makeDirectory(path.join(gitDir, folder), { recursive: true });
+        }
+        yield* fs.writeFileString(path.join(gitDir, "HEAD"), "ref: refs/heads/main\n");
+        yield* fs.writeFileString(path.join(gitDir, "config"), "[core]\n\tbare = false\n");
+        for (const name of ["lib", "separate"]) {
+          yield* fs.makeDirectory(path.join(workspaceRoot, name), { recursive: true });
+          yield* fs.writeFileString(path.join(workspaceRoot, name, ".git"), `gitdir: ${gitDir}\n`);
+        }
+        yield* fs.symlink(`/${outside}`, path.join(owner, ".git"));
+        yield* fs.writeFileString(
+          path.join(owner, ".gitmodules"),
+          '[submodule "lib"]\n\tpath = wrapper/lib\n',
+        );
+        const scanned = yield* Effect.gen(function* () {
+          return yield* (yield* WorkspaceFolders.WorkspaceFolders).scan({ workspaceRoot });
+        }).pipe(
+          Effect.provide(layerFor({ workspaceRoot, trackedFolders: [] })),
+          Effect.provideService(HostProcess.Platform, "win32"),
+        );
+        assert.deepEqual(
+          scanned.folders.map(({ name }) => name),
+          ["separate"],
+        );
+      }),
+  );
+
+  it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
     "looks at nothing inside a listed folder that links onto another share",
     () =>
       Effect.gen(function* () {

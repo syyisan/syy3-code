@@ -1167,7 +1167,11 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
           workspaceFileSystem.writeFile({ cwd, relativePath: "notes.md", contents: "two\n" }),
         );
 
-        expect(error).toMatchObject({ operation: "write-file" });
+        expect(error).toMatchObject({
+          operation: "write-file",
+          noSpace: true,
+          message: "Not enough disk space to save 'notes.md'.",
+        });
         expect(
           yield* Effect.promise(() => native.readFile(path.join(cwd, "notes.md"), "utf8")),
         ).toBe("one\n");
@@ -1342,6 +1346,7 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
         const error = yield* Effect.flip(save("two\n"));
 
         expect(error).toMatchObject({ operation: "write-file", cause: { code: "ENOSPC" } });
+        expect(error).toMatchObject({ noSpace: true });
         expect(yield* read(file)).toBe(original);
         expect(yield* read(path.join(cwd, "linked.md"))).toBe(original);
         expect(yield* identity).toEqual(before);

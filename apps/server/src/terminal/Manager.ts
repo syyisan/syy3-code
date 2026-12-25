@@ -93,6 +93,7 @@ import type { deriveProviderInstanceConfigMap } from "../provider/ProviderInstan
 import * as ServerSettings from "../serverSettings.ts";
 import { expandHomeVariable } from "@t3tools/provider-core/server/pathExpansion";
 import * as ProcessRunner from "../processRunner.ts";
+import { isImportedCurrentDirectoryLookup } from "../process/currentDirectoryLookup.ts";
 import * as WindowsProcessTable from "../process/windowsProcessTable.ts";
 import * as PortScanner from "../preview/PortScanner.ts";
 import * as NativeMonitorClient from "../resourceMonitor/NativeMonitorClient.ts";
@@ -1920,7 +1921,7 @@ export function shouldExcludeTerminalEnvKey(key: string): boolean {
   if (normalizedKey.startsWith("VITE_")) {
     return true;
   }
-  return TERMINAL_ENV_BLOCKLIST.has(normalizedKey);
+  return TERMINAL_ENV_BLOCKLIST.has(normalizedKey) || isImportedCurrentDirectoryLookup(key);
 }
 
 // Unset names are applied as a set (case-insensitively on Windows), so order and duplicates

@@ -1,6 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off globalDate:off - Update leases coordinate Node server processes.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
+import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -23,6 +24,8 @@ export interface ProviderMaintenanceCommandCoordinatorShape<E> {
   readonly withCommandLock: <A, R>(input: {
     readonly targetKey: string;
     readonly lockKey: string;
+    /** Locked as well, so an update by another OS user of the same folder waits. */
+    readonly sharedFolder?: string | undefined;
     readonly onQueued?: Effect.Effect<void, E, R>;
     readonly run: Effect.Effect<A, E, R>;
   }) => Effect.Effect<A, E, R>;
@@ -36,7 +39,35 @@ class MachineLockError extends Schema.TaggedError<MachineLockError>()("MachineLo
 const platform = HostProcess.Platform.defaultValue();
 const execFile = NodeUtil.promisify(NodeChildProcess.execFile);
 
-const lockDirectory = () => NodePath.join(NodeOS.tmpdir(), "t3code-provider-updates");
+const LOCK_DIRECTORY_NAME = "t3code-provider-updates";
+const temporaryLockDirectory = () => NodePath.join(NodeOS.tmpdir(), LOCK_DIRECTORY_NAME);
+
+/**
+ * Where this OS user's servers keep their locks. Linux users share one temporary folder, and only
+ * the user who made the directory there can lock in it, or could plant links for others to write
+ * through. T3 Code locks in it too, so it stays the first choice; another user's is left alone.
+ *
+ * @internal
+ */
+export const lockDirectory = (
+  temporary = temporaryLockDirectory(),
+  own = () => NodePath.join(NodeOS.userInfo().homedir, ".cache", LOCK_DIRECTORY_NAME),
+  uid = process.getuid?.() ?? null,
+) => {
+  // Windows keeps a temporary folder per user.
+  if (uid === null) return temporary;
+  try {
+    NodeFS.mkdirSync(temporary, { recursive: true });
+    const stat = NodeFS.lstatSync(temporary);
+    if (stat.isDirectory() && stat.uid === uid) {
+      if ((stat.mode & 0o022) !== 0) NodeFS.chmodSync(temporary, 0o755);
+      return temporary;
+    }
+  } catch {
+    // Another user's link or file, or a temporary folder that cannot be used.
+  }
+  return own();
+};
 
 const hash = (value: string) =>
   NodeCrypto.createHash("sha256").update(value).digest("hex").slice(0, 32);
@@ -44,6 +75,11 @@ const hash = (value: string) =>
 /** @internal */
 export const machineLockFile = (lockKey: string, directory = lockDirectory()) =>
   NodePath.join(directory, hash(lockKey));
+
+// npm skips names in `node_modules` that start with a dot.
+/** @internal */
+export const sharedLockFile = (lockKey: string, folder: string) =>
+  NodePath.join(folder, `.t3code-update-${hash(lockKey)}`);
 
 // Windows has no cheap start time, so there a record stops counting before its PID is likely reused.
 const UNIDENTIFIED_INSTALLER_MAX_MS = 60 * 60_000;
@@ -101,12 +137,25 @@ export const withMachineLock = <A, E, R>(
   lockKey: string,
   run: Effect.Effect<A, E, R>,
   directory = lockDirectory(),
-): Effect.Effect<A, E, R> => {
-  const file = machineLockFile(lockKey, directory);
-  const acquire = Effect.acquireRelease(
+  sharedFolder?: string,
+): Effect.Effect<A, E, R> =>
+  Effect.scoped(
+    Effect.promise(() => NodeFSP.mkdir(directory, { recursive: true }).catch(() => undefined)).pipe(
+      Effect.andThen(holdLock(lockKey, machineLockFile(lockKey, directory))),
+      // Whoever cannot write here cannot replace the packages either, so only they go unlocked.
+      Effect.andThen(
+        sharedFolder === undefined
+          ? Effect.void
+          : holdLock(lockKey, sharedLockFile(lockKey, sharedFolder)),
+      ),
+      Effect.andThen(run),
+    ),
+  );
+
+const holdLock = (lockKey: string, file: string) =>
+  Effect.acquireRelease(
     Effect.tryPromise({
       try: async () => {
-        await NodeFSP.mkdir(directory, { recursive: true });
         const release = await lock(file, {
           realpath: false,
           stale: 60_000,
@@ -138,8 +187,6 @@ export const withMachineLock = <A, E, R>(
       }),
     ),
   );
-  return Effect.scoped(acquire.pipe(Effect.andThen(run)));
-};
 
 const WORK_LEASE_PREFIX = "work-";
 const WORK_LEASE_STALE_MS = 60_000;
@@ -177,10 +224,24 @@ export const workLease = Effect.fn("providerMaintenanceCommandCoordinator.workLe
  * Whether any T3 server on this machine, this one included, holds a live work lease. A missing
  * directory means none has published work; a lease or directory that cannot be read counts as work.
  */
-export const machineHasWork = (directory = lockDirectory()) =>
+export const machineHasWork = (directory?: string) =>
+  Effect.suspend(() => {
+    if (directory !== undefined) return directoryHasWork(directory);
+    const own = lockDirectory();
+    const temporary = temporaryLockDirectory();
+    if (own === temporary) return directoryHasWork(own);
+    // Another OS user's servers publish their work here; what they keep private cannot count.
+    return Effect.zipWith(
+      directoryHasWork(own),
+      directoryHasWork(temporary, false),
+      (mine, theirs) => mine || theirs,
+    );
+  });
+
+const directoryHasWork = (directory: string, unreadableCounts = true) =>
   Effect.promise(() =>
     NodeFSP.readdir(directory).catch((cause: { readonly code?: unknown } | null) =>
-      cause?.code === "ENOENT" ? [] : null,
+      cause?.code === "ENOENT" || !unreadableCounts ? [] : null,
     ),
   ).pipe(
     Effect.flatMap((names) =>
@@ -193,7 +254,7 @@ export const machineHasWork = (directory = lockDirectory()) =>
                 check(NodePath.join(directory, name.replace(/\.lock$/, "")), {
                   realpath: false,
                   stale: WORK_LEASE_STALE_MS,
-                }).catch(() => true),
+                }).catch(() => unreadableCounts),
               ),
             { concurrency: 8 },
           ),
@@ -229,6 +290,7 @@ export const makeProviderMaintenanceCommandCoordinator = Effect.fn(
     Effect.fn("providerMaintenanceCommandCoordinator.withCommandLock")(function* ({
       targetKey,
       lockKey,
+      sharedFolder,
       onQueued,
       run,
     }) {
@@ -237,7 +299,12 @@ export const makeProviderMaintenanceCommandCoordinator = Effect.fn(
         (acquired) =>
           acquired
             ? (onQueued ?? Effect.void).pipe(
-                Effect.andThen(locks.withLock(lockKey, withMachineLock(lockKey, run))),
+                Effect.andThen(
+                  locks.withLock(
+                    lockKey,
+                    withMachineLock(lockKey, run, lockDirectory(), sharedFolder),
+                  ),
+                ),
               )
             : Effect.fail(input.makeAlreadyRunningError(targetKey)),
         (acquired) => (acquired ? releaseTarget(targetKey) : Effect.void),
@@ -255,6 +322,21 @@ const installingPrefix = (installation: Installation) =>
   `installing-${hash(installation.provider)}-`;
 const installingFile = (directory: string, installation: LocatedInstallation) =>
   NodePath.join(directory, `${installingPrefix(installation)}${hash(installation.location)}`);
+const sharedInstallingFiles = (installation: LocatedInstallation) =>
+  installation.sharedFolder === undefined
+    ? []
+    : [
+        NodePath.join(
+          installation.sharedFolder,
+          `.t3code-${NodePath.basename(installingFile("", installation))}`,
+        ),
+      ];
+
+/** Replaces a record, which another OS user may have left, without writing through a link. */
+const writeRecord = async (file: string, contents: string) => {
+  await NodeFSP.rm(file, { force: true });
+  await NodeFSP.writeFile(file, contents, { flag: "wx", mode: 0o644 });
+};
 
 /**
  * Keeps an update's lock and its installing marker held for as long as the installer runs, even
@@ -265,6 +347,7 @@ export const recordInstaller = Effect.fn("providerMaintenanceCommandCoordinator.
     readonly pid: number;
     readonly lockKey: string;
     readonly installation: LocatedInstallation | null;
+    readonly sharedFolder?: string | undefined;
     readonly directory?: string;
   }) {
     if (input.pid < 2) return;
@@ -273,13 +356,22 @@ export const recordInstaller = Effect.fn("providerMaintenanceCommandCoordinator.
       machineLockFile(input.lockKey, directory),
       ...(input.installation === null ? [] : [installingFile(directory, input.installation)]),
     ].map(installerFile);
+    const sharedFiles = [
+      ...(input.sharedFolder === undefined
+        ? []
+        : [sharedLockFile(input.lockKey, input.sharedFolder)]),
+      ...(input.installation === null ? [] : sharedInstallingFiles(input.installation)),
+    ].map(installerFile);
     yield* Effect.acquireRelease(
       Effect.promise(async () => {
         const started = await processStart(input.pid);
         if (started === undefined) return;
         const contents = `${input.pid}\n${started ?? ""}`;
         await NodeFSP.mkdir(directory, { recursive: true });
-        await Promise.all(files.map((file) => NodeFSP.writeFile(file, contents)));
+        await Promise.all([
+          ...files.map((file) => writeRecord(file, contents)),
+          ...sharedFiles.map((file) => writeRecord(file, contents).catch(() => undefined)),
+        ]);
       }).pipe(
         Effect.catchCause((cause) =>
           Effect.logWarning("Could not record a running provider installer", { cause }),
@@ -287,15 +379,22 @@ export const recordInstaller = Effect.fn("providerMaintenanceCommandCoordinator.
       ),
       () =>
         Effect.promise(() =>
-          Promise.all(files.map((file) => NodeFSP.rm(file, { force: true }).catch(() => {}))),
+          Promise.all(
+            [...files, ...sharedFiles].map((file) =>
+              NodeFSP.rm(file, { force: true }).catch(() => {}),
+            ),
+          ),
         ),
     );
   },
 );
 
 /** Tells other T3 servers on this machine, through lock files, that an installation is replaced. */
-export const fileInstallingMarker = (directory = lockDirectory()): InstallingMarker => {
-  const file = (installation: LocatedInstallation) => installingFile(directory, installation);
+export const fileInstallingMarker = (ownDirectory?: string): InstallingMarker => {
+  const lockedFiles = (directory: string, installation: LocatedInstallation) => [
+    installingFile(directory, installation),
+    ...sharedInstallingFiles(installation),
+  ];
   // A marker that cannot be read is not waited for: an unusable directory must not stop sessions.
   const isHeld = (lockedFile: string) =>
     Effect.promise(
@@ -305,10 +404,17 @@ export const fileInstallingMarker = (directory = lockDirectory()): InstallingMar
         )) || (await installerRuns(lockedFile)),
     );
   return {
-    isInstalling: (installation) => {
+    isInstalling: Effect.fnUntraced(function* (installation) {
+      const directory = ownDirectory ?? lockDirectory();
       const { location } = installation;
-      if (location !== null) return isHeld(file({ ...installation, location }));
-      return Effect.promise(() => NodeFSP.readdir(directory).catch(() => [])).pipe(
+      if (location !== null) {
+        const held = yield* Effect.forEach(
+          lockedFiles(directory, { ...installation, location }),
+          isHeld,
+        );
+        return held.includes(true);
+      }
+      return yield* Effect.promise(() => NodeFSP.readdir(directory).catch(() => [])).pipe(
         Effect.flatMap((names) =>
           Effect.forEach(
             new Set(
@@ -322,24 +428,35 @@ export const fileInstallingMarker = (directory = lockDirectory()): InstallingMar
         ),
         Effect.map((held) => held.includes(true)),
       );
-    },
-    hold: (installation) =>
-      Effect.acquireRelease(
-        Effect.promise(async () => {
-          try {
-            await NodeFSP.mkdir(directory, { recursive: true });
-            return await lock(file(installation), {
-              realpath: false,
-              stale: INSTALLING_STALE_MS,
-              update: 5_000,
-              onCompromised: () => {},
-            });
-          } catch {
-            return null;
-          }
-        }),
-        (release) =>
-          release === null ? Effect.void : Effect.promise(() => release().catch(() => undefined)),
-      ).pipe(Effect.asVoid),
+    }),
+    hold: Effect.fnUntraced(function* (installation) {
+      const directory = ownDirectory ?? lockDirectory();
+      yield* Effect.forEach(
+        lockedFiles(directory, installation),
+        (file) =>
+          Effect.acquireRelease(
+            Effect.promise(async () => {
+              try {
+                if (NodePath.dirname(file) === directory) {
+                  await NodeFSP.mkdir(directory, { recursive: true });
+                }
+                return await lock(file, {
+                  realpath: false,
+                  stale: INSTALLING_STALE_MS,
+                  update: 5_000,
+                  onCompromised: () => {},
+                });
+              } catch {
+                return null;
+              }
+            }),
+            (release) =>
+              release === null
+                ? Effect.void
+                : Effect.promise(() => release().catch(() => undefined)),
+          ),
+        { discard: true },
+      );
+    }),
   };
 };

@@ -17,6 +17,7 @@ import type * as PlatformError from "effect/PlatformError";
 import * as Result from "effect/Result";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
+import type * as Scope from "effect/Scope";
 import { ChildProcessSpawner } from "effect/process";
 
 import {
@@ -63,6 +64,7 @@ import { isWithinRoot } from "../workspace/KnownWorkspaces.ts";
 import { releaseIndexLock } from "./gitIndexLock.ts";
 import * as VcsDriver from "./VcsDriver.ts";
 import * as VcsProcess from "./VcsProcess.ts";
+import type { PreparedCheckout } from "./worktreeCheckoutCache.ts";
 
 const INDEX_COPY_PREFIX = "t3code-rewind-index-";
 const STOPPED_INDEX_COPY = new RegExp(`^${INDEX_COPY_PREFIX}[A-Za-z0-9]{6}$`);
@@ -198,6 +200,8 @@ export interface CreateWorktreeOptions {
   readonly worktreesDirectory?: string;
   /** Clone the checkout from the macOS worktree checkout cache. */
   readonly fastCheckout?: boolean;
+  /** From `prepareWorktreeCheckout`; its scope must stay open until the worktree exists. */
+  readonly preparedCheckout?: PreparedCheckout | undefined;
 }
 
 export interface GitCommitProgress {
@@ -422,10 +426,30 @@ export interface PushHooks {
 
 export class BranchHeldByWorktreeError extends Schema.TaggedError<BranchHeldByWorktreeError>()(
   "BranchHeldByWorktreeError",
-  { branch: Schema.String, worktreePath: Schema.String },
+  {
+    branch: Schema.String,
+    worktreePath: Schema.String,
+    /** Set when that worktree can be reached: how to take the branch back from it. */
+    reachable: Schema.optional(
+      Schema.Struct({
+        repositoryPath: Schema.String,
+        /** Where the branch is wanted; null when something is there, as Git would move into it. */
+        moveTo: Schema.NullOr(Schema.String),
+      }),
+    ),
+  },
 ) {
   override get message(): string {
-    return `Branch '${this.branch}' is still checked out in the worktree at "${this.worktreePath}". If that folder is on a drive that is away, reconnect the drive. If the folder was deleted, run: git worktree remove "${this.worktreePath}"`;
+    if (this.reachable !== undefined) {
+      const { repositoryPath, moveTo } = this.reachable;
+      const free = `git -C "${this.worktreePath}" switch --detach`;
+      return `Branch '${this.branch}' is checked out in the worktree at "${this.worktreePath}", not in this thread's folder. ${
+        moveTo === null
+          ? `Commit the changes there, then free the branch and try again: ${free}`
+          : `If you moved the thread's worktree there, move it back and try again: git -C "${repositoryPath}" worktree move "${this.worktreePath}" "${moveTo}". If it cannot be moved, as between drives, commit the changes there, then free the branch and try again: ${free}`
+      }`;
+    }
+    return `Branch '${this.branch}' is still checked out in the worktree at "${this.worktreePath}". If that folder is on a drive that is away, reconnect the drive and try again. If the folder was deleted, run: git worktree remove "${this.worktreePath}"`;
   }
 }
 
@@ -577,6 +601,17 @@ export class GitVcsDriver extends Context.Service<
       input: VcsCreateWorktreeInput,
       options?: CreateWorktreeOptions,
     ) => Effect.Effect<VcsCreateWorktreeResult, GitCommandError>;
+    /**
+     * Starts cloning the cached checkout nearest `refName`, so a caller that must first fetch the
+     * worktree's commit has the files by then. Returns at once, and closing the scope deletes a
+     * clone no worktree took. Clones nothing when the worktrees folder is on another volume, where
+     * no worktree could take it. The commit itself is still only read by `createWorktree`.
+     */
+    readonly prepareWorktreeCheckout: (
+      cwd: string,
+      refName: string,
+      options?: Pick<CreateWorktreeOptions, "worktreesDirectory">,
+    ) => Effect.Effect<PreparedCheckout, never, Scope.Scope>;
     /**
      * Checks out a worktree's submodules as worktree creation does, honoring the same setting.
      * Best effort: a failure is logged and leaves them incomplete.

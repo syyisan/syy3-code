@@ -753,4 +753,105 @@ it.layer(NodeServices.layer)("discoverAntigravitySkills", (it) => {
       assert.deepEqual(yield* discoverAntigravitySkills({ ...input, expandsHome: false }), []);
     }),
   );
+
+  it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+    "follows the user's own links onto another share, but not the project's",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const input = yield* makeWorkspace();
+        const share = path.join(path.dirname(input.cwd), "share");
+        const skill = (name: string) =>
+          writeSkill(path.join(share, name, name), `---\nname: ${name}\n---\n`);
+        for (const name of ["user", "root", "child", "file", "listed", "named", "inherited"]) {
+          yield* skill(name);
+        }
+        const link = Effect.fnUntraced(function* (target: string, from: string) {
+          yield* fileSystem.makeDirectory(path.dirname(from), { recursive: true });
+          yield* fileSystem.symlink(`/${path.join(share, target)}`, from);
+        });
+        const inProject = (...segments: ReadonlyArray<string>) => path.join(input.cwd, ...segments);
+        yield* link("user", path.join(input.userHome, ".gemini", "config", "skills"));
+        yield* link("root", inProject(".gemini", "skills"));
+        yield* link("child/child", inProject(".agents", "skills", "child"));
+        yield* link("file/file/SKILL.md", inProject(".agents", "skills", "file", "SKILL.md"));
+        yield* writeSkill(inProject(".agents", "skills", "own"), "---\nname: own\n---\n");
+        yield* link("listed", inProject("listed"));
+        yield* fileSystem.writeFileString(
+          path.join(share, "skills.json"),
+          JSON.stringify({ entries: [{ path: path.join(share, "inherited") }] }),
+        );
+        yield* link("skills.json", inProject(".agent", "skills.json"));
+        yield* fileSystem.writeFileString(
+          inProject(".agents", "skills.json"),
+          JSON.stringify({ entries: [{ path: "listed" }, { path: `/${share}/named` }] }),
+        );
+
+        // Windows keeps the leading slashes that name a share; POSIX folds them into one.
+        const windowsPath = Path.Path.of({
+          ...path,
+          resolve: (...segments) => {
+            const last = segments.at(-1);
+            return last?.startsWith("//") ? last : path.resolve(...segments);
+          },
+        });
+        const names = (platform: NodeJS.Platform, userHome = input.userHome) =>
+          discoverAntigravitySkills({ ...input, userHome }).pipe(
+            Effect.provideService(Path.Path, windowsPath),
+            Effect.provideService(HostProcess.Platform, platform),
+            Effect.map((skills) => skills.map(({ name }) => name).toSorted()),
+          );
+        assert.deepEqual(yield* names("win32"), ["own", "user"]);
+        const all = ["child", "file", "inherited", "listed", "named", "own", "root", "user"];
+        assert.deepEqual(yield* names("linux"), all);
+        // The home folder opened as a project: every link in it is the user's own.
+        assert.deepEqual(
+          yield* names("win32", input.cwd),
+          all.filter((name) => name !== "user"),
+        );
+      }),
+  );
+
+  it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+    "reports a project path it cannot check instead of leaving its skills out",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const input = yield* makeWorkspace();
+        yield* writeSkill(
+          path.join(input.cwd, ".agents", "skills", "own"),
+          "---\nname: own\n---\n",
+        );
+        yield* fileSystem.writeFileString(
+          path.join(input.cwd, ".agents", "skills.json"),
+          JSON.stringify({ entries: [{ path: "x".repeat(400) }] }),
+        );
+        for (const platform of ["win32", "linux"] as const) {
+          const error = yield* discoverAntigravitySkills(input).pipe(
+            Effect.provideService(HostProcess.Platform, platform),
+            Effect.flip,
+          );
+          assert.equal(error.reason, "filesystem-error", platform);
+        }
+      }),
+  );
+
+  it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+    "reports a project folder it cannot resolve, but not one that is gone",
+    () =>
+      Effect.gen(function* () {
+        const path = yield* Path.Path;
+        const input = yield* makeWorkspace();
+        const unreadable = path.join(path.dirname(input.cwd), "x".repeat(400));
+        const discover = (cwd: string) =>
+          discoverAntigravitySkills({ ...input, cwd }).pipe(
+            Effect.provideService(HostProcess.Platform, "win32"),
+          );
+        const error = yield* discover(unreadable).pipe(Effect.flip);
+        assert.equal(error.reason, "filesystem-error");
+        assert.deepEqual(yield* discover(path.join(input.cwd, "gone")), []);
+      }),
+  );
 });

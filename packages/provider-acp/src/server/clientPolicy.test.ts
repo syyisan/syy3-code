@@ -1,12 +1,14 @@
 // @effect-diagnostics nodeBuiltinImport:off
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import type * as EffectAcpSchema from "effect-acp/compat";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
+import { vi } from "vite-plus/test";
 
 import {
   acpChangedPathsOfToolCall,
@@ -217,6 +219,66 @@ describe("acpPermissionDisposition", () => {
       assert.equal(edit("linked-directory/new-file.ts"), "ask");
       assert.equal(edit(path.join(outside, "new-file.ts")), "ask");
     }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect.skipIf(NodePath.sep !== "/")(
+    "asks before a change that links onto another share, without opening it",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-acp-share-" });
+        const at = (...segments: ReadonlyArray<string>) => path.join(root, ...segments);
+        for (const folder of ["share", "workspace/src", "extra", "home"]) {
+          yield* fileSystem.makeDirectory(at(folder), { recursive: true });
+        }
+        yield* fileSystem.symlink("src", at("workspace", "inside"));
+        yield* fileSystem.symlink(`/${at("share")}`, at("workspace", "linked"));
+        yield* fileSystem.symlink("linked", at("workspace", "nested"));
+        yield* fileSystem.symlink(`/${at("share")}`, at("home", "chosen"));
+        const platform = vi.spyOn(HostProcess.Platform, "defaultValue");
+        const realpath = vi.spyOn(NodeFS.realpathSync, "native");
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            platform.mockRestore();
+            realpath.mockRestore();
+          }),
+        );
+        const edit = (host: NodeJS.Platform, target: string, cwd = at("workspace")) => {
+          platform.mockReturnValue(host);
+          realpath.mockClear();
+          return acpPermissionDisposition(
+            { runtimeMode: "auto-accept-edits", cwd, workspace: { extraRoots: [at("extra")] } },
+            permissionRequest("edit", [{ path: target }]),
+          );
+        };
+        for (const target of ["linked/new.ts", at("workspace", "linked"), "nested/new.ts"]) {
+          assert.equal(edit("win32", target), "ask", target);
+          assert.deepEqual(
+            realpath.mock.calls
+              .map(([opened]) => path.basename(String(opened)))
+              .filter((name) => name !== "workspace" && name !== "extra"),
+            [],
+            target,
+          );
+        }
+        // Every other path is decided as before.
+        for (const host of ["win32", "linux"] as const) {
+          for (const [target, expected] of [
+            ["src/new.ts", "allow"],
+            ["not/there/yet.ts", "allow"],
+            ["inside/new.ts", "allow"],
+            [at("extra", "new.ts"), "allow"],
+            [at("home", "new.ts"), "ask"],
+            ["../home/new.ts", "ask"],
+          ] as const) {
+            assert.equal(edit(host, target), expected, `${host} ${target}`);
+          }
+          // The folders themselves may be on any share, or not made yet.
+          assert.equal(edit(host, "new.ts", at("home", "chosen")), "allow", host);
+          assert.equal(edit(host, "new.ts", at("missing")), "allow", host);
+        }
+      }).pipe(Effect.provide(NodeServices.layer)),
   );
 
   it.effect("checks a file change's path exactly as the agent sent it", () =>

@@ -3,11 +3,10 @@ import * as NodeFS from "node:fs";
 
 import { PositiveInt } from "@t3tools/contracts";
 import { FILE_HEADERS_ONLY, formatPatch, structuredPatch, type StructuredPatchHunk } from "diff";
+import { agentPathLeadsToForeignShareSync } from "@t3tools/shared/foreignShareLinks";
 import * as Option from "effect/Option";
 import type * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
-
-import { agentPathLeadsToForeignShareSync } from "../../workspace/foreignShareLinks.ts";
 
 const PRE_EDIT_FILE_LIMIT = 1024 * 1024;
 // The live preview runs synchronously. One budget covers every chunk in a call: the generic

@@ -855,6 +855,7 @@ function projectFileFailureContext(
   readonly resolvedWorkspaceRoot?: string;
   readonly operation?: ProjectFileOperation;
   readonly operationPath?: string;
+  readonly noSpace?: boolean;
   readonly message?: string;
 } {
   switch (error._tag) {
@@ -867,7 +868,9 @@ function projectFileFailureContext(
         resolvedPath: error.resolvedPath,
         operation: error.operation,
         operationPath: error.operationPath,
-        ...(error.keptPath === undefined ? {} : { message: error.message }),
+        ...(error.keptPath !== undefined || error.noSpace ? { message: error.message } : {}),
+        // A message that names where the text was kept matters more than why the save failed.
+        ...(error.keptPath === undefined && error.noSpace ? { noSpace: true } : {}),
       };
     case "WorkspaceFilePathEscapeError":
       return {

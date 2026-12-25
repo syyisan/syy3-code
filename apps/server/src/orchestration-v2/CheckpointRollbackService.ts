@@ -194,6 +194,7 @@ export const layer: Layer.Layer<
     const taskFolders = yield* TaskFolders.TaskFolders;
     const threadCommands = yield* ThreadCommandExecutor.ThreadCommandExecutor;
     const isManagedWorktreePath = yield* makeIsManagedWorktreePath;
+    const checkoutRefusal = yield* TaskFolders.makeCheckoutRefusal;
 
     // Removes a set-aside folder that holds nothing of the user's; false if it holds anything else.
     const removeEmptied = Effect.fnUntraced(function* (aside: string) {
@@ -601,6 +602,10 @@ export const layer: Layer.Layer<
               ),
         });
       } else if (worktreePath != null && branch != null) {
+        const project = yield* projects.get(context.thread.projectId);
+        const repository = Option.getOrUndefined(project)?.workspaceRoot;
+        const refusal = yield* checkoutRefusal(worktreePath, repository);
+        if (refusal !== undefined) return yield* refusal;
         if (restoreFiles) {
           for (const { aside, rerun } of yield* stoppedRewinds(worktreePath, request)) {
             setAside.add(aside);
@@ -617,7 +622,6 @@ export const layer: Layer.Layer<
           (leftover || !(yield* fileSystem.exists(worktreePath))) &&
           (yield* isManagedWorktreePath(worktreePath))
         ) {
-          const project = yield* projects.get(context.thread.projectId);
           if (Option.isSome(project)) {
             const recreate = gitWorkflow
               .pruneWorktrees({ cwd: project.value.workspaceRoot, path: worktreePath, branch })

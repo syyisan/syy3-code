@@ -207,6 +207,12 @@ function isChangedOnDisk(result: AtomCommandResult<unknown, unknown>): boolean {
   return isProjectWriteFileError(error) && error.failure === "changed_on_disk";
 }
 
+function isNoSpace(result: AtomCommandResult<unknown, unknown>): boolean {
+  if (result._tag === "Success") return false;
+  const error = squashAtomCommandFailure(result);
+  return isProjectWriteFileError(error) && error.noSpace === true;
+}
+
 function fileSaveKey({ environmentId, cwd, relativePath }: FileSaveTarget): string {
   return `${environmentId}\u0000${cwd}\u0000${relativePath}`;
 }
@@ -270,9 +276,18 @@ const fileSaveSessions = createFileSaveSessions({
             { path: relativePath },
           ),
         )
-      : result._tag === "Failure" && !isAtomCommandInterrupted(result)
-        ? thrownErrorMessage(squashAtomCommandFailure(result), m)
-        : null;
+      : isNoSpace(result)
+        ? m(
+            msg(
+              "Not enough disk space to save {path}. Free some space on that machine and try again.",
+              {
+                path: relativePath,
+              },
+            ),
+          )
+        : result._tag === "Failure" && !isAtomCommandInterrupted(result)
+          ? thrownErrorMessage(squashAtomCommandFailure(result), m)
+          : null;
     const toastId = toastManager.add({
       type: "error",
       title: m(msg("Could not save file")),

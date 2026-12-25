@@ -804,6 +804,27 @@ describe("readAntigravityUsage", () => {
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 
+  it.effect("keeps the cache when only its own read left an empty WAL behind", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const dir = yield* tempDir;
+      const file = path.join(dir, "session-1.db");
+      yield* seedDatabase(file, (db) =>
+        Effect.andThen(db.exec("PRAGMA journal_mode = WAL"), createTables(db)),
+      );
+      assert.isFalse(yield* fileSystem.exists(`${file}-wal`));
+      const cache = makeAntigravityUsageCache();
+      yield* readAntigravityUsage(dir, 0, cache);
+      assert.strictEqual(Number((yield* fileSystem.stat(`${file}-wal`)).size), 0);
+      const [first] = cache.values();
+
+      yield* readAntigravityUsage(dir, 0, cache);
+
+      assert.strictEqual([...cache.values()][0], first);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
   it.effect(
     "reads Antigravity step-only stores, skips index files and reports malformed databases",
     () =>
