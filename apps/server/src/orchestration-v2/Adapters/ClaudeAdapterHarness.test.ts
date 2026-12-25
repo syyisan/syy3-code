@@ -25,6 +25,7 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
+import * as TestClock from "effect/testing/TestClock";
 import * as Schema from "effect/Schema";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 
@@ -412,6 +413,44 @@ describe("ClaudeAdapterV2 with a scripted Claude", () => {
           WAKE_ASSISTANT_TEXT,
         );
       }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect.each([
+    { sent: "nothing more", opened: [F.init()] },
+    {
+      sent: "only a rate limit",
+      opened: [F.init(), F.rateLimit({ status: "allowed", rateLimitType: "five_hour" })],
+    },
+  ])("ends a continuation whose process started no turn after its init ($sent)", ({ opened }) =>
+    Effect.gen(function* () {
+      const h = yield* makeClaudeHarness({
+        query: { onOpen: (_input, claude) => claude.emitAll(opened) },
+      });
+      yield* h.startWakeTurn();
+      yield* TestClock.adjust("119 seconds");
+      yield* yieldTicks(50);
+      assert.lengthOf(h.harness.terminals(), 0);
+      yield* TestClock.adjust("1 second");
+      yield* yieldTicks(50);
+      assert.deepEqual(
+        h.harness.terminals().map((terminal) => terminal.status),
+        ["completed"],
+      );
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("keeps a continuation open once its process shows a turn after its init", () =>
+    Effect.gen(function* () {
+      const h = yield* makeClaudeHarness({
+        query: { onOpen: (_input, claude) => claude.emitAll([F.init()]) },
+      });
+      yield* h.startWakeTurn();
+      yield* h.claude.emitAndWait(F.assistantText("Still working."));
+      yield* TestClock.adjust("10 minutes");
+      yield* yieldTicks(50);
+      assert.lengthOf(h.harness.terminals(), 0);
+      assert.equal((yield* h.finishTurn("Still working.")).status, "completed");
+    }).pipe(Effect.provide(layerAdapterTest)),
   );
 
   it.effect("opens no run for what a stopped agent still sent", () =>

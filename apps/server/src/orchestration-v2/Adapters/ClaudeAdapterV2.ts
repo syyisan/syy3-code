@@ -17000,6 +17000,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             ) {
               yield* Deferred.succeed(context.canPrepareCompaction, false);
             }
+            let mayHaveStarted = false;
             const attachTurn = Effect.gen(function* () {
               // Set before claiming: a query that exits after the claim finalizes this turn; one that exits before it fails the start.
               yield* Ref.set(activeTurn, context);
@@ -17022,10 +17023,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                   };
                 }
                 querySession.lastTurn = context;
-                // A continuation takes over the turn its process may have started.
-                if (promptUuid === null && querySession.unprovenInit !== undefined) {
-                  context.nativeWakeStarted = true;
-                }
+                // A continuation takes over the turn its process may have started, and ends if none shows.
+                mayHaveStarted = promptUuid === null && querySession.unprovenInit !== undefined;
                 querySession.unprovenInit = undefined;
                 return [true, current];
               });
@@ -17163,8 +17162,39 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                   ? latch?.end?.type !== "result"
                   : (yield* Ref.get(absorbedWakes)).has(nativeThreadId);
                 if (!leavesLaterWake) yield* forgetAbsorbedWake(nativeThreadId);
+                const endUnlessWakeStarts = (deadline: Duration.Input) =>
+                  Effect.sleep(deadline).pipe(
+                    Effect.andThen(
+                      sdkMessageLock.withPermits(1)(
+                        Effect.gen(function* () {
+                          if (
+                            (yield* Ref.get(activeTurn)) !== context ||
+                            (yield* Ref.get(queryContext)) !== querySession ||
+                            querySession.stopping ||
+                            context.nativeWakeStarted ||
+                            (yield* Ref.get(interruptedTurns)).has(context.providerTurnId)
+                          )
+                            return;
+                          yield* Effect.logWarning(
+                            "orchestration-v2.claude-wake-turn-never-opened",
+                            {
+                              providerTurnId: context.providerTurnId,
+                              nativeThreadId: context.nativeThreadId,
+                            },
+                          );
+                          const completedAt = yield* DateTime.now;
+                          yield* finalizeActiveTurn({ context, status: "completed", completedAt });
+                        }),
+                      ),
+                    ),
+                    Effect.forkIn(sessionScope),
+                  );
                 if (drained.length === 0) {
-                  if (turnInput.resume || context.nativeWakeStarted) return;
+                  if (turnInput.resume) return;
+                  if (mayHaveStarted && !querySession.streamEnded) {
+                    yield* endUnlessWakeStarts(CLAUDE_WAKE_TURN_START_DEADLINE);
+                    return;
+                  }
                   const completedAt = yield* DateTime.now;
                   yield* finalizeActiveTurn({ context, status: "completed", completedAt });
                   return;
@@ -17242,7 +17272,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 if (
                   wakeAbsorbed ||
                   (!context.nativeWakeStarted &&
-                    (hasOpaqueTaskNotification || (querySession.streamEnded && !turnInput.resume)))
+                    ((hasOpaqueTaskNotification && !mayHaveStarted) ||
+                      (querySession.streamEnded && !turnInput.resume)))
                 ) {
                   const completedAt = yield* DateTime.now;
                   yield* finalizeActiveTurn({ context, status: "completed", completedAt });
@@ -17280,33 +17311,10 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                     const source = bufferedWakeSources.get(entry);
                     return source !== undefined && source !== querySession.query;
                   });
-                  yield* Effect.sleep(
-                    reporterIsGone ? "10 seconds" : CLAUDE_WAKE_TURN_START_DEADLINE,
-                  ).pipe(
-                    Effect.andThen(
-                      sdkMessageLock.withPermits(1)(
-                        Effect.gen(function* () {
-                          if (
-                            (yield* Ref.get(activeTurn)) !== context ||
-                            (yield* Ref.get(queryContext)) !== querySession ||
-                            querySession.stopping ||
-                            context.nativeWakeStarted ||
-                            (yield* Ref.get(interruptedTurns)).has(context.providerTurnId)
-                          )
-                            return;
-                          yield* Effect.logWarning(
-                            "orchestration-v2.claude-wake-turn-never-opened",
-                            {
-                              providerTurnId: context.providerTurnId,
-                              nativeThreadId: context.nativeThreadId,
-                            },
-                          );
-                          const completedAt = yield* DateTime.now;
-                          yield* finalizeActiveTurn({ context, status: "completed", completedAt });
-                        }),
-                      ),
-                    ),
-                    Effect.forkIn(sessionScope),
+                  yield* endUnlessWakeStarts(
+                    reporterIsGone && !mayHaveStarted
+                      ? "10 seconds"
+                      : CLAUDE_WAKE_TURN_START_DEADLINE,
                   );
                 }
               }),
