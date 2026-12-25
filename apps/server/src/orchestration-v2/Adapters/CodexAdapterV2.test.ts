@@ -4427,6 +4427,8 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       let loaded = false;
       let loadedConfig: Record<string, unknown> = {};
       let turnSeq = 0;
+      let leaveCommandRunning = false;
+      let commandTurnId: string | null = null;
       const preamble = codexReplayPreamble({
         nativeThreadId,
         nativeTurnId: "unused",
@@ -4438,6 +4440,17 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         Predicate.isObject(preamble[4].frame["result"])
           ? preamble[4].frame["result"]
           : {};
+      const commandFrame = (method: "item/started" | "item/completed") => ({
+        method,
+        params: {
+          item: backgroundCommandItem(method === "item/started" ? "inProgress" : "completed"),
+          threadId: nativeThreadId,
+          turnId: commandTurnId,
+          ...(method === "item/started"
+            ? { startedAtMs: 1782622441500 }
+            : { completedAtMs: 1782622465500 }),
+        },
+      });
       const loadConfig = (params: Record<string, unknown>) => {
         loaded = true;
         loadedConfig = Predicate.isObject(params["config"]) ? { ...params["config"] } : {};
@@ -4513,6 +4526,11 @@ describe("CodexAdapterV2 post-settle continuation", () => {
                       id: frame.id,
                       result: { turn: makeCodexReplayTurn({ id: turnId, status: "inProgress" }) },
                     });
+                    if (leaveCommandRunning) {
+                      leaveCommandRunning = false;
+                      commandTurnId = turnId;
+                      yield* emit(commandFrame("item/started"));
+                    }
                     return yield* emit({
                       method: "turn/completed",
                       params: {
@@ -4521,6 +4539,14 @@ describe("CodexAdapterV2 post-settle continuation", () => {
                       },
                     });
                   }
+                  case "thread/backgroundTerminals/list":
+                    return yield* emit({
+                      id: frame.id,
+                      result: {
+                        data: commandTurnId === null ? [] : [{ processId: "4242" }],
+                        nextCursor: null,
+                      },
+                    });
                   default:
                     return yield* emit({ id: frame.id, result: {} });
                 }
@@ -4574,8 +4600,31 @@ describe("CodexAdapterV2 post-settle continuation", () => {
             },
           });
         });
+      const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
+      yield* runtime.events.pipe(
+        Stream.runForEach((event) => Queue.offer(events, event)),
+        Effect.forkScoped,
+      );
+      const awaitEvent = (matches: (event: ProviderAdapter.ProviderAdapterV2Event) => boolean) =>
+        Queue.take(events).pipe(Effect.repeat({ until: matches }), Effect.asVoid);
       return {
         turn,
+        turnLeavingCommand: Effect.fnUntraced(function* (attempt: string) {
+          leaveCommandRunning = true;
+          yield* turn(attempt);
+          yield* awaitEvent((event) => event.type === "turn.terminal");
+        }),
+        finishCommand: Effect.gen(function* () {
+          const frame = commandFrame("item/completed");
+          commandTurnId = null;
+          yield* emit(frame);
+          yield* awaitEvent(
+            (event) =>
+              event.type === "turn_item.updated" &&
+              event.turnItem.type === "command_execution" &&
+              event.turnItem.status === "completed",
+          );
+        }),
         threadId,
         turnCount: () => turnSeq,
         loadedConfig: () => loadedConfig,
@@ -4653,6 +4702,28 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       assert.notProperty(codex.loadedConfig(), "features.async_compaction");
       assert.equal(codex.turnCount(), 3);
     }).pipe(Effect.scoped, Effect.provide(layerLoadedConfig)),
+  );
+
+  it.effect(
+    "keeps a background command running when the background compaction switch changes",
+    () =>
+      Effect.gen(function* () {
+        const enabled = yield* Ref.make(false);
+        const codex = yield* openCodexWithLoadedConfig({
+          scenario: "background-compaction-switch-with-command",
+          config: {},
+          backgroundCompaction: Ref.get(enabled),
+        });
+        yield* codex.turnLeavingCommand("attempt-1");
+        yield* Ref.set(enabled, true);
+        // A reload would unload the thread, and Codex ends its commands with it.
+        yield* codex.turn("attempt-2");
+        assert.notProperty(codex.loadedConfig(), "features.async_compaction");
+
+        yield* codex.finishCommand;
+        yield* codex.turn("attempt-3");
+        assert.property(codex.loadedConfig(), "features.async_compaction");
+      }).pipe(Effect.scoped, Effect.provide(layerLoadedConfig)),
   );
 
   it.effect.each([

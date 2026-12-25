@@ -4026,6 +4026,29 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             return false;
           });
 
+        // Untraced: the run's event stream calls this once per provider event.
+        const threadHasBackgroundWork = Effect.fnUntraced(function* (providerThreadId: string) {
+          const contexts = [
+            ...(yield* Ref.get(activeTurns)).values(),
+            ...(yield* Ref.get(settledTurns)).values(),
+          ];
+          for (const context of contexts) {
+            // A parent turn that ended is in neither list while its subagent still runs.
+            if (
+              context.providerThread.id !== providerThreadId &&
+              !isSubagentOfProviderThread(context, providerThreadId)
+            )
+              continue;
+            if (yield* turnHasRetainedBackgroundWork(context.nativeTurnId)) return true;
+            if (
+              context.subagent !== null &&
+              (yield* Ref.get(activeTurns)).has(context.nativeTurnId)
+            )
+              return true;
+          }
+          return false;
+        });
+
         // Threads whose failed Stop left work running after its turn ended. That turn's items already
         // read as interrupted, so the thread lists the work itself for the next Stop to reach.
         const stopLeftovers = new Map<string, OrchestrationV2ProviderThread>();
@@ -9824,8 +9847,10 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             if (
               pinned !== undefined &&
               stdioMcpServers !== undefined &&
-              (pinned.backgroundCompaction !== asyncCompaction ||
-                [...pinned.stdioServers].some((name) => !stdioMcpServers.byName.has(name)))
+              ([...pinned.stdioServers].some((name) => !stdioMcpServers.byName.has(name)) ||
+                // Unloading ends the thread's background work, so the switch waits for a later turn.
+                (pinned.backgroundCompaction !== asyncCompaction &&
+                  !(yield* threadHasBackgroundWork(turnInput.providerThread.id))))
             ) {
               // Only a fresh load drops the removed server's override or changes async compaction.
               // Like withLoadedThread, resume with the thread's saved model and cwd.
@@ -10437,28 +10462,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             }
             return false;
           }),
-          // Untraced: the run's event stream calls this once per provider event.
-          hasPendingBackgroundWorkForThread: Effect.fnUntraced(function* (providerThread) {
-            const contexts = [
-              ...(yield* Ref.get(activeTurns)).values(),
-              ...(yield* Ref.get(settledTurns)).values(),
-            ];
-            for (const context of contexts) {
-              // A parent turn that ended is in neither list while its subagent still runs.
-              if (
-                context.providerThread.id !== providerThread.id &&
-                !isSubagentOfProviderThread(context, providerThread.id)
-              )
-                continue;
-              if (yield* turnHasRetainedBackgroundWork(context.nativeTurnId)) return true;
-              if (
-                context.subagent !== null &&
-                (yield* Ref.get(activeTurns)).has(context.nativeTurnId)
-              )
-                return true;
-            }
-            return false;
-          }),
+          hasPendingBackgroundWorkForThread: (providerThread) =>
+            threadHasBackgroundWork(providerThread.id),
           ensureThread: (threadInput) =>
             rejectIfRetired.pipe(
               Effect.andThen(ensureInitialized),
