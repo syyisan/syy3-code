@@ -1,3 +1,4 @@
+import type { MessageResolver } from "./i18n/messages";
 import { hydratePartialDiff } from "@pierre/diffs";
 import { parsePatchFiles } from "@pierre/diffs/utils/parsePatchFiles";
 import { COMPOSER_CONTEXT_REVIEW_DIFF_MAX_CHARS } from "@t3tools/contracts";
@@ -866,8 +867,10 @@ describe("review comment context parsing", () => {
     expect(isFileQuoteReviewComment(quote)).toBe(true);
     expect(resolveReviewCommentSectionTitle(quote)).toBe("File excerpt");
     expect(reviewCommentContextLabel(quote)).toBe("config.ts L2 to L4");
-    const translate = (message: string, values?: Record<string, unknown>) =>
-      message === "L{start} to L{end}" ? `L${values?.start}〜L${values?.end}` : message;
+    const translate = ((message: string, values?: Record<string, unknown>) =>
+      message === "L{start} to L{end}"
+        ? `L${values?.start}〜L${values?.end}`
+        : message) as MessageResolver;
     expect(reviewCommentContextLabel(quote, translate)).toBe("config.ts L2〜L4");
     const record = reviewCommentContextRecord(quote);
     const payload = projectComposerContextForProvider({
