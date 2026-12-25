@@ -19,12 +19,14 @@ import {
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Statement from "effect/sql/Statement";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { limitCommandOutput } from "@t3tools/provider-core/server/handoffBudget";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as ServerConfig from "../config.ts";
 import * as ContextHandoffService from "./ContextHandoffService.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 
@@ -210,7 +212,7 @@ it.effect.each(["sqlite"] as const)(
           (turn_item_id, thread_id, run_id, node_id, provider_thread_id, provider_turn_id,
             type, status, ordinal, updated_at, payload_json)
           VALUES ('obsolete-tool', ${threadId}, ${oldRunId}, NULL, NULL, NULL,
-            'dynamic_tool', 'completed', 2, ${DateTime.formatIso(now)}, '{"obsolete":true}')`;
+            'subagent', 'completed', 2, ${DateTime.formatIso(now)}, '{"obsolete":true}')`;
         assert.equal((yield* Effect.exit(store.getThreadProjection(threadId)))._tag, "Failure");
       }
       const selected = yield* store.getThreadRecords(threadId, ["runs", "messages"], {
@@ -511,6 +513,27 @@ it.effect.each(["sqlite"] as const)(
           ],
         },
       });
+      yield* store.apply({
+        id: EventId.make("attachment:fetch-event"),
+        type: "turn-item.updated",
+        threadId,
+        runId: oldRunId,
+        occurredAt: now,
+        payload: {
+          ...item,
+          id: TurnItemId.make("attachment:fetch"),
+          type: "web_search",
+          results: [{ url: "https://example.com/docs", snippet: "page body" }],
+        },
+      });
+      const switchItems = yield* store.getProviderSwitchHistory(threadId, [oldRunId]);
+      const tool = switchItems.find((entry) => entry.id === "attachment:recording");
+      assert.ok(tool && "type" in tool && tool.type === "dynamic_tool");
+      assert.equal(tool.toolName, "mcp__t3-code__preview_recording_stop");
+      assert.isUndefined(tool.output);
+      const fetch = switchItems.find((entry) => entry.id === "attachment:fetch");
+      assert.ok(fetch && "type" in fetch && fetch.type === "web_search");
+      assert.deepEqual(fetch.results, [{ url: "https://example.com/docs" }]);
       const largeInputId = TurnItemId.make("large-command-input");
       yield* store.apply({
         id: EventId.make("large-command-input-event"),
@@ -951,7 +974,11 @@ it.effect("reads only the switch history that a handoff can carry", () =>
     Effect.provide(
       Layer.merge(
         layerDatabase,
-        ContextHandoffService.layer.pipe(Layer.provide(IdAllocator.layer)),
+        ContextHandoffService.layer.pipe(
+          Layer.provide(IdAllocator.layer),
+          Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-handoff-" })),
+          Layer.provide(NodeServices.layer),
+        ),
       ),
     ),
   ),
