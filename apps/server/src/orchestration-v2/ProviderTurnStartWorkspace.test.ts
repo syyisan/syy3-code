@@ -589,15 +589,13 @@ it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
       const outside = path.join(baseDir, "outside");
       yield* fs.makeDirectory(share);
       yield* fs.makeDirectory(app, { recursive: true });
-      // A found repository may itself be a link: it says nothing about which share is allowed.
-      const found = path.join(workspaceRoot, "api");
-      for (const link of [api, sub, outside, found]) yield* fs.symlink(`/${share}`, link);
+      for (const link of [api, sub, outside]) yield* fs.symlink(`/${share}`, link);
       const store = yield* TaskFolderStore.TaskFolderStore;
-      const refusals = Effect.fnUntraced(function* (repositoryPath: string) {
+      const refusals = Effect.fnUntraced(function* (projectRoot: string, repositoryPath: string) {
         yield* store.put({
           root: worktreePath,
           projectId: thread.projectId,
-          projectRoot: workspaceRoot,
+          projectRoot,
           anchor: baseDir,
           projectPath: app,
           projectIsWorktree: true,
@@ -612,9 +610,11 @@ it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
         return refused;
       });
       yield* Effect.gen(function* () {
-        assert.deepEqual(yield* refusals(found), [api, sub]);
+        // A repository inside the project allows no share of its own.
+        const named = `/${workspaceRoot}`;
+        assert.deepEqual(yield* refusals(named, `${named}/api`), [api, sub]);
         // A repository added from a share keeps its worktree usable there.
-        assert.deepEqual(yield* refusals(`/${baseDir}/added`), [sub]);
+        assert.deepEqual(yield* refusals(workspaceRoot, `/${baseDir}/added`), [sub]);
       }).pipe(
         Effect.provide(
           Layer.fresh(WorktreeRestore.layerThreadWorktreeRestore).pipe(

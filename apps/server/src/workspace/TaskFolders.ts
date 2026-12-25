@@ -330,7 +330,7 @@ const isTaskFolderError = Schema.is(TaskFolderError);
 export const taskFolderRefusal = (error: unknown) =>
   isTaskFolderError(error) && error.cause === undefined ? error.detail : undefined;
 
-export const leadsToShareRefusal = (worktreePath: string) =>
+const leadsToShareRefusal = (worktreePath: string) =>
   new TaskFolderError({
     operation: "create",
     detail: `${worktreePath} may lead onto another network share. Remove the link to restore the thread's worktree.`,
