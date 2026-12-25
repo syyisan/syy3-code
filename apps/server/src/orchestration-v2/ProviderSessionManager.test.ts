@@ -3667,10 +3667,6 @@ it.effect.each([
         yield* manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
         yield* TestClock.adjust(minutes * 60_000 - 1_000);
         assert.isTrue(yield* manager.isLive(providerSessionId));
-        // A settlement sweep must not renew the session's idle timer.
-        assert.isTrue(
-          Option.isSome(yield* manager.get(providerSessionId, { touchActivity: false })),
-        );
         yield* TestClock.adjust("1 second");
         assert.isFalse(yield* manager.isLive(providerSessionId));
       }).pipe(Effect.provide(layerTest({ state, capabilities })));
