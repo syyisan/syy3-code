@@ -2297,6 +2297,7 @@ export function PullRequestDetailPanel({
                       environmentId={environmentId}
                       reference={reference}
                       detail={detail}
+                      shownHeadSha={shownHeadSha}
                       selectedCommitOid={selectedCodeCommitOid}
                       onSelectedCommitChange={selectCodeCommit}
                       pendingFinding={handoff}

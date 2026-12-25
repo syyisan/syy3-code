@@ -76,3 +76,56 @@ it("does not post on Cmd/Ctrl+Alt+Enter", async () => {
   await userEvent.keyboard("{Control>}{Enter}{/Control}");
   await vi.waitFor(() => expect(post).toHaveBeenCalledOnce());
 });
+
+it("keeps a draft per issue when the composer closes, and clears it when its post lands", async () => {
+  const { promise, resolve } = Promise.withResolvers<AsyncResult.AsyncResult<void>>();
+  post.mockReset().mockReturnValue(promise);
+  const composer = (key: string) => (
+    <IssueCommentComposer
+      environmentId={EnvironmentId.make("test")}
+      reference={{
+        projectId: ProjectId.make("project"),
+        tracker: IssueTrackerKind.make("github"),
+        scope: "a/b",
+        key,
+      }}
+      blocked={null}
+    />
+  );
+  await using screen = await render(composer("kept"));
+  const field = screen.getByRole("textbox", { name: "Add a comment" });
+  await field.fill("Half a thought");
+  await screen.rerender(<></>);
+  await screen.rerender(composer("other"));
+  await expect.element(field).toHaveValue("");
+  await screen.rerender(composer("kept"));
+  await expect.element(field).toHaveValue("Half a thought");
+
+  await screen.getByRole("button", { name: "Comment", exact: true }).click();
+  await screen.rerender(<></>);
+  await screen.rerender(composer("kept"));
+  await expect.element(field).toBeDisabled();
+  resolve(AsyncResult.success(undefined));
+  await expect.element(field).toHaveValue("");
+  await expect.element(field).toBeEnabled();
+  expect(post).toHaveBeenCalledOnce();
+});
+
+it("posts once on a real double click", async () => {
+  post.mockReset().mockReturnValue(new Promise(() => {}));
+  await using screen = await render(
+    <IssueCommentComposer
+      environmentId={EnvironmentId.make("test")}
+      reference={{
+        projectId: ProjectId.make("project"),
+        tracker: IssueTrackerKind.make("github"),
+        scope: "a/b",
+        key: "double",
+      }}
+      blocked={null}
+    />,
+  );
+  await screen.getByRole("textbox", { name: "Add a comment" }).fill("Once");
+  await screen.getByRole("button", { name: "Comment", exact: true }).dblClick({ force: true });
+  expect(post).toHaveBeenCalledOnce();
+});
