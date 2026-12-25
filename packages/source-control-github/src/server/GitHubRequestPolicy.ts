@@ -72,6 +72,8 @@ export class GitHubApiNotFoundError extends Schema.TaggedError<GitHubApiNotFound
     githubErrors: Schema.optionalKey(Schema.Array(Schema.String)),
     /** The source of the credential the refused request carried, when known. */
     credential: Schema.optionalKey(GitHubCredentials.GitHubCredentialSource),
+    /** A REST 404's own words, for telling what was missing; not part of `message`. */
+    restMessages: Schema.optionalKey(Schema.Array(Schema.String)),
   },
 ) {
   override get message(): string {
@@ -195,8 +197,8 @@ export type GitHubAnswer<A> = {
       /** GitHub left part of the answer out as not found or forbidden for this credential. */
       readonly withheld?: boolean;
     }
-  | { readonly _tag: "RateLimited" | "Unauthorized" | "NotFound" }
-  | { readonly _tag: "Failed"; readonly messages?: ReadonlyArray<string> | undefined }
+  | { readonly _tag: "RateLimited" | "Unauthorized" }
+  | { readonly _tag: "NotFound" | "Failed"; readonly messages?: ReadonlyArray<string> | undefined }
 );
 
 export interface GitHubRequest {
@@ -415,6 +417,7 @@ export const make = Effect.gen(function* () {
           return yield* new GitHubApiNotFoundError({
             ...context,
             ...(held.source === undefined ? {} : { credential: held.source }),
+            ...(answer.messages === undefined ? {} : { restMessages: answer.messages }),
           });
         case "Failed":
           return yield* new GitHubApiResponseError({

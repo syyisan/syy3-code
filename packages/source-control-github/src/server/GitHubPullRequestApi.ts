@@ -1153,6 +1153,9 @@ interface RestReadInput<A> {
   readonly decode: (raw: string) => Result.Result<A, unknown>;
 }
 
+const isLabelMissing = (error: GitHubRequestPolicy.GitHubApiNotFoundError): boolean =>
+  error.restMessages?.some((message) => /^label does not exist\.?$/i.test(message.trim())) === true;
+
 /** @public */
 export const make = Effect.gen(function* () {
   const api = yield* GitHubRest.GitHubRest;
@@ -2958,12 +2961,20 @@ export const make = Effect.gen(function* () {
       return Effect.forEach(
         input.labels,
         (label) =>
-          api.rest({
-            host: input.host,
-            operation: "setLabels",
-            method: "DELETE",
-            path: `${issue}/${encodeURIComponent(label)}`,
-          }),
+          api
+            .rest({
+              host: input.host,
+              operation: "setLabels",
+              method: "DELETE",
+              path: `${issue}/${encodeURIComponent(label)}`,
+            })
+            .pipe(
+              // Already off, as asked. Any other 404 is a pull request that cannot be reached.
+              Effect.catchTags({
+                GitHubApiNotFoundError: (error) =>
+                  isLabelMissing(error) ? Effect.void : Effect.fail(error),
+              }),
+            ),
         { concurrency: 1, discard: true },
       );
     }),

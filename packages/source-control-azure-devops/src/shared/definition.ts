@@ -70,6 +70,22 @@ function canonicalRepositoryKey(key: string): string | null {
   return canonical.startsWith("dev.azure.com/") ? canonical : null;
 }
 
+/**
+ * The project in a repository key, or undefined where the key does not settle it. `_git/web`
+ * below an organization is short for a project named after its repository.
+ */
+export function azureDevOpsProjectOfKey(key: string, repository: string): string | undefined {
+  const lower = key.toLowerCase();
+  const [host = "", ...path] = (canonicalRepositoryKey(lower) ?? lower).split("/");
+  const at = path.indexOf("_git");
+  if (at === -1 || !isAzureHostname(host)) return undefined;
+  // Services keys start with the organization; a legacy organization is its hostname.
+  const project = path.slice(host === "dev.azure.com" ? 1 : 0, at).at(-1);
+  return project === undefined || project === "defaultcollection"
+    ? repository
+    : decodeUrlPathSegment(project);
+}
+
 function decodeUrlPathSegment(segment: string): string {
   try {
     return decodeURIComponent(segment);

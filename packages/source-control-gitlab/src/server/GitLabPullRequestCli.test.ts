@@ -7,6 +7,7 @@ import * as TestClock from "effect/testing/TestClock";
 import { ChildProcessSpawner } from "effect/process";
 
 import * as GitLabCli from "./GitLabCli.ts";
+import { make as makeProvider } from "./GitLabPullRequestProvider.ts";
 import * as GitLabPullRequestCli from "./GitLabPullRequestCli.ts";
 
 const mockedExecute = vi.fn<GitLabCli.GitLabCli["Service"]["execute"]>();
@@ -2222,6 +2223,58 @@ layer("GitLabPullRequestCli.layer", (it) => {
       expect(refused.message).toContain("the head is now newer-head, not reviewed-head");
       expect(mockedExecute).toHaveBeenCalledTimes(1);
       expect(argsOfCall(0)[1]).toContain("merge_requests/7");
+    }),
+  );
+
+  it.effect.each([
+    { refused: "/approve", posted: { comments: 2, body: true } },
+    { refused: "/notes", posted: { comments: 2, body: false } },
+    { refused: "second", posted: { comments: 1, body: false } },
+    { refused: "first", posted: undefined },
+  ])("a review refused at $refused says what was posted", ({ refused, posted }) =>
+    Effect.gen(function* () {
+      mockedExecute.mockImplementation((request) => {
+        const path = request.args[1] ?? "";
+        if (path.endsWith(refused) || request.stdin?.includes(`"body":"${refused}"`)) {
+          return Effect.fail(
+            new GitLabCli.GitLabCliCommandError({
+              operation: "execute",
+              command: "glab",
+              cwd: "/w",
+              cause: "refused",
+            }),
+          );
+        }
+        return Effect.succeed(
+          output(
+            JSON.stringify({
+              diff_refs: { base_sha: "base", head_sha: "head", start_sha: "start" },
+            }),
+          ),
+        );
+      });
+      const cli = yield* GitLabPullRequestCli.GitLabPullRequestCli;
+      const provider = yield* makeProvider.pipe(
+        Effect.provideService(GitLabPullRequestCli.GitLabPullRequestCli, cli),
+      );
+
+      const error = yield* Effect.flip(
+        provider.submitReview({
+          cwd: "/w",
+          repository: "acme/web",
+          host: "gitlab.com",
+          number: 7,
+          verdict: "approve",
+          body: "Looks right.",
+          comments: ["first", "second"].map((body) => ({
+            path: "src/a.ts",
+            position: { kind: "added", newLine: 4 },
+            body,
+          })),
+        }),
+      );
+
+      expect(error.postedReview).toEqual(posted);
     }),
   );
 
