@@ -1373,6 +1373,8 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
             await handle.write("ha", 0);
             if (scenario.during !== null) {
               await native.writeFile(path.join(cwd, "theirs"), scenario.during);
+              // Windows cannot rename over an open file, only move the open one away.
+              await native.rename(file, path.join(cwd, "moved"));
               await native.rename(path.join(cwd, "theirs"), file);
             }
             throw failWith("EFBIG");
@@ -1385,6 +1387,7 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
         );
 
         expect(error).toMatchObject({ operation: "write-file", cause: { code: "EFBIG" } });
+        yield* Effect.promise(() => native.rm(path.join(cwd, "moved"), { force: true }));
         const names = yield* Effect.promise(() => native.readdir(cwd));
         expect(names).toEqual(scenario.left === null ? [] : ["added.md"]);
         if (scenario.left !== null) {
