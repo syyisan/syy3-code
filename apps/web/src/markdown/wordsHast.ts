@@ -724,6 +724,8 @@ function sanitizeMath(node: Element): Element | null {
 interface Walk {
   /** Words' hast for more Markdown, rendered with the same options; `indent` as leadingWhitespace's. */
   readonly render: (markdown: string, indent: number) => Root;
+  /** Reference definitions for re-rendering `markdown`; its own come first, as the first one wins. */
+  readonly definitions: (markdown: string) => string;
   readonly source: string;
   readonly options: WordsHastOptions;
   readonly mathEnabled: boolean;
@@ -853,13 +855,14 @@ function recoverIndentedCode(
     0,
   );
   // The prefix keeps block syntax at the start, such as `#`, from opening a block.
-  const source = `${INLINE_PREFIX}${value.trim()}`;
+  const source = `${walk.definitions(value)}${INLINE_PREFIX}${value.trim()}`;
   const recovered = walk.render(source, indent);
-  const paragraph = recovered.children.find((child) => child.type === "element");
-  const first = isElement(paragraph, "p") ? paragraph.children[0] : undefined;
+  const block = recovered.children.find((child) => child.type === "element");
+  if (!block || !/^(?:p|h[1-6])$/.test(block.tagName)) return false;
+  const first = block.children[0];
   if (first?.type !== "text" || !first.value.startsWith(INLINE_PREFIX)) return false;
   first.value = first.value.slice(INLINE_PREFIX.length);
-  if (first.value === "") paragraph!.children.shift();
+  if (first.value === "") block.children.shift();
   transform(recovered, { ...walk, source }, inLink, inCode);
   transform(item, walk, inLink, inCode);
   let blocks = recovered.children.filter(
@@ -875,10 +878,12 @@ function recoverIndentedCode(
       ...(index > 0 ? [{ type: "text", value: "\n" } as Text] : []),
       ...(isElement(block, "p") ? block.children : [block]),
     ]);
-    const isBlank = (node: ElementContent | undefined) =>
-      node?.type === "text" && node.value.trim() === "";
-    if (at === 1 && isBlank(item.children[0])) [at, remove] = [0, 2];
-    if (at + remove === item.children.length - 1 && isBlank(item.children.at(-1))) remove++;
+    if (block.tagName === "p") {
+      const isBlank = (node: ElementContent | undefined) =>
+        node?.type === "text" && node.value.trim() === "";
+      if (at === 1 && isBlank(item.children[0])) [at, remove] = [0, 2];
+      if (at + remove === item.children.length - 1 && isBlank(item.children.at(-1))) remove++;
+    }
   }
   item.children.splice(at, remove, ...blocks);
   return true;
@@ -1712,7 +1717,24 @@ export function wordsHast(markdown: string, options: WordsHastOptions): Root {
   const insights = options.insights ? insightSource(text, renderOptions) : null;
   const source = insights?.source ?? text;
   const tree = insights?.tree ?? parse(source, renderOptions);
+  let documentDefinitions: ReadonlyMap<string, string> | undefined;
   const walk: Walk = {
+    definitions: (markdown) => {
+      const used = new Set(
+        Array.from(markdown.matchAll(BRACKETED_LABEL), (match) => referenceLabelKey(match[1]!)),
+      );
+      if (used.size === 0) return "";
+      const documents = (documentDefinitions ??= referenceDefinitionsByLabel(source));
+      // Only the labels the item names, and no oversized one, so many items stay cheap to reparse.
+      const named = [...used].flatMap((key) => {
+        const definition = documents.get(key);
+        return definition && definition.length <= MAX_REPEATED_DEFINITION ? [definition] : [];
+      });
+      if (named.length === 0) return "";
+      return [...markdownReferenceDefinitions(markdown), ...named]
+        .map((definition) => `${definition}\n\n`)
+        .join("");
+    },
     render: (markdown, indent) =>
       parse(markdown, {
         ...renderOptions,
@@ -1943,25 +1965,34 @@ export function markdownFootnoteCitations(markdown: string, labels: readonly str
   return numbers.flatMap((number) => labelByNumber.get(number) ?? []);
 }
 
+const BRACKETED_LABEL = /\[((?:[^\\[\]]|\\.){1,999})\]/g;
+const MAX_REPEATED_DEFINITION = 4096;
+
+const referenceLabelKey = (label: string) => label.replace(/\s+/g, " ").trim().toLowerCase();
+
 /**
  * The first definition of each label in `markdown`, as one line of Markdown. Words decides which
  * `[label]:` text defines one: each label is looked up again after the text.
  */
 export function markdownReferenceDefinitions(markdown: string): string[] {
+  return [...referenceDefinitionsByLabel(markdown).values()];
+}
+
+function referenceDefinitionsByLabel(markdown: string): Map<string, string> {
   const labels = new Map<string, string>();
   for (const match of markdown.matchAll(/\[((?:[^\\[\]]|\\.){1,999})\]:/g)) {
-    const key = match[1]!.replace(/\s+/g, " ").trim().toLowerCase();
+    const key = referenceLabelKey(match[1]!);
     // `[^1]:` is a footnote.
     if (key !== "" && !key.startsWith("^") && !labels.has(key)) labels.set(key, match[1]!);
   }
-  if (labels.size === 0) return [];
+  const definitions = new Map<string, string>();
+  if (labels.size === 0) return definitions;
   let probe = `${markdown}\n\n`;
   const lookups = new Map<number, string>();
   for (const label of labels.values()) {
     lookups.set(probe.length, label);
     probe += `[${label}]\n\n`;
   }
-  const definitions: string[] = [];
   const visit = (node: Root | Element) => {
     for (const child of node.children) {
       if (child.type !== "element") continue;
@@ -1969,7 +2000,8 @@ export function markdownReferenceDefinitions(markdown: string): string[] {
       if (child.tagName === "a" && label !== undefined) {
         const href = String(child.properties.href ?? "").replace(/[<>\\\n]/g, encodeURIComponent);
         const title = child.properties.title;
-        definitions.push(
+        definitions.set(
+          referenceLabelKey(label),
           `[${label}]: <${href}>${typeof title === "string" ? ` "${title.replace(/\s+/g, " ").replace(/["\\]/g, "\\$&")}"` : ""}`,
         );
       } else visit(child);
