@@ -201,6 +201,49 @@ describe("file save sessions in React", () => {
     dropFileDraft(target);
   });
 
+  it("saves a file closed while disconnected once it reconnects, but not over an outside change", async () => {
+    const sessionAtom = sessionState.atom as Parameters<typeof appAtomRegistry.set>[0];
+    const session = {
+      authenticated: true,
+      permissions: [AuthFilesystemWriteScope],
+    } as unknown as AuthSessionState;
+    let connected = true;
+    const setConnected = (next: boolean) => {
+      connected = next;
+      const result = AsyncResult.success(session);
+      appAtomRegistry.set(sessionAtom, connected ? result : AsyncResult.waiting(result));
+    };
+    runAtomCommand.mockReset().mockImplementation(async (_registry, _command, { input }) => {
+      if (!connected) return AsyncResult.failure(Cause.fail("host is not connected"));
+      if (!input.ifRevisions.includes(fileContentRevision(disk.text))) {
+        const failure = "changed_on_disk";
+        return AsyncResult.failure(
+          Cause.fail(new ProjectWriteFileError({ cwd: "/", relativePath: "f", failure })),
+        );
+      }
+      disk.text = input.contents;
+      return AsyncResult.success(undefined);
+    });
+    using _timers = fakeTimers();
+    for (const outside of [null, "from an agent"]) {
+      disk.text = "read";
+      setConnected(false);
+      await using screen = await render(<EditorSurface />, { router: false });
+      edit("read, mine", "read");
+      await screen.rerender(<></>);
+      await vi.runAllTimersAsync();
+      expect(draft()?.data.contents).toBe("read, mine");
+
+      if (outside !== null) disk.text = outside;
+      setConnected(true);
+      await vi.runAllTimersAsync();
+      expect(disk.text).toBe(outside ?? "read, mine");
+      if (outside === null) expect(draft()).toBeNull();
+      else expect(draft()).toMatchObject({ changedOnDisk: true });
+    }
+    dropFileDraft(target);
+  });
+
   it("never writes over a change from outside until the person chooses", async () => {
     disk.text = "read";
     runAtomCommand.mockReset().mockImplementation(async (_registry, _command, { input }) => {

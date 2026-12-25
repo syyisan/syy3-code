@@ -164,7 +164,6 @@ describe("file save sessions", () => {
     h.sessions.change(target, "draft");
     h.state.unsaved = "draft";
     release();
-    expect(h.state.onWritable).toEqual([]);
     h.sessions.change(target, "retired editor contents");
     h.state.writable = true;
     h.sessions.acquire(target, h.onPendingChange);
@@ -354,15 +353,59 @@ describe("file save sessions", () => {
     expect(h.onPendingChange).toHaveBeenLastCalledWith("file.txt", false);
   });
 
-  it("skips recovery while unwritable and stops watching access after release", async () => {
+  it("skips recovery while unwritable and stops watching access after a release without a draft", async () => {
     using h = setup();
     h.state.writable = false;
     h.state.unsaved = "pending draft";
     const release = h.sessions.acquire(target, h.onPendingChange);
     expect(h.onPendingChange).not.toHaveBeenCalled();
+    h.state.unsaved = null;
     release();
     expect(h.state.onWritable).toEqual([]);
     await vi.runAllTimersAsync();
     expect(h.persist).not.toHaveBeenCalled();
+  });
+
+  it("saves the draft of a file closed without access once access returns, then stops watching", async () => {
+    using h = setup();
+    h.confirm.mockImplementation(() => {
+      h.state.unsaved = null;
+      return true;
+    });
+    const regainAccess = async () => {
+      for (const onWritable of h.state.onWritable) onWritable();
+      await vi.runAllTimersAsync();
+    };
+    const release = h.sessions.acquire(target, h.onPendingChange);
+    h.sessions.change(target, "draft");
+    h.state.unsaved = "draft";
+    // The write at the release fails, and so do both tries after the first reconnect.
+    h.persist
+      .mockResolvedValueOnce(AsyncResult.failure(Cause.fail("offline")))
+      .mockResolvedValueOnce(AsyncResult.failure(Cause.fail("offline")))
+      .mockResolvedValueOnce(AsyncResult.failure(Cause.fail("offline")));
+    release();
+    await vi.runAllTimersAsync();
+    expect(h.state.onWritable).toHaveLength(1);
+    await regainAccess();
+    expect(h.state.onWritable).toHaveLength(1);
+    expect(h.onPendingChange).toHaveBeenLastCalledWith("file.txt", true);
+
+    await regainAccess();
+    expect(h.writes()).toEqual(Array.from({ length: 4 }, () => [target, "draft"]));
+    expect(h.onPendingChange).toHaveBeenLastCalledWith("file.txt", false);
+    expect(h.state.onWritable).toEqual([]);
+  });
+
+  it("never saves a closed file's draft after it was discarded", async () => {
+    using h = setup();
+    h.state.writable = false;
+    const release = h.sessions.acquire(target, h.onPendingChange);
+    h.sessions.change(target, "draft");
+    h.state.unsaved = "draft";
+    release();
+    expect(h.state.onWritable).toHaveLength(1);
+    h.sessions.discard(target);
+    expect(h.state.onWritable).toEqual([]);
   });
 });
