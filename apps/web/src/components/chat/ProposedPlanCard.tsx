@@ -379,7 +379,13 @@ function SavePlanToWorkspaceForm({
   const savePathInputId = useId();
   const replaces = existingPath !== null && savePath.trim() === existingPath;
   return (
-    <>
+    <form
+      className="flex min-h-0 flex-col"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (canWriteFiles && !saving) onSave(savePath);
+      }}
+    >
       <DialogHeader>
         <DialogTitle>
           <T>Save plan to workspace</T>
@@ -409,6 +415,10 @@ function SavePlanToWorkspaceForm({
             id={savePathInputId}
             value={savePath}
             onChange={(event) => setSavePath(event.target.value)}
+            // Overwriting takes the Replace button: another Enter here must not confirm it.
+            onKeyDown={(event) => {
+              if (replaces && event.key === "Enter") event.preventDefault();
+            }}
             placeholder={placeholder}
             spellCheck={false}
             disabled={saving}
@@ -427,7 +437,7 @@ function SavePlanToWorkspaceForm({
         <Button variant="outline" size="sm" onClick={onCancel} disabled={saving}>
           <T>Cancel</T>
         </Button>
-        <Button size="sm" onClick={() => onSave(savePath)} disabled={!canWriteFiles || saving}>
+        <Button type="submit" size="sm" disabled={!canWriteFiles || saving}>
           {saving
             ? gt("Saving...")
             : replaces
@@ -435,6 +445,6 @@ function SavePlanToWorkspaceForm({
               : gt("Save")}
         </Button>
       </DialogFooter>
-    </>
+    </form>
   );
 }

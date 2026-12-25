@@ -27,6 +27,7 @@ import {
 import {
   deriveAvailableRevertTurnCounts,
   presentThreadShellFromProjection,
+  shellPendingBackgroundTasks,
 } from "./ChatView.logic";
 import { usePullRequestDraftThread } from "./chat/usePullRequestDraftThread";
 import { usePullRequestLinking } from "../hooks/usePullRequestLinking";
@@ -479,7 +480,7 @@ import type { RightPanelTabsHandle } from "./RightPanelTabs";
 import { pastedSecretReferenceFiles } from "@t3tools/client-runtime/secret-request";
 import { useDraftEnvironmentRouting } from "./chat/useDraftEnvironmentRouting";
 import { branchMismatchBannerItem, extensionStatusBannerItem } from "./chat/ThreadActivityBanners";
-import { ThreadNow } from "./chat/ThreadNow";
+import { ThreadNow, ThreadSyncStatus } from "./chat/ThreadNow";
 import { threadRuntimeIsActive, type ThreadStructure } from "@t3tools/client-runtime/state/shell";
 import { resolveUnstartedThreadModelSelection } from "@t3tools/client-runtime/state/unstarted-thread-model";
 import { useDelayedStatus } from "../hooks/useDelayedStatus";
@@ -1757,6 +1758,7 @@ export default function ChatView(props: ChatViewProps) {
     backgroundSubmissionPending,
   } = useLocalDispatchState({
     environmentId,
+    threadKey: routeThreadKey,
     activeThread,
     activeLatestRun,
     latestUserMessageId:
@@ -1829,10 +1831,12 @@ export default function ChatView(props: ChatViewProps) {
     activeThreadLiveTokenUsage,
     activeProviderThread,
   );
-  const pendingBackgroundTasks = useThreadStructureValue(
-    routeThreadDetailRef,
+  const shellBackgroundTasks = shellPendingBackgroundTasks(serverThreadShell);
+  const projectedBackgroundTasks = useThreadStructureValue(
+    shellBackgroundTasks === null ? routeThreadDetailRef : null,
     selectPendingBackgroundTasks,
   );
+  const pendingBackgroundTasks = shellBackgroundTasks ?? projectedBackgroundTasks;
   // The background work line shows each task's own item, so it follows the items while it shows.
   const backgroundWorkTurnItems =
     useQuietThreadProjection(pendingBackgroundTasks.length > 0 ? routeThreadDetailRef : null)
@@ -2322,12 +2326,7 @@ export default function ChatView(props: ChatViewProps) {
     saveProjectScript: saveProjectScriptStable,
     updateProjectScript: updateProjectScriptStable,
     deleteProjectScript: deleteProjectScriptStable,
-  } = useProjectScriptEditing({
-    environmentId,
-    project: activeProject,
-    scripts: activeProjectScripts,
-    settings,
-  });
+  } = useProjectScriptEditing({ environmentId, project: activeProject });
   const canOperatePreview = useEnvironmentScope(
     activeThreadRef?.environmentId ?? null,
     AuthPreviewOperateScope,
@@ -2654,13 +2653,6 @@ export default function ChatView(props: ChatViewProps) {
     terminalUiState.terminalOpen,
     view,
   ]);
-
-  // Promotion drops draftId while a send may still be dispatching, so key by thread.
-  const [localDispatchThreadId, setLocalDispatchThreadId] = useState(threadId);
-  if (localDispatchThreadId !== threadId) {
-    setLocalDispatchThreadId(threadId);
-    resetLocalDispatch();
-  }
 
   const activeWorktreePath = activeThread?.worktreePath ?? null;
   const derivedEnvMode: DraftThreadEnvMode = resolveEffectiveEnvMode({
@@ -3892,11 +3884,7 @@ export default function ChatView(props: ChatViewProps) {
   ]);
 
   const shownThreadSyncPhase = activeEnvironmentUnavailable ? null : delayedThreadSyncPhase;
-  const hasThreadNow =
-    attentionNow.length > 0 ||
-    workNow !== null ||
-    goalNow !== null ||
-    shownThreadSyncPhase !== null;
+  const hasThreadNow = attentionNow.length > 0 || workNow !== null || goalNow !== null;
   const queuedRunCount = serverProjection ? getUserQueuedThreadRuns(serverProjection).length : 0;
   // The queue control is mounted for every server thread but joins the footer only while it shows
   // something, by its own rule: an optimistic message stops counting once the server has it.
@@ -3947,13 +3935,7 @@ export default function ChatView(props: ChatViewProps) {
             <PendingMergeBackRow />
           </div>
         ) : null}
-        <ThreadNow
-          key={routeThreadKey}
-          attention={attentionNow}
-          work={workNow}
-          syncPhase={shownThreadSyncPhase}
-          goal={goalNow}
-        />
+        <ThreadNow key={routeThreadKey} attention={attentionNow} work={workNow} goal={goalNow} />
         {threadStatusLine}
         {pendingGuestMessageCount > 0 && isServerThread && activeThread ? (
           <GuestPendingMessages
@@ -4334,6 +4316,11 @@ export default function ChatView(props: ChatViewProps) {
                   {...(onOpenWorktreeSetupTerminal ? { onOpenWorktreeSetupTerminal } : {})}
                   isPreparingWorktree={isPreparingWorktree}
                   footer={timelineFooter}
+                  footerStatus={
+                    shownThreadSyncPhase === null ? null : (
+                      <ThreadSyncStatus phase={shownThreadSyncPhase} />
+                    )
+                  }
                   listRef={legendListRef}
                   runs={serverProjection?.runs ?? []}
                   latestRun={activeActivityRun}

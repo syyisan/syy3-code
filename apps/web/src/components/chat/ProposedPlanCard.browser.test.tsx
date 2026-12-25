@@ -3,7 +3,7 @@ import { fileContentRevision } from "@t3tools/shared/fileContentRevision";
 import { Cause } from "effect";
 import { AsyncResult } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
-import { page } from "vite-plus/test/browser";
+import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 
@@ -114,6 +114,24 @@ it("replaces an existing file only after a yes, and only the text the reader was
 
   await saveButton.click();
   await replaceButton.click();
+  await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
+  expect(disk.text).toContain("# The plan");
+});
+
+it("saves with Enter in the path field, but does not confirm a replacement with it", async () => {
+  const disk = { text: "my notes" as string | null };
+  await using _screen = await openSaveDialog(disk);
+  const path = page.getByRole("textbox", { name: "Workspace path" });
+  await path.click();
+  await userEvent.keyboard("{Enter}");
+  await expect.element(replaceButton).toBeEnabled();
+  await userEvent.keyboard("{Enter}");
+  await expect.element(replaceButton).toBeEnabled();
+  expect(disk.text).toBe("my notes");
+
+  disk.text = null;
+  await path.fill("plans/migration.md");
+  await userEvent.keyboard("{Enter}");
   await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
   expect(disk.text).toContain("# The plan");
 });

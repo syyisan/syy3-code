@@ -1490,6 +1490,7 @@
   "42a2622893a6bced": "Kunde inte läsa gränser.",
   "4897e228d3185c96": "Inga gränser rapporterades.",
   "e27d2cb964df5dd5": "{source}: inga konton rapporterades.",
+  "161135f0aea4d1ca": "{source}: inga Codex-, Claude- eller Grok-konton. Hoppade över {providers}.",
   "1b503134018285f4": "{days} d {hours} h",
   "164c674cf062933a": "{label} · {count} kvar · går ut om {expires}",
   "9c82c39589c23938": "{label} · {count} kvar",
@@ -7921,8 +7922,8 @@
     },
     "."
   ],
-  "432e85a50e2e7964": [
-    "Visa kvoten för alla konton som hubben samlar, bredvid leverantörerna på",
+  "28988b067c83383c": [
+    "Visa kvoten för alla Codex-, Claude- och Grok-konton som hubben samlar, bredvid leverantörerna på",
     " ",
     {
       "i": 1,
@@ -10858,12 +10859,11 @@
   "5aedadfc9fef7d3b": "Anslut de valda utcheckningarna, eller uppdatera deras miljöer, för att återställa åsidosättningen.",
   "7d0ff8d36a670261": "Anslut miljöerna för att återställa åsidosättningarna.",
   "1342d06aad0cd8a6": "Den här inställningen finns inte längre i den {appName}-version som den här miljön kör.",
-  "0c0b4f6732fa1d1c": "This environment does not support this setting. Update {appName} on it.",
+  "0c0b4f6732fa1d1c": "Den här miljön stöder inte den här inställningen. Uppdatera {appName} i den.",
   "af3bf76ebab013ff": "Sparad hemlighet, ange ett nytt värde för att ersätta den",
   "6d5cbb6a55929e77": "Inte angiven",
   "6855de06fd5c0e7f": "Ange ett namn.",
   "eb91d60b57d46345": "Ange 1Password-kontot.",
-  "67678fd68bb24d27": "Namnet måste innehålla minst en bokstav eller siffra.",
   "fe6fc15c3bb8022e": "Det finns redan en hemlighetsleverantör med det här namnet.",
   "0c816bce39329beb": "Redigera {label}",
   "02f531b974fc3dd5": "Lägg till en 1Password-leverantör",
@@ -12098,6 +12098,7 @@
   "d15cc7522e8d9637": "Hantera på GitHub",
   "7813f10f3f534004": "Status okänd",
   "4f3c3b40b25cac07": "Växla synlighet för versionshanteringskonton",
+  "fc3bfdc366686e4b": "Växla synlighet för versionshanteringskonton: {account}",
   "16ffdd2f02752973": "Växla detaljer för {label}",
   "b98fef2c26258e7b": "Erbjud {label} när ett projekt läggs till eller publiceras",
   "516da46e1bc929e2": "Servermiljö",

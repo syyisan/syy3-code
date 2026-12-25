@@ -1490,6 +1490,7 @@
   "42a2622893a6bced": "Limits konnten nicht gelesen werden.",
   "4897e228d3185c96": "Keine Limits gemeldet.",
   "e27d2cb964df5dd5": "{source}: Keine Konten gemeldet.",
+  "161135f0aea4d1ca": "{source}: Keine Codex-, Claude- oder Grok-Konten. Übersprungen: {providers}.",
   "1b503134018285f4": "{days} T. {hours} Std.",
   "164c674cf062933a": "{label} · noch {count} · läuft ab in {expires}",
   "9c82c39589c23938": "{label} · noch {count}",
@@ -7916,8 +7917,8 @@
     },
     " abrufen."
   ],
-  "432e85a50e2e7964": [
-    "Zeige das Kontingent jedes Kontos, das der Hub bündelt, neben den Anbietern auf",
+  "28988b067c83383c": [
+    "Zeige das Kontingent jedes Codex-, Claude- und Grok-Kontos, das der Hub bündelt, neben den Anbietern auf",
     " ",
     {
       "i": 1,
@@ -10852,12 +10853,11 @@
   "5aedadfc9fef7d3b": "Verbinde die ausgewählten Checkouts oder aktualisiere ihre Umgebungen, um diese Überschreibung zurückzusetzen.",
   "7d0ff8d36a670261": "Verbinde die Umgebungen, um diese Überschreibungen zurückzusetzen.",
   "1342d06aad0cd8a6": "Diese Einstellung gibt es in der {appName}-Version dieser Umgebung nicht mehr.",
-  "0c0b4f6732fa1d1c": "This environment does not support this setting. Update {appName} on it.",
+  "0c0b4f6732fa1d1c": "Diese Umgebung unterstützt diese Einstellung nicht. Aktualisiere {appName} dort.",
   "af3bf76ebab013ff": "Gespeichertes Geheimnis, gib einen neuen Wert ein, um es zu ersetzen",
   "6d5cbb6a55929e77": "Nicht festgelegt",
   "6855de06fd5c0e7f": "Gib einen Namen ein.",
   "eb91d60b57d46345": "Gib das 1Password-Konto ein.",
-  "67678fd68bb24d27": "Der Name braucht mindestens einen Buchstaben oder eine Ziffer.",
   "fe6fc15c3bb8022e": "Ein Geheimnisanbieter mit diesem Namen existiert bereits.",
   "0c816bce39329beb": "{label} bearbeiten",
   "02f531b974fc3dd5": "1Password-Anbieter hinzufügen",
@@ -12092,6 +12092,7 @@
   "d15cc7522e8d9637": "Auf GitHub verwalten",
   "7813f10f3f534004": "Status unbekannt",
   "4f3c3b40b25cac07": "Sichtbarkeit des Versionskontrollkontos umschalten",
+  "fc3bfdc366686e4b": "Sichtbarkeit des Versionskontrollkontos umschalten: {account}",
   "16ffdd2f02752973": "Details zu {label} umschalten",
   "b98fef2c26258e7b": "{label} beim Hinzufügen oder Veröffentlichen eines Projekts anbieten",
   "516da46e1bc929e2": "Server-Umgebung",
