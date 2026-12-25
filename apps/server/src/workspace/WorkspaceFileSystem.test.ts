@@ -1703,6 +1703,42 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
         }),
     );
 
+    // Elsewhere `//tmp/x` opens `/tmp/x` while reading as a share, so a real link stands in for one.
+    it.effect.skipIf(!symlinksSupported || HostProcess.Platform.defaultValue() === "win32")(
+      "saves in a workspace that is a link onto a share, and nowhere outside it, on Windows",
+      () =>
+        Effect.gen(function* () {
+          const workspaceFileSystem = yield* WorkspaceFileSystem.WorkspaceFileSystem;
+          const fileSystem = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const share = yield* makeTempDir;
+          const other = yield* makeTempDir;
+          const linked = path.join(yield* makeTempDir, "linked");
+          yield* writeTextFile(share, "notes.md", "old\n");
+          yield* writeTextFile(other, "notes.md", "outside\n");
+          yield* fileSystem.symlink(`/${share}`, linked);
+          yield* fileSystem.symlink(`/${other}`, path.join(share, "other-share"));
+          yield* fileSystem.symlink(other, path.join(share, "outside"));
+          const save = (relativePath: string) =>
+            workspaceFileSystem.writeFile({ cwd: linked, relativePath, contents: "new\n" });
+
+          yield* save("notes.md");
+          yield* save("docs/added.md");
+
+          expect(yield* fileSystem.readFileString(path.join(share, "notes.md"))).toBe("new\n");
+          expect(yield* fileSystem.readFileString(path.join(share, "docs/added.md"))).toBe("new\n");
+          for (const folder of ["other-share", "outside"]) {
+            for (const name of ["notes.md", "added.md"]) {
+              expect(yield* save(`${folder}/${name}`).pipe(Effect.flip)).toBeInstanceOf(
+                WorkspaceFileSystem.WorkspaceFilePathEscapeError,
+              );
+            }
+          }
+          expect(yield* fileSystem.readDirectory(other)).toEqual(["notes.md"]);
+          expect(yield* fileSystem.readFileString(path.join(other, "notes.md"))).toBe("outside\n");
+        }).pipe(Effect.provideService(HostProcess.Platform, "win32")),
+    );
+
     // On Windows `\` is a separator, so the name cannot exist there.
     it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
       "keeps a backslash in a file name as part of the name",

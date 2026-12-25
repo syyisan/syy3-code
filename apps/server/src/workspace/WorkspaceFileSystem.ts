@@ -37,7 +37,11 @@ import * as KnownWorkspaces from "./KnownWorkspaces.ts";
 import * as WorkspaceEntries from "./WorkspaceEntries.ts";
 import * as WorkspacePaths from "./WorkspacePaths.ts";
 import { fileHeaderMimeType } from "./fileHeaderMimeType.ts";
-import { absolutePathLeadsToForeignShare, findForeignShareLink } from "./foreignShareLinks.ts";
+import {
+  absolutePathLeadsToForeignShare,
+  findForeignShareLink,
+  workspacePathLeadsToForeignShare,
+} from "./foreignShareLinks.ts";
 import { toHostDrivePath } from "./hostDrivePath.ts";
 
 const PROJECT_READ_FILE_MAX_BYTES = 1024 * 1024;
@@ -846,18 +850,8 @@ export const make = Effect.gen(function* () {
       relativePath: input.relativePath,
     });
     const workspaceRoot = path.resolve(input.cwd);
-    const workspaceIsOnShare = isNetworkPath(workspaceRoot);
-    // Check lexical registration before resolving a UNC workspace or walking its links.
-    if (workspaceIsOnShare) yield* knownWorkspaces.assertContains(input.cwd);
-    if (yield* absolutePathTouchesForeignShare(target.absolutePath, workspaceRoot)) {
-      return yield* new WorkspaceFilePathEscapeError({
-        workspaceRoot: input.cwd,
-        relativePath: input.relativePath,
-        resolvedWorkspaceRoot: workspaceRoot,
-        resolvedPath: target.absolutePath,
-      });
-    }
-    if (!workspaceIsOnShare) yield* knownWorkspaces.assertContains(input.cwd);
+    // Registration comes before resolving the workspace or walking its links.
+    yield* knownWorkspaces.assertContains(input.cwd);
 
     const realWorkspaceRoot = yield* Effect.tryPromise({
       // Resolve `..` in cwd the way the relative path was resolved, before following links.
@@ -872,6 +866,21 @@ export const make = Effect.gen(function* () {
           cause,
         }),
     });
+
+    // The links down to the workspace are the user's own; one below it may not lead onto a share.
+    const leadsToShare = yield* workspacePathLeadsToForeignShare({
+      target: target.absolutePath,
+      workspaceRoot,
+      canonicalRoot: realWorkspaceRoot,
+    }).pipe(Effect.provideService(Path.Path, path));
+    if (leadsToShare) {
+      return yield* new WorkspaceFilePathEscapeError({
+        workspaceRoot: input.cwd,
+        relativePath: input.relativePath,
+        resolvedWorkspaceRoot: realWorkspaceRoot,
+        resolvedPath: target.absolutePath,
+      });
+    }
 
     // Split the host path, not the display relativePath: on POSIX `\` is a file name character.
     const segments = path.relative(input.cwd, target.absolutePath).split(path.sep);
