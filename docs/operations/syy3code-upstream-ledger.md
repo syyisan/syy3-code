@@ -274,6 +274,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#86 Antigravity の利用量の記録](upstream-ledger/syy3-86.md)
 - [取り込み issue の棚卸しで見つけた、小さい残り](upstream-ledger/syy3-audit-small.md)
 - [#896 新しい上流の修正（区切り 2: Web・デスクトップ・CI）](upstream-ledger/syy3-896-web.md)
+- [見ている Claude のスレッドを短い休みの間は止めない（`63711`）](upstream-ledger/syy3-63711.md)
 - [#928 上流 12-25 の修正（区切り 4: `fac3d473ed` より後）](upstream-ledger/syy3-928-4.md)
 - [#928 上流 12-25 の修正（区切り 3: `0d58f6873d1` より後）](upstream-ledger/syy3-928-3.md)
 - [#928 上流 12-25 の修正（区切り 2: Web・デスクトップ・CLI・開発の道具）](upstream-ledger/syy3-928-2.md)
