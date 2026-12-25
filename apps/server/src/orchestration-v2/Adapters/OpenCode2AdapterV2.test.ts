@@ -24,6 +24,7 @@ import {
   type OrchestrationV2ProviderFailure,
   type OrchestrationV2ProviderThread,
   type OrchestrationV2ProviderTurn,
+  type OrchestrationV2RuntimeRequest,
   type ProviderReplayEntry,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
@@ -4398,6 +4399,166 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
         const ended = yield* Fiber.join(terminal);
         assert.equal(ended?.status, status === 200 ? "completed" : "failed");
       }).pipe(Effect.scoped),
+  );
+
+  const commandFailed = {
+    status: 500,
+    body: { _tag: "CommandExecutionError", command: "ask", message: "The command failed." },
+  };
+  const formAnswered = [
+    out("session.form.reply", "<any>"),
+    reply("session.form.reply", null),
+  ] as const;
+  const executionStarted = event("session.execution.started", { sessionID: SESSION });
+  const executionSucceeded = event("session.execution.succeeded", { sessionID: SESSION });
+  const commandReplied = reply("session.command", null);
+  it.effect.each<{
+    readonly name: string;
+    readonly before?: ReadonlyArray<ProviderReplayEntry>;
+    readonly action: "answer" | "stop" | "none";
+    readonly after: ReadonlyArray<ProviderReplayEntry>;
+    /** Holds the command's reply back until the turn has ended. */
+    readonly lateReply?: true;
+    readonly status: "completed" | "failed" | "interrupted";
+  }>([
+    {
+      name: "the answer, the end, then the reply",
+      before: [executionStarted],
+      action: "answer",
+      after: [...formAnswered, executionSucceeded, commandReplied],
+      status: "completed",
+    },
+    {
+      name: "the answer, the reply, then the end",
+      before: [executionStarted],
+      action: "answer",
+      after: [...formAnswered, commandReplied, executionSucceeded],
+      status: "completed",
+    },
+    {
+      name: "the answer, a failed reply, then the end",
+      before: [executionStarted],
+      action: "answer",
+      after: [
+        ...formAnswered,
+        reply("session.command", commandFailed),
+        event("session.execution.failed", {
+          sessionID: SESSION,
+          error: { type: "provider", message: "The model failed." },
+        }),
+      ],
+      status: "failed",
+    },
+    {
+      name: "Stop, then a failed reply",
+      before: [executionStarted],
+      action: "stop",
+      after: [
+        out("session.interrupt", { sessionID: SESSION }),
+        event("session.execution.interrupted", { sessionID: SESSION, reason: "user" }),
+        reply("session.interrupt", { interrupted: true }),
+        reply("session.command", commandFailed),
+      ],
+      status: "interrupted",
+    },
+    {
+      name: "a server exit, then a failed reply",
+      before: [executionStarted],
+      action: "none",
+      after: [
+        reply("session.command", { status: 503, body: { message: "Server exited" } }),
+        { type: "runtime_exit", status: "success" } as const,
+        out("event.subscribe"),
+        ...noneActive,
+        out("message.list", { sessionID: SESSION, order: "desc", limit: "50" }),
+        reply("message.list", { data: [], cursor: {} }),
+      ],
+      lateReply: true,
+      status: "interrupted",
+    },
+    {
+      name: "the answer, then a reply with no execution",
+      action: "answer",
+      after: [
+        ...formAnswered,
+        commandReplied,
+        ...noneActive,
+        out("message.list", { sessionID: SESSION, order: "desc", limit: "1" }),
+        reply("message.list", { data: [], cursor: {} }),
+      ],
+      status: "completed",
+    },
+    {
+      name: "the answer, then a failed reply with no execution",
+      action: "answer",
+      // The next turn first checks that the command left nothing running.
+      after: [...formAnswered, reply("session.command", commandFailed), ...noneActive],
+      status: "failed",
+    },
+  ])("ends a command that waits on its own question once: $name", (scenario) =>
+    Effect.gen(function* () {
+      const terminals: Array<string> = [];
+      const asked = yield* Deferred.make<OrchestrationV2RuntimeRequest>();
+      const ended = [yield* Deferred.make<void>(), yield* Deferred.make<void>()] as const;
+      const { runtime, thread } = yield* resumed(
+        [
+          out("command.list", "<any>"),
+          reply("command.list", { location: { directory: WORK }, data: [{ name: "ask" }] }),
+          out("message.list", { sessionID: SESSION, order: "desc", limit: "1" }),
+          reply("message.list", { data: [], cursor: {} }),
+          out("session.command", { sessionID: SESSION, name: "ask", text: "" }),
+          ...(scenario.before ?? []),
+          event("form.created", { form: colorForm }),
+          ...scenario.after,
+          out("session.prompt", "<any>"),
+          promptAccepted,
+          executionStarted,
+          executionSucceeded,
+        ],
+        {
+          beforeResponse: (path) =>
+            scenario.lateReply && path.endsWith("/command") && path !== "/api/command"
+              ? Deferred.await(ended[0])
+              : Effect.void,
+        },
+      );
+      yield* runtime.events.pipe(
+        Stream.runForEach((event) =>
+          Effect.gen(function* () {
+            if (event.type === "runtime_request.updated")
+              yield* Deferred.succeed(asked, event.runtimeRequest);
+            if (event.type !== "turn.terminal") return;
+            const done = ended[terminals.push(event.status) - 1];
+            if (done !== undefined) yield* Deferred.succeed(done, undefined);
+          }),
+        ),
+        Effect.forkScoped,
+      );
+      const input = turnInput(thread);
+      // The command's reply is still open here, so this returns only once the question is out.
+      yield* runtime.startTurn({ ...input, message: { ...input.message, text: "/ask" } });
+      const request = yield* Deferred.await(asked);
+      if (scenario.action === "answer") {
+        yield* runtime.respondToRuntimeRequest({
+          requestId: request.id,
+          answers: { [colorForm.fields[0]!.key]: "Red" },
+        });
+      } else if (scenario.action === "stop") {
+        yield* runtime.interruptTurn({
+          providerThread: thread,
+          providerTurnId: request.providerTurnId!,
+        });
+      }
+      yield* Deferred.await(ended[0]);
+      yield* runtime.startTurn({
+        ...input,
+        attemptId: RunAttemptId.make("attempt:opencode2-adapter:next"),
+        providerTurnOrdinal: 2,
+        runOrdinal: 2,
+      });
+      yield* Deferred.await(ended[1]);
+      assert.deepEqual(terminals, [scenario.status, "completed"]);
+    }).pipe(Effect.scoped),
   );
 
   it.effect("ends a command from execution events that arrive after its reply", () =>
