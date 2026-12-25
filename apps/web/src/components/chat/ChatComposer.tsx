@@ -363,9 +363,12 @@ import {
   getPendingKeys,
   hasPendingKeys,
   isPendingKey,
+  movePastedKeyPlaces,
+  pastedKeyOffset,
   usePendingKeys,
 } from "./pendingKeys";
 import { PastedSecretChips } from "./PastedSecretChips";
+import { recordSavedSecret } from "./savedSecretTimes";
 import { AddSecretDialog } from "./AddSecretDialog";
 import { useAtomValue } from "@effect/atom-react";
 import { serverEnvironment } from "../../state/server";
@@ -681,6 +684,7 @@ const LazyComposerAddProviderDialog = lazy(() =>
 
 const NO_PROVIDER_SKILLS: ServerProvider["skills"] = [];
 const NO_PROVIDER_SLASH_COMMANDS: ServerProvider["slashCommands"] = [];
+const NO_SAVING_KEY_DRAFTS: ReadonlySet<string> = new Set();
 
 // Component-local cursor clamp cache: avoids re-tokenizing unchanged prompts on caret moves
 // and reuses already-bounded selections emitted by the Tiptap editor on edits.
@@ -1150,8 +1154,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     reportFailure: false,
     reportDefect: false,
   });
-  const [savingKeys, setSavingKeys] = useState(false);
-  const savingRef = useRef(false);
+  // Drafts save on their own: one composer shows several drafts in turn, and a save outlives a switch.
+  const [savingKeyDrafts, setSavingKeyDrafts] = useState<ReadonlySet<string>>(NO_SAVING_KEY_DRAFTS);
+  const savingKeys = savingKeyDrafts.has(attachmentTargetKey);
   const attachmentBlockReason =
     (keys.length
       ? duplicateNames
@@ -4030,7 +4035,26 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       return true;
     }
     if (!canStorePastedSecrets || !acceptsComposerText) return false;
-    setPendingKeys((current) => appendPendingKeys(current, paste.secrets));
+    /** Without `start`, the rest of the paste is not in the draft where a line could go back. */
+    const holdKeys = (start: number | null, rest: string) => {
+      const prompt = promptRef.current;
+      const placed = start !== null && rest === paste.text && prompt.startsWith(rest, start);
+      setPendingKeys((current) =>
+        appendPendingKeys(
+          current,
+          paste.secrets.map(({ at, ending, ...secret }) => ({
+            ...secret,
+            ...(placed && {
+              place: {
+                before: prompt.slice(0, start + at),
+                after: prompt.slice(start + at),
+                ending,
+              },
+            }),
+          })),
+        ),
+      );
+    };
     const remaining = importPastedComposerText(
       { ...clipboard, text: paste.text },
       importContextFragment,
@@ -4040,6 +4064,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       !clipboard.hasCopiedContext &&
       foldPastedText(remaining, false, selection ?? undefined)
     ) {
+      holdKeys(null, remaining);
       return true;
     }
     if (selection && (remaining || selection.start !== selection.end)) {
@@ -4050,6 +4075,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     } else {
       focusComposer();
     }
+    holdKeys(selection?.start ?? promptRef.current.length - remaining.length, remaining);
     return true;
   };
   const removeKey = useStableCallback((id: number) =>
@@ -4057,7 +4083,23 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   );
   const pastePlainKey = useStableCallback((id: number) => {
     const item = keys.find((key) => key.id === id);
-    if (item && insertComposerTextAtEnd(item.text, { ensureLeadingBoundary: true })) removeKey(id);
+    if (!item) return;
+    const previous = promptRef.current;
+    const at = pastedKeyOffset(item.place, previous);
+    const boundary = item.place?.ending || (/^\S/.test(previous.slice(at ?? Infinity)) ? " " : "");
+    const inserted =
+      at === null
+        ? insertComposerTextAtEnd(item.text, { ensureLeadingBoundary: true })
+        : insertComposerText(item.text + boundary, at, { ensureLeadingBoundary: true });
+    if (!inserted) return;
+    setPendingKeys((current) =>
+      movePastedKeyPlaces(
+        current.filter((key) => key.id !== id),
+        { id, at: at ?? previous.length },
+        previous,
+        promptRef.current,
+      ),
+    );
   });
   const renameKey = useStableCallback((id: number, name: string) => {
     setPendingKeys((current) => current.map((key) => (key.id === id ? { ...key, name } : key)));
@@ -4090,7 +4132,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     try {
       const saved = [];
       for (const key of pending) {
+        if (!stillPending(key)) return;
         const threadId = activeThreadId ?? routeThreadRef.threadId;
+        const savedAt = Date.now();
         const result = await storeKey({
           environmentId,
           input:
@@ -4098,6 +4142,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
               ? { threadId, value: key.value }
               : { threadId, reference: key.reference },
         });
+        if (result._tag === "Success") recordSavedSecret(result.value.file, savedAt);
         if (!stillPending(key)) return;
         if (result._tag !== "Success") {
           toastManager.add({
@@ -4135,31 +4180,47 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       toastManager.add({ type: "error", title: gt("Could not secure all keys. Try again.") });
     }
   };
-  // A key added while another save runs is saved right after it instead of being left pending.
-  const queuedSave = useRef<{ readonly insertAt?: Parameters<typeof saveKeys>[1] } | null>(null);
-  const secureKeys = function secure(
+  /** Drafts with a save running. A key added meanwhile is saved right after it, at `insertAt`. */
+  type KeySave = { queued: { readonly insertAt?: Parameters<typeof saveKeys>[1] } | null };
+  const runningKeySaves = useRef(new Map<string, KeySave>());
+  const latestSecureKeysRef = useRef<
+    (pending: typeof keys, insertAt?: Parameters<typeof saveKeys>[1]) => void
+  >(() => {});
+  const secureKeys = (
     pending: typeof keys = keys,
     insertAt?: Parameters<typeof saveKeys>[1],
-  ) {
+  ): void => {
     if (!canStorePastedSecrets || duplicateNames) return;
-    if (savingRef.current) {
-      queuedSave.current = insertAt === undefined ? {} : { insertAt };
+    const draftKey = attachmentTargetKey;
+    const running = runningKeySaves.current.get(draftKey);
+    if (running) {
+      running.queued = insertAt === undefined ? {} : { insertAt };
       return;
     }
-    savingRef.current = true;
-    setSavingKeys(true);
-    const draftKey = attachmentTargetKey;
+    const save: KeySave = { queued: null };
+    runningKeySaves.current.set(draftKey, save);
+    setSavingKeyDrafts((current) => new Set(current).add(draftKey));
     pendingDraftWork.begin(draftKey);
     void saveKeys(pending, insertAt).finally(() => {
       pendingDraftWork.end(draftKey);
-      savingRef.current = false;
-      setSavingKeys(false);
-      const queued = queuedSave.current;
-      queuedSave.current = null;
-      if (queued !== null) secure(getPendingKeys(draftKey), queued.insertAt);
+      runningKeySaves.current.delete(draftKey);
+      setSavingKeyDrafts((current) => new Set([...current].filter((key) => key !== draftKey)));
+      // Off screen the references could not be inserted, so the keys wait for the draft to return.
+      if (
+        save.queued !== null &&
+        composerMountedRef.current &&
+        attachmentTargetKeyRef.current === draftKey
+      ) {
+        // The draft can have moved to another machine since, so this save must not reuse its old one.
+        latestSecureKeysRef.current(getPendingKeys(draftKey), save.queued.insertAt);
+      }
     });
   };
   const secureKeysStable = useStableCallback(secureKeys);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- lets a finished save start the next one with the committed draft's machine; a self-reference would opt the composer out of the React Compiler
+  useLayoutEffect(() => {
+    latestSecureKeysRef.current = secureKeysStable;
+  }, [secureKeysStable]);
   const openAddSecret = useStableCallback(() =>
     startAddingSecret(readLiveComposerSelection().start),
   );

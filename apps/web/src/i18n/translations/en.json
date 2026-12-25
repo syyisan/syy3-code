@@ -14291,5 +14291,12 @@
   "f837248462bee092": "It is not a Git repository, so changes made by the agent cannot be shown as a diff or reverted.",
   "901adfa1a9592baa": "Dismiss notice about missing diffs",
   "58f9ebe4452ec507": "The last turn has no diff",
-  "57acb9396978f789": "The state of the files could not be recorded in time, so the changes in this turn cannot be shown or reverted. The files keep their changes."
+  "57acb9396978f789": "The state of the files could not be recorded in time, so the changes in this turn cannot be shown or reverted. The files keep their changes.",
+  "bd79774d746336a8": "Saved keys were removed from a moved draft",
+  "5f6a65eb29ff92ee": "{names} stayed on the previous machine. Add them again before you send.",
+  "f0f888a891dccb98": "{names} stayed on {environment}. Add them again before you send.",
+  "b40630508868a5a7": "Key expired",
+  "104cd34ee14e94f9": "This key was deleted after 24 hours. Remove it and add the key again.",
+  "870a9b66c28a3668": "{name} (expired)",
+  "7de40e4d22dc9db4": "This connection is not encrypted. Others on the network could read the key while it is sent."
 }

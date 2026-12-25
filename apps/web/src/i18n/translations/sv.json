@@ -14285,5 +14285,12 @@
   "f837248462bee092": "Den är inte ett Git-repo, så agentens ändringar kan varken visas som en diff eller återställas.",
   "901adfa1a9592baa": "Stäng meddelandet om saknade diffar",
   "58f9ebe4452ec507": "Den senaste omgången har ingen diff",
-  "57acb9396978f789": "Filernas tillstånd kunde inte sparas i tid, så ändringarna i den här omgången kan varken visas eller återställas. Filerna behåller sina ändringar."
+  "57acb9396978f789": "Filernas tillstånd kunde inte sparas i tid, så ändringarna i den här omgången kan varken visas eller återställas. Filerna behåller sina ändringar.",
+  "bd79774d746336a8": "Sparade nycklar togs bort från ett flyttat utkast",
+  "5f6a65eb29ff92ee": "{names}: kvar på den tidigare datorn. Lägg till dem igen innan du skickar.",
+  "f0f888a891dccb98": "{names}: kvar på {environment}. Lägg till dem igen innan du skickar.",
+  "b40630508868a5a7": "Nyckeln har gått ut",
+  "104cd34ee14e94f9": "Nyckeln raderades efter 24 timmar. Ta bort den och lägg till nyckeln igen.",
+  "870a9b66c28a3668": "{name} (har gått ut)",
+  "7de40e4d22dc9db4": "Anslutningen är inte krypterad. Andra på nätverket kan läsa nyckeln medan den skickas."
 }

@@ -14273,5 +14273,12 @@
   "f837248462bee092": "No es un repositorio Git, así que los cambios del agente no se pueden mostrar como diff ni revertir.",
   "901adfa1a9592baa": "Descartar el aviso de diffs no disponibles",
   "58f9ebe4452ec507": "El último turno no tiene diff",
-  "57acb9396978f789": "No se pudo registrar a tiempo el estado de los archivos, así que los cambios de este turno no se pueden mostrar ni revertir. Los archivos conservan sus cambios."
+  "57acb9396978f789": "No se pudo registrar a tiempo el estado de los archivos, así que los cambios de este turno no se pueden mostrar ni revertir. Los archivos conservan sus cambios.",
+  "bd79774d746336a8": "Se quitaron claves guardadas de un borrador movido",
+  "5f6a65eb29ff92ee": "{names}: se quedaron en la máquina anterior. Vuelve a añadirlas antes de enviar.",
+  "f0f888a891dccb98": "{names}: se quedaron en {environment}. Vuelve a añadirlas antes de enviar.",
+  "b40630508868a5a7": "Clave caducada",
+  "104cd34ee14e94f9": "Esta clave se eliminó tras 24 horas. Quítala y vuelve a añadir la clave.",
+  "870a9b66c28a3668": "{name} (caducada)",
+  "7de40e4d22dc9db4": "Esta conexión no está cifrada. Otras personas en la red podrían leer la clave mientras se envía."
 }

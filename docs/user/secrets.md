@@ -74,7 +74,9 @@ keys inside a sentence are not, and public variables such as `VITE_*` are skippe
 text is never checked, and older servers paste everything as text.
 
 - **Secure key** or **Secure all** saves each key in a private file on the server. Your message then
-  carries only the name and the file's location. Agents can read the file for about 24 hours.
+  carries only the name and the file's location. Agents can read the file for about 24 hours. After
+  that, a draft or stashed prompt in the same browser shows the key as expired: remove it and add
+  the key again.
 - Select a chip to check the value, rename it or remove it. If two keys have the same name, rename
   one or choose **Replace existing** on the duplicate.
 - **Paste as is** puts the full key in your draft after you confirm. **Ctrl+Shift+V**
@@ -83,7 +85,10 @@ text is never checked, and older servers paste everything as text.
   It takes several lines, such as a PEM key, up to 4096 characters. For a `NAME=value` line, a
   checkbox shows whether only the part after `NAME=` is saved.
 - A secured key stays on its machine. To send the message from another machine, remove the key from
-  the draft and add it again there.
+  the draft and add it again there. If you remove the project from that machine, a draft that moves
+  to another machine loses the key, and a notice names it.
+- A notice appears when the connection to the server is not encrypted. See
+  [Encrypted remote control](./encrypted-remote-control.md).
 
 If an agent is asking for a secret, pasting a single key fills the empty hidden field on its card
 instead. You still choose whether to save it.

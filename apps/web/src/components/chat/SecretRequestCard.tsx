@@ -50,6 +50,7 @@ import { InputGroup, InputGroupAddon, InputGroupInput } from "../ui/input-group"
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { SecretSourceSelect } from "../settings/SecretSourceInput";
+import { UnencryptedKeyNotice } from "./PastedSecretChips";
 import { WorkLogRow } from "./WorkLog";
 
 export function SecretRequestCard(props: {
@@ -400,6 +401,7 @@ function PendingSecretRequestForm(props: {
             </Button>
           </div>
         </div>
+        {source === null ? <UnencryptedKeyNotice environmentId={props.environmentId} /> : null}
         {error !== null ? (
           <p id={errorId} role="alert" className="px-1 text-xs text-destructive">
             {error}

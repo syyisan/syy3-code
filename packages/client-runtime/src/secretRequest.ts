@@ -497,18 +497,26 @@ export function detectPastedSecrets(text: string, formatted = text) {
   // Link restoration preserves line breaks. Detect on plain labels and retain formatting only on other lines.
   const lines = formatted === text ? null : formatted.split(/\r\n?|\n/);
   let index = 0;
-  const secrets: Array<PastedSecret & { text: string }> = [];
+  let kept = 0;
+  /** `at` is where the line was in the returned text, and `ending` the line break it had. */
+  const secrets: Array<PastedSecret & { text: string; at: number; ending: string }> = [];
   const remaining = text.replace(
     /([^\r\n]*)(\r\n?|\n|$)/g,
     (whole, line: string, ending: string) => {
       const restored = lines?.[index++];
       const secret = detectPastedSecret(line);
-      if (!secret) return restored === undefined ? whole : restored + ending;
-      secrets.push({ ...secret, text: line });
+      if (!secret) {
+        const line = restored === undefined ? whole : restored + ending;
+        kept += line.length;
+        return line;
+      }
+      secrets.push({ ...secret, text: line, at: kept, ending });
       return "";
     },
   );
-  return secrets.length === 0 ? null : { secrets, text: remaining.trim() ? remaining : "" };
+  if (secrets.length === 0) return null;
+  if (remaining.trim()) return { secrets, text: remaining };
+  return { secrets: secrets.map((secret) => ({ ...secret, at: 0 })), text: "" };
 }
 
 /** A key name must work as an env var and must not itself look like a key. */
@@ -554,6 +562,16 @@ export function pastedSecretReferenceFiles(text: string) {
     start: match.index,
     end: match.index + match[0].length,
   }));
+}
+
+/** For a draft that leaves the machine holding the files, which its agent could not read. */
+export function removePastedSecretReferences(text: string) {
+  let kept = text;
+  for (const { start, end } of pastedSecretReferenceFiles(text).reverse()) {
+    // The space a reference is inserted with goes with it.
+    kept = kept.slice(0, start) + kept.slice(kept[end] === " " ? end + 1 : end);
+  }
+  return kept;
 }
 
 // Remark omits a leading BOM from its offsets.

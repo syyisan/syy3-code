@@ -14278,5 +14278,12 @@
   "f837248462bee092": "Er ist kein Git-Repository, daher lassen sich Änderungen des Agenten weder als Diff anzeigen noch rückgängig machen.",
   "901adfa1a9592baa": "Hinweis zu fehlenden Diffs schließen",
   "58f9ebe4452ec507": "Die letzte Runde hat keinen Diff",
-  "57acb9396978f789": "Der Stand der Dateien konnte nicht rechtzeitig erfasst werden, daher lassen sich die Änderungen dieser Runde weder anzeigen noch rückgängig machen. Die Änderungen in den Dateien bleiben erhalten."
+  "57acb9396978f789": "Der Stand der Dateien konnte nicht rechtzeitig erfasst werden, daher lassen sich die Änderungen dieser Runde weder anzeigen noch rückgängig machen. Die Änderungen in den Dateien bleiben erhalten.",
+  "bd79774d746336a8": "Gespeicherte Schlüssel wurden aus einem verschobenen Entwurf entfernt",
+  "5f6a65eb29ff92ee": "{names}: auf dem vorherigen Rechner geblieben. Füge sie vor dem Senden erneut hinzu.",
+  "f0f888a891dccb98": "{names}: auf {environment} geblieben. Füge sie vor dem Senden erneut hinzu.",
+  "b40630508868a5a7": "Schlüssel abgelaufen",
+  "104cd34ee14e94f9": "Dieser Schlüssel wurde nach 24 Stunden gelöscht. Entferne ihn und füge den Schlüssel erneut hinzu.",
+  "870a9b66c28a3668": "{name} (abgelaufen)",
+  "7de40e4d22dc9db4": "Diese Verbindung ist nicht verschlüsselt. Andere im Netzwerk könnten den Schlüssel beim Senden mitlesen."
 }

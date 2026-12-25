@@ -22,13 +22,16 @@ import {
   createRouter,
   RouterProvider,
 } from "@tanstack/react-router";
+import { Schema } from "@tiptap/pm/model";
+import { EditorState } from "@tiptap/pm/state";
 import * as Cause from "effect/Cause";
 import { AsyncResult, Atom } from "effect/reactivity";
-import { describe, expect, it, vi } from "vite-plus/test";
+import { describe, expect, it, onTestFinished, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import { act, render, type Screen } from "../../../test/render";
 import type { Project } from "../../types";
+import { draftHistoryByKey } from "../chat/composerDraftHistoryCache";
 
 type SessionResult = AsyncResult.AsyncResult<AuthSessionState, Error>;
 const state = vi.hoisted(() => ({
@@ -142,6 +145,7 @@ vi.mock(import("../files/projectFilesQueryState"), async (original) => ({
 }));
 
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
+import { pastedSecretReference } from "@t3tools/client-runtime/secret-request";
 import { DraftId, useComposerDraftStore } from "../../composerDraftStore";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { assetEnvironment } from "../../state/assets";
@@ -486,6 +490,66 @@ describe("project settings permissions", () => {
       });
       expect(useComposerDraftStore.getState().getComposerDraft(id)?.prompt).toBe(prompt);
     }
+  });
+
+  it("takes saved keys out of a draft that moves to another machine, and says so", async () => {
+    setup();
+    const draftId = DraftId.make("draft-with-saved-key");
+    const [, remoteProject] = state.projects;
+    const drafts = useComposerDraftStore.getState();
+    drafts.setLogicalProjectDraftThreadId(
+      "github.com/example/shared-repo",
+      scopeProjectRef(remoteId, remoteProject!.id),
+      draftId,
+    );
+    const reference = pastedSecretReference(
+      "DEPLOY_TOKEN",
+      "/home/me/.syy3code/userdata/secrets/files/0439a05833b753350439a05833b75335",
+    );
+    drafts.setPrompt(draftId, `Deploy with ${reference} and report`);
+    await using screen = await mountPanel();
+
+    await userEvent.click(removeCheckout(screen, "/work/remote"));
+    await vi.waitFor(() => expect(state.releaseUploads).toHaveBeenCalledOnce());
+
+    const after = useComposerDraftStore.getState();
+    expect(after.getDraftSession(draftId)?.environmentId).toBe(primaryId);
+    expect(after.getComposerDraft(draftId)?.prompt).toBe("Deploy with and report");
+    expect(state.toast).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "warning",
+        description: expect.stringContaining("DEPLOY_TOKEN"),
+      }),
+    );
+  });
+
+  it("forgets the undo history of a moved draft whose saved key was already deleted", async () => {
+    setup();
+    const draftId = DraftId.make("draft-with-deleted-key");
+    const [, remoteProject] = state.projects;
+    const drafts = useComposerDraftStore.getState();
+    drafts.setLogicalProjectDraftThreadId(
+      "github.com/example/shared-repo",
+      scopeProjectRef(remoteId, remoteProject!.id),
+      draftId,
+    );
+    drafts.setPrompt(draftId, "Deploy and report");
+    draftHistoryByKey.set(draftId, {
+      editorState: EditorState.create({ schema: new Schema({ nodes: { doc: {}, text: {} } }) }),
+      mode: "rich",
+      retained: null,
+    });
+    onTestFinished(() => void draftHistoryByKey.delete(draftId));
+    await using screen = await mountPanel();
+
+    await userEvent.click(removeCheckout(screen, "/work/remote"));
+    await vi.waitFor(() => expect(state.releaseUploads).toHaveBeenCalledOnce());
+
+    const after = useComposerDraftStore.getState();
+    expect(after.getDraftSession(draftId)?.environmentId).toBe(primaryId);
+    expect(after.getComposerDraft(draftId)?.prompt).toBe("Deploy and report");
+    expect(draftHistoryByKey.get(draftId)?.editorState).toBeNull();
+    expect(state.toast).not.toHaveBeenCalledWith(expect.objectContaining({ type: "warning" }));
   });
 
   it("rechecks every removal target after confirmation before deleting or clearing drafts", async () => {
