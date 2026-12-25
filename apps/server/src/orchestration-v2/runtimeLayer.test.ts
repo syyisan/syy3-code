@@ -5501,6 +5501,36 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
     }),
   );
 
+  it.effect("interrupting a run that finishes first reports its final status", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const threadManagement = yield* ThreadManagementService.ThreadManagementService;
+      const threadId = ThreadId.make("runtime-layer-interrupt-race");
+      const thread = yield* queueTestThread(threadId);
+      yield* thread.send("finish", "user", true);
+      const run = yield* thread.runFor("finish");
+      const { projectId } = (yield* orchestrator.getThreadProjection(threadId)).thread;
+      const dispatch = orchestrator.dispatch;
+      const finishFirst = vi
+        .spyOn(orchestrator, "dispatch")
+        .mockImplementation((command) =>
+          thread.end("finish", "completed").pipe(Effect.orDie, Effect.andThen(dispatch(command))),
+        );
+      yield* Effect.addFinalizer(() => Effect.sync(() => finishFirst.mockRestore()));
+
+      const result = yield* threadManagement.interruptThread({
+        projectId,
+        threadId,
+        commandId: CommandId.make(`${threadId}:interrupt`),
+        runId: run.id,
+      });
+
+      assert.equal(result.type, "already_terminal");
+      assert.include(result.run, { id: run.id, status: "completed" });
+    }),
+  );
+
+
   it.effect("retains multiple pull requests and dismissed stack members through rebuilds", () =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
