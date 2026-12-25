@@ -15,6 +15,7 @@ import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { HANDOFF_COMMAND_OUTPUT_CHARS } from "@t3tools/provider-core/server/handoffBudget";
 import { makeThreadFind } from "./ThreadFind.ts";
 import { usageLimitRetryClaimExists } from "./usageLimitRetryOwnership.ts";
+import { workflowLetGoOfLimitedRun } from "./workflowStepLimitRelease.ts";
 import { unsentManualContinuationSource } from "@t3tools/shared/orchestrationV2ManualContinuation";
 import type {
   OrchestrationV2ThreadLinkMetadata,
@@ -6343,6 +6344,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             )
             -- A scheduled task that postponed this turn retries it; resuming here too would run it twice.
             AND NOT ${usageLimitRetryClaimExists(sql, "scheduled-task", sql`t.thread_id`, sql`r.run_id`)}
+            AND NOT ${workflowLetGoOfLimitedRun(sql)}
           ORDER BY t.thread_id
         `;
         const candidates: Array<ProjectionLimitRecoveryCandidate> = [];
