@@ -95,7 +95,7 @@ export const readLiveHomeOwner = Effect.fn("DesktopHomeOwner.readLiveHomeOwner")
 });
 
 /** T3 Code or M3 Code holds the lock, so no command of this app can stop that server. */
-export const upstreamOwnedMessage = (baseDir: string): string =>
+const upstreamOwnedMessage = (baseDir: string): string =>
   m(
     msg(
       "T3 Code or M3 Code is running on the data folder {folder}. {appName} cannot share it. Unset T3CODE_HOME, or set it to a separate folder for {appName}, then reopen {appName}. Nothing was changed.",
