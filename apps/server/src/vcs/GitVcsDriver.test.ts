@@ -1829,13 +1829,13 @@ it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32" || process.getu
     }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
 );
 
-it.effect("checkpoint capture leaves out a NUL file once staging has failed on it", () =>
+it.effect("checkpoint capture leaves out device files once staging has failed on them", () =>
   Effect.gen(function* () {
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const liveProcess = yield* VcsProcess.VcsProcess;
     const cwd = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-checkpoint-nul-" });
-    const stagings: Array<boolean> = [];
+    const stagings: Array<string> = [];
     const driver = yield* GitVcsDriver.makeVcsDriverShape().pipe(
       Effect.provideService(HostProcess.Platform, "win32"),
       Effect.provideService(VcsProcess.VcsProcess, {
@@ -1843,14 +1843,21 @@ it.effect("checkpoint capture leaves out a NUL file once staging has failed on i
           if (!input.args.includes("add") || !input.env?.GIT_OBJECT_DIRECTORY) {
             return liveProcess.run(input);
           }
-          const excluded = input.args.includes(":(exclude,icase,glob)**/nul");
-          stagings.push(excluded);
-          if (excluded) return liveProcess.run(input);
-          // Git for Windows cannot open the file, so the command fails as a whole.
+          // Git for Windows stops at the first file it cannot open, so the command fails as a whole.
+          const failing = [
+            { file: "NUL", exclusion: ":(exclude,icase,glob)**/nul" },
+            { file: "it's/Aux.c", exclusion: ":(exclude,icase,glob)**/aux.*" },
+          ].find(({ exclusion }) => !input.args.includes(exclusion));
+          stagings.push(failing?.file ?? "staged");
+          if (failing === undefined) return liveProcess.run(input);
           return liveProcess.run({
             ...input,
             command: process.execPath,
-            args: ["-e", `process.stderr.write("error: open(\\"NUL\\")\\n"); process.exit(128)`],
+            args: [
+              "-e",
+              "process.stderr.write(process.argv[1]); process.exit(128)",
+              `error: open("${failing.file}"): No such file or directory\n`,
+            ],
           });
         },
       }),
@@ -1861,13 +1868,13 @@ it.effect("checkpoint capture leaves out a NUL file once staging has failed on i
       yield* driver.checkpoints.captureCheckpoint({ cwd, checkpointRef });
       assert.strictEqual((yield* git(["show", `${checkpointRef}:file.txt`])).stdout, contents);
     }
-    assert.deepStrictEqual(stagings, [false, true, true]);
+    assert.deepStrictEqual(stagings, ["NUL", "it's/Aux.c", "staged", "staged"]);
   }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
 );
 
 // `> NUL` in a POSIX shell on Windows creates a real file that Git cannot open.
 it.live.skipIf(HostProcess.Platform.defaultValue() !== "win32")(
-  "checkpoints capture and restore when a folder holds a file named NUL",
+  "checkpoints capture and restore when a folder holds files named after devices",
   () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
@@ -1893,6 +1900,8 @@ it.live.skipIf(HostProcess.Platform.defaultValue() !== "win32")(
         );
       yield* writeStray(path.join(cwd, "NUL"));
       yield* writeStray(path.join(cwd, "nested", "nul"));
+      yield* writeStray(path.join(cwd, "aux.c"));
+      yield* writeStray(path.join(cwd, "nested", "COM1.log"));
 
       // The first capture learns that the folder holds the file; later ones stage once, also when
       // the user ignores it.
@@ -1914,9 +1923,14 @@ it.live.skipIf(HostProcess.Platform.defaultValue() !== "win32")(
       yield* fileSystem.makeDirectory(path.join(cwd, "later"));
       yield* fileSystem.writeFileString(path.join(cwd, "later", "new.txt"), "later\n");
       yield* writeStray(path.join(cwd, "later", "NUL"));
+      yield* writeStray(path.join(cwd, "later", "prn.txt"));
       assert.isTrue(yield* driver.checkpoints.restoreCheckpoint({ cwd, checkpointRef }));
       assert.strictEqual(yield* fileSystem.readFileString(path.join(cwd, "file.txt")), "ignored\n");
       assert.isFalse(yield* fileSystem.exists(path.join(cwd, "later", "new.txt")));
+      assert.deepStrictEqual(yield* fileSystem.readDirectory(path.join(cwd, "later")), [
+        "NUL",
+        "prn.txt",
+      ]);
     }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
 );
 

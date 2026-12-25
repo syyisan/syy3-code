@@ -230,7 +230,13 @@ export const ProposedPlanCard = memo(function ProposedPlanCard({
         const error = squashAtomCommandFailure(result);
         if (isWriteFileError(error) && error.failure === "changed_on_disk") setExistingFile(null);
         reportSaveFailure(
-          error instanceof Error ? error.message : gt("An error occurred while saving."),
+          isWriteFileError(error) && error.reservedName !== undefined
+            ? gt("Windows reserves the name {name} for a device. Choose another file name.", {
+                name: error.reservedName,
+              })
+            : error instanceof Error
+              ? error.message
+              : gt("An error occurred while saving."),
         );
       }
     })();

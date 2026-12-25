@@ -14265,5 +14265,6 @@
   "20878e48692d9775": "Atualize o servidor do ambiente para fazer isso em uma conexão com criptografia de ponta a ponta.",
   "1b2128b7315ba534": "Apenas parte da revisão foi enviada",
   "9e2b86a6ee438f8a": "O que já foi publicado foi removido do seu rascunho.",
-  "198e58a738ed670c": "{label} (opcional)"
+  "198e58a738ed670c": "{label} (opcional)",
+  "7ece6d2802cec34c": "O Windows reserva o nome {name} para um dispositivo. Escolha outro nome de arquivo."
 }

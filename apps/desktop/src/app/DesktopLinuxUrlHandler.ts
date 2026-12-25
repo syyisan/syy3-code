@@ -1,3 +1,8 @@
+import {
+  APPIMAGE_URL_HANDLER_COMMENT,
+  appImageUrlHandlerPath,
+  executableLinkPath,
+} from "@t3tools/shared/linuxDesktopFiles";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -110,20 +115,6 @@ function parseUrlHandlerExecTarget(entry: string): string | null {
   ).replaceAll("%%", "%");
 }
 
-export const appImageUrlHandlerPath = (
-  applicationsDir: string,
-  desktopEntryName: string,
-  join: (...segments: ReadonlyArray<string>) => string,
-): string => join(applicationsDir, "..", desktopEntryName.replace(/\.desktop$/u, ""), "open-url");
-
-// The .deb installs into "/opt/T3 Code (Beta)", so its entry names this symlink to the executable.
-// A script here would not run from a home directory mounted noexec.
-export const executableLinkPath = (
-  applicationsDir: string,
-  desktopEntryName: string,
-  join: (...segments: ReadonlyArray<string>) => string,
-): string => join(applicationsDir, "..", desktopEntryName.replace(/\.desktop$/u, ""), "t3code");
-
 const shellWord = (value: string) => `'${value.replaceAll("'", `'"'"'`)}'`;
 
 // The AppImage runtime mounts through setuid fusermount, which no_new_privs callers cannot run.
@@ -138,7 +129,7 @@ export function renderAppImageUrlHandler(input: {
 }): string {
   return [
     "#!/bin/sh",
-    "# Written by syy3code: opens links in the AppImage without mounting it again.",
+    APPIMAGE_URL_HANDLER_COMMENT,
     `app=${shellWord(input.appImagePath)}`,
     `exe=${shellWord(input.executablePath)}`,
     `pid=${input.pid}`,

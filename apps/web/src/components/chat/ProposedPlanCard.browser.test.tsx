@@ -137,3 +137,29 @@ it("does not write a plan over a file it cannot read as text", async () => {
   );
   expect(write).not.toHaveBeenCalled();
 });
+
+it("says that Windows reserves the name when a plan cannot be saved under it", async () => {
+  await using _screen = await openSaveDialog({ text: null });
+  write.mockReset().mockResolvedValue(
+    AsyncResult.failure(
+      Cause.fail(
+        new ProjectWriteFileError({
+          cwd: "/",
+          relativePath: "f",
+          failure: "operation_failed",
+          reservedName: "aux.md",
+        }),
+      ),
+    ),
+  );
+  using addToast = vi.spyOn(toastManager, "add");
+  await saveButton.click();
+  await vi.waitFor(() =>
+    expect(addToast).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.anything(),
+        description: "Windows reserves the name aux.md for a device. Choose another file name.",
+      }),
+    ),
+  );
+});

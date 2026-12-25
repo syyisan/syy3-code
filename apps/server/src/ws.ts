@@ -857,6 +857,7 @@ function projectFileFailureContext(
   error:
     | WorkspaceFileSystem.WorkspaceFileSystemError
     | WorkspaceFileSystem.WorkspaceFileChangedError
+    | WorkspaceFileSystem.WorkspaceReservedNameError
     | WorkspacePaths.WorkspacePathOutsideRootError
     | KnownWorkspaces.UnknownWorkspaceError,
 ): {
@@ -866,6 +867,7 @@ function projectFileFailureContext(
   readonly operation?: ProjectFileOperation;
   readonly operationPath?: string;
   readonly noSpace?: boolean;
+  readonly reservedName?: string;
   readonly message?: string;
 } {
   switch (error._tag) {
@@ -894,6 +896,15 @@ function projectFileFailureContext(
       return { failure: "binary_file", resolvedPath: error.resolvedPath };
     case "WorkspaceFileChangedError":
       return { failure: "changed_on_disk", resolvedPath: error.resolvedPath };
+    case "WorkspaceReservedNameError":
+      return {
+        failure: "operation_failed",
+        resolvedPath: error.resolvedPath,
+        operation: "write-file",
+        operationPath: error.resolvedPath,
+        reservedName: error.reservedName,
+        message: error.message,
+      };
     default:
       return unexpectedCompatibilityError(error);
   }

@@ -14279,5 +14279,6 @@
   "20878e48692d9775": "Update the environment's server to do this over a connection that uses end-to-end encryption.",
   "1b2128b7315ba534": "Only part of the review was submitted",
   "9e2b86a6ee438f8a": "What was already posted has been removed from your draft.",
-  "198e58a738ed670c": "{label} (optional)"
+  "198e58a738ed670c": "{label} (optional)",
+  "7ece6d2802cec34c": "Windows reserves the name {name} for a device. Choose another file name."
 }

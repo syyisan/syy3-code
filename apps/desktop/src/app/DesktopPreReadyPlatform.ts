@@ -11,14 +11,13 @@ import * as Option from "effect/Option";
 
 import * as Electron from "electron";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { appImageUrlHandlerPath, executableLinkPath } from "@t3tools/shared/linuxDesktopFiles";
 
 import * as DesktopEarlyElectronStartup from "./DesktopEarlyElectronStartup.ts";
 import type { DesktopWaylandOutputWorkerData } from "./DesktopWaylandOutputWorker.ts";
 import { trimmedString } from "./DesktopConfig.ts";
 import { resolveDesktopAppBranding } from "./DesktopEnvironment.ts";
 import {
-  appImageUrlHandlerPath,
-  executableLinkPath,
   needsExecQuoting,
   renderAppImageUrlHandler,
   renderUrlHandlerDesktopEntry,
