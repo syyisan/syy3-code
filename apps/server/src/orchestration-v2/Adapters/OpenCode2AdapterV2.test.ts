@@ -10966,6 +10966,220 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
   const CONTINUED_PROMPT = `msg_t3_turn_${SESSION}:attempt:attempt:opencode2-adapter`;
   const CONTINUED_REPORT = `<subagent sessionID="${CHILD}" state="completed" description="Sleep">\nCHILD_OK\n</subagent>`;
 
+  /** Follows every provider turn, so a test can await one and fork from the first. */
+  const trackTurns = Effect.fn("trackTurns")(function* (
+    runtime: ProviderAdapter.ProviderAdapterV2SessionRuntime,
+    thread: OrchestrationV2ProviderThread,
+  ) {
+    const turns = new Map<number, OrchestrationV2ProviderTurn>();
+    const started = yield* Deferred.make<OrchestrationV2ProviderTurn>();
+    const ended = [1, 2].map(() => Deferred.makeUnsafe<OrchestrationV2ProviderTurn>());
+    yield* runtime.events.pipe(
+      Stream.runForEach((event) =>
+        Effect.gen(function* () {
+          if (event.type === "provider_turn.updated") {
+            turns.set(event.providerTurn.ordinal, event.providerTurn);
+            if (event.providerTurn.ordinal === 2)
+              yield* Deferred.succeed(started, event.providerTurn);
+          }
+          if (event.type !== "turn.terminal") return;
+          for (const [ordinal, turn] of turns)
+            if (turn.id === event.providerTurnId)
+              yield* Deferred.succeed(ended[ordinal - 1]!, turn);
+        }),
+      ),
+      Effect.forkScoped,
+    );
+    const first = withLineage(thread);
+    yield* runtime.startTurn(first);
+    yield* Deferred.await(ended[0]!);
+    return {
+      secondStarted: Deferred.await(started),
+      startSecond: (text: string) =>
+        runtime.startTurn({
+          ...first,
+          runId: RunId.make("run:opencode2-adapter:2"),
+          runOrdinal: 2,
+          providerTurnOrdinal: 2,
+          attemptId: RunAttemptId.make("attempt:opencode2-adapter:2"),
+          message: { ...first.message, text },
+        }),
+      secondEnded: Deferred.await(ended[1]!),
+      forkAfterFirst: Effect.suspend(() =>
+        runtime.forkThread({
+          sourceProviderThread: thread,
+          targetThreadId: ThreadId.make("thread:opencode2-adapter:fork"),
+          providerTurnId: turns.get(1)!.id,
+          sourceProviderTurns: [...turns.values()],
+        }),
+      ),
+    };
+  });
+  const FORK_ID = "ses_f1484db83ffeLGtrRCFimo1H0e";
+  const forkedBefore = (messageID: string, type: "user" | "synthetic") => [
+    ...messageGet(messageID, { text: "early", type }),
+    ...reqData(
+      "session.fork",
+      { sessionID: SESSION, before: messageID },
+      sessionInfo({ id: FORK_ID }),
+    ),
+    ...req("session.update", "<any>"),
+  ];
+  const childWake = [
+    event("session.execution.succeeded", { sessionID: CHILD }),
+    childReport("msg_report", "CHILD_OK"),
+    event("session.execution.started", { sessionID: SESSION }),
+    event("session.inbox.delivered", { sessionID: SESSION, inboxID: "msg_report" }),
+  ];
+  const saidDone = event("session.text.ended", {
+    sessionID: SESSION,
+    assistantMessageID: "msg_reply",
+    ordinal: 0,
+    text: "Done",
+  });
+  const greetSkills = req(
+    "skill.list",
+    "<any>",
+    dirResp([{ id: "greet", name: "greet", path: "/greet/SKILL.md", content: "Hi." }]),
+  );
+
+  it.effect.each([
+    { name: "the next turn", text: "next", joined: promptSeq() },
+    {
+      name: "a slash command",
+      text: "/quick",
+      joined: [
+        ...req("command.list", "<any>", dirResp([{ name: "quick" }])),
+        ...req(
+          "message.list",
+          { sessionID: SESSION, order: "desc", limit: "1" },
+          { data: [], cursor: {} },
+        ),
+        ...req("session.command", { sessionID: SESSION, name: "quick", text: "" }),
+      ],
+    },
+  ])("forks before the wake that $name joined", ({ text, joined }) =>
+    Effect.gen(function* () {
+      const offered = yield* Deferred.make<void>();
+      const { runtime, thread } = yield* resumed([
+        ...backgroundLaunch(CHILD),
+        execOk(),
+        ...childWake,
+        ...joined,
+        saidDone,
+        execOk(),
+        ...forkedBefore("msg_report", "synthetic"),
+      ]).pipe(
+        Effect.provideService(ProviderContinuationRequests.ProviderContinuationRequests, {
+          offer: () => Deferred.succeed(offered, undefined).pipe(Effect.asVoid),
+          take: Effect.never,
+        }),
+      );
+      const turns = yield* trackTurns(runtime, thread);
+      yield* Deferred.await(offered);
+      yield* turns.startSecond(text);
+      assert.equal((yield* turns.secondEnded).status, "completed");
+      assert.equal((yield* turns.forkAfterFirst).nativeThreadRef?.nativeId, FORK_ID);
+    }),
+  );
+
+  it.effect("forks before a steer that reached OpenCode ahead of the next turn's prompt", () =>
+    Effect.gen(function* () {
+      const steerId = "msg_recorded_steer_early";
+      const looking = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      const { runtime, thread } = yield* resumed(
+        [
+          ...promptSeq(),
+          event("session.execution.started", { sessionID: SESSION }),
+          execOk(),
+          ...greetSkills,
+          ...reqData(
+            "session.prompt",
+            { sessionID: SESSION, id: steerId, delivery: "steer" },
+            {
+              id: steerId,
+              sessionID: SESSION,
+              time: { created: 1790656601500 },
+              type: "user",
+              payload: { text: "early" },
+              delivery: "steer",
+            },
+          ),
+          event("session.execution.started", { sessionID: SESSION }),
+          event("session.inbox.delivered", { sessionID: SESSION, inboxID: steerId }),
+          ...promptSeq(),
+          saidDone,
+          execOk(),
+          ...forkedBefore(steerId, "user"),
+        ],
+        {
+          beforeResponse: (path) =>
+            path === "/api/skill"
+              ? Deferred.succeed(looking, undefined).pipe(Effect.andThen(Deferred.await(release)))
+              : Effect.void,
+        },
+      );
+      const turns = yield* trackTurns(runtime, thread);
+      const next = yield* turns.startSecond("$greet next").pipe(Effect.forkScoped);
+      const started = yield* turns.secondStarted;
+      yield* Deferred.await(looking);
+      yield* runtime.steerTurn({
+        threadId,
+        runId: RunId.make("run:opencode2-adapter:2"),
+        providerThread: thread,
+        providerTurnId: started.id,
+        message: {
+          ...turnInput(thread).message,
+          messageId: MessageId.make("message:opencode2-adapter:steer"),
+          text: "early",
+        },
+      });
+      yield* Deferred.succeed(release, undefined);
+      yield* Fiber.join(next);
+      assert.equal((yield* turns.secondEnded).status, "completed");
+      assert.equal((yield* turns.forkAfterFirst).nativeThreadRef?.nativeId, FORK_ID);
+    }),
+  );
+
+  it.effect("forks before a report delivered to a turn stopped ahead of its prompt", () =>
+    Effect.gen(function* () {
+      const looking = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      const { runtime, thread } = yield* resumed(
+        [
+          ...promptSeq(),
+          event("session.execution.started", { sessionID: SESSION }),
+          execOk(),
+          ...greetSkills,
+          ...req("session.interrupt", { sessionID: SESSION }, { interrupted: true }),
+          childReport("msg_report", "CHILD_OK"),
+          event("session.execution.started", { sessionID: SESSION }),
+          event("session.inbox.delivered", { sessionID: SESSION, inboxID: "msg_report" }),
+          event("session.execution.interrupted", { sessionID: SESSION }),
+          ...forkedBefore("msg_report", "synthetic"),
+        ],
+        {
+          beforeResponse: (path) =>
+            path === "/api/skill"
+              ? Deferred.succeed(looking, undefined).pipe(Effect.andThen(Deferred.await(release)))
+              : Effect.void,
+        },
+      );
+      const turns = yield* trackTurns(runtime, thread);
+      const next = yield* turns.startSecond("$greet next").pipe(Effect.forkScoped);
+      const started = yield* turns.secondStarted;
+      yield* Deferred.await(looking);
+      yield* runtime.interruptTurn({ providerThread: thread, providerTurnId: started.id });
+      const stopped = yield* turns.secondEnded;
+      assert.equal(stopped.status, "interrupted");
+      assert.isTrue(stopped.promptDropped);
+      yield* Deferred.succeed(release, undefined);
+      yield* Fiber.join(next);
+      assert.equal((yield* turns.forkAfterFirst).nativeThreadRef?.nativeId, FORK_ID);
+    }),
+  );
+
   it.effect("forks before a continuation's report, so the fork leaves out its answer", () =>
     Effect.gen(function* () {
       const FORK = "ses_f1484db83ffeLGtrRCFimo1H0e";

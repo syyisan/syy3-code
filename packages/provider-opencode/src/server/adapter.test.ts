@@ -3655,6 +3655,18 @@ describe("OpenCodeAdapterV2", () => {
             ),
             "the foreground prompt retains its own output",
           );
+          // Fork and rollback cut before the wake, whose output this turn shows.
+          const foreground = Array.from(events).findLast(
+            (event) =>
+              event.type === "provider_turn.updated" &&
+              event.providerTurn.id === terminal?.providerTurnId,
+          );
+          assert.equal(
+            foreground?.type === "provider_turn.updated"
+              ? foreground.providerTurn.nativeTurnRef?.nativeId
+              : undefined,
+            "msg_background_result",
+          );
         } else {
           yield* push(user("msg_background_result"));
           yield* push(status("idle"));
