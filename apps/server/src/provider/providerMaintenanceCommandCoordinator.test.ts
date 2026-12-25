@@ -18,6 +18,7 @@ import {
   machineLockFile,
   makeProviderMaintenanceCommandCoordinator,
   recordInstaller,
+  runUnlessUpdating,
   sharedLockFile,
   withMachineLock,
 } from "./providerMaintenanceCommandCoordinator.ts";
@@ -100,10 +101,13 @@ it.live("keeps an installation updating while an installer outlives its server",
     assert.isTrue(yield* marker.isInstalling({ ...installation, location: null }));
     const update = withMachineLock(lockKey, Effect.succeed("ran"), directory);
     assert.isTrue(Option.isNone(yield* update.pipe(Effect.timeoutOption("300 millis"))));
+    const check = runUnlessUpdating(lockKey, Effect.void, directory);
+    assert.isFalse(yield* check);
     const exited = new Promise((resolve) => installer.once("exit", resolve));
     installer.kill("SIGKILL");
     yield* Effect.promise(() => exited);
     assert.strictEqual(yield* update, "ran");
+    assert.isTrue(yield* check);
     assert.isFalse(yield* marker.isInstalling(installation));
 
     // A later process that got the same PID is not the installer.
