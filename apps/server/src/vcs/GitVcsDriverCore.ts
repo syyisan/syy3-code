@@ -68,6 +68,7 @@ import { CHECKPOINT_REFS_PREFIX } from "./VcsDriver.ts";
 import {
   gitConfigEnv,
   hasGitConfigFileOverride,
+  NO_HOOKS_CONFIG_ARGS,
   serverGitConfigEnv,
   unsetInheritedRepositoryEnv,
   WORKSPACE_GIT_HARDENED_CONFIG_ARGS,
@@ -190,6 +191,8 @@ export const PATCH_RENDER_PREFIX_ARGS = ["--src-prefix=a/", "--dst-prefix=b/"] a
 // Client patch parsers drop blank context lines under diff.suppressBlankEmpty and summaries under diff.submodule.
 const REVIEW_DIFF_ARGS = [
   ...WORKSPACE_GIT_HARDENED_CONFIG_ARGS,
+  // A diff of the working tree saves refreshed stats to the index, even without optional locks.
+  ...NO_HOOKS_CONFIG_ARGS,
   "-c",
   "diff.suppressBlankEmpty=false",
   "diff",
@@ -4870,6 +4873,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
               "core.fsmonitor=false",
               "-c",
               "core.untrackedCache=keep",
+              ...NO_HOOKS_CONFIG_ARGS,
               // The real index keeps its shared index until the swap, which may not happen.
               "-c",
               "splitIndex.sharedIndexExpire=never",
@@ -5742,8 +5746,15 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     env?: NodeJS.ProcessEnv,
     draft = env !== undefined,
   ) {
+    // With `env` this stages into a private index; without it, into the user's own.
     const config = env
-      ? ["-c", "core.splitIndex=false", "-c", "splitIndex.sharedIndexExpire=never"]
+      ? [
+          ...NO_HOOKS_CONFIG_ARGS,
+          "-c",
+          "core.splitIndex=false",
+          "-c",
+          "splitIndex.sharedIndexExpire=never",
+        ]
       : [];
     if (filePaths && filePaths.length > 0) {
       const fromStdin = yield* supportsPathspecFromFile(cwd);
@@ -6005,6 +6016,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
             ),
           } satisfies NodeJS.ProcessEnv;
           const config = [
+            ...NO_HOOKS_CONFIG_ARGS,
             "-c",
             "core.splitIndex=false",
             "-c",
@@ -7676,6 +7688,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         }
       }
       const splitConfig = [
+        ...NO_HOOKS_CONFIG_ARGS,
         "-c",
         "core.splitIndex=false",
         "-c",
@@ -7852,6 +7865,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     const env = { GIT_INDEX_FILE: tempIndexPath } satisfies NodeJS.ProcessEnv;
     const tempIndexConfig = [
       ...gitConfigArgs,
+      ...NO_HOOKS_CONFIG_ARGS,
       "-c",
       "core.splitIndex=false",
       "-c",
@@ -7875,7 +7889,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         yield* executeGit(
           "GitVcsDriver.review.emptyIndex",
           cwd,
-          [...gitConfigArgs, "read-tree", "--empty"],
+          [...tempIndexConfig, "read-tree", "--empty"],
           { env },
         );
       }
@@ -10658,7 +10672,6 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     }).pipe(Effect.ensuring(dropFetchedRef));
   });
 
-  const NO_HOOKS_ARGS = ["-c", "core.hooksPath=/dev/null"];
   // Git gives up on a ref another process holds after 100ms, too short for a busy repository.
   const REF_LOCK_WAIT_ARGS = ["-c", "core.filesRefLockTimeout=2000"];
   const refreshCheckedOutBranch: GitVcsDriver.GitVcsDriver["Service"]["refreshCheckedOutBranch"] =
@@ -10793,7 +10806,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           yield* executeGit(
             "GitVcsDriver.refreshCheckedOutBranch.keepPrevious",
             input.cwd,
-            ["update-ref", "refs/t3code/pre-refresh", headCommit],
+            [...NO_HOOKS_CONFIG_ARGS, "update-ref", "refs/t3code/pre-refresh", headCommit],
             { fallbackErrorDetail: "git failed to record the previous checkout commit" },
           );
         }
@@ -10810,7 +10823,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
                 input.cwd,
                 [
                   ...REF_LOCK_WAIT_ARGS,
-                  ...NO_HOOKS_ARGS,
+                  ...NO_HOOKS_CONFIG_ARGS,
                   "checkout",
                   "--quiet",
                   "--no-overwrite-ignore",
@@ -10852,7 +10865,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
                       [
                         ...REF_LOCK_WAIT_ARGS,
                         // The detach ran without hooks, so a hook must not veto undoing it.
-                        ...NO_HOOKS_ARGS,
+                        ...NO_HOOKS_CONFIG_ARGS,
                         "symbolic-ref",
                         "-m",
                         `refresh: back on ${ref}`,
@@ -10884,7 +10897,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
                 "GitVcsDriver.refreshCheckedOutBranch.undoMove",
                 input.cwd,
                 [
-                  ...NO_HOOKS_ARGS,
+                  ...NO_HOOKS_CONFIG_ARGS,
                   "read-tree",
                   "-m",
                   "-u",

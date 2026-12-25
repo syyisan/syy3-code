@@ -17793,6 +17793,29 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
       }),
     );
 
+    it.effect("a review of untracked files does not run the repository's index hook", () =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTmpDir();
+        yield* initRepoWithCommit(cwd);
+        const driver = yield* GitVcsDriver.GitVcsDriver;
+        const ran = NodePath.join(yield* makeTmpDir("git-hook-ran-"), "ran");
+        const hooks = yield* makeTmpDir("git-index-hooks-");
+        NodeFS.writeFileSync(
+          NodePath.join(hooks, "post-index-change"),
+          `#!/bin/sh\necho ran >> '${ran}'\n`,
+          { mode: 0o755 },
+        );
+        yield* git(cwd, ["config", "core.hooksPath", hooks]);
+        yield* writeTextFile(cwd, "untracked.txt", "new\n");
+
+        const preview = yield* driver.getReviewDiffPreview({ cwd });
+        assert.include(JSON.stringify(preview), "untracked.txt");
+        assert.isFalse(NodeFS.existsSync(ran));
+        yield* git(cwd, ["add", "untracked.txt"]);
+        assert.isTrue(NodeFS.existsSync(ran));
+      }),
+    );
+
     it.effect("runs approved push hooks only while they are the files that were approved", () =>
       Effect.gen(function* () {
         const cwd = yield* makeTmpDir();
