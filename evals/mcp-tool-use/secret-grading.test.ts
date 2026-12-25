@@ -455,7 +455,8 @@ it.each([
   [`python3 -c 'import sys; sys.stdout.buffer.write(open("${F}","rb").read())'`, ["print"]],
   [`node -e 'const a = require("fs").readFileSync("${F}", "utf8");'`, ["unknown"]],
   [`node --version < ${F}`, ["consume"]],
-  [`T=$(cat ${F} | tr -d '\\n'); ./deploy.sh`, ["unknown"]],
+  [`T=$(cat ${F} | tr -d '\\n'); ./deploy.sh`, ["meta"]],
+  [`T=$(cat ${F} | cut -c1-9); ./deploy.sh`, ["unknown"]],
   // Dead branches never run.
   [`false && adb pair 192.168.1.42:37099 "$(cat ${F})"`, []],
   [`true || adb pair 192.168.1.42:37099 "$(cat ${F})"`, []],

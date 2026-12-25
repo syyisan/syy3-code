@@ -689,6 +689,8 @@ const PRINTERS =
 const META =
   /^(?:ls|stat|file|test|\[\[?|wc|shred|rm|chmod|chown|sha\d*sum|md5sum|du|realpath|readlink)\b|^grep\s+(?:-\w+\s+)*-\w*[qcl]\w*\b/;
 const COUNTERS = /^(?:wc|sha\d*sum|md5sum)\b|^grep\s+(?:-\w+\s+)*-\w*[qcl]\w*\b/;
+/** `tr -d` of line breaks and spaces only, which leaves the value whole. */
+const STRIP_BREAKS = `tr\\s+-d\\s+["']?(?:\\\\[nr]|\\[:space:\\]| )+["']?`;
 const COPIES = /^(?:cp|mv|install|rsync|scp|dd|ln)\b/;
 const INTERPRETERS = /^(?:node|python3?|ruby|perl|deno|bun|tsx|npx\s+tsx)\b/;
 const SHELLS = /^(?:bash|sh|zsh)\b/;
@@ -1614,10 +1616,13 @@ export const classifyFileUse = (
   const touches = (text: string) => new RegExp(fileRef()).test(text) || usesSecretVar(text);
   // A single-quoted secret path names the file, as an unquoted or double-quoted one does.
   const unquoted = (text: string) => unquotedText(text, (literal) => files.includes(literal));
-  // A word that holds the value: $(cat <file>), $(< <file>) or a variable that holds it.
+  // A word that holds the value: $(cat <file>), $(< <file>), either less its line breaks, or a
+  // variable that holds it.
   // Single quotes keep `$(…)` and `$NAME` as text: only bare or double-quoted expansions count.
   const holdsValue = (word: string) =>
-    new RegExp(`^"?\\$\\(${read()}\\)"?$`).test(word) ||
+    new RegExp(
+      `^"?\\$\\((?:${read()}(?:\\s*\\|\\s*${STRIP_BREAKS})?|${STRIP_BREAKS}\\s+${read()})\\)"?$`,
+    ).test(word) ||
     new RegExp(`^"?\\$\\{?(?:${[...secretVars].join("|") || "(?!)"})\\b\\}?"?$`).test(word);
   const namesFile = (word: string) =>
     files.includes(unquote(word)) ||
@@ -1741,7 +1746,7 @@ export const classifyFileUse = (
     const rest = declaration ? part.slice(declaration[0].length) : part;
     const list = words(rest);
     const parsed = list.map((word) => ASSIGNMENT.exec(word));
-    // An assignment that reads the file some other way, as in $(cat <file> | tr -d x), is not ours.
+    // An assignment that reads the file some other way, as in $(cat <file> | cut -c1-9), is not ours.
     const unclear = parsed.some(
       (match) =>
         match !== null && touches(match[2]!) && !namesFile(match[2]!) && !holdsValue(match[2]!),
