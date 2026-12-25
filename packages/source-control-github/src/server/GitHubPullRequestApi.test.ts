@@ -5377,6 +5377,39 @@ layer("GitHubPullRequestApi.layer", (it) => {
     }),
   );
 
+  it.effect.each([
+    { said: "Label does not exist", tag: "Success", calls: 2 },
+    { said: "Not Found", tag: "Failure", calls: 1 },
+  ])("answers $tag when taking a label off is refused with $said", ({ said, tag, calls }) =>
+    Effect.gen(function* () {
+      mockedExecute.mockReturnValueOnce(
+        Effect.fail(
+          new GitHubRequestPolicy.GitHubApiNotFoundError({
+            host: "github.com",
+            operation: "setLabels",
+            restMessages: [said],
+          }),
+        ),
+      );
+      mockedExecute.mockReturnValue(Effect.succeed(output("[]")));
+      const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
+
+      const result = yield* Effect.exit(
+        cli.setLabels({
+          cwd: "/w",
+          repository: "acme/web",
+          host: "github.com",
+          number: 7,
+          labels: ["gone", "wip"],
+          applied: false,
+        }),
+      );
+
+      expect(result._tag).toBe(tag);
+      expect(mockedExecute.mock.calls).toHaveLength(calls);
+    }),
+  );
+
   it.effect("reads every page of viewed files, and says so when there are too many", () =>
     Effect.gen(function* () {
       const page = (index: number, hasNextPage: boolean) =>
