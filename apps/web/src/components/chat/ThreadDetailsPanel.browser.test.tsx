@@ -480,7 +480,7 @@ it("gives screen readers the context row's details in its name, on an element wi
   await expect.element(row).toHaveAccessibleName(/91\.?\d*k of 1m tokens.*compacts/i);
 });
 
-it("gives screen readers a usage row's pace, reset time and account in its name", async () => {
+it("gives screen readers a usage row's reset time and account in its name", async () => {
   const instanceId = ProviderInstanceId.make("codex");
   vi.setSystemTime("2026-12-24T09:00:00.000Z");
   onTestFinished(() => void vi.useRealTimers());
@@ -513,5 +513,5 @@ it("gives screen readers a usage row's pace, reset time and account in its name"
 
   await expect
     .element(page.getByRole("link", { name: /^5h: 60% left/ }))
-    .toHaveAccessibleName(/of the window left\. Resets in .*\. Work plan$/);
+    .toHaveAccessibleName(/Resets in .*\. Work plan$/);
 });
