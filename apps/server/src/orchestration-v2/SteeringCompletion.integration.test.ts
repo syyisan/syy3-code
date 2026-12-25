@@ -699,7 +699,12 @@ const nextTurnSelectionHarness = Effect.fn("nextTurnSelectionHarness")(function*
             ),
           respondToRuntimeRequest: () => Effect.void,
           readThreadSnapshot: () => Effect.die("unused"),
-          rollbackThread: ({ providerThread }) => Effect.succeed({ providerThread }),
+          rollbackThread: ({ providerThread }) =>
+            Effect.succeed({
+              providerThread,
+              messages: [],
+              runtimeRequests: [],
+            }),
           forkThread: () => Effect.die("unused"),
         };
       }),

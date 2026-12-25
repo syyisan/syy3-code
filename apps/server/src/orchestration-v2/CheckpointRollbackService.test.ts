@@ -117,6 +117,7 @@ it.effect.each(["initial", "waiting"])(
           Layer.mock(ProjectionStore.ProjectionStoreV2)({
             getThread,
             getCheckpointRollbackContext,
+            getThreadRecords: () => Effect.succeed({ runs: [] } as never),
             ...isolationReads([]),
           }),
           Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({ open }),
@@ -339,6 +340,7 @@ it.effect.each([
           Layer.mock(ProjectionStore.ProjectionStoreV2)({
             getThread: () => Effect.succeed(projection.thread),
             getCheckpointRollbackContext: () => Effect.succeed(projection),
+            getThreadRecords: () => Effect.succeed({ runs: [] } as never),
             ...isolationReads(
               shared
                 ? [
@@ -567,6 +569,7 @@ it.effect.each([
             Layer.mock(ProjectionStore.ProjectionStoreV2)({
               getThread: () => Effect.succeed(projection.thread),
               getCheckpointRollbackContext: () => Effect.succeed(projection),
+              getThreadRecords: () => Effect.succeed({ runs: [] } as never),
               ...isolationReads([]),
             }),
             Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({
