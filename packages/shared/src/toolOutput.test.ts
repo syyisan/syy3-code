@@ -10,7 +10,7 @@ import {
   sentMessageFromToolItem,
   toolOutputImages,
   toolOutputIndicatesFailure,
-  withoutToolOutputLink,
+  withoutToolValueKeys,
 } from "./toolOutput.ts";
 
 it("removes the link from every wrapper a T3 result comes in, and nothing else", () => {
@@ -24,7 +24,7 @@ it("removes the link from every wrapper a T3 result comes in, and nothing else",
     JSON.stringify({ content: [{ type: "text", text: json }] }),
     { output: `10:00 exit 0\nCommand output:\n${json}` },
   ]) {
-    const kept = withoutToolOutputLink(value);
+    const kept = withoutToolValueKeys(value, new Set(["link"]));
     expect(JSON.stringify(kept)).not.toContain("rivate");
     expect(JSON.stringify(kept)).toContain("kept");
     expect(compactDynamicToolOutput(kept, "mcp__t3-code__t3_thread_send")).toEqual({
@@ -32,7 +32,7 @@ it("removes the link from every wrapper a T3 result comes in, and nothing else",
     });
   }
   for (const value of [undefined, null, 3, "plain text", '"quoted"', { isError: true }]) {
-    expect(withoutToolOutputLink(value)).toEqual(value);
+    expect(withoutToolValueKeys(value, new Set(["link"]))).toEqual(value);
   }
 });
 

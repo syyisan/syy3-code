@@ -13,7 +13,6 @@ import {
   type GuestSubmitRequest,
   type OrchestrationV2AppThread,
   type OrchestrationV2CommandOutputFrame,
-  type OrchestrationV2ConversationMessage,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2GetTurnItemResult,
   type OrchestrationV2ThreadHistoryPage,
@@ -22,12 +21,7 @@ import {
   TurnItemId,
 } from "@t3tools/contracts";
 import { chatMarkdownImageSources } from "@t3tools/shared/markdownPipeline";
-import { resolveT3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
-import {
-  htmlRenderFromToolItem,
-  THREAD_ACTION_TOOLS,
-  withoutToolOutputLink,
-} from "@t3tools/shared/toolOutput";
+import { htmlRenderFromToolItem } from "@t3tools/shared/toolOutput";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
@@ -56,6 +50,7 @@ import * as CommandOutputHub from "../orchestration-v2/CommandOutputHub.ts";
 import { GUEST_FAILURE } from "../orchestration-v2/GuestShareDecider.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import { coalesceThreadLiveStream } from "../orchestration-v2/ThreadLiveEventCoalescer.ts";
+import { decodeThreadHistoryCursor } from "../orchestration-v2/threadHistoryPaging.ts";
 import { buildBoundedThreadStreamSnapshot } from "../orchestration-v2/ThreadStream.ts";
 import {
   isToolOutputExpired,
@@ -66,6 +61,7 @@ import * as DocumentText from "../provider/DocumentText.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { absolutePathLeadsToForeignShare } from "../workspace/foreignShareLinks.ts";
+import { makeGuestProjection, withCursorThread } from "./guestProjection.ts";
 import { guestShareView, guestThreadModel } from "./guestView.ts";
 import {
   classifyGuestUploads,
@@ -225,70 +221,6 @@ const threadOf = (event: OrchestrationV2DomainEvent): OrchestrationV2AppThread |
       return null;
   }
 };
-
-/**
- * Guests see the command preview and changed filenames, without host log paths or file diffs, and
- * none of the other threads that acted here or that this one acted on.
- */
-const guestTurnItem = (item: OrchestrationV2TurnItem): OrchestrationV2TurnItem => {
-  switch (item.type) {
-    case "command_execution":
-      return item.savedOutputPath ? { ...item, savedOutputPath: null } : item;
-    case "file_change": {
-      const { diffStr: _diff, oldStr: _old, newStr: _new, ...shown } = item;
-      return shown;
-    }
-    case "user_input_request": {
-      const { answeredBy: _answeredBy, ...shown } = item;
-      return shown;
-    }
-    case "run_interrupt_request": {
-      const { stoppedBy: _stoppedBy, ...shown } = item;
-      return shown;
-    }
-    case "notification": {
-      const { threads: _threads, ...shown } = item;
-      return shown;
-    }
-    case "dynamic_tool":
-      return THREAD_ACTION_TOOLS.has(resolveT3McpToolId(item.toolName) ?? "")
-        ? { ...item, output: withoutToolOutputLink(item.output) }
-        : item;
-    default:
-      return item;
-  }
-};
-const guestMessage = (
-  message: OrchestrationV2ConversationMessage,
-): OrchestrationV2ConversationMessage => {
-  if (message.notification?.threads === undefined) return message;
-  const { threads: _threads, ...notification } = message.notification;
-  return { ...message, notification };
-};
-const guestThread = (thread: OrchestrationV2AppThread): OrchestrationV2AppThread => {
-  const { delegatedFrom: _delegatedFrom, ...shown } = thread;
-  return shown;
-};
-/** What a guest gets of an event, whose item, message or thread may name other threads. */
-const guestEvent = (event: OrchestrationV2DomainEvent): OrchestrationV2DomainEvent => {
-  switch (event.type) {
-    case "turn-item.updated":
-      return { ...event, payload: guestTurnItem(event.payload) };
-    case "message.updated":
-      return { ...event, payload: guestMessage(event.payload) };
-    case "thread.created":
-    case "thread.guest-share-updated":
-    case "thread.metadata-updated":
-    case "thread.model-selection-updated":
-    case "thread.provider-switched":
-      return { ...event, payload: guestThread(event.payload) };
-    default:
-      return event;
-  }
-};
-const guestTurnItemRow = <Row extends { readonly item: OrchestrationV2TurnItem }>(
-  row: Row,
-): Row => ({ ...row, item: guestTurnItem(row.item) });
 
 const make = Effect.gen(function* () {
   const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -619,6 +551,7 @@ const make = Effect.gen(function* () {
     const initialView = viewOf(snapshot.projection.thread);
     if (initialView === null) return yield* inactive;
 
+    const guest = makeGuestProjection(share.id, thread.id);
     const ended: GuestStreamEvent = { type: "ended" };
     const endsShare = (event: OrchestrationV2DomainEvent) => {
       if (event.type === "thread.archived" || event.type === "thread.deleted") return true;
@@ -636,15 +569,13 @@ const make = Effect.gen(function* () {
           if (item.kind !== "event") return [];
           if (endsShare(item.event)) return [ended];
           if (item.event.type === "turn-item.updated") rememberSent(share.id, [item.event.payload]);
-          const shown = { ...item, event: guestEvent(item.event) };
+          const event = guest.event(item.event);
           const updated = threadOf(item.event);
           const view = updated === null ? null : viewOf(updated);
-          return view === null
-            ? [{ type: "thread", item: shown }]
-            : [
-                { type: "thread", item: shown },
-                { type: "view", view },
-              ];
+          return [
+            ...(event === null ? [] : [{ type: "thread" as const, item: { ...item, event } }]),
+            ...(view === null ? [] : [{ type: "view" as const, view }]),
+          ];
         }),
         Stream.flattenIterable,
         // A failed read closes the response without `ended`: the browser reconnects, and
@@ -656,17 +587,19 @@ const make = Effect.gen(function* () {
     );
     const openingSnapshot = buildBoundedThreadStreamSnapshot({
       snapshotSequence: snapshot.snapshotSequence,
-      projection: {
-        ...snapshot.projection,
-        thread: guestThread(snapshot.projection.thread),
-        messages: snapshot.projection.messages.map(guestMessage),
-        turnItems: snapshot.projection.turnItems.map(guestTurnItem),
-        visibleTurnItems: snapshot.projection.visibleTurnItems.map(guestTurnItemRow),
-      },
+      projection: snapshot.projection,
     });
+    const { historyCursor } = openingSnapshot;
     const opening: ReadonlyArray<GuestStreamEvent> = [
       { type: "view", view: initialView },
-      { type: "thread", item: openingSnapshot },
+      {
+        type: "thread",
+        item: {
+          ...openingSnapshot,
+          projection: guest.projection(openingSnapshot.projection),
+          ...(historyCursor == null ? {} : { historyCursor: guest.cursor(historyCursor) }),
+        },
+      },
     ];
     const events = Stream.fromIterable(opening).pipe(
       Stream.concat(
@@ -715,7 +648,7 @@ const make = Effect.gen(function* () {
     session: string,
     itemId: string,
   ) {
-    const { thread } = yield* authorize(session, "session");
+    const { thread, share } = yield* authorize(session, "session");
     const id = TurnItemId.make(itemId);
     const item =
       (yield* orchestrator
@@ -728,7 +661,7 @@ const make = Effect.gen(function* () {
             Effect.map((page) => page.items[0]?.item ?? null),
             Effect.mapError(() => unavailable),
           ));
-    return item === null ? yield* unavailable : { thread, item };
+    return item === null ? yield* unavailable : { thread, share, item };
   });
 
   const render = Effect.fn("GuestShareService.render")(function* (session: string, itemId: string) {
@@ -745,9 +678,10 @@ const make = Effect.gen(function* () {
   });
 
   const item = Effect.fn("GuestShareService.item")(function* (session: string, itemId: string) {
-    const { item } = yield* threadItem(session, itemId);
+    const { thread, share, item } = yield* threadItem(session, itemId);
     if (isToolOutputExpired(item)) return yield* unavailable;
-    return { item: projectTurnItemForDetail(guestTurnItem(item)) };
+    const guest = makeGuestProjection(share.id, thread.id);
+    return { item: projectTurnItemForDetail(guest.turnItem(item)) };
   });
 
   const history = Effect.fn("GuestShareService.history")(function* (
@@ -755,14 +689,33 @@ const make = Effect.gen(function* () {
     cursor: string,
   ) {
     const { thread, share } = yield* authorize(session, "session");
+    const guest = makeGuestProjection(share.id, thread.id);
+    const { st: cursorThreadId } = yield* Effect.try({
+      try: () => decodeThreadHistoryCursor(cursor),
+      catch: () => unavailable,
+    });
+    // A fork's older rows are its source's. The guest holds that thread's id only as `hide` gives it.
+    let source = thread;
+    let sourceId = thread.id;
+    while (cursorThreadId !== sourceId && cursorThreadId !== guest.hide(sourceId)) {
+      if (source.forkedFrom?.type !== "run") return yield* unavailable;
+      sourceId = source.forkedFrom.threadId;
+      if (cursorThreadId === guest.hide(sourceId)) break;
+      source = (yield* orchestrator
+        .getThreadRecords(sourceId, [])
+        .pipe(Effect.mapError(() => unavailable))).thread;
+    }
     const page = yield* orchestrator
-      .getThreadHistoryPage(thread.id, cursor)
+      .getThreadHistoryPage(
+        thread.id,
+        withCursorThread(cursor, () => sourceId),
+      )
       .pipe(Effect.mapError(() => unavailable));
     rememberSent(
       share.id,
       page.items.map((row) => row.item),
     );
-    return { ...page, items: page.items.map(guestTurnItemRow) };
+    return guest.historyPage(page);
   });
 
   const commandOutput = Effect.fn("GuestShareService.commandOutput")(function* (
