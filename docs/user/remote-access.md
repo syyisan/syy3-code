@@ -379,6 +379,10 @@ picker, and a finished download is offered for you to save. Popups such as
 sign-in windows open as their own tabs. Downloads stay on the host until the
 tab closes. Audio does not play on your device.
 
+Streamed tabs can't use passkeys from the device you are viewing on. If nothing
+answers a passkey sign-in or registration you start, it fails after about 30
+seconds. Use another sign-in method or your own browser.
+
 On a phone, tap the floating preview's corner dot to show its controls, then
 **Pop into separate window** to keep watching in picture-in-picture over other
 apps.
