@@ -267,6 +267,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#852 長い会話の履歴をページで読む](upstream-ledger/syy3-852.md)
 - [#86 Antigravity の利用量の記録](upstream-ledger/syy3-86.md)
 - [#896 新しい上流の修正（区切り 2: Web・デスクトップ・CI）](upstream-ledger/syy3-896-web.md)
+- [#928 上流 12-25 の修正（区切り 3: `0d58f6873d1` より後）](upstream-ledger/syy3-928-3.md)
 - [#928 上流 12-25 の修正（区切り 2: Web・デスクトップ・CLI・開発の道具）](upstream-ledger/syy3-928-2.md)
 - [#104 バックグラウンドのコンテキスト圧縮](upstream-ledger/syy3-104.md)
 - [#93 定期タスクのゲートスクリプトと送信方式](upstream-ledger/syy3-93.md)
