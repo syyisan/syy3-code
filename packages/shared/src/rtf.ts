@@ -31,6 +31,9 @@ export function symbolGlyph(code: number) {
   return glyph === " " && code !== 0xf020 ? undefined : glyph;
 }
 
+export const symbolText = (value: string) =>
+  value.replace(/[\uf020-\uf0ff]/g, (char) => symbolGlyph(char.charCodeAt(0)) ?? char);
+
 // Word saves Insert > Symbol as `SYMBOL 97 \\f "Symbol"` with a result that holds only its font.
 // Any other control word there may write or hide the character, so such a field is left alone.
 const RTF_SYMBOL_FIELD = /^ *SYMBOL +(\d+) +\\\\f *"Symbol"[^{}]*\}\{\\fldrslt ?(?:\\fs?\d+ ?)*\}/i;

@@ -428,7 +428,11 @@ function ExtendedOfficeViewer(props: {
           </FileSurfaceNotice>
           {sheet.rowCount === 0 ? (
             <p className="p-6 text-xs text-muted-foreground">
-              <T>This sheet is empty.</T>
+              {sheet.truncated ? (
+                <T>This sheet has values beyond the previewed columns.</T>
+              ) : (
+                <T>This sheet is empty.</T>
+              )}
             </p>
           ) : (
             <VirtualTablePreview
@@ -436,6 +440,8 @@ function ExtendedOfficeViewer(props: {
               name={`${props.name}: ${sheetName(page)}`}
               count={sheet.rowCount}
               columns={sheet.columns}
+              rowIndexes={sheet.rowIndexes}
+              columnIndexes={sheet.columnIndexes}
               {...(copyText === undefined
                 ? {}
                 : { onCopyAll: (clipboard) => clipboard.setData("text/plain", copyText) })}
