@@ -379,21 +379,19 @@ const make = Effect.gen(function* () {
         const removeCreatedWorktree = Effect.suspend(
           (): Effect.Effect<unknown, GitCommandError | TaskFolderError> =>
             createdTaskFolder === null
-              ? // Its checkout can already be open somewhere. `taskFolders.remove` takes this lease itself.
-                withWorkspaceLease(
-                  worktreePath,
-                  gitWorkflow.removeWorktree({ cwd: projectCwd, path: worktreePath, force: true }),
-                ).pipe(
-                  Effect.andThen(
-                    Effect.suspend(() =>
-                      gitWorkflow.deleteLocalBranch({
-                        cwd: projectCwd,
-                        refName: worktree.refName,
-                        force: true,
-                      }),
+              ? gitWorkflow
+                  .removeWorktree({ cwd: projectCwd, path: worktreePath, force: true })
+                  .pipe(
+                    Effect.andThen(
+                      Effect.suspend(() =>
+                        gitWorkflow.deleteLocalBranch({
+                          cwd: projectCwd,
+                          refName: worktree.refName,
+                          force: true,
+                        }),
+                      ),
                     ),
-                  ),
-                )
+                  )
               : taskFolders.remove({
                   root: createdTaskFolder,
                   force: true,
@@ -403,6 +401,8 @@ const make = Effect.gen(function* () {
                   deleteBranchIn: worktree.deleteBranchIn,
                 }),
         ).pipe(
+          // The checkout can already be open somewhere, and neither removal takes this lease itself.
+          (removal) => withWorkspaceLease(worktreePath, removal),
           withRepositoryHooksNow,
           Effect.ignoreCause({ log: true }),
           Effect.andThen(fileSystem.exists(createdFolder).pipe(Effect.orElseSucceed(() => true))),
