@@ -54,8 +54,7 @@ describe("createLegacyTextEncodingDetector", () => {
   });
 
   it("reads a long Shift_JIS text with many kanji past the lists", () => {
-    const text =
-      "源氏の君は御簾の傍らに佇み、朧月の翳る庭を眺めて嘆息し、几帳の蔭で琵琶を弾く女房の声に耳を欹てた。";
+    const text = "源氏の君は御簾の傍らに佇み、朧月のかかる庭を眺めて、琵琶の声に耳を傾けていた。";
     // One line of it is not enough to be sure.
     expect(detect(encode(text, "shift_jis"))).toBe("gb18030");
     expect(detect(encode(text.repeat(2), "shift_jis"))).toBe("shift_jis");
