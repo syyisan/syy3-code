@@ -6095,6 +6095,7 @@
   "823f8ed5323b3992": "Cell values only. Charts, images, and formatting are not shown.",
   "9fd5e1a67eef8abb": "Text and images. Layout and embedded objects may differ from the original.",
   "4e847c438e6e8535": "This sheet is empty.",
+  "a50be788ea7f39dd": "This sheet has values beyond the previewed columns.",
   "eda87eede3b10e80": "Could not render this Office document.",
   "587f0e99cdd1af5e": "Could not load the Office viewer.",
   "16376ebff7fc873c": "Could not read the Office viewer response.",

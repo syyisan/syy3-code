@@ -1172,6 +1172,206 @@ Third}`;
     ]);
   });
 
+  it("keeps the text of shapes anchored to an ODS cell out of its value", async () => {
+    const inlineShape =
+      '<draw:frame text:anchor-type="as-char"><draw:text-box><text:p>Recount on Monday</text:p></draw:text-box></draw:frame>';
+    const archive = new JSZip().file(
+      "content.xml",
+      '<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0"><office:body><office:spreadsheet><table:table table:name="Stock">' +
+        '<table:table-row><table:table-cell><text:p>Apples</text:p></table:table-cell><table:table-cell office:value-type="float" office:value="42"><text:p>42</text:p><draw:custom-shape table:end-cell-address="Stock.D4"><text:p>Recount on Monday</text:p></draw:custom-shape></table:table-cell></table:table-row>' +
+        '<table:table-row><table:table-cell><text:p>Pears</text:p></table:table-cell><table:table-cell><draw:frame table:end-cell-address="Stock.D6"><draw:text-box><text:p>Supplier late</text:p></draw:text-box></draw:frame></table:table-cell></table:table-row>' +
+        `<table:table-row><table:table-cell><text:p>Plums</text:p></table:table-cell><table:table-cell><text:list><text:list-item><text:p>Low<text:s/><text:span>${inlineShape}stock</text:span></text:p></text:list-item></text:list></table:table-cell></table:table-row>` +
+        `<table:table-row><table:table-cell><text:p>Figs</text:p></table:table-cell><table:table-cell office:value-type="string" office:string-value="Available"><text:p>${inlineShape}</text:p><text:p>${inlineShape}</text:p></table:table-cell></table:table-row>` +
+        "</table:table></office:spreadsheet></office:body></office:document-content>",
+    );
+    const result = await openDocument(archive, "ods");
+    if (result.type !== "ods") throw new Error("Expected workbook");
+    expect(result.sheets[0]!.rows).toEqual([
+      ["Apples", "42"],
+      ["Pears"],
+      ["Plums", "Low stock"],
+      ["Figs", "Available"],
+    ]);
+  });
+
+  it("hides ODS sheets whose table style sets table:display to false", async () => {
+    const ns =
+      'xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"';
+    const archive = new JSZip().file(
+      "content.xml",
+      `<office:document-content ${ns}><office:automatic-styles>` +
+        '<style:style style:name="ta1" style:family="table"><style:table-properties table:display="true"/></style:style>' +
+        '<style:style style:name="ta2" style:family="table"><style:table-properties table:display="false"/></style:style>' +
+        '<style:style style:name="ta_extref" style:family="table"><style:table-properties table:display="false"/></style:style>' +
+        "</office:automatic-styles><office:body><office:spreadsheet>" +
+        '<table:table table:name="Summary" table:style-name="ta1"><table:table-row><table:table-cell><text:p>Visible</text:p></table:table-cell></table:table-row></table:table>' +
+        '<table:table table:name="Private" table:style-name="ta2"><table:table-row><table:table-cell><text:p>Secret</text:p></table:table-cell></table:table-row></table:table>' +
+        '<table:table table:name="Notes"><table:table-row><table:table-cell><text:p>Plain</text:p></table:table-cell></table:table-row></table:table>' +
+        `<table:table table:name="'file:///rates.ods'#Rates" table:style-name="ta_extref"><table:table-source table:mode="copy-results-only" table:table-name="Rates"/><table:table-row><table:table-cell><text:p>Cached</text:p></table:table-cell></table:table-row></table:table>` +
+        "</office:spreadsheet></office:body></office:document-content>",
+    );
+    const result = await openDocument(archive, "ods");
+    if (result.type !== "ods") throw new Error("Expected workbook");
+    expect(result.sheets.map((sheet) => sheet.name)).toEqual(["Summary", "Notes"]);
+    expect(result.sheets[0]!.rows).toEqual([["Visible"]]);
+    const hiddenOnly = new JSZip().file(
+      "content.xml",
+      `<office:document-content ${ns}><office:automatic-styles>` +
+        '<style:style style:name="ta2" style:family="table"><style:table-properties table:display="false"/></style:style>' +
+        '</office:automatic-styles><office:body><office:spreadsheet><table:table table:name="Only" table:style-name="ta2"/></office:spreadsheet></office:body></office:document-content>',
+    );
+    await expect(openDocument(hiddenOnly, "ods")).rejects.toMatchObject({
+      _tag: "PreviewError",
+      code: "ods-sheet-count",
+    });
+  });
+
+  it("hides ODS rows and columns that Calc hides or filters out", async () => {
+    const archive = new JSZip().file(
+      "content.xml",
+      '<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"><office:body><office:spreadsheet><table:table table:name="Staff">' +
+        '<table:table-column/><table:table-column table:visibility="collapse"/><table:table-column table:number-columns-repeated="2"/>' +
+        "<table:table-row><table:table-cell><text:p>Name</text:p></table:table-cell><table:table-cell><text:p>Salary</text:p></table:table-cell><table:table-cell><text:p>Team</text:p></table:table-cell></table:table-row>" +
+        "<table:table-row><table:table-cell><text:p>Ada</text:p></table:table-cell><table:table-cell><text:p>900</text:p></table:table-cell><table:table-cell><text:p>North</text:p></table:table-cell></table:table-row>" +
+        '<table:table-row table:visibility="collapse"><table:table-cell><text:p>Draft</text:p></table:table-cell></table:table-row>' +
+        '<table:table-row table:visibility="filter"><table:table-cell><text:p>Bob</text:p></table:table-cell><table:table-cell><text:p>800</text:p></table:table-cell><table:table-cell><text:p>South</text:p></table:table-cell></table:table-row>' +
+        "<table:table-row><table:table-cell><text:p>Cy</text:p></table:table-cell><table:table-cell><text:p>700</text:p></table:table-cell><table:table-cell><text:p>East</text:p></table:table-cell></table:table-row>" +
+        "</table:table></office:spreadsheet></office:body></office:document-content>",
+    );
+    const result = await openDocument(archive, "ods");
+    if (result.type !== "ods") throw new Error("Expected workbook");
+    const sheet = result.sheets[0]!;
+    expect(sheet.rows).toEqual([
+      ["Name", "Team"],
+      ["Ada", "North"],
+      ["Cy", "East"],
+    ]);
+    // Labels keep Calc's addresses: Team stays in column C, Cy in row 5.
+    expect(sheet.columnIndexes?.slice(0, 2)).toEqual([0, 2]);
+    expect(sheet.rowIndexes).toEqual([0, 1, 4]);
+  });
+
+  it("keeps ODS column addresses after a hidden run wider than 1,024 columns", async () => {
+    const archive = new JSZip().file(
+      "content.xml",
+      '<office:document><table:table><table:table-column table:number-columns-repeated="1025" table:visibility="collapse"/><table:table-column/><table:table-row><table:table-cell table:number-columns-repeated="1025"/><table:table-cell office:string-value="In stock"/></table:table-row></table:table></office:document>',
+    );
+    const result = await openDocument(archive, "ods");
+    if (result.type !== "ods") throw new Error("Expected workbook");
+    expect(result.sheets[0]!.rows).toEqual([["In stock"]]);
+    expect(result.sheets[0]!.columnIndexes?.[0]).toBe(1025);
+  });
+
+  it.each([
+    {
+      name: "a populated hidden run",
+      count: 1025,
+      cells:
+        '<table:table-cell table:number-columns-repeated="1025" office:string-value="Hidden"/>',
+    },
+    {
+      name: "an oversized hidden cell",
+      count: 1101,
+      cells: `<table:table-cell table:number-columns-repeated="1100"/><table:table-cell office:string-value="${"x".repeat(10001)}"/>`,
+    },
+  ])("excludes $name from ODS preview limits", async ({ count, cells }) => {
+    const archive = new JSZip().file(
+      "content.xml",
+      `<office:document><table:table><table:table-column table:number-columns-repeated="${count}" table:visibility="collapse"/><table:table-row>${cells}<table:table-cell office:string-value="Visible"/></table:table-row></table:table></office:document>`,
+    );
+    const result = await openDocument(archive, "ods");
+    if (result.type !== "ods") throw new Error("Expected workbook");
+    expect(result.sheets[0]).toMatchObject({ rows: [["Visible"]], truncated: false });
+  });
+
+  it.each([
+    {
+      name: "column declarations",
+      columns: `<table:table-column table:number-columns-repeated="${Number.MAX_SAFE_INTEGER}" table:visibility="collapse"/><table:table-column/>`,
+      cells: "",
+    },
+    {
+      name: "row cells",
+      columns: "",
+      cells: `<table:table-cell table:number-columns-repeated="${Number.MAX_SAFE_INTEGER}"/>`,
+    },
+  ])("rejects overflowing ODS $name", async ({ columns, cells }) => {
+    const archive = new JSZip().file(
+      "content.xml",
+      `<office:document><table:table>${columns}<table:table-row>${cells}<table:table-cell office:string-value="Visible"/></table:table-row></table:table></office:document>`,
+    );
+    await expect(openDocument(archive, "ods")).rejects.toMatchObject({
+      code: "repeated-content-invalid",
+    });
+  });
+
+  it("keeps an ODS cell blank when its number format hides the value", async () => {
+    // Calc writes an empty display paragraph for a cell formatted to show nothing, such as ";;;".
+    const archive = new JSZip().file(
+      "content.xml",
+      `<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"><office:body><office:spreadsheet><table:table table:name="Values"><table:table-row><table:table-cell office:value-type="float" office:value="12345"><text:p/></table:table-cell><table:table-cell office:value-type="float" office:value="7"><text:p>7</text:p></table:table-cell></table:table-row></table:table></office:spreadsheet></office:body></office:document-content>`,
+    );
+    const result = await openDocument(archive, "ods");
+    if (result.type !== "ods") throw new Error("Expected workbook");
+    expect(result.sheets[0]!.rows).toEqual([["", "7"]]);
+  });
+
+  it("keeps ODS ruby readings apart from their cell text", async () => {
+    const cells = [
+      "<text:p><text:ruby><text:ruby-base>漢字</text:ruby-base><text:ruby-text>かんじ</text:ruby-text></text:ruby>の話</text:p>",
+      "<text:p><text:ruby><text:ruby-base>東京</text:ruby-base><text:ruby-text> </text:ruby-text></text:ruby></text:p>",
+    ].map((paragraph) => `<table:table-cell>${paragraph}</table:table-cell>`);
+    const archive = new JSZip().file(
+      "content.xml",
+      `<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"><office:body><office:spreadsheet><table:table table:name="Words"><table:table-row>${cells.join("")}</table:table-row></table:table></office:spreadsheet></office:body></office:document-content>`,
+    );
+    const result = await openDocument(archive, "ods");
+    if (result.type !== "ods") throw new Error("Expected workbook");
+    expect(result.sheets[0]!.rows[0]).toEqual(["漢字(かんじ)の話", "東京"]);
+  });
+
+  it("reports zero columns for an empty ODS sheet", async () => {
+    const archive = new JSZip().file(
+      "content.xml",
+      '<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"><office:body><office:spreadsheet>' +
+        '<table:table table:name="Empty"><table:table-row table:number-rows-repeated="1048576"><table:table-cell table:number-columns-repeated="1024"/></table:table-row></table:table>' +
+        '<table:table table:name="Data"><table:table-row><table:table-cell><text:p>A</text:p></table:table-cell><table:table-cell><text:p>B</text:p></table:table-cell><table:table-cell><text:p>C</text:p></table:table-cell></table:table-row></table:table>' +
+        '<table:table table:name="Late"><table:table-row table:number-rows-repeated="500"><table:table-cell/></table:table-row><table:table-row><table:table-cell><text:p>Z</text:p></table:table-cell></table:table-row></table:table>' +
+        "</office:spreadsheet></office:body></office:document-content>",
+    );
+    const result = await openDocument(archive, "ods");
+    if (result.type !== "ods") throw new Error("Expected workbook");
+    expect(result.sheets[0]).toMatchObject({ rowCount: 0, columns: 0 });
+    expect(result.sheets[1]).toMatchObject({ rowCount: 1, columns: 3 });
+    expect(result.sheets[2]).toMatchObject({ rowCount: 500, columns: 1, truncated: true });
+  });
+
+  it("names a blank ODS sheet by its number and reports values past the column limit", async () => {
+    const archive = new JSZip().file(
+      "content.xml",
+      '<office:document><table:table table:name="   "><table:table-row><table:table-cell table:number-columns-repeated="50"/><table:table-cell><text:p>Late</text:p></table:table-cell></table:table-row></table:table></office:document>',
+    );
+    const result = await openDocument(archive, "ods");
+    if (result.type !== "ods") throw new Error("Expected workbook");
+    expect(result.sheets[0]).toMatchObject({ name: undefined, rowCount: 0, truncated: true });
+  });
+
+  it.each(['table:number-columns-repeated="0"', 'text:c=""', 'text:c="-1"'])(
+    "rejects an ODS cell with the invalid repetition %s",
+    async (invalid) => {
+      const cell = invalid.startsWith("text:")
+        ? `<table:table-cell><text:p>A<text:s ${invalid}/>B</text:p></table:table-cell>`
+        : `<table:table-cell ${invalid}><text:p>A</text:p></table:table-cell>`;
+      const archive = new JSZip().file(
+        "content.xml",
+        `<office:document><table:table><table:table-row>${cell}</table:table-row></table:table></office:document>`,
+      );
+      await expect(openDocument(archive, "ods")).rejects.toMatchObject({
+        code: "repeated-content-invalid",
+      });
+    },
+  );
+
   it("reads an ODS time cell that has no display paragraph", async () => {
     const archive = new JSZip().file(
       "content.xml",

@@ -605,6 +605,31 @@ function hiddenLayers(styles: XmlNode): Set<string> {
   return hidden;
 }
 
+// A drawing can contain paragraphs of its own, even when anchored inside cell text.
+function withoutOdsDrawings(node: XmlNode): XmlNode | undefined {
+  if (node.name.startsWith("draw:")) return undefined;
+  let children: XmlNode[] | undefined;
+  for (const [index, child] of node.children.entries()) {
+    const content = withoutOdsDrawings(child);
+    if (content !== child) children ??= node.children.slice(0, index);
+    if (content) children?.push(content);
+  }
+  return children ? { ...node, children } : node;
+}
+function odsCellText(cell: XmlNode, scripts: ReadonlyMap<string, OdsScript>): string {
+  const paragraphs = cell.children
+    .filter((child) => child.name !== "office:annotation")
+    .map(withoutOdsDrawings)
+    .flatMap((child) => (!child ? [] : child.name === "text:p" ? [child] : find(child, "text:p")))
+    .map((paragraph) => text(scripts.size ? withScriptNumbers(paragraph, scripts) : paragraph));
+  return paragraphs.some(Boolean) ? paragraphs.join("\n") : "";
+}
+function odsColumnRunEnd(node: XmlNode, start: number): number {
+  const end = start + repeat(node.attrs["table:number-columns-repeated"], Number.MAX_SAFE_INTEGER);
+  if (!Number.isSafeInteger(end)) throw new PreviewError({ code: "repeated-content-invalid" });
+  return end;
+}
+
 export type ParsedOdsWorkbook = {
   readonly type: "ods";
   readonly sheets: (Extract<OfficeWorkerResult, { type: "ods" }>["sheets"][number] & {
@@ -624,59 +649,115 @@ export async function openDocument(
   if (kind === "ods") {
     const tables = find(root, "table:table");
     if (!tables.length || tables.length > 100) throw new PreviewError({ code: "ods-sheet-count" });
+    const hidden = new Set<string>();
+    for (const style of find(root, "style:style", "office:body")) {
+      const name = style.attrs["style:name"];
+      if (
+        name &&
+        style.attrs["style:family"] === "table" &&
+        find(style, "style:table-properties")[0]?.attrs["table:display"]?.trim() === "false"
+      )
+        hidden.add(name);
+    }
+    const visible = tables.filter((table) => !hidden.has(table.attrs["table:style-name"] ?? ""));
+    if (!visible.length) throw new PreviewError({ code: "ods-sheet-count" });
     const scripts = odsScripts(root);
-    const cellText = (paragraph: XmlNode) =>
-      text(scripts.size ? withScriptNumbers(paragraph, scripts) : paragraph);
     let cellBytes = 0;
     return {
       type: "ods",
-      sheets: tables.map((table) => {
+      sheets: visible.map((table) => {
         const rows: string[][] = [];
         const signedNumberColumns: Record<number, number[]> = {};
+        const rowIndexes: number[] = [];
         let truncated = false;
-        let pendingEmptyRows = 0;
+        const pendingEmptyRows: number[] = [];
+        // Calc hides rows and columns whose table:visibility is collapse or filter. The preview drops
+        // them and labels the rest with their real positions, so addresses still match Calc.
+        const shown = (node: XmlNode) =>
+          !["collapse", "filter"].includes(node.attrs["table:visibility"]?.trim() ?? "");
+        const columnIndexes: number[] = [];
+        const omittedColumns: { start: number; end: number }[] = [];
+        const addVisibleColumns = (start: number, end: number) => {
+          while (start < end && columnIndexes.length < TABLE_PREVIEW_MAX_COLUMNS)
+            columnIndexes.push(start++);
+          if (start < end) omittedColumns.push({ start, end });
+        };
+        // Skip hidden runs without expanding them into individual columns.
+        let sourceColumn = 0;
+        let hidesColumns = false;
+        for (const column of find(table, "table:table-column")) {
+          const end = odsColumnRunEnd(column, sourceColumn);
+          if (shown(column)) addVisibleColumns(sourceColumn, end);
+          else hidesColumns = true;
+          sourceColumn = end;
+        }
+        addVisibleColumns(sourceColumn, Number.MAX_SAFE_INTEGER);
+        let sourceRow = 0;
+        let hidesRows = false;
         for (const row of find(table, "table:table-row")) {
+          const firstRow = sourceRow;
+          sourceRow += repeat(row.attrs["table:number-rows-repeated"], Number.MAX_SAFE_INTEGER);
+          if (!shown(row)) {
+            hidesRows = true;
+            continue;
+          }
           const cells: string[] = [];
           const signedColumns: number[] = [];
+          let column = 0;
           for (const cell of row.children.filter((child) =>
             ["table:table-cell", "table:covered-table-cell"].includes(child.name),
           )) {
+            const display = odsCellText(cell, scripts);
             const value =
-              cell.name === "table:covered-table-cell"
+              cell.name === "table:covered-table-cell" ||
+              // An empty display paragraph is how Calc stores a value its number format hides.
+              (!display &&
+                cell.children.some((child) => child.name === "text:p" && !child.children.length))
                 ? ""
-                : find(cell, "text:p", "office:annotation").map(cellText).join("\n") ||
+                : display ||
                   cell.attrs["office:value"] ||
                   cell.attrs["office:date-value"] ||
                   cell.attrs["office:time-value"] ||
                   cell.attrs["office:boolean-value"] ||
                   cell.attrs["office:string-value"] ||
                   "";
-            const count = repeat(
-              cell.attrs["table:number-columns-repeated"],
-              TABLE_PREVIEW_MAX_COLUMNS + 1,
-            );
+            const end = odsColumnRunEnd(cell, column);
+            if ((columnIndexes[cells.length] ?? Infinity) < end && value.length > 10_000)
+              throw new PreviewError({ code: "ods-cell-too-large" });
             const type = cell.attrs["office:value-type"];
             const signedNumber =
               (type === "float" || type === "percentage" || type === "currency") &&
               isSignedNumberDisplay(value);
-            if (value && cells.length + count > TABLE_PREVIEW_MAX_COLUMNS) truncated = true;
-            for (let i = 0; i < count && cells.length < TABLE_PREVIEW_MAX_COLUMNS; i++) {
-              if (value.length > 10_000) throw new PreviewError({ code: "ods-cell-too-large" });
+            while ((columnIndexes[cells.length] ?? Infinity) < end) {
               if (signedNumber) signedColumns.push(cells.length);
               cells.push(value);
             }
+            if (value && !truncated) {
+              // Find the first omitted range whose exclusive end is after this run starts.
+              let lower = 0;
+              let upper = omittedColumns.length;
+              while (lower < upper) {
+                const middle = Math.floor((lower + upper) / 2);
+                if (omittedColumns[middle]!.end <= column) lower = middle + 1;
+                else upper = middle;
+              }
+              truncated = (omittedColumns[lower]?.start ?? Infinity) < end;
+            }
+            column = end;
           }
           while (cells.at(-1) === "") cells.pop();
-          const count = repeat(row.attrs["table:number-rows-repeated"], TABLE_PREVIEW_MAX_ROWS + 1);
+          const count = Math.min(sourceRow - firstRow, TABLE_PREVIEW_MAX_ROWS + 1);
           if (!cells.length) {
-            pendingEmptyRows = Math.min(TABLE_PREVIEW_MAX_ROWS + 1, pendingEmptyRows + count);
+            for (let i = 0; i < count && pendingEmptyRows.length <= TABLE_PREVIEW_MAX_ROWS; i++)
+              pendingEmptyRows.push(firstRow + i);
             continue;
           }
-          while (pendingEmptyRows > 0 && rows.length < TABLE_PREVIEW_MAX_ROWS) {
+          for (const index of pendingEmptyRows) {
+            if (rows.length >= TABLE_PREVIEW_MAX_ROWS) break;
             rows.push([]);
-            pendingEmptyRows--;
+            rowIndexes.push(index);
           }
-          pendingEmptyRows = 0;
+          pendingEmptyRows.length = 0;
           if (rows.length + count > TABLE_PREVIEW_MAX_ROWS) truncated = true;
           if (rows.length >= TABLE_PREVIEW_MAX_ROWS) break;
           for (let i = 0; i < count && rows.length < TABLE_PREVIEW_MAX_ROWS; i++) {
@@ -684,15 +765,18 @@ export async function openDocument(
             if (cellBytes > 8 * 1024 * 1024) throw new PreviewError({ code: "ods-too-much-text" });
             if (signedColumns.length) signedNumberColumns[rows.length] = signedColumns;
             rows.push(cells);
+            rowIndexes.push(firstRow + i);
           }
         }
         return {
-          name: table.attrs["table:name"] || undefined,
+          name: table.attrs["table:name"]?.trim() ? table.attrs["table:name"] : undefined,
           rows,
           signedNumberColumns,
           rowCount: rows.length,
-          columns: rows.reduce((columns, row) => Math.max(columns, row.length), 1),
+          columns: rows.length && rows.reduce((columns, row) => Math.max(columns, row.length), 1),
           truncated,
+          rowIndexes: hidesRows ? rowIndexes : undefined,
+          columnIndexes: hidesColumns ? columnIndexes : undefined,
         };
       }),
     };

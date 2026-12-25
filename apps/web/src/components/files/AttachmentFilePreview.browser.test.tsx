@@ -2134,6 +2134,59 @@ it("keeps list numbers, styles and markers of a document, and drops the type of 
   );
 });
 
+it("labels rows and columns with their sheet positions when some are hidden", async () => {
+  await using screen = await render(
+    <div style={{ display: "flex", height: 400, width: 600 }}>
+      <VirtualTablePreview
+        name="staff.ods"
+        count={2}
+        columns={2}
+        rowIndexes={[0, 4]}
+        columnIndexes={[0, 2]}
+        getRows={() => [
+          ["Name", "Team"],
+          ["Cy", "East"],
+        ]}
+      />
+    </div>,
+  );
+  await vi.waitFor(() => {
+    const text = (role: string) =>
+      Array.from(screen.container.querySelectorAll(`[role="${role}"]`), (node) =>
+        node.textContent?.trim(),
+      );
+    expect(text("columnheader")).toEqual(["A", "C"]);
+    expect(text("rowheader")).toEqual(["1", "5"]);
+  });
+});
+
+it("does not call an OpenDocument sheet empty when its values are beyond the column limit", async () => {
+  const file = await new JSZip()
+    .file(
+      "content.xml",
+      '<office:document><table:table table:name="Shipments"><table:table-row><table:table-cell table:number-columns-repeated="50"/><table:table-cell office:value-type="string"><text:p>Final shipment</text:p></table:table-cell></table:table-row></table:table></office:document>',
+    )
+    .generateAsync({ type: "blob" });
+  await using screen = await render(
+    <div style={{ display: "flex", height: 400, width: 600 }}>
+      <AttachmentFilePreview
+        name="shipments.ods"
+        mimeType="application/octet-stream"
+        sizeBytes={file.size}
+        file={file}
+      />
+    </div>,
+  );
+  await vi.waitFor(
+    () => expect(screen.container.textContent).toContain("Limited to 500 rows and 50 columns"),
+    { timeout: 10_000 },
+  );
+  expect(screen.container.textContent).not.toContain("This sheet is empty.");
+  expect(screen.container.textContent).toContain(
+    "This sheet has values beyond the previewed columns.",
+  );
+});
+
 it("numbers a decimal ODT list in decimal inside a Roman-numbered item", async () => {
   await using screen = await render(
     <DocumentPages

@@ -130,6 +130,10 @@ export function text(node: XmlNode): string {
   if (node.name === "text:s") return " ".repeat(repeat(node.attrs["text:c"], 100, 0));
   if (node.name === "text:tab") return "\t";
   if (node.name === "text:line-break") return "\n";
+  if (node.name === "text:ruby-text") {
+    const reading = node.children.map(text).join("");
+    return reading.trim() ? `(${reading})` : "";
+  }
   return node.name === "#text" ? node.text : node.children.map(text).join("");
 }
 export function archivePath(base: string, href: string): string | null {
