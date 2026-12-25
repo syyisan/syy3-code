@@ -28,6 +28,7 @@ import {
   createEnvironmentThreadDetailAtoms,
   resolveLatestForkTarget,
   deriveWorkspaceMutationId,
+  makeThreadOutlineSelector,
   sameThreadStructure,
 } from "./threadDetail.ts";
 import { deriveThreadStructureRuntime } from "./threadExecution.ts";
@@ -1087,4 +1088,15 @@ it("holds the outline and selected values through tool calls and follows the run
   expect(registry.get(atoms.outline)?.projection.runs[0]?.status).toBe("completed");
   expect(registry.get(atoms.runtime)).toBe("completed");
   registry.dispose();
+});
+
+it("makes a new outline for the same structure in another environment", () => {
+  const select = makeThreadOutlineSelector();
+  const structure = v2Projection as unknown as ThreadStructure;
+  const here = EnvironmentId.make("environment-1");
+  const there = EnvironmentId.make("environment-2");
+  const first = select({ environmentId: here, projection: structure });
+  expect(select({ environmentId: here, projection: structure })).toBe(first);
+  expect(select({ environmentId: there, projection: structure })?.environmentId).toBe(there);
+  expect(select({ environmentId: here, projection: { ...structure } })?.environmentId).toBe(here);
 });
