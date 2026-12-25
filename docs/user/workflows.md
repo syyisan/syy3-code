@@ -12,8 +12,14 @@ Workflows are a Labs feature, off by default. Turn on **Settings → Labs → Wo
 
 Workflow files live in `~/.syy3code/workflows/` (or wherever `T3CODE_WORKFLOWS` points — a folder or a single file). The server watches the folder and reloads changes without a restart.
 
-- **Ask an agent (recommended):** copy the [`t3-workflows` skill](https://github.com/pingdotgg/t3code/blob/main/skills/t3-workflows/SKILL.md) into your agent's skills folder (such as `~/.claude/skills/` or `~/.agents/skills/`) and describe what you want.
+- **Ask an agent (recommended):** copy the [`t3-workflows` skill](https://github.com/syyisan/syy3-code/blob/HEAD/skills/t3-workflows/SKILL.md) into your agent's skills folder (such as `~/.claude/skills/t3-workflows/` or `~/.agents/skills/t3-workflows/`), adapt the copy as described below, and describe what you want.
 - **Edit directly:** edit files in `~/.syy3code/workflows/`, or use **Definitions** on the Workflows page (saving and deleting in the app require terminal access). Before anything has run, open the page with **Open workflows** in the command palette.
+
+The skill is written for T3 Code: it names `~/.t3/workflows/` and the `t3` command. Before you use your copy, replace every `~/.t3/` with `~/.syy3code/` and every `t3` command with `syy3code`. Otherwise the agent writes workflows where syy3code does not look, or into a T3 Code installation on the same machine. On Linux, run this on the copy:
+
+```sh
+sed -i -e 's#~/\.t3/#~/.syy3code/#g' -e 's/\bt3 \(workflow\|environment\|auth\)\b/syy3code \1/g' SKILL.md
+```
 
 A small workflow, saved as `~/.syy3code/workflows/release.ts`:
 

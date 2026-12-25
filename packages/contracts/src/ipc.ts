@@ -395,6 +395,10 @@ export const DesktopLauncherEntryStateSchema = Schema.Struct({
 });
 export type DesktopLauncherEntryState = typeof DesktopLauncherEntryStateSchema.Type;
 
+const DesktopUninstallWorkFolder = Schema.NullOr(
+  Schema.Struct({ path: Schema.String, count: Schema.Number }),
+);
+
 export const DesktopUninstallPlanSchema = Schema.Struct({
   supported: Schema.Boolean,
   isPackaged: Schema.Boolean,
@@ -403,6 +407,14 @@ export const DesktopUninstallPlanSchema = Schema.Struct({
   paths: Schema.Array(Schema.String),
   hasBackgroundService: Schema.Boolean,
   cliCommandPath: Schema.NullOr(Schema.String),
+  /** User work inside `baseDir`, deleted with it; absent when `baseDir` is kept. */
+  homeWork: Schema.optionalKey(
+    Schema.Struct({
+      projects: DesktopUninstallWorkFolder,
+      scratch: DesktopUninstallWorkFolder,
+      worktreesPath: Schema.NullOr(Schema.String),
+    }),
+  ),
 });
 export type DesktopUninstallPlan = typeof DesktopUninstallPlanSchema.Type;
 

@@ -110,7 +110,8 @@ curl -fLO "$BASE/$ARCHIVE" && curl -fLO "$BASE/SHA256SUMS" &&
 
 This adds `~/.local/bin/syy3code` and says how to put that folder on your `PATH` if
 it is not there. Then [run it in the background](./background-service.md). Update it
-with `syy3code update` and remove it with `syy3code uninstall`.
+with `syy3code update` and remove it with `syy3code uninstall`, which keeps your data. Adding
+`--all` [deletes the data too](#remove-syy3code-and-all-its-data).
 
 ### Windows Subsystem for Linux
 
@@ -267,6 +268,32 @@ Longer deadlines also take longer to report a stalled check. These overrides
 cover readiness and discovery, including OpenCode server startup. Usage and
 config enrichment retain their own shorter limits. Turn execution, package
 installation, update checks, and shutdown limits keep their existing behavior.
+
+## Remove syy3code and all its data
+
+**Settings → About → Uninstall syy3code** in the desktop app, and
+`syy3code uninstall --all` in a terminal, delete the app and the whole
+`~/.syy3code` folder. There is no way to undo this. Besides threads, settings,
+workflows, and database backups, that folder holds work of yours:
+
+- `~/.syy3code/projects`: projects you created by typing a name. Without a remote, this
+  is the only copy.
+- `~/.syy3code/scratch`: the files of threads without a project.
+- `~/.syy3code/worktrees`: worktrees, with every change you have not committed.
+  Commits on a worktree's branch stay in the project's own repository, unless that
+  project is in one of the folders above.
+
+Both ways show what they will delete before you confirm. First:
+
+1. Commit your work in worktrees, and push the projects you created in syy3code.
+2. Copy anything without a remote out of `~/.syy3code`, such as `projects`, `scratch`,
+   and `workflows`.
+3. To keep your threads and settings, quit syy3code and stop its background service, then
+   copy `~/.syy3code/userdata`.
+
+Project folders you added from elsewhere, and worktrees in a location you chose in
+**Settings → Worktrees**, are not deleted. To remove only the program and keep all of
+this, run `syy3code uninstall` without `--all`.
 
 ## Next steps
 

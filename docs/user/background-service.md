@@ -60,7 +60,9 @@ installing one.
 `syy3code uninstall` removes the background service, the `syy3code` launcher, and the
 downloaded versions after showing you the list and asking once. Your projects,
 threads, and settings under `~/.syy3code/userdata` are kept, along with `service.env`
-under syy3code home. Pass `--yes` from a script.
+under syy3code home. Pass `--yes` from a script. `syy3code uninstall --all` deletes
+those too; read [Remove syy3code and all its data](./install.md#remove-syy3code-and-all-its-data)
+first.
 
 ## Use the desktop app on the same computer
 

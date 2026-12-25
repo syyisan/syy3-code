@@ -12698,15 +12698,28 @@
     },
     " completely?"
   ],
-  "c5fdaf5161b4278f": [
-    "This permanently deletes ",
+  "fade60e0c66b7751": "{count, plural, one {{count} projektmapp} other {{count} projektmappar}} i {path}",
+  "75a2697f2e6f7956": "{count, plural, one {{count} mapp för en tråd utan projekt} other {{count} mappar för trådar utan projekt}} i {path}",
+  "a317de31973cf5bd": "Worktrees och deras ocommittade ändringar i {path}",
+  "443152b02fabeaeb": [
+    "Detta tar permanent bort ",
     {
       "i": 1,
       "k": "_gt_value_1",
       "v": "v"
     },
-    " from this computer, including all local threads, databases, settings, caches, preferences, background services, and the CLI command. Your project repositories on disk are not touched."
+    " från den här datorn, inklusive alla lokala trådar, databaser, inställningar, cacheminnen, preferenser, bakgrundstjänster och CLI-kommandot."
   ],
+  "d55de3d27c66d27d": [
+    "Det tar också bort projekt som du skapat med ett namn i ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ", mapparna för trådar utan projekt och worktrees med deras ocommittade ändringar. Projektmappar som du lagt till från andra platser påverkas inte."
+  ],
+  "97edd043d31cf463": "Detta kan inte ångras. Committa och pusha först det arbete du vill behålla, eller kopiera dess mapp till en annan plats.",
   "33b57eb44621e582": "Scanning installed files…",
   "520dc8db6308f930": "Items to be removed:",
   "78e23d9cf7a51701": "Running in development mode: your source checkout will not be deleted.",

@@ -27,6 +27,10 @@
       "types": "./src/appIdentity.ts",
       "import": "./src/appIdentity.ts"
     },
+    "./appHomeWork": {
+      "types": "./src/appHomeWork.ts",
+      "import": "./src/appHomeWork.ts"
+    },
     "./errorTag": {
       "types": "./src/errorTag.ts",
       "import": "./src/errorTag.ts"

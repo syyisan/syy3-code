@@ -12685,15 +12685,28 @@
     },
     " completely?"
   ],
-  "c5fdaf5161b4278f": [
-    "This permanently deletes ",
+  "fade60e0c66b7751": "{count, plural, one {{count} carpeta de proyecto} other {{count} carpetas de proyecto}} en {path}",
+  "75a2697f2e6f7956": "{count, plural, one {{count} carpeta de un hilo sin proyecto} other {{count} carpetas de hilos sin proyecto}} en {path}",
+  "a317de31973cf5bd": "Worktrees y sus cambios sin confirmar en {path}",
+  "443152b02fabeaeb": [
+    "Esto elimina de forma permanente ",
     {
       "i": 1,
       "k": "_gt_value_1",
       "v": "v"
     },
-    " from this computer, including all local threads, databases, settings, caches, preferences, background services, and the CLI command. Your project repositories on disk are not touched."
+    " de este equipo, incluidos todos los hilos locales, bases de datos, ajustes, cachés, preferencias, servicios en segundo plano y el comando CLI."
   ],
+  "d55de3d27c66d27d": [
+    "También elimina los proyectos que creaste por nombre en ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ", las carpetas de los hilos sin proyecto y los worktrees con sus cambios sin confirmar. Las carpetas de proyecto que añadiste desde otros lugares no se tocan."
+  ],
+  "97edd043d31cf463": "Esto no se puede deshacer. Antes, confirma y sube el trabajo que quieras conservar, o copia su carpeta en otro lugar.",
   "33b57eb44621e582": "Scanning installed files…",
   "520dc8db6308f930": "Items to be removed:",
   "78e23d9cf7a51701": "Running in development mode: your source checkout will not be deleted.",

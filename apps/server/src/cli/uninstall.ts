@@ -14,6 +14,7 @@ import {
   APP_PROFILE_NAMES,
   FORBIDDEN_SHARED_HOME_DIR_NAMES,
 } from "@t3tools/shared/appIdentity";
+import { findAppHomeWork } from "@t3tools/shared/appHomeWork";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import {
   isSafeAppHomeDirectory,
@@ -475,7 +476,7 @@ export const uninstallCommand = Command.make("uninstall", {
   all: Flag.Boolean("all").pipe(
     Flag.withAlias("a"),
     Flag.withDescription(
-      `Completely remove ${APP_NAME}: also delete all user data, databases, settings, caches, preferences, and the desktop app.`,
+      `Completely remove ${APP_NAME}: also delete all user data, including projects created in ${APP_NAME} and worktrees with uncommitted changes, databases, settings, caches, preferences, and the desktop app.`,
     ),
     Flag.withDefault(false),
   ),
@@ -546,11 +547,32 @@ const runUninstall = Effect.fn("cli.uninstall.run")(function* (input: {
   for (const shim of plan.desktopShims) yield* Console.log(`  the desktop CLI launcher at ${shim}`);
   if (plan.baseDir !== undefined) {
     yield* Console.log(`  all ${APP_NAME} data, settings, and versions under ${plan.baseDir}`);
+    const work = yield* findAppHomeWork(plan.baseDir);
+    if (work.projects !== null) {
+      yield* Console.log(
+        `    including ${work.projects.count} project folder(s) created in ${APP_NAME}, under ${work.projects.path}`,
+      );
+    }
+    if (work.scratch !== null) {
+      yield* Console.log(
+        `    including ${work.scratch.count} folder(s) of threads without a project, under ${work.scratch.path}`,
+      );
+    }
+    if (work.worktreesPath !== null) {
+      yield* Console.log(
+        `    including worktrees and their uncommitted changes, under ${work.worktreesPath}`,
+      );
+    }
   } else if (plan.runtimeDir !== undefined) {
     yield* Console.log(`  every downloaded version under ${plan.runtimeDir}`);
   }
   for (const target of plan.completePaths) {
     yield* Console.log(`  ${target}`);
+  }
+  if (plan.baseDir !== undefined) {
+    yield* Console.log(
+      "This cannot be undone. First commit and push the work you want to keep, or copy its folder somewhere else.",
+    );
   }
   if (!input.complete) {
     yield* Console.log(

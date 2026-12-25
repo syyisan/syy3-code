@@ -66,7 +66,7 @@ Linux の AppImage 版を、**設定 → 情報 → アプリ一覧** からデ�
 
 ### 非推奨版の警告
 
-Windows 版の更新機能は、署名付きの非推奨版の一覧を確認します。該当する版を使っていると警告を表示し、該当する版は更新候補にしません。この署名は更新情報を検証するもので、インストーラーのコード署名ではありません。[更新時の通信](./network-calls.md)
+Windows 版と Linux の AppImage 版の更新機能は、署名付きの非推奨版の一覧を確認します。該当する版を使っていると警告を表示し、該当する版は更新候補にしません。この署名は更新情報を検証するもので、インストーラーのコード署名ではありません。[更新時の通信](./network-calls.md)
 
 ### Antigravity の承認の記憶（限定的な追加）
 
@@ -92,7 +92,7 @@ Windows 版の更新機能は、署名付きの非推奨版の一覧を確認し
 - **T3 Connect は使いません。** 別の端末からは、ローカルネットワーク、Tailscale、SSH で接続します。公式モバイルアプリのプッシュ通知などは利用できません。代わりに [Webhook 通知](./webhook-notifications.md) を使えます。[リモート接続](./remote-access.md)
 - **T3 Code・M3 Code と共存できます。** アプリ ID やデータの保存先が別です。パッケージ版は、syy3code のデータがまだない初回起動時に `~/.t3` の設定や履歴を `~/.syy3code` へコピーします。コピー元は変更しません。syy3code にない設定は、保存で消える前に `~/.syy3code/userdata/settings.unsupported-<日時>.json` へ写し、画面で知らせます。写しにはパスワードやキーが含まれることがあります。いらなくなったら削除してかまいません。
 - **T3 Code の会話を、あとから取り込めます。** syy3code を終了してから `syy3code import-history` を実行すると、T3 Code の会話と添付ファイルを今の履歴に加えます。取り込む前に件数を表示し、T3 Code のデータは変更しません。`--dry-run` を付けると確認だけできます。[取り込む内容と注意点](./thread-migration.md#import-conversations-from-t3-code)
-- **更新は GitHub Releases から配布します。** Windows 版は更新情報の Ed25519 署名を検証します。インストーラー自体は未署名のため、初回実行時に SmartScreen の警告が出ることがあります。[更新トラックの切り替え](./updating.md#switch-between-stable-and-nightly)
+- **更新は GitHub Releases から配布します。** Windows 版と Linux の AppImage 版は更新情報の Ed25519 署名を検証します。Windows のインストーラー自体は未署名のため、初回実行時に SmartScreen の警告が出ることがあります。[更新トラックの切り替え](./updating.md#switch-between-stable-and-nightly)
 - **Git 操作は既定で表示します。** 上流の新しい版は、スレッドの詳細カードの Git 操作を既定で隠します。syy3code では今までどおり表示し、隠したいときは **設定 → 外観 → スレッドの詳細** で選びます。
 - **対応 OS は Windows と Linux です。** macOS 版はありません。
 - **日本語表示** は上流にもある機能です。syy3code で追加した画面の文言にも日本語訳があります。

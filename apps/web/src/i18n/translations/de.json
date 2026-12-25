@@ -12690,15 +12690,28 @@
     },
     " completely?"
   ],
-  "c5fdaf5161b4278f": [
-    "This permanently deletes ",
+  "fade60e0c66b7751": "{count, plural, one {{count} Projektordner} other {{count} Projektordner}} in {path}",
+  "75a2697f2e6f7956": "{count, plural, one {{count} Ordner eines Threads ohne Projekt} other {{count} Ordner von Threads ohne Projekt}} in {path}",
+  "a317de31973cf5bd": "Worktrees und ihre nicht committeten Änderungen in {path}",
+  "443152b02fabeaeb": [
+    "Dadurch wird ",
     {
       "i": 1,
       "k": "_gt_value_1",
       "v": "v"
     },
-    " from this computer, including all local threads, databases, settings, caches, preferences, background services, and the CLI command. Your project repositories on disk are not touched."
+    " dauerhaft von diesem Computer gelöscht, einschließlich aller lokalen Threads, Datenbanken, Einstellungen, Caches, Präferenzen, Hintergrunddienste und des CLI-Befehls."
   ],
+  "d55de3d27c66d27d": [
+    "Außerdem werden Projekte, die du in ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " nur mit einem Namen erstellt hast, die Ordner von Threads ohne Projekt sowie Worktrees mit ihren nicht committeten Änderungen gelöscht. Projektordner, die du von anderen Orten hinzugefügt hast, bleiben unberührt."
+  ],
+  "97edd043d31cf463": "Das kann nicht rückgängig gemacht werden. Committe und pushe vorher die Arbeit, die du behalten möchtest, oder kopiere ihren Ordner an einen anderen Ort.",
   "33b57eb44621e582": "Scanning installed files…",
   "520dc8db6308f930": "Items to be removed:",
   "78e23d9cf7a51701": "Running in development mode: your source checkout will not be deleted.",
