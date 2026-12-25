@@ -49,6 +49,7 @@ import { OwnerWindowContext } from "~/lib/ownerWindow";
 import { PortalContainerContext } from "../ui/portal-container";
 import { RevertConfirmHost, openRevertConfirm } from "./ChatOverlayHosts";
 import { MessagesTimeline } from "./MessagesTimeline";
+import { ThreadSyncStatus } from "./ThreadNow";
 import { ScrollToEndButton } from "./TimelineOverlays";
 import { useTimelineFollow } from "./useTimelineFollow";
 import { V2LifecycleRow } from "./V2LifecycleRow";
@@ -1517,6 +1518,45 @@ describe("MessagesTimeline messages", () => {
     expect(screen.text()).not.toContain("(empty response)");
     await screen.rerender(timeline(false));
     await expect.element(screen.getByText("(empty response)", { exact: true })).toBeVisible();
+  });
+
+  it("shows the sync status without moving the chat, and over an empty thread too", async () => {
+    setup();
+    const props = baseProps();
+    const entries = [
+      message("Question", {}, "user"),
+      message("Answer", { role: "assistant" }, "a"),
+    ];
+    const timeline = (
+      phase: "syncing" | null,
+      timelineEntries: TimelineProps["timelineEntries"],
+      hideEmptyPlaceholder = false,
+    ) => (
+      <MessagesTimeline
+        {...props}
+        timelineEntries={timelineEntries}
+        contentInsetEndAdjustment={120}
+        hideEmptyPlaceholder={hideEmptyPlaceholder}
+        footerStatus={phase === null ? null : <ThreadSyncStatus phase={phase} />}
+      />
+    );
+    await using screen = await renderElement(timeline(null, entries));
+    await expect.element(screen.getByText("Answer")).toBeVisible();
+    const answerTop = () => screen.getByText("Answer").element().getBoundingClientRect().top;
+    const scrollHeight = () => props.listRef.current!.getScrollableNode()!.scrollHeight;
+    const before = { top: answerTop(), height: scrollHeight() };
+
+    await screen.rerender(timeline("syncing", entries));
+    const status = () => screen.container.querySelector("[data-composer-sync-status]");
+    await vi.waitFor(() => expect(status()).not.toBeNull());
+    expect({ top: answerTop(), height: scrollHeight() }).toEqual(before);
+
+    await screen.rerender(timeline("syncing", []));
+    await expect.element(screen.getByText("No messages yet")).toBeVisible();
+    expect(status()).not.toBeNull();
+    await screen.rerender(timeline("syncing", [], true));
+    await vi.waitFor(() => expect(screen.text()).not.toContain("No messages yet"));
+    expect(status()).not.toBeNull();
   });
 
   it("settles when equally long messages have very different rendered heights", async () => {

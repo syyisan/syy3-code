@@ -196,10 +196,12 @@ const TIMELINE_LIST_FADE_HEADER = (
 function TimelineListFooter({
   composerInset,
   onGrow,
+  status,
   children,
 }: {
   readonly composerInset: number;
   readonly onGrow: (() => void) | undefined;
+  readonly status: ReactNode;
   readonly children?: ReactNode;
 }) {
   const contentRef = useRef<HTMLDivElement>(null);
@@ -217,8 +219,13 @@ function TimelineListFooter({
   return (
     <div>
       <div ref={contentRef}>{children}</div>
-      <div aria-hidden style={{ height: composerInset }} />
-      <div aria-hidden className="h-3 sm:h-4" />
+      <div className="relative min-h-4 overflow-clip">
+        {status === null ? null : (
+          <div className="pointer-events-none absolute inset-x-0 top-0">{status}</div>
+        )}
+        <div aria-hidden style={{ height: composerInset }} />
+        <div aria-hidden className="h-3 sm:h-4" />
+      </div>
     </div>
   );
 }
@@ -290,6 +297,8 @@ interface MessagesTimelineProps {
   /** Which request is waiting, so a second one of the same kind is announced too. */
   awaitingRequestId?: string | null;
   footer?: ReactNode;
+  /** A transient line in the timeline's existing end padding. */
+  footerStatus?: ReactNode;
 
   listRef: React.RefObject<LegendListRef | null>;
   timelineEntries: ReadonlyArray<TimelineEntry>;
@@ -410,6 +419,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   providerStarting = null,
   worktreeSetup = null,
   footer = null,
+  footerStatus = null,
   onCancelWorktreeSetup,
   retryableWorkspacePreparationRunIds = EMPTY_RUN_IDS,
   onRetryWorkspacePreparation,
@@ -1773,6 +1783,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     <TimelineListFooter
       composerInset={anchoredEndSpace ? 0 : contentInsetEndAdjustment}
       onGrow={onFooterGrow}
+      status={footerStatus}
     >
       <TimelineRowHistoryGaps
         seamsByRow={gapSeamsByRow}
@@ -1827,34 +1838,35 @@ const ConversationTimeline = memo(function ConversationTimeline({
   }));
 
   if (showsEmptyState) {
-    if (hideEmptyPlaceholder) {
-      return (
-        <>
-          {activityAnnouncer}
-          <div className="h-full min-h-0" data-timeline-loading="true" />
-        </>
-      );
-    }
     return (
       <>
         {activityAnnouncer}
         <div
-          className="flex h-full items-center justify-center ps-(--chat-lane-inset-start) pe-(--chat-lane-inset-end)"
-          style={{ paddingBottom: emptyPlaceholderInset }}
+          className="relative flex h-full min-h-0 items-center justify-center ps-(--chat-lane-inset-start) pe-(--chat-lane-inset-end)"
+          data-timeline-loading={hideEmptyPlaceholder ? "true" : undefined}
+          style={{ paddingBottom: hideEmptyPlaceholder ? undefined : emptyPlaceholderInset }}
         >
-          <Empty size="compact">
-            <EmptyMedia variant="icon">
-              <MessageSquareIcon />
-            </EmptyMedia>
-            <EmptyHeader>
-              <EmptyTitle>
-                <T>No messages yet</T>
-              </EmptyTitle>
-              <EmptyDescription>
-                <T>Send a message to start the conversation.</T>
-              </EmptyDescription>
-            </EmptyHeader>
-          </Empty>
+          {footerStatus === null ? null : (
+            <div className="chat-composer-lane pointer-events-none absolute inset-x-0 top-0">
+              {listHeaderLeadingContent}
+              {footerStatus}
+            </div>
+          )}
+          {hideEmptyPlaceholder ? null : (
+            <Empty size="compact">
+              <EmptyMedia variant="icon">
+                <MessageSquareIcon />
+              </EmptyMedia>
+              <EmptyHeader>
+                <EmptyTitle>
+                  <T>No messages yet</T>
+                </EmptyTitle>
+                <EmptyDescription>
+                  <T>Send a message to start the conversation.</T>
+                </EmptyDescription>
+              </EmptyHeader>
+            </Empty>
+          )}
         </div>
       </>
     );
