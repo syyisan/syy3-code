@@ -30,6 +30,7 @@ function ScrollArea({
   observeContent = false,
   radius = "inherit",
   viewportTabIndex,
+  focusRing = true,
   ...props
 }: ScrollAreaPrimitive.Root.Props & {
   /**
@@ -44,6 +45,12 @@ function ScrollArea({
   observeContent?: boolean;
   radius?: "inherit" | "none";
   viewportTabIndex?: number;
+  /**
+   * Off for a pane whose own contents take the keys, where a ring would only outline the
+   * whole pane, clipped at its edges. Such a pane is then no Tab stop either, so Tab never
+   * lands on something it cannot show; a click still focuses it.
+   */
+  focusRing?: boolean;
 }) {
   return (
     <ScrollAreaPrimitive.Root
@@ -55,9 +62,15 @@ function ScrollArea({
       {...props}
     >
       <ScrollAreaPrimitive.Viewport
-        {...(viewportTabIndex === undefined ? {} : { tabIndex: viewportTabIndex })}
+        {...(viewportTabIndex === undefined
+          ? focusRing
+            ? {}
+            : { tabIndex: -1 }
+          : { tabIndex: viewportTabIndex })}
         className={cn(
-          "h-full max-h-[inherit] overflow-auto overscroll-contain rounded-[inherit] outline-none transition-shadow focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background data-has-overflow-x:overscroll-x-contain",
+          "h-full max-h-[inherit] overflow-auto overscroll-contain rounded-[inherit] outline-none data-has-overflow-x:overscroll-x-contain",
+          focusRing &&
+            "transition-shadow focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background",
           chainVerticalScroll && "overscroll-y-auto",
           scrollFade && "focus-visible:mask-none [--fade-size:1.5rem]",
           scrollFade === true &&

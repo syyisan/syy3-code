@@ -51,3 +51,11 @@ it("orders added questions the same way as a full snapshot with tied times", () 
     question("c", "approve"),
   ]);
 });
+
+it("forgets what the list left out once a change says nothing of it", () => {
+  const nothing = { _tag: "changed", runs: [], removed: [], questions: [], closed: [] } as const;
+  const unlisted = { runs: 2, questions: 1 };
+  const told = applyWorkflowRunsUpdate(undefined, { ...nothing, unlisted });
+  expect(told.unlisted).toEqual(unlisted);
+  expect(applyWorkflowRunsUpdate(told, nothing)).not.toHaveProperty("unlisted");
+});
