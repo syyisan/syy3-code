@@ -4280,12 +4280,13 @@ it.effect("questions carry their kind and runs their tags, and both can be filte
           ],
         );
         assert.deepStrictEqual(
-          snapshot.questions.map((question) => [question.runId, question.kind]),
-          [
+          // The clock can tick between the asks, so their order is not fixed here.
+          new Map(snapshot.questions.map((question) => [question.runId, question.kind])),
+          new Map([
             [feature.runId, "feature"],
             [intended.runId, "intended"],
             [plain.runId, undefined],
-          ],
+          ]),
         );
         assert.deepStrictEqual(
           [feature, intended, plain].map(
@@ -5147,6 +5148,7 @@ it.effect.each(["ask", "leave"] as const)(
       );
       const layer = layerDefinition(definition, engine).pipe(
         Layer.provide(Layer.merge(layerEngineLink, layerKeyValues)),
+        Layer.provide(Layer.succeed(WorkflowAgents, fakeAgents().service)),
         Layer.provideMerge(storeLayer),
         Layer.provideMerge(DurableWorkflowEngine.layerMemory),
         Layer.provideMerge(database),
