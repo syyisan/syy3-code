@@ -1,6 +1,6 @@
 import { toHtml } from "hast-util-to-html";
 import { disposeHighlighter, getSharedHighlighter } from "@pierre/diffs";
-import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vite-plus/test";
 
 import { createIncrementalHighlightedDocument } from "./incrementalHighlighting";
 
@@ -84,6 +84,50 @@ describe.each(["shiki-wasm", "highlights"] as const)(
       expect(() =>
         createIncrementalHighlightedDocument(highlighter, "cobol", "pierre-dark").dispose(),
       ).not.toThrow();
+    });
+
+    // Each Highlights stream tokenizer holds a WebAssembly memory, and a tab runs out at about 125.
+    it("keeps few tokenizers however many blocks are shown, and none for complete ones", async () => {
+      const highlighter = await getSharedHighlighter({
+        ...highlighterOptions,
+        preferredHighlighter: engine,
+      });
+      const create = highlighter.createStreamTokenizer.bind(highlighter);
+      let live = 0;
+      let most = 0;
+      using created = vi
+        .spyOn(highlighter, "createStreamTokenizer")
+        .mockImplementation((options) => {
+          const tokenizer = create(options);
+          const dispose = tokenizer.dispose.bind(tokenizer);
+          most = Math.max(most, ++live);
+          tokenizer.dispose = () => {
+            live--;
+            dispose();
+          };
+          return tokenizer;
+        });
+      const theme = "pierre-dark";
+      const blocks = Array.from({ length: 130 }, (_, index) => ({
+        code: `/* block ${index}\nends */\nconst a = "x";`,
+        highlight: createIncrementalHighlightedDocument(highlighter, "typescript", theme),
+      }));
+      const show = (added: string) => {
+        for (const { code, highlight } of blocks) {
+          expect(toHtml(highlight(code + added))).toBe(
+            highlighter.codeToHtml(code + added, { lang: "typescript", theme }),
+          );
+        }
+      };
+      show("");
+      show("");
+      expect(created).not.toHaveBeenCalled();
+      show("\nlet b");
+      show("\nlet b = 1;");
+      show("\nlet b = 1;");
+      expect(most).toBeLessThanOrEqual(16);
+      for (const { highlight } of blocks) highlight.dispose();
+      expect(live).toBe(0);
     });
 
     it("preserves partial CRLF and CR line endings", async () => {
