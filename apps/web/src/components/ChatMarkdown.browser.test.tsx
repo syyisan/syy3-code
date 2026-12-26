@@ -5,7 +5,7 @@ import type { ComponentProps, ReactElement } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { commands, page, userEvent } from "vite-plus/test/browser";
 
-import { act, render } from "../../test/render";
+import { act, render, stubGlobal } from "../../test/render";
 import "../index.css";
 
 import { AppAtomRegistryProvider, appAtomRegistry } from "../rpc/atomRegistry";
@@ -2644,4 +2644,47 @@ describe("file links with dollar signs while math is on", () => {
     expect(copied).toContain("](/r/$org-$repo.ts)");
     expect(copied).toContain("](/r/x$y.md)");
   });
+});
+
+it("colors every code block of a long reply while it streams and after it finishes", async () => {
+  setup();
+  await getSyntaxHighlighterPromise("ts");
+  // One WebAssembly memory per block ran the tab out of address space at about 125 blocks.
+  const text = Array.from(
+    { length: 130 },
+    (_, index) => `Step ${index}\n\n\`\`\`ts\nconst step = "${index}";\n\`\`\`\n\n`,
+  ).join("");
+  const uncolored = (container: HTMLElement) =>
+    [...container.querySelectorAll(".chat-markdown-shiki")].filter(
+      (block) =>
+        new Set(
+          [...block.querySelectorAll<HTMLElement>("span[style]")].map((token) => token.style.color),
+        ).size < 2,
+    ).length;
+  const reply = (shown: string, isStreaming: boolean) => (
+    <ChatMarkdown
+      cwd="/tmp/project"
+      text={shown}
+      isStreaming={isStreaming}
+      streamingId="many-code-blocks"
+    />
+  );
+  const NativeInstance = WebAssembly.Instance;
+  let instances = 0;
+  using _instance = stubGlobal("WebAssembly", {
+    __proto__: WebAssembly,
+    Instance: function (module: WebAssembly.Module, imports?: WebAssembly.Imports) {
+      instances += 1;
+      return new NativeInstance(module, imports);
+    },
+  });
+
+  await using screen = await render(reply(text.slice(0, -6), true));
+  await expect
+    .poll(() => screen.container.querySelectorAll(".chat-markdown-shiki").length)
+    .toBe(130);
+  expect(uncolored(screen.container)).toBe(0);
+  await screen.rerender(reply(text, false));
+  expect(uncolored(screen.container)).toBe(0);
+  expect(instances).toBeLessThanOrEqual(16);
 });
