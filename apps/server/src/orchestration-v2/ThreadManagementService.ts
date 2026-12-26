@@ -59,7 +59,10 @@ import {
   delegatedTaskReportRuns,
 } from "@t3tools/provider-core/server/subagentProjection";
 import { APP_NAME } from "@t3tools/shared/appIdentity";
-import { derivePendingBackgroundWork } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+import {
+  derivePendingBackgroundWork,
+  turnItemUpdateCanEndBackgroundWork,
+} from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { latestUnheldRun, runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
 import { threadTranscriptHeader } from "@t3tools/shared/threadTranscript";
 import { AgentScope } from "@t3tools/shared/AgentScope";
@@ -2157,12 +2160,15 @@ const make = Effect.gen(function* () {
           }),
         );
     });
+    // Work that ends by itself can still owe a follow-up turn, which archiving now would drop.
+    // Stop drops those, so only after it does an ended item leave nothing to wait for.
+    let stopRequested = false;
     yield* Stream.fromEffect(tryAction).pipe(
       Stream.concat(
         Stream.mergeAll(
           // Background work can end without another run, and nothing else archives the thread later.
           (input.action === "archive"
-            ? (["run.updated", "provider-thread.updated"] as const)
+            ? (["run.updated", "provider-thread.updated", "turn-item.updated"] as const)
             : (["run.updated"] as const)
           ).map((eventType) =>
             orchestrator.streamStoredEventsFrom({
@@ -2172,7 +2178,14 @@ const make = Effect.gen(function* () {
             }),
           ),
           { concurrency: "unbounded" },
-        ).pipe(Stream.mapEffect(() => tryAction)),
+        ).pipe(
+          Stream.filter(({ event }) => {
+            if (event.type !== "turn-item.updated") return true;
+            if (event.payload.type === "run_interrupt_request") stopRequested = true;
+            return stopRequested && turnItemUpdateCanEndBackgroundWork(event.payload);
+          }),
+          Stream.mapEffect(() => tryAction),
+        ),
       ),
       Stream.filter((done) => done),
       Stream.runHead,
