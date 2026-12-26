@@ -57,7 +57,9 @@ import {
 } from "../diffPanelStore";
 import { useLocalStorage } from "../hooks/useLocalStorage";
 import { isTestChangedFile } from "@t3tools/shared/changedFileKind";
-import { workspaceRelativeFilePath } from "@t3tools/shared/path";
+import { isWorkspaceImagePreviewPath } from "@t3tools/shared/mediaPreview";
+import { isHostPath, workspaceRelativeFilePath } from "@t3tools/shared/path";
+import { ChatMarkdownAssetImage } from "./chat/ChatMarkdownMedia";
 import { useHideTestFiles } from "./diffs/useHideTestFiles";
 import { useRenderedAppearance } from "../hooks/useTheme";
 import { useStableCallback } from "../hooks/useStableCallback";
@@ -1057,6 +1059,46 @@ export default function DiffPanel({
       )?.cwd,
     };
   };
+  const imagePreviewPath = (fileDiff: FileDiffMetadata) => {
+    const filePath = resolveFileDiffPath(fileDiff);
+    if (
+      !canReadFiles ||
+      !isGitSelection ||
+      selectedCommitSha !== null ||
+      fileDiff.hunks.length > 0 ||
+      fileDiff.type === "deleted" ||
+      !isWorkspaceImagePreviewPath(filePath)
+    ) {
+      return null;
+    }
+    const target = repositoryFileTarget(filePath);
+    const path = target
+      ? target.threadPath
+      : resolveDiffPathForWorkspace({
+          filePath,
+          workspaceRoot: activeCwd,
+          repositoryRoot: diffPathRepositoryRoot,
+        });
+    return path !== null && !isHostPath(path) ? path : null;
+  };
+  const renderImagePreview = (path: string) => {
+    if (!panelThreadRef || !activeCwd) return null;
+    return (
+      <div className="flex justify-center p-3">
+        <ChatMarkdownAssetImage
+          environmentId={panelThreadRef.environmentId}
+          resource={
+            threadRef === null
+              ? { _tag: "draft-workspace-file", cwd: activeCwd, path }
+              : { _tag: "workspace-file", threadId: panelThreadRef.threadId, path }
+          }
+          alt={path}
+          workspaceRoot={activeCwd}
+          workspaceMutationId={`${workspaceMutationId ?? ""}:${branchDiffPreview.dataUpdatedAt}`}
+        />
+      </div>
+    );
+  };
   const openDiffFile = (filePath: string) => {
     const repositoryFile = repositoryFileTarget(filePath);
     openDiffFilePrimaryAction({
@@ -2029,6 +2071,8 @@ export default function DiffPanel({
                         }
                       : {})}
                     onFileCollapsedChange={setDiffFileCollapsed}
+                    imagePreviewPath={imagePreviewPath}
+                    renderImagePreview={renderImagePreview}
                     renderHeaderPrefix={(fileDiff, fileKey, collapsed) => {
                       return (
                         <DiffFileCollapseToggle

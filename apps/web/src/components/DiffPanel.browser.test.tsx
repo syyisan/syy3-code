@@ -1,5 +1,5 @@
 import { RegistryContext } from "@effect/atom-react";
-import { scopedThreadKey } from "@t3tools/client-runtime/environment";
+import { scopeProjectRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import {
   DEFAULT_CLIENT_SETTINGS,
   EnvironmentId,
@@ -9,6 +9,7 @@ import {
   RunId,
   ThreadId,
   TurnItemId,
+  type AssetResource,
   type ClientSettings,
   type OrchestrationGetTurnDiffResult,
   type ReviewBranchCommitsResult,
@@ -123,6 +124,27 @@ vi.mock("~/editorPreferences", () => ({
 vi.mock("~/fileContextMenu", () => ({ useFileContextMenuHandler: () => () => {} }));
 vi.mock("~/browser/useOpenLink", () => ({ useOpenLink: () => async () => {} }));
 vi.mock("./diffs/DiffCommentAnnotation", () => ({ DiffCommentAnnotation: () => null }));
+vi.mock(import("~/assets/assetUrls"), async (original) => ({
+  ...(await original()),
+  useAssetUrlState: (
+    environmentId: EnvironmentId | null,
+    resource: AssetResource | null,
+    revision?: string | null,
+  ) => {
+    const correctFile = resource && "path" in resource && resource.path === "logo.png";
+    const correctScope =
+      resource?._tag === "draft-workspace-file"
+        ? state.thread === null && resource.cwd === cwd
+        : resource?._tag === "workspace-file" && resource.threadId === state.thread?.id;
+    return correctFile && correctScope && environmentId === state.threadRef?.environmentId
+      ? {
+          _tag: "Success" as const,
+          url: `data:image/gif;base64,R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==#${revision ?? ""}`,
+          expiresAt: Number.MAX_SAFE_INTEGER,
+        }
+      : { _tag: "Failure" as const };
+  },
+}));
 vi.mock("./diffs/DiffFileTree", () => ({
   DiffFileTree: (props: {
     entries: ReadonlyArray<{ path: string }>;
@@ -137,7 +159,7 @@ vi.mock("./diffs/DiffFileTree", () => ({
 vi.mock("./DiffFilePathCopyButton", () => ({ DiffFilePathCopyButton: () => null }));
 
 import DiffPanel from "./DiffPanel";
-import { useComposerDraftStore } from "~/composerDraftStore";
+import { DraftId, useComposerDraftStore } from "~/composerDraftStore";
 import { buildDiffReviewComment } from "~/reviewCommentContext";
 import {
   selectThreadDiffPanelSelection,
@@ -766,6 +788,75 @@ it.each([false, true])(
     await expect.element(screen.getByText("after", { exact: true })).toBeVisible();
     await userEvent.click(loadedToggle);
     await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
+  },
+);
+
+it.each(["saved", "draft"] as const)(
+  "previews an expanded binary diff in a %s thread",
+  async (kind) => {
+    using context = setup("origin/orphan");
+    using cleanup = new DisposableStack();
+    cleanup.defer(() =>
+      useComposerDraftStore.setState(useComposerDraftStore.getInitialState(), true),
+    );
+    state.diffFilesCollapsed = true;
+    const draftId = DraftId.make("draft-image-preview");
+    if (kind === "draft") {
+      state.thread = null;
+      useComposerDraftStore
+        .getState()
+        .setProjectDraftThreadId(
+          scopeProjectRef(context.threadRef.environmentId, ProjectId.make("project")),
+          draftId,
+          { threadId: context.threadRef.threadId, worktreePath: cwd },
+        );
+    }
+    const path = "logo.png";
+    const metadata = preview();
+    const source = {
+      ...metadata.sources[0]!,
+      files: [{ path, previousPath: null, additions: 0, deletions: 0 }],
+    };
+    const previewAtom = Atom.make(
+      AsyncResult.success({ ...metadata, sources: [source] }, { timestamp: 1 }),
+    );
+    state.previews.set("main", previewAtom);
+    useDiffPanelStore.getState().selectBranchBaseRef(context.threadRef, "main");
+    await using screen = await render(
+      <RegistryContext.Provider value={context.registry}>
+        <div style={{ height: 600, display: "flex", flexDirection: "column" }}>
+          <DiffPanel
+            threadRef={kind === "saved" ? context.threadRef : null}
+            composerDraftTarget={kind === "saved" ? context.threadRef : draftId}
+            workspaceMutationId={null}
+            visible
+          />
+        </div>
+      </RegistryContext.Provider>,
+    );
+    const image = screen.getByRole("img", { name: path });
+    await expect.element(image).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: `Expand ${path}`, exact: true }));
+    await act(() =>
+      context.registry.set(
+        context.patch,
+        AsyncResult.success({
+          ...source,
+          diff: `diff --git a/${path} b/${path}\nindex 19fc4a5..fd0af9e 100644\nBinary files a/${path} and b/${path} differ\n`,
+        }),
+      ),
+    );
+    await expect.element(image).toBeVisible();
+    const src = image.element().getAttribute("src") ?? "";
+    await act(() =>
+      context.registry.set(
+        previewAtom,
+        AsyncResult.success({ ...metadata, sources: [source] }, { timestamp: 2 }),
+      ),
+    );
+    await expect.element(image).not.toHaveAttribute("src", src);
+    await userEvent.click(screen.getByRole("button", { name: `Collapse ${path}`, exact: true }));
+    await expect.element(image).not.toBeInTheDocument();
   },
 );
 

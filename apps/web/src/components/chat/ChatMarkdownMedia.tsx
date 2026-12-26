@@ -396,6 +396,7 @@ type ChatMarkdownAssetResource = Extract<
     readonly _tag:
       | "attachment"
       | "workspace-file"
+      | "draft-workspace-file"
       | "media-file"
       | typeof SOURCE_CONTROL_MEDIA_ASSET
       | "tool-output-image";
@@ -443,9 +444,11 @@ export function assetMediaActionsSource(input: {
   const path =
     resource._tag === "media-file"
       ? resource.path
-      : resource._tag === "workspace-file" && input.workspaceRoot
-        ? `${input.workspaceRoot.replace(/[\\/]+$/, "")}/${resource.path}`
-        : undefined;
+      : resource._tag === "draft-workspace-file"
+        ? `${resource.cwd.replace(/[\\/]+$/, "")}/${resource.path}`
+        : resource._tag === "workspace-file" && input.workspaceRoot
+          ? `${input.workspaceRoot.replace(/[\\/]+$/, "")}/${resource.path}`
+          : undefined;
   const reference = path
     ? mediaFileReference(path, input.workspaceRoot)
     : input.originalUrl
@@ -506,7 +509,9 @@ export const ChatMarkdownAssetImage = memo(function ChatMarkdownAssetImage(props
     resource,
     workspaceMutationId !== undefined &&
       props.kind !== "video" &&
-      (resource._tag === "media-file" || resource._tag === "workspace-file")
+      (resource._tag === "media-file" ||
+        resource._tag === "workspace-file" ||
+        resource._tag === "draft-workspace-file")
       ? workspaceMutationId
       : undefined,
   );
