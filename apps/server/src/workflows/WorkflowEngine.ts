@@ -1462,10 +1462,6 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       Effect.forever,
       Effect.forkScoped,
     );
-  // Definition-dependent work needs loaded workflows. Pending stops only need the store.
-  if (registered.length > 0) yield* repeatSweep(sweep, SWEEP_EVERY);
-  yield* repeatSweep(recoverCancels, STOP_RETRY_EVERY);
-
   // Steps were registered before this engine existed; now they can reach it.
   link.current = {
     signal,
@@ -1503,6 +1499,10 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       }));
     }),
   };
+
+  // Definition-dependent work needs loaded workflows. Pending stops only need the store.
+  if (registered.length > 0) yield* repeatSweep(sweep, SWEEP_EVERY);
+  yield* repeatSweep(recoverCancels, STOP_RETRY_EVERY);
 
   return Workflows.of({
     start,

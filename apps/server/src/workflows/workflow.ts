@@ -1171,12 +1171,13 @@ export const layerDefinition = (definition: WorkflowDefinition, engine: EngineWo
               if (link.current !== undefined) yield* link.current.watchTurn(runId, wait);
             }),
             placeAsked: Effect.fn("RunContext.placeAsked")(function* (name, pool, size) {
-              if (link.current !== undefined) {
-                yield* link.current.placeAsked({ runId, name, pool, size });
-              }
+              const place = { runId, name, pool, size };
+              // Replays can write pool state before the engine can dispatch wakes. The sweep
+              // recovers grants from that state once the link is published.
+              yield* link.current?.placeAsked(place) ?? store.placeAsked(place);
             }),
             placeLeft: Effect.fn("RunContext.placeLeft")(function* (name) {
-              if (link.current !== undefined) yield* link.current.placeLeft(runId, name);
+              yield* link.current?.placeLeft(runId, name) ?? store.placeLeft(runId, name);
             }),
             placesFreed: Effect.suspend(() => link.current?.placesFreed ?? Effect.void),
           }),

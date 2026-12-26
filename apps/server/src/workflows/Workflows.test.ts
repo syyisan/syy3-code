@@ -22,12 +22,16 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Statement from "effect/sql/Statement";
 import * as Stream from "effect/Stream";
+import { DurableDeferred, WorkflowEngine as DurableWorkflowEngine } from "effect/workflow";
 import * as TestClock from "effect/testing/TestClock";
 
 import { checkTriggers, daily, every, Tick, webhook, WebhookRequest } from "./triggers.ts";
 import { issues, pullRequests } from "./forgeApi.ts";
-import { cancel, runs, signalAll, start } from "./stepServices.ts";
+import { cancel, layerEngineLink, layerKeyValues, runs, signalAll, start } from "./stepServices.ts";
 import {
+  engineWorkflow,
+  layerDefinition,
+  wakeOf,
   type InRun,
   invoke,
   skip,
@@ -5104,5 +5108,74 @@ it.effect.each(["one legacy cursor", "both cursors", "receipt for a pruned run"]
         ...firstRun,
         `trigger:${activeId}:${next}`,
       ]);
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect.each(["ask", "leave"] as const)(
+  "a workflow can %s a pool place before the engine link is published",
+  (operation) =>
+    Effect.gen(function* () {
+      const { database } = yield* harness();
+      const queued = yield* Deferred.make<string>();
+      const left = yield* Deferred.make<void>();
+      const definition = workflow("early-pool", { version: 1, payload: Schema.Struct({}) }, () =>
+        within("startup", { limit: 1 }, Effect.void).pipe(
+          Effect.andThen(Deferred.succeed(left, undefined)),
+          Effect.andThen(Effect.asVoid(wait("stop here", { returns: Schema.Null }))),
+        ),
+      );
+      const engine = engineWorkflow(definition);
+      const storeLayer = Layer.effect(
+        WorkflowStore.WorkflowStore,
+        WorkflowStore.make.pipe(
+          Effect.map((store) =>
+            WorkflowStore.WorkflowStore.of({
+              ...store,
+              runStatus: (runId, status, detail) =>
+                store
+                  .runStatus(runId, status, detail)
+                  .pipe(
+                    Effect.andThen(
+                      detail === "queue startup" ? Deferred.succeed(queued, runId) : Effect.void,
+                    ),
+                    Effect.asVoid,
+                  ),
+            }),
+          ),
+        ),
+      );
+      const layer = layerDefinition(definition, engine).pipe(
+        Layer.provide(Layer.merge(layerEngineLink, layerKeyValues)),
+        Layer.provideMerge(storeLayer),
+        Layer.provideMerge(DurableWorkflowEngine.layerMemory),
+        Layer.provideMerge(database),
+      );
+      yield* Effect.gen(function* () {
+        const store = yield* WorkflowStore.WorkflowStore;
+        yield* engine.execute({ idempotencyKey: "early", input: {} }, { discard: true });
+        const runId = yield* Deferred.await(queued);
+        const name = `${PLACE}startup`;
+        if (operation === "ask") {
+          assert.deepStrictEqual(
+            (yield* store.placesUnwoken).map((place) => [place.run_id, place.name]),
+            [[runId, name]],
+          );
+          return;
+        }
+        yield* store.placeAsked({ runId, name, pool: "startup", size: 1 });
+        const waiting = yield* store.waitAt({ runId, wait: name });
+        const value = { expired: false, value: null };
+        yield* store.waitSignalled(runId, name, waiting!.token, value);
+        yield* DurableDeferred.succeed(wakeOf(name), {
+          token: waiting!.token as DurableDeferred.Token,
+          value,
+        });
+        yield* Deferred.await(left);
+        const sql = yield* SqlClient.SqlClient;
+        assert.deepStrictEqual(
+          yield* sql`SELECT name FROM workflow_pool_places WHERE run_id = ${runId}`,
+          [],
+        );
+      }).pipe(Effect.provide(layer));
     }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
