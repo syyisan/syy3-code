@@ -16072,7 +16072,7 @@ const layerWorkflowAgentThreadsDependencies = Layer.mergeAll(
   Layer.mock(ThreadIssueService.ThreadIssueService)({}),
   Layer.mock(PeerLinks.PeerLinks)({}),
   Layer.mock(PeerMcpClient.PeerMcpClient)({}),
-  Layer.mock(ProviderRegistry.ProviderRegistry)({}),
+  Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([]) }),
   Layer.mock(ServerEnvironment.ServerEnvironment)({
     getEnvironmentId: Effect.succeed(EnvironmentId.make("workflow-agents")),
   }),
@@ -16080,35 +16080,43 @@ const layerWorkflowAgentThreadsDependencies = Layer.mergeAll(
   ServerSettings.layerTest(),
 );
 
-const layerWorkflowAgentThreads = WorkflowAgentThreads.layer.pipe(
-  Layer.provide(
-    Layer.mergeAll(ThreadLaunchService.layer, Layer.succeed(WorkflowForge, unavailableForge)).pipe(
-      Layer.provideMerge(layerWorkflowAgentThreadsDependencies),
+const makeWorkflowAgentThreadsLayer = (
+  dependencies: typeof layerWorkflowAgentThreadsDependencies,
+) =>
+  WorkflowAgentThreads.layer.pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        ThreadLaunchService.layer,
+        Layer.succeed(WorkflowForge, unavailableForge),
+      ).pipe(Layer.provideMerge(dependencies)),
     ),
-  ),
-  Layer.provide(
-    Layer.mergeAll(
-      WorktreeSetupTracker.layer,
-      Layer.mock(ProjectCloneTracker.ProjectCloneTracker)({ get: () => Effect.succeed(null) }),
-      Layer.mock(TaskFolders.TaskFolders)({}),
-      Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
-        namedProjectsRoot: "/projects",
-        isScratchProject: () => Effect.succeed(false),
-        folderForThread: () => Effect.succeedNone,
-      }),
-      Layer.mock(ProjectSetupScriptRunner.ProjectSetupScriptRunner)({}),
-      Layer.mock(TextGeneration.TextGeneration)({}),
-      Layer.mock(TerminalManager.TerminalManager)({}),
-      CommandReceiptStore.layer,
-      IdAllocator.layer,
-      ProjectionStore.layer.pipe(Layer.provide(NodeCrypto.layerDigest)),
-      layerCheckpointStoreTest,
-      Layer.mock(GitWorkflow.GitWorkflowService)({
-        currentBranch: () => Effect.succeed(null),
-      }),
-      NodeServices.layer,
+    Layer.provide(
+      Layer.mergeAll(
+        WorktreeSetupTracker.layer,
+        Layer.mock(ProjectCloneTracker.ProjectCloneTracker)({ get: () => Effect.succeed(null) }),
+        Layer.mock(TaskFolders.TaskFolders)({}),
+        Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+          namedProjectsRoot: "/projects",
+          isScratchProject: () => Effect.succeed(false),
+          folderForThread: () => Effect.succeedNone,
+        }),
+        Layer.mock(ProjectSetupScriptRunner.ProjectSetupScriptRunner)({}),
+        Layer.mock(TextGeneration.TextGeneration)({}),
+        Layer.mock(TerminalManager.TerminalManager)({}),
+        CommandReceiptStore.layer,
+        IdAllocator.layer,
+        ProjectionStore.layer.pipe(Layer.provide(NodeCrypto.layerDigest)),
+        layerCheckpointStoreTest,
+        Layer.mock(GitWorkflow.GitWorkflowService)({
+          currentBranch: () => Effect.succeed(null),
+        }),
+        NodeServices.layer,
+      ),
     ),
-  ),
+  );
+
+const layerWorkflowAgentThreads = makeWorkflowAgentThreadsLayer(
+  layerWorkflowAgentThreadsDependencies,
 );
 
 it.layer(layerSharedApplicationDataPlaneTest)("workflow agent steps", (it) => {
@@ -16456,6 +16464,72 @@ it.layer(layerSharedApplicationDataPlaneTest)("workflow agent threads", (it) => 
       // A restarted workflow asks again for the same turn.
       assert.deepEqual(yield* agents.result(turn), first);
     }).pipe(Effect.provide(layerWorkflowAgentThreads)),
+  );
+
+  it.effect("starts a step without a model on a visible one when the default is hidden", () =>
+    Effect.gen(function* () {
+      const projects = yield* ProjectService.ProjectService;
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const projectId = ProjectId.make("workflow-hidden-default");
+      yield* projects.create({
+        commandId: CommandId.make(`${projectId}:project`),
+        projectId,
+        title: "Workflow hidden default",
+        workspaceRoot: `/tmp/${projectId}`,
+      });
+      const { instanceId } = modelSelection;
+      const turn = yield* Effect.flatMap(WorkflowAgents, (agents) =>
+        agents.start({
+          key: "workflow-hidden-default/step/0",
+          origin: { runId: "workflow-hidden-default", workflow: "hidden", step: "step" },
+          title: "Step",
+          prompt: "Do the step.",
+          outputSchema: undefined,
+          model: undefined,
+          project: projectId,
+          environment: undefined,
+          thread: undefined,
+        }),
+      ).pipe(
+        Effect.provide(
+          makeWorkflowAgentThreadsLayer(
+            Layer.mergeAll(
+              layerWorkflowAgentThreadsDependencies,
+              Layer.mock(ProviderRegistry.ProviderRegistry)({
+                getProviders: Effect.succeed([
+                  {
+                    instanceId,
+                    driver: ProviderDriverKind.make("codex"),
+                    enabled: true,
+                    installed: true,
+                    status: "ready",
+                    version: null,
+                    auth: { status: "authenticated" },
+                    checkedAt: "2026-01-01T00:00:00Z",
+                    models: ["hidden", "shown"].map((slug) => ({
+                      slug,
+                      name: slug,
+                      isCustom: false,
+                      capabilities: null,
+                    })),
+                    slashCommands: [],
+                    skills: [],
+                  },
+                ]),
+              }),
+              ServerSettings.layerTest({
+                defaultModelSelection: { instanceId, model: "hidden" },
+                providerModelPreferences: {
+                  [instanceId]: { hiddenModels: ["hidden"], modelOrder: [] },
+                },
+              }),
+            ),
+          ),
+        ),
+      );
+      const { thread } = yield* orchestrator.getThreadProjection(ThreadId.make(turn.threadId));
+      assert.deepEqual(thread.modelSelection, { instanceId, model: "shown" });
+    }),
   );
 
   it.effect("a step whose thread was deleted was stopped, not cut short", () =>

@@ -50,6 +50,7 @@ import * as ThreadManagement from "./orchestration-v2/ThreadManagementService.ts
 import * as ExternalLauncher from "./process/externalLauncher.ts";
 import * as ManagedProjectFolders from "./project/ManagedProjectFolders.ts";
 import * as ProjectService from "./project/ProjectService.ts";
+import * as ProviderRegistry from "./provider/ProviderRegistry.ts";
 import * as AgentAwarenessRelay from "./relay/AgentAwarenessRelay.ts";
 import { ServerActivation } from "./serverActivation.ts";
 import * as ServerLifecycleEvents from "./serverLifecycleEvents.ts";
@@ -76,6 +77,7 @@ beforeEach(() => {
 it.effect.each([
   "disabled-codex",
   "disabled-default",
+  "hidden-default",
   "launch-failure",
   "project-failure",
   "project-refused",
@@ -162,15 +164,44 @@ it.effect.each([
         getSettings: Effect.succeed({
           ...DEFAULT_SERVER_SETTINGS,
           defaultModelSelection:
-            scenario === "disabled-default" ? { instanceId, model: "custom-model" } : null,
+            scenario === "disabled-default"
+              ? { instanceId, model: "custom-model" }
+              : scenario === "hidden-default"
+                ? { instanceId, model: "hidden" }
+                : null,
+          providerModelPreferences: {
+            [instanceId]: { hiddenModels: ["hidden"], modelOrder: [] },
+          },
           providerInstances: {
             [instanceId]: {
               driver: ProviderDriverKind.make("codex"),
-              enabled: false,
+              enabled: scenario === "hidden-default",
               config: {},
             },
           },
         }),
+      }),
+      Layer.mock(ProviderRegistry.ProviderRegistry)({
+        getProviders: Effect.succeed([
+          {
+            instanceId,
+            driver: ProviderDriverKind.make("codex"),
+            enabled: true,
+            installed: true,
+            status: "ready",
+            version: null,
+            auth: { status: "authenticated" },
+            checkedAt: "2026-01-01T00:00:00Z",
+            models: ["hidden", "shown"].map((slug) => ({
+              slug,
+              name: slug,
+              isCustom: false,
+              capabilities: null,
+            })),
+            slashCommands: [],
+            skills: [],
+          },
+        ]),
       }),
       Layer.mock(ServerEnvironment.ServerEnvironment)({
         getDescriptor: Effect.succeed({
@@ -220,6 +251,7 @@ it.effect.each([
       Layer.mock(ThreadLaunch.ThreadLaunchService)({
         launch: (input) => {
           assert.equal(input.modelSelection.instanceId, instanceId);
+          if (scenario === "hidden-default") assert.equal(input.modelSelection.model, "shown");
           return scenario === "launch-failure"
             ? Effect.fail(
                 new ThreadLaunch.ThreadLaunchError({
