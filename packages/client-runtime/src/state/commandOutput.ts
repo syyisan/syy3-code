@@ -13,6 +13,9 @@ export interface CommandOutputView {
   readonly running: boolean;
 }
 
+// Older servers used blank rows and a screen clear to separate scrollback from the live screen.
+const LEGACY_SCROLLBACK_BOUNDARY = "\n".repeat(63) + "\u001b[2J";
+
 export const EMPTY_COMMAND_OUTPUT: CommandOutputView = {
   output: EMPTY_TERMINAL_OUTPUT,
   running: true,
@@ -28,11 +31,12 @@ export function applyCommandOutputFrame(
   frame: OrchestrationV2CommandOutputFrame,
 ): CommandOutputView {
   const base = frame.kind === "replace" ? EMPTY_TERMINAL_OUTPUT : view.output;
+  const text =
+    frame.kind === "replace" && frame.running
+      ? frame.text.replace(LEGACY_SCROLLBACK_BOUNDARY, "")
+      : frame.text;
   return {
-    output: appendTerminalOutput(
-      { ...base, truncated: base.truncated || frame.truncated },
-      frame.text,
-    ),
+    output: appendTerminalOutput({ ...base, truncated: base.truncated || frame.truncated }, text),
     savedOutputPath: frame.savedOutputPath,
     running: frame.running,
   };
