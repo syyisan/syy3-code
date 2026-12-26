@@ -596,27 +596,37 @@ it("keeps a popover open when its trigger's shared tooltip is pressed", async ()
   await expect.element(copy).toBeVisible();
 });
 
-it("Escape closes only the tooltip when its trigger is in a popover", async () => {
+it("leaves Escape to the focused field while its tooltip is open", async () => {
+  const onEscape = vi.fn();
   await using _screen = await render(
     <SharedTooltipProvider>
       <Popover defaultOpen>
         <PopoverTrigger>Options</PopoverTrigger>
         <PopoverPopup>
-          <SharedTooltipTrigger label="Copies the link" render={<button type="button" />}>
-            Copy
-          </SharedTooltipTrigger>
+          <SharedTooltipTrigger
+            label="Records a shortcut"
+            render={
+              <input
+                aria-label="Shortcut"
+                onKeyDown={(event) => {
+                  if (event.key !== "Escape") return;
+                  event.stopPropagation();
+                  onEscape();
+                }}
+              />
+            }
+          />
         </PopoverPopup>
       </Popover>
     </SharedTooltipProvider>,
   );
-  const copy = page.getByRole("button", { name: "Copy" });
-  await userEvent.hover(copy);
-  await expect.element(page.getByText("Copies the link")).toBeVisible();
+  const field = page.getByRole("textbox", { name: "Shortcut" });
+  (field.element() as HTMLElement).focus();
+  await userEvent.hover(field);
+  await expect.element(page.getByText("Records a shortcut")).toBeVisible();
   await userEvent.keyboard("{Escape}");
-  await expect.element(page.getByText("Copies the link")).not.toBeInTheDocument();
-  await expect.element(copy).toBeVisible();
-  await userEvent.keyboard("{Escape}");
-  await expect.element(copy).not.toBeInTheDocument();
+  expect(onEscape).toHaveBeenCalledOnce();
+  await expect.element(field).toBeVisible();
 });
 
 it("opens in the window its dialog is drawn in", async () => {

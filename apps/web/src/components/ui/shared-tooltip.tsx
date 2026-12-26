@@ -39,8 +39,6 @@ const REOPEN_WINDOW_MS = 400;
 // Time to travel from the trigger into a hoverable popup.
 const CLOSE_GRACE_MS = 100;
 
-const POPUP_SELECTOR = '[role="dialog"], [role="alertdialog"], [data-slot$="-popup"]';
-
 interface SharedTooltipContent {
   readonly render: () => ReactNode;
   /** Comparable key that changes whenever `render()` output changes while open. */
@@ -389,24 +387,10 @@ export function SharedTooltipProvider({ children }: { children: ReactNode }) {
     return () => setAriaDescribedBy(describedAnchor, popupId, false);
   }, [describedAnchor, popupId]);
   const activeAnchor = state?.open ? state.anchor : null;
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- while open, listens for Escape on the document; when it closes, moves on or unmounts, drops that and the pointer listener
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- drops the document pointer listener when the tooltip closes, moves on or unmounts
   useEffect(() => {
     if (!activeAnchor) return;
-    // Base UI keeps a popup open on Escape while a tooltip nested in it closes, but the shared one is
-    // not nested. Capture runs before the popup's own React handler.
-    const root = activeAnchor.ownerDocument.documentElement;
-    const inPopup = activeAnchor.closest(POPUP_SELECTOR) !== null;
-    const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.isComposing) return;
-      event.preventDefault();
-      event.stopPropagation();
-      api.dismiss(activeAnchor);
-    };
-    if (inPopup) root.addEventListener("keydown", closeOnEscape, true);
-    return () => {
-      root.removeEventListener("keydown", closeOnEscape, true);
-      api.stopSafePolygon();
-    };
+    return () => api.stopSafePolygon();
   }, [activeAnchor, api]);
 
   return (
