@@ -1027,9 +1027,9 @@ export const workflow = <P, PI, A = void, AI = void, EndError = never>(
   // Read once now, so a duration that does not parse fails the file and not a paused run later.
   for (const rest of options.resumeAfter ?? [])
     durationOf(`workflow("${name}")'s resumeAfter`, rest);
-  checkTriggers(name, options.triggers ?? []);
+  const triggers = checkTriggers(name, options.triggers ?? []);
   checkAskKinds(name, options.asks);
-  return definitionOf(name, options, body);
+  return definitionOf(name, { ...options, triggers }, body);
 };
 
 const definitionOf = <P, PI, A, AI, EndError>(

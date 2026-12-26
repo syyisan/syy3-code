@@ -510,8 +510,14 @@ export class WorkflowStore extends Context.Service<
       readonly subject?: { readonly kind: string; readonly key: string } | string | undefined;
       readonly onlySkippedTopLevel?: boolean;
     }) => Effect.Effect<ReadonlyArray<RunSummaryRow>>;
-    readonly triggerNext: (triggerId: string) => Effect.Effect<string | undefined>;
-    readonly triggerSet: (triggerId: string, nextAt: string) => Effect.Effect<void>;
+    readonly triggerIds: Effect.Effect<ReadonlyArray<string>>;
+    readonly triggerNext: (
+      ids: string | ReadonlyArray<string>,
+    ) => Effect.Effect<string | undefined>;
+    readonly triggerSet: (
+      ids: string | ReadonlyArray<string>,
+      nextAt: string,
+    ) => Effect.Effect<void>;
     /** Forgets every trigger but these, so one that comes back starts over. */
     readonly triggersKeep: (triggerIds: ReadonlyArray<string>) => Effect.Effect<void>;
     /** The hook's token: the one kept for it, or `fresh` from now on. */
@@ -1908,15 +1914,23 @@ export const make = Effect.gen(function* () {
       ).pipe(Effect.orDie);
       return result === "preview" ? yield* cacheResultPreviews(rows) : rows;
     }),
-    triggerNext: Effect.fn("WorkflowStore.triggerNext")(function* (triggerId) {
+    triggerIds: sql<{ trigger_id: string }>`SELECT trigger_id FROM workflow_triggers`.pipe(
+      Effect.map((rows) => rows.map((row) => row.trigger_id)),
+      Effect.orDie,
+    ),
+    triggerNext: Effect.fn("WorkflowStore.triggerNext")(function* (ids) {
       const rows = yield* sql<{ next_at: string }>`
-        SELECT next_at FROM workflow_triggers WHERE trigger_id = ${triggerId}
+        SELECT next_at FROM workflow_triggers
+        WHERE ${sql.in("trigger_id", typeof ids === "string" ? [ids] : ids)}
+        ORDER BY next_at LIMIT 1
       `.pipe(Effect.orDie);
       return rows[0]?.next_at;
     }),
-    triggerSet: Effect.fn("WorkflowStore.triggerSet")(function* (triggerId, nextAt) {
+    triggerSet: Effect.fn("WorkflowStore.triggerSet")(function* (ids, nextAt) {
       yield* sql`
-        INSERT INTO workflow_triggers (trigger_id, next_at) VALUES (${triggerId}, ${nextAt})
+        INSERT INTO workflow_triggers (trigger_id, next_at)
+        SELECT value, ${nextAt} FROM json_each(${jsonText(typeof ids === "string" ? [ids] : [...ids])})
+        WHERE true
         ON CONFLICT (trigger_id) DO UPDATE SET next_at = excluded.next_at
       `.pipe(Effect.orDie);
     }),

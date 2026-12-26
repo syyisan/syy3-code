@@ -45,6 +45,7 @@ import {
   nextScheduledRunAt,
   rezonedFixedTimeSlot,
 } from "../scheduledTasks/Schedule.ts";
+import { currentScheduleId } from "./triggers.ts";
 import { constantTimeEquals } from "../scheduledTasks/webhookVerification.ts";
 import {
   answerStamped,
@@ -417,14 +418,46 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
   const latestDefinitions = [...new Set(registered.map(([definition]) => definition.name))].map(
     (name) => latest(name)![0],
   );
+  const savedTriggers = yield* store.triggerIds;
+  const dailyCursors = new Map<string, readonly [string, ...string[]]>();
   // A schedule taken out and put back is new again: its first run is one interval away.
   yield* store.triggersKeep(
     latestDefinitions.flatMap((definition) =>
-      definition.triggers.flatMap((trigger) =>
-        trigger.kind === "webhook" ? [] : [`${definition.name}/${trigger.id}`],
-      ),
+      definition.triggers.flatMap((trigger) => {
+        if (trigger.kind === "webhook") return [];
+        const prefix = `${definition.name}/`;
+        const canonical = `${prefix}${trigger.id}`;
+        if (trigger.kind !== "schedule" || trigger.schedule.type !== "fixed_time")
+          return [canonical];
+        const aliases = savedTriggers
+          .filter(
+            (saved) =>
+              saved !== canonical &&
+              saved.startsWith(prefix) &&
+              currentScheduleId(saved.slice(prefix.length)) === trigger.id,
+          )
+          .toSorted();
+        const [first, ...rest] = aliases;
+        const cursors: [string, ...string[]] =
+          savedTriggers.includes(canonical) || first === undefined
+            ? [canonical, ...aliases]
+            : [first, ...rest];
+        dailyCursors.set(canonical, cursors);
+        return cursors;
+      }),
     ),
   );
+  const scheduleRunKey = (id: string, at: string) => `trigger:${id}:${at}`;
+  const scheduleRunSeen = Effect.fnUntraced(function* (
+    workflow: string,
+    ids: ReadonlyArray<string>,
+    at: string,
+  ) {
+    for (const id of ids) {
+      if (yield* store.runSeen(workflow, scheduleRunKey(id, at))) return true;
+    }
+    return false;
+  });
   const slotCorrections = makeSlotCorrections();
   let schedulesSweptAt: DateTime.DateTime | undefined;
   const unrepresentableSchedules = new Set<string>();
@@ -436,8 +469,12 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     for (const definition of latestDefinitions) {
       for (const trigger of definition.triggers) {
         if (trigger.kind !== "schedule") continue;
-        const id = `${definition.name}/${trigger.id}`;
-        const due = yield* store.triggerNext(id);
+        const canonical = `${definition.name}/${trigger.id}`;
+        const cursors = dailyCursors.get(canonical) ?? ([canonical] as const);
+        const [id, ...aliases] = cursors;
+        if (id !== canonical) aliases.push(canonical);
+        // Drain the first outstanding slot and advance every equivalent saved cursor together.
+        const due = yield* store.triggerNext(cursors);
         let intervalDueAt: DateTime.DateTime | undefined;
         let nextAfter: DateTime.DateTime = now;
         if (due !== undefined) {
@@ -450,14 +487,14 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
             schedulesSweptAt,
           );
           if (corrected !== null) {
-            yield* store.triggerSet(id, DateTime.formatIso(corrected));
+            yield* store.triggerSet(cursors, DateTime.formatIso(corrected));
             continue;
           }
           const rezoned = rezonedFixedTimeSlot(trigger.schedule, dueAt, now);
           if (rezoned !== null) {
             // A crash can leave a time saved whose run has started: its new time is that same run.
-            if (!(yield* store.runSeen(definition.name, `trigger:${id}:${due}`))) {
-              yield* store.triggerSet(id, DateTime.formatIso(rezoned));
+            if (!(yield* scheduleRunSeen(definition.name, [id, ...aliases], due))) {
+              yield* store.triggerSet(cursors, DateTime.formatIso(rezoned));
               continue;
             }
             nextAfter = rezoned;
@@ -469,19 +506,21 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
           if (slot !== null) {
             const scheduledAt = missed ? DateTime.formatIso(slot) : due;
             // The key is the time it was due, so a crash before the next line starts no second run.
-            const idempotencyKey = `trigger:${id}:${scheduledAt}`;
-            const started = yield* start(definition.name, { scheduledAt }, { idempotencyKey }).pipe(
-              Effect.as(true),
-              Effect.catch((error) =>
-                Effect.as(
-                  Effect.logWarning("A scheduled workflow run did not start", {
-                    trigger: id,
-                    error,
-                  }),
-                  false,
+            const idempotencyKey = scheduleRunKey(id, scheduledAt);
+            const started =
+              (yield* scheduleRunSeen(definition.name, aliases, scheduledAt)) ||
+              (yield* start(definition.name, { scheduledAt }, { idempotencyKey }).pipe(
+                Effect.as(true),
+                Effect.catch((error) =>
+                  Effect.as(
+                    Effect.logWarning("A scheduled workflow run did not start", {
+                      trigger: id,
+                      error,
+                    }),
+                    false,
+                  ),
                 ),
-              ),
-            );
+              ));
             // Not moved past a time it has not started: the next sweep tries that one again. One
             // whose skipped run was deleted can come due again after the clock steps back.
             if (!started && !(yield* store.runPruned(definition.name, idempotencyKey))) continue;
@@ -500,7 +539,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
           }
           continue;
         }
-        yield* store.triggerSet(id, nextAt.toISOString());
+        yield* store.triggerSet(cursors, nextAt.toISOString());
       }
     }
     schedulesSweptAt = now;

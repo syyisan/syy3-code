@@ -4994,3 +4994,115 @@ it.effect("finds runs by a declared issue and by the pull request they opened", 
     );
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
+
+it("normalizes equivalent daily schedules while keeping older definitions loadable", () => {
+  const equivalent = [
+    daily("9:00"),
+    daily("09:00"),
+    daily(" 09:00 ", { weekdays: [] }),
+    daily("09:00", { weekdays: [6, 5, 4, 3, 2, 1, 0] }),
+  ];
+  const standup = workflow(
+    "standup",
+    { version: 1, payload: Tick, triggers: equivalent },
+    () => Effect.void,
+  );
+  assert.deepStrictEqual(
+    standup.triggers.map((trigger) => ("id" in trigger ? trigger.id : "")),
+    ["daily:09:00:all"],
+  );
+  assert.deepStrictEqual(
+    checkTriggers("standup", [
+      daily("9:00", { weekdays: [3, 1, 1] }),
+      daily("09:00", { weekdays: [1, 3] }),
+      daily("09:00", { weekdays: [2] }),
+    ]).map((trigger) => ("id" in trigger ? trigger.id : "")),
+    ["daily:09:00:1,3", "daily:09:00:2"],
+  );
+  assert.throws(
+    () => checkTriggers("standup", [daily("09:00"), daily("09:00")]),
+    /same schedule twice/,
+  );
+});
+
+it.effect.each(["one legacy cursor", "both cursors", "receipt for a pruned run"] as const)(
+  "continues a saved daily schedule with %s across restarts",
+  (savedState) =>
+    Effect.gen(function* () {
+      const { boot, database } = yield* harness();
+      const db = <A, E>(query: (sql: SqlClient.SqlClient) => Effect.Effect<A, E>) =>
+        Effect.flatMap(SqlClient.SqlClient, query).pipe(Effect.provide(database));
+      const standup = (triggers: ReadonlyArray<ReturnType<typeof daily>>) => [
+        workflow("standup", { version: 1, payload: Tick, triggers }, ({ scheduledAt }) =>
+          Effect.succeed(scheduledAt),
+        ),
+      ];
+      const swept = Effect.flatMap(Workflows.Workflows, (workflows) => workflows.sweep).pipe(
+        Effect.andThen(
+          db(
+            (sql) =>
+              sql<{
+                idempotency_key: string;
+              }>`SELECT idempotency_key FROM workflow_runs ORDER BY rowid`,
+          ),
+        ),
+        Effect.map((runs) => runs.map((run) => run.idempotency_key)),
+      );
+      const saved = db(
+        (sql) => sql<{ trigger_id: string; next_at: string }>`
+      SELECT trigger_id, next_at FROM workflow_triggers ORDER BY trigger_id
+    `,
+      );
+      const dailyAtNine = standup([daily("09:00")]);
+      assert.deepStrictEqual(yield* boot(swept, dailyAtNine), []);
+      const [first] = yield* saved;
+      assert.isDefined(first);
+      const legacy = "standup/daily:9:00:all";
+      const canonical = "standup/daily:09:00:all";
+      const due = first!.next_at;
+      const pruned = savedState === "receipt for a pruned run";
+      const multiple = savedState !== "one legacy cursor";
+      yield* db((sql) => sql`UPDATE workflow_triggers SET trigger_id = ${legacy}`);
+      if (multiple) {
+        const later = DateTime.formatIso(
+          DateTime.addDuration(DateTime.makeUnsafe(due), Duration.days(1)),
+        );
+        yield* db(
+          (sql) => sql`
+        INSERT INTO workflow_triggers (trigger_id, next_at) VALUES (${canonical}, ${later})
+      `,
+        );
+      }
+      if (pruned) {
+        yield* db(
+          (sql) => sql`
+        INSERT INTO workflow_opened_run_receipts (workflow, idempotency_key)
+        VALUES ('standup', ${`trigger:${legacy}:${due}`})
+      `,
+        );
+      }
+
+      yield* TestClock.setTime(Date.parse(due) + 60_000);
+      const activeId = multiple ? canonical : legacy;
+      const firstRun = pruned ? [] : [`trigger:${activeId}:${due}`];
+      assert.deepStrictEqual(yield* boot(swept, dailyAtNine), firstRun);
+      const rows = yield* saved;
+      assert.deepStrictEqual(
+        rows.map((row) => row.trigger_id),
+        multiple ? [canonical, legacy] : [legacy],
+      );
+      const next = rows[0]!.next_at;
+      assert.isAbove(Date.parse(next), Date.parse(due));
+      assert.isTrue(rows.every((row) => row.next_at === next));
+
+      // A committed start (or a pruned receipt) still counts after a crash before cursor advancement.
+      yield* db((sql) => sql`UPDATE workflow_triggers SET next_at = ${due}`);
+      const equivalent = standup([daily(" 9:00", { weekdays: [] }), daily("09:00")]);
+      assert.deepStrictEqual(yield* boot(swept, equivalent), firstRun);
+      yield* TestClock.setTime(Date.parse(next) + 60_000);
+      assert.deepStrictEqual(yield* boot(swept, equivalent), [
+        ...firstRun,
+        `trigger:${activeId}:${next}`,
+      ]);
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
