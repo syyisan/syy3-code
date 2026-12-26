@@ -185,7 +185,8 @@ it("stays clear of the thread details popover and keeps it open when pressed", a
     [Symbol.dispose]: () => usePreviewMiniPlayerStore.getState().removeThread(ref),
   };
   const anchor = document.createElement("div");
-  anchor.style.cssText = "position:fixed;top:0;left:0;width:844px;height:0";
+  // A popover hides once its anchor is out of view, which a zero-height strip at the edge counts as.
+  anchor.style.cssText = "position:fixed;top:0;left:0;width:844px;height:1px";
   document.body.append(anchor);
   using _anchor = { [Symbol.dispose]: () => anchor.remove() };
   const setOpen = (open: boolean) =>
