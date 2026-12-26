@@ -90,7 +90,8 @@ export function stashEntrySnippet(
     if (trimmed.length <= SNIPPET_MAX_CHARS) return trimmed;
     return `${graphemePrefix(trimmed, SNIPPET_MAX_CHARS).trimEnd()}…`;
   }
-  const imageCount = entry.attachments.length + entry.droppedImageNames.length;
+  const imageCount =
+    entry.attachments.length + missingImageCount(entry) + (entry.pendingImageCount ?? 0);
   const fileCount = entry.files?.length ?? 0;
   const attachmentCount = imageCount + fileCount;
   if (attachmentCount === 0) {
