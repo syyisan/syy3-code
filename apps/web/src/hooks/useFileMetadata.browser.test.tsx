@@ -3,7 +3,7 @@ import { EnvironmentId, ThreadId, type FilesystemEntryMetadata } from "@t3tools/
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { Profiler } from "react";
 import { expect, it, vi } from "vite-plus/test";
-import { page, userEvent } from "vite-plus/test/browser";
+import { userEvent } from "vite-plus/test/browser";
 
 import { act, render } from "../../test/render";
 import { MarkdownFileLink } from "../components/chat/MarkdownFileLink";
@@ -99,7 +99,9 @@ it("reads a file link's tooltip size through the thread the link is in", async (
   );
   readMetadata.mockClear();
   await userEvent.hover(screen.getByRole("button", { name: /file\.txt/ }));
-  await expect.element(page.getByText("· 1 KB")).toBeVisible();
+  await vi.waitFor(() =>
+    expect(document.querySelector('[data-slot="tooltip-popup"]')?.textContent).toContain("1 KB"),
+  );
   expect(readMetadata).toHaveBeenCalled();
   for (const [request] of readMetadata.mock.calls) {
     expect(request.input).toEqual({ path: "/workspace/file.txt", threadId: threadRef.threadId });
