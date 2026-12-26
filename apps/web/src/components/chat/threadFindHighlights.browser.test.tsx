@@ -67,6 +67,14 @@ describe("collectThreadFindRanges", () => {
     expect(matched("バグ")).toEqual(["バグ".normalize("NFD")]);
     expect(matched("café")).toEqual(["café".normalize("NFD")]);
   });
+
+  it("covers exactly the accented words a query without accents finds", () => {
+    const apart = "résumé".normalize("NFD");
+    const container = row(`<p>Mon résumé, ${apart}, <em>résu</em>mé et resume.</p>`);
+    expect(
+      collectThreadFindRanges(container, "resume").map((match) => match.range.toString()),
+    ).toEqual(["résumé", apart, "résumé", "resume"]);
+  });
 });
 
 function Highlights(props: Parameters<typeof useThreadFindHighlights>[0]) {
