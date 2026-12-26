@@ -18,7 +18,7 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
 import type { WebhookRequest } from "./triggers.ts";
-import type * as WorkflowStore from "./WorkflowStore.ts";
+import * as WorkflowStore from "./WorkflowStore.ts";
 
 /** Hook ids of workflows start with this; a scheduled task's hook id never does. */
 export const HOOK_PREFIX = "wf-";
@@ -125,6 +125,8 @@ export class Workflows extends Context.Service<
         readonly steps: ReadonlyArray<WorkflowStore.WorkflowStep>;
         readonly references: ReadonlyArray<WorkflowRunReference>;
         readonly children?: ReadonlyArray<WorkflowStore.WorkflowRun>;
+        /** Its open questions. */
+        readonly questions: ReadonlyArray<WorkflowQuestion>;
       },
       WorkflowRunNotFoundError | WorkflowInputError
     >;
@@ -251,6 +253,11 @@ export const changedLists = (snapshots: Stream.Stream<WorkflowRunsSnapshot>) =>
           JSON.stringify(previous.workflows) !== JSON.stringify(next.workflows)
             ? next
             : diffLists(previous, next);
+        // A list that started over drops runs that still wait, so their questions did not close.
+        // A client takes a whole list in place of what it holds.
+        if ("_tag" in update && update.removed.length > WorkflowStore.WAITING_LISTED) {
+          return [next, [next]] as const;
+        }
         return [next, [update]] as const;
       },
     ),
@@ -279,6 +286,7 @@ function diffLists(previous: WorkflowRunsSnapshot, next: WorkflowRunsSnapshot): 
     removed: runs.removed.map((run) => run.runId),
     questions: questions.upserted,
     closed: questions.removed.map(({ runId, name }) => ({ runId, name })),
+    ...(next.unlisted === undefined ? {} : { unlisted: next.unlisted }),
   };
 }
 

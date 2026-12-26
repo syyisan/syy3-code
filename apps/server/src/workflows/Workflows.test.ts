@@ -4816,6 +4816,102 @@ it.effect("one run moving sends a watcher an update about that run, not the whol
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 
+it.effect("a watcher keeps a waiting run newer ones push out of the list, until it is done", () =>
+  Effect.gen(function* () {
+    const exposed = exposedStore();
+    const { boot, clock } = yield* harness(exposed.layer);
+    yield* boot(
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const store = yield* exposed.store;
+        const pause = Effect.fnUntraced(function* (runId: string, later = true) {
+          if (later) yield* TestClock.adjust("1 second");
+          yield* store.runStarted({
+            runId,
+            workflow: "inbound",
+            version: 1,
+            engineTag: "inbound@1",
+            idempotencyKey: runId,
+            input: {},
+          });
+          yield* store.runPaused(runId, "gave up", true);
+        });
+        yield* pause("old");
+        yield* store.waitOpened({
+          runId: "old",
+          name: "approve",
+          workflow: "inbound",
+          key: undefined,
+          token: "t",
+          schemaJson: "{}",
+          requestJson: '{"title":"Ship it?"}',
+          watchJson: null,
+          deadline: null,
+        });
+        for (let index = 1; index < WorkflowStore.WAITING_LISTED; index++) {
+          yield* pause(`paused-${index}`);
+        }
+        const pull = yield* Stream.toPull(Workflows.changedLists(workflows.watch));
+        const first = yield* pull;
+        assert.isTrue(
+          first.some((update) => update.questions.some((question) => question.runId === "old")),
+        );
+        yield* pause("new");
+        const removed: Array<string> = [];
+        const closed: Array<string> = [];
+        while (true) {
+          const updates = yield* pull;
+          for (const update of updates) {
+            if (!("_tag" in update)) continue;
+            removed.push(...update.removed);
+            closed.push(...update.closed.map((question) => question.runId));
+          }
+          if (updates.some((update) => update.runs.some((run) => run.runId === "new"))) break;
+        }
+        assert.deepStrictEqual([removed, closed], [[], []]);
+        // A new watcher is sent only the newest, and told what is left out.
+        const fresh = Option.getOrThrow(yield* Stream.runHead(workflows.watch));
+        assert.isFalse(fresh.runs.some((run) => run.runId === "old"));
+        assert.deepStrictEqual(fresh.unlisted, { runs: 1, questions: 1 });
+        // Read on its own, the run left out still has its question.
+        assert.deepStrictEqual(
+          (yield* workflows.get("old")).questions.map((question) => question.name),
+          ["approve"],
+        );
+        // Once a newer one is done, the one left out is listed again.
+        yield* store.runEnded("new", "cancelled", null, null);
+        const after = Option.getOrThrow(yield* Stream.runHead(workflows.watch));
+        assert.isTrue(after.questions.some((question) => question.runId === "old"));
+        assert.isUndefined(after.unlisted);
+        // Kept past the limit again, the watcher starts over on a whole list rather than grow.
+        // One more the watcher is sent, then a batch that pushes it and the rest out of the list,
+        // held still so the watcher reads the list once for them all.
+        yield* pause("sent");
+        while (!(yield* pull).some((update) => update.runs.some((run) => run.runId === "sent"))) {
+          // Until the watcher has it.
+        }
+        yield* clock.close;
+        yield* TestClock.adjust("1 second");
+        for (let index = 0; index < WorkflowStore.WAITING_LISTED; index++) {
+          yield* pause(`newer-${index}`, false);
+        }
+        yield* clock.open;
+        while (true) {
+          const updates = yield* pull;
+          const whole = updates.find((update) => !("_tag" in update));
+          if (whole === undefined) {
+            assert.isFalse(updates.some((update) => "_tag" in update && update.closed.length > 0));
+            continue;
+          }
+          assert.isFalse(whole.runs.some((run) => run.runId === "old"));
+          assert.isAtMost(whole.runs.length, 3 * WorkflowStore.WAITING_LISTED);
+          break;
+        }
+      }).pipe(Effect.scoped),
+    );
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
 it.effect("a workflow with a concurrency runs that many at once and queues the rest", () =>
   Effect.gen(function* () {
     entered.length = 0;

@@ -17,6 +17,13 @@ const refused = (error: Workflows.WorkflowError) => invalid(error.message);
 const isRead = (action: string): action is (typeof WORKFLOW_READ_ACTIONS)[number] =>
   (WORKFLOW_READ_ACTIONS as ReadonlyArray<string>).includes(action);
 
+// A run's open questions go to clients only: agents' tool results stay as they were.
+const runDetail = (workflows: Workflows.Workflows["Service"], runId: string) =>
+  workflows.get(runId).pipe(
+    Effect.map(({ questions: _, ...detail }) => detail),
+    Effect.mapError(refused),
+  );
+
 export const layer = McpToolAccess.toLayer(WorkflowToolkit, {
   t3_workflow: McpToolAccess.either(
     (input) => isRead(input.action),
@@ -48,7 +55,7 @@ export const layer = McpToolAccess.toLayer(WorkflowToolkit, {
           };
         }
         const runId = yield* required(input.runId, "runId");
-        return yield* workflows.get(runId).pipe(Effect.mapError(refused));
+        return yield* runDetail(workflows, runId);
       }),
     ),
     McpToolAccess.writesOwnerWork("start or change workflow runs, or read hook paths", (input) =>
@@ -64,7 +71,7 @@ export const layer = McpToolAccess.toLayer(WorkflowToolkit, {
           const { runId } = yield* workflows
             .start(name, input.input === undefined ? {} : input.input, { idempotencyKey })
             .pipe(Effect.mapError(refused));
-          return yield* workflows.get(runId).pipe(Effect.mapError(refused));
+          return yield* runDetail(workflows, runId);
         }
         if (input.action === "signal") {
           const value = yield* required(input.value, "value");
@@ -111,7 +118,7 @@ export const layer = McpToolAccess.toLayer(WorkflowToolkit, {
             ? workflows.resume(runId)
             : workflows.cancel(runId, input.reason)
         ).pipe(Effect.mapError(refused));
-        return yield* workflows.get(runId).pipe(Effect.mapError(refused));
+        return yield* runDetail(workflows, runId);
       }),
     ),
   ),

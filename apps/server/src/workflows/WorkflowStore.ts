@@ -199,6 +199,8 @@ const WAKE_REDONE_AFTER = Duration.seconds(30);
 // Enough to read what a step said; the page that shows it is not a place for a whole report.
 const STEP_RESULT_KEPT = 8_000;
 const stepResultCut = (text: string) => `${graphemePrefix(text, STEP_RESULT_KEPT)}…`;
+/** The most runs waiting on a person the whole list holds, newest first. */
+export const WAITING_LISTED = 500;
 const DETAIL_KEPT = 2_000;
 export const detailCut = (text: string) => graphemePrefix(text, DETAIL_KEPT);
 const SIGNAL_IDS_KEPT = Duration.days(7);
@@ -432,6 +434,14 @@ export class WorkflowStore extends Context.Service<
     ) => Effect.Effect<ReadonlyArray<WaitRow>>;
     readonly waitsPastDeadline: Effect.Effect<ReadonlyArray<WaitRow>>;
     readonly requests: Effect.Effect<ReadonlyArray<WaitRow>>;
+    /** The open questions of these runs. */
+    readonly requestsOf: (runIds: ReadonlyArray<string>) => Effect.Effect<ReadonlyArray<WaitRow>>;
+    /** Those of these runs that wait on a person: paused or with a question open. */
+    readonly waitingAmong: (
+      runIds: ReadonlyArray<string>,
+    ) => Effect.Effect<ReadonlyArray<RunSummaryRow>>;
+    /** How many runs wait on a person, paused or with a question open, and how many questions. */
+    readonly waitingOnPerson: Effect.Effect<{ readonly runs: number; readonly questions: number }>;
     /** Open waits the engine ends by looking at something. */
     readonly watches: Effect.Effect<ReadonlyArray<WaitRow>>;
     /** The thread of each run's latest agent step, for the runs that have had one. */
@@ -614,6 +624,9 @@ export const make = Effect.gen(function* () {
     (SELECT preview_json FROM workflow_run_result_previews WHERE run_id = workflow_runs.run_id),
     result_json
   ) AS result_json`;
+  const openQuestionRuns = sql`
+    SELECT run_id FROM workflow_waits WHERE request_json IS NOT NULL AND signalled_at IS NULL
+  `;
   // Fill in previews for older results as they are listed, so upgrading never scans the history.
   const cacheResultPreviews = Effect.fn("WorkflowStore.cacheResultPreviews")(function* (
     rows: ReadonlyArray<RunSummaryRow>,
@@ -1708,6 +1721,39 @@ export const make = Effect.gen(function* () {
       SELECT ${waitColumns} FROM workflow_waits
       WHERE request_json IS NOT NULL AND signalled_at IS NULL ORDER BY opened_at, run_id, name
     `.pipe(Effect.orDie),
+    requestsOf: Effect.fn("WorkflowStore.requestsOf")(function* (runIds) {
+      if (runIds.length === 0) return [];
+      return yield* sql<WaitRow>`
+        SELECT ${waitColumns} FROM workflow_waits
+        WHERE run_id IN (SELECT value FROM json_each(${jsonText([...new Set(runIds)])}))
+          AND request_json IS NOT NULL AND signalled_at IS NULL
+        ORDER BY opened_at, run_id, name
+      `.pipe(Effect.orDie);
+    }),
+    waitingAmong: Effect.fn("WorkflowStore.waitingAmong")(function* (runIds) {
+      if (runIds.length === 0) return [];
+      const rows = yield* sql<RunSummaryRow>`
+        SELECT ${previewColumns} FROM workflow_runs
+        WHERE run_id IN (SELECT value FROM json_each(${jsonText([...new Set(runIds)])}))
+          AND (status = 'paused' OR run_id IN (${openQuestionRuns}))
+        ORDER BY started_at DESC, rowid DESC
+      `.pipe(Effect.orDie);
+      return yield* cacheResultPreviews(rows);
+    }),
+    waitingOnPerson: sql<{ runs: number; questions: number }>`
+      SELECT
+        (SELECT COUNT(*) FROM workflow_runs
+          WHERE status = 'paused' OR run_id IN (${openQuestionRuns})) AS runs,
+        (SELECT COUNT(*) FROM workflow_waits
+          WHERE request_json IS NOT NULL AND signalled_at IS NULL) AS questions
+    `.pipe(
+      Effect.orDie,
+      Effect.map((rows) => ({
+        runs: Number(rows[0]?.runs ?? 0),
+        questions: Number(rows[0]?.questions ?? 0),
+      })),
+      Effect.withSpan("WorkflowStore.waitingOnPerson"),
+    ),
     watches: sql<WaitRow>`
       SELECT ${waitColumns} FROM workflow_waits
       WHERE watch_json IS NOT NULL AND signalled_at IS NULL ORDER BY opened_at
@@ -1879,7 +1925,8 @@ export const make = Effect.gen(function* () {
       const rows = yield* (
         status === undefined
           ? // Skipped runs are counted apart, so a trigger that skips most of what it brings does
-            // not push the runs that did something out of the list.
+            // not push the runs that did something out of the list. Runs waiting on a person are
+            // listed however old, up to their own limit, since a busy server has thousands.
             // rowid breaks ties: of a burst of runs sharing one started_at, the newest are kept.
             sql<RunSummaryRow>`
               SELECT ${summaryColumns} FROM (
@@ -1898,12 +1945,10 @@ export const make = Effect.gen(function* () {
                   result === "preview"
                     ? sql`
                   UNION
-                  SELECT ${columns}, rowid AS start_order FROM workflow_runs WHERE status = 'paused'
-                  UNION
-                  SELECT ${columns}, rowid AS start_order FROM workflow_runs
-                  WHERE run_id IN (
-                    SELECT run_id FROM workflow_waits
-                    WHERE request_json IS NOT NULL AND signalled_at IS NULL
+                  SELECT * FROM (
+                    SELECT ${columns}, rowid AS start_order FROM workflow_runs
+                    WHERE status = 'paused' OR run_id IN (${openQuestionRuns})
+                    ORDER BY started_at DESC, rowid DESC LIMIT ${WAITING_LISTED}
                   )
                 `
                     : sql``

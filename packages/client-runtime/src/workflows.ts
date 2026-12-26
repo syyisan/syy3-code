@@ -103,7 +103,10 @@ export function workflowRunRefreshKey(
   return run === undefined || run.endedAt === null ? snapshot : run.updatedAt;
 }
 
-/** The list with a run it leaves out, as read on its own, so a link to an old run still opens on it. */
+/**
+ * The list with a run it leaves out, as read on its own, so a link to an old run still opens on
+ * it and its questions can be answered.
+ */
 export function withWorkflowRun(
   snapshot: WorkflowRunsSnapshot,
   detail: WorkflowRunDetail | null,
@@ -111,7 +114,11 @@ export function withWorkflowRun(
   if (detail === null || snapshot.runs.some((run) => run.runId === detail.run.runId)) {
     return snapshot;
   }
-  return { ...snapshot, runs: [...snapshot.runs, detail.run] };
+  return {
+    ...snapshot,
+    runs: [...snapshot.runs, detail.run],
+    questions: [...snapshot.questions, ...(detail.questions ?? [])],
+  };
 }
 
 /** The runs `node` invoked: the detail reaches past the list's window, and the list's copies are live. */
