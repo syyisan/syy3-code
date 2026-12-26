@@ -667,6 +667,8 @@ it("opens a queued message's Edit tooltip at once from Remove, and keeps it when
   await userEvent.hover(removeButton);
   await act(() => vi.advanceTimersByTime(1));
   expect(page.getByText("Remove from queue").element()).toBeVisible();
+  // Base UI may close the tooltip just left up to 40 ms later, even if it has reopened by then.
+  await act(() => vi.advanceTimersByTime(40));
 
   await screen.rerender(<QueuedRunsControl {...baseProps} />);
   await userEvent.hover(editButton);
