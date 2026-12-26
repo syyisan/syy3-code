@@ -1,3 +1,4 @@
+import { WorkflowRunsAbout } from "../workflows/WorkflowRunsAbout";
 import { pullRequestCommentPreview } from "./pullRequestMarkdown.logic";
 import { parsePullRequestAnchor } from "@t3tools/shared/pullRequestAnchor";
 import { holdLinkedNodeInView, holdScrollTop } from "./holdLinkedNodeInView";
@@ -1093,6 +1094,18 @@ export const PullRequestSummaryTab = memo(function PullRequestSummaryTab({
             </PullRequestMetaRow>
           ) : null}
         </div>
+        <WorkflowRunsAbout
+          environmentId={environmentId}
+          item={{
+            subject: detail.url,
+            pullRequest: {
+              projectId: reference.projectId,
+              repository: reference.repository,
+              number: reference.number,
+              host: reference.host ?? URL.parse(detail.url)?.hostname,
+            },
+          }}
+        />
       </section>
 
       <PullRequestSection

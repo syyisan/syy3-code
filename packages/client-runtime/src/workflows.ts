@@ -580,6 +580,8 @@ export interface WorkflowBeat {
   readonly result: WorkflowStep["result"];
   /** What an agent said in closing, when its result is data. */
   readonly said: string | null;
+  readonly pool?: string;
+  readonly ahead?: number;
   readonly startMs: number;
   /** When it ended, or `nowMs` while it is under way. */
   readonly endMs: number;
@@ -668,6 +670,8 @@ export function buildWorkflowTimeline(input: {
       detail: step.detail,
       result: step.result,
       said: step.said,
+      ...(step.pool === undefined ? {} : { pool: step.pool }),
+      ...(step.ahead === undefined ? {} : { ahead: step.ahead }),
       startMs: stepStart,
       endMs: Math.max(stepStart, stepEnd),
       thread:

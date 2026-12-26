@@ -1597,6 +1597,23 @@ function WorkflowBeatCard({
       );
     }
     case "wait":
+      if (beat.pool !== undefined) {
+        const label = beat.pool;
+        if (!under) return <Note label={label}>{`${gt("waited")} · ${length}`}</Note>;
+        return (
+          <FeedCard tone="quiet" label={label}>
+            <CardHead
+              mark={<HourglassIcon className="size-3.5 text-muted-foreground" />}
+              name={gt("Waiting for a place in {pool}", { pool: label })}
+              sub={
+                beat.ahead === undefined
+                  ? length
+                  : gt("Queue position {position}", { position: beat.ahead + 1 })
+              }
+            />
+          </FeedCard>
+        );
+      }
       if (!under) return <Note label={beat.name}>{`${gt("waited")} · ${length}`}</Note>;
       return (
         <FeedCard tone="quiet" label={beat.name}>

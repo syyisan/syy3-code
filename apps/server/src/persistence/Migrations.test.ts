@@ -68,6 +68,43 @@ describe("runMigrations", () => {
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 
+  it.effect.each([false, true])("creates workflow reference indexes from 197: %s", (upgrade) =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      if (upgrade) {
+        yield* runMigrations({ toMigrationInclusive: 197 });
+        yield* sql`
+          INSERT INTO workflow_run_references (
+            run_id, kind, key, address_json, title, url, steps_json, origin, noted_at
+          ) VALUES (
+            'old-run', 'pullRequest', '43', '{}', 'Fix', 'https://example.com/pull/43',
+            '[]', 'step', '2026-01-01T00:00:00.000Z'
+          )
+        `;
+      }
+      const applied = yield* runMigrations();
+      if (upgrade) assert.deepStrictEqual(applied, [[198, "WorkflowRunReferenceLookup"]]);
+      else assert.includeDeepMembers(applied, [[198, "WorkflowRunReferenceLookup"]]);
+      const indexes = yield* sql<{ name: string }>`
+        SELECT name FROM pragma_index_list('workflow_run_references')
+        WHERE name IN ('workflow_run_references_key', 'workflow_run_references_url')
+        ORDER BY name
+      `;
+      assert.deepStrictEqual(
+        indexes.map(({ name }) => name),
+        ["workflow_run_references_key", "workflow_run_references_url"],
+      );
+      const refs = yield* sql<{ run_id: string }>`
+        SELECT run_id FROM workflow_run_references WHERE url = 'https://example.com/pull/43'
+      `;
+      assert.deepStrictEqual(
+        refs.map(({ run_id }) => run_id),
+        upgrade ? ["old-run"] : [],
+      );
+      assert.deepStrictEqual(yield* runMigrations(), []);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
   it.effect("refuses to start when another migration took a V2 id", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
@@ -706,17 +743,19 @@ const seedUpstreamDatabase = Effect.fn("seedUpstreamDatabase")(function* (
 
 const forkOnlyIds = new Set([81, 82, 125]);
 // What an upstream ledger through migration 126 lacks: the fork-only ids, and the fork migrations
-// after 146 other than 196 and 197, which are upstream 122 and 120.
+// after 146, excluding migrations it already holds under upstream numbers.
 const missingAfter126Ids = new Set([
   ...forkOnlyIds,
-  ...migrationManifest.flatMap(([id]) => (id > 146 && id !== 196 && id !== 197 ? [id] : [])),
+  ...migrationManifest.flatMap(([id]) =>
+    id > 146 && id !== 196 && id !== 197 && id !== 198 ? [id] : [],
+  ),
 ]);
 // Through migration 128 it already holds 152 and 153 (upstream 127 and 128), so only earlier fork ids remain.
 const missingAfter128Ids = new Set(
   [...missingAfter126Ids].filter((id) => id !== 152 && id !== 153),
 );
 // Through migration 124 it also lacks 146 (upstream 126), which runs after adoption.
-const missingAfter124Ids = new Set([...missingAfter126Ids, 146]);
+const missingAfter124Ids = new Set([...missingAfter126Ids, 146, 198]);
 
 describe("upstream T3 Code database", () => {
   it.effect.each([
@@ -774,6 +813,12 @@ describe("upstream T3 Code database", () => {
         name: "ProjectionMessageSearchText",
         created_at: UPSTREAM_CREATED_AT,
       });
+      if (tail.some(([id]) => id === 125))
+        assert.deepInclude(yield* ledger, {
+          migration_id: 198,
+          name: "WorkflowRunReferenceLookup",
+          created_at: UPSTREAM_CREATED_AT,
+        });
       // Upstream 126 moves to 146 as recorded, so its column additions are not run a second time.
       if (tail.some(([id]) => id === 126))
         assert.deepInclude(yield* ledger, {
@@ -808,7 +853,7 @@ describe("upstream T3 Code database", () => {
       // Fail on the last missing migration so earlier DDL and ledger rows must roll back too.
       yield* sql`
         CREATE TRIGGER fail_adoption BEFORE INSERT ON effect_sql_migrations
-        WHEN NEW.migration_id = 195
+        WHEN NEW.migration_id = 198
         BEGIN SELECT RAISE(ABORT, 'injected failure'); END
       `;
 

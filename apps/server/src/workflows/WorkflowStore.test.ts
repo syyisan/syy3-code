@@ -17,6 +17,9 @@ import WorkflowSkippedRunsMigration from "../persistence/Migrations/136_Workflow
 import WorkflowRunIndexesMigration from "../persistence/Migrations/137_WorkflowRunIndexes.ts";
 import WorkflowRunTagsMigration from "../persistence/Migrations/138_WorkflowRunTags.ts";
 import WorkflowMailSenderMigration from "../persistence/Migrations/141_WorkflowMailSender.ts";
+import WorkflowPoolsMigration from "../persistence/Migrations/142_WorkflowPools.ts";
+import WorkflowRunSubjectMigration from "../persistence/Migrations/143_WorkflowRunSubject.ts";
+import WorkflowRunReferenceLookupMigration from "../persistence/Migrations/198_WorkflowRunReferenceLookup.ts";
 import WorkflowRunTagIndexMigration from "../persistence/Migrations/145_WorkflowRunTagIndex.ts";
 import WorkflowRunResultPreviewsMigration from "../persistence/Migrations/172_WorkflowRunResultPreviews.ts";
 import WorkflowStepThreadIndexMigration from "../persistence/Migrations/173_WorkflowStepThreadIndex.ts";
@@ -47,6 +50,9 @@ const withStore = <A, E>(
         Effect.andThen(WorkflowRunIndexesMigration),
         Effect.andThen(WorkflowRunTagsMigration),
         Effect.andThen(WorkflowMailSenderMigration),
+        Effect.andThen(WorkflowPoolsMigration),
+        Effect.andThen(WorkflowRunSubjectMigration),
+        Effect.andThen(WorkflowRunReferenceLookupMigration),
         Effect.andThen(WorkflowRunTagIndexMigration),
         Effect.andThen(WorkflowRunResultPreviewsMigration),
         Effect.andThen(WorkflowStepThreadIndexMigration),

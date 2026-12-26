@@ -8,6 +8,8 @@ import {
 } from "../errors/translatable.ts";
 import {
   type DesktopUpdateChannel,
+  applyWorkflowRunsUpdate,
+  type WorkflowRunsSnapshot,
   type EnvironmentId,
   type ProviderInstanceId,
   type ServerConfig,
@@ -1639,9 +1641,18 @@ export function createServerEnvironmentAtoms<R, E>(
       ),
     );
   });
-  const workflowsLive = createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+  const workflowsLive = createEnvironmentSubscriptionAtomFamily(runtime, {
     label: "environment-data:server:workflows:live",
-    tag: WS_METHODS.workflowsSubscribe,
+    subscribe: (input: EnvironmentRpcInput<typeof WS_METHODS.workflowsSubscribe>) =>
+      subscribe(WS_METHODS.workflowsSubscribe, { ...input, changes: true }).pipe(
+        Stream.mapAccum(
+          (): WorkflowRunsSnapshot | undefined => undefined,
+          (snapshot, update) => {
+            const next = applyWorkflowRunsUpdate(snapshot, update);
+            return [next, [next]] as const;
+          },
+        ),
+      ),
   });
   const liveWorkflowSnapshot = (environmentId: EnvironmentId) => {
     const live = workflowsLive({ environmentId, input: {} });
@@ -1867,6 +1878,11 @@ export function createServerEnvironmentAtoms<R, E>(
         return Atom.make((get) => workflowRunRefreshKey(snapshot(get), input.runId));
       },
       isFinal: (detail) => detail.run.endedAt !== null,
+    }),
+    workflowRunsAbout: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:server:workflows:about",
+      tag: WS_METHODS.workflowsAbout,
+      refreshTrigger: ({ environmentId }) => Atom.make(liveWorkflowSnapshot(environmentId)),
     }),
     // Read again whenever the server loads the files or finds them wrong, which `revision` says.
     workflowDefinition: createEnvironmentRpcQueryAtomFamily(runtime, {
