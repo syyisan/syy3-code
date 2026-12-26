@@ -48,7 +48,10 @@ function createTooltipHoverTracker() {
 
 type TooltipHoverTracker = ReturnType<typeof createTooltipHoverTracker>;
 const TooltipHoverContext = createContext<TooltipActionsRef | null>(null);
-const TooltipScrollContext = createContext<TooltipHoverTracker | null>(null);
+const TooltipScrollContext = createContext<{
+  tracker: TooltipHoverTracker;
+  holdPositionOnExit: boolean;
+} | null>(null);
 
 /** The element an open tooltip describes. */
 const TooltipDescribedTriggerContext = createContext<Element | null>(null);
@@ -64,10 +67,14 @@ function setAriaDescribedBy(element: Element, id: string, present: boolean) {
   else element.removeAttribute("aria-describedby");
 }
 
-function TooltipScrollDismissArea({ onScrollCapture, ...props }: ComponentProps<"div">) {
+function TooltipScrollDismissArea({
+  holdPositionOnExit = false,
+  onScrollCapture,
+  ...props
+}: ComponentProps<"div"> & { holdPositionOnExit?: boolean }) {
   const [tracker] = useState(createTooltipHoverTracker);
   return (
-    <TooltipScrollContext value={tracker}>
+    <TooltipScrollContext value={{ tracker, holdPositionOnExit }}>
       <div
         {...props}
         onScrollCapture={(event) => {
@@ -80,7 +87,7 @@ function TooltipScrollDismissArea({ onScrollCapture, ...props }: ComponentProps<
 }
 
 function Tooltip<Payload>(props: TooltipPrimitive.Root.Props<Payload>) {
-  const tracker = use(TooltipScrollContext);
+  const tracker = useTooltipScrollTracker();
   const localActionsRef = useRef<TooltipPrimitive.Root.Actions | null>(null);
   const actionsRef = props.actionsRef ?? localActionsRef;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- releases this tooltip from the scroll tracker on unmount
@@ -107,7 +114,7 @@ function Tooltip<Payload>(props: TooltipPrimitive.Root.Props<Payload>) {
 }
 
 function TooltipTrigger(props: TooltipPrimitive.Trigger.Props) {
-  const tracker = use(TooltipScrollContext);
+  const tracker = useTooltipScrollTracker();
   const actionsRef = use(TooltipHoverContext);
   if (!tracker || !actionsRef) {
     return <TooltipPrimitive.Trigger data-slot="tooltip-trigger" {...props} />;
@@ -141,10 +148,13 @@ function TooltipPositioner({
     return () => setAriaDescribedBy(describedTrigger, descriptionId, false);
   }, [describedTrigger, descriptionId]);
   const titlebarHeight = useNativeTitlebarHeight();
+  const holdPositionOnExit = use(TooltipScrollContext)?.holdPositionOnExit;
   return (
     <TooltipPrimitive.Positioner
       className={cn(
         "pointer-events-none z-[140] max-w-(--available-width) transition-[top,left,right,bottom,transform] data-instant:transition-none motion-reduce:transition-none",
+        // Defer repositioning until the popup's fade finishes when its trigger scrolls away.
+        holdPositionOnExit && "data-closed:delay-(--default-transition-duration)",
         instantPosition && "transition-none",
       )}
       collisionPadding={{
@@ -174,6 +184,7 @@ function TooltipPath({ children }: { children: string }) {
 function TooltipPopup({
   className,
   align = "center",
+  collisionAvoidance,
   sideOffset = 4,
   side = "top",
   variant = "default",
@@ -186,6 +197,7 @@ function TooltipPopup({
   ...props
 }: TooltipPrimitive.Popup.Props & {
   align?: TooltipPrimitive.Positioner.Props["align"];
+  collisionAvoidance?: TooltipPrimitive.Positioner.Props["collisionAvoidance"];
   side?: TooltipPrimitive.Positioner.Props["side"];
   sideOffset?: TooltipPrimitive.Positioner.Props["sideOffset"];
   variant?: TooltipVariant;
@@ -208,6 +220,7 @@ function TooltipPopup({
     >
       <TooltipPositioner
         align={align}
+        collisionAvoidance={collisionAvoidance}
         anchor={anchor}
         side={side}
         sideOffset={sideOffset}
@@ -252,7 +265,9 @@ function TooltipPopup({
 }
 
 /** The enclosing TooltipScrollDismissArea's tracker, for triggers that bypass TooltipTrigger. */
-const useTooltipScrollTracker = () => use(TooltipScrollContext);
+const useTooltipScrollTracker = () => use(TooltipScrollContext)?.tracker ?? null;
+/** Whether the enclosing TooltipScrollDismissArea keeps a closing tooltip where it opened. */
+const useTooltipHoldPositionOnExit = () => use(TooltipScrollContext)?.holdPositionOnExit ?? false;
 
 export {
   TooltipProvider,
@@ -262,5 +277,6 @@ export {
   TooltipPath,
   TooltipScrollDismissArea,
   setAriaDescribedBy,
+  useTooltipHoldPositionOnExit,
   useTooltipScrollTracker,
 };
