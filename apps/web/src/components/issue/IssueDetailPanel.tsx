@@ -50,6 +50,7 @@ import { issueEnvironment, refreshIssueLists } from "~/state/issues";
 import { useProjects } from "~/state/entities";
 import { useEnvironmentQuery } from "~/state/query";
 import { useOpenLink } from "~/browser/useOpenLink";
+import { WebLink } from "~/browser/WebLink";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { RelativeTime } from "~/components/RelativeTime";
 
@@ -515,6 +516,7 @@ export function IssueDetailPanel({
             ? {
                 host: {
                   url: hostUrl,
+                  threadRef,
                   openLabel: gt("Open on {provider}", {
                     provider: issueTrackerPresentation(reference.tracker).providerName,
                   }),
@@ -1014,9 +1016,7 @@ export function IssueDetailPanel({
                       {item.comment.url ? (
                         <InlineButton
                           tone="muted"
-                          render={
-                            <a href={item.comment.url} target="_blank" rel="noopener noreferrer" />
-                          }
+                          render={<WebLink href={item.comment.url} threadRef={threadRef} />}
                         >
                           <RelativeTime timestamp={item.comment.createdAt} />
                         </InlineButton>

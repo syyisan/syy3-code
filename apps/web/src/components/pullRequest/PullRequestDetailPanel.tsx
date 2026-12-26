@@ -715,6 +715,7 @@ export function PullRequestDetailPanel({
     detail?.author && repositoryUrl !== null
       ? hostClient.authorProfileUrl(detail.author.login, repositoryUrl)
       : null;
+  const authorProfile = authorProfileUrl ? { url: authorProfileUrl, threadRef } : null;
   const checkoutCommand = handoffSummary
     ? pullRequestCheckoutCommand(
         handoffSummary.provider,
@@ -1814,7 +1815,7 @@ export function PullRequestDetailPanel({
                     <span className="flex min-w-0 shrink items-center gap-1.5 overflow-hidden text-xs text-muted-foreground">
                       <PullRequestActorLabel
                         actor={detail.author}
-                        profileUrl={authorProfileUrl}
+                        profile={authorProfile}
                         variant="avatar"
                         className="shrink-0"
                       />
@@ -1912,9 +1913,7 @@ export function PullRequestDetailPanel({
                       canWriteSourceControl={canWriteSourceControl}
                     />
                   }
-                  author={
-                    <PullRequestActorLabel actor={detail.author} profileUrl={authorProfileUrl} />
-                  }
+                  author={<PullRequestActorLabel actor={detail.author} profile={authorProfile} />}
                   updated={
                     <span>
                       <T context="followed by a relative time such as 5m ago or just now">
@@ -2208,6 +2207,7 @@ export function PullRequestDetailPanel({
                 ? {
                     host: {
                       url: unavailableHostUrl,
+                      threadRef,
                       openLabel: openOnHostLabel(
                         sourceControlClients.get(referenceHost.provider),
                         resolve,
@@ -2344,6 +2344,7 @@ export function PullRequestDetailPanel({
                       scrollerRef={scrollerRefs.code}
                       onAddToAgentSelection={addSelectionToAgent}
                       environmentId={environmentId}
+                      threadRef={threadRef}
                       reference={reference}
                       detail={detail}
                       shownHeadSha={shownHeadSha}

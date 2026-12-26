@@ -84,6 +84,8 @@ import {
 import { LegendList, type LegendListRef } from "@legendapp/list/react";
 
 import { changeRequestTermKind, type ChangeRequestTermKind } from "./changeRequestTerm";
+import type { ResolveLinkTargetInput } from "~/browser/browserLinkTarget";
+import { useOpenLink } from "~/browser/useOpenLink";
 import { openExternalOrToast } from "../../lib/openExternalOrToast";
 import { useFormattingLocale } from "~/i18n/I18nProvider";
 import { ScopedViewState, useRetainedViewState } from "~/lib/scopedViewState";
@@ -232,7 +234,9 @@ function AddToChatButton({
   );
 }
 
-function OpenOnHostButton({ url, onOpen }: { url: string | null; onOpen: (url: string) => void }) {
+type OpenOnHost = (url: string, event: ResolveLinkTargetInput["event"]) => void;
+
+function OpenOnHostButton({ url, onOpen }: { url: string | null; onOpen: OpenOnHost }) {
   const gt = useGT();
   return url === null ? null : (
     <Button
@@ -240,7 +244,7 @@ function OpenOnHostButton({ url, onOpen }: { url: string | null; onOpen: (url: s
       variant="ghost-muted"
       className="-mr-1 shrink-0"
       aria-label={gt("Open activity on host")}
-      onClick={() => onOpen(url)}
+      onClick={(event) => onOpen(url, event)}
     >
       <ExternalLinkIcon className="size-3" />
     </Button>
@@ -260,7 +264,7 @@ function ConversationCard({
   event: PullRequestTimelineEvent;
   editable: PullRequestComment | null;
   cwd: string;
-  onOpen: (url: string) => void;
+  onOpen: OpenOnHost;
   reactions: ReactionSurface;
   showPath?: boolean;
   /** A reply goes with its conversation, from the card that heads it. */
@@ -424,7 +428,7 @@ function ConversationGroup({
   events: ReadonlyArray<PullRequestTimelineEvent>;
   editable: ReadonlyMap<string, PullRequestComment>;
   cwd: string;
-  onOpen: (url: string) => void;
+  onOpen: OpenOnHost;
   reactions: ReactionSurface;
 }) {
   const formatCount = new Intl.NumberFormat(useFormattingLocale()).format;
@@ -523,7 +527,7 @@ function ReviewThreadEvent({
   detail: PullRequestDetailView;
   editable: ReadonlyMap<string, PullRequestComment>;
   cwd: string;
-  onOpen: (url: string) => void;
+  onOpen: OpenOnHost;
   reactions: ReactionSurface;
 }) {
   const formatCount = new Intl.NumberFormat(useFormattingLocale()).format;
@@ -644,7 +648,7 @@ function ReviewThreadEvent({
       ) : null}
       {thread.hasMoreReplies ? (
         <div className="px-2">
-          <PullRequestMoreReplies {...thread} />
+          <PullRequestMoreReplies {...thread} threadRef={reactions.threadRef} />
         </div>
       ) : null}
     </div>
@@ -772,7 +776,7 @@ function ReviewVerdictEvent({
   outcome: PullRequestReviewOutcome;
   freshness: ReturnType<typeof pullRequestReviewFreshness>;
   cwd: string;
-  onOpen: (url: string) => void;
+  onOpen: OpenOnHost;
   reactions: ReactionSurface;
 }) {
   const gt = useGT();
@@ -983,8 +987,9 @@ export function PullRequestTimelineTab({
   }, []);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the hold observes DOM outside React and must end with the tab
   useEffect(() => () => stopHolding.current?.(), []);
-  const openOnHost = (url: string) => {
-    void openExternalOrToast(url);
+  const openLink = useOpenLink(threadRef);
+  const openOnHost: OpenOnHost = (url, event) => {
+    void openExternalOrToast(url, { open: () => openLink(url, { event }) });
   };
 
   // Names the click that linked a row. A remounted Timeline counts from one again, so the id keeps

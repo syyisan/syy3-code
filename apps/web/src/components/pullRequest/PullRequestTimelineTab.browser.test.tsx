@@ -2,11 +2,18 @@ import {
   EnvironmentId,
   ProjectId,
   SourceControlProviderKind,
+  ThreadId,
   type PullRequestDetailView,
 } from "@t3tools/contracts";
 import { useEffect, useState } from "react";
 import { expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
+
+const { openLink, useOpenLink } = vi.hoisted(() => {
+  const openLink = vi.fn(async () => {});
+  return { openLink, useOpenLink: vi.fn((_threadRef: unknown) => openLink) };
+});
+vi.mock(import("~/browser/useOpenLink"), () => ({ useOpenLink }));
 
 import { render } from "../../../test/render";
 import "../../index.css";
@@ -503,4 +510,46 @@ it("keeps an unsaved comment edit when a new comment arrives on refresh", async 
 
   await expect.element(screen.getByText("2 comments", { exact: true })).toBeVisible();
   await expect.element(input()).toHaveValue("Unsaved words");
+});
+
+it("opens an activity's host page through the link-target setting", async () => {
+  const url = `${detail.url}#pullrequestreview-1`;
+  const threadRef = {
+    environmentId: EnvironmentId.make("environment"),
+    threadId: ThreadId.make("thread"),
+  };
+  await using screen = await render(
+    <div style={{ height: 600 }}>
+      <PullRequestTimelineTab
+        scrollerRef={() => {}}
+        detail={{
+          ...detail,
+          commits: [],
+          comments: [
+            {
+              id: "review",
+              kind: "review",
+              author: { login: "bob", name: null, avatarUrl: null },
+              body: "Looks good",
+              createdAt: "2026-10-01T00:00:00Z",
+              url,
+              path: null,
+              reviewState: "APPROVED",
+            },
+          ],
+        }}
+        environmentId={threadRef.environmentId}
+        threadRef={threadRef}
+        reference={detail}
+        order="oldest"
+        onOpenCommit={() => {}}
+        onRefresh={() => {}}
+      />
+    </div>,
+  );
+  await userEvent.click(screen.getByRole("button", { name: "Open activity on host" }));
+  expect(useOpenLink).toHaveBeenCalledWith(threadRef);
+  expect(openLink).toHaveBeenCalledWith(url, {
+    event: expect.objectContaining({ metaKey: false, ctrlKey: false }),
+  });
 });

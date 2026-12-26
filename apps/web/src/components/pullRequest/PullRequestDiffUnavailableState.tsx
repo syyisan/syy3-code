@@ -1,7 +1,8 @@
-import type { SourceControlProviderKind } from "@t3tools/contracts";
+import type { ScopedThreadRef, SourceControlProviderKind } from "@t3tools/contracts";
 import { T, useMessages, Var } from "gt-react";
 import { ExternalLinkIcon, TriangleAlertIcon } from "lucide-react";
 
+import { WebLink } from "~/browser/WebLink";
 import { getSourceControlPresentationForKind } from "~/sourceControlPresentation";
 
 import { Button } from "../ui/button";
@@ -14,11 +15,13 @@ export function PullRequestDiffUnavailableState({
   error,
   provider,
   url,
+  threadRef,
   onRetry,
 }: {
   error: string;
   provider: SourceControlProviderKind;
   url: string;
+  threadRef: ScopedThreadRef | null;
   onRetry: () => void;
 }) {
   const m = useMessages();
@@ -44,11 +47,7 @@ export function PullRequestDiffUnavailableState({
           <RefreshIcon />
           <T>Try again</T>
         </Button>
-        <Button
-          size="sm"
-          variant="outline"
-          render={<a href={url} target="_blank" rel="noopener noreferrer" />}
-        >
+        <Button size="sm" variant="outline" render={<WebLink href={url} threadRef={threadRef} />}>
           <ExternalLinkIcon aria-hidden />
           <T>
             Open on <Var>{providerName}</Var>
