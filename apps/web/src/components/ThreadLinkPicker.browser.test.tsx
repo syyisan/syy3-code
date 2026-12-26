@@ -19,7 +19,7 @@ const state = vi.hoisted(() => ({
 
 vi.mock("~/state/entities", () => ({
   useProjects: () => [{ environmentId: "environment-1", id: "project-1", title: "Project" }],
-  useVisibleThreadShells: () =>
+  useThreadLinkPickerShells: () =>
     ["First thread", "Second thread", ...(state.answered ? [otherTitle] : [])].map(
       (title, index) => ({
         id: title,
