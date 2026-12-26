@@ -117,7 +117,7 @@ vi.mock("../hooks/useHandleNewThread", () => ({
     defaultProjectRef: null,
     handleNewThread: async () => scopes.openThread(),
   }),
-  useNewThreadHandler: () => async () => scopes.openThread(),
+  useNewThreadHandler: () => async (ref: unknown) => scopes.openThread(ref),
 }));
 vi.mock("../hooks/useOpenPanelPullRequestUrl", () => ({ useOpenPanelPullRequestUrl: () => null }));
 vi.mock("../connection/useDesktopLocalBootstraps", () => ({ useDesktopLocalBootstraps: () => [] }));
@@ -659,6 +659,39 @@ it.each([
 
   await expect.element(page.getByRole("combobox")).not.toBeInTheDocument();
   expect(scopes.openThread).toHaveBeenCalledTimes(opened);
+});
+
+it.each([
+  { submits: ["next", "right"], replies: ["next", "right"], opens: "right" },
+  { submits: ["next", "right"], replies: ["right", "next"], opens: "right" },
+  { submits: ["next", "right", "next"], replies: ["next", "right"], opens: "next" },
+])("opens only the folder submitted last: %j", async ({ submits, replies, opens }) => {
+  setup();
+  const pending = new Map<string, { projectId: string; reply: PromiseWithResolvers<void> }>();
+  scopes.addProject.mockImplementation(
+    ({ input }: { input: { projectId: string; workspaceRoot: string } }) => {
+      const reply = Promise.withResolvers<void>();
+      pending.set(input.workspaceRoot, { projectId: input.projectId, reply });
+      return reply.promise;
+    },
+  );
+  await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
+  await act(() => openCommandPalette({ open: "add-project" }));
+  await page.getByText("Local folder", { exact: true }).click();
+  for (const folder of submits) {
+    await page.getByRole("combobox").fill(`/workspace/${folder}`);
+    await userEvent.keyboard("{Enter}");
+  }
+  expect(scopes.addProject).toHaveBeenCalledTimes(2);
+
+  for (const folder of replies) {
+    await act(async () => pending.get(`/workspace/${folder}`)!.reply.resolve());
+  }
+
+  await expect.element(page.getByRole("combobox")).not.toBeInTheDocument();
+  expect(scopes.openThread).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ projectId: pending.get(`/workspace/${opens}`)!.projectId }),
+  );
 });
 
 it("stays on the thread opened while a clone start was pending", async () => {
