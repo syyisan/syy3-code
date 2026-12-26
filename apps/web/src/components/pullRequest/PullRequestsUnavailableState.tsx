@@ -1,3 +1,5 @@
+import type { ScopedThreadRef } from "@t3tools/contracts";
+import { WebLink } from "~/browser/WebLink";
 import { RefreshIcon } from "~/components/ui/refresh-icon";
 import { T, useGT } from "gt-react";
 import { ExternalLinkIcon } from "lucide-react";
@@ -20,7 +22,11 @@ export function PullRequestsUnavailableState({
   error: string;
   onRetry?: () => void;
   refreshing?: boolean;
-  host?: { readonly url: string; readonly openLabel: string };
+  host?: {
+    readonly url: string;
+    readonly openLabel: string;
+    readonly threadRef: ScopedThreadRef | null;
+  };
 }) {
   const gt = useGT();
   return (
@@ -48,7 +54,7 @@ export function PullRequestsUnavailableState({
             <Button
               size="sm"
               variant="outline"
-              render={<a href={host.url} target="_blank" rel="noopener noreferrer" />}
+              render={<WebLink href={host.url} threadRef={host.threadRef} />}
             >
               <ExternalLinkIcon aria-hidden className="size-3.5" />
               {host.openLabel}

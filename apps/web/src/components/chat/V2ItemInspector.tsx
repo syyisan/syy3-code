@@ -19,9 +19,7 @@ import { isJavaScriptReplTool } from "@t3tools/shared/toolActivity";
 import { ExternalLinkIcon } from "lucide-react";
 import { memo, type ReactNode, Suspense, use } from "react";
 
-import { canOpenLinksInApp, resolveLinkTarget } from "../../browser/browserLinkTarget";
-import { useOpenLink } from "../../browser/useOpenLink";
-import { useClientSettings } from "../../hooks/useSettings";
+import { WebLink } from "../../browser/WebLink";
 import { useRenderedAppearance } from "../../hooks/useTheme";
 import { cn } from "../../lib/utils";
 import { resolveDiffThemeName } from "../../lib/diffRendering";
@@ -250,33 +248,15 @@ function WebSearchResultLink(props: {
   readonly threadRef: ScopedThreadRef;
   readonly children: ReactNode;
 }) {
-  const openLink = useOpenLink(props.threadRef);
-  // Subscribe so the synchronous _blank decision sees hydrated settings, as ChatMarkdown does.
-  const linkTargetPreference = useClientSettings((settings) => settings.browserLinkTarget);
   return (
-    <a
+    <WebLink
       href={props.href}
-      target="_blank"
-      rel="noreferrer"
+      threadRef={props.threadRef}
       className="inline-flex items-center gap-1 font-medium text-foreground hover:underline"
-      onClick={(event) => {
-        if (
-          resolveLinkTarget({
-            url: props.href,
-            event,
-            preference: linkTargetPreference,
-            canOpenInApp: canOpenLinksInApp(props.threadRef),
-          }) !== "app"
-        ) {
-          return;
-        }
-        event.preventDefault();
-        void openLink(props.href, { event }).catch(console.error);
-      }}
     >
       {props.children}
       <ExternalLinkIcon className="size-3" />
-    </a>
+    </WebLink>
   );
 }
 

@@ -11,6 +11,10 @@ import { PullRequestsPage } from "../components/pullRequest/PullRequestsPage";
 
 const MAX_SEARCH_LABEL_CANDIDATES = 100;
 
+function searchString(value: unknown, maxLength: number) {
+  return typeof value === "string" && value ? value.slice(0, maxLength) : undefined;
+}
+
 function pullRequestSearchLabels(raw: unknown): PullRequestsSearch["labels"] {
   const values = (Array.isArray(raw) ? raw : typeof raw === "string" ? [raw] : []).slice(
     0,
@@ -40,9 +44,7 @@ export const Route = createFileRoute("/_chat/pull-requests")({
     ...(SORT_OPTIONS.some((option) => option.value === raw.sort)
       ? { sort: raw.sort as PullRequestListSort }
       : {}),
-    ...(typeof raw.repository === "string" && raw.repository
-      ? { repository: raw.repository.slice(0, 200) }
-      : {}),
+    repository: searchString(raw.repository, 200),
     ...(typeof raw.number === "number" && Number.isInteger(raw.number) && raw.number > 0
       ? { number: raw.number }
       : {}),
@@ -52,19 +54,16 @@ export const Route = createFileRoute("/_chat/pull-requests")({
     ...(typeof raw.environmentId === "string" && raw.environmentId
       ? { environmentId: raw.environmentId as EnvironmentId }
       : {}),
-    ...(typeof raw.host === "string" && raw.host
-      ? { host: boundPullRequestFilterText(raw.host) }
-      : {}),
+    host:
+      typeof raw.host === "string" && raw.host ? boundPullRequestFilterText(raw.host) : undefined,
     ...(typeof raw.selectedProjectId === "string" && raw.selectedProjectId
       ? { selectedProjectId: raw.selectedProjectId as ProjectId }
       : {}),
-    ...(typeof raw.selectedHost === "string" && raw.selectedHost
-      ? { selectedHost: raw.selectedHost.slice(0, 200) }
-      : {}),
+    selectedHost: searchString(raw.selectedHost, 200),
     ...(typeof raw.selectedEnvironmentId === "string" && raw.selectedEnvironmentId
       ? { selectedEnvironmentId: raw.selectedEnvironmentId as EnvironmentId }
       : {}),
-    // Always include free-text keys to override numeric values in the parent route's unvalidated search.
+    // Always include these text keys to override numeric values in the parent route's unvalidated search.
     q: typeof raw.q === "string" && raw.q ? boundPullRequestFilterText(raw.q) : undefined,
     ...(raw.draft === "only" || raw.draft === "hide" ? { draft: raw.draft } : {}),
     ...(raw.review === "approved" ||

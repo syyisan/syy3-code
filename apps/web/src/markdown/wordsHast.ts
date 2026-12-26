@@ -1972,10 +1972,49 @@ const referenceLabelKey = (label: string) => label.replace(/\s+/g, " ").trim().t
 
 /**
  * The first definition of each label in `markdown`, as one line of Markdown. Words decides which
- * `[label]:` text defines one: each label is looked up again after the text.
+ * `[label]:` text defines one: each label is looked up before the text so an unclosed trailing
+ * block cannot consume the lookups.
  */
 export function markdownReferenceDefinitions(markdown: string): string[] {
-  return [...referenceDefinitionsByLabel(markdown).values()];
+  const labels = new Map<string, string>();
+  for (const match of markdown.matchAll(/\[((?:[^\\[\]]|\\.){1,999})\]:/g)) {
+    // A label wrapped inside a blockquote continues after `>` prefixes, which may also be text.
+    for (const raw of [match[1]!, match[1]!.replace(/(\r\n?|\n)(?:[ \t]*>)+/g, "$1")]) {
+      const label = raw.replace(/[ \t\r\n\f\v]+/g, " ");
+      const key = label.replace(/^ | $/g, "").toLowerCase();
+      if (key !== "" && !labels.has(key)) labels.set(key, label);
+    }
+  }
+  if (labels.size === 0) return [];
+  let probe = "";
+  const lookups = new Map<number, string>();
+  for (const label of labels.values()) {
+    lookups.set(probe.length, label);
+    probe += `[${label}]\n\n`;
+  }
+  probe += markdown.replace(/^\uFEFF/, "");
+  const definitions: string[] = [];
+  const visit = (node: Root | Element) => {
+    for (const child of node.children) {
+      if (child.type !== "element") continue;
+      const label = lookups.get(child.position?.start.offset ?? -1);
+      if (
+        child.tagName === "a" &&
+        label !== undefined &&
+        child.properties.dataFootnoteRef === undefined
+      ) {
+        const href = String(child.properties.href ?? "")
+          .replace(/&/g, "&amp;")
+          .replace(/[<>\\\n]/g, encodeURIComponent);
+        const title = child.properties.title;
+        definitions.push(
+          `[${label}]: <${href}>${typeof title === "string" ? ` "${title.replace(/\s+/g, " ").replace(/["\\]/g, "\\$&").replace(/&/g, "&amp;")}"` : ""}`,
+        );
+      } else visit(child);
+    }
+  };
+  visit(parse(probe, { windowsPaths: true }));
+  return definitions;
 }
 
 function referenceDefinitionsByLabel(markdown: string): Map<string, string> {

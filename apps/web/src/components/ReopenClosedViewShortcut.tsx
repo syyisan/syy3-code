@@ -53,6 +53,7 @@ import {
 } from "../threadRoutes";
 import { toastManager } from "./ui/toast";
 import { readIssueListPreferences } from "./issue/issueListPreferences";
+import { readPullRequestListPreferences } from "./pullRequest/pullRequestListPreferences";
 
 declare module "@tanstack/react-router" {
   interface HistoryState {
@@ -220,24 +221,20 @@ export function ReopenClosedViewShortcut() {
     if (router.history.location !== request.location) return;
 
     let destination;
-    if (globalPullRequests) {
+    if (globalPullRequests || globalIssues) {
       const selected = selectSelectedRightPanelSurface(
         useRightPanelStore.getState().byThreadKey,
         ref,
       );
-      destination = linkOptions({
-        to: "/pull-requests",
-        search: (previous) => pullRequestsSearchForRestore(previous, selected),
-      });
-    } else if (globalIssues) {
-      const selected = selectSelectedRightPanelSurface(
-        useRightPanelStore.getState().byThreadKey,
-        ref,
-      );
-      destination = linkOptions({
-        to: "/issues",
-        search: issuesSearchForRestore(readIssueListPreferences(), selected),
-      });
+      destination = globalPullRequests
+        ? linkOptions({
+            to: "/pull-requests",
+            search: pullRequestsSearchForRestore(readPullRequestListPreferences(), selected),
+          })
+        : linkOptions({
+            to: "/issues",
+            search: issuesSearchForRestore(readIssueListPreferences(), selected),
+          });
     } else {
       const draftId = thread === null ? drafts.getDraftIdByRef(ref) : null;
       destination =

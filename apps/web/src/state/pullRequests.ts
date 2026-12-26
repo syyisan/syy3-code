@@ -56,7 +56,9 @@ export interface ObservedPullRequestSummary {
   readonly observedAt: number;
 }
 
-function compareSummaries(current: PullRequestSummary, incoming: PullRequestSummary): number {
+type SummaryOrderFields = Pick<PullRequestSummary, "state" | "updatedAt" | "observedAt">;
+
+function compareSummaries(current: SummaryOrderFields, incoming: SummaryOrderFields): number {
   const merged = Number(incoming.state === "merged") - Number(current.state === "merged");
   if (merged !== 0) return merged;
   const updated = Date.parse(incoming.updatedAt) - Date.parse(current.updatedAt);
@@ -183,6 +185,53 @@ const pullRequestObservationsAtom = Atom.family((key: string) =>
     Atom.withLabel(`web-pull-requests:observations:${key}`),
   ),
 );
+
+// Checks poll independently and should not regroup the list.
+const observedMetadataAtom = Atom.family((key: string) =>
+  Atom.make((get) => get(pullRequestObservationsAtom(key)).metadata?.summary),
+);
+
+const observedMergeabilityRows = new WeakMap<
+  PullRequestListEntry,
+  WeakMap<PullRequestSummary, PullRequestListEntry>
+>();
+
+/**
+ * The host works a merge verdict out only when asked, so a list read can say unknown where a later
+ * detail read of the same branches knows. Takes the answer already here; it never asks again.
+ */
+export function withObservedMergeability<Entry extends PullRequestListEntry>(
+  get: <A>(atom: Atom.Atom<A>) => A,
+  environmentId: EnvironmentId,
+  entry: Entry,
+): Entry {
+  if (entry.state !== "open") return entry;
+  const summary = get(observedMetadataAtom(pullRequestSummaryKey(environmentId, entry)));
+  if (
+    summary?.state !== "open" ||
+    summary.mergeability === undefined ||
+    summary.mergeability === "unknown" ||
+    summary.mergeability === entry.mergeability ||
+    summary.headBranch !== entry.headBranch ||
+    summary.baseBranch !== entry.baseBranch
+  )
+    return entry;
+  // Without server timestamps the observation is the later arrival.
+  const order = compareSummaries(entry, summary);
+  if (order < 0 || (order === 0 && entry.observedAt !== undefined)) return entry;
+  // The same row for the same observation, so list readers can compare rows by identity.
+  let bySummary = observedMergeabilityRows.get(entry);
+  if (bySummary === undefined) {
+    bySummary = new WeakMap();
+    observedMergeabilityRows.set(entry, bySummary);
+  }
+  let row = bySummary.get(summary) as Entry | undefined;
+  if (row === undefined) {
+    row = { ...entry, mergeability: summary.mergeability };
+    bySummary.set(summary, row);
+  }
+  return row;
+}
 
 export function observePullRequestChecks(
   current: PullRequestObservations,
@@ -633,10 +682,12 @@ interface EnvironmentQueryError {
   readonly message: string;
 }
 
-interface MergedEnvironmentQueryView<A> {
+interface MergedEnvironmentQueryView<Input, A> {
   readonly observations: ReadonlyArray<readonly [EnvironmentId, A, number]>;
   readonly values: ReadonlyArray<readonly [EnvironmentId, A]>;
   readonly error: EnvironmentQueryError | null;
+  /** Targets whose latest read failed, even when an earlier answer is still shown. */
+  readonly failed: ReadonlyArray<EnvironmentQueryTarget<Input>>;
   readonly isPending: boolean;
   /** A target is reading and has not failed; a retry after a failure is pending but not this. */
   readonly awaitingFirstAnswer: boolean;
@@ -673,11 +724,12 @@ function createMergedEnvironmentQuery<Input, A>(
   ) => { readonly value: A; readonly observedAt: number } | undefined,
 ) {
   const family = Atom.family((key: string) =>
-    Atom.make((get): MergedEnvironmentQueryView<A> => {
+    Atom.make((get): MergedEnvironmentQueryView<Input, A> => {
       const targets = JSON.parse(key) as ReadonlyArray<EnvironmentQueryTarget<Input>>;
       const values: Array<readonly [EnvironmentId, A]> = [];
       const observations: Array<readonly [EnvironmentId, A, number]> = [];
       const pendingEnvironments = new Set<EnvironmentId>();
+      const failed: Array<EnvironmentQueryTarget<Input>> = [];
       let error: EnvironmentQueryError | null = null;
       let isPending = false;
       let awaitingFirstAnswer = false;
@@ -694,6 +746,7 @@ function createMergedEnvironmentQuery<Input, A>(
         }
         const value = AsyncResult.getOrElse(result, () => null);
         if (value !== null) values.push([target.environmentId, value]);
+        if (result._tag === "Failure") failed.push(target);
         if (result._tag === "Success") {
           observations.push([target.environmentId, result.value, result.timestamp]);
         } else if (result._tag === "Failure") {
@@ -706,6 +759,7 @@ function createMergedEnvironmentQuery<Input, A>(
       return {
         values,
         error,
+        failed,
         isPending,
         awaitingFirstAnswer,
         // Another batch can still find a readable checkout on this environment.
@@ -715,10 +769,11 @@ function createMergedEnvironmentQuery<Input, A>(
       };
     }).pipe(Atom.withLabel(`${label}:${key}`)),
   );
-  const empty = Atom.make<MergedEnvironmentQueryView<A>>({
+  const empty = Atom.make<MergedEnvironmentQueryView<Input, A>>({
     observations: [],
     values: [],
     error: null,
+    failed: [],
     isPending: false,
     awaitingFirstAnswer: false,
   }).pipe(Atom.withLabel(`${label}:empty`));
@@ -790,6 +845,7 @@ export function usePullRequestTurnRefresh(environmentId: EnvironmentId): number 
 export interface MergedPullRequestListView {
   readonly data: MergedPullRequestList | null;
   readonly error: EnvironmentQueryError | null;
+  readonly failed: ReadonlyArray<EnvironmentQueryTarget<PullRequestListInput>>;
   readonly isPending: boolean;
   readonly awaitingFirstAnswer: boolean;
   readonly observations: ReadonlyArray<readonly [EnvironmentId, PullRequestListResult, number]>;
@@ -807,6 +863,7 @@ export function usePullRequestList(
   return {
     data,
     error: query.error,
+    failed: query.failed,
     isPending: query.isPending,
     awaitingFirstAnswer: query.awaitingFirstAnswer,
     observations: query.observations,
@@ -823,6 +880,7 @@ export function usePullRequestHostList(
   return {
     data,
     error: query.error,
+    failed: query.failed,
     isPending: query.isPending,
     awaitingFirstAnswer: query.awaitingFirstAnswer,
     observations: query.observations,

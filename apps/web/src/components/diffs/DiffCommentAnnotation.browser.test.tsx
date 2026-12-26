@@ -118,3 +118,20 @@ it.each(["textbox", "button"] as const)(
     expect(onCloseSheet).toHaveBeenCalledOnce();
   },
 );
+
+it.each([
+  ["Linux x86_64", "Ctrl + Enter to send"],
+  ["MacIntel", "⌘ + Enter to send"],
+])("shows the send shortcut of %s", async (platform, hint) => {
+  using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue(platform);
+  await using screen = await render(
+    <DiffCommentAnnotation
+      kind="draft"
+      rangeLabel="3"
+      text=""
+      onCancel={() => {}}
+      onComment={() => {}}
+    />,
+  );
+  await expect.element(screen.getByText(hint)).toBeVisible();
+});

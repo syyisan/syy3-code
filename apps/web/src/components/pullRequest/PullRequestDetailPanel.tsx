@@ -715,6 +715,7 @@ export function PullRequestDetailPanel({
     detail?.author && repositoryUrl !== null
       ? hostClient.authorProfileUrl(detail.author.login, repositoryUrl)
       : null;
+  const authorProfile = authorProfileUrl ? { url: authorProfileUrl, threadRef } : null;
   const checkoutCommand = handoffSummary
     ? pullRequestCheckoutCommand(
         handoffSummary.provider,
@@ -1157,6 +1158,8 @@ export function PullRequestDetailPanel({
       return;
     }
     setHandoff(kind);
+    // Dismissing the loading toast cancels the handoff before it touches a draft.
+    let cancelled = false;
     const toastId = toastManager.add({
       type: "loading",
       title: m(
@@ -1165,6 +1168,9 @@ export function PullRequestDetailPanel({
           { term: changeRequestTermKind(terminology) },
         ),
       ),
+      onClose: () => {
+        cancelled = true;
+      },
     });
     const projectRef = scopeProjectRef(
       actingEnvironmentId,
@@ -1175,6 +1181,10 @@ export function PullRequestDetailPanel({
       (session) => session,
       () => null,
     );
+    if (cancelled) {
+      setHandoff(null);
+      return;
+    }
     if (opened === null) {
       setHandoff(null);
       toastManager.update(toastId, {
@@ -1189,6 +1199,10 @@ export function PullRequestDetailPanel({
       mode,
       threadId: opened.threadId,
     });
+    if (cancelled) {
+      setHandoff(null);
+      return;
+    }
     if (prepared._tag === "Failure") {
       setHandoff(null);
       toastManager.update(toastId, {
@@ -1213,6 +1227,10 @@ export function PullRequestDetailPanel({
       (session) => session,
       () => null,
     );
+    if (cancelled) {
+      setHandoff(null);
+      return;
+    }
     if (pointed === null) {
       setHandoff(null);
       // Sending after failed rebinding would use the previous checkout.
@@ -1797,7 +1815,7 @@ export function PullRequestDetailPanel({
                     <span className="flex min-w-0 shrink items-center gap-1.5 overflow-hidden text-xs text-muted-foreground">
                       <PullRequestActorLabel
                         actor={detail.author}
-                        profileUrl={authorProfileUrl}
+                        profile={authorProfile}
                         variant="avatar"
                         className="shrink-0"
                       />
@@ -1895,9 +1913,7 @@ export function PullRequestDetailPanel({
                       canWriteSourceControl={canWriteSourceControl}
                     />
                   }
-                  author={
-                    <PullRequestActorLabel actor={detail.author} profileUrl={authorProfileUrl} />
-                  }
+                  author={<PullRequestActorLabel actor={detail.author} profile={authorProfile} />}
                   updated={
                     <span>
                       <T context="followed by a relative time such as 5m ago or just now">
@@ -2191,6 +2207,7 @@ export function PullRequestDetailPanel({
                 ? {
                     host: {
                       url: unavailableHostUrl,
+                      threadRef,
                       openLabel: openOnHostLabel(
                         sourceControlClients.get(referenceHost.provider),
                         resolve,
@@ -2327,6 +2344,7 @@ export function PullRequestDetailPanel({
                       scrollerRef={scrollerRefs.code}
                       onAddToAgentSelection={addSelectionToAgent}
                       environmentId={environmentId}
+                      threadRef={threadRef}
                       reference={reference}
                       detail={detail}
                       shownHeadSha={shownHeadSha}

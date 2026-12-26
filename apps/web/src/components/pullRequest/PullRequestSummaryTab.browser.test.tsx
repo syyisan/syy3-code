@@ -3,7 +3,7 @@ import {
   SourceControlProviderKind,
   type ClientSettings,
 } from "@t3tools/contracts";
-import { EnvironmentId, ProjectId, type PullRequestDetailView } from "@t3tools/contracts";
+import { EnvironmentId, ProjectId, ThreadId, type PullRequestDetailView } from "@t3tools/contracts";
 import { expect, it, onTestFinished, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 
@@ -11,11 +11,17 @@ const state = vi.hoisted(() => ({
   update: vi.fn(),
   canUpdate: true,
   timestampFormat: "locale" as "locale" | "12-hour" | "24-hour",
+  openLink: vi.fn(async () => {}),
 }));
 
 vi.mock(import("~/state/use-atom-command"), async (original) => ({
   ...(await original()),
   useAtomCommand: (() => state.update) as never,
+}));
+vi.mock(import("~/browser/useOpenLink"), () => ({ useOpenLink: () => state.openLink }));
+vi.mock(import("~/browser/previewRuntime"), async (original) => ({
+  ...(await original()),
+  isPreviewAvailableFor: () => true,
 }));
 vi.mock(import("~/state/session"), async (original) => ({
   ...(await original()),
@@ -25,7 +31,11 @@ vi.mock(import("~/state/session"), async (original) => ({
 vi.mock(import("~/hooks/useSettings"), async (original) => ({
   ...(await original()),
   useClientSettings: ((select?: (settings: ClientSettings) => unknown) => {
-    const settings = { ...DEFAULT_CLIENT_SETTINGS, timestampFormat: state.timestampFormat };
+    const settings = {
+      ...DEFAULT_CLIENT_SETTINGS,
+      browserLinkTarget: "app" as const,
+      timestampFormat: state.timestampFormat,
+    };
     return select ? select(settings) : settings;
   }) as never,
 }));
@@ -113,11 +123,16 @@ const detail: PullRequestDetailView = {
 
 // The comment filter persists to localStorage, so tests that touch it start and end empty.
 
+const threadRef = {
+  environmentId: EnvironmentId.make("environment"),
+  threadId: ThreadId.make("thread"),
+};
+
 const tab = (value = detail, activityPending = false) => (
   <PullRequestSummaryTab
     scrollerRef={() => {}}
     environmentId={EnvironmentId.make("environment")}
-    threadRef={null}
+    threadRef={threadRef}
     reference={value}
     detail={value}
     observedAt={value.observedAt}
@@ -364,4 +379,41 @@ it("scrolls from the keyboard after a click inside it", async () => {
   await userEvent.click(screen.getByText("Paragraph 0", { exact: true }));
   await userEvent.keyboard("{PageDown}");
   await vi.waitFor(() => expect(scroller.scrollTop).toBeGreaterThan(0));
+});
+
+it("opens a comment's author, time and remaining replies where links are set to open", async () => {
+  setup();
+  state.openLink.mockClear();
+  const commentUrl = "https://github.com/owner/repo/pull/1#discussion_r1";
+  await using screen = await render({
+    ...detail,
+    reviewThreads: [
+      {
+        id: "thread",
+        path: "a.ts",
+        line: 3,
+        side: "right",
+        isResolved: false,
+        isOutdated: false,
+        commentCount: 3,
+        comments: [
+          {
+            id: "comment",
+            body: "Please rename this",
+            author: { login: "reviewer", name: null, avatarUrl: null },
+            createdAt: "2026-09-01T00:00:00Z",
+            url: commentUrl,
+          },
+        ],
+      },
+    ],
+  });
+  await userEvent.click(screen.getByRole("link", { name: "Open reviewer's profile" }));
+  await userEvent.click(screen.getByRole("link", { name: "View on host" }));
+  await act(async () => screen.container.querySelector<HTMLElement>("a time")!.click());
+  expect(state.openLink.mock.calls.map(([url]: unknown[]) => url)).toEqual([
+    "https://github.com/reviewer",
+    commentUrl,
+    commentUrl,
+  ]);
 });

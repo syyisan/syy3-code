@@ -42,6 +42,13 @@ describe("pull requests route search", () => {
     expect(matchedSearch("/pull-requests?labels=4089")?.labels).toBeUndefined();
   });
 
+  it("drops a repository, host or selectedHost the URL parser turned into a non-string", () => {
+    expect(matchedSearch("/pull-requests?repository=123")?.repository).toBeUndefined();
+    expect(matchedSearch("/pull-requests?repository=a%2Fb&host=8080&selectedHost=1")).toMatchObject(
+      { repository: "a/b", host: undefined, selectedHost: undefined },
+    );
+  });
+
   it.each([
     ["surrogate pair", 199, "😀"],
     ["flag", 198, "🇺🇸"],

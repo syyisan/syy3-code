@@ -17,69 +17,81 @@ import { pullRequestReviewKey, usePullRequestReviewStore } from "./pullRequestRe
 import { setAppearanceMode } from "../../hooks/useTheme";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 
-const { diffAtom, testFileDiffAtom, pagedDiffAtom } = await vi.hoisted(async () => {
-  const { AsyncResult, Atom } = await import("effect/reactivity");
-  const filePatch = (path: string, addition = "after()") =>
-    [
-      `diff --git a/${path} b/${path}`,
-      "index 1111111..2222222 100644",
-      `--- a/${path}`,
-      `+++ b/${path}`,
-      "@@ -1,6 +1,6 @@",
-      "-before()",
-      `+${addition}`,
-      " one()",
-      " two()",
-      " three()",
-      " four()",
-      " five()",
-      "",
-    ].join("\n");
-  const firstPage: PullRequestDiffResult = {
-    patch: filePatch("a.ts"),
-    truncated: false,
-    nextCursor: null,
-  };
-  const pagedDiffAtom = Atom.family((shortPages: boolean) => {
-    const pages: Record<string, PullRequestDiffResult> = {
-      first: {
-        patch: Array.from({ length: shortPages ? 2 : 40 }, (_, index) =>
-          filePatch(index === 1 ? "early-1.test.ts" : `early-${index}.ts`),
-        ).join(""),
-        truncated: true,
-        nextCursor: "page-2",
-      },
-      "page-2": {
-        patch: (shortPages ? filePatch("late.ts") : "") + filePatch("late.test.ts"),
-        truncated: false,
-        nextCursor: null,
-      },
+const { diffAtom, onlyTestFilesDiffAtom, leadingSpaceDiffAtom, testFileDiffAtom, pagedDiffAtom } =
+  await vi.hoisted(async () => {
+    const { AsyncResult, Atom } = await import("effect/reactivity");
+    const filePatch = (path: string, addition = "after()") =>
+      [
+        `diff --git a/${path} b/${path}`,
+        "index 1111111..2222222 100644",
+        `--- a/${path}`,
+        `+++ b/${path}`,
+        "@@ -1,6 +1,6 @@",
+        "-before()",
+        `+${addition}`,
+        " one()",
+        " two()",
+        " three()",
+        " four()",
+        " five()",
+        "",
+      ].join("\n");
+    const firstPage: PullRequestDiffResult = {
+      patch: filePatch("a.ts"),
+      truncated: false,
+      nextCursor: null,
     };
-    return Atom.family((cursor: string) => Atom.make(AsyncResult.success(pages[cursor]!)));
+    const pagedDiffAtom = Atom.family((shortPages: boolean) => {
+      const pages: Record<string, PullRequestDiffResult> = {
+        first: {
+          patch: Array.from({ length: shortPages ? 2 : 40 }, (_, index) =>
+            filePatch(index === 1 ? "early-1.test.ts" : `early-${index}.ts`),
+          ).join(""),
+          truncated: true,
+          nextCursor: "page-2",
+        },
+        "page-2": {
+          patch: (shortPages ? filePatch("late.ts") : "") + filePatch("late.test.ts"),
+          truncated: false,
+          nextCursor: null,
+        },
+      };
+      return Atom.family((cursor: string) => Atom.make(AsyncResult.success(pages[cursor]!)));
+    });
+    return {
+      // An environment query whose refetch returns equal content hands back the previous value
+      // itself, so a refresh publishes a new result around the very same page.
+      diffAtom: Atom.make(() => AsyncResult.success(firstPage)),
+      onlyTestFilesDiffAtom: Atom.make(
+        AsyncResult.success({ ...firstPage, patch: filePatch("a.test.ts") }),
+      ),
+      leadingSpaceDiffAtom: Atom.make(
+        AsyncResult.success({
+          ...firstPage,
+          patch: filePatch(" note.txt") + filePatch("note.txt"),
+        }),
+      ),
+      testFileDiffAtom: Atom.make(() =>
+        AsyncResult.success({
+          patch:
+            filePatch("early-0.ts") +
+            filePatch("early-1.test.ts", "testOnly()") +
+            filePatch("early-2.generated.ts") +
+            (mocks.refreshed ? filePatch("early-3.ts") : ""),
+          truncated: false,
+          nextCursor: null,
+        }),
+      ),
+      pagedDiffAtom,
+    };
   });
-  return {
-    // An environment query whose refetch returns equal content hands back the previous value
-    // itself, so a refresh publishes a new result around the very same page.
-    diffAtom: Atom.make(() => AsyncResult.success(firstPage)),
-    testFileDiffAtom: Atom.make(() =>
-      AsyncResult.success({
-        patch:
-          filePatch("early-0.ts") +
-          filePatch("early-1.test.ts", "testOnly()") +
-          filePatch("early-2.generated.ts") +
-          (mocks.refreshed ? filePatch("early-3.ts") : ""),
-        truncated: false,
-        nextCursor: null,
-      }),
-    ),
-    pagedDiffAtom,
-  };
-});
 
 const mocks = vi.hoisted(() => ({
   paged: false,
   shortPages: false,
   withTestFile: false,
+  onlyTestFiles: false,
+  withLeadingSpaceFile: false,
   refreshed: false,
   diffCommits: [] as Array<string | undefined>,
   viewedPaths: null as ReadonlySet<string> | null,
@@ -138,6 +150,8 @@ vi.mock(import("~/state/pullRequests"), async (original) => {
       diff: (({ input }: { input: { cursor?: string; commit?: string } }) => {
         mocks.diffCommits.push(input.commit);
         if (mocks.paged) return pagedDiffAtom(mocks.shortPages)(input.cursor ?? "first");
+        if (mocks.onlyTestFiles) return onlyTestFilesDiffAtom;
+        if (mocks.withLeadingSpaceFile) return leadingSpaceDiffAtom;
         return mocks.withTestFile ? testFileDiffAtom : diffAtom;
       }) as never,
     },
@@ -146,7 +160,7 @@ vi.mock(import("~/state/pullRequests"), async (original) => {
 
 import { WorkerPoolManager } from "@pierre/diffs/worker";
 import { createWorkspaceFocusController, workspaceAreaProps } from "~/lib/workspaceFocus";
-import { render, stubGlobal } from "../../../test/render";
+import { act, render, stubGlobal } from "../../../test/render";
 import { typesIntoComposer } from "../../../test/typesIntoComposer";
 import PullRequestCodeTab from "./PullRequestCodeTab";
 
@@ -208,6 +222,8 @@ function setup({ paged }: { paged: boolean }) {
   mocks.paged = paged;
   mocks.shortPages = false;
   mocks.withTestFile = false;
+  mocks.onlyTestFiles = false;
+  mocks.withLeadingSpaceFile = false;
   mocks.refreshed = false;
   mocks.diffCommits = [];
   mocks.viewedPaths = null;
@@ -233,7 +249,13 @@ const tabIn =
       reference={detail}
       detail={{
         ...detail,
-        changedFiles: mocks.paged ? (mocks.shortPages ? 4 : 41) : 1,
+        changedFiles: mocks.paged
+          ? mocks.shortPages
+            ? 4
+            : 41
+          : mocks.withLeadingSpaceFile
+            ? 2
+            : 1,
         capabilities: { ...detail.capabilities, viewedFiles: "host" },
         ...(reviewThreads ? { reviewThreads } : {}),
       }}
@@ -260,6 +282,48 @@ it("keeps the diff after a refresh that brings back the same page", async () => 
     .element(screen.getByText("This pull request has no file changes."))
     .not.toBeInTheDocument();
   await expect.element(screen.getByText("1 file", { exact: true })).toBeVisible();
+});
+
+it("can show test files again from the narrow Code tab empty state", async () => {
+  const { tab } = setup({ paged: false });
+  mocks.onlyTestFiles = true;
+  const container = document.createElement("div");
+  container.className = "h-[700px] w-[429px]";
+  await using screen = await render(tab(0), { container });
+  await screen.getByRole("button", { name: "Hide test files", exact: true }).click();
+
+  await expect.element(screen.getByText("1 test file hidden", { exact: true })).toBeVisible();
+  await screen.getByRole("button", { name: "Show test files", exact: true }).last().click();
+  await expect.element(screen.getByText("a.test.ts", { exact: true }).first()).toBeVisible();
+});
+
+it("folds only the diff whose title has a leading space", async () => {
+  const { tab } = setup({ paged: false });
+  mocks.withLeadingSpaceFile = true;
+  const container = document.createElement("div");
+  container.className = "flex h-[700px] w-[900px]";
+  await using screen = await render(tab(0), { container });
+  await screen.getByRole("button", { name: "Expand all files", exact: true }).click();
+
+  const toggles = screen.getByRole("button", { name: /^(Expand|Collapse) diff$/ });
+  await expect.element(toggles.nth(0)).toHaveAttribute("aria-expanded", "true");
+  await expect.element(toggles.nth(1)).toHaveAttribute("aria-expanded", "true");
+  const titles = await vi.waitFor(() => {
+    const elements = toggles
+      .elements()
+      .map((toggle) =>
+        toggle.closest("diffs-container")?.shadowRoot?.querySelector<HTMLElement>("[data-title]"),
+      );
+    expect(elements.map((title) => title?.textContent)).toEqual([" note.txt", "note.txt"]);
+    return elements;
+  });
+
+  await act(() => {
+    titles[0]!.dispatchEvent(new MouseEvent("click", { bubbles: true, composed: true }));
+  });
+
+  await expect.element(toggles.nth(0)).toHaveAttribute("aria-expanded", "false");
+  await expect.element(toggles.nth(1)).toHaveAttribute("aria-expanded", "true");
 });
 
 it("restores saved Viewed folds, follows cleared marks, and allows explicit expansion", async () => {
@@ -338,7 +402,7 @@ it("leaves another file's conversation alone during a review and still marks Shi
   mocks.shortPages = true;
   mocks.viewedPaths = new Set();
   const container = document.createElement("div");
-  container.className = "flex h-[1000px] w-[900px]";
+  container.className = "h-[1000px] w-[900px]";
   const reviewThreads = [
     {
       id: "thread",
@@ -602,7 +666,7 @@ async function renderShortPages(stack: AsyncDisposableStack) {
     ),
   );
   const container = document.createElement("div");
-  container.className = "flex h-[1000px] w-[900px]";
+  container.className = "h-[1000px] w-[900px]";
   const screen = stack.use(await render(tab(0), { container }));
   const loadNextPage = async () => {
     await screen.getByRole("button", { name: "Show file tree", exact: true }).click();

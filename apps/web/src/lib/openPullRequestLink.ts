@@ -119,7 +119,9 @@ export function useOpenChangeRequestLink(
         url: targetUrl,
         environmentId: clickedThreadRef?.environmentId ?? targetEnvironmentId,
         projectId:
-          (targetThreadRef ? readThreadShell(targetThreadRef)?.projectId : undefined) ?? projectId,
+          (targetThreadRef ? readThreadShell(targetThreadRef)?.projectId : undefined) ??
+          projectId ??
+          (clickedThreadRef ? readThreadShell(clickedThreadRef)?.projectId : undefined),
         primaryEnvironmentId,
         lendHostProject: resolvedPanelRef !== undefined,
       });
