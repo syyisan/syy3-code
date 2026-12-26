@@ -94,8 +94,20 @@ describe("MiddleTruncate", () => {
       </div>,
     );
 
-    const nameText = screen.getByText(name, { exact: true }).element();
-    expect(getComputedStyle(nameText).direction).toBe("rtl");
+    const nameLabel = screen.getByTestId("name").element();
+    const closingWord = document.createRange();
+    const walker = document.createTreeWalker(nameLabel, NodeFilter.SHOW_TEXT);
+    while (walker.nextNode()) {
+      const node = walker.currentNode;
+      const start = node.textContent?.indexOf("للاختبار") ?? -1;
+      if (start < 0) continue;
+      closingWord.setStart(node, start);
+      closingWord.setEnd(node, node.textContent!.length);
+    }
+    expect(closingWord.toString()).toBe("للاختبار");
+    expect(closingWord.getBoundingClientRect().right).toBeLessThan(
+      nameLabel.getBoundingClientRect().left,
+    );
     const pathLabel = screen.getByTestId("path").element();
     expect(getComputedStyle(pathLabel).direction).toBe("ltr");
     expect(pathLabel.lastElementChild).toHaveTextContent("name.ts");
