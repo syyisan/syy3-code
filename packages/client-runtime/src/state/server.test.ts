@@ -1252,6 +1252,21 @@ describe("server state projection", () => {
       text: "Server update failed: Restart first.",
       moreInfoUrl: url,
     });
+    const prefix = "Failed. More info: Retry first.";
+    const spaces = " ".repeat(100_000);
+    const punctuation = "!?".repeat(50_000);
+    expect(splitMoreInfoLink(`${prefix}${spaces}More info:\t${url}${punctuation}\n`)).toEqual({
+      text: prefix,
+      moreInfoUrl: url,
+    });
+    expect(splitMoreInfoLink(`${prefix} ${spaces}${url}`)).toEqual({
+      text: `${prefix} ${spaces}${url}`,
+      moreInfoUrl: null,
+    });
+    expect(splitMoreInfoLink(`Failed. More info: ${url}${punctuation}x`)).toEqual({
+      text: "Failed.",
+      moreInfoUrl: `${url}${punctuation}x`,
+    });
     expect(splitMoreInfoLink("Server update failed: Disk full.")).toEqual({
       text: "Server update failed: Disk full.",
       moreInfoUrl: null,
