@@ -851,6 +851,8 @@ describe("composerDraftStore context persistence", () => {
     const flushLocalStorage = async () => {
       committed.push(storage.getItem(COMPOSER_DRAFT_STORAGE_KEY));
     };
+    // Drops the save this file's own store still has pending; it would commit through the stub below.
+    useComposerDraftStore.persist.clearStorage();
     vi.stubGlobal("localStorage", storage);
     vi.stubGlobal(
       "window",
