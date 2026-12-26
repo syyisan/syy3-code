@@ -2956,6 +2956,26 @@ export const layer = Layer.effect(
       ),
     );
 
+    // Older versions could leave a task on without its next run, which never comes due.
+    yield* Effect.gen(function* () {
+      const rows = yield* sql<ScheduledTaskRow>`
+        SELECT * FROM scheduled_tasks
+        WHERE enabled = 1 AND next_run_at IS NULL AND last_run_status <> 'running'
+      `.pipe(NodeSqliteClient.readOnly);
+      const now = yield* localNow;
+      for (const row of rows) {
+        const task = yield* Effect.option(decodeRow(row));
+        const next = Option.isSome(task) ? nextRunAfterRun(task.value, now) : null;
+        // Webhook tasks and used one-time tasks have none, and a one-time task is not sent late.
+        if (next === null || next <= iso(now)) continue;
+        yield* sql`UPDATE scheduled_tasks SET next_run_at = ${next} WHERE task_id = ${row.task_id}`;
+      }
+    }).pipe(
+      Effect.catch((cause) =>
+        Effect.logWarning("Could not restore missing schedule task runs", { cause }),
+      ),
+    );
+
     // Resume outcome watches for turns a restart left unfinished.
     yield* sql<{
       task_id: ScheduledTaskId;
