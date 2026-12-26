@@ -6,16 +6,22 @@ import { useFormattingLocale } from "~/i18n/I18nProvider";
 import { PullRequestChangeBreakdownRows } from "../pullRequest/PullRequestChangeBreakdownStat";
 import { ThreadDetailsControl } from "./ThreadDetailsControl";
 import { preloadPullRequestDetailPanel } from "./rightPanelSurfacePreload";
+import {
+  THREAD_PULL_REQUEST_SETTLEMENT_LABELS,
+  type ThreadPullRequestSettlement,
+} from "../pullRequest/threadPullRequestSettlement";
 import { PullRequestGlyph } from "../pullRequest/pullRequestIcons";
 import { selectEnvironmentQueryData } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import type { EnvironmentId, ProjectId, PullRequestRef } from "@t3tools/contracts";
 import {
   ArrowUpRightIcon,
+  CircleCheckIcon,
   EyeIcon,
   EyeOffIcon,
   FileDiffIcon,
   GitBranchIcon,
+  PaperclipIcon,
   TriangleAlertIcon,
 } from "lucide-react";
 import { AsyncResult } from "effect/reactivity";
@@ -100,6 +106,7 @@ export function ThreadDetailsPrRow({
   onActed,
   onStopWatching,
   composerTarget,
+  settlement = null,
 }: {
   environmentId: EnvironmentId;
   pr: ThreadPr;
@@ -113,6 +120,8 @@ export function ThreadDetailsPrRow({
   onStopWatching?: (() => void) | undefined;
   /** Fix and Resolve write here instead of checking the pull request out in a new thread. */
   composerTarget?: ComposerThreadTarget | undefined;
+  /** What merging does to the thread the row belongs to; null says nothing. */
+  settlement?: ThreadPullRequestSettlement | null;
 }) {
   const gt = useGT();
   const formatCount = new Intl.NumberFormat(useFormattingLocale()).format;
@@ -287,7 +296,10 @@ export function ThreadDetailsPrRow({
     (pr ? resolvePullRequestState({ state: pr.state, isDraft: pr.isDraft === true }, m) : null)
   )?.label.toLowerCase();
   const title = (detail?.title ?? pr?.title)?.trim();
-  const openAriaLabel =
+  const linkOpen = (detail?.state ?? pr?.state ?? "open") === "open";
+  const settlementLabel =
+    settlement === null || !linkOpen ? null : m(THREAD_PULL_REQUEST_SETTLEMENT_LABELS[settlement]);
+  const pullRequestAriaLabel =
     stateLabel && title
       ? gt(
           "{term, select, mr {Merge request} cr {Change request} other {Pull request}} #{number}, {state}: {title}",
@@ -308,17 +320,26 @@ export function ThreadDetailsPrRow({
               { term, number },
             );
 
+  const openAriaLabel =
+    settlementLabel === null ? pullRequestAriaLabel : `${pullRequestAriaLabel}. ${settlementLabel}`;
+
+  const plainTooltip =
+    status?.tooltip ??
+    gt("{term, select, mr {Merge request} cr {Change request} other {Pull request}} #{number}", {
+      term,
+      number,
+    });
   const rowTooltip =
     detail === null || statePresentation === null
       ? {
           label:
-            status?.tooltip ??
-            gt(
-              "{term, select, mr {Merge request} cr {Change request} other {Pull request}} #{number}",
-              {
-                term,
-                number,
-              },
+            settlementLabel === null ? (
+              plainTooltip
+            ) : (
+              <span className="flex max-w-64 flex-col gap-0.5">
+                <span>{plainTooltip}</span>
+                <span>{settlementLabel}</span>
+              </span>
             ),
         }
       : ({
@@ -402,6 +423,18 @@ export function ThreadDetailsPrRow({
                     className="pl-5 text-foreground/75"
                   />
                 ) : null}
+                {settlementLabel === null ? null : (
+                  <div className="flex min-w-0 items-start gap-2">
+                    {settlement === "reference" ? (
+                      <PaperclipIcon aria-hidden className="mt-0.5 size-3 shrink-0" />
+                    ) : (
+                      <CircleCheckIcon aria-hidden className="mt-0.5 size-3 shrink-0" />
+                    )}
+                    <div className="min-w-0 flex-1 wrap-break-word text-foreground/75">
+                      {settlementLabel}
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
           ),
@@ -477,8 +510,7 @@ export function ThreadDetailsPrRow({
               }
             : null;
 
-  const watching =
-    onStopWatching !== undefined && (detail?.state ?? pr?.state ?? "open") === "open";
+  const watching = onStopWatching !== undefined && linkOpen;
   const watchControl = (part: "secondary" | "icon") =>
     watching ? (
       <SharedTooltipTrigger
@@ -541,6 +573,9 @@ export function ThreadDetailsPrRow({
       >
         {text}
       </span>
+      {settlement === "reference" && settlementLabel !== null ? (
+        <PaperclipIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+      ) : null}
     </SharedTooltipTrigger>
   );
 

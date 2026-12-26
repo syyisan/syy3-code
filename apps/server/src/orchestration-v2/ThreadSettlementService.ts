@@ -45,9 +45,10 @@ import * as ProjectStore from "./ProjectStore.ts";
 import { sourceControlDefinitions } from "../sourceControl/sourceControlDefinitions.ts";
 import {
   legacyThreadPullRequestKey,
-  resolveThreadPullRequestChains,
-  threadPullRequestKeysEqual,
+  threadAuthoredPullRequest,
+  threadOwnsPullRequest,
   threadPullRequestKeyOf,
+  withStackLayers,
 } from "../sourceControl/threadPullRequests.ts";
 import { makeNoPullRequestRechecks } from "./noPullRequestRechecks.ts";
 import * as Orchestrator from "./Orchestrator.ts";
@@ -133,37 +134,6 @@ function settlementPullRequestLinks(
     const linkedAtMs = Date.parse(link.linkedAt);
     return Number.isNaN(linkedAtMs) || linkTerminalAtMs(link) >= linkedAtMs;
   });
-}
-
-// Agents also link PRs they handle from another checkout. A branch name alone
-// can match a different repository or a fork.
-function threadAuthoredPullRequest(
-  thread: Pick<ProjectionStore.ProjectionSettlementCandidate, "branchPullRequest">,
-) {
-  const branch = thread.branchPullRequest && legacyThreadPullRequestKey(thread.branchPullRequest);
-  return (link: SettlementPullRequestLink) =>
-    link.source === "created" ||
-    link.source === "manual" ||
-    (branch != null && threadPullRequestKeysEqual(link, branch));
-}
-
-/** A review thread settles with the pull request but does not speak for its branch. */
-function threadOwnsPullRequest(thread: ProjectionStore.ProjectionSettlementCandidate) {
-  const authored = threadAuthoredPullRequest(thread);
-  return (link: SettlementPullRequestLink) => link.reviewTarget === true || authored(link);
-}
-
-/** The owned links, with the rest of any stack one of them belongs to. */
-function withStackLayers(
-  links: ReadonlyArray<SettlementPullRequestLink>,
-  owns: (link: SettlementPullRequestLink) => boolean,
-) {
-  if (!links.some(owns)) return [];
-  return links.every(owns)
-    ? links
-    : resolveThreadPullRequestChains(links).flatMap(({ layers }) =>
-        layers.some(owns) ? layers : [],
-      );
 }
 
 function latestOwnedPullRequest(

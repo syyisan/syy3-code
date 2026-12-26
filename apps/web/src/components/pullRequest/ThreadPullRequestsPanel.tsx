@@ -31,6 +31,7 @@ import {
   HashIcon,
   LinkIcon,
   MoreHorizontalIcon,
+  PaperclipIcon,
   PlusIcon,
 } from "lucide-react";
 import { Atom } from "effect/reactivity";
@@ -89,6 +90,11 @@ import {
 } from "./PullRequestSpeedActions";
 
 import { changeRequestTermKind } from "./changeRequestTerm";
+import {
+  THREAD_PULL_REQUEST_SETTLEMENT_LABELS,
+  type ThreadPullRequestSettlement,
+  useThreadPullRequestSettlement,
+} from "./threadPullRequestSettlement";
 
 const SOURCE_LABELS: Record<ThreadPullRequestLink["source"], string> = {
   manual: msg("Linked by you"),
@@ -151,6 +157,7 @@ function LinkRowImpl({
   canStartWatch,
   showRepository,
   focusDefault,
+  settlement,
 }: {
   line: PullRequestListLine;
   threadRef: ScopedThreadRef;
@@ -163,6 +170,7 @@ function LinkRowImpl({
   /** Only when the links span several repositories; the number's tooltip names it either way. */
   showRepository: boolean;
   focusDefault: boolean;
+  settlement: ThreadPullRequestSettlement | null;
 }) {
   const gt = useGT();
   const resolve = useMessages();
@@ -182,6 +190,10 @@ function LinkRowImpl({
   const { checksState, reviewDecision, additions, deletions, author, updatedAt } =
     linkedPullRequestRowDetails(summary, snapshot);
   const watching = link.watch !== undefined;
+  const settlementLabel =
+    settlement === null || !open
+      ? null
+      : resolve(THREAD_PULL_REQUEST_SETTLEMENT_LABELS[settlement]);
   const linkHost =
     sourceControlClients.findByChangeRequestUrl(link.url) ?? UNKNOWN_SOURCE_CONTROL_CLIENT;
   const linkHostActions = linkHost.changeRequestActions;
@@ -276,6 +288,9 @@ function LinkRowImpl({
                 <span className="flex flex-col gap-0.5">
                   <span>{link.repository}</span>
                   <span>{resolve(SOURCE_LABELS[link.source])}</span>
+                  {settlementLabel === null ? null : (
+                    <span className="max-w-64">{settlementLabel}</span>
+                  )}
                   <span>
                     <T context="followed by a relative time such as 5m ago or just now">
                       linked{" "}
@@ -295,6 +310,14 @@ function LinkRowImpl({
           signals={
             open ? (
               <>
+                {settlement === "reference" && settlementLabel !== null ? (
+                  <SharedTooltipTrigger
+                    render={<span className="inline-flex shrink-0" />}
+                    label={settlementLabel}
+                  >
+                    <PaperclipIcon role="img" aria-label={settlementLabel} className="size-3.5" />
+                  </SharedTooltipTrigger>
+                ) : null}
                 {watching ? (
                   <SharedTooltipTrigger
                     render={<span className="inline-flex shrink-0" />}
@@ -644,6 +667,7 @@ function EnabledThreadPullRequestsPanel({ threadRef }: { threadRef: ScopedThread
     );
   };
   const supportsWatch = capabilities?.threadPullRequestWatch === true;
+  const settlementOf = useThreadPullRequestSettlement(threadRef.environmentId, thread);
   const canStartWatch = thread !== null && canStartThreadPullRequestWatch(thread);
   const handleUnlink = (link: ThreadPullRequestLink) => {
     void unlink({
@@ -676,6 +700,7 @@ function EnabledThreadPullRequestsPanel({ threadRef }: { threadRef: ScopedThread
     environmentProjects,
     capabilities,
     supportsWatch,
+    settlementOf,
     thread,
     opensInApp,
     primaryEnvironmentId,
@@ -791,6 +816,7 @@ function EnabledThreadPullRequestsPanel({ threadRef }: { threadRef: ScopedThread
               canStartWatch={canStartWatch}
               showRepository={showRepository}
               focusDefault={issues.length === 0}
+              settlement={settlementOf(line.link)}
             />
           )}
           estimatedItemSize={44}
