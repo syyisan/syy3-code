@@ -481,6 +481,11 @@ On web and desktop, right-click media to save it or copy its path or URL. On mob
 touch and hold an image or video thumbnail and choose **Save or share**. On iOS,
 return to the thumbnail to open this menu after watching a full-screen video.
 
+In the desktop app, right-click media or a file link and choose **Copy file** to paste the file
+itself into Explorer, Finder, your Linux file manager, or another app. A file on a remote environment
+is downloaded first, up to 2 GB. On Linux with Wayland, come back to syy3code if you switched away
+during the download; the copy finishes then.
+
 File links refer to the environment's machine, including when you connect remotely.
 Previews use the original file, even outside the workspace. Moving or deleting it
 can break the preview, so save a copy if you need to keep it.

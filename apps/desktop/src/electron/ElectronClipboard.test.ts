@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it } from "@effect/vitest";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as TestClock from "effect/testing/TestClock";
 import { vi } from "vite-plus/test";
@@ -37,7 +38,7 @@ vi.mock("electron", () => ({
   },
 }));
 
-import { writeClipboardPng } from "./ElectronClipboard.ts";
+import { writeClipboardFile, writeClipboardPng } from "./ElectronClipboard.ts";
 
 const png = Uint8Array.of(1, 2, 3);
 const layerSession = (environment: NodeJS.ProcessEnv) =>
@@ -75,6 +76,21 @@ it.effect("refuses to copy an image on Wayland without the focus", () =>
     const error = yield* writeClipboardPng(png).pipe(Effect.flip);
     expect(error._tag).toBe("ClipboardUnfocusedError");
     expect(electron.write).not.toHaveBeenCalled();
+  }).pipe(Effect.provide(layerWayland)),
+);
+
+it.effect("holds a file copy on Wayland until the app has the focus again", () =>
+  Effect.gen(function* () {
+    electron.focused = false;
+    const copy = yield* writeClipboardFile({ "text/uri-list": "file:///a" }).pipe(Effect.forkChild);
+    yield* settle;
+    expect(electron.write).not.toHaveBeenCalled();
+    electron.focused = true;
+    electron.emit("browser-window-focus");
+    yield* Fiber.join(copy);
+    expect(electron.write.mock.calls[0]![0][0]!.formats).toMatchObject({
+      "text/uri-list": "file:///a",
+    });
   }).pipe(Effect.provide(layerWayland)),
 );
 
