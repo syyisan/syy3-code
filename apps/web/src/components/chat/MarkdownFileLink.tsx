@@ -20,8 +20,7 @@ import type { markdownFileCopyPaths } from "../../markdownFileHostPath";
 import { documentChipKindForFileName } from "../../pierre-icons";
 import { ContextChip } from "../ContextChip";
 import { stackedThreadToast, toastManager } from "../ui/toast";
-import { useSharedTooltip, withSharedTooltip } from "../ui/shared-tooltip";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { useSharedTooltip, withSharedTooltip, SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { MarkdownLinkContext } from "./ChatMarkdownMedia";
 import { FileTagChipContent } from "./FileTagChip";
 import {
@@ -446,12 +445,13 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
     );
   if (sharedTooltip) return withSharedTooltip(trigger, sharedTooltip);
   return (
-    <Tooltip>
-      <TooltipTrigger render={trigger} />
-      <TooltipPopup side="top" variant="path" className="pointer-events-auto">
-        {tooltipContent}
-      </TooltipPopup>
-    </Tooltip>
+    <SharedTooltipTrigger
+      render={trigger}
+      label={tooltipContent}
+      side="top"
+      variant="path"
+      className="pointer-events-auto"
+    />
   );
 }, areMarkdownFileLinkPropsEqual);
 

@@ -113,6 +113,7 @@ vi.mock(import("../../portDiscoveryState"), async (importOriginal) => ({
 
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { act, fakeTimers, render } from "../../../test/render";
+import { SharedTooltipProvider } from "../ui/shared-tooltip";
 import { ThreadServersPanel } from "./ThreadServersPanel";
 
 function setup() {
@@ -159,17 +160,21 @@ it("opens a remote server in the system browser through the forward a modified c
 
 it("shares the hover delay between adjacent server rows", async () => {
   setup();
-  await using screen = await render(panel("hover"));
+  await using screen = await render(
+    <SharedTooltipProvider>{panel("hover")}</SharedTooltipProvider>,
+  );
   const first = screen.getByRole("button", { name: /^localhost:3000/ });
   const second = screen.getByRole("button", { name: /^localhost:3001/ });
   await expect.element(second).toBeVisible();
   using _timers = fakeTimers();
   await userEvent.hover(first);
   await act(() => vi.advanceTimersByTime(200));
-  expect(first.element()).toHaveAttribute("data-popup-open");
+  expect(first.element()).toHaveAttribute("aria-describedby");
   await userEvent.hover(second);
-  await act(() => vi.advanceTimersByTime(1));
-  expect(second.element()).toHaveAttribute("data-popup-open");
+  // A pointer that may be heading for the open popup gets 40 ms before the next tooltip takes over.
+  await act(() => vi.advanceTimersByTime(40));
+  expect(second.element()).toHaveAttribute("aria-describedby");
+  expect(first.element()).not.toHaveAttribute("aria-describedby");
 });
 
 it("skips re-renders on unrelated environment config updates when servers are listed", async () => {

@@ -22,7 +22,7 @@ import {
   isProviderReinstallCandidate,
 } from "../ProviderUpdateLaunchNotification.logic";
 import { getProviderReinstallPresentation } from "../settings/providerStatus";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { useEnvironmentLabel } from "../../state/environments";
 import { serverEnvironment } from "../../state/server";
@@ -305,12 +305,14 @@ export const ProviderStatusBanner = memo(function ProviderStatusBanner({
         <AlertTitle>{title}</AlertTitle>
         <AlertDescription>
           <div className="flex flex-col gap-2">
-            <Tooltip>
-              <TooltipTrigger render={<div className="line-clamp-3" />}>{message}</TooltipTrigger>
-              <TooltipPopup side="top" className="whitespace-pre-wrap">
-                {message}
-              </TooltipPopup>
-            </Tooltip>
+            <SharedTooltipTrigger
+              render={<div className="line-clamp-3" />}
+              label={message}
+              side="top"
+              className="whitespace-pre-wrap"
+            >
+              {message}
+            </SharedTooltipTrigger>
             <div className="flex flex-wrap items-center justify-end gap-3">
               {onOpenProviderSetup &&
               (hasProviderSetup(status) || isProviderReinstallCandidate(status)) ? (

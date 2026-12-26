@@ -16,7 +16,7 @@ import { EllipsisIcon, TriangleAlertIcon } from "lucide-react";
 import { cn } from "~/lib/utils";
 import { Button } from "../ui/button";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { composerFloatingLayerProps } from "./composerEventScope";
 import { useEnvironmentScope } from "../../state/session";
 
@@ -103,10 +103,12 @@ export const ComposerPendingApprovalActions = memo(function ComposerPendingAppro
           </Button>
         );
         return option.warning ? (
-          <Tooltip key={option.decision}>
-            <TooltipTrigger render={button} />
-            <TooltipPopup side="top">{option.warning}</TooltipPopup>
-          </Tooltip>
+          <SharedTooltipTrigger
+            key={option.decision}
+            render={button}
+            label={option.warning}
+            side="top"
+          />
         ) : (
           button
         );

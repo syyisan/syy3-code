@@ -21,7 +21,7 @@ import {
   resolveTimelineMinimapTopPercent,
   TIMELINE_MINIMAP_MIN_ITEMS,
 } from "./MessagesTimeline.logic";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { cn } from "~/lib/utils";
 import { observeResize } from "~/lib/observeResize";
 
@@ -410,30 +410,29 @@ function TimelineMinimapNavigationButton({
   const label = previous ? gt("Previous turn") : gt("Next turn");
 
   return (
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <span
-            {...controlProps}
-            className={cn(
-              NAVIGATION_PLACEMENT[direction],
-              "opacity-0",
-              interactive ? "pointer-events-auto" : "pointer-events-none",
-            )}
-          />
-        }
-      >
-        <Button
-          aria-label={label}
-          disabled={disabled}
-          onClick={onClick}
-          size="icon-micro"
-          type="button"
-          variant="ghost-muted"
+    <SharedTooltipTrigger
+      render={
+        <span
+          {...controlProps}
+          className={cn(
+            NAVIGATION_PLACEMENT[direction],
+            "opacity-0",
+            interactive ? "pointer-events-auto" : "pointer-events-none",
+          )}
         />
-      </TooltipTrigger>
-      <TooltipPopup side={previous ? "top" : "bottom"}>{label}</TooltipPopup>
-    </Tooltip>
+      }
+      label={label}
+      side={previous ? "top" : "bottom"}
+    >
+      <Button
+        aria-label={label}
+        disabled={disabled}
+        onClick={onClick}
+        size="icon-micro"
+        type="button"
+        variant="ghost-muted"
+      />
+    </SharedTooltipTrigger>
   );
 }
 

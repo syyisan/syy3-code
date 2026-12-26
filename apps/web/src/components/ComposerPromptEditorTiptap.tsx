@@ -167,7 +167,7 @@ import {
   ComposerContextRecordsContext,
 } from "./composerContextPresentation";
 import type { AssistantCitationSourceAnchor } from "~/lib/assistantTextSelection";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "./ui/tooltip";
+import { SharedTooltipTrigger } from "./ui/shared-tooltip";
 import { ComposerCodeBlockNodeView } from "./chat/ComposerCodeBlockNodeView";
 import {
   findAssistantCitationOccurrence,
@@ -453,16 +453,18 @@ function ComposerMentionNodeView({ node }: NodeViewProps) {
   );
   return (
     <NodeViewWrapper as="span" className={CHIP_NODE_SELECTION_CLASS_NAME}>
-      <Tooltip>
-        <TooltipTrigger render={chip} />
-        <TooltipPopup side="top" className="pointer-events-auto">
+      <SharedTooltipTrigger
+        render={chip}
+        label={
           <WorkspaceEntryTooltip
             path={path}
             environmentId={actions.environmentId}
             cwd={actions.cwd}
           />
-        </TooltipPopup>
-      </Tooltip>
+        }
+        side="top"
+        className="pointer-events-auto"
+      />
     </NodeViewWrapper>
   );
 }

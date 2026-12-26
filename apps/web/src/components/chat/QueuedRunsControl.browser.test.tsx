@@ -129,6 +129,7 @@ import "~/index.css";
 import { EMPTY_ENVIRONMENT_THREAD_STATE } from "@t3tools/client-runtime/state/threads";
 
 import { act, fakeTimers, render as renderUi } from "../../../test/render";
+import { SharedTooltipProvider } from "../ui/shared-tooltip";
 import { makeStreamingTimelineFixture, makeThreadProjectionFixture } from "../../test-fixtures";
 import { ToastProvider } from "../ui/toast";
 import { QueuedRunsControl, type QueuedRunsControlHandle } from "./QueuedRunsControl";
@@ -652,7 +653,9 @@ it("opens a queued message's Edit tooltip at once from Remove, and keeps it when
     ],
   };
   await using screen = await renderUi(
-    <QueuedRunsControl {...baseProps} editBlockedReason={reason} />,
+    <SharedTooltipProvider>
+      <QueuedRunsControl {...baseProps} editBlockedReason={reason} />
+    </SharedTooltipProvider>,
   );
   using _timers = fakeTimers();
 
@@ -665,14 +668,17 @@ it("opens a queued message's Edit tooltip at once from Remove, and keeps it when
   expect(page.getByText(reason).element()).toBeVisible();
 
   await userEvent.hover(removeButton);
-  await act(() => vi.advanceTimersByTime(1));
-  expect(page.getByText("Remove from queue").element()).toBeVisible();
-  // Base UI may close the tooltip just left up to 40 ms later, even if it has reopened by then.
+  // A pointer that may be heading for the open popup gets 40 ms before the next tooltip takes over.
   await act(() => vi.advanceTimersByTime(40));
+  expect(page.getByText("Remove from queue").element()).toBeVisible();
 
-  await screen.rerender(<QueuedRunsControl {...baseProps} />);
+  await screen.rerender(
+    <SharedTooltipProvider>
+      <QueuedRunsControl {...baseProps} />
+    </SharedTooltipProvider>,
+  );
   await userEvent.hover(editButton);
-  await act(() => vi.advanceTimersByTime(1));
+  await act(() => vi.advanceTimersByTime(40));
   expect(page.getByText("Edit in the composer").element()).toBeVisible();
 });
 
