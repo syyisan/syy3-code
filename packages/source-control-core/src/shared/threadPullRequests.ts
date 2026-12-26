@@ -451,7 +451,56 @@ export function makeThreadPullRequests(
     };
   }
 
+  interface OwningThread {
+    readonly branchPullRequest?: ThreadLinkedPullRequest | null | undefined;
+  }
+
+  // Agents also link PRs they handle from another checkout. A branch name alone
+  // can match a different repository or a fork.
+  function threadAuthoredPullRequest(thread: OwningThread) {
+    const branch = thread.branchPullRequest && legacyThreadPullRequestKey(thread.branchPullRequest);
+    return (link: ThreadPullRequestLink) =>
+      link.source === "created" ||
+      link.source === "manual" ||
+      (branch != null && threadPullRequestKeysEqual(link, branch));
+  }
+
+  /** A review thread settles with the pull request but does not speak for its branch. */
+  function threadOwnsPullRequest(thread: OwningThread) {
+    const authored = threadAuthoredPullRequest(thread);
+    return (link: ThreadPullRequestLink) => link.reviewTarget === true || authored(link);
+  }
+
+  /** The owned links, with the rest of any stack one of them belongs to. */
+  function withStackLayers(
+    links: ReadonlyArray<ThreadPullRequestLink>,
+    owns: (link: ThreadPullRequestLink) => boolean,
+  ): ReadonlyArray<ThreadPullRequestLink> {
+    if (!links.some(owns)) return [];
+    return links.every(owns)
+      ? links
+      : resolveThreadPullRequestChains(links).flatMap(({ layers }) =>
+          layers.some(owns) ? layers : [],
+        );
+  }
+
+  /** The links whose merge can settle the thread; the server decides with the same rules. */
+  function settlingThreadPullRequests(
+    thread: OwningThread & {
+      readonly pullRequests?: ReadonlyArray<ThreadPullRequestLink> | undefined;
+    },
+  ): ReadonlyArray<ThreadPullRequestLink> {
+    return withStackLayers(
+      visibleThreadPullRequests(thread.pullRequests ?? []),
+      threadOwnsPullRequest(thread),
+    );
+  }
+
   return {
+    threadAuthoredPullRequest,
+    threadOwnsPullRequest,
+    withStackLayers,
+    settlingThreadPullRequests,
     normalizeThreadPullRequestKey,
     legacyThreadPullRequestKey,
     threadPullRequestKeysEqual,

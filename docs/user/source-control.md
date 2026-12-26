@@ -414,6 +414,11 @@ closed reviews refresh periodically so reopening one on the host is detected. Me
 when requested. Settling a thread refreshes its open and closed reviews once; after that they stop refreshing until you unsettle it. With **Auto-settle merged threads** enabled, a thread can settle after every linked
 review is terminal. An open or unsynced link keeps it active.
 
+A paperclip marks an open review that is linked only for reference, because the agent linked it
+without creating it here: merging it does not settle the thread. Point at a review's number, or at
+its row in the thread details card, to read whether merging it can settle the thread. Nothing is
+marked while **Auto-settle merged threads** is off.
+
 Ask the agent to watch, monitor, or babysit a pull request and it calls `watch_pull_request`. While
 the thread is active, the server checks the pull request every two minutes and wakes the agent when a
 check fails or waits for a maintainer's approval, the required checks pass, the other checks finish after a failure, someone else comments or reviews, or the branch starts to

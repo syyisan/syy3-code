@@ -1,6 +1,7 @@
 import { ThreadDetailsIssueRows } from "./ThreadDetailsIssueRows";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import {
+  DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
   IssueTrackerKind,
   ProjectId,
@@ -9,6 +10,7 @@ import {
   type PullRequestCheck,
   type ScopedThreadRef,
   type ThreadIssueLink,
+  type ThreadPullRequestLink,
 } from "@t3tools/contracts";
 import { DraftId } from "~/composerDraftStore";
 import { AsyncResult } from "effect/reactivity";
@@ -17,6 +19,7 @@ import { page, userEvent } from "vite-plus/test/browser";
 
 const state = vi.hoisted(() => ({
   issuesSupported: false,
+  settleOnMerge: true,
   isDraft: false,
   headSha: "shown-head",
   changedFiles: 1,
@@ -52,7 +55,13 @@ vi.mock(import("~/state/entities"), async (importOriginal) => ({
     new Map([
       [
         EnvironmentId.make("environment"),
-        { environment: { capabilities: { pullRequests: true, issues: state.issuesSupported } } },
+        {
+          environment: { capabilities: { pullRequests: true, issues: state.issuesSupported } },
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            sidebarAutoSettleOnMerge: state.settleOnMerge,
+          },
+        },
       ],
     ])) as never,
   useServerConfigEnvironmentIds: () => new Set([EnvironmentId.make("environment")]),
@@ -312,6 +321,7 @@ async function setup() {
   state.updateToast.mockReset();
 
   state.issuesSupported = false;
+  state.settleOnMerge = true;
   state.headSha = "shown-head";
   state.changedFiles = 1;
   state.additions = 1;
@@ -443,6 +453,50 @@ it("names a linked pull request row by its kind, number and title, not its URL",
       span.closest('[aria-hidden="true"]') === null,
   );
   expect(exposedNumbers).toHaveLength(0);
+});
+
+it("says whether merging a linked pull request settles the thread, unless merges never settle", async () => {
+  await using screen = await setup();
+  state.projects = [repositoryProject];
+  const link = (number: number, input: Partial<ThreadPullRequestLink>): ThreadPullRequestLink => ({
+    host: "github.com",
+    repository: "owner/repo",
+    number,
+    url: `https://github.com/owner/repo/pull/${number}`,
+    source: "agent",
+    linkedAt: `2026-10-30T00:00:0${number}.000Z`,
+    snapshot: null,
+    stack: null,
+    ...input,
+  });
+  const names = () =>
+    [...screen.container.querySelectorAll("button")]
+      .map((button) => button.getAttribute("aria-label") ?? "")
+      .filter((name) => /^Pull request #/.test(name));
+  const show = async (links: ThreadPullRequestLink[]) => {
+    state.pullRequests = links;
+    await act(async () => {
+      await screen.rerender(
+        <ThreadDetailsThreadPrRows
+          threadRef={threadRef}
+          project={{ ...repositoryProject, title: String(links.length) } as never}
+        />,
+      );
+    });
+  };
+
+  await show([link(1, { source: "created" })]);
+  expect(names()).toEqual([expect.stringMatching(/Merging this can settle the thread$/)]);
+  await show([link(1, { reviewTarget: true })]);
+  expect(names()).toEqual([expect.stringContaining("Linked for review")]);
+  await show([link(1, {})]);
+  expect(names()).toEqual([
+    expect.stringMatching(/Linked for reference. Merging this does not settle the thread$/),
+  ]);
+
+  state.settleOnMerge = false;
+  await show([link(1, {})]);
+  expect(names()).toEqual([expect.not.stringContaining("settle")]);
 });
 
 it("names the first linked issue and reveals more issues on demand", async () => {

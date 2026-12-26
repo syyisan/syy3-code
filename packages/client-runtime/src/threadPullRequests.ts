@@ -27,6 +27,7 @@ export const {
   resolveThreadCurrentPullRequestLink,
   resolveThreadPullRequestChains,
   resolveThreadPullRequestBadge,
+  settlingThreadPullRequests,
   threadPullRequestsOf,
   isThreadPullRequestDismissed,
   applyThreadPullRequestLinkUpdate,
