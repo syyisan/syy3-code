@@ -821,6 +821,7 @@ function latestSteerableRun(
     .toSorted((left, right) => right.ordinal - left.ordinal)[0];
 }
 
+const WAIT_RUN_WINDOW = 25;
 const AFTER_RUN_WAIT_MS = 24 * 60 * 60 * 1_000;
 const FORCE_STOP_REASON = "Force stopped by user";
 const FORCE_STOP_RELEASE_WAIT = "10 seconds";
@@ -1457,8 +1458,22 @@ const make = Effect.gen(function* () {
       getProjectThreadRecords(input, ["messages"], { messageIds: [messageId] }).pipe(
         Effect.map(({ messages }) => messages[0]?.runId),
       );
-    const readRuns = readRunsWith(input.runId === undefined ? undefined : [input.runId]);
-    const runs = yield* readRuns;
+    // A wait on the thread's latest run needs only the newest runs, unless more runs than that
+    // were added after the one it follows.
+    const readLatestRuns = (targetRunId?: RunId) =>
+      getProjectThreadRecords(input, ["runs"], {
+        latestRunLimit: WAIT_RUN_WINDOW,
+        runStatuses: [...ACTIVE_RUN_STATUSES, "queued"],
+      }).pipe(
+        Effect.flatMap(({ runs }) =>
+          targetRunId === undefined || runs.some((run) => run.id === targetRunId)
+            ? Effect.succeed(runs)
+            : readRunsWith(undefined),
+        ),
+      );
+    const readRuns = (targetRunId?: RunId) =>
+      input.runId === undefined ? readLatestRuns(targetRunId) : readRunsWith([input.runId]);
+    const runs = yield* readRuns();
     const selectedRun =
       input.runId === undefined
         ? latestRun({ runs })
@@ -1585,6 +1600,8 @@ const make = Effect.gen(function* () {
       // A queued wake may become blocked while this wait is already in progress.
       // Keep explicit run targets and user messages, just as delegated progress does.
       if (input.runId === undefined && untilDelegatedWorkSettled && current.status === "queued") {
+        // The limit's source and the run that answers instead can predate the newest runs.
+        if (runs.length >= WAIT_RUN_WINDOW) chain = yield* readRunsWith(undefined);
         const { limitedRunIds } = yield* orchestrator
           .delegatedWaitState(input.threadId, { runs: chain, subagents: [] })
           .pipe(Effect.mapError(loadError));
@@ -1987,7 +2004,7 @@ const make = Effect.gen(function* () {
         }
         // A continuation can start between the read and the pending check, which then reports none
         // pending for a run that is no longer the answer. Read again and follow the new run.
-        snapshot = yield* readRuns;
+        snapshot = yield* readRuns(targetRunId);
         const seen = new Set(work?.runs.map((run) => run.id));
         const considered = new Set(work?.allRuns.map((run) => run.id));
         // Following a moved message, the answering run and its continuation are read by its own ID.
@@ -2113,7 +2130,7 @@ const make = Effect.gen(function* () {
         (followsAnswers && updated.userMessageId.startsWith("async-answer:")) ||
         (input.runId !== undefined && updated.userMessageId === selectedRun.userMessageId) ||
         updated.restartContinuationOfRunId !== undefined
-          ? readRuns.pipe(Effect.flatMap(evaluate), Effect.asSome)
+          ? readRuns(targetRunId).pipe(Effect.flatMap(evaluate), Effect.asSome)
           : Effect.succeedNone,
       ),
       Stream.filter(Option.isSome),
@@ -2127,7 +2144,7 @@ const make = Effect.gen(function* () {
     // The run may have reached a terminal status while the timeout was
     // winning the race; the final projection read decides what actually
     // happened, so only a still-active run counts as timed out.
-    return settledResult(yield* readRuns.pipe(Effect.flatMap(evaluate)));
+    return settledResult(yield* readRuns(targetRunId).pipe(Effect.flatMap(evaluate)));
   });
 
   const closeAfterRun: ThreadManagementServiceShape["closeAfterRun"] = Effect.fn(
@@ -2311,11 +2328,10 @@ const make = Effect.gen(function* () {
   const interruptThread: ThreadManagementServiceShape["interruptThread"] = Effect.fn(
     "ThreadManagementService.interruptThread",
   )(function* (input) {
-    const target = yield* getProjectThreadRecords(input, ["runs", "providerTurns"]);
     const explicitRun =
       input.runId === undefined
         ? undefined
-        : target.runs.find((candidate) => candidate.id === input.runId);
+        : (yield* getProjectThreadRecords(input, ["runs"], { runIds: [input.runId] })).runs[0];
     if (input.runId !== undefined && explicitRun === undefined) {
       return yield* new ThreadManagementRunNotFoundError({
         threadId: input.threadId,
@@ -2357,22 +2373,24 @@ const make = Effect.gen(function* () {
         runId: explicitRun.id,
       });
     }
-    const interruptibleRun = latestActiveRun(target);
-    if (interruptibleRun === undefined) {
-      if (input.runId === undefined) {
-        return { type: "no_active_run" } as const;
+    const interruptibleRun = latestActiveRun(
+      yield* getProjectThreadRecords(input, ["runs"], { runStatuses: ACTIVE_RUN_STATUSES }),
+    );
+    if (explicitRun !== undefined && interruptibleRun?.id !== explicitRun.id) {
+      // The named run may have finished between the two reads.
+      const { runs } = yield* getProjectThreadRecords(input, ["runs"], {
+        runIds: [explicitRun.id],
+      });
+      const current = runs[0];
+      if (current !== undefined && isTerminalRunStatus(current.status)) {
+        return { type: "already_terminal", run: { ...current, status: current.status } } as const;
       }
       return yield* new ThreadManagementThreadNotInterruptibleError({
         threadId: input.threadId,
-        runId: input.runId,
+        runId: explicitRun.id,
       });
     }
-    if (input.runId !== undefined && interruptibleRun.id !== input.runId) {
-      return yield* new ThreadManagementThreadNotInterruptibleError({
-        threadId: input.threadId,
-        runId: input.runId,
-      });
-    }
+    if (interruptibleRun === undefined) return { type: "no_active_run" } as const;
     return yield* requestStop(interruptibleRun, {
       type: "run.interrupt",
       commandId: input.commandId,

@@ -579,8 +579,8 @@ export interface ProjectionRecordFilter {
   readonly archiveWorkOnly?: true;
   readonly omitSettledLeafNodes?: boolean;
   /**
-   * Skips ended subagents whose completion was acknowledged, delivered or disposed, unless their
-   * run is active or `except` names them.
+   * Skips ended subagents whose completion was acknowledged, delivered or disposed, or that the
+   * agent started itself, unless their run is active or `except` names them.
    */
   readonly omitSettledSubagents?: true | { readonly except: ReadonlyArray<NodeId> };
   /**
@@ -1004,10 +1004,14 @@ export interface ProjectionStoreV2Shape {
       readonly before?: Pick<OrchestrationV2TurnItem, "ordinal" | "id"> | undefined;
     },
   ) => Effect.Effect<ReadonlyArray<OrchestrationV2TurnItem>, ProjectionStoreV2Error>;
-  /** Native occupancy counts full outputs, even when the next handoff only sends their tails. */
+  /**
+   * Native occupancy counts full outputs, even when the next handoff only sends their tails.
+   * Stops reading once the sum reaches `limit`.
+   */
   readonly sumTurnStartHistory: (
     threadId: ThreadId,
     cost: (item: OrchestrationV2TurnItem) => number,
+    limit?: number,
   ) => Effect.Effect<number, ProjectionStoreV2Error>;
   readonly getThreadProjection: (
     threadId: ThreadId,
@@ -2991,6 +2995,9 @@ const isInlineWorkOutput = (payloadJson: string) => {
   );
 };
 
+/** Past this many runs, reading one item type across the thread can cost less than their items. */
+const MAX_RUN_INDEX_RUNS = 4;
+
 const ENDED_SUBAGENT_STATUSES: ReadonlyArray<OrchestrationV2Subagent["status"]> = [
   "completed",
   "failed",
@@ -3136,23 +3143,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
     const LIVE_NODES_INDEX = sql.literal("INDEXED BY orchestration_v2_projection_nodes_live_idx");
 
     // Every task except the settled ones: ended, with the completion acknowledged, delivered or
-    // disposed, outside an active run. Each branch seeks the tasks it keeps; a NOT over the thread
-    // checks every settled task instead. A task's run is always a run of its own thread.
-    const unsettledSubagentRowids = (threadId: ThreadId) => sql`
-      SELECT rowid FROM orchestration_v2_projection_subagents
-        INDEXED BY orchestration_v2_projection_subagents_settled_idx
-      WHERE thread_id = ${threadId} AND ${sql.in("status", OPEN_SUBAGENT_STATUSES)}
-      UNION ALL
-      SELECT rowid FROM orchestration_v2_projection_subagents
-        INDEXED BY orchestration_v2_projection_subagents_settled_idx
-      WHERE thread_id = ${threadId} AND ${sql.in("status", ENDED_SUBAGENT_STATUSES)}
-        AND completion_delivery_state IS NULL
-      UNION ALL
-      SELECT rowid FROM orchestration_v2_projection_subagents
-        INDEXED BY orchestration_v2_projection_subagents_settled_idx
-      WHERE thread_id = ${threadId} AND ${sql.in("status", ENDED_SUBAGENT_STATUSES)}
-        AND ${sql.in("completion_delivery_state", OWED_DELIVERY_STATES)}
-      UNION ALL
+    // disposed, outside an active run. The agent delivers its own subagents' results, so those
+    // have no delivery state and settle when they end. Each branch seeks the tasks it keeps; a NOT
+    // over the thread checks every settled task instead. A task's run is always of its own thread.
+    const endedInActiveRun = (threadId: ThreadId, delivery: Statement.Fragment) => sql`
       SELECT task.rowid
       FROM orchestration_v2_projection_runs AS run
         INDEXED BY orchestration_v2_projection_runs_recovery_idx
@@ -3162,7 +3156,26 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       WHERE run.thread_id = ${threadId}
         AND run.status IN ('queued', 'preparing', 'starting', 'running', 'waiting')
         AND task.thread_id = ${threadId} AND ${sql.in("task.status", ENDED_SUBAGENT_STATUSES)}
-        AND ${sql.in("task.completion_delivery_state", SETTLED_DELIVERY_STATES)}
+        AND ${delivery}
+    `;
+    const unsettledSubagentRowids = (threadId: ThreadId) => sql`
+      SELECT rowid FROM orchestration_v2_projection_subagents
+        INDEXED BY orchestration_v2_projection_subagents_settled_idx
+      WHERE thread_id = ${threadId} AND ${sql.in("status", OPEN_SUBAGENT_STATUSES)}
+      UNION ALL
+      SELECT rowid FROM orchestration_v2_projection_subagents
+        INDEXED BY orchestration_v2_projection_subagents_settled_idx
+      WHERE thread_id = ${threadId} AND ${sql.in("status", ENDED_SUBAGENT_STATUSES)}
+        AND completion_delivery_state IS NULL AND origin = 'app_owned'
+      UNION ALL
+      SELECT rowid FROM orchestration_v2_projection_subagents
+        INDEXED BY orchestration_v2_projection_subagents_settled_idx
+      WHERE thread_id = ${threadId} AND ${sql.in("status", ENDED_SUBAGENT_STATUSES)}
+        AND ${sql.in("completion_delivery_state", OWED_DELIVERY_STATES)}
+      UNION ALL
+      ${endedInActiveRun(threadId, sql`task.completion_delivery_state IS NULL`)}
+      UNION ALL
+      ${endedInActiveRun(threadId, sql`${sql.in("task.completion_delivery_state", SETTLED_DELIVERY_STATES)}`)}
     `;
 
     // A todo list is never closed when its run ends, so a long thread holds an active one per
@@ -4832,7 +4845,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       threadId: ThreadId,
       filter: ProjectionRecordFilter | undefined,
       knownItems: Statement.Fragment,
-    ) => sql`
+    ) => {
+      // For a few runs, the unary + keeps SQLite on the run index. It rates the type index as good,
+      // and that one visits every item of the type in the thread.
+      const runIds = filter?.turnItemRunIds;
+      const fewRuns =
+        runIds !== undefined && runIds.length <= MAX_RUN_INDEX_RUNS && !runIds.includes(null);
+      return sql`
       ${threadColumn(filter?.turnItemNodeIds)} = ${threadId} ${knownItems}
         ${
           filter?.archiveWorkOnly
@@ -4843,12 +4862,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             : sql``
         }
         ${filter?.turnItemRequestIds === undefined ? sql`` : sql`AND json_extract(payload_json, '$.requestId') IN (SELECT value FROM json_each(${encodeIdList(filter.turnItemRequestIds)}))`}
-        ${filter?.turnItemTypes === undefined ? sql`` : sql`AND type IN (SELECT value FROM json_each(${encodeIdList(filter.turnItemTypes)}))`}
+        ${filter?.turnItemTypes === undefined ? sql`` : sql`AND ${sql.literal(fewRuns ? "+type" : "type")} IN (SELECT value FROM json_each(${encodeIdList(filter.turnItemTypes)}))`}
         ${filter?.turnItemStatuses === undefined ? sql`` : sql`AND status IN (SELECT value FROM json_each(${encodeIdList(filter.turnItemStatuses)}))`}
         ${filter?.turnItemRunId === undefined ? sql`` : sql`AND run_id = ${filter.turnItemRunId}`}
         ${filter?.turnItemNodeIds === undefined ? sql`` : sql`AND node_id IN (SELECT value FROM json_each(${encodeIdList(filter.turnItemNodeIds)}))`}
         ${filter?.turnItemRunIds === undefined ? sql`` : turnItemRunIdsMatch(threadId, filter.turnItemRunIds)}
     `;
+    };
 
     // SQLite seeks no OR of `run_id IN (...)` and `run_id IS NULL` on the run index and walks the
     // whole thread instead, so a mixed list seeks each part on its own.
@@ -7376,8 +7396,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
     const visitPayloadPages = Effect.fnUntraced(function* <E>(
       keys: ReadonlyArray<{ readonly rowid: number; readonly bytes: number }>,
       visit: (payload: string | undefined) => Effect.Effect<void, E>,
+      isDone: () => boolean = () => false,
     ) {
-      for (let start = 0; start < keys.length;) {
+      for (let start = 0; start < keys.length && !isDone();) {
         const ids: number[] = [];
         let bytes = 0;
         while (start + ids.length < keys.length && ids.length < 1024) {
@@ -7391,7 +7412,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           WHERE rowid IN (SELECT value FROM json_each(${encodeRowIdList(ids)}))
         `;
         const payloads = new Map(rows.map((row) => [row.rowid, row.payload_json]));
-        for (const rowid of ids) yield* visit(payloads.get(rowid));
+        for (const rowid of ids) {
+          if (isDone()) return;
+          yield* visit(payloads.get(rowid));
+        }
         start += ids.length;
       }
     });
@@ -7403,6 +7427,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         runIds: ReadonlyArray<RunId | null> | undefined,
         mode: "turn-start" | "all",
         visit: (item: OrchestrationV2TurnItem) => void,
+        isDone?: () => boolean,
       ) {
         if (mode === "all") {
           const threads =
@@ -7419,8 +7444,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             ${runIds === undefined ? sql`` : turnItemRunIdsMatch(threadId, runIds)}
           ORDER BY ${runIds === undefined ? sql`ordinal` : sql`+ordinal`} ASC, turn_item_id ASC
         `;
-        yield* visitPayloadPages(keys, (payload) =>
-          decodeTurnItemPayload(payload).pipe(Effect.map(visit)),
+        yield* visitPayloadPages(
+          keys,
+          (payload) => decodeTurnItemPayload(payload).pipe(Effect.map(visit)),
+          isDone,
         );
       },
       (effect, threadId) =>
@@ -7529,11 +7556,17 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
 
     const sumTurnStartHistory: ProjectionStoreV2Shape["sumTurnStartHistory"] = Effect.fn(
       "ProjectionStore.sumTurnStartHistory",
-    )(function* (threadId, cost) {
+    )(function* (threadId, cost, limit = Number.POSITIVE_INFINITY) {
       let sum = 0;
-      yield* visitHistory(threadId, undefined, "turn-start", (item) => {
-        sum += cost(item);
-      });
+      yield* visitHistory(
+        threadId,
+        undefined,
+        "turn-start",
+        (item) => {
+          sum += cost(item);
+        },
+        () => sum >= limit,
+      );
       return sum;
     });
 

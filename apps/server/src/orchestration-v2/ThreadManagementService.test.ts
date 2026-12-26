@@ -4152,3 +4152,109 @@ it.effect(
       ]);
     }).pipe(Effect.provide(layerStopHistory)),
 );
+
+it.effect("waiting on the latest run of a long thread reads only its newest runs", () =>
+  Effect.gen(function* () {
+    const threads = yield* ThreadManagementService.ThreadManagementService;
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const sink = yield* EventSink.EventSinkV2;
+    const now = yield* DateTime.now;
+    const threadId = ThreadId.make("thread:long-wait");
+    const thread = makeThread(threadId, now);
+    const ended = (ordinal: number) =>
+      makeRun(threadId, RunId.make(`run:${ordinal}`), now, {
+        ordinal,
+        status: "completed",
+        startedAt: now,
+        completedAt: now,
+      });
+    const target = makeRun(threadId, RunId.make("run:target"), now, {
+      ordinal: 41,
+      status: "running",
+      startedAt: now,
+    });
+    const created = (run: OrchestrationV2Run) => runEvent(`created:${run.id}`, "run.created", run);
+    const numbered = (from: number) => Array.from({ length: 40 }, (_, index) => from + index);
+    yield* sink.write({
+      events: [
+        threadCreatedEvent("created", thread),
+        ...numbered(1).map((ordinal) => created(ended(ordinal))),
+        created(target),
+      ],
+    });
+    const read = orchestrator.getThreadRecords;
+    const firstRead = yield* Deferred.make<void>();
+    const reads = vi
+      .spyOn(orchestrator, "getThreadRecords")
+      .mockImplementation((...args) =>
+        read(...args).pipe(Effect.tap(() => Deferred.succeed(firstRead, undefined))),
+      );
+    yield* Effect.addFinalizer(() => Effect.sync(() => reads.mockRestore()));
+    const waiter = yield* threads
+      .waitForThread({ threadId, projectId: thread.projectId, timeoutMs: 60_000 })
+      .pipe(Effect.forkChild);
+    yield* Deferred.await(firstRead);
+    expect(waiter.pollUnsafe()).toBeUndefined();
+    const runReads = reads.mock.calls.filter(([, fields]) => fields.includes("runs"));
+    expect(runReads).not.toHaveLength(0);
+    for (const [, , filter] of runReads) expect(filter?.latestRunLimit).toBeDefined();
+
+    // More runs than one read returns now follow the one this wait is about.
+    yield* sink.write({ events: numbered(42).map((ordinal) => created(ended(ordinal))) });
+    yield* sink.write({
+      events: [
+        runEvent("target-ended", "run.updated", {
+          ...target,
+          status: "completed",
+          completedAt: now,
+        }),
+      ],
+    });
+    expect(yield* Fiber.join(waiter)).toMatchObject({
+      timedOut: false,
+      run: { id: target.id, status: "completed" },
+    });
+    expect(
+      yield* threads.waitForThread({ threadId, projectId: thread.projectId, timeoutMs: 1_000 }),
+    ).toMatchObject({ timedOut: false, run: { id: "run:81" } });
+  }).pipe(Effect.scoped, Effect.provide(layerPromotedWait)),
+);
+
+it.effect("interruptThread reports a named run that finishes between its two reads", () =>
+  Effect.gen(function* () {
+    const threads = yield* ThreadManagementService.ThreadManagementService;
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const sink = yield* EventSink.EventSinkV2;
+    const now = yield* DateTime.now;
+    const threadId = ThreadId.make("thread:interrupt-race");
+    const thread = makeThread(threadId, now);
+    const run = makeRun(threadId, RunId.make("run:named"), now, {
+      status: "running",
+      startedAt: now,
+    });
+    yield* sink.write({
+      events: [threadCreatedEvent("created", thread), runEvent("running", "run.created", run)],
+    });
+    const finish = sink.write({
+      events: [runEvent("ended", "run.updated", { ...run, status: "completed", completedAt: now })],
+    });
+    const read = orchestrator.getThreadRecords;
+    const finishFirst = vi
+      .spyOn(orchestrator, "getThreadRecords")
+      .mockImplementationOnce((...args) =>
+        read(...args).pipe(Effect.tap(() => finish.pipe(Effect.orDie))),
+      );
+    yield* Effect.addFinalizer(() => Effect.sync(() => finishFirst.mockRestore()));
+
+    const named = {
+      projectId: thread.projectId,
+      threadId,
+      commandId: CommandId.make("interrupt"),
+    };
+    expect(yield* threads.interruptThread({ ...named, runId: run.id })).toMatchObject({
+      type: "already_terminal",
+      run: { id: run.id, status: "completed" },
+    });
+    expect(yield* threads.interruptThread(named)).toEqual({ type: "no_active_run" });
+  }).pipe(Effect.scoped, Effect.provide(layerPromotedWait)),
+);

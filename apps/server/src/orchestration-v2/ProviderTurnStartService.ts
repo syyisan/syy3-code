@@ -85,6 +85,7 @@ import {
   DEFAULT_HANDOFF_TOKEN_CAP,
   handoffTokenCapConfig,
   handoffBudget,
+  handoffWindow,
   attachmentTokenAllowance,
   estimateTextTokens,
   compactionSinceUsage,
@@ -2600,6 +2601,7 @@ export const layer: Layer.Layer<
         // A completed /compact rewrote what came before it, so only what follows still counts.
         const nativeContextEstimate = Effect.fnUntraced(function* (
           compactedBy: OrchestrationV2Run | undefined,
+          limit: number,
         ) {
           const compactedRunIds = new Set(
             compactedBy === undefined
@@ -2620,30 +2622,34 @@ export const layer: Layer.Layer<
                     .flatMap((handoff) => handoff.delivery?.itemIds ?? []),
                 );
           return sameNativeThread
-            ? yield* projectionStore.sumTurnStartHistory(input.threadId, (item) => {
-                const acceptedNatively =
-                  item.providerThreadId === providerThread.id &&
-                  item.runId !== null &&
-                  !compactedRunIds.has(item.runId) &&
-                  (nativeInputRunIds.has(item.runId) ||
-                    (legacyInputRunIds.has(item.runId) &&
-                      !coveredItemIds.has(item.id) &&
-                      !legacyRecoveredRunIds.has(item.runId) &&
-                      !rolledBackRunIds.has(item.runId)));
-                if (
-                  item.runId === run.id ||
-                  (!acceptedNatively && !nativeHandoffItemIds.has(item.id))
-                )
-                  return 0;
-                const text =
-                  (acceptedNatively ? undefined : deliveredText.get(item.id)) ??
-                  historicalMessage(item)?.text;
-                const nativeAttachments =
-                  item.type === "user_message" && acceptedNatively
-                    ? attachmentTokenAllowance(item.attachments)
-                    : 0;
-                return (text === undefined ? 0 : estimateTextTokens(text)) + nativeAttachments;
-              })
+            ? yield* projectionStore.sumTurnStartHistory(
+                input.threadId,
+                (item) => {
+                  const acceptedNatively =
+                    item.providerThreadId === providerThread.id &&
+                    item.runId !== null &&
+                    !compactedRunIds.has(item.runId) &&
+                    (nativeInputRunIds.has(item.runId) ||
+                      (legacyInputRunIds.has(item.runId) &&
+                        !coveredItemIds.has(item.id) &&
+                        !legacyRecoveredRunIds.has(item.runId) &&
+                        !rolledBackRunIds.has(item.runId)));
+                  if (
+                    item.runId === run.id ||
+                    (!acceptedNatively && !nativeHandoffItemIds.has(item.id))
+                  )
+                    return 0;
+                  const text =
+                    (acceptedNatively ? undefined : deliveredText.get(item.id)) ??
+                    historicalMessage(item)?.text;
+                  const nativeAttachments =
+                    item.type === "user_message" && acceptedNatively
+                      ? attachmentTokenAllowance(item.attachments)
+                      : 0;
+                  return (text === undefined ? 0 : estimateTextTokens(text)) + nativeAttachments;
+                },
+                limit,
+              )
             : 0;
         });
         const modelContextWindow =
@@ -2687,7 +2693,10 @@ export const layer: Layer.Layer<
               providerThread: budgetProviderThread,
               nativeContextEstimate:
                 budgetProviderThread.contextUsage?.usedTokens === undefined
-                  ? yield* nativeContextEstimate(compactedBy)
+                  ? yield* nativeContextEstimate(
+                      compactedBy,
+                      handoffWindow({ providerThread: budgetProviderThread, modelContextWindow }),
+                    )
                   : 0,
             });
           }),
