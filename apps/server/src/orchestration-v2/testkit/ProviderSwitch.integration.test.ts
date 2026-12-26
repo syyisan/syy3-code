@@ -6690,7 +6690,7 @@ describe("orchestration v2 provider switching", () => {
       }),
   );
 
-  it.live.each(["idle", "busy", "stopped"] as const)(
+  it.live.each(["idle", "busy", "promoted", "stopped"] as const)(
     "sends the answer to a scheduled run's question to the session that asked (%s thread)",
     (state) =>
       Effect.gen(function* () {
@@ -6706,11 +6706,11 @@ describe("orchestration v2 provider switching", () => {
             capabilities: ClaudeProviderCapabilitiesV2,
             modelSelection: CLAUDE_MODEL_SELECTION,
             responseByRunOrdinal: {
-              [state === "idle" ? 3 : 4]: "Deleted A. Delete B too?",
+              [{ idle: 3, busy: 4, promoted: 5, stopped: 4 }[state]]: "Deleted A. Delete B too?",
             },
             capturedTurns,
             nativeThreadGeneration: yield* Ref.make(0),
-            ...(state === "busy"
+            ...(state === "busy" || state === "promoted"
               ? { holdFirstTurn: started, releaseFirstTurn: release, holdRunOrdinal: 3 }
               : {}),
             ...(state === "stopped"
@@ -6821,11 +6821,12 @@ describe("orchestration v2 provider switching", () => {
             ],
           });
 
-          if (state === "busy") {
+          if (state === "busy" || state === "promoted") {
             yield* send("keep planning");
             yield* worker.drain().pipe(Effect.forkScoped);
             yield* Deferred.await(started);
           }
+          if (state === "promoted") yield* send("then summarize");
           yield* orchestrator.dispatch({
             type: "runtime-request.respond",
             commandId: CommandId.make(`command:${name}:answer`),
@@ -6833,6 +6834,21 @@ describe("orchestration v2 provider switching", () => {
             requestId,
             answers: { q: "Yes" },
           });
+          if (state === "promoted") {
+            const { runs } = yield* orchestrator.getThreadProjection(threadId);
+            const promote = (attempt: string) =>
+              orchestrator.dispatch({
+                type: "queued-message.promote-to-steer",
+                commandId: CommandId.make(`command:${name}:promote-${attempt}`),
+                threadId,
+                queuedRunId: runs.at(-1)!.id,
+                targetRunId: runs.find((run) => run.status === "running")!.id,
+              });
+            // A turn on another session can't take the answer, so Send now only moves it first.
+            yield* promote("first");
+            const again = yield* promote("again").pipe(Effect.flip);
+            assert.include(String(again.cause), "An answer to a scheduled task's question");
+          }
           yield* Deferred.succeed(release, undefined);
           yield* settle;
           if (state === "stopped") {
@@ -6859,11 +6875,17 @@ describe("orchestration v2 provider switching", () => {
             assert.equal(turns[answer + 1]!.nativeThreadId, scheduled.nativeThreadId);
           }
           assert.equal(turns.at(-1)!.nativeThreadId, conversation.nativeThreadId);
-          // The conversation never saw the session's reply, so the user's next message quotes it.
-          assert.match(
-            turns.at(-1)!.text,
-            /separate scheduled run\.[\s\S]*Deleted A\. Delete B too\?[\s\S]*back to the plan$/,
-          );
+          if (state === "promoted") {
+            assert.match(turns[answer + 1]!.text, /then summarize$/);
+            assert.equal(turns[answer + 1]!.nativeThreadId, conversation.nativeThreadId);
+          }
+          if (state !== "promoted") {
+            // The conversation never saw the session's reply, so the user's next message quotes it.
+            assert.match(
+              turns.at(-1)!.text,
+              /separate scheduled run\.[\s\S]*Deleted A\. Delete B too\?[\s\S]*back to the plan$/,
+            );
+          }
           assert.notInclude(turns[answer]!.text, "separate scheduled run");
         }).pipe(
           Effect.provide(
