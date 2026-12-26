@@ -1,4 +1,9 @@
 {
+  "667701b69716d3b7": "Zugehörige Workflow-Ausführungen konnten nicht geladen werden.",
+  "5c6963e588044546": "Wartet auf einen Platz in {pool}",
+  "3c01835e13059987": "Warteschlangenposition {position}",
+  "2285ded17dae3131": "Beantwortet von {author}",
+  "91eb4a509bf4ec1c": "Begründung erforderlich",
   "d4ece5c971d4b3e8": "In neuem Tab öffnen",
   "8598c307c73eb995": "Führt das Installationsprogramm von {vendor} aus, das auch dein Shell-Profil ändern kann.",
   "464a62e9e2efad9a": "Falls es nicht installiert ist, wird der Installer von {vendor} ausgeführt, der auch dein Shell-Profil ändern kann.",

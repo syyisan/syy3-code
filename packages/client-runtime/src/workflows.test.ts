@@ -600,6 +600,26 @@ describe("readWorkflowQuestion", () => {
       body: null,
     });
   });
+  it("adds details while keeping the choice values, and only shows web links", () => {
+    expect(
+      readWorkflowQuestion(
+        question("r", {
+          choices: ["yes", "no"],
+          choiceDetails: [{ value: "no", description: "Decline", requireReason: true }],
+          links: [
+            { label: "Check", url: "https://example.com" },
+            { label: "Unsafe", url: "javascript:alert(1)" },
+          ],
+        }),
+      ),
+    ).toEqual({
+      title: "approve",
+      body: null,
+      choices: ["yes", "no"],
+      choiceDetails: [{ value: "no", description: "Decline", requireReason: true }],
+      links: [{ label: "Check", url: "https://example.com" }],
+    });
+  });
 });
 
 describe("workflowAnswer", () => {

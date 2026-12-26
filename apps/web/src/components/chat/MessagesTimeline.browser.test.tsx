@@ -274,6 +274,15 @@ function setup({ scheduledTasks = [] as ReadonlyArray<{ id: string; title: strin
   environmentQuery.data = { tasks: scheduledTasks };
 }
 
+/**
+ * LegendList hides its rows until its opening scroll to the end has finished. It undoes a scroll
+ * made before then, unless the scroll came from an input it listens to, such as the wheel.
+ */
+function expectOpened(scroller: HTMLElement) {
+  const row = scroller.querySelector("[data-timeline-row-id]");
+  expect(row?.checkVisibility({ opacityProperty: true, visibilityProperty: true })).toBe(true);
+}
+
 const TASK_ID = ScheduledTaskId.make("task-1");
 const AUTOMATION_PROMPT = "Triage the inbox\n\nLabel every new issue and close duplicates.";
 
@@ -4429,6 +4438,7 @@ describe("MessagesTimeline thread find", () => {
       const node = screen.container.querySelector<HTMLElement>(".messages-timeline-scroll");
       expect(node!.scrollTop).toBeGreaterThan(200);
       expect(screen.container.querySelector('[data-in-view="true"]')).not.toBeNull();
+      expectOpened(node!);
       return node!;
     });
     const scrollTo = (top: number) =>
@@ -4517,6 +4527,7 @@ describe("MessagesTimeline thread find", () => {
       const node = screen.container.querySelector<HTMLElement>(".messages-timeline-scroll");
       expect(node!.scrollTop).toBeGreaterThan(200);
       expect(screen.container.querySelector('[data-in-view="true"]')).not.toBeNull();
+      expectOpened(node!);
       return node!;
     });
     await act(() => {

@@ -1,3 +1,4 @@
+import { WorkflowRunsAbout } from "../workflows/WorkflowRunsAbout";
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { issueEventSentence, issueWriteAccess } from "@t3tools/client-runtime/issue-presentation";
 import { createIssueCommentPager } from "@t3tools/client-runtime/state/issues";
@@ -848,6 +849,13 @@ export function IssueDetailPanel({
               </span>
             )}
           </PullRequestMetaLine>
+          <WorkflowRunsAbout
+            environmentId={environmentId}
+            item={{
+              subject: detail.url,
+              issue: { ...reference, host: reference.host ?? detail.host },
+            }}
+          />
         </div>
 
         <PullRequestSection

@@ -7576,11 +7576,11 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         [
           "Test hook warning",
           "\u001b[1m\u001b[38;2;166;227;161m[catellect]\u001b[0m \u001b[1mmain*\u001b[0m +25 -1 ?3",
-          "\u001b]0;title\u0007a\u0000b\bc\u0007 \u202Efdp\u202C\u2066.exe\u2069\r\n\tnext",
+          "\u001b]0;title\u0007a\u0000b\bc\u0007 \u202Efdp\u202C\u2066.exe\u2069\r\n\tnext\rother\u001bPprivate\npayload\u001b\\!",
         ],
       ]);
       assert.deepEqual(notices, [
-        "Test hook warning\n[catellect] main* +25 -1 ?3\nabc fdp.exe\n\tnext",
+        "Test hook warning\n[catellect] main* +25 -1 ?3\nabc fdp.exe\n\tnext\nother!",
       ]);
     }).pipe(Effect.scoped, Effect.provide(layerHookWarnings)),
   );

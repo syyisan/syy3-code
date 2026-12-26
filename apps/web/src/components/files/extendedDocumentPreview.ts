@@ -1,11 +1,7 @@
 import { IMAGE_DIMENSIONS_HEADER_BYTES } from "@t3tools/shared/imageDimensions";
 import { decodeHTMLAttribute } from "entities";
 import type JSZip from "jszip";
-import {
-  notebookOutputGroups,
-  notebookPlainText,
-  notebookStreamText,
-} from "@t3tools/shared/notebookOutput";
+import { terminalOutputPlainText } from "@t3tools/shared/terminalOutput";
 import {
   closeRtfParagraph,
   RTF_LIST_BULLETS,
@@ -848,7 +844,7 @@ function tracebackLines(value: unknown): unknown {
   if (!Array.isArray(value)) return value;
   const frames = value
     .filter((frame): frame is string => typeof frame === "string")
-    .map(notebookPlainText);
+    .map(terminalOutputPlainText);
   return frames.map((frame, index) =>
     index && !frames[index - 1]!.endsWith("\n") ? `\n${frame}` : frame,
   );
@@ -866,14 +862,14 @@ function svgFits(svg: string) {
 }
 function notebookOutputText(output: Record<string, unknown>, data: Record<string, unknown>) {
   // Jupyter writes an empty or control-only text/plain beside the Markdown it renders.
-  const plain = notebookPlainText(notebookText(data["text/plain"]));
+  const plain = terminalOutputPlainText(notebookText(data["text/plain"]));
   const trimmedPlain = plain.trim();
   const plainIsBlank = !trimmedPlain;
   if (!plainIsBlank && output.text == null && output.output_type !== "stream") {
     if (trimmedPlain === "<IPython.core.display.Markdown object>") {
       // This Markdown is optional; when oversized, keep the label instead of failing the preview.
       const raw = notebookText(data["text/markdown"], Infinity);
-      const markdown = raw.length > NOTEBOOK_TEXT_LIMIT ? "" : notebookPlainText(raw);
+      const markdown = raw.length > NOTEBOOK_TEXT_LIMIT ? "" : terminalOutputPlainText(raw);
       if (markdown.trim()) return markdown;
     }
     return plain;
@@ -884,14 +880,47 @@ function notebookOutputText(output: Record<string, unknown>, data: Record<string
       data["text/markdown"] ??
       tracebackLines(output.traceback),
   );
-  const text = output.output_type === "stream" ? notebookStreamText(raw) : notebookPlainText(raw);
+  const text = terminalOutputPlainText(raw);
   if (text.trim() || output.output_type !== "error") return text;
   return [output.ename, output.evalue]
     .filter((part) => typeof part === "string")
-    .map((part) => notebookPlainText(notebookText(part)))
+    .map((part) => terminalOutputPlainText(notebookText(part)))
     .filter((part) => part.trim().length > 0)
     .join(": ");
 }
+function notebookStream(output: unknown) {
+  if (
+    !output ||
+    typeof output !== "object" ||
+    !("output_type" in output) ||
+    output.output_type !== "stream" ||
+    !("name" in output) ||
+    (output.name !== "stdout" && output.name !== "stderr") ||
+    !("text" in output) ||
+    (typeof output.text !== "string" && !Array.isArray(output.text)) ||
+    "data" in output
+  ) {
+    return undefined;
+  }
+  return { name: output.name, text: output.text };
+}
+
+function* notebookOutputGroups(outputs: readonly unknown[]) {
+  let streamName: string | undefined;
+  let chunks: string[] = [];
+  for (const output of outputs) {
+    const stream = notebookStream(output);
+    if (streamName !== undefined && streamName !== stream?.name) {
+      yield { kind: "stream" as const, text: chunks.join("") };
+      chunks = [];
+    }
+    streamName = stream?.name;
+    if (stream) chunks.push(notebookText(stream.text));
+    else yield { kind: "output" as const, output };
+  }
+  if (streamName !== undefined) yield { kind: "stream" as const, text: chunks.join("") };
+}
+
 export function openNotebook(bytes: ArrayBuffer): OfficeWorkerResult {
   if (bytes.byteLength > 8 * 1024 * 1024) throw new PreviewError({ code: "notebook-too-large" });
   const notebook = record(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)));
@@ -915,7 +944,7 @@ export function openNotebook(bytes: ArrayBuffer): OfficeWorkerResult {
     const cell = record(value);
     // Count outputs as shown: consecutive stream records of one name join into one block.
     const outputs = Array.from(
-      notebookOutputGroups(Array.isArray(cell.outputs) ? cell.outputs : [], notebookText),
+      notebookOutputGroups(Array.isArray(cell.outputs) ? cell.outputs : []),
     );
     if (outputs.length > 100) throw new PreviewError({ code: "notebook-too-many-outputs" });
     return {
@@ -924,7 +953,7 @@ export function openNotebook(bytes: ArrayBuffer): OfficeWorkerResult {
       outputs: outputs
         .map((group) => {
           if (group.kind === "stream")
-            return { kind: "text" as const, text: notebookStreamText(group.text) };
+            return { kind: "text" as const, text: terminalOutputPlainText(group.text) };
           const output = record(group.output);
           const data = record(output.data);
           for (const mime of ["image/png", "image/jpeg", "image/gif", "image/webp"]) {

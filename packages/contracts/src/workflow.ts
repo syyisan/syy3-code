@@ -15,6 +15,39 @@ export const WorkflowRunStatus = Schema.Literals([
 ]);
 export type WorkflowRunStatus = typeof WorkflowRunStatus.Type;
 
+/**
+ * The one thing a run is about, as the workflow declared it: an issue, a pull request, a thread
+ * or a web address. Its `kind`, `key` and `address` read as a `WorkflowRunReference`'s.
+ */
+export const WorkflowRunSubject = Schema.Struct({
+  kind: Schema.String,
+  key: Schema.String,
+  address: Schema.Json,
+  /** Empty until something that touched it knew its title. */
+  title: Schema.String,
+  url: Schema.NullOr(Schema.String),
+});
+export type WorkflowRunSubject = typeof WorkflowRunSubject.Type;
+
+/**
+ * Where a run is, in a line: how many of its steps finished and failed, and the step it is on
+ * now. Lists draw progress from it without reading each run's steps.
+ */
+export const WorkflowRunProgress = Schema.Struct({
+  done: Schema.Number,
+  failed: Schema.Number,
+  /** The step started last, with what kind it is and where it stands. */
+  step: Schema.NullOr(
+    Schema.Struct({
+      name: Schema.String,
+      kind: Schema.String,
+      status: Schema.String,
+      startedAt: Schema.String,
+    }),
+  ),
+});
+export type WorkflowRunProgress = typeof WorkflowRunProgress.Type;
+
 export const WorkflowRun = Schema.Struct({
   runId: Schema.String,
   workflow: Schema.String,
@@ -36,6 +69,8 @@ export const WorkflowRun = Schema.Struct({
   parentStep: Schema.NullOr(Schema.String),
   /** What the workflow tagged the run with, for filtering. Absent for a run with no tags. */
   tags: Schema.optional(Schema.Array(Schema.String)),
+  subject: Schema.optionalKey(WorkflowRunSubject),
+  progress: Schema.optionalKey(WorkflowRunProgress),
   startedAt: Schema.String,
   updatedAt: Schema.String,
   endedAt: Schema.NullOr(Schema.String),
@@ -57,6 +92,8 @@ export const WorkflowStep = Schema.Struct({
   result: Schema.NullOr(Schema.Json),
   /** What an agent said in closing, when its result is data and not that reply. */
   said: Schema.NullOr(Schema.String),
+  pool: Schema.optionalKey(Schema.String),
+  ahead: Schema.optionalKey(Schema.Number),
   startedAt: Schema.String,
   endedAt: Schema.NullOr(Schema.String),
 });
@@ -171,9 +208,114 @@ export const WorkflowCounts = Schema.Struct({
 export type WorkflowCounts = typeof WorkflowCounts.Type;
 export type WorkflowRunsSnapshot = typeof WorkflowRunsSnapshot.Type;
 
-export const WorkflowRunsSubscribeInput = Schema.Struct({});
+/** What changed in the runs list since the last frame a watcher was sent. */
+export const WorkflowRunsChange = Schema.TaggedStruct("changed", {
+  /** Runs new to the list or different from what was last sent. */
+  runs: Schema.Array(WorkflowRun),
+  /** Runs that left the list. */
+  removed: Schema.Array(Schema.String),
+  /** Questions newly asked or different from what was last sent. */
+  questions: Schema.Array(WorkflowQuestion),
+  /** Questions no longer open, by run and question name. */
+  closed: Schema.Array(Schema.Struct({ runId: Schema.String, name: Schema.String })),
+});
+export type WorkflowRunsChange = typeof WorkflowRunsChange.Type;
+
+/**
+ * A frame of `workflows.subscribe`: the whole list, or with `changes` asked for, what changed
+ * since the last frame. A server older than `changes` ignores it and sends whole lists.
+ */
+export const WorkflowRunsUpdate = Schema.Union([WorkflowRunsSnapshot, WorkflowRunsChange]);
+export type WorkflowRunsUpdate = typeof WorkflowRunsUpdate.Type;
+
+/** The list once `update` is applied, in the order the server lists runs: newest first. */
+export function applyWorkflowRunsUpdate(
+  snapshot: WorkflowRunsSnapshot | undefined,
+  update: WorkflowRunsUpdate,
+): WorkflowRunsSnapshot {
+  if (!("_tag" in update)) return update;
+  const base = snapshot ?? { workflows: [], runs: [], questions: [] };
+  // A stable sort keeps runs of the same moment in the order they were sent.
+  const runs = merged(base.runs, update.runs, update.removed, (run) => run.runId).sort(
+    (left, right) =>
+      left.startedAt === right.startedAt ? 0 : left.startedAt < right.startedAt ? 1 : -1,
+  );
+  const questions = merged(
+    base.questions,
+    update.questions,
+    update.closed.map(workflowQuestionKey),
+    workflowQuestionKey,
+  ).sort(
+    (left, right) =>
+      compareText(left.askedAt, right.askedAt) ||
+      compareText(left.runId, right.runId) ||
+      compareQuestionNames(left.name, right.name),
+  );
+  return { ...base, runs, questions };
+}
+
+const compareText = (left: string, right: string) => (left === right ? 0 : left < right ? -1 : 1);
+
+const questionNameEncoder = new TextEncoder();
+
+// SQLite sorts question names by UTF-8 bytes; JavaScript's default sort uses UTF-16 code units.
+function compareQuestionNames(left: string, right: string): number {
+  if (left === right) return 0;
+  const a = questionNameEncoder.encode(left);
+  const b = questionNameEncoder.encode(right);
+  for (let i = 0; i < Math.min(a.length, b.length); i++) {
+    const difference = a[i]! - b[i]!;
+    if (difference !== 0) return difference;
+  }
+  return a.length - b.length;
+}
+
+/** What names an open question: one run asks one question of a name at a time. */
+export const workflowQuestionKey = (question: { readonly runId: string; readonly name: string }) =>
+  JSON.stringify([question.runId, question.name]);
+
+/** `held` with `changed` put in place of their earlier versions and `gone` left out. */
+function merged<A>(
+  held: ReadonlyArray<A>,
+  changed: ReadonlyArray<A>,
+  gone: ReadonlyArray<string>,
+  key: (entry: A) => string,
+): Array<A> {
+  const fresh = new Map(changed.map((entry) => [key(entry), entry]));
+  const left = new Set(gone);
+  const kept = held.flatMap((entry) => {
+    const id = key(entry);
+    if (left.has(id)) return [];
+    const next = fresh.get(id);
+    fresh.delete(id);
+    return [next ?? entry];
+  });
+  return [...fresh.values(), ...kept];
+}
+
+export const WorkflowRunsSubscribeInput = Schema.Struct({
+  /** Send what changed after the first list instead of the whole list every time. */
+  changes: Schema.optionalKey(Schema.Boolean),
+});
 
 export const WorkflowRunGetInput = Schema.Struct({ runId: Schema.String });
+
+/**
+ * Runs whose subject is at the web address `subject`, or is the `issue` or `pullRequest` given:
+ * a listing and an item's own view do not always write one item's address the same way.
+ */
+export const WorkflowRunsAboutInput = Schema.Struct({
+  subject: Schema.String,
+  issue: Schema.optionalKey(IssueRef),
+  pullRequest: Schema.optionalKey(PullRequestRef),
+});
+export type WorkflowRunsAboutInput = typeof WorkflowRunsAboutInput.Type;
+/** Those runs, newest first and 500 at most, with the questions they have open. */
+export const WorkflowRunsAbout = Schema.Struct({
+  runs: Schema.Array(WorkflowRun),
+  questions: Schema.Array(WorkflowQuestion),
+});
+export type WorkflowRunsAbout = typeof WorkflowRunsAbout.Type;
 
 /**
  * Something a run touched: an issue, a pull request, or a kind added later. `kind` is open, so a
@@ -196,7 +338,12 @@ export const WorkflowRunReference = Schema.Struct({
 export type WorkflowRunReference = typeof WorkflowRunReference.Type;
 
 /** The kinds of reference runs record today; `address` is an `IssueRef` or a `PullRequestRef`. */
-export const WorkflowReferenceKind = { issue: "issue", pullRequest: "pullRequest" } as const;
+export const WorkflowReferenceKind = {
+  issue: "issue",
+  pullRequest: "pullRequest",
+  thread: "thread",
+  url: "url",
+} as const;
 export const WorkflowIssueAddress = IssueRef;
 export const WorkflowPullRequestAddress = PullRequestRef;
 

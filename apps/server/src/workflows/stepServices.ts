@@ -1,5 +1,6 @@
 // What a step's own code may use besides plain Effect: state shared between runs, and a way to
 // wake a run that waits. Both touch the world, so they are for inside `step` and `onEnd`.
+import type { WorkflowRunSubject } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -13,10 +14,11 @@ import * as SqlClient from "effect/sql/SqlClient";
 import { checkOptions } from "./options.ts";
 import { type StepReferences, stepReferences } from "./runReferences.ts";
 import type { WorkflowDefinition } from "./workflow.ts";
-import { WorkflowForge } from "./WorkflowForge.ts";
+import { type SubjectInput, subjectReference, WorkflowForge } from "./WorkflowForge.ts";
 import type { WorkflowError, WorkflowInputError } from "./Workflows.ts";
 import {
   prefixUpperBound,
+  type ReferenceInput,
   type RunParent,
   type SignalAddress,
   type WorkflowRunStatus,
@@ -59,6 +61,8 @@ export interface RunSummary {
   readonly status: WorkflowRunStatus;
   readonly detail: string | null;
   readonly tags: ReadonlyArray<string>;
+  /** What the run is about; null when it declared nothing. */
+  readonly subject: WorkflowRunSubject | null;
   readonly startedAt: string;
   readonly endedAt: string | null;
 }
@@ -71,6 +75,7 @@ export interface RunFilter {
   /** Only runs listed after the run with this id. */
   readonly before?: string | undefined;
   readonly limit?: number | undefined;
+  readonly subject?: { readonly kind: string; readonly key: string } | string | undefined;
 }
 
 /** Signals from the step that is running. Its signals are numbered, so a retry sends the same ones. */
@@ -94,6 +99,7 @@ export type StartRun = (
     readonly parent?: RunParent;
     /** The version the caller was written against. Without it, the newest registered. */
     readonly version?: number;
+    readonly subject?: ReferenceInput;
   },
 ) => Effect.Effect<{ readonly runId: string }, WorkflowError>;
 
@@ -126,6 +132,17 @@ export class EngineLink extends Context.Service<
           readonly ended: (runId: string) => Effect.Effect<void>;
           /** Watch the agent turn behind an open wait of `runId` until it ends. */
           readonly watchTurn: (runId: string, wait: string) => Effect.Effect<void>;
+          /** Queue the step `name` of `runId` for a place in `pool`; true when it has one now. */
+          readonly placeAsked: (place: {
+            readonly runId: string;
+            readonly name: string;
+            readonly pool: string;
+            readonly size: number;
+          }) => Effect.Effect<boolean>;
+          /** The step is done with its place, which goes to the next in line. */
+          readonly placeLeft: (runId: string, name: string) => Effect.Effect<void>;
+          /** Hands out the places a pause or an end gave back. */
+          readonly placesFreed: Effect.Effect<void>;
         }
       | undefined;
     /** The steps of each run that are running in this process right now. */
@@ -404,19 +421,23 @@ export const signal = (
   });
 
 /**
- * Start a run of another workflow and go on without it. The same `key` is the same run. Inside
- * `step` or `onEnd` only; to wait for the run's result, use `invoke` in the body instead.
+ * Start a run of another workflow and go on without it. The same `key` is the same run; a
+ * `subject` is what a new run is about, as its body's `subject` would say. Inside `step` or
+ * `onEnd` only; to wait for the run's result, use `invoke` in the body instead.
  */
 export const start = <P>(
   workflow: WorkflowDefinition<P>,
   payload: P,
-  options: { readonly key: string },
+  options: { readonly key: string; readonly subject?: SubjectInput },
 ) =>
   Effect.flatMap(Runs, (runs) => {
-    checkOptions("start", options, ["key"]);
+    checkOptions("start", options, ["key", "subject"]);
     return runs.start(workflow.name, payload, {
       idempotencyKey: options.key,
       version: workflow.version,
+      ...(options.subject === undefined
+        ? {}
+        : { subject: subjectReference("start's subject", options.subject) }),
     });
   });
 
@@ -451,7 +472,8 @@ export const cancel = (runId: string, reason: string) =>
 
 /**
  * Find runs: of one workflow, in one status, started with a key that begins with `keyPrefix`,
- * tagged with `tag`, or with an open question of `kind`. Newest first, 500 at most. Inside `step` or `onEnd` only: the answer changes over time.
+ * tagged with `tag`, about `subject`, or with an open question of `kind`. Newest first, 500 at
+ * most. Inside `step` or `onEnd` only: the answer changes over time.
  */
 export const runs = (filter?: {
   readonly workflow?: WorkflowName;
@@ -459,6 +481,7 @@ export const runs = (filter?: {
   readonly keyPrefix?: string;
   readonly kind?: string;
   readonly tag?: string;
+  readonly subject?: SubjectInput;
   readonly before?: string | undefined;
   readonly limit?: number;
 }) =>
@@ -469,6 +492,7 @@ export const runs = (filter?: {
       "keyPrefix",
       "kind",
       "tag",
+      "subject",
       "before",
       "limit",
     ]);
@@ -476,7 +500,16 @@ export const runs = (filter?: {
     if (limit !== undefined && !(Number.isInteger(limit) && limit >= 1 && limit <= 500)) {
       throw new Error(`runs' \`limit\` is a whole number from 1 to 500, not ${String(limit)}.`);
     }
+    const about =
+      filter?.subject === undefined ? undefined : subjectReference("runs' subject", filter.subject);
     return all.list({
+      // A web address also names an issue or pull request, which are kept under their own kind.
+      subject:
+        about === undefined
+          ? undefined
+          : typeof filter?.subject === "string"
+            ? filter.subject
+            : { kind: about.kind, key: about.key },
       workflow: filter?.workflow === undefined ? undefined : nameOf(filter.workflow),
       status: filter?.status,
       keyPrefix: filter?.keyPrefix,

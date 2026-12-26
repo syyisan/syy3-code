@@ -13,6 +13,9 @@ import * as Stream from "effect/Stream";
 
 import WorkflowsMigration from "../../apps/server/src/persistence/Migrations/133_Workflows.ts";
 import WorkflowRunTagsMigration from "../../apps/server/src/persistence/Migrations/138_WorkflowRunTags.ts";
+import WorkflowMailSenderMigration from "../../apps/server/src/persistence/Migrations/141_WorkflowMailSender.ts";
+import WorkflowPoolsMigration from "../../apps/server/src/persistence/Migrations/142_WorkflowPools.ts";
+import WorkflowRunSubjectMigration from "../../apps/server/src/persistence/Migrations/143_WorkflowRunSubject.ts";
 import WorkflowRunResultPreviewsMigration from "../../apps/server/src/persistence/Migrations/172_WorkflowRunResultPreviews.ts";
 import WorkflowStepMessageMigration from "../../apps/server/src/persistence/Migrations/191_WorkflowStepMessage.ts";
 import WorkflowOpenedRunReceiptsMigration from "../../apps/server/src/persistence/Migrations/196_WorkflowOpenedRunReceipts.ts";
@@ -84,6 +87,9 @@ const world = Effect.fn("gradeWorkflow.world")(function* (
   const database = NodeSqliteClient.layer({ filename: path.join(directory, "state.sqlite") });
   yield* Effect.provide(
     Effect.andThen(WorkflowsMigration, WorkflowRunTagsMigration).pipe(
+      Effect.andThen(WorkflowMailSenderMigration),
+      Effect.andThen(WorkflowPoolsMigration),
+      Effect.andThen(WorkflowRunSubjectMigration),
       Effect.andThen(WorkflowRunResultPreviewsMigration),
       Effect.andThen(WorkflowStepMessageMigration),
       Effect.andThen(WorkflowOpenedRunReceiptsMigration),
