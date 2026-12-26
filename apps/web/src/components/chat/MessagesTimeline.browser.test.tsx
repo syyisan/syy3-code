@@ -45,6 +45,7 @@ import { environmentProjects } from "../../state/projects";
 import { serverEnvironment } from "../../state/server";
 import { environmentThreadDetails, environmentThreadShells } from "../../state/threads";
 import { act, fakeTimers, render, stubGlobal } from "../../../test/render";
+import { SharedTooltipProvider } from "../ui/shared-tooltip";
 import { observeResize } from "~/lib/observeResize";
 import { OwnerWindowContext } from "~/lib/ownerWindow";
 import { PortalContainerContext } from "../ui/portal-container";
@@ -5503,7 +5504,11 @@ it("opens adjacent subagent previews without repeating the hover delay", async (
       result: `Result for ${title}`,
     }),
   }));
-  await using screen = await renderTimeline(entries);
+  await using screen = await renderElement(
+    <SharedTooltipProvider>
+      <MessagesTimeline {...baseProps()} timelineEntries={entries} />
+    </SharedTooltipProvider>,
+  );
   await screen.getByRole("button", { name: /Worked for/ }).click();
   await screen.getByRole("button", { name: "2 subagents", exact: true }).click();
   using _timers = fakeTimers();
@@ -5511,8 +5516,9 @@ it("opens adjacent subagent previews without repeating the hover delay", async (
   const second = screen.getByRole("button", { name: "Open Check edge cases" });
   await userEvent.hover(first);
   await act(() => vi.advanceTimersByTime(200));
-  expect(first.element()).toHaveAttribute("data-popup-open");
+  expect(first.element()).toHaveAttribute("aria-describedby");
   await userEvent.hover(second);
   await act(() => vi.advanceTimersByTime(1));
-  expect(second.element()).toHaveAttribute("data-popup-open");
+  expect(second.element()).toHaveAttribute("aria-describedby");
+  expect(first.element()).not.toHaveAttribute("aria-describedby");
 });

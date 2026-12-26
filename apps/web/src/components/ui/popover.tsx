@@ -8,11 +8,30 @@ import { usePortalContainer } from "./portal-container";
 
 const PopoverCreateHandle = PopoverPrimitive.createHandle;
 
+// The shared tooltip of a trigger inside the popover is drawn outside it, so a press there to select
+// a path reads as leaving the popover. Not `instanceof`: a pop-out window has its own classes.
+function movesIntoTooltip({ reason, event }: PopoverPrimitive.Root.ChangeEventDetails) {
+  const target =
+    reason === "outside-press"
+      ? event.target
+      : reason === "focus-out" && "relatedTarget" in event
+        ? event.relatedTarget
+        : null;
+  return (target as Element | null)?.closest?.('[data-slot="tooltip-popup"]') != null;
+}
+
 function Popover<Payload = unknown>(props: PopoverPrimitive.Root.Props<Payload>) {
   const actionsRef = usePopupActionsRef(props.actionsRef);
   return (
     <PopupActionsProvider value={actionsRef}>
-      <PopoverPrimitive.Root {...props} actionsRef={actionsRef} />
+      <PopoverPrimitive.Root
+        {...props}
+        actionsRef={actionsRef}
+        onOpenChange={(open, details) => {
+          if (movesIntoTooltip(details)) details.cancel();
+          else props.onOpenChange?.(open, details);
+        }}
+      />
     </PopupActionsProvider>
   );
 }

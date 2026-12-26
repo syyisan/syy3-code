@@ -142,6 +142,7 @@ import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { primaryServerKeybindingsAtom } from "~/state/server";
 import { hasCommandForKeyDown } from "~/shortcuts/dispatcher";
 import { fileDisplayName } from "@t3tools/shared/path";
+import { FileMetadataThreadContext } from "../hooks/FileMetadataThreadProvider";
 import { WorkspaceEntryTooltip } from "./chat/WorkspaceEntryIcon";
 import { DraftSecretChip } from "./chat/SavedSecretChip";
 import { FileTagChipContent } from "./chat/FileTagChip";
@@ -167,7 +168,7 @@ import {
   ComposerContextRecordsContext,
 } from "./composerContextPresentation";
 import type { AssistantCitationSourceAnchor } from "~/lib/assistantTextSelection";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "./ui/tooltip";
+import { SharedTooltipTrigger } from "./ui/shared-tooltip";
 import { ComposerCodeBlockNodeView } from "./chat/ComposerCodeBlockNodeView";
 import {
   findAssistantCitationOccurrence,
@@ -426,6 +427,8 @@ const ComposerMentionExtension = Node.create({
 function ComposerMentionNodeView({ node }: NodeViewProps) {
   const gt = useGT();
   const actions = use(ComposerContextActionsContext);
+  // The shared tooltip draws its label outside the thread, so the thread is read here.
+  const metadataThreadRef = use(FileMetadataThreadContext);
   const path = (node.attrs.path as string) ?? "";
   const nativeDrag = useNativeFileDrag(actions.environmentId, () =>
     resolvePathLinkTarget(path, actions.cwd ?? ""),
@@ -453,16 +456,19 @@ function ComposerMentionNodeView({ node }: NodeViewProps) {
   );
   return (
     <NodeViewWrapper as="span" className={CHIP_NODE_SELECTION_CLASS_NAME}>
-      <Tooltip>
-        <TooltipTrigger render={chip} />
-        <TooltipPopup side="top" className="pointer-events-auto">
+      <SharedTooltipTrigger
+        render={chip}
+        label={
           <WorkspaceEntryTooltip
             path={path}
             environmentId={actions.environmentId}
             cwd={actions.cwd}
+            threadRef={metadataThreadRef}
           />
-        </TooltipPopup>
-      </Tooltip>
+        }
+        side="top"
+        hoverable
+      />
     </NodeViewWrapper>
   );
 }

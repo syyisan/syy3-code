@@ -50,6 +50,17 @@ A `dir` on the element or an ancestor below `<body>` turns the default off; `Inp
 `TooltipPopup` only look at their own. A field's own side padding flips with its text, so space
 reserved for an icon beside it uses `pl`/`pr`, not `ps`/`pe`.
 
+## Tooltips
+
+Use `SharedTooltipTrigger`; a `Tooltip` per button is measurable on every thread switch. Its label
+renders under the root provider, so it cannot read a context set around the trigger. A disabled
+control shows nothing by default. Pass `disabled={false}` when it still takes the pointer and the
+tooltip gives the reason. Keep `Tooltip` where something else controls when it opens.
+
+Unlike upstream, a text tooltip lets the pointer through, or it would block the row it covers. Set
+`hoverable` when its text is worth selecting, and `interactive` when it holds controls. The `path`
+variant is always hoverable.
+
 ## Composition
 
 The composer banners are the reference.

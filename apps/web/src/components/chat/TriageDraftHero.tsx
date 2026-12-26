@@ -3,7 +3,7 @@ import { useCopyToClipboard } from "~/hooks/useCopyToClipboard";
 import { TRIAGE_CLI_COMMAND } from "~/hooks/useStartTriage";
 
 import { InlineButton } from "../ui/button";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { APP_BASE_NAME } from "~/branding";
 
 /**
@@ -28,52 +28,46 @@ export function TriageDraftHero(props: {
         <T>What went wrong?</T>
       </h1>
       <p className="mt-2 flex h-6 w-full items-center justify-center gap-1.5 text-sm">
-        <Tooltip>
-          <TooltipTrigger
-            render={<span tabIndex={0} className="min-w-0 truncate font-medium text-foreground" />}
-          >
-            {props.machineLabel ?? <T>This machine</T>}
-            {props.serverVersion === null ? null : (
-              <span className="ml-1.5 font-normal text-muted-foreground">
-                v{props.serverVersion}
-              </span>
-            )}
-          </TooltipTrigger>
-          <TooltipPopup side="bottom">
+        <SharedTooltipTrigger
+          render={<span tabIndex={0} className="min-w-0 truncate font-medium text-foreground" />}
+          label={
             <T>
               The agent reads <Var>{APP_BASE_NAME}</Var>'s logs and source here, and asks before it
               applies a fix or posts anything.
             </T>
-          </TooltipPopup>
-        </Tooltip>
+          }
+          side="bottom"
+        >
+          {props.machineLabel ?? <T>This machine</T>}
+          {props.serverVersion === null ? null : (
+            <span className="ml-1.5 font-normal text-muted-foreground">v{props.serverVersion}</span>
+          )}
+        </SharedTooltipTrigger>
         <span aria-hidden className="text-muted-foreground">
           ·
         </span>
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <InlineButton
-                tone="muted"
-                className="pointer-events-auto"
-                onClick={() => copyToClipboard(TRIAGE_CLI_COMMAND, undefined)}
-              />
-            }
-          >
-            {isCopied ? (
-              <T>Copied</T>
-            ) : (
-              <T>
-                or run
-                <code className="ml-1 font-mono text-xs">
-                  <Var>{TRIAGE_CLI_COMMAND}</Var>
-                </code>
-              </T>
-            )}
-          </TooltipTrigger>
-          <TooltipPopup side="bottom">
-            <T>Copy command, for a terminal</T>
-          </TooltipPopup>
-        </Tooltip>
+        <SharedTooltipTrigger
+          render={
+            <InlineButton
+              tone="muted"
+              className="pointer-events-auto"
+              onClick={() => copyToClipboard(TRIAGE_CLI_COMMAND, undefined)}
+            />
+          }
+          label={<T>Copy command, for a terminal</T>}
+          side="bottom"
+        >
+          {isCopied ? (
+            <T>Copied</T>
+          ) : (
+            <T>
+              or run
+              <code className="ml-1 font-mono text-xs">
+                <Var>{TRIAGE_CLI_COMMAND}</Var>
+              </code>
+            </T>
+          )}
+        </SharedTooltipTrigger>
       </p>
     </div>
   );

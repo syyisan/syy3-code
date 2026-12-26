@@ -27,7 +27,7 @@ import {
   SnapShotContentsButton,
   snapShotAccessibilityDetails,
 } from "./SnapShotAttachmentDetails";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { ZoomableImage, type ZoomableImageHandle } from "./ZoomableImage";
 import {
   type EditedImage,
@@ -61,27 +61,26 @@ function AttachPreviewFileButton(props: {
   const disabled = props.disabled || !canReadMedia || attaching;
   const label = gt("Add to chat");
   return (
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <Button
-            type="button"
-            aria-label={label}
-            aria-disabled={disabled}
-            onClick={() => {
-              if (disabled) return;
-              setAttaching(true);
-              void props.onAttach(readAttachmentFile).finally(() => setAttaching(false));
-            }}
-            size="icon"
-            variant="media-action"
-          />
-        }
-      >
-        <MessageSquarePlusIcon aria-hidden="true" />
-      </TooltipTrigger>
-      <TooltipPopup side="top">{label}</TooltipPopup>
-    </Tooltip>
+    <SharedTooltipTrigger
+      render={
+        <Button
+          type="button"
+          aria-label={label}
+          aria-disabled={disabled}
+          onClick={() => {
+            if (disabled) return;
+            setAttaching(true);
+            void props.onAttach(readAttachmentFile).finally(() => setAttaching(false));
+          }}
+          size="icon"
+          variant="media-action"
+        />
+      }
+      label={label}
+      side="top"
+    >
+      <MessageSquarePlusIcon aria-hidden="true" />
+    </SharedTooltipTrigger>
   );
 }
 
@@ -354,28 +353,27 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
                 {imageCount > 1 ? ` (${index + 1}/${imageCount})` : ""}
               </span>
               {accessibilityDetails && item.source ? (
-                <Tooltip>
-                  <TooltipTrigger
-                    render={
-                      <Button
-                        aria-label={contentsLabel}
-                        aria-pressed={showingAccessibilityDetails}
-                        onClick={() =>
-                          setAccessibilityDetailsSrc(showingAccessibilityDetails ? null : item.src)
-                        }
-                        size="icon"
-                        variant="media-action"
-                      />
-                    }
-                  >
-                    {showingAccessibilityDetails ? (
-                      <ImageIcon aria-hidden="true" />
-                    ) : (
-                      <TextIcon aria-hidden="true" />
-                    )}
-                  </TooltipTrigger>
-                  <TooltipPopup side="top">{contentsLabel}</TooltipPopup>
-                </Tooltip>
+                <SharedTooltipTrigger
+                  render={
+                    <Button
+                      aria-label={contentsLabel}
+                      aria-pressed={showingAccessibilityDetails}
+                      onClick={() =>
+                        setAccessibilityDetailsSrc(showingAccessibilityDetails ? null : item.src)
+                      }
+                      size="icon"
+                      variant="media-action"
+                    />
+                  }
+                  label={contentsLabel}
+                  side="top"
+                >
+                  {showingAccessibilityDetails ? (
+                    <ImageIcon aria-hidden="true" />
+                  ) : (
+                    <TextIcon aria-hidden="true" />
+                  )}
+                </SharedTooltipTrigger>
               ) : item.source ? (
                 <SnapShotContentsButton source={item.source} expanded />
               ) : null}
@@ -391,23 +389,22 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
                 />
               ) : null}
               {item.edit && !isVideo ? (
-                <Tooltip>
-                  <TooltipTrigger
-                    render={
-                      <Button
-                        ref={editButtonRef}
-                        aria-label={gt("Draw on image")}
-                        disabled={showingAccessibilityDetails || imageUnavailable}
-                        onClick={() => setEditing(true)}
-                        size="icon"
-                        variant="media-action"
-                      />
-                    }
-                  >
-                    <PencilIcon aria-hidden="true" />
-                  </TooltipTrigger>
-                  <TooltipPopup side="top">{gt("Draw on image")}</TooltipPopup>
-                </Tooltip>
+                <SharedTooltipTrigger
+                  render={
+                    <Button
+                      ref={editButtonRef}
+                      aria-label={gt("Draw on image")}
+                      disabled={showingAccessibilityDetails || imageUnavailable}
+                      onClick={() => setEditing(true)}
+                      size="icon"
+                      variant="media-action"
+                    />
+                  }
+                  label={gt("Draw on image")}
+                  side="top"
+                >
+                  <PencilIcon aria-hidden="true" />
+                </SharedTooltipTrigger>
               ) : null}
               <Button
                 type="button"

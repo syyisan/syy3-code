@@ -121,7 +121,7 @@ import {
   useActiveBrowserRecordingTabIds,
 } from "~/browser/browserRecording";
 import { stackedThreadToast, toastManager } from "~/components/ui/toast";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
+import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
 import { useComposerHandleContext } from "~/composerHandleContext";
 import { uploadTooLargeMessage } from "@t3tools/client-runtime/state/attachments";
 import { observeResize } from "~/lib/observeResize";
@@ -1086,20 +1086,21 @@ export function PreviewView({
         }
         leadingActions={
           activeProfileId !== browserDefaults.profileId || hasTabInOtherBrowser ? (
-            <Tooltip>
-              <TooltipTrigger render={<Badge variant="outline" className="max-w-28 shrink-0" />}>
-                <span className="truncate" dir="auto">
-                  {activeProfileName}
-                </span>
-                {isElectron && isServerTab ? (
-                  <EnvironmentMachineIcon aria-hidden kind={environmentMachine} />
-                ) : null}
-                {profileLocation === null ? null : (
-                  <span className="sr-only">, {profileLocation}</span>
-                )}
-              </TooltipTrigger>
-              <TooltipPopup side="top">{profileLabel}</TooltipPopup>
-            </Tooltip>
+            <SharedTooltipTrigger
+              render={<Badge variant="outline" className="max-w-28 shrink-0" />}
+              label={profileLabel}
+              side="top"
+            >
+              <span className="truncate" dir="auto">
+                {activeProfileName}
+              </span>
+              {isElectron && isServerTab ? (
+                <EnvironmentMachineIcon aria-hidden kind={environmentMachine} />
+              ) : null}
+              {profileLocation === null ? null : (
+                <span className="sr-only">, {profileLocation}</span>
+              )}
+            </SharedTooltipTrigger>
           ) : null
         }
         trailingActions={

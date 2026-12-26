@@ -16,7 +16,6 @@ import { resolveSidebarFolderDot, resolveThreadLastVisitedAt } from "../Sidebar.
 import { ProjectFavicon } from "../ProjectFavicon";
 import { Button } from "../ui/button";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 
 const PROJECT_DRAG_TYPE = "application/x-t3-project-folder";
 
@@ -91,21 +90,6 @@ export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHead
         })),
       )
     : null;
-  // The fork's shared tooltip has no disabled state, so only a cut-off name gets one.
-  const nameElement = (
-    <span
-      ref={(name) => {
-        if (name === null) return;
-        return observeResize(name, () =>
-          setCutOffName(name.scrollWidth > name.clientWidth ? group.displayName : null),
-        );
-      }}
-      className="min-w-0 flex-1 truncate text-sm font-medium text-sidebar-foreground/90"
-      dir={textDirection(group.displayName)}
-    >
-      {group.displayName}
-    </span>
-  );
   return (
     <li
       data-testid="sidebar-project-folder"
@@ -160,11 +144,25 @@ export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHead
           fallbackProjects={groupIconFallbacks(group.memberProjects, group)}
           className="pointer-events-none size-4 shrink-0"
         />
-        {cutOffName === group.displayName ? (
-          <SharedTooltipTrigger render={nameElement} label={group.displayName} align="start" />
-        ) : (
-          nameElement
-        )}
+        <SharedTooltipTrigger
+          render={
+            <span
+              ref={(name) => {
+                if (name === null) return;
+                return observeResize(name, () =>
+                  setCutOffName(name.scrollWidth > name.clientWidth ? group.displayName : null),
+                );
+              }}
+              className="min-w-0 flex-1 truncate text-sm font-medium text-sidebar-foreground/90"
+              dir={textDirection(group.displayName)}
+            />
+          }
+          label={group.displayName}
+          align="start"
+          disabled={cutOffName !== group.displayName}
+        >
+          {group.displayName}
+        </SharedTooltipTrigger>
         {group.pinned ? (
           <PinIcon
             aria-label={gt("Pinned")}
@@ -201,26 +199,24 @@ export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHead
       </button>
       {/* Sits over the count, which hides on hover or focus, and left of the chevron. */}
       <span className="absolute inset-y-0 right-6 flex items-center opacity-0 focus-within:opacity-100 group-hover/project-folder:opacity-100 pointer-coarse:opacity-100">
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <Button
-                data-sidebar-action-for={rowId}
-                size="icon-xs"
-                variant="ghost-muted"
-                aria-label={gt("New thread in {project}", { project: group.displayName })}
-                onClick={() => props.onNewThread(group)}
-              />
-            }
-          >
-            <PlusIcon aria-hidden />
-          </TooltipTrigger>
-          <TooltipPopup>
+        <SharedTooltipTrigger
+          render={
+            <Button
+              data-sidebar-action-for={rowId}
+              size="icon-xs"
+              variant="ghost-muted"
+              aria-label={gt("New thread in {project}", { project: group.displayName })}
+              onClick={() => props.onNewThread(group)}
+            />
+          }
+          label={
             <T>
               New thread in <Var>{group.displayName}</Var>
             </T>
-          </TooltipPopup>
-        </Tooltip>
+          }
+        >
+          <PlusIcon aria-hidden />
+        </SharedTooltipTrigger>
       </span>
     </li>
   );

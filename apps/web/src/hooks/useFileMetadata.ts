@@ -67,9 +67,12 @@ export function useFileMetadata(
   environmentId: EnvironmentId | null | undefined,
   path: string,
   cwd?: string,
+  /** For content drawn outside the thread, such as a tooltip. Unset, the enclosing thread. */
+  thread?: ScopedThreadRef | null,
 ) {
   const canRead = useEnvironmentScope(environmentId ?? null, AuthFilesystemReadScope);
-  const threadRef = useContext(FileMetadataThreadContext);
+  const enclosingThread = useContext(FileMetadataThreadContext);
+  const threadRef = thread === undefined ? enclosingThread : thread;
   // Data only: a message can hold dozens of file links, and the full result re-renders each
   // one on every refetch's `waiting` and `timestamp` change.
   return useEnvironmentQueryData(

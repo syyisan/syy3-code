@@ -3347,6 +3347,78 @@ it("unwraps one text attachment without turning off the word wrap setting", asyn
   expect(screen.container.querySelector("pre")?.dataset.wordWrap).toBe("false");
 });
 
+it("restores the reading position and expanded cells of a reopened notebook", async () => {
+  const file = new Blob([
+    JSON.stringify({
+      nbformat: 4,
+      metadata: {},
+      cells: Array.from({ length: 45 }, (_, index) => ({
+        cell_type: "markdown",
+        source: [`Observation ${index + 1}`],
+        metadata: {},
+      })),
+    }),
+  ]);
+  const renderNotebook = (environment: string, thread: string, attachmentId: string) => {
+    const environmentId = EnvironmentId.make(environment);
+    return (
+      <div style={{ display: "flex", height: 400, width: 600 }}>
+        <AttachmentFilePreview
+          key={JSON.stringify([environment, thread, attachmentId])}
+          name="observations.ipynb"
+          mimeType="application/json"
+          sizeBytes={file.size}
+          file={file}
+          asset={{ environmentId, attachmentId }}
+          threadRef={{ environmentId, threadId: ThreadId.make(thread) }}
+        />
+      </div>
+    );
+  };
+  await using screen = await render(renderNotebook("local", "first", "notebook"));
+  const scroller = () => screen.container.querySelector<HTMLElement>(".scrollbar-gutter-both")!;
+  const cell = (number: number) => scroller().querySelector(`section[aria-label="Cell ${number}"]`);
+  const showMore = () => screen.getByRole("button", { name: /Show more cells/ });
+  await expect.element(showMore(), { timeout: 10_000 }).toBeVisible();
+  await showMore().click();
+  const readingOffset = () =>
+    cell(31)!.getBoundingClientRect().top - scroller().getBoundingClientRect().top;
+  let measuredCells = 0;
+  await act(() => {
+    const root = scroller();
+    root.scrollTop += readingOffset() + 15;
+    const list = cell(31)!.parentElement;
+    const measure = Element.prototype.getBoundingClientRect;
+    using _measure = vi
+      .spyOn(Element.prototype, "getBoundingClientRect")
+      .mockImplementation(function (this: Element) {
+        if (this.parentElement === list) measuredCells++;
+        return measure.call(this);
+      });
+    root.dispatchEvent(new Event("scroll"));
+  });
+  expect(measuredCells).toBeGreaterThan(0);
+  expect(measuredCells).toBeLessThanOrEqual(8);
+  const savedOffset = readingOffset();
+  expect(Math.abs(savedOffset + 15)).toBeLessThanOrEqual(1);
+
+  for (const [environment, thread, attachment] of [
+    ["local", "first", "another-notebook"],
+    ["local", "second", "notebook"],
+    ["remote", "first", "notebook"],
+  ] as const) {
+    await screen.rerender(renderNotebook(environment, thread, attachment));
+    await expect.element(showMore(), { timeout: 10_000 }).toBeVisible();
+    expect(scroller().scrollTop).toBe(0);
+    expect(cell(31)).toBeNull();
+  }
+
+  await screen.rerender(renderNotebook("local", "first", "notebook"));
+  await expect.element(showMore(), { timeout: 10_000 }).toBeVisible();
+  expect(cell(31)).not.toBeNull();
+  expect(Math.abs(readingOffset() - savedOffset)).toBeLessThanOrEqual(1);
+});
+
 it("mounts a bounded set of saved notebook outputs as the reader scrolls", async () => {
   const notebook = {
     nbformat: 4,

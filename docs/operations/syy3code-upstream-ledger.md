@@ -297,6 +297,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [上流 12-25 夜の調査](upstream-ledger/survey-1225c.md)
 - [#1081 OpenCode で、質問で固まる、引き継ぎの後に返事が止まるなどを直す](upstream-ledger/syy3-1081.md)
 - [#1053 質問に答えた後の「元に戻す」で下書きを消さない](upstream-ledger/syy3-1053.md)
+- [#1054 プレビュー・差分の画像・スレッドのリンク選び](upstream-ledger/syy3-1054.md)
 - [#1080 Pi・Cursor・Grok・ACP の再開、巻き戻し、使用量を直す](upstream-ledger/syy3-1080.md)
 - [#1076 Codex・fx・ACP・端末の道具・使用量と、共通の処理を直す](upstream-ledger/syy3-1076.md)
 - [#962 引用へのコメントを失わない、音声で書く](upstream-ledger/962.md)
@@ -345,6 +346,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#1063 チャット・設定・Issue などの修正](upstream-ledger/syy3-1063.md)
 - [#1056 右から左に書く言語の名前と題名の向き](upstream-ledger/syy3-1056.md)
 - [#1064 PR と issue の画面の表示・リンク・フォーカス](upstream-ledger/syy3-1064.md)
+- [#1088 ボタンごとの吹き出しを、アプリ全体で 1 つにまとめる](upstream-ledger/syy3-1088.md)
 
 ## 台帳の書き方
 

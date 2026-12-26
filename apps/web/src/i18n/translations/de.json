@@ -3054,6 +3054,24 @@
   "33c7e68fca089036": "Thread, {title}",
   "34cc63390ad793cc": "Thread wählen",
   "8f12309ead62e38a": "Threads oder Projekte durchsuchen...",
+  "f996e36c629bf1eb": [
+    "Keine aktiven Threads auf ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ". Threads in anderen Umgebungen lassen sich hier nicht verknüpfen."
+  ],
+  "392ccc7f3ad46b26": [
+    "Keine passenden aktiven Threads auf ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ". Threads in anderen Umgebungen lassen sich hier nicht verknüpfen."
+  ],
   "2f664754d005d9a7": "Keine aktiven Threads gefunden.",
   "6095e59daf8ac2d6": "Verknüpft",
   "dd52ffa80d5eff97": "Thread abgeschlossen",

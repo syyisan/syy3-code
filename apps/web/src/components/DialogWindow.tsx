@@ -1,8 +1,9 @@
-import { Fragment, type ReactNode, useEffect, useEffectEvent, useState } from "react";
+import { type ReactNode, useEffect, useEffectEvent, useState } from "react";
 
 import { OwnerWindowContext } from "../lib/ownerWindow";
 import { useThreadPopoutStore, useWorkingThreadPopout } from "../threadPopoutStore";
 import { PortalContainerContext } from "./ui/portal-container";
+import { SharedTooltipProvider } from "./ui/shared-tooltip";
 
 /**
  * A dialog hosted once at the root opens in the window the user is working in, and stays there
@@ -45,7 +46,8 @@ export function DialogWindow(props: {
   return (
     <OwnerWindowContext value={popout?.window ?? null}>
       <PortalContainerContext value={popout?.popups}>
-        <Fragment key={pin.windowsClosed}>{props.children}</Fragment>
+        {/* The app's shared tooltip opens in the main window; the dialog may be in another. */}
+        <SharedTooltipProvider key={pin.windowsClosed}>{props.children}</SharedTooltipProvider>
       </PortalContainerContext>
     </OwnerWindowContext>
   );

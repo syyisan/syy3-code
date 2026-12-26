@@ -9,7 +9,7 @@ import type { SidebarProjectSnapshot } from "../../sidebarProjectGrouping";
 import { useEnvironments, type EnvironmentPresentation } from "../../state/environments";
 import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
 import { ProjectFavicon } from "../ProjectFavicon";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { ITEM_ROW_CLASSNAME } from "./itemRows";
 import { SettingsGroup } from "./SettingsGroup";
 import { SettingsPageContainer, SettingsSection } from "./settingsLayout";
@@ -164,19 +164,17 @@ export function SettingsScopeNotice({
               {choice.label}
             </span>
             {choice.secondary ? (
-              <Tooltip>
-                <TooltipTrigger
-                  render={
-                    <span
-                      dir="ltr"
-                      className="min-w-16 flex-1 truncate text-xs text-muted-foreground"
-                    />
-                  }
-                >
-                  {choice.secondary}
-                </TooltipTrigger>
-                <TooltipPopup>{choice.secondary}</TooltipPopup>
-              </Tooltip>
+              <SharedTooltipTrigger
+                render={
+                  <span
+                    dir="ltr"
+                    className="min-w-16 flex-1 truncate text-xs text-muted-foreground"
+                  />
+                }
+                label={choice.secondary}
+              >
+                {choice.secondary}
+              </SharedTooltipTrigger>
             ) : null}
           </span>
           {choice.action ? <span aria-hidden className="hidden w-6 shrink-0 sm:block" /> : null}

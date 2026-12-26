@@ -33,6 +33,7 @@ const state = vi.hoisted(() => ({
   updateToast: vi.fn(),
   projects: [] as unknown[],
   pullRequests: [] as unknown[],
+  issueDetail: null as unknown,
   projectMergeMethods: {} as Record<string, "merge" | "squash" | "rebase">,
 }));
 
@@ -59,7 +60,9 @@ vi.mock(import("~/state/entities"), async (importOriginal) => ({
   useQuietThreadShell: ((ref: unknown) =>
     ref === null ? null : { branch: null, pullRequests: state.pullRequests }) as never,
 }));
-vi.mock(import("~/state/issues"), () => ({ useLinkedIssueDetail: () => null }));
+vi.mock(import("~/state/issues"), () => ({
+  useLinkedIssueDetail: () => state.issueDetail as never,
+}));
 
 const queryData = () => ({
   projectId: ProjectId.make("project"),
@@ -137,7 +140,8 @@ vi.mock(import("../ui/toast"), async (original) => {
   };
 });
 
-import { act, render as renderUi } from "../../../test/render";
+import { act, fakeTimers, render as renderUi } from "../../../test/render";
+import { SharedTooltipProvider } from "../ui/shared-tooltip";
 import { useComposerDraftStore } from "~/composerDraftStore";
 import { removeThreadDetailsExpanded } from "~/threadDetailsExpandedStore";
 import { useUiStateStore } from "~/uiStateStore";
@@ -569,4 +573,59 @@ it("replaces the focused pull request card with the hovered action tooltip", asy
   await expect.element(page.getByText(/Merge this pull request/)).toBeVisible();
   await expect.element(page.getByText("main ← feature")).not.toBeInTheDocument();
   expect(popups()).toHaveLength(1);
+});
+
+it("keeps an issue's card open while the pointer passes the assignees in it", async () => {
+  state.issueDetail = {
+    title: "Sidebar flickers on resize",
+    state: "open",
+    author: null,
+    assignees: [{ login: "ada", name: "Ada", avatarUrl: null }],
+    commentCount: 0,
+    updatedAt: "2026-10-30T00:00:00.000Z",
+  };
+  using _detail = { [Symbol.dispose]: () => void (state.issueDetail = null) };
+  await using screen = await setup();
+  await screen.rerender(
+    <SharedTooltipProvider>
+      <ThreadDetailsIssueRows
+        links={[
+          {
+            tracker: IssueTrackerKind.make("github"),
+            host: "github.com",
+            scope: "owner/repo",
+            key: "123",
+            projectId: ProjectId.make("repository"),
+            url: "https://github.com/owner/repo/issues/123",
+            source: "manual",
+            linkedAt: "2026-10-30T00:00:00.000Z",
+            displayKey: "#123",
+            title: "Sidebar flickers on resize",
+          },
+        ]}
+        threadRef={threadRef}
+      />
+    </SharedTooltipProvider>,
+  );
+  const link = screen.getByRole("link", { name: /^Issue #123/ });
+  await userEvent.hover(link);
+  await expect.element(link).toHaveAttribute("aria-describedby");
+  const card = document.getElementById(link.element().getAttribute("aria-describedby")!)!;
+  const assignees = card.querySelector('[aria-label="Assignees: Ada"]')!;
+
+  using _timers = fakeTimers();
+  await act(() => {
+    for (const type of ["pointerover", "pointermove"]) {
+      assignees.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerType: "mouse" }));
+    }
+    vi.advanceTimersByTime(1_000);
+  });
+  expect(link.element().getAttribute("aria-describedby")).toBe(card.id);
+  expect(card.contains(assignees)).toBe(true);
+
+  // Beside the title, the same avatars still name who they are.
+  await userEvent.hover(screen.getByRole("img", { name: "Assignees: Ada" }));
+  await act(() => vi.advanceTimersByTime(1_000));
+  expect(link.element()).not.toHaveAttribute("aria-describedby");
+  expect(document.querySelector('[data-slot="tooltip-popup"]')?.textContent).toBe("Assignees: Ada");
 });

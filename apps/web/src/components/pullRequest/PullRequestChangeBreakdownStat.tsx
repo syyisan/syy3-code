@@ -6,7 +6,7 @@ import { useState } from "react";
 import { pullRequestEnvironment } from "~/state/pullRequests";
 import { useEnvironmentQuery } from "~/state/query";
 
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { ChangeBreakdownGrid } from "./ChangeBreakdownGrid";
 import { PullRequestDiffStat } from "./pullRequestPresentation";
 
@@ -39,35 +39,35 @@ export function PullRequestChangeBreakdownStat({
   const breakdown = query.data;
   if (additions === 0 && deletions === 0) return null;
   return (
-    <Tooltip>
-      <TooltipTrigger
-        onPointerEnter={() => setRequested(true)}
-        onFocus={() => setRequested(true)}
-        render={
-          <span className="inline-flex">
-            <PullRequestDiffStat
-              additions={additions}
-              deletions={deletions}
-              className={className}
-              formatCount={formatCount}
-            />
-          </span>
-        }
-      />
-      {breakdown ? (
-        <TooltipPopup side="bottom">
+    <SharedTooltipTrigger
+      disabled={!breakdown && !query.isPending}
+      render={
+        <span
+          className="inline-flex"
+          onPointerEnter={() => setRequested(true)}
+          onFocus={() => setRequested(true)}
+        >
+          <PullRequestDiffStat
+            additions={additions}
+            deletions={deletions}
+            className={className}
+            formatCount={formatCount}
+          />
+        </span>
+      }
+      label={
+        breakdown ? (
           <ChangeBreakdownGrid
             breakdown={breakdown}
             total={{ additions, deletions }}
             formatCount={formatCount}
           />
-        </TooltipPopup>
-      ) : query.isPending ? (
-        <TooltipPopup side="bottom">
+        ) : (
           <T>Loading breakdown</T>
-        </TooltipPopup>
-      ) : null}
-    </Tooltip>
+        )
+      }
+      side="bottom"
+    />
   );
 }
 

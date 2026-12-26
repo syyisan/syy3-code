@@ -45,6 +45,7 @@ import { localFileUrl } from "./archiveImageUrl";
 import type { AttachPreviewFile } from "../media/mediaContent";
 import { BinaryFilePreview } from "./BinaryFilePreview";
 import { previewFailureText } from "./previewFailureMessages";
+import { PreviewPositionKey } from "./previewPosition";
 import { RenderedMarkdownFind } from "./RenderedMarkdownFind";
 import { PreviewImage } from "./PreviewImage";
 import { AudioPreview, browserCanPlayAudio } from "./AudioPreview";
@@ -132,6 +133,7 @@ export function AttachmentFilePreview(props: {
   htmlRender?: boolean;
   /** Shows the source only, for a host that owns the rendered view and its toggle. */
   sourceOnly?: boolean;
+  readingPositionKey?: string;
   threadRef?: ScopedThreadRef;
   origin?: string;
   onAttachFile?: AttachPreviewFile | undefined;
@@ -161,6 +163,18 @@ export function AttachmentFilePreview(props: {
             : null;
   const attachmentId =
     props.asset && "attachmentId" in props.asset ? props.asset.attachmentId : undefined;
+  const notebookPositionKey =
+    officeKind !== "ipynb"
+      ? null
+      : (props.readingPositionKey ??
+        (attachmentId && props.asset
+          ? JSON.stringify([
+              "attachment",
+              props.asset.environmentId,
+              props.threadRef?.threadId,
+              attachmentId,
+            ])
+          : null));
   const gt = useGT();
   const locale = useFormattingLocale();
   const sizeFormat = new Intl.NumberFormat(locale);
@@ -460,15 +474,18 @@ export function AttachmentFilePreview(props: {
       <FontFilePreview src={url} name={props.name} onLoad={handleViewerLoad} />
     </Suspense>
   ) : officeKind ? (
-    <Suspense fallback={<FileSurfaceLoading />}>
-      <OfficeFilePreview
-        src={url}
-        name={props.name}
-        kind={officeKind}
-        sizeBytes={props.sizeBytes}
-        onLoad={handleViewerLoad}
-      />
-    </Suspense>
+    <PreviewPositionKey value={notebookPositionKey}>
+      <Suspense fallback={<FileSurfaceLoading />}>
+        <OfficeFilePreview
+          key={notebookPositionKey}
+          src={url}
+          name={props.name}
+          kind={officeKind}
+          sizeBytes={props.sizeBytes}
+          onLoad={handleViewerLoad}
+        />
+      </Suspense>
+    </PreviewPositionKey>
   ) : kind === "pdf" || (kind === "html" && rendered) ? (
     <BrowserDocumentFrame
       src={url}

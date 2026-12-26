@@ -51,6 +51,7 @@ import { EnvironmentRow, environmentTransportLabel } from "./EnvironmentRow";
 import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu";
 import { Switch } from "../ui/switch";
 import { stackedThreadToast, toastManager } from "../ui/toast";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { Button, InlineButton } from "../ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "../ui/empty";
@@ -457,60 +458,57 @@ export function SavedBackendListRow({
         />
       ) : null}
       <span className="group/pin inline-flex">
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <Button
-                type="button"
-                variant="ghost-muted"
-                size="icon-xs"
-                disabled={isRemoving}
-                aria-pressed={environment.pinned}
-                aria-label={
-                  environment.pinned
-                    ? gt("Unpin {label}", { label: environment.label })
-                    : gt("Pin {label}", { label: environment.label })
-                }
-                onClick={() => onSetPinned(environmentId, !environment.pinned)}
-              />
-            }
-          >
-            {environment.pinned ? (
-              <>
-                <PinIcon className="size-3.5 fill-current text-foreground group-hover/pin:hidden" />
-                <PinOffIcon className="hidden size-3.5 group-hover/pin:block" />
-              </>
-            ) : (
-              <PinIcon className="size-3.5 text-muted-foreground/55 group-hover/env-row:text-muted-foreground group-hover/pin:text-foreground" />
-            )}
-          </TooltipTrigger>
-          <TooltipPopup side="top">
-            {environment.pinned
-              ? gt("Unpin", { $context: "verb, unpin an environment" })
-              : gt("Pin", { $context: "verb, pin an environment" })}
-          </TooltipPopup>
-        </Tooltip>
-      </span>
-      <Tooltip>
-        <TooltipTrigger
+        <SharedTooltipTrigger
           render={
-            <Switch
-              size="sm"
-              checked={enabled}
-              disabled={isRemoving || blocked}
+            <Button
+              type="button"
+              variant="ghost-muted"
+              size="icon-xs"
+              disabled={isRemoving}
+              aria-pressed={environment.pinned}
               aria-label={
-                enabled
-                  ? gt("Switch off {label}", { label: environment.label })
-                  : gt("Switch on {label}", { label: environment.label })
+                environment.pinned
+                  ? gt("Unpin {label}", { label: environment.label })
+                  : gt("Pin {label}", { label: environment.label })
               }
-              onCheckedChange={(checked) => onSetEnabled(environmentId, checked)}
+              onClick={() => onSetPinned(environmentId, !environment.pinned)}
             />
           }
-        />
-        <TooltipPopup side="top">
-          {blocked ? gt("Client not supported") : enabled ? gt("Switch off") : gt("Switch on")}
-        </TooltipPopup>
-      </Tooltip>
+          label={
+            environment.pinned
+              ? gt("Unpin", { $context: "verb, unpin an environment" })
+              : gt("Pin", { $context: "verb, pin an environment" })
+          }
+          side="top"
+        >
+          {environment.pinned ? (
+            <>
+              <PinIcon className="size-3.5 fill-current text-foreground group-hover/pin:hidden" />
+              <PinOffIcon className="hidden size-3.5 group-hover/pin:block" />
+            </>
+          ) : (
+            <PinIcon className="size-3.5 text-muted-foreground/55 group-hover/env-row:text-muted-foreground group-hover/pin:text-foreground" />
+          )}
+        </SharedTooltipTrigger>
+      </span>
+      <SharedTooltipTrigger
+        render={
+          <Switch
+            size="sm"
+            checked={enabled}
+            disabled={isRemoving || blocked}
+            aria-label={
+              enabled
+                ? gt("Switch off {label}", { label: environment.label })
+                : gt("Switch on {label}", { label: environment.label })
+            }
+            onCheckedChange={(checked) => onSetEnabled(environmentId, checked)}
+          />
+        }
+        label={blocked ? gt("Client not supported") : enabled ? gt("Switch off") : gt("Switch on")}
+        disabled={false}
+        side="top"
+      />
       <Menu>
         <MenuTrigger
           render={
@@ -596,10 +594,11 @@ function CloudLinkSwitch({
     />
   );
   return disabledReason ? (
-    <Tooltip>
-      <TooltipTrigger render={<span className="inline-flex">{control}</span>} />
-      <TooltipPopup side="top">{disabledReason}</TooltipPopup>
-    </Tooltip>
+    <SharedTooltipTrigger
+      render={<span className="inline-flex">{control}</span>}
+      label={disabledReason}
+      side="top"
+    />
   ) : (
     control
   );

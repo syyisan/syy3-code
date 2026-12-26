@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import type { LucideIcon } from "lucide-react";
 
 import { cn } from "~/lib/utils";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
+import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
 import { WorkLogButton, WorkLogRow } from "./WorkLog";
 
 export function TimelineSystemDivider(props: {
@@ -42,20 +42,19 @@ export function TimelineSystemDivider(props: {
   return (
     <div className="py-1">
       {props.onAction ? (
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <WorkLogButton
-                aria-label={props.actionLabel}
-                onClick={props.onAction}
-                icon={icon}
-                label={label}
-                wrapLabel
-              />
-            }
-          />
-          <TooltipPopup side="top">{props.actionLabel}</TooltipPopup>
-        </Tooltip>
+        <SharedTooltipTrigger
+          render={
+            <WorkLogButton
+              aria-label={props.actionLabel}
+              onClick={props.onAction}
+              icon={icon}
+              label={label}
+              wrapLabel
+            />
+          }
+          label={props.actionLabel}
+          side="top"
+        />
       ) : (
         <WorkLogRow icon={icon} label={label} wrapLabel />
       )}

@@ -2,7 +2,7 @@
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import { useClientSettings } from "~/hooks/useSettings";
 import { observeResize } from "~/lib/observeResize";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
+import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
 import { PREVIEW_PAGE_ROWS } from "./largeTextProtocol";
 import { selectRenderedContentOnSelectAll } from "./fileSurfaceChrome";
 
@@ -174,24 +174,23 @@ export default function VirtualTablePreview(props: {
               />
               <div style={{ width: offset(firstColumn), flexShrink: 0 }} />
               {columns.map((column) => (
-                <Tooltip key={column}>
-                  <TooltipTrigger
-                    render={
-                      <div
-                        role="columnheader"
-                        aria-colindex={column + 1}
-                        className="shrink-0 overflow-hidden border-r border-border/40 px-3 py-1.5 text-ellipsis whitespace-pre"
-                        style={{ width: sizes[column] }}
-                      >
-                        {props.header?.[column] ??
-                          columnLabel(props.columnIndexes?.[column] ?? column)}
-                      </div>
-                    }
-                  />
-                  <TooltipPopup>
-                    {props.header?.[column] ?? columnLabel(props.columnIndexes?.[column] ?? column)}
-                  </TooltipPopup>
-                </Tooltip>
+                <SharedTooltipTrigger
+                  key={column}
+                  render={
+                    <div
+                      role="columnheader"
+                      aria-colindex={column + 1}
+                      className="shrink-0 overflow-hidden border-r border-border/40 px-3 py-1.5 text-ellipsis whitespace-pre"
+                      style={{ width: sizes[column] }}
+                    >
+                      {props.header?.[column] ??
+                        columnLabel(props.columnIndexes?.[column] ?? column)}
+                    </div>
+                  }
+                  label={
+                    props.header?.[column] ?? columnLabel(props.columnIndexes?.[column] ?? column)
+                  }
+                />
               ))}
             </div>
           ) : null}
