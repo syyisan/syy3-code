@@ -174,6 +174,8 @@ the server is down until the upgrade ends. On Linux:
 2. Copy the database file that the message names, with any `-wal` and `-shm` files
    beside it. For the default syy3code home:
    `mkdir -m 700 ~/syy3code-backup && cp ~/.syy3code/userdata/statev2.sqlite* ~/syy3code-backup/`.
+   If the backup folder already exists, use a new name. Check that the files were
+   copied before continuing.
 3. Run the command from the message
    (`syy3code update <version> --yes --base-dir <syy3code home>`). It returns right away and
    the service finishes the upgrade; follow "Upgrading database (N of M)" in
@@ -189,6 +191,9 @@ running until the service restarts. Launchers from before v1.2.0-rc.4 can damage
 database when an update rolls back. The server therefore refuses the update when the
 launcher is that old, or when it cannot tell which launcher is running. Nothing is
 stopped or changed.
+
+If the message says the launcher could not be verified, try the update again once.
+The check can time out temporarily.
 
 If the message names a `syy3code service restart` command, run it on the server's
 machine, wait for the server to reconnect, and update from the app again. The service
@@ -206,8 +211,24 @@ database yourself. Replace `~/.syy3code` with your syy3code home if you changed 
    - macOS: `launchctl bootout gui/$(id -u)/com.syyisan.syy3code.service`
    - Windows: in Task Scheduler, disable the `syy3code-<domain>-<user name>` task, then
      end it.
-3. Wait until the server has exited. On Linux, `systemctl --user status syy3code` shows
-   it as inactive.
+3. Wait until the server has exited.
+   - Linux: `systemctl --user status syy3code` shows the service as inactive.
+   - macOS: `bootout` can return before the processes exit. Run the following and
+     wait until it lists neither the launcher nor the server for this home.
+
+     ```sh
+     /bin/ps -axww -o pid=,command= | grep -E '/runtime/(launcher|versions/[^/]+)/t3 (__service-launcher([[:space:]]|$)|serve$)'
+     ```
+
+   - Windows: in PowerShell, run the following and wait until it lists neither the
+     launcher nor the server for this home.
+
+     ```powershell
+     Get-CimInstance Win32_Process -Filter "Name = 't3.exe'" |
+       Where-Object { $_.CommandLine -match '\s"?(__service-launcher"?(\s|$)|serve"?$)' } |
+       Select-Object ProcessId, ExecutablePath, CommandLine
+     ```
+
 4. Copy the database with its `-wal` and `-shm` files to a new folder. On Linux and
    macOS:
    `mkdir -m 700 ~/syy3code-backup && cp ~/.syy3code/userdata/statev2.sqlite* ~/syy3code-backup/`.
@@ -217,6 +238,9 @@ database yourself. Replace `~/.syy3code` with your syy3code home if you changed 
    New-Item -ItemType Directory "$HOME\syy3code-backup" -ErrorAction Stop
    Copy-Item "$HOME\.syy3code\userdata\statev2.sqlite*" "$HOME\syy3code-backup\"
    ```
+
+   If the backup folder already exists, use a new name. Check that the files were
+   copied before continuing.
 
 5. Run the command from the message
    (`syy3code update <version> --yes --base-dir <syy3code home>`). Releases carry the
