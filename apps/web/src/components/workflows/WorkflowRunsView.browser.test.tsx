@@ -17,6 +17,7 @@ import "~/index.css";
 import { initializeI18n } from "~/i18n/initializeI18n";
 import { render } from "../../../test/render";
 import type { WorkflowPaneTab } from "./workflowPane.logic";
+import { WorkflowRunsAbout } from "./WorkflowRunsAbout";
 import { WorkflowRunsView } from "./WorkflowRunsView";
 
 const environmentId = EnvironmentId.make("laptop");
@@ -54,6 +55,9 @@ const step = (
 
 const state = vi.hoisted(() => ({
   live: { query: "live" },
+  about: { query: "about" },
+  aboutError: null as string | null,
+  aboutPending: false,
   snapshot: { workflows: [], runs: [], questions: [] } as {
     workflows: ReadonlyArray<unknown>;
     runs: ReadonlyArray<unknown>;
@@ -96,6 +100,7 @@ vi.mock(import("../../state/server"), async (original) => {
     serverEnvironment: {
       ...actual.serverEnvironment,
       workflowsLive: (() => state.live) as never,
+      workflowRunsAbout: (() => state.about) as never,
       workflowRun: ((target: { readonly input: { readonly runId: string } }) =>
         target.input) as never,
       answerWorkflowQuestion: {
@@ -114,6 +119,15 @@ vi.mock(import("../../state/query"), async (original) => ({
     const answered = (data: unknown) => ({ data, error: null, isPending: false, refresh: vi.fn() });
     if (request === null) return answered(null);
     if (request === state.live) return answered(state.snapshot);
+    if (request === state.about) {
+      return {
+        ...answered(
+          state.aboutError === null && !state.aboutPending ? { runs: [], questions: [] } : null,
+        ),
+        error: state.aboutError,
+        isPending: state.aboutPending,
+      };
+    }
     const runId = request.runId ?? "";
     const listed = state.snapshot.runs.find(
       (candidate) => (candidate as { readonly runId: string }).runId === runId,
@@ -137,6 +151,9 @@ vi.mock(import("../../state/query"), async (original) => ({
       ),
     });
   }) as never,
+}));
+vi.mock("./useWorkflowEnvironmentIds", () => ({
+  useWorkflowEnvironmentIds: () => [environmentId],
 }));
 vi.mock(import("../../state/use-atom-command"), async (original) => ({
   ...(await original()),
@@ -258,6 +275,46 @@ describe("WorkflowRunsView", () => {
           "workflow answer",
           { runId: "ship", name: "approve", choice: "Hold", reason: "Too risky today" },
         ],
+      ]),
+    );
+  });
+
+  it("shows choice details and requires a reason only for those choices", async () => {
+    setup({
+      runs: [run({ runId: "ship", title: "Release 1.2", status: "waiting", detail: "approve" })],
+      questions: [
+        {
+          ...question,
+          request: {
+            title: "Ship release 1.2?",
+            choices: ["Ship", "Hold"],
+            choiceDetails: [
+              { value: "Hold", description: "Leave the release open.", requireReason: true },
+            ],
+            links: [{ label: "Release checklist", url: "https://example.com/checklist" }],
+          },
+        },
+      ],
+    });
+    await using _desktop = await desktop();
+    await using screen = await render(page("ship"));
+    await expect
+      .element(screen.getByRole("link", { name: "Release checklist" }))
+      .toHaveAttribute("href", "https://example.com/checklist");
+    await expect.element(screen.getByText("Leave the release open.")).toBeVisible();
+    const hold = screen.getByRole("button", { name: "Hold", exact: true });
+    await expect.element(hold).toBeDisabled();
+    await expect.element(screen.getByRole("button", { name: "Ship", exact: true })).toBeEnabled();
+    await userEvent.fill(
+      screen.getByRole("textbox", { name: "Reason for Ship release 1.2?" }),
+      "Regression",
+    );
+    await expect.element(hold).toBeEnabled();
+    await hold.click();
+    await vi.waitFor(() =>
+      expect(state.commands).toContainEqual([
+        "workflow answer",
+        { runId: "ship", name: "approve", choice: "Hold", reason: "Regression" },
       ]),
     );
   });
@@ -957,3 +1014,24 @@ describe("WorkflowRunsView", () => {
     initializeI18n(() => {});
   });
 });
+
+it.each(["error", "pending", "empty"] as const)(
+  "shows the related workflows panel for %s only on failure",
+  async (mode) => {
+    state.aboutError = mode === "error" ? "Search failed" : null;
+    state.aboutPending = mode === "pending";
+    await using screen = await render(
+      <WorkflowRunsAbout
+        environmentId={environmentId}
+        item={{ subject: "https://example.test/issue/1" }}
+      />,
+    );
+    const alert = screen.getByRole("alert");
+    if (mode === "error") {
+      await expect.element(alert).toHaveTextContent("Could not load related workflow runs.");
+    } else {
+      await expect.element(alert).not.toBeInTheDocument();
+      await expect.element(screen.getByText("Workflow runs")).not.toBeInTheDocument();
+    }
+  },
+);

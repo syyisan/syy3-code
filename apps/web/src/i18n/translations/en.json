@@ -1,4 +1,9 @@
 {
+  "667701b69716d3b7": "Could not load related workflow runs.",
+  "5c6963e588044546": "Waiting for a place in {pool}",
+  "3c01835e13059987": "Queue position {position}",
+  "2285ded17dae3131": "Answered by {author}",
+  "91eb4a509bf4ec1c": "Requires a reason",
   "d4ece5c971d4b3e8": "Open in new tab",
   "8598c307c73eb995": "Runs {vendor}'s installer, which may also change your shell profile.",
   "464a62e9e2efad9a": "If it is not installed, runs {vendor}'s installer, which may also change your shell profile.",

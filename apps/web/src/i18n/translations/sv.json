@@ -1,4 +1,9 @@
 {
+  "667701b69716d3b7": "Det gick inte att läsa in relaterade arbetsflödeskörningar.",
+  "5c6963e588044546": "Väntar på en plats i {pool}",
+  "3c01835e13059987": "Köplats {position}",
+  "2285ded17dae3131": "Svar från {author}",
+  "91eb4a509bf4ec1c": "Motivering krävs",
   "d4ece5c971d4b3e8": "Öppna i ny flik",
   "8598c307c73eb995": "Kör installationsprogrammet från {vendor}, som även kan ändra din skalprofil.",
   "464a62e9e2efad9a": "Om det inte är installerat körs installationsprogrammet från {vendor}, som även kan ändra din skalprofil.",

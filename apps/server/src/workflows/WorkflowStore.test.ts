@@ -16,6 +16,10 @@ import WorkflowsMigration from "../persistence/Migrations/133_Workflows.ts";
 import WorkflowSkippedRunsMigration from "../persistence/Migrations/136_WorkflowSkippedRuns.ts";
 import WorkflowRunIndexesMigration from "../persistence/Migrations/137_WorkflowRunIndexes.ts";
 import WorkflowRunTagsMigration from "../persistence/Migrations/138_WorkflowRunTags.ts";
+import WorkflowMailSenderMigration from "../persistence/Migrations/141_WorkflowMailSender.ts";
+import WorkflowPoolsMigration from "../persistence/Migrations/142_WorkflowPools.ts";
+import WorkflowRunSubjectMigration from "../persistence/Migrations/143_WorkflowRunSubject.ts";
+import WorkflowRunReferenceLookupMigration from "../persistence/Migrations/198_WorkflowRunReferenceLookup.ts";
 import WorkflowRunTagIndexMigration from "../persistence/Migrations/145_WorkflowRunTagIndex.ts";
 import WorkflowRunResultPreviewsMigration from "../persistence/Migrations/172_WorkflowRunResultPreviews.ts";
 import WorkflowStepThreadIndexMigration from "../persistence/Migrations/173_WorkflowStepThreadIndex.ts";
@@ -45,6 +49,10 @@ const withStore = <A, E>(
       Effect.andThen(WorkflowsMigration, WorkflowSkippedRunsMigration).pipe(
         Effect.andThen(WorkflowRunIndexesMigration),
         Effect.andThen(WorkflowRunTagsMigration),
+        Effect.andThen(WorkflowMailSenderMigration),
+        Effect.andThen(WorkflowPoolsMigration),
+        Effect.andThen(WorkflowRunSubjectMigration),
+        Effect.andThen(WorkflowRunReferenceLookupMigration),
         Effect.andThen(WorkflowRunTagIndexMigration),
         Effect.andThen(WorkflowRunResultPreviewsMigration),
         Effect.andThen(WorkflowStepThreadIndexMigration),
@@ -1386,5 +1394,129 @@ it.effect("store key prefixes match keys whose next character is the highest cod
       assert.deepStrictEqual(yield* keys(maxScalar), [`${maxScalar}x`]);
       assert.include(yield* keys(""), `${maxScalar}x`);
     }).pipe(Effect.provide(layerKeyValues)),
+  ),
+);
+it.effect("a run waiting on a question is listed however many runs started after it", () =>
+  withStore(
+    Effect.gen(function* () {
+      const store = yield* WorkflowStore.WorkflowStore;
+      const start = (runId: string) =>
+        store.runStarted({
+          runId,
+          workflow: "ask",
+          version: 1,
+          engineTag: "ask@1",
+          idempotencyKey: runId,
+          input: {},
+        });
+      yield* start("paused");
+      yield* store.runPaused("paused", "retry");
+      yield* start("old");
+      yield* store.runStatus("old", "waiting", "waiting on you");
+      yield* store.waitOpened({
+        runId: "old",
+        name: "approve",
+        workflow: "ask",
+        key: undefined,
+        token: "t",
+        schemaJson: "{}",
+        requestJson: '{"title":"Ship it?"}',
+        watchJson: null,
+        deadline: null,
+      });
+      for (let index = 0; index < 500; index++) {
+        yield* TestClock.adjust("1 second");
+        yield* start(`new-${index}`);
+        yield* store.runEnded(`new-${index}`, "completed", null, null);
+      }
+      assert.deepStrictEqual(
+        (yield* store.requests).map((wait) => wait.run_id),
+        ["old"],
+      );
+      // Needs you lists the open questions of the runs it is sent; one it is not sent is lost.
+      const listed = new Set((yield* store.runs(undefined, "preview")).map((run) => run.run_id));
+      assert.isTrue(listed.has("old"));
+      assert.isTrue(listed.has("paused"));
+      assert.lengthOf(yield* store.runs(undefined), 500);
+    }),
+  ),
+);
+
+it.effect("cancelling steps keeps the pool name in the queue step", () =>
+  withStore(
+    Effect.gen(function* () {
+      const store = yield* WorkflowStore.WorkflowStore;
+      yield* store.runStarted({
+        runId: "queued",
+        workflow: "release",
+        version: 1,
+        engineTag: "release@1",
+        idempotencyKey: "queued",
+        input: {},
+      });
+      yield* store.stepStarted("queued", "queue", "queue");
+      yield* store.stepDetail("queued", "queue", "builders");
+      yield* store.stepStarted("queued", "work", "step");
+      yield* store.stepsCancelled("queued", "onEnd", [], true);
+      const steps = yield* store.steps("queued");
+      assert.deepInclude(
+        steps.map(({ name, status, detail }) => ({ name, status, detail })),
+        {
+          name: "queue",
+          status: "failed",
+          detail: "builders",
+        },
+      );
+      assert.deepInclude(
+        steps.map(({ name, status, detail }) => ({ name, status, detail })),
+        {
+          name: "work",
+          status: "failed",
+          detail: "cancelled",
+        },
+      );
+    }),
+  ),
+);
+
+it.effect("requests sort by run and name when opened at the same time", () =>
+  withStore(
+    Effect.gen(function* () {
+      const store = yield* WorkflowStore.WorkflowStore;
+      for (const runId of ["b", "a"]) {
+        yield* store.runStarted({
+          runId,
+          workflow: "ask",
+          engineTag: "ask@1",
+          version: 1,
+          idempotencyKey: runId,
+          input: {},
+        });
+        for (const name of ["😀", "\uE000"]) {
+          yield* store.waitOpened({
+            runId,
+            name,
+            workflow: "ask",
+            token: `${runId}/${name}`,
+            key: undefined,
+            schemaJson: "{}",
+            requestJson: "{}",
+            watchJson: null,
+            deadline: null,
+          });
+        }
+      }
+      const rows = yield* store.requests;
+      assert.equal(new Set(rows.map((row) => row.opened_at)).size, 1);
+      assert.deepStrictEqual(
+        rows.map((row) => [row.run_id, row.name]),
+        [
+          ["a", "\uE000"],
+          ["a", "😀"],
+          ["b", "\uE000"],
+          ["b", "😀"],
+        ],
+      );
+    }),
   ),
 );

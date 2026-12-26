@@ -17,6 +17,7 @@ import {
   type WorkflowRun,
   type WorkflowStep,
   AuthSessionId,
+  authScopeResponse,
   CommandId,
   RuntimeRequestId,
   AuthSourceControlWriteScope,
@@ -4232,6 +4233,8 @@ it.effect("ACP session RPCs list a thread missing its history and repair it on i
 
 const workflowTags = [
   WS_METHODS.workflowsGet,
+  WS_METHODS.workflowsAbout,
+  WS_METHODS.workflowsSubscribe,
   WS_METHODS.workflowsAnswer,
   WS_METHODS.workflowsResume,
   WS_METHODS.workflowsCancel,
@@ -4292,14 +4295,39 @@ const makeWorkflowClient = Effect.fn("test.makeWorkflowClient")(function* (
     Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({ namedProjectsRoot: "/unused" }),
     Layer.mock(ThreadWorkspaceService.ThreadWorkspaceService)({}),
     Layer.mock(ServerEnvironment.ServerEnvironment)({}),
-    Layer.mock(EnvironmentAuth.EnvironmentAuth)({}),
+    Layer.mock(EnvironmentAuth.EnvironmentAuth)({
+      listClientSessions: (sessionId) =>
+        Effect.succeed([
+          {
+            sessionId,
+            subject: "workflow-test",
+            ...authScopeResponse(scopes),
+            method: "browser-session-cookie",
+            client: { label: "Review browser", deviceType: "desktop" },
+            issuedAt: DateTime.makeUnsafe(0),
+            expiresAt: DateTime.makeUnsafe(60_000),
+            lastConnectedAt: null,
+            connected: true,
+            current: true,
+          },
+        ]),
+    }),
     Layer.mock(Workflows.Workflows)({
+      about: ({ subject }) =>
+        Effect.sync(() => {
+          calls.push({ about: subject });
+          return { runs: [workflowRun], questions: [] };
+        }),
+      watch: Stream.make(
+        { workflows: [], runs: [workflowRun], questions: [] },
+        { workflows: [], runs: [{ ...workflowRun, title: "Updated title" }], questions: [] },
+      ),
       get: (runId) =>
         runId === workflowRun.runId
           ? Effect.succeed({ run: workflowRun, steps: [workflowStep], references: [] })
           : Effect.fail(new Workflows.WorkflowRunNotFoundError({ runId })),
-      answer: (runId, name, value) =>
-        Effect.sync(() => calls.push({ answer: [runId, name], value })),
+      answer: (runId, name, value, answeredBy) =>
+        Effect.sync(() => calls.push({ answer: [runId, name], value, answeredBy })),
       resume: (runId) => Effect.sync(() => calls.push({ resume: runId })),
       cancel: (runId, reason) => Effect.sync(() => calls.push({ cancel: runId, reason })),
     }),
@@ -4585,12 +4613,47 @@ it.effect("workflow RPCs read a run and pass an answer, a resume and a cancel to
     yield* client[WS_METHODS.workflowsCancel]({ runId: "run-1", reason: "Wrong branch" });
 
     assert.deepEqual(calls, [
-      { answer: ["run-1", "approve"], value: { choice: "yes", reason: "Looks good" } },
-      { answer: ["run-1", "approve"], value: { choice: "no" } },
+      {
+        answer: ["run-1", "approve"],
+        value: { choice: "yes", reason: "Looks good" },
+        answeredBy: "Review browser",
+      },
+      { answer: ["run-1", "approve"], value: { choice: "no" }, answeredBy: "Review browser" },
       { resume: "run-1" },
       { cancel: "run-1", reason: undefined },
       { cancel: "run-1", reason: "Wrong branch" },
     ]);
+  }).pipe(Effect.provide(layerWorkflowRpcTest), Effect.scoped),
+);
+
+it.effect("workflow subject search uses the same read scope as run details", () =>
+  Effect.gen(function* () {
+    const calls: Array<unknown> = [];
+    const target = { subject: "https://example.com/issues/1" };
+    const restricted = yield* makeWorkflowClient([AuthOrchestrationOperateScope], calls);
+    const refused = yield* restricted[WS_METHODS.workflowsAbout](target).pipe(Effect.flip);
+    assert.equal(refused._tag, "EnvironmentAuthorizationError");
+    assert.deepEqual(calls, []);
+    const reader = yield* makeWorkflowClient([AuthOrchestrationReadScope], calls);
+    const found = yield* reader[WS_METHODS.workflowsAbout](target);
+    assert.deepEqual(found.runs, [workflowRun]);
+    assert.deepEqual(calls, [{ about: target.subject }]);
+  }).pipe(Effect.provide(layerWorkflowRpcTest), Effect.scoped),
+);
+
+it.effect("workflow subscriptions send changes only when negotiated by the client", () =>
+  Effect.gen(function* () {
+    const client = yield* makeWorkflowClient([AuthOrchestrationReadScope], []);
+    const snapshot = { workflows: [], runs: [workflowRun], questions: [] };
+    const moved = { ...workflowRun, title: "Updated title" };
+    assert.deepEqual(yield* Stream.runCollect(client[WS_METHODS.workflowsSubscribe]({})), [
+      snapshot,
+      { ...snapshot, runs: [moved] },
+    ]);
+    assert.deepEqual(
+      yield* Stream.runCollect(client[WS_METHODS.workflowsSubscribe]({ changes: true })),
+      [snapshot, { _tag: "changed", runs: [moved], removed: [], questions: [], closed: [] }],
+    );
   }).pipe(Effect.provide(layerWorkflowRpcTest), Effect.scoped),
 );
 

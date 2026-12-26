@@ -171,6 +171,7 @@ export const migrationManifest = [
   [195, "DeletedThreadCleanupClaims"],
   [196, "WorkflowOpenedRunReceipts"],
   [197, "PeerLinkReachabilityErrors"],
+  [198, "WorkflowRunReferenceLookup"],
 ] as const;
 
 export type MigrationRow = { readonly id: number; readonly name: string };
@@ -185,8 +186,6 @@ export const LAST_SHARED_MIGRATION_ID = 80;
 // An entry without a note only adds indexes.
 const upstreamOnlyMigrations = new Map<number, string>([
   [121, "AgentFeedbackErrorCode"],
-  // Only indexes on workflow_run_references for a key/url lookup this fork has no query for.
-  [125, "WorkflowRunReferenceLookup"],
   // Only drops idx_orch_command_receipts_sequence, which no query here uses.
   [132, "DropCommandReceiptSequenceIndex"],
   // Stored search_text with more of a link label's escapes undone, which migration 178 has the
