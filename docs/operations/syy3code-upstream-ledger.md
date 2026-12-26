@@ -332,6 +332,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#1074 PR 本文の読み取り、検索、複製とブランチ名の扱い](upstream-ledger/syy3-1074.md)
 - [#1077 ファイルのリンク、長いパス、動画と写真、色分け、RTF のプレビュー](upstream-ledger/syy3-1077.md)
 - [#1087 CLI の doctor と thread](upstream-ledger/syy3-1087.md)
+- [#1102 `thread send` に `--fresh` を足す](upstream-ledger/syy3-1102.md)
 - [#1084 実機とシミュレーターの一覧、エディターの起動](upstream-ledger/syy3-1084.md)
 - [#1089 設定の画面とテーマ](upstream-ledger/syy3-1089.md)
 - [#1083 音声入力の言葉の直し、準備の画面、ショートカット](upstream-ledger/syy3-1083.md)
