@@ -57,6 +57,10 @@ renders under the root provider, so it cannot read a context set around the trig
 control shows nothing by default. Pass `disabled={false}` when it still takes the pointer and the
 tooltip gives the reason. Keep `Tooltip` where something else controls when it opens.
 
+Unlike upstream, a text tooltip lets the pointer through, or it would block the row it covers. Set
+`hoverable` when its text is worth selecting, and `interactive` when it holds controls. The `path`
+variant is always hoverable.
+
 ## Composition
 
 The composer banners are the reference.
