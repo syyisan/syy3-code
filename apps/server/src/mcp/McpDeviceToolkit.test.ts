@@ -5,6 +5,7 @@ import {
   DeviceId,
   DeviceOperationError,
   EnvironmentId,
+  type OrchestrationV2ThreadShell,
   ProviderInstanceId,
   ThreadId,
 } from "@t3tools/contracts";
@@ -16,9 +17,11 @@ import { McpSchema, McpServer } from "effect/ai";
 
 import * as ServerConfig from "../config.ts";
 import * as DeviceService from "../device/DeviceService.ts";
+import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as McpHttpServer from "./McpHttpServer.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
+import { agentDeviceQuickStart } from "./toolkits/device/handlers.ts";
 import * as McpToolAccessTestkit from "./McpToolAccess.testkit.ts";
 
 const environmentId = EnvironmentId.make("environment-device-test");
@@ -128,6 +131,7 @@ const layerDeviceServiceMock = Layer.mock(DeviceService.DeviceService)({
     }),
 
   sessionsForThread: (id) => Effect.succeed(id === threadId ? [openSession] : []),
+  agentClaims: () => Effect.succeed([]),
   locateSession: (input) =>
     Effect.succeed(
       input.threadId === threadId && input.deviceId === openSession.deviceId
@@ -340,6 +344,31 @@ it.effect("device_open reports a failed host's setup error instead of no devices
   );
 });
 
+describe("Simlock quick start", () => {
+  const quickStart = (physical: boolean) =>
+    agentDeviceQuickStart(
+      {
+        hostId: "pool",
+        id: DeviceId.make("lease-1"),
+        platform: "ios",
+        name: "iPhone",
+        version: "iOS 27",
+        booted: true,
+        physical,
+      },
+      [],
+      "agent-device",
+      { kind: "simlock", installDirectory: "/pool" },
+      "linux",
+    );
+
+  it("does not tell the agent that an enrolled phone is returned wiped", () => {
+    expect(quickStart(false)).toContain("returns it to the pool, wiped");
+    expect(quickStart(true)).not.toContain("wiped");
+    expect(quickStart(true)).toContain("only when run from /pool");
+  });
+});
+
 describe("device targeting across hosts", () => {
   const macHost = {
     id: "mac-mini",
@@ -403,12 +432,15 @@ describe("device targeting across hosts", () => {
       ) => Effect.Effect<McpSchema.CallToolResult, McpSchema.McpErrorBase, McpServer.McpServer>;
     }) => Effect.Effect<A, E, McpServer.McpServer>,
     overrides: Partial<DeviceService.DeviceService["Service"]> = {},
+    shell: (
+      id: ThreadId,
+    ) => OrchestrationV2ThreadShell | null = McpToolAccessTestkit.liveThreadShell,
   ) => {
     const opened: Array<{ hostId: string; deviceId: string }> = [];
     const closed: Array<{ hostId?: string | undefined; deviceId?: string | undefined }> = [];
     const layerDevices = Layer.mock(DeviceService.DeviceService)({
       state: Effect.succeed(multiHostState),
-      list: Effect.succeed(multiHostState),
+      list: Effect.succeed({ ...multiHostState, sessions }),
       agentReadinessIfSupported: () => Effect.succeed(readiness),
       open: (input) =>
         Effect.sync(() => {
@@ -416,6 +448,7 @@ describe("device targeting across hosts", () => {
           return session(input.hostId ?? "local", input.deviceId, input.platform);
         }),
       sessionsForThread: () => Effect.succeed(sessions),
+      agentClaims: () => Effect.succeed([]),
       locateDevice: (input) =>
         Effect.succeed(
           Option.fromUndefinedOr(
@@ -468,7 +501,11 @@ describe("device targeting across hosts", () => {
       Effect.provide(
         McpHttpServer.layerDeviceToolkit.pipe(
           Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
-          Layer.provideMerge(McpToolAccessTestkit.liveThreadsLayer),
+          Layer.provideMerge(
+            Layer.mock(ThreadManagementService.ThreadManagementService)({
+              getThreadShell: (id) => Effect.succeed(shell(id)),
+            }),
+          ),
           Layer.provide(layerDevices),
           Layer.provide(layerProjectsMock),
           Layer.provide(
@@ -481,6 +518,31 @@ describe("device targeting across hosts", () => {
   };
   const text = (result: McpSchema.CallToolResult) =>
     result.content.flatMap((entry) => (entry.type === "text" ? [entry.text] : [])).join("\n");
+
+  const localOpen = { hostId: device.hostId, deviceId: device.id };
+  const macOpen = { hostId: macIphone.hostId, deviceId: macIphone.id };
+
+  it.effect.each([
+    { selection: "without a host filter", args: {}, open: [localOpen, macOpen] },
+    { selection: "by host label", args: { hostId: "MAC MINI" }, open: [macOpen] },
+    { selection: "by host id", args: { hostId: "local" }, open: [localOpen] },
+  ])("lists open devices for the current thread $selection", ({ args, open }) =>
+    run(
+      [
+        openSession,
+        session(macIphone.hostId, macIphone.id, macIphone.platform),
+        {
+          ...session(macPixel.hostId, macPixel.id, macPixel.platform),
+          threadId: ThreadId.make("other-thread"),
+        },
+      ],
+      ({ call }) =>
+        Effect.gen(function* () {
+          const result = yield* call("device_list", args);
+          expect(result.structuredContent).toHaveProperty("open", open);
+        }),
+    ),
+  );
 
   it.effect("opens a device id that exists only on another host", () =>
     run([], ({ opened, call }) =>
@@ -514,6 +576,72 @@ describe("device targeting across hosts", () => {
           Effect.succeedSome("C:\\Users\\O'Neil\\T3 Code\\O’Brien\\agent-device.cmd"),
       },
     ).pipe(Effect.provideService(HostProcess.Platform, "win32")),
+  );
+
+  it.effect(
+    "frees a device from a thread that stopped running and leaves one that is still running",
+    () => {
+      const idle = ThreadId.make("thread-idle");
+      const gone = ThreadId.make("thread-deleted");
+      const running = ThreadId.make("thread-running");
+      const waking = ThreadId.make("thread-waking");
+      const asking = ThreadId.make("thread-asking");
+      const released: Array<string> = [];
+      return run(
+        [],
+        ({ call }) =>
+          Effect.gen(function* () {
+            const result = yield* call("device_open", { deviceId: "MAC-UDID" });
+            expect(result.isError).toBe(false);
+            expect(released).toEqual([idle, gone]);
+          }),
+        {
+          agentClaims: (opened) =>
+            Effect.succeed(
+              [idle, gone, running, waking, asking].map((holder) => ({
+                ...session(opened.hostId, opened.deviceId, "ios"),
+                threadId: holder,
+              })),
+            ),
+          releaseIdleClaim: (claim, idle) =>
+            idle.pipe(
+              Effect.tap((isIdle) =>
+                Effect.sync(() => {
+                  if (isIdle) released.push(claim.threadId);
+                }),
+              ),
+            ),
+        },
+        (id) =>
+          id === gone
+            ? null
+            : id === idle
+              ? {
+                  ...McpToolAccessTestkit.liveThreadShell(id, { activeRunId: null }),
+                  status: "idle" as const,
+                  // A dev server left running does not keep the device.
+                  pendingBackgroundTasks: [
+                    { kind: "command" as const, taskId: "task-1", description: "vp run dev" },
+                  ],
+                }
+              : id === waking
+                ? {
+                    ...McpToolAccessTestkit.liveThreadShell(id, { activeRunId: null }),
+                    status: "idle" as const,
+                    // A scheduled wakeup resumes the thread, so it keeps the device.
+                    pendingBackgroundTasks: [
+                      { kind: "background_task" as const, taskId: "claude-scheduled-wakeup" },
+                    ],
+                  }
+                : id === asking
+                  ? {
+                      // A run waiting for the user is not in activeRunId.
+                      ...McpToolAccessTestkit.liveThreadShell(id, { activeRunId: null }),
+                      activityRunStatus: "waiting" as const,
+                    }
+                  : McpToolAccessTestkit.liveThreadShell(id),
+      );
+    },
   );
 
   it.effect("binds the launcher to the id the device booted with", () => {

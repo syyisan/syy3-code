@@ -148,6 +148,51 @@ it("keeps offering the page's file picker until an upload succeeds", async () =>
   await expect.element(picker).not.toBeInTheDocument();
 });
 
+it("shows a page select's options and answers with the chosen one until control is lost", async () => {
+  setup();
+  const { screen, canvas } = await renderSurface("you");
+  await using _screen = screen;
+  const handlers = mocks.createClient.mock.calls.at(-1)![1];
+  const offer = {
+    id: "menu-1",
+    options: [
+      { label: "One", disabled: false },
+      { label: "Two", disabled: true },
+      { label: "Three", disabled: false },
+    ],
+    selectedIndex: 2,
+    x: 10,
+    y: 10,
+    width: 80,
+    height: 20,
+  };
+  await act(() => {
+    canvas.width = 400;
+    canvas.height = 300;
+    handlers.onViewport?.({ width: 400, height: 300 } as never);
+    handlers.onSelectMenu?.(offer);
+  });
+  const menu = screen.getByRole("menu", { name: "Page select options" });
+  await expect
+    .element(screen.getByRole("menuitemradio", { name: "Three" }))
+    .toHaveAttribute("aria-checked", "true");
+  await userEvent.click(screen.getByRole("menuitemradio", { name: "One" }));
+  expect(mocks.sent).toContainEqual({ type: "selectMenu", id: "menu-1", index: 0 });
+  await expect.element(menu).not.toBeInTheDocument();
+
+  await act(() => handlers.onSelectMenu?.({ ...offer, id: "menu-2" }));
+  await expect.element(menu).toBeVisible();
+  await act(() =>
+    handlers.onControl?.({
+      canOperate: true,
+      controller: "another-viewer",
+      generation: 2,
+      dialog: null,
+    }),
+  );
+  await expect.element(menu).not.toBeInTheDocument();
+});
+
 describe("ServerBrowserSurface clipboard commands", () => {
   it("sends a native Copy or Cut menu command to the page once", async () => {
     setup();

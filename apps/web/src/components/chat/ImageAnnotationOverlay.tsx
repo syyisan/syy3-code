@@ -22,6 +22,7 @@ import { Input } from "../ui/input";
 import { ToggleGroup, ToggleGroupItem } from "../ui/toggle-group";
 import { ZoomableImageNaturalSize } from "./ZoomableImage";
 import { isPressMove } from "~/lib/pressPointer";
+import { textDirection } from "~/textDirection";
 
 const TOOL_SHORTCUTS = { d: "draw", e: "erase", a: "arrow", t: "text" } as const;
 type AnnotationTool = (typeof TOOL_SHORTCUTS)[keyof typeof TOOL_SHORTCUTS];
@@ -151,6 +152,11 @@ function labelFont(size: number) {
   return `${LABEL_FONT_WEIGHT} ${size}px ${LABEL_FONT_FAMILY}`;
 }
 
+// Labels stay left-aligned at `x`; only the bidi order follows the text.
+function labelDirection(text: string) {
+  return textDirection(text) ?? "ltr";
+}
+
 function labelOutlineWidth(size: number) {
   return size / 7;
 }
@@ -167,7 +173,7 @@ function positionLabel(
   if (!surface) return null;
   const { context } = surface;
   context.font = labelFont(draft.size);
-  context.direction = "ltr";
+  context.direction = labelDirection(text);
   context.textAlign = "left";
   const unscaled = context.measureText(text);
   const width = unscaled.actualBoundingBoxLeft + unscaled.actualBoundingBoxRight;
@@ -198,6 +204,7 @@ function positionLabel(
 }
 
 function ImageTextLabel({ label }: { readonly label: TextLabel }) {
+  const direction = labelDirection(label.text);
   return (
     <text
       x={label.x}
@@ -208,7 +215,8 @@ function ImageTextLabel({ label }: { readonly label: TextLabel }) {
       fontFamily={LABEL_FONT_FAMILY}
       fontWeight={LABEL_FONT_WEIGHT}
       fontSize={label.size}
-      direction="ltr"
+      direction={direction}
+      textAnchor={direction === "rtl" ? "end" : "start"}
       className="whitespace-pre [paint-order:stroke]"
     >
       {label.text}
@@ -238,7 +246,7 @@ async function flattenAnnotatedImage(
     for (const mark of marks) {
       if (mark.kind === "text") {
         context.font = labelFont(mark.size);
-        context.direction = "ltr";
+        context.direction = labelDirection(mark.text);
         context.textAlign = "left";
         context.lineWidth = labelOutlineWidth(mark.size);
         context.strokeStyle = mark.outline;
@@ -599,6 +607,7 @@ export function ImageAnnotationOverlay({
             size="compact"
             aria-label={gt("Text label")}
             placeholder={gt("Text label")}
+            dir={textDirection(labelDraft.input)}
             value={labelDraft.input}
             onChange={(event) => {
               const input = event.target.value;

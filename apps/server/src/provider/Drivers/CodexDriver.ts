@@ -391,6 +391,7 @@ export const CodexDriver: ProviderDriver<
         ),
       checkProvider,
       checkUsageLimits,
+      awaitEnrichmentOnRefresh: true,
       enrichSnapshot: ({ settings, snapshot, publishSnapshot, reuseMaintenance }) =>
         resolveMaintenance({ reuse: reuseMaintenance }).pipe(
           Effect.flatMap((maintenanceCapabilities) =>

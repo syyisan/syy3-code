@@ -1,4 +1,5 @@
 import { speechLanguageLabel } from "@t3tools/client-runtime/speech-model-search";
+import { Menu as MenuPrimitive } from "@base-ui/react/menu";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { m } from "~/i18n/messages";
 import {
@@ -41,6 +42,7 @@ import {
   chooseSetupSpeechModel,
   cloudSpeechLanguages,
   recommendSpeechModels,
+  speechModelDownloadPercent,
   type SpeechRecommendationRole,
 } from "@t3tools/shared/speech";
 import {
@@ -162,6 +164,7 @@ import { useScopedModelDisabledReason } from "./useScopedModelAvailability";
 import { useScopedSettings, useUpdateScopedSettings } from "./useScopedSettings";
 
 const OFF = "off";
+const UNSET = "unset";
 const DEVICE = "device";
 function CloudSpeechLogo({ provider }: { provider: CloudSpeechProvider }) {
   if (provider === "openrouter")
@@ -256,7 +259,7 @@ function ModelCard(props: ModelCardProps) {
   const locale = useLocale();
   const { model } = props;
   const downloading = model.state === "downloading" || model.state === "verifying";
-  const progress = model.downloaded === undefined ? 0 : (model.downloaded / model.size) * 100;
+  const percent = speechModelDownloadPercent(model.downloaded ?? 0, model.size);
   return (
     <div className="@container/model px-3 py-3">
       <div
@@ -347,18 +350,18 @@ function ModelCard(props: ModelCardProps) {
                 aria-label={gt("{name} download progress", { name: model.name })}
                 aria-valuemin={0}
                 aria-valuemax={100}
-                aria-valuenow={Math.round(progress)}
+                aria-valuenow={percent}
                 className="h-1 overflow-hidden rounded-full bg-muted forced-colors:border"
               >
                 <div
                   className="h-full bg-primary transition-[width] duration-200 forced-colors:bg-[Highlight]"
-                  style={{ width: `${progress}%` }}
+                  style={{ width: `${percent}%` }}
                 />
               </div>
               <p className="mt-1 text-2xs text-muted-foreground">
                 {model.state === "verifying"
                   ? gt("Verifying download…")
-                  : gt("{percent}% downloaded", { percent: Math.round(progress) })}
+                  : gt("{percent}% downloaded", { percent })}
               </p>
             </div>
           ) : null}
@@ -465,7 +468,6 @@ function DictionaryEditor(props: {
         <div className="min-w-0 flex-1 [&_textarea]:placeholder-shown:whitespace-nowrap">
           <Textarea
             ref={termInputRef}
-            dir="auto"
             value={termDraft}
             rows={1}
             maxLength={5_100}
@@ -513,7 +515,6 @@ function DictionaryEditor(props: {
               {aliasDraft?.term === term ? (
                 <Input
                   autoFocus
-                  dir="auto"
                   value={aliasDraft.value}
                   maxLength={50}
                   aria-label={gt("Alias for {term}", { term })}
@@ -1090,7 +1091,7 @@ function SpeechModelSummaryRow({
       ? gt("Verifying download…")
       : model.state === "downloading"
         ? gt("{percent}% downloaded", {
-            percent: Math.round((model.downloaded / model.size) * 100),
+            percent: speechModelDownloadPercent(model.downloaded, model.size),
           })
         : model.state === "downloadable"
           ? gt("Not downloaded")
@@ -1270,60 +1271,65 @@ function SpeechModelBrowser(props: {
             }}
           />
         </InputGroup>
-        <Menu onOpenChange={(open) => (open ? undefined : setLanguageSearch(""))}>
-          <MenuTrigger
-            render={<Button variant="outline" className="max-w-56" />}
-            aria-label={gt("Filter by language: {languagesLabel}", { languagesLabel })}
-          >
-            <LanguagesIcon />
-            <span className="hidden truncate @min-[34rem]/voice-models:inline">
-              {languagesLabel}
-            </span>
-          </MenuTrigger>
-          <MenuPopup align="end">
-            <MenuSearchInput
-              autoFocus
-              aria-label={gt("Search languages")}
-              placeholder={gt("Search languages")}
-              value={languageSearch}
-              onChange={(e) => setLanguageSearch(e.target.value)}
-            />
-            <div
-              role="group"
-              aria-label={gt("Browse models by language")}
-              className="max-h-72 overflow-y-auto"
+        <MenuPrimitive.FilterProvider filter={null}>
+          <Menu onOpenChange={(open) => (open ? undefined : setLanguageSearch(""))}>
+            <MenuTrigger
+              render={<Button variant="outline" className="max-w-56" />}
+              aria-label={gt("Filter by language: {languagesLabel}", { languagesLabel })}
             >
-              {needle ? null : (
-                <MenuCheckboxItem
-                  checked={selectedLanguages.length === 0}
-                  onCheckedChange={() => setSelection([])}
+              <LanguagesIcon />
+              <span className="hidden truncate @min-[34rem]/voice-models:inline">
+                {languagesLabel}
+              </span>
+            </MenuTrigger>
+            <MenuPopup align="end">
+              <MenuSearchInput
+                autoFocus
+                render={<MenuPrimitive.Input />}
+                aria-label={gt("Search languages", { $context: "spoken languages" })}
+                placeholder={gt("Search languages", { $context: "spoken languages" })}
+                value={languageSearch}
+                onChange={(e) => setLanguageSearch(e.target.value)}
+              />
+              <MenuPrimitive.List>
+                <div
+                  role="group"
+                  aria-label={gt("Browse models by language")}
+                  className="max-h-72 overflow-y-auto"
                 >
-                  <T>All languages</T>
-                </MenuCheckboxItem>
-              )}
-              {visibleLanguages.map((code) => (
-                <MenuCheckboxItem
-                  key={code}
-                  checked={selectedLanguages.includes(code)}
-                  onCheckedChange={() =>
-                    setSelection(
-                      selectedLanguages.includes(code)
-                        ? selectedLanguages.filter((language) => language !== code)
-                        : [...selectedLanguages, code],
-                    )
-                  }
-                >
-                  {speechLanguageLabel(code, locale)}
-                </MenuCheckboxItem>
-              ))}
-              {visibleLanguages.length === 0 && (
-                <p className="px-2 py-1.5 text-sm text-muted-foreground">
-                  <T>No languages match.</T>
-                </p>
-              )}
-            </div>
-          </MenuPopup>
-        </Menu>
+                  {needle ? null : (
+                    <MenuCheckboxItem
+                      checked={selectedLanguages.length === 0}
+                      onCheckedChange={() => setSelection([])}
+                    >
+                      <T>All languages</T>
+                    </MenuCheckboxItem>
+                  )}
+                  {visibleLanguages.map((code) => (
+                    <MenuCheckboxItem
+                      key={code}
+                      checked={selectedLanguages.includes(code)}
+                      onCheckedChange={() =>
+                        setSelection(
+                          selectedLanguages.includes(code)
+                            ? selectedLanguages.filter((language) => language !== code)
+                            : [...selectedLanguages, code],
+                        )
+                      }
+                    >
+                      {speechLanguageLabel(code, locale)}
+                    </MenuCheckboxItem>
+                  ))}
+                  {visibleLanguages.length === 0 && (
+                    <p className="px-2 py-1.5 text-sm text-muted-foreground">
+                      <T>No languages match.</T>
+                    </p>
+                  )}
+                </div>
+              </MenuPrimitive.List>
+            </MenuPopup>
+          </Menu>
+        </MenuPrimitive.FilterProvider>
         <Menu>
           <MenuTrigger
             render={<Button variant="outline" />}
@@ -1437,6 +1443,7 @@ function SpeechModelBrowser(props: {
               size="compact"
               aria-label={gt("Path to a model file or folder already on this environment")}
               placeholder={gt("Already downloaded elsewhere? Paste the model file or folder path")}
+              dir="ltr"
               value={existingPath}
               onChange={(e) => setExistingPath(e.target.value)}
             />
@@ -1623,15 +1630,18 @@ export function VoiceSettingsPanel() {
   const prepared = destination.cloudProvider ? null : destination.prepared;
   const catalog = useVoiceModels(prepared);
 
+  const microphoneRefreshId = useRef(0);
   const refreshMicrophones = useStableCallback(async () => {
     if (!navigator.mediaDevices?.enumerateDevices) return;
-    try {
-      const devices = await listAudioInputs();
-      setMicrophones(devices);
-      updateMicrophoneOrder((order) => rememberMicrophones(order, devices));
-    } catch {
+    const requestId = ++microphoneRefreshId.current;
+    const devices = await listAudioInputs().catch(() => null);
+    if (requestId !== microphoneRefreshId.current) return;
+    if (devices === null) {
       setMicrophones([]);
+      return;
     }
+    setMicrophones(devices);
+    updateMicrophoneOrder((order) => rememberMicrophones(order, devices));
   });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to microphone device changes while settings are open
   useEffect(() => {
@@ -1675,7 +1685,9 @@ export function VoiceSettingsPanel() {
       ? JSON.stringify(["cloud", destination.environmentId, destination.cloudProvider])
       : destination.environmentId
         ? JSON.stringify(["environment", destination.environmentId])
-        : OFF;
+        : destination.offerFirstRunSetup
+          ? UNSET
+          : OFF;
   const cloudEnvironment = environments.find(
     (env) => env.environmentId === pendingCloud?.environmentId,
   );
@@ -1781,6 +1793,8 @@ export function VoiceSettingsPanel() {
                             </T>
                           ) : destination.environmentId ? (
                             (chosenEnvironment?.label ?? gt("Chosen environment (unavailable)"))
+                          ) : destination.offerFirstRunSetup ? (
+                            gt("Not set")
                           ) : (
                             gt("Off")
                           )}
@@ -2182,7 +2196,6 @@ export function VoiceSettingsPanel() {
                     <DeviceEditorLock>
                       <Textarea
                         aria-label={gt("Custom cleanup instructions")}
-                        dir="auto"
                         maxLength={10_000}
                         value={settings.speechPostProcessingPrompt.customInstructions}
                         onChange={(event) =>
@@ -2211,7 +2224,6 @@ export function VoiceSettingsPanel() {
                     maxLength={50}
                     placeholder={gt("sorry", { $context: "example voice correction cue" })}
                     aria-label={gt("Correction cue")}
-                    dir="auto"
                     className="@min-[32rem]/settings-row:w-40"
                     onBlur={(event) => {
                       const next = event.target.value.trim();

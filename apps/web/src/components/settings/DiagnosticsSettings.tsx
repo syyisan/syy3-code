@@ -40,7 +40,7 @@ import {
   formatShortProcessName,
 } from "./DiagnosticsSettings.logic";
 import { ResourceMonitorDiagnostics } from "./ResourceMonitorDiagnostics";
-import { formatCpuTime } from "./ResourceMonitorDiagnostics.logic";
+import { formatCpuPercent, formatCpuTime } from "./ResourceMonitorDiagnostics.logic";
 import { SettingsLoadingNotice, SettingsPageContainer, SettingsSection } from "./settingsLayout";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useSettingsScope } from "./SettingsScopeContext";
@@ -50,7 +50,7 @@ function isStaleProcessSignalMessage(message: string | undefined): boolean {
   return message?.includes("not a live descendant") ?? false;
 }
 
-function StatBlock({
+export function StatBlock({
   label,
   value,
   tooltip,
@@ -61,6 +61,7 @@ function StatBlock({
   tooltip?: ReactNode;
   tone?: "default" | "warning" | "danger";
 }) {
+  const gt = useGT();
   return (
     <div className="min-w-0 border-border/60 px-4 py-3 sm:px-5">
       <div className="flex min-w-0 items-center gap-1.5 text-2xs font-medium uppercase tracking-widest text-muted-foreground/70">
@@ -72,7 +73,7 @@ function StatBlock({
                 <button
                   type="button"
                   className="cursor-pointer inline-flex size-3.5 shrink-0 items-center justify-center rounded-sm text-muted-foreground/60 hover:text-foreground"
-                  aria-label={`${label} details`}
+                  aria-label={gt("{label} details", { label })}
                 >
                   <InfoIcon className="size-3" />
                 </button>
@@ -166,7 +167,11 @@ function ProcessNameCell({
       <span className="size-1.5 shrink-0 rounded-full bg-success/80" />
       <Tooltip>
         <TooltipTrigger
-          render={<span className="min-w-0 truncate font-medium text-foreground">{name}</span>}
+          render={
+            <span dir="ltr" className="min-w-0 truncate font-medium text-foreground">
+              {name}
+            </span>
+          }
         />
         <TooltipPopup side="top" variant="code">
           {process.command}
@@ -290,7 +295,7 @@ function ProcessDiagnosticsTable({
                   />
                 </td>
                 <td className="px-3 py-2 text-right align-middle font-mono tabular-nums">
-                  {process.cpuPercent.toFixed(1)}%
+                  {formatCpuPercent(process.cpuPercent)}%
                 </td>
                 <td className="px-3 py-2 text-right align-middle font-mono tabular-nums">
                   {formatBytes(process.rssBytes)}
@@ -298,7 +303,11 @@ function ProcessDiagnosticsTable({
                 <td className="px-3 py-2 align-middle text-muted-foreground">
                   <Tooltip>
                     <TooltipTrigger
-                      render={<span className="block truncate">{process.command}</span>}
+                      render={
+                        <span dir="ltr" className="block truncate">
+                          {process.command}
+                        </span>
+                      }
                     />
                     <TooltipPopup side="top" variant="code">
                       {process.command}
@@ -362,7 +371,11 @@ function ResourceHistoryProcessNameCell({
       />
       <Tooltip>
         <TooltipTrigger
-          render={<span className="min-w-0 truncate font-medium text-foreground">{name}</span>}
+          render={
+            <span dir="ltr" className="min-w-0 truncate font-medium text-foreground">
+              {name}
+            </span>
+          }
         />
         <TooltipPopup side="top" variant="code">
           {process.command}
@@ -398,8 +411,8 @@ function ProcessResourceHistoryChart({
                     <div className="relative h-full w-full">
                       <span className="sr-only">
                         {gt("Average CPU {average}%, peak CPU {peak}%", {
-                          average: bucket.avgCpuPercent.toFixed(1),
-                          peak: bucket.maxCpuPercent.toFixed(1),
+                          average: formatCpuPercent(bucket.avgCpuPercent),
+                          peak: formatCpuPercent(bucket.maxCpuPercent),
                         })}
                       </span>
                       <div
@@ -416,8 +429,8 @@ function ProcessResourceHistoryChart({
               />
               <TooltipPopup side="top">
                 {gt("Avg {average}%, peak {peak}%", {
-                  average: bucket.avgCpuPercent.toFixed(1),
-                  peak: bucket.maxCpuPercent.toFixed(1),
+                  average: formatCpuPercent(bucket.avgCpuPercent),
+                  peak: formatCpuPercent(bucket.maxCpuPercent),
                 })}
               </TooltipPopup>
             </Tooltip>
@@ -541,13 +554,13 @@ function ProcessResourceHistoryTable({
                   {formatCpuTime(process.cpuSecondsApprox, m)}
                 </td>
                 <td className="px-3 py-2 text-right align-middle font-mono tabular-nums">
-                  {process.currentCpuPercent.toFixed(1)}%
+                  {formatCpuPercent(process.currentCpuPercent)}%
                 </td>
                 <td className="px-3 py-2 text-right align-middle font-mono tabular-nums">
-                  {process.avgCpuPercent.toFixed(1)}%
+                  {formatCpuPercent(process.avgCpuPercent)}%
                 </td>
                 <td className="px-3 py-2 text-right align-middle font-mono tabular-nums">
-                  {process.maxCpuPercent.toFixed(1)}%
+                  {formatCpuPercent(process.maxCpuPercent)}%
                 </td>
                 <td className="px-3 py-2 text-right align-middle font-mono tabular-nums">
                   {formatBytes(process.maxRssBytes)}
@@ -555,7 +568,11 @@ function ProcessResourceHistoryTable({
                 <td className="px-3 py-2 align-middle text-muted-foreground">
                   <Tooltip>
                     <TooltipTrigger
-                      render={<span className="block truncate">{process.command}</span>}
+                      render={
+                        <span dir="ltr" className="block truncate">
+                          {process.command}
+                        </span>
+                      }
                     />
                     <TooltipPopup side="top" variant="code">
                       {process.command}
@@ -846,7 +863,7 @@ function DiagnosticsSettingsBody() {
           />
           <StatBlock
             label={gt("CPU")}
-            value={processData ? `${processData.totalCpuPercent.toFixed(1)}%` : "..."}
+            value={processData ? `${formatCpuPercent(processData.totalCpuPercent)}%` : "..."}
             tooltip={gt(
               "Total CPU across live child processes of the current server process. The desktop shell and other parent processes are not included.",
             )}

@@ -56,7 +56,8 @@ export function SourceControlTokenSettings({
   } | null>(null);
   const [saving, setSaving] = useState(false);
   const normalizedHost = host.trim().toLowerCase();
-  const savedToken = tokens[normalizedHost];
+  // A host can be named like an inherited property, such as `constructor`.
+  const savedToken = Object.hasOwn(tokens, normalizedHost) ? tokens[normalizedHost] : undefined;
   const isSaved = hasToken(savedToken);
   const savedHosts = Object.entries(tokens)
     .filter(([, value]) => hasToken(value))
@@ -128,6 +129,7 @@ export function SourceControlTokenSettings({
               <T>Host</T>
             </Label>
             <Input
+              dir="ltr"
               id={`${definition.kind}-token-host-${environmentId}`}
               autoComplete="off"
               size="sm"

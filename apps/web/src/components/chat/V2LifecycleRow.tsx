@@ -190,6 +190,7 @@ export function V2LifecycleRow(props: {
         </div>
       );
     }
+    const threadTitle = <bdi dir={textDirection(item.title ?? "")}>{item.title}</bdi>;
     return (
       <WorkLogRow
         data-v2-item-type={item.type}
@@ -197,7 +198,7 @@ export function V2LifecycleRow(props: {
         label={
           item.title ? (
             <T>
-              Created thread · <Var>{item.title}</Var>
+              Created thread · <Var>{threadTitle}</Var>
             </T>
           ) : (
             <T>Created thread</T>
@@ -582,7 +583,7 @@ function SubagentTimelineLink(props: {
             {detail.includes("/") && !detail.includes(" ") ? (
               <MiddleTruncate value={detail} showTitle={false} className="flex" />
             ) : (
-              <span className="block truncate">
+              <span dir="auto" className="block truncate">
                 <ChatMarkdown
                   inline
                   text={graphemePrefix(rawDetail, SUBAGENT_PREVIEW_SOURCE_LIMIT)}

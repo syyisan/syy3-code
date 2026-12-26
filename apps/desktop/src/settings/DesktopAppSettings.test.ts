@@ -148,6 +148,23 @@ describe("DesktopSettings", () => {
       ),
   );
 
+  it.effect("restores only the selected frontend and forgets its trust when reset", () =>
+    withSettings(
+      Effect.gen(function* () {
+        const settings = yield* DesktopAppSettings.DesktopAppSettings;
+        const server = { server: "https://dev.example.ts.net", publicKey: "pinned" };
+        yield* settings.setCustomFrontend(server);
+        yield* settings.setWslBackendEnabled(true);
+        assert.deepEqual((yield* settings.load).customFrontend, server);
+        const folder = { directory: "/path/with spaces" };
+        yield* settings.setCustomFrontend(folder);
+        assert.deepEqual((yield* settings.load).customFrontend, folder);
+        yield* settings.setCustomFrontend(null);
+        assert.isNull((yield* settings.load).customFrontend);
+      }),
+    ),
+  );
+
   it.effect("falls back to defaults when the settings file is malformed", () =>
     withSettings(
       Effect.gen(function* () {
@@ -224,6 +241,7 @@ describe("DesktopSettings", () => {
         );
 
         assert.deepEqual(yield* settings.load, {
+          customFrontend: null,
           linuxPasswordStore: "auto",
           localEnvironmentEnabled: true,
           mainWindowBounds: { x: 120, y: 80, width: 1280, height: 900 },
@@ -381,6 +399,7 @@ describe("DesktopSettings", () => {
           });
 
           assert.deepEqual(yield* settings.load, {
+            customFrontend: null,
             linuxPasswordStore: "auto",
             localEnvironmentEnabled: true,
             mainWindowBounds: null,
@@ -410,6 +429,7 @@ describe("DesktopSettings", () => {
         });
 
         assert.deepEqual(yield* settings.load, {
+          customFrontend: null,
           linuxPasswordStore: "auto",
           localEnvironmentEnabled: true,
           mainWindowBounds: null,

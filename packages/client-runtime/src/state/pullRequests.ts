@@ -59,6 +59,7 @@ import {
 import { subscribeDynamicWithSession } from "../rpc/client.ts";
 import type { RpcSession } from "../rpc/session.ts";
 import { createPullRequestRouter } from "./pullRequestRouting.ts";
+import { resendAfterSocketLoss } from "../operations/commands.ts";
 import * as PullRequestDiffLoader from "./pullRequestDiffHttp.ts";
 import type { EnvironmentRegistry } from "../connection/registry.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
@@ -1397,10 +1398,18 @@ export function createPullRequestEnvironmentAtoms<R, E>(
         readonly cacheHeadSha?: string;
       }) => loadDiff(input),
     }),
+    artifacts: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:pull-requests:artifacts",
+      tag: WS_METHODS.pullRequestsArtifacts,
+      execute: (input) => routedRequest(WS_METHODS.pullRequestsArtifacts, input),
+      staleTimeMs: 60_000,
+    }),
     diffFileContents: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:pull-requests:diff-file-contents",
       tag: WS_METHODS.pullRequestsDiffFileContents,
-      execute: (input) => routedRequest(WS_METHODS.pullRequestsDiffFileContents, input),
+      // A read is safe to resend, and the viewer keeps a failed load, so a line link would stop.
+      execute: (input) =>
+        resendAfterSocketLoss(routedRequest(WS_METHODS.pullRequestsDiffFileContents, input)),
       scheduler: commandScheduler,
       concurrency: {
         mode: "singleFlight",

@@ -49,12 +49,12 @@ import { pullRequestFilterProjects } from "@t3tools/client-runtime/pull-request-
 import { pullRequestListEntryId } from "./pullRequestListGroups.logic";
 
 export interface PullRequestsSearch extends PullRequestListPreferences {
-  readonly selectedUrl?: string;
+  readonly selectedUrl?: string | undefined;
   readonly environmentId?: EnvironmentId | undefined;
-  readonly projectId?: ProjectId;
+  readonly projectId?: ProjectId | undefined;
   readonly host?: string | undefined;
-  readonly repository?: string;
-  readonly number?: number;
+  readonly repository?: string | undefined;
+  readonly number?: number | undefined;
   readonly selectedProjectId?: ProjectId | undefined;
   readonly selectedHost?: string | undefined;
   readonly selectedEnvironmentId?: EnvironmentId | undefined;

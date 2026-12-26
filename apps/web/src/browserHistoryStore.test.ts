@@ -152,6 +152,32 @@ describe("migratePersistedBrowserHistoryState", () => {
   });
 });
 
+describe("upsertHistoryEntry", () => {
+  it("keeps a host named local separate from localhost", () => {
+    const options = { environmentHostname: "workstation" };
+    const first = upsertHistoryEntry([], "http://localhost:3000/docs", 1, options);
+    const aliased = upsertHistoryEntry(first, "http://127.0.0.1:3000/docs", 2, options);
+    expect(aliased).toEqual([{ url: "http://localhost:3000/docs", lastVisitedAt: 2 }]);
+    expect(upsertHistoryEntry(aliased, "http://local:3000/docs", 3, options)).toEqual([
+      { url: "http://local:3000/docs", lastVisitedAt: 3 },
+      { url: "http://localhost:3000/docs", lastVisitedAt: 2 },
+    ]);
+  });
+
+  it("merges wildcard-host visits into the localhost entry", () => {
+    const entries = [{ url: "http://localhost:3000/", lastVisitedAt: 1 }];
+    expect(upsertHistoryEntry(entries, "http://[::]:3000/", 2)).toEqual([
+      { url: "http://localhost:3000/", lastVisitedAt: 2 },
+    ]);
+    const lanEntries = [{ url: "http://192.168.64.2:3000/", lastVisitedAt: 1 }];
+    expect(
+      upsertHistoryEntry(lanEntries, "http://[::]:3000/", 2, {
+        environmentHostname: "192.168.64.2",
+      }),
+    ).toEqual([{ url: "http://[::]:3000/", lastVisitedAt: 2 }]);
+  });
+});
+
 const threadRef = {
   environmentId: EnvironmentId.make("env-1"),
   threadId: ThreadId.make("thread-1"),

@@ -1,6 +1,10 @@
 import { T, Var, useGT, useMessages } from "gt-react";
 import type { ToolCallDiffTarget } from "../../diffPanelStore";
-import type { EnvironmentId, OrchestrationV2ProjectedTurnItem } from "@t3tools/contracts";
+import type {
+  EnvironmentId,
+  OrchestrationV2ProjectedTurnItem,
+  ScopedThreadRef,
+} from "@t3tools/contracts";
 import {
   fileReadExcerpt,
   isJsonToolText,
@@ -15,6 +19,7 @@ import { isJavaScriptReplTool } from "@t3tools/shared/toolActivity";
 import { ExternalLinkIcon } from "lucide-react";
 import { memo, type ReactNode, Suspense, use } from "react";
 
+import { WebLink } from "../../browser/WebLink";
 import { useRenderedAppearance } from "../../hooks/useTheme";
 import { cn } from "../../lib/utils";
 import { resolveDiffThemeName } from "../../lib/diffRendering";
@@ -238,6 +243,23 @@ export function FetchedToolOutput(props: {
   );
 }
 
+function WebSearchResultLink(props: {
+  readonly href: string;
+  readonly threadRef: ScopedThreadRef;
+  readonly children: ReactNode;
+}) {
+  return (
+    <WebLink
+      href={props.href}
+      threadRef={props.threadRef}
+      className="inline-flex items-center gap-1 font-medium text-foreground hover:underline"
+    >
+      {props.children}
+      <ExternalLinkIcon className="size-3" />
+    </WebLink>
+  );
+}
+
 function ToolCallBody(
   props: ToolOutputState & {
     readonly command?: string;
@@ -427,15 +449,15 @@ export const V2ItemInspector = memo(function V2ItemInspector(props: V2ItemInspec
             return (
               <li key={JSON.stringify(result)}>
                 {safeHref ? (
-                  <a
+                  <WebSearchResultLink
                     href={safeHref}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex items-center gap-1 font-medium text-foreground hover:underline"
+                    threadRef={{
+                      environmentId: props.environmentId,
+                      threadId: props.projectedItem.sourceThreadId,
+                    }}
                   >
                     {result.title ?? result.url}
-                    <ExternalLinkIcon className="size-3" />
-                  </a>
+                  </WebSearchResultLink>
                 ) : (
                   <p className="font-medium text-foreground">
                     {result.title ?? result.url ?? gt("Search result")}

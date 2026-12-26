@@ -15,7 +15,7 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import { getLatestThreadForProject } from "@t3tools/client-runtime/state/thread-sort";
 import { AuthOrchestrationOperateScope, type EnvironmentId } from "@t3tools/contracts";
-import { useNavigate } from "@tanstack/react-router";
+import { useNavigate, useRouter } from "@tanstack/react-router";
 import { msg } from "gt-react";
 
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
@@ -73,7 +73,7 @@ export function resolveAddProjectPath(
   if (isExplicitRelativeProjectPath(trimmed) && !input.currentProjectCwd) {
     return { kind: "invalid", message: m(msg("Relative paths require an active project.")) };
   }
-  const cwd = resolveProjectPathForDispatch(input.rawCwd, input.currentProjectCwd);
+  const cwd = resolveProjectPathForDispatch(input.rawCwd, input.currentProjectCwd, input.platform);
   return cwd.length === 0 ? { kind: "empty" } : { kind: "path", cwd };
 }
 
@@ -85,11 +85,24 @@ function errorDescription(error: unknown) {
   return error instanceof Error ? error.message : m(msg("An error occurred."));
 }
 
+interface ProjectAdd {
+  /** The page the folder was last submitted from. */
+  pathname: string;
+}
+
+const pendingAdds = new Map<
+  string,
+  { readonly add: ProjectAdd; readonly result: Promise<boolean> }
+>();
+let latestAdd: ProjectAdd | null = null;
+
 /**
- * Adds the folder at a path as a project, or reopens the project already there,
- * then opens a thread in it. Resolves true once the user has landed somewhere.
+ * Adds the folder at a path as a project, or reopens the project already there, then opens a thread
+ * in it unless the user has moved to another page or submitted another folder meanwhile. Resolves
+ * true once the user has landed somewhere.
  */
 export function useAddProjectAtPath() {
+  const router = useRouter();
   const navigate = useNavigate();
   const { environments } = useEnvironments();
   const projects = useProjects();
@@ -127,6 +140,7 @@ export function useAddProjectAtPath() {
       cwd,
     );
     if (existing) {
+      latestAdd = null;
       // Adding an archived project's folder again brings the project back.
       if (existing.archivedAt != null) {
         void updateProject({
@@ -167,37 +181,55 @@ export function useAddProjectAtPath() {
       toastError(m(msg("Cannot add project")), m(msg("This connection cannot add projects.")));
       return false;
     }
-    const projectId = newProjectId();
-    const createResult = await createProject({
-      environmentId: input.environmentId,
-      input: {
-        projectId,
-        title: inferProjectTitleFromPath(cwd),
-        workspaceRoot: cwd,
-        createWorkspaceRootIfMissing: true,
-        defaultModelSelection: null,
-      },
-    });
-    if (createResult._tag === "Failure") {
-      if (!isAtomCommandInterrupted(createResult)) {
+    const pathname = router.latestLocation.pathname;
+    const addKey = JSON.stringify([input.environmentId, cwd]);
+    const pending = pendingAdds.get(addKey);
+    if (pending) {
+      // Another create would fail on the folder the pending one claimed.
+      pending.add.pathname = pathname;
+      latestAdd = pending.add;
+      return pending.result;
+    }
+    const add: ProjectAdd = { pathname };
+    latestAdd = add;
+    const createAndOpen = async () => {
+      const projectId = newProjectId();
+      const createResult = await createProject({
+        environmentId: input.environmentId,
+        input: {
+          projectId,
+          title: inferProjectTitleFromPath(cwd),
+          workspaceRoot: cwd,
+          createWorkspaceRootIfMissing: true,
+          defaultModelSelection: null,
+        },
+      });
+      if (createResult._tag === "Failure") {
+        if (!isAtomCommandInterrupted(createResult)) {
+          toastError(
+            m(msg("Failed to add project")),
+            errorDescription(squashAtomCommandFailure(createResult)),
+          );
+        }
+        return false;
+      }
+      if (latestAdd !== add) return false;
+      if (router.latestLocation.pathname !== add.pathname) return true;
+
+      const navigationResult = await settlePromise(() =>
+        handleNewThread(scopeProjectRef(input.environmentId, projectId)),
+      );
+      if (navigationResult._tag === "Failure") {
         toastError(
           m(msg("Failed to add project")),
-          errorDescription(squashAtomCommandFailure(createResult)),
+          errorDescription(squashAtomCommandFailure(navigationResult)),
         );
+        return false;
       }
-      return false;
-    }
-
-    const navigationResult = await settlePromise(() =>
-      handleNewThread(scopeProjectRef(input.environmentId, projectId)),
-    );
-    if (navigationResult._tag === "Failure") {
-      toastError(
-        m(msg("Failed to add project")),
-        errorDescription(squashAtomCommandFailure(navigationResult)),
-      );
-      return false;
-    }
-    return true;
+      return true;
+    };
+    const result = createAndOpen().finally(() => pendingAdds.delete(addKey));
+    pendingAdds.set(addKey, { add, result });
+    return result;
   };
 }

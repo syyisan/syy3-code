@@ -18,6 +18,7 @@ import {
 import {
   ProjectSearchContentsError,
   PROJECT_SEARCH_CONTENTS_QUERY_MAX_LENGTH,
+  trimAsciiWhitespace,
 } from "@t3tools/contracts";
 import { messageSearchTokens } from "@t3tools/shared/paletteSearch";
 import { normalizeThreadSearchQuery } from "@t3tools/shared/threadSearch";
@@ -274,7 +275,7 @@ export function usePaginatedBranches(target: VcsRefTarget, resolve: MessageResol
     cursors: INITIAL_BRANCH_CURSORS,
   });
   const { environmentId, cwd } = target;
-  const query = target.query?.trim() ?? "";
+  const query = trimAsciiWhitespace(target.query ?? "");
   const targetKey =
     environmentId !== null && cwd !== null ? JSON.stringify([environmentId, cwd, query]) : null;
   const cursors = pagination.targetKey === targetKey ? pagination.cursors : INITIAL_BRANCH_CURSORS;

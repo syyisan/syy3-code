@@ -70,6 +70,7 @@ function SearchOptionButton(props: {
             pressed={props.active}
             size="segmented"
             variant="segmented"
+            onMouseDown={(event) => event.preventDefault()}
             onClick={props.onClick}
           />
         }
@@ -120,6 +121,7 @@ function OpenContentSearchDialog(props: {
   const [wholeWord, setWholeWord] = useState(false);
   const [useRegex, setUseRegex] = useState(false);
   const [selectedIndex, setSelectedIndex] = useState(0);
+  const [scrollSelectionIntoView, setScrollSelectionIntoView] = useState(true);
 
   const [visibleCount, setVisibleCount] = useState(VISIBLE_MATCH_WINDOW);
 
@@ -140,6 +142,7 @@ function OpenContentSearchDialog(props: {
   if (resultsFor !== matches) {
     setResultsFor(matches);
     setSelectedIndex(0);
+    setScrollSelectionIntoView(true);
     setVisibleCount(VISIBLE_MATCH_WINDOW);
   }
   if (selectedIndex >= visibleCount) {
@@ -221,9 +224,11 @@ function OpenContentSearchDialog(props: {
           if (event.nativeEvent.isComposing || event.keyCode === 229) return;
           if (event.key === "ArrowDown" && matches.length > 0) {
             event.preventDefault();
+            setScrollSelectionIntoView(true);
             setSelectedIndex((current) => (current + 1) % matches.length);
           } else if (event.key === "ArrowUp" && matches.length > 0) {
             event.preventDefault();
+            setScrollSelectionIntoView(true);
             setSelectedIndex((current) => (current - 1 + matches.length) % matches.length);
           } else if (event.key === "Enter") {
             if (!canOpenMatches) {
@@ -260,15 +265,24 @@ function OpenContentSearchDialog(props: {
               <T>Invalid regular expression</T>
             </span>
           ) : search.truncated ? (
-            gt("{results}+ results in {files} files", {
-              results: formatCount(matches.length),
-              files: formatCount(fileCount),
-            })
+            gt(
+              "{results}+ results in {fileCount, plural, one {{files} file} other {{files} files}}",
+              {
+                results: formatCount(matches.length),
+                fileCount,
+                files: formatCount(fileCount),
+              },
+            )
           ) : (
-            gt("{results} results in {files} files", {
-              results: formatCount(matches.length),
-              files: formatCount(fileCount),
-            })
+            gt(
+              "{resultCount, plural, one {{results} result} other {{results} results}} in {fileCount, plural, one {{files} file} other {{files} files}}",
+              {
+                resultCount: matches.length,
+                results: formatCount(matches.length),
+                fileCount,
+                files: formatCount(fileCount),
+              },
+            )
           )}
         </div>
       ) : null}
@@ -301,7 +315,7 @@ function OpenContentSearchDialog(props: {
                     />
                     <span className="font-medium text-foreground">{path.name}</span>
                     {path.directory ? (
-                      <span className="min-w-0 truncate text-muted-foreground">
+                      <span dir="ltr" className="min-w-0 truncate text-muted-foreground">
                         {path.directory}
                       </span>
                     ) : null}
@@ -314,15 +328,20 @@ function OpenContentSearchDialog(props: {
                       type="button"
                       key={`${match.path}:${match.lineNumber}:${match.resultIndex}`}
                       ref={
-                        match.resultIndex === selectedIndex ? scrollSelectedRowIntoView : undefined
+                        scrollSelectionIntoView && match.resultIndex === selectedIndex
+                          ? scrollSelectedRowIntoView
+                          : undefined
                       }
                       className={cn(
-                        "flex h-7 w-full min-w-0 items-center gap-3 px-3 text-left font-mono text-xs hover:bg-accent/60 disabled:pointer-events-none",
+                        "flex h-7 w-full min-w-0 scroll-mt-2 items-center gap-3 px-3 text-left font-mono text-xs hover:bg-accent/60 disabled:pointer-events-none",
                         match.resultIndex === selectedIndex &&
                           "bg-accent text-accent-foreground forced-colors:outline-2 forced-colors:outline-solid forced-colors:-outline-offset-2",
                       )}
                       disabled={!canOpenMatches}
-                      onMouseEnter={() => setSelectedIndex(match.resultIndex)}
+                      onMouseEnter={() => {
+                        setScrollSelectionIntoView(false);
+                        setSelectedIndex(match.resultIndex);
+                      }}
                       onClick={() => openMatch(match)}
                     >
                       <span
@@ -331,7 +350,11 @@ function OpenContentSearchDialog(props: {
                       >
                         {match.lineNumber}
                       </span>
-                      <span data-broadcast-line className="min-w-0 flex-1 truncate whitespace-pre">
+                      <span
+                        dir="ltr"
+                        data-broadcast-line
+                        className="min-w-0 flex-1 truncate whitespace-pre"
+                      >
                         <HighlightedSearchLine
                           match={match}
                           path={group.path}

@@ -2,7 +2,9 @@ import { RegistryContext } from "@effect/atom-react";
 import {
   EnvironmentId,
   ProjectId,
+  ProviderInstanceId,
   ThreadId,
+  UsageLimitSourceId,
   type ScopedThreadRef,
   ThreadIssueLink,
   type ThreadPullRequestLink,
@@ -10,7 +12,7 @@ import {
 import * as Schema from "effect/Schema";
 import { AsyncResult, Atom } from "effect/reactivity";
 import type { ComponentProps } from "react";
-import { expect, it, vi } from "vite-plus/test";
+import { expect, it, onTestFinished, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
 
 const decodeIssueLink = Schema.decodeUnknownSync(ThreadIssueLink);
@@ -25,6 +27,47 @@ const state = vi.hoisted(() => ({
   configAtom: null as unknown,
   statusAtom: null as unknown,
 }));
+
+// The read of t3.json is a cache: a re-read is the only way to see what is on disk now.
+const t3File = vi.hoisted(() => ({
+  disk: "",
+  cached: "",
+  listeners: new Set<() => void>(),
+}));
+
+vi.mock(import("~/components/files/projectFilesQueryState"), async (importOriginal) => {
+  const actual = await importOriginal();
+  const { useSyncExternalStore } = await import("react");
+  return {
+    ...actual,
+    useProjectFileQuery: ((_environmentId: unknown, _cwd: string, relativePath: string | null) => {
+      const contents = useSyncExternalStore(
+        (listener) => {
+          t3File.listeners.add(listener);
+          return () => t3File.listeners.delete(listener);
+        },
+        () => t3File.cached,
+      );
+      const refresh = () => {
+        t3File.cached = t3File.disk;
+        for (const listener of t3File.listeners) listener();
+      };
+      const data =
+        relativePath === "t3.json" && contents !== ""
+          ? { relativePath, contents, byteLength: contents.length, truncated: false }
+          : null;
+      return {
+        data,
+        error: null,
+        isPending: false,
+        readError: null,
+        isNotFile: false,
+        isFile: data !== null,
+        refresh,
+      };
+    }) as never,
+  };
+});
 
 vi.mock(import("~/state/entities"), async (importOriginal) => ({
   ...(await importOriginal()),
@@ -116,7 +159,7 @@ import { PopoverCreateHandle } from "../ui/popover";
 import { ChatCanvasContext } from "./ChatCanvasContext";
 import { resolveChatCanvasLayout } from "./chatCanvasLayout";
 import { ThreadDetailsPanel } from "./ThreadDetailsPanel";
-import { ThreadDetailsContext } from "./ThreadDetailsUsage";
+import { ThreadDetailsContext, ThreadDetailsUsage } from "./ThreadDetailsUsage";
 
 const threadRef: ScopedThreadRef = {
   environmentId: EnvironmentId.make("environment"),
@@ -202,6 +245,7 @@ function PanelContent({
   isGitRepo = false,
   popover = false,
   offersWorkspaceModes = false,
+  withScripts = false,
 }: {
   fixture: ReturnType<typeof setup>;
   /** Renders an unsent draft in this mode instead of a started thread. */
@@ -211,6 +255,7 @@ function PanelContent({
   /** Too narrow for the card beside the chat, so it opens as a popover. */
   popover?: boolean;
   offersWorkspaceModes?: boolean;
+  withScripts?: boolean;
 }) {
   const noop = () => {};
   const scriptResult = async () => ({ ok: true }) as never;
@@ -223,6 +268,7 @@ function PanelContent({
         previewKey: null,
         measureDetailsCard: noop,
         detailsCardTopInset: 0,
+        detailsCardWidth: 280,
         preferredDetailsCard: placement,
         detailsCardPlacement: popover ? null : placement,
       }}
@@ -237,7 +283,7 @@ function PanelContent({
         worktreePath={draftEnvMode === undefined ? state.folder : null}
         isServerThread={draftEnvMode === undefined}
         activeProjectName={state.workspaceRoot === SCRATCH_ROOT ? "No project" : "plain"}
-        activeProjectScripts={undefined}
+        activeProjectScripts={withScripts ? [] : undefined}
         preferredScriptId={null}
         keybindings={[]}
         availableEditors={[]}
@@ -476,4 +522,61 @@ it("gives screen readers the context row's details in its name, on an element wi
   // NVDA browse mode ignores the name of an element without a role.
   await expect.element(row).toHaveAttribute("role");
   await expect.element(row).toHaveAccessibleName(/91\.?\d*k of 1m tokens.*compacts/i);
+});
+
+it("gives screen readers a usage row's reset time and account in its name", async () => {
+  const instanceId = ProviderInstanceId.make("codex");
+  vi.setSystemTime("2026-12-24T09:00:00.000Z");
+  onTestFinished(() => void vi.useRealTimers());
+  const resetsAt = "2026-12-24T12:00:00.000Z";
+  await using _screen = await render(
+    <ThreadDetailsUsage
+      environmentId={EnvironmentId.make("environment")}
+      providerInstanceId={instanceId}
+      model={null}
+      cwd={null}
+      sources={[
+        {
+          id: UsageLimitSourceId.make("quota"),
+          kind: "http",
+          label: "Quota server",
+          checkedAt: "2026-12-24T09:00:00.000Z",
+          accounts: [],
+          quotaAccounts: [
+            {
+              id: "bound",
+              label: "Work plan",
+              providerInstanceId: instanceId,
+              windows: [{ id: "5h", kind: "session", label: "5h", usedPercent: 40, resetsAt }],
+            },
+          ],
+        },
+      ]}
+    />,
+  );
+
+  await expect
+    .element(page.getByRole("link", { name: /^5h: 60% left/ }))
+    .toHaveAccessibleName(/Resets in .*\. Work plan$/);
+});
+
+it("lists the t3.json actions on disk when the actions menu opens again after the file changed", async () => {
+  using fixture = setup({ workspaceRoot: "/work/plain", folder: "/work/plain" });
+  const t3Json = (name: string) =>
+    JSON.stringify({ scripts: [{ name, command: `npm run dev -- --port ${name.slice(-4)}` }] });
+  t3File.disk = t3Json("Dev 4100");
+  t3File.cached = t3File.disk;
+  await using _screen = await render(<Panel fixture={fixture} withScripts />);
+
+  const chooser = page.getByRole("button", { name: "Choose project action" });
+  await chooser.click();
+  await expect.element(page.getByRole("menuitem", { name: /Dev 4100/ })).toBeVisible();
+  await chooser.click();
+  await expect.element(page.getByRole("menu")).not.toBeInTheDocument();
+
+  // A setup hook rewrites this checkout's t3.json outside T3 Code.
+  t3File.disk = t3Json("Dev 4200");
+
+  await chooser.click();
+  await expect.element(page.getByRole("menuitem", { name: /Dev 4200/ })).toBeVisible();
 });

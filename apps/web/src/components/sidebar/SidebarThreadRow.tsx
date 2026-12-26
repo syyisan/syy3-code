@@ -340,7 +340,9 @@ function SidebarThreadTooltip({
         {projectDisplayName ? (
           <div className="flex min-w-0 items-center gap-2">
             {project ? <ProjectFavicon project={project} className="size-3 shrink-0" /> : null}
-            <div className="min-w-0 truncate text-foreground/75">{projectDisplayName}</div>
+            <div className="min-w-0 truncate text-foreground/75" dir="auto">
+              {projectDisplayName}
+            </div>
           </div>
         ) : null}
         {environmentLabel ? (
@@ -349,7 +351,9 @@ function SidebarThreadTooltip({
               kind={environmentMachine}
               className="size-3 shrink-0 stroke-muted-foreground"
             />
-            <div className="min-w-0 truncate text-foreground/75">{environmentLabel}</div>
+            <div className="min-w-0 truncate text-foreground/75" dir="auto">
+              {environmentLabel}
+            </div>
           </div>
         ) : null}
         {thread.branch ? (
@@ -839,6 +843,7 @@ function ThreadRenameInput(props: {
   onTitleChange: (title: string) => void;
   onCommit: () => void;
   onCancel: () => void;
+  className?: string | undefined;
 }) {
   // Enter and Escape blur the input as it unmounts; that blur must not commit again.
   const settledRef = useRef(false);
@@ -875,7 +880,10 @@ function ThreadRenameInput(props: {
       }}
       onClick={(event) => event.stopPropagation()}
       onDoubleClick={(event) => event.stopPropagation()}
-      className="-mx-1 min-w-0 flex-1 rounded-sm bg-card px-1 text-sm font-medium text-card-foreground outline-none ring-1 ring-inset ring-input focus:ring-foreground"
+      className={cn(
+        "min-w-0 flex-1 rounded-sm bg-card px-1 text-sm font-medium text-card-foreground outline-none ring-1 ring-inset ring-input focus:ring-foreground",
+        props.className,
+      )}
     />
   );
 }
@@ -1230,6 +1238,8 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
       onTitleChange={onRenameTitleChange}
       onCommit={() => onCommitRename(threadRef, renamingTitle)}
       onCancel={onCancelRename}
+      // Card lines clip their overflow, so only padded slim and folder rows can let the frame bleed.
+      className={variant === "card" ? undefined : "-mx-1"}
     />
   ) : (
     <span
@@ -1290,6 +1300,7 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
         status={prStatus}
         onOpenList={openLinkedItems}
         onOpenPullRequest={handlePrClick}
+        side="right"
       />
     ) : null;
   const issueBadge =
@@ -1307,6 +1318,7 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
         onActivate={() => {
           if (!props.isRouteThread) onThreadActivate(threadRef);
         }}
+        side="right"
       />
     ) : null;
   const terminalStatusIcon = (
@@ -1393,7 +1405,9 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
             kind={props.environmentMachine}
             className="size-3.5 shrink-0 text-icon-muted"
           />
-          <span className="min-w-0 flex-auto truncate">{props.environmentLabel}</span>
+          <span className="min-w-0 flex-auto truncate" dir="auto">
+            {props.environmentLabel}
+          </span>
         </>
       ) : (
         <span className="flex-1" />
@@ -1524,7 +1538,9 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
                       showSnoozeButton &&
                       !isWoke &&
                       "group-any-hover/sidebar-row:pointer-events-none group-any-hover/sidebar-row:absolute group-any-hover/sidebar-row:right-0",
-                    snoozeMenuOpen && "pointer-events-none absolute right-0 opacity-0",
+                    // The open menu takes the row's hover, so it holds the label where hover put it.
+                    // A Woke label stays in the layout, or the buttons slide from under the pointer.
+                    snoozeMenuOpen && !isWoke && "pointer-events-none absolute right-0 opacity-0",
                   )}
                 >
                   {pendingSync ? (
@@ -1616,7 +1632,7 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
                     >
                       <Undo2Icon className="mb-px size-3.5" />
                     </TooltipTrigger>
-                    <TooltipPopup side="top">
+                    <TooltipPopup side="right">
                       <T>Un-settle thread</T>
                     </TooltipPopup>
                   </Tooltip>
@@ -1653,7 +1669,7 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
                         >
                           <CheckIcon className="size-3" />
                         </TooltipTrigger>
-                        <TooltipPopup side="top">
+                        <TooltipPopup side="right">
                           <T>Settle thread</T>
                         </TooltipPopup>
                       </Tooltip>
@@ -1791,6 +1807,7 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
               {props.projectDisplayName ? (
                 <span
                   className={cn("min-w-0 flex-1 truncate font-normal text-secondary-label text-xs")}
+                  dir="auto"
                 >
                   {props.projectDisplayName}
                 </span>
@@ -1811,9 +1828,14 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
                     className={cn(
                       isWokeStatus
                         ? "pointer-events-auto"
-                        : "pointer-events-none group-has-[:focus-visible]/sidebar-status-slot:absolute group-has-[:focus-visible]/sidebar-status-slot:right-0 group-has-[:focus-visible]/sidebar-status-slot:opacity-0 group-any-hover/sidebar-row:absolute group-any-hover/sidebar-row:right-0 group-any-hover/sidebar-row:opacity-0",
+                        : cn(
+                            "pointer-events-none group-has-[:focus-visible]/sidebar-status-slot:absolute group-has-[:focus-visible]/sidebar-status-slot:right-0 group-has-[:focus-visible]/sidebar-status-slot:opacity-0 group-any-hover/sidebar-row:absolute group-any-hover/sidebar-row:right-0 group-any-hover/sidebar-row:opacity-0",
+                            // The open menu takes the row's hover, so it holds the label where hover
+                            // put it. A Woke label stays in the layout, or the buttons slide from
+                            // under the pointer.
+                            snoozeMenuOpen && "absolute right-0 opacity-0",
+                          ),
                       "flex items-center self-center justify-self-end tabular-nums text-secondary-label",
-                      snoozeMenuOpen && "pointer-events-none absolute right-0 opacity-0",
                     )}
                   >
                     {pendingSync ? (
@@ -1908,7 +1930,7 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
                             <CheckIcon className="size-3.5" />
                             <T>Settle</T>
                           </TooltipTrigger>
-                          <TooltipPopup>
+                          <TooltipPopup side="right">
                             <T>Settle thread</T>
                           </TooltipPopup>
                         </Tooltip>
@@ -1945,9 +1967,6 @@ function latestRunDiff(
   return null;
 }
 
-// Attached only to the highlighted result, so React calls it each time the
-// highlight lands on a different row: a new query, late rows replacing the first
-// result, or arrow keys moving past the scrolled edge.
 const scrollHighlightedResultIntoView = (node: HTMLLIElement | null) => {
   node?.scrollIntoView({ block: "nearest" });
 };
@@ -1961,6 +1980,7 @@ export const SidebarSearchResultRow = memo(function SidebarSearchResultRow(props
   environmentMachine: EnvironmentMachineKind;
   providerEntryByInstanceId: ReadonlyMap<string, SidebarProviderEntry>;
   isHighlighted: boolean;
+  scrollIntoView: boolean;
   isRouteActive: boolean;
   resultId: string;
   resultIndex: number;
@@ -2051,7 +2071,7 @@ export const SidebarSearchResultRow = memo(function SidebarSearchResultRow(props
   });
   return (
     <li
-      ref={props.isHighlighted ? scrollHighlightedResultIntoView : undefined}
+      ref={props.scrollIntoView ? scrollHighlightedResultIntoView : undefined}
       role="presentation"
       className="list-none"
       {...fileDropHandlers}
@@ -2125,6 +2145,7 @@ export const SidebarSearchResultRow = memo(function SidebarSearchResultRow(props
                       ? "text-secondary-label/70 group-hover/sidebar-row:text-foreground"
                       : "text-foreground",
                 )}
+                dir={textDirection(thread.title)}
               >
                 {thread.title}
                 {isRegeneratingTitle ? (

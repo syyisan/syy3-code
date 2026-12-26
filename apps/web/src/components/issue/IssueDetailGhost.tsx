@@ -1,7 +1,8 @@
-import type { IssueListEntry } from "@t3tools/contracts";
+import type { IssueListEntry, ScopedThreadRef } from "@t3tools/contracts";
 import { T, useGT, useMessages, Var } from "gt-react";
 import { ExternalLinkIcon } from "lucide-react";
 
+import { WebLink } from "~/browser/WebLink";
 import { cn } from "~/lib/utils";
 import { formatRelativeTimeLabel } from "~/timestampFormat";
 
@@ -14,9 +15,16 @@ import {
   PullRequestMetaLine,
 } from "../pullRequest/pullRequestPresentation";
 import { IssueStateGlyph, issueTrackerPresentation } from "./issuePresentation";
+import { textDirection } from "~/textDirection";
 
 /** The issue panel while its detail loads, showing what the list row already knows. */
-export function IssueDetailGhost({ seed }: { seed?: IssueListEntry | null }) {
+export function IssueDetailGhost({
+  seed,
+  threadRef,
+}: {
+  seed?: IssueListEntry | null;
+  threadRef: ScopedThreadRef | null;
+}) {
   const gt = useGT();
   const messages = useMessages();
   const tracker = seed ? issueTrackerPresentation(seed.tracker) : null;
@@ -44,13 +52,15 @@ export function IssueDetailGhost({ seed }: { seed?: IssueListEntry | null }) {
               size="icon-xs"
               variant="ghost"
               aria-label={gt("Open on {provider}", { provider: tracker.providerName })}
-              render={<a href={seed.url} target="_blank" rel="noopener noreferrer" />}
+              render={<WebLink href={seed.url} threadRef={threadRef} />}
             >
               <ExternalLinkIcon aria-hidden className="size-3.5" />
             </Button>
           </PullRequestDetailTitleRow>
           {/* Leaves room for the edit button, so the title wraps the same once loaded. */}
-          <h2 className="pr-7 text-base font-semibold leading-snug">{seed.title}</h2>
+          <h2 className="pr-7 text-base font-semibold leading-snug" dir={textDirection(seed.title)}>
+            {seed.title}
+          </h2>
           <PullRequestMetaLine className="text-xs text-muted-foreground">
             <PullRequestActorLabel actor={seed.author} />
             <span>

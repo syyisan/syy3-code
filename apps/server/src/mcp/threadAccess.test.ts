@@ -65,6 +65,19 @@ it.effect("points a bare uuid at the mcp: thread it belongs to", () =>
   }),
 );
 
+it.effect("points a bare launch hash at the mcp:launch: thread it belongs to", () =>
+  Effect.gen(function* () {
+    const hash = "3f9a1c0be47d25a86e1f0c9d4b7a2e5f8c3d6b9a0e1f4c7d2a5b8e0f3c6d9a1b";
+    const launched = ThreadId.make(`mcp:launch:${hash}`);
+    const error = yield* readBare([launched], client, ThreadId.make(hash));
+
+    expect(error.code).toBe("thread_not_found");
+    expect(error.message).toBe(
+      `The thread was not found. Did you mean \`${launched}\`? ${linksHint}`,
+    );
+  }),
+);
+
 it.effect("tells a caller with linked environments that the thread may be on one of them", () =>
   Effect.gen(function* () {
     const error = yield* readBare([], { ...client, linkedEnvironments: true });
@@ -189,5 +202,21 @@ it.effect("names a linked environment's id only to callers that may use the link
     ]) {
       expect((yield* read(scope)).message).toBe("The thread was not found.");
     }
+  }),
+);
+
+it.effect("points a thread link on the address an outside client reached at the thread", () =>
+  Effect.gen(function* () {
+    const threadId = ThreadId.make(`mcp:${bareId}`);
+    const outside = {
+      ...client,
+      client: { ...claudeCode, hostedAppUrl: "http://127.0.0.1:39123" },
+    };
+    const link = McpInvocationContext.threadLinkFor(outside, threadId);
+    const error = yield* readBare([threadId], outside, ThreadId.make(link));
+
+    expect(error.message).toBe(
+      `\`${link}\` is a thread link, not a thread id. Pass \`${threadId}\` instead.`,
+    );
   }),
 );

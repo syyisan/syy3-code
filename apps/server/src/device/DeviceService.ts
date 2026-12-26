@@ -89,6 +89,22 @@ export const DEVICE_HUB_ROUTE_PREFIX = "/api/device-hub";
 
 const isSshCommandError = Schema.is(SshCommandError);
 
+// Only these lines, printed by the bootstrap script itself, are safe to expose from stderr.
+const sshProbePrerequisites = new Map([
+  [
+    "Node is missing from the non-interactive SSH PATH",
+    "Connected over SSH, but Node is not on this host's PATH for non-interactive SSH commands.",
+  ],
+  [
+    "Node 22.12 or newer is required on the device host.",
+    "Connected over SSH, but this host's Node is older than 22.12. Install Node 22.12 or newer.",
+  ],
+  [
+    "npm is missing from the non-interactive SSH PATH.",
+    "Connected over SSH, but npm is not on this host's PATH for non-interactive SSH commands.",
+  ],
+]);
+
 const sshProbeFailureMessage = (error: DeviceHost.DeviceHostError): string => {
   if (SshDeviceHost.isSshConnectError(error.cause)) return error.cause.message;
   const windows = SshDeviceHost.isSshWindowsHostError(error.cause) ? error.cause : null;
@@ -101,14 +117,14 @@ const sshProbeFailureMessage = (error: DeviceHost.DeviceHostError): string => {
   )
     return "Could not connect to this host over SSH.";
 
-  // Only the known bootstrap diagnostic is safe to expose as Node guidance.
-  if (
-    cause.exitCode === 1 &&
-    cause.stderr
-      .split(/\r?\n/u)
-      .some((line) => line.trim() === "Node is missing from the non-interactive SSH PATH")
-  )
-    return "Connected over SSH, but Node is not on this host's PATH for non-interactive SSH commands.";
+  const prerequisite =
+    cause.exitCode === 1
+      ? cause.stderr
+          .split(/\r?\n/u)
+          .map((line) => sshProbePrerequisites.get(line.trim()))
+          .find((message) => message !== undefined)
+      : undefined;
+  if (prerequisite) return prerequisite;
   if (windows) return windows.message;
 
   return `Connected over SSH, but the device host check failed (exit code ${cause.exitCode}).`;
@@ -264,6 +280,23 @@ export class DeviceService extends Context.Service<
     ) => Effect.Effect<DeviceAgentReadiness | null, DeviceError>;
     readonly currentReadiness: (hostId?: DeviceHostId) => Effect.Effect<DeviceReadiness | null>;
     readonly sessionsForThread: (threadId: ThreadId) => Effect.Effect<ReadonlyArray<DeviceSession>>;
+    /**
+     * Other threads' sessions on a device that were handed their own agent-device session, so
+     * they may hold the daemon's claim on it. A session the host leases to every thread never is.
+     */
+    readonly agentClaims: (input: {
+      readonly threadId: ThreadId;
+      readonly hostId: DeviceHostId;
+      readonly deviceId: DeviceId;
+    }) => Effect.Effect<ReadonlyArray<DeviceSession>>;
+    /**
+     * Retires `claim` only if it is still live and `idle` holds when checked under the lifecycle
+     * lock. Returns whether it did. Run starts do not take this lock.
+     */
+    readonly releaseIdleClaim: (
+      claim: DeviceSession,
+      idle: Effect.Effect<boolean>,
+    ) => Effect.Effect<boolean, DeviceError>;
   }
 >()("t3/device/DeviceService") {}
 
@@ -985,9 +1018,56 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
     }
   });
 
+  interface UnregisteredLease {
+    readonly ready: DeviceReadiness;
+    readonly deviceId: DeviceId;
+    readonly platform: DevicePlatform;
+    /** Opens that took the lease or are opening its device. */
+    opens: number;
+  }
+  /** Leases an open took and no thread has registered yet. */
+  const unregisteredLeases = new Map<string, UnregisteredLease>();
+  const leaseKey = (hostId: DeviceHostId, deviceId: string) => `${hostId}\u0000${deviceId}`;
+
+  const abandoned = (lease: UnregisteredLease) =>
+    lease.opens === 0 &&
+    unregisteredLeases.get(leaseKey(lease.ready.hostId, lease.deviceId)) === lease;
+
+  // Registering a device takes the same lock, so a lease is either registered or returned.
+  const returnLease = (lease: UnregisteredLease) =>
+    Effect.suspend(() => {
+      if (!abandoned(lease)) return Effect.void;
+      unregisteredLeases.delete(leaseKey(lease.ready.hostId, lease.deviceId));
+      return shutdownDevice(lease.ready, lease.deviceId, lease.platform).pipe(
+        Effect.andThen(refreshAfterShutdown(lease.ready, lease.platform)),
+        Effect.catch((cause) =>
+          Effect.logWarning("Could not return the device of a failed open", {
+            deviceId: lease.deviceId,
+            cause,
+          }),
+        ),
+      );
+    }).pipe(lifecycleLock.withPermit);
+
+  /**
+   * The last open to end without a thread registering the lease returns it, so nothing keeps
+   * renewing a lease no thread can close.
+   */
+  const useLease = (lease: UnregisteredLease) =>
+    Effect.acquireRelease(
+      Effect.sync(() => void lease.opens++),
+      () =>
+        Effect.suspend(() => {
+          lease.opens--;
+          return abandoned(lease) ? returnLease(lease) : Effect.void;
+        }),
+    );
+
   const open: DeviceService["Service"]["open"] = Effect.fn("DeviceService.open")(
     function* (input, context) {
       const host = yield* resolveHost(input.hostId);
+      const unregistered = unregisteredLeases.get(leaseKey(host.id, input.deviceId));
+      if (unregistered) yield* useLease(unregistered);
       yield* ensurePlatform(host, input.platform);
       const ready = yield* readiness(host.id);
       const fixedId = keepsId(ready, input.platform);
@@ -1041,7 +1121,9 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
         }
       }
       if (!device.booted && input.boot !== false) {
-        const booting = { ...device, threadId: input.threadId };
+        const listed = device;
+        const booting = { ...listed, threadId: input.threadId };
+        const leases = (yield* host.summary).kind === "simlock";
         yield* publish((current) => ({
           ...current,
           bootingDevices: [
@@ -1051,7 +1133,16 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
             booting,
           ],
         }));
-        const bootedId = yield* ready.devices.boot(device, context).pipe(
+        const bootedId = yield* Effect.uninterruptibleMask((restore) =>
+          restore(ready.devices.boot(listed, context)).pipe(
+            Effect.tap((id) => {
+              if (!leases || id === listed.id) return Effect.void;
+              const lease = { ready, deviceId: id, platform: listed.platform, opens: 0 };
+              unregisteredLeases.set(leaseKey(host.id, id), lease);
+              return useLease(lease);
+            }),
+          ),
+        ).pipe(
           Effect.catch(orMissing),
           Effect.ensuring(
             publish((current) => ({
@@ -1124,6 +1215,7 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
                 existing.hostId === session.hostId &&
                 existing.deviceId === session.deviceId,
             );
+            unregisteredLeases.delete(leaseKey(host.id, session.deviceId));
             // Reopening by the booted id keeps the id the device was first opened as.
             const openedAs = session.openedAs ?? replaced?.openedAs;
             return {
@@ -1138,6 +1230,8 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
       );
       return session;
     },
+    // Ends this open's use of a lease.
+    Effect.scoped,
   );
 
   // Only a device that changes id or disappears when it stops needs listing again, and only the
@@ -1356,6 +1450,52 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
     SynchronizedRef.get(stateRef).pipe(
       Effect.map(({ state }) => state.sessions.filter((session) => session.threadId === threadId)),
     );
+
+  const agentClaims: DeviceService["Service"]["agentClaims"] = Effect.fn(
+    "DeviceService.agentClaims",
+  )(function* (input) {
+    const { state } = yield* SynchronizedRef.get(stateRef);
+    return yield* Effect.filter(
+      state.sessions.filter(
+        (session) =>
+          session.threadId !== input.threadId &&
+          session.hostId === input.hostId &&
+          session.deviceId === input.deviceId,
+      ),
+      (session) =>
+        agentDeviceSession(session.threadId, session.hostId, session.deviceId).pipe(
+          Effect.provideService(Digest.Digest, digest),
+          Effect.map((name) => boundLaunchers.has(name) && !hostSessionLaunchers.has(name)),
+        ),
+    );
+  });
+
+  const releaseIdleClaim: DeviceService["Service"]["releaseIdleClaim"] = Effect.fn(
+    "DeviceService.releaseIdleClaim",
+  )(function* (claim, idle) {
+    return yield* lifecycleLock.withPermit(
+      Effect.gen(function* () {
+        const { state } = yield* SynchronizedRef.get(stateRef);
+        // Identity, not thread/host/device: a reopened session is a new claim.
+        if (!state.sessions.includes(claim)) return false;
+        if (!(yield* idle)) return false;
+        const host = yield* resolveHost(claim.hostId);
+        const ready = yield* host.current;
+        if (!ready && (yield* host.summary).kind === "ssh") return false;
+        if (ready?.releaseAgentSession) {
+          const name = yield* agentDeviceSession(claim.threadId, claim.hostId, claim.deviceId).pipe(
+            Effect.provideService(Digest.Digest, digest),
+          );
+          yield* ready.releaseAgentSession(name, claim.deviceId);
+        }
+        yield* publish((current) => ({
+          ...current,
+          sessions: current.sessions.filter((session) => session !== claim),
+        }));
+        return true;
+      }),
+    );
+  });
 
   const locate = <T extends { readonly hostId: DeviceHostId }>(
     state: DeviceServiceState,
@@ -1589,6 +1729,8 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
       agentReadinessIfSupported,
       currentReadiness,
       sessionsForThread,
+      agentClaims,
+      releaseIdleClaim,
     }),
     setHostStatus,
     syncSettings,

@@ -52,9 +52,14 @@ function request(requestId: string, platform: NodeJS.Platform): DesktopAppActiva
   };
 }
 
-function startOkServer(target: ReturnType<typeof makeTarget>, userId: number | undefined) {
+function startOkServer(
+  target: ReturnType<typeof makeTarget>,
+  userId: number | undefined,
+  platform: NodeJS.Platform,
+) {
   return startDesktopAppControlServer({
     ...target,
+    platform,
     userId,
     handle: async (input) => ({
       version: 1,
@@ -103,6 +108,7 @@ describe("desktop app control server", () => {
         const server = await startDesktopAppControlServer({
           ...target,
           userId,
+          platform,
           handle: () => new Promise(() => undefined),
           cancel: resolveCanceled,
           onReclaimError: () => undefined,
@@ -135,8 +141,8 @@ describe("desktop app control server", () => {
       yield* Effect.promise(async () => {
         const root = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "t3-app-takeover-test-"));
         const target = makeTarget(NodePath.join(root, "userdata"), platform, userId);
-        const older = await startOkServer(target, userId);
-        await startOkServer(target, userId);
+        const older = await startOkServer(target, userId, platform);
+        await startOkServer(target, userId, platform);
 
         await older.close();
 
@@ -156,7 +162,7 @@ describe("desktop app control server", () => {
       yield* Effect.promise(async () => {
         const root = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "t3-app-reclaim-test-"));
         const target = makeTarget(NodePath.join(root, "userdata"), platform, userId);
-        const server = await startOkServer(target, userId);
+        const server = await startOkServer(target, userId, platform);
 
         await NodeFSP.unlink(target.address);
         await server.reclaim();

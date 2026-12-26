@@ -3846,6 +3846,7 @@ it.layer(
           skills: [],
         } as const satisfies ServerProvider;
         const refreshCalls = yield* Ref.make(0);
+        const latestSnapshot = yield* Ref.make<ServerProvider>(provider);
         const automaticChecks: Array<boolean> = [];
         let probeStarted = yield* Deferred.make<void>();
         let releaseProbe = yield* Deferred.make<void>();
@@ -3864,13 +3865,15 @@ it.layer(
                     packageName: null,
                   }),
                 ),
-              getSnapshot: Effect.succeed(provider),
+              getSnapshot: Ref.get(latestSnapshot),
               refresh: Effect.gen(function* () {
-                yield* Ref.update(refreshCalls, (count) => count + 1);
+                const call = yield* Ref.updateAndGet(refreshCalls, (count) => count + 1);
                 automaticChecks.push(yield* AutomaticCheck);
                 yield* Deferred.succeed(probeStarted, undefined);
                 yield* Deferred.await(releaseProbe);
-                return provider;
+                const next = { ...provider, version: `1.0.${call}` };
+                yield* Ref.set(latestSnapshot, next);
+                return next;
               }),
               streamChanges: Stream.empty,
               applyUsageLimits: () => Effect.void,
@@ -3890,11 +3893,19 @@ it.layer(
             subscribeChanges: Effect.flatMap(PubSub.unbounded<void>(), PubSub.subscribe),
           },
         );
+        const layerModelManifest = Layer.succeed(ModelManifest.ModelManifest, {
+          current: Effect.succeed(ModelManifest.BUNDLED_MODEL_MANIFEST),
+          refresh: Effect.succeed(ModelManifest.BUNDLED_MODEL_MANIFEST),
+          forceRefresh: Effect.succeed(ModelManifest.BUNDLED_MODEL_MANIFEST),
+          refreshOnDemand: Effect.succeed(ModelManifest.BUNDLED_MODEL_MANIFEST),
+          refreshInBackground: Effect.void,
+        });
         const scope = yield* Scope.make();
         yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void));
         const runtimeServices = yield* Layer.build(
           ProviderRegistry.layer.pipe(
             Layer.provide(layerUnusedMutator),
+            Layer.provide(layerModelManifest),
             Layer.provideMerge(instanceRegistryLayer),
             Layer.provideMerge(
               ServerConfig.layerTest(process.cwd(), {
@@ -3913,8 +3924,12 @@ it.layer(
           yield* Effect.yieldNow;
           assert.strictEqual(yield* Ref.get(refreshCalls), 1);
           yield* Deferred.succeed(releaseProbe, undefined);
-          expect(yield* Fiber.join(first)).toEqual([expect.objectContaining(provider)]);
-          expect(yield* Fiber.join(second)).toEqual([expect.objectContaining(provider)]);
+          expect(yield* Fiber.join(first)).toEqual([
+            expect.objectContaining({ ...provider, version: "1.0.1" }),
+          ]);
+          expect(yield* Fiber.join(second)).toEqual([
+            expect.objectContaining({ ...provider, version: "1.0.1" }),
+          ]);
           assert.strictEqual(yield* Ref.get(refreshCalls), 1);
 
           yield* registry.refresh();
@@ -3934,6 +3949,25 @@ it.layer(
           yield* Deferred.succeed(releaseProbe, undefined);
           yield* Fiber.joinAll([timer, ...joined]);
           assert.deepStrictEqual(automaticChecks, [false, false, true, false]);
+
+          // A refresh requested after `invalidateModelCaches` must not return a pass started before invalidation.
+          probeStarted = yield* Deferred.make<void>();
+          releaseProbe = yield* Deferred.make<void>();
+          const preInvalidation = yield* registry.refresh().pipe(Effect.forkChild);
+          yield* Deferred.await(probeStarted);
+          yield* registry.invalidateModelCaches({});
+          const postInvalidation = yield* registry.refresh().pipe(Effect.forkChild);
+          yield* Effect.yieldNow;
+          assert.strictEqual(yield* Ref.get(refreshCalls), 5);
+
+          yield* Deferred.succeed(releaseProbe, undefined);
+          expect(yield* Fiber.join(preInvalidation)).toEqual([
+            expect.objectContaining({ ...provider, version: "1.0.5" }),
+          ]);
+          expect(yield* Fiber.join(postInvalidation)).toEqual([
+            expect.objectContaining({ ...provider, version: "1.0.6" }),
+          ]);
+          assert.strictEqual(yield* Ref.get(refreshCalls), 6);
         }).pipe(Effect.provide(runtimeServices));
       }),
     );

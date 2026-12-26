@@ -5,6 +5,7 @@ import {
   type ScopedThreadRef,
 } from "@t3tools/contracts";
 import type { ReactNode } from "react";
+import { page } from "vite-plus/test/browser";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import type { RightPanelSurface } from "~/rightPanelStore";
@@ -230,6 +231,35 @@ describe("DevicePanel thread switches", () => {
   });
 });
 
+describe("DevicePanel device headings", () => {
+  it.each([
+    { inventory: "without an emulator", withEmulator: false },
+    { inventory: "alongside an emulator", withEmulator: true },
+  ])("shows Android Devices above a phone $inventory", async ({ withEmulator }) => {
+    setup();
+    const emulator = { ...phone, platform: "android", version: "Android 15" } as const;
+    const usbPhone = {
+      ...emulator,
+      id: "usb",
+      name: "USB Phone",
+      booted: true,
+      physical: true,
+    } as const;
+    currentState = { ...deviceState, devices: withEmulator ? [emulator, usbPhone] : [usbPhone] };
+    await using screen = await render(devicePanel(threadA), { container });
+
+    const section = screen.getByText(usbPhone.name, { exact: true }).element().closest("section");
+    expect(section).toBeInstanceOf(HTMLElement);
+    await expect
+      .element(
+        page
+          .elementLocator(section!)
+          .getByRole("heading", { name: "Android Devices", exact: true }),
+      )
+      .toBeVisible();
+  });
+});
+
 describe("DevicePanel host probe", () => {
   it("probes the hosts once while setup shows inside the panel", async () => {
     setup();
@@ -263,6 +293,24 @@ describe("DevicePanel discovery warning", () => {
     currentState = withCause("second cause");
     await screen.rerender(devicePanel(threadA));
     await expect.element(screen.getByText(warning)).toBeVisible();
+  });
+});
+
+describe("DevicePanel device list", () => {
+  it.each([
+    ["ios", "iOS Simulators", "iOS Devices"],
+    ["android", "Android Emulators", "Android Devices"],
+  ] as const)("does not call a real %s device a virtual one", async (platform, virtual, real) => {
+    setup();
+    currentState = { ...deviceState, devices: [{ ...phone, platform }] };
+    await using screen = await render(devicePanel(threadA), { container });
+    await expect.element(screen.getByRole("heading", { name: virtual })).toBeVisible();
+    await expect.element(screen.getByText(/Physical/)).not.toBeInTheDocument();
+
+    currentState = { ...deviceState, devices: [{ ...phone, platform, physical: true }] };
+    await screen.rerender(devicePanel(threadA));
+    await expect.element(screen.getByRole("heading", { name: real })).toBeVisible();
+    await expect.element(screen.getByText(/Physical/)).toBeVisible();
   });
 });
 

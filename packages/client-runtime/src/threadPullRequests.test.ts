@@ -12,11 +12,14 @@ import {
   applyThreadPullRequestLinkUpdate,
   isBranchPullRequestLinkedElsewhere,
   legacyThreadPullRequestKey,
+  pullRequestListLines,
   threadPullRequestSearchTerms,
   resolveThreadCurrentPullRequest,
   resolveThreadPullRequestChains,
   resolveThreadPullRequestBadge,
+  sortPullRequestListLines,
   threadPullRequestKeysEqual,
+  visibleThreadPullRequests,
 } from "./threadPullRequests.ts";
 
 // Remove ES2023 array methods to match Hermes on mobile.
@@ -397,6 +400,55 @@ describe("resolveThreadPullRequestChains", () => {
 });
 
 describe("chain selection and badge state", () => {
+  it("does not stack PRs that merged into a branch before the PR from that branch was linked", () => {
+    // Feature PRs merged into staging, then a staging -> main PR opened from the same thread.
+    const feature = (number: number, mergedAt: string) =>
+      link(number, {
+        source: "created",
+        linkedAt: "2026-12-04T06:44:56.000Z",
+        snapshot: snapshot({
+          state: "merged",
+          headBranch: `feature-${number}`,
+          baseBranch: "staging",
+          mergedAt,
+          updatedAt: mergedAt,
+        }),
+      });
+    const promotion = link(41, {
+      source: "created",
+      linkedAt: "2026-12-04T08:25:17.000Z",
+      snapshot: snapshot({
+        state: "merged",
+        headBranch: "staging",
+        baseBranch: "main",
+        mergedAt: "2026-12-04T08:37:25.000Z",
+        updatedAt: "2026-12-04T08:37:26.000Z",
+      }),
+    });
+    const links = [
+      feature(36, "2026-12-04T06:45:45.000Z"),
+      feature(40, "2026-12-04T08:24:39.000Z"),
+      promotion,
+    ];
+    expect(resolveThreadCurrentPullRequest(links)).toMatchObject({
+      kind: "single",
+      link: { number: 41 },
+    });
+    expect(
+      resolveThreadPullRequestChains(links).map((chain) =>
+        chain.layers.map((layer) => layer.number),
+      ),
+    ).toEqual([[36], [40], [41]]);
+
+    // One that merged into the branch after that PR was linked is still a layer on it.
+    const stacked = feature(42, "2026-12-04T08:30:00.000Z");
+    expect(
+      resolveThreadPullRequestChains([promotion, stacked]).map((chain) =>
+        chain.layers.map((layer) => layer.number),
+      ),
+    ).toEqual([[41, 42]]);
+  });
+
   it.each(["open", "merged", "closed"] as const)(
     "targets the top of a derived %s chain despite a later bottom update and link",
     (state) => {
@@ -601,21 +653,34 @@ describe("threadSearchPullRequests", () => {
     }
   });
 
-  it("finds a pasted PR link while a comment link to that PR stays linked", () => {
-    const pullRequests = threadSearchPullRequests({
-      branchPullRequest,
-      pullRequests: [
-        link(42, { url: "https://github.com/pingdotgg/t3code/pull/42#issuecomment-42" }),
-      ],
-    });
-    expect(
-      scoreThreadSearch(
-        foldSearchQuery("https://github.com/pingdotgg/t3code/pull/42/files"),
-        { title: "Unrelated", activityAt: null, pullRequests },
-        0,
-      ),
-    ).not.toBeNull();
-  });
+  it.each(["#issuecomment-42", "/files#r123"])(
+    "keeps the branch PR search title and references when linked through %s",
+    (suffix) => {
+      const url = `${branchPullRequest.url}${suffix}`;
+      const pullRequests = threadSearchPullRequests({
+        branchPullRequest,
+        pullRequests: [link(42, { url, snapshot: snapshot({ title: "Fix auth" }) })],
+      });
+      const subject = { title: "Unrelated", activityAt: null, pullRequests };
+      expect(scoreThreadSearch(foldSearchQuery("#42"), subject, 0)?.explain?.()?.text).toBe(
+        "#42 Fix auth",
+      );
+      expect(pullRequests).toEqual([
+        {
+          number: 42,
+          title: "Fix auth",
+          references: ["pingdotgg/t3code#42", url, branchPullRequest.url],
+        },
+      ]);
+      expect(
+        scoreThreadSearch(
+          foldSearchQuery(`${branchPullRequest.url}/files`),
+          subject,
+          0,
+        )?.explain?.()?.field,
+      ).toBe("pull-request");
+    },
+  );
 });
 describe("threadPullRequestSearchTerms", () => {
   it("includes completed and unsynced links but excludes dismissed links", () => {
@@ -672,5 +737,95 @@ describe("isBranchPullRequestLinkedElsewhere", () => {
     expect(elsewhere(bystander, { ...owner, projectId: "other" })).toBe(false);
     expect(elsewhere(bystander, thread([link(42, { source: "stack" })]))).toBe(false);
     expect(elsewhere(bystander, thread([link(42, { source: "stack-dismissed" })]))).toBe(false);
+  });
+});
+
+describe("pullRequestListLines and derived caching", () => {
+  it("orders chains by latest layer update, preserves ties, and treats invalid timestamps as zero", () => {
+    const base = link(1, {
+      snapshot: snapshot({
+        headBranch: "a",
+        baseBranch: "main",
+        updatedAt: "2026-01-01T00:00:00.000Z",
+      }),
+    });
+    const top = link(2, {
+      snapshot: snapshot({
+        headBranch: "b",
+        baseBranch: "a",
+        updatedAt: "2026-03-01T00:00:00.000Z",
+      }),
+    });
+    const tiedFirst = link(3, {
+      snapshot: snapshot({ headBranch: "c", updatedAt: "2026-02-01T00:00:00.000Z" }),
+    });
+    const tiedSecond = link(4, {
+      snapshot: snapshot({ headBranch: "d", updatedAt: "2026-02-01T00:00:00.000Z" }),
+    });
+    const invalid = link(5, {
+      snapshot: snapshot({ headBranch: "e", updatedAt: "invalid" }),
+    });
+    const chains = resolveThreadPullRequestChains([invalid, tiedFirst, base, top, tiedSecond]);
+    const lines = pullRequestListLines(chains);
+
+    expect(lines.map((line) => [line.link.number, line.depth, line.stack])).toEqual([
+      [1, 0, { kind: "derived", size: 2 }],
+      [2, 1, null],
+      [3, 0, null],
+      [4, 0, null],
+      [5, 0, null],
+    ]);
+  });
+
+  it("reuses cached derived results for the same immutable links array", () => {
+    const links = [
+      link(1, { snapshot: snapshot({ headBranch: "a", baseBranch: "main" }) }),
+      link(2, { snapshot: snapshot({ headBranch: "b", baseBranch: "a" }) }),
+      link(3, { source: "stack-dismissed" }),
+    ];
+
+    const undismissed = links.slice(0, 2);
+    expect(visibleThreadPullRequests(undismissed)).toBe(undismissed);
+    const chains = resolveThreadPullRequestChains(links);
+    expect(resolveThreadPullRequestChains(links)).toBe(chains);
+    expect(pullRequestListLines(chains)).toBe(pullRequestListLines(chains));
+    expect(resolveThreadCurrentPullRequest(links)).toBe(resolveThreadCurrentPullRequest(links));
+    expect(resolveThreadPullRequestBadge(links)).toBe(resolveThreadPullRequestBadge(links));
+
+    const updated = [...links.slice(0, 2), link(4)];
+    expect(resolveThreadPullRequestChains(updated)).not.toBe(chains);
+    expect(resolveThreadPullRequestBadge(updated)).toEqual({
+      kind: "pull-request",
+      others: 2,
+      state: "open",
+    });
+  });
+});
+
+describe("sortPullRequestListLines", () => {
+  const lines = pullRequestListLines(
+    resolveThreadPullRequestChains([
+      link(1, { snapshot: snapshot({ headBranch: "base", checksState: "failing" }) }),
+      link(2, { snapshot: snapshot({ headBranch: "top", baseBranch: "base" }) }),
+      link(3, { snapshot: snapshot({ headBranch: "ready", checksState: "passing" }) }),
+      link(9, { snapshot: snapshot({ headBranch: "done", state: "merged" }) }),
+    ]),
+  );
+  const numbers = (...input: Parameters<typeof sortPullRequestListLines>) =>
+    sortPullRequestListLines(...input).map((line) => line.link.number);
+
+  it("ranks a stack by its most urgent layer and keeps its layers together", () => {
+    expect(numbers(lines, "updated")).toEqual(lines.map((line) => line.link.number));
+    expect(numbers(lines, "blocked")).toEqual([1, 2, 3, 9]);
+    expect(numbers(lines, "ready")).toEqual([3, 1, 2, 9]);
+    expect(numbers([...lines].reverse(), "number")).toEqual([2, 1, 3, 9]);
+  });
+
+  it("ranks by the live status when one is given", () => {
+    expect(
+      numbers(lines, "blocked", (entry) =>
+        entry.number === 3 ? { state: "open", mergeability: "conflicting" } : entry.snapshot,
+      )[0],
+    ).toBe(3);
   });
 });

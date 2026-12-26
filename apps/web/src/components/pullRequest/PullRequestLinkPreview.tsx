@@ -1,6 +1,6 @@
 import type { PreviewCard as PreviewCardPrimitive } from "@base-ui/react/preview-card";
 import { isAtomCommandInterrupted } from "@t3tools/client-runtime/state/runtime";
-import { useMessages } from "gt-react";
+import { T, useMessages, Var } from "gt-react";
 import { parsePullRequestAnchor, pullRequestLinkCommit } from "@t3tools/shared/pullRequestAnchor";
 import type { EnvironmentId, PullRequestRef } from "@t3tools/contracts";
 import {
@@ -26,6 +26,7 @@ import {
   PullRequestReviewOutcomeBadge,
   resolvePullRequestState,
 } from "./pullRequestPresentation";
+import { textDirection } from "~/textDirection";
 
 interface PullRequestLinkPreviewTarget {
   readonly environmentId: EnvironmentId;
@@ -128,6 +129,7 @@ export function PullRequestLinkPreview({
       : card?.author?.name && card.author.name !== card.author.login
         ? `${card.author.name} (@${card.author.login})`
         : (card?.author?.login ?? null);
+  const createdAt = preview === null ? null : <RelativeTime timestamp={preview.createdAt} />;
 
   return (
     <PreviewCard open={open} onOpenChange={setOpen} actionsRef={previewActionsRef}>
@@ -167,7 +169,10 @@ export function PullRequestLinkPreview({
                 ) : subject?.kind === "commit" ? (
                   <LinkedCommit commit={subject.commit} />
                 ) : (
-                  <p className="mt-1 text-sm font-medium leading-snug text-foreground text-pretty">
+                  <p
+                    className="mt-1 text-sm font-medium leading-snug text-foreground text-pretty"
+                    dir={textDirection(card.title)}
+                  >
                     {card.title}
                   </p>
                 )}
@@ -175,11 +180,13 @@ export function PullRequestLinkPreview({
                   <div className="mt-2 flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
                     <PullRequestActorAvatar actor={card.author} className="size-4" />
                     <span className="min-w-0 truncate">{authorLabel}</span>
-                    {preview === null ? null : (
+                    {createdAt === null ? null : (
                       <>
                         <span aria-hidden>·</span>
                         <span className="shrink-0">
-                          opened <RelativeTime timestamp={preview.createdAt} />
+                          <T>
+                            opened <Var>{createdAt}</Var>
+                          </T>
                         </span>
                       </>
                     )}
@@ -204,21 +211,28 @@ function LinkedComment({
   subject: Extract<ReturnType<typeof pullRequestLinkSubject>, { kind: "comment" }>;
 }) {
   const outcome = pullRequestReviewOutcome(subject.reviewState);
+  const author = (
+    <span className="min-w-0 truncate font-medium text-foreground">
+      {actorLabel(subject.author)}
+    </span>
+  );
   return (
     <div className="mt-2 min-w-0">
       <div className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
         <PullRequestActorAvatar actor={subject.author} className="size-4" />
-        <span className="min-w-0 truncate font-medium text-foreground">
-          {actorLabel(subject.author)}
-        </span>
         {outcome === null ? (
-          <span className="shrink-0">commented</span>
+          <T>
+            <Var>{author}</Var> <span className="shrink-0">commented</span>
+          </T>
         ) : (
-          <PullRequestReviewOutcomeBadge
-            outcome={outcome}
-            historical={subject.approvalConfirmed === false}
-            className="shrink-0"
-          />
+          <>
+            {author}
+            <PullRequestReviewOutcomeBadge
+              outcome={outcome}
+              historical={subject.approvalConfirmed === false}
+              className="shrink-0"
+            />
+          </>
         )}
         <span aria-hidden>·</span>
         <span className="shrink-0">
@@ -226,7 +240,10 @@ function LinkedComment({
         </span>
       </div>
       {subject.excerpt === null ? null : (
-        <p className="mt-1.5 line-clamp-4 text-xs leading-relaxed text-foreground text-pretty">
+        <p
+          className="mt-1.5 line-clamp-4 text-xs leading-relaxed text-foreground text-pretty"
+          dir={textDirection(subject.excerpt)}
+        >
           {subject.excerpt}
         </p>
       )}
@@ -242,7 +259,10 @@ function LinkedCommit({
   const author = commit.authors?.[0];
   return (
     <div className="mt-2 min-w-0">
-      <p className="text-sm font-medium leading-snug text-foreground text-pretty">
+      <p
+        className="text-sm font-medium leading-snug text-foreground text-pretty"
+        dir={textDirection(commit.messageHeadline)}
+      >
         {commit.messageHeadline}
       </p>
       <div className="mt-1.5 flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">

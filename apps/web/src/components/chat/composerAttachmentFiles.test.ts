@@ -149,6 +149,14 @@ describe("composer attachment files", () => {
     expect(normalizeComposerImageFileMimeType(file).type).toBe("image/jpeg");
   });
 
+  it("sends JPEG photos with a generic MIME type as images, whatever their extension", () => {
+    for (const name of ["Photo.jpg", "Photo.jfif"]) {
+      expect(classifyComposerAttachmentFile({ name, type: "application/octet-stream" })).toBe(
+        "image",
+      );
+    }
+  });
+
   it("attaches a pasted PDF when its filename is the only text", () => {
     const file = new File(["%PDF-1.4"], "report.pdf", { type: "application/pdf" });
     const input = { files: [file], plainText: file.name };

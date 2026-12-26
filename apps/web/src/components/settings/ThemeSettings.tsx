@@ -269,7 +269,9 @@ function ThemeLibraryCard({
                           className="pointer-events-none absolute bottom-0 left-1/2 inline-flex max-w-24 -translate-x-1/2 items-center gap-1 text-2xs font-medium text-foreground"
                           style={{ marginLeft: rootOffsetX }}
                         >
-                          <span className="truncate">{selected.option.label}</span>
+                          <span dir="auto" className="truncate">
+                            {selected.option.label}
+                          </span>
                           {options.length > 1 ? (
                             <span className="shrink-0 rounded-full bg-muted px-1 text-3xs text-muted-foreground">
                               +{options.length - 1}
@@ -378,6 +380,7 @@ function ThemeLibraryCard({
                       event.stopPropagation();
                       onUse();
                     }}
+                    dir="auto"
                   >
                     {variantNavigation?.collectionLabel ?? theme.label}
                   </button>
@@ -825,7 +828,7 @@ export function ThemeLibrary({
               openThemeEditor({
                 editingThemeId: null,
                 seedThemeId: null,
-                seedName: `${standardTheme.label} copy`,
+                seedName: gt("{label} copy", { label: standardTheme.label }),
                 initialAppearance,
               })
             }
@@ -845,7 +848,7 @@ export function ThemeLibrary({
                 openThemeEditor({
                   editingThemeId: null,
                   seedThemeId: maintainerTheme.id,
-                  seedName: `${maintainerTheme.label} copy`,
+                  seedName: gt("{label} copy", { label: maintainerTheme.label }),
                   initialAppearance,
                 })
               }
@@ -869,7 +872,7 @@ export function ThemeLibrary({
                 openThemeEditor({
                   editingThemeId: null,
                   seedThemeId: environmentTheme.id,
-                  seedName: `${environmentTheme.label} copy`,
+                  seedName: gt("{label} copy", { label: environmentTheme.label }),
                   initialAppearance,
                 })
               }
@@ -893,7 +896,7 @@ export function ThemeLibrary({
               openThemeEditor({
                 editingThemeId: null,
                 seedThemeId: customTheme.id,
-                seedName: `${customTheme.label} copy`,
+                seedName: gt("{label} copy", { label: customTheme.label }),
                 initialAppearance,
               })
             }
@@ -993,7 +996,7 @@ export function ThemeLibrary({
           toastManager.add(
             stackedThreadToast({
               type: "success",
-              title: `${importedTheme.label} added`,
+              title: gt("{label} added", { label: importedTheme.label }),
               description: gt("It’s now active."),
             }),
           );
@@ -1062,7 +1065,10 @@ export function ThemeLibrary({
                         </span>
                       ))}
                     </span>
-                    <p className="max-w-full truncate text-center text-base font-medium text-foreground sm:text-sm">
+                    <p
+                      dir="auto"
+                      className="max-w-full truncate text-center text-base font-medium text-foreground sm:text-sm"
+                    >
                       {customTheme.label}
                     </p>
                   </label>

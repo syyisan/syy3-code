@@ -40,6 +40,7 @@ import { resolveFilterOptions } from "./pullRequestListOptions";
 
 import { changeRequestTermKind } from "./changeRequestTerm";
 import { useFormattingLocale } from "~/i18n/I18nProvider";
+import { textDirection } from "~/textDirection";
 
 export function GhostBar({ className }: { className?: string | undefined }) {
   return <span aria-hidden className={cn("block h-3 rounded bg-muted-foreground/15", className)} />;
@@ -242,7 +243,10 @@ export function PullRequestDetailGhost({
               title={
                 <PullRequestDetailTitleRow>
                   {seed ? (
-                    <h1 className="line-clamp-2 min-w-0 wrap-anywhere text-base font-semibold leading-snug">
+                    <h1
+                      className="line-clamp-2 min-w-0 wrap-anywhere text-base font-semibold leading-snug"
+                      dir={textDirection(seed.title)}
+                    >
                       {seed.title}
                     </h1>
                   ) : (
@@ -347,6 +351,7 @@ export function PullRequestDetailGhost({
                   <PullRequestDiffStat
                     additions={seed.additions ?? 0}
                     deletions={seed.deletions ?? 0}
+                    formatCount={formatCount}
                     className="shrink-0 font-mono text-xs"
                   />
                 ) : (

@@ -11,6 +11,7 @@
 - [Project settings](./user/project-settings.md)
 - [Projects with several repositories](./user/multi-repo-projects.md)
 - [Appearance and themes](./user/appearance.md)
+- [Custom frontends on desktop](./user/custom-frontends.md)
 - [Broadcast mode](./user/broadcast-mode.md)
 - [Keyboard shortcuts](./user/keybindings.md)
 - [Voice input](./user/voice-input.md)

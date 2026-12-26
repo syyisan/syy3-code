@@ -169,6 +169,7 @@ const layerProviderSessionManagerProvided = ProviderSessionManager.layer.pipe(
       ProjectionStore.layer,
       ProviderInstallationGate.layer,
       ThreadViewers.layer,
+      ThreadCommandExecutor.layer,
     ),
   ),
 );

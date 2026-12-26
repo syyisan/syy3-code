@@ -62,8 +62,9 @@ import {
   PRIMARY_LOCAL_ENVIRONMENT_ID,
   resolveEnvironmentMachineKind,
 } from "@t3tools/contracts";
-import { useLocation, useNavigate } from "@tanstack/react-router";
+import { useLocation, useNavigate, useRouter } from "@tanstack/react-router";
 import {
+  AppWindowIcon,
   ArrowLeftIcon,
   BotIcon,
   BugIcon,
@@ -362,6 +363,13 @@ function openIntentView(
 
 const NEW_THREAD_NO_PROJECT_VALUE = "new-thread-in:no-project";
 
+// A sync IPC read, so it runs once: switching frontends always reloads the window.
+let runningCustomFrontend: boolean | undefined;
+function isRunningCustomFrontend(): boolean {
+  runningCustomFrontend ??= window.desktopBridge?.isCustomFrontend?.() === true;
+  return runningCustomFrontend;
+}
+
 export function CommandPalette({ children }: { children: ReactNode }) {
   useCommandPaletteMount();
   const state = useCommandPaletteStore();
@@ -494,6 +502,7 @@ function OpenCommandPaletteDialog(props: {
 }) {
   const gt = useGT();
   const messages = useMessages();
+  const router = useRouter();
   const navigate = useNavigate();
   const pathname = useLocation({ select: (location) => location.pathname });
   const { openChildSearch, setOpen } = props;
@@ -1142,6 +1151,8 @@ function OpenCommandPaletteDialog(props: {
   const popView = useStableCallback((): void => {
     viewGeneration.current += 1;
     browseNavigation.invalidate();
+    cloneLookupGeneration.current += 1;
+    setIsRemoteProjectLookingUp(false);
     setPendingBrowseItemValue(null);
     setAddProjectCloneFlow(null);
     setNewProjectFlow(null);
@@ -1158,6 +1169,10 @@ function OpenCommandPaletteDialog(props: {
     browseNavigation.invalidate();
     setPendingBrowseItemValue(null);
     clearTypedHighlight();
+    if (isRemoteProjectRepositoryStep && nextQuery !== query) {
+      cloneLookupGeneration.current += 1;
+      setIsRemoteProjectLookingUp(false);
+    }
     const resolvedQuery = canBrowsePaths ? resolvePastedPath(query, nextQuery) : nextQuery;
     // A rewritten paste has no matching offsets, so its caret lands at the end.
     if (
@@ -1651,6 +1666,44 @@ function OpenCommandPaletteDialog(props: {
     run: async () => switchToRecentThread(),
   });
 
+  const desktopBridge = window.desktopBridge;
+  if (desktopBridge?.chooseCustomFrontend && desktopBridge.restoreBundledFrontend) {
+    const { chooseCustomFrontend, restoreBundledFrontend } = desktopBridge;
+    actionItems.push({
+      kind: "submenu",
+      value: "action:custom-frontend",
+      searchTerms: ["custom frontend", "development server", "build folder", "fork", "bundled"],
+      title: gt("Custom frontend"),
+      icon: <AppWindowIcon className={ITEM_ICON_CLASS} />,
+      addonIcon: <AppWindowIcon className={ADDON_ICON_CLASS} />,
+      groups: [
+        {
+          value: "custom-frontend",
+          label: gt("Custom frontend"),
+          items: [
+            {
+              kind: "action",
+              value: "action:use-custom-frontend",
+              searchTerms: ["configure", "use", "choose", "development server", "build folder"],
+              title: gt("Configure…"),
+              icon: <AppWindowIcon className={ITEM_ICON_CLASS} />,
+              run: () => chooseCustomFrontend(),
+            },
+            {
+              kind: "action",
+              value: "action:restore-bundled-frontend",
+              searchTerms: ["restore", "bundled", "default", "reset"],
+              title: gt("Restore bundled frontend"),
+              disabled: !isRunningCustomFrontend(),
+              icon: <RotateCcwIcon className={ITEM_ICON_CLASS} />,
+              run: () => restoreBundledFrontend(),
+            },
+          ],
+        },
+      ],
+    });
+  }
+
   if (activeThreadKey !== null && supportsThreadFind) {
     actionItems.push({
       kind: "action",
@@ -1868,7 +1921,7 @@ function OpenCommandPaletteDialog(props: {
         toastManager.add({
           type: "success",
           title: gt("Agent session will restart"),
-          description: gt("Your next message starts a fresh session."),
+          description: gt("Your next message restarts the agent. This conversation is kept."),
         });
         const project = projectByKey.get(`${environmentId}:${thread.projectId}`);
         if (!project) return;
@@ -2374,7 +2427,11 @@ function OpenCommandPaletteDialog(props: {
         );
         return;
       }
-      const path = resolveProjectPathForDispatch(rawCwd, currentProjectCwdForBrowse);
+      const path = resolveProjectPathForDispatch(
+        rawCwd,
+        currentProjectCwdForBrowse,
+        browseEnvironmentPlatform,
+      );
       if (path.length === 0) return;
       const close = closeProjectView ?? captureProjectViewClose();
       const isCurrent = captureProjectViewCurrent();
@@ -2630,11 +2687,15 @@ function OpenCommandPaletteDialog(props: {
     const destinationPath = resolveProjectPathForDispatch(
       rawDestination,
       currentProjectCwdForBrowse,
+      browseEnvironmentPlatform,
     );
     if (destinationPath.length === 0) {
       return;
     }
 
+    const paletteAtStart = useCommandPaletteStore.getState();
+    const isCloneViewCurrent = captureProjectViewCurrent();
+    const pathnameAtStart = router.latestLocation.pathname;
     setIsRemoteProjectCloning(true);
     const startResult = await startProjectClone({
       environmentId: addProjectCloneFlow.environmentId,
@@ -2659,16 +2720,23 @@ function OpenCommandPaletteDialog(props: {
       }
       return;
     }
-    setOpen(false);
     void suggestAppAccessForRemote(
       addProjectCloneFlow.environmentId,
       addProjectCloneFlow.remoteUrl,
     );
+    const palette = useCommandPaletteStore.getState();
+    if (palette.session !== paletteAtStart.session || (palette.open && !isCloneViewCurrent())) {
+      return;
+    }
+    if (palette.open) setOpen(false);
     const projectRef = scopeProjectRef(
       addProjectCloneFlow.environmentId,
       startResult.value.projectId,
     );
     await waitForProject(projectRef, 3_000).catch(() => null);
+    const paletteAfterSync = useCommandPaletteStore.getState();
+    if (paletteAfterSync.open || paletteAfterSync.session !== paletteAtStart.session) return;
+    if (router.latestLocation.pathname !== pathnameAtStart) return;
     const navigationResult = await settlePromise(() => handleNewThread(projectRef));
     if (navigationResult._tag === "Failure") {
       const error = squashAtomCommandFailure(navigationResult);
@@ -3002,7 +3070,11 @@ function OpenCommandPaletteDialog(props: {
       ? (browseResult?.parentPath ?? trimmedQuery)
       : browseDirectoryPath || trimmedQuery;
 
-    const resolvedPath = resolveProjectPathForDispatch(initialPath, currentProjectCwdForBrowse);
+    const resolvedPath = resolveProjectPathForDispatch(
+      initialPath,
+      currentProjectCwdForBrowse,
+      browseEnvironmentPlatform,
+    );
     return resolvedPath.length > 0 ? resolvedPath : undefined;
   })();
 
@@ -3149,9 +3221,12 @@ function OpenCommandPaletteDialog(props: {
 
     if (event.key === "Tab" && isBrowsing && !relativePathNeedsActiveProject) {
       if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-      (event as typeof event & { preventBaseUIHandler?: () => void }).preventBaseUIHandler?.();
-      event.preventDefault();
+      const claimTab = () => {
+        (event as typeof event & { preventBaseUIHandler?: () => void }).preventBaseUIHandler?.();
+        event.preventDefault();
+      };
       if (highlightedItemValue === "browse:up") {
+        claimTab();
         void browseUp();
         return;
       }
@@ -3162,10 +3237,15 @@ function OpenCommandPaletteDialog(props: {
         ? { name: highlightedEntry.name, isComplete: true }
         : getFilesystemBrowseTabCompletion(visibleBrowseEntries, browsePath.filterQuery);
       if (completion?.isComplete) {
+        claimTab();
         void browseTo(completion.name);
       } else if (completion && !pinnedCloneDirectoryName) {
+        claimTab();
         setHighlightedItemValue(null);
         setQuery(`${browsePath.directoryPath}${completion.name}`);
+      } else if (isBrowsePending) {
+        // Nothing to complete yet; keep Tab so a fast typist is not thrown out while entries load.
+        claimTab();
       }
       return;
     }
@@ -3240,9 +3320,9 @@ function OpenCommandPaletteDialog(props: {
     }
 
     const closeProjectView = captureProjectViewClose();
-    const paletteAtPick = useCommandPaletteStore.getState();
+    const isPickViewCurrent = captureProjectViewCurrent();
     const folderSelectionIsStale = () =>
-      workspaceFolder !== null && useCommandPaletteStore.getState() !== paletteAtPick;
+      (workspaceFolder !== null || addProjectCloneFlow?.step === "confirm") && !isPickViewCurrent();
 
     setIsPickingProjectFolder(true);
     let pickedPath: string | null = null;
@@ -3485,9 +3565,9 @@ function OpenCommandPaletteDialog(props: {
       inputProps={{
         className:
           hasHighlightedNewProjectItem || workspaceFolder !== null
-            ? "*:data-[slot=autocomplete-input]:pe-38!"
+            ? "*:data-[slot=autocomplete-input]:pr-38!"
             : addProjectCloneFlow?.step === "repository" || newProjectFlow !== null
-              ? "*:data-[slot=autocomplete-input]:pe-32!"
+              ? "*:data-[slot=autocomplete-input]:pr-32!"
               : isBrowsing
                 ? browseInputEndPaddingClass({
                     willCreateProjectPath,
@@ -3496,6 +3576,7 @@ function OpenCommandPaletteDialog(props: {
                 : undefined,
         placeholder: inputPlaceholder,
         "aria-describedby": inputAccessory ? submitButtonId : undefined,
+        ...(isBrowsing ? { dir: "ltr" } : {}),
         ...(isSubmenu
           ? {
               startAddon: (

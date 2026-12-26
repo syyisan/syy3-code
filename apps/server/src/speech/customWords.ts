@@ -87,7 +87,12 @@ export function makeSpeechTextCorrector(
     if (letters.length > 0 && letters.every((character) => character === character.toUpperCase()))
       return replacement.toUpperCase();
     const firstLetter = [...original].find((character) => /\p{L}/u.test(character));
-    if (firstLetter && firstLetter === firstLetter.toUpperCase()) {
+    // A term with its own capitals (iOS, macOS) keeps its spelling.
+    if (
+      firstLetter &&
+      firstLetter === firstLetter.toUpperCase() &&
+      replacement === replacement.toLowerCase()
+    ) {
       const [first = "", ...rest] = [...replacement];
       return first.toUpperCase() + rest.join("");
     }
@@ -253,12 +258,13 @@ export function makeSpeechTextCorrector(
         index += 1;
         continue;
       }
+      const last = tokens[index + best.count - 1]!;
       output.push(
         text.slice(cursor, first.start),
-        preserveCase(text.slice(first.start, first.end), best.word),
+        preserveCase(text.slice(first.start, last.end - best.suffix.length), best.word),
         best.suffix,
       );
-      cursor = tokens[index + best.count - 1]!.end;
+      cursor = last.end;
       index += best.count;
     }
     output.push(text.slice(cursor));

@@ -19,7 +19,7 @@ import {
   usePrimaryEnvironmentId,
 } from "../../state/environments";
 import { useInCatalogOrder } from "../../state/environmentOrder";
-import { useWorkflowEnvironmentIds } from "./useWorkflowEnvironmentIds";
+import { useWorkflowEnvironmentIds, useWorkflowsStarting } from "./useWorkflowEnvironmentIds";
 import { Button } from "../ui/button";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { SidebarInset } from "../ui/sidebar";
@@ -45,11 +45,11 @@ const COPY_PATH = "copy-path";
 const WorkflowDefinitionEditor = lazy(() => import("./WorkflowDefinitionEditor"));
 
 export interface WorkflowsSearch extends WorkflowPaneState {
-  readonly env?: string;
-  readonly run?: string;
+  readonly env?: string | undefined;
+  readonly run?: string | undefined;
   /** The list to return to from a file, which always opens on its own server. */
   readonly definitions?: boolean | "all";
-  readonly file?: string;
+  readonly file?: string | undefined;
 }
 
 export function WorkflowsPage() {
@@ -68,10 +68,12 @@ export function WorkflowsPage() {
   const [firstConnected] = useInCatalogOrder(connected);
   const allServers = search.definitions === "all" && search.file === undefined;
   const asked = allServers || search.env === undefined ? null : EnvironmentId.make(search.env);
+  const starting = useWorkflowsStarting(asked);
   const turnedOff =
-    asked === null
+    !starting &&
+    (asked === null
       ? workflowIds.length === 0 && connectedIds.length > 0
-      : connectedIds.includes(asked) && !workflowIds.includes(asked);
+      : connectedIds.includes(asked) && !workflowIds.includes(asked));
   // An environment the address names is kept while it is away: its run and file mean nothing on
   // another server.
   const environmentId =
@@ -90,7 +92,7 @@ export function WorkflowsPage() {
   const pinned = environmentId ?? search.env;
   const env = pinned === undefined ? {} : { env: pinned };
   const away =
-    asked !== null && environmentId === null && !turnedOff
+    asked !== null && environmentId === null && !turnedOff && !starting
       ? (environments.find((environment) => environment.environmentId === asked)?.label ?? asked)
       : null;
   const run = search.run === undefined || allServers ? {} : { run: search.run };
@@ -257,6 +259,7 @@ export function WorkflowsPage() {
               >
                 <SelectTrigger
                   size="sm"
+                  className="w-auto max-w-72"
                   aria-label={gt("Environment", { $context: "a T3 Code server to pick" })}
                 >
                   <SelectValue>{serverLabel}</SelectValue>
@@ -306,7 +309,9 @@ export function WorkflowsPage() {
                       }
                     >
                       {label === null ? null : (
-                        <h2 className="truncate text-sm font-medium">{label}</h2>
+                        <h2 dir="auto" className="truncate text-sm font-medium">
+                          {label}
+                        </h2>
                       )}
                       <WorkflowDefinitionEditor
                         environmentId={owner}
@@ -321,6 +326,10 @@ export function WorkflowsPage() {
                 )}
               </div>
             </Suspense>
+          ) : starting ? (
+            <p className="p-6 text-sm text-muted-foreground" role="status">
+              {editing ? <T>Loading the workflow files…</T> : <T>Loading workflow runs…</T>}
+            </p>
           ) : away !== null ? (
             <WorkflowsEmpty
               title={gt("{name} is not connected", { name: away })}

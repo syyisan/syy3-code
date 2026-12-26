@@ -15,6 +15,7 @@ import { act, render, stubGlobal } from "../../test/render";
 import { CommandPalette } from "./CommandPalette";
 import { toastManager } from "./ui/toast";
 import { openCommandPalette } from "../commandPaletteBus";
+import { dispatchCommandPalette } from "../commandPaletteStore";
 import { primaryServerKeybindingsAtom } from "../state/server";
 import { filesystemEnvironment } from "../state/filesystem";
 import { projectEnvironment } from "../state/projects";
@@ -23,6 +24,8 @@ import { appAtomRegistry } from "../rpc/atomRegistry";
 import { makeThreadFixture } from "../test-fixtures";
 import { usePluginManagerStore } from "./m3PluginManagerStore";
 import { threadToolsDialog } from "./chat/threadToolsDialogState";
+import { sourceControlEnvironment } from "../state/sourceControl";
+import { AsyncResult } from "effect/reactivity";
 
 const scopes = vi.hoisted(() => ({
   denied: undefined as string | undefined,
@@ -33,10 +36,14 @@ const scopes = vi.hoisted(() => ({
   browse: vi.fn().mockResolvedValue({ _tag: "Success", value: { entries: [], folders: [] } }),
   moveWorkspace: vi.fn().mockResolvedValue({ _tag: "Success" }),
   addProject: vi.fn(),
+  startClone: vi.fn(),
+  openThread: vi.fn(),
   activeThread: null as unknown,
   serverConfigs: new Map<string, unknown>(),
+  isBrowsePending: false,
+  lookupRepository: vi.fn(),
 }));
-const setup = (deniedScope?: string, sourceControl?: unknown) => {
+const setup = (deniedScope?: string, sourceControl?: unknown, isBrowsePending = false) => {
   scopes.denied = deniedScope;
   scopes.sourceControl = sourceControl;
   scopes.hasRemote = false;
@@ -45,8 +52,13 @@ const setup = (deniedScope?: string, sourceControl?: unknown) => {
   scopes.browse.mockClear();
   scopes.moveWorkspace.mockClear();
   scopes.addProject.mockReset();
+  scopes.startClone
+    .mockReset()
+    .mockResolvedValue({ _tag: "Success", value: { projectId: "project-cloned" } });
+  scopes.openThread.mockReset();
   scopes.activeThread = null;
   scopes.serverConfigs = new Map();
+  scopes.isBrowsePending = isBrowsePending;
 };
 const githubAvailable = {
   versionControlSystems: [],
@@ -103,9 +115,9 @@ vi.mock("../hooks/useHandleNewThread", () => ({
     activeDraftThread: null,
     activeThread: scopes.activeThread,
     defaultProjectRef: null,
-    handleNewThread: async () => undefined,
+    handleNewThread: async () => scopes.openThread(),
   }),
-  useNewThreadHandler: () => async () => undefined,
+  useNewThreadHandler: () => async (ref: unknown) => scopes.openThread(ref),
 }));
 vi.mock("../hooks/useOpenPanelPullRequestUrl", () => ({ useOpenPanelPullRequestUrl: () => null }));
 vi.mock("../connection/useDesktopLocalBootstraps", () => ({ useDesktopLocalBootstraps: () => [] }));
@@ -114,14 +126,17 @@ vi.mock("../state/use-atom-command", () => ({
   useAtomCommand: (command: unknown) =>
     command === projectEnvironment.moveThreadWorkspace
       ? scopes.moveWorkspace
-      : async (...args: ReadonlyArray<unknown>) => {
-          if (command === projectEnvironment.create) scopes.addProject(...args);
-          return { _tag: "Success", value: { projectId: "project-cloned" } };
-        },
+      : command === sourceControlEnvironment.startProjectClone
+        ? scopes.startClone
+        : async (...args: ReadonlyArray<unknown>) => {
+            if (command === projectEnvironment.create) await scopes.addProject(...args);
+            return { _tag: "Success", value: { projectId: "project-cloned" } };
+          },
 }));
 vi.mock("../state/use-atom-query-runner", () => ({
   // Doubles as the add-project folder scan, which finds nothing to track.
-  useAtomQueryRunner: () => scopes.browse,
+  useAtomQueryRunner: (family: unknown) =>
+    family === sourceControlEnvironment.repository ? scopes.lookupRepository : scopes.browse,
 }));
 vi.mock("../state/environments", async (original) => ({
   ...(await original<typeof import("../state/environments")>()),
@@ -204,7 +219,7 @@ vi.mock("../state/query", async (original) => ({
         : scopes.hasRemote && atom === remoteBrowse("/remote/app/")
           ? { parentPath: "/remote/app", entries: [] }
           : scopes.sourceControl;
-    return { data, isLoading: false };
+    return { data, isLoading: false, isPending: scopes.isBrowsePending };
   },
 }));
 vi.mock("./settings/useAvailableSettingsSearchItems", () => ({
@@ -344,6 +359,27 @@ it("rejects a picked POSIX folder whose name ends in a space instead of adding i
 });
 
 it.each([
+  { isBrowsePending: false, leavesInput: true },
+  { isBrowsePending: true, leavesInput: false },
+])(
+  "Tab with nothing to complete in the folder path: %j",
+  async ({ isBrowsePending, leavesInput }) => {
+    setup(undefined, undefined, isBrowsePending);
+    await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
+    await act(() => openCommandPalette({ open: "add-project" }));
+    await page.getByText("Local folder", { exact: true }).click();
+    const input = page.getByRole("combobox");
+    await input.fill("/workspace/zzz");
+    await userEvent.keyboard("{Tab}");
+    if (leavesInput) {
+      await expect.element(input).not.toHaveFocus();
+      expect(page.getByRole("dialog").element().contains(document.activeElement)).toBe(true);
+    } else await expect.element(input).toHaveFocus();
+    await expect.element(input).toHaveValue("/workspace/zzz");
+  },
+);
+
+it.each([
   { step: "folder", source: "Local folder", keys: "", description: /^(?!.*(Ctrl|⌘)).*Add.*Enter/ },
   {
     step: "highlighted folder",
@@ -398,6 +434,7 @@ it.each([
   { flow: "Git URL", value: "https://github.com/pingdotgg/t3code.git", submit: "Continue (Enter)" },
   { flow: "New project", value: "demo-tab-order", submit: /^Create \(/ },
 ])("moves focus from the $flow input to its enabled submit button on Tab", async (step) => {
+  setup();
   await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
   await act(() => openCommandPalette({ open: "add-project" }));
   await page.getByText(step.flow, { exact: true }).click();
@@ -475,4 +512,196 @@ describe("thread tools", () => {
     await using _screen = await openWith(agentTools, denied);
     await expect.element(row).not.toBeInTheDocument();
   });
+});
+
+it("keeps the source list visible after a dismissed repository lookup succeeds", async () => {
+  setup(undefined, githubAvailable);
+  const repository = AsyncResult.success({
+    provider: "github",
+    nameWithOwner: "example/slow",
+    url: "https://github.com/example/slow",
+    sshUrl: "git@github.com:example/slow.git",
+  });
+  const lookup = Promise.withResolvers<typeof repository>();
+  scopes.lookupRepository.mockReset().mockReturnValue(lookup.promise);
+  await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
+  await act(() => openCommandPalette({ open: "add-project" }));
+  await page.getByRole("option", { name: /^GitHub repository/ }).click();
+  await page.getByRole("combobox").fill("example/slow");
+  await userEvent.keyboard("{Enter}");
+  expect(scopes.lookupRepository).toHaveBeenCalledOnce();
+  await page.getByRole("combobox").fill("");
+  await userEvent.keyboard("{Backspace}");
+  const sources = page.getByText("Git URL", { exact: true });
+  await expect.element(sources).toBeVisible();
+
+  await act(async () => {
+    lookup.resolve(repository);
+    await lookup.promise;
+  });
+  expect(sources.element()).toBeVisible();
+});
+
+const startLateClone = async () => {
+  const started = Promise.withResolvers<unknown>();
+  scopes.startClone.mockReturnValue(started.promise);
+  await act(() => openCommandPalette({ open: "add-project" }));
+  await page.getByText("Git URL", { exact: true }).click();
+  await page.getByRole("combobox").fill("https://github.com/example/slow.git");
+  await userEvent.keyboard("{Enter}");
+  await expect.element(page.getByRole("combobox")).toHaveValue("/workspace/slow");
+  await userEvent.keyboard("{Enter}");
+  expect(scopes.startClone).toHaveBeenCalledOnce();
+  return () =>
+    act(async () => {
+      started.resolve({ _tag: "Success", value: { projectId: "project-cloned" } });
+      await started.promise;
+    });
+};
+
+// What a press outside does; Escape would step back first.
+const dismissPalette = async () => {
+  await act(() => dispatchCommandPalette({ _tag: "SetOpen", open: false }));
+  await expect.element(page.getByRole("combobox")).not.toBeInTheDocument();
+};
+
+it("keeps the step the user went back to when the clone starts late", async () => {
+  setup();
+  await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
+  const finish = await startLateClone();
+  await userEvent.keyboard("{Escape}");
+  const sources = page.getByText("Git URL", { exact: true });
+  await expect.element(sources).toBeVisible();
+
+  await finish();
+
+  await expect.element(sources).toBeVisible();
+  expect(scopes.openThread).not.toHaveBeenCalled();
+});
+
+it("keeps a palette reopened during a clone start open when the late reply arrives", async () => {
+  setup();
+  await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
+  const finish = await startLateClone();
+  await dismissPalette();
+  await act(() => openCommandPalette());
+  await page.getByRole("combobox").fill("settings");
+
+  await finish();
+
+  await expect.element(page.getByRole("combobox")).toHaveValue("settings");
+  expect(scopes.openThread).not.toHaveBeenCalled();
+});
+
+it("opens the cloned project after the palette was only dismissed", async () => {
+  setup();
+  await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
+  const finish = await startLateClone();
+  await dismissPalette();
+
+  await finish();
+
+  await vi.waitFor(() => expect(scopes.openThread).toHaveBeenCalledOnce());
+});
+
+it("looks up a corrected repository name after the pending reply for the old one", async () => {
+  setup(undefined, githubAvailable);
+  const repository = AsyncResult.success({
+    provider: "github",
+    nameWithOwner: "example/slow",
+    url: "https://github.com/example/slow",
+    sshUrl: "git@github.com:example/slow.git",
+  });
+  const lookup = Promise.withResolvers<typeof repository>();
+  scopes.lookupRepository
+    .mockReset()
+    .mockReturnValueOnce(lookup.promise)
+    .mockReturnValueOnce(Promise.withResolvers<typeof repository>().promise);
+  await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
+  await act(() => openCommandPalette({ open: "add-project" }));
+  await page.getByRole("option", { name: /^GitHub repository/ }).click();
+  const input = page.getByRole("combobox");
+  await input.fill("example/slow");
+  await userEvent.keyboard("{Enter}");
+  expect(scopes.lookupRepository).toHaveBeenCalledOnce();
+  await input.fill("example/corrected");
+
+  await act(async () => {
+    lookup.resolve(repository);
+    await lookup.promise;
+  });
+  expect(input.element()).toHaveValue("example/corrected");
+  await userEvent.keyboard("{Enter}");
+  expect(scopes.lookupRepository).toHaveBeenLastCalledWith(
+    expect.objectContaining({ input: { provider: "github", repository: "example/corrected" } }),
+  );
+});
+
+it.each([
+  { to: "/?panel=files", opened: 1 },
+  { to: "/settings", opened: 0 },
+])("opens the added folder $opened times once the user is at $to", async ({ to, opened }) => {
+  setup();
+  const added = Promise.withResolvers<void>();
+  scopes.addProject.mockReturnValue(added.promise);
+  await using screen = await render(<CommandPalette>{null}</CommandPalette>);
+  await act(() => openCommandPalette({ open: "add-project" }));
+  await page.getByText("Local folder", { exact: true }).click();
+  await page.getByRole("combobox").fill("/workspace/next");
+  await userEvent.keyboard("{Enter}");
+  expect(scopes.addProject).toHaveBeenCalledOnce();
+
+  await act(() => screen.router!.navigate({ to }));
+  await act(async () => {
+    added.resolve();
+    await added.promise;
+  });
+
+  await expect.element(page.getByRole("combobox")).not.toBeInTheDocument();
+  expect(scopes.openThread).toHaveBeenCalledTimes(opened);
+});
+
+it.each([
+  { submits: ["next", "right"], replies: ["next", "right"], opens: "right" },
+  { submits: ["next", "right"], replies: ["right", "next"], opens: "right" },
+  { submits: ["next", "right", "next"], replies: ["next", "right"], opens: "next" },
+])("opens only the folder submitted last: %j", async ({ submits, replies, opens }) => {
+  setup();
+  const pending = new Map<string, { projectId: string; reply: PromiseWithResolvers<void> }>();
+  scopes.addProject.mockImplementation(
+    ({ input }: { input: { projectId: string; workspaceRoot: string } }) => {
+      const reply = Promise.withResolvers<void>();
+      pending.set(input.workspaceRoot, { projectId: input.projectId, reply });
+      return reply.promise;
+    },
+  );
+  await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
+  await act(() => openCommandPalette({ open: "add-project" }));
+  await page.getByText("Local folder", { exact: true }).click();
+  for (const folder of submits) {
+    await page.getByRole("combobox").fill(`/workspace/${folder}`);
+    await userEvent.keyboard("{Enter}");
+  }
+  expect(scopes.addProject).toHaveBeenCalledTimes(2);
+
+  for (const folder of replies) {
+    await act(async () => pending.get(`/workspace/${folder}`)!.reply.resolve());
+  }
+
+  await expect.element(page.getByRole("combobox")).not.toBeInTheDocument();
+  expect(scopes.openThread).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ projectId: pending.get(`/workspace/${opens}`)!.projectId }),
+  );
+});
+
+it("stays on the thread opened while a clone start was pending", async () => {
+  setup();
+  await using screen = await render(<CommandPalette>{null}</CommandPalette>);
+  const finish = await startLateClone();
+  await act(() => screen.router!.navigate({ to: "/settings" }));
+
+  await finish();
+
+  await expect.element(page.getByRole("combobox")).not.toBeInTheDocument();
+  expect(scopes.openThread).not.toHaveBeenCalled();
 });

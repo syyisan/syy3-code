@@ -209,6 +209,7 @@ export function createPiDriver(options: {
         initialSnapshot: (settings) =>
           buildInitialPiProviderSnapshot(settings.provider, flavor).pipe(Effect.map(stampIdentity)),
         checkProvider,
+        awaitEnrichmentOnRefresh: true,
         enrichSnapshot: ({ settings, snapshot: currentSnapshot, publishSnapshot }) =>
           resolveMaintenance().pipe(
             Effect.flatMap((maintenanceCapabilities) =>

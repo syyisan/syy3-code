@@ -17,6 +17,8 @@ import * as SubscriptionRef from "effect/SubscriptionRef";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 
 import {
+  ConnectionBlockedError,
+  ConnectionTransientError,
   AVAILABLE_CONNECTION_STATE,
   type PreparedConnection,
   PrimaryConnectionTarget,
@@ -28,6 +30,7 @@ import { resolveMediaSource } from "../mediaSource.ts";
 import type * as RpcSession from "../rpc/session.ts";
 import {
   ASSET_URL_MAX_IN_FLIGHT,
+  assetUrlStateFromResult,
   createAssetEnvironmentAtoms,
   createProjectFaviconUrlAtomFamily,
   makeRevisionedAssetUrlFamily,
@@ -521,6 +524,19 @@ describe("retainShownAssetUrl", () => {
         isAssetUrlRefused({ _tag: "Failure" }, "connected", true),
       ),
     ).toBe(shown);
+  });
+
+  it("keeps the shown URL when a reconnect shows before the outage's failure clears", () => {
+    const failed = (error: unknown) =>
+      assetUrlStateFromResult(AsyncResult.failure(Cause.fail(error)), "https://host.example");
+    const refused = (error: unknown) => isAssetUrlRefused(failed(error), "connected", false);
+    expect(
+      refused(new ConnectionTransientError({ reason: "transport", detail: "The socket closed." })),
+    ).toBe(false);
+    expect(refused(new ConnectionBlockedError({ reason: "permission", detail: "No." }))).toBe(
+      false,
+    );
+    expect(refused(new Error("The attachment was not found."))).toBe(true);
   });
 
   it("drops the shown URL when the host refuses it or the image changes", () => {

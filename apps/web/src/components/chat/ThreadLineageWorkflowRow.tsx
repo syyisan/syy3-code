@@ -24,6 +24,7 @@ import {
   THREAD_DETAILS_PANEL_SPLIT_GROUP_CLASS,
   THREAD_DETAILS_PANEL_SPLIT_SEPARATOR_CLASS,
 } from "./threadDetailsPanelStyles";
+import { textDirection } from "~/textDirection";
 
 export function phaseElapsed(phase: SubagentWorkflowGroup["phases"][number]) {
   const instants = (key: "startedAt" | "completedAt") =>
@@ -101,7 +102,9 @@ function WorkflowMemberRow({
             providerEntries={providerEntries}
             status={member.status}
           />
-          <span className="min-w-0 flex-1 truncate">{member.title}</span>
+          <span className="min-w-0 flex-1 truncate" dir={textDirection(member.title)}>
+            {member.title}
+          </span>
           <span className="sr-only">{member.status}</span>
           {member.cached || member.startedAt ? (
             <span className="shrink-0 text-2xs font-normal tabular-nums text-muted-foreground">
@@ -254,6 +257,7 @@ export function ThreadLineageWorkflowRow({
                       </span>
                     </>
                   }
+                  dir="auto"
                 >
                   {phase.title}
                 </CollapsibleSectionHeader>

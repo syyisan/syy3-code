@@ -3,8 +3,11 @@ import { type ClipboardEvent, type ComponentProps, useLayoutEffect, useRef } fro
 
 import { observeResize } from "~/lib/observeResize";
 import { cn } from "~/lib/utils";
+import { textDirection } from "~/textDirection";
 
+/** Values read as code, left to right. A name people write passes `dir="auto"`. */
 export function MiddleTruncate({
+  dir = "ltr",
   value,
   tail,
   showTitle = true,
@@ -17,7 +20,9 @@ export function MiddleTruncate({
   showTitle?: boolean;
   variant?: "default" | "cap-aligned";
 }) {
-  const raw = splitForMiddleTruncate(value, tail);
+  const direction = dir === "auto" ? textDirection(value) : dir;
+  // A head/tail split lays out left to right, so right-to-left text keeps one end-cut span.
+  const raw = direction === "rtl" ? null : splitForMiddleTruncate(value, tail);
   const split = raw && collapseSegments(raw);
   const headRef = useRef<HTMLSpanElement>(null);
   const head = split?.head;
@@ -31,6 +36,7 @@ export function MiddleTruncate({
   }, [head]);
   return (
     <span
+      dir={direction}
       onCopy={copyWithoutSegmentBreak}
       {...(showTitle ? { title: value } : {})}
       className={cn(
@@ -91,6 +97,8 @@ function scheduleFit(head: HTMLElement) {
 function fitPendingHeads() {
   const heads = [...pendingFits].filter((head) => head.isConnected);
   pendingFits.clear();
+  // Measure without the tail's ellipsis, which would keep a head that now fits overflowing.
+  heads.forEach((head) => head.removeAttribute("data-overflow"));
   const overflowing = heads.map(
     (head) => head.scrollWidth > head.clientWidth && head.firstChild instanceof Text,
   );

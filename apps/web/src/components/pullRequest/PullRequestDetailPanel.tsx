@@ -41,6 +41,7 @@ import {
 import {
   lazy,
   Suspense,
+  use,
   useEffect,
   useEffectEvent,
   useLayoutEffect,
@@ -57,6 +58,7 @@ import { useEnvironmentSettings } from "~/hooks/useSettings";
 import { useNewThreadHandler } from "~/hooks/useHandleNewThread";
 import { useCopyToClipboard } from "~/hooks/useCopyToClipboard";
 import { isCommandPaletteOpen } from "~/commandPaletteBus";
+import { isInsideKeybindingCapture } from "~/shortcuts/dispatcher";
 import { resolveShortcutCommand, type ShortcutMatchContext } from "~/keybindings";
 import { primaryServerKeybindingsAtom } from "~/state/server";
 import {
@@ -85,6 +87,7 @@ import { vcsEnvironment } from "~/state/vcs";
 import { RelativeTime } from "~/components/RelativeTime";
 import { useUiStateStore } from "~/uiStateStore";
 
+import { BackgroundThreadContext } from "../chat/backgroundThread";
 import { Alert, AlertAction, AlertDescription } from "../ui/alert";
 import { Button } from "../ui/button";
 import { toastManager } from "../ui/toast";
@@ -284,11 +287,13 @@ const TABS: ReadonlyArray<{ value: PullRequestDetailTab; label: string }> = [
   { value: "guide", label: msg("Guide", { $context: "pull request tab" }) },
   { value: "timeline", label: msg("Timeline", { $context: "pull request tab" }) },
   { value: "code", label: msg("Code", { $context: "pull request tab" }) },
+  { value: "artifacts", label: msg("Artifacts", { $context: "pull request tab" }) },
 ];
 
 // Defer the diff viewer's worker pool until Code is approached.
 const loadCodeTab = () => import("./PullRequestCodeTab");
 const PullRequestCodeTab = lazy(loadCodeTab);
+const PullRequestArtifactsTab = lazy(() => import("./PullRequestArtifactsTab"));
 
 function reportCheckoutCommandError(error: Error) {
   toastManager.add({
@@ -482,14 +487,23 @@ export function PullRequestDetailPanel({
   // Derived after the query hooks so React Compiler caches closures keyed on it.
   const pullRequestKey = pullRequestRefKey(reference);
   const pageTab = useGuideRunStore((state) =>
-    tabOnPage && state.pageDetailTab?.key === guideKey ? state.pageDetailTab.tab : null,
+    tabOnPage ? (state.pageDetailTabs[guideKey] ?? null) : null,
   );
   const requestedTab = tabOnPage ? (pageTab ?? initialTab) : selectedTab;
   const codeTabAvailable = detail === null || detail.capabilities.diff;
+  const hostClient = sourceControlClients.get(detail?.provider);
+  const artifactsUrl = detail?.capabilities.artifacts
+    ? hostClient.changeRequestArtifactsUrl?.(detail.url)
+    : null;
   const isTabAvailable = (value: PullRequestDetailTab) =>
-    (value !== "code" || codeTabAvailable) && (value !== "guide" || reviewGuidesEnabled);
+    (value !== "code" || codeTabAvailable) &&
+    (value !== "guide" || reviewGuidesEnabled) &&
+    (value !== "artifacts" || !!artifactsUrl);
   // An unavailable tab falls back without overwriting the saved selection.
-  const tab = isTabAvailable(requestedTab) ? requestedTab : "summary";
+  const tab =
+    isTabAvailable(requestedTab) || (detail === null && requestedTab === "artifacts")
+      ? requestedTab
+      : "summary";
   const selectTab = (next: PullRequestDetailTab) => {
     if (tabOnPage) useGuideRunStore.getState().showPageDetailTab(guideKey, next);
     else setTab(next);
@@ -658,8 +672,16 @@ export function PullRequestDetailPanel({
         description: error.message,
       }),
   });
+  const backgroundThread = use(BackgroundThreadContext);
   const copyFromShortcut = useEffectEvent((event: KeyboardEvent) => {
-    if (!shortcutsEnabled || event.defaultPrevented || isCommandPaletteOpen(view)) return;
+    if (
+      !shortcutsEnabled ||
+      backgroundThread ||
+      event.defaultPrevented ||
+      isCommandPaletteOpen(view) ||
+      isInsideKeybindingCapture(event.target)
+    )
+      return;
     const command = resolveShortcutCommand(event, keybindings, {
       context: getShortcutContext(),
     });
@@ -678,10 +700,11 @@ export function PullRequestDetailPanel({
   });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- window keydown capture listener for the copy-number shortcut
   useEffect(() => {
+    if (!shortcutsEnabled || backgroundThread) return;
     const onKeyDown = (event: KeyboardEvent) => copyFromShortcut(event);
     view.addEventListener("keydown", onKeyDown, true);
     return () => view.removeEventListener("keydown", onKeyDown, true);
-  }, [view]);
+  }, [backgroundThread, shortcutsEnabled, view]);
   const autoMergeKey = `${pullRequestKey}:${detail?.autoMergeMethod ?? ""}`;
   const [seenAutoMergeKey, setSeenAutoMergeKey] = useState<string | null>(null);
   if (seenAutoMergeKey !== autoMergeKey) {
@@ -692,7 +715,6 @@ export function PullRequestDetailPanel({
     detail === null
       ? null
       : (sourceControlClients.parseChangeRequestUrl(detail.url)?.link.repositoryUrl ?? null);
-  const hostClient = sourceControlClients.get(detail?.provider);
   const openOnHostText = openOnHostLabel(hostClient, resolve);
   const markdownContext = pullRequestMarkdownContext(
     detail?.provider ?? null,
@@ -703,8 +725,9 @@ export function PullRequestDetailPanel({
   );
   const authorProfileUrl =
     detail?.author && repositoryUrl !== null
-      ? hostClient.authorProfileUrl(detail.author.login, repositoryUrl)
+      ? hostClient.authorProfileUrl(detail.author, repositoryUrl)
       : null;
+  const authorProfile = authorProfileUrl ? { url: authorProfileUrl, threadRef } : null;
   const checkoutCommand = handoffSummary
     ? pullRequestCheckoutCommand(
         handoffSummary.provider,
@@ -820,8 +843,10 @@ export function PullRequestDetailPanel({
     setIsInvalidating(false);
     return invalidated._tag === "Success";
   };
+  const refreshArtifacts = useRef<(() => void) | null>(null);
   const refreshFromHost = async () => {
     await refetchFromHost();
+    refreshArtifacts.current?.();
   };
   const timelineAnchor =
     revealAnchor?.kind !== "timeline"
@@ -972,7 +997,7 @@ export function PullRequestDetailPanel({
       toastManager.add({ type: "success", title: m(msg("Branch deleted")) });
     }
     if (pullRequestActionNeedsHostRefresh(action)) {
-      void refreshFromHost();
+      void refetchFromHost();
     } else {
       // The action command already showed the reply in the detail or re-read it.
       activityQuery.refresh();
@@ -1145,6 +1170,8 @@ export function PullRequestDetailPanel({
       return;
     }
     setHandoff(kind);
+    // Dismissing the loading toast cancels the handoff before it touches a draft.
+    let cancelled = false;
     const toastId = toastManager.add({
       type: "loading",
       title: m(
@@ -1153,6 +1180,9 @@ export function PullRequestDetailPanel({
           { term: changeRequestTermKind(terminology) },
         ),
       ),
+      onClose: () => {
+        cancelled = true;
+      },
     });
     const projectRef = scopeProjectRef(
       actingEnvironmentId,
@@ -1163,6 +1193,10 @@ export function PullRequestDetailPanel({
       (session) => session,
       () => null,
     );
+    if (cancelled) {
+      setHandoff(null);
+      return;
+    }
     if (opened === null) {
       setHandoff(null);
       toastManager.update(toastId, {
@@ -1177,6 +1211,10 @@ export function PullRequestDetailPanel({
       mode,
       threadId: opened.threadId,
     });
+    if (cancelled) {
+      setHandoff(null);
+      return;
+    }
     if (prepared._tag === "Failure") {
       setHandoff(null);
       toastManager.update(toastId, {
@@ -1201,6 +1239,10 @@ export function PullRequestDetailPanel({
       (session) => session,
       () => null,
     );
+    if (cancelled) {
+      setHandoff(null);
+      return;
+    }
     if (pointed === null) {
       setHandoff(null);
       // Sending after failed rebinding would use the previous checkout.
@@ -1785,7 +1827,7 @@ export function PullRequestDetailPanel({
                     <span className="flex min-w-0 shrink items-center gap-1.5 overflow-hidden text-xs text-muted-foreground">
                       <PullRequestActorLabel
                         actor={detail.author}
-                        profileUrl={authorProfileUrl}
+                        profile={authorProfile}
                         variant="avatar"
                         className="shrink-0"
                       />
@@ -1801,6 +1843,7 @@ export function PullRequestDetailPanel({
                         stacked={isStackedPullRequest}
                         pending={actionPending}
                         onUpdate={(method) => void perform("update-branch", undefined, method)}
+                        hidden={!condensed}
                         iconClassName="size-3"
                       />
                       <ArrowLeftIcon
@@ -1818,7 +1861,9 @@ export function PullRequestDetailPanel({
                             </code>
                           }
                         />
-                        <TooltipPopup side="top">{detail.headBranch}</TooltipPopup>
+                        <TooltipPopup side="top">
+                          <bdi dir="ltr">{detail.headBranch}</bdi>
+                        </TooltipPopup>
                       </Tooltip>
                     </span>
                     <span className="ml-auto inline-flex shrink-0 items-baseline justify-end gap-2 text-2xs">
@@ -1840,6 +1885,7 @@ export function PullRequestDetailPanel({
                         reference={reference}
                         additions={detail.additions}
                         deletions={detail.deletions}
+                        formatCount={formatCount}
                         className="shrink-0 font-mono text-2xs"
                         eager
                       />
@@ -1880,9 +1926,7 @@ export function PullRequestDetailPanel({
                       canWriteSourceControl={canWriteSourceControl}
                     />
                   }
-                  author={
-                    <PullRequestActorLabel actor={detail.author} profileUrl={authorProfileUrl} />
-                  }
+                  author={<PullRequestActorLabel actor={detail.author} profile={authorProfile} />}
                   updated={
                     <span>
                       <T context="followed by a relative time such as 5m ago or just now">
@@ -1924,6 +1968,7 @@ export function PullRequestDetailPanel({
                       stacked={isStackedPullRequest}
                       pending={actionPending}
                       onUpdate={(method) => void perform("update-branch", undefined, method)}
+                      hidden={condensed}
                     />
                   }
                   head={
@@ -1954,6 +1999,7 @@ export function PullRequestDetailPanel({
                       reference={reference}
                       additions={detail.additions}
                       deletions={detail.deletions}
+                      formatCount={formatCount}
                       className="shrink-0 font-mono text-xs"
                       eager
                     />
@@ -2175,6 +2221,7 @@ export function PullRequestDetailPanel({
                 ? {
                     host: {
                       url: unavailableHostUrl,
+                      threadRef,
                       openLabel: openOnHostLabel(
                         sourceControlClients.get(referenceHost.provider),
                         resolve,
@@ -2185,6 +2232,22 @@ export function PullRequestDetailPanel({
             />
           ) : detail ? (
             <PullRequestMarkdownContext value={markdownContext}>
+              {mountedTabs.has("artifacts") && artifactsUrl ? (
+                <Suspense
+                  fallback={tab === "artifacts" && <DiffPanelLoadingState label={gt("Loading…")} />}
+                >
+                  <PullRequestArtifactsTab
+                    key={`${tabScopeKey}:${shownHeadSha}`}
+                    active={tab === "artifacts"}
+                    refreshRef={refreshArtifacts}
+                    environmentId={environmentId}
+                    reference={reference}
+                    headSha={shownHeadSha}
+                    cwd={detail.workspaceRoot}
+                    host={{ url: artifactsUrl, openLabel: openOnHostText, threadRef }}
+                  />
+                </Suspense>
+              ) : null}
               {mountedTabs.has("summary") ? (
                 <div className={cn("absolute inset-0", tab !== "summary" && "invisible")}>
                   <PullRequestSummaryTab
@@ -2295,6 +2358,7 @@ export function PullRequestDetailPanel({
                       scrollerRef={scrollerRefs.code}
                       onAddToAgentSelection={addSelectionToAgent}
                       environmentId={environmentId}
+                      threadRef={threadRef}
                       reference={reference}
                       detail={detail}
                       shownHeadSha={shownHeadSha}

@@ -29,6 +29,7 @@ import {
   type WebhookFilterDraft,
 } from "@t3tools/client-runtime/scheduled-task-webhook";
 import { scheduleTimeZoneLabel } from "@t3tools/client-runtime/scheduled-task-time-zone";
+import { weekdayShortLabel as sharedWeekdayShortLabel } from "@t3tools/client-runtime/weekday-label";
 import type { TimestampFormat } from "@t3tools/contracts/settings";
 import { msg } from "gt-react";
 
@@ -49,10 +50,7 @@ import type { ResolvedSettingsScope } from "./settingsScope";
 
 /** Abbreviated weekday name, 0 = Sunday. */
 export function weekdayShortLabel(day: number, locale: string = getActiveLocale()): string {
-  // 2024-01-07 was a Sunday.
-  return new Intl.DateTimeFormat(locale, { weekday: "short", timeZone: "UTC" }).format(
-    new Date(Date.UTC(2024, 0, 7 + day)),
-  );
+  return sharedWeekdayShortLabel(day, locale);
 }
 
 export function scheduleLabel(
@@ -448,7 +446,7 @@ export function scheduledTaskDefaultModel(
   );
   const isHidden = (instanceId: ProviderInstanceId, model: string, isCustom = false) =>
     !isCustom &&
-    settings.providerModelPreferences?.[instanceId]?.hiddenModels.includes(model) === true;
+    settings.providerModelPreferences?.[instanceId]?.hiddenModels?.includes(model) === true;
   const configured = resolveProjectSettings(settings, project?.id ?? null, project).settings
     .defaultModelSelection;
   let hiddenDefaultInstanceId: ProviderInstanceId | null = null;

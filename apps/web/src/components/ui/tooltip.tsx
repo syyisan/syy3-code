@@ -127,9 +127,11 @@ function TooltipTrigger(props: TooltipPrimitive.Trigger.Props) {
 
 function TooltipPositioner({
   descriptionId,
+  instantPosition,
   ...props
 }: TooltipPrimitive.Positioner.Props & {
   descriptionId: string | null;
+  instantPosition: boolean;
 }) {
   const describedTrigger = use(TooltipDescribedTriggerContext);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- links the trigger DOM element to its mounted popup via aria-describedby
@@ -141,7 +143,10 @@ function TooltipPositioner({
   const titlebarHeight = useNativeTitlebarHeight();
   return (
     <TooltipPrimitive.Positioner
-      className="pointer-events-none z-[140] max-w-(--available-width) transition-[top,left,right,bottom,transform] data-instant:transition-none motion-reduce:transition-none"
+      className={cn(
+        "pointer-events-none z-[140] max-w-(--available-width) transition-[top,left,right,bottom,transform] data-instant:transition-none motion-reduce:transition-none",
+        instantPosition && "transition-none",
+      )}
       collisionPadding={{
         top: COLLISION_PADDING + titlebarHeight,
         right: COLLISION_PADDING,
@@ -175,6 +180,7 @@ function TooltipPopup({
   anchor,
   describesTrigger = true,
   interactive = false,
+  instantPosition = false,
   id,
   children,
   ...props
@@ -188,6 +194,8 @@ function TooltipPopup({
   describesTrigger?: boolean;
   /** The popup holds links or buttons, so it stays reachable itself instead of describing the trigger. */
   interactive?: boolean;
+  /** Move to a new anchor at once rather than sliding from the previous one. */
+  instantPosition?: boolean;
 }) {
   const generatedId = useId();
   const popupId = id ?? generatedId;
@@ -204,6 +212,7 @@ function TooltipPopup({
         side={side}
         sideOffset={sideOffset}
         descriptionId={describesTrigger && !interactive ? popupId : null}
+        instantPosition={instantPosition}
       >
         <TooltipPrimitive.Popup
           id={popupId}
@@ -223,7 +232,13 @@ function TooltipPopup({
           data-slot="tooltip-popup"
           {...props}
         >
-          <div className="min-w-0 px-2 py-1" data-slot="tooltip-viewport">
+          <div
+            className={cn(
+              "min-w-0 px-2 py-1",
+              !props.dir && variant !== "code" && "[unicode-bidi:plaintext]",
+            )}
+            data-slot="tooltip-viewport"
+          >
             {variant === "path" && typeof children === "string" ? (
               <TooltipPath>{children}</TooltipPath>
             ) : (

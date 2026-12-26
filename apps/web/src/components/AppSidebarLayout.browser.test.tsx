@@ -1,9 +1,20 @@
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRoute,
+  createRouter,
+  Outlet,
+  RouterProvider,
+} from "@tanstack/react-router";
+import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts";
 import { page, userEvent } from "vite-plus/test/browser";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import "~/index.css";
 
 import { act, render, stubGlobal } from "../../test/render";
+import { __setClientSettingsForTests, getClientSettings } from "../hooks/useSettings";
+import { usePanelAnimationSettings } from "../panelAnimations";
 import { SidebarFooter, SidebarMenu, SidebarMenuButton, SidebarMenuItem } from "./ui/sidebar";
 
 vi.mock(import("../state/server"), async (original) => {
@@ -121,4 +132,93 @@ it("disables macOS window dragging in native fullscreen and restores it on exit"
   expect(region()).not.toBe("drag");
   await act(() => setFullscreen(false));
   expect(region()).toBe("drag");
+});
+
+function PanelAnimationReader() {
+  return (
+    <output data-panel-animation-reader="">{String(usePanelAnimationSettings().active)}</output>
+  );
+}
+
+function ShellRoute() {
+  return (
+    <AppSidebarLayout>
+      <PanelAnimationReader />
+      <Outlet />
+    </AppSidebarLayout>
+  );
+}
+
+/** Every value `read` took on after this call, in order; frames may pass between assertions. */
+function recordChanges(target: Element, read: () => string | null) {
+  const seen: Array<string | null> = [];
+  let last = read();
+  const observer = new MutationObserver(() => {
+    const next = read();
+    if (next !== last) seen.push(next);
+    last = next;
+  });
+  observer.observe(target, {
+    attributes: true,
+    characterData: true,
+    childList: true,
+    subtree: true,
+  });
+  return { seen, [Symbol.dispose]: () => observer.disconnect() };
+}
+
+describe("panel animations across a navigation", () => {
+  it("stay on until the next route renders, then hold off until it has painted", async () => {
+    await page.viewport(1280, 800);
+    using stack = new DisposableStack();
+    const previousSettings = getClientSettings();
+    stack.defer(() => __setClientSettingsForTests(previousSettings));
+    __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, panelAnimationDurationMs: 200 });
+    const loaded = Promise.withResolvers<null>();
+    const root = createRootRoute({ component: ShellRoute });
+    const router = createRouter({
+      routeTree: root.addChildren([
+        createRoute({ getParentRoute: () => root, path: "/", component: () => <p>First</p> }),
+        createRoute({
+          getParentRoute: () => root,
+          path: "/next",
+          loader: () => loaded.promise,
+          component: () => <p>Next</p>,
+        }),
+      ]),
+      history: createMemoryHistory({ initialEntries: ["/"] }),
+      disableGlobalCatchBoundary: true,
+    });
+    await using screen = await render(<RouterProvider router={router} />, {
+      router: false, // the routes under test are this router's
+    });
+    const wrapper = screen.container.querySelector('[data-slot="sidebar-wrapper"]')!;
+    const reader = screen.container.querySelector("[data-panel-animation-reader]")!;
+    await vi.waitFor(() => {
+      expect(wrapper.getAttribute("data-panel-animations")).toBe("true");
+      expect(reader.textContent).toBe("true");
+    });
+    using attribute = recordChanges(wrapper, () => wrapper.getAttribute("data-panel-animations"));
+    using context = recordChanges(reader, () => reader.textContent);
+
+    let navigation = Promise.resolve();
+    await act(() => {
+      navigation = router.navigate({ href: "/next" });
+    });
+    expect(router.state.location.pathname).toBe("/next");
+    await expect.element(screen.getByText("First")).toBeInTheDocument();
+    expect([attribute.seen, context.seen]).toEqual([[], []]);
+
+    await act(async () => {
+      loaded.resolve(null);
+      await navigation;
+    });
+    await expect.element(screen.getByText("Next")).toBeInTheDocument();
+    await vi.waitFor(() =>
+      expect([attribute.seen, context.seen]).toEqual([
+        ["false", "true"],
+        ["false", "true"],
+      ]),
+    );
+  });
 });

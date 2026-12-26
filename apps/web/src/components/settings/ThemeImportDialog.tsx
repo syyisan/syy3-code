@@ -297,7 +297,7 @@ function ThemeImportBody({
     for (const file of files) {
       const oversized = describeOversizedThemeFile(file.size);
       if (oversized) {
-        failures.push(`${file.name}: too large`);
+        failures.push(`${file.name}: ${oversized}`);
         continue;
       }
       try {
@@ -436,7 +436,7 @@ function ThemeImportBody({
   };
 
   const handleSubmit = () => {
-    const oversized = describeOversizedThemeFile(json.length);
+    const oversized = describeOversizedThemeFile(new TextEncoder().encode(json).byteLength);
     if (oversized) {
       setError(oversized);
       return;
@@ -568,7 +568,7 @@ function ThemeImportBody({
                 <p className="text-sm font-medium">
                   <T>Theme file</T>
                 </p>
-                <p className="truncate text-xs text-muted-foreground">
+                <p dir="ltr" className="truncate text-xs text-muted-foreground">
                   {fileName ??
                     gt("Drop {appName} or VS Code .json files", { appName: APP_BASE_NAME })}
                 </p>

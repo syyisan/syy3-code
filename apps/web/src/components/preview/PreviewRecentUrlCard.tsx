@@ -6,6 +6,7 @@ import { isValidHistoryTimestamp, type BrowserHistoryEntry } from "~/browserHist
 import { RelativeTime } from "~/components/RelativeTime";
 
 import { PreviewFaviconIcon } from "./PreviewFaviconIcon";
+import { textDirection } from "~/textDirection";
 
 interface Props {
   threadRef: ScopedThreadRef;
@@ -31,7 +32,10 @@ export function PreviewRecentUrlCard({ threadRef, entry, onOpen, onRemove }: Pro
       >
         <PreviewFaviconIcon threadRef={threadRef} url={entry.url} />
         <div className="flex min-w-0 flex-1 flex-col">
-          <span className="truncate text-sm font-medium text-foreground">
+          <span
+            className="truncate text-sm font-medium text-foreground"
+            dir={entry.title ? textDirection(entry.title) : undefined}
+          >
             {entry.title ?? label}
           </span>
           <span className="truncate text-xs text-muted-foreground">

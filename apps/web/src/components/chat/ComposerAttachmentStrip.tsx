@@ -7,6 +7,7 @@ import type {
 } from "@t3tools/contracts";
 import { addedOrderIndex, formatAttachmentSize } from "@t3tools/client-runtime/state/attachments";
 import { T, useGT, useMessages } from "gt-react";
+import { useFormattingLocale } from "~/i18n/I18nProvider";
 import {
   CircleAlertIcon,
   FileIcon,
@@ -538,6 +539,7 @@ export function ComposerAttachmentFileList({
 }) {
   const gt = useGT();
   const messages = useMessages();
+  const locale = useFormattingLocale();
   const uploadsByImageId = useAttachmentUploadStore((state) => state.uploadsByImageId);
   return (
     <div className="mb-3 flex flex-col gap-1">
@@ -559,6 +561,7 @@ export function ComposerAttachmentFileList({
               disabled={needsReattach}
               className="min-w-0 flex-1 truncate text-left hover:underline focus-visible:outline-2"
               onClick={() => onPreviewFile(file.id)}
+              dir="auto"
             >
               {file.name}
             </button>
@@ -573,10 +576,10 @@ export function ComposerAttachmentFileList({
                 <ComposerAttachmentUploadProgress
                   id={file.id}
                   upload={upload}
-                  fallback={formatAttachmentSize(file.sizeBytes, messages)}
+                  fallback={formatAttachmentSize(file.sizeBytes, messages, locale)}
                 />
               ) : (
-                formatAttachmentSize(file.sizeBytes, messages)
+                formatAttachmentSize(file.sizeBytes, messages, locale)
               )}
             </span>
             {!needsReattach && upload?.status === "failed" ? (
@@ -749,7 +752,7 @@ export function ComposerRestingImagePreviews({
           type="button"
           className="flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md border border-border/70 bg-muted/60 font-medium text-secondary-label text-xs tabular-nums outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background"
           aria-label={gt(
-            "{count, plural, one {Show {count} more image attachments} other {Show {count} more image attachments}}",
+            "{count, plural, one {Show {count} more image attachment} other {Show {count} more image attachments}}",
             {
               count: counts.overflowCount,
             },
@@ -786,7 +789,10 @@ export function ComposerQueuedAttachmentRow({
           {attachment.type === "image" && url ? (
             <img src={url} alt={attachment.name} className="h-full w-full object-cover" />
           ) : (
-            <div className="flex h-full w-full items-center justify-center px-1 text-center text-3xs text-secondary-label">
+            <div
+              className="flex h-full w-full items-center justify-center px-1 text-center text-3xs text-secondary-label"
+              dir="auto"
+            >
               {attachment.name}
             </div>
           )}

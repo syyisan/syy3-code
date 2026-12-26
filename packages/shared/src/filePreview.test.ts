@@ -108,6 +108,14 @@ describe("workspace file previews", () => {
     expect(filePreviewKind({ name: "download", mimeType })).toBe(kind);
     expect(filePreviewKind({ name, mimeType: "application/zip" })).toBe("archive");
   });
+  it.each([
+    ["photo.JFIF", "image/jpeg"],
+    ["spinner.apng", "image/apng"],
+  ])("previews %s as an image", (path, mimeType) => {
+    expect(isWorkspaceImagePreviewPath(path)).toBe(true);
+    expect(isWorkspacePreviewEntryPath(path)).toBe(true);
+    expect(hostPreviewMimeTypeFromExtension(path.slice(path.lastIndexOf(".")))).toBe(mimeType);
+  });
   it.each(["docx", "xlsx", "pptx"])("recognizes an encrypted %s with an OLE MIME type", (kind) => {
     expect(filePreviewKind({ name: `file.${kind}`, mimeType: "application/x-ole-storage" })).toBe(
       kind,

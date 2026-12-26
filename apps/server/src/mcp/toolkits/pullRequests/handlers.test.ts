@@ -879,6 +879,10 @@ describe("listThreadPullRequests", () => {
     );
     expect(open.nextCursor).toBeNull();
     expect(listThreadPullRequests(thread, undefined, ["merged"]).nextCursor).toBeNull();
+    const unfiltered = listThreadPullRequests(thread);
+    expect(unfiltered.pullRequests).toHaveLength(50);
+    expect(unfiltered.nextCursor).not.toBeNull();
+    expect(listThreadPullRequests(thread, undefined, [])).toEqual(unfiltered);
   });
 });
 
@@ -1561,6 +1565,7 @@ describe("source control tools", () => {
       const harness = yield* makeHarness({
         thread: branchThread,
         pullRequests: {
+          mergeLandsStack: () => Effect.succeed(false),
           stack: (_input, options) =>
             options?.bypassCache !== true
               ? Effect.die("a merge must not pin heads from the cache")
@@ -1613,6 +1618,92 @@ describe("source control tools", () => {
         .pipe(Effect.flip);
       expect(unpinned._tag).toBe("PullRequestForgeError");
       expect(actions).toHaveLength(2);
+    }),
+  );
+
+  it.effect("a stack merge first links an unstacked chain of PRs, when the host can", () =>
+    Effect.gen(function* () {
+      const actions: Array<PullRequestActionInput> = [];
+      const linkInputs: Array<unknown> = [];
+      let linkable = true;
+      const stack = {
+        id: "stack-1",
+        number: 7,
+        url: "https://github.com/acme/app/stacks/7",
+        base: "main",
+        layers: [41, 42].map((number) => ({
+          number,
+          state: "open" as const,
+          headSha: `head-${number}`,
+          headBranch: `layer-${number}`,
+        })),
+      };
+      const harness = yield* makeHarness({
+        thread: {
+          ...branchThread,
+          pullRequests: [
+            makeLink(41),
+            makeLink(42),
+            makeLink(39, { source: "stack-dismissed" }),
+            makeLink(40, { repository: "acme/other" }),
+          ],
+        },
+        pullRequests: {
+          mergeLandsStack: () => Effect.succeed(false),
+          stack: () => Effect.succeed(null),
+          linkStack: (input) =>
+            Effect.sync(() => {
+              linkInputs.push(input);
+              return linkable ? stack : null;
+            }),
+          runAction: (input) =>
+            Effect.sync(() => {
+              actions.push(input);
+              return { state: "merged" } as never;
+            }),
+        },
+      });
+      const merge = harness.call("pull_request_merge", { expectedHeadSha: "head-42", stack: true });
+      expect(yield* merge).toMatchObject({ number: 42, state: "merged" });
+      expect(actions).toMatchObject([
+        {
+          stackNumber: 7,
+          expectedStackHeads: [
+            { number: 41, headSha: "head-41" },
+            { number: 42, headSha: "head-42" },
+          ],
+        },
+      ]);
+
+      // Only PRs linked to this thread may join: 39 was dismissed and 40 is another repository's.
+      expect(linkInputs).toMatchObject([
+        { number: 42, action: "merge", expectedHeadSha: "head-42", allowed: [41, 42] },
+      ]);
+
+      linkable = false;
+      expect((yield* Effect.flip(merge))._tag).toBe("PullRequestForgeError");
+      expect(actions).toHaveLength(1);
+    }),
+  );
+
+  it.effect("a stack merge is a plain merge where that lands the layers below", () =>
+    Effect.gen(function* () {
+      const actions: Array<PullRequestActionInput> = [];
+      const harness = yield* makeHarness({
+        thread: branchThread,
+        pullRequests: {
+          mergeLandsStack: () => Effect.succeed(true),
+          stack: () => Effect.die("a plain merge pins no stack"),
+          runAction: (input) =>
+            Effect.sync(() => {
+              actions.push(input);
+              return { state: "merged" } as never;
+            }),
+        },
+      });
+      yield* harness.call("pull_request_merge", { expectedHeadSha: "ccc", stack: true });
+      expect(actions).toHaveLength(1);
+      expect(actions[0]).not.toHaveProperty("stackNumber");
     }),
   );
 

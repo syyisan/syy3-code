@@ -3,15 +3,18 @@ import {
   EnvironmentId,
   IssueTrackerKind,
   ProjectId,
+  type IssueDetail,
   type IssueListInput,
   type IssueListResult,
 } from "@t3tools/contracts";
 import type { EnvironmentConnectionSummary } from "@t3tools/client-runtime/state/presentation";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { DEFAULT_RESOLVED_KEYBINDINGS } from "@t3tools/shared/keybindings";
+import { Profiler } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
+import { page, userEvent } from "vite-plus/test/browser";
 
-import { act, render } from "../../../test/render";
+import { act, fakeTimers, render } from "../../../test/render";
 
 const selectedIssue = {
   who: "all",
@@ -32,6 +35,7 @@ const state = vi.hoisted(() => ({
   search: null as Record<string, string> | null,
   listError: null as string | null,
   connection: { phase: "connected", error: null as string | null },
+  detailAtom: null as Atom.Atom<AsyncResult.AsyncResult<IssueDetail, Error>> | null,
 }));
 const environmentId = EnvironmentId.make("env-1");
 const answers = Atom.make<ReadonlyArray<readonly [EnvironmentId, IssueListResult]>>([]);
@@ -72,19 +76,39 @@ vi.mock(import("~/state/entities"), async (original) => ({
   ...(await original()),
   useProjects: () => [],
 }));
-vi.mock(import("~/state/issues"), async (original) => ({
-  ...(await original()),
-  useIssueList: () => ({
-    answers: useAtomValue(answers),
-    readAnswers: () => state.registry.get(answers),
-    isPending: false,
-    awaitingFirstAnswer: false,
-    error: state.listError,
-    refresh: () => {},
-    reload: () => {},
-    retry: () => {},
-  }),
-}));
+vi.mock(import("~/state/issues"), async (original) => {
+  const actual = await original();
+  return {
+    ...actual,
+    issueEnvironment: {
+      ...actual.issueEnvironment,
+      detail: (input) => state.detailAtom ?? actual.issueEnvironment.detail(input),
+    },
+    useIssueList: () => ({
+      answers: useAtomValue(answers),
+      readAnswers: () => state.registry.get(answers),
+      isPending: false,
+      awaitingFirstAnswer: false,
+      error: state.listError,
+      refresh: () => {},
+      reload: () => {},
+      retry: () => {},
+    }),
+    useIssueFilterCandidates: () => ({
+      labels: [
+        { name: "bug", color: "d73a4a", description: null },
+        { name: "docs", color: "0075ca", description: null },
+      ],
+      assignees: [
+        { id: "1", login: "alice", name: null, avatarUrl: null },
+        { id: "2", login: "julius", name: null, avatarUrl: null },
+      ],
+      error: null,
+      isPending: false,
+      truncated: false,
+    }),
+  };
+});
 vi.mock(import("~/state/use-atom-command"), async (original) => {
   const { useAtomCommand } = await original();
   const { issueEnvironment } = await import("~/state/issues");
@@ -102,6 +126,7 @@ import {
   useRightPanelStore,
 } from "~/rightPanelStore";
 import { environmentSummaries } from "~/state/presentation";
+import { IssueFiltersMenu } from "./IssueListFilterPickers";
 import { IssuesPage } from "./IssuesPage";
 
 function setup() {
@@ -110,6 +135,7 @@ function setup() {
   state.search = null;
   state.listError = null;
   state.connection = { phase: "connected", error: null };
+  state.detailAtom = null;
   const registry = AtomRegistry.make();
   state.registry = registry;
   useRightPanelStore.setState({ byThreadKey: {}, userActionRevisionByThreadKey: {} });
@@ -192,6 +218,37 @@ describe("IssuesPage shortcuts", () => {
         settled,
       );
     }
+  });
+
+  it("ignores right panel shortcuts while a menu is open", async () => {
+    using _setup = setup();
+    using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux x86_64");
+    await using screen = await render(<IssuesPage />);
+    await vi.waitFor(() => expect(panelSurfaces()).toHaveLength(1));
+
+    await userEvent.click(screen.getByRole("button", { name: /^Sort issues:/ }));
+    const menu = page.getByRole("menu");
+    await expect.element(menu).toBeVisible();
+
+    await act(() => {
+      for (const init of [
+        { key: "b", ctrlKey: true, altKey: true },
+        { key: "w", ctrlKey: true },
+      ]) {
+        document.body.dispatchEvent(
+          new KeyboardEvent("keydown", { ...init, bubbles: true, cancelable: true }),
+        );
+      }
+    });
+
+    await expect.element(menu).toBeVisible();
+    await vi.waitFor(() => {
+      expect(
+        selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, ISSUES_PANEL_REF)
+          .isOpen,
+      ).toBe(true);
+      expect(panelSurfaces()).toHaveLength(1);
+    });
   });
 });
 
@@ -363,6 +420,35 @@ it("shows Load more as loading while a refresh reads the loaded pages again", as
 });
 
 describe("IssuesPage selection", () => {
+  it("prefetches a focused issue without rendering the page when the detail loads", async () => {
+    using setupState = setup();
+    state.search = { who: "all", status: "open" };
+    const list = issuePage("7", "First issue", "next");
+    setupState.registry.set(answers, [[environmentId, list]]);
+    const detailAtom = Atom.make<AsyncResult.AsyncResult<IssueDetail, Error>>(
+      AsyncResult.initial(true),
+    );
+    state.detailAtom = detailAtom;
+    const onRender = vi.fn();
+    await using screen = await render(
+      <RegistryContext value={setupState.registry}>
+        <Profiler id="issues-page" onRender={onRender}>
+          <IssuesPage />
+        </Profiler>
+      </RegistryContext>,
+    );
+    using _timers = fakeTimers();
+    const row = screen.getByRole("button", { name: /First issue/ }).element() as HTMLButtonElement;
+    await act(() => row.focus());
+    await act(() => vi.advanceTimersByTime(150));
+    expect(setupState.registry.getNodes().has(detailAtom)).toBe(true);
+
+    const beforeAnswer = onRender.mock.calls.length;
+    const detail = { ...list.entries[0]!, comments: [], events: [] } as unknown as IssueDetail;
+    await act(() => setupState.registry.set(detailAtom, AsyncResult.success(detail)));
+    expect(onRender).toHaveBeenCalledTimes(beforeAnswer);
+  });
+
   it("groups the digits of a row's comment count", async () => {
     using setupState = setup();
     const page = issuePage("7", "Busy issue", "next");
@@ -484,5 +570,130 @@ describe("IssuesPage selection", () => {
     const edits = state.navigate.mock.calls.map(([options]) => options);
     expect(edits.at(-1)?.search).toMatchObject({ q: "abc", key: "7" });
     expect(edits.filter((options) => options.replace !== true).length).toBeLessThanOrEqual(1);
+  });
+
+  it("focuses the Projects search input when opened from the keyboard", async () => {
+    const onHiddenProjects = vi.fn();
+    const Icon = () => null;
+    const projects = Array.from({ length: 9 }, (_, index) => ({
+      id: ProjectId.make(`project-${index + 1}`),
+      environmentId,
+      title: `proj-${index + 1}`,
+      workspaceRoot: `/work/proj-${index + 1}`,
+    }));
+    await using screen = await render(
+      <IssueFiltersMenu
+        state="open"
+        stateOptions={[{ value: "open", label: "Open", Icon }]}
+        onState={() => {}}
+        involvement="all"
+        involvementOptions={[{ value: "all", label: "All", Icon }]}
+        onInvolvement={() => {}}
+        scopes={[]}
+        labels={[]}
+        onLabels={() => {}}
+        assignee={undefined}
+        onAssignee={() => {}}
+        projects={projects}
+        hiddenProjects={new Set()}
+        onHiddenProjects={onHiddenProjects}
+      />,
+      { router: false },
+    );
+
+    const filtersButton = screen.getByRole("button", { name: "Filters" });
+    filtersButton.element().focus();
+    await userEvent.keyboard("{Enter}");
+
+    const projectsTrigger = page.getByRole("menuitem", { name: /Projects/ });
+    await expect.element(projectsTrigger).toBeVisible();
+    await userEvent.keyboard("{ArrowDown}{ArrowDown}");
+    await expect.element(projectsTrigger).toHaveFocus();
+    await userEvent.keyboard("{ArrowRight}");
+
+    const projectsSearch = page.getByPlaceholder("Search projects");
+    await expect.element(projectsSearch).toHaveFocus();
+    await userEvent.keyboard("proj-9");
+    await expect.element(projectsSearch).toHaveValue("proj-9");
+    await expect.element(page.getByRole("menuitemcheckbox", { name: /proj-9/ })).toBeVisible();
+    await expect
+      .element(page.getByRole("menuitemcheckbox", { name: /proj-1/ }))
+      .not.toBeInTheDocument();
+    await userEvent.keyboard("{ArrowDown}{ArrowDown}{Enter}");
+    expect(onHiddenProjects).toHaveBeenLastCalledWith([
+      [environmentId, ProjectId.make("project-9")],
+    ]);
+
+    await userEvent.keyboard("{Escape}");
+    await expect.element(projectsTrigger).toHaveFocus();
+  });
+});
+
+describe("IssueFiltersMenu keyboard focus", () => {
+  it("focuses the Labels and Assignee search inputs when opened from the keyboard", async () => {
+    const onLabels = vi.fn();
+    const onAssignee = vi.fn();
+    const Icon = () => null;
+    await using screen = await render(
+      <IssueFiltersMenu
+        state="open"
+        stateOptions={[{ value: "open", label: "Open", Icon }]}
+        onState={() => {}}
+        involvement="all"
+        involvementOptions={[{ value: "all", label: "All", Icon }]}
+        onInvolvement={() => {}}
+        scopes={[]}
+        labels={[]}
+        onLabels={onLabels}
+        assignee={undefined}
+        onAssignee={onAssignee}
+        projects={[]}
+        hiddenProjects={new Set()}
+        onHiddenProjects={() => {}}
+      />,
+      { router: false },
+    );
+
+    const filtersButton = screen.getByRole("button", { name: "Filters" });
+    filtersButton.element().focus();
+    await userEvent.keyboard("{Enter}");
+
+    const labelsTrigger = page.getByRole("menuitem", { name: /Labels/ });
+    const assigneeTrigger = page.getByRole("menuitem", { name: /Assignee/ });
+    await expect.element(labelsTrigger).toBeVisible();
+    await userEvent.keyboard("{ArrowDown}{ArrowDown}");
+    await expect.element(labelsTrigger).toHaveFocus();
+    await userEvent.keyboard("{ArrowRight}");
+
+    const labelsSearch = page.getByPlaceholder("Search labels");
+    await expect.element(labelsSearch).toHaveFocus();
+    await userEvent.keyboard("docs");
+    await expect.element(page.getByRole("menuitemcheckbox", { name: /docs/ })).toBeVisible();
+    await expect
+      .element(page.getByRole("menuitemcheckbox", { name: /bug/ }))
+      .not.toBeInTheDocument();
+    await userEvent.keyboard("{ArrowDown}{Enter}");
+    await vi.waitFor(() => {
+      expect(onLabels).toHaveBeenLastCalledWith(["docs"]);
+    });
+
+    await userEvent.keyboard("{Escape}");
+    await expect.element(labelsTrigger).toHaveFocus();
+    await userEvent.keyboard("{ArrowDown}{Enter}");
+
+    const assigneeSearch = page.getByPlaceholder("Search people");
+    await expect.element(assigneeSearch).toHaveFocus();
+    await userEvent.keyboard("jul");
+    await expect.element(page.getByRole("menuitemradio", { name: /julius/ })).toBeVisible();
+    await expect
+      .element(page.getByRole("menuitemradio", { name: /alice/ }))
+      .not.toBeInTheDocument();
+    await userEvent.keyboard("{ArrowDown}{ArrowDown}{Enter}");
+    await vi.waitFor(() => {
+      expect(onAssignee).toHaveBeenLastCalledWith("julius");
+    });
+
+    await userEvent.keyboard("{Escape}");
+    await expect.element(assigneeTrigger).toHaveFocus();
   });
 });

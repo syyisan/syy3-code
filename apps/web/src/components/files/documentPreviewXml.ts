@@ -1,7 +1,4 @@
-import {
-  IMAGE_DIMENSIONS_HEADER_BYTES,
-  readImageDimensions,
-} from "@t3tools/shared/imageDimensions";
+import { readImageDimensions } from "@t3tools/shared/imageDimensions";
 import { XMLParser, XMLValidator } from "fast-xml-parser";
 import { decodeHTMLStrict as decodeEntities } from "entities";
 import { PreviewError } from "./previewFailure";
@@ -127,9 +124,13 @@ export function find(node: XmlNode, name: string, skip?: string): XmlNode[] {
 }
 export function text(node: XmlNode): string {
   if (node.name === "office:annotation" || node.name === "text:script") return "";
-  if (node.name === "text:s") return " ".repeat(repeat(node.attrs["text:c"], 100));
+  if (node.name === "text:s") return " ".repeat(repeat(node.attrs["text:c"], 100, 0));
   if (node.name === "text:tab") return "\t";
   if (node.name === "text:line-break") return "\n";
+  if (node.name === "text:ruby-text") {
+    const reading = node.children.map(text).join("");
+    return reading.trim() ? `(${reading})` : "";
+  }
   return node.name === "#text" ? node.text : node.children.map(text).join("");
 }
 export function archivePath(base: string, href: string): string | null {
@@ -155,11 +156,11 @@ export function previewImageSize(bytes: Uint8Array) {
   return size && size.width <= 16_777_216 / size.height ? size : null;
 }
 export function imageFits(bytes: Uint8Array) {
-  return previewImageSize(bytes.subarray(0, IMAGE_DIMENSIONS_HEADER_BYTES)) !== null;
+  return previewImageSize(bytes) !== null;
 }
-export function repeat(value: string | undefined, max: number) {
-  const count = Number(value ?? 1);
-  if (!Number.isSafeInteger(count) || count < 1)
+export function repeat(value: string | undefined, max: number, min = 1) {
+  const count = value === undefined ? 1 : value.trim() ? Number(value) : Number.NaN;
+  if (!Number.isSafeInteger(count) || count < min)
     throw new PreviewError({ code: "repeated-content-invalid" });
   return Math.min(count, max);
 }

@@ -17,14 +17,15 @@ import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import { AsyncResult, type Atom, AtomRegistry } from "effect/reactivity";
-import { Profiler, useState, type ComponentProps } from "react";
+import { createRef, Profiler, useState, type ComponentProps } from "react";
 import { expect, it, vi } from "vite-plus/test";
-import { page } from "vite-plus/test/browser";
+import { page, userEvent } from "vite-plus/test/browser";
 
 const state = vi.hoisted(() => ({
   threadState: null as unknown as Atom.Writable<AsyncResult.AsyncResult<EnvironmentThreadState>>,
   workflow: null as unknown,
   commandResult: undefined as unknown,
+  commandCalls: 0,
   canOperate: true,
 }));
 
@@ -112,7 +113,10 @@ vi.mock(import("../../state/threads"), async (importOriginal) => {
 
 vi.mock(import("../../state/use-atom-command"), async (importOriginal) => ({
   ...(await importOriginal()),
-  useAtomCommand: (() => async () => state.commandResult) as never,
+  useAtomCommand: (() => async () => {
+    state.commandCalls += 1;
+    return state.commandResult;
+  }) as never,
 }));
 
 vi.mock(import("../../assets/assetUrls"), async (importOriginal) => ({
@@ -124,10 +128,10 @@ vi.mock(import("../../assets/assetUrls"), async (importOriginal) => ({
 import "~/index.css";
 import { EMPTY_ENVIRONMENT_THREAD_STATE } from "@t3tools/client-runtime/state/threads";
 
-import { act, render as renderUi } from "../../../test/render";
+import { act, fakeTimers, render as renderUi } from "../../../test/render";
 import { makeStreamingTimelineFixture, makeThreadProjectionFixture } from "../../test-fixtures";
 import { ToastProvider } from "../ui/toast";
-import { QueuedRunsControl } from "./QueuedRunsControl";
+import { QueuedRunsControl, type QueuedRunsControlHandle } from "./QueuedRunsControl";
 import { ExpandedImageDialog } from "./ExpandedImageDialog";
 import type { ExpandedImagePreview } from "./ExpandedImagePreview";
 import { APP_BASE_NAME } from "~/branding";
@@ -136,6 +140,7 @@ function setup() {
   state.workflow = null;
   state.commandResult = undefined;
   state.canOperate = true;
+  state.commandCalls = 0;
 }
 
 const baseProps = {
@@ -490,6 +495,28 @@ it("tells the user why Send now was rejected", async () => {
   await vi.waitFor(() => expect(page.getByText(reason).element()).toBeVisible());
 });
 
+it("keeps the send shortcut from the composer while Stop blocks the queued message", async () => {
+  setup();
+  state.workflow = {
+    activeRun: { id: "run:active" },
+    canPromoteToSteer: true,
+    queuedRuns: [
+      {
+        run: { id: "run:queued", userMessageId: "message:queued" },
+        text: "Follow up",
+        attachments: [],
+        stopBlocksPromotion: true,
+      },
+    ],
+  };
+  const ref = createRef<QueuedRunsControlHandle>();
+  await using _screen = await renderQueue({ ref });
+
+  await expect.element(page.getByText("Follow up", { exact: true })).toBeVisible();
+  expect(ref.current?.steerNext(false)).toBe(true);
+  expect(state.commandCalls).toBe(0);
+});
+
 it("says when a held queue retries and lets the user stop it", async () => {
   setup();
   const queuedRuns = [
@@ -608,4 +635,66 @@ it("shows model mentions in a queued message as chips", async () => {
   await expect
     .element(page.getByText("model:codex/gpt-6.1", { exact: false }))
     .not.toBeInTheDocument();
+});
+
+it("opens a queued message's Edit tooltip at once from Remove, and keeps it when Edit is disabled", async () => {
+  setup();
+  const reason = "Answer the question to edit queued messages";
+  state.workflow = {
+    activeRun: { id: "run:active" },
+    canPromoteToSteer: true,
+    queuedRuns: [
+      {
+        run: { id: "run:queued", userMessageId: "message:queued" },
+        text: "Follow up",
+        attachments: [],
+      },
+    ],
+  };
+  await using screen = await renderUi(
+    <QueuedRunsControl {...baseProps} editBlockedReason={reason} />,
+  );
+  using _timers = fakeTimers();
+
+  const editButton = screen.getByRole("button", { name: "Edit queued message", exact: true });
+  const removeButton = screen.getByRole("button", { name: "Remove queued message", exact: true });
+  expect(editButton.element()).toBeDisabled();
+
+  await userEvent.hover(editButton.element().parentElement!);
+  await act(() => vi.advanceTimersByTime(600));
+  expect(page.getByText(reason).element()).toBeVisible();
+
+  await userEvent.hover(removeButton);
+  await act(() => vi.advanceTimersByTime(1));
+  expect(page.getByText("Remove from queue").element()).toBeVisible();
+  // Base UI may close the tooltip just left up to 40 ms later, even if it has reopened by then.
+  await act(() => vi.advanceTimersByTime(40));
+
+  await screen.rerender(<QueuedRunsControl {...baseProps} />);
+  await userEvent.hover(editButton);
+  await act(() => vi.advanceTimersByTime(1));
+  expect(page.getByText("Edit in the composer").element()).toBeVisible();
+});
+
+it("lays out mixed Hebrew and English queued text from right to left", async () => {
+  setup();
+  const text = "PR נפתח עם תיקון חשוב.";
+  state.workflow = {
+    activeRun: null,
+    queuedRuns: [
+      { run: { id: "run:queued", userMessageId: "message:queued" }, text, attachments: [] },
+    ],
+  };
+
+  await using _screen = await renderQueue();
+
+  const preview = page.getByText(text, { exact: true }).element();
+  const textNode = preview.firstChild!;
+  const range = document.createRange();
+  range.setStart(textNode, 0);
+  range.setEnd(textNode, 2);
+  const openingWord = range.getBoundingClientRect();
+  range.setStart(textNode, text.length - 1);
+  range.setEnd(textNode, text.length);
+  expect(range.getBoundingClientRect().right).toBeLessThan(openingWord.left);
 });

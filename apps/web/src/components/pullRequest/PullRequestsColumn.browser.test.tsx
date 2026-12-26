@@ -63,6 +63,7 @@ vi.mock(import("~/state/server"), async (original) => {
   return {
     ...(await original()),
     primaryServerKeybindingsAtom: Atom.make(DEFAULT_RESOLVED_KEYBINDINGS) as never,
+    environmentServerConfigsAtom: Atom.make(new Map([["env-1", {}]])) as never,
   };
 });
 vi.mock(import("~/state/environments"), async (original) => ({
@@ -72,6 +73,7 @@ vi.mock(import("~/state/environments"), async (original) => ({
 vi.mock(import("~/state/entities"), async (original) => ({
   ...(await original()),
   useProjects: () => prPageState.projects,
+  readProjects: () => prPageState.projects,
   useAllEnvironmentShellsBootstrapped: () => true,
 }));
 vi.mock(import("~/state/pullRequests"), async (original) => ({
@@ -83,9 +85,15 @@ vi.mock(import("~/state/pullRequests"), async (original) => ({
 }));
 
 import { act, render } from "../../../test/render";
+import {
+  PULL_REQUESTS_PANEL_REF,
+  selectThreadRightPanelState,
+  useRightPanelStore,
+} from "../../rightPanelStore";
 import { registerCommands } from "../../shortcuts/dispatcher";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
-import { PullRequestSearchInput } from "./PullRequestListFilters";
+import { PullRequestChecksPopover } from "./PullRequestChecksPopover";
+import { PullRequestFiltersMenu, PullRequestSearchInput } from "./PullRequestListFilters";
 import { PullRequestsColumn } from "./PullRequestsColumn";
 import { PullRequestsPage } from "./PullRequestsPage";
 
@@ -194,7 +202,7 @@ function CondensedSearchColumn({
   onSubmit,
 }: {
   scrollRef: RefObject<HTMLDivElement | null>;
-  onSubmit: (value: string) => void;
+  onSubmit: (value: string) => boolean | void;
 }) {
   const [query, setQuery] = useState("label:bug");
   return (
@@ -466,5 +474,236 @@ describe("PullRequestsPage host filter", () => {
     await expect
       .element(page.getByRole("menuitemradio", { name: "GitHub" }))
       .not.toBeInTheDocument();
+  });
+});
+
+describe("PullRequestsPage search", () => {
+  it("opens a pasted pull request URL and empties the field, and searches any other text", async () => {
+    const previousProjects = prPageState.projects;
+    prPageState.projects = [
+      {
+        id: ProjectId.make("project-1"),
+        environmentId: EnvironmentId.make("env-1"),
+        title: "alpha",
+        workspaceRoot: "/repos/alpha",
+        repositoryIdentity: {
+          canonicalKey: "github.com/acme/web",
+          locator: {
+            source: "git-remote",
+            remoteName: "origin",
+            remoteUrl: "https://github.com/acme/web.git",
+          },
+          displayName: "acme/web",
+          provider: SourceControlProviderKind.make("github"),
+          owner: "acme",
+          name: "web",
+        },
+        defaultModelSelection: null,
+        scripts: [],
+        createdAt: "2026-07-20T00:00:00.000Z",
+        updatedAt: "2026-07-20T00:00:00.000Z",
+      },
+    ];
+    const previousOpen = useRightPanelStore.getState().openPullRequest;
+    const openPullRequest = vi.fn();
+    useRightPanelStore.setState({ openPullRequest });
+    using _restore = {
+      [Symbol.dispose]: () => {
+        prPageState.projects = previousProjects;
+        useRightPanelStore.setState({ openPullRequest: previousOpen });
+      },
+    };
+    await using screen = await render(<PullRequestsPage />);
+    const search = screen.getByRole("searchbox", { name: "Search pull requests" });
+
+    await search.fill("label:bug");
+    await userEvent.keyboard("{Enter}");
+    await expect.element(search).toHaveValue("label:bug");
+    expect(openPullRequest).not.toHaveBeenCalled();
+
+    const url = "https://github.com/acme/web/pull/7";
+    await search.fill(url);
+    await userEvent.keyboard("{Enter}");
+    await expect.element(search).toHaveValue("");
+    expect(openPullRequest).toHaveBeenCalledExactlyOnceWith(
+      expect.anything(),
+      expect.objectContaining({ repository: "acme/web", number: 7, projectId: "project-1", url }),
+    );
+  });
+});
+
+describe("PullRequestChecksPopover", () => {
+  it("keeps clicks inside the popover from selecting the parent row", async () => {
+    const onSelect = vi.fn();
+    await using screen = await render(
+      <button type="button" onClick={onSelect}>
+        <span>Open PR</span>
+        <PullRequestChecksPopover
+          checksState="failing"
+          checks={[
+            { name: "Lint", status: "failure", description: null, url: null },
+            { name: "Test", status: "success", description: null, url: null },
+          ]}
+        />
+      </button>,
+    );
+
+    await userEvent.click(
+      screen.getByRole("button", { name: "Checks: Some checks were not successful" }),
+    );
+    await userEvent.click(page.getByRole("button", { name: "Show all" }));
+    await expect.element(page.getByText("Test", { exact: true })).toBeInTheDocument();
+    expect(onSelect).not.toHaveBeenCalled();
+
+    await userEvent.keyboard("{Escape}");
+    await userEvent.click(screen.getByText("Open PR", { exact: true }));
+    expect(onSelect).toHaveBeenCalledOnce();
+  });
+});
+
+describe("PullRequestsPage shortcuts", () => {
+  it("ignores right panel shortcuts while a menu is open", async () => {
+    useRightPanelStore.setState({ byThreadKey: {}, userActionRevisionByThreadKey: {} });
+    useRightPanelStore.getState().openPullRequest(PULL_REQUESTS_PANEL_REF, {
+      environmentId: "env-1",
+      projectId: "project-1",
+      repository: "owner/repo",
+      number: 7,
+    });
+    using _cleanup = {
+      [Symbol.dispose]: () =>
+        useRightPanelStore.setState({ byThreadKey: {}, userActionRevisionByThreadKey: {} }),
+    };
+    using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux x86_64");
+    await using screen = await render(<PullRequestsPage />);
+    const panelState = () =>
+      selectThreadRightPanelState(
+        useRightPanelStore.getState().byThreadKey,
+        PULL_REQUESTS_PANEL_REF,
+      );
+    await vi.waitFor(() => expect(panelState().isOpen).toBe(true));
+
+    await userEvent.click(screen.getByRole("button", { name: /^Sort pull requests:/ }));
+    const menu = page.getByRole("menu");
+    await expect.element(menu).toBeVisible();
+
+    await act(() => {
+      for (const init of [
+        { key: "b", ctrlKey: true, altKey: true },
+        { key: "w", ctrlKey: true },
+      ]) {
+        document.body.dispatchEvent(
+          new KeyboardEvent("keydown", { ...init, bubbles: true, cancelable: true }),
+        );
+      }
+    });
+
+    await expect.element(menu).toBeVisible();
+    await vi.waitFor(() => {
+      const panel = panelState();
+      expect(panel.isOpen).toBe(true);
+      expect(panel.surfaces).toHaveLength(1);
+    });
+  });
+});
+
+describe("PullRequestFiltersMenu keyboard focus", () => {
+  it("focuses Author and Labels search inputs when opened from the keyboard", async () => {
+    const onFilters = vi.fn();
+    const Icon = () => null;
+    await using screen = await render(
+      <PullRequestFiltersMenu
+        state="open"
+        stateOptions={[{ value: "open", label: "Open", Icon }]}
+        onState={() => {}}
+        involvement="all"
+        involvementOptions={[{ value: "all", label: "All", Icon }]}
+        onInvolvement={() => {}}
+        filters={{}}
+        onFilters={onFilters}
+        authorOptions={[
+          { actor: { login: "alice", name: null, avatarUrl: null }, count: 1, mergedCount: 0 },
+          { actor: { login: "julius", name: null, avatarUrl: null }, count: 2, mergedCount: 2 },
+        ]}
+        labelOptions={[
+          { name: "bug", color: "d73a4a", count: 3 },
+          { name: "docs", color: "0075ca", count: 1 },
+        ]}
+        optionScope={[]}
+        host={undefined}
+        hostOptions={[]}
+        onHost={() => {}}
+        server={undefined}
+        serverOptions={[]}
+        onServer={() => {}}
+        projects={[]}
+        projectId={undefined}
+        projectEnvironmentId={undefined}
+        unavailable={new Map()}
+        onProject={() => {}}
+      />,
+      { router: false },
+    );
+
+    const filtersButton = screen.getByRole("button", { name: "Filters" });
+    filtersButton.element().focus();
+    await expect.element(filtersButton).toHaveFocus();
+    await userEvent.keyboard("{Enter}");
+
+    const authorTrigger = page.getByRole("menuitem", { name: /Author/ });
+    const labelsTrigger = page.getByRole("menuitem", { name: /Labels/ });
+    await expect.element(authorTrigger).toBeVisible();
+
+    await userEvent.keyboard("{ArrowDown}{ArrowDown}");
+    await expect.element(authorTrigger).toHaveFocus();
+    await userEvent.keyboard("{ArrowRight}");
+
+    const authorSearch = page.getByPlaceholder("Search authors");
+    await expect.element(authorSearch).toHaveFocus();
+
+    await userEvent.keyboard("{ArrowLeft}");
+    await expect.element(authorSearch).not.toBeInTheDocument();
+    await expect.element(authorTrigger).toHaveFocus();
+
+    await userEvent.keyboard("{ArrowRight}");
+    await expect.element(authorSearch).toHaveFocus();
+    await userEvent.keyboard("jul");
+    await expect.element(page.getByRole("menuitemradio", { name: /julius/ })).toBeVisible();
+    await expect
+      .element(page.getByRole("menuitemradio", { name: /alice/ }))
+      .not.toBeInTheDocument();
+
+    await userEvent.keyboard("{ArrowLeft}");
+    await vi.waitFor(() => {
+      expect((authorSearch.element() as HTMLInputElement).selectionStart).toBe(2);
+    });
+
+    await userEvent.keyboard("{ArrowDown}{ArrowDown}{Enter}");
+    await vi.waitFor(() => {
+      expect(onFilters).toHaveBeenLastCalledWith({ author: "julius" });
+    });
+
+    await userEvent.keyboard("{Escape}");
+    await expect.element(authorTrigger).toHaveFocus();
+
+    await userEvent.keyboard("{ArrowDown}");
+    await expect.element(labelsTrigger).toHaveFocus();
+    await userEvent.keyboard("{Enter}");
+
+    const labelsSearch = page.getByPlaceholder("Search labels");
+    await expect.element(labelsSearch).toHaveFocus();
+    await userEvent.keyboard("docs");
+    await expect.element(page.getByRole("menuitemcheckbox", { name: /docs/ })).toBeVisible();
+    await expect
+      .element(page.getByRole("menuitemcheckbox", { name: /bug/ }))
+      .not.toBeInTheDocument();
+
+    await userEvent.keyboard("{ArrowDown}{Enter}");
+    await vi.waitFor(() => {
+      expect(onFilters).toHaveBeenLastCalledWith({ labels: [["docs"]] });
+    });
+
+    await userEvent.keyboard("{Escape}");
+    await expect.element(labelsTrigger).toHaveFocus();
   });
 });

@@ -4,21 +4,29 @@ import {
   EnvironmentId,
   ProjectId,
   SourceControlProviderKind,
+  ThreadId,
   type PullRequestDetailView,
 } from "@t3tools/contracts";
 import { expect, it, vi } from "vite-plus/test";
-import { page } from "vite-plus/test/browser";
+import { page, userEvent } from "vite-plus/test/browser";
 import appCss from "~/index.css?inline";
+import { BackgroundThreadContext } from "~/components/chat/backgroundThread";
 import { DraftId, useComposerDraftStore } from "~/composerDraftStore";
+import { isMacPlatform } from "~/lib/utils";
 import { act, fakeTimers, render } from "../../../test/render";
 
-const { command, permissions, reads, shown } = vi.hoisted(() => ({
+const { command, newThread, permissions, prepareThread, reads, shown } = vi.hoisted(() => ({
   command: vi.fn(),
+  newThread: vi.fn(),
   permissions: { checkout: true, operate: true },
+  prepareThread: vi.fn(),
   reads: { diff: [] as unknown[] },
   shown: { detail: null as PullRequestDetailView | null },
 }));
 
+vi.mock(import("~/hooks/useHandleNewThread"), () => ({
+  useNewThreadHandler: (() => newThread) as never,
+}));
 vi.mock(import("~/state/session"), async (original) => ({
   ...(await original()),
   useEnvironmentScope: (_environmentId: unknown, scope: unknown) =>
@@ -30,7 +38,7 @@ vi.mock(import("~/state/sourceControlActions"), async (original) => ({
   ...(await original()),
   usePreparePullRequestThreadAction: (() => ({
     isAllowed: permissions.checkout,
-    run: vi.fn(),
+    run: prepareThread,
     error: null,
   })) as never,
 }));
@@ -58,6 +66,20 @@ vi.mock(import("~/state/usePullRequestStack"), async (original) => ({
 }));
 vi.mock(import("~/state/pullRequests"), async (original) => {
   const actual = await original();
+  const { AsyncResult, Atom } = await import("effect/reactivity");
+  const reports = Atom.make(
+    AsyncResult.success({
+      items: [
+        { number: 7, name: "Visual diff", markdown: null, htmlUpdatedAt: "2026-12-15T00:00:00Z" },
+      ],
+      hasNextPage: false,
+    }),
+  );
+  const source = Atom.make(
+    AsyncResult.success({
+      html: `<script>fetch("data:,chart").catch(() => parent.parent.postMessage("chart ready", "*"))</script>`,
+    }),
+  );
   return {
     ...actual,
     pullRequestEnvironment: {
@@ -66,6 +88,8 @@ vi.mock(import("~/state/pullRequests"), async (original) => {
         reads.diff.push(target);
         return actual.pullRequestEnvironment.diff(target as never);
       }) as never,
+      artifacts: (({ input }: { input: { html?: { number: number } } }) =>
+        input.html?.number === 7 ? source : reports) as never,
     },
   };
 });
@@ -75,7 +99,9 @@ vi.mock(import("~/state/use-atom-command"), async (original) => ({
 }));
 
 import { createWorkspaceFocusController, workspaceAreaProps } from "~/lib/workspaceFocus";
-import { toastManager } from "../ui/toast";
+import { ToastProvider, toastManager } from "../ui/toast";
+import { CommandDialog, CommandDialogPopup } from "../ui/command";
+import { useGuideRunStore } from "./guide/guideRunStore";
 import { PullRequestDetailPanel } from "./PullRequestDetailPanel";
 
 const detail: PullRequestDetailView = {
@@ -132,12 +158,13 @@ const detail: PullRequestDetailView = {
 
 const environmentId = EnvironmentId.make("environment");
 const draftId = DraftId.make("conflicts-draft");
-const panel = (attach = false, reference = detail) => (
+const panel = (attach = false, reference = detail, shortcutsEnabled = false, tabOnPage = false) => (
   <PullRequestDetailPanel
     environmentId={environmentId}
     reference={reference}
     context="page"
-    shortcutsEnabled={false}
+    tabOnPage={tabOnPage}
+    shortcutsEnabled={shortcutsEnabled}
     getShortcutContext={() => ({
       terminalFocus: false,
       terminalOpen: false,
@@ -156,7 +183,10 @@ function setup() {
   reads.diff = [];
   shown.detail = detail;
   command.mockReset();
+  newThread.mockReset();
+  prepareThread.mockReset();
   useComposerDraftStore.setState({ draftsByThreadKey: {} });
+  useGuideRunStore.setState(useGuideRunStore.getInitialState());
 }
 
 it.each([AuthSourceControlWriteScope, AuthOrchestrationOperateScope])(
@@ -184,6 +214,34 @@ it("can still add conflict resolution to an existing composer without checkout s
   const draft = useComposerDraftStore.getState().getComposerDraft(draftId);
   expect(draft?.prompt).toContain("conflicts");
   expect(draft?.prompt).toContain(detail.url);
+});
+
+it("stops a checkout handoff when its loading toast is dismissed", async () => {
+  setup();
+  const prepared = Promise.withResolvers<unknown>();
+  newThread.mockResolvedValue({ draftId, threadId: ThreadId.make("thread") });
+  prepareThread.mockReturnValueOnce(prepared.promise);
+  await using screen = await render(<ToastProvider>{panel()}</ToastProvider>);
+  const resolve = screen.getByRole("button", { name: "Resolve conflicts" });
+  await userEvent.click(resolve);
+  const toast = page.getByRole("dialog", { name: "Preparing the pull request checkout..." });
+  await userEvent.click(toast.getByRole("button", { name: "Dismiss notification" }));
+  await expect.element(toast).not.toBeInTheDocument();
+  await act(async () => {
+    prepared.resolve({
+      _tag: "Success",
+      value: {
+        branch: "feature",
+        worktreePath: "/workspace-worktrees/feature",
+        isOnPullRequestHead: true,
+        pullRequest: { url: detail.url },
+      },
+    });
+    await prepared.promise;
+  });
+  await expect.element(resolve).toBeEnabled();
+  expect(newThread).toHaveBeenCalledTimes(1);
+  expect(useComposerDraftStore.getState().getComposerDraft(draftId)?.prompt ?? "").toBe("");
 });
 
 it("keeps a merge and a review on the head the reader was shown until they load new commits", async () => {
@@ -308,4 +366,214 @@ it("keeps a screen reader's place when scrolling the description condenses the h
   await act(() => vi.advanceTimersToNextFrame());
   // A programmatic focus() pulls the screen reader's browse cursor back to the header.
   expect(moves).not.toHaveBeenCalled();
+});
+
+it("requires a preview click to run an HTML report in an isolated frame with connections blocked", async () => {
+  setup();
+  shown.detail = { ...detail, capabilities: { ...detail.capabilities, artifacts: true } };
+  await using screen = await render(panel());
+  await screen.getByRole("button", { name: "Artifacts" }).click();
+  await screen.getByRole("button", { name: "Visual diff" }).click();
+  await expect.element(screen.getByText(/<script>fetch/)).toBeVisible();
+  await expect.element(screen.getByRole("link", { name: "Open on GitHub" })).toBeVisible();
+  expect(screen.container.querySelector("iframe")).toBeNull();
+  const ready = Promise.withResolvers<string>();
+  const receive = (event: MessageEvent) => {
+    if (event.data === "chart ready") ready.resolve(event.origin);
+  };
+  window.addEventListener("message", receive);
+  try {
+    await screen.getByRole("button", { name: "Preview", exact: true }).click();
+    expect(await ready.promise).toBe("null");
+    await screen.getByRole("button", { name: "Source", exact: true }).click();
+    expect(screen.container.querySelector("iframe")).toBeNull();
+  } finally {
+    window.removeEventListener("message", receive);
+  }
+});
+
+it("offers no Artifacts tab where the host has none", async () => {
+  setup();
+  await using screen = await render(panel());
+  await expect.element(screen.getByRole("button", { name: "Timeline" })).toBeVisible();
+  expect(screen.getByRole("button", { name: "Artifacts" }).query()).toBeNull();
+});
+
+it("leaves the copy-number shortcut alone in background threads and keybinding capture fields", async () => {
+  setup();
+  const received: boolean[] = [];
+  const mod = isMacPlatform(navigator.platform) ? "Meta" : "Control";
+  const shortcut = `{${mod}>}{Shift>}K{/Shift}{/${mod}}`;
+  const onKeyDown = (event: { key: string; defaultPrevented: boolean }) => {
+    if (event.key.toLowerCase() === "k") received.push(event.defaultPrevented);
+  };
+  const view = (background: boolean) => (
+    <>
+      <BackgroundThreadContext value={background}>
+        {panel(false, detail, true)}
+      </BackgroundThreadContext>
+      <input aria-label="Keybinding" data-keybinding-capture="" readOnly onKeyDown={onKeyDown} />
+      <button type="button" onKeyDown={onKeyDown}>
+        Outside
+      </button>
+    </>
+  );
+
+  await using screen = await render(view(false));
+  using write = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
+  const outside = screen.getByRole("button", { name: "Outside" });
+  const capture = screen.getByRole("textbox", { name: "Keybinding" });
+
+  await userEvent.click(outside);
+  await userEvent.keyboard(shortcut);
+  await vi.waitFor(() => expect(write).toHaveBeenCalledWith("#1"));
+  expect(received).toEqual([]);
+
+  write.mockClear();
+  await userEvent.click(capture);
+  await userEvent.keyboard(shortcut);
+  expect(write).not.toHaveBeenCalled();
+  expect(received).toEqual([false]);
+
+  await screen.rerender(view(true));
+  await userEvent.click(outside);
+  await userEvent.keyboard(shortcut);
+  expect(write).not.toHaveBeenCalled();
+  expect(received).toEqual([false, false]);
+});
+
+it("keeps each pull request's selected detail tab when switching pull requests on the page", async () => {
+  setup();
+  const pr1: PullRequestDetailView = { ...detail, number: 101 };
+  const pr2: PullRequestDetailView = { ...detail, number: 102 };
+  const show = (pr: PullRequestDetailView) => {
+    shown.detail = pr;
+    return <div key={pr.number}>{panel(false, pr, false, true)}</div>;
+  };
+
+  await using screen = await render(show(pr1));
+  const tabButton = (name: "Summary" | "Timeline" | "Code") =>
+    screen.getByRole("button", { name, exact: true });
+  await expect.element(tabButton("Summary")).toHaveAttribute("aria-pressed", "true");
+  await tabButton("Code").click();
+  await expect.element(tabButton("Code")).toHaveAttribute("aria-pressed", "true");
+
+  await screen.rerender(show(pr2));
+  await expect.element(tabButton("Summary")).toHaveAttribute("aria-pressed", "true");
+  await tabButton("Timeline").click();
+  await expect.element(tabButton("Timeline")).toHaveAttribute("aria-pressed", "true");
+
+  await screen.rerender(show(pr1));
+  await expect.element(tabButton("Code")).toHaveAttribute("aria-pressed", "true");
+
+  await screen.rerender(show(pr2));
+  await expect.element(tabButton("Timeline")).toHaveAttribute("aria-pressed", "true");
+});
+
+it("closes the pull request composer when a command dialog opens and keeps the draft", async () => {
+  setup();
+  shown.detail = {
+    ...detail,
+    capabilities: { ...detail.capabilities, comment: true },
+    viewerPermissions: { ...detail.viewerPermissions, comment: true },
+  };
+  const view = (dialogOpen: boolean) => (
+    <>
+      {panel()}
+      <CommandDialog open={dialogOpen}>
+        <CommandDialogPopup aria-label="Command palette" />
+      </CommandDialog>
+    </>
+  );
+  await using screen = await render(view(false));
+
+  const trigger = page.getByRole("button", { name: "Comment on pull request" });
+  await userEvent.click(trigger);
+  const commentField = page.getByLabelText("Comment on this pull request");
+  await expect.element(commentField).toBeVisible();
+  await userEvent.type(commentField, "Draft comment check");
+  await expect.element(commentField).toHaveValue("Draft comment check");
+
+  await screen.rerender(view(true));
+  await vi.waitFor(() => {
+    const composer = document.querySelector('[aria-label="Pull request composer"]');
+    expect(composer).not.toBeNull();
+    expect(composer).not.toHaveAttribute("data-open");
+  });
+
+  await screen.rerender(view(false));
+  await vi.waitFor(() => {
+    expect(document.querySelector('[data-slot="command-dialog-popup"]')).toBeNull();
+  });
+  await userEvent.click(trigger);
+  await expect.element(commentField).toBeVisible();
+  await expect.element(commentField).toHaveValue("Draft comment check");
+});
+
+it("closes the base-branch freshness popover when scrolling swaps the header", async () => {
+  setup();
+  const staleDetail: PullRequestDetailView = {
+    ...detail,
+    number: 42,
+    url: "https://github.com/owner/repo/pull/42",
+    mergeability: "mergeable",
+    baseComparison: "behind",
+    behindBy: 3,
+    body: Array.from({ length: 80 }, (_, line) => `Line ${line}`).join("\n\n"),
+    capabilities: { ...detail.capabilities, updateMethods: ["merge"] },
+    viewerPermissions: { ...detail.viewerPermissions, updateMethods: ["merge"] },
+  };
+  shown.detail = staleDetail;
+  const style = document.createElement("style");
+  style.textContent = appCss;
+  document.head.append(style);
+  using _style = { [Symbol.dispose]: () => style.remove() };
+  await using screen = await render(
+    <div className="flex h-[600px] flex-col">{panel(false, staleDetail)}</div>,
+  );
+  const triggers = screen.getByRole("button", {
+    name: "This branch is out-of-date with main by 3 commits.",
+  });
+  const condensedTrigger = triggers.nth(0);
+  const expandedTrigger = triggers.nth(1);
+  await expect.element(expandedTrigger).toBeVisible();
+  const expandedButton = expandedTrigger.element();
+  const condensedButton = condensedTrigger.element();
+  await expect.element(screen.getByText("Line 79")).toBeInTheDocument();
+  let scroller = screen.getByText("Line 79").element().parentElement;
+  while (scroller && getComputedStyle(scroller).overflowY !== "auto") {
+    scroller = scroller.parentElement;
+  }
+  const popover = page.getByText("Changes can be cleanly merged.");
+  const scrollTo = (top: number) =>
+    act(() => {
+      scroller!.scrollTop = top;
+    });
+
+  await userEvent.click(expandedTrigger);
+  await expect.element(popover).toBeVisible();
+
+  await scrollTo(scroller!.scrollHeight);
+  await vi.waitFor(() => expect(expandedButton.closest("[inert]")).not.toBeNull());
+  await expect.element(popover).not.toBeInTheDocument();
+  await userEvent.hover(screen.getByText("Line 79"));
+
+  await scrollTo(0);
+  await vi.waitFor(() => expect(expandedButton.closest("[inert]")).toBeNull());
+  await expect.element(popover).not.toBeInTheDocument();
+
+  await scrollTo(scroller!.scrollHeight);
+  await vi.waitFor(() => expect(condensedButton.closest("[inert]")).toBeNull());
+  await expect.element(condensedTrigger).toBeVisible();
+  await userEvent.click(condensedTrigger);
+  await expect.element(popover).toBeVisible();
+
+  await scrollTo(0);
+  await vi.waitFor(() => expect(condensedButton.closest("[inert]")).not.toBeNull());
+  await expect.element(popover).not.toBeInTheDocument();
+  await userEvent.hover(screen.getByText("Line 0"));
+
+  await scrollTo(scroller!.scrollHeight);
+  await vi.waitFor(() => expect(condensedButton.closest("[inert]")).toBeNull());
+  await expect.element(popover).not.toBeInTheDocument();
 });

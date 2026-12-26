@@ -1,5 +1,6 @@
 import type { EnvironmentId } from "@t3tools/contracts";
 import { formatAttachmentSize } from "@t3tools/client-runtime/state/attachments";
+import { useFormattingLocale } from "~/i18n/I18nProvider";
 import { useMessages } from "gt-react";
 
 import { useFileMetadata } from "../../hooks/useFileMetadata";
@@ -31,12 +32,13 @@ export function WorkspaceEntryTooltip(props: {
 }) {
   const metadata = useFileMetadata(props.environmentId, props.path, props.cwd);
   const messages = useMessages();
+  const locale = useFormattingLocale();
   return (
     <>
       <TooltipPath>{props.label ?? props.path}</TooltipPath>
       {metadata?.byteLength === undefined
         ? null
-        : ` · ${formatAttachmentSize(metadata.byteLength, messages)}`}
+        : ` · ${formatAttachmentSize(metadata.byteLength, messages, locale)}`}
     </>
   );
 }

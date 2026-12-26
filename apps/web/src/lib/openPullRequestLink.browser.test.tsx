@@ -9,6 +9,7 @@ import { act, render, stubGlobal } from "../../test/render";
 const state = vi.hoisted(() => ({
   preview: vi.fn(),
   openLink: vi.fn(),
+  projects: undefined as ReadonlyArray<unknown> | undefined,
   threadShells: undefined as
     | Readonly<Record<string, { projectId: string; worktreePath: string | null }>>
     | undefined,
@@ -21,7 +22,7 @@ vi.mock(import("../state/environments"), async (original) => ({
 }));
 vi.mock("../state/entities", async (original) => ({
   ...(await original<typeof import("../state/entities")>()),
-  readProjects: () => [project],
+  readProjects: () => state.projects ?? [project],
   useProjects: () => [project],
   readProject: () => project,
   readThreadShell: (ref: ScopedThreadRef) =>
@@ -116,6 +117,7 @@ function DeferredThreadLink({
 }
 
 function setup() {
+  state.projects = undefined;
   state.threadShells = undefined;
   state.preview.mockReset().mockResolvedValue(AsyncResult.success({ sources: [] }));
   state.openLink.mockReset().mockResolvedValue(undefined);
@@ -224,6 +226,21 @@ it("opens a pull request linked on the Issues page beside its issues", async () 
     useRightPanelStore.getState().byThreadKey[scopedThreadKey(ISSUES_PANEL_REF)],
   ).toMatchObject({ isOpen: true, surfaces: [{ kind: "pull-request", number: 86 }] });
   expect(screen.router?.state.location.pathname).toBe("/issues");
+});
+
+it("opens a thread's pull request beside it when its project is a folder with no remote", async () => {
+  setup();
+  state.projects = [{ ...project, repositoryIdentity: null }];
+  await using screen = await render(
+    <AppAtomRegistryProvider>
+      <ThreadPullRequestLink />
+    </AppAtomRegistryProvider>,
+  );
+  await screen.getByRole("link", { name: "Pull request" }).click();
+  expect(useRightPanelStore.getState().byThreadKey[scopedThreadKey(threadRef)]).toMatchObject({
+    isOpen: true,
+    surfaces: [{ kind: "pull-request", projectId: "project", number: 86 }],
+  });
 });
 
 it("drops a slow commit link once the user leaves its thread, even after returning", async () => {

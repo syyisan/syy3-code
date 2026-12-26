@@ -45,6 +45,7 @@ import * as DesktopAppActivation from "./app/DesktopAppActivation.ts";
 import * as DesktopWebLinks from "./app/DesktopWebLinks.ts";
 import * as DesktopAppIdentity from "./app/DesktopAppIdentity.ts";
 import * as DesktopConnectionCatalogStore from "./app/DesktopConnectionCatalogStore.ts";
+import * as DesktopCustomFrontend from "./app/DesktopCustomFrontend.ts";
 import * as DesktopCliCommand from "./app/DesktopCliCommand.ts";
 import * as DesktopUninstall from "./app/DesktopUninstall.ts";
 import * as DesktopApplicationMenu from "./window/DesktopApplicationMenu.ts";
@@ -78,6 +79,7 @@ import * as DesktopSshPasswordPrompts from "./ssh/DesktopSshPasswordPrompts.ts";
 import * as DesktopState from "./app/DesktopState.ts";
 import * as DesktopLegacyLocalStorage from "./app/DesktopLegacyLocalStorage.ts";
 import * as DesktopHostMonitor from "./hostMonitor/DesktopHostMonitor.ts";
+import * as DesktopLowPowerMode from "./hostMonitor/DesktopLowPowerMode.ts";
 import * as DesktopRendererHistory from "./hostMonitor/DesktopRendererHistory.ts";
 import * as DesktopUpdatePolicy from "./updates/DesktopUpdatePolicy.ts";
 import * as DesktopUpdates from "./updates/DesktopUpdates.ts";
@@ -257,7 +259,7 @@ const layerDesktopBackend = DesktopBackendPool.layer.pipe(
   Layer.provideMerge(DesktopBackendConfiguration.layer),
   Layer.provideMerge(layerDesktopWslEnvironment),
   Layer.provideMerge(DesktopWslServerTree.layer),
-  Layer.provideMerge(DesktopHostMonitor.layer),
+  Layer.provideMerge(DesktopHostMonitor.layer.pipe(Layer.provide(DesktopLowPowerMode.layer))),
   Layer.provideMerge(layerDesktopShellEnvironment),
   Layer.provideMerge(layerDesktopWindow),
 );
@@ -280,6 +282,7 @@ const layerDesktopApplication = Layer.mergeAll(
   DesktopUninstall.layer.pipe(Layer.provide(layerDesktopCliCommand)),
 ).pipe(
   Layer.provideMerge(DesktopLinuxLauncherEntry.layer),
+  Layer.provideMerge(DesktopCustomFrontend.layer),
   Layer.provideMerge(layerDesktopSnapShot),
   Layer.provideMerge(
     DesktopUpdates.layer.pipe(

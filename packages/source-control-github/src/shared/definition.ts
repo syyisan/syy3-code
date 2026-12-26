@@ -138,14 +138,17 @@ export const definition = defineSourceControl({
   changeRequestCloseCommand: /\bgh\s+(?:pr\s+(?:merge|close)|stack\s+merge)\b/u,
   // `new` is gh's alias for `create`.
   changeRequestCreateCommand: /\bgh\s+pr\s+(?:create|new)\b/u,
-  authorProfileUrl: (login, repositoryUrl) =>
-    login.endsWith("[bot]")
+  // Bot accounts have no profile page; GraphQL reports their logins without the `[bot]` suffix.
+  authorProfileUrl: ({ login, isBot }, repositoryUrl) =>
+    isBot === true || login.endsWith("[bot]")
       ? null
       : new URL(`/${encodeURIComponent(login)}`, repositoryUrl).toString(),
   referenceAutolinks: gitHubReferenceAutolinks,
   githubEmoji: true,
   pageRelativeLinks: true,
   changeRequestChecksUrl: (changeRequestUrl) => `${changeRequestUrl.replace(/\/+$/u, "")}/checks`,
+  changeRequestArtifactsUrl: (url) =>
+    url.startsWith("https://github.com/") ? changeRequestUrlBelow(url, "artifacts") : null,
   // Before servers reported their actions, GitHub was the only host they acted on from a list.
   changeRequestActionsWhenUnreported: new Set(["close", "merge", "ready", "reopen"] as const),
   // One search reads every repository on the host.

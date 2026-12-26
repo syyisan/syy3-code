@@ -32,6 +32,7 @@ function IssueRowImpl({
   showTracker,
   environmentLabel,
   onSelect,
+  onIntent,
 }: {
   entry: EnvironmentIssueEntry;
   selected: boolean;
@@ -42,6 +43,7 @@ function IssueRowImpl({
   /** Names the server this row was read from, where the list spans more than one. */
   environmentLabel?: string | undefined;
   onSelect: (entry: IssueRowTarget) => void;
+  onIntent?: (entry: IssueRowTarget | null) => void;
 }) {
   const locale = useFormattingLocale();
   const tracker = issueTrackerPresentation(entry.tracker);
@@ -60,6 +62,15 @@ function IssueRowImpl({
         type="button"
         aria-current={selected ? "true" : undefined}
         onClick={() => onSelect(entry)}
+        onPointerEnter={() => onIntent?.(entry)}
+        onPointerLeave={(event) => {
+          if (event.currentTarget !== event.currentTarget.ownerDocument.activeElement)
+            onIntent?.(null);
+        }}
+        onFocus={() => onIntent?.(entry)}
+        onBlur={(event) => {
+          if (!event.currentTarget.matches(":hover")) onIntent?.(null);
+        }}
         className={cn(
           PULL_REQUEST_ROW_CLASS,
           PULL_REQUEST_PAGE_ROW_CLASS,
@@ -101,7 +112,11 @@ function IssueRowImpl({
                 </span>
               ) : null}
               {showScope ? <span className="truncate">{entry.scope}</span> : null}
-              {environmentLabel ? <span className="truncate">{environmentLabel}</span> : null}
+              {environmentLabel ? (
+                <span dir="auto" className="truncate">
+                  {environmentLabel}
+                </span>
+              ) : null}
               {entry.labels.length > 0 ? (
                 <span className="hidden min-w-0 items-center gap-1 @xl/issue-row-meta:flex">
                   {entry.labels.slice(0, 3).map((label, index) => (

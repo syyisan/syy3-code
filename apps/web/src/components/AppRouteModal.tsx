@@ -2,7 +2,14 @@ import { Dialog as DialogPrimitive } from "@base-ui/react/dialog";
 import { T, useGT } from "gt-react";
 import { XIcon } from "lucide-react";
 import { useRouter } from "@tanstack/react-router";
-import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+  type RefObject,
+} from "react";
 
 import { getCommandPaletteOpener } from "../commandPaletteStore";
 import { useNativeTitlebarHeight } from "../lib/windowControlsOverlay";
@@ -19,14 +26,23 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "./ui/tooltip";
  * backdrop returns to the page that opened it. Keyboard guards that skip dialogs exempt
  * `[data-app-modal]`, because these pages own their shortcuts.
  */
-export function AppRouteModal({ label, children }: { label: string; children: ReactNode }) {
+export function AppRouteModal({
+  label,
+  actionsRef,
+  children,
+}: {
+  label: string;
+  actionsRef?: RefObject<DialogPrimitive.Root.Actions | null>;
+  children: ReactNode;
+}) {
   const closeAppModal = useCloseAppModal();
   const [open, setOpen] = useState(true);
   // Text selection that ends on the backdrop is not a dismissal.
   const backdropPressRef = useRef(false);
+  const closeReasonRef = useRef<DialogPrimitive.Root.ChangeEventReason | null>(null);
   // Focus the surface, not its first control: no stray focus ring, no phone keyboard.
-  // On close, return focus to the opener only after a keyboard close; after a pointer close it
-  // would paint a focus ring.
+  // On close, return focus to the opener only after a keyboard close (Esc, or a shortcut that
+  // closes through `actionsRef`); after a pointer close it would paint a focus ring.
   const popupRef = useRef<HTMLDivElement>(null);
   const [opener] = useState(
     () =>
@@ -59,6 +75,7 @@ export function AppRouteModal({ label, children }: { label: string; children: Re
   return (
     <DialogPrimitive.Root
       open={open}
+      actionsRef={actionsRef}
       // Portaled layers outside this tree (toasts, Clerk, confirm dialogs) are not backdrop presses.
       disablePointerDismissal
       onOpenChange={(nextOpen, eventDetails) => {
@@ -87,6 +104,7 @@ export function AppRouteModal({ label, children }: { label: string; children: Re
         // Closing unmounts a focused field without a blur, so commit-on-blur rows would
         // drop what was typed. Blur first so they commit.
         blurFocusedWithin(popupRef.current);
+        closeReasonRef.current = eventDetails.reason;
         setOpen(false);
       }}
       onOpenChangeComplete={(nextOpen) => {
@@ -123,7 +141,9 @@ export function AppRouteModal({ label, children }: { label: string; children: Re
             ref={popupRef}
             initialFocus={popupRef}
             finalFocus={(closeType) => {
-              if (closeType !== "keyboard") return false;
+              const keyboardClose =
+                closeType === "keyboard" || closeReasonRef.current === "imperative-action";
+              if (!keyboardClose) return false;
               if (!opener?.isConnected || opener === document.body) {
                 // Dismissing a popup on open can remove its focused control.
                 requestWorkspaceContentFocus();

@@ -192,7 +192,7 @@ function UserFileCard({
         <PierreEntryIcon pathValue={file.name} kind="file" theme={ctx.resolvedTheme} />
       </span>
       <span className="min-w-0 flex-1">
-        <span className="block truncate text-sm font-medium group-hover/file:underline">
+        <span dir="auto" className="block truncate text-sm font-medium group-hover/file:underline">
           {label}
         </span>
         <span className="block text-xs text-muted-foreground tabular-nums">
@@ -390,7 +390,9 @@ function ThreadMovedRow(props: {
   const endpoint = (kind: EnvironmentMachineKind, label: string) => (
     <span className="inline-flex min-w-0 items-center gap-1.5">
       <EnvironmentMachineIcon kind={kind} className="size-3 shrink-0" />
-      <span className="truncate font-medium">{label}</span>
+      <span dir="auto" className="truncate font-medium">
+        {label}
+      </span>
     </span>
   );
   const showDestination =
@@ -570,7 +572,9 @@ export function FoldedMessageHeader(props: {
         </>
       )}
       {/* Mentioned macOS paths can be NFD; compose them like the chips in the body. */}
-      <span className="min-w-0 flex-1 truncate">{props.summary.normalize("NFC")}</span>
+      <span className="min-w-0 flex-1 truncate" dir={textDirection(props.summary)}>
+        {props.summary.normalize("NFC")}
+      </span>
       <ChevronDownIcon
         className={cn(
           "size-3.5 shrink-0 text-muted-foreground transition-transform",
@@ -858,7 +862,11 @@ function UserTimelineRow({
       record?.kind === "image"
         ? (userImages.find((image) => image.id === record.attachmentId) ?? null)
         : record?.kind === "file"
-          ? (userFiles.find((file) => file.id === record.attachmentId) ?? null)
+          ? // A file record can bind a generic-MIME photo that userFiles leaves to the image grid.
+            ((row.message.attachments ?? []).find(
+              (candidate): candidate is ChatFileAttachment =>
+                candidate.type === "file" && candidate.id === record.attachmentId,
+            ) ?? null)
           : null;
     return (
       <span data-thread-find-ignore>
@@ -1198,7 +1206,9 @@ function UserTimelineRow({
                           theme={ctx.resolvedTheme}
                         />
                         <span className="min-w-0 flex-1">
-                          <span className="block truncate">{label}</span>
+                          <span dir="auto" className="block truncate">
+                            {label}
+                          </span>
                           {file.downloadable === false || pastedText ? (
                             <span className="block text-xs text-muted-foreground tabular-nums">
                               {file.downloadable === false ? (
@@ -1262,7 +1272,9 @@ function UserTimelineRow({
                         kind="file"
                         theme={ctx.resolvedTheme}
                       />
-                      <span className="min-w-0 flex-1 truncate">{attachment.name}</span>
+                      <span className="min-w-0 flex-1 truncate" dir="auto">
+                        {attachment.name}
+                      </span>
                     </div>
                   ))}
                 </div>

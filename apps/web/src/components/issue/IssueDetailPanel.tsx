@@ -39,7 +39,7 @@ import {
   UsersIcon,
 } from "lucide-react";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
-import { useContext, useRef, useState, type ReactNode } from "react";
+import { useContext, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { flushSync } from "react-dom";
 
 import { RefreshIcon } from "~/components/ui/refresh-icon";
@@ -49,6 +49,8 @@ import { m } from "~/i18n/messages";
 import { issueEnvironment, refreshIssueLists } from "~/state/issues";
 import { useProjects } from "~/state/entities";
 import { useEnvironmentQuery } from "~/state/query";
+import { useOpenLink } from "~/browser/useOpenLink";
+import { WebLink } from "~/browser/WebLink";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { RelativeTime } from "~/components/RelativeTime";
 
@@ -57,15 +59,19 @@ import { Button, InlineButton } from "../ui/button";
 import { Input } from "../ui/input";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { cn } from "~/lib/utils";
+import { LRUCache } from "~/lib/lruCache";
 import { PullRequestMetaRow, PullRequestSection } from "../pullRequest/PullRequestSummaryTab";
+import { holdScrollTop } from "../pullRequest/holdLinkedNodeInView";
 import { toastManager } from "../ui/toast";
 import { PullRequestCandidatePicker } from "../pullRequest/PullRequestCandidatePicker";
 import { PullRequestCommentBody } from "../pullRequest/PullRequestCommentBody";
+import { useRetainedDisclosures } from "../pullRequest/savedDisclosures";
 import { PullRequestDetailTitleRow } from "../pullRequest/PullRequestDetailLayout";
 import { PullRequestEditButton } from "../pullRequest/PullRequestEditButton";
 import {
   PullRequestMarkdown,
   PullRequestMarkdownContext,
+  PullRequestMarkdownPanelContext,
 } from "../pullRequest/PullRequestMarkdown";
 import { PullRequestMarkdownEditor } from "../pullRequest/PullRequestMarkdownEditor";
 import { readableFailure } from "../pullRequest/pullRequestDetail.logic";
@@ -82,6 +88,7 @@ import { IssueThreadLinks } from "./IssueThreadLinks";
 import { ReactionBar } from "../pullRequest/PullRequestReactions";
 import { PullRequestsUnavailableState } from "../pullRequest/PullRequestsUnavailableState";
 import { IssueGlyph, issueTrackerPresentation, issueStatePresentation } from "./issuePresentation";
+import { textDirection } from "~/textDirection";
 
 function IssueReactionBar({
   reactions,
@@ -213,10 +220,13 @@ function IssueLabelPicker({
               className="size-2 shrink-0 rounded-full bg-muted-foreground"
               {...(dot ? { style: { backgroundColor: dot } } : {})}
             />
-            <span className="min-w-0 flex-1 truncate">
+            <span dir="auto" className="min-w-0 flex-1 truncate">
               {candidate.name}
               {candidate.description ? (
-                <span className="text-muted-foreground"> · {candidate.description}</span>
+                <span className="text-muted-foreground">
+                  {" "}
+                  · <bdi dir={textDirection(candidate.description)}>{candidate.description}</bdi>
+                </span>
               ) : null}
             </span>
             {isSelected(draft, candidate.name, applied.has(candidate.name)) ? (
@@ -341,17 +351,21 @@ type TimelineItem =
 function LinkedPullRequestRow({
   link,
   scope,
+  threadRef,
   onSelect,
 }: {
   link: IssueLinkedPullRequest;
   /** The issue's own repository, left off a pull request that lives in it. */
   scope: string;
+  threadRef: ScopedThreadRef | null;
   onSelect: (() => void) | null;
 }) {
   const body = (
     <>
       <PullRequestStateGlyph state={link.state} isDraft={link.isDraft} />
-      <span className="min-w-0 flex-1 truncate text-sm">{link.title}</span>
+      <span className="min-w-0 flex-1 truncate text-sm" dir={textDirection(link.title)}>
+        {link.title}
+      </span>
       <PullRequestMetaLine className="shrink-0 text-xs text-muted-foreground">
         {link.closesIssue ? (
           <span>
@@ -378,9 +392,9 @@ function LinkedPullRequestRow({
       {body}
     </button>
   ) : (
-    <a href={link.url} target="_blank" rel="noopener noreferrer" className={className}>
+    <WebLink href={link.url} threadRef={threadRef} className={className}>
       {body}
-    </a>
+    </WebLink>
   );
 }
 
@@ -388,10 +402,12 @@ function LinkedPullRequestRow({
 function IssueEventText({
   event,
   sentence,
+  threadRef,
   onOpen,
 }: {
   event: IssueEvent;
   sentence: string;
+  threadRef: ScopedThreadRef | null;
   /** Opens the source beside this issue, and says whether it did; if not, the link goes to the host. */
   onOpen: (source: IssueEventReference) => boolean;
 }) {
@@ -403,7 +419,7 @@ function IssueEventText({
       {sentence.slice(0, at)}
       <InlineButton
         tone="muted"
-        render={<a href={source.url} target="_blank" rel="noopener noreferrer" />}
+        render={<WebLink href={source.url} threadRef={threadRef} />}
         onPointerEnter={source.kind === "pull-request" ? preloadPullRequestDetailPanel : undefined}
         onFocus={source.kind === "pull-request" ? preloadPullRequestDetailPanel : undefined}
         onClick={(click) => {
@@ -416,6 +432,8 @@ function IssueEventText({
     </span>
   );
 }
+
+const issueScrollPositions = new LRUCache<number>(128, 64 * 1024);
 
 export function IssueDetailPanel({
   environmentId,
@@ -456,6 +474,7 @@ export function IssueDetailPanel({
   const loadComments = useAtomCommand(issueEnvironment.comments, { reportFailure: false });
   const update = useAtomCommand(issueEnvironment.update, { reportFailure: false });
   const setState = useAtomCommand(issueEnvironment.setState, { reportFailure: false });
+  const openLink = useOpenLink(threadRef);
   const [editing, setEditing] = useState<"title" | "body" | null>(null);
   const [titleDraft, setTitleDraft] = useState("");
   const [saving, setSaving] = useState(false);
@@ -463,6 +482,33 @@ export function IssueDetailPanel({
   const editTitleButtonRef = useRef<HTMLButtonElement>(null);
   const titleFormRef = useRef<HTMLFormElement>(null);
   const editDescriptionButtonRef = useRef<HTMLButtonElement>(null);
+  const listPanelRef = useContext(PullRequestMarkdownPanelContext);
+  const panelRef = threadRef ?? listPanelRef;
+  const scrollKey =
+    detail === null
+      ? null
+      : JSON.stringify([
+          panelRef.environmentId,
+          panelRef.threadId,
+          environmentId,
+          reference.projectId,
+          detail.url,
+        ]);
+  const viewKey = `${environmentId}:${detail?.url}`;
+  useRetainedDisclosures(detail === null ? null : viewKey);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const restoringScroll = useRef(false);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- restores the issue scroller before paint, including when detail loads after a remount
+  useLayoutEffect(() => {
+    const scroller = scrollRef.current;
+    if (scrollKey === null || scroller === null) return;
+    const scrollTop = issueScrollPositions.get(scrollKey) ?? 0;
+    if (scrollTop === 0) return;
+    restoringScroll.current = true;
+    return holdScrollTop(scroller, scrollTop, () => {
+      restoringScroll.current = false;
+    });
+  }, [scrollKey]);
 
   if (detail === null) {
     const hostUrl = url ?? listEntry?.url;
@@ -477,6 +523,7 @@ export function IssueDetailPanel({
             ? {
                 host: {
                   url: hostUrl,
+                  threadRef,
                   openLabel: gt("Open on {provider}", {
                     provider: issueTrackerPresentation(reference.tracker).providerName,
                   }),
@@ -486,7 +533,7 @@ export function IssueDetailPanel({
         />
       );
     }
-    return <IssueDetailGhost seed={listEntry} />;
+    return <IssueDetailGhost seed={listEntry} threadRef={threadRef} />;
   }
 
   const markdownContext = {
@@ -648,6 +695,16 @@ export function IssueDetailPanel({
   return (
     <div className="relative flex h-full min-h-0 flex-col">
       <div
+        ref={scrollRef}
+        onScroll={(event) => {
+          if (scrollKey !== null && !restoringScroll.current) {
+            issueScrollPositions.set(
+              scrollKey,
+              event.currentTarget.scrollTop,
+              8 + scrollKey.length * 2,
+            );
+          }
+        }}
         className={cn(
           "min-h-0 flex-1 overflow-y-auto",
           // Room for the floating composer, so the last comment can scroll clear of it.
@@ -667,6 +724,10 @@ export function IssueDetailPanel({
                 provider: tracker.providerName,
               })}
               render={<a href={detail.url} target="_blank" rel="noopener noreferrer" />}
+              onClick={(event) => {
+                event.preventDefault();
+                void openLink(detail.url, { event }).catch(console.error);
+              }}
             >
               {detail.displayKey}
               <ExternalLinkIcon aria-hidden className="size-2.5" />
@@ -722,6 +783,7 @@ export function IssueDetailPanel({
               <Input
                 autoFocus
                 aria-label={gt("Issue title")}
+                dir={textDirection(titleDraft) ?? "auto"}
                 value={titleDraft}
                 disabled={saving}
                 onChange={(event) => setTitleDraft(event.target.value)}
@@ -747,7 +809,10 @@ export function IssueDetailPanel({
             </form>
           ) : (
             <PullRequestDetailTitleRow className="group mt-1 gap-1">
-              <h2 className="min-w-0 flex-1 text-base font-semibold leading-snug">
+              <h2
+                className="min-w-0 flex-1 text-base font-semibold leading-snug"
+                dir={textDirection(detail.title)}
+              >
                 {detail.title}
               </h2>
               {canEdit ? (
@@ -786,7 +851,9 @@ export function IssueDetailPanel({
         </div>
 
         <PullRequestSection
-          key={`description:${detail.url}`}
+          key={`description:${viewKey}`}
+          viewKey={viewKey}
+          sectionId="description"
           title={gt("Description")}
           keepMounted
           actions={
@@ -893,13 +960,19 @@ export function IssueDetailPanel({
         </div>
 
         {detail.linkedPullRequests.length > 0 ? (
-          <PullRequestSection key={`linked:${detail.url}`} title={gt("Linked pull requests")}>
+          <PullRequestSection
+            key={`linked:${viewKey}`}
+            viewKey={viewKey}
+            sectionId="linked"
+            title={gt("Linked pull requests")}
+          >
             <div className="flex flex-col gap-1">
               {detail.linkedPullRequests.map((link) => (
                 <LinkedPullRequestRow
                   key={`${link.repository}#${link.number}`}
                   link={link}
                   scope={detail.scope}
+                  threadRef={threadRef}
                   onSelect={
                     onSelectPullRequest
                       ? () =>
@@ -918,7 +991,9 @@ export function IssueDetailPanel({
         ) : null}
 
         <PullRequestSection
-          key={`activity:${detail.url}`}
+          key={`activity:${viewKey}`}
+          viewKey={viewKey}
+          sectionId="activity"
           title={
             detail.commentCount > 0
               ? gt("Activity ({count})", { count: formatCount(detail.commentCount, locale) })
@@ -958,9 +1033,7 @@ export function IssueDetailPanel({
                       {item.comment.url ? (
                         <InlineButton
                           tone="muted"
-                          render={
-                            <a href={item.comment.url} target="_blank" rel="noopener noreferrer" />
-                          }
+                          render={<WebLink href={item.comment.url} threadRef={threadRef} />}
                         >
                           <RelativeTime timestamp={item.comment.createdAt} />
                         </InlineButton>
@@ -973,6 +1046,9 @@ export function IssueDetailPanel({
                   </h3>
                   <PullRequestMarkdownContext value={markdownContext}>
                     <PullRequestCommentBody
+                      key={viewKey}
+                      viewKey={viewKey}
+                      commentId={item.comment.id}
                       text={item.comment.body}
                       cwd={cwd}
                       environmentId={environmentId}
@@ -999,6 +1075,7 @@ export function IssueDetailPanel({
                   <IssueEventText
                     event={item.event}
                     sentence={issueEventSentence(item.event, messages)}
+                    threadRef={threadRef}
                     onOpen={openEventSource}
                   />
                   <span>

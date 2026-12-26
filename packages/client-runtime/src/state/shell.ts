@@ -65,6 +65,14 @@ export interface EnvironmentShellState {
    * so they are read again.
    */
   readonly generation: number;
+  readonly commandHistory?: {
+    readonly rewind?: {
+      readonly generation: number;
+      readonly session: RpcSession | undefined;
+      readonly bootstrap: boolean;
+    };
+    readonly synchronizedSession?: RpcSession;
+  };
   /** Sequences of the thread removals applied since the latest authoritative snapshot. */
   readonly removedAt: ReadonlyMap<ThreadId, number>;
 }
@@ -72,6 +80,39 @@ export interface EnvironmentShellState {
 /** The event sequence an environment's shell has applied through; undefined before its snapshot. */
 export const shellSnapshotSequence = (state: EnvironmentShellState): number | undefined =>
   Option.getOrUndefined(state.snapshot)?.snapshotSequence;
+
+/** The same event log never goes back, so its lower snapshot is not a rewind. */
+export const sameShellEventLog = (
+  previous: OrchestrationV2ShellSnapshot | null,
+  next: OrchestrationV2ShellSnapshot,
+): boolean => next.eventLogId !== undefined && next.eventLogId === previous?.eventLogId;
+
+interface ShellCommandDispatch {
+  readonly session: RpcSession;
+  readonly history: EnvironmentShellState["commandHistory"];
+}
+
+export interface ShellCommandReceipt {
+  readonly value: { readonly sequence: number };
+  readonly dispatched: ShellCommandDispatch | undefined;
+}
+
+export function shellCommandHistoryInvalidated(
+  dispatched: ShellCommandDispatch | undefined,
+  current: EnvironmentShellState["commandHistory"],
+): boolean {
+  if (dispatched === undefined || current === undefined) return false;
+  const { session, history } = dispatched;
+  const rewind = current.rewind;
+  return (
+    (rewind !== undefined &&
+      rewind !== history?.rewind &&
+      (!rewind.bootstrap || (rewind.session !== undefined && rewind.session !== session))) ||
+    (current.synchronizedSession !== undefined &&
+      current.synchronizedSession !== history?.synchronizedSession &&
+      current.synchronizedSession !== session)
+  );
+}
 
 const EMPTY_REMOVALS: ReadonlyMap<ThreadId, number> = new Map();
 // Shared by every shell state, so a rebuilt one never reuses a generation another already used.
@@ -192,7 +233,7 @@ interface EarlyShellLoad {
   readonly identity: ShellOriginIdentity;
   readonly fiber: Fiber.Fiber<HttpShellOutcome>;
   // One subscription uses a load; a later one on the same connection decides again.
-  readonly claimed: boolean;
+  readonly session: Ref.Ref<RpcSession | undefined>;
 }
 
 interface LiveShell {
@@ -445,6 +486,9 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
             error: Option.none(),
             // A cache resume that caught up is as current as a snapshot for generation readers.
             generation: next.generation === 0 ? ++lastShellGeneration : next.generation,
+            ...(session !== undefined && session !== next.commandHistory?.synchronizedSession
+              ? { commandHistory: { ...next.commandHistory, synchronizedSession: session } }
+              : {}),
           };
         }
         continue;
@@ -476,12 +520,40 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
           : { resolvedRepositoryIdentityRoots: item.resolvedRepositoryIdentityRoots },
       );
       if (authoritative) receivedAuthoritativeSnapshot = true;
+      const generation = authoritative ? ++lastShellGeneration : next.generation;
+      // An early HTTP load may publish before a socket claims it. In that case the
+      // synchronization marker identifies the replacement session once it catches up.
+      const bootstrap =
+        (fromHttp && session === undefined) ||
+        ((waiting || fromHttp) && session !== next.commandHistory?.synchronizedSession);
+      const previousSequence = previousSnapshot?.snapshotSequence;
+      // A refresh at the held cursor on the synchronized socket may predate its pending receipts.
+      const rewound =
+        authoritative &&
+        // A replay marker can move the held cursor past the rows' own sequence.
+        !sameShellEventLog(previousSnapshot, nextSnapshot) &&
+        previousSequence !== undefined &&
+        (nextSnapshot.snapshotSequence < previousSequence ||
+          (bootstrap && nextSnapshot.snapshotSequence === previousSequence));
       next = {
+        ...next,
+        ...(rewound
+          ? {
+              commandHistory: {
+                ...next.commandHistory,
+                rewind: {
+                  generation,
+                  session,
+                  bootstrap,
+                },
+              },
+            }
+          : {}),
         snapshot: Option.some(nextSnapshot),
         status:
           fromHttp && disconnected ? "cached" : waiting || fromHttp ? "synchronizing" : "live",
         error: Option.none(),
-        generation: authoritative ? ++lastShellGeneration : next.generation,
+        generation,
         removedAt: authoritative ? EMPTY_REMOVALS : next.removedAt,
       };
     }
@@ -622,6 +694,7 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
   const applyHttpSnapshot = Effect.fnUntraced(function* (
     loaded: ShellSnapshotLoader.ShellHttpSnapshot,
     identity: ShellOriginIdentity | null,
+    session: RpcSession | undefined,
   ) {
     const { projectIdentities: _identities, ...deferred } = loaded;
     yield* cancelActiveFill;
@@ -634,7 +707,7 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
       deferred.loadPullRequests === undefined ? [] : deferred.threads.map((thread) => thread.id),
     );
     yield* snapshotWriteLock.withPermit(
-      applyLocked([{ kind: "snapshot", snapshot }], identity, pendingLinkIds),
+      applyLocked([{ kind: "snapshot", snapshot }], identity, pendingLinkIds, session),
     );
     const current = yield* SubscriptionRef.get(state);
     if (Option.isSome(current.snapshot)) {
@@ -649,6 +722,7 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
   const loadOverHttp = Effect.fn("EnvironmentShellState.loadOverHttp")(function* (
     prepared: PreparedConnection,
     identity: ShellOriginIdentity | null,
+    session: Effect.Effect<RpcSession | undefined>,
   ) {
     const held = yield* SubscriptionRef.get(state);
     const resumable =
@@ -665,7 +739,7 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
     });
     if (Option.isNone(answer)) return { kind: "failed" } satisfies HttpShellOutcome;
     if ("resumable" in answer.value) return { kind: "resumable" } satisfies HttpShellOutcome;
-    yield* applyHttpSnapshot(answer.value, identity);
+    yield* applyHttpSnapshot(answer.value, identity, yield* session);
     return {
       kind: "snapshot",
       projectIdentities: answer.value.projectIdentities,
@@ -682,17 +756,19 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
         prepared.target._tag !== "RelayConnectionTarget" &&
         descriptorShellIdentity(prepared.descriptor) !== null));
   const earlyLoad = yield* SynchronizedRef.make<EarlyShellLoad | null>(null);
-  const useEarlyLoad = (prepared: PreparedConnection | null, claim: boolean) =>
+  const useEarlyLoad = (prepared: PreparedConnection | null, claim?: RpcSession) =>
     SynchronizedRef.modifyEffect(
       earlyLoad,
       Effect.fnUntraced(function* (current) {
         // A rotated credential replaces the prepared connection of a session that stays up.
         if (current !== null && prepared !== null && sameConnection(current.prepared, prepared)) {
-          const next = { ...current, prepared, claimed: current.claimed || claim };
+          const claimed = yield* Ref.get(current.session);
+          if (claim !== undefined) yield* Ref.set(current.session, claim);
+          const next = { ...current, prepared };
           // A claimed load that still runs is handed out again. A second request could
           // answer first, and this one would then replace its rows under a passed cursor.
           const done = current.fiber.pollUnsafe() !== undefined;
-          return [current.claimed && done ? null : current, next] as const;
+          return [claimed !== undefined && done ? null : current, next] as const;
         }
         if (current !== null) yield* Fiber.interrupt(current.fiber);
         const identity = descriptorShellIdentity(prepared?.descriptor);
@@ -701,8 +777,11 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
         }
         // Items a closed session still has in flight must not land on the rows this loads.
         yield* replaceActiveSubscription(null);
-        const fiber = yield* loadOverHttp(prepared, identity).pipe(Effect.forkIn(stateScope));
-        const next: EarlyShellLoad = { prepared, identity, fiber, claimed: claim };
+        const session = yield* Ref.make(claim);
+        const fiber = yield* loadOverHttp(prepared, identity, Ref.get(session)).pipe(
+          Effect.forkIn(stateScope),
+        );
+        const next: EarlyShellLoad = { prepared, identity, fiber, session };
         return [next, next] as const;
       }),
     ).pipe(
@@ -738,7 +817,7 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
     // connection that ended, which would also drop the items of the session that replaced it.
     Stream.runForEach(() =>
       SubscriptionRef.get(supervisor.prepared).pipe(
-        Effect.flatMap((prepared) => useEarlyLoad(Option.getOrNull(prepared), false)),
+        Effect.flatMap((prepared) => useEarlyLoad(Option.getOrNull(prepared))),
       ),
     ),
     Effect.forkScoped,
@@ -850,7 +929,7 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
           );
           verifiedConfigIdentity.set(session, identity);
         }
-        const early = yield* useEarlyLoad(currentPrepared, true);
+        const early = yield* useEarlyLoad(currentPrepared, session);
         const earlyExit = early === null ? null : yield* awaitEarlyLoad(early, identity);
         if (verification !== undefined) {
           const settled = yield* pollOpeningVerification(verification);
@@ -917,7 +996,7 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
               }),
             ),
           );
-          loaded = yield* loadOverHttp(prepared, identity);
+          loaded = yield* loadOverHttp(prepared, identity, Effect.succeed(session));
         }
 
         const current = yield* SubscriptionRef.get(state);
@@ -1157,6 +1236,9 @@ export function createEnvironmentShellAtoms<R, E>(
   return {
     stateAtom,
     stateValueAtom,
+    commandHistoryAtom: Atom.family((id: EnvironmentId) =>
+      Atom.make((get) => get(stateValueAtom(id)).commandHistory),
+    ),
     statusAtom,
     hasSnapshotAtom,
   };

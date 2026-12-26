@@ -98,7 +98,13 @@ function ChecksBody({
               >
                 <PullRequestCheckStatusIcon status={check.status} />
                 <Tooltip>
-                  <TooltipTrigger render={<span className="min-w-0 truncate">{check.name}</span>} />
+                  <TooltipTrigger
+                    render={
+                      <span dir="auto" className="min-w-0 truncate">
+                        {check.name}
+                      </span>
+                    }
+                  />
                   <TooltipPopup side="top">{check.description ?? check.name}</TooltipPopup>
                 </Tooltip>
                 <span className="justify-self-end whitespace-nowrap text-muted-foreground">
@@ -206,7 +212,12 @@ export function PullRequestChecksPopover({
           <span className="min-w-0 truncate tabular-nums">{countLabel}</span>
         ) : null}
       </PopoverTrigger>
-      <PopoverPopup align="start" width="md" side="bottom">
+      <PopoverPopup
+        align="start"
+        width="md"
+        side="bottom"
+        onClick={(event) => event.stopPropagation()}
+      >
         <p className="mb-2 font-medium text-sm">{presentation.label}</p>
         {summary === null ? null : <p className="mb-2 text-muted-foreground text-xs">{summary}</p>}
         {stale ? (

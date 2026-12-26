@@ -1,7 +1,9 @@
 /* oxlint-disable react/no-array-index-key -- Notebook cells and outputs retain their saved source order. */
+import { EXTENSION_TO_FILE_FORMAT } from "@pierre/diffs";
 import { formatAttachmentSize } from "@t3tools/client-runtime/state/attachments";
 import { T, useGT, useMessages } from "gt-react";
 import { useEffect, useRef, useState } from "react";
+import { useFormattingLocale } from "~/i18n/I18nProvider";
 import ChatMarkdown from "~/components/ChatMarkdown";
 import type { MarkdownExtensions } from "~/markdown/wordsHast";
 import { Button } from "~/components/ui/button";
@@ -13,8 +15,24 @@ import type { OfficeWorkerResult } from "./officePreviewProtocol";
 // Saved notebooks must not load URLs or turn authored links into app actions.
 const NOTEBOOK_MARKDOWN: MarkdownExtensions = { inert: true };
 
+const FORMAT_TO_EXTENSION = new Map<string, string>();
+for (const [extension, format] of Object.entries(EXTENSION_TO_FILE_FORMAT)) {
+  if (format && !FORMAT_TO_EXTENSION.has(format)) FORMAT_TO_EXTENSION.set(format, extension);
+}
+
+function notebookCellFileName(kind: "code" | "raw", language: string) {
+  if (kind !== "code") return "cell.txt";
+  const normalized = language.toLowerCase();
+  if (/^c\+\+\d*$/.test(normalized)) return "cell.cpp";
+  if (normalized === "c#") return "cell.cs";
+  if (normalized === "f#") return "cell.fs";
+  return `cell.${FORMAT_TO_EXTENSION.get(normalized) ?? normalized}`;
+}
+
 function NotebookSource(props: { readonly name: string; readonly text: string }) {
-  const [height, setHeight] = useState(Math.min(360, props.text.split("\n").length * 20 + 16));
+  const [height, setHeight] = useState(() =>
+    Math.min(360, props.text.split("\n", 18).length * 20 + 16),
+  );
   const measure = (node: HTMLElement) => {
     setHeight(Math.min(360, Math.ceil(node.getBoundingClientRect().height)));
   };
@@ -56,6 +74,7 @@ export default function NotebookPreview(props: {
 }) {
   const gt = useGT();
   const messages = useMessages();
+  const locale = useFormattingLocale();
   const [visible, setVisible] = useState(20);
   const scroll = useRef<HTMLDivElement>(null);
   const [outputView, setOutputView] = useState(() => ({
@@ -117,11 +136,11 @@ export default function NotebookPreview(props: {
       >
         {gt("{count, plural, one {{formatted} cell} other {{formatted} cells}}", {
           count: props.notebook.cells.length,
-          formatted: props.notebook.cells.length.toLocaleString(),
+          formatted: props.notebook.cells.length.toLocaleString(locale),
         })}{" "}
         · {props.notebook.language}
         {props.sizeBytes !== undefined
-          ? ` · ${props.sizeBytes === 0 ? gt("0 bytes") : formatAttachmentSize(props.sizeBytes, messages)}`
+          ? ` · ${props.sizeBytes === 0 ? gt("0 bytes") : formatAttachmentSize(props.sizeBytes, messages, locale)}`
           : ""}
       </div>
       <FileSurfaceNotice>
@@ -132,7 +151,11 @@ export default function NotebookPreview(props: {
         className="scrollbar-gutter-both min-h-0 flex-1 overflow-auto"
         onKeyDown={selectRenderedContentOnSelectAll}
       >
-        <div tabIndex={-1} className="min-h-full outline-none">
+        <div
+          tabIndex={-1}
+          aria-keyshortcuts="Space Shift+Space"
+          className="min-h-full outline-none"
+        >
           <div className="mx-auto max-w-4xl space-y-5 px-5 py-6">
             {props.notebook.cells.slice(0, visible).map((cell, index) => (
               <section
@@ -153,7 +176,7 @@ export default function NotebookPreview(props: {
                   />
                 ) : cell.source.trim() ? (
                   <NotebookSource
-                    name={`cell.${cell.kind === "code" ? (({ python: "py", javascript: "js", typescript: "ts", julia: "jl" } as Record<string, string>)[props.notebook.language] ?? props.notebook.language) : "txt"}`}
+                    name={notebookCellFileName(cell.kind, props.notebook.language)}
                     text={cell.source}
                   />
                 ) : null}

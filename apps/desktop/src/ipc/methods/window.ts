@@ -32,6 +32,7 @@ import * as DesktopBackendManager from "../../backend/DesktopBackendManager.ts";
 import * as DesktopBackendPool from "../../backend/DesktopBackendPool.ts";
 import * as DesktopLocalEnvironmentAuth from "../../backend/DesktopLocalEnvironmentAuth.ts";
 import * as DesktopClockFormat from "../../app/DesktopClockFormat.ts";
+import * as DesktopCustomFrontend from "../../app/DesktopCustomFrontend.ts";
 import * as DesktopEnvironment from "../../app/DesktopEnvironment.ts";
 import * as DesktopPrimaryPaste from "../../app/DesktopPrimaryPaste.ts";
 import * as DesktopAppSettings from "../../settings/DesktopAppSettings.ts";
@@ -52,6 +53,7 @@ import { msg } from "gt-i18n";
 import * as MacPermissions from "../../permissions/MacPermissions.ts";
 import { safariPermissionCheck } from "../../preview/BrowserImport/SafariPermission.ts";
 import { m } from "../../i18n/messages.ts";
+import { pickCustomFrontend } from "../../window/DesktopFrontendPicker.ts";
 import * as IpcChannels from "../channels.ts";
 import * as DesktopIpc from "../DesktopIpc.ts";
 import {
@@ -84,6 +86,37 @@ export const getDatabaseMigrationProgress = DesktopIpc.makeIpcMethod({
   handler: Effect.fn("desktop.ipc.window.getDatabaseMigrationProgress")(function* () {
     const state = yield* DesktopState.DesktopState;
     return yield* Ref.get(state.databaseMigrationProgress);
+  }),
+});
+
+export const isCustomFrontend = DesktopIpc.makeSyncIpcMethod({
+  channel: IpcChannels.IS_CUSTOM_FRONTEND_CHANNEL,
+  result: Schema.Boolean,
+  handler: Effect.fn("desktop.ipc.window.isCustomFrontend")(function* () {
+    return (yield* DesktopCustomFrontend.DesktopCustomFrontend).current() !== undefined;
+  }),
+});
+
+export const restoreBundledFrontend = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.RESTORE_BUNDLED_FRONTEND_CHANNEL,
+  payload: Schema.Void,
+  result: Schema.Void,
+  handler: Effect.fn("desktop.ipc.window.restoreBundledFrontend")(function* () {
+    yield* (yield* DesktopCustomFrontend.DesktopCustomFrontend).restore;
+  }),
+});
+
+export const chooseCustomFrontend = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.CHOOSE_CUSTOM_FRONTEND_CHANNEL,
+  payload: Schema.Void,
+  result: Schema.Void,
+  handler: Effect.fn("desktop.ipc.window.chooseCustomFrontend")(function* () {
+    const frontend = yield* DesktopCustomFrontend.DesktopCustomFrontend;
+    const settings = yield* DesktopAppSettings.DesktopAppSettings;
+    yield* pickCustomFrontend(
+      settings.get.pipe(Effect.map((current) => current.customFrontend)),
+      frontend.choose,
+    );
   }),
 });
 
@@ -228,6 +261,24 @@ const windowsPathToWsl = Effect.fn("desktop.ipc.window.windowsPathToWsl")(functi
   );
 });
 
+// WSL-only mode runs the WSL backend as the primary instance, so a wsl:* target may not be pooled.
+const targetRunningDistro = Effect.fn("desktop.ipc.window.targetRunningDistro")(function* (
+  targetId: string,
+  settings: DesktopAppSettings.DesktopSettings,
+) {
+  const pool = yield* DesktopBackendPool.DesktopBackendPool;
+  const pooled = yield* pool.get(DesktopBackendManager.BackendInstanceId(targetId));
+  const instance = Option.isSome(pooled)
+    ? pooled
+    : settings.wslOnly && settings.wslBackendEnabled
+      ? Option.some(yield* pool.primary)
+      : Option.none();
+  if (Option.isNone(instance)) return undefined;
+  const config = yield* instance.value.currentConfig;
+  if (Option.isNone(config) || Option.isSome(config.value.preflightFailure)) return undefined;
+  return config.value.runningDistro;
+});
+
 export const pickFolder = DesktopIpc.makeIpcMethod({
   channel: IpcChannels.PICK_FOLDER_CHANNEL,
   payload: Schema.UndefinedOr(PickFolderOptionsSchema),
@@ -277,6 +328,13 @@ export const pickFolder = DesktopIpc.makeIpcMethod({
     }
     if (!useWsl) {
       return selectedPath.value;
+    }
+    // Only the target backend's running distro can take a Linux path; any other UNC folder keeps its
+    // distro so the renderer routes it, or asks for that distro's backend.
+    const uncDistro = extractDistroFromUncPath(selectedPath.value);
+    if (uncDistro !== null) {
+      const runningDistro = yield* targetRunningDistro(targetId, settings);
+      if (runningDistro?.toLowerCase() !== uncDistro.toLowerCase()) return selectedPath.value;
     }
     const converted = yield* windowsPathToWsl(wslDistro, selectedPath.value);
     return Option.getOrElse(converted, () => selectedPath.value);

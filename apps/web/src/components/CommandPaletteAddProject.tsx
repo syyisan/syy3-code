@@ -139,7 +139,7 @@ export function NewProjectSummary(props: {
           <FolderGit2Icon className={ITEM_ICON_CLASS} />
         </CommandPaletteTitleIcon>
         <span className="flex min-w-0 flex-1 flex-col">
-          <span className="truncate text-foreground text-sm">
+          <span className="truncate text-foreground text-sm" dir="auto">
             {props.name.length > 0 ? props.name : gt("New project")}
           </span>
           <span className="truncate text-muted-foreground/85 text-xs">
@@ -175,7 +175,9 @@ export function RemoteRepositorySummary(props: {
           {remoteProjectSourceIcon(props.source, ITEM_ICON_CLASS)}
         </CommandPaletteTitleIcon>
         <span className="flex min-w-0 flex-1 flex-col">
-          <span className="truncate text-foreground text-sm">{props.title}</span>
+          <span dir="auto" className="truncate text-foreground text-sm">
+            {props.title}
+          </span>
           <span className="truncate text-muted-foreground/85 text-xs">{props.description}</span>
         </span>
       </div>

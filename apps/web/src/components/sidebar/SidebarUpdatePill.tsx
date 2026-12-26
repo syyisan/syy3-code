@@ -4,7 +4,7 @@ import { managedUpdatesDenial } from "@t3tools/client-runtime/contract-labels";
 import { type DesktopBridge, type DesktopUpdateState } from "@t3tools/contracts";
 import { TriangleAlertIcon } from "lucide-react";
 import { msg, T, useGT, useMessages } from "gt-react";
-import { type ComponentProps, useId, useRef, useState } from "react";
+import { type ComponentProps, type ReactNode, useId, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { settlePromise, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { requestConfirmDialog } from "../../confirmDialog";
@@ -329,6 +329,12 @@ function SidebarUpdateControl() {
   const checkProviderUpdates = useCheckProviderUpdates();
   const providerCheckFailed = useAtomValue(providerUpdateCheckFailedAtom);
   const runsEverything = everything.hasUpdates && !isDownloading;
+  // A local update alone still confirms through the dialog when it would leave servers behind.
+  const confirmsEverything =
+    runsEverything ||
+    (localUpdateVersion !== null &&
+      !isDownloading &&
+      everything.rows.some((row) => row.skipped !== null));
   const run = useUpdateEverythingRun();
   const isRunningEverything = run !== null;
   const showCheckIcon = shouldShowDesktopUpdateCheckIcon({
@@ -381,7 +387,7 @@ function SidebarUpdateControl() {
     const bridge = window.desktopBridge;
     if (isInteractionDisabled) return;
 
-    if (runsEverything) {
+    if (confirmsEverything) {
       // A screen reader's press can move focus to the dialog without Base UI closing the popover.
       setReleaseNotesOpen(false);
       setIsConfirmingEverything(true);
@@ -448,6 +454,7 @@ function SidebarUpdateControl() {
   };
 
   const runEverything = async () => {
+    if (!everything.hasUpdates && localUpdateVersion === null) return;
     const bridge = window.desktopBridge;
     setIsConfirmingEverything(false);
     setIsActionPending(true);
@@ -494,7 +501,6 @@ function SidebarUpdateControl() {
     state?.enabled === true &&
     (state.status === "error" || providerCheckFailed) &&
     getDesktopUpdateDisabledReason(state, updatesDenial, messages) === null;
-  if (!canRetryUpdateCheck && !showUpdateDetails && !showCheckIcon) return null;
 
   const statusIcon = (
     <DesktopUpdateStatusIcon
@@ -524,6 +530,8 @@ function SidebarUpdateControl() {
     />
   );
 
+  // The dialog stays mounted without the button: updates can clear while it is open.
+  let control: ReactNode = null;
   if (run !== null) {
     const local: UpdateRunLocalState =
       run.localVersion === null
@@ -531,7 +539,7 @@ function SidebarUpdateControl() {
         : state?.status === "downloading"
           ? { status: "downloading", percent: state.downloadPercent }
           : { status: "waiting" };
-    return (
+    control = (
       <SidebarMenuItem className="@container/sidebar-update ml-auto flex min-w-8 flex-1">
         <SidebarUpdateCapsule
           run={run}
@@ -558,136 +566,142 @@ function SidebarUpdateControl() {
               }
             : {})}
         />
-        {confirmDialog}
+      </SidebarMenuItem>
+    );
+  } else if (canRetryUpdateCheck || showUpdateDetails || showCheckIcon) {
+    const updateButton = (
+      <button
+        type="button"
+        aria-label={
+          idleTooltip?.detail
+            ? gt("{tooltip}: {detail}", { tooltip, detail: idleTooltip.detail })
+            : tooltip
+        }
+        aria-disabled={isInteractionDisabled || undefined}
+        className={cn(
+          "inline-flex size-8 items-center justify-center rounded-full outline-hidden ring-ring transition-colors focus-visible:ring-2 focus-visible:ring-inset",
+          isInteractionDisabled ? "cursor-not-allowed" : "cursor-pointer",
+          showUpdateIconState
+            ? cn(
+                "bg-sidebar-control-surface text-sidebar-foreground",
+                !isInteractionDisabled && "hover:bg-sidebar-row-hover",
+              )
+            : cn(
+                "text-(--sidebar-icon-color)",
+                !isInteractionDisabled &&
+                  "hover:bg-sidebar-row-hover hover:text-sidebar-foreground",
+              ),
+          disabled && !showUpdateIconState && "opacity-60",
+        )}
+        onClick={handleAction}
+        onBlur={() => {
+          suppressReleaseNotesFocusOpen.current = false;
+          setReleaseNotesTriggerFocusVisible(false);
+        }}
+        onFocus={(event) => {
+          const focusVisible = event.currentTarget.matches(":focus-visible");
+          setReleaseNotesTriggerFocusVisible(focusVisible);
+          if (!showReleaseNotesPopover || !focusVisible) return;
+          if (suppressReleaseNotesFocusOpen.current) {
+            suppressReleaseNotesFocusOpen.current = false;
+            return;
+          }
+          flushSync(() => releaseNotesPopoverHandle.open(releaseNotesTriggerId));
+        }}
+        onKeyDown={(event) => {
+          if (!showReleaseNotesPopover) return;
+          openSidebarUpdateReleaseNotesPopoverOnForwardTab(
+            event,
+            releaseNotesPopoverHandle,
+            releaseNotesTriggerId,
+          );
+        }}
+      >
+        {statusIcon}
+      </button>
+    );
+
+    control = (
+      <SidebarMenuItem className="ml-auto shrink-0">
+        <Popover
+          handle={releaseNotesPopoverHandle}
+          open={releaseNotesOpen && showReleaseNotesPopover}
+          triggerId={releaseNotesTriggerId}
+          onOpenChange={(open, details) => {
+            if (open && !showReleaseNotesPopover) {
+              details.cancel();
+              return;
+            }
+            handleSidebarUpdateReleaseNotesPopoverOpenChange(open, details);
+            if (!details.isCanceled) setReleaseNotesOpen(open);
+          }}
+        >
+          <Tooltip disabled={showReleaseNotesPopover}>
+            <TooltipTrigger
+              id={releaseNotesTriggerId}
+              render={
+                <PopoverTrigger
+                  {...(!showReleaseNotesPopover
+                    ? {
+                        "aria-controls": undefined,
+                        "aria-expanded": undefined,
+                        "aria-haspopup": undefined,
+                      }
+                    : {})}
+                  closeDelay={150}
+                  handle={releaseNotesPopoverHandle}
+                  id={releaseNotesTriggerId}
+                  openOnHover={showReleaseNotesPopover}
+                  render={updateButton}
+                />
+              }
+            />
+            {!showReleaseNotesPopover ? (
+              <TooltipPopup
+                align="center"
+                side="top"
+                variant={showUpdateDetails ? "glass" : "default"}
+              >
+                {idleTooltip?.detail ? (
+                  <div className="text-left">
+                    <div className="font-medium">{idleTooltip.title}</div>
+                    <div className="text-muted-foreground">{idleTooltip.detail}</div>
+                  </div>
+                ) : (
+                  <span className="whitespace-pre-line">{tooltip}</span>
+                )}
+              </TooltipPopup>
+            ) : null}
+          </Tooltip>
+          {showReleaseNotesPopover && state ? (
+            <PopoverPopup
+              align="center"
+              aria-label={gt("Update release notes")}
+              initialFocus={false}
+              onKeyDownCapture={(event) => {
+                if (
+                  event.key === "Escape" &&
+                  releaseNotesPopupRef.current?.contains(document.activeElement)
+                ) {
+                  suppressReleaseNotesFocusOpen.current = true;
+                }
+              }}
+              ref={releaseNotesPopupRef}
+              side="top"
+              tooltipStyle
+            >
+              <SidebarUpdateReleaseNotes shell={window.desktopBridge} state={state} />
+            </PopoverPopup>
+          ) : null}
+        </Popover>
       </SidebarMenuItem>
     );
   }
 
-  const updateButton = (
-    <button
-      type="button"
-      aria-label={
-        idleTooltip?.detail
-          ? gt("{tooltip}: {detail}", { tooltip, detail: idleTooltip.detail })
-          : tooltip
-      }
-      aria-disabled={isInteractionDisabled || undefined}
-      className={cn(
-        "inline-flex size-8 items-center justify-center rounded-full outline-hidden ring-ring transition-colors focus-visible:ring-2 focus-visible:ring-inset",
-        isInteractionDisabled ? "cursor-not-allowed" : "cursor-pointer",
-        showUpdateIconState
-          ? cn(
-              "bg-sidebar-control-surface text-sidebar-foreground",
-              !isInteractionDisabled && "hover:bg-sidebar-row-hover",
-            )
-          : cn(
-              "text-(--sidebar-icon-color)",
-              !isInteractionDisabled && "hover:bg-sidebar-row-hover hover:text-sidebar-foreground",
-            ),
-        disabled && !showUpdateIconState && "opacity-60",
-      )}
-      onClick={handleAction}
-      onBlur={() => {
-        suppressReleaseNotesFocusOpen.current = false;
-        setReleaseNotesTriggerFocusVisible(false);
-      }}
-      onFocus={(event) => {
-        const focusVisible = event.currentTarget.matches(":focus-visible");
-        setReleaseNotesTriggerFocusVisible(focusVisible);
-        if (!showReleaseNotesPopover || !focusVisible) return;
-        if (suppressReleaseNotesFocusOpen.current) {
-          suppressReleaseNotesFocusOpen.current = false;
-          return;
-        }
-        flushSync(() => releaseNotesPopoverHandle.open(releaseNotesTriggerId));
-      }}
-      onKeyDown={(event) => {
-        if (!showReleaseNotesPopover) return;
-        openSidebarUpdateReleaseNotesPopoverOnForwardTab(
-          event,
-          releaseNotesPopoverHandle,
-          releaseNotesTriggerId,
-        );
-      }}
-    >
-      {statusIcon}
-    </button>
-  );
-
   return (
-    <SidebarMenuItem className="ml-auto shrink-0">
-      <Popover
-        handle={releaseNotesPopoverHandle}
-        open={releaseNotesOpen && showReleaseNotesPopover}
-        triggerId={releaseNotesTriggerId}
-        onOpenChange={(open, details) => {
-          if (open && !showReleaseNotesPopover) {
-            details.cancel();
-            return;
-          }
-          handleSidebarUpdateReleaseNotesPopoverOpenChange(open, details);
-          if (!details.isCanceled) setReleaseNotesOpen(open);
-        }}
-      >
-        <Tooltip disabled={showReleaseNotesPopover}>
-          <TooltipTrigger
-            id={releaseNotesTriggerId}
-            render={
-              <PopoverTrigger
-                {...(!showReleaseNotesPopover
-                  ? {
-                      "aria-controls": undefined,
-                      "aria-expanded": undefined,
-                      "aria-haspopup": undefined,
-                    }
-                  : {})}
-                closeDelay={150}
-                handle={releaseNotesPopoverHandle}
-                id={releaseNotesTriggerId}
-                openOnHover={showReleaseNotesPopover}
-                render={updateButton}
-              />
-            }
-          />
-          {!showReleaseNotesPopover ? (
-            <TooltipPopup
-              align="center"
-              side="top"
-              variant={showUpdateDetails ? "glass" : "default"}
-            >
-              {idleTooltip?.detail ? (
-                <div className="text-left">
-                  <div className="font-medium">{idleTooltip.title}</div>
-                  <div className="text-muted-foreground">{idleTooltip.detail}</div>
-                </div>
-              ) : (
-                <span className="whitespace-pre-line">{tooltip}</span>
-              )}
-            </TooltipPopup>
-          ) : null}
-        </Tooltip>
-        {showReleaseNotesPopover && state ? (
-          <PopoverPopup
-            align="center"
-            aria-label={gt("Update release notes")}
-            initialFocus={false}
-            onKeyDownCapture={(event) => {
-              if (
-                event.key === "Escape" &&
-                releaseNotesPopupRef.current?.contains(document.activeElement)
-              ) {
-                suppressReleaseNotesFocusOpen.current = true;
-              }
-            }}
-            ref={releaseNotesPopupRef}
-            side="top"
-            tooltipStyle
-          >
-            <SidebarUpdateReleaseNotes shell={window.desktopBridge} state={state} />
-          </PopoverPopup>
-        ) : null}
-      </Popover>
+    <>
+      {control}
       {confirmDialog}
-    </SidebarMenuItem>
+    </>
   );
 }

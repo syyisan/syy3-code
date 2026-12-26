@@ -110,6 +110,7 @@ const LATE_DEFAULT_KEYBINDINGS: ReadonlyArray<{
   /** Skips commands with any saved rule besides `alongside`, since the user changed those. */
   readonly onlyStock?: true;
   readonly rule: KeybindingRule;
+  readonly replaceAlongsideWith?: KeybindingRule;
 }> = [
   {
     id: "thread.next:add-ctrl+tab",
@@ -132,6 +133,20 @@ const LATE_DEFAULT_KEYBINDINGS: ReadonlyArray<{
     id: "thread.steerQueuedMessage:ctrl+enter",
     alongside: defaultKeybinding("thread.steerQueuedMessage", "mod+shift+enter"),
     rule: defaultKeybinding("thread.steerQueuedMessage", "ctrl+enter"),
+  },
+  // Saved configs keep the old Cmd+Shift+3/4 defaults, which macOS takes for screenshots; they
+  // would also outrank the new Mac rule as the shortcut the Usage page shows.
+  {
+    id: "usage.period.month:mod+alt+3",
+    alongside: { key: "mod+shift+3", command: "usage.period.month", when: "usagePageOpen" },
+    rule: defaultKeybinding("usage.period.month", "mod+alt+3"),
+    replaceAlongsideWith: defaultKeybinding("usage.period.month", "mod+shift+3"),
+  },
+  {
+    id: "usage.period.quarter:mod+alt+4",
+    alongside: { key: "mod+shift+4", command: "usage.period.quarter", when: "usagePageOpen" },
+    rule: defaultKeybinding("usage.period.quarter", "mod+alt+4"),
+    replaceAlongsideWith: defaultKeybinding("usage.period.quarter", "mod+shift+4"),
   },
 ];
 
@@ -607,8 +622,19 @@ const make = Effect.gen(function* () {
         });
       }
       if (defaultsToAppend.length > 0) {
-        // With no issues every entry decoded, so these are the user's entries with their extra fields.
-        yield* writeConfigAtomically([...defaultsToAppend, ...runtimeConfig.entries]);
+        const appendedReplacements = pendingLateDefaults.filter(
+          (late) => late.replaceAlongsideWith && defaultsToAppend.includes(late.rule),
+        );
+        // With no issues every entry decoded, so the written-back raw entries line up by index and
+        // keep the user's extra fields.
+        const updatedConfig = customConfig.map((entry, index) => {
+          const saved = runtimeConfig.entries[index];
+          const replacement = appendedReplacements.find((late) =>
+            isSameKeybindingRule(entry, late.alongside),
+          )?.replaceAlongsideWith;
+          return replacement ? Object.assign({}, saved, replacement) : saved;
+        });
+        yield* writeConfigAtomically([...defaultsToAppend, ...updatedConfig]);
       }
       const settledLateDefaults = pendingLateDefaults.filter(
         (late) => !skippedDefaults.includes(late.rule),

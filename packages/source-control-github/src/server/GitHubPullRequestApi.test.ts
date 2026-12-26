@@ -623,6 +623,14 @@ const checkContextsPage = (
 const pullRequestRefs = encodeJson({ base: { sha: "a1b2c3d" }, head: { sha: "b1c2d3e" } });
 const pullRequestMergeBase = encodeJson({ merge_base_commit: { sha: "c1d2e3f" } });
 
+const workflowApprovalInput = {
+  ...pullRequestInput,
+  headSha: "abc123",
+  headBranch: "feat/page",
+  headRepositoryOwner: "octocat",
+  isCrossRepository: true,
+};
+
 const workflowApprovalDetail = (headRefOid = "abc123", isCrossRepository = true) =>
   coreResponse({
     headRefName: "feat/page",
@@ -1004,7 +1012,15 @@ layer("GitHubPullRequestApi.layer", (it) => {
           },
         };
         const stats = {
-          nodes: [{ __typename: "Commit", oid: "regular", additions: 18, deletions: 7 }],
+          nodes: [
+            {
+              __typename: "Commit",
+              oid: "regular",
+              additions: 18,
+              deletions: 7,
+              changedFilesIfAvailable: 12,
+            },
+          ],
         };
         const answer = (data: unknown) =>
           mockedExecute.mockReturnValueOnce(Effect.succeed(output(encodeJson({ data }))));
@@ -1024,7 +1040,11 @@ layer("GitHubPullRequestApi.layer", (it) => {
           "deletions",
         );
         if (kind === "mixed") {
-          expect(activity.commits[0]).toMatchObject({ additions: 18, deletions: 7 });
+          expect(activity.commits[0]).toMatchObject({
+            additions: 18,
+            deletions: 7,
+            changedFiles: 12,
+          });
         } else if (kind === "unavailable") {
           expect(activity.commits[0]).not.toHaveProperty("additions");
         }
@@ -1087,7 +1107,15 @@ layer("GitHubPullRequestApi.layer", (it) => {
               output(
                 encodeJson({
                   data: {
-                    nodes: [{ __typename: "Commit", oid: "regular", additions: 3, deletions: 1 }],
+                    nodes: [
+                      {
+                        __typename: "Commit",
+                        oid: "regular",
+                        additions: 3,
+                        deletions: 1,
+                        changedFilesIfAvailable: null,
+                      },
+                    ],
                   },
                 }),
               ),
@@ -1107,6 +1135,7 @@ layer("GitHubPullRequestApi.layer", (it) => {
       const activity = yield* cli.getPullRequestActivity(pullRequestInput);
 
       expect(activity.commits[0]).toMatchObject({ additions: 3, deletions: 1 });
+      expect(activity.commits[0]).not.toHaveProperty("changedFiles");
       expect(activity.truncated).toBe(false);
       expect(mockedExecute).toHaveBeenCalledTimes(3);
     }),
@@ -1467,6 +1496,51 @@ layer("GitHubPullRequestApi.layer", (it) => {
         expect(mockedExecute).toHaveBeenCalledOnce();
         expect(callAt(0)).toMatchObject({ kind: "graphql", partial: true });
       }),
+  );
+
+  it.effect("keeps complete HTML previews separate from bounded agent output", () =>
+    Effect.gen(function* () {
+      const base = {
+        name: "Report",
+        updated_by_actor: { login: "octocat" },
+        commit_oid: null,
+        updated_at: "2026-12-15T12:00:00Z",
+      };
+      const html = "<canvas/>".padEnd(2 * 1024 * 1024, "\\");
+      const rows = [
+        { ...base, number: 1, type: "generic", body: "**Passed**" },
+        { ...base, number: 2, type: "embedded_html", body: html },
+        { ...base, number: 3, type: "generic", body: "x".repeat(100_000) },
+        { ...base, number: 4, type: "embedded_html", body: "é".repeat(1_048_576) + "x" },
+        { ...base, number: 5, type: "embedded_html", body: html },
+      ];
+      const rest = yield* GitHubRest.make;
+      mockedExecute.mockImplementationOnce((call) => {
+        assert(call.kind === "rest");
+        return rest.rest(call);
+      });
+      mockedExecute.mockReturnValueOnce(
+        Effect.succeed(output(encodeJson(rows), false, false, { link: '<url>; rel="next"' })),
+      );
+      const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
+      const headSha = "a".repeat(40);
+      const result = yield* cli.getPullRequestArtifacts({ ...pullRequestInput, headSha, page: 2 });
+      expect(pathAt(0)).toBe(
+        `repos/acme/web/pulls/7/artifacts?per_page=5&page=2&commit_oid=${headSha}`,
+      );
+      expect(result.hasNextPage).toBe(true);
+      expect(result.items.map((r) => r.markdown)).toEqual(["**Passed**", null, null, null, null]);
+      expect(result.items.filter((item) => item.html).map((item) => item.number)).toEqual([2, 5]);
+      expect(result.items[1]).toMatchObject({
+        type: "embedded_html",
+        updatedAt: base.updated_at,
+        html,
+        truncated: true,
+      });
+      expect(result.items[1]?.body).toHaveLength(32_000);
+      expect(result.items[2]?.truncated).toBe(true);
+      expect(result.items[2]?.body).toHaveLength(32_000);
+    }),
   );
 
   it.effect("reads the stack a pull request is in through the stacks preview, on its host", () =>
@@ -3475,7 +3549,9 @@ layer("GitHubPullRequestApi.layer", (it) => {
           action: "approve-workflows",
         });
 
-        expect(variablesOf("PullRequestHeads")[0]).toEqual({
+        const headReads = variablesOf("PullRequestHeads");
+        expect(headReads).toHaveLength(3);
+        expect(headReads[0]).toEqual({
           owner: "acme",
           name: "web",
           head: "feat/page",
@@ -3612,47 +3688,87 @@ layer("GitHubPullRequestApi.layer", (it) => {
     ),
   );
 
+  it.effect("skips head lookups when neither REST nor known runs need approval for this PR", () =>
+    Effect.gen(function* () {
+      workflowApprovalRoutes(() => workflowApprovalDetail(), heads([7]), workflowRuns([]));
+      const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
+      const read = cli.listWorkflowRunsRequiringApproval(workflowApprovalInput);
+
+      expect(yield* read).toEqual([]);
+      expect(
+        yield* read.pipe(
+          Effect.provideService(KnownWorkflowRuns, {
+            headSha: "abc123",
+            runs: [
+              { id: 10, status: "completed", conclusion: "success", head_branch: "feat/page" },
+              {
+                id: 12,
+                status: "action_required",
+                head_branch: "feat/page",
+                pull_requests: [{ number: 8 }],
+              },
+            ],
+          }),
+        ),
+      ).toEqual([]);
+
+      expect(restCallsTo("actions/runs?")).toHaveLength(1);
+      expect(variablesOf("PullRequestHeads")).toEqual([]);
+    }),
+  );
+
+  it.effect(
+    "reserves workflow head lookups for interactive callers when GraphQL quota is low",
+    () =>
+      Effect.gen(function* () {
+        workflowApprovalRoutes(() => workflowApprovalDetail(), heads([7]), workflowRuns([10]));
+        const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
+        const quota = yield* GitHubQuota.GitHubQuota;
+        yield* quota.observe(workflowApprovalInput.host, graphqlQuota(100));
+        const read = cli.listWorkflowRunsRequiringApproval(workflowApprovalInput);
+
+        expect((yield* Effect.flip(read))._tag).toBe("SourceControlRateLimitPausedError");
+        expect(variablesOf("PullRequestHeads")).toEqual([]);
+
+        const runs = yield* read.pipe(
+          Effect.provideService(SourceControlRateLimit.Interactive, true),
+        );
+        expect(runs.map((run) => run.id)).toEqual([10]);
+        expect(variablesOf("PullRequestHeads")).toHaveLength(1);
+      }).pipe(Effect.provideService(SourceControlRateLimit.CredentialScope, "workflow-approval")),
+  );
+
   it.effect("counts revalidated runs that wait on a maintainer as GitHub reports them", () =>
     Effect.gen(function* () {
       workflowApprovalRoutes(() => workflowApprovalDetail(), heads([7]), workflowRuns([]));
       const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
 
-      const runs = yield* cli
-        .listWorkflowRunsRequiringApproval({
-          cwd: "/w",
-          repository: "acme/web",
-          host: "github.com",
-          number: 7,
+      const runs = yield* cli.listWorkflowRunsRequiringApproval(workflowApprovalInput).pipe(
+        Effect.provideService(KnownWorkflowRuns, {
           headSha: "abc123",
-          headBranch: "feat/page",
-          headRepositoryOwner: "octocat",
-          isCrossRepository: true,
-        })
-        .pipe(
-          Effect.provideService(KnownWorkflowRuns, {
-            headSha: "abc123",
-            runs: [
-              {
-                id: 10,
-                status: "completed",
-                conclusion: "action_required",
-                head_branch: "feat/page",
-                pull_requests: [{ number: 7 }],
-              },
-              {
-                id: 12,
-                status: "completed",
-                conclusion: "action_required",
-                head_branch: "feat/page",
-                pull_requests: [{ number: 8 }],
-              },
-              { id: 11, status: "completed", conclusion: "success", head_branch: "feat/page" },
-            ],
-          }),
-        );
+          runs: [
+            {
+              id: 10,
+              status: "completed",
+              conclusion: "action_required",
+              head_branch: "feat/page",
+              pull_requests: [{ number: 7 }],
+            },
+            {
+              id: 12,
+              status: "completed",
+              conclusion: "action_required",
+              head_branch: "feat/page",
+              pull_requests: [{ number: 8 }],
+            },
+            { id: 11, status: "completed", conclusion: "success", head_branch: "feat/page" },
+          ],
+        }),
+      );
 
       expect(runs.map((run) => run.id)).toEqual([10]);
       assert.strictEqual(restCallsTo("actions/runs?").length, 0);
+      expect(variablesOf("PullRequestHeads")).toHaveLength(1);
     }),
   );
 
@@ -3766,40 +3882,6 @@ layer("GitHubPullRequestApi.layer", (it) => {
     }),
   );
 
-  it.effect("reads workflow runs and their pull request scope concurrently", () =>
-    Effect.gen(function* () {
-      const headsStarted = yield* Deferred.make<void>();
-      const runsStarted = yield* Deferred.make<void>();
-      mockedExecute.mockImplementation((call) =>
-        call.kind === "graphql"
-          ? Deferred.succeed(headsStarted, undefined).pipe(
-              Effect.andThen(Deferred.await(runsStarted)),
-              Effect.as(output(encodeJson(heads([7])))),
-            )
-          : Deferred.succeed(runsStarted, undefined).pipe(
-              Effect.andThen(Deferred.await(headsStarted)),
-              Effect.as(output(encodeJson(workflowRuns([10])))),
-            ),
-      );
-      const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
-
-      const runs = yield* cli.listWorkflowRunsRequiringApproval({
-        cwd: "/w",
-        repository: "acme/web",
-        host: "github.com",
-        number: 7,
-        headSha: "abc123",
-        headBranch: "feat/page",
-        headRepositoryOwner: "octocat",
-        isCrossRepository: true,
-      });
-
-      expect(runs).toEqual([
-        { pullRequestNumbers: [7], id: 10, name: "build", url: "https://example.com/10" },
-      ]);
-    }),
-  );
-
   it.effect.each([true, false])(
     "refuses ambiguous workflow approval (fork: %s)",
     (isCrossRepository) =>
@@ -3807,7 +3889,7 @@ layer("GitHubPullRequestApi.layer", (it) => {
         workflowApprovalRoutes(
           () => workflowApprovalDetail("abc123", isCrossRepository),
           heads([7, 8], isCrossRepository),
-          workflowRuns([]),
+          workflowRuns([10]),
         );
         const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
 
@@ -3842,20 +3924,11 @@ layer("GitHubPullRequestApi.layer", (it) => {
         hasNextPage: true,
         endCursor: "same",
       } as never;
-      workflowApprovalRoutes(() => workflowApprovalDetail(), repeating, workflowRuns([]));
+      workflowApprovalRoutes(() => workflowApprovalDetail(), repeating, workflowRuns([10]));
       const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
 
       const error = yield* Effect.flip(
-        cli.listWorkflowRunsRequiringApproval({
-          cwd: "/w",
-          repository: "acme/web",
-          host: "github.com",
-          number: 7,
-          headSha: "abc123",
-          headBranch: "feat/page",
-          headRepositoryOwner: "octocat",
-          isCrossRepository: true,
-        }),
+        cli.listWorkflowRunsRequiringApproval(workflowApprovalInput),
       );
 
       expect(error).toMatchObject({

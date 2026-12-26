@@ -23,7 +23,7 @@ import { flushSync } from "react-dom";
 import { cn } from "~/lib/utils";
 import { usePullRequestFilterOptions } from "~/state/pullRequests";
 import { useDebouncedValue } from "~/state/queries";
-import { textDirection } from "~/textDirection";
+import { markdownProseDirection, textDirection } from "~/textDirection";
 
 import { Popover, PopoverPopup } from "../ui/popover";
 import { Textarea, type TextareaProps } from "../ui/textarea";
@@ -129,7 +129,9 @@ function CompletionRow({ completion }: { completion: PullRequestCompletion }) {
         <PullRequestActorAvatar actor={actor} className="size-5" />
         <span className="truncate font-medium">{actor.login}</span>
         {actor.name && actor.name !== actor.login ? (
-          <span className="min-w-0 truncate text-muted-foreground">{actor.name}</span>
+          <span dir="auto" className="min-w-0 truncate text-muted-foreground">
+            {actor.name}
+          </span>
         ) : null}
       </>
     );
@@ -224,6 +226,7 @@ export function PullRequestMarkdownTextarea({
   return (
     <>
       <Textarea
+        dir={markdownProseDirection(value) ?? "auto"}
         {...props}
         ref={(node) => {
           setElement(node);
@@ -261,7 +264,8 @@ export function PullRequestMarkdownTextarea({
                 return true;
               }
               if (candidates.length === 0) return false;
-              if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+              const plain = !event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey;
+              if ((event.key === "ArrowDown" || event.key === "ArrowUp") && plain) {
                 const step = event.key === "ArrowDown" ? 1 : -1;
                 setHighlight({
                   query: trigger.query,
@@ -269,7 +273,6 @@ export function PullRequestMarkdownTextarea({
                 });
                 return true;
               }
-              const plain = !event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey;
               if ((event.key === "Enter" || event.key === "Tab") && plain && active) {
                 select(active);
                 return true;

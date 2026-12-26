@@ -557,6 +557,10 @@ const catalogFingerprint = (models: ReadonlyArray<OpenCode2Model>) =>
         model.providerName,
         model.variants.map((variant) => variant.id).toSorted(),
         model.isDefault,
+        model.family,
+        model.released,
+        model.deprecated,
+        model.price,
       ]),
     )
     .toSorted()

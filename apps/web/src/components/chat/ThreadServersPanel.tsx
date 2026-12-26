@@ -42,7 +42,7 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { openDiscoveredPort } from "../preview/openDiscoveredPort";
 import { Spinner } from "../ui/spinner";
 import { stackedThreadToast, toastManager } from "../ui/toast";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { Tooltip, TooltipPopup, TooltipProvider, TooltipTrigger } from "../ui/tooltip";
 import { ThreadDetailsControl } from "./ThreadDetailsControl";
 import { ThreadDetailsSection } from "./ThreadDetailsSection";
 import { THREAD_DETAILS_PANEL_ICON_CLASS } from "./threadDetailsPanelStyles";
@@ -61,7 +61,12 @@ interface ThreadServersPanelProps {
  * details card builds this element inside a render prop, so each server config push re-creates it.
  */
 export const ThreadServersPanel = memo(function ThreadServersPanel(props: ThreadServersPanelProps) {
-  return <ThreadServersList key={`${props.environmentId}:${props.threadId}`} {...props} />;
+  return (
+    // Adjacent rows share the hover delay, so the next row's tooltip opens at once.
+    <TooltipProvider>
+      <ThreadServersList key={`${props.environmentId}:${props.threadId}`} {...props} />
+    </TooltipProvider>
+  );
 });
 
 function ThreadServersList(props: ThreadServersPanelProps) {

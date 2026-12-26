@@ -68,6 +68,8 @@ const fakePool = (
     };
     /** The gateway's `lease.maxTtlMs`: leases expire one TTL after their last renewal. */
     readonly maxTtlMs?: number;
+    /** What `GET /v1/status` answers; no enrolled phones by default. */
+    readonly status?: unknown;
   } = {},
 ) =>
   Effect.gen(function* () {
@@ -77,8 +79,10 @@ const fakePool = (
     const commands: Array<{ readonly args: ReadonlyArray<string>; readonly cwd?: string }> = [];
     let leases = 0;
     let renewStatus = 200;
+    let statusCode = 200;
     let catalog: unknown = CATALOG;
     let leaseDeadline = Infinity;
+    let onCatalog: Effect.Effect<void> = Effect.void;
     const http = HttpClient.make((request) =>
       Effect.gen(function* () {
         const now = yield* Clock.currentTimeMillis;
@@ -88,7 +92,11 @@ const fakePool = (
           HttpClientResponse.fromWeb(request, Response.json(body, { status }));
         if (request.headers.authorization !== "Bearer agent-token")
           return json({ error: { code: "UNAUTHENTICATED", message: "Unknown bearer token" } }, 401);
-        if (url.pathname === "/v1/catalog") return json(catalog);
+        if (url.pathname === "/v1/catalog") {
+          yield* onCatalog;
+          return json(catalog);
+        }
+        if (url.pathname === "/v1/status") return json(options.status ?? {}, statusCode);
         if (url.pathname.endsWith("/renew") && options.maxTtlMs !== undefined) {
           if (now >= leaseDeadline) return json({}, 404);
           const body =
@@ -173,6 +181,13 @@ const fakePool = (
       },
       setCatalog: (next: unknown) => {
         catalog = next;
+      },
+      /** Runs before each later catalog answer. */
+      beforeCatalog: (next: Effect.Effect<void>) => {
+        onCatalog = next;
+      },
+      setStatusCode: (next: number) => {
+        statusCode = next;
       },
     };
   });
@@ -300,6 +315,71 @@ describe("Simlock device host", () => {
       expect((yield* ready.devices.list).devices.some((device) => device.booted)).toBe(false);
       yield* Scope.close(scope, Exit.void);
       expect(pool.ran("close")).toHaveLength(1);
+    }).pipe(Effect.scoped, Effect.provide(layer)),
+  );
+
+  it.effect("offers enrolled phones on usable workers and leases one as a physical device", () =>
+    Effect.gen(function* () {
+      const phone = (model: string, overrides: Record<string, unknown> = {}) => ({
+        spec: { platform: "ios", model, osVersion: "26.1" },
+        state: "ready",
+        physical: true,
+        class: "phone",
+        workerId: "worker-a",
+        ...overrides,
+      });
+      const pool = yield* fakePool({
+        status: {
+          workers: [
+            { id: "worker-a", connection: "connected", drained: false },
+            { id: "worker-b", connection: "connected", drained: true },
+          ],
+          devices: [
+            phone("iPhone 15", {
+              spec: { platform: "ios", model: "iPhone 15", osVersion: "18.6:beta" },
+            }),
+            phone("iPhone 13", { state: "absent" }),
+            phone("iPhone 14", { workerId: "worker-b" }),
+            phone("Apple Watch", { class: "watch" }),
+          ],
+        },
+      });
+      pool.setStatusCode(503);
+      const scope = yield* Scope.make();
+      const host = yield* makeHost(pool, config(), scope);
+      const ready = yield* host.ensureReady(() => Effect.void);
+      const names = (devices: ReadonlyArray<{ readonly name: string; readonly version: string }>) =>
+        devices.map((device) => `${device.name} ${device.version}`);
+
+      // A gateway that cannot list phones still offers its simulators, and the next listing retries.
+      expect(names((yield* ready.devices.list).devices)).toEqual([
+        "iPhone 17 Pro iOS 27.0",
+        "Pixel 9 Android 36",
+      ]);
+      pool.setStatusCode(200);
+      const devices = (yield* ready.devices.list).devices;
+      expect(names(devices)).toEqual([
+        "iPhone 17 Pro iOS 27.0",
+        "Pixel 9 Android 36",
+        "iPhone 15 iOS 18.6:beta",
+      ]);
+
+      yield* ready.devices.boot(devices.find((device) => device.physical)!);
+      expect(pool.ran("open")[0]?.args.slice(0, 8)).toEqual([
+        "open",
+        "--platform",
+        "ios",
+        "--device",
+        "iPhone 15",
+        "--physical",
+        "--os",
+        "18.6:beta",
+      ]);
+      expect((yield* ready.devices.list).devices.find((device) => device.booted)).toMatchObject({
+        name: "iPhone 15",
+        physical: true,
+      });
+      yield* Scope.close(scope, Exit.void);
     }).pipe(Effect.scoped, Effect.provide(layer)),
   );
 
@@ -637,5 +717,148 @@ describe("Simlock device host", () => {
         ),
       ),
     ),
+  );
+
+  const serviceLayer = Layer.mergeAll(
+    layer,
+    NodeCrypto.layer,
+    ServerSettings.layerTest({ enableDeviceSupport: true, enableAgentDeviceAccess: true }),
+  );
+  const IPHONE = DeviceId.make("simlock:ios:iPhone 17 Pro");
+  // A pool with an empty platform is listed from the gateway every time, never from the cache.
+  const uncachedCatalog = {
+    platforms: [CATALOG.platforms[0], { platform: "android", modelRuntimes: {} }],
+  };
+  const threads = Effect.fn(function* (pool: Effect.Success<ReturnType<typeof fakePool>>) {
+    pool.setCatalog(uncachedCatalog);
+    const host = yield* makeHost(pool, config(), yield* Scope.make());
+    const service = yield* DeviceService.makeWithHosts(new Map([["pool", host]]));
+    return {
+      service,
+      open: (thread: string, deviceId: DeviceId = IPHONE) =>
+        service.open({
+          threadId: ThreadId.make(thread),
+          hostId: "pool",
+          deviceId,
+          platform: "ios",
+        }),
+      /** Holds the first listing after a lease is taken, which the open that took it runs. */
+      holdListing: Effect.gen(function* () {
+        const entered = yield* Deferred.make<void>();
+        const proceed = yield* Deferred.make<void>();
+        const opens = pool.ran("open").length;
+        let held = false;
+        pool.beforeCatalog(
+          Effect.suspend(() => {
+            if (held || pool.ran("open").length === opens) return Effect.void;
+            held = true;
+            return Deferred.succeed(entered, undefined).pipe(
+              Effect.andThen(Deferred.await(proceed)),
+            );
+          }),
+        );
+        return { entered, proceed };
+      }),
+    };
+  });
+
+  it.effect("returns only the new lease when the listing after it fails", () =>
+    Effect.gen(function* () {
+      const pool = yield* fakePool();
+      const { service, open } = yield* threads(pool);
+      expect((yield* open("first")).deviceId).toBe("lease-1");
+      pool.beforeCatalog(
+        Effect.sync(() => {
+          if (pool.ran("open").length === 2) pool.setCatalog("unreadable");
+        }),
+      );
+
+      expect(Exit.isFailure(yield* Effect.exit(open("second")))).toBe(true);
+      const sessionOf = (index: number) => {
+        const { args } = pool.ran("open")[index]!;
+        return args[args.indexOf("--session") + 1]!;
+      };
+      expect(pool.ran("close")).toHaveLength(1);
+      expect(pool.ran("close")[0]?.args).toContain(sessionOf(1));
+      pool.beforeCatalog(Effect.void);
+      yield* TestClock.adjust("2 minutes");
+      expect(pool.requests.filter((request) => request.endsWith("/renew"))).toEqual([
+        "POST /v1/leases/lease-1/renew",
+      ]);
+      expect((yield* service.state).sessions.map((session) => session.deviceId)).toEqual([
+        "lease-1",
+      ]);
+
+      // A lease held from before stays, even when opening it again fails.
+      expect(Exit.isFailure(yield* Effect.exit(open("third", DeviceId.make("lease-1"))))).toBe(
+        true,
+      );
+      expect(pool.ran("close")).toHaveLength(1);
+    }).pipe(Effect.scoped, Effect.provide(serviceLayer)),
+  );
+
+  it.effect("returns the new lease when its open is interrupted before a thread has it", () =>
+    Effect.gen(function* () {
+      const pool = yield* fakePool();
+      const { service, open, holdListing } = yield* threads(pool);
+      const { entered } = yield* holdListing;
+      const opening = yield* Effect.forkChild(open("first"));
+      yield* Deferred.await(entered);
+      yield* Fiber.interrupt(opening);
+
+      expect(pool.ran("close")).toHaveLength(1);
+      expect((yield* service.state).sessions).toEqual([]);
+      yield* TestClock.adjust("2 minutes");
+      expect(pool.requests.some((request) => request.endsWith("/renew"))).toBe(false);
+    }).pipe(Effect.scoped, Effect.provide(serviceLayer)),
+  );
+
+  it.effect("keeps a new lease another thread opened before the first open was interrupted", () =>
+    Effect.gen(function* () {
+      const pool = yield* fakePool();
+      const { service, open, holdListing } = yield* threads(pool);
+      const { entered } = yield* holdListing;
+      const opening = yield* Effect.forkChild(open("first"));
+      yield* Deferred.await(entered);
+      expect((yield* open("second", DeviceId.make("lease-1"))).deviceId).toBe("lease-1");
+      yield* Fiber.interrupt(opening);
+
+      expect(pool.ran("close")).toHaveLength(0);
+      expect((yield* service.state).sessions.map((session) => session.threadId)).toEqual([
+        "second",
+      ]);
+    }).pipe(Effect.scoped, Effect.provide(serviceLayer)),
+  );
+
+  it.effect.each([
+    { outcome: "opens it", closes: 0 },
+    { outcome: "is interrupted too", closes: 1 },
+  ])("leaves a new lease to the thread still opening it, which then $outcome", ({ closes }) =>
+    Effect.gen(function* () {
+      const pool = yield* fakePool();
+      const { service, open, holdListing } = yield* threads(pool);
+      const first = yield* holdListing;
+      const opening = yield* Effect.forkChild(open("first"));
+      yield* Deferred.await(first.entered);
+      const entered = yield* Deferred.make<void>();
+      const proceed = yield* Deferred.make<void>();
+      pool.beforeCatalog(
+        Deferred.succeed(entered, undefined).pipe(Effect.andThen(Deferred.await(proceed))),
+      );
+      const joining = yield* Effect.forkChild(open("second", DeviceId.make("lease-1")));
+      yield* Deferred.await(entered);
+      yield* Fiber.interrupt(opening);
+      expect(pool.ran("close")).toHaveLength(0);
+
+      if (closes === 0) {
+        yield* Deferred.succeed(proceed, undefined);
+        expect((yield* Fiber.join(joining)).deviceId).toBe("lease-1");
+      } else {
+        pool.beforeCatalog(Effect.void);
+        yield* Fiber.interrupt(joining);
+      }
+      expect(pool.ran("close")).toHaveLength(closes);
+      expect((yield* service.state).sessions).toHaveLength(1 - closes);
+    }).pipe(Effect.scoped, Effect.provide(serviceLayer)),
   );
 });

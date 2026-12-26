@@ -1,5 +1,6 @@
 import {
   type PullRequestAction,
+  type PullRequestActor,
   type PullRequestReviewVerdict,
   type RepositoryIdentity,
   secretSetting,
@@ -319,7 +320,10 @@ export interface SourceControlDefinition {
    * on a line of its own. Absent for a host with no such CLI.
    */
   readonly changeRequestCreateCommand?: RegExp;
-  readonly authorProfileUrl: (login: string, repositoryUrl: string) => string | null;
+  readonly authorProfileUrl: (
+    author: Pick<PullRequestActor, "login" | "isBot">,
+    repositoryUrl: string,
+  ) => string | null;
   /**
    * The references this host's own renderer links in plain text, such as `#12` or a commit SHA,
    * resolved against `repositoryUrl`, in the order they appear. Absent for a host whose grammar
@@ -351,6 +355,7 @@ export interface SourceControlDefinition {
   readonly pageRelativeLinks?: boolean;
   /** Where the host lists a change request's checks. Absent means the change request's own page. */
   readonly changeRequestChecksUrl?: (changeRequestUrl: string) => string;
+  readonly changeRequestArtifactsUrl?: (changeRequestUrl: string) => string | null;
   /**
    * The actions a server too old to report `capabilities.actions` could still take on this host's
    * change requests. Absent means none.

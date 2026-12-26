@@ -47,7 +47,7 @@ import {
   makeThreadTriageOutboxStore,
   ThreadTriageOutboxStore,
 } from "../platform/threadTriageOutboxStore.ts";
-import type { EnvironmentShellStatus } from "./shell.ts";
+import type { EnvironmentShellState, EnvironmentShellStatus } from "./shell.ts";
 import { createThreadEnvironmentAtoms } from "./threadCommands.ts";
 import * as ThreadHistoryController from "./threadHistoryController.ts";
 
@@ -133,6 +133,8 @@ const makeHarness = Effect.fn("TestThreadCommands.makeHarness")(function* (optio
   readonly loadEarlier?: () => Effect.Effect<ThreadHistoryController.ThreadHistoryLoadEarlierResult>;
   readonly reconcilePendingWork?: (threadId: ThreadId) => Effect.Effect<void>;
   readonly connected?: boolean;
+  /** A client written before the shell reported its command history. */
+  readonly withoutHistory?: boolean;
   /** Shared between harnesses to stand in for a restart. */
   readonly storage?: { value: string | null };
   /** Another tab's writes to `storage`. */
@@ -220,7 +222,13 @@ const makeHarness = Effect.fn("TestThreadCommands.makeHarness")(function* (optio
   const statusAtom = Atom.family((_environmentId: EnvironmentId) =>
     Atom.make<EnvironmentShellStatus>(options?.connected === false ? "cached" : "live"),
   );
-  const commands = createThreadEnvironmentAtoms(runtime, snapshotAtom, statusAtom);
+  const history = Atom.family(() => Atom.make<EnvironmentShellState["commandHistory"]>(undefined));
+  const commands = createThreadEnvironmentAtoms(
+    runtime,
+    snapshotAtom,
+    statusAtom,
+    options?.withoutHistory ? undefined : history,
+  );
   const registry = AtomRegistry.make();
   yield* Effect.addFinalizer(() => Effect.sync(() => registry.dispose()));
   const visibleAtom = commands.snapshotAtom(ENVIRONMENT_ID);
@@ -240,6 +248,7 @@ const makeHarness = Effect.fn("TestThreadCommands.makeHarness")(function* (optio
     disconnect,
     snapshotAtom,
     statusAtom,
+    history,
     visibleAtom,
     pendingSyncAtom,
     reconnect,
@@ -426,6 +435,25 @@ describe("interrupt turn", () => {
 });
 
 describe("title regeneration", () => {
+  it.effect("returns the request id and sequence of an armed regeneration", () =>
+    Effect.gen(function* () {
+      const h = yield* makeHarness();
+      const armed = yield* Effect.forkChild(
+        h.commands.armTitleRegeneration.run(h.registry, {
+          environmentId: ENVIRONMENT_ID,
+          input: { threadId: THREAD_ID },
+        }),
+        { startImmediately: true },
+      );
+      const request = yield* Queue.take(h.requests);
+      yield* Deferred.succeed(request.reply, { sequence: 2 });
+      expect(yield* Fiber.join(armed)).toEqual({
+        requestId: request.command.commandId,
+        sequence: 2,
+      });
+    }),
+  );
+
   it.effect("resolves with the outcome recorded for its own request", () =>
     Effect.gen(function* () {
       const h = yield* makeHarness();
@@ -662,6 +690,84 @@ describe("remote thread lifecycle commands", () => {
         Exit.isFailure(exit) && Option.getOrUndefined(Cause.findErrorOption(exit.cause))?._tag,
       ).toBe(error);
       expect(h.registry.get(h.visibleAtom)).toBe(SNAPSHOT);
+    }),
+  );
+
+  it.effect.each(["early", "late", "resume"])("shows restored placement after %s", (when) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const h = yield* makeHarness();
+        const source = h.snapshotAtom(ENVIRONMENT_ID);
+        h.registry.set(source, { ...SNAPSHOT, snapshotSequence: 10 });
+        const settle = yield* Effect.forkChild(
+          h.commands.settle.run(h.registry, {
+            environmentId: ENVIRONMENT_ID,
+            input: { threadId: THREAD_ID },
+          }),
+          { startImmediately: true },
+        );
+        const request = yield* Queue.take(h.requests);
+        expect(h.registry.get(h.visibleAtom)?.threads[0]?.settledOverride).toBe("settled");
+        if (when === "late") h.registry.set(source, SNAPSHOT);
+        yield* Deferred.succeed(request.reply, { sequence: 11 });
+        yield* Fiber.join(settle);
+
+        h.registry.set(h.statusAtom(ENVIRONMENT_ID), "synchronizing");
+        if (when !== "resume") h.registry.set(source, SNAPSHOT);
+        else h.registry.set(h.history(ENVIRONMENT_ID), { synchronizedSession: {} as RpcSession });
+        h.registry.set(h.statusAtom(ENVIRONMENT_ID), "live");
+
+        expect(h.registry.get(h.visibleAtom)?.threads[0]?.settledOverride).toBeNull();
+      }),
+    ),
+  );
+
+  it.effect.each([
+    { eventLogId: "log-a", shown: "settled" },
+    { eventLogId: "log-b", shown: null },
+  ])(
+    "before the first sync, a lower snapshot of $eventLogId after log-a shows placement $shown",
+    ({ eventLogId, shown }) =>
+      Effect.gen(function* () {
+        const h = yield* makeHarness();
+        const source = h.snapshotAtom(ENVIRONMENT_ID);
+        h.registry.set(source, { ...SNAPSHOT, snapshotSequence: 105, eventLogId: "log-a" });
+        const settle = yield* Effect.forkChild(
+          h.commands.settle.run(h.registry, {
+            environmentId: ENVIRONMENT_ID,
+            input: { threadId: THREAD_ID },
+          }),
+          { startImmediately: true },
+        );
+        const request = yield* Queue.take(h.requests);
+        yield* Deferred.succeed(request.reply, { sequence: 106 });
+        yield* Fiber.join(settle);
+
+        h.registry.set(source, { ...SNAPSHOT, snapshotSequence: 104, eventLogId });
+        expect(h.registry.get(h.visibleAtom)?.threads[0]?.settledOverride).toBe(shown);
+      }),
+  );
+
+  it.effect("waits for the accepted sequence when the client passes no command history", () =>
+    Effect.gen(function* () {
+      const h = yield* makeHarness({ withoutHistory: true });
+      const source = h.snapshotAtom(ENVIRONMENT_ID);
+      h.registry.set(source, { ...SNAPSHOT, snapshotSequence: 10 });
+      const settle = yield* Effect.forkChild(
+        h.commands.settle.run(h.registry, {
+          environmentId: ENVIRONMENT_ID,
+          input: { threadId: THREAD_ID },
+        }),
+        { startImmediately: true },
+      );
+      const request = yield* Queue.take(h.requests);
+      yield* Deferred.succeed(request.reply, { sequence: 11 });
+      expect(yield* Fiber.join(settle)).toEqual({ sequence: 11 });
+
+      h.registry.set(source, SNAPSHOT);
+      expect(h.registry.get(h.visibleAtom)?.threads[0]?.settledOverride).toBe("settled");
+      h.registry.set(source, { ...SNAPSHOT, snapshotSequence: 11 });
+      expect(h.registry.get(h.visibleAtom)?.threads[0]?.settledOverride).toBeNull();
     }),
   );
 
@@ -1059,21 +1165,28 @@ describe("settle and snooze while the environment is offline", () => {
     }),
   );
 
-  it.effect("drops a queued settle when the thread changed on the server meanwhile", () =>
+  it.effect.each([
+    ["new work arrived", {}, { latestRunId: RunId.make("run-2"), itemCount: 3 }],
+    [
+      "the pinned thread was reordered",
+      { pinnedAt: NOW, pinOrderKey: "g" },
+      { pinnedAt: NOW, pinOrderKey: "t" },
+    ],
+    ["the active thread was reordered", { activeOrderKey: "g" }, { activeOrderKey: "t" }],
+  ] as const)("drops a queued settle when %s on the server meanwhile", ([, before, after]) =>
     Effect.gen(function* () {
       const h = yield* makeHarness({ connected: false });
+      h.registry.set(h.snapshotAtom(ENVIRONMENT_ID), {
+        ...SNAPSHOT,
+        threads: [{ ...SNAPSHOT.threads[0]!, ...before }],
+      });
       yield* Effect.exit(h.commands.settle.run(h.registry, target));
+      expect(yield* queued(h)).toHaveLength(1);
       yield* h.reconnect("synchronizing");
       const changed = {
         ...SNAPSHOT,
         snapshotSequence: 5,
-        threads: [
-          {
-            ...SNAPSHOT.threads[0]!,
-            latestRunId: RunId.make("run-2"),
-            itemCount: 3,
-          },
-        ],
+        threads: [{ ...SNAPSHOT.threads[0]!, ...after }],
       };
       h.registry.set(h.snapshotAtom(ENVIRONMENT_ID), changed);
       h.registry.set(h.statusAtom(ENVIRONMENT_ID), "live");
@@ -1195,6 +1308,38 @@ describe("settle and snooze while the environment is offline", () => {
         type: "thread.settle",
         commandId: entry!.commandId,
       });
+      yield* Deferred.succeed(request.reply, { sequence: 2 });
+      yield* nothingPending(h);
+    }),
+  );
+
+  it.effect("sends an unchanged settle stored by a build that did not compare order keys", () =>
+    Effect.gen(function* () {
+      const storage = {
+        value: JSON.stringify({
+          entries: [
+            {
+              environmentId: ENVIRONMENT_ID,
+              threadId: THREAD_ID,
+              commandId: "stored-settle",
+              action: { type: "settle" },
+              queuedAt: "2026-09-12T10:00:00.000Z",
+              seen: '[null,"idle",0,null,null,null,null,null,null,1789207200000]',
+            },
+          ],
+        }),
+      };
+      const h = yield* makeHarness({ connected: false, storage });
+      h.registry.set(h.snapshotAtom(ENVIRONMENT_ID), {
+        ...SNAPSHOT,
+        threads: [
+          { ...SNAPSHOT.threads[0]!, pinnedAt: NOW, pinOrderKey: "g", activeOrderKey: "g" },
+        ],
+      });
+      yield* waitFor(h.registry, h.pendingSyncAtom, (threads) => threads.has(THREAD_ID));
+      yield* h.reconnect();
+      const request = yield* Queue.take(h.requests);
+      expect(request.command).toMatchObject({ type: "thread.settle", commandId: "stored-settle" });
       yield* Deferred.succeed(request.reply, { sequence: 2 });
       yield* nothingPending(h);
     }),

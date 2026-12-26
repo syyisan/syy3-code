@@ -1,9 +1,12 @@
 import { graphemePrefix } from "@t3tools/shared/graphemes";
+import { formatFixed } from "../../lib/formatBytes";
 
 export function formatDiagnosticsDuration(value: number): string {
   const milliseconds = Math.round(value);
-  if (milliseconds < 1_000) return `${milliseconds} ms`;
-  return `${(value / 1_000).toFixed(value >= 10_000 ? 1 : 2).replace(/\.0+$/, "")} s`;
+  if (milliseconds < 1_000) return `${formatFixed(milliseconds, 0)} ms`;
+  const digits = value >= 10_000 ? 1 : 2;
+  const seconds = Number((value / 1_000).toFixed(digits));
+  return `${formatFixed(seconds, Number.isInteger(seconds) ? 0 : digits)} s`;
 }
 
 export function formatProcessName({

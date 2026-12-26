@@ -206,6 +206,19 @@ const make = Effect.gen(function* () {
           }),
       ),
     );
+    const copyHistory = (threadId: ThreadId) =>
+      agentSessionImporter.importNativeHistory({ threadId, workspaceRoot }).pipe(
+        Effect.mapError(
+          (cause) =>
+            new AcpRegistryOperationError({
+              reason: "session_import_failed",
+              message: "Could not import the ACP session history.",
+              threadId,
+              cause,
+            }),
+        ),
+        Effect.as({ threadId, imported: true } as const),
+      );
     if (existing !== null) {
       // A derived ID alone does not verify the native session binding for a cross-project repair.
       if (owner === null && existing.projectId !== input.projectId)
@@ -215,17 +228,7 @@ const make = Effect.gen(function* () {
         hasRun: existing.latestRunId !== null,
       });
       if (!repairing) return { threadId, imported: false } as const;
-      yield* agentSessionImporter.importNativeHistory({ threadId, workspaceRoot }).pipe(
-        Effect.mapError(
-          (cause) =>
-            new AcpRegistryOperationError({
-              reason: "session_import_failed",
-              message: "Could not import the ACP session history.",
-              cause,
-            }),
-        ),
-      );
-      return { threadId, imported: true } as const;
+      return yield* copyHistory(threadId);
     }
 
     const provider = (yield* providerRegistry.getProviders).find(
@@ -281,20 +284,8 @@ const make = Effect.gen(function* () {
         cause: launched.failure,
       });
     }
-    const launchedThreadId = launched.success.threadId;
-    // The thread is usable without its history, so a failed read only logs.
-    yield* agentSessionImporter
-      .importNativeHistory({ threadId: launchedThreadId, workspaceRoot })
-      .pipe(
-        Effect.catch((cause) =>
-          Effect.logWarning("Could not import ACP session history", {
-            instanceId: input.instanceId,
-            sessionId: input.sessionId,
-            cause,
-          }),
-        ),
-      );
-    return { threadId: launchedThreadId, imported: true } as const;
+    // The launched thread stays history-pending, so importing this session again repairs it.
+    return yield* copyHistory(launched.success.threadId);
   }, coordinator.withSessionMutation);
 
   return AcpRegistrySessions.of({ project, sessionManager, findOwner, findOwners, importSession });

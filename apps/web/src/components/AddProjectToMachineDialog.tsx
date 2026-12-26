@@ -42,6 +42,7 @@ import { seedDraftModelSelection } from "../lib/seedDraftModelSelection";
 import { newProjectId } from "../lib/utils";
 import { readProject, subscribeProject, useProject } from "../state/entities";
 import { useEnvironments } from "../state/environments";
+import { holdProjectCloneToasts, silenceProjectCloneToasts } from "../state/projectClones";
 import { projectEnvironment } from "../state/projects";
 import { useDebouncedValue } from "../state/queries";
 import { useEnvironmentQuery } from "../state/query";
@@ -235,6 +236,13 @@ function AddProjectToMachineDialog({ request }: { request: AddProjectToMachineRe
     }
     setSubmitting(true);
     setError(null);
+    const requestedId = newProjectId();
+    const releaseToastHold = holdProjectCloneToasts(
+      scopeProjectRef(target.environmentId, requestedId),
+    );
+    const unsubscribe = useRequest.subscribe(({ request: current }) => {
+      if (current !== request) releaseToastHold();
+    });
     try {
       const projectId = await addProjectToMachine(
         {
@@ -244,7 +252,7 @@ function AddProjectToMachineDialog({ request }: { request: AddProjectToMachineRe
             project.workspaceRoot,
           ),
           target: { environmentId: target.environmentId, label: target.label },
-          projectId: newProjectId(),
+          projectId: requestedId,
           title: project.title,
           remoteUrl,
           destinationPath: destinationPath.trim(),
@@ -255,14 +263,19 @@ function AddProjectToMachineDialog({ request }: { request: AddProjectToMachineRe
       // A handoff waits for setup; closing the dialog meanwhile drops the move.
       if (useRequest.getState().request === request) {
         const targetRef = scopeProjectRef(target.environmentId, projectId);
+        silenceProjectCloneToasts(targetRef);
         close();
         if (request.onReady) request.onReady(targetRef);
         else openClonedProject(targetRef);
       }
     } catch (cause) {
-      setError(thrownErrorMessage(cause, m) ?? gt("Could not start the clone."));
-      setSubmitting(false);
+      if (useRequest.getState().request === request) {
+        setError(thrownErrorMessage(cause, m) ?? gt("Could not start the clone."));
+        setSubmitting(false);
+      }
     }
+    unsubscribe();
+    releaseToastHold();
   };
 
   return (
@@ -299,7 +312,9 @@ function AddProjectToMachineDialog({ request }: { request: AddProjectToMachineRe
                     kind={resolveEnvironmentMachineKind(source?.serverConfig ?? null)}
                     className="size-3.5 shrink-0"
                   />
-                  <span className="truncate">{source?.label ?? gt("This machine")}</span>
+                  <span className="truncate" dir="auto">
+                    {source?.label ?? gt("This machine")}
+                  </span>
                 </span>
                 <span className="flex min-w-0 font-mono text-muted-foreground text-xs">
                   <MiddleTruncate value={project?.workspaceRoot ?? ""} />
@@ -325,7 +340,9 @@ function AddProjectToMachineDialog({ request }: { request: AddProjectToMachineRe
                   <Select
                     value={target?.environmentId ?? null}
                     onValueChange={(value) => {
-                      if (value) setTargetId(value);
+                      if (!value) return;
+                      setTargetId(value);
+                      setError(null);
                     }}
                     items={targets.map((t) => ({ value: t.environmentId, label: t.label }))}
                   >
@@ -351,7 +368,9 @@ function AddProjectToMachineDialog({ request }: { request: AddProjectToMachineRe
                     {target ? (
                       <EnvironmentMachineIcon kind={target.machine} className="size-3.5 shrink-0" />
                     ) : null}
-                    <span className="truncate">{target?.label ?? gt("No machine available")}</span>
+                    <span className="truncate" dir="auto">
+                      {target?.label ?? gt("No machine available")}
+                    </span>
                   </span>
                 )}
                 <span className="flex min-w-0 font-mono text-muted-foreground text-xs">
@@ -370,7 +389,9 @@ function AddProjectToMachineDialog({ request }: { request: AddProjectToMachineRe
                   value={protocol ? [protocol] : []}
                   onValueChange={(next) => {
                     const value = next[0];
-                    if (value === "ssh" || value === "https") setProtocol(value);
+                    if (value !== "ssh" && value !== "https") return;
+                    setProtocol(value);
+                    setError(null);
                   }}
                 >
                   <Toggle value="ssh">SSH</Toggle>
@@ -388,10 +409,12 @@ function AddProjectToMachineDialog({ request }: { request: AddProjectToMachineRe
               </Label>
               <Input
                 id={`${id}-path`}
+                dir="ltr"
                 value={destinationPath}
-                onChange={(event) =>
-                  setPathOverride(resolvePastedPath(destinationPath, event.target.value))
-                }
+                onChange={(event) => {
+                  setPathOverride(resolvePastedPath(destinationPath, event.target.value));
+                  setError(null);
+                }}
                 spellCheck={false}
                 autoComplete="off"
               />
@@ -421,17 +444,30 @@ function AddProjectToMachineDialog({ request }: { request: AddProjectToMachineRe
                   ) : null}
                 </div>
                 {canSearchFiles && (allIgnoredFiles.data?.truncated || fileQuery.length > 0) ? (
+                  // Native search inputs clear on Escape even during IME composition.
                   <Input
+                    dir="ltr"
                     size="sm"
-                    type="search"
+                    type="text"
+                    role="searchbox"
+                    enterKeyHint="search"
                     aria-label={gt("Search ignored files")}
                     placeholder={gt("Search ignored files")}
                     value={fileQuery}
                     maxLength={256}
                     onChange={(event) => setFileQuery(event.target.value)}
-                    // Enter would otherwise submit the clone.
                     onKeyDown={(event) => {
+                      // Enter would otherwise submit the clone.
                       if (event.key === "Enter") event.preventDefault();
+                      if (event.nativeEvent.isComposing || event.keyCode === 229) {
+                        event.stopPropagation();
+                        return;
+                      }
+                      if (event.key === "Escape" && (fileQuery || event.repeat)) {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        setFileQuery("");
+                      }
                     }}
                     spellCheck={false}
                     autoComplete="off"

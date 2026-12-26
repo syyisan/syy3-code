@@ -424,6 +424,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
       invalidateUsageCache: Cache.invalidateAll(capabilitiesProbeCache),
       // Counted from creation, the first check would land before the startup usage reading expires.
       delayFirstInterval: true,
+      awaitEnrichmentOnRefresh: true,
       enrichSnapshot: ({ settings, snapshot, publishSnapshot }) =>
         resolveMaintenance().pipe(
           Effect.flatMap((maintenanceCapabilities) =>

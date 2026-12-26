@@ -13,11 +13,15 @@ import {
 import { DraftId } from "~/composerDraftStore";
 import { AsyncResult } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
+import { page, userEvent } from "vite-plus/test/browser";
 
 const state = vi.hoisted(() => ({
   issuesSupported: false,
   isDraft: false,
   headSha: "shown-head",
+  changedFiles: 1,
+  additions: 1,
+  formattingLocale: undefined as string | undefined,
   status: "success" as PullRequestCheck["status"],
   extraStatus: null as PullRequestCheck["status"] | null,
   mergeMethods: ["merge"] as Array<"merge" | "squash" | "rebase">,
@@ -32,6 +36,10 @@ const state = vi.hoisted(() => ({
   projectMergeMethods: {} as Record<string, "merge" | "squash" | "rebase">,
 }));
 
+vi.mock(import("~/i18n/I18nProvider"), async (original) => ({
+  ...(await original()),
+  useFormattingLocale: () => state.formattingLocale,
+}));
 vi.mock(import("~/state/use-atom-command"), () => ({
   useAtomCommand: (() => state.perform) as never,
 }));
@@ -65,8 +73,8 @@ const queryData = () => ({
   mergeability: "mergeable",
   headBranch: "feature",
   baseBranch: "main",
-  changedFiles: 1,
-  additions: 1,
+  changedFiles: state.changedFiles,
+  additions: state.additions,
   deletions: 0,
   checks: [state.status, ...(state.extraStatus ? [state.extraStatus] : [])].map((status) => ({
     name: `CI-${status}`,
@@ -90,7 +98,7 @@ vi.mock(import("~/state/query"), async (importOriginal) => ({
   useEnvironmentQueryRefresh: () => ({ refresh: vi.fn(), isPending: () => false }),
   useEnvironmentQuery: (() => ({
     data: {
-      code: { additions: 1, deletions: 0 },
+      code: { additions: state.additions, deletions: 0 },
       tests: { additions: 0, deletions: 0 },
       mocks: { additions: 0, deletions: 0 },
       generated: { additions: 0, deletions: 0 },
@@ -176,6 +184,33 @@ const clickButton = async (scope: ParentNode, label: string) =>
       .find((button) => button.textContent?.trim() === label)!
       .click();
   });
+
+it("groups file and line counts in the app language, not the browser's", async () => {
+  await using screen = await setup();
+  // Pick an app language whose grouping differs from the browser's, so the browser locale cannot pass.
+  const [locale, expected] =
+    new Intl.NumberFormat().format(1234) === "1.234" ? ["en", "1,234"] : ["de", "1.234"];
+  Object.assign(state, { formattingLocale: locale, changedFiles: 1234, additions: 1234 });
+  await screen.rerender(
+    <ThreadDetailsPrRow
+      environmentId={EnvironmentId.make("environment")}
+      pr={null}
+      number={1}
+      status={null}
+      project={repositoryProject}
+      label="Test PR"
+      onOpen={vi.fn()}
+    />,
+  );
+  await userEvent.hover(page.getByRole("button", { name: /Test PR/ }).first());
+
+  await vi.waitFor(() => {
+    const text = document.querySelector("[data-slot=tooltip-positioner]")?.textContent;
+    expect(text).toContain(`${expected} files+${expected}-0`);
+    // The row reads the count out plainly, then shows it grouped.
+    expect(text).toContain(`1234 additions, 0 deletions+${expected}-0`);
+  });
+});
 
 it("merges with the last selected merge method", async () => {
   await using screen = await setup();
@@ -274,6 +309,9 @@ async function setup() {
 
   state.issuesSupported = false;
   state.headSha = "shown-head";
+  state.changedFiles = 1;
+  state.additions = 1;
+  state.formattingLocale = undefined;
   state.isDraft = false;
   state.status = "success";
   state.extraStatus = null;
@@ -503,4 +541,32 @@ it("keeps Ready pending when refreshed detail becomes mergeable before the actio
     await result;
   });
   await expect.element(screen.getByRole("button", { name: "Merge", exact: true })).toBeEnabled();
+});
+
+it("replaces the focused pull request card with the hovered action tooltip", async () => {
+  await using screen = await setup();
+  await screen.rerender(
+    <div style={{ width: 320, paddingTop: 320 }}>
+      <ThreadDetailsPrRow
+        environmentId={EnvironmentId.make("environment")}
+        pr={null}
+        number={1}
+        status={null}
+        project={repositoryProject}
+        label="Test PR"
+        onOpen={vi.fn()}
+      />
+    </div>,
+  );
+  const popups = () => document.querySelectorAll('[data-slot="tooltip-popup"]');
+
+  await userEvent.keyboard("{Tab}");
+  await expect.element(screen.getByRole("button", { name: /Test PR/ })).toHaveFocus();
+  await expect.element(page.getByText("main ← feature")).toBeVisible();
+  expect(popups()).toHaveLength(1);
+
+  await userEvent.hover(screen.getByRole("button", { name: "Merge", exact: true }));
+  await expect.element(page.getByText(/Merge this pull request/)).toBeVisible();
+  await expect.element(page.getByText("main ← feature")).not.toBeInTheDocument();
+  expect(popups()).toHaveLength(1);
 });

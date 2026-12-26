@@ -3231,6 +3231,129 @@ describe("ThreadSettlementServiceV2 terminals", () => {
     }),
   );
 
+  it.effect("skips the settle script for a fork or side chat in its source's worktree", () =>
+    Effect.gen(function* () {
+      const source = appThread("fork-source", "active", "/worktrees/source");
+      const child = (id: string, worktreePath: string, sideChat: boolean) => ({
+        ...appThread(id, "settled", worktreePath),
+        lineage: {
+          parentThreadId: source.id,
+          relationshipToParent: "fork" as const,
+          rootThreadId: source.id,
+          ...(sideChat ? { sideChat: true } : {}),
+        },
+      });
+      const fork = child("fork-shared", "/worktrees/source", false);
+      const sideChat = child("side-chat-shared", "/worktrees/source", true);
+      const own = child("fork-own", "/worktrees/own", false);
+      const fixture = yield* makeHarness({
+        snapshot: makeSnapshot([]),
+        currentThreads: [source, fork, sideChat, own],
+        existingWorktreePaths: ["/worktrees/source", "/worktrees/own"],
+      });
+
+      yield* Effect.gen(function* () {
+        const service = yield* ThreadSettlementService.ThreadSettlementServiceV2;
+        yield* startHarness(service, fixture.activation, fixture.snapshotReads);
+        // The worktree belongs to the source, so only the fork with its own worktree runs it.
+        yield* fixture.publishEvent(settledEvent(fork));
+        yield* fixture.publishEvent(settledEvent(sideChat));
+        yield* fixture.publishEvent(settledEvent(own));
+        assert.strictEqual((yield* Queue.take(fixture.scriptRuns)).threadId, own.id);
+      }).pipe(Effect.provide(fixture.layer));
+    }),
+  );
+
+  it.effect.each(["deletedAt", "archivedAt"] as const)(
+    "runs a fork's settle script when its source left the shared worktree (%s)",
+    (left) =>
+      Effect.gen(function* () {
+        const source = {
+          ...appThread("fork-source", null, "/worktrees/source"),
+          [left]: DateTime.makeUnsafe(NOW),
+        };
+        const fork = {
+          ...appThread("fork-shared", "settled", "/worktrees/source"),
+          lineage: {
+            parentThreadId: source.id,
+            relationshipToParent: "fork" as const,
+            rootThreadId: source.id,
+          },
+        };
+        const marker = appThread("marker-thread", "settled", "/worktrees/marker");
+        const fixture = yield* makeHarness({
+          snapshot: makeSnapshot([]),
+          currentThreads: [source, fork, marker],
+          existingWorktreePaths: ["/worktrees/source", "/worktrees/marker"],
+        });
+
+        yield* Effect.gen(function* () {
+          const service = yield* ThreadSettlementService.ThreadSettlementServiceV2;
+          yield* startHarness(service, fixture.activation, fixture.snapshotReads);
+          yield* fixture.publishEvent(settledEvent(fork));
+          yield* fixture.publishEvent(settledEvent(marker));
+          assert.strictEqual((yield* Queue.take(fixture.scriptRuns)).threadId, fork.id);
+        }).pipe(Effect.provide(fixture.layer));
+      }),
+  );
+
+  it.effect("waits for an open subagent whose parent was archived unsettled", () =>
+    Effect.gen(function* () {
+      const parent = {
+        ...appThread("archived-parent", null, "/worktrees/shared"),
+        archivedAt: DateTime.makeUnsafe(NOW),
+      };
+      const subagent = {
+        ...appThread("open-subagent", null, "/worktrees/shared"),
+        lineage: {
+          parentThreadId: parent.id,
+          relationshipToParent: "subagent" as const,
+          rootThreadId: parent.id,
+        },
+      };
+      const other = appThread("other-thread", "settled", "/worktrees/shared");
+      const marker = appThread("marker-thread", "settled", "/worktrees/marker");
+      const currentThreads = [parent, subagent, other, marker];
+      const fixture = yield* makeHarness({
+        snapshot: makeSnapshot([]),
+        currentThreads,
+        existingWorktreePaths: ["/worktrees/shared", "/worktrees/marker"],
+        onScriptRun: (input) =>
+          Effect.succeed({
+            status: "started",
+            scriptId: "clean",
+            scriptName: "Clean",
+            scriptCommand: "clean",
+            terminalId: `settle-${input.threadId}`,
+            cwd: input.worktreePath,
+            async: true,
+          }),
+      });
+
+      yield* Effect.gen(function* () {
+        const service = yield* ThreadSettlementService.ThreadSettlementServiceV2;
+        yield* startHarness(service, fixture.activation, fixture.snapshotReads);
+        yield* fixture.publishEvent(settledEvent(other));
+        yield* fixture.publishEvent(settledEvent(marker));
+        assert.strictEqual((yield* Queue.take(fixture.scriptRuns)).threadId, marker.id);
+
+        const settled = {
+          ...subagent,
+          settledOverride: "settled" as const,
+          settledAt: other.settledAt,
+        };
+        currentThreads[1] = settled;
+        yield* fixture.publishEvent(settledEvent(settled));
+        assert.strictEqual(
+          (yield* Queue.take(fixture.scriptRuns)).worktreePath,
+          "/worktrees/shared",
+        );
+        yield* service.drain;
+        assert.isTrue(Option.isNone(yield* Queue.poll(fixture.scriptRuns)));
+      }).pipe(Effect.provide(fixture.layer));
+    }),
+  );
+
   it.effect("runs the settle script once when a settlement is re-emitted", () =>
     Effect.gen(function* () {
       const repeated = appThread("repeated-thread", "settled", "/worktrees/repeated");
@@ -3613,7 +3736,12 @@ describe("worktreeUsedByOtherThread", () => {
         }),
       ]),
     ).toBe(true);
-    const archivedParent = sibling("archived-parent", { archivedAt: at(-1) });
+    const archivedParent = sibling("archived-parent", {
+      archivedAt: at(-1),
+      settledOverride: "settled",
+    });
     expect(used([childOf(archivedParent.id)], [archivedParent])).toBe(false);
+    const unsettledParent = { ...archivedParent, settledOverride: null };
+    expect(used([childOf(unsettledParent.id)], [unsettledParent])).toBe(true);
   });
 });

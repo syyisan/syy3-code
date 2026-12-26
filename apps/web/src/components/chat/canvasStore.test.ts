@@ -21,6 +21,7 @@ const measurements = (width: number, height = 900): ChatCanvasMeasurements => ({
   maxChatWidth: 768,
   maxHtmlPreviewWidth: 768,
   minChatWidth: 640,
+  detailsCardWidth: 280,
   composerHeight: 180,
   timelineGutter: 0,
   findBar: null,
@@ -45,6 +46,19 @@ describe("chat canvas model", () => {
     expect(resolve(1400)).toBe("inline");
     expect(resolve(900)).toBe("popover");
     expect(resolve(1400, 900)).toBe("popover");
+  });
+
+  it("gives the details card the width measured at a larger interface font size", () => {
+    const resolve = (width: number) =>
+      resolveChatCanvasModel({
+        measurements: { ...measurements(width), detailsCardWidth: 350 },
+        detailsCardMeasurement: null,
+        threadRef,
+        preview: null,
+        detailsCardInlineOpen: true,
+      });
+    expect(resolve(1400).detailsCardPlacement).toMatchObject({ x: 1038, width: 350 });
+    expect(resolve(1060).detailsCardMode).toBe("popover");
   });
 
   describe("while a panel transition hides the open card", () => {
@@ -165,10 +179,15 @@ describe("chat canvas model", () => {
   it("moves a preview out from under an open details popover and back when it closes", () => {
     const resolve = (
       detailsCardPopoverOpen: boolean,
-      { width = 844, fullContentHeight = null as number | null, y = 60 } = {},
+      {
+        width = 844,
+        fullContentHeight = null as number | null,
+        y = 60,
+        detailsCardWidth = 280,
+      } = {},
     ) =>
       resolveChatCanvasModel({
-        measurements: measurements(width, 700),
+        measurements: { ...measurements(width, 700), detailsCardWidth },
         detailsCardMeasurement:
           fullContentHeight === null ? null : { threadRef, width: 280, fullContentHeight },
         threadRef,
@@ -181,6 +200,7 @@ describe("chat canvas model", () => {
     expect(closed.layout.frame!.x).toBe(844 - 240 - 12);
     const open = resolve(true).layout.frame!;
     expect(open).toEqual({ ...closed.layout.frame!, x: 844 - 280 - 12 - 12 - 240 });
+    expect(resolve(true, { detailsCardWidth: 350 }).layout.frame!.x).toBe(844 - 350 - 24 - 240);
     // A card that ends above the preview leaves it alone.
     expect(resolve(true, { fullContentHeight: 200, y: 300 }).layout.frame).toEqual(
       resolve(false, { fullContentHeight: 200, y: 300 }).layout.frame,

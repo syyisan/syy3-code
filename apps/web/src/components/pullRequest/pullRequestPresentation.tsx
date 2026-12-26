@@ -8,6 +8,7 @@ import type {
   PullRequestMergeability,
   PullRequestReviewDecision,
   PullRequestState,
+  ScopedThreadRef,
 } from "@t3tools/contracts";
 import { formatDiffCount } from "@t3tools/client-runtime/diff-count";
 import {
@@ -24,6 +25,7 @@ import {
 import { msg, useGT, useMessages } from "gt-react";
 import { Children, type CSSProperties, isValidElement, type ReactNode, useState } from "react";
 
+import { WebLink } from "~/browser/WebLink";
 import { m, type MessageResolver } from "~/i18n/messages";
 import { cn } from "~/lib/utils";
 
@@ -61,7 +63,9 @@ export function PullRequestLabelChip({
       {...(focusable && label.description ? { tabIndex: 0 } : {})}
       {...(color ? { style: { "--label": color } as CSSProperties } : {})}
     >
-      <span className="truncate">{label.name}</span>
+      <span className="truncate" dir="auto">
+        {label.name}
+      </span>
       {label.description ? <span className="sr-only">: {label.description}</span> : null}
       {children}
     </Badge>
@@ -504,13 +508,13 @@ export function PullRequestActorLabel({
   className,
   variant = "label",
   tooltip = true,
-  profileUrl,
+  profile,
 }: {
   actor: PullRequestActor | null;
   className?: string;
   variant?: "label" | "avatar";
   tooltip?: boolean;
-  profileUrl?: string | null;
+  profile?: { readonly url: string; readonly threadRef: ScopedThreadRef | null } | null;
 }) {
   const gt = useGT();
   const login = actor?.login ?? "ghost";
@@ -527,14 +531,13 @@ export function PullRequestActorLabel({
   return (
     <SharedTooltipTrigger
       render={
-        profileUrl ? (
+        profile ? (
           <InlineButton
             className={placement}
             render={
-              <a
-                href={profileUrl}
-                target="_blank"
-                rel="noopener noreferrer"
+              <WebLink
+                href={profile.url}
+                threadRef={profile.threadRef}
                 aria-label={gt("Open {login}'s profile", { login })}
               />
             }
@@ -546,7 +549,7 @@ export function PullRequestActorLabel({
       label={
         <>
           {actor?.name && actor.name !== login ? `${actor.name} (@${login})` : login}
-          {profileUrl ? ` · ${gt("Open profile")}` : ""}
+          {profile ? ` · ${gt("Open profile")}` : ""}
         </>
       }
     >
@@ -556,10 +559,12 @@ export function PullRequestActorLabel({
 }
 
 export function PullRequestDiffStat({
+  formatCount = formatDiffCount,
   additions,
   deletions,
   className,
 }: {
+  formatCount?: typeof formatDiffCount;
   additions: number;
   deletions: number;
   className?: string;
@@ -575,10 +580,10 @@ export function PullRequestDiffStat({
       className={cn("inline-flex items-baseline gap-1 tabular-nums", className)}
     >
       <span aria-hidden="true" className="text-diff-addition-foreground">
-        +{formatDiffCount(additions)}
+        +{formatCount(additions)}
       </span>
       <span aria-hidden="true" className="text-diff-deletion">
-        -{formatDiffCount(deletions)}
+        -{formatCount(deletions)}
       </span>
     </span>
   );

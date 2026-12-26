@@ -156,6 +156,7 @@ export function FileSearchResults(props: {
                       {result.line}
                     </span>
                     <span
+                      dir="ltr"
                       data-broadcast-line
                       className="line-clamp-3 break-words whitespace-pre-wrap text-muted-foreground"
                     >

@@ -1610,6 +1610,7 @@ it.effect(
             Effect.sync(() => {
               opened.push(input);
               return {
+                providerSession: { capabilities: { threads: { canReadThreadSnapshot: true } } },
                 readThreadSnapshot: ({ providerThread }) =>
                   failRead
                     ? Effect.fail(
@@ -1691,6 +1692,44 @@ it.effect(
     }).pipe(Effect.scoped, Effect.provide(persistence)),
 );
 
+it.effect("keeps a resume-only session's ACP history pending until it can be replayed", () =>
+  Effect.gen(function* () {
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const threadId = yield* seedOwner(candidate(CODEX_MODEL_SELECTION, "resume-only"));
+    let canReadThreadSnapshot = false;
+    const adapter = {
+      openSession: () =>
+        Effect.succeed({
+          providerSession: { capabilities: { threads: { canReadThreadSnapshot } } },
+          readThreadSnapshot: ({ providerThread }) =>
+            Effect.succeed({
+              providerThread,
+              providerTurns: [],
+              runtimeRequests: [],
+              reasoningMessageIds: [],
+              messages: [],
+            }),
+        } as Pick<ProviderAdapter.ProviderAdapterV2SessionRuntime, "readThreadSnapshot">),
+    } as unknown as ProviderAdapter.ProviderAdapterV2["Service"];
+    const importer = yield* makeImporter([], Effect.void, () => Effect.succeed(adapter));
+    const importHistory = importer.importNativeHistory({
+      threadId,
+      workspaceRoot: "/workspace/project",
+    });
+
+    expect(yield* Effect.result(importHistory)).toMatchObject({ _tag: "Failure" });
+    expect(
+      (yield* projections.getThreadRecords(threadId, [])).thread.historyOrigin,
+    ).toBeUndefined();
+
+    canReadThreadSnapshot = true;
+    expect(yield* importHistory).toBe(0);
+    expect((yield* projections.getThreadRecords(threadId, [])).thread.historyOrigin).toBe(
+      "v1_import",
+    );
+  }).pipe(Effect.scoped, Effect.provide(persistence)),
+);
+
 it.effect("releases the ACP import lock when a native session never answers", () =>
   Effect.gen(function* () {
     const projections = yield* ProjectionStore.ProjectionStoreV2;
@@ -1713,6 +1752,7 @@ it.effect("releases the ACP import lock when a native session never answers", ()
             );
           }
           return Effect.succeed({
+            providerSession: { capabilities: { threads: { canReadThreadSnapshot: true } } },
             readThreadSnapshot: ({ providerThread }) =>
               Effect.succeed({
                 providerThread,
@@ -1786,6 +1826,7 @@ const importDuringCommand = Effect.fn(function* (
   const adapter = {
     openSession: () =>
       Effect.succeed({
+        providerSession: { capabilities: { threads: { canReadThreadSnapshot: true } } },
         readThreadSnapshot: ({ providerThread }) =>
           Deferred.await(loaded).pipe(
             Effect.as({

@@ -49,6 +49,7 @@ import {
   isStandaloneIssueTracker,
   type IssueInvolvementFilter,
   type IssueTrackerApi,
+  type StandaloneIssueTrackerApi,
   type TrackerIssueDetail,
   type TrackerIssueLink,
 } from "@t3tools/source-control-core/server/IssueTracker";
@@ -386,6 +387,36 @@ const make = Effect.gen(function* () {
       }),
     );
 
+  const requireStandaloneProject = Effect.fnUntraced(function* (
+    ref: IssueScopeRef,
+    api: StandaloneIssueTrackerApi,
+  ) {
+    const host = ref.host?.trim().toLowerCase();
+    if (host !== undefined && host !== api.standalone.host)
+      return yield* new IssueUnavailableError({ reason: "tracker-unsupported" });
+    const project = yield* projects.getShell(ref.projectId).pipe(
+      Effect.mapError(
+        (cause) =>
+          new IssueOperationError({
+            operation: "listProjects",
+            detail: "The project list could not be read.",
+            cause,
+          }),
+      ),
+    );
+    if (Option.isNone(project))
+      return yield* new IssueUnavailableError({ reason: "tracker-unsupported" });
+    return {
+      project: project.value,
+      api: asIssueTrackerAccount(api, null),
+      accountId: null,
+      tracker: ref.tracker,
+      host: api.standalone.host,
+      scope: ref.scope.trim(),
+      writable: true,
+    } satisfies SupportedProject & { readonly writable: boolean };
+  });
+
   /**
    * The project whose checkout and credentials serve a reference, and whether the reference is
    * one of the project's own scopes. A reference naming another scope on the same tracker and
@@ -398,9 +429,13 @@ const make = Effect.gen(function* () {
     listProjects({ projectId: ref.projectId }).pipe(
       Effect.flatMap(({ supported }) => {
         const host = ref.host?.trim().toLowerCase();
-        const onHost = supported.filter(
-          (candidate) =>
-            candidate.tracker === ref.tracker && (host === undefined || candidate.host === host),
+        const onTracker = supported.filter((candidate) => candidate.tracker === ref.tracker);
+        const api = registry.get(ref.tracker);
+        if (onTracker.length === 0 && api !== null && isStandaloneIssueTracker(api)) {
+          return requireStandaloneProject(ref, api);
+        }
+        const onHost = onTracker.filter(
+          (candidate) => host === undefined || candidate.host === host,
         );
         const scope = ref.scope.trim();
         const own = onHost.find(
@@ -1000,22 +1035,31 @@ const make = Effect.gen(function* () {
       // Team keys repeat across workspaces, and each account reaches one: try the accounts in
       // preference order, and keep the one whose canonical issue URL names the link's workspace.
       // The exact team before a fallback, as `serve` and the client resolver pick it.
+      const candidates =
+        onTracker.length > 0 || preferredProjectId === undefined
+          ? onTracker
+          : [
+              yield* requireStandaloneProject(
+                { projectId: preferredProjectId, tracker, scope: link.scope },
+                standalone.api,
+              ),
+            ];
       const exact =
         scope.length > 0
-          ? onTracker.filter((project) => project.scope.toLowerCase() === scope)
-          : onTracker;
+          ? candidates.filter((project) => project.scope.toLowerCase() === scope)
+          : candidates;
       const preferred = (projects: ReadonlyArray<SupportedProject>) => [
         ...projects.filter((project) => project.project.id === preferredProjectId),
         ...projects,
       ];
-      const ordered = [...preferred(exact), ...preferred(onTracker)];
+      const ordered = [...preferred(exact), ...preferred(candidates)];
       const accounts = [...new Set(ordered.map((project) => project.accountId))];
       if (accounts.length === 0) {
         return yield* new IssueUnavailableError({ reason: "tracker-unsupported" });
       }
       let failure: IssueError | null = null;
       for (const accountId of accounts) {
-        const found = serve(onTracker.filter((project) => project.accountId === accountId));
+        const found = serve(candidates.filter((project) => project.accountId === accountId));
         if (found === null) continue;
         const read = yield* found.lender.api
           .getIssue({

@@ -151,6 +151,69 @@ it.effect("reads maintainer edits and changes them through the update command", 
   }),
 );
 
+it.effect.each(["notes", "web"] as const)(
+  "shows a description an agent of a project without a remote edited during its turn (%s ref)",
+  (refProject) =>
+    Effect.gen(function* () {
+      let body = "Old description";
+      const service = yield* makeService({
+        projects: [
+          project({ id: "notes", title: "notes", workspaceRoot: "/notes" }),
+          project({ id: "web", title: "web", workspaceRoot: "/web", repository: "acme/web" }),
+        ],
+        providers: [
+          fakePullRequestProvider(SourceControlProviderKind.make("github"), {
+            getChangeRequest: () => Effect.sync(() => hostedChangeRequest(body)),
+          }),
+        ],
+      });
+      const ref = {
+        projectId: refProject as ProjectId,
+        host: "github.com",
+        repository: "acme/web",
+        number: 1,
+        allowStale: false,
+      };
+      assert.strictEqual((yield* service.detail(ref)).body, "Old description");
+      // The agent rewrites the description with the host's CLI, then its turn ends.
+      body = "New description";
+      yield* service.refreshAfterTurn("notes" as ProjectId);
+      assert.strictEqual((yield* service.detail(ref)).body, "New description");
+    }),
+);
+
+it.effect("asks the host, not the provider's own copy, once a cached detail has expired", () =>
+  Effect.gen(function* () {
+    let body = "Old description";
+    let held: string | undefined;
+    const service = yield* makeService({
+      projects: [
+        project({ id: "web", title: "web", workspaceRoot: "/web", repository: "acme/web" }),
+      ],
+      providers: [
+        fakePullRequestProvider(SourceControlProviderKind.make("github"), {
+          getChangeRequest: () => Effect.sync(() => hostedChangeRequest((held ??= body))),
+          forgetChangeRequestReads: () =>
+            Effect.sync(() => {
+              held = undefined;
+            }),
+        }),
+      ],
+    });
+    const ref = {
+      projectId: "web" as ProjectId,
+      host: "github.com",
+      repository: "acme/web",
+      number: 1,
+      allowStale: false,
+    };
+    assert.strictEqual((yield* service.detail(ref)).body, "Old description");
+    body = "New description";
+    yield* TestClock.adjust("61 seconds");
+    assert.strictEqual((yield* service.detail(ref)).body, "New description");
+  }),
+);
+
 it.effect("refuses maintainer edits on a host without the capability", () =>
   Effect.gen(function* () {
     let writes = 0;
@@ -3858,6 +3921,104 @@ it.effect("a refused merge notifies readers so they re-read the conflicting stat
   }),
 );
 
+it.effect("linking a stack refreshes the held stack of every layer in it", () =>
+  Effect.gen(function* () {
+    let linked = false;
+    const lower = { projectId: "p1" as ProjectId, repository: "acme/web", number: 1 };
+    const stack = {
+      id: "stack-1",
+      number: 7,
+      url: "https://github.com/acme/web/stack/7",
+      base: "main",
+      layers: [1, 2].map((number) => ({
+        number,
+        headBranch: `layer-${number}`,
+        state: "open" as const,
+      })),
+    };
+    const base = fakePullRequestProvider(SourceControlProviderKind.make("github"));
+    const service = yield* makeService({
+      projects: [project({ id: "p1", title: "web", workspaceRoot: "/a", repository: "acme/web" })],
+      providers: [
+        {
+          ...base,
+          capabilities: { ...base.capabilities, stacks: true, stackActions: true },
+          getChangeRequest: () =>
+            Effect.succeed({ ...hostedChangeRequest("Body"), headSha: "abc123" }),
+          getChangeRequestStack: () => Effect.sync(() => (linked ? stack : null)),
+          linkChangeRequestStack: () =>
+            Effect.sync(() => {
+              linked = true;
+              return stack;
+            }),
+        },
+      ],
+    });
+
+    assert.isNull(yield* service.stack(lower));
+    assert.isFalse(yield* service.mergeLandsStack(lower));
+    assert.strictEqual(
+      (yield* service.linkStack({
+        ...lower,
+        number: 2,
+        action: "merge",
+        expectedHeadSha: "abc123",
+        allowed: [1],
+      }))?.number,
+      7,
+    );
+    assert.strictEqual((yield* service.stack(lower))?.number, 7);
+  }),
+);
+
+it.effect.each([
+  { name: "a stale head", refused: { expectedHeadSha: "older" } },
+  { name: "an unsupported method", refused: { mergeMethod: "fast-forward" as const } },
+  { name: "unsupported stack auto-merge", refused: { action: "enable-auto-merge" as const } },
+  { name: "no permission to merge", refused: {}, actions: [] },
+])("linking a stack refuses $name before it asks the host", ({ refused, actions }) =>
+  Effect.gen(function* () {
+    let links = 0;
+    const base = fakePullRequestProvider(SourceControlProviderKind.make("github"));
+    const permissions = hostedChangeRequest("").viewerPermissions;
+    const service = yield* makeService({
+      projects: [project({ id: "p1", title: "web", workspaceRoot: "/a", repository: "acme/web" })],
+      providers: [
+        {
+          ...base,
+          capabilities: {
+            ...base.capabilities,
+            actions: ["merge", "enable-auto-merge"],
+            mergeMethods: ["squash"],
+            stacks: true,
+            stackActions: true,
+          },
+          getChangeRequest: () =>
+            Effect.succeed({ ...hostedChangeRequest("Body"), headSha: "abc123" }),
+          getViewerPermissions: () =>
+            Effect.succeed({ ...permissions, actions: actions ?? ["merge", "enable-auto-merge"] }),
+          linkChangeRequestStack: () => Effect.sync(() => (links++, null)),
+        },
+      ],
+    });
+    const input = {
+      projectId: "p1" as ProjectId,
+      repository: "acme/web",
+      number: 2,
+      action: "merge" as const,
+      expectedHeadSha: "abc123",
+      allowed: [1],
+    };
+    const error = yield* Effect.flip(service.linkStack({ ...input, ...refused }));
+    assert.strictEqual(error._tag, "PullRequestOperationError");
+    assert.strictEqual(links, 0);
+    if (actions === undefined) {
+      yield* service.linkStack(input);
+      assert.strictEqual(links, 1);
+    }
+  }),
+);
+
 it.effect("a label change that fails partway notifies readers so they re-read the labels", () =>
   Effect.gen(function* () {
     let labels = ["documentation", "needs review"];
@@ -6649,5 +6810,30 @@ it.effect("passes the host's current approvers and unconfirmed approvals to clie
         number: 2,
       }),
     ).toEqual(provided);
+  }),
+);
+
+it.effect("shares artifact reads only for the same page and revision", () =>
+  Effect.gen(function* () {
+    let reads = 0;
+    const service = yield* makeService({
+      projects: [project({ id: "p1", title: "web", workspaceRoot: "/a", repository: "acme/web" })],
+      providers: [
+        fakePullRequestProvider(SourceControlProviderKind.make("github"), {
+          getChangeRequestArtifacts: () =>
+            Effect.sync(() => {
+              reads += 1;
+              return { items: [], hasNextPage: false };
+            }),
+        }),
+      ],
+    });
+    const ref = { projectId: "p1" as ProjectId, repository: "acme/web", number: 1, page: 1 };
+    yield* Effect.all([service.artifacts(ref), service.artifacts(ref)], { concurrency: 2 });
+    yield* service.artifacts(ref);
+    expect(reads).toBe(1);
+    yield* service.artifacts({ ...ref, page: 2 });
+    yield* service.artifacts({ ...ref, headSha: "a".repeat(40) });
+    expect(reads).toBe(3);
   }),
 );

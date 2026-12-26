@@ -213,12 +213,17 @@ jobs:
           # Names the check just started in the background, which logs to $log_dir/$1.
           started() { logs[$!]="$log_dir/$1"; names[$!]="$2"; }
 
-          # A check that can hang stops before the step timeout so its log still prints. This
-          # first one only reads a built file, and knip does not see a script behind `timeout`.
+          # A check that can hang stops before the step timeout so its log still prints. The
+          # first two only read built files, and knip does not see a script behind `timeout`.
           (
             node apps/desktop/scripts/verify-preload-bundle.mjs
           ) > "$log_dir/preload" 2>&1 &
           started preload "Verify preload bundle output"
+
+          (
+            node apps/web/scripts/verify-eager-chunks.ts
+          ) > "$log_dir/eager-chunks" 2>&1 &
+          started eager-chunks "Check the web app's startup chunk budget"
 
           # Otherwise only the release runs it; build-exe rejects imports a single-executable
           # cannot resolve.

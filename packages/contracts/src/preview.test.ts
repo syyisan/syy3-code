@@ -7,6 +7,7 @@ import {
   PreviewAutomationInvalidSelectorError,
   PreviewAutomationPressInput,
   PreviewAutomationStatus,
+  PreviewAutomationUploadInput,
   PreviewAutomationWaitForInput,
 } from "./previewAutomation.ts";
 import { ProviderInstanceId } from "./providerInstance.ts";
@@ -16,6 +17,7 @@ const decodeAutomationStatus = Schema.decodeUnknownSync(PreviewAutomationStatus)
 const decodePressInput = Schema.decodeUnknownSync(PreviewAutomationPressInput);
 const decodeWaitForInput = Schema.decodeUnknownSync(PreviewAutomationWaitForInput);
 const encodeWaitForInput = Schema.encodeSync(PreviewAutomationWaitForInput);
+const decodeUploadInput = Schema.decodeUnknownSync(PreviewAutomationUploadInput);
 
 describe("PreviewAutomationHost", () => {
   it("accepts legacy hosts and current operation advertisements", () => {
@@ -76,6 +78,15 @@ describe("PreviewAutomationWaitForInput", () => {
     for (const text of ["", "   "]) {
       expect(() => decodeWaitForInput({ text })).toThrow();
     }
+  });
+});
+
+describe("PreviewAutomationUploadInput", () => {
+  it("keeps trailing whitespace in upload paths", () => {
+    expect(decodeUploadInput({ paths: ["/tmp/t3-upload/report.txt "] }).paths).toEqual([
+      "/tmp/t3-upload/report.txt ",
+    ]);
+    expect(() => decodeUploadInput({ paths: [""] })).toThrow();
   });
 });
 

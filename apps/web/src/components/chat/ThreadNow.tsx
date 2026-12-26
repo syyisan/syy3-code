@@ -48,7 +48,12 @@ function ThreadNowLine({
         {item.icon}
       </span>
       {/* Actions stay outside the alert: their timer would be announced every second. */}
-      <span role={announce ? "alert" : undefined} ref={textRef} className="min-w-0 truncate">
+      <span
+        dir="auto"
+        role={announce ? "alert" : undefined}
+        ref={textRef}
+        className="min-w-0 truncate"
+      >
         {item.title}
         {item.description ? (
           <>

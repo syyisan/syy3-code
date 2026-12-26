@@ -3,7 +3,7 @@ import {
   SourceControlProviderKind,
   type ClientSettings,
 } from "@t3tools/contracts";
-import { EnvironmentId, ProjectId, type PullRequestDetailView } from "@t3tools/contracts";
+import { EnvironmentId, ProjectId, ThreadId, type PullRequestDetailView } from "@t3tools/contracts";
 import { expect, it, onTestFinished, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 
@@ -11,11 +11,17 @@ const state = vi.hoisted(() => ({
   update: vi.fn(),
   canUpdate: true,
   timestampFormat: "locale" as "locale" | "12-hour" | "24-hour",
+  openLink: vi.fn(async () => {}),
 }));
 
 vi.mock(import("~/state/use-atom-command"), async (original) => ({
   ...(await original()),
   useAtomCommand: (() => state.update) as never,
+}));
+vi.mock(import("~/browser/useOpenLink"), () => ({ useOpenLink: () => state.openLink }));
+vi.mock(import("~/browser/previewRuntime"), async (original) => ({
+  ...(await original()),
+  isPreviewAvailableFor: () => true,
 }));
 vi.mock(import("~/state/session"), async (original) => ({
   ...(await original()),
@@ -25,7 +31,11 @@ vi.mock(import("~/state/session"), async (original) => ({
 vi.mock(import("~/hooks/useSettings"), async (original) => ({
   ...(await original()),
   useClientSettings: ((select?: (settings: ClientSettings) => unknown) => {
-    const settings = { ...DEFAULT_CLIENT_SETTINGS, timestampFormat: state.timestampFormat };
+    const settings = {
+      ...DEFAULT_CLIENT_SETTINGS,
+      browserLinkTarget: "app" as const,
+      timestampFormat: state.timestampFormat,
+    };
     return select ? select(settings) : settings;
   }) as never,
 }));
@@ -113,11 +123,17 @@ const detail: PullRequestDetailView = {
 
 // The comment filter persists to localStorage, so tests that touch it start and end empty.
 
-const tab = (value = detail, activityPending = false) => (
+const threadRef = {
+  environmentId: EnvironmentId.make("environment"),
+  threadId: ThreadId.make("thread"),
+};
+
+const tab = (value = detail, activityPending = false, revealUrl?: string) => (
   <PullRequestSummaryTab
     scrollerRef={() => {}}
+    revealUrl={revealUrl}
     environmentId={EnvironmentId.make("environment")}
-    threadRef={null}
+    threadRef={threadRef}
     reference={value}
     detail={value}
     observedAt={value.observedAt}
@@ -322,6 +338,111 @@ it("keeps the chosen comment order on remount and for other pull requests", asyn
   }
 });
 
+let resolvedConversationAttempt = 0;
+
+it("keeps an opened resolved conversation open when the right panel remounts the tab", async () => {
+  setup();
+  // A fresh pull request per attempt, so a retry does not inherit the remembered open card.
+  resolvedConversationAttempt += 1;
+  const value: PullRequestDetailView = {
+    ...detail,
+    url: `https://github.com/owner/repo/pull/resolved-${resolvedConversationAttempt}`,
+    reviewThreads: [
+      {
+        id: "resolved-review",
+        path: "README.md",
+        line: 1,
+        side: "right",
+        isResolved: true,
+        isOutdated: false,
+        comments: [
+          {
+            id: "review-remark",
+            author: { login: "reviewer", name: null, avatarUrl: null },
+            body: Array.from({ length: 20 }, (_, index) => `Review paragraph ${index}`).join(
+              "\n\n",
+            ),
+            createdAt: "2026-09-01T00:00:00Z",
+            url: null,
+          },
+        ],
+      },
+    ],
+  };
+  localStorage.setItem(
+    "t3code:pull-request-comment-filter:v1",
+    JSON.stringify({ bots: false, resolved: true }),
+  );
+  try {
+    {
+      await using screen = await render(value);
+      await userEvent.click(screen.getByRole("button", { name: "Resolved", exact: true }));
+      await userEvent.click(screen.getByRole("button", { name: "Show full comment" }));
+      await expect.element(screen.getByRole("button", { name: "Show less" })).toBeVisible();
+    }
+    {
+      // Switching to another right-panel tab unmounts the pull request surface.
+      await using screen = await render(value);
+      const resolved = screen.getByRole("button", { name: "Resolved", exact: true });
+      await expect.element(resolved).toBeVisible();
+      expect(resolved.element().getAttribute("aria-expanded")).toBe("true");
+      await expect.element(screen.getByRole("button", { name: "Show less" })).toBeVisible();
+      await userEvent.click(resolved);
+    }
+    await using screen = await render(value);
+    const resolved = screen.getByRole("button", { name: "Resolved", exact: true });
+    await expect.element(resolved).toBeVisible();
+    expect(resolved.element().getAttribute("aria-expanded")).toBe("false");
+  } finally {
+    localStorage.removeItem("t3code:pull-request-comment-filter:v1");
+  }
+});
+
+it("keeps a collapsed section closed when the right panel remounts the tab", async () => {
+  setup();
+  const value: PullRequestDetailView = {
+    ...detail,
+    url: "https://github.com/owner/repo/pull/section-open-state",
+  };
+  {
+    await using screen = await render(value);
+    const description = screen.getByRole("button", { name: "Description", exact: true });
+    await userEvent.click(description);
+    await expect.element(description).toHaveAttribute("aria-expanded", "false");
+  }
+  await using screen = await render(value);
+  await expect
+    .element(screen.getByRole("button", { name: "Description", exact: true }))
+    .toHaveAttribute("aria-expanded", "false");
+});
+
+it("does not replay another pull request's Checks reveal onto a collapsed Checks section", async () => {
+  setup();
+  const prA: PullRequestDetailView = {
+    ...detail,
+    number: 1001,
+    url: "https://github.com/owner/repo/pull/1001",
+  };
+  const prB: PullRequestDetailView = {
+    ...detail,
+    number: 1002,
+    url: "https://github.com/owner/repo/pull/1002",
+  };
+  await using screen = await render(prA);
+  const checksButton = () => screen.getByRole("button", { name: "Checks", exact: true });
+
+  await userEvent.click(checksButton());
+  await expect.element(checksButton()).toHaveAttribute("aria-expanded", "true");
+  await userEvent.click(checksButton());
+  await expect.element(checksButton()).toHaveAttribute("aria-expanded", "false");
+
+  await screen.rerender(tab(prB, false, `${prB.url}/checks`));
+  await expect.element(checksButton()).toHaveAttribute("aria-expanded", "true");
+
+  await screen.rerender(tab(prA));
+  await expect.element(checksButton()).toHaveAttribute("aria-expanded", "false");
+});
+
 it("comes back at the scroll position it left when the right panel remounts the tab", async () => {
   setup();
   const body = Array.from({ length: 80 }, (_, index) => `Paragraph ${index}`).join("\n\n");
@@ -364,4 +485,41 @@ it("scrolls from the keyboard after a click inside it", async () => {
   await userEvent.click(screen.getByText("Paragraph 0", { exact: true }));
   await userEvent.keyboard("{PageDown}");
   await vi.waitFor(() => expect(scroller.scrollTop).toBeGreaterThan(0));
+});
+
+it("opens a comment's author, time and remaining replies where links are set to open", async () => {
+  setup();
+  state.openLink.mockClear();
+  const commentUrl = "https://github.com/owner/repo/pull/1#discussion_r1";
+  await using screen = await render({
+    ...detail,
+    reviewThreads: [
+      {
+        id: "thread",
+        path: "a.ts",
+        line: 3,
+        side: "right",
+        isResolved: false,
+        isOutdated: false,
+        commentCount: 3,
+        comments: [
+          {
+            id: "comment",
+            body: "Please rename this",
+            author: { login: "reviewer", name: null, avatarUrl: null },
+            createdAt: "2026-09-01T00:00:00Z",
+            url: commentUrl,
+          },
+        ],
+      },
+    ],
+  });
+  await userEvent.click(screen.getByRole("link", { name: "Open reviewer's profile" }));
+  await userEvent.click(screen.getByRole("link", { name: "View on host" }));
+  await act(async () => screen.container.querySelector<HTMLElement>("a time")!.click());
+  expect(state.openLink.mock.calls.map(([url]: unknown[]) => url)).toEqual([
+    "https://github.com/reviewer",
+    commentUrl,
+    commentUrl,
+  ]);
 });

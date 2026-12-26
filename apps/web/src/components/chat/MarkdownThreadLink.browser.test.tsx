@@ -6,6 +6,11 @@ import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { Profiler } from "react";
 import { expect, it, vi } from "vite-plus/test";
 
+import {
+  serializeTableElementToCsv,
+  serializeTableElementToHtml,
+  serializeTableElementToMarkdown,
+} from "@t3tools/shared/markdownClipboard";
 import { act, render } from "../../../test/render";
 import { redactPrivateText, setBroadcastMask, startBroadcastMask } from "../../broadcastMask";
 import { isMacPlatform } from "../../lib/utils";
@@ -399,6 +404,46 @@ it("opens a linked machine's thread directly once this client is connected to it
   );
   await expect.element(screen.getByText("Fix the build")).toBeVisible();
   await expect.element(screen.getByRole("button")).not.toBeInTheDocument();
+});
+
+it("keeps a linked environment thread label when copying a table", async () => {
+  const { registry } = setup();
+  using _registry = { [Symbol.dispose]: () => registry.dispose() };
+  linkMachine(registry, "linked-vm");
+  await using screen = await render(
+    <RegistryContext value={registry}>
+      <table>
+        <thead>
+          <tr>
+            <th>Thread</th>
+            <th>Status</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>
+              <MarkdownThreadLink
+                environmentId={EnvironmentId.make("environment")}
+                threadRef={HERE}
+                link={{
+                  environmentId: EnvironmentId.make("linked-vm"),
+                  threadId: ThreadId.make("there"),
+                }}
+                label="Linked thread"
+              />
+            </td>
+            <td>ready</td>
+          </tr>
+        </tbody>
+      </table>
+    </RegistryContext>,
+  );
+  const table = screen.container.querySelector("table")!;
+  expect(serializeTableElementToCsv(table)).toBe("Thread,Status\nLinked thread,ready");
+  expect(serializeTableElementToMarkdown(table)).toBe(
+    "| Thread | Status |\n| --- | --- |\n| [Linked thread](https://app.t3.codes/threads/linked-vm/there) | ready |",
+  );
+  expect(serializeTableElementToHtml(table)).toContain(">Linked thread</td>");
 });
 
 it("skips re-renders on unrelated environment changes while tracking its target environment", async () => {

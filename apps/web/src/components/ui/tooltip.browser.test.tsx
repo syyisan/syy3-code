@@ -2,7 +2,7 @@ import { expect, it, vi } from "vite-plus/test";
 import { commands, page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
-import { render } from "../../../test/render";
+import { act, fakeTimers, render } from "../../../test/render";
 import { SharedTooltipProvider, SharedTooltipTrigger } from "./shared-tooltip";
 import { Tooltip, TooltipPopup, TooltipScrollDismissArea, TooltipTrigger } from "./tooltip";
 
@@ -160,6 +160,46 @@ it("opens a shared tooltip in place the first time", async () => {
   expect(moving).toEqual([]);
 });
 
+it("jumps between unlike shared tooltips instead of sliding across what is under the pointer", async () => {
+  await using screen = await render(
+    // The side card opens away from the other triggers, so it never covers them.
+    <div className="flex gap-10 p-40">
+      <SharedTooltipProvider>
+        <SharedTooltipTrigger label="Snooze thread" render={<button type="button" />}>
+          Snooze
+        </SharedTooltipTrigger>
+        <SharedTooltipTrigger label="Settle thread" render={<button type="button" />}>
+          Settle
+        </SharedTooltipTrigger>
+        <SharedTooltipTrigger
+          label="Thread details"
+          side="right"
+          align="start"
+          variant="glass"
+          render={<button type="button" />}
+        >
+          Thread
+        </SharedTooltipTrigger>
+      </SharedTooltipProvider>
+    </div>,
+  );
+  const slides = () =>
+    getComputedStyle(document.querySelector("[data-slot=tooltip-positioner]")!)
+      .transitionProperty.split(", ")
+      .some((property) => ["top", "left", "transform"].includes(property));
+
+  await userEvent.hover(screen.getByRole("button", { name: "Thread" }));
+  await expect.element(page.getByText("Thread details")).toBeVisible();
+
+  await userEvent.hover(screen.getByRole("button", { name: "Snooze" }));
+  await expect.element(page.getByText("Snooze thread")).toBeVisible();
+  expect(slides()).toBe(false);
+
+  await userEvent.hover(screen.getByRole("button", { name: "Settle" }));
+  await expect.element(page.getByText("Settle thread")).toBeVisible();
+  expect(slides()).toBe(true);
+});
+
 it("closes the shared tooltip when its open trigger is removed", async () => {
   const tree = (showReaction: boolean) => (
     <SharedTooltipProvider>
@@ -252,4 +292,91 @@ it("keeps a popup's own links reachable by screen readers", async () => {
   await expect
     .element(screen.getByRole("button", { name: "Issues" }))
     .not.toHaveAttribute("aria-describedby");
+});
+
+it("restores an enclosing shared tooltip when moving off a nested trigger back onto it", async () => {
+  await using screen = await render(
+    <SharedTooltipProvider>
+      <SharedTooltipTrigger
+        label="Thread details"
+        side="right"
+        render={<div className="flex w-60 items-center justify-between p-2" />}
+      >
+        <span>Thread title</span>
+        <SharedTooltipTrigger label="Settle thread" render={<button type="button" />}>
+          Settle
+        </SharedTooltipTrigger>
+      </SharedTooltipTrigger>
+    </SharedTooltipProvider>,
+  );
+
+  await userEvent.hover(screen.getByText("Thread title"));
+  await expect.element(page.getByText("Thread details")).toBeVisible();
+
+  await userEvent.hover(screen.getByRole("button", { name: "Settle" }));
+  await expect.element(page.getByText("Settle thread")).toBeVisible();
+
+  const title = screen.getByText("Thread title");
+  await userEvent.hover(title);
+  const details = page.getByText("Thread details");
+  await expect.element(details).toBeVisible();
+
+  // The moving popup can cross the pointer and uncover the title after the row has regained hover.
+  using _timers = fakeTimers();
+  details
+    .element()
+    .dispatchEvent(new MouseEvent("mouseout", { bubbles: true, relatedTarget: title.element() }));
+  await act(() => vi.runOnlyPendingTimersAsync());
+  expect(title.element().parentElement!.hasAttribute("aria-describedby")).toBe(true);
+});
+
+it("keeps a pending parent restore when leaving a disabled nested sibling", async () => {
+  await using screen = await render(
+    <SharedTooltipProvider>
+      <SharedTooltipTrigger
+        label="Thread details"
+        side="right"
+        render={<div className="flex w-60 items-center justify-between gap-2 p-2" />}
+      >
+        <span>Thread title</span>
+        <SharedTooltipTrigger label="Disabled action" disabled render={<span />}>
+          Inactive
+        </SharedTooltipTrigger>
+        <SharedTooltipTrigger label="Settle thread" render={<button type="button" />}>
+          Settle
+        </SharedTooltipTrigger>
+      </SharedTooltipTrigger>
+    </SharedTooltipProvider>,
+  );
+
+  await userEvent.hover(screen.getByRole("button", { name: "Settle" }));
+  await userEvent.hover(screen.getByText("Inactive"));
+  await userEvent.hover(screen.getByText("Thread title"));
+  await expect.element(page.getByText("Thread details")).toBeVisible();
+});
+
+it("closes a nested tooltip when exiting both nested and enclosing triggers directly", async () => {
+  await using screen = await render(
+    <SharedTooltipProvider>
+      <div className="flex flex-col gap-8 p-4">
+        <SharedTooltipTrigger
+          label="Thread details"
+          side="right"
+          render={<div className="flex w-60 items-center justify-between p-2" />}
+        >
+          <span>Thread title</span>
+          <SharedTooltipTrigger label="Settle thread" render={<button type="button" />}>
+            Settle
+          </SharedTooltipTrigger>
+        </SharedTooltipTrigger>
+        <button type="button">Outside</button>
+      </div>
+    </SharedTooltipProvider>,
+  );
+
+  await userEvent.hover(screen.getByRole("button", { name: "Settle" }));
+  await expect.element(page.getByText("Settle thread")).toBeVisible();
+
+  await userEvent.hover(screen.getByRole("button", { name: "Outside" }));
+  await expect.element(page.getByText("Settle thread")).not.toBeInTheDocument();
 });
