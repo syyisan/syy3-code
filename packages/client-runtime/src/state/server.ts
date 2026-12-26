@@ -1882,6 +1882,14 @@ export function createServerEnvironmentAtoms<R, E>(
     workflowRunsAbout: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:server:workflows:about",
       tag: WS_METHODS.workflowsAbout,
+      execute: (input) =>
+        request(WS_METHODS.workflowsAbout, input).pipe(
+          Effect.catchDefect((defect) =>
+            defect === `Unknown request tag: ${WS_METHODS.workflowsAbout}`
+              ? Effect.succeed({ runs: [], questions: [] })
+              : Effect.die(defect),
+          ),
+        ),
       refreshTrigger: ({ environmentId }) => Atom.make(liveWorkflowSnapshot(environmentId)),
     }),
     // Read again whenever the server loads the files or finds them wrong, which `revision` says.

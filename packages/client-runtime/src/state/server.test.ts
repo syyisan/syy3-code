@@ -2,6 +2,7 @@ import {
   EnvironmentId,
   ProviderDriverKind,
   ServerSelfUpdateError,
+  WorkflowRequestError,
   ProviderInstanceId,
   type ProviderInstallState,
   type ProviderSetupInput,
@@ -2314,3 +2315,60 @@ describe("live host resources", () => {
     }),
   );
 });
+
+it.effect.each(["old server", "failed lookup"] as const)(
+  "reads related workflow runs from a %s",
+  (scenario) =>
+    Effect.gen(function* () {
+      const client = {
+        [WS_METHODS.workflowsAbout]: () =>
+          scenario === "old server"
+            ? Effect.die(`Unknown request tag: ${WS_METHODS.workflowsAbout}`)
+            : Effect.fail(new WorkflowRequestError({ message: "Lookup failed" })),
+        [WS_METHODS.workflowsSubscribe]: () => Stream.never,
+      } as unknown as WsRpcProtocolClient;
+      const supervisor = EnvironmentSupervisor.EnvironmentSupervisor.of({
+        target: TARGET,
+        state: yield* SubscriptionRef.make<SupervisorConnectionState>({
+          ...AVAILABLE_CONNECTION_STATE,
+          phase: "connected",
+        }),
+        session: yield* SubscriptionRef.make(Option.some(session(client))),
+        prepared: yield* SubscriptionRef.make(Option.none<PreparedConnection>()),
+        connect: Effect.void,
+        disconnect: Effect.void,
+        retryNow: Effect.void,
+      });
+      const environments = EnvironmentRegistry.EnvironmentRegistry.of({
+        run: (_id, effect) =>
+          Effect.provideService(effect, EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+        followStream: (_id, stream) =>
+          Stream.provideService(stream, EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+      } as EnvironmentRegistry.EnvironmentRegistry["Service"]);
+      const runtime = Atom.runtime(
+        Layer.succeed(EnvironmentRegistry.EnvironmentRegistry, environments),
+      );
+      const atoms = createServerEnvironmentAtoms(runtime, {
+        initialConfigValueAtom: () => Atom.make(CONFIG),
+      });
+      const registry = yield* Effect.acquireRelease(Effect.sync(AtomRegistry.make), (value) =>
+        Effect.sync(() => value.dispose()),
+      );
+      const result = AtomRegistry.getResult(
+        registry,
+        atoms.workflowRunsAbout({
+          environmentId: TARGET.environmentId,
+          input: { subject: "https://example.test/issue/1" },
+        }),
+        { suspendOnWaiting: true },
+      );
+      if (scenario === "old server") {
+        expect(yield* result).toEqual({ runs: [], questions: [] });
+      } else {
+        expect(yield* Effect.flip(result)).toMatchObject({
+          _tag: "WorkflowRequestError",
+          message: "Lookup failed",
+        });
+      }
+    }).pipe(Effect.scoped),
+);

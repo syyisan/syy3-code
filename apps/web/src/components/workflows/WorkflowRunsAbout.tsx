@@ -10,6 +10,7 @@ import { useGT } from "gt-react";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useWorkflowEnvironmentIds } from "./useWorkflowEnvironmentIds";
+import { Alert, AlertTitle } from "../ui/alert";
 import { WorkflowChip, WorkflowStateWord } from "./WorkflowRunFeed";
 
 /** The workflow runs whose subject is `item`, on that item's own view. */
@@ -25,6 +26,13 @@ export function WorkflowRunsAbout({
   const about = useEnvironmentQuery(
     enabled ? serverEnvironment.workflowRunsAbout({ environmentId, input: item }) : null,
   );
+  if (about.error !== null && !about.isPending) {
+    return (
+      <Alert className="mt-3" size="compact" variant="error">
+        <AlertTitle>{gt("Could not load related workflow runs.")}</AlertTitle>
+      </Alert>
+    );
+  }
   if (!about.data || about.data.runs.length === 0) return null;
   const nodes = allWorkflowRunNodes(groupWorkflowRuns([], about.data.runs, about.data.questions));
   return (
