@@ -90,21 +90,6 @@ export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHead
         })),
       )
     : null;
-  // The fork's shared tooltip has no disabled state, so only a cut-off name gets one.
-  const nameElement = (
-    <span
-      ref={(name) => {
-        if (name === null) return;
-        return observeResize(name, () =>
-          setCutOffName(name.scrollWidth > name.clientWidth ? group.displayName : null),
-        );
-      }}
-      className="min-w-0 flex-1 truncate text-sm font-medium text-sidebar-foreground/90"
-      dir={textDirection(group.displayName)}
-    >
-      {group.displayName}
-    </span>
-  );
   return (
     <li
       data-testid="sidebar-project-folder"
@@ -159,11 +144,25 @@ export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHead
           fallbackProjects={groupIconFallbacks(group.memberProjects, group)}
           className="pointer-events-none size-4 shrink-0"
         />
-        {cutOffName === group.displayName ? (
-          <SharedTooltipTrigger render={nameElement} label={group.displayName} align="start" />
-        ) : (
-          nameElement
-        )}
+        <SharedTooltipTrigger
+          render={
+            <span
+              ref={(name) => {
+                if (name === null) return;
+                return observeResize(name, () =>
+                  setCutOffName(name.scrollWidth > name.clientWidth ? group.displayName : null),
+                );
+              }}
+              className="min-w-0 flex-1 truncate text-sm font-medium text-sidebar-foreground/90"
+              dir={textDirection(group.displayName)}
+            />
+          }
+          label={group.displayName}
+          align="start"
+          disabled={cutOffName !== group.displayName}
+        >
+          {group.displayName}
+        </SharedTooltipTrigger>
         {group.pinned ? (
           <PinIcon
             aria-label={gt("Pinned")}
