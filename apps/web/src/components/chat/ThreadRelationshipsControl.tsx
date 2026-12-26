@@ -118,7 +118,7 @@ import {
 
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { Tooltip, TooltipPopup, TooltipProvider, TooltipTrigger } from "../ui/tooltip";
 import { toastManager } from "../ui/toast";
 import { Spinner } from "../ui/spinner";
 import { cn } from "~/lib/utils";
@@ -1220,7 +1220,7 @@ export const ThreadRelationshipsPanel = memo(function ThreadRelationshipsPanel(p
   const panelLabel = subagentsOpen ? gt("Close right panel") : gt("Open subagents in panel");
 
   return (
-    <>
+    <TooltipProvider>
       {lineageVisible ? (
         <ThreadDetailsSection
           headingId="thread-details-lineage-heading"
@@ -1341,6 +1341,6 @@ export const ThreadRelationshipsPanel = memo(function ThreadRelationshipsPanel(p
           </ThreadLineageGroup>
         </ThreadDetailsSection>
       ) : null}
-    </>
+    </TooltipProvider>
   );
 });

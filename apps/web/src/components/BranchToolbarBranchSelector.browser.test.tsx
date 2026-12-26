@@ -63,6 +63,7 @@ import "~/index.css";
 import { act, render } from "../../test/render";
 import { DraftId, useComposerDraftStore } from "../composerDraftStore";
 import { AppAtomRegistryProvider } from "../rpc/atomRegistry";
+import { BranchToolbar } from "./BranchToolbar";
 import { BranchToolbarBranchSelector } from "./BranchToolbarBranchSelector";
 
 it.each([
@@ -196,3 +197,46 @@ it.each(["worktree", "local"] as const)(
     await expect.element(search).toHaveValue("");
   },
 );
+
+it("only changes the base branch from Thread Details when a new worktree is forced", async () => {
+  const draftId = DraftId.make("draft-forced-worktree");
+  const threadId = ThreadId.make("thread-forced-worktree");
+  const worktreePath = "/repo/.worktrees/previous";
+  switchRef.mockReset().mockResolvedValue({ _tag: "Success", value: { refName: "release" } });
+  const { setLogicalProjectDraftThreadId, getDraftSession } = useComposerDraftStore.getState();
+  setLogicalProjectDraftThreadId("repo", scopeProjectRef(environmentId, projectId), draftId, {
+    threadId,
+    envMode: "worktree",
+    branch: "main",
+    worktreePath,
+  });
+  await using screen = await render(
+    <AppAtomRegistryProvider>
+      <BranchToolbar
+        layout="panel"
+        panelSection="branch"
+        forceNewWorktree
+        environmentId={environmentId}
+        threadId={threadId}
+        projectId={projectId}
+        worktreePath={worktreePath}
+        isServerThread={false}
+        showGitControls
+        draftId={draftId}
+        composerTarget={draftId}
+        onEnvModeChange={() => {}}
+        envMode="worktree"
+        startFromOrigin={false}
+        onStartFromOriginChange={() => {}}
+        envLocked={false}
+      />
+    </AppAtomRegistryProvider>,
+  );
+
+  await userEvent.click(screen.getByRole("combobox"));
+  await userEvent.click(page.getByRole("option", { name: "release", exact: true }));
+
+  await expect.poll(() => getDraftSession(draftId)?.branch).toBe("release");
+  expect(getDraftSession(draftId)).toMatchObject({ worktreePath: null, envMode: "worktree" });
+  expect(switchRef).not.toHaveBeenCalled();
+});

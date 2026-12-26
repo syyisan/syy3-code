@@ -102,6 +102,17 @@ describe("resolvePreviewMiniPlayerFrame", () => {
     expect(frame).toEqual({ x: 100, y: PREVIEW_MINI_PLAYER_EDGE_GAP, width: 602, height: 376 });
   });
 
+  it("fits above the composer when a narrower container pulls a stored frame over it", () => {
+    const frame = resolvePreviewMiniPlayerFrame({
+      width: 300,
+      position: { x: 948, y: gap },
+      source: { width: 390, height: 844 },
+      container: { width: 600, height: 700 },
+      obstacles: { composer: { left: 0, right: 600, height: 300 }, detailsCard: null },
+    });
+    expect(frame.y + frame.height).toBeLessThanOrEqual(700 - 300 - gap);
+  });
+
   it("keeps a tall frame parked beside the composer across layout passes", () => {
     const phone = { width: 390, height: 844 };
     const beside = { composer: { left: 300, right: 900, height: 300 }, detailsCard: null };

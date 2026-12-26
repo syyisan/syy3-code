@@ -116,6 +116,24 @@ describe("resolveTimelineMinimapPreview", () => {
     expect(preview?.assistantText).toBe("[x] Tests [ ] Docs");
   });
 
+  it("runs a tight list item's inline text together, as in a paragraph", () => {
+    const preview = resolveTimelineMinimapPreview({
+      id: "turn-1",
+      rowIndex: 0,
+      userText: null,
+      assistantText:
+        "Done:\n\n- **Cache**: warm on start.\n- Run `vp test`, then [ship](https://example.com/ship).",
+    });
+    expect(preview?.assistantText).toBe("Done: Cache: warm on start. Run vp test, then ship.");
+    const nested = resolveTimelineMinimapPreview({
+      id: "turn-1",
+      rowIndex: 0,
+      userText: null,
+      assistantText: "- **One**\n  - two\n\n  three\n- ```\n  four\n  ```",
+    });
+    expect(nested?.assistantText).toBe("One two three four");
+  });
+
   it("runs the text inside a details summary together, as the reply shows it", () => {
     const preview = resolveTimelineMinimapPreview({
       id: "turn-1",
