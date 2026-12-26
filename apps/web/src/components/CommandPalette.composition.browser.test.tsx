@@ -117,7 +117,7 @@ vi.mock("../hooks/useHandleNewThread", () => ({
     defaultProjectRef: null,
     handleNewThread: async () => scopes.openThread(),
   }),
-  useNewThreadHandler: () => async () => undefined,
+  useNewThreadHandler: () => async () => scopes.openThread(),
 }));
 vi.mock("../hooks/useOpenPanelPullRequestUrl", () => ({ useOpenPanelPullRequestUrl: () => null }));
 vi.mock("../connection/useDesktopLocalBootstraps", () => ({ useDesktopLocalBootstraps: () => [] }));
@@ -129,7 +129,7 @@ vi.mock("../state/use-atom-command", () => ({
       : command === sourceControlEnvironment.startProjectClone
         ? scopes.startClone
         : async (...args: ReadonlyArray<unknown>) => {
-            if (command === projectEnvironment.create) scopes.addProject(...args);
+            if (command === projectEnvironment.create) await scopes.addProject(...args);
             return { _tag: "Success", value: { projectId: "project-cloned" } };
           },
 }));
@@ -635,4 +635,40 @@ it("looks up a corrected repository name after the pending reply for the old one
   expect(scopes.lookupRepository).toHaveBeenLastCalledWith(
     expect.objectContaining({ input: { provider: "github", repository: "example/corrected" } }),
   );
+});
+
+it.each([
+  { to: "/?panel=files", opened: 1 },
+  { to: "/settings", opened: 0 },
+])("opens the added folder $opened times once the user is at $to", async ({ to, opened }) => {
+  setup();
+  const added = Promise.withResolvers<void>();
+  scopes.addProject.mockReturnValue(added.promise);
+  await using screen = await render(<CommandPalette>{null}</CommandPalette>);
+  await act(() => openCommandPalette({ open: "add-project" }));
+  await page.getByText("Local folder", { exact: true }).click();
+  await page.getByRole("combobox").fill("/workspace/next");
+  await userEvent.keyboard("{Enter}");
+  expect(scopes.addProject).toHaveBeenCalledOnce();
+
+  await act(() => screen.router!.navigate({ to }));
+  await act(async () => {
+    added.resolve();
+    await added.promise;
+  });
+
+  await expect.element(page.getByRole("combobox")).not.toBeInTheDocument();
+  expect(scopes.openThread).toHaveBeenCalledTimes(opened);
+});
+
+it("stays on the thread opened while a clone start was pending", async () => {
+  setup();
+  await using screen = await render(<CommandPalette>{null}</CommandPalette>);
+  const finish = await startLateClone();
+  await act(() => screen.router!.navigate({ to: "/settings" }));
+
+  await finish();
+
+  await expect.element(page.getByRole("combobox")).not.toBeInTheDocument();
+  expect(scopes.openThread).not.toHaveBeenCalled();
 });

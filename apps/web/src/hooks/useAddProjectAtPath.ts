@@ -15,7 +15,7 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import { getLatestThreadForProject } from "@t3tools/client-runtime/state/thread-sort";
 import { AuthOrchestrationOperateScope, type EnvironmentId } from "@t3tools/contracts";
-import { useNavigate } from "@tanstack/react-router";
+import { useNavigate, useRouter } from "@tanstack/react-router";
 import { msg } from "gt-react";
 
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
@@ -87,9 +87,11 @@ function errorDescription(error: unknown) {
 
 /**
  * Adds the folder at a path as a project, or reopens the project already there,
- * then opens a thread in it. Resolves true once the user has landed somewhere.
+ * then opens a thread in it unless the user has moved to another page meanwhile. Resolves true once
+ * the user has landed somewhere.
  */
 export function useAddProjectAtPath() {
+  const router = useRouter();
   const navigate = useNavigate();
   const { environments } = useEnvironments();
   const projects = useProjects();
@@ -167,6 +169,7 @@ export function useAddProjectAtPath() {
       toastError(m(msg("Cannot add project")), m(msg("This connection cannot add projects.")));
       return false;
     }
+    const pathnameAtSubmit = router.latestLocation.pathname;
     const projectId = newProjectId();
     const createResult = await createProject({
       environmentId: input.environmentId,
@@ -187,6 +190,7 @@ export function useAddProjectAtPath() {
       }
       return false;
     }
+    if (router.latestLocation.pathname !== pathnameAtSubmit) return true;
 
     const navigationResult = await settlePromise(() =>
       handleNewThread(scopeProjectRef(input.environmentId, projectId)),
