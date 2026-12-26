@@ -581,7 +581,7 @@ export const make = Effect.fn("SimlockDeviceHost.make")(function* (
       : dir;
     const pending = { session, configPath };
     const stopsAtOpen = stops;
-    return yield* Effect.gen(function* () {
+    const connect = Effect.gen(function* () {
       yield* agentDevice(pending, ["connect", "proxy", "--daemon-base-url", agentDeviceUrl]);
       yield* agentDevice(
         pending,
@@ -595,12 +595,12 @@ export const make = Effect.fn("SimlockDeviceHost.make")(function* (
         ],
         { cwd: installDirectory, timeout: OPEN_TIMEOUT },
       );
-      const record = yield* fs
-        .readFileString(path.join(dir, "remote-connections", `${session}.json`))
-        .pipe(
-          Effect.flatMap(decodeSessionRecord),
-          Effect.mapError((cause) => unavailable("agent-device recorded no Simlock lease.", cause)),
-        );
+      return yield* fs.readFileString(path.join(dir, "remote-connections", `${session}.json`)).pipe(
+        Effect.flatMap(decodeSessionRecord),
+        Effect.mapError((cause) => unavailable("agent-device recorded no Simlock lease.", cause)),
+      );
+    });
+    const keep = Effect.fnUntraced(function* (record: { readonly leaseId: string }) {
       const opened: Lease = {
         leaseId: record.leaseId,
         platform: target.platform,
@@ -618,7 +618,11 @@ export const make = Effect.fn("SimlockDeviceHost.make")(function* (
       leases.set(opened.leaseId, opened);
       yield* FiberMap.run(keepAlive, opened.leaseId, renewLoop(opened));
       return opened.leaseId;
-    }).pipe(
+    });
+    // An interrupt can end the wait for a device, but not split recording the lease from renewing it.
+    return yield* Effect.uninterruptibleMask((restore) =>
+      restore(connect).pipe(Effect.flatMap(keep)),
+    ).pipe(
       // A failed or interrupted open may still hold a lease: close the session either way.
       Effect.onExit((exit) =>
         exit._tag === "Success"
