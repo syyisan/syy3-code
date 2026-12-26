@@ -56,7 +56,9 @@ export interface ObservedPullRequestSummary {
   readonly observedAt: number;
 }
 
-function compareSummaries(current: PullRequestSummary, incoming: PullRequestSummary): number {
+type SummaryOrderFields = Pick<PullRequestSummary, "state" | "updatedAt" | "observedAt">;
+
+function compareSummaries(current: SummaryOrderFields, incoming: SummaryOrderFields): number {
   const merged = Number(incoming.state === "merged") - Number(current.state === "merged");
   if (merged !== 0) return merged;
   const updated = Date.parse(incoming.updatedAt) - Date.parse(current.updatedAt);
@@ -183,6 +185,53 @@ const pullRequestObservationsAtom = Atom.family((key: string) =>
     Atom.withLabel(`web-pull-requests:observations:${key}`),
   ),
 );
+
+// Checks poll independently and should not regroup the list.
+const observedMetadataAtom = Atom.family((key: string) =>
+  Atom.make((get) => get(pullRequestObservationsAtom(key)).metadata?.summary),
+);
+
+const observedMergeabilityRows = new WeakMap<
+  PullRequestListEntry,
+  WeakMap<PullRequestSummary, PullRequestListEntry>
+>();
+
+/**
+ * The host works a merge verdict out only when asked, so a list read can say unknown where a later
+ * detail read of the same branches knows. Takes the answer already here; it never asks again.
+ */
+export function withObservedMergeability<Entry extends PullRequestListEntry>(
+  get: <A>(atom: Atom.Atom<A>) => A,
+  environmentId: EnvironmentId,
+  entry: Entry,
+): Entry {
+  if (entry.state !== "open") return entry;
+  const summary = get(observedMetadataAtom(pullRequestSummaryKey(environmentId, entry)));
+  if (
+    summary?.state !== "open" ||
+    summary.mergeability === undefined ||
+    summary.mergeability === "unknown" ||
+    summary.mergeability === entry.mergeability ||
+    summary.headBranch !== entry.headBranch ||
+    summary.baseBranch !== entry.baseBranch
+  )
+    return entry;
+  // Without server timestamps the observation is the later arrival.
+  const order = compareSummaries(entry, summary);
+  if (order < 0 || (order === 0 && entry.observedAt !== undefined)) return entry;
+  // The same row for the same observation, so list readers can compare rows by identity.
+  let bySummary = observedMergeabilityRows.get(entry);
+  if (bySummary === undefined) {
+    bySummary = new WeakMap();
+    observedMergeabilityRows.set(entry, bySummary);
+  }
+  let row = bySummary.get(summary) as Entry | undefined;
+  if (row === undefined) {
+    row = { ...entry, mergeability: summary.mergeability };
+    bySummary.set(summary, row);
+  }
+  return row;
+}
 
 export function observePullRequestChecks(
   current: PullRequestObservations,

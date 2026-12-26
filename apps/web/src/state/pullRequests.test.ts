@@ -1,7 +1,9 @@
+import { it as effectIt } from "@effect/vitest";
 import { SourceControlProviderKind } from "@t3tools/contracts";
 import {
   EnvironmentId,
   ProjectId,
+  type PullRequestDetail,
   type PullRequestListEntry,
   type PullRequestListInput,
   PullRequestUnavailableError,
@@ -9,12 +11,14 @@ import {
   type PullRequestListResult,
   type PullRequestSummary,
 } from "@t3tools/contracts";
+import type { PullRequestAnswerHandlers } from "@t3tools/client-runtime/state/pull-requests";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 const listAnswers = vi.hoisted(() => new Map<string, unknown>());
+const observations = vi.hoisted(() => ({ handlers: undefined as unknown }));
 const registry = await vi.hoisted(async () =>
   (await import("effect/reactivity")).AtomRegistry.make(),
 );
@@ -31,11 +35,14 @@ vi.mock("@t3tools/client-runtime/state/pull-requests", async (importOriginal) =>
     ...actual,
     createPullRequestEnvironmentAtoms: (
       ...args: Parameters<typeof actual.createPullRequestEnvironmentAtoms>
-    ) => ({
-      ...actual.createPullRequestEnvironmentAtoms(...args),
-      list: ({ environmentId }: { readonly environmentId: string }) =>
-        listAnswers.get(environmentId),
-    }),
+    ) => {
+      observations.handlers = args[1];
+      return {
+        ...actual.createPullRequestEnvironmentAtoms(...args),
+        list: ({ environmentId }: { readonly environmentId: string }) =>
+          listAnswers.get(environmentId),
+      };
+    },
   };
 });
 
@@ -52,6 +59,7 @@ import {
   threadPullRequestLinkToSummary,
   observeFailedPullRequestList,
   usePullRequestList,
+  withObservedMergeability,
 } from "./pullRequests";
 
 it("observes both typed list failures without changing their status or replaying cached timestamps", () => {
@@ -337,6 +345,33 @@ describe("pull request list answers across a reload", () => {
   const local = EnvironmentId.make("env-local");
   const remote = EnvironmentId.make("env-remote");
   const input: PullRequestListInput = { state: "open", involvement: "all", limit: 99 };
+
+  effectIt.effect(
+    "shows a held row the merge verdict a newer detail read of its branches found",
+    () =>
+      Effect.gen(function* () {
+        const row = { ...listEntry(42), mergeability: "unknown" as const, observedAt: 10 };
+        const { detail } = observations.handlers as PullRequestAnswerHandlers;
+        const answerDetail = (mergeability: "conflicting" | "mergeable", observedAt: number) =>
+          detail!(
+            { environmentId: local, input: row },
+            { ...row, mergeability, observedAt, checks: [] } as unknown as PullRequestDetail,
+            registry,
+          );
+        const read = (entry: PullRequestListEntry) =>
+          withObservedMergeability((atom) => registry.get(atom), local, entry);
+
+        expect(read(row)).toBe(row);
+        yield* answerDetail("conflicting", 20);
+        const conflicting = read(row);
+        expect(conflicting.mergeability).toBe("conflicting");
+        expect(read(row)).toBe(conflicting);
+        expect(read({ ...row, baseBranch: "release" }).mergeability).toBe("unknown");
+        expect(read({ ...row, observedAt: 30 }).mergeability).toBe("unknown");
+        yield* answerDetail("mergeable", 40);
+        expect(read(conflicting).mergeability).toBe("mergeable");
+      }),
+  );
 
   it("restores every environment's first page as one merged list without stale failures or cursors", () => {
     const storage = makeStorage();
