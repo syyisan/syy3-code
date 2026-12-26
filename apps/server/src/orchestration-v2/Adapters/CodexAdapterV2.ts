@@ -75,7 +75,7 @@ import { quoteGitPatchPath } from "@t3tools/shared/gitPatchPath";
 import { CODEX_UPDATED_NOTICE } from "@t3tools/shared/codexUpdatedNotice";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import { mcpToolResultOutput } from "@t3tools/shared/toolOutput";
-import { notebookPlainText } from "@t3tools/shared/notebookOutput";
+import { stripTerminalOutputEscapes } from "@t3tools/shared/terminalOutput";
 import { truncate } from "@t3tools/shared/String";
 import { oauthCallbackUrl } from "@t3tools/shared/oauthCallback";
 import type {
@@ -1627,7 +1627,10 @@ const MAX_TURN_HOOK_WARNINGS = 10;
 const HOOK_CONTROL_CHARACTERS = /(?![\n\t])[\p{Cc}\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/gu;
 
 const hookPlainText = (text: string) =>
-  notebookPlainText(text).replace(/\r\n?/gu, "\n").replace(HOOK_CONTROL_CHARACTERS, "").trim();
+  stripTerminalOutputEscapes(text)
+    .replace(/\r\n?/gu, "\n")
+    .replace(HOOK_CONTROL_CHARACTERS, "")
+    .trim();
 
 interface ActiveCodexTurnContext {
   /** Codex took this steer into the turn, so the next prompt follows it rather than the opening one. */
