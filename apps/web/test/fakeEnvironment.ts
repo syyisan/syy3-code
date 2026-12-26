@@ -653,6 +653,10 @@ const client = new Proxy(handlers, {
     }),
 });
 
+// Fails the open session. While `reconnectGate` is set, new connection attempts wait on it.
+let sessionLost = Deferred.makeUnsafe<never, ConnectionAttemptError>();
+let reconnectGate: Deferred.Deferred<void, ConnectionAttemptError> | null = null;
+
 const session: EnvironmentConnectionLease["session"] = {
   client: client as unknown as WsRpcProtocolClient,
   initialConfig: awaitConfig.pipe(Effect.map(serverConfig)),
@@ -661,7 +665,7 @@ const session: EnvironmentConnectionLease["session"] = {
   probe: Effect.void,
   inboundFrames: Effect.succeed(0),
   awaitingReply: Effect.succeed(false),
-  closed: Effect.never,
+  closed: Effect.suspend(() => Deferred.await(sessionLost)),
 };
 
 /** Stands in for client-runtime's ConnectionDriver: every connection opens the session above. */
@@ -669,18 +673,22 @@ export const fakeDriver = {
   connect: (
     entry: ConnectionCatalogEntry,
   ): Effect.Effect<EnvironmentConnectionLease, ConnectionAttemptError, Scope.Scope> =>
-    Effect.succeed({
-      prepared: {
-        environmentId: ENVIRONMENT_ID,
-        label: descriptor.label,
-        httpBaseUrl: window.location.origin,
-        socketUrl: window.location.origin.replace(/^http/, "ws"),
-        httpAuthorization: null,
-        target: entry.target,
-      },
-      session,
-      refusedRouteIds: [],
-    }),
+    Effect.suspend(() =>
+      reconnectGate === null ? Effect.void : Deferred.await(reconnectGate),
+    ).pipe(
+      Effect.as({
+        prepared: {
+          environmentId: ENVIRONMENT_ID,
+          label: descriptor.label,
+          httpBaseUrl: window.location.origin,
+          socketUrl: window.location.origin.replace(/^http/, "ws"),
+          httpAuthorization: null,
+          target: entry.target,
+        },
+        session,
+        refusedRouteIds: [],
+      }),
+    ),
   preflight: () => Effect.succeed(true),
   checkHost: () => Effect.succeed<RouteCheck>("unchecked"),
 };
@@ -824,6 +832,33 @@ export async function answerAssetUrls(): Promise<void> {
       Deferred.succeed(reply, { relativeUrl: "/api/assets/fake", expiresAt: 4_102_444_800_000 }),
     );
   }
+}
+
+/**
+ * Ends the open connection. Attempts to reconnect hang until `restoreConnection`, or with
+ * `blocked` fail for good, so the app stops trying until it is asked to retry.
+ */
+export async function dropConnection(options?: { readonly blocked: boolean }): Promise<void> {
+  // A static import would wait on the test's mock of the driver, which waits on this module.
+  const { ConnectionBlockedError, ConnectionTransientError } =
+    await import("@t3tools/client-runtime/connection");
+  const lost = sessionLost;
+  reconnectGate = Deferred.makeUnsafe<void, ConnectionAttemptError>();
+  sessionLost = Deferred.makeUnsafe<never, ConnectionAttemptError>();
+  if (options?.blocked === true) {
+    const blocked = new ConnectionBlockedError({ reason: "permission", detail: "Not now." });
+    await Effect.runPromise(Deferred.fail(reconnectGate, blocked));
+  }
+  const closed = new ConnectionTransientError({ reason: "transport", detail: "Socket closed." });
+  await Effect.runPromise(Deferred.fail(lost, closed));
+}
+
+/** Lets the next attempt connect, along with any that hangs. */
+export async function restoreConnection(): Promise<void> {
+  const gate = reconnectGate;
+  if (gate === null) return;
+  reconnectGate = null;
+  await Effect.runPromise(Deferred.succeed(gate, undefined));
 }
 
 /** Commands the app dispatched to the environment, oldest first. */

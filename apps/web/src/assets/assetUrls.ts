@@ -1,6 +1,7 @@
 import { useMessages } from "gt-react";
 import { useAtomValue } from "@effect/atom-react";
 import {
+  ASSET_URL_IDLE_TTL_MS,
   type AssetUrlState as RuntimeAssetUrlState,
   assetUrlStateFromResult,
   blockedAssetUrlState,
@@ -14,13 +15,15 @@ import {
 import type { EnvironmentConnectionPhase } from "@t3tools/client-runtime/connection";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { AssetResource, EnvironmentId } from "@t3tools/contracts";
-import { AsyncResult, Atom } from "effect/reactivity";
+import * as Option from "effect/Option";
+import { Atom } from "effect/reactivity";
 import { useState } from "react";
+import { shallow } from "zustand/shallow";
 
 import { assetEnvironment } from "~/state/assets";
-import { useFilesystemReadAccess } from "~/state/filesystem";
+import { filesystemReadAccessAtom, useFilesystemReadAccess } from "~/state/filesystem";
 import { environmentPresentations } from "~/state/presentation";
-import { usePreparedConnection } from "~/state/session";
+import { environmentSession, usePreparedConnection } from "~/state/session";
 import { useAtomQueryRunner } from "~/state/use-atom-query-runner";
 
 export { resolveAssetUrl } from "@t3tools/client-runtime/state/assets";
@@ -106,38 +109,58 @@ export function useAssetUrlRefresh(
   };
 }
 
+/**
+ * The URL an image in a list keeps showing, by the rule of `useShownImageAssetUrlState`. An atom
+ * holds it, so a row that scrolls away and back while the connection is down still has it.
+ */
+const shownAssetUrlAtom = Atom.family((key: string) => {
+  const [environmentId, resource] = JSON.parse(key) as readonly [EnvironmentId, AssetResource];
+  const shown = Atom.make((get): ShownAssetUrl | null => {
+    const blocked = isFileResource(resource)
+      ? blockedAssetUrlState(resource, get(filesystemReadAccessAtom(environmentId)))
+      : null;
+    const result = get(
+      blocked === null
+        ? assetEnvironment.createUrl({ environmentId, input: { resource } })
+        : EMPTY_ASSET_URL_ATOM,
+    );
+    const connection = get(environmentSession.preparedConnectionValueAtom(environmentId));
+    const state =
+      blocked ?? assetUrlStateFromResult(result, Option.getOrNull(connection)?.httpBaseUrl ?? null);
+    const phase =
+      state._tag === "Failure"
+        ? get(environmentPresentations.connectionPhaseAtom(environmentId))
+        : undefined;
+    return retainShownAssetUrl(
+      Option.getOrNull(get.self<ShownAssetUrl | null>()),
+      key,
+      state,
+      isAssetUrlRefused(state, phase, result.waiting),
+    );
+  });
+  return Atom.make((get) => get(shown)?.state.url ?? null).pipe(
+    Atom.setIdleTTL(ASSET_URL_IDLE_TTL_MS),
+  );
+});
+
+const shownAssetUrlsAtom = Atom.family((key: string) => {
+  const urls = (JSON.parse(key) as ReadonlyArray<string>).map(shownAssetUrlAtom);
+  return Atom.make((get) => {
+    const next = urls.map((url) => get(url));
+    const previous = Option.getOrNull(get.self<ReadonlyArray<string | null>>());
+    return previous !== null && shallow(previous, next) ? previous : next;
+  });
+});
+
 export function useAssetUrls(
   environmentId: EnvironmentId,
   resources: ReadonlyArray<AssetResource>,
 ): ReadonlyArray<string | null> {
-  const preparedConnection = usePreparedConnection(environmentId);
-  const { canReadFiles } = useFilesystemReadAccess(environmentId);
-  const allowedResources = canReadFiles
-    ? resources
-    : resources.filter((resource) => !isFileResource(resource));
-  const results = useAtomValue(
-    assetEnvironment.createUrls({
-      environmentId,
-      resources: allowedResources,
-    }),
+  return useAtomValue(
+    shownAssetUrlsAtom(
+      JSON.stringify(resources.map((resource) => JSON.stringify([environmentId, resource]))),
+    ),
   );
-  if (preparedConnection._tag === "None") return resources.map(() => null);
-  const urls: Array<string | null> = [];
-  let resultIndex = 0;
-  for (const resource of resources) {
-    if (!canReadFiles && isFileResource(resource)) {
-      urls.push(null);
-      continue;
-    }
-    const result = results[resultIndex];
-    resultIndex += 1;
-    urls.push(
-      result && AsyncResult.isSuccess(result)
-        ? resolveAssetUrl(preparedConnection.value.httpBaseUrl, result.value.relativeUrl)
-        : null,
-    );
-  }
-  return urls;
 }
 
 function isFileResource(resource: AssetResource): boolean {
