@@ -552,7 +552,11 @@ it("follows SharedTooltipDelay for the hover delay", async () => {
   using _timers = fakeTimers();
   // The faked clock starts at zero, which reads as just after another tooltip closed.
   vi.advanceTimersByTime(1_000);
-  await userEvent.hover(screen.getByRole("button", { name: "Thread" }));
+  // userEvent.hover() moves the faked clock itself when the browser is slow.
+  const button = screen.getByRole("button", { name: "Thread" }).element();
+  for (const type of ["pointerover", "pointermove"]) {
+    button.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerType: "mouse" }));
+  }
   await act(() => vi.advanceTimersByTime(149));
   expect(page.getByText("Thread details").query()).toBeNull();
   await act(() => vi.advanceTimersByTime(1));
