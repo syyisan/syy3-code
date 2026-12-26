@@ -145,11 +145,37 @@ function recordedText(value: string | undefined) {
   return { text: truncated ? value.slice(0, -suffix.length) : value, truncated };
 }
 
+type ToolCallDiffItem = Pick<FileChange, "diffStr" | "fileName" | "changes" | "oldStr" | "newStr"> &
+  Partial<Pick<FileChange, "operation">>;
+
+// Reading a large recorded patch can take tens of ms, and the panel asks again on each render.
+const toolCallDiffs = new WeakMap<
+  ToolCallDiffItem,
+  {
+    readonly workspaceRoot: string | undefined;
+    readonly resolve: MessageResolver;
+    readonly diff: ReturnType<typeof buildToolCallDiff>;
+  }
+>();
+
 export function toolCallDiff(
-  item: Pick<FileChange, "diffStr" | "fileName" | "changes" | "oldStr" | "newStr"> &
-    Partial<Pick<FileChange, "operation">>,
+  item: ToolCallDiffItem,
   workspaceRoot?: string,
   resolve: MessageResolver = m,
+) {
+  const known = toolCallDiffs.get(item);
+  if (known && known.workspaceRoot === workspaceRoot && known.resolve === resolve) {
+    return known.diff;
+  }
+  const diff = buildToolCallDiff(item, workspaceRoot, resolve);
+  toolCallDiffs.set(item, { workspaceRoot, resolve, diff });
+  return diff;
+}
+
+function buildToolCallDiff(
+  item: ToolCallDiffItem,
+  workspaceRoot: string | undefined,
+  resolve: MessageResolver,
 ) {
   const diff = recordedText(item.diffStr);
   const operation = item.changes?.[0]?.operation;

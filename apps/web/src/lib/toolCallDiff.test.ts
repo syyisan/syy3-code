@@ -3,6 +3,14 @@ import { getRenderablePatch, resolveFileDiffPath } from "./diffRendering";
 import { toolCallDiff } from "./toolCallDiff";
 
 describe("toolCallDiff", () => {
+  it("reads one recorded change once, until its folder or language changes", () => {
+    const item = { fileName: "/work/a.ts", diffStr: "@@ -1 +1 @@\n-before\n+after\n" };
+    const first = toolCallDiff(item, "/work");
+    expect(toolCallDiff(item, "/work")).toBe(first);
+    expect(toolCallDiff(item, "/")).not.toBe(first);
+    expect(toolCallDiff(item, "/", () => "x")).not.toBe(toolCallDiff(item, "/"));
+  });
+
   it("renders recorded hunks without reading a repository, including renamed paths", () => {
     for (const changes of [
       undefined,
