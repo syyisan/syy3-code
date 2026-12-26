@@ -886,7 +886,7 @@ export const BranchToolbar = memo(function BranchToolbar({
     // Thread details hides a block only when it is `:empty`, so skip the wrapper too.
     if (!showMachineRow && !showWorkspaceRow && !showBranchRow) return null;
     return (
-      <div className="flex w-full flex-col" data-thread-panel-run-context>
+      <div className="flex w-full flex-col" data-thread-panel-run-context={panelSection}>
         {showMachineRow ? (
           <RunContextSelector
             {...runContextProps}
