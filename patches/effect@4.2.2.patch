@@ -1,5 +1,5 @@
 diff --git a/dist/ai/McpSchema.d.ts b/dist/ai/McpSchema.d.ts
-index dd71126..82587bf 100644
+index 6c5fbbc8363401535d6a96a1425510378e200d55..5490f61ddd6d0e7d58644ae0fd55ea0d68a4d9be 100644
 --- a/dist/ai/McpSchema.d.ts
 +++ b/dist/ai/McpSchema.d.ts
 @@ -941,6 +941,52 @@ export declare const HEADER_MISMATCH_ERROR_CODE: -32020;
@@ -205,7 +205,7 @@ index dd71126..82587bf 100644
      /**
       * The name of the argument.
 diff --git a/dist/ai/McpSchema.js b/dist/ai/McpSchema.js
-index 1683844..3817cca 100644
+index e4517dd73dd49117eee25753b9aaade36a6afeee..50b120f40ec264fa4051ad85d4d76b7580254c1b 100644
 --- a/dist/ai/McpSchema.js
 +++ b/dist/ai/McpSchema.js
 @@ -586,6 +586,52 @@ export const HEADER_MISMATCH_ERROR_CODE = -32020;
@@ -381,7 +381,7 @@ index 1683844..3817cca 100644
  // =============================================================================
  /**
 diff --git a/dist/ai/McpServer.d.ts b/dist/ai/McpServer.d.ts
-index 9c393a2..e8ba6b9 100644
+index ebbe5876545ad3e028d6ec88ed6e6a5a8d99f496..a28c5854db851d4c3d3d94e07839eadf47da1eb1 100644
 --- a/dist/ai/McpServer.d.ts
 +++ b/dist/ai/McpServer.d.ts
 @@ -17,6 +17,7 @@ import * as Context from "../Context.ts";
@@ -392,7 +392,7 @@ index 9c393a2..e8ba6b9 100644
  import * as HttpRouter from "../http/HttpRouter.ts";
  import * as HttpServerRequest from "../http/HttpServerRequest.ts";
  import * as Layer from "../Layer.ts";
-@@ -26,6 +27,7 @@ import * as RpcServer from "../rpc/RpcServer.ts";
+@@ -27,6 +28,7 @@ import * as RpcServer from "../rpc/RpcServer.ts";
  import * as Schema from "../Schema.ts";
  import * as Scope from "../Scope.ts";
  import type { Stdio } from "../Stdio.ts";
@@ -400,7 +400,7 @@ index 9c393a2..e8ba6b9 100644
  import type * as Types from "../Types.ts";
  import type * as McpProtocol from "./McpProtocol.ts";
  import * as McpSchema from "./McpSchema.ts";
-@@ -114,7 +116,7 @@ export interface MiddlewareSuccess {
+@@ -115,7 +117,7 @@ export interface MiddlewareSuccess {
   * @category middleware
   * @since 4.0.0
   */
@@ -409,7 +409,7 @@ index 9c393a2..e8ba6b9 100644
  /**
   * Request metadata passed to MCP middleware.
   *
-@@ -1557,6 +1559,265 @@ export declare const skill: {
+@@ -1671,6 +1673,265 @@ export declare const skill: {
       */
      (options: SkillOptions): Layer.Layer<never, Cause.IllegalArgumentError, McpServer>;
  };
@@ -676,7 +676,7 @@ index 9c393a2..e8ba6b9 100644
   * Registers an MCP prompt from an Effect program.
   *
 diff --git a/dist/ai/McpServer.js b/dist/ai/McpServer.js
-index 0af0081..877b229 100644
+index ceb0c3f8d669ad5779a26fcd8e1915cd07db8a70..d7ac7f99b2a4782928f5e054223e1157aa501df8 100644
 --- a/dist/ai/McpServer.js
 +++ b/dist/ai/McpServer.js
 @@ -16,6 +16,8 @@ import * as Cause from "../Cause.js";
@@ -696,7 +696,7 @@ index 0af0081..877b229 100644
  import { appendPreResponseHandlerUnsafe } from "../http/HttpEffect.js";
  import * as HttpRouter from "../http/HttpRouter.js";
  import * as HttpServerRequest from "../http/HttpServerRequest.js";
-@@ -55,6 +58,7 @@ import * as McpCore from "./internal/mcpCore.js";
+@@ -57,6 +60,7 @@ import * as McpCore from "./internal/mcpCore.js";
  import * as McpProtocolInternal from "./internal/mcpProtocol.js";
  import * as McpRuntime from "./internal/mcpRuntime.js";
  import * as McpSkills from "./internal/mcpSkills.js";
@@ -704,7 +704,7 @@ index 0af0081..877b229 100644
  import * as InternalStructuredOutput from "./internal/structured-output.js";
  import * as McpSchema from "./McpSchema.js";
  import { CallToolResult, ElicitationDeclined, EnabledWhen, GetPromptResult, InternalError, InvalidParams, InvalidRequest, isParam, McpRequestContext, McpServerClient, McpServerClientMiddleware, MethodNotFound, Prompt, Resource, ResourceTemplate, ServerNotificationRpcs, TextContent, Tool as McpTool, ToolJson } from "./McpSchema.js";
-@@ -420,6 +424,9 @@ const notFound = (method, target) => {
+@@ -423,6 +427,9 @@ const notFound = (method, target) => {
        return new McpCore.SkillNotFound({
          uri: target
        });
@@ -714,7 +714,7 @@ index 0af0081..877b229 100644
    }
  };
  const isHidden = error => error instanceof Hidden;
-@@ -2852,6 +2859,155 @@ const registerSkillFiles = /*#__PURE__*/Effect.fnUntraced(function* (options) {
+@@ -3113,6 +3120,155 @@ const registerSkillFiles = /*#__PURE__*/Effect.fnUntraced(function* (options) {
   * @since 4.1.1
   */
  export const skill = (skillOrOptions, registration) => Layer.effectDiscard(registerSkillFiles(toSkillOptions(skillOrOptions, registration)));
@@ -871,7 +871,7 @@ index 0af0081..877b229 100644
   * Registers an MCP prompt from an Effect program.
   *
 diff --git a/dist/ai/internal/mcpCore.js b/dist/ai/internal/mcpCore.js
-index 707b99c..7c53a64 100644
+index 707b99ce381148ba4df27e3db834546ca11a0d71..7c53a644ae61bff7f0850771c2202d60fb3d168a 100644
 --- a/dist/ai/internal/mcpCore.js
 +++ b/dist/ai/internal/mcpCore.js
 @@ -75,6 +75,15 @@ export const ClientNotification = /*#__PURE__*/Data.taggedEnum();
@@ -932,14 +932,14 @@ index 707b99c..7c53a64 100644
  });
 diff --git a/dist/ai/internal/mcpEvents.d.ts b/dist/ai/internal/mcpEvents.d.ts
 new file mode 100644
-index 0000000..cb0ff5c
+index 0000000000000000000000000000000000000000..cb0ff5c3b541f646105198ee23ac0fc3d805023e
 --- /dev/null
 +++ b/dist/ai/internal/mcpEvents.d.ts
 @@ -0,0 +1 @@
 +export {};
 diff --git a/dist/ai/internal/mcpEvents.js b/dist/ai/internal/mcpEvents.js
 new file mode 100644
-index 0000000..d875046
+index 0000000000000000000000000000000000000000..d87504639df020a8cd7fdbc300349d5c55f8a5c3
 --- /dev/null
 +++ b/dist/ai/internal/mcpEvents.js
 @@ -0,0 +1,265 @@
@@ -1209,7 +1209,7 @@ index 0000000..d875046
 +    }
 +}, Effect.scoped);
 diff --git a/dist/ai/internal/mcpProtocol/v2026_07_28.js b/dist/ai/internal/mcpProtocol/v2026_07_28.js
-index 6bbcdad..c9279c2 100644
+index 6bbcdadbf59a3bcb18dfbc49d5d28861c4217f27..c9279c2d498342716c90dde41e4d0559dafc714d 100644
 --- a/dist/ai/internal/mcpProtocol/v2026_07_28.js
 +++ b/dist/ai/internal/mcpProtocol/v2026_07_28.js
 @@ -17,6 +17,7 @@ import * as Schema from "../../../Schema.js";
@@ -1392,10 +1392,10 @@ index 6bbcdad..c9279c2 100644
    makeHandlers,
    toReverseClient: () => ({
 diff --git a/dist/ai/internal/mcpRuntime.js b/dist/ai/internal/mcpRuntime.js
-index dbcee29..38da875 100644
+index 31f58d7ea18d3b355fe78af0b78866392b2198ef..2caf6a8e9172e20c89791076766a38175da49188 100644
 --- a/dist/ai/internal/mcpRuntime.js
 +++ b/dist/ai/internal/mcpRuntime.js
-@@ -41,6 +41,10 @@ const routingNameKey = method => {
+@@ -100,6 +100,10 @@ const routingNameKey = method => {
    switch (method) {
      case "tools/call":
      case "prompts/get":
@@ -1406,7 +1406,7 @@ index dbcee29..38da875 100644
        return "name";
      case "resources/read":
        return "uri";
-@@ -197,7 +201,10 @@ export const make = /*#__PURE__*/Effect.fnUntraced(function* (protocols, maxSess
+@@ -256,7 +260,10 @@ export const make = /*#__PURE__*/Effect.fnUntraced(function* (protocols, maxSess
        if (nameKey !== undefined) {
          const name = asRecord(inputRecord?.params)?.[nameKey];
          const header = headers[MCP_NAME_HEADER];
@@ -1418,7 +1418,7 @@ index dbcee29..38da875 100644
            return headerMismatch("Mcp-Name header does not match request parameters");
          }
        }
-@@ -378,7 +385,8 @@ export const make = /*#__PURE__*/Effect.fnUntraced(function* (protocols, maxSess
+@@ -439,7 +446,8 @@ export const make = /*#__PURE__*/Effect.fnUntraced(function* (protocols, maxSess
            message: `Method not found: ${input.method}`
          }), id);
        }
@@ -1430,14 +1430,14 @@ index dbcee29..38da875 100644
      disconnect: clientId => stateful?.disconnect(clientId),
 diff --git a/dist/ai/internal/mcpWebhooks.d.ts b/dist/ai/internal/mcpWebhooks.d.ts
 new file mode 100644
-index 0000000..cb0ff5c
+index 0000000000000000000000000000000000000000..cb0ff5c3b541f646105198ee23ac0fc3d805023e
 --- /dev/null
 +++ b/dist/ai/internal/mcpWebhooks.d.ts
 @@ -0,0 +1 @@
 +export {};
 diff --git a/dist/ai/internal/mcpWebhooks.js b/dist/ai/internal/mcpWebhooks.js
 new file mode 100644
-index 0000000..4e2871a
+index 0000000000000000000000000000000000000000..4e2871ae8167a42350e8afce77f9bcd37dd0c0af
 --- /dev/null
 +++ b/dist/ai/internal/mcpWebhooks.js
 @@ -0,0 +1,456 @@
@@ -1898,7 +1898,7 @@ index 0000000..4e2871a
 +  make
 +};
 diff --git a/src/ai/McpSchema.ts b/src/ai/McpSchema.ts
-index 79f496c..d550485 100644
+index e3dacb2a057416c83f279e8b3e48bb4227b7968c..e7f4fa778b701ef19b7b840eb0925aef7d9f2b37 100644
 --- a/src/ai/McpSchema.ts
 +++ b/src/ai/McpSchema.ts
 @@ -740,6 +740,57 @@ export const HEADER_MISMATCH_ERROR_CODE = -32020 as const
@@ -2112,7 +2112,7 @@ index 79f496c..d550485 100644
  // Prompts
  // =============================================================================
 diff --git a/src/ai/McpServer.ts b/src/ai/McpServer.ts
-index 4ceeaae..16e0e2a 100644
+index 4cd06b3d0942ec32637ed1b56fe6c962169bdcd9..bcebfc8f37eabd8efb2db2e19bd28bcf5ed2a864 100644
 --- a/src/ai/McpServer.ts
 +++ b/src/ai/McpServer.ts
 @@ -16,6 +16,8 @@ import * as Cause from "../Cause.ts"
@@ -2132,7 +2132,7 @@ index 4ceeaae..16e0e2a 100644
  import { appendPreResponseHandlerUnsafe } from "../http/HttpEffect.ts"
  import * as HttpRouter from "../http/HttpRouter.ts"
  import * as HttpServerRequest from "../http/HttpServerRequest.ts"
-@@ -59,6 +62,7 @@ import * as McpCore from "./internal/mcpCore.ts"
+@@ -62,6 +65,7 @@ import * as McpCore from "./internal/mcpCore.ts"
  import * as McpProtocolInternal from "./internal/mcpProtocol.ts"
  import * as McpRuntime from "./internal/mcpRuntime.ts"
  import * as McpSkills from "./internal/mcpSkills.ts"
@@ -2140,7 +2140,7 @@ index 4ceeaae..16e0e2a 100644
  import * as InternalStructuredOutput from "./internal/structured-output.ts"
  import type * as McpProtocol from "./McpProtocol.ts"
  import * as McpSchema from "./McpSchema.ts"
-@@ -349,6 +353,9 @@ export type MiddlewareMethod =
+@@ -370,6 +374,9 @@ export type MiddlewareMethod =
    | "skills/list"
    | "skills/get"
    | "resources/directory/read"
@@ -2150,7 +2150,7 @@ index 4ceeaae..16e0e2a 100644
  
  /**
   * Request metadata passed to MCP middleware.
-@@ -830,7 +837,14 @@ const internalError = new InternalError({ message: "Internal error" })
+@@ -851,7 +858,14 @@ const internalError = new InternalError({ message: "Internal error" })
  const rejectWith = (error: McpErrorBase) =>
    Effect.fail(new McpCore.RequestRejected({ code: error.code, message: error.message, data: error.data, error }))
  
@@ -2166,7 +2166,7 @@ index 4ceeaae..16e0e2a 100644
  
  type ListMethod = Exclude<MiddlewareMethod, CallMethod>
  
-@@ -840,6 +854,8 @@ interface NotFoundErrors {
+@@ -861,6 +875,8 @@ interface NotFoundErrors {
    readonly "prompts/get": McpCore.PromptNotFound
    readonly "completion/complete": InvalidParams
    readonly "skills/get": McpCore.SkillNotFound
@@ -2175,7 +2175,7 @@ index 4ceeaae..16e0e2a 100644
  }
  
  const notFound = (method: CallMethod, target: string): NotFoundErrors[CallMethod] => {
-@@ -854,6 +870,9 @@ const notFound = (method: CallMethod, target: string): NotFoundErrors[CallMethod
+@@ -875,6 +891,9 @@ const notFound = (method: CallMethod, target: string): NotFoundErrors[CallMethod
        return new InvalidParams({ message: "Unknown completion reference or argument" })
      case "skills/get":
        return new McpCore.SkillNotFound({ uri: target })
@@ -2185,7 +2185,7 @@ index 4ceeaae..16e0e2a 100644
    }
  }
  
-@@ -4611,6 +4630,404 @@ export const skill: {
+@@ -4932,6 +4951,404 @@ export const skill: {
  } = (skillOrOptions: Skill.Skill | SkillOptions, registration?: SkillRegistration) =>
    Layer.effectDiscard(registerSkillFiles(toSkillOptions(skillOrOptions, registration)))
  
@@ -2591,7 +2591,7 @@ index 4ceeaae..16e0e2a 100644
   * Registers an MCP prompt from an Effect program.
   *
 diff --git a/src/ai/internal/mcpCore.ts b/src/ai/internal/mcpCore.ts
-index 869129c..569406d 100644
+index 869129c97443289e99f6f255caf2e5a1e1c84278..569406db01b0733e3929670a07e015b5864ce212 100644
 --- a/src/ai/internal/mcpCore.ts
 +++ b/src/ai/internal/mcpCore.ts
 @@ -8,6 +8,8 @@ import * as Data from "../../Data.ts"
@@ -2795,7 +2795,7 @@ index 869129c..569406d 100644
  })
 diff --git a/src/ai/internal/mcpEvents.ts b/src/ai/internal/mcpEvents.ts
 new file mode 100644
-index 0000000..54b2ca8
+index 0000000000000000000000000000000000000000..54b2ca8fa1e79f51211236974f42939206e2bd17
 --- /dev/null
 +++ b/src/ai/internal/mcpEvents.ts
 @@ -0,0 +1,315 @@
@@ -3114,8 +3114,20 @@ index 0000000..54b2ca8
 +    }
 +  }
 +}, Effect.scoped)
+diff --git a/src/ai/internal/mcpProtocol.ts b/src/ai/internal/mcpProtocol.ts
+index e0689eec84f4f94e85d7eabbb07f1555436bb355..166f59d078e4043f778a6471bb387b083d6a996d 100644
+--- a/src/ai/internal/mcpProtocol.ts
++++ b/src/ai/internal/mcpProtocol.ts
+@@ -525,6 +525,7 @@ export interface HandlerInstallationContext {
+     readonly resources: boolean
+     readonly prompts: boolean
+     readonly skills: boolean
++    readonly events: boolean
+   }>
+ }
+ 
 diff --git a/src/ai/internal/mcpProtocol/v2026_07_28.ts b/src/ai/internal/mcpProtocol/v2026_07_28.ts
-index 71c736d..ed953f1 100644
+index 71c736d53405692a42e5431bfba2394f42b1ca12..ed953f113c4089e4fe0b16f6ea0e5acd8a7e267d 100644
 --- a/src/ai/internal/mcpProtocol/v2026_07_28.ts
 +++ b/src/ai/internal/mcpProtocol/v2026_07_28.ts
 @@ -22,6 +22,7 @@ import type * as Types from "../../../Types.ts"
@@ -3332,23 +3344,11 @@ index 71c736d..ed953f1 100644
    handlerRpcs,
    makeHandlers,
    toReverseClient: () => ({
-diff --git a/src/ai/internal/mcpProtocol.ts b/src/ai/internal/mcpProtocol.ts
-index 92303da..cf7e2d2 100644
---- a/src/ai/internal/mcpProtocol.ts
-+++ b/src/ai/internal/mcpProtocol.ts
-@@ -523,6 +523,7 @@ export interface HandlerInstallationContext {
-     readonly resources: boolean
-     readonly prompts: boolean
-     readonly skills: boolean
-+    readonly events: boolean
-   }>
- }
- 
 diff --git a/src/ai/internal/mcpRuntime.ts b/src/ai/internal/mcpRuntime.ts
-index 434cd12..35ba308 100644
+index e5b70d692676e4a32596e05768f9f22b0885c676..217339ffe0c6f923706dc80f740df14cb7c5ccda 100644
 --- a/src/ai/internal/mcpRuntime.ts
 +++ b/src/ai/internal/mcpRuntime.ts
-@@ -54,6 +54,10 @@ const routingNameKey = (method: string): "name" | "uri" | undefined => {
+@@ -123,6 +123,10 @@ const routingNameKey = (method: string): "name" | "uri" | undefined => {
    switch (method) {
      case "tools/call":
      case "prompts/get":
@@ -3359,7 +3359,7 @@ index 434cd12..35ba308 100644
        return "name"
      case "resources/read":
        return "uri"
-@@ -348,7 +352,13 @@ export const make = Effect.fnUntraced(function*(
+@@ -417,7 +421,13 @@ export const make = Effect.fnUntraced(function*(
        if (nameKey !== undefined) {
          const name = asRecord(inputRecord?.params)?.[nameKey]
          const header = headers[MCP_NAME_HEADER]
@@ -3374,7 +3374,7 @@ index 434cd12..35ba308 100644
            return headerMismatch("Mcp-Name header does not match request parameters")
          }
        }
-@@ -561,7 +571,9 @@ export const make = Effect.fnUntraced(function*(
+@@ -634,7 +644,9 @@ export const make = Effect.fnUntraced(function*(
            }
            return accept(
              !isRequest || !hasId,
@@ -3387,7 +3387,7 @@ index 434cd12..35ba308 100644
            )
 diff --git a/src/ai/internal/mcpWebhooks.ts b/src/ai/internal/mcpWebhooks.ts
 new file mode 100644
-index 0000000..5b53d08
+index 0000000000000000000000000000000000000000..5b53d083faeb83730bff57940aafce72c419c052
 --- /dev/null
 +++ b/src/ai/internal/mcpWebhooks.ts
 @@ -0,0 +1,692 @@
