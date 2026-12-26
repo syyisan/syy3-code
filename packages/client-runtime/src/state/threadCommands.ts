@@ -6,6 +6,7 @@ import { AsyncResult, Atom, type AtomRegistry } from "effect/reactivity";
 import { msg } from "gt-i18n";
 import {
   ORCHESTRATION_V2_WS_METHODS,
+  latestResultCompletedAt,
   WS_METHODS,
   type EnvironmentId,
   type OrchestrationV2ShellSnapshot,
@@ -141,18 +142,19 @@ function applySnooze(
       };
 }
 
-// As the server does it: seen just before the latest completion, and a snooze that is over ends,
+// As the server does it: seen just before the latest result, and a snooze that is over ends,
 // or the row would say "Woke" again.
 function applyMarkUnread(
   thread: OrchestrationV2ThreadShell,
   _input: unknown,
   now: DateTime.Utc,
 ): OrchestrationV2ThreadShell {
-  return thread.lastVisitedAt === undefined || thread.latestRunCompletedAt == null
+  const resultAt = latestResultCompletedAt(thread);
+  return thread.lastVisitedAt === undefined || resultAt === null
     ? thread
     : {
         ...thread,
-        lastVisitedAt: DateTime.subtract(thread.latestRunCompletedAt, { milliseconds: 1 }),
+        lastVisitedAt: DateTime.subtract(resultAt, { milliseconds: 1 }),
         ...(thread.snoozedUntil != null && DateTime.isLessThanOrEqualTo(thread.snoozedUntil, now)
           ? { snoozedUntil: null, snoozedAt: null }
           : {}),
