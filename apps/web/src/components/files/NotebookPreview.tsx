@@ -2,7 +2,7 @@
 import { EXTENSION_TO_FILE_FORMAT } from "@pierre/diffs";
 import { formatAttachmentSize } from "@t3tools/client-runtime/state/attachments";
 import { T, useGT, useMessages } from "gt-react";
-import { useEffect, useRef, useState } from "react";
+import { use, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useFormattingLocale } from "~/i18n/I18nProvider";
 import ChatMarkdown from "~/components/ChatMarkdown";
 import type { MarkdownExtensions } from "~/markdown/wordsHast";
@@ -11,6 +11,14 @@ import ReadOnlySourcePreview from "./ReadOnlySourcePreview";
 import DocumentPages from "./DocumentPages";
 import { FileSurfaceNotice, selectRenderedContentOnSelectAll } from "./fileSurfaceChrome";
 import type { OfficeWorkerResult } from "./officePreviewProtocol";
+import { createPositionMemory, PreviewPositionKey } from "./previewPosition";
+
+const savedPositions = createPositionMemory<{
+  readonly visible: number;
+  readonly cell: number;
+  readonly offset: number;
+}>();
+const CELL_PAGE_SIZE = 20;
 
 // Saved notebooks must not load URLs or turn authored links into app actions.
 const NOTEBOOK_MARKDOWN: MarkdownExtensions = { inert: true };
@@ -75,8 +83,39 @@ export default function NotebookPreview(props: {
   const gt = useGT();
   const messages = useMessages();
   const locale = useFormattingLocale();
-  const [visible, setVisible] = useState(20);
+  const positionKey = use(PreviewPositionKey);
+  const [saved] = useState(() => savedPositions.get(positionKey));
+  const [visible, setVisible] = useState(saved?.visible ?? CELL_PAGE_SIZE);
   const scroll = useRef<HTMLDivElement>(null);
+  const cellList = useRef<HTMLDivElement>(null);
+  const savePosition = (root: HTMLElement, expanded: number) => {
+    const cells = cellList.current?.children;
+    const count = Math.min(visible, props.notebook.cells.length);
+    if (positionKey === null || !cells || count === 0) return;
+    const top = root.getBoundingClientRect().top;
+    let low = 0;
+    let high = count - 1;
+    while (low < high) {
+      const middle = Math.floor((low + high) / 2);
+      if (cells[middle]!.getBoundingClientRect().bottom > top) high = middle;
+      else low = middle + 1;
+    }
+    savedPositions.set(positionKey, {
+      visible: expanded,
+      cell: low,
+      offset: top - cells[low]!.getBoundingClientRect().top,
+    });
+  };
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Restores the cell and its offset once the reopened notebook has laid out.
+  useLayoutEffect(() => {
+    const root = scroll.current;
+    const list = cellList.current;
+    if (!saved || !root || !list) return;
+    const cell = list.children.item(saved.cell) ?? list.lastElementChild;
+    if (cell?.tagName !== "SECTION") return;
+    root.scrollTop +=
+      cell.getBoundingClientRect().top - root.getBoundingClientRect().top + saved.offset;
+  }, [saved]);
   const [outputView, setOutputView] = useState(() => ({
     mounted: new Set<string>(),
     heights: new Map<string, number>(),
@@ -150,13 +189,14 @@ export default function NotebookPreview(props: {
         ref={scroll}
         className="scrollbar-gutter-both min-h-0 flex-1 overflow-auto"
         onKeyDown={selectRenderedContentOnSelectAll}
+        onScroll={(event) => savePosition(event.currentTarget, visible)}
       >
         <div
           tabIndex={-1}
           aria-keyshortcuts="Space Shift+Space"
           className="min-h-full outline-none"
         >
-          <div className="mx-auto max-w-4xl space-y-5 px-5 py-6">
+          <div ref={cellList} className="mx-auto max-w-4xl space-y-5 px-5 py-6">
             {props.notebook.cells.slice(0, visible).map((cell, index) => (
               <section
                 key={index}
@@ -226,7 +266,11 @@ export default function NotebookPreview(props: {
                 <Button
                   variant="outline"
                   size="sm"
-                  onClick={() => setVisible((count) => count + 20)}
+                  onClick={() => {
+                    const expanded = visible + CELL_PAGE_SIZE;
+                    if (scroll.current) savePosition(scroll.current, expanded);
+                    setVisible(expanded);
+                  }}
                 >
                   {gt(
                     "{count, plural, one {Show more cells ({count} remaining)} other {Show more cells ({count} remaining)}}",
