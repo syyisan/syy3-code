@@ -171,8 +171,7 @@ it("shares the hover delay between adjacent server rows", async () => {
   await act(() => vi.advanceTimersByTime(200));
   expect(first.element()).toHaveAttribute("aria-describedby");
   await userEvent.hover(second);
-  // A pointer that may be heading for the open popup gets 40 ms before the next tooltip takes over.
-  await act(() => vi.advanceTimersByTime(40));
+  await act(() => vi.advanceTimersByTime(1));
   expect(second.element()).toHaveAttribute("aria-describedby");
   expect(first.element()).not.toHaveAttribute("aria-describedby");
 });

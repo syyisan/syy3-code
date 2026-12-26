@@ -668,8 +668,7 @@ it("opens a queued message's Edit tooltip at once from Remove, and keeps it when
   expect(page.getByText(reason).element()).toBeVisible();
 
   await userEvent.hover(removeButton);
-  // A pointer that may be heading for the open popup gets 40 ms before the next tooltip takes over.
-  await act(() => vi.advanceTimersByTime(40));
+  await act(() => vi.advanceTimersByTime(1));
   expect(page.getByText("Remove from queue").element()).toBeVisible();
 
   await screen.rerender(
@@ -678,7 +677,7 @@ it("opens a queued message's Edit tooltip at once from Remove, and keeps it when
     </SharedTooltipProvider>,
   );
   await userEvent.hover(editButton);
-  await act(() => vi.advanceTimersByTime(40));
+  await act(() => vi.advanceTimersByTime(1));
   expect(page.getByText("Edit in the composer").element()).toBeVisible();
 });
 
