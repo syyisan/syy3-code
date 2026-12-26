@@ -68,6 +68,7 @@ import { lazyPanel } from "../../lib/lazyPanel";
 import { LoadErrorBoundary } from "../LoadErrorBoundary";
 import { TimelineRowCtx } from "./timelineRowContext";
 import { userMessageFileLabel } from "./TimelineUserMessageRow.logic";
+import { textDirection } from "~/textDirection";
 
 const UserMessageReviewCommentCard = lazyPanel(() => import("./UserMessageReviewCommentCard"));
 
@@ -249,7 +250,10 @@ function UserMessagePreviewAnnotationDetails(props: {
           {props.record.pageTitle?.trim() || props.record.pageUrl || gt("Preview annotation")}
         </div>
         {props.record.comment ? (
-          <div className="mt-1 whitespace-pre-wrap wrap-break-word text-sm">
+          <div
+            className="mt-1 whitespace-pre-wrap wrap-break-word text-sm"
+            dir={textDirection(props.record.comment)}
+          >
             {props.record.comment}
           </div>
         ) : null}

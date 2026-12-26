@@ -17,6 +17,7 @@ import { readableFailure } from "./pullRequestDetail.logic";
 import { canEditPullRequestChangeRequest } from "@t3tools/client-runtime/pull-request-editing";
 
 import { changeRequestTermKind } from "./changeRequestTerm";
+import { textDirection } from "~/textDirection";
 
 /** The pull request title, which the reader can rename in place when the host allows it. */
 export function PullRequestTitleEditor({
@@ -71,7 +72,10 @@ export function PullRequestTitleEditor({
       <PullRequestDetailTitleRow className="group gap-1">
         <SharedTooltipTrigger
           render={
-            <h1 className="line-clamp-2 min-w-0 flex-1 wrap-anywhere text-base font-semibold leading-snug">
+            <h1
+              className="line-clamp-2 min-w-0 flex-1 wrap-anywhere text-base font-semibold leading-snug"
+              dir={textDirection(detail.title)}
+            >
               {detail.title}
             </h1>
           }
@@ -92,6 +96,7 @@ export function PullRequestTitleEditor({
         autoFocus
         size="sm"
         disabled={titleSaving}
+        dir={textDirection(titleDraft) ?? "auto"}
         value={titleDraft}
         aria-label={gt(
           "{term, select, mr {Merge request} cr {Change request} other {Pull request}} title",

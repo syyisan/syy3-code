@@ -218,7 +218,7 @@ function AccessSettings() {
           }}
         >
           <SelectTrigger size="sm" className="w-auto max-w-72" aria-label={gt("Environment")}>
-            <SelectValue>
+            <SelectValue dir="auto">
               {(value: EnvironmentId) => {
                 const environment = candidates.find(
                   (candidate) => candidate.environmentId === value,
@@ -240,7 +240,7 @@ function AccessSettings() {
                     kind={resolveEnvironmentMachineKind(environment.serverConfig)}
                     className="size-3.5 shrink-0"
                   />
-                  <span className="min-w-0 truncate">
+                  <span className="min-w-0 truncate" dir="auto">
                     {settingsScopeEnvironmentLabel(environment, candidates)}
                   </span>
                   {environment.connection.phase !== "connected" ? (

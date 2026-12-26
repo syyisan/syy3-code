@@ -14,6 +14,7 @@ import {
   PullRequestMetaLine,
 } from "../pullRequest/pullRequestPresentation";
 import { IssueStateGlyph, issueTrackerPresentation } from "./issuePresentation";
+import { textDirection } from "~/textDirection";
 
 /** The issue panel while its detail loads, showing what the list row already knows. */
 export function IssueDetailGhost({ seed }: { seed?: IssueListEntry | null }) {
@@ -50,7 +51,9 @@ export function IssueDetailGhost({ seed }: { seed?: IssueListEntry | null }) {
             </Button>
           </PullRequestDetailTitleRow>
           {/* Leaves room for the edit button, so the title wraps the same once loaded. */}
-          <h2 className="pr-7 text-base font-semibold leading-snug">{seed.title}</h2>
+          <h2 className="pr-7 text-base font-semibold leading-snug" dir={textDirection(seed.title)}>
+            {seed.title}
+          </h2>
           <PullRequestMetaLine className="text-xs text-muted-foreground">
             <PullRequestActorLabel actor={seed.author} />
             <span>

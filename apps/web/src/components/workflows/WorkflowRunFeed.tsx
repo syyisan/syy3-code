@@ -80,6 +80,7 @@ import {
 import type { WorkflowPaneTab } from "./workflowPane.logic";
 import { WorkflowReferenceChip } from "./WorkflowReferences";
 import { useWorkflowThreadOpen } from "./useWorkflowThreadOpen";
+import { textDirection } from "~/textDirection";
 
 /** An agent's thread, as a step names it: the linked environment it is in, or null for this one. */
 export interface WorkflowThreadTarget {
@@ -498,7 +499,9 @@ export function WorkflowRunFeed({
             </button>
           )}
           <div className="flex items-center gap-2">
-            <h2 className="min-w-0 flex-1 text-base font-semibold break-words">{run.title}</h2>
+            <h2 className="min-w-0 flex-1 text-base font-semibold break-words">
+              <bdi dir={textDirection(run.title)}>{run.title}</bdi>
+            </h2>
             <WorkflowStateWord node={node} />
             {ended ? null : (
               <Button

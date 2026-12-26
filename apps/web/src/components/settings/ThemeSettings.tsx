@@ -380,6 +380,7 @@ function ThemeLibraryCard({
                       event.stopPropagation();
                       onUse();
                     }}
+                    dir="auto"
                   >
                     {variantNavigation?.collectionLabel ?? theme.label}
                   </button>

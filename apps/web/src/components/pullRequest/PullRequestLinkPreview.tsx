@@ -26,6 +26,7 @@ import {
   PullRequestReviewOutcomeBadge,
   resolvePullRequestState,
 } from "./pullRequestPresentation";
+import { textDirection } from "~/textDirection";
 
 interface PullRequestLinkPreviewTarget {
   readonly environmentId: EnvironmentId;
@@ -168,7 +169,10 @@ export function PullRequestLinkPreview({
                 ) : subject?.kind === "commit" ? (
                   <LinkedCommit commit={subject.commit} />
                 ) : (
-                  <p className="mt-1 text-sm font-medium leading-snug text-foreground text-pretty">
+                  <p
+                    className="mt-1 text-sm font-medium leading-snug text-foreground text-pretty"
+                    dir={textDirection(card.title)}
+                  >
                     {card.title}
                   </p>
                 )}
@@ -236,7 +240,10 @@ function LinkedComment({
         </span>
       </div>
       {subject.excerpt === null ? null : (
-        <p className="mt-1.5 line-clamp-4 text-xs leading-relaxed text-foreground text-pretty">
+        <p
+          className="mt-1.5 line-clamp-4 text-xs leading-relaxed text-foreground text-pretty"
+          dir={textDirection(subject.excerpt)}
+        >
           {subject.excerpt}
         </p>
       )}
@@ -252,7 +259,10 @@ function LinkedCommit({
   const author = commit.authors?.[0];
   return (
     <div className="mt-2 min-w-0">
-      <p className="text-sm font-medium leading-snug text-foreground text-pretty">
+      <p
+        className="text-sm font-medium leading-snug text-foreground text-pretty"
+        dir={textDirection(commit.messageHeadline)}
+      >
         {commit.messageHeadline}
       </p>
       <div className="mt-1.5 flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">

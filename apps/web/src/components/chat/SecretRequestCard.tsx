@@ -52,6 +52,7 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { SecretSourceSelect } from "../settings/SecretSourceInput";
 import { UnencryptedKeyNotice } from "./PastedSecretChips";
 import { WorkLogRow } from "./WorkLog";
+import { textDirection } from "~/textDirection";
 
 export function SecretRequestCard(props: {
   readonly environmentId: EnvironmentId;
@@ -75,7 +76,7 @@ export function SecretRequestCard(props: {
         wrapLabel
         label={
           <>
-            {item.label} · {display.label}
+            <bdi dir={textDirection(item.label)}>{item.label}</bdi> · {display.label}
           </>
         }
       />
@@ -332,14 +333,19 @@ function PendingSecretRequestForm(props: {
             padding="compact"
             touchBackdrop
           >
-            <p className="text-sm font-medium wrap-anywhere">{item.label}</p>
+            <p dir={textDirection(item.label)} className="text-sm font-medium wrap-anywhere">
+              {item.label}
+            </p>
             <p className="text-xs text-muted-foreground">{privacyNote}</p>
           </PopoverPopup>
         </Popover>
       </div>
       <div className="flex min-w-0 flex-col gap-2.5 rounded-lg border border-border bg-background px-2.5 pt-2 pb-2.5">
         {reason.before !== "" || reason.link !== null ? (
-          <p className="min-w-0 px-1 text-sm wrap-anywhere whitespace-pre-line text-muted-foreground">
+          <p
+            dir={textDirection(item.reason)}
+            className="min-w-0 px-1 text-sm wrap-anywhere whitespace-pre-line text-muted-foreground"
+          >
             {reason.before}
             {reason.link !== null ? (
               <HostLink href={reason.link.href} host={reason.link.host} />
@@ -501,6 +507,7 @@ function SecretRequestField(props: {
     <div className="flex min-w-0 flex-col gap-1">
       <label
         htmlFor={props.id}
+        dir={textDirection(props.label)}
         className="px-1 text-xs font-medium wrap-anywhere text-muted-foreground"
       >
         {props.label}

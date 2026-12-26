@@ -165,6 +165,7 @@ import {
 } from "./pullRequestReviewStore";
 
 import { changeRequestTermKind } from "./changeRequestTerm";
+import { textDirection } from "~/textDirection";
 
 interface ReviewAnnotationGroup {
   readonly threads: ReadonlyArray<PullRequestReviewThread>;
@@ -1559,7 +1560,9 @@ function PullRequestCodeTab({
               className="min-w-0 max-w-64 shrink-[999]"
               aria-label={gt("Diff scope: {scope}", { scope: scopeLabel })}
             >
-              <span className="truncate">{scopeLabel}</span>
+              <span className="truncate" dir={textDirection(scopeLabel)}>
+                {scopeLabel}
+              </span>
               <ChevronDownIcon className="size-3.5 shrink-0 opacity-70" />
             </DropdownMenuTrigger>
             <DropdownMenuContent align="start" className="max-w-[min(28rem,calc(100vw-2rem))]">
@@ -1577,9 +1580,18 @@ function PullRequestCodeTab({
                     <span className="flex items-center gap-2">
                       <Tooltip>
                         <TooltipTrigger
-                          render={<span className="min-w-0 truncate">{entry.messageHeadline}</span>}
+                          render={
+                            <span
+                              className="min-w-0 truncate"
+                              dir={textDirection(entry.messageHeadline)}
+                            >
+                              {entry.messageHeadline}
+                            </span>
+                          }
                         />
-                        <TooltipPopup side="top">{entry.messageHeadline}</TooltipPopup>
+                        <TooltipPopup side="top" dir={textDirection(entry.messageHeadline)}>
+                          {entry.messageHeadline}
+                        </TooltipPopup>
                       </Tooltip>
                       <span className="ml-auto shrink-0 font-mono text-xs text-muted-foreground">
                         {entry.oid.slice(0, 7)}

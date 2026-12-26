@@ -114,6 +114,7 @@ import { sectionCollapseAnchorScrollTop } from "./pullRequestSummaryScroll.logic
 
 import { changeRequestTermKind } from "./changeRequestTerm";
 import { ScopedViewState, useRetainedViewState } from "~/lib/scopedViewState";
+import { markdownProseDirection } from "~/textDirection";
 
 function reviewerKey(login: string): string {
   return login.toLowerCase();
@@ -350,7 +351,8 @@ function CollapsedComment({
           <CommentLocation comment={comment} thread={thread} />
           {!open && body ? (
             <CollapsibleTrigger
-              className="mt-2 block w-full truncate text-left text-xs text-muted-foreground hover:text-foreground"
+              dir={markdownProseDirection(body)}
+              className="mt-2 block w-full truncate text-start text-xs text-muted-foreground hover:text-foreground"
               onClick={() => statusTriggerRef.current?.focus({ preventScroll: true })}
             >
               {pullRequestCommentPreview(body, detail.provider)}

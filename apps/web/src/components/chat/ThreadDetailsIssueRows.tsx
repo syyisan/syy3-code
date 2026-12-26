@@ -29,6 +29,7 @@ import { ThreadDetailsControl, ThreadDetailsMoreButton } from "./ThreadDetailsCo
 import { preloadIssueDetailPanel } from "./rightPanelSurfacePreload";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { textDirection } from "~/textDirection";
 
 function LinkedIssueRow({
   link,
@@ -166,7 +167,12 @@ function LinkedIssueRow({
           render={<ThreadDetailsControl part="title" render={<a {...anchorProps} />} />}
         >
           {glyph}
-          <span className="min-w-0 flex-1 line-clamp-2 whitespace-normal leading-4.5">{title}</span>
+          <span
+            className="min-w-0 flex-1 line-clamp-2 whitespace-normal leading-4.5"
+            dir={textDirection(title)}
+          >
+            {title}
+          </span>
         </TooltipTrigger>
         <TooltipPopup
           side="top"

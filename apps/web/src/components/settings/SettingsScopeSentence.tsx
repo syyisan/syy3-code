@@ -256,7 +256,9 @@ function ScopeMenu({
       className="min-w-0 max-w-72 shrink"
     >
       {icon}
-      <span className="min-w-0 truncate">{label}</span>
+      <span className="min-w-0 truncate" dir="auto">
+        {label}
+      </span>
       <ChevronDownIcon
         aria-hidden
         strokeWidth={1.75}

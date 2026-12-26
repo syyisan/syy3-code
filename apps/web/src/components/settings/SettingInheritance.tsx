@@ -516,7 +516,9 @@ export function SettingInheritance({
                               className="min-w-0 max-w-full justify-start"
                               onClick={project.open}
                             >
-                              <span className="truncate">{project.label}</span>
+                              <span className="truncate" dir="auto">
+                                {project.label}
+                              </span>
                             </InlineButton>
                             {hasMultipleEnvironments ? (
                               <span

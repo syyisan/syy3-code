@@ -596,7 +596,9 @@ const ProviderModelRow = memo(function ProviderModelRow({
               <span tabIndex={0} className="flex min-w-0 items-baseline gap-2 overflow-hidden" />
             }
           >
-            <span className={cn(nameClassName, "max-w-full shrink-0 truncate")}>{model.name}</span>
+            <span className={cn(nameClassName, "max-w-full shrink-0 truncate")} dir="auto">
+              {model.name}
+            </span>
             {model.name !== model.slug ? (
               <code className="truncate font-mono text-2xs text-muted-foreground/70">
                 {model.slug}
@@ -604,7 +606,7 @@ const ProviderModelRow = memo(function ProviderModelRow({
             ) : null}
           </TooltipTrigger>
           <TooltipPopup side="top" align="start">
-            <div>{model.name}</div>
+            <div dir="auto">{model.name}</div>
             {model.name !== model.slug ? (
               <code className="font-mono text-2xs text-muted-foreground">{model.slug}</code>
             ) : null}

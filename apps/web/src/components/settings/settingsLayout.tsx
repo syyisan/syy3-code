@@ -258,7 +258,7 @@ export function SettingsSection({
           <div className="flex min-w-0 items-center gap-1">
             <h2 className="flex min-h-7 items-center gap-2 text-base font-semibold text-foreground">
               {icon}
-              {title}
+              <span dir="auto">{title}</span>
             </h2>
             {titleAction}
           </div>

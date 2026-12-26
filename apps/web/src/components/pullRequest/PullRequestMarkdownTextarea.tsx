@@ -23,7 +23,7 @@ import { flushSync } from "react-dom";
 import { cn } from "~/lib/utils";
 import { usePullRequestFilterOptions } from "~/state/pullRequests";
 import { useDebouncedValue } from "~/state/queries";
-import { textDirection } from "~/textDirection";
+import { markdownProseDirection, textDirection } from "~/textDirection";
 
 import { Popover, PopoverPopup } from "../ui/popover";
 import { Textarea, type TextareaProps } from "../ui/textarea";
@@ -226,6 +226,7 @@ export function PullRequestMarkdownTextarea({
   return (
     <>
       <Textarea
+        dir={markdownProseDirection(value) ?? "auto"}
         {...props}
         ref={(node) => {
           setElement(node);

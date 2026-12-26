@@ -43,6 +43,7 @@ import {
 import { Input } from "./ui/input";
 import { Spinner } from "./ui/spinner";
 import { toastManager } from "./ui/toast";
+import { textDirection } from "~/textDirection";
 
 interface PullRequestThreadDialogProps {
   open: boolean;
@@ -287,7 +288,12 @@ export function PullRequestThreadDialog({
             <div className="rounded-xl border border-border/70 bg-muted/24 p-3">
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
-                  <p className="truncate font-medium text-sm">{resolvedPullRequest.title}</p>
+                  <p
+                    className="truncate font-medium text-sm"
+                    dir={textDirection(resolvedPullRequest.title)}
+                  >
+                    {resolvedPullRequest.title}
+                  </p>
                   <p className="truncate text-muted-foreground text-xs">
                     <T>
                       #<Var>{resolvedPullRequest.number}</Var> ·{" "}

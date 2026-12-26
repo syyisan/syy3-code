@@ -180,8 +180,14 @@ const RepositorySection = memo(function RepositorySection(props: {
         {/* Rows sit 8px inside the card; clear its edge instead of overlapping it. */}
         <TooltipPopup side="left" sideOffset={16}>
           <div className="flex flex-col gap-0.5">
-            <span className="font-medium">{props.name}</span>
-            {detail ? <span className="text-muted-foreground">{detail}</span> : null}
+            <span dir="auto" className="font-medium">
+              {props.name}
+            </span>
+            {detail ? (
+              <span dir="ltr" className="text-muted-foreground">
+                {detail}
+              </span>
+            ) : null}
           </div>
         </TooltipPopup>
       </Tooltip>
@@ -261,7 +267,7 @@ function OtherRepositoryItems(props: {
   return repositories.map((repository) => (
     <MenuItem key={repository.repositoryPath} onClick={() => props.onPick(repository)}>
       <FolderGitIcon />
-      <MenuItemLabel>{repository.name}</MenuItemLabel>
+      <MenuItemLabel dir="auto">{repository.name}</MenuItemLabel>
     </MenuItem>
   ));
 }

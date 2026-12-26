@@ -142,6 +142,7 @@ import {
 } from "@t3tools/client-runtime/state/thread-repositories";
 import { useOpenLink } from "../browser/useOpenLink";
 import { openExternalOrToast } from "../lib/openExternalOrToast";
+import { textDirection } from "~/textDirection";
 
 type DiffThemeType = "light" | "dark";
 const AUTOMATIC_BASE_REF = "__automatic_base_ref__";
@@ -1201,7 +1202,9 @@ export default function DiffPanel({
             aria-label={gt("Diff scope: {scope}", { scope: selectedScopeLabel })}
             data-workspace-focus-default
           >
-            <span className="truncate">{selectedScopeLabel}</span>
+            <span className="truncate" dir={textDirection(selectedScopeLabel)}>
+              {selectedScopeLabel}
+            </span>
             <ChevronDownIcon className="size-3.5 shrink-0 opacity-70" />
           </DropdownMenuTrigger>
           {headerCommitSha !== null ? (
@@ -1329,13 +1332,22 @@ export default function DiffPanel({
                               }
                             >
                               <span className="flex items-center gap-3">
-                                <span className="min-w-0 flex-1 truncate">{commit.subject}</span>
+                                <span
+                                  className="min-w-0 flex-1 truncate"
+                                  dir={textDirection(commit.subject)}
+                                >
+                                  {commit.subject}
+                                </span>
                                 <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
                                   {formatRelativeTimeLabel(commit.committedAt, undefined, messages)}
                                 </span>
                               </span>
                             </TooltipTrigger>
-                            <TooltipPopup side="right" className="max-w-80">
+                            <TooltipPopup
+                              side="right"
+                              className="max-w-80"
+                              dir={textDirection(commit.subject)}
+                            >
                               {commit.subject}
                             </TooltipPopup>
                           </Tooltip>

@@ -220,7 +220,7 @@ function UpdateEverythingDialogContent({
                   >
                     <span role="cell" className="max-w-32 min-w-0">
                       <span className="sr-only">{row.label}</span>
-                      <MiddleTruncate value={row.label} aria-hidden />
+                      <MiddleTruncate dir="auto" value={row.label} aria-hidden />
                     </span>
                     <span role="cell">
                       {row.app !== null ? m(APP_LABELS[row.app]) : null}
@@ -265,7 +265,7 @@ function UpdateEverythingDialogContent({
                     {skipped.map((row) => (
                       <Fragment key={row.environmentId ?? "this-app"}>
                         <span className="max-w-32 min-w-0">
-                          <MiddleTruncate value={row.label} />
+                          <MiddleTruncate dir="auto" value={row.label} />
                         </span>
                         <span className="wrap-anywhere">{row.skipped}</span>
                       </Fragment>

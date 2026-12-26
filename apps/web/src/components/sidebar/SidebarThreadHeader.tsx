@@ -101,7 +101,7 @@ export function SidebarThreadHeader({
             <MenuPopup align="end" finalFocus={searchInputRef}>
               {history.queries.map((query) => (
                 <MenuItem key={query} onClick={() => onSearchQueryChange(query)}>
-                  <MenuItemLabel>{query}</MenuItemLabel>
+                  <MenuItemLabel dir="auto">{query}</MenuItemLabel>
                 </MenuItem>
               ))}
               <MenuSeparator />

@@ -1,4 +1,5 @@
 import type { EnvironmentId, EnvironmentMachineKind } from "@t3tools/contracts";
+import { Fragment } from "react";
 import { groupIconFallbacks } from "@t3tools/client-runtime/state/project-grouping";
 import { projectSearchPathTerm } from "@t3tools/shared/paletteSearch";
 import { T, useGT } from "gt-react";
@@ -72,7 +73,14 @@ export function buildProjectSearchItems(input: ProjectItemsInput, resolve: Messa
         resolve,
       );
       return members.length > 1 ? (
-        <span className="truncate">{metadata.environmentLabels.join(" · ")}</span>
+        <span className="truncate" dir="ltr">
+          {metadata.environmentLabels.map((label, index) => (
+            <Fragment key={label}>
+              {index > 0 ? " · " : null}
+              <bdi>{label}</bdi>
+            </Fragment>
+          ))}
+        </span>
       ) : (
         <ProjectLocationDescription
           location={input.locationByEnvironmentId.get(project.environmentId)}
@@ -146,7 +154,9 @@ function ProjectLocationDescription(props: {
             className={COMMAND_PALETTE_META_ICON_CLASS}
           />
         ) : null}
-        <span className="truncate">{location.label}</span>
+        <span className="truncate" dir="auto">
+          {location.label}
+        </span>
       </span>
       <CommandPaletteMetaDot />
       <span dir="ltr" className="min-w-0 flex-1 truncate">
