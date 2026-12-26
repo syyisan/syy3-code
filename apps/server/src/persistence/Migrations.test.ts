@@ -25,6 +25,7 @@ import { migrationManifest as desktopMigrationManifest } from "@t3tools/shared/d
 import { hasPendingMigrations, migrationManifest, runMigrations } from "./Migrations.ts";
 import Migration152 from "./Migrations/152_ScheduledRunPromptIndex.ts";
 import Migration153 from "./Migrations/153_RunRestartContinuationIndex.ts";
+import Migration198 from "./Migrations/198_WorkflowRunReferenceLookup.ts";
 import {
   upstreamHistoryTail,
   upstreamThrough124Tail,
@@ -68,12 +69,15 @@ describe("runMigrations", () => {
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 
-  it.effect.each([false, true])("creates workflow reference indexes from 197: %s", (upgrade) =>
-    Effect.gen(function* () {
-      const sql = yield* SqlClient.SqlClient;
-      if (upgrade) {
-        yield* runMigrations({ toMigrationInclusive: 197 });
-        yield* sql`
+  it.effect.each(["fresh", "fork at 197", "fork at 197 with inherited indexes"] as const)(
+    "installs workflow reference indexes on a database %s",
+    (shape) =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const upgrade = shape !== "fresh";
+        if (upgrade) {
+          yield* runMigrations({ toMigrationInclusive: 197 });
+          yield* sql`
           INSERT INTO workflow_run_references (
             run_id, kind, key, address_json, title, url, steps_json, origin, noted_at
           ) VALUES (
@@ -81,28 +85,29 @@ describe("runMigrations", () => {
             '[]', 'step', '2026-01-01T00:00:00.000Z'
           )
         `;
-      }
-      const applied = yield* runMigrations();
-      if (upgrade) assert.deepStrictEqual(applied, [[198, "WorkflowRunReferenceLookup"]]);
-      else assert.includeDeepMembers(applied, [[198, "WorkflowRunReferenceLookup"]]);
-      const indexes = yield* sql<{ name: string }>`
+        }
+        if (shape === "fork at 197 with inherited indexes") yield* Migration198;
+        const applied = yield* runMigrations();
+        if (upgrade) assert.deepStrictEqual(applied, [[198, "WorkflowRunReferenceLookup"]]);
+        else assert.includeDeepMembers(applied, [[198, "WorkflowRunReferenceLookup"]]);
+        const indexes = yield* sql<{ name: string }>`
         SELECT name FROM pragma_index_list('workflow_run_references')
         WHERE name IN ('workflow_run_references_key', 'workflow_run_references_url')
         ORDER BY name
       `;
-      assert.deepStrictEqual(
-        indexes.map(({ name }) => name),
-        ["workflow_run_references_key", "workflow_run_references_url"],
-      );
-      const refs = yield* sql<{ run_id: string }>`
+        assert.deepStrictEqual(
+          indexes.map(({ name }) => name),
+          ["workflow_run_references_key", "workflow_run_references_url"],
+        );
+        const refs = yield* sql<{ run_id: string }>`
         SELECT run_id FROM workflow_run_references WHERE url = 'https://example.com/pull/43'
       `;
-      assert.deepStrictEqual(
-        refs.map(({ run_id }) => run_id),
-        upgrade ? ["old-run"] : [],
-      );
-      assert.deepStrictEqual(yield* runMigrations(), []);
-    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+        assert.deepStrictEqual(
+          refs.map(({ run_id }) => run_id),
+          upgrade ? ["old-run"] : [],
+        );
+        assert.deepStrictEqual(yield* runMigrations(), []);
+      }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 
   it.effect("refuses to start when another migration took a V2 id", () =>
@@ -754,7 +759,7 @@ const missingAfter126Ids = new Set([
 const missingAfter128Ids = new Set(
   [...missingAfter126Ids].filter((id) => id !== 152 && id !== 153),
 );
-// Through migration 124 it also lacks 146 (upstream 126), which runs after adoption.
+// Through migration 124 it also lacks 146 and 198 (upstream 126 and 125).
 const missingAfter124Ids = new Set([...missingAfter126Ids, 146, 198]);
 
 describe("upstream T3 Code database", () => {
@@ -853,7 +858,7 @@ describe("upstream T3 Code database", () => {
       // Fail on the last missing migration so earlier DDL and ledger rows must roll back too.
       yield* sql`
         CREATE TRIGGER fail_adoption BEFORE INSERT ON effect_sql_migrations
-        WHEN NEW.migration_id = 198
+        WHEN NEW.migration_id = 195
         BEGIN SELECT RAISE(ABORT, 'injected failure'); END
       `;
 
@@ -872,9 +877,11 @@ describe("upstream T3 Code database", () => {
       );
 
       assert.isTrue(Exit.isFailure(exit));
+      // Upstream 120 maps to 197 here. Migration 198 is pending after adoption commits.
+      const adoptionSteps = [...missingAfter124Ids].filter((id) => id <= 197);
       assert.deepStrictEqual(
         steps.map((step) => [step?.current, step?.total]),
-        [...missingAfter124Ids].map((_, index) => [index + 1, missingAfter124Ids.size]),
+        adoptionSteps.map((_, index) => [index + 1, adoptionSteps.length]),
       );
       assert.isNull(yield* Ref.get(current));
       assert.deepStrictEqual(yield* ledger, before);
