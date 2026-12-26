@@ -2374,8 +2374,14 @@ function ReferenceTabLabel({
 
 /** What the run did before it asked, one line per step: enough to decide without opening it. */
 function Evidence({ steps: all }: { readonly steps: ReadonlyArray<WorkflowStep> }) {
+  const gt = useGT();
   const steps = all.filter((step) => step.kind !== "ask");
   if (steps.length === 0) return null;
+  const statusWords = {
+    running: gt("running"),
+    completed: gt("completed"),
+    failed: gt("failed"),
+  };
   return (
     <section className="mt-4 border-t pt-3">
       <h4 className="text-xs font-medium text-muted-foreground">
@@ -2400,7 +2406,7 @@ function Evidence({ steps: all }: { readonly steps: ReadonlyArray<WorkflowStep> 
                     line.label === null ? line.value : `${line.label}: ${line.value}`,
                   )
                   .join(", ")) ||
-                step.status}
+                statusWords[step.status]}
             </span>
           </li>
         ))}
