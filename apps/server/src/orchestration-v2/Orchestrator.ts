@@ -8374,6 +8374,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     readonly askingProviderThreadId?: OrchestrationV2ConversationMessage["askingProviderThreadId"];
     readonly notification?: OrchestrationV2ConversationMessage["notification"];
     readonly forceRestart: boolean;
+    readonly stopRuledOut?: boolean;
   }) {
     const targetRun = input.projection.runs.find((candidate) => candidate.id === input.targetRunId);
     if (targetRun === undefined) {
@@ -8423,7 +8424,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
     // The run reads as running until its provider stops, but a steer accepted
     // after Stop never reaches the agent.
-    if (yield* stopReachedRun(input.command, input.command.threadId, targetRun.id)) {
+    if (
+      input.stopRuledOut !== true &&
+      (yield* stopReachedRun(input.command, input.command.threadId, targetRun.id))
+    ) {
       return yield* new OrchestratorDispatchError({
         commandId: input.command.commandId,
         commandType: input.command.type,
@@ -9741,15 +9745,28 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
     }
     // Stop leaves the run reading as running until its provider stops. A plain
-    // send in that window queues behind the stopped queue instead of steering
-    // text the agent never receives, and like any user send it releases the
-    // hold; an explicit steer still fails below.
+    // send or user composer steer in that window queues behind the stopped
+    // queue instead of steering text the agent never receives, and like any
+    // user send it releases the hold; target-run and agent steers still fail below.
+    const sentByUserFromClient =
+      command.steerFollowUpOfRunId === undefined &&
+      command.createdBy === "user" &&
+      (command.creationSource === "web" || command.creationSource === "mobile") &&
+      command.scheduledTaskId === undefined;
+    // The thread lock keeps this answer true for the whole dispatch, so a steer reads it once.
+    let runWithoutStop: RunId | undefined;
     if (
-      command.deliveryIntent === "auto" &&
-      (dispatchMode.type === "steer_active" || dispatchMode.type === "restart_active") &&
-      (yield* stopReachedRun(command, command.threadId, dispatchMode.targetRunId))
+      (command.deliveryIntent === "auto" ||
+        (command.deliveryIntent === "steer" &&
+          command.dispatchMode.type !== "steer_active" &&
+          sentByUserFromClient)) &&
+      (dispatchMode.type === "steer_active" || dispatchMode.type === "restart_active")
     ) {
-      dispatchMode = { type: "queue_after_active" };
+      if (yield* stopReachedRun(command, command.threadId, dispatchMode.targetRunId)) {
+        dispatchMode = { type: "queue_after_active" };
+      } else {
+        runWithoutStop = dispatchMode.targetRunId;
+      }
     }
     // An agent's automatic send must not overtake its own earlier message still queued
     // (e.g. behind /compact), or the agent receives them out of send order. A message it
@@ -9957,7 +9974,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         target !== undefined &&
         isActiveRun(target) &&
         target.providerInstanceId !== command.modelSelection.instanceId &&
-        !(yield* stopReachedRun(command, command.threadId, target.id))
+        (target.id === runWithoutStop ||
+          !(yield* stopReachedRun(command, command.threadId, target.id)))
       ) {
         // Before the provider session starts, the adapter's capabilities stand in for its own.
         const turns =
@@ -10130,7 +10148,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             !projection.providerTurns.some(
               (turn) => turn.runAttemptId === target.activeAttemptId && turn.status === "running",
             ))) &&
-        !(yield* stopReachedRun(command, command.threadId, target.id))
+        (target.id === runWithoutStop ||
+          !(yield* stopReachedRun(command, command.threadId, target.id)))
       ) {
         // Such a caller's message waits for its own turn instead.
         if (yield* limitForbidsParkedSteer) {
@@ -10183,6 +10202,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(command.linkedSender === undefined ? {} : { linkedSender: command.linkedSender }),
         ...(command.idleCompaction === undefined ? {} : { idleCompaction: command.idleCompaction }),
         forceRestart: dispatchMode.type === "restart_active",
+        stopRuledOut: dispatchMode.targetRunId === runWithoutStop,
       });
       return;
     }
@@ -10282,11 +10302,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     // A client send resumes a held queue. Answering a question leaves it paused.
     // Provider failure or usage limits re-hold the queue.
     const worktreeSetupUnresolved = worktreeSetupPending(projection);
-    const sentByUserFromClient =
-      command.steerFollowUpOfRunId === undefined &&
-      command.createdBy === "user" &&
-      (command.creationSource === "web" || command.creationSource === "mobile") &&
-      command.scheduledTaskId === undefined;
     const heldRunsToRelease =
       sentByUserFromClient && startsOrQueuesRun && !worktreeSetupUnresolved
         ? projection.runs.filter((run) => run.status === "queued" && run.queueHeld === true)

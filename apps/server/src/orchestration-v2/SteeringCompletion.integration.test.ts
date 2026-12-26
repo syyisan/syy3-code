@@ -5693,6 +5693,64 @@ it.effect.each([false, true])(
     }),
 );
 
+it.effect("a user's composer steer waits its turn when Stop already reached the run", () =>
+  Effect.gen(function* () {
+    const { started, steered, layer, startFirstTurn } = yield* nextTurnSelectionHarness(
+      "composer-steer-after-stop",
+    );
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const threadId = yield* startFirstTurn;
+      yield* orchestrator.dispatch({
+        type: "run.interrupt",
+        commandId: CommandId.make("stop"),
+        threadId,
+        runId: started[0]!.runId,
+      });
+      const steer = (text: string, createdBy: "user" | "agent") =>
+        orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make(text),
+          threadId,
+          messageId: MessageId.make(`message:${text}`),
+          text,
+          attachments: [],
+          modelSelection: runSelection,
+          dispatchMode: { type: "queue_after_active" },
+          deliveryIntent: "steer",
+          createdBy,
+          creationSource: createdBy === "user" ? "web" : "mcp",
+        });
+      const refused = yield* steer("agent too late", "agent").pipe(Effect.flip);
+      assert.include(String(refused.cause), "is stopping and cannot be steered");
+      yield* steer("follow up", "user");
+      assert.deepEqual(
+        (yield* orchestrator.getThreadProjection(threadId)).runs.map((run) => run.status),
+        ["running", "queued"],
+      );
+      const followUpStarted = yield* orchestrator.streamDomainEvents.pipe(
+        Stream.filter((event) => event.type === "run.updated" && event.payload.ordinal === 2),
+        Stream.filter(
+          (event) => event.type === "run.updated" && event.payload.status === "starting",
+        ),
+        Stream.runHead,
+        Effect.forkScoped,
+      );
+      yield* Effect.yieldNow;
+      yield* worker.drain();
+      yield* Fiber.join(followUpStarted);
+      yield* worker.drain();
+
+      assert.deepEqual(steered, []);
+      assert.deepEqual(
+        started.map((turn) => turn.message.text),
+        ["first", "follow up"],
+      );
+    }).pipe(Effect.provide(layer));
+  }),
+);
+
 // regression: #32891 a restart that arrives after the turn ended is lost
 it.effect.each([
   { status: "completed", settled: true },
