@@ -273,9 +273,28 @@ export const runningLauncherVersion = Effect.gen(function* () {
     // Linux servers can spawn preflight through their long-lived process launcher.
     let pid = String(parentPid);
     for (let fromServer = false; ; fromServer = true) {
-      const command = (yield* fs.readFileString(`/proc/${pid}/cmdline`)).split("\0")[1];
+      const [launchedAs, command] = (yield* fs.readFileString(`/proc/${pid}/cmdline`)).split(
+        "\0",
+        2,
+      );
       if (command === "__service-launcher") {
-        return versionOf(yield* fs.readLink(`/proc/${pid}/exe`));
+        const exe = `/proc/${pid}/exe`;
+        const program = yield* fs.readLink(exe);
+        const version = versionOf(program);
+        if (version !== null && isExactServiceVersion(version)) return version;
+        if (!launchedAs?.startsWith("/") || program.endsWith(" (deleted)")) return null;
+        const launchedVersion = versionOf(launchedAs);
+        if (launchedVersion === null || (yield* fs.realPath(launchedAs)) !== program) return null;
+        // A linked versions directory can hide the version in /proc. The path can also have been
+        // replaced since launch, so check the running image's device and inode before trusting argv.
+        const running = yield* fs.stat(exe);
+        const onDisk = yield* fs.stat(program);
+        return running.dev === onDisk.dev &&
+          Option.isSome(running.ino) &&
+          Option.isSome(onDisk.ino) &&
+          running.ino.value === onDisk.ino.value
+          ? launchedVersion
+          : null;
       }
       if (command !== "__process-launcher" && command !== "serve") {
         return fromServer ? null : undefined;

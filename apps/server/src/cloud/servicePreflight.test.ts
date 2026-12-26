@@ -281,11 +281,11 @@ it.layer(NodeServices.layer)("service preflight database", (it) => {
     "under a systemd launcher",
     () => {
       // The server asks from a child of its process helper, and systemd starts the launcher.
-      const processes = (launcherExe: string) => {
+      const processes = (launcherExe: string, launchedAs = "t3") => {
         const running: Record<string, { cmdline: string; parent: number; exe: string }> = {
           [process.ppid]: { cmdline: "t3\0__process-launcher\0", parent: 900_002, exe: "" },
           900_002: { cmdline: "t3\0serve\0", parent: 900_001, exe: "" },
-          900_001: { cmdline: "t3\0__service-launcher\0", parent: 1, exe: launcherExe },
+          900_001: { cmdline: `${launchedAs}\0__service-launcher\0`, parent: 1, exe: launcherExe },
         };
         return (file: string) => {
           const [, pid = "", entry] = /^\/proc\/(\d+)\/(cmdline|status|exe)$/.exec(file) ?? [];
@@ -298,6 +298,8 @@ it.layer(NodeServices.layer)("service preflight database", (it) => {
 
       const askUnderLauncher = Effect.fn("askUnderLauncher")(function* (input: {
         readonly launcherExe: string;
+        readonly launchedAs?: string;
+        readonly launcherImage?: string;
         readonly installed: string;
         readonly env?: Record<string, string>;
         readonly context?: Record<string, unknown>;
@@ -318,7 +320,7 @@ it.layer(NodeServices.layer)("service preflight database", (it) => {
             unitPath: "/srv/syy3code.service",
           }),
         );
-        const read = processes(input.launcherExe);
+        const read = processes(input.launcherExe, input.launchedAs);
         const { status, reason } = yield* askPreflight(
           databasePath,
           JSON.stringify({ ...launcher, ...input.context }),
@@ -342,6 +344,8 @@ it.layer(NodeServices.layer)("service preflight database", (it) => {
               const target = read(file);
               return target === undefined ? fs.readLink(file) : Effect.succeed(target);
             },
+            stat: (file) =>
+              fs.stat(file === "/proc/900001/exe" ? (input.launcherImage ?? file) : file),
           }),
         );
         return { status, reason: String(reason), baseDir };
@@ -379,6 +383,45 @@ it.layer(NodeServices.layer)("service preflight database", (it) => {
                 `\`syy3code update ${packageJson.version} --yes --base-dir ${result.baseDir}\``,
               );
             }
+          }),
+      );
+
+      it.effect.each([
+        ["the running image", "ready"],
+        ["a retargeted link", "blocked"],
+        ["a replaced image", "blocked"],
+        ["a deleted image", "blocked"],
+        ["a relative command", "blocked"],
+      ] as const)(
+        "checks the launch path for %s under a linked versions directory",
+        ([kind, status]) =>
+          Effect.gen(function* () {
+            const fs = yield* FileSystem.FileSystem;
+            const path = yield* Path.Path;
+            const root = yield* fs.realPath(yield* fs.makeTempDirectoryScoped());
+            const store = path.join(root, "store");
+            const version = "1.2.0-rc.4";
+            const executable = path.join(store, version, "t3");
+            const other = path.join(root, "other", version, "t3");
+            for (const file of [executable, other]) {
+              yield* fs.makeDirectory(path.dirname(file), { recursive: true });
+              yield* fs.writeFileString(file, "launcher");
+            }
+            const versions = path.join(root, "versions");
+            yield* fs.symlink(
+              kind === "a retargeted link" ? path.join(root, "other") : store,
+              versions,
+            );
+            const result = yield* askUnderLauncher({
+              launcherExe: kind === "a deleted image" ? `${executable} (deleted)` : executable,
+              launchedAs:
+                kind === "a relative command"
+                  ? `versions/${version}/t3`
+                  : path.join(versions, version, "t3"),
+              launcherImage: kind === "a replaced image" ? other : executable,
+              installed: "1.2.0-rc.3",
+            });
+            expect(result.status).toBe(status);
           }),
       );
 
