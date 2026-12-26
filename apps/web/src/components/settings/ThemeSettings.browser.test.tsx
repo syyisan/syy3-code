@@ -14,6 +14,7 @@ import {
   THEME_APPEARANCE_MODE_STORAGE_KEY,
   THEME_HALVES_STORAGE_KEY,
 } from "../../themePalette";
+import { SharedTooltipProvider } from "../ui/shared-tooltip";
 import { ThemeLibrary } from "./ThemeSettings";
 
 const searchOpenVsxThemes = vi.hoisted(() => vi.fn());
@@ -65,14 +66,14 @@ async function publishExtension(lightLabel: string, darkLabel: string) {
   });
 }
 
-function Library() {
+function Library({ isImportOpen = true }: { isImportOpen?: boolean }) {
   const theme = useTheme();
   return (
     <ThemeLibrary
       {...theme}
       customThemes={useCustomThemes()}
       initialAppearance={theme.resolvedTheme}
-      isImportOpen
+      isImportOpen={isImportOpen}
       onImportOpenChange={() => {}}
     />
   );
@@ -166,4 +167,22 @@ it("leaves an unrelated selection alone", async () => {
 
   expect(storedTheme()).toBe("grove");
   expect(storedHalves()).toBeNull();
+});
+
+it("names a focused theme card action instead of the card", async () => {
+  await using screen = await render(
+    <SharedTooltipProvider>
+      <Library isImportOpen={false} />
+    </SharedTooltipProvider>,
+  );
+  const card = screen.container.querySelector<HTMLElement>("[data-theme-library-card]")!;
+  const action = [...card.querySelectorAll("button")].find((button) =>
+    button.getAttribute("aria-label")?.startsWith("Duplicate"),
+  )!;
+  await vi.waitFor(async () => {
+    await userEvent.keyboard("{Tab}");
+    expect(document.activeElement).toBe(action);
+  });
+  await vi.waitFor(() => expect(action).toHaveAttribute("aria-describedby"));
+  expect(card).not.toHaveAttribute("aria-describedby");
 });

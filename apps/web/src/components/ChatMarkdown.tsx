@@ -1878,7 +1878,7 @@ const CHAT_MARKDOWN_COMPONENTS = {
       if (issuePreviewTarget !== null) {
         return <IssueLinkPreview link={link} originalUrl={href} target={issuePreviewTarget} />;
       }
-      return <SharedTooltipTrigger render={link} label={href} />;
+      return <SharedTooltipTrigger render={link} label={href} hoverable />;
     }
 
     const label = nodeToPlainText(children);

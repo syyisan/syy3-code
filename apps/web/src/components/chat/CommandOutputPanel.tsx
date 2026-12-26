@@ -136,6 +136,7 @@ export function CommandOutputNotice({ path }: { path: string | null }) {
       {gt("Output truncated")}
       {path ? (
         <SharedTooltipTrigger
+          hoverable
           label={
             <bdi dir="ltr" className="font-mono wrap-anywhere">
               {path}

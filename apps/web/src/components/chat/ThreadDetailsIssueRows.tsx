@@ -117,21 +117,21 @@ function LinkedIssueRow({
       {assignedActors.length > 3 ? <span aria-hidden>+{assignedActors.length - 3}</span> : null}
     </>
   );
-  // The sidebar badge already shows these rows inside a tooltip, so the stack adds none there.
-  const assignees = !firstAssignee ? null : mountScope === "sidebar-tooltip" ? (
-    <span {...assigneeStackProps}>{assigneeAvatars}</span>
-  ) : (
-    <SharedTooltipTrigger render={<span {...assigneeStackProps} />} label={assigneeLabel}>
-      {assigneeAvatars}
-    </SharedTooltipTrigger>
-  );
-  const status =
-    assignees || comments ? (
+  const renderStatus = (inTooltip: boolean) => {
+    if (!firstAssignee && !comments) return null;
+    return (
       <>
-        {assignees}
+        {!firstAssignee ? null : inTooltip ? (
+          <span {...assigneeStackProps}>{assigneeAvatars}</span>
+        ) : (
+          <SharedTooltipTrigger render={<span {...assigneeStackProps} />} label={assigneeLabel}>
+            {assigneeAvatars}
+          </SharedTooltipTrigger>
+        )}
         {comments}
       </>
-    ) : null;
+    );
+  };
   const trackerIcon = (
     <trackerPresentation.Icon
       role="img"
@@ -145,7 +145,8 @@ function LinkedIssueRow({
       <PullRequestRowLines
         number={<span className={PULL_REQUEST_ROW_NUMBER_CLASS}>{link.displayKey}</span>}
         title={title}
-        status={status}
+        // A trigger inside a tooltip would replace that tooltip with its own.
+        status={renderStatus(compact || mountScope === "sidebar-tooltip")}
         meta={
           <>
             {detail?.author ? (
@@ -182,7 +183,7 @@ function LinkedIssueRow({
           {link.displayKey}
         </span>
         {trackerIcon}
-        {status}
+        {renderStatus(false)}
       </div>
     </div>
   ) : (

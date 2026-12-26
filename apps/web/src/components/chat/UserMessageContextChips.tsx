@@ -37,6 +37,7 @@ import { isFileQuoteReviewComment } from "@t3tools/shared/reviewCommentFormat";
 import { MessageCircleIcon, MousePointerClickIcon, PaintbrushIcon } from "lucide-react";
 import type { ComposerContextId, KnownComposerContextRecord } from "@t3tools/contracts";
 import { buildExpandedImagePreview } from "./ExpandedImagePreview";
+import { FileMetadataThreadContext } from "../../hooks/FileMetadataThreadProvider";
 import { WorkspaceEntryIcon, WorkspaceEntryTooltip } from "./WorkspaceEntryIcon";
 import { TerminalContextInlineChip } from "./TerminalContextInlineChip";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
@@ -134,6 +135,8 @@ function UserMessageMentionChip(props: {
 }) {
   const gt = useGT();
   const ctx = use(TimelineRowCtx);
+  // The shared tooltip draws its label outside the thread, so the thread is read here.
+  const metadataThreadRef = use(FileMetadataThreadContext);
   const nativeDrag = useNativeFileDrag(ctx.activeThreadEnvironmentId, () =>
     resolvePathLinkTarget(props.record.path, ctx.workspaceRoot ?? ""),
   );
@@ -165,9 +168,10 @@ function UserMessageMentionChip(props: {
           path={props.record.path}
           environmentId={ctx.activeThreadEnvironmentId}
           cwd={ctx.workspaceRoot}
+          threadRef={metadataThreadRef}
         />
       }
-      className="pointer-events-auto"
+      hoverable
     />
   );
 }

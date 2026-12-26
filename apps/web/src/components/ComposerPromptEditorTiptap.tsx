@@ -142,6 +142,7 @@ import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { primaryServerKeybindingsAtom } from "~/state/server";
 import { hasCommandForKeyDown } from "~/shortcuts/dispatcher";
 import { fileDisplayName } from "@t3tools/shared/path";
+import { FileMetadataThreadContext } from "../hooks/FileMetadataThreadProvider";
 import { WorkspaceEntryTooltip } from "./chat/WorkspaceEntryIcon";
 import { DraftSecretChip } from "./chat/SavedSecretChip";
 import { FileTagChipContent } from "./chat/FileTagChip";
@@ -426,6 +427,8 @@ const ComposerMentionExtension = Node.create({
 function ComposerMentionNodeView({ node }: NodeViewProps) {
   const gt = useGT();
   const actions = use(ComposerContextActionsContext);
+  // The shared tooltip draws its label outside the thread, so the thread is read here.
+  const metadataThreadRef = use(FileMetadataThreadContext);
   const path = (node.attrs.path as string) ?? "";
   const nativeDrag = useNativeFileDrag(actions.environmentId, () =>
     resolvePathLinkTarget(path, actions.cwd ?? ""),
@@ -460,10 +463,11 @@ function ComposerMentionNodeView({ node }: NodeViewProps) {
             path={path}
             environmentId={actions.environmentId}
             cwd={actions.cwd}
+            threadRef={metadataThreadRef}
           />
         }
         side="top"
-        className="pointer-events-auto"
+        hoverable
       />
     </NodeViewWrapper>
   );
