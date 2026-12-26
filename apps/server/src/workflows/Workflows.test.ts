@@ -5179,3 +5179,41 @@ it.effect.each(["ask", "leave"] as const)(
       }).pipe(Effect.provide(layer));
     }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
+
+it.effect("a run is running during a step that retakes a pool place", () =>
+  Effect.gen(function* () {
+    const working = yield* Deferred.make<void>();
+    const finish = yield* Deferred.make<void>();
+    let tries = 0;
+    const definition = workflow(
+      "resume-pool",
+      { version: 1, payload: Schema.Struct({}), concurrency: 1, resumeAfter: [] },
+      () =>
+        step(
+          "build",
+          { returns: Schema.Void, ...once },
+          Effect.suspend(() => {
+            if (tries++ === 0) return Effect.fail("retry the build");
+            return Deferred.succeed(working, undefined).pipe(
+              Effect.andThen(Deferred.await(finish)),
+            );
+          }),
+        ),
+    );
+    const { boot } = yield* harness();
+    yield* boot(
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const { runId } = yield* workflows.start("resume-pool", {}, { idempotencyKey: "build" });
+        yield* workflows.waitFor(runId, status("paused"));
+        yield* workflows.resume(runId);
+        yield* Deferred.await(working);
+        const { run } = yield* workflows.get(runId);
+        yield* Deferred.succeed(finish, undefined);
+        assert.deepStrictEqual([run.status, run.detail], ["running", null]);
+        yield* workflows.waitFor(runId, status("completed"));
+      }),
+      [definition],
+    );
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);

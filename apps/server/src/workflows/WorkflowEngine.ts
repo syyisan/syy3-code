@@ -823,6 +823,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
         if (resumed.has(place.run_id) || resuming.has(place.run_id)) continue;
         if (yield* store.placesReturning(place.run_id)) continue;
         resumed.add(place.run_id);
+        yield* store.runResumed(place.run_id);
         yield* Effect.forkIn(Effect.ignore(resumeRun(place.run_id)), scope, {
           startImmediately: true,
         });
