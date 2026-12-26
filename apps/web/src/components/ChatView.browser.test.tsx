@@ -364,7 +364,8 @@ it("opens a linked Linear issue from an inactive thread's sidebar badge", async 
   const issueScrollTop = issueScroller().scrollTop;
   expect(issueScrollTop).toBeGreaterThan(0);
   await userEvent.click(linkedPr);
-  await expect.element(linkedPr).not.toBeInTheDocument();
+  // While the pull request panel loads, the issue is only hidden and would keep its own scroll.
+  await vi.waitFor(() => expect(prRow.isConnected).toBe(false), { timeout: 10_000 });
   await userEvent.click(page.getByRole("button", { name: issue.key, exact: true }));
   await vi.waitFor(() => expect(issueScroller().scrollTop).toBe(issueScrollTop));
   await act(() => useRightPanelStore.getState().close(scopeThreadRef(ENVIRONMENT_ID, linked.id)));
