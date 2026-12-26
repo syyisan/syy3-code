@@ -62,7 +62,7 @@ import { ThreadDetailsIssueRows } from "../chat/ThreadDetailsIssueRows";
 import { Button } from "../ui/button";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { MiddleTruncate } from "../ui/middle-truncate";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { openLinkPullRequestDialog } from "./LinkPullRequestDialog";
 import { PullRequestCompactFilterMenu } from "./PullRequestCompactFilterMenu";
 import type { PullRequestFilterOption } from "./PullRequestListFilters";
@@ -120,16 +120,16 @@ function ChecksGlyph({
   const resolve = useMessages();
   const presentation = pullRequestChecksStatePresentation(state, resolve);
   return (
-    <Tooltip>
-      <TooltipTrigger render={<span className="inline-flex shrink-0" />}>
-        <presentation.Icon
-          role="img"
-          aria-label={presentation.label}
-          className={cn("size-3.5", presentation.toneClassName)}
-        />
-      </TooltipTrigger>
-      <TooltipPopup>{presentation.label}</TooltipPopup>
-    </Tooltip>
+    <SharedTooltipTrigger
+      render={<span className="inline-flex shrink-0" />}
+      label={presentation.label}
+    >
+      <presentation.Icon
+        role="img"
+        aria-label={presentation.label}
+        className={cn("size-3.5", presentation.toneClassName)}
+      />
+    </SharedTooltipTrigger>
   );
 }
 
@@ -263,22 +263,16 @@ function LinkRowImpl({
       >
         <PullRequestRowLines
           number={
-            <Tooltip>
-              <TooltipTrigger
-                // The number and the title beside it share a baseline; the row's glyphs stay centered.
-                render={
-                  <span
-                    className={cn(
-                      PULL_REQUEST_ROW_NUMBER_CLASS,
-                      "self-baseline [&+span]:self-baseline",
-                    )}
-                  />
-                }
-              >
-                {showRepository ? null : <span className="sr-only">{`${link.repository} `}</span>}
-                {`#${link.number}`}
-              </TooltipTrigger>
-              <TooltipPopup>
+            <SharedTooltipTrigger
+              render={
+                <span
+                  className={cn(
+                    PULL_REQUEST_ROW_NUMBER_CLASS,
+                    "self-baseline [&+span]:self-baseline",
+                  )}
+                />
+              }
+              label={
                 <span className="flex flex-col gap-0.5">
                   <span>{link.repository}</span>
                   <span>{resolve(SOURCE_LABELS[link.source])}</span>
@@ -291,25 +285,28 @@ function LinkRowImpl({
                     </T>
                   </span>
                 </span>
-              </TooltipPopup>
-            </Tooltip>
+              }
+            >
+              {showRepository ? null : <span className="sr-only">{`${link.repository} `}</span>}
+              {`#${link.number}`}
+            </SharedTooltipTrigger>
           }
           title={status?.title ?? link.repository}
           signals={
             open ? (
               <>
                 {watching ? (
-                  <Tooltip>
-                    <TooltipTrigger render={<span className="inline-flex shrink-0" />}>
-                      <EyeIcon role="img" aria-label={gt("Watching")} className="size-3.5" />
-                    </TooltipTrigger>
-                    <TooltipPopup>
+                  <SharedTooltipTrigger
+                    render={<span className="inline-flex shrink-0" />}
+                    label={
                       <T>
                         Watching: the agent wakes when checks finish, someone comments, or the
                         branch conflicts
                       </T>
-                    </TooltipPopup>
-                  </Tooltip>
+                    }
+                  >
+                    <EyeIcon role="img" aria-label={gt("Watching")} className="size-3.5" />
+                  </SharedTooltipTrigger>
                 ) : null}
                 {checksState ? <ChecksGlyph state={checksState} /> : null}
                 {reviewDecision ? (
@@ -338,17 +335,12 @@ function LinkRowImpl({
           meta={
             <>
               {stack ? (
-                <Tooltip>
-                  <TooltipTrigger
-                    render={
-                      <span className="inline-flex shrink-0 items-center gap-0.5 text-foreground/70" />
-                    }
-                  >
-                    <PullRequestGlyph.stack aria-hidden className="size-3" />
-                    {stack.size}
-                  </TooltipTrigger>
-                  <TooltipPopup>
-                    {stack.kind === "native"
+                <SharedTooltipTrigger
+                  render={
+                    <span className="inline-flex shrink-0 items-center gap-0.5 text-foreground/70" />
+                  }
+                  label={
+                    stack.kind === "native"
                       ? gt("{host} stack of {size}: merging a layer lands the ones below it.", {
                           host: sourceControlClients.hostLabelForChangeRequestUrl(link.url),
                           size: stack.size,
@@ -359,9 +351,12 @@ function LinkRowImpl({
                             size: stack.size,
                             terms: changeRequestTermKind(linkHost.changeRequest),
                           },
-                        )}
-                  </TooltipPopup>
-                </Tooltip>
+                        )
+                  }
+                >
+                  <PullRequestGlyph.stack aria-hidden className="size-3" />
+                  {stack.size}
+                </SharedTooltipTrigger>
               ) : null}
               {author ? (
                 <PullRequestRowAuthor
@@ -373,16 +368,16 @@ function LinkRowImpl({
               {status !== null ? (
                 <>
                   {showRepository ? (
-                    <Tooltip>
-                      <TooltipTrigger render={<span className="flex min-w-0 max-w-32 font-mono" />}>
-                        <MiddleTruncate
-                          value={link.repository}
-                          showTitle={false}
-                          variant="cap-aligned"
-                        />
-                      </TooltipTrigger>
-                      <TooltipPopup>{link.repository}</TooltipPopup>
-                    </Tooltip>
+                    <SharedTooltipTrigger
+                      render={<span className="flex min-w-0 max-w-32 font-mono" />}
+                      label={link.repository}
+                    >
+                      <MiddleTruncate
+                        value={link.repository}
+                        showTitle={false}
+                        variant="cap-aligned"
+                      />
+                    </SharedTooltipTrigger>
                   ) : null}
                   <PullRequestRowBranches head={status.headBranch} base={status.baseBranch} />
                 </>

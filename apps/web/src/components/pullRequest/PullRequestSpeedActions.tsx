@@ -11,7 +11,7 @@ import { pullRequestEnvironment } from "~/state/pullRequests";
 import { useUiStateStore } from "~/uiStateStore";
 import { Button } from "../ui/button";
 import { Spinner } from "../ui/spinner";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { resolvePullRequestMergeMethod } from "./pullRequestDetail.logic";
 import { PullRequestGlyph } from "./pullRequestIcons";
 import { pullRequestQuickActions, type EnvironmentPullRequestEntry } from "./pullRequestList.logic";
@@ -108,35 +108,34 @@ export function PullRequestSpeedActions<Entry extends PullRequestSpeedActionEntr
               )
             : undefined;
         return (
-          <Tooltip key={action}>
-            <TooltipTrigger
-              render={
-                <Button
-                  variant={action === "close" ? "destructive-outline" : "outline"}
-                  size="xs"
-                  disabled={!canWrite || busy}
-                  aria-disabled={stackTooltip !== undefined || undefined}
-                  aria-description={stackTooltip}
-                  aria-label={resolve(ACTIONS[action].numbered, { number: entry.number })}
-                  onClick={stackTooltip === undefined ? () => void perform(action) : undefined}
-                  onPointerDown={(event) => {
-                    if (action !== "close" || !event.isPrimary || event.button !== 0) return;
-                    event.stopPropagation();
-                    onCloseSweepStart?.(entry, event.nativeEvent);
-                  }}
-                />
-              }
-            >
-              {busy ? <Spinner size="xs" /> : <Icon aria-hidden className="size-3" />}
-              {label}
-            </TooltipTrigger>
-            <TooltipPopup>
-              {stackTooltip ??
-                (action === "close" && onCloseSweepStart
-                  ? gt("Close immediately, or drag across rows to close several")
-                  : resolve(ACTIONS[action].immediate))}
-            </TooltipPopup>
-          </Tooltip>
+          <SharedTooltipTrigger
+            key={action}
+            render={
+              <Button
+                variant={action === "close" ? "destructive-outline" : "outline"}
+                size="xs"
+                disabled={!canWrite || busy}
+                aria-disabled={stackTooltip !== undefined || undefined}
+                aria-description={stackTooltip}
+                aria-label={resolve(ACTIONS[action].numbered, { number: entry.number })}
+                onClick={stackTooltip === undefined ? () => void perform(action) : undefined}
+                onPointerDown={(event) => {
+                  if (action !== "close" || !event.isPrimary || event.button !== 0) return;
+                  event.stopPropagation();
+                  onCloseSweepStart?.(entry, event.nativeEvent);
+                }}
+              />
+            }
+            label={
+              stackTooltip ??
+              (action === "close" && onCloseSweepStart
+                ? gt("Close immediately, or drag across rows to close several")
+                : resolve(ACTIONS[action].immediate))
+            }
+          >
+            {busy ? <Spinner size="xs" /> : <Icon aria-hidden className="size-3" />}
+            {label}
+          </SharedTooltipTrigger>
         );
       })}
     </SpeedModeGroup>
