@@ -56,7 +56,8 @@ async function leadsToShare(file: string, platform: NodeJS.Platform): Promise<bo
 
 /**
  * The real path of a regular file on this computer, or null to leave the request to the
- * environment's server. The app's own state (secrets, databases) goes there because it refuses some.
+ * environment's server. State files go through AssetAccess, which applies the server's internal
+ * path checks to databases, secrets, and other protected files.
  */
 export async function hostFileOutsideState(
   requested: string,
