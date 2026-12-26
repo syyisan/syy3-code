@@ -21,6 +21,17 @@ while a project is selected.
 When the selected environments disagree, the control shows **Mixed** in place of a value and the
 layers icon turns amber. Picking a value applies it to every selected environment.
 
+To copy a value one environment already has, open the layers icon and choose **Apply to all** under
+that value. Before anything is saved you see the new value, each environment that will change with
+its current value, and each one that will be skipped with the reason: it is not connected, you may
+not change its settings, an administrator manages the setting, it lacks the model, or its version is
+too old. Choose **Apply** to save; the result then names where it was saved, failed and was skipped.
+An environment too old to know the setting shows up there as a failure. Folders, commands, secrets,
+disk cleanup, and settings about one machine's hardware, power or who can reach it have no
+**Apply to all**.
+
+A model is saved only on the environments that have it; the others keep their selection.
+
 Changing an environment value never touches a project's own override. When projects override the
 setting you are editing, the layers icon counts them and the chain lists each one with its value:
 click a project to jump to it, or **Reset all** to make those projects follow the environment

@@ -64,6 +64,8 @@ vi.mock(import("./SettingsScopeContext"), async (original) => ({
     scope: hook.scope,
     environments: [environment("Server", { settings: hook.settings! })],
     deviceOnly: false,
+    targets: [],
+    target: null,
   })) as never,
 }));
 
