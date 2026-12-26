@@ -1019,6 +1019,14 @@ const make = Effect.gen(function* () {
     ]);
   };
 
+  /** Chromium holds input until an open dialog is answered, so waiting on it ends at a dialog. */
+  const settleOnDialog = (tab: ServerTab, work: Promise<unknown>) =>
+    ServerBrowserPage.orDialog(
+      tab.page,
+      tab.dialog ? Promise.race([work, undefined]) : work,
+      constVoid,
+    );
+
   // A tab's page starts on about:blank; going back there shows a blank page under the old URL.
   const canGoBack = (history: { currentIndex: number; entries: Array<{ url: string }> } | null) =>
     history !== null &&
@@ -4073,7 +4081,15 @@ const make = Effect.gen(function* () {
           () =>
             (inputReleased = (async () => {
               tab.viewers.delete(viewer);
-              await tab.control.disconnect(viewer.id, () => releaseViewerInput(viewer, session));
+              const leaving = tab.control.disconnect(viewer.id, () =>
+                releaseViewerInput(viewer, session),
+              );
+              // This cleanup waits for the answer, so the viewers who can give it hear first.
+              if (tab.dialog) {
+                broadcastControl(tab);
+                reportLiveTabs();
+              }
+              await leaving;
               if (tab.desktop && !tab.closing) await applySetting(tab, tab.setting);
               syncPainting(tab);
               broadcastControl(tab);
@@ -4082,7 +4098,7 @@ const make = Effect.gen(function* () {
         ),
     );
     if (input.canOperate && tab.control.agentId === null && tab.control.controller === null) {
-      yield* Effect.promise(() => tab.control.take(viewer.id));
+      yield* Effect.promise(() => settleOnDialog(tab, tab.control.take(viewer.id)));
     }
     broadcastControl(tab);
     pushFileChooser(tab);
