@@ -347,6 +347,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#1056 右から左に書く言語の名前と題名の向き](upstream-ledger/syy3-1056.md)
 - [#1064 PR と issue の画面の表示・リンク・フォーカス](upstream-ledger/syy3-1064.md)
 - [#1088 ボタンごとの吹き出しを、アプリ全体で 1 つにまとめる](upstream-ledger/syy3-1088.md)
+- [#1104 ファイルそのもののコピーと、起動待ちの秒数の表示](upstream-ledger/syy3-1104.md)
 
 ## 台帳の書き方
 

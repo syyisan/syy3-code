@@ -8,6 +8,7 @@ import type { ClientSettings } from "@t3tools/contracts/settings";
 import { createBrowserHistory, createHashHistory } from "@tanstack/react-router";
 import * as Schema from "effect/Schema";
 import { scratchProjectDefaultLabel } from "@t3tools/client-runtime/state/scratch-project-title";
+import { msg } from "gt-react";
 
 import { applyAppearanceContrast } from "./appearanceContrast";
 import { applyAppearanceFontVariables, TYPOGRAPHY_ADVANCED_STORAGE_KEY } from "./appearanceFonts";
@@ -64,6 +65,7 @@ import {
   syncDocumentElectronPlatformClasses,
   syncDocumentWindowControlsOverlayClass,
 } from "./lib/windowControlsOverlay";
+import { isLocalEnvironmentDisabled } from "./localEnvironment";
 import { startProviderAuthDelivery } from "./providerAuthDelivery";
 import { getRouter, type AppRouter } from "./router";
 import { useThreadPopoutStore } from "./threadPopoutStore";
@@ -74,7 +76,7 @@ import { environmentShell } from "./state/shell";
 import { installChatRouteCommands } from "./shortcuts/chatRouteCommands";
 import { startWorkspaceFocus } from "./lib/workspaceFocus";
 import { m } from "./i18n/messages";
-import { startI18n, subscribeI18n } from "./i18n/runtime";
+import { startI18n, subscribeI18n, whenLocaleReady } from "./i18n/runtime";
 import { guardDomAgainstPageTranslation } from "./lib/pageTranslationGuard";
 import { installCommandPaletteCommands } from "./shortcuts/commandPaletteCommands";
 import { registerOpenFavoriteEditorCommand } from "./components/chat/OpenInPickerShortcut";
@@ -295,6 +297,19 @@ function startThreadOverlayRetention(router: AppRouter): void {
 }
 
 /**
+ * Hands the splash in index.html the text it shows beside its clock. That script has no catalogs,
+ * and the saved language can arrive after the first one is active.
+ */
+function startBootConnectionLabel(): void {
+  const write = () => {
+    const panel = document.getElementById("boot-shell-progress");
+    if (panel) panel.dataset.connecting = m(msg("Connecting to environment"));
+  };
+  subscribeI18n(write);
+  void whenLocaleReady().then(write);
+}
+
+/**
  * Starts every app-lifetime service once, before the first render, and returns the router.
  * They run for the life of the page, so their disposers are dropped here.
  */
@@ -317,6 +332,7 @@ export function startAppServices(): AppRouter {
   startBroadcastNames();
   startClientAppearance();
   startI18n();
+  if (isElectron && !isLocalEnvironmentDisabled()) startBootConnectionLabel();
   startDocumentTitle(router);
   startHostEnvironmentLookup();
   startEnvironmentThemeRepaint();
