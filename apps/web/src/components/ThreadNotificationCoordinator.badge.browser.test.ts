@@ -1,11 +1,12 @@
 import type { AnyRouter } from "@tanstack/react-router";
-import { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import { Atom, AtomRegistry } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
 
 import { fakeTimers, stubGlobal } from "../../test/render";
+import { useRightPanelStore } from "../rightPanelStore";
 import { setBroadcastMask, startBroadcastMask } from "../broadcastMask";
 import { RELEASED_COMPLETION_GRACE_MS } from "./ThreadNotificationCoordinator.logic";
 
@@ -614,4 +615,106 @@ it("leaves the thread's title out of a banner while broadcasting, and closes the
   state.shells.set("two", shell({ hasPendingApprovals: true }));
   await vi.waitFor(() => expect(TestNotification.sent).toHaveLength(2));
   expect(TestNotification.sent[1]!.options.body).toBeUndefined();
+});
+
+function sideChatShell(overrides: Partial<typeof thread> = {}) {
+  return {
+    status: "live",
+    snapshot: Option.some({
+      threads: [
+        toV2ThreadShell({ ...thread, id: "parent" }),
+        {
+          ...toV2ThreadShell({
+            ...thread,
+            id: "side-chat",
+            title: "Side question",
+            ...overrides,
+          }),
+          lineage: {
+            rootThreadId: "parent",
+            parentThreadId: "parent",
+            relationshipToParent: "fork",
+            sideChat: true,
+          },
+        },
+      ],
+    }),
+  };
+}
+const finishedTurn = (turnId: string, completedAt: string) => ({
+  latestTurn: { turnId, state: "completed", completedAt },
+});
+
+it("notifies once for each reply a side chat finishes, and opens it beside its parent", async () => {
+  await using app = setup();
+  state.mode = "notifications-and-sound";
+  const first = finishedTurn("turn", "2026-09-13T07:00:01.000Z");
+  state.shells.set("one", sideChatShell());
+  app.start();
+  // Its requests notify through the parent, so only the result is its own.
+  state.shells.set("one", sideChatShell({ hasPendingApprovals: true }));
+  expect(TestNotification.sent).toHaveLength(0);
+  state.shells.set("one", sideChatShell(first));
+  // A later change to the finished side chat, and a reconnect, show the same completion again.
+  state.shells.set("one", sideChatShell({ ...first, title: "Renamed" }));
+  state.shells.set("one", { status: "synchronizing", snapshot: Option.none() });
+  state.shells.set("one", sideChatShell({ ...first, title: "Renamed" }));
+  expect(TestNotification.sent.map(({ title, options }) => [title, options.body])).toEqual([
+    ["Thread completed", "Side question"],
+  ]);
+  expect(state.sound).toHaveBeenCalledTimes(1);
+
+  TestNotification.sent[0]!.dispatchEvent(new Event("click"));
+  expect(state.navigate).toHaveBeenCalledExactlyOnceWith({
+    to: "/$environmentId/$threadId",
+    params: { environmentId: EnvironmentId.make("one"), threadId: "parent" },
+  });
+
+  state.shells.set("one", sideChatShell());
+  state.shells.set("one", sideChatShell(finishedTurn("next", "2026-09-13T07:02:00.000Z")));
+  expect(TestNotification.sent).toHaveLength(2);
+  expect(state.sound).toHaveBeenCalledTimes(2);
+});
+
+it("announces nothing for a side chat that had already finished when the app started", async () => {
+  await using app = setup();
+  const finished = finishedTurn("turn", "2026-09-13T07:00:01.000Z");
+  state.shells.set("one", sideChatShell(finished));
+  app.start();
+  state.shells.set("one", sideChatShell({ ...finished, title: "Renamed" }));
+  expect(TestNotification.sent).toHaveLength(0);
+});
+
+it("follows the completion setting for side chats", async () => {
+  await using app = setup();
+  state.mode = "notifications-and-sound";
+  state.onlyWhenNeeded = true;
+  state.shells.set("one", sideChatShell());
+  app.start();
+  state.shells.set("one", sideChatShell(finishedTurn("turn", "2026-09-13T07:00:01.000Z")));
+  expect(TestNotification.sent).toHaveLength(0);
+  expect(state.sound).not.toHaveBeenCalled();
+});
+
+it.each([
+  { shown: "as the open tab", open: true, alerts: 0 },
+  { shown: "in a tab the panel no longer shows", open: false, alerts: 1 },
+])("alerts $alerts times for a side chat $shown", async ({ open, alerts }) => {
+  await using app = setup();
+  state.mode = "notifications-and-sound";
+  state.inApp = true;
+  focused = true;
+  state.toast.mockReturnValue("toast");
+  const parentRef = { environmentId: EnvironmentId.make("one"), threadId: ThreadId.make("parent") };
+  const panels = useRightPanelStore.getState();
+  using _panels = { [Symbol.dispose]: () => useRightPanelStore.setState(panels, true) };
+  panels.openThread(parentRef, ThreadId.make("side-chat"));
+  if (!open) panels.close(parentRef);
+  app.openThread("one", "parent");
+  state.shells.set("one", sideChatShell());
+  app.start();
+  state.shells.set("one", sideChatShell(finishedTurn("turn", "2026-09-13T07:00:01.000Z")));
+  expect(state.sound).toHaveBeenCalledTimes(alerts);
+  expect(state.toast).toHaveBeenCalledTimes(alerts);
+  expect(TestNotification.sent).toHaveLength(0);
 });
