@@ -2,12 +2,14 @@ import {
   EventId,
   MessageId,
   ProjectId,
+  type ProviderThreadId,
   RunId,
   ThreadId,
   TurnItemId,
   type ModelSelection,
   type OrchestrationV2AppThread,
   type OrchestrationV2DomainEvent,
+  type OrchestrationV2ProviderThread,
   type OrchestrationV2Run,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2TurnItem,
@@ -213,5 +215,54 @@ export function turnItemUpdatedEvent(
     ...(item.nodeId === null ? {} : { nodeId: item.nodeId }),
     occurredAt,
     payload: item,
+  };
+}
+
+export function makeProviderThread(
+  threadId: ThreadId,
+  providerThreadId: ProviderThreadId,
+  now: DateTime.Utc,
+  overrides: Partial<OrchestrationV2ProviderThread> = {},
+): OrchestrationV2ProviderThread {
+  return {
+    id: providerThreadId,
+    driver: TEST_PROVIDER_DRIVER,
+    providerInstanceId: TEST_PROVIDER_INSTANCE_ID,
+    providerSessionId: null,
+    appThreadId: threadId,
+    ownerNodeId: null,
+    nativeThreadRef: null,
+    nativeConversationHeadRef: null,
+    status: "idle",
+    firstRunOrdinal: 1,
+    lastRunOrdinal: 1,
+    handoffIds: [],
+    forkedFrom: null,
+    createdAt: now,
+    updatedAt: now,
+    ...overrides,
+  };
+}
+
+export function providerThreadUpdatedEvent(
+  eventId: string,
+  providerThread: OrchestrationV2ProviderThread,
+  occurredAt: DateTime.Utc = providerThread.updatedAt,
+  threadId?: ThreadId,
+): Extract<OrchestrationV2DomainEvent, { readonly type: "provider-thread.updated" }> {
+  const resolvedThreadId = threadId ?? providerThread.appThreadId;
+  if (resolvedThreadId === null) {
+    throw new Error(
+      `providerThreadUpdatedEvent(${eventId}) requires threadId when appThreadId is null`,
+    );
+  }
+  return {
+    id: EventId.make(eventId),
+    type: "provider-thread.updated",
+    threadId: resolvedThreadId,
+    driver: providerThread.driver,
+    providerInstanceId: providerThread.providerInstanceId,
+    occurredAt,
+    payload: providerThread,
   };
 }
