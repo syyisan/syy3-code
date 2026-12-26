@@ -18,6 +18,7 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   UsageDay,
+  UsageReadError,
   type UsageSource,
   type UsageSummary,
   type UsageSummaryInput,
@@ -268,6 +269,43 @@ const replaceFile = (path: string, content: string) =>
     await NodeFSP.writeFile(path + ".next", content);
     await NodeFSP.rename(path + ".next", path);
   });
+
+/** Records the transcripts the reader opens; `beforeRead` can hold a read while a test acts. */
+const watchTranscripts = (beforeRead?: (name: string) => Promise<void>) =>
+  Effect.acquireRelease(
+    Effect.promise(async () => {
+      const { open } = await vi.importActual<typeof NodeFSP>("node:fs/promises");
+      const watch = {
+        opened: [] as Array<{ name: string; reads: number }>,
+        openNow: 0,
+        peakOpen: 0,
+      };
+      const spy = vi.spyOn(NodeFSP, "open").mockImplementation(async (path, ...rest) => {
+        const handle = await open(path, ...rest);
+        const name = NodePath.basename(String(path));
+        if (!name.endsWith(".jsonl")) return handle;
+        const file = { name, reads: 0 };
+        watch.opened.push(file);
+        watch.openNow += 1;
+        watch.peakOpen = Math.max(watch.peakOpen, watch.openNow);
+        const read = handle.read.bind(handle);
+        const close = handle.close.bind(handle);
+        return Object.assign(handle, {
+          read: async (...args: Parameters<typeof read>) => {
+            file.reads += 1;
+            await beforeRead?.(name);
+            return read(...args);
+          },
+          close: async () => {
+            await close();
+            watch.openNow -= 1;
+          },
+        });
+      });
+      return { watch, spy };
+    }),
+    ({ spy }) => Effect.sync(() => spy.mockRestore()),
+  ).pipe(Effect.map(({ watch }) => watch));
 
 function totalOutputTokens(summary: { buckets: readonly { totals: { outputTokens: number } }[] }) {
   return summary.buckets.reduce((sum, bucket) => sum + bucket.totals.outputTokens, 0);
@@ -3342,7 +3380,7 @@ describe("UsageService", () => {
     }),
   );
 
-  it.effect("parses each cold transcript once across overlapping windows", () =>
+  it.effect("parses each cold or grown transcript once across overlapping windows", () =>
     Effect.gen(function* () {
       const { transcript, settings, home } = yield* setup;
       const paths = Array.from({ length: 12 }, (_, i) =>
@@ -3378,18 +3416,29 @@ describe("UsageService", () => {
           return span;
         },
       });
-      const overlapping = yield* Effect.gen(function* () {
+      const { overlapping, grown, peakOpen } = yield* Effect.gen(function* () {
         const service = yield* UsageService.make;
-        return yield* Effect.forEach(windows, (input) => service.readSummary(input), {
+        const transcripts = yield* watchTranscripts();
+        const readOverlapping = Effect.forEach(windows, (input) => service.readSummary(input), {
           concurrency: "unbounded",
         });
+        const overlapping = yield* readOverlapping;
+        yield* Effect.forEach(paths, (file, i) =>
+          Effect.promise(() =>
+            NodeFSP.appendFile(file, claudeLine(20 + i, 1, "claude-fable-5", `session-${i % 5}`)),
+          ),
+        );
+        const grown = yield* readOverlapping;
+        return { overlapping, grown, peakOpen: transcripts.peakOpen };
       }).pipe(Effect.withTracer(parseTracer), Effect.provide(serviceLayer("overlap-concurrent")));
 
-      // Each window scans the same 12 cold transcripts; only one scan parses each.
+      // Each window scans the same 12 transcripts, cold and then grown; only one scan parses each.
       assert.strictEqual(
         parsedFiles.reduce((sum: number, count) => sum + Number(count), 0),
-        paths.length,
+        paths.length * 2,
       );
+      assert.strictEqual(peakOpen, 2);
+      for (const summary of grown) assert.strictEqual(totalOutputTokens(summary), 90);
       for (const [index, summary] of overlapping.entries()) {
         assert.strictEqual(totalOutputTokens(summary), 78);
         assert.deepStrictEqual(summary.buckets, sequential[index]!.buckets);
@@ -3403,6 +3452,53 @@ describe("UsageService", () => {
           sequential[index]!.sources.map(withoutFingerprint),
         );
       }
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("stops reading when a scan fails, without delaying the next scan", () =>
+    Effect.gen(function* () {
+      const { transcript, settings, home } = yield* setup;
+      const large = NodePath.join(NodePath.dirname(transcript), "large.jsonl");
+      const reading = Promise.withResolvers<void>();
+      const disk = Promise.withResolvers<void>();
+      const transcripts = yield* watchTranscripts(async (name) => {
+        if (name !== "large.jsonl") return;
+        reading.resolve();
+        await disk.promise;
+      });
+      let otherSource: Effect.Effect<[], UsageReadError> = Effect.succeed([]);
+      const service = yield* UsageService.make.pipe(
+        Effect.provideService(AntigravityUsage.AntigravityUsage, {
+          scan: () => Effect.suspend(() => otherSource),
+        }),
+        Effect.provide(layerService({ prefix: "usage-service-failed-scan", home, settings })),
+      );
+      yield* Effect.promise(() => NodeFSP.writeFile(transcript, claudeLine(0, 5)));
+      yield* service.readSummary(WINDOW);
+
+      // Each line fills a read of its own, so a read that nothing stops makes at least 40.
+      const lines = Array.from(
+        { length: 40 },
+        (_, i) => `${" ".repeat(256 * 1024)}\n${claudeLine(i + 1, 1)}`,
+      );
+      yield* Effect.promise(() => NodeFSP.writeFile(large, lines.join("")));
+      const failure = yield* Deferred.make<[], UsageReadError>();
+      otherSource = Deferred.await(failure);
+      const failed = yield* Effect.forkChild(Effect.flip(service.readSummary(WINDOW)));
+      yield* Effect.promise(() => reading.promise);
+      otherSource = Effect.succeed([]);
+      yield* Deferred.fail(
+        failure,
+        new UsageReadError({ reason: "scanFailed", detail: "Another source could not be read." }),
+      );
+      disk.resolve();
+      assert.strictEqual((yield* Fiber.join(failed)).reason, "scanFailed");
+      assert.strictEqual(transcripts.openNow, 0);
+      const stopped = transcripts.opened.find(({ name }) => name === "large.jsonl");
+      assert.isBelow(stopped?.reads ?? Infinity, lines.length);
+
+      const next = yield* service.readSummary(WINDOW);
+      assert.strictEqual(totalOutputTokens(next), 5 + lines.length);
     }).pipe(Effect.scoped),
   );
 
@@ -3641,7 +3737,11 @@ describe("UsageService", () => {
                 file.cs.malformedRecords = 1;
               }
             }
-            const text = encodeUnknownJsonString({ ...document, version });
+            const text = encodeUnknownJsonString({
+              ...document,
+              version,
+              codexRepeatedSnapshot: undefined,
+            });
             await NodeFSP.rm(cachePath);
             await NodeFSP.writeFile(legacyPath, text);
             if (version === 6) {
@@ -3760,7 +3860,11 @@ describe("UsageService", () => {
           await NodeFSP.rm(cachePath);
           await NodeFSP.writeFile(
             NodePath.join(stateDir, "usage-scan-cache-v10.json"),
-            encodeUnknownJsonString({ ...document, version: 10 }),
+            encodeUnknownJsonString({
+              ...document,
+              version: 10,
+              codexRepeatedSnapshot: undefined,
+            }),
           );
           await NodeFSP.appendFile(
             live,
@@ -4130,46 +4234,6 @@ describe("UsageService", () => {
   );
 
   // Windows cannot replace a file that a scan still holds open.
-  it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
-    "keeps a newer cached read when a slower scan of another window finishes later",
-    () =>
-      Effect.gen(function* () {
-        const { transcript, settings, home } = yield* setup;
-        yield* Effect.promise(() => NodeFSP.writeFile(transcript, claudeLine(1, 5)));
-        // The wide scan opens the old file, then waits until the narrow scan has cached the new one.
-        const opened = Promise.withResolvers<void>();
-        const release = Promise.withResolvers<void>();
-        const { open: realOpen } = yield* Effect.promise(() =>
-          vi.importActual<typeof NodeFSP>("node:fs/promises"),
-        );
-        let held = false;
-        const open = vi.spyOn(NodeFSP, "open").mockImplementation(async (path, flags, mode) => {
-          const handle = await realOpen(path, flags, mode);
-          if (path === transcript && !held) {
-            held = true;
-            opened.resolve();
-            await release.promise;
-          }
-          return handle;
-        });
-        yield* Effect.addFinalizer(() => Effect.sync(() => open.mockRestore()));
-        yield* Effect.gen(function* () {
-          const service = yield* UsageService.make;
-          const wide = yield* service.readSummary(WINDOW).pipe(Effect.forkChild);
-          yield* Effect.promise(() => opened.promise);
-          yield* replaceFile(transcript, claudeLine(1, 5) + claudeLine(2, 7));
-          yield* service.readSummary(NARROW_WINDOW);
-          release.resolve();
-          yield* Fiber.join(wide);
-
-          yield* Effect.promise(() => NodeFSP.rm(transcript));
-          assert.strictEqual(totalOutputTokens(yield* service.readSummary(WINDOW)), 12);
-        }).pipe(
-          Effect.provide(layerService({ prefix: "usage-service-stale-read-test", home, settings })),
-        );
-      }),
-  );
-
   it.effect(
     "keeps an absent directory missing when its cached files only contain diagnostics",
     () =>

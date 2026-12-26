@@ -81,7 +81,8 @@ const MAX_HOURLY_WINDOW_MS = 24 * 60 * 60 * 1000;
 
 const STALE_TEMP_DIRECTORY_MS = 60 * 60 * 1000;
 
-const TRANSCRIPT_READ_CONCURRENCY = 4;
+// Other file operations of the server queue behind these reads for libuv's four threads.
+const TRANSCRIPT_READ_CONCURRENCY = 2;
 
 const transcriptReaders = BUILT_IN_USAGE_DRIVERS.flatMap((driver) =>
   driver.usage?.kind === "transcripts" ? [{ driver, reader: driver.usage }] : [],
@@ -207,19 +208,9 @@ export const make = Effect.gen(function* () {
       if (record.dedupeKey !== null) claudeRecords.set(record.dedupeKey, record);
     }
   };
-  type TranscriptRead = (TranscriptParseResult & { readonly sessionId?: string }) | null;
-  // Uncached reads that other windows' scans can join until their owner publishes.
-  const coldReads = new Map<
-    string,
-    {
-      readonly owner: object;
-      readonly provider: UsageProviderKind;
-      readonly format: TranscriptUsageFormat<unknown>;
-      readonly size: number;
-      readonly mtimeMs: number;
-      readonly parsed: Promise<TranscriptRead>;
-    }
-  >();
+  // Each window, time zone and filter has its own scan, and every one of them would reopen the
+  // transcripts that agents are still writing. Scans take turns reading a directory instead.
+  const scanLock = yield* Semaphore.make(1);
 
   // Reads from concurrent windows can still hold the original record after it is corrected.
   const resolvedRecords = new WeakMap<UsageRecord, UsageRecord>();
@@ -555,13 +546,12 @@ export const make = Effect.gen(function* () {
     mtimeMs: number,
     provider: UsageProviderKind,
     format: TranscriptUsageFormat<unknown>,
-    coldReadOwner: { readonly token: object; readonly paths: string[] },
+    scan: { readonly reads: Set<Promise<unknown>>; readonly signal: AbortSignal },
   ): Effect.fn.Return<{
     readonly sessionId?: string | undefined;
     readonly records: readonly UsageRecord[];
     readonly malformedRecords: readonly number[];
     readonly failed?: true;
-    readonly joined?: true;
     readonly update?: {
       readonly entry: CachedFile;
       readonly replaces: CachedFile | undefined;
@@ -594,59 +584,21 @@ export const make = Effect.gen(function* () {
         ? cached.position
         : undefined;
 
-    let joined = false;
-    let parsed: TranscriptRead;
-    // The shared promise lives until every file in this directory finishes.
-    // Fold content blocks and share copies before the promise retains them.
-    const read = async (): Promise<TranscriptRead> => {
-      const result = await readTranscriptRecords(filePath, format, resumeFrom);
+    // Fold content blocks and share copies here, so the records of a finished read stay small
+    // while the rest of the directory is read.
+    const read = async () => {
+      const reading = readTranscriptRecords(filePath, format, resumeFrom, { signal: scan.signal });
+      scan.reads.add(reading);
+      const result = await reading;
+      scan.reads.delete(reading);
       if (result === null || provider !== "claude") return result;
       const records = dedupeWithinFile(
         result.resumed && cached ? [...ownRecords(cached), ...result.records] : result.records,
       );
       return { ...result, ...shareClaudeRecords(records, result.tailRecords, claudeRecords) };
     };
-    if (cached === undefined) {
-      const staged = coldReads.get(filePath);
-      if (
-        staged !== undefined &&
-        staged.provider === provider &&
-        staged.format === format &&
-        staged.size === size &&
-        staged.mtimeMs === mtimeMs
-      ) {
-        const shared = yield* Effect.promise(() => staged.parsed.catch(() => null));
-        if (shared !== null) {
-          parsed = shared;
-          joined = true;
-        } else {
-          // A failed shared read is retried as this scan's own read.
-          parsed = yield* Effect.promise(read);
-        }
-      } else {
-        const promise = read();
-        if (staged === undefined) {
-          const evict = () => {
-            if (coldReads.get(filePath)?.parsed === promise) coldReads.delete(filePath);
-          };
-          void promise.then((result) => {
-            if (result === null) evict();
-          }, evict);
-          coldReads.set(filePath, {
-            owner: coldReadOwner.token,
-            provider,
-            format,
-            size,
-            mtimeMs,
-            parsed: promise,
-          });
-          coldReadOwner.paths.push(filePath);
-        }
-        parsed = yield* Effect.promise(() => promise);
-      }
-    } else {
-      parsed = yield* Effect.promise(read);
-    }
+    const parsed: (TranscriptParseResult & { readonly sessionId?: string }) | null =
+      yield* Effect.promise(read);
     // A read failure is not an empty transcript: caching it under this
     // (size, mtime) would silently drop the file's usage until it changes.
     if (parsed === null)
@@ -716,7 +668,6 @@ export const make = Effect.gen(function* () {
       sessionId,
       records: tailRecords.length === 0 ? records : [...records, ...tailRecords],
       malformedRecords: parsed.malformedRecords,
-      ...(joined ? { joined: true as const } : {}),
       update: {
         entry: {
           size,
@@ -776,76 +727,79 @@ export const make = Effect.gen(function* () {
     }
     // scanSummary aggregates the saved files, as it does for a deleted directory.
     if (fromMemory) return { ...identity, files: [] } satisfies ScannedDir;
+    yield* scanLock.takeScoped(1);
+    // Interrupting a fiber leaves its promise running, so an interrupted scan aborts its reads and
+    // waits for their files to close before the next scan's turn.
+    const reads = new Set<Promise<unknown>>();
+    yield* Effect.addFinalizer(() =>
+      Effect.forEach(reads, (read) => Effect.promise(() => read), { discard: true }),
+    );
+    const signal = yield* Effect.abortSignal;
     const { files, walked, failedPaths } = yield* Effect.promise(() =>
-      listTranscriptFiles([dir], windowStartMs, fileName === undefined ? undefined : { fileName }),
+      listTranscriptFiles([dir], windowStartMs, {
+        signal,
+        ...(fileName === undefined ? {} : { fileName }),
+      }),
     );
     if (provider === "claude" && claudeRecordsStale) {
       claudeRecordsStale = false;
       claudeRecords.clear();
       for (const entry of fileCache.values()) poolClaudeRecords(entry);
     }
-    const coldReadOwner = { token: {}, paths: [] as string[] };
     let published = false;
-    const releaseColdReads = () => {
-      if (!published) claudeRecordsStale = true;
-      for (const filePath of coldReadOwner.paths) {
-        if (coldReads.get(filePath)?.owner === coldReadOwner.token) coldReads.delete(filePath);
+    yield* Effect.addFinalizer(() =>
+      Effect.sync(() => {
+        // Records that an interrupted scan shared are in no saved file.
+        if (!published) claudeRecordsStale = true;
+      }),
+    );
+    const read = yield* Effect.forEach(
+      files,
+      (file) =>
+        readFileRecords(file.path, file.size, file.mtimeMs, provider, format, {
+          reads,
+          signal,
+        }).pipe(Effect.map((result) => ({ path: file.path, ...result }))),
+      { concurrency: TRANSCRIPT_READ_CONCURRENCY },
+    );
+    const parsedFiles = read.map(({ path, sessionId, records, malformedRecords, update }) => {
+      if (update === undefined) return { path, sessionId, records, malformedRecords };
+      // Another scan's aggregation may have stored corrected records of this file
+      // meanwhile. Then only a read of a later file replaces them.
+      const current = fileCache.get(path);
+      if (
+        current === update.replaces ||
+        current === undefined ||
+        isLaterRead(update.entry, current)
+      ) {
+        const entry = {
+          ...update.entry,
+          records: correctedBatch(update.entry.records),
+          tailRecords: correctedBatch(update.entry.tailRecords),
+        };
+        fileCache.set(path, entry);
+        poolClaudeRecords(entry);
+        if (update.rewritten) claudeRecordsStale = true;
+        cacheDirty = true;
+      } else {
+        claudeRecordsStale = true;
       }
-    };
-    const { read, parsedFiles } = yield* Effect.gen(function* () {
-      const read = yield* Effect.forEach(
-        files,
-        (file) =>
-          readFileRecords(file.path, file.size, file.mtimeMs, provider, format, coldReadOwner).pipe(
-            Effect.map((result) => ({ path: file.path, ...result })),
-          ),
-        { concurrency: TRANSCRIPT_READ_CONCURRENCY },
-      );
-      const parsedFiles = read.map(
-        ({ path, sessionId, records, malformedRecords, update, joined }) => {
-          if (update === undefined) return { path, sessionId, records, malformedRecords };
-          // A scan of another window may have cached its own read of this file
-          // meanwhile. Then keep whichever read saw the later file, so a slower
-          // scan never replaces newer usage with older.
-          const current = fileCache.get(path);
-          if (
-            current === update.replaces ||
-            current === undefined ||
-            isLaterRead(update.entry, current)
-          ) {
-            coldReads.delete(path);
-            const entry = {
-              ...update.entry,
-              records: correctedBatch(update.entry.records),
-              tailRecords: correctedBatch(update.entry.tailRecords),
-            };
-            fileCache.set(path, entry);
-            poolClaudeRecords(entry);
-            if (update.rewritten) claudeRecordsStale = true;
-            cacheDirty = true;
-          } else if (joined !== true) {
-            claudeRecordsStale = true;
-          }
-          return { path, sessionId, records, malformedRecords };
-        },
-      );
-      const livePaths = new Set(files.map((file) => file.path));
-      for (const file of read) {
-        if (file.failed || !file.path.endsWith(".jsonl.zst")) continue;
-        const originalPath = file.path.slice(0, -4);
-        // A successfully read archive replaces the original's saved records and diagnostics.
-        if (livePaths.has(originalPath)) continue;
-        coldReads.delete(originalPath);
-        if (fileCache.delete(originalPath)) cacheDirty = true;
-      }
-      published = true;
-      return { read, parsedFiles };
-    }).pipe(Effect.ensuring(Effect.sync(releaseColdReads)));
+      return { path, sessionId, records, malformedRecords };
+    });
+    const livePaths = new Set(files.map((file) => file.path));
+    for (const file of read) {
+      if (file.failed || !file.path.endsWith(".jsonl.zst")) continue;
+      const originalPath = file.path.slice(0, -4);
+      // A successfully read archive replaces the original's saved records and diagnostics.
+      if (livePaths.has(originalPath)) continue;
+      if (fileCache.delete(originalPath)) cacheDirty = true;
+    }
+    published = true;
     const unread = failedPaths + read.filter((file) => file.failed).length;
     if (unread === 0) cover(source, windowStartMs);
     yield* Effect.annotateCurrentSpan({
       "usage.files": files.length,
-      "usage.files_parsed": read.filter((file) => file.update !== undefined && !file.joined).length,
+      "usage.files_parsed": read.filter((file) => file.update !== undefined).length,
     });
     return {
       ...identity,
@@ -858,7 +812,7 @@ export const make = Effect.gen(function* () {
           }
         : {}),
     } satisfies ScannedDir;
-  });
+  }, Effect.scoped);
 
   const collectDirs = Effect.fn("UsageService.collectDirs")(function* (
     { dirs, pending }: Effect.Success<ReturnType<typeof resolveTranscriptDirs>>,

@@ -84,13 +84,14 @@ function fnv1a(buffer: Buffer): number {
 export async function listTranscriptFiles(
   roots: readonly string[],
   sinceMs: number,
-  options?: { readonly fileName?: string },
+  options?: { readonly fileName?: string; readonly signal?: AbortSignal },
 ): Promise<{
   readonly files: readonly TranscriptFile[];
   readonly walked: readonly string[];
   readonly failedPaths: number;
 }> {
   const fileName = options?.fileName;
+  const signal = options?.signal;
   let failedPaths = 0;
   let reading = 0;
   const waiting: Array<() => void> = [];
@@ -109,6 +110,7 @@ export async function listTranscriptFiles(
     else await new Promise<void>((resume) => waiting.push(resume));
     let entries;
     try {
+      if (signal?.aborted) return { files: [], links: [] };
       entries = await NodeFSP.readdir(dir, { withFileTypes: true });
     } catch {
       failedPaths += 1;
@@ -117,8 +119,11 @@ export async function listTranscriptFiles(
       // A waiting directory takes over this slot, so the count only drops when none waits.
       const next = waiting.shift();
       if (next === undefined) reading -= 1;
+      // Cancelled walkers skip I/O, so a direct handoff would drain the whole queue in microtasks.
+      else if (signal?.aborted) setImmediate(next);
       else next();
     }
+    signal?.throwIfAborted();
     const found = await Promise.all(
       entries.map(async (entry) => {
         const child = NodePath.join(dir, entry.name);
@@ -150,6 +155,7 @@ export async function listTranscriptFiles(
   const candidates: string[] = [];
   const pending = [...roots];
   for (let index = 0; index < pending.length; index += 1) {
+    signal?.throwIfAborted();
     const dir = pending[index]!;
     let realDir: string;
     try {
@@ -168,6 +174,7 @@ export async function listTranscriptFiles(
   const queue = candidates.entries();
   const statQueued = async (): Promise<void> => {
     for (const [index, path] of queue) {
+      if (signal?.aborted) return;
       try {
         const stats = await statFile(path);
         // Opening a FIFO or device for reading can block forever; stat still follows symlinks.
@@ -182,6 +189,7 @@ export async function listTranscriptFiles(
   await Promise.all(
     Array.from({ length: Math.min(STAT_CONCURRENCY, candidates.length) }, statQueued),
   );
+  signal?.throwIfAborted();
   return { files: found.filter((file) => file !== undefined), walked: candidates, failedPaths };
 }
 
@@ -303,10 +311,15 @@ interface ZstdFrame {
  * clean end and stop after the first frame, so the decoder alone cannot tell a partial archive
  * from a complete one.
  */
-async function readZstdFrames(handle: NodeFSP.FileHandle, size: number): Promise<ZstdFrame[]> {
+async function readZstdFrames(
+  handle: NodeFSP.FileHandle,
+  size: number,
+  signal?: AbortSignal,
+): Promise<ZstdFrame[]> {
   if (size === 0) throw new Error("Empty Zstandard archive.");
   const header = Buffer.alloc(4);
   const read = async (position: number, length: number): Promise<Buffer> => {
+    signal?.throwIfAborted();
     const { bytesRead } = await handle.read(header, 0, length, position);
     if (bytesRead !== length) throw new Error("Truncated Zstandard archive.");
     return header;
@@ -371,8 +384,9 @@ async function decodeZstdChunks(
   handle: NodeFSP.FileHandle,
   size: number,
   onChunk: (chunk: Buffer) => void,
+  signal?: AbortSignal,
 ): Promise<void> {
-  for (const frame of await readZstdFrames(handle, size)) {
+  for (const frame of await readZstdFrames(handle, size, signal)) {
     await NodeStreamPromises.pipeline(
       readZstdFrame(handle, frame),
       NodeZlib.createZstdDecompress(),
@@ -457,13 +471,15 @@ export function transcriptLineGate(markers: readonly [string, ...string[]]) {
   };
 }
 
-/** Returns null on read failure; caching it as empty would hide usage until size/mtime changes. */
+/** Returns null on read failure or abort; caching it as empty would hide usage until size/mtime changes. */
 export async function readTranscriptRecords<State>(
   filePath: string,
   format: TranscriptUsageFormat<State>,
   resumeFrom?: TranscriptParsePosition,
-  options?: { readonly streamingThresholdBytes?: number },
+  options?: { readonly streamingThresholdBytes?: number; readonly signal?: AbortSignal },
 ): Promise<TranscriptParseResult | null> {
+  const signal = options?.signal;
+  if (signal?.aborted) return null;
   const streamingThresholdBytes = options?.streamingThresholdBytes ?? STREAMING_THRESHOLD_BYTES;
   const compressed = filePath.endsWith(".jsonl.zst");
   let handle: NodeFSP.FileHandle;
@@ -561,6 +577,7 @@ export async function readTranscriptRecords<State>(
       decoder = undefined;
     };
     const consume = (chunk: Buffer) => {
+      signal?.throwIfAborted();
       let lineStart = 0;
       while (lineStart < chunk.length) {
         const newlineIndex = chunk.indexOf(NEWLINE, lineStart);
@@ -580,7 +597,7 @@ export async function readTranscriptRecords<State>(
       scanOffset += chunk.length;
     };
     if (compressed) {
-      await decodeZstdChunks(handle, (await handle.stat()).size, consume);
+      await decodeZstdChunks(handle, (await handle.stat()).size, consume, signal);
     } else {
       for await (const chunk of readChunks(handle, start)) consume(chunk);
     }
