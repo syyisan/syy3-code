@@ -1,3 +1,6 @@
+// @effect-diagnostics nodeBuiltinImport:off - Node says what the URI of a path is on each OS.
+import * as NodeURL from "node:url";
+
 import { expect, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -93,7 +96,8 @@ it.effect("puts this computer's own file on the clipboard without copying it", (
       const input = { ...remote, environmentId: "host", path: file, name: "own file.txt" };
       expect(yield* t.copy(input)).toBe("copied");
       const { formats } = yield* t.clipboard;
-      const uri = `file://${t.root}/own%20file.txt`;
+      const uri = NodeURL.pathToFileURL(file).href;
+      expect(uri).toMatch(/^file:\/\/\/.*\/own%20file\.txt$/);
       expect(formats).toEqual({
         "text/uri-list": uri,
         'electron application/osclipboard;format="x-special/gnome-copied-files"': `copy\n${uri}`,
