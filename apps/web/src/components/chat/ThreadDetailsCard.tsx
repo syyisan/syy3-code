@@ -21,6 +21,22 @@ import { observeResize } from "../../lib/observeResize";
 import { requestWorkspaceFocus } from "../../lib/workspaceFocus";
 import { useOwnerWindow } from "../../lib/ownerWindow";
 
+// The environment and workspace rows stay at compact density but do not count towards it, so
+// keeping them never pushes a card into essential density. The card scrolls to what is left.
+function retainedRunContextHeight(element: HTMLElement) {
+  const rows = Array.from(
+    element.querySelectorAll<HTMLElement>(
+      "[data-thread-panel-run-context='machine'], [data-thread-panel-run-context='workspace']",
+    ),
+  );
+  const parent = rows[0]?.parentElement;
+  if (!parent) return 0;
+  const height = rows.reduce((sum, row) => sum + row.offsetHeight, 0);
+  // Alone in their section, its padding is there only for these rows.
+  const section = parent.closest("section");
+  return section && parent.offsetHeight === height ? section.offsetHeight : height;
+}
+
 export function ThreadDetailsCard({
   threadRef,
   anchor,
@@ -93,8 +109,12 @@ export function ThreadDetailsCard({
       const lists = element.querySelectorAll<HTMLElement>(
         "[data-thread-relationships-panel], [data-thread-side-chats-panel], [data-thread-details-pr-list], [data-thread-details-issue-list], [data-thread-automations-panel], [data-thread-details-server-overflow], [data-thread-details-task-list], [data-thread-details-repository-overflow]",
       );
-      const fittingHeight =
-        next - Array.from(lists).reduce((sum, list) => sum + list.offsetHeight, 0);
+      const fittingHeight = Math.max(
+        0,
+        next -
+          Array.from(lists).reduce((sum, list) => sum + list.offsetHeight, 0) -
+          (density === "compact" ? retainedRunContextHeight(element) : 0),
+      );
       setMeasurements((current) => {
         const heights = current.key === measurementKey ? current.heights : { full: 0, compact: 0 };
         return current.key === measurementKey && heights[density] === fittingHeight

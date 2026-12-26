@@ -246,6 +246,8 @@ function PanelContent({
   popover = false,
   offersWorkspaceModes = false,
   withScripts = false,
+  cardHeight = placement.height,
+  openIn = false,
 }: {
   fixture: ReturnType<typeof setup>;
   /** Renders an unsent draft in this mode instead of a started thread. */
@@ -256,6 +258,8 @@ function PanelContent({
   popover?: boolean;
   offersWorkspaceModes?: boolean;
   withScripts?: boolean;
+  cardHeight?: number;
+  openIn?: boolean;
 }) {
   const noop = () => {};
   const scriptResult = async () => ({ ok: true }) as never;
@@ -270,7 +274,7 @@ function PanelContent({
         detailsCardTopInset: 0,
         detailsCardWidth: 280,
         preferredDetailsCard: placement,
-        detailsCardPlacement: popover ? null : placement,
+        detailsCardPlacement: popover ? null : { ...placement, height: cardHeight },
       }}
     >
       <ThreadDetailsPanel
@@ -286,8 +290,8 @@ function PanelContent({
         activeProjectScripts={withScripts ? [] : undefined}
         preferredScriptId={null}
         keybindings={[]}
-        availableEditors={[]}
-        showOpenInPicker={false}
+        availableEditors={openIn ? ["vscode"] : []}
+        showOpenInPicker={openIn}
         openInShortcutEnabled={false}
         gitCwd={state.folder}
         workspaceMutationId={null}
@@ -580,3 +584,42 @@ it("lists the t3.json actions on disk when the actions menu opens again after th
   await chooser.click();
   await expect.element(page.getByRole("menuitem", { name: /Dev 4200/ })).toBeVisible();
 });
+
+it.for([
+  { density: "compact", cardHeight: 200 },
+  { density: "essential", cardHeight: 100 },
+])(
+  "keeps the machine, folder and Open in rows when the card has little height ($density)",
+  async ({ density, cardHeight }) => {
+    // Density comes from the styled heights. Loaded here, as the tests above run without it.
+    await import("~/index.css");
+    using fixture = setup({
+      workspaceRoot: "/work/plain",
+      folder: "/work/plain",
+      repo: { currentBranch: "main" },
+      workingTree: { insertions: 1, deletions: 1 },
+    });
+    await using _screen = await render(
+      <Panel
+        fixture={fixture}
+        onMachines
+        offersWorkspaceModes
+        isGitRepo
+        withScripts
+        openIn
+        cardHeight={cardHeight}
+      />,
+    );
+    const card = page.getByRole("region", { name: "Thread details" });
+    await expect.element(card).toHaveAttribute("data-density", density);
+    for (const row of [
+      card.getByLabelText("Run context: This Mac"),
+      card.getByLabelText("Run context: plain"),
+      card.getByRole("button", { name: "Open in VS Code" }),
+    ]) {
+      await expect.element(row).toBeInTheDocument();
+      row.element().scrollIntoView();
+      await expect.element(row).toBeInViewport();
+    }
+  },
+);

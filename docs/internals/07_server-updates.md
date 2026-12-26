@@ -24,6 +24,12 @@ agent thread id. A local update clears the context, but older CLIs pass on what 
 inherited. T3 terminals and most agents set the thread id, which covers those; an agent shell that
 does not can still be refused, so the message says to use a terminal outside T3 Code.
 
+A launcher from before both rollback fixes can damage the database when a trial fails, so the staged
+target also refuses a remote update under one. Compare the version of the running launcher process,
+never the server's or the installed unit's: an update moves both and leaves the launcher. When it
+cannot be identified, refuse. If the unit already names a safe launcher, a service restart is enough
+and the refusal says so.
+
 Installations use exact versions and stage/preflight before publishing an immutable runtime so
 restarts never depend on npm cache eviction or a moving tag.
 

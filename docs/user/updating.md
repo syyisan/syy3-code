@@ -174,13 +174,84 @@ the server is down until the upgrade ends. On Linux:
 2. Copy the database file that the message names, with any `-wal` and `-shm` files
    beside it. For the default syy3code home:
    `mkdir -m 700 ~/syy3code-backup && cp ~/.syy3code/userdata/statev2.sqlite* ~/syy3code-backup/`.
+   If the backup folder already exists, use a new name. Check that the files were
+   copied before continuing.
 3. Run the command from the message
-   (`syy3code update --yes --base-dir <syy3code home>`). It returns right away and
+   (`syy3code update <version> --yes --base-dir <syy3code home>`). It returns right away and
    the service finishes the upgrade; follow "Upgrading database (N of M)" in
    `userdata/logs/boot-service.log` in that home. If the upgrade is interrupted,
    finished steps are kept and only the interrupted one starts over.
 
 Later updates can run from the app again, however long the database upgrade takes.
+
+### Update refused: old service launcher
+
+An update from the app replaces the server, but the launcher that starts it keeps
+running until the service restarts. Launchers from before v1.2.0-rc.4 can damage the
+database when an update rolls back. The server therefore refuses the update when the
+launcher is that old, or when it cannot tell which launcher is running. Nothing is
+stopped or changed.
+
+If the message says the launcher could not be verified, try the update again once.
+The check can time out temporarily.
+
+If the message names a `syy3code service restart` command, run it on the server's
+machine, wait for the server to reconnect, and update from the app again. The service
+already points to a safe launcher, so you do not need the steps below.
+
+Otherwise, update on the server's machine once. This way makes no backup, so copy the
+database yourself. Replace `~/.syy3code` with your syy3code home if you changed it.
+
+1. In every desktop app, disconnect the SSH environments that use this home, and keep
+   them disconnected until the end. Otherwise one can reconnect and start a second
+   server.
+2. In a terminal outside syy3code, stop the service but leave it installed. If you
+   started `__service-launcher` by hand, press Ctrl+C there instead.
+   - Linux: `systemctl --user stop syy3code`
+   - macOS: `launchctl bootout gui/$(id -u)/com.syyisan.syy3code.service`
+   - Windows: in Task Scheduler, disable the `syy3code-<domain>-<user name>` task, then
+     end it.
+3. Wait until the server has exited.
+   - Linux: `systemctl --user status syy3code` shows the service as inactive.
+   - macOS: `bootout` can return before the processes exit. Run the following and
+     wait until it lists neither the launcher nor the server for this home.
+
+     ```sh
+     /bin/ps -axww -o pid=,command= | grep -E '/runtime/(launcher|versions/[^/]+)/t3 (__service-launcher([[:space:]]|$)|serve$)'
+     ```
+
+   - Windows: in PowerShell, run the following and wait until it lists neither the
+     launcher nor the server for this home.
+
+     ```powershell
+     Get-CimInstance Win32_Process -Filter "Name = 't3.exe'" |
+       Where-Object { $_.CommandLine -match '\s"?(__service-launcher"?(\s|$)|serve"?$)' } |
+       Select-Object ProcessId, ExecutablePath, CommandLine
+     ```
+
+4. Copy the database with its `-wal` and `-shm` files to a new folder. On Linux and
+   macOS:
+   `mkdir -m 700 ~/syy3code-backup && cp ~/.syy3code/userdata/statev2.sqlite* ~/syy3code-backup/`.
+   In PowerShell:
+
+   ```powershell
+   New-Item -ItemType Directory "$HOME\syy3code-backup" -ErrorAction Stop
+   Copy-Item "$HOME\.syy3code\userdata\statev2.sqlite*" "$HOME\syy3code-backup\"
+   ```
+
+   If the backup folder already exists, use a new name. Check that the files were
+   copied before continuing.
+
+5. Run the command from the message
+   (`syy3code update <version> --yes --base-dir <syy3code home>`). Releases carry the
+   server runtime for x64 Linux only; elsewhere the command needs
+   [your own download source](./background-service.md#before-you-install-the-service).
+6. Check `syy3code service status --base-dir <syy3code home>`. If the service is stopped,
+   disabled, or missing, run `syy3code service install --base-dir <syy3code home>`. Then
+   reconnect the SSH environments.
+
+A server that runs inside the desktop app has no such launcher and is not refused this
+way.
 
 ### macOS app does not reopen after an Alpha update
 

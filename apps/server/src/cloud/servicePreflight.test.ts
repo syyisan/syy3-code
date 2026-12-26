@@ -4,7 +4,8 @@ import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { expect, it } from "@effect/vitest";
+import { describe, expect, it } from "@effect/vitest";
+import { updatingTroubleshootingUrl } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -14,6 +15,7 @@ import * as TestConsole from "effect/testing/TestConsole";
 import { Command } from "effect/cli";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
+import packageJson from "../../package.json" with { type: "json" };
 import { hostShellWord } from "../cli/invocation.ts";
 import { servicePreflightCommand, trialUnderLauncher } from "../cli/servicePreflight.ts";
 import { databaseMigrationHead } from "../persistence/databaseMigrationHead.ts";
@@ -25,6 +27,7 @@ import {
 import { upstreamHistoryTail } from "../persistence/testkit/upstreamMigrationHistory.ts";
 
 import * as ProcessRunner from "../processRunner.ts";
+import { renderBootServiceUnit } from "./bootService.ts";
 import { runServicePreflight, runStagedServicePreflight } from "./servicePreflight.ts";
 import { SERVICE_LAUNCHER_PROTOCOL } from "./serviceProtocol.ts";
 
@@ -110,6 +113,79 @@ it.each([
   expect(result.status).toBe(status);
   if (result.status === "blocked") expect(result.reason).toContain("`syy3code update --yes`");
 });
+
+it.each([
+  [
+    "an old launcher whose installed service already starts a safe one",
+    {
+      runningLauncherVersion: "1.2.0-rc.3",
+      nextLauncherVersion: "1.2.0-rc.4",
+      restartCommand: "syy3code service restart --base-dir /home/me/.syy3code",
+    },
+    "Run `syy3code service restart --base-dir /home/me/.syy3code`",
+  ],
+  [
+    "an old launcher whose service would start an old launcher again",
+    {
+      runningLauncherVersion: "1.2.0-rc.3",
+      nextLauncherVersion: "1.2.0-rc.3",
+      restartCommand: "syy3code service restart --base-dir /home/me/.syy3code",
+    },
+    "The running syy3code@1.2.0-rc.3 service launcher cannot update safely.",
+  ],
+  [
+    "an unverified running launcher",
+    { runningLauncherVersion: null },
+    "Could not verify that the running service launcher can update safely.",
+  ],
+] as const)("blocks %s with short copy and a More info link", (_, trial, prefix) => {
+  const result = runServicePreflight({
+    databasePath: "/missing/statev2.sqlite",
+    launcherProtocol: SERVICE_LAUNCHER_PROTOCOL,
+    trial: { ...noMemory, ...trial },
+    version: "9.8.7",
+  });
+
+  expect(result.status).toBe("blocked");
+  if (result.status !== "blocked") return;
+  const moreInfo = `More info: ${updatingTroubleshootingUrl("update-refused-old-service-launcher")}`;
+  expect(result.reason.startsWith(prefix)).toBe(true);
+  expect(result.reason).toContain("nothing was changed");
+  expect(result.reason.endsWith(moreInfo)).toBe(true);
+});
+
+it.each([
+  ["1.1.0", "blocked"],
+  ["1.2.0-rc.3", "blocked"],
+  ["1.2.0-rc.4", "ready"],
+  ["1.2.0-rc.10", "ready"],
+  ["1.2.0", "ready"],
+  ["1.2.1-rc.1", "ready"],
+  ["1.2.2-test.1", "ready"],
+  // These sort after rc.4 by name, whenever they were built.
+  ["1.2.0-test.1", "blocked"],
+  ["1.2.0-rc.4.local", "blocked"],
+  ["1.2.0-nightly.20261218.1", "blocked"],
+  ["1.3.0-nightly.20270101.1", "ready"],
+  // Upstream T3 Code's numbers, even of builds that have the fixes there.
+  ["0.1.18-nightly.20261223.6656", "blocked"],
+  ["not-a-version", "blocked"],
+  [null, "blocked"],
+  // A local update from a shell, which has no launcher to roll back.
+  [undefined, "ready"],
+] as const)(
+  "an update asked for under the launcher of %s is %s",
+  (runningLauncherVersion, status) => {
+    expect(
+      runServicePreflight({
+        databasePath: "/missing/statev2.sqlite",
+        launcherProtocol: SERVICE_LAUNCHER_PROTOCOL,
+        trial: { ...noMemory, runningLauncherVersion },
+        version: "9.8.7",
+      }).status,
+    ).toBe(status);
+  },
+);
 
 /** The empty databases that upstream T3 Code's releases, and its newest checked build, create. */
 const UPSTREAM_DATABASES = NodePath.join(
@@ -201,6 +277,166 @@ it.layer(NodeServices.layer)("service preflight database", (it) => {
     ),
   );
 
+  describe.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+    "under a systemd launcher",
+    () => {
+      // The server asks from a child of its process helper, and systemd starts the launcher.
+      const processes = (launcherExe: string, launchedAs = "t3") => {
+        const running: Record<string, { cmdline: string; parent: number; exe: string }> = {
+          [process.ppid]: { cmdline: "t3\0__process-launcher\0", parent: 900_002, exe: "" },
+          900_002: { cmdline: "t3\0serve\0", parent: 900_001, exe: "" },
+          900_001: { cmdline: `${launchedAs}\0__service-launcher\0`, parent: 1, exe: launcherExe },
+        };
+        return (file: string) => {
+          const [, pid = "", entry] = /^\/proc\/(\d+)\/(cmdline|status|exe)$/.exec(file) ?? [];
+          const found = running[pid];
+          if (found === undefined) return undefined;
+          if (entry === "status") return `Name:\tt3\nPPid:\t${found.parent}\n`;
+          return entry === "exe" ? found.exe : found.cmdline;
+        };
+      };
+
+      const askUnderLauncher = Effect.fn("askUnderLauncher")(function* (input: {
+        readonly launcherExe: string;
+        readonly launchedAs?: string;
+        readonly launcherImage?: string;
+        readonly installed: string;
+        readonly env?: Record<string, string>;
+        readonly context?: Record<string, unknown>;
+      }) {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const databasePath = yield* makeDatabase();
+        const config = path.dirname(databasePath);
+        const baseDir = path.dirname(config);
+        const unitDir = path.join(config, "systemd", "user");
+        yield* fs.makeDirectory(unitDir, { recursive: true });
+        yield* fs.writeFileString(
+          path.join(unitDir, "syy3code.service"),
+          renderBootServiceUnit({
+            program: [`/srv/runtime/versions/${input.installed}/t3`, "__service-launcher"],
+            baseDir,
+            logPath: "/srv/boot-service.log",
+            unitPath: "/srv/syy3code.service",
+          }),
+        );
+        const read = processes(input.launcherExe, input.launchedAs);
+        const { status, reason } = yield* askPreflight(
+          databasePath,
+          JSON.stringify({ ...launcher, ...input.context }),
+          { XDG_CONFIG_HOME: config, ...input.env },
+        ).pipe(
+          Effect.provideService(HostProcess.Platform, "linux"),
+          Effect.provideService(
+            ChildProcessSpawner.ChildProcessSpawner,
+            // No user bus, so the unit directory falls back to XDG_CONFIG_HOME.
+            ChildProcessSpawner.make(() => Effect.die("no bus")),
+          ),
+          Effect.provideService(FileSystem.FileSystem, {
+            ...fs,
+            readFileString: (file, encoding) => {
+              const contents = read(file);
+              return contents === undefined
+                ? fs.readFileString(file, encoding)
+                : Effect.succeed(contents);
+            },
+            readLink: (file) => {
+              const target = read(file);
+              return target === undefined ? fs.readLink(file) : Effect.succeed(target);
+            },
+            stat: (file) =>
+              fs.stat(file === "/proc/900001/exe" ? (input.launcherImage ?? file) : file),
+          }),
+        );
+        return { status, reason: String(reason), baseDir };
+      });
+
+      const runtime = (version: string) => `/srv/runtime/versions/${version}/t3`;
+      it.effect.each([
+        ["1.2.0-rc.4", runtime("1.2.0-rc.4"), {}, {}, "ready"],
+        ["1.2.0-rc.3", runtime("1.2.0-rc.3"), {}, {}, "blocked"],
+        ["a pruned 1.2.0-rc.3", `${runtime("1.2.0-rc.3")} (deleted)`, {}, {}, "blocked"],
+        ["an unknown program", "/usr/bin/node", {}, {}, "blocked"],
+        // The server can inherit a thread id from the shell that installed the service.
+        [
+          "1.2.0-rc.3 with a thread id",
+          runtime("1.2.0-rc.3"),
+          { T3CODE_THREAD_ID: "1" },
+          {},
+          "blocked",
+        ],
+        // Only launchers from after rc.4 say this.
+        ["one that waits", "/usr/bin/node", {}, { waitsForMigrations: true }, "ready"],
+      ] as const)(
+        "the server's request under a launcher from %s is answered",
+        ([, exe, env, context, status]) =>
+          Effect.gen(function* () {
+            const result = yield* askUnderLauncher({
+              launcherExe: exe,
+              installed: "1.2.0-rc.3",
+              env,
+              context,
+            });
+            expect(result.status).toBe(status);
+            if (status === "blocked") {
+              expect(result.reason).toContain(
+                `\`syy3code update ${packageJson.version} --yes --base-dir ${result.baseDir}\``,
+              );
+            }
+          }),
+      );
+
+      it.effect.each([
+        ["the running image", "ready"],
+        ["a retargeted link", "blocked"],
+        ["a replaced image", "blocked"],
+        ["a deleted image", "blocked"],
+        ["a relative command", "blocked"],
+      ] as const)(
+        "checks the launch path for %s under a linked versions directory",
+        ([kind, status]) =>
+          Effect.gen(function* () {
+            const fs = yield* FileSystem.FileSystem;
+            const path = yield* Path.Path;
+            const root = yield* fs.realPath(yield* fs.makeTempDirectoryScoped());
+            const store = path.join(root, "store");
+            const version = "1.2.0-rc.4";
+            const executable = path.join(store, version, "t3");
+            const other = path.join(root, "other", version, "t3");
+            for (const file of [executable, other]) {
+              yield* fs.makeDirectory(path.dirname(file), { recursive: true });
+              yield* fs.writeFileString(file, "launcher");
+            }
+            const versions = path.join(root, "versions");
+            yield* fs.symlink(
+              kind === "a retargeted link" ? path.join(root, "other") : store,
+              versions,
+            );
+            const result = yield* askUnderLauncher({
+              launcherExe: kind === "a deleted image" ? `${executable} (deleted)` : executable,
+              launchedAs:
+                kind === "a relative command"
+                  ? `versions/${version}/t3`
+                  : path.join(versions, version, "t3"),
+              launcherImage: kind === "a replaced image" ? other : executable,
+              installed: "1.2.0-rc.3",
+            });
+            expect(result.status).toBe(status);
+          }),
+      );
+
+      it.effect("names a restart when the service already starts a safe launcher", () =>
+        Effect.gen(function* () {
+          const { reason, baseDir } = yield* askUnderLauncher({
+            launcherExe: runtime("1.2.0-rc.3"),
+            installed: "1.2.1",
+          });
+          expect(reason).toContain(`Run \`syy3code service restart --base-dir ${baseDir}\``);
+        }),
+      );
+    },
+  );
+
   // The steps must back up and update the home the service serves, not the shell's default.
   it.effect.each([
     ["a V1 server in the default home", ".syy3code", "state.sqlite"],
@@ -211,14 +447,14 @@ it.layer(NodeServices.layer)("service preflight database", (it) => {
       const home = path.resolve("/home/me");
       const baseDir = path.join(home, directory);
       const databasePath = path.join(baseDir, "userdata", file);
-      const { reason } = yield* askPreflight(
+      const { reason, version } = yield* askPreflight(
         databasePath,
         JSON.stringify({ ...launcher, update: timedOut }),
         {},
       ).pipe(Effect.provideService(HostProcess.HomeDirectory, home));
       const word = hostShellWord(yield* HostProcess.Platform, baseDir);
       expect(reason).toContain(`copy ${databasePath} and any -wal and -shm files`);
-      expect(reason).toContain(`\`syy3code update --yes --base-dir ${word}\``);
+      expect(reason).toContain(`\`syy3code update ${version} --yes --base-dir ${word}\``);
     }),
   );
 

@@ -26,6 +26,7 @@ import { Button } from "../ui/button";
 import { Spinner } from "../ui/spinner";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { canApplySettingToAll } from "./ApplySettingToAll.logic";
 import { useOptionalSettingsScope } from "./SettingsScopeContext";
 import { SettingsScopeSentence } from "./SettingsScopeSentence";
 import {
@@ -487,6 +488,12 @@ export function SettingsRow({
         environments={context.connectedEnvironments}
         keys={settingKeys}
         field={settingField}
+        canApplyToAll={
+          managed === undefined &&
+          canApplySettingToAll(settingKeys) &&
+          (!isProjectScope || scopedKeys.length === settingKeys.length)
+        }
+        managedPaths={managedPaths}
         overridingProjects={overridingProjects}
         {...(canWriteSettings
           ? {

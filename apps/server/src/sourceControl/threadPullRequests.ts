@@ -11,5 +11,8 @@ export const {
   threadPullRequestKeyOf,
   resolveThreadPullRequestChains,
   threadPullRequestsOf,
+  threadAuthoredPullRequest,
+  threadOwnsPullRequest,
+  withStackLayers,
   applyThreadPullRequestLinkUpdate,
 } = makeThreadPullRequests(sourceControlDefinitions);

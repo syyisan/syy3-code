@@ -238,6 +238,28 @@ export function scopedSettingsTargetMember(
   );
 }
 
+export function settingValueForLayer(settings: ServerSettings, key: keyof ServerSettings): unknown {
+  return key === "idleCompaction" || key === "compactIdleThreads"
+    ? globalIdleCompaction(settings)
+    : settings[key];
+}
+
+/** `scope` with only the environments or checkouts in `targets`. */
+export const narrowSettingsScope = (
+  scope: ResolvedSettingsScope,
+  targets: readonly ScopedSettingsTarget[],
+): ResolvedSettingsScope => ({
+  ...scope,
+  environmentIds: scope.environmentIds.filter((id) =>
+    targets.some((target) => target.environmentId === id),
+  ),
+  members: scope.members.filter((member) =>
+    targets.some(
+      (target) => target.environmentId === member.environmentId && target.projectId === member.id,
+    ),
+  ),
+});
+
 export function scopedSettingsAreMixed(
   targets: readonly Pick<ScopedSettingsTarget, "settings">[],
   keys: readonly (keyof ServerSettings)[],

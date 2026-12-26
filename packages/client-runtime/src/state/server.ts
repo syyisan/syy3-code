@@ -490,6 +490,47 @@ export function serverUpdateFailureText(
     : resolveMarkedText(state.i18nMessage, resolve);
 }
 
+const MORE_INFO_MARKER = "More info:";
+const MORE_INFO_URL_RE = /^\s+(https:\/\/\S+)\s*$/;
+const APP_DOCS_ORIGIN = "https://github.com";
+const APP_DOCS_PATH_PREFIX = "/syyisan/syy3-code/blob/HEAD/docs/";
+
+export interface MoreInfoLinkParts {
+  readonly text: string;
+  readonly moreInfoUrl: string | null;
+}
+
+/** Splits a trailing `More info: https://...` link to these docs from a server error string. */
+export function splitMoreInfoLink(message: string): MoreInfoLinkParts {
+  const trailer = message.lastIndexOf(MORE_INFO_MARKER);
+  if (trailer < 0) return { text: message, moreInfoUrl: null };
+  const text = message.slice(0, trailer).trimEnd();
+  if (text.length === trailer) return { text: message, moreInfoUrl: null };
+  const match = MORE_INFO_URL_RE.exec(message.slice(trailer + MORE_INFO_MARKER.length));
+  if (match === null) return { text: message, moreInfoUrl: null };
+  const url = match[1]!;
+  let end = url.length;
+  while (end > 0 && ".),;:!?".includes(url.charAt(end - 1))) end--;
+  const candidate = url.slice(0, end);
+  try {
+    const parsed = new URL(candidate);
+    if (
+      parsed.origin !== APP_DOCS_ORIGIN ||
+      parsed.username !== "" ||
+      parsed.password !== "" ||
+      !parsed.pathname.startsWith(APP_DOCS_PATH_PREFIX)
+    ) {
+      return { text: message, moreInfoUrl: null };
+    }
+    return {
+      text,
+      moreInfoUrl: parsed.href,
+    };
+  } catch {
+    return { text: message, moreInfoUrl: null };
+  }
+}
+
 function isRpcSocketError(error: unknown): boolean {
   if (!isRpcClientError(error)) {
     return false;

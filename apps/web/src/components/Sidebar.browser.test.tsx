@@ -511,6 +511,50 @@ it("keeps unrelated projects filtered out when a thread outside the filter opens
   await expect.element(screen.getByText("Thread 2")).not.toBeInTheDocument();
 });
 
+it("names the project filter and clears it with one click or key", async () => {
+  using stack = new DisposableStack();
+  const ui = useUiStateStore.getState();
+  stack.defer(() => useUiStateStore.setState(ui, true));
+  const [web, api, docs] = [project("web"), project("api"), project("docs")];
+  const filterTo = (...projects: (typeof web)[]) =>
+    act(() =>
+      useUiStateStore.setState({
+        sidebarProjectScopeKeys: projects.map(({ workspaceRoot }) => `local:${workspaceRoot}`),
+        sidebarExcludedEnvironmentIds: [],
+      }),
+    );
+  vi.mocked(useProjects).mockReturnValue([web, api, docs]);
+  vi.mocked(useQuietThreadShells).mockReturnValue([
+    threadShell(web.id, 0),
+    threadShell(api.id, 1),
+    threadShell(docs.id, 2),
+  ]);
+  stack.defer(() => vi.mocked(useProjects).mockRestore());
+  stack.defer(() => vi.mocked(useQuietThreadShells).mockRestore());
+  await filterTo(web, api);
+  await using screen = await render(
+    <SidebarProvider>
+      <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+    </SidebarProvider>,
+  );
+  const clear = screen.getByRole("button", { name: /^Show all projects/ });
+  await expect.element(clear).toHaveAccessibleName("Show all projects api, web");
+
+  await clear.click();
+  await expect.element(clear).not.toBeInTheDocument();
+  await expect.element(screen.getByText("Thread 2").first()).toBeInTheDocument();
+  expect(useUiStateStore.getState().sidebarProjectScopeKeys).toEqual([]);
+
+  // The key press removes the focused button, so focus goes to the filter menu.
+  await filterTo(docs);
+  await expect.element(clear).toHaveAccessibleName("Show all projects docs");
+  clear.element().focus();
+  await userEvent.keyboard("{Enter}");
+  await expect
+    .element(screen.getByRole("combobox", { name: "Projects", exact: true }))
+    .toHaveFocus();
+});
+
 // regression: #38623 unsent drafts are listed above threads but mod+1..9 skipped them
 describe("sidebar numbered jumps", () => {
   it("numbers the unsent draft at the top before the threads below it", async () => {

@@ -17,6 +17,7 @@ import {
   resolveThreadCurrentPullRequest,
   resolveThreadPullRequestChains,
   resolveThreadPullRequestBadge,
+  settlingThreadPullRequests,
   sortPullRequestListLines,
   threadPullRequestKeysEqual,
   visibleThreadPullRequests,
@@ -396,6 +397,39 @@ describe("resolveThreadPullRequestChains", () => {
       [2],
       [3],
     ]);
+  });
+});
+
+describe("settlingThreadPullRequests", () => {
+  it("leaves out links an agent added for reference", () => {
+    const branch = link(4, { source: "agent" });
+    const numbers = settlingThreadPullRequests({
+      branchPullRequest: {
+        projectId: ProjectId.make("project"),
+        repository: branch.repository,
+        number: branch.number,
+        url: branch.url,
+      },
+      pullRequests: [
+        link(1, { source: "created" }),
+        link(2, { source: "agent", reviewTarget: true }),
+        link(3, { source: "agent" }),
+        branch,
+        link(5, { source: "stack-dismissed" }),
+      ],
+    }).map(({ number }) => number);
+    expect(numbers).toEqual([1, 2, 4]);
+  });
+
+  it("keeps every layer of a stack the thread owns part of", () => {
+    const links = [
+      link(1, { source: "created", snapshot: snapshot({ headBranch: "a" }) }),
+      link(2, { source: "stack", snapshot: snapshot({ headBranch: "b", baseBranch: "a" }) }),
+      link(3, { source: "agent", snapshot: snapshot({ headBranch: "c" }) }),
+    ];
+    expect(settlingThreadPullRequests({ pullRequests: links }).map(({ number }) => number)).toEqual(
+      [1, 2],
+    );
   });
 });
 

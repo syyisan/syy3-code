@@ -332,6 +332,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#1074 PR 本文の読み取り、検索、複製とブランチ名の扱い](upstream-ledger/syy3-1074.md)
 - [#1077 ファイルのリンク、長いパス、動画と写真、色分け、RTF のプレビュー](upstream-ledger/syy3-1077.md)
 - [#1087 CLI の doctor と thread](upstream-ledger/syy3-1087.md)
+- [#1102 `thread send` に `--fresh` を足す](upstream-ledger/syy3-1102.md)
 - [#1084 実機とシミュレーターの一覧、エディターの起動](upstream-ledger/syy3-1084.md)
 - [#1089 設定の画面とテーマ](upstream-ledger/syy3-1089.md)
 - [#1083 音声入力の言葉の直し、準備の画面、ショートカット](upstream-ledger/syy3-1083.md)
@@ -347,6 +348,10 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#1056 右から左に書く言語の名前と題名の向き](upstream-ledger/syy3-1056.md)
 - [#1064 PR と issue の画面の表示・リンク・フォーカス](upstream-ledger/syy3-1064.md)
 - [#1088 ボタンごとの吹き出しを、アプリ全体で 1 つにまとめる](upstream-ledger/syy3-1088.md)
+- [#1032 Effect を 4.2.2 に上げる](upstream-ledger/syy3-1032.md)
+- [#1101 DB を安全に戻せないランチャーからの遠隔更新を断る](upstream-ledger/syy3-1101.md)
+- [#1103 サイドバーの絞り込み・サイドチャットの通知・設定の一括反映・スレッドの詳細の行](upstream-ledger/syy3-1103.md)
+- [#1104 ファイルそのもののコピーと、起動待ちの秒数の表示](upstream-ledger/syy3-1104.md)
 
 ## 台帳の書き方
 
