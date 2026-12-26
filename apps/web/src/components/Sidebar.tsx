@@ -81,8 +81,9 @@ import {
   placePinnedGroups,
 } from "@t3tools/client-runtime/state/thread-groups";
 
-import { ChevronDownIcon, PlusIcon } from "lucide-react";
+import { ChevronDownIcon, ListFilterIcon, PlusIcon, XIcon } from "lucide-react";
 import {
+  Fragment,
   memo,
   useEffect,
   useLayoutEffect,
@@ -284,7 +285,8 @@ import { SidebarChromeFooter, SidebarChromeHeader } from "./sidebar/SidebarChrom
 import { isSidebarUtilityPage } from "./sidebar/mainAppLocation";
 import { SidebarProjectScopeMenu } from "./sidebar/SidebarProjectScopeMenu";
 import { SidebarThreadHeader } from "./sidebar/SidebarThreadHeader";
-import { SharedTooltipDelay } from "./ui/shared-tooltip";
+import { Button } from "./ui/button";
+import { SharedTooltipDelay, SharedTooltipTrigger } from "./ui/shared-tooltip";
 import {
   composerDraftHasUserContent,
   DraftId,
@@ -1194,6 +1196,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   // Hold dropped rows until server placement is confirmed; block another pickup from replacing the hold.
   const [optimisticDrop, setOptimisticDrop] = useState<SidebarOptimisticDrop | null>(null);
   const threadSearchInputRef = useRef<HTMLInputElement>(null);
+  const projectScopeTriggerRef = useRef<HTMLButtonElement>(null);
   const [threadSearchQuery, setThreadSearchQuery] = useState("");
   const [searchHighlightKey, setSearchHighlightKey] = useState<string | null>(null);
   const [scrollActiveSearchResult, setScrollActiveSearchResult] = useState(true);
@@ -3702,6 +3705,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               hasProjects={projects.length > 0 || excludedIds.length > 0}
               projectScope={
                 <SidebarProjectScopeMenu
+                  triggerRef={projectScopeTriggerRef}
                   environments={environments}
                   excludedEnvironmentIds={excludedEnvironmentIds}
                   hiddenNeedingUser={hiddenNeedingUser}
@@ -3738,6 +3742,39 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               activeSearchResultIndex={activeSearchResultIndex}
               onClearSearch={clearThreadSearch}
             />
+            {scopedProjectGroups.length > 0 && !showEmptyState ? (
+              <div className="mt-1 flex px-2">
+                <SharedTooltipTrigger
+                  label={<T>Show all projects</T>}
+                  render={
+                    <Button
+                      variant="outline"
+                      size="xs"
+                      className="max-w-full"
+                      onClick={(event) => {
+                        setProjectScopeKeys([]);
+                        // Clearing unmounts this button; keyboard clicks (detail 0) keep focus in the header.
+                        if (event.detail === 0) projectScopeTriggerRef.current?.focus();
+                      }}
+                    />
+                  }
+                >
+                  <span className="sr-only">
+                    <T>Show all projects</T>
+                  </span>{" "}
+                  <ListFilterIcon aria-hidden />
+                  <span className="min-w-0 truncate" dir="auto">
+                    {scopedProjectGroups.map((project, index) => (
+                      <Fragment key={project.projectKey}>
+                        {index > 0 ? ", " : null}
+                        <bdi>{project.displayName}</bdi>
+                      </Fragment>
+                    ))}
+                  </span>
+                  <XIcon aria-hidden />
+                </SharedTooltipTrigger>
+              </div>
+            ) : null}
           </SidebarGroup>
         }
       >
