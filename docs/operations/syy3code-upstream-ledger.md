@@ -344,7 +344,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#1060 書庫・ノートブックなどのプレビュー](upstream-ledger/syy3-1060.md)
 - [#1063 チャット・設定・Issue などの修正](upstream-ledger/syy3-1063.md)
 - [#1056 右から左に書く言語の名前と題名の向き](upstream-ledger/syy3-1056.md)
-- [#1064 PR と issue の画面の表示・リンク・フォーカス（前半）](upstream-ledger/syy3-1064.md)
+- [#1064 PR と issue の画面の表示・リンク・フォーカス](upstream-ledger/syy3-1064.md)
 
 ## 台帳の書き方
 

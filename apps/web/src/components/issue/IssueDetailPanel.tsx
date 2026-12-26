@@ -65,6 +65,7 @@ import { holdScrollTop } from "../pullRequest/holdLinkedNodeInView";
 import { toastManager } from "../ui/toast";
 import { PullRequestCandidatePicker } from "../pullRequest/PullRequestCandidatePicker";
 import { PullRequestCommentBody } from "../pullRequest/PullRequestCommentBody";
+import { useRetainedDisclosures } from "../pullRequest/savedDisclosures";
 import { PullRequestDetailTitleRow } from "../pullRequest/PullRequestDetailLayout";
 import { PullRequestEditButton } from "../pullRequest/PullRequestEditButton";
 import {
@@ -350,11 +351,13 @@ type TimelineItem =
 function LinkedPullRequestRow({
   link,
   scope,
+  threadRef,
   onSelect,
 }: {
   link: IssueLinkedPullRequest;
   /** The issue's own repository, left off a pull request that lives in it. */
   scope: string;
+  threadRef: ScopedThreadRef | null;
   onSelect: (() => void) | null;
 }) {
   const body = (
@@ -389,9 +392,9 @@ function LinkedPullRequestRow({
       {body}
     </button>
   ) : (
-    <a href={link.url} target="_blank" rel="noopener noreferrer" className={className}>
+    <WebLink href={link.url} threadRef={threadRef} className={className}>
       {body}
-    </a>
+    </WebLink>
   );
 }
 
@@ -399,10 +402,12 @@ function LinkedPullRequestRow({
 function IssueEventText({
   event,
   sentence,
+  threadRef,
   onOpen,
 }: {
   event: IssueEvent;
   sentence: string;
+  threadRef: ScopedThreadRef | null;
   /** Opens the source beside this issue, and says whether it did; if not, the link goes to the host. */
   onOpen: (source: IssueEventReference) => boolean;
 }) {
@@ -414,7 +419,7 @@ function IssueEventText({
       {sentence.slice(0, at)}
       <InlineButton
         tone="muted"
-        render={<a href={source.url} target="_blank" rel="noopener noreferrer" />}
+        render={<WebLink href={source.url} threadRef={threadRef} />}
         onPointerEnter={source.kind === "pull-request" ? preloadPullRequestDetailPanel : undefined}
         onFocus={source.kind === "pull-request" ? preloadPullRequestDetailPanel : undefined}
         onClick={(click) => {
@@ -489,6 +494,8 @@ export function IssueDetailPanel({
           reference.projectId,
           detail.url,
         ]);
+  const viewKey = `${environmentId}:${detail?.url}`;
+  useRetainedDisclosures(detail === null ? null : viewKey);
   const scrollRef = useRef<HTMLDivElement>(null);
   const restoringScroll = useRef(false);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- restores the issue scroller before paint, including when detail loads after a remount
@@ -526,7 +533,7 @@ export function IssueDetailPanel({
         />
       );
     }
-    return <IssueDetailGhost seed={listEntry} />;
+    return <IssueDetailGhost seed={listEntry} threadRef={threadRef} />;
   }
 
   const markdownContext = {
@@ -844,7 +851,9 @@ export function IssueDetailPanel({
         </div>
 
         <PullRequestSection
-          key={`description:${detail.url}`}
+          key={`description:${viewKey}`}
+          viewKey={viewKey}
+          sectionId="description"
           title={gt("Description")}
           keepMounted
           actions={
@@ -951,13 +960,19 @@ export function IssueDetailPanel({
         </div>
 
         {detail.linkedPullRequests.length > 0 ? (
-          <PullRequestSection key={`linked:${detail.url}`} title={gt("Linked pull requests")}>
+          <PullRequestSection
+            key={`linked:${viewKey}`}
+            viewKey={viewKey}
+            sectionId="linked"
+            title={gt("Linked pull requests")}
+          >
             <div className="flex flex-col gap-1">
               {detail.linkedPullRequests.map((link) => (
                 <LinkedPullRequestRow
                   key={`${link.repository}#${link.number}`}
                   link={link}
                   scope={detail.scope}
+                  threadRef={threadRef}
                   onSelect={
                     onSelectPullRequest
                       ? () =>
@@ -976,7 +991,9 @@ export function IssueDetailPanel({
         ) : null}
 
         <PullRequestSection
-          key={`activity:${detail.url}`}
+          key={`activity:${viewKey}`}
+          viewKey={viewKey}
+          sectionId="activity"
           title={
             detail.commentCount > 0
               ? gt("Activity ({count})", { count: formatCount(detail.commentCount, locale) })
@@ -1029,6 +1046,9 @@ export function IssueDetailPanel({
                   </h3>
                   <PullRequestMarkdownContext value={markdownContext}>
                     <PullRequestCommentBody
+                      key={viewKey}
+                      viewKey={viewKey}
+                      commentId={item.comment.id}
                       text={item.comment.body}
                       cwd={cwd}
                       environmentId={environmentId}
@@ -1055,6 +1075,7 @@ export function IssueDetailPanel({
                   <IssueEventText
                     event={item.event}
                     sentence={issueEventSentence(item.event, messages)}
+                    threadRef={threadRef}
                     onOpen={openEventSource}
                   />
                   <span>

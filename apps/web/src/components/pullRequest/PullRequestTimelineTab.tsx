@@ -89,6 +89,7 @@ import { useOpenLink } from "~/browser/useOpenLink";
 import { openExternalOrToast } from "../../lib/openExternalOrToast";
 import { useFormattingLocale } from "~/i18n/I18nProvider";
 import { ScopedViewState, useRetainedViewState } from "~/lib/scopedViewState";
+import { saveDisclosure, savedDisclosure, useRetainedDisclosures } from "./savedDisclosures";
 import { textDirection } from "~/textDirection";
 
 interface ReactionSurface {
@@ -887,8 +888,6 @@ function ReviewVerdictEvent({
 
 // Session-only: switching threads unmounts the panel, and the Timeline comes back where it was left.
 const timelineScrollTopByScopeKey = new ScopedViewState<number>();
-// Opened and closed conversations, by row key: their height decides where a scroll position lands.
-const timelineDisclosureByScopeKey = new ScopedViewState<Map<string, boolean>>();
 
 export function PullRequestTimelineTab({
   revealUrl,
@@ -1021,15 +1020,12 @@ export function PullRequestTimelineTab({
       : `thread:${event.id}:${matches(event) ? linkKey : ""}:${event.thread.isResolved}:${pullRequestReviewOutcome(event.reviewState) === "dismissed"}`;
   };
   const disclosureKey = `${environmentId}:${detail.url}`;
-  useRetainedViewState(timelineDisclosureByScopeKey, disclosureKey);
+  useRetainedDisclosures(disclosureKey);
   const disclosureFor = (row: PullRequestTimelineRow): Disclosure => {
-    const key = rowKey(row);
+    const id = `timeline:${rowKey(row)}`;
     return {
-      saved: timelineDisclosureByScopeKey.get(disclosureKey)?.get(key),
-      onChange: (open) => {
-        const saved = timelineDisclosureByScopeKey.get(disclosureKey) ?? new Map<string, boolean>();
-        timelineDisclosureByScopeKey.set(disclosureKey, saved.set(key, open));
-      },
+      saved: savedDisclosure(disclosureKey, id),
+      onChange: (open) => saveDisclosure(disclosureKey, id, open),
     };
   };
   const renderRow = ({ item: row }: { item: PullRequestTimelineRow }) => {

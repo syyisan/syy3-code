@@ -2,6 +2,7 @@ import type { IssueDetail } from "@t3tools/contracts";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
+import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 
 import { act, fakeTimers, render } from "../../../test/render";
 
@@ -53,7 +54,7 @@ const detail = vi.hoisted(() => ({
 })) as unknown as IssueDetail;
 
 const state = vi.hoisted(() => ({
-  openLink: vi.fn(async () => {}),
+  openLink: vi.fn(async (_url: string) => {}),
   update: vi.fn(async (_value: unknown): Promise<AsyncResult.AsyncResult<void, string>> =>
     AsyncResult.success(undefined),
   ),
@@ -70,8 +71,13 @@ vi.mock(import("~/state/use-atom-command"), async (original) => {
         : actual.useAtomCommand(command, options)) as typeof actual.useAtomCommand,
   };
 });
+vi.mock(import("~/browser/previewRuntime"), async (original) => ({
+  ...(await original()),
+  isPreviewAvailableFor: () => true,
+}));
 vi.mock(import("~/state/session"), async (original) => ({
   ...(await original()),
+  readEnvironmentScope: () => true,
   useEnvironmentScope: () => true,
 }));
 vi.mock(import("~/state/issues"), async (original) => {
@@ -82,18 +88,24 @@ vi.mock(import("~/state/issues"), async (original) => {
   const failedAtom = Atom.make(
     AsyncResult.failure(Cause.fail("This tracker has no working credentials.")),
   );
+  const loadingAtom = Atom.make(AsyncResult.initial(true));
   const allowed = Atom.make(true);
   return {
     ...actual,
     issueEnvironment: {
       ...actual.issueEnvironment,
       detail: (({ input }: { input: { key: string } }) =>
-        input.key === "404" ? failedAtom : detailAtom) as never,
+        input.key === "404"
+          ? failedAtom
+          : input.key === "loading"
+            ? loadingAtom
+            : detailAtom) as never,
       comment: { ...actual.issueEnvironment.comment, permissionAtom: () => allowed },
     },
   };
 });
 
+import { __setClientSettingsForTests } from "~/hooks/useSettings";
 import { RightPanelSheet } from "../RightPanelSheet";
 import { IssueDetailPanel } from "./IssueDetailPanel";
 
@@ -121,6 +133,80 @@ describe("IssueDetailPanel", () => {
       link.element().getAttribute("href"),
       expect.objectContaining({ event: expect.anything() }),
     );
+  });
+
+  it("follows Open links in for related pull requests, events and the loading issue", async () => {
+    setComments([]);
+    const pullUrl = "https://github.com/owner/repo/pull/8";
+    const sourceUrl = "https://github.com/owner/repo/issues/9";
+    const original = { ...detail };
+    Object.assign(detail, {
+      linkedPullRequests: [
+        {
+          repository: "owner/repo",
+          number: 8,
+          title: "Fix it",
+          url: pullUrl,
+          state: "open",
+          isDraft: false,
+          closesIssue: true,
+        },
+      ],
+      events: [
+        {
+          id: "event-1",
+          kind: "referenced",
+          actor: null,
+          createdAt: "2026-01-02T00:00:00.000Z",
+          detail: "#9",
+          reference: { kind: "issue", repository: "owner/repo", number: 9, url: sourceUrl },
+        },
+      ],
+    });
+    __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, browserLinkTarget: "app" });
+    using _restore = {
+      [Symbol.dispose]: () => {
+        Object.assign(detail, original);
+        __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
+      },
+    };
+    const threadRef = { environmentId: "env-1", threadId: "thread-1" } as never;
+    await using screen = await render(
+      <IssueDetailPanel
+        environmentId={"env-1" as never}
+        reference={reference}
+        threadRef={threadRef}
+      />,
+    );
+    const click = (name: string | RegExp) =>
+      act(() => (screen.getByRole("link", { name }).element() as HTMLAnchorElement).click());
+
+    await click(/Fix it/);
+    await click("#9");
+    await screen.rerender(
+      <IssueDetailPanel
+        environmentId={"env-1" as never}
+        reference={{ ...reference, key: "loading" }}
+        threadRef={threadRef}
+        listEntry={detail as never}
+      />,
+    );
+    await click("Open on GitHub");
+    expect(state.openLink.mock.calls.map(([url]) => url)).toEqual([pullUrl, sourceUrl, detail.url]);
+
+    state.openLink.mockClear();
+    const onSelectPullRequest = vi.fn();
+    await screen.rerender(
+      <IssueDetailPanel
+        environmentId={"env-1" as never}
+        reference={reference}
+        threadRef={threadRef}
+        onSelectPullRequest={onSelectPullRequest}
+      />,
+    );
+    await screen.getByRole("button", { name: /Fix it/ }).click();
+    expect(onSelectPullRequest).toHaveBeenCalledOnce();
+    expect(state.openLink).not.toHaveBeenCalled();
   });
 
   it("keeps the age of a comment current while the panel stays open", async () => {
@@ -277,5 +363,36 @@ describe("IssueDetailPanel", () => {
     await userEvent.keyboard("{Escape}");
     await expect.element(search).not.toBeInTheDocument();
     await expect.element(linkButton).toHaveFocus();
+  });
+
+  it("keeps an expanded comment expanded after switching to another tab and back", async () => {
+    setComments([
+      {
+        id: "long",
+        author: null,
+        body: Array.from({ length: 40 }, (_, index) => `Log line ${index + 1}`).join("\n\n"),
+        createdAt: "2026-01-02T00:00:00.000Z",
+        url: "https://github.com/owner/repo/issues/7#issuecomment-long",
+      },
+    ]);
+    const threadRef = { environmentId: "env-1", threadId: "thread-1" } as never;
+    const issueTab = (
+      <IssueDetailPanel
+        key="issue-tab"
+        environmentId={"env-1" as never}
+        reference={reference}
+        threadRef={threadRef}
+      />
+    );
+    await using screen = await render(issueTab);
+    await screen.getByRole("button", { name: "Show full comment" }).click();
+    await expect.element(screen.getByRole("button", { name: "Show less" })).toBeInTheDocument();
+
+    await screen.rerender(<div>Another tab</div>);
+    await screen.rerender(issueTab);
+
+    await expect
+      .element(screen.getByRole("button", { name: "Show less" }))
+      .toHaveAttribute("aria-expanded", "true");
   });
 });

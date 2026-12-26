@@ -12,79 +12,88 @@ import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
-import { __setClientSettingsForTests } from "../../hooks/useSettings";
+import { __setClientSettingsForTests, persistClientSettingsPatch } from "../../hooks/useSettings";
 import { pullRequestReviewKey, usePullRequestReviewStore } from "./pullRequestReviewStore";
 import { setAppearanceMode } from "../../hooks/useTheme";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 
-const { diffAtom, onlyTestFilesDiffAtom, leadingSpaceDiffAtom, testFileDiffAtom, pagedDiffAtom } =
-  await vi.hoisted(async () => {
-    const { AsyncResult, Atom } = await import("effect/reactivity");
-    const filePatch = (path: string, addition = "after()") =>
-      [
-        `diff --git a/${path} b/${path}`,
-        "index 1111111..2222222 100644",
-        `--- a/${path}`,
-        `+++ b/${path}`,
-        "@@ -1,6 +1,6 @@",
-        "-before()",
-        `+${addition}`,
-        " one()",
-        " two()",
-        " three()",
-        " four()",
-        " five()",
-        "",
-      ].join("\n");
-    const firstPage: PullRequestDiffResult = {
-      patch: filePatch("a.ts"),
-      truncated: false,
-      nextCursor: null,
+const {
+  diffAtom,
+  whitespaceOnlyDiffAtom,
+  onlyTestFilesDiffAtom,
+  leadingSpaceDiffAtom,
+  testFileDiffAtom,
+  pagedDiffAtom,
+} = await vi.hoisted(async () => {
+  const { AsyncResult, Atom } = await import("effect/reactivity");
+  const filePatch = (path: string, addition = "after()") =>
+    [
+      `diff --git a/${path} b/${path}`,
+      "index 1111111..2222222 100644",
+      `--- a/${path}`,
+      `+++ b/${path}`,
+      "@@ -1,6 +1,6 @@",
+      "-before()",
+      `+${addition}`,
+      " one()",
+      " two()",
+      " three()",
+      " four()",
+      " five()",
+      "",
+    ].join("\n");
+  const firstPage: PullRequestDiffResult = {
+    patch: filePatch("a.ts"),
+    truncated: false,
+    nextCursor: null,
+  };
+  const pagedDiffAtom = Atom.family((shortPages: boolean) => {
+    const pages: Record<string, PullRequestDiffResult> = {
+      first: {
+        patch: Array.from({ length: shortPages ? 2 : 40 }, (_, index) =>
+          filePatch(index === 1 ? "early-1.test.ts" : `early-${index}.ts`),
+        ).join(""),
+        truncated: true,
+        nextCursor: "page-2",
+      },
+      "page-2": {
+        patch: (shortPages ? filePatch("late.ts") : "") + filePatch("late.test.ts"),
+        truncated: false,
+        nextCursor: null,
+      },
     };
-    const pagedDiffAtom = Atom.family((shortPages: boolean) => {
-      const pages: Record<string, PullRequestDiffResult> = {
-        first: {
-          patch: Array.from({ length: shortPages ? 2 : 40 }, (_, index) =>
-            filePatch(index === 1 ? "early-1.test.ts" : `early-${index}.ts`),
-          ).join(""),
-          truncated: true,
-          nextCursor: "page-2",
-        },
-        "page-2": {
-          patch: (shortPages ? filePatch("late.ts") : "") + filePatch("late.test.ts"),
-          truncated: false,
-          nextCursor: null,
-        },
-      };
-      return Atom.family((cursor: string) => Atom.make(AsyncResult.success(pages[cursor]!)));
-    });
-    return {
-      // An environment query whose refetch returns equal content hands back the previous value
-      // itself, so a refresh publishes a new result around the very same page.
-      diffAtom: Atom.make(() => AsyncResult.success(firstPage)),
-      onlyTestFilesDiffAtom: Atom.make(
-        AsyncResult.success({ ...firstPage, patch: filePatch("a.test.ts") }),
-      ),
-      leadingSpaceDiffAtom: Atom.make(
-        AsyncResult.success({
-          ...firstPage,
-          patch: filePatch(" note.txt") + filePatch("note.txt"),
-        }),
-      ),
-      testFileDiffAtom: Atom.make(() =>
-        AsyncResult.success({
-          patch:
-            filePatch("early-0.ts") +
-            filePatch("early-1.test.ts", "testOnly()") +
-            filePatch("early-2.generated.ts") +
-            (mocks.refreshed ? filePatch("early-3.ts") : ""),
-          truncated: false,
-          nextCursor: null,
-        }),
-      ),
-      pagedDiffAtom,
-    };
+    return Atom.family((cursor: string) => Atom.make(AsyncResult.success(pages[cursor]!)));
   });
+  return {
+    // An environment query whose refetch returns equal content hands back the previous value
+    // itself, so a refresh publishes a new result around the very same page.
+    diffAtom: Atom.make(() => AsyncResult.success(firstPage)),
+    whitespaceOnlyDiffAtom: Atom.make(
+      AsyncResult.success({ ...firstPage, patch: filePatch("a.ts", "  before()") }),
+    ),
+    onlyTestFilesDiffAtom: Atom.make(
+      AsyncResult.success({ ...firstPage, patch: filePatch("a.test.ts") }),
+    ),
+    leadingSpaceDiffAtom: Atom.make(
+      AsyncResult.success({
+        ...firstPage,
+        patch: filePatch(" note.txt") + filePatch("note.txt"),
+      }),
+    ),
+    testFileDiffAtom: Atom.make(() =>
+      AsyncResult.success({
+        patch:
+          filePatch("early-0.ts") +
+          filePatch("early-1.test.ts", "testOnly()") +
+          filePatch("early-2.generated.ts") +
+          (mocks.refreshed ? filePatch("early-3.ts") : ""),
+        truncated: false,
+        nextCursor: null,
+      }),
+    ),
+    pagedDiffAtom,
+  };
+});
 
 const mocks = vi.hoisted(() => ({
   paged: false,
@@ -92,6 +101,7 @@ const mocks = vi.hoisted(() => ({
   withTestFile: false,
   onlyTestFiles: false,
   withLeadingSpaceFile: false,
+  whitespaceOnly: false,
   refreshed: false,
   diffCommits: [] as Array<string | undefined>,
   viewedPaths: null as ReadonlySet<string> | null,
@@ -152,6 +162,7 @@ vi.mock(import("~/state/pullRequests"), async (original) => {
         if (mocks.paged) return pagedDiffAtom(mocks.shortPages)(input.cursor ?? "first");
         if (mocks.onlyTestFiles) return onlyTestFilesDiffAtom;
         if (mocks.withLeadingSpaceFile) return leadingSpaceDiffAtom;
+        if (mocks.whitespaceOnly) return whitespaceOnlyDiffAtom;
         return mocks.withTestFile ? testFileDiffAtom : diffAtom;
       }) as never,
     },
@@ -224,6 +235,7 @@ function setup({ paged }: { paged: boolean }) {
   mocks.withTestFile = false;
   mocks.onlyTestFiles = false;
   mocks.withLeadingSpaceFile = false;
+  mocks.whitespaceOnly = false;
   mocks.refreshed = false;
   mocks.diffCommits = [];
   mocks.viewedPaths = null;
@@ -1218,4 +1230,52 @@ it("refreshes inline review pagination when comment count or cursor changes", as
   await expect
     .element(screen.getByRole("button", { name: "Load more comments", exact: true }))
     .toBeVisible();
+});
+
+it("follows whitespace setting changes until the tab toggle overrides it", async () => {
+  const { tab } = setup({ paged: false });
+  mocks.whitespaceOnly = true;
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    diffFilesCollapsed: false,
+    diffIgnoreWhitespace: true,
+  });
+  using _preferences = {
+    [Symbol.dispose]() {
+      __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
+    },
+  };
+  const setIgnoreWhitespace = (diffIgnoreWhitespace: boolean) =>
+    act(() => persistClientSettingsPatch({ diffIgnoreWhitespace }, async () => {}));
+  const container = document.createElement("div");
+  container.className = "h-[700px] w-[900px]";
+  await using screen = await render(tab(0), { container });
+  const changedLines = () =>
+    container
+      .querySelector("diffs-container")
+      ?.shadowRoot?.querySelectorAll('[data-line][data-line-type="change-addition"]').length ?? 0;
+
+  await expect
+    .element(screen.getByRole("button", { name: "Show whitespace changes" }))
+    .toBeVisible();
+  expect(changedLines()).toBe(0);
+
+  await setIgnoreWhitespace(false);
+  await expect
+    .element(screen.getByRole("button", { name: "Hide whitespace changes" }))
+    .toBeVisible();
+  await vi.waitFor(() => expect(changedLines()).toBe(1));
+
+  await screen.getByRole("button", { name: "Hide whitespace changes" }).click();
+  await expect
+    .element(screen.getByRole("button", { name: "Show whitespace changes" }))
+    .toBeVisible();
+  await vi.waitFor(() => expect(changedLines()).toBe(0));
+
+  await setIgnoreWhitespace(true);
+  await setIgnoreWhitespace(false);
+  await expect
+    .element(screen.getByRole("button", { name: "Show whitespace changes" }))
+    .toBeVisible();
+  expect(changedLines()).toBe(0);
 });

@@ -115,6 +115,12 @@ import { sectionCollapseAnchorScrollTop } from "./pullRequestSummaryScroll.logic
 
 import { changeRequestTermKind } from "./changeRequestTerm";
 import { ScopedViewState, useRetainedViewState } from "~/lib/scopedViewState";
+import {
+  saveDisclosure,
+  savedDisclosure,
+  useRetainedDisclosures,
+  useSavedDisclosure,
+} from "./savedDisclosures";
 import { markdownProseDirection } from "~/textDirection";
 
 function reviewerKey(login: string): string {
@@ -134,7 +140,7 @@ function CommentIdentity({
   const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
   const actor = comment.author;
   const profileUrl = actor
-    ? sourceControlClients.get(detail.provider).authorProfileUrl(actor.login, detail.url)
+    ? sourceControlClients.get(detail.provider).authorProfileUrl(actor, detail.url)
     : null;
   return (
     <h2 className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2 gap-y-1 text-xs">
@@ -207,6 +213,7 @@ function reviewStateLabel(state: string, resolve: MessageResolver): string {
 }
 
 interface CommentEditing {
+  readonly viewKey: string;
   readonly cwd: string;
   readonly environmentId: EnvironmentId;
   readonly completionScope: PullRequestCompletionScope | null;
@@ -247,7 +254,9 @@ function CommentBody({
   return (
     <div className={cn("flex items-start gap-1", className)}>
       <PullRequestCommentBody
-        key={comment.id}
+        key={`${editing.viewKey}:${comment.id}`}
+        viewKey={editing.viewKey}
+        commentId={comment.id}
         className="min-w-0 flex-1"
         text={comment.body}
         cwd={editing.cwd}
@@ -308,6 +317,7 @@ function CollapsedComment({
   replies = null,
   moreReplies = null,
   onAddToChat,
+  conversationId,
 }: {
   comment: PullRequestComment;
   editing: CommentEditing;
@@ -321,9 +331,10 @@ function CollapsedComment({
   replies?: ReactNode;
   moreReplies?: ReactNode;
   onAddToChat?: (() => void) | undefined;
+  conversationId: string;
 }) {
   const gt = useGT();
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useSavedDisclosure(editing.viewKey, `conversation:${conversationId}`);
   const statusTriggerRef = useRef<HTMLButtonElement>(null);
   return (
     <Collapsible open={open} onOpenChange={setOpen}>
@@ -404,6 +415,8 @@ export function PullRequestMetaRow({
 export function PullRequestSection({
   title,
   name,
+  viewKey,
+  sectionId,
   defaultOpen = true,
   keepMounted = false,
   revealCount = 0,
@@ -413,6 +426,9 @@ export function PullRequestSection({
   title: string;
   /** Stable key for links that reveal this section, since the title is translated. */
   name?: string;
+  /** With `viewKey`, what the section's open state is remembered under. */
+  sectionId: string;
+  viewKey: string;
   defaultOpen?: boolean;
   keepMounted?: boolean;
   /** Reopens the section each time a link reveals it. */
@@ -422,12 +438,15 @@ export function PullRequestSection({
 }) {
   // A reveal opens at once: the opening animation would move what was just scrolled to.
   const [open, setOpen] = useState<boolean | "revealed">(
-    revealCount > 0 ? "revealed" : defaultOpen,
+    () => savedDisclosure(viewKey, `section:${sectionId}`) ?? defaultOpen,
   );
-  const [seenRevealCount, setSeenRevealCount] = useState(revealCount);
+  const [seenRevealCount, setSeenRevealCount] = useState(0);
   if (revealCount !== seenRevealCount) {
     setSeenRevealCount(revealCount);
-    setOpen("revealed");
+    if (revealCount > seenRevealCount) {
+      saveDisclosure(viewKey, `section:${sectionId}`, true);
+      setOpen("revealed");
+    }
   }
   const headingRef = useRef<HTMLDivElement>(null);
   const setOpenWithScrollAnchor = (nextOpen: boolean) => {
@@ -446,6 +465,7 @@ export function PullRequestSection({
         if (target !== null) scroller.scrollTop = target;
       }
     }
+    saveDisclosure(viewKey, `section:${sectionId}`, nextOpen);
     setOpen(nextOpen);
   };
   return (
@@ -542,6 +562,7 @@ export const PullRequestSummaryTab = memo(function PullRequestSummaryTab({
   const terminology = sourceControlClients.get(detail.provider).changeRequest;
   const viewKey = `${environmentId}:${detail.url}`;
   useRetainedViewState(summaryViewByScopeKey, viewKey);
+  useRetainedDisclosures(viewKey);
   const rememberView = (patch: Partial<SummaryView>) => {
     const view = summaryViewByScopeKey.get(viewKey) ?? {
       shown: COMMENT_PAGE,
@@ -672,16 +693,33 @@ export const PullRequestSummaryTab = memo(function PullRequestSummaryTab({
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const location = parsePullRequestAnchor(revealUrl);
-  const [checksReveals, setChecksReveals] = useState(0);
-  const [descriptionReveals, setDescriptionReveals] = useState(0);
-  const [seenRevealUrl, setSeenRevealUrl] = useState<string | undefined>(undefined);
-  if (revealUrl !== seenRevealUrl) {
-    setSeenRevealUrl(revealUrl);
-    if (location?.kind === "checks") setChecksReveals((count) => count + 1);
-    if (location?.kind === "summary" && location.anchor !== "top") {
-      setDescriptionReveals((count) => count + 1);
-    }
-  }
+  const nextChecksReveal = location?.kind === "checks" ? 1 : 0;
+  const nextDescriptionReveal = location?.kind === "summary" && location.anchor !== "top" ? 1 : 0;
+  const [reveals, setReveals] = useState(() => ({
+    viewKey,
+    seenRevealUrl: revealUrl,
+    checks: nextChecksReveal,
+    description: nextDescriptionReveal,
+  }));
+  const currentReveals =
+    reveals.viewKey !== viewKey
+      ? {
+          viewKey,
+          seenRevealUrl: revealUrl,
+          checks: nextChecksReveal,
+          description: nextDescriptionReveal,
+        }
+      : reveals.seenRevealUrl !== revealUrl
+        ? {
+            viewKey,
+            seenRevealUrl: revealUrl,
+            checks: reveals.checks + nextChecksReveal,
+            description: reveals.description + nextDescriptionReveal,
+          }
+        : reveals;
+  if (currentReveals !== reveals) setReveals(currentReveals);
+  const checksReveals = currentReveals.checks;
+  const descriptionReveals = currentReveals.description;
   const stopHolding = useRef<(() => void) | null>(null);
   // A restore clamped by content still loading must not overwrite the saved position.
   const restoringScroll = useRef(false);
@@ -763,6 +801,7 @@ export const PullRequestSummaryTab = memo(function PullRequestSummaryTab({
 
   const completionScope = pullRequestCompletionScope(detail, environmentId, reference);
   const commentEditing: CommentEditing = {
+    viewKey,
     cwd: detail.workspaceRoot,
     environmentId,
     completionScope,
@@ -905,7 +944,7 @@ export const PullRequestSummaryTab = memo(function PullRequestSummaryTab({
       const chat = chatSubject(comment, thread);
       return (
         <CollapsedComment
-          key={`${detail.url}:${item.kind}:${item.id}`}
+          key={`${viewKey}:${item.kind}:${item.id}`}
           comment={comment}
           editing={commentEditing}
           detail={detail}
@@ -922,6 +961,7 @@ export const PullRequestSummaryTab = memo(function PullRequestSummaryTab({
           onAddToChat={onAddToChat && chat !== null ? () => onAddToChat(chat) : undefined}
           reactionBar={reactionBarFor(comment)}
           resolveButton={resolveButtonFor(thread)}
+          conversationId={`${item.kind}:${item.id}`}
         />
       );
     }
@@ -1056,7 +1096,9 @@ export const PullRequestSummaryTab = memo(function PullRequestSummaryTab({
       </section>
 
       <PullRequestSection
-        key={`description:${detail.url}`}
+        key={`description:${viewKey}`}
+        viewKey={viewKey}
+        sectionId="description"
         title={gt("Description")}
         keepMounted
         revealCount={descriptionReveals}
@@ -1107,7 +1149,9 @@ export const PullRequestSummaryTab = memo(function PullRequestSummaryTab({
       </PullRequestSection>
 
       <PullRequestSection
-        key={`checks:${detail.url}`}
+        key={`checks:${viewKey}`}
+        viewKey={viewKey}
+        sectionId="checks"
         title={gt("Checks", { $context: "CI checks section" })}
         name="checks"
         defaultOpen={false}
@@ -1176,6 +1220,9 @@ export const PullRequestSummaryTab = memo(function PullRequestSummaryTab({
       </PullRequestSection>
 
       <PullRequestSection
+        key={`comments:${viewKey}`}
+        viewKey={viewKey}
+        sectionId="comments"
         title={gt("Comments ({count})", { count: activityPending ? "…" : detail.commentCount })}
         actions={
           <div className="flex shrink-0 items-center gap-1">

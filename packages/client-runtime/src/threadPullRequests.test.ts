@@ -17,6 +17,7 @@ import {
   resolveThreadCurrentPullRequest,
   resolveThreadPullRequestChains,
   resolveThreadPullRequestBadge,
+  sortPullRequestListLines,
   threadPullRequestKeysEqual,
   visibleThreadPullRequests,
 } from "./threadPullRequests.ts";
@@ -798,5 +799,33 @@ describe("pullRequestListLines and derived caching", () => {
       others: 2,
       state: "open",
     });
+  });
+});
+
+describe("sortPullRequestListLines", () => {
+  const lines = pullRequestListLines(
+    resolveThreadPullRequestChains([
+      link(1, { snapshot: snapshot({ headBranch: "base", checksState: "failing" }) }),
+      link(2, { snapshot: snapshot({ headBranch: "top", baseBranch: "base" }) }),
+      link(3, { snapshot: snapshot({ headBranch: "ready", checksState: "passing" }) }),
+      link(9, { snapshot: snapshot({ headBranch: "done", state: "merged" }) }),
+    ]),
+  );
+  const numbers = (...input: Parameters<typeof sortPullRequestListLines>) =>
+    sortPullRequestListLines(...input).map((line) => line.link.number);
+
+  it("ranks a stack by its most urgent layer and keeps its layers together", () => {
+    expect(numbers(lines, "updated")).toEqual(lines.map((line) => line.link.number));
+    expect(numbers(lines, "blocked")).toEqual([1, 2, 3, 9]);
+    expect(numbers(lines, "ready")).toEqual([3, 1, 2, 9]);
+    expect(numbers([...lines].reverse(), "number")).toEqual([2, 1, 3, 9]);
+  });
+
+  it("ranks by the live status when one is given", () => {
+    expect(
+      numbers(lines, "blocked", (entry) =>
+        entry.number === 3 ? { state: "open", mergeability: "conflicting" } : entry.snapshot,
+      )[0],
+    ).toBe(3);
   });
 });
