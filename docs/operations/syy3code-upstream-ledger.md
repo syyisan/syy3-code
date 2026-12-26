@@ -348,6 +348,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#1064 PR と issue の画面の表示・リンク・フォーカス](upstream-ledger/syy3-1064.md)
 - [#1088 ボタンごとの吹き出しを、アプリ全体で 1 つにまとめる](upstream-ledger/syy3-1088.md)
 - [#1032 Effect を 4.2.2 に上げる](upstream-ledger/syy3-1032.md)
+- [#1101 DB を安全に戻せないランチャーからの遠隔更新を断る](upstream-ledger/syy3-1101.md)
 
 ## 台帳の書き方
 
