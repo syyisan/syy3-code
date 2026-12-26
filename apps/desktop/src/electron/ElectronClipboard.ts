@@ -3,6 +3,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
 import * as Electron from "electron";
 
 import { isWaylandSession } from "../snapShot/snapShot.ts";
@@ -45,8 +46,14 @@ const windowBlurred = Effect.callback<void>((resume) => {
 const attempt = <A>(evaluate: () => PromiseLike<A>) =>
   Effect.tryPromise({ try: evaluate, catch: (cause) => new ClipboardWriteError({ cause }) });
 
-const write = (formats: ClipboardFormats) =>
-  attempt(() => Electron.clipboard.write([new Electron.ClipboardItem(formats)]));
+const writes = Semaphore.makeUnsafe(1);
+
+// The native promise can still write after interruption. Record success before allowing cleanup.
+const write = (formats: ClipboardFormats, onWritten = Effect.void) =>
+  attempt(() => Electron.clipboard.write([new Electron.ClipboardItem(formats)])).pipe(
+    Effect.andThen(onWritten),
+    Effect.uninterruptible,
+  );
 
 const isWayland = Effect.gen(function* () {
   return isWaylandSession(yield* HostProcess.Platform, yield* HostProcess.Environment);
@@ -65,16 +72,25 @@ const releaseDroppedWrite = Effect.fn("ElectronClipboard.releaseDroppedWrite")(f
   if (Option.isNone(yield* windowBlurred.pipe(Effect.timeoutOption("1 second")))) return;
   yield* windowFocused;
   const hasOwnCopy = attempt(() => Electron.clipboard.has(OWN_COPY_FORMAT));
-  if (current !== latestWrite || !(yield* hasOwnCopy)) return;
-  // Only after Chromium gives up its claim does it show what the compositor holds. If that is not
-  // this copy, the write was dropped and another app's copy must stay. X11 has no such second view,
-  // but there another app's copy ends the claim by itself.
-  // Before any script runs, Chromium sets this switch to the platform it picked, if none was given.
-  if (Electron.app.commandLine.getSwitchValue("ozone-platform") === "wayland") {
-    Electron.clipboard.clear();
-    if (!(yield* hasOwnCopy)) return;
-  }
-  if (current === latestWrite) yield* write(formats);
+  yield* writes.withPermit(
+    Effect.gen(function* () {
+      if (
+        current !== latestWrite ||
+        !Electron.BrowserWindow.getFocusedWindow() ||
+        !(yield* hasOwnCopy)
+      )
+        return;
+      // Only after Chromium gives up its claim does it show what the compositor holds. If that is not
+      // this copy, the write was dropped and another app's copy must stay. X11 has no such second view,
+      // but there another app's copy ends the claim by itself.
+      // Before any script runs, Chromium sets this switch to the platform it picked, if none was given.
+      if (Electron.app.commandLine.getSwitchValue("ozone-platform") === "wayland") {
+        Electron.clipboard.clear();
+        if (!(yield* hasOwnCopy)) return;
+      }
+      yield* write(formats);
+    }),
+  );
 });
 
 /**
@@ -84,10 +100,11 @@ const releaseDroppedWrite = Effect.fn("ElectronClipboard.releaseDroppedWrite")(f
  */
 const writeFocused = Effect.fn("ElectronClipboard.writeFocused")(function* (
   formats: ClipboardFormats,
+  onWritten = Effect.void,
 ) {
   const current = ++latestWrite;
   const ownCopy = { ...formats, [OWN_COPY_FORMAT]: "1" };
-  yield* write(ownCopy);
+  yield* write(ownCopy, onWritten);
   yield* releaseDroppedWrite(ownCopy, current).pipe(
     Effect.catch((error) => Effect.logWarning("Could not check a clipboard write.", error)),
     Effect.forkDetach,
@@ -97,10 +114,10 @@ const writeFocused = Effect.fn("ElectronClipboard.writeFocused")(function* (
 /** Waits for the focus on Wayland, since a file can take minutes to download. */
 export const writeClipboardFile = Effect.fn("ElectronClipboard.writeFile")(function* (
   formats: ClipboardFormats,
+  onWritten = Effect.void,
 ) {
-  if (!(yield* isWayland)) return yield* write(formats);
-  yield* windowFocused;
-  yield* writeFocused(formats);
+  if (!(yield* isWayland)) return yield* writes.withPermit(write(formats, onWritten));
+  yield* writes.withPermit(windowFocused.pipe(Effect.andThen(writeFocused(formats, onWritten))));
 });
 
 /** Fails without the focus on Wayland: a late write would replace what was copied since. */
@@ -108,7 +125,12 @@ export const writeClipboardPng = Effect.fn("ElectronClipboard.writePng")(functio
   png: Uint8Array,
 ) {
   const formats = { "image/png": new Blob([Uint8Array.from(png)], { type: "image/png" }) };
-  if (!(yield* isWayland)) return yield* write(formats);
+  if (!(yield* isWayland)) return yield* writes.withPermit(write(formats));
   if (!Electron.BrowserWindow.getFocusedWindow()) return yield* new ClipboardUnfocusedError();
-  yield* writeFocused(formats);
+  yield* writes.withPermit(
+    Effect.gen(function* () {
+      if (!Electron.BrowserWindow.getFocusedWindow()) return yield* new ClipboardUnfocusedError();
+      yield* writeFocused(formats);
+    }),
+  );
 });

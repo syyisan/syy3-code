@@ -232,6 +232,29 @@ it.effect("lets only the newest copy reach the clipboard", () =>
   ),
 );
 
+it.effect("keeps a file written to the clipboard when a newer copy fails", () =>
+  run(
+    Effect.gen(function* () {
+      const t = yield* setup();
+      const writing = Promise.withResolvers<void>();
+      const written = Promise.withResolvers<undefined>();
+      electron.write.mockImplementationOnce(() => {
+        writing.resolve();
+        return written.promise;
+      });
+      const first = yield* t.copy({ ...remote, name: "first.txt" }).pipe(Effect.forkChild);
+      yield* Effect.promise(() => writing.promise);
+      t.fetch.mockResolvedValueOnce(new Response("no", { status: 404 }));
+      expect(yield* t.copy({ ...remote, name: "new.txt" })).toBe("fetch-failed");
+      written.resolve(undefined);
+      expect(yield* Fiber.join(first)).toBe("superseded");
+      const { file } = yield* t.clipboard;
+      expect(yield* t.fs.exists(file)).toBe(true);
+      expect(yield* t.leftovers).toEqual([t.path.basename(t.path.dirname(file))]);
+    }),
+  ),
+);
+
 it.effect("clears an earlier run's copies at launch unless files are on the clipboard", () =>
   run(
     Effect.gen(function* () {

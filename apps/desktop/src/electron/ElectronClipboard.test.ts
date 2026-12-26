@@ -82,8 +82,15 @@ it.effect("refuses to copy an image on Wayland without the focus", () =>
 it.effect("holds a file copy on Wayland until the app has the focus again", () =>
   Effect.gen(function* () {
     electron.focused = false;
-    const copy = yield* writeClipboardFile({ "text/uri-list": "file:///a" }).pipe(Effect.forkChild);
-    yield* settle;
+    const abandoned = yield* writeClipboardFile({ "text/uri-list": "file:///abandoned" }).pipe(
+      Effect.forkChild({ startImmediately: true }),
+    );
+    expect(electron.listeners.has("browser-window-focus")).toBe(true);
+    yield* Fiber.interrupt(abandoned);
+    expect(electron.listeners.has("browser-window-focus")).toBe(false);
+    const copy = yield* writeClipboardFile({ "text/uri-list": "file:///a" }).pipe(
+      Effect.forkChild({ startImmediately: true }),
+    );
     expect(electron.write).not.toHaveBeenCalled();
     electron.focused = true;
     electron.emit("browser-window-focus");
@@ -92,6 +99,28 @@ it.effect("holds a file copy on Wayland until the app has the focus again", () =
       "text/uri-list": "file:///a",
     });
   }).pipe(Effect.provide(layerWayland)),
+);
+
+it.effect("finishes a native file write before starting the next one", () =>
+  Effect.gen(function* () {
+    const written = Promise.withResolvers<undefined>();
+    electron.write.mockImplementationOnce(() => written.promise);
+    const first = yield* writeClipboardFile({ "text/uri-list": "file:///first" }).pipe(
+      Effect.forkChild({ startImmediately: true }),
+    );
+    const next = yield* writeClipboardFile({ "text/uri-list": "file:///next" }).pipe(
+      Effect.forkChild({ startImmediately: true }),
+    );
+    const writesBeforeCompletion = electron.write.mock.calls.length;
+    written.resolve(undefined);
+    yield* Fiber.join(first);
+    yield* Fiber.join(next);
+    expect(writesBeforeCompletion).toBe(1);
+    expect(electron.write.mock.calls.map(([items]) => items[0]!.formats["text/uri-list"])).toEqual([
+      "file:///first",
+      "file:///next",
+    ]);
+  }).pipe(Effect.provide(layerSession({ XDG_SESSION_TYPE: "x11", DISPLAY: ":0" }))),
 );
 
 it.effect("copies without the focus and adds no marker outside Wayland", () =>
