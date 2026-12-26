@@ -1,15 +1,22 @@
-import { EnvironmentId, ProjectId } from "@t3tools/contracts";
+import { EnvironmentId, ProjectId, type ProjectCloneSnapshot } from "@t3tools/contracts";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import { describe, expect, it, vi } from "vite-plus/test";
-import { userEvent } from "vite-plus/test/browser";
+import { page, userEvent } from "vite-plus/test/browser";
 
 import { act, render } from "../../test/render";
 
 const clone = vi.hoisted(() => vi.fn());
+const snapshots = vi.hoisted(() => vi.fn<() => ReadonlyArray<ProjectCloneSnapshot>>());
 
 vi.mock(import("../lib/addProjectToMachine"), async (original) => ({
   ...(await original()),
   addProjectToMachine: clone,
+}));
+vi.mock(import("../state/projectClones"), async (original) => ({
+  ...(await original()),
+  // Clones land on the target machine only.
+  useEnvironmentProjectClones: (environmentId) =>
+    environmentId === "environment-2" ? snapshots() : [],
 }));
 
 const project = vi.hoisted(() => {
@@ -45,6 +52,9 @@ vi.mock(import("../state/entities"), async (original) => {
 });
 vi.mock(import("../state/environments"), async (original) => ({
   ...(await original()),
+  useEnvironmentIdentities: (() => [
+    { environmentId: EnvironmentId.make("environment-2") },
+  ]) as never,
   useEnvironments: (() => ({
     environments: [
       { environmentId: EnvironmentId.make("environment-2") },
@@ -98,6 +108,8 @@ import {
   AddProjectToMachineDialogHost,
   openAddProjectToMachine,
 } from "./AddProjectToMachineDialog";
+import { ProjectCloneToastCoordinator } from "./ProjectCloneToastCoordinator";
+import { ToastProvider } from "./ui/toast";
 
 const environmentId = EnvironmentId.make("environment-1");
 const projectRef = scopeProjectRef(environmentId, ProjectId.make("project-1"));

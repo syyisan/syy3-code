@@ -3567,13 +3567,13 @@ it.each([
   expect(reachedApp).toBe(!taken);
 });
 
-it("deleting a side chat with its Delete button does not add it to Reopen Closed Tab history", async () => {
+it("archiving a side chat from its header does not add it to Reopen Closed Tab history", async () => {
   await page.viewport(1400, 900);
   const style = document.createElement("style");
   style.textContent = stylesheet;
   document.head.append(style);
   using _style = { [Symbol.dispose]: () => style.remove() };
-  const thread = threadWithHistory("side-delete-reopen", 1);
+  const thread = threadWithHistory("side-archive-reopen", 1);
   const parentRef = scopeThreadRef(ENVIRONMENT_ID, thread.id);
   using _environment = installFakeEnvironment([thread], { acceptCommands: true });
   resetConfirmDialogForTests();
@@ -3605,10 +3605,9 @@ it("deleting a side chat with its Delete button does not add it to Reopen Closed
   await insertText("/side check this");
   await userEvent.keyboard("{Enter}");
 
-  const deleteButton = screen.getByRole("button", { name: "Delete side chat", exact: true });
-  await expect.element(deleteButton).toBeEnabled();
-  await userEvent.click(deleteButton);
-  await userEvent.click(page.getByRole("button", { name: "Confirm", exact: true }));
+  const archiveButton = screen.getByRole("button", { name: "Archive side chat", exact: true });
+  await expect.element(archiveButton).toBeEnabled();
+  await userEvent.click(archiveButton);
 
   await expect.element(screen.getByTestId("side-thread-pane")).not.toBeInTheDocument();
   expect(
