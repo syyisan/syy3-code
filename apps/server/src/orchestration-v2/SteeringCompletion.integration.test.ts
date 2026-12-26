@@ -29,6 +29,7 @@ import {
   type OrchestrationV2DomainEvent,
   type OrchestrationV2LinkedSender,
   type OrchestrationV2Run,
+  type OrchestrationV2ServerCommand,
   type OrchestrationV2ThreadProjection,
 } from "@t3tools/contracts";
 import {
@@ -4170,6 +4171,56 @@ it.effect("a linked agent's queued message only holds back its own later sends",
       assert.match(steered[0]!, /other thread$/);
       assert.match(steered[1]!, /other environment$/);
       assert.match(steered[2]!, /local$/);
+      assert.deepEqual(
+        (yield* orchestrator.getThreadProjection(threadId)).runs.map((run) => run.status),
+        ["running", "queued", "queued"],
+      );
+    }).pipe(Effect.provide(layer));
+  }),
+);
+
+it.effect("queued automatic notices do not hold back an agent's automatic sends", () =>
+  Effect.gen(function* () {
+    const { steered, layer, startFirstTurn } = yield* nextTurnSelectionHarness("notice-barrier");
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const threadId = yield* startFirstTurn;
+      const targetRunId = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!.id;
+      const send = (
+        text: string,
+        extra: Partial<Extract<OrchestrationV2ServerCommand, { type: "message.dispatch" }>>,
+      ) =>
+        orchestrator
+          .dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make(text),
+            threadId,
+            messageId: MessageId.make(`message:${text}`),
+            text,
+            attachments: [],
+            dispatchMode: { type: "steer_active", targetRunId },
+            createdBy: "agent",
+            creationSource: "mcp",
+            ...extra,
+          })
+          .pipe(Effect.andThen(worker.drain()));
+      const notice = {
+        creationSource: "server",
+        dispatchMode: { type: "queue_after_active" },
+        notification: { source: { kind: "system" }, outcome: "completed", summary: "Finished" },
+      } as const;
+      yield* send("launch completed", notice);
+      yield* send("handoff succeeded", { ...notice, senderThreadId: threadId });
+
+      yield* send("scheduled check", {
+        deliveryIntent: "auto",
+        scheduledTaskId: ScheduledTaskId.make("task:check"),
+      });
+      yield* send("same thread check", { deliveryIntent: "auto", senderThreadId: threadId });
+      assert.lengthOf(steered, 2);
+      assert.match(steered[0]!, /scheduled check$/);
+      assert.match(steered[1]!, /same thread check$/);
       assert.deepEqual(
         (yield* orchestrator.getThreadProjection(threadId)).runs.map((run) => run.status),
         ["running", "queued", "queued"],
