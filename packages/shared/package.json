@@ -380,6 +380,10 @@
       "types": "./src/pullRequestComposerTrigger.ts",
       "import": "./src/pullRequestComposerTrigger.ts"
     },
+    "./composerCodeFence": {
+      "types": "./src/composerCodeFence.ts",
+      "import": "./src/composerCodeFence.ts"
+    },
     "./composerInlineTokens": {
       "types": "./src/composerInlineTokens.ts",
       "import": "./src/composerInlineTokens.ts"
