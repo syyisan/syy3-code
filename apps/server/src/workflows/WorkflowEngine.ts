@@ -1597,20 +1597,28 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
             : undefined;
       const found = new Map<string, WorkflowStore.RunSummaryRow>();
       for (const skipped of [false, true]) {
+        const limit = 500 - found.size;
+        if (limit === 0) break;
         const partition = skipped ? { onlySkippedTopLevel: true } : { omitSkippedTopLevel: true };
         const rows = [
-          ...(yield* store.runsWhere({ ...partition, subject: item.subject, omitResult: true })),
+          ...(yield* store.runsWhere({
+            ...partition,
+            subject: item.subject,
+            omitResult: true,
+            limit,
+          })),
           ...(identity === undefined
             ? []
             : yield* store.runsWhere({
                 ...partition,
                 subject: { kind: identity.kind, key: identity.key },
                 omitResult: true,
+                limit,
               })),
         ];
         const unique = [...new Map(rows.map((row) => [row.run_id, row])).values()]
           .toSorted((left, right) => right.started_at.localeCompare(left.started_at))
-          .slice(0, 500);
+          .slice(0, limit);
         for (const row of unique) found.set(row.run_id, row);
       }
       return {

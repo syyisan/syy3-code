@@ -4985,6 +4985,7 @@ it.effect("finds runs by a declared issue and by the pull request they opened", 
           yield* store.runEnded(skipped, "skipped", null, null);
         }
         const byPull = yield* workflows.about({ subject: pullUrl });
+        assert.lengthOf(byPull.runs, 500);
         assert.include(
           byPull.runs.map((run) => run.runId),
           runId,
