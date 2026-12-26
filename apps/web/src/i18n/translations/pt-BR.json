@@ -1,4 +1,9 @@
 {
+  "d4637fcad6c19417": "{count, plural, one {Mais {count} pergunta aguarda nesta execução} many {Mais {count} perguntas aguardam nesta execução} other {Mais {count} perguntas aguardam nesta execução}}",
+  "5d05fdadd6a610e3": [
+    "Não foi possível carregar o que a execução fez: ",
+    { "i": 1, "k": "_gt_value_1", "v": "v" }
+  ],
   "0dba9273844f718f": "concluído",
   "26cc9d5d6a5d67c0": "Perguntas esperando por você",
   "e6f6be1b188a8c24": "Filtro",

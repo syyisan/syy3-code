@@ -1,4 +1,9 @@
 {
+  "d4637fcad6c19417": "{count, plural, one {{count} fråga till väntar i den här körningen} other {{count} frågor till väntar i den här körningen}}",
+  "5d05fdadd6a610e3": [
+    "Det gick inte att läsa in vad körningen gjorde: ",
+    { "i": 1, "k": "_gt_value_1", "v": "v" }
+  ],
   "0dba9273844f718f": "slutförd",
   "26cc9d5d6a5d67c0": "Frågor som väntar på dig",
   "e6f6be1b188a8c24": "Filter",

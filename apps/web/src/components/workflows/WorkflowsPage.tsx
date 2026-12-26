@@ -1,7 +1,7 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { workflowReferenceThreadId } from "@t3tools/client-runtime/workflows";
 import { EnvironmentId, type WorkflowRunSubject } from "@t3tools/contracts";
-import { Link, useNavigate, useRouter, useSearch } from "@tanstack/react-router";
+import { Link, useLocation, useNavigate, useRouter, useSearch } from "@tanstack/react-router";
 import { T, useGT, useMessages } from "gt-react";
 import { FileCode2Icon } from "lucide-react";
 import { lazy, Suspense, useEffect, useRef, useState, type MouseEvent } from "react";
@@ -38,6 +38,13 @@ import { WorkflowsEmpty } from "./WorkflowsEmpty";
 import { WorkflowInbox } from "./WorkflowInbox";
 import { toggleWorkflowPaneTab, type WorkflowPaneState } from "./workflowPane.logic";
 
+declare module "@tanstack/react-router" {
+  interface HistoryState {
+    /** Which pick in the Workflows list put the run in the address; a link carries none. */
+    workflowPick?: string;
+  }
+}
+
 const COPY_PATH = "copy-path";
 const COPY_FILE = "copy-file";
 
@@ -58,6 +65,7 @@ export interface WorkflowsSearch extends WorkflowPaneState {
 
 export function WorkflowsPage() {
   const search = useSearch({ from: "/_chat/workflows" });
+  const selectedBy = useLocation({ select: (location) => location.state.workflowPick ?? null });
   const navigate = useNavigate();
   const gt = useGT();
   const m = useMessages();
@@ -115,11 +123,11 @@ export function WorkflowsPage() {
   const router = useRouter();
   // The history entry the run was opened from: Back returns there only from the entry it pushed,
   // not from an older one reached by Back or a saved link.
-  const runDetailFrom = useRef<number | null>(null);
+  const runDetailFrom = useRef<{ readonly index: number; readonly run: string } | null>(null);
   const openRunDetail = (runId: string) => {
-    runDetailFrom.current = router.state.location.state.__TSR_index;
-    // The entry under it names this run first: a pick in the list does not reach the address,
-    // and Back would otherwise land on whatever run the address named before.
+    runDetailFrom.current = { index: router.state.location.state.__TSR_index, run: runId };
+    // The entry under it names this run first: one that shows without being picked is not in the
+    // address, and Back would otherwise land on whatever run that named before.
     void navigate({
       to: "/workflows",
       search: { ...env, ...scopeView, run: runId },
@@ -129,7 +137,12 @@ export function WorkflowsPage() {
   const closeRunDetail = () => {
     const from = runDetailFrom.current;
     runDetailFrom.current = null;
-    if (from !== null && router.state.location.state.__TSR_index === from + 1) {
+    // Moved to another run since, Back would return to the one it was opened on.
+    if (
+      from !== null &&
+      from.run === search.run &&
+      router.state.location.state.__TSR_index === from.index + 1
+    ) {
       router.history.back();
     } else select({ ...env, ...scopeView, ...run });
   };
@@ -438,6 +451,15 @@ export function WorkflowsPage() {
               environmentId={environmentId}
               scope={queue ? "needs-you" : "all"}
               selectedRunId={search.run ?? null}
+              selectedBy={selectedBy}
+              onPickRun={(runId, pick) =>
+                void navigate({
+                  to: "/workflows",
+                  search: { ...env, ...stay, ...(runId === null ? {} : { run: runId }) },
+                  replace: true,
+                  state: { workflowPick: pick },
+                })
+              }
               runOpen={runOpen}
               onOpenRunDetail={openRunDetail}
               onCloseRunDetail={closeRunDetail}

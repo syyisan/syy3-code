@@ -1,4 +1,9 @@
 {
+  "d4637fcad6c19417": "{count, plural, one {{count} pregunta más espera en esta ejecución} many {{count} preguntas más esperan en esta ejecución} other {{count} preguntas más esperan en esta ejecución}}",
+  "5d05fdadd6a610e3": [
+    "No se pudo cargar lo que hizo la ejecución: ",
+    { "i": 1, "k": "_gt_value_1", "v": "v" }
+  ],
   "0dba9273844f718f": "completado",
   "26cc9d5d6a5d67c0": "Preguntas que esperan tu respuesta",
   "e6f6be1b188a8c24": "Filtro",

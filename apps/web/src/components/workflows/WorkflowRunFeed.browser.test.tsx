@@ -227,6 +227,8 @@ const page = (
       environmentId={environmentId}
       scope="all"
       selectedRunId={selectedRunId}
+      selectedBy={null}
+      onPickRun={vi.fn()}
       runOpen
       onOpenRunDetail={vi.fn()}
       onCloseRunDetail={vi.fn()}

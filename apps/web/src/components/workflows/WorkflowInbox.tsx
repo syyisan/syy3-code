@@ -49,7 +49,7 @@ import { useNowMinute } from "../../hooks/useNowMinute";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { resolveShortcutCommand } from "../../keybindings";
 import { latinLetterKey } from "../../lib/surfaceShortcutKey";
-import { cn, isMacPlatform } from "../../lib/utils";
+import { cn, isMacPlatform, randomUUID } from "../../lib/utils";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { useEnvironmentQuery } from "../../state/query";
 import { primaryServerKeybindingsAtom, serverEnvironment } from "../../state/server";
@@ -200,6 +200,14 @@ const LETTER_WIDGETS =
 // run or linked item: those are another view's, whose own Enter must stay theirs.
 const KEY_AREAS: ReadonlySet<FocusArea> = new Set<FocusArea>(["list", "viewer", "control", "page"]);
 
+// A question that comes up on its own takes no answer until it could have been seen: a second click
+// or a key typed ahead was meant for what it replaced. About the gap within a double click.
+const UNREAD_MS = 400;
+
+/** The Enter or Esc that ends an input method's conversion is not a key of the page's. */
+const isComposingKey = (event: Pick<KeyboardEvent, "isComposing" | "keyCode">) =>
+  event.isComposing || event.keyCode === 229;
+
 const rowId = (key: string) => `workflow-inbox-${encodeURIComponent(key)}`;
 
 interface Answered {
@@ -242,6 +250,8 @@ export function WorkflowInbox({
   environmentId,
   scope,
   selectedRunId,
+  selectedBy,
+  onPickRun,
   runOpen,
   onOpenRunDetail,
   onCloseRunDetail,
@@ -257,6 +267,10 @@ export function WorkflowInbox({
   readonly scope: WorkflowsScope;
   /** The run the address names: the list opens on it, and moves to it when it changes. */
   readonly selectedRunId: string | null;
+  /** The `pick` whose `onPickRun` put that run in the address; null when a link or Back did. */
+  readonly selectedBy: string | null;
+  /** Names the run picked in the list in the address, or none, without a step for Back. */
+  readonly onPickRun: (runId: string | null, pick: string) => void;
   /** The picked question's run shows in place of the question, with the decision below. */
   readonly runOpen: boolean;
   readonly onOpenRunDetail: (runId: string) => void;
@@ -339,16 +353,40 @@ export function WorkflowInbox({
   const list = useRef<LegendListRef | null>(null);
   // Picks made by the person, so an answer that lands later knows whether they moved on.
   const picks = useRef(0);
+  // The question the person went to by hand, which keys may answer at once.
+  const wentTo = useRef<string | null>(null);
   const detailSection = useRef<HTMLElement | null>(null);
 
   // A run the address comes to name, as from a link, shows as itself, whatever the list holds:
-  // a run another invoked, or one this scope does not list. Picking a row leaves it.
+  // a run another invoked, or one this scope does not list. Picking a row leaves it, and puts its
+  // run in the address too: that is told apart by its pick, so it does not come back as a link.
   const [named, setNamed] = useState(selectedRunId);
-  const [seenRunId, setSeenRunId] = useState(selectedRunId);
-  if (selectedRunId !== seenRunId) {
-    setSeenRunId(selectedRunId);
-    setNamed(selectedRunId);
-    if (selectedRunId !== null) setReading(true);
+  const [seen, setSeen] = useState({ runId: selectedRunId, by: selectedBy });
+  const [ownPicks, setOwnPicks] = useState<ReadonlyArray<string>>([]);
+  if (selectedRunId !== seen.runId || selectedBy !== seen.by) {
+    setSeen({ runId: selectedRunId, by: selectedBy });
+    const own = selectedBy === null ? -1 : ownPicks.indexOf(selectedBy);
+    // Each pick arrives once: Back to where it was made is a link like any other.
+    if (own >= 0) setOwnPicks(ownPicks.slice(own + 1));
+    else {
+      setNamed(selectedRunId);
+      if (selectedRunId !== null) setReading(true);
+    }
+  }
+  const nameInAddress = (runId: string | null) => {
+    const by = randomUUID();
+    setOwnPicks((current) => [...current, by]);
+    onPickRun(runId, by);
+  };
+  // The question on screen. The list moving on without the person, by another question opening in
+  // the same work or this one closing, never puts another in its place.
+  const [shownAsk, setShownAsk] = useState<WorkflowInboxAsk | null>(null);
+  // Only the person changing what is listed moves the detail off a row that is no longer in it.
+  const [relisted, setRelisted] = useState(false);
+  const [seenScope, setSeenScope] = useState(scope);
+  if (scope !== seenScope) {
+    setSeenScope(scope);
+    setRelisted(true);
   }
   // A run the list leaves out is read on its own: the list holds only the newest runs. Picking it
   // after a link named it keeps it, though the pick lets go of the link.
@@ -474,32 +512,80 @@ export function WorkflowInbox({
     picked === null
       ? null
       : (queueByKey.get(picked.key) ??
-        queue.find(
-          (row) =>
-            names(row, picked.runId) || (picked.ask !== null && row.ask?.key === picked.ask.key),
-        ) ??
+        queue.find((row) => row.ask !== null && row.ask.key === (shownAsk ?? picked.ask)?.key) ??
+        queue.find((row) => names(row, picked.runId)) ??
         null);
+  const offList =
+    picked === null || pickedRow !== null || relisted
+      ? null
+      : { ...picked, run: nodeById.get(picked.runId)?.run ?? picked.run };
+  /** A whole run's row keeps the question on screen until it is answered here and gone. */
+  const withShownAsk = (row: WorkflowInboxRow | null): WorkflowInboxRow | null => {
+    // A paused run's row asks nothing; resumed, what it asks next is decided here all the same.
+    if (row !== null && row.ask === null) {
+      const asks = open.find(({ ask, runId }) => runId === row.runId && askOpen(ask))?.ask ?? null;
+      return asks === null ? row : { ...row, ask: asks };
+    }
+    if (row === null || shownAsk === null || row.key !== `run:${row.runId}`) return row;
+    const stays =
+      names(row, shownAsk.question.runId) &&
+      (openKeys.has(shownAsk.key) || !answered.has(shownAsk.key));
+    if (!stays || row.ask?.key === shownAsk.key) return row;
+    return { ...row, ask: open.find(({ key }) => key === shownAsk.key)?.ask ?? shownAsk };
+  };
   // Opening the picked question's run names that run; the question stays the one picked, even
   // while a filter hides it from the list.
-  const selected: WorkflowInboxRow | null =
+  const selected: WorkflowInboxRow | null = withShownAsk(
     named !== null && picked !== null && picked.runId === named
       ? (queueByKey.get(picked.key) ?? picked)
       : named !== null
         ? namedRow === null
           ? null
           : (queueByKey.get(namedRow.key) ?? namedRow)
-        : (pickedRow ?? queue.find((row) => stops(row.key)) ?? null);
+        : (pickedRow ?? offList ?? queue.find((row) => stops(row.key)) ?? null),
+  );
   /** The row the list highlights and J and K move from. */
   const current = selected === null ? null : listedRow(selected);
   const currentIndex = current === null ? -1 : queue.findIndex((row) => row.key === current.key);
   // What shows is kept as picked, so the list reordering under it, an answer closing its question
   // or a switch of scope never moves the detail to another run, including one a link opened.
   const shownRow = current ?? selected;
-  if (shownRow !== null && (picked === null || (named !== null && picked.key !== shownRow.key))) {
-    setPicked(shownRow);
+  if (shownRow !== null) {
+    if (picked === null || picked.key !== shownRow.key) setPicked(shownRow);
+    if (relisted) setRelisted(false);
   }
   const ask = selected?.ask ?? null;
+  if (selected !== null && ask?.key !== shownAsk?.key) setShownAsk(ask);
   const deciding = askOpen(ask);
+  // On a narrow screen the list and the detail take turns.
+  const listHidden = !wide && reading && (selected !== null || namedMissing || shownTab !== null);
+  const previewHidden = !wide && !listHidden;
+  const onScreen = previewHidden ? null : (ask?.key ?? null);
+  const [readAsk, setReadAsk] = useState<string | null>(null);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- times how long the question on screen has been there to be read
+  useEffect(() => {
+    if (onScreen === null) return;
+    const timer = setTimeout(() => setReadAsk(onScreen), UNREAD_MS);
+    return () => {
+      clearTimeout(timer);
+      setReadAsk(null);
+    };
+  }, [onScreen]);
+  /** The question on screen, when it can be answered from here at all. */
+  const answerable = deciding && canAnswer && !previewHidden && !pending.has(ask.key) ? ask : null;
+  const askRead = answerable !== null && readAsk === answerable.key;
+  /** The other questions open in the same piece of work, which All runs lists as one row. */
+  const otherAsks =
+    !allRuns || selected === null
+      ? []
+      : open.flatMap((row) =>
+          row.ask !== null &&
+          row.ask.key !== ask?.key &&
+          !answered.has(row.ask.key) &&
+          rootOf(row.runId) === rootOf(selected.runId)
+            ? [row.ask]
+            : [],
+        );
   // The run shows as the detail of a row that asks nothing, or in place of the question.
   const runLayer = runOpen && ask !== null;
   const runShown = selected !== null && (ask === null || runOpen);
@@ -558,7 +644,11 @@ export function WorkflowInbox({
     .filter((kind) => kind !== "" && kindCounts.has(kind))
     .concat(kindCounts.has("") ? [""] : []);
   const pickableKinds = filter.kind === null && kinds.every((kind) => kind === "") ? [] : kinds;
-  const unlistedCount = (allRuns ? live.data?.unlisted?.runs : live.data?.unlisted?.questions) ?? 0;
+  // Needs you lists questions and paused runs. A run left out is counted once whichever it is, so
+  // the larger count holds both, short only of a run's second question.
+  const left = live.data?.unlisted;
+  const unlistedCount =
+    left === undefined ? 0 : allRuns ? left.runs : Math.max(left.runs, left.questions);
 
   const setIn = <V,>(map: ReadonlyMap<string, V>, key: string, value: V | undefined) => {
     const next = new Map(map);
@@ -591,10 +681,16 @@ export function WorkflowInbox({
       : "outside";
   };
   const focusList = () => listbox.current?.focus({ preventScroll: true });
+  /** Back to the narrow list, which no longer shows the run the address names. */
+  const leaveDetail = () => {
+    setReading(false);
+    setArmed(null);
+    if (shownTab === null) nameInAddress(null);
+  };
   // On a narrow screen the list is hidden while the detail shows: it is shown first, then focused.
   const backToList = () => {
     if (wide || !reading) return focusList();
-    setReading(false);
+    leaveDetail();
     refocusUnderLinked.current = listbox.current;
   };
   // A picked filter or order goes back to the list, once the picker has handed focus back to
@@ -633,6 +729,7 @@ export function WorkflowInbox({
     if (selected === null) return;
     // On a narrow screen the detail takes the list's place to show it.
     setReading(true);
+    picks.current += 1;
     if (ask !== null) {
       runOpenedFrom.current = opener;
       onOpenRunDetail(selected.runId);
@@ -687,12 +784,16 @@ export function WorkflowInbox({
 
   // While a linked item is open, moving on shows the next row's own.
   const follow = (row: WorkflowInboxRow | null) => {
-    if (shownTab === null || row === null || row.key === current?.key) return;
+    if (shownTab === null || row === null || row.key === current?.key) return false;
     const primary = workflowInboxPrimaryLink(row);
-    if (primary === null) return closeLinked();
+    if (primary === null) {
+      closeLinked();
+      return false;
+    }
     // The opener belonged to the row being left.
     openedFrom.current = null;
     onOpenReference(row.runId, primary, null);
+    return true;
   };
 
   // The detail is rebuilt for each row. Focus left in it would be recovered to the page header,
@@ -717,34 +818,53 @@ export function WorkflowInbox({
     focusList();
   };
 
-  const pick = (key: string | null) => {
-    const row = queue.find((candidate) => candidate.key === key) ?? null;
+  /** Shows `row`, asking `ask`: the one way the detail moves, by hand or on from an answer. */
+  const show = (row: WorkflowInboxRow | null, ask: WorkflowInboxAsk | null, byHand: boolean) => {
     if (row?.key !== current?.key) keepFocusInQueue(row);
-    follow(row);
+    // Following to the row's own linked item names its run in the address already.
+    if (!follow(row)) nameInAddress(row?.runId ?? null);
     setPicked(row);
+    setShownAsk(ask);
     setNamed(null);
     setArmed(null);
+    wentTo.current = byHand ? (ask?.key ?? null) : null;
+  };
+  const pick = (key: string | null) => {
+    const row = queue.find((candidate) => candidate.key === key) ?? null;
+    show(row, row?.ask ?? null, true);
     picks.current += 1;
     if (key !== null) setReading(true);
   };
+  /** Another question of the same piece of work, in place of the one that shows. */
+  const pickAsk = (other: WorkflowInboxAsk) => {
+    show(current ?? selected, other, true);
+    picks.current += 1;
+    focusList();
+  };
 
-  // Called after an answer lands: moves on only if the person picked nothing else meanwhile and is
-  // still in Needs you. Not by the row's key: the subscription can drop the question before the
-  // answer's reply arrives.
-  const advance = useStableCallback((from: string, picksAtAnswer: number) => {
+  // Called after an answer lands: moves on only if the person went nowhere else meanwhile and is
+  // still in Needs you. Not by the row's key alone: the subscription can drop the question before
+  // the answer's reply arrives.
+  const advance = useStableCallback((from: WorkflowInboxAsk, picksAtAnswer: number) => {
     if (allRuns || picks.current !== picksAtAnswer) return;
-    const next = workflowInboxNext(queue, from, (key) => key !== from && stops(key));
+    // A link followed meanwhile shows another run.
+    if (
+      selected !== null &&
+      selected.ask?.key !== from.key &&
+      selected.runId !== from.question.runId
+    ) {
+      return;
+    }
+    const next = workflowInboxNext(queue, from.key, (key) => key !== from.key && stops(key));
     const row = queue.find((candidate) => candidate.key === next) ?? null;
-    keepFocusInQueue(row);
-    follow(row);
-    setPicked(row);
-    setNamed(null);
+    show(row, row?.ask ?? null, false);
   });
 
   /** Asks the agent behind the question, in its thread, before deciding. */
   const openAskThread = (thread: WorkflowThreadTarget, opener: HTMLButtonElement) => {
     if (selected === null) return;
     if (showsThread(shownTab, thread)) return closeLinked();
+    picks.current += 1;
     if (shownTab === null) openedFrom.current = opener;
     onOpenThread(selected.runId, thread);
     focusViewer();
@@ -756,6 +876,7 @@ export function WorkflowInbox({
     if (shownReference !== null) return closeLinked();
     const target = links.inApp[0];
     if (target === undefined) return;
+    picks.current += 1;
     setReading(true);
     // Opened while reading the run, it goes back to the run; else to the list.
     const focused = document.activeElement;
@@ -770,14 +891,18 @@ export function WorkflowInbox({
   const openLink = (reference: WorkflowRunSubject, opener: HTMLButtonElement) => {
     if (selected === null) return;
     if (showsReference(shownTab, reference)) return closeLinked();
+    picks.current += 1;
     if (shownTab === null) openedFrom.current = opener;
     onOpenReference(selected.runId, reference, opener);
     focusViewer();
   };
 
-  const submit = async (row: WorkflowInboxRow, choice: WorkflowQuestionChoice) => {
-    const question = row.ask;
-    if (!askOpen(question) || pending.has(question.key) || !canAnswer) return;
+  /** Sends an answer. Only `decide` calls it. */
+  const send = async (
+    row: WorkflowInboxRow,
+    question: WorkflowInboxAsk,
+    choice: WorkflowQuestionChoice,
+  ) => {
     const reason = reasonFor(question.key);
     if (choice.requireReason && reason === "") {
       setArmed({ key: question.key, choice: choice.value });
@@ -808,11 +933,22 @@ export function WorkflowInbox({
     setAnswered((current) => setIn(current, question.key, { row: listed, choice: choice.value }));
     setReasons((current) => setIn(current, question.key, undefined));
     // Needs you is worked through, so it moves on; All runs stays on the run, which goes on.
-    if (!allRuns) advance(question.key, picksAtAnswer);
+    if (!allRuns) advance(question, picksAtAnswer);
+  };
+  /**
+   * The one way a question is answered, by a click, by Enter on an armed choice, or from the
+   * reason field: only the question on screen, and only when it is the one `aimed` at. A click is
+   * aimed at what was there to be read; a choice stays armed for the question it was armed on.
+   */
+  const decide = (aimed: string, value: string, by: "click" | "armed") => {
+    if (selected === null || answerable === null || answerable.key !== aimed) return;
+    if (by === "click" ? !askRead : armed?.key !== aimed) return;
+    const choice = answerable.view.choices.find((candidate) => candidate.value === value);
+    if (choice !== undefined) void send(selected, answerable, choice);
   };
 
   const onKeyDown = useEffectEvent((event: KeyboardEvent) => {
-    if (event.defaultPrevented || isCommandPaletteOpen()) return;
+    if (event.defaultPrevented || isComposingKey(event) || isCommandPaletteOpen()) return;
     const area = focusAreaOf(event.target);
     if (event.metaKey || event.ctrlKey || event.altKey) {
       // The reason field's own way to send the choice it is armed with.
@@ -822,15 +958,10 @@ export function WorkflowInbox({
         !event.altKey &&
         !event.shiftKey &&
         event.target === reasonInput.current &&
-        selected !== null &&
-        ask !== null &&
-        armed?.key === ask.key
+        armed !== null
       ) {
-        const choice = ask.view.choices.find((candidate) => candidate.value === armed.choice);
-        if (choice !== undefined) {
-          event.preventDefault();
-          void submit(selected, choice);
-        }
+        event.preventDefault();
+        if (!event.repeat) decide(armed.key, armed.choice, "armed");
       }
       return;
     }
@@ -854,10 +985,16 @@ export function WorkflowInbox({
     // A focused button's own Enter must not answer too, so arming from one hands focus to the
     // list, where the Enter that follows confirms.
     const arm = (toList: boolean) => {
-      if (!/^[1-9]$/.test(event.key) || !deciding) return false;
+      if (!/^[1-9]$/.test(event.key) || !deciding || !canAnswer) return false;
       const choice = ask.view.choices[Number(event.key) - 1];
       if (choice === undefined || pending.has(ask.key)) return false;
       event.preventDefault();
+      // Not a choice yet: the narrow list hides the question, so the number only shows it.
+      if (previewHidden) {
+        setReading(true);
+        return true;
+      }
+      if (event.repeat || (!askRead && wentTo.current !== ask.key)) return true;
       setArmed({ key: ask.key, choice: choice.value });
       if (choice.requireReason && reasonFor(ask.key) === "") {
         reasonInput.current?.focus();
@@ -871,11 +1008,9 @@ export function WorkflowInbox({
       return true;
     };
     const confirm = () => {
-      if (selected === null || ask === null || armed?.key !== ask.key) return;
-      const choice = ask.view.choices.find((candidate) => candidate.value === armed.choice);
-      if (choice === undefined) return;
+      if (armed === null || armed.key !== ask?.key) return;
       event.preventDefault();
-      void submit(selected, choice);
+      if (!event.repeat) decide(armed.key, armed.choice, "armed");
     };
     const navigate = () => {
       if (key === "j" || key === "k") {
@@ -974,7 +1109,7 @@ export function WorkflowInbox({
         toggleLinked();
         return;
       case "r":
-        if (!deciding) return;
+        if (answerable === null) return;
         event.preventDefault();
         reasonInput.current?.focus();
         return;
@@ -1026,7 +1161,6 @@ export function WorkflowInbox({
   // Before LegendList loads, a scroll can move the rendered rows without moving the DOM scroller.
   const listLoaded = useRef(false);
   const scrolledTo = useRef<string | null>(null);
-  const listHidden = !wide && reading && (selected !== null || namedMissing || shownTab !== null);
   const scrollToPick = () => {
     const key = current?.key ?? null;
     // Hidden, the list has no size to scroll in: it scrolls once it shows again.
@@ -1125,6 +1259,7 @@ export function WorkflowInbox({
   const leaveNamed = () => {
     setNamed(null);
     setReading(false);
+    nameInAddress(null);
   };
   const notHere = (
     <WorkflowsEmpty
@@ -1194,7 +1329,6 @@ export function WorkflowInbox({
     );
   }
 
-  const previewHidden = !wide && !listHidden;
   const linkActions = (
     <LinkActions hasInApp={(links?.inApp.length ?? 0) > 0} external={links?.external ?? []} />
   );
@@ -1231,7 +1365,7 @@ export function WorkflowInbox({
           aria-label={allRuns ? gt("Workflow runs") : gt("Questions waiting on you")}
           // An attribute, not a class: focus returns to the list once it is no longer hidden.
           hidden={listHidden}
-          className="flex min-h-0 w-full flex-col border-e md:w-[42%] md:max-w-[620px] md:min-w-[340px]"
+          className="@container/inbox flex min-h-0 w-full flex-col border-e md:w-[42%] md:max-w-[620px] md:min-w-[340px]"
         >
           <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b px-2 py-1.5">
             <div className="relative min-w-36 flex-1">
@@ -1242,8 +1376,12 @@ export function WorkflowInbox({
                 value={filter.text}
                 placeholder={gt("Filter")}
                 aria-label={allRuns ? gt("Filter runs") : gt("Filter questions")}
-                onChange={(event) => setTyped({ ...typed, text: event.currentTarget.value })}
+                onChange={(event) => {
+                  setRelisted(true);
+                  setTyped({ ...typed, text: event.currentTarget.value });
+                }}
                 onKeyDown={(event) => {
+                  if (isComposingKey(event.nativeEvent)) return;
                   if (event.key === "Enter" || event.key === "ArrowDown") {
                     event.preventDefault();
                     focusList();
@@ -1260,6 +1398,7 @@ export function WorkflowInbox({
                 onOpenChangeComplete={backToListOnceApplied}
                 onValueChange={(value) => {
                   filterApplied.current = true;
+                  setRelisted(true);
                   setWorkflow(value ?? EVERY_WORKFLOW);
                 }}
               >
@@ -1291,6 +1430,7 @@ export function WorkflowInbox({
                 onOpenChangeComplete={backToListOnceApplied}
                 onValueChange={(value) => {
                   filterApplied.current = true;
+                  setRelisted(true);
                   setRunState(value ?? "all");
                 }}
               >
@@ -1317,6 +1457,7 @@ export function WorkflowInbox({
                     onOpenChangeComplete={backToListOnceApplied}
                     onValueChange={(value) => {
                       filterApplied.current = true;
+                      setRelisted(true);
                       setPickedKind(value ?? EVERY_KIND);
                     }}
                   >
@@ -1442,6 +1583,7 @@ export function WorkflowInbox({
                       }
                       pending={pending.get(askKey) ?? null}
                       failed={errors.has(askKey)}
+                      workflowName={section === null ? (row.run?.workflow ?? null) : null}
                       onPick={() => pick(row.key)}
                     />
                   );
@@ -1488,6 +1630,7 @@ export function WorkflowInbox({
                 answered={answered.size}
                 hiddenWaiting={hiddenWaiting}
                 onShowAll={() => {
+                  setRelisted(true);
                   setTyped({ ...typed, text: "" });
                   setPickedKind(EVERY_KIND);
                   setWorkflow(EVERY_WORKFLOW);
@@ -1507,7 +1650,7 @@ export function WorkflowInbox({
                           size="compact"
                           variant="ghost"
                           className="-ms-2.5 mb-2"
-                          onClick={() => setReading(false)}
+                          onClick={leaveDetail}
                         >
                           <ArrowLeftIcon aria-hidden />
                           <T>Back to the list</T>
@@ -1524,7 +1667,12 @@ export function WorkflowInbox({
               ask={ask}
               kindLabel={kindLabel(ask.kind)}
               answered={answered.get(ask.key)?.choice ?? null}
-              closedElsewhere={!openKeys.has(ask.key) && !answered.has(ask.key)}
+              closedElsewhere={
+                !openKeys.has(ask.key) && !answered.has(ask.key) && !pending.has(ask.key)
+              }
+              unread={!askRead}
+              others={otherAsks}
+              onPickOther={pickAsk}
               pending={pending.get(ask.key) ?? null}
               error={errors.get(ask.key) ?? null}
               armed={armed?.key === ask.key ? armed.choice : null}
@@ -1532,6 +1680,7 @@ export function WorkflowInbox({
               environmentId={environmentId}
               reasonRef={reasonInput}
               steps={detail.data?.steps ?? []}
+              stepsError={detail.data == null ? (detail.error ?? null) : null}
               links={links ?? { inApp: [], external: [] }}
               isShown={(reference) => showsReference(shownTab, reference)}
               onOpenLink={openLink}
@@ -1542,12 +1691,12 @@ export function WorkflowInbox({
               keysHere={KEY_AREAS.has(focusArea)}
               viewer={viewer}
               narrow={!wide}
-              onBack={() => setReading(false)}
+              onBack={leaveDetail}
               onReason={(value) =>
                 setReasons((current) => setIn(current, ask.key, value === "" ? undefined : value))
               }
               onArm={(choice) => setArmed(choice === null ? null : { key: ask.key, choice })}
-              onSubmit={(choice) => void submit(selected, choice)}
+              onSubmit={(choice) => decide(ask.key, choice.value, "click")}
               onOpenRun={(opener) => (runLayer ? closeRun() : openRunDetail(opener))}
               runOpen={runLayer}
               runDetail={
@@ -1576,7 +1725,7 @@ export function WorkflowInbox({
         <ShortcutLegend
           area={focusArea}
           back={focusLayer === "viewer" && runShown ? "run" : runLayer ? "decision" : "list"}
-          deciding={deciding}
+          deciding={deciding && canAnswer}
           hasLinks={(links?.inApp.length ?? 0) > 0}
         />
       ) : null}
@@ -1651,6 +1800,7 @@ function InboxRowItem({
   answered,
   pending,
   failed,
+  workflowName,
   onPick,
 }: {
   readonly row: WorkflowInboxRow;
@@ -1665,6 +1815,8 @@ function InboxRowItem({
   readonly answered: string | null;
   readonly pending: string | null;
   readonly failed: boolean;
+  /** Which workflow it is of, shown where there is room; null while only one is listed. */
+  readonly workflowName: string | null;
   readonly onPick: () => void;
 }) {
   const title = row.run?.title ?? row.ask?.view.title ?? row.runId;
@@ -1699,6 +1851,14 @@ function InboxRowItem({
       >
         {title}
       </span>
+      {workflowName === null ? null : (
+        <span
+          dir="auto"
+          className="hidden max-w-28 shrink-0 truncate text-xs text-muted-foreground @xl/inbox:block"
+        >
+          {workflowName}
+        </span>
+      )}
       {node === null ? null : <WorkflowRunTrack node={node} className="hidden sm:flex" />}
       {answered !== null || pending !== null || asks || node === null ? (
         <>
@@ -1760,6 +1920,10 @@ function InboxPreview({
   environmentId,
   reasonRef,
   steps,
+  stepsError,
+  unread,
+  others,
+  onPickOther,
   links,
   isShown,
   onOpenLink,
@@ -1788,6 +1952,13 @@ function InboxPreview({
   readonly environmentId: EnvironmentId;
   readonly reasonRef: React.RefObject<HTMLTextAreaElement | null>;
   readonly steps: ReadonlyArray<WorkflowStep>;
+  /** Why the steps are missing, when they could not be read. */
+  readonly stepsError: string | null;
+  /** The question came up too recently to have been read, so its choices take no click yet. */
+  readonly unread: boolean;
+  /** What else waits in the same piece of work. */
+  readonly others: ReadonlyArray<WorkflowInboxAsk>;
+  readonly onPickOther: (ask: WorkflowInboxAsk) => void;
   readonly links: WorkflowInboxLinks;
   readonly isShown: (reference: WorkflowRunSubject) => boolean;
   readonly onOpenLink: (reference: WorkflowRunSubject, opener: HTMLButtonElement) => void;
@@ -1822,7 +1993,7 @@ function InboxPreview({
   const armedChoice = view.choices.find((choice) => choice.value === armed) ?? null;
   const needsReason = armedChoice?.requireReason === true && reason.trim() === "";
   const locked = answered !== null || closedElsewhere || pending !== null || !canAnswer;
-  if (locked && reasonFocused) setReasonFocused(false);
+  if (locked && !closedElsewhere && reasonFocused) setReasonFocused(false);
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       {/* The run's own header stands in for this one while the run shows; kept mounted so the
@@ -1919,6 +2090,13 @@ function InboxPreview({
               <ChatMarkdown text={view.body} cwd={undefined} className="mt-1.5 text-sm" />
             ) : null}
             <Evidence steps={steps} />
+            {stepsError === null ? null : (
+              <p className="mt-4 border-t pt-3 text-xs text-destructive-foreground" role="status">
+                <T>
+                  Could not load what the run did: <Var>{stepsError}</Var>
+                </T>
+              </p>
+            )}
           </div>
         </ScrollArea>
         {runDetail}
@@ -1940,60 +2118,70 @@ function InboxPreview({
             </T>
           </p>
         ) : (
-          <>
-            <div className="grid gap-2 sm:grid-cols-[repeat(auto-fit,minmax(11rem,1fr))]">
-              {view.choices.map((choice, index) => {
-                const isArmed = choice.value === armed;
-                const isPending = choice.value === pending;
-                return (
-                  <button
-                    key={choice.value}
-                    type="button"
-                    disabled={locked}
-                    aria-pressed={isArmed}
-                    onClick={() => onSubmit(choice)}
-                    className={cn(
-                      "flex cursor-pointer flex-col items-start gap-0.5 rounded-lg border px-2.5 py-2 text-start transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset focus-visible:outline-none disabled:cursor-default disabled:opacity-60",
-                      isArmed
-                        ? "border-primary bg-primary/8 ring-1 ring-primary"
-                        : "hover:border-foreground/25 hover:bg-accent/50",
-                    )}
-                  >
-                    <span className="flex w-full items-center gap-2 text-sm font-medium">
-                      <Kbd variant="outline">{index + 1}</Kbd>
-                      <span dir="auto" className="min-w-0 flex-1 break-words">
-                        {choice.value}
-                      </span>
-                      {isPending ? <Spinner className="size-3.5" /> : null}
+          <div className="grid gap-2 sm:grid-cols-[repeat(auto-fit,minmax(11rem,1fr))]">
+            {view.choices.map((choice, index) => {
+              const isArmed = choice.value === armed;
+              const isPending = choice.value === pending;
+              return (
+                <button
+                  key={choice.value}
+                  type="button"
+                  disabled={locked}
+                  aria-pressed={isArmed}
+                  // Said, not disabled: disabling would drop the focus a choice has.
+                  aria-disabled={unread && !locked ? true : undefined}
+                  onClick={(event) => {
+                    if (event.detail <= 1) onSubmit(choice);
+                  }}
+                  className={cn(
+                    "flex cursor-pointer flex-col items-start gap-0.5 rounded-lg border px-2.5 py-2 text-start transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset focus-visible:outline-none disabled:cursor-default disabled:opacity-60",
+                    isArmed
+                      ? "border-primary bg-primary/8 ring-1 ring-primary"
+                      : "hover:border-foreground/25 hover:bg-accent/50",
+                  )}
+                >
+                  <span className="flex w-full items-center gap-2 text-sm font-medium">
+                    <Kbd variant="outline">{index + 1}</Kbd>
+                    <span dir="auto" className="min-w-0 flex-1 break-words">
+                      {choice.value}
                     </span>
-                    {choice.description === null ? null : (
-                      <span dir="auto" className="text-xs text-muted-foreground">
-                        {choice.description}
-                      </span>
-                    )}
-                    {choice.requireReason ? (
-                      <span className="text-xs text-muted-foreground">
-                        <T>Requires a reason</T>
-                      </span>
-                    ) : null}
-                  </button>
-                );
-              })}
-            </div>
-            <Textarea
-              ref={reasonRef}
-              size="sm"
-              rows={2}
-              className="mt-2"
-              value={reason}
-              dir={textDirection(reason) ?? "auto"}
-              disabled={locked}
-              aria-label={gt("Reason for {title}", { title: view.title })}
-              placeholder={gt("Reason (r). Goes with whichever answer you pick.")}
-              onFocus={() => setReasonFocused(true)}
-              onBlur={() => setReasonFocused(false)}
-              onChange={(event) => onReason(event.currentTarget.value)}
-            />
+                    {isPending ? <Spinner className="size-3.5" /> : null}
+                  </span>
+                  {choice.description === null ? null : (
+                    <span dir="auto" className="text-xs text-muted-foreground">
+                      {choice.description}
+                    </span>
+                  )}
+                  {choice.requireReason ? (
+                    <span className="text-xs text-muted-foreground">
+                      <T>Requires a reason</T>
+                    </span>
+                  ) : null}
+                </button>
+              );
+            })}
+          </div>
+        )}
+        {/* One field throughout: someone typing as the question closes goes on typing here, not
+            into the list's keys. */}
+        {answered !== null || (closedElsewhere && !reasonFocused && reason === "") ? null : (
+          <Textarea
+            ref={reasonRef}
+            size="sm"
+            rows={2}
+            className="mt-2"
+            value={reason}
+            dir={textDirection(reason) ?? "auto"}
+            disabled={locked && !closedElsewhere}
+            aria-label={gt("Reason for {title}", { title: view.title })}
+            placeholder={gt("Reason (r). Goes with whichever answer you pick.")}
+            onFocus={() => setReasonFocused(true)}
+            onBlur={() => setReasonFocused(false)}
+            onChange={(event) => onReason(event.currentTarget.value)}
+          />
+        )}
+        {closedElsewhere || answered !== null ? null : (
+          <>
             <div className="mt-2 flex min-h-6 flex-wrap items-center gap-2">
               <div
                 className="flex min-h-5 min-w-0 flex-1 flex-wrap items-center gap-2 text-xs"
@@ -2063,6 +2251,30 @@ function InboxPreview({
               )}
             </div>
           </>
+        )}
+        {others.length === 0 ? null : (
+          <div className="mt-2 border-t pt-2 text-xs">
+            <p className="text-muted-foreground">
+              {gt(
+                "{count, plural, one {{count} more question waits in this run} other {{count} more questions wait in this run}}",
+                { count: others.length },
+              )}
+            </p>
+            <ul className="mt-1 max-h-24 overflow-y-auto">
+              {others.map((other) => (
+                <li key={other.key}>
+                  <button
+                    type="button"
+                    dir="auto"
+                    className="block max-w-full cursor-pointer truncate rounded-sm py-0.5 text-start underline underline-offset-2 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset focus-visible:outline-none"
+                    onClick={() => onPickOther(other)}
+                  >
+                    {other.view.title}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </div>
         )}
       </div>
     </div>

@@ -69,6 +69,9 @@ const state = vi.hoisted(() => ({
   // Holds the answer's reply until it settles, as on a slow connection.
   reply: null as Promise<void> | null,
   permitted: true,
+  steps: {} as Record<string, ReadonlyArray<unknown>>,
+  /** Why the runs' steps cannot be read, when they cannot. */
+  stepsError: null as string | null,
 }));
 const canOperate = Atom.make(true);
 const cannotOperate = Atom.make(false);
@@ -97,7 +100,12 @@ vi.mock(import("../../state/query"), async (original) => ({
     if (request === state.live) return answered(state.snapshot);
     const runId = (request as { runId?: string }).runId ?? "";
     if (state.snapshot.runs.some((listed) => (listed as { runId?: string }).runId === runId)) {
-      return answered({ run: null, steps: [], references: state.references[runId] ?? [] });
+      if (state.stepsError !== null) return { ...answered(null), error: state.stepsError };
+      return answered({
+        run: null,
+        steps: state.steps[runId] ?? [],
+        references: state.references[runId] ?? [],
+      });
     }
     // A run the list leaves out is read on its own; the server has no run a stale link names.
     const unlisted = state.unlisted[runId];
@@ -200,6 +208,48 @@ async function desktop() {
 
 const selectedRow = () => document.querySelector("[role=option][aria-selected=true]")?.textContent;
 
+/**
+ * Waits until the question that shows has been there long enough to be taken as read, which its
+ * choices tell by being enabled.
+ */
+const readable = (title: string) =>
+  vi.waitFor(() => {
+    expect(document.querySelector("h3")?.textContent).toBe(title);
+    const first = [...document.querySelectorAll("button[aria-pressed]")].find(
+      (button) => button.querySelector("kbd")?.textContent === "1",
+    );
+    if (first === undefined) throw new Error("The question shows no choices");
+    expect(first.getAttribute("aria-disabled")).toBeNull();
+  });
+
+/** Runs `act` the moment a question shows, before anyone could have read it. */
+const onceShown = (title: string, act: () => void) =>
+  new Promise<void>((resolve) => {
+    const observer = new MutationObserver(() => {
+      if (document.querySelector("h3")?.textContent !== title) return;
+      observer.disconnect();
+      act();
+      resolve();
+    });
+    observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+  });
+
+const choiceButton = (name: string) => {
+  const found = [...document.querySelectorAll<HTMLButtonElement>("button[aria-pressed]")].find(
+    (button) => button.textContent?.includes(name),
+  );
+  if (found === undefined) throw new Error(`No choice ${name}`);
+  return found;
+};
+const clickChoice = (name: string, detail: number) =>
+  choiceButton(name).dispatchEvent(
+    new MouseEvent("click", { bubbles: true, cancelable: true, detail }),
+  );
+const press = (key: string, init: KeyboardEventInit = {}) =>
+  (document.activeElement ?? document.body).dispatchEvent(
+    new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...init }),
+  );
+
 /** Fresh mock state for each test, before it sets its own. */
 function setup() {
   state.unlisted = {};
@@ -210,6 +260,8 @@ function setup() {
   state.onAnswer = null;
   state.reply = null;
   state.permitted = true;
+  state.steps = {};
+  state.stepsError = null;
   localStorage.removeItem(KIND_KEY);
 }
 
@@ -229,6 +281,8 @@ describe("WorkflowInbox", () => {
         environmentId={environmentId}
         scope="needs-you"
         selectedRunId={null}
+        selectedBy={null}
+        onPickRun={vi.fn()}
         runOpen={false}
         onOpenRunDetail={vi.fn()}
         onCloseRunDetail={vi.fn()}
@@ -244,6 +298,7 @@ describe("WorkflowInbox", () => {
     await expect.element(screen.getByText("a: bug or intended?")).toBeVisible();
 
     // A number arms the choice; nothing is sent until Enter.
+    await readable("a: bug or intended?");
     await userEvent.keyboard("1");
     expect(state.commands).toEqual([]);
     await expect.element(screen.getByText("Answer Bug? Press", { exact: false })).toBeVisible();
@@ -255,6 +310,7 @@ describe("WorkflowInbox", () => {
     expect(selectedRow()).toContain("#1 Crash");
 
     state.fail = null;
+    await readable("a: bug or intended?");
     await userEvent.keyboard("1");
     await userEvent.keyboard("{Enter}");
     await expect.element(screen.getByText("b: bug or intended?")).toBeVisible();
@@ -283,6 +339,8 @@ describe("WorkflowInbox", () => {
         environmentId={environmentId}
         scope="needs-you"
         selectedRunId={null}
+        selectedBy={null}
+        onPickRun={vi.fn()}
         runOpen={false}
         onOpenRunDetail={vi.fn()}
         onCloseRunDetail={vi.fn()}
@@ -349,7 +407,10 @@ function QueueWithPane({
   scope: initialScope = "needs-you",
   pane: initialPane = {},
   onOpenThread,
+  tick = 0,
 }: {
+  /** Any change draws the page again, as the live list does when it changes. */
+  readonly tick?: number;
   readonly deepLink?: string | null;
   /** A run a link followed later names, as from a notification. */
   readonly linkTo?: string | null;
@@ -358,7 +419,13 @@ function QueueWithPane({
   readonly onOpenThread?: (runId: string, thread: unknown) => void;
 }) {
   const [pane, setPane] = useState<WorkflowPaneState>(initialPane);
-  const [runId, setRunId] = useState<string | null>(deepLink);
+  const [address, setAddress] = useState<{ run: string | null; pick: string | null }>({
+    run: deepLink,
+    pick: null,
+  });
+  const runId = address.run;
+  const setRunId = (run: string | null) => setAddress({ run, pick: null });
+  const [mounted, setMounted] = useState(0);
   const [runOpen, setRunOpen] = useState(false);
   const [scope, setScope] = useState(initialScope);
   return (
@@ -376,10 +443,16 @@ function QueueWithPane({
       <button type="button" onClick={() => setRunId(linkTo)}>
         Follow link
       </button>
+      <button type="button" onClick={() => setMounted(mounted + 1)}>
+        Mount again
+      </button>
       <WorkflowInbox
+        key={mounted}
         environmentId={environmentId}
         scope={scope}
         selectedRunId={runId}
+        selectedBy={address.pick}
+        onPickRun={(run, pick) => setAddress({ run, pick })}
         runOpen={runOpen}
         onOpenRunDetail={(next) => {
           setRunId(next);
@@ -399,7 +472,7 @@ function QueueWithPane({
           setPane(toggleWorkflowPaneTab(next === runId ? pane : {}, { thread: thread.threadId }));
           setRunId(next);
         }}
-        onOpenDefinitions={vi.fn()}
+        onOpenDefinitions={() => void tick}
       />
     </div>
   );
@@ -477,6 +550,7 @@ describe("WorkflowInbox linked items", () => {
     // Tab goes on into the item's own controls, not back to the list.
     await userEvent.tab();
     await expect.element(screen.getByRole("button", { name: "Close issue" })).toHaveFocus();
+    await readable("a: bug or intended?");
     await userEvent.keyboard("1");
     await userEvent.keyboard("{Enter}");
     expect(screen.getByText("Answer Bug? Press", { exact: false }).query()).toBeNull();
@@ -675,6 +749,7 @@ describe("WorkflowInbox selection", () => {
     await screen.getByRole("button", { name: "Switch scope" }).click();
     expect(selectedRow()).toContain("#2 Newer");
     screen.getByRole("listbox", { name: "Runs" }).element().focus();
+    await readable("b: bug or intended?");
     await userEvent.keyboard("1");
     await userEvent.keyboard("{Enter}");
     await expect.element(screen.getByText("Run detail #2 Newer")).toBeVisible();
@@ -700,6 +775,7 @@ describe("WorkflowInbox selection", () => {
     };
     await using screen = await render(<QueueWithPane deepLink="b" />);
     await expect.element(screen.getByText("b: bug or intended?")).toBeVisible();
+    await readable("b: bug or intended?");
     await userEvent.keyboard("1");
     await userEvent.keyboard("{Enter}");
     await expect.element(screen.getByText("a: bug or intended?")).toBeVisible();
@@ -910,6 +986,7 @@ describe("WorkflowInbox all runs", () => {
       expect(age).not.toBe("");
       expect(row.textContent?.split(age).length).toBe(2);
     }
+    await readable("a: bug or intended?");
     await userEvent.keyboard("1");
     await userEvent.keyboard("{Enter}");
     await expect.element(screen.getByText("Answered Bug.", { exact: false })).toBeVisible();
@@ -1163,5 +1240,420 @@ describe("WorkflowInbox decisions", () => {
     await expect
       .element(screen.getByText("You can read this question but not answer it here."))
       .toBeVisible();
+  });
+});
+
+describe("WorkflowInbox answers only the question that was read", () => {
+  const twoAsks = () => {
+    setup();
+    state.snapshot = {
+      workflows: [],
+      runs: [run("a", "#1 Crash"), run("b", "#2 Slow")],
+      questions: [question("a", 1), question("b", 2)],
+    };
+  };
+  const answers = () => state.commands.map((command) => (command as { runId: string }).runId);
+
+  it("does not answer the next question with the second click of a double click", async () => {
+    twoAsks();
+    await using _ = await desktop();
+    await using screen = await render(<QueueWithPane />);
+    await readable("a: bug or intended?");
+    const early = onceShown("b: bug or intended?", () => {
+      clickChoice("Bug", 2);
+      clickChoice("Bug", 1);
+    });
+    await screen.getByRole("button", { name: /Bug/ }).click();
+    await early;
+    expect(answers()).toEqual(["a"]);
+
+    // Read since, it takes an answer, though still not from a second click.
+    await readable("b: bug or intended?");
+    clickChoice("Bug", 2);
+    expect(answers()).toEqual(["a"]);
+    await screen.getByRole("button", { name: /Bug/ }).click();
+    await expect.element(screen.getByText("Queue clear.")).toBeVisible();
+    expect(answers()).toEqual(["a", "b"]);
+  });
+
+  it("does not answer the next question with keys typed as it comes up", async () => {
+    twoAsks();
+    await using _ = await desktop();
+    await using screen = await render(<QueueWithPane />);
+    await readable("a: bug or intended?");
+    const early = onceShown("b: bug or intended?", () => press("1"));
+    await userEvent.keyboard("1{Enter}");
+    await early;
+    await userEvent.keyboard("{Enter}");
+    expect(answers()).toEqual(["a"]);
+    await expect.element(screen.getByText("b: bug or intended?")).toBeVisible();
+  });
+
+  it("stays on the question being read when another opens in the same work or it is closed", async () => {
+    setup();
+    await using _ = await desktop();
+    const runs = [run("parent", "Release"), { ...run("child", "Build"), parentRunId: "parent" }];
+    state.snapshot = { workflows: [], runs, questions: [question("child", 1)] };
+    await using screen = await render(<QueueWithPane scope="all" />);
+    await readable("child: bug or intended?");
+    const reason = screen.getByRole("textbox", { name: "Reason for child: bug or intended?" });
+    await reason.click();
+    await userEvent.keyboard("Half");
+
+    state.snapshot = {
+      ...state.snapshot,
+      questions: [question("child", 1), question("parent", 2)],
+    };
+    await screen.rerender(<QueueWithPane scope="all" tick={1} />);
+    // What else waits in this piece of work is said, and nothing on screen is swapped.
+    const other = screen.getByRole("button", { name: "parent: bug or intended?" });
+    await expect.element(other).toBeVisible();
+    await expect.element(reason).toHaveFocus();
+    await userEvent.keyboard("1{Enter}");
+
+    state.snapshot = { ...state.snapshot, questions: [question("parent", 2)] };
+    await screen.rerender(<QueueWithPane scope="all" tick={2} />);
+    await expect
+      .element(screen.getByText("This question was closed somewhere else", { exact: false }))
+      .toBeVisible();
+    // Typing goes on in the field, which keeps what was written.
+    await expect.element(reason).toHaveFocus();
+    await userEvent.keyboard("j1{Enter}");
+    await userEvent.keyboard("{Control>}{Enter}{/Control}");
+    expect(state.commands).toEqual([]);
+    await expect
+      .poll(() => (reason.element() as HTMLTextAreaElement).value)
+      .toMatch(/^Half1\nj1\n/);
+
+    await other.click();
+    await readable("parent: bug or intended?");
+    await screen.getByRole("button", { name: /Bug/ }).click();
+    await vi.waitFor(() => expect(answers()).toEqual(["parent"]));
+  });
+
+  it("keeps the question a filter brought up when a newer one arrives", async () => {
+    setup();
+    await using _ = await desktop();
+    state.snapshot = {
+      workflows: [],
+      runs: [run("a", "#1 Crash"), run("b", "#2 Slow"), run("c", "#3 Slow too")],
+      questions: [question("a", 1), question("b", 2)],
+    };
+    await using screen = await render(<QueueWithPane />);
+    await readable("a: bug or intended?");
+    await screen.getByRole("combobox", { name: "Order" }).click();
+    await screen.getByRole("option", { name: "Newest first" }).click();
+    await screen.getByRole("searchbox", { name: "Filter questions" }).fill("slow");
+    await readable("b: bug or intended?");
+
+    state.snapshot = {
+      ...state.snapshot,
+      questions: [...state.snapshot.questions, question("c", 3)],
+    };
+    await screen.rerender(<QueueWithPane tick={1} />);
+    await expect.element(screen.getByText("2 waiting")).toBeVisible();
+    await expect.element(screen.getByText("b: bug or intended?")).toBeVisible();
+    expect(selectedRow()).toContain("#2 Slow");
+  });
+
+  it("keeps the run being read when it leaves the runs under way", async () => {
+    setup();
+    await using _ = await desktop();
+    const live = (runId: string, title: string, minute: number): WorkflowRun => ({
+      ...run(runId, title),
+      status: "running",
+      updatedAt: at(minute),
+    });
+    state.snapshot = {
+      workflows: [],
+      runs: [live("x", "Nightly", 9), live("y", "Weekly", 1)],
+      questions: [],
+    };
+    await using screen = await render(<QueueWithPane scope="all" />);
+    await screen.getByRole("combobox", { name: "Which runs" }).click();
+    await screen.getByRole("option", { name: "Running", exact: true }).click();
+    await expect.element(screen.getByText("Run detail Nightly")).toBeVisible();
+    state.snapshot = {
+      ...state.snapshot,
+      runs: [
+        { ...live("x", "Nightly", 9), status: "completed", endedAt: at(9) },
+        live("y", "Weekly", 1),
+      ],
+    };
+    await screen.rerender(<QueueWithPane scope="all" tick={1} />);
+    await expect.element(screen.getByText("1 run ·", { exact: false })).toBeVisible();
+    await expect.element(screen.getByText("Run detail Nightly")).toBeVisible();
+  });
+
+  it("takes the answer to what a resumed run asks in the same place as any other", async () => {
+    setup();
+    await using _ = await desktop();
+    const paused: WorkflowRun = { ...run("p", "Sync labels"), status: "paused" };
+    state.snapshot = { workflows: [], runs: [paused], questions: [] };
+    await using screen = await render(<QueueWithPane />);
+    await expect.element(screen.getByText("Run detail Sync labels")).toBeVisible();
+    state.snapshot = {
+      workflows: [],
+      runs: [run("p", "Sync labels")],
+      questions: [question("p", 5)],
+    };
+    await screen.rerender(<QueueWithPane tick={1} />);
+    await readable("p: bug or intended?");
+    await screen.getByRole("button", { name: /Intended/ }).click();
+    await vi.waitFor(() => expect(answers()).toEqual(["p"]));
+  });
+
+  it("never answers a question the narrow list hides", async () => {
+    twoAsks();
+    const [width, height] = [window.innerWidth, window.innerHeight];
+    await browserPage.viewport(390, 800);
+    try {
+      await using screen = await render(<QueueWithPane />);
+      await expect.element(screen.getByRole("listbox", { name: "Questions" })).toHaveFocus();
+      const title = screen.getByText("a: bug or intended?");
+      await expect.element(title).not.toBeVisible();
+      // The number only shows the question it would have been for.
+      await userEvent.keyboard("1{Enter}");
+      await expect.element(title).toBeVisible();
+      expect(screen.getByText("Answer Bug? Press", { exact: false }).query()).toBeNull();
+
+      await readable("a: bug or intended?");
+      await userEvent.keyboard("1");
+      await expect.element(screen.getByText("Answer Bug? Press", { exact: false })).toBeVisible();
+      await screen.getByRole("button", { name: "Back to the list" }).click();
+      await userEvent.keyboard("{Enter}");
+      expect(state.commands).toEqual([]);
+    } finally {
+      await browserPage.viewport(width, height);
+    }
+  });
+
+  it("leaves Enter and Esc to an input method that is composing", async () => {
+    twoAsks();
+    await using _ = await desktop();
+    await using screen = await render(<QueueWithPane />);
+    await readable("a: bug or intended?");
+    await userEvent.keyboard("1");
+    const armed = screen.getByText("Answer Bug? Press", { exact: false });
+    await expect.element(armed).toBeVisible();
+    press("Enter", { isComposing: true });
+    press("Escape", { keyCode: 229 });
+    await expect.element(armed).toBeVisible();
+
+    const reason = screen.getByRole("textbox", { name: "Reason for a: bug or intended?" });
+    await reason.click();
+    press("Enter", { isComposing: true, ctrlKey: true });
+    press("Escape", { isComposing: true });
+    await expect.element(reason).toHaveFocus();
+    const filter = screen.getByRole("searchbox", { name: "Filter questions" });
+    await filter.click();
+    press("Enter", { isComposing: true });
+    await expect.element(filter).toHaveFocus();
+    expect(state.commands).toEqual([]);
+  });
+
+  it("arms nothing for a session that may not operate", async () => {
+    twoAsks();
+    state.permitted = false;
+    await using _ = await desktop();
+    await using screen = await render(<QueueWithPane />);
+    await readable("a: bug or intended?");
+    await userEvent.keyboard("1");
+    await expect
+      .element(screen.getByText("You can read this question but not answer it here."))
+      .toBeVisible();
+    expect(screen.getByText("Answer Bug? Press", { exact: false }).query()).toBeNull();
+    expect(screen.getByText("pick a choice").query()).toBeNull();
+  });
+});
+
+describe("WorkflowInbox address", () => {
+  const three = () => {
+    setup();
+    state.snapshot = {
+      workflows: [],
+      runs: [
+        { ...run("a", "#101 Crash"), subject: issueSubject },
+        run("b", "#2 Slow"),
+        run("c", "#3 Dark"),
+      ],
+      questions: [question("a", 1), question("b", 2), question("c", 3)],
+    };
+  };
+
+  it("names the picked run, so a link followed again opens and mounting again keeps the place", async () => {
+    three();
+    await using _ = await desktop();
+    await using screen = await render(<QueueWithPane linkTo="a" />);
+    const follow = screen.getByRole("button", { name: "Follow link" });
+    await follow.click();
+    await screen.getByRole("option", { name: /#2 Slow/ }).click();
+    await expect.element(screen.getByText("b: bug or intended?")).toBeVisible();
+    await follow.click();
+    await expect.element(screen.getByText("a: bug or intended?")).toBeVisible();
+
+    screen.getByRole("listbox", { name: "Questions" }).element().focus();
+    await userEvent.keyboard("jj");
+    await expect.element(screen.getByText("c: bug or intended?")).toBeVisible();
+    await screen.getByRole("button", { name: "Mount again" }).click();
+    await expect.element(screen.getByText("c: bug or intended?")).toBeVisible();
+    expect(selectedRow()).toContain("#3 Dark");
+  });
+
+  it("does not move on over an item opened while the answer is on its way", async () => {
+    three();
+    await using _ = await desktop();
+    let reply = () => {};
+    state.reply = new Promise((resolve) => {
+      reply = resolve;
+    });
+    await using screen = await render(<QueueWithPane />);
+    await readable("a: bug or intended?");
+    await userEvent.keyboard("1{Enter}");
+    await vi.waitFor(() => expect(state.commands).toHaveLength(1));
+    await screen.getByRole("button", { name: /#101/ }).click();
+    const issue = screen.getByText("Issue view acme/widgets#101");
+    await expect.element(issue).toBeVisible();
+    reply();
+    await expect.element(screen.getByText("Answered Bug.", { exact: false })).toBeVisible();
+    await expect.element(issue).toBeVisible();
+    expect(selectedRow()).toContain("#101 Crash");
+  });
+});
+
+describe("WorkflowInbox details", () => {
+  it("counts the paused runs the server left out of what needs you", async () => {
+    setup();
+    await using _ = await desktop();
+    state.snapshot = {
+      workflows: [],
+      runs: [{ ...run("p", "Sync labels"), status: "paused" }],
+      questions: [],
+      unlisted: { runs: 3, questions: 0 },
+    };
+    await using screen = await render(<QueueWithPane />);
+    await expect.element(screen.getByText("1 waiting · 3 older not listed")).toBeVisible();
+  });
+
+  it("says why the steps behind a question are missing, and still takes its answer", async () => {
+    setup();
+    await using _ = await desktop();
+    state.snapshot = {
+      workflows: [],
+      runs: [run("a", "#1 Crash")],
+      questions: [question("a", 1)],
+    };
+    state.stepsError = "The connection was lost.";
+    await using screen = await render(<QueueWithPane />);
+    await expect
+      .element(screen.getByText("The connection was lost.", { exact: false }))
+      .toBeVisible();
+    await screen.getByRole("button", { name: /Bug/ }).click();
+    await vi.waitFor(() => expect(state.commands).toHaveLength(1));
+  });
+
+  it("says which workflow a row is of, where there is room", async () => {
+    setup();
+    await using _ = await desktop();
+    await browserPage.viewport(1440, 800);
+    state.snapshot = {
+      workflows: [],
+      runs: [run("a", "#1 Crash")],
+      questions: [question("a", 1)],
+    };
+    await using screen = await render(<QueueWithPane />);
+    const name = screen.getByRole("option").getByText("issue-triage");
+    await expect.element(name).toBeVisible();
+    await browserPage.viewport(900, 800);
+    await expect.element(name).not.toBeVisible();
+  });
+
+  it("keeps focus on a choice when the steps behind the question arrive", async () => {
+    setup();
+    await using _ = await desktop();
+    state.snapshot = {
+      workflows: [],
+      runs: [run("a", "#1 Crash")],
+      questions: [question("a", 1)],
+    };
+    await using screen = await render(<QueueWithPane />);
+    const choice = screen.getByRole("button", { name: /Intended/ });
+    await expect.element(choice).toBeVisible();
+    const element = choice.element();
+    if (!(element instanceof HTMLElement)) throw new Error("not a button");
+    element.focus();
+    state.steps = {
+      a: [
+        {
+          name: "triage-agent",
+          kind: "agent",
+          status: "completed",
+          attempts: 1,
+          detail: null,
+          threadId: null,
+          environmentId: null,
+          result: null,
+          said: "Reproduced on main.",
+          startedAt: at(0),
+          endedAt: at(1),
+        },
+      ],
+    };
+    await screen.rerender(<QueueWithPane tick={1} />);
+    await expect.element(screen.getByText("Reproduced on main.")).toBeVisible();
+    expect(document.activeElement).toBe(element);
+  });
+
+  it("goes to the question an invoked run asks when its kind is picked", async () => {
+    setup();
+    await using _ = await desktop();
+    localStorage.setItem(KIND_KEY, JSON.stringify("feature"));
+    state.snapshot = {
+      workflows: [
+        {
+          name: "issue-triage",
+          version: 1,
+          triggers: [],
+          asks: [
+            { kind: "feature", label: "Feature wanted?" },
+            { kind: "intended", label: "Bug or intended?" },
+          ],
+        },
+      ],
+      runs: [run("epic", "Epic"), { ...run("dark", "Dark mode"), parentRunId: "epic" }],
+      questions: [
+        { ...question("epic", 1), kind: "intended" },
+        { ...question("dark", 2), kind: "feature" },
+      ],
+    };
+    await using screen = await render(<QueueWithPane />);
+    await readable("dark: bug or intended?");
+    await screen.getByRole("button", { name: /Bug/ }).click();
+    await vi.waitFor(() =>
+      expect(state.commands).toEqual([{ runId: "dark", name: "triage", choice: "Bug" }]),
+    );
+    localStorage.removeItem(KIND_KEY);
+  });
+
+  it("offers no full thread on an environment this client cannot reach", async () => {
+    setup();
+    await using _ = await desktop();
+    state.snapshot = {
+      workflows: [],
+      runs: [run("a", "#1 Crash")],
+      questions: [question("a", 1)],
+    };
+    const full = { name: "Open as a full thread" };
+    {
+      await using screen = await render(
+        <QueueWithPane deepLink="a" pane={{ pane: [{ thread: "thread-2" }] }} />,
+      );
+      await expect.element(screen.getByRole("button", full)).toBeVisible();
+    }
+    await using screen = await render(
+      <QueueWithPane deepLink="a" pane={{ pane: [{ thread: "thread-2", env: "build-box" }] }} />,
+    );
+    await expect.element(screen.getByRole("button", { name: /Back to question/ })).toBeVisible();
+    await expect.element(screen.getByRole("button", full)).not.toBeInTheDocument();
   });
 });

@@ -1,4 +1,9 @@
 {
+  "d4637fcad6c19417": "{count, plural, one {{count} autre question attend dans cette exécution} many {{count} autres questions attendent dans cette exécution} other {{count} autres questions attendent dans cette exécution}}",
+  "5d05fdadd6a610e3": [
+    "Impossible de charger ce que l’exécution a fait : ",
+    { "i": 1, "k": "_gt_value_1", "v": "v" }
+  ],
   "0dba9273844f718f": "terminé",
   "26cc9d5d6a5d67c0": "Questions en attente de votre réponse",
   "e6f6be1b188a8c24": "Filtre",
