@@ -822,6 +822,12 @@ describe("fix findings handoff", () => {
       checks: [],
     });
     expect(spaceAtCut.reviewComments[1]?.text).toBe(`reviewer: ${"x".repeat(986)}...`);
+    const flagAtCut = buildFixFindingsHandoff({
+      ...base,
+      reviewThreads: [thread(`${"x".repeat(985)}🇯🇵 and more of the review.${"y".repeat(100)}`)],
+      checks: [],
+    });
+    expect(flagAtCut.reviewComments[1]?.text).toBe(`reviewer: ${"x".repeat(985)}...`);
   });
 
   it("keeps the newest threads and the failing checks when it has to cut", () => {
