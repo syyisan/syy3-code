@@ -9,10 +9,12 @@ import {
   useState,
   type ComponentProps,
   type FocusEvent,
+  type KeyboardEvent,
   type MouseEventHandler,
   type PointerEvent,
   type ReactElement,
   type ReactNode,
+  type SyntheticEvent,
 } from "react";
 import { flushSync } from "react-dom";
 
@@ -53,6 +55,8 @@ interface SharedTooltipContent {
   readonly dir?: "ltr" | "rtl" | "auto";
   /** See TooltipPopup: the popup holds links or buttons, so it does not describe the trigger. */
   readonly interactive?: boolean;
+  /** The pointer can enter the popup, to select its text. Implied by `interactive` and `path`. */
+  readonly hoverable?: boolean;
   readonly onContextMenu?: MouseEventHandler<HTMLElement>;
   /** Hover delay before it opens. */
   readonly delay?: number;
@@ -88,6 +92,7 @@ interface SharedTooltipApi {
   dismiss(anchor: HTMLElement): void;
   /** An unmounting trigger drops its own pending open and closes the popup only if it is its. */
   release(anchor: HTMLElement): void;
+  isOpen(anchor: HTMLElement): boolean;
   holdOpen(): void;
   stopSafePolygon(): void;
 }
@@ -105,6 +110,17 @@ function resolvePopupSide(popup: HTMLElement, fallback: SafePolygonSide): SafePo
 function isLikePlacement(a: SharedTooltipContent, b: SharedTooltipContent) {
   return a.side === b.side && a.align === b.align && a.variant === b.variant;
 }
+
+// Other labels let the pointer through, so a click reaches the row or button they cover.
+function isHoverable(content: SharedTooltipContent) {
+  return content.hoverable || content.interactive || content.variant === "path";
+}
+
+// Focus bubbles from a nested trigger to the ones around it; the innermost shows its tooltip.
+const claimedFocus = new WeakSet<Event>();
+
+const TEXT_ENTRY_SELECTOR =
+  "input, textarea, select, [contenteditable]:not([contenteditable=false])";
 
 function createPositionAnchor(anchor: HTMLElement) {
   let rect: DOMRect | undefined;
@@ -255,7 +271,7 @@ export function SharedTooltipProvider({ children }: { children: ReactNode }) {
         const active = current.current;
         const isOwnActive = active?.anchor === anchor && active.open;
         const isOwnPending = pending.current?.anchor === anchor;
-        if (isOwnActive && popupRef.current) {
+        if (isOwnActive && popupRef.current && isHoverable(active)) {
           // A sidebar badge can move when the pointer enters its popup and the row loses hover.
           active.positionAnchor?.freeze();
           const floating = popupRef.current;
@@ -326,7 +342,8 @@ export function SharedTooltipProvider({ children }: { children: ReactNode }) {
           active.variant === content.variant &&
           active.className === content.className &&
           active.dir === content.dir &&
-          active.interactive === content.interactive
+          active.interactive === content.interactive &&
+          active.hoverable === content.hoverable
         ) {
           return;
         }
@@ -371,6 +388,9 @@ export function SharedTooltipProvider({ children }: { children: ReactNode }) {
           commit({ ...current.current, open: false });
         }
       },
+      isOpen(anchor) {
+        return current.current?.anchor === anchor && current.current.open;
+      },
       holdOpen() {
         stopSafePolygon();
         clearTimer();
@@ -413,7 +433,7 @@ export function SharedTooltipProvider({ children }: { children: ReactNode }) {
             collisionAvoidance={state.collisionAvoidance}
             variant={state.variant ?? "default"}
             instantPosition={state.instant}
-            className={cn("pointer-events-auto", state.className)}
+            className={cn(isHoverable(state) && "pointer-events-auto", state.className)}
             dir={state.dir}
             interactive={state.interactive ?? false}
             onContextMenu={state.onContextMenu}
@@ -439,6 +459,15 @@ export interface SharedTooltipTriggerProps {
   onFocus: (event: FocusEvent<HTMLElement>) => void;
   onBlur: (event: FocusEvent<HTMLElement>) => void;
   onPointerDown: (event: PointerEvent<HTMLElement>) => void;
+  onKeyDown: (event: KeyboardEvent<HTMLElement>) => void;
+}
+
+// React also bubbles events from portals, such as a menu or dialog rendered by the trigger's children.
+function isInside<E extends SyntheticEvent<HTMLElement>>(
+  event: E,
+): event is E & { readonly target: Element } {
+  // Not `instanceof`: a pop-out window has its own Node class.
+  return event.currentTarget.contains(event.target as Node);
 }
 
 /**
@@ -502,6 +531,7 @@ export function useSharedTooltip(
     // Capture runs outer triggers first, so a nested trigger still wins as it did on pointerenter.
     onPointerMoveCapture: (event) => {
       if (!awaitingPointerMove.current || event.pointerType === "touch") return;
+      if (!isInside(event)) return;
       awaitingPointerMove.current = false;
       const trigger = event.currentTarget;
       anchorRef.current = trigger;
@@ -526,14 +556,25 @@ export function useSharedTooltip(
     // Keyboard focus shows it at once, as Base UI does.
     onFocus: (event) => {
       // A wrapper's handler sees focus bubble from the control inside it, so check the focused element.
-      const focused = event.target instanceof Element ? event.target : event.currentTarget;
-      if (enabled && focused.matches(":focus-visible")) {
+      if (claimedFocus.has(event.nativeEvent) || !isInside(event)) return;
+      if (enabled && event.target.matches(":focus-visible")) {
+        claimedFocus.add(event.nativeEvent);
         anchorRef.current = event.currentTarget;
         api.show(event.currentTarget, content, true);
       }
     },
     onBlur: (event) => api.blur(event.currentTarget, event.relatedTarget),
     onPointerDown: (event) => api.dismiss(event.currentTarget),
+    // The popup is not nested in a dialog around the trigger, so that dialog would close as well.
+    onKeyDown: (event) => {
+      if (event.key !== "Escape" || event.nativeEvent.isComposing) return;
+      if (event.isPropagationStopped() || event.isDefaultPrevented()) return;
+      if (!isInside(event) || event.target.closest(TEXT_ENTRY_SELECTOR)) return;
+      if (!api.isOpen(event.currentTarget)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      api.dismiss(event.currentTarget);
+    },
   };
 }
 
@@ -585,6 +626,7 @@ export function SharedTooltipTrigger({
   className,
   dir,
   interactive = false,
+  hoverable = false,
   onContextMenu,
   delay,
   disabled,
@@ -601,6 +643,7 @@ export function SharedTooltipTrigger({
   className?: SharedTooltipContent["className"];
   dir?: SharedTooltipContent["dir"];
   interactive?: boolean;
+  hoverable?: boolean;
   onContextMenu?: SharedTooltipContent["onContextMenu"];
   delay?: number;
   disabled?: boolean | undefined;
@@ -619,6 +662,7 @@ export function SharedTooltipTrigger({
       ...(className ? { className } : {}),
       ...(dir ? { dir } : {}),
       ...(interactive ? { interactive } : {}),
+      ...(hoverable ? { hoverable } : {}),
       ...(onContextMenu ? { onContextMenu } : {}),
       ...(delay === undefined ? {} : { delay }),
     },
@@ -636,7 +680,7 @@ export function SharedTooltipTrigger({
         {...(align ? { align } : {})}
         {...(sideOffset === undefined ? {} : { sideOffset })}
         {...(variant ? { variant } : {})}
-        {...(className ? { className } : {})}
+        className={cn((hoverable || interactive) && "pointer-events-auto", className)}
         {...(dir ? { dir } : {})}
         interactive={interactive}
         onContextMenu={onContextMenu}

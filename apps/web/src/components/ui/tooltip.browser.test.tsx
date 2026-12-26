@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { createPortal } from "react-dom";
 import { expect, it, vi } from "vite-plus/test";
 import { commands, page, userEvent } from "vite-plus/test/browser";
 
@@ -7,6 +8,7 @@ import { act, fakeTimers, render } from "../../../test/render";
 import { useThreadPopoutStore } from "~/threadPopoutStore";
 import { openTestPopout } from "../../../test/popoutWindow";
 import { DialogWindow } from "../DialogWindow";
+import { Dialog, DialogPopup, DialogTitle } from "./dialog";
 import { Popover, PopoverPopup, PopoverTrigger } from "./popover";
 import { SharedTooltipDelay, SharedTooltipProvider, SharedTooltipTrigger } from "./shared-tooltip";
 import { Tooltip, TooltipPopup, TooltipScrollDismissArea, TooltipTrigger } from "./tooltip";
@@ -408,6 +410,7 @@ it("opens the next menu item's tooltip when the menu moves focus to it", async (
           // A menu focuses the item under the pointer as it moves, blurring the one it left.
           <SharedTooltipTrigger
             key={item}
+            hoverable
             label={`${item} hint`}
             side="right"
             sideOffset={40}
@@ -446,6 +449,7 @@ it("keeps a held side popup in place when its trigger moves as the pointer enter
             The badge moves less than half its width, so the pointer stays on it and off the popup. */}
         <SharedTooltipTrigger
           label="Linked pull request"
+          interactive
           side="right"
           align="start"
           sideOffset={0}
@@ -571,29 +575,200 @@ it("closes when its open trigger becomes disabled, and opens once enabled under 
   await expect.element(page.getByText("Full name")).not.toBeInTheDocument();
 });
 
-it("keeps a popover open when its trigger's shared tooltip is pressed", async () => {
+it.each(["top", "bottom"] as const)(
+  "clicks the neighbouring row through a %s label that covers it",
+  async (side) => {
+    const onOpen = vi.fn();
+    await using screen = await render(
+      <SharedTooltipProvider>
+        <div className="flex w-60 flex-col py-20">
+          {["First", "Second", "Third"].map((name) => (
+            <div key={name} className="flex h-9">
+              <button type="button" className="flex-1" onClick={() => onOpen(name)}>
+                {name}
+              </button>
+              <SharedTooltipTrigger
+                label="Snooze thread"
+                side={side}
+                render={<button type="button" className="w-12" aria-label={`Snooze ${name}`} />}
+              />
+            </div>
+          ))}
+        </div>
+      </SharedTooltipProvider>,
+    );
+    await userEvent.hover(screen.getByRole("button", { name: "Snooze Second" }));
+    const label = page.getByText("Snooze thread");
+    await expect.element(label).toBeVisible();
+    await vi.waitFor(() => expect(document.getAnimations()).toEqual([]));
+
+    const name = side === "top" ? "First" : "Third";
+    const row = screen.getByRole("button", { name, exact: true });
+    const box = row.element().getBoundingClientRect();
+    const popup = label.element().closest('[data-slot="tooltip-popup"]')!.getBoundingClientRect();
+    const x = (Math.max(box.left, popup.left) + Math.min(box.right, popup.right)) / 2;
+    const y = (Math.max(box.top, popup.top) + Math.min(box.bottom, popup.bottom)) / 2;
+    expect(popup.left).toBeLessThan(box.right);
+    await userEvent.click(row, { position: { x: x - box.left, y: y - box.top }, timeout: 2_000 });
+    expect(onOpen).toHaveBeenCalledExactlyOnceWith(name);
+  },
+);
+
+it.each([
+  { kind: "text", props: {}, pressable: false },
+  { kind: "path", props: { variant: "path" as const }, pressable: true },
+  { kind: "interactive", props: { interactive: true }, pressable: true },
+  { kind: "hoverable", props: { hoverable: true }, pressable: true },
+])("keeps a popover open when its trigger's $kind tooltip is pressed", async (c) => {
+  const onOpenChange = vi.fn();
+  const onUnder = vi.fn();
   await using _screen = await render(
     <SharedTooltipProvider>
-      <Popover defaultOpen>
+      <Popover defaultOpen onOpenChange={onOpenChange}>
         <PopoverTrigger>Options</PopoverTrigger>
         <PopoverPopup>
-          <SharedTooltipTrigger
-            label="Copies the link"
-            side="right"
-            render={<button type="button" />}
-          >
-            Copy
-          </SharedTooltipTrigger>
+          <div className="flex w-60">
+            <SharedTooltipTrigger
+              label="Copies-the-link"
+              side="right"
+              render={<button type="button" />}
+              {...c.props}
+            >
+              Copy
+            </SharedTooltipTrigger>
+            <button type="button" className="flex-1" onClick={onUnder}>
+              Under
+            </button>
+          </div>
         </PopoverPopup>
       </Popover>
     </SharedTooltipProvider>,
   );
   const copy = page.getByRole("button", { name: "Copy" });
   await userEvent.hover(copy);
+  const label = page.getByText("Copies-the-link");
+  await expect.element(label).toBeVisible();
+  await vi.waitFor(() => expect(document.getAnimations()).toEqual([]));
+  const popup = label.element().closest('[data-slot="tooltip-popup"]')!;
+  const under = page.getByRole("button", { name: "Under" });
+  if (c.pressable) {
+    await userEvent.click(popup);
+    expect(onUnder).not.toHaveBeenCalled();
+    await expect.element(label).toBeVisible();
+  } else {
+    const box = popup.getBoundingClientRect();
+    const underBox = under.element().getBoundingClientRect();
+    await userEvent.click(under, {
+      position: { x: (box.left + box.right) / 2 - underBox.left, y: underBox.height / 2 },
+      timeout: 2_000,
+    });
+    expect(onUnder).toHaveBeenCalledOnce();
+  }
+  expect(onOpenChange).not.toHaveBeenCalled();
+  expect(copy.element().closest('[data-slot="popover-popup"]')).toHaveAttribute("data-open");
+});
+
+it("still closes a popover when the page beside its tooltip is pressed", async () => {
+  await using _screen = await render(
+    <SharedTooltipProvider>
+      <Popover defaultOpen>
+        <PopoverTrigger>Options</PopoverTrigger>
+        <PopoverPopup>
+          <button type="button">Copy</button>
+        </PopoverPopup>
+      </Popover>
+      <p className="pt-60">Page</p>
+    </SharedTooltipProvider>,
+  );
+  await expect.element(page.getByRole("button", { name: "Copy" })).toBeVisible();
+  await userEvent.click(page.getByText("Page"));
+  await expect.element(page.getByRole("button", { name: "Copy" })).not.toBeInTheDocument();
+});
+
+it("shows a nested button's own tooltip on keyboard focus, not the card around it", async () => {
+  await using screen = await render(
+    <SharedTooltipProvider>
+      <SharedTooltipTrigger label="Thread details" render={<div role="group" tabIndex={0} />}>
+        Thread
+        <SharedTooltipTrigger label="Snooze thread" render={<button type="button" />}>
+          Snooze
+        </SharedTooltipTrigger>
+        <button type="button">Plain</button>
+      </SharedTooltipTrigger>
+    </SharedTooltipProvider>,
+  );
+  await userEvent.keyboard("{Tab}");
+  await expect.element(page.getByText("Thread details")).toBeVisible();
+
+  await userEvent.keyboard("{Tab}");
+  const snooze = screen.getByRole("button", { name: "Snooze" });
+  await expect.element(snooze).toHaveFocus();
+  await expect.element(page.getByText("Snooze thread")).toBeVisible();
+  await expect.element(snooze).toHaveAttribute("aria-describedby");
+  expect(page.getByText("Thread details").query()).toBeNull();
+  expect(screen.getByRole("group").element()).not.toHaveAttribute("aria-describedby");
+});
+
+it("ignores focus and the pointer in a popup drawn outside the trigger", async () => {
+  await using screen = await render(
+    <SharedTooltipProvider>
+      <SharedTooltipTrigger label="Thread details" render={<div />}>
+        Thread
+        {createPortal(<button type="button">Rename</button>, document.body)}
+      </SharedTooltipTrigger>
+    </SharedTooltipProvider>,
+  );
+  using _timers = fakeTimers();
+  const rename = page.getByRole("button", { name: "Rename" });
+  await userEvent.keyboard("{Tab}");
+  await expect.element(rename).toHaveFocus();
+  await userEvent.hover(rename);
+  await act(() => vi.advanceTimersByTime(1_000));
+  expect(page.getByText("Thread details").query()).toBeNull();
+  await userEvent.hover(screen.getByText("Thread"));
+  await act(() => vi.advanceTimersByTime(1_000));
+  expect(page.getByText("Thread details").query()).not.toBeNull();
+});
+
+it("Escape on a focused trigger closes its tooltip and leaves the dialog open", async () => {
+  await using _screen = await render(
+    <SharedTooltipProvider>
+      <Dialog defaultOpen>
+        <DialogPopup>
+          <DialogTitle>Commit</DialogTitle>
+          <SharedTooltipTrigger label="Copies the link" render={<button type="button" />}>
+            Copy
+          </SharedTooltipTrigger>
+        </DialogPopup>
+      </Dialog>
+    </SharedTooltipProvider>,
+  );
+  const dialog = page.getByRole("dialog", { name: "Commit" });
+  await expect.element(dialog).toBeVisible();
+  const copy = page.getByRole("button", { name: "Copy" });
+  // Tab from the page into the dialog, so the focus shows and opens the tooltip.
+  await vi.waitFor(async () => {
+    await userEvent.keyboard("{Tab}");
+    expect(document.activeElement).toBe(copy.element());
+  });
   const label = page.getByText("Copies the link");
   await expect.element(label).toBeVisible();
-  await userEvent.click(label);
-  await expect.element(copy).toBeVisible();
+
+  const composing = new KeyboardEvent("keydown", {
+    key: "Escape",
+    isComposing: true,
+    bubbles: true,
+    cancelable: true,
+  });
+  await act(() => void copy.element().dispatchEvent(composing));
+  expect(composing.defaultPrevented).toBe(false);
+  await expect.element(label).toBeVisible();
+
+  await userEvent.keyboard("{Escape}");
+  await expect.element(label).not.toBeInTheDocument();
+  await expect.element(dialog).toHaveAttribute("data-open");
+  await userEvent.keyboard("{Escape}");
+  await expect.element(dialog).not.toBeInTheDocument();
 });
 
 it("leaves Escape to the focused field while its tooltip is open", async () => {
