@@ -21,6 +21,7 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import WorkflowsMigration from "../persistence/Migrations/133_Workflows.ts";
 import WorkflowSkippedRunsMigration from "../persistence/Migrations/136_WorkflowSkippedRuns.ts";
 import WorkflowRunTagsMigration from "../persistence/Migrations/138_WorkflowRunTags.ts";
+import WorkflowMailSenderMigration from "../persistence/Migrations/141_WorkflowMailSender.ts";
 import WorkflowRunTagIndexMigration from "../persistence/Migrations/145_WorkflowRunTagIndex.ts";
 import WorkflowRunResultPreviewsMigration from "../persistence/Migrations/172_WorkflowRunResultPreviews.ts";
 import WorkflowStepMessageMigration from "../persistence/Migrations/191_WorkflowStepMessage.ts";
@@ -64,6 +65,7 @@ const setup = Effect.fn("setup")(function* (
   yield* Effect.provide(
     Effect.andThen(WorkflowsMigration, WorkflowSkippedRunsMigration).pipe(
       Effect.andThen(WorkflowRunTagsMigration),
+      Effect.andThen(WorkflowMailSenderMigration),
       Effect.andThen(WorkflowRunTagIndexMigration),
       Effect.andThen(WorkflowRunResultPreviewsMigration),
       Effect.andThen(WorkflowStepMessageMigration),

@@ -51,6 +51,7 @@ import WorkflowsMigration from "../persistence/Migrations/133_Workflows.ts";
 import WorkflowSkippedRunsMigration from "../persistence/Migrations/136_WorkflowSkippedRuns.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import WorkflowRunTagsMigration from "../persistence/Migrations/138_WorkflowRunTags.ts";
+import WorkflowMailSenderMigration from "../persistence/Migrations/141_WorkflowMailSender.ts";
 import WorkflowRunTagIndexMigration from "../persistence/Migrations/145_WorkflowRunTagIndex.ts";
 import WorkflowRunResultPreviewsMigration from "../persistence/Migrations/172_WorkflowRunResultPreviews.ts";
 import WorkflowStepMessageMigration from "../persistence/Migrations/191_WorkflowStepMessage.ts";
@@ -398,7 +399,16 @@ const fix = workflow(
       });
       const answer = yield* ask("merge", {
         title: `Merge ${written.value.branch}?`,
-        choices: ["Merge", "Leave"],
+        choices: [
+          "Merge",
+          "Leave",
+          {
+            value: "Request changes",
+            description: "Return the patch for review",
+            requireReason: true,
+          },
+        ],
+        links: [{ label: "Review checklist", url: "https://example.com/checklist" }],
         data: { branch: written.value.branch },
       });
       if (Option.isNone(answer) || answer.value.choice !== "Merge") return yield* stop("left");
@@ -894,6 +904,7 @@ const harness = Effect.fnUntraced(function* (
   yield* Effect.provide(
     Effect.andThen(WorkflowsMigration, WorkflowSkippedRunsMigration).pipe(
       Effect.andThen(WorkflowRunTagsMigration),
+      Effect.andThen(WorkflowMailSenderMigration),
       Effect.andThen(WorkflowRunTagIndexMigration),
       Effect.andThen(WorkflowRunResultPreviewsMigration),
       Effect.andThen(WorkflowStepMessageMigration),
@@ -1685,18 +1696,41 @@ it.effect(
           assert.deepStrictEqual(question?.thread, { threadId: "thread-1", environmentId: null });
           assert.deepStrictEqual(question?.request, {
             title: "Merge fix/1?",
-            choices: ["Merge", "Leave"],
+            choices: ["Merge", "Leave", "Request changes"],
+            choiceDetails: [
+              {
+                value: "Request changes",
+                description: "Return the patch for review",
+                requireReason: true,
+              },
+            ],
+            links: [{ label: "Review checklist", url: "https://example.com/checklist" }],
             data: { branch: "fix/1" },
           });
           const refused = yield* workflows
             .signal({ runId, wait: "merge" }, { choice: "Maybe" }, { id: "a0" })
             .pipe(Effect.flip);
           assert.include(refused.message, "merge waits for");
+          const missingReason = yield* workflows
+            .answer(runId, "merge", { choice: "Request changes", reason: " " }, "Browser")
+            .pipe(Effect.flip);
+          assert.include(missingReason.message, "needs a reason");
+          const answeredAt = DateTime.formatIso(yield* DateTime.now);
           // Clicked twice: one answer, and nothing kept to answer it again.
           yield* Effect.all(
             [
-              workflows.answer(runId, "merge", { choice: "Merge" }),
-              workflows.answer(runId, "merge", { choice: "Merge" }),
+              workflows.answer(
+                runId,
+                "merge",
+                { choice: "Merge", answeredBy: "forged" },
+                "Browser",
+              ),
+              workflows.answer(
+                runId,
+                "merge",
+                { choice: "Merge", answeredBy: "forged" },
+                "Browser",
+              ),
             ],
             { concurrency: "unbounded" },
           );
@@ -1713,13 +1747,16 @@ it.effect(
           // Each step keeps what it produced, for a person reading the run afterwards.
           const { steps } = yield* workflows.get(runId);
           assert.deepStrictEqual(
-            steps.map((step) => [step.name, step.result]),
-            [
-              ["write", { branch: "fix/1" }],
-              ["merge", { choice: "Merge" }],
-              ["land", "merged as abc123"],
-            ],
+            steps.map((step) => step.name),
+            ["write", "merge", "land"],
           );
+          assert.deepStrictEqual(steps[0]?.result, { branch: "fix/1" });
+          assert.deepStrictEqual(steps[1]?.result, {
+            choice: "Merge",
+            answeredBy: "Browser",
+            answeredAt,
+          });
+          assert.equal(steps[2]?.result, "merged as abc123");
         }),
       );
     }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),

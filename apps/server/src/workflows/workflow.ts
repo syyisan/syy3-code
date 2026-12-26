@@ -468,6 +468,27 @@ interface WaitOptions<A, I> {
   readonly watch?: Schema.Json | undefined;
 }
 
+export const answerStamped = (
+  wait: { readonly request_json: string | null; readonly schema_json: string },
+  value: Schema.Json,
+  sender: WorkflowStore.SignalSender,
+): Schema.Json => {
+  if (
+    wait.request_json === null ||
+    !wait.schema_json.includes('"answeredAt"') ||
+    typeof value !== "object" ||
+    value === null ||
+    Array.isArray(value)
+  )
+    return value;
+  const { answeredBy: _by, answeredAt: _at, ...given } = value as Schema.JsonObject;
+  return {
+    ...given,
+    ...(sender.answeredBy === undefined ? {} : { answeredBy: sender.answeredBy }),
+    answeredAt: sender.answeredAt,
+  };
+};
+
 const sameAddress = (left: WorkflowStore.SignalAddress, right: WorkflowStore.SignalAddress) =>
   "runId" in left
     ? "runId" in right && left.runId === right.runId && left.wait === right.wait
@@ -498,7 +519,18 @@ const waitClaimed = Effect.fnUntraced(function* <A, I>(
     while (true) {
       const early = yield* run.store.mailNext(addresses, passed);
       if (early === undefined) return;
-      const value = WorkflowStore.jsonValue(early.valueJson);
+      const sent = WorkflowStore.jsonValue(early.valueJson);
+      const value =
+        options.request === undefined
+          ? sent
+          : answerStamped(
+              {
+                request_json: WorkflowStore.jsonText(options.request),
+                schema_json: WorkflowStore.jsonText(schema),
+              },
+              sent,
+              early.sender ?? { answeredAt: DateTime.formatIso(yield* DateTime.now) },
+            );
       if (Result.isFailure(yield* fits(value))) {
         // Kept when it went to a channel: another run, or another version, may read it.
         if (sameAddress(early.address, here)) yield* run.store.mailDelete(early.signalId);

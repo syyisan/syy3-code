@@ -1,4 +1,6 @@
 {
+  "2285ded17dae3131": "Answered by {author}",
+  "91eb4a509bf4ec1c": "Requires a reason",
   "d4ece5c971d4b3e8": "Open in new tab",
   "8598c307c73eb995": "Runs {vendor}'s installer, which may also change your shell profile.",
   "464a62e9e2efad9a": "If it is not installed, runs {vendor}'s installer, which may also change your shell profile.",

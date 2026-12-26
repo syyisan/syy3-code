@@ -262,6 +262,46 @@ describe("WorkflowRunsView", () => {
     );
   });
 
+  it("shows choice details and requires a reason only for those choices", async () => {
+    setup({
+      runs: [run({ runId: "ship", title: "Release 1.2", status: "waiting", detail: "approve" })],
+      questions: [
+        {
+          ...question,
+          request: {
+            title: "Ship release 1.2?",
+            choices: ["Ship", "Hold"],
+            choiceDetails: [
+              { value: "Hold", description: "Leave the release open.", requireReason: true },
+            ],
+            links: [{ label: "Release checklist", url: "https://example.com/checklist" }],
+          },
+        },
+      ],
+    });
+    await using _desktop = await desktop();
+    await using screen = await render(page("ship"));
+    await expect
+      .element(screen.getByRole("link", { name: "Release checklist" }))
+      .toHaveAttribute("href", "https://example.com/checklist");
+    await expect.element(screen.getByText("Leave the release open.")).toBeVisible();
+    const hold = screen.getByRole("button", { name: "Hold", exact: true });
+    await expect.element(hold).toBeDisabled();
+    await expect.element(screen.getByRole("button", { name: "Ship", exact: true })).toBeEnabled();
+    await userEvent.fill(
+      screen.getByRole("textbox", { name: "Reason for Ship release 1.2?" }),
+      "Regression",
+    );
+    await expect.element(hold).toBeEnabled();
+    await hold.click();
+    await vi.waitFor(() =>
+      expect(state.commands).toContainEqual([
+        "workflow answer",
+        { runId: "ship", name: "approve", choice: "Hold", reason: "Regression" },
+      ]),
+    );
+  });
+
   it("keeps a waiting question's focus when its steps arrive", async () => {
     setup(
       {

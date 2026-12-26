@@ -24,6 +24,12 @@ export interface WorkflowQuestionView {
   readonly title: string;
   readonly choices: ReadonlyArray<string>;
   readonly body: string | null;
+  readonly choiceDetails?: ReadonlyArray<{
+    readonly value: string;
+    readonly description: string | null;
+    readonly requireReason: boolean;
+  }>;
+  readonly links?: ReadonlyArray<{ readonly label: string; readonly url: string }>;
 }
 
 function field(value: unknown, key: string): unknown {
@@ -32,20 +38,56 @@ function field(value: unknown, key: string): unknown {
     : undefined;
 }
 
+const nonblankText = (value: unknown): string | null =>
+  typeof value === "string" && value.trim() !== "" ? value : null;
+
 /**
  * What a question shows. `request` is whatever the workflow handed `ask`, so a part that is
  * missing or of another shape is left out instead of failing the whole list.
  */
 export function readWorkflowQuestion(question: WorkflowQuestion): WorkflowQuestionView {
-  const title = field(question.request, "title");
   const choices = field(question.request, "choices");
-  const body = field(field(question.request, "data"), "body");
+  const values = Array.isArray(choices)
+    ? choices.filter((choice): choice is string => typeof choice === "string")
+    : [];
+  const details = field(question.request, "choiceDetails");
+  const choiceDetails = Array.isArray(details)
+    ? values.flatMap((value) => {
+        const detail = details.find((entry) => field(entry, "value") === value);
+        if (detail === undefined) return [];
+        return [
+          {
+            value,
+            description: nonblankText(field(detail, "description")),
+            requireReason: field(detail, "requireReason") === true,
+          },
+        ];
+      })
+    : [];
+  const requestedLinks = field(question.request, "links");
+  const links = Array.isArray(requestedLinks)
+    ? requestedLinks.flatMap((link) => {
+        const label = nonblankText(field(link, "label"));
+        const url = field(link, "url");
+        if (label === null || typeof url !== "string") return [];
+        const protocol = URL.parse(url)?.protocol;
+        return protocol === "http:" || protocol === "https:" ? [{ label, url }] : [];
+      })
+    : [];
   return {
-    title: typeof title === "string" && title.trim() !== "" ? title : question.name,
-    choices: Array.isArray(choices)
-      ? choices.filter((choice): choice is string => typeof choice === "string")
-      : [],
-    body: typeof body === "string" && body.trim() !== "" ? body : null,
+    title: nonblankText(field(question.request, "title")) ?? question.name,
+    choices: values,
+    body: nonblankText(field(field(question.request, "data"), "body")),
+    ...(choiceDetails.length === 0 ? {} : { choiceDetails }),
+    ...(links.length === 0
+      ? {}
+      : {
+          links: [
+            ...new Map(
+              links.map((link) => [JSON.stringify([link.url, link.label]), link]),
+            ).values(),
+          ],
+        }),
   };
 }
 
@@ -657,14 +699,19 @@ const openEnd = (beat: WorkflowBeat) =>
   beat.status === "running" ? Number.POSITIVE_INFINITY : beat.endMs;
 
 /** What a person answered a question with, when a step's result is such an answer. */
-export function workflowAnswer(
-  result: WorkflowStep["result"],
-): { readonly choice: string; readonly reason: string | null } | null {
+export function workflowAnswer(result: WorkflowStep["result"]): {
+  readonly choice: string;
+  readonly reason: string | null;
+  readonly answeredBy?: string;
+} | null {
   const choice = field(result, "choice");
-  const reason = field(result, "reason");
-  return typeof choice === "string"
-    ? { choice, reason: typeof reason === "string" && reason.trim() !== "" ? reason : null }
-    : null;
+  if (typeof choice !== "string") return null;
+  const answeredBy = nonblankText(field(result, "answeredBy"));
+  return {
+    choice,
+    reason: nonblankText(field(result, "reason")),
+    ...(answeredBy === null ? {} : { answeredBy }),
+  };
 }
 
 /** Steps that were under way at the same time, shown side by side. */

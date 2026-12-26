@@ -46,6 +46,7 @@ import {
 } from "../scheduledTasks/Schedule.ts";
 import { constantTimeEquals } from "../scheduledTasks/webhookVerification.ts";
 import {
+  answerStamped,
   END_STEP,
   type EngineWorkflow,
   engineTag,
@@ -59,7 +60,7 @@ import {
 import { issueReference, noteFor, stepReferences } from "./runReferences.ts";
 import { forStep, KeyValues, layerKeyValues, EngineLink, layerEngineLink } from "./stepServices.ts";
 import { WorkflowAgents } from "./WorkflowAgents.ts";
-import { settleTurn, TurnEnd, TurnWatch } from "./workflowAgent.ts";
+import { answerProblem, settleTurn, TurnEnd, TurnWatch } from "./workflowAgent.ts";
 import {
   answersPullRequestQuery,
   type Issue,
@@ -1092,7 +1093,11 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     // A sender's retry of a signal that already woke a wait is not a second signal.
     if (yield* store.signalSeen(options.id)) return "delivered" as const;
     const valueJson = WorkflowStore.jsonText(value);
-    const woke = { expired: false, value };
+    const arrived = {
+      answeredAt: DateTime.formatIso(yield* DateTime.now),
+      answeredBy: options.answeredBy,
+    };
+    let sender = (yield* store.mailSender(options.id)) ?? arrived;
     // One signal per wait: a wait another signal took first sends this one to the next.
     while (true) {
       const wait = yield* store.waitAt(address);
@@ -1102,7 +1107,12 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       }
       if (wait === undefined) break;
       const schema = WorkflowStore.jsonValue(wait.schema_json) as Record<string, Schema.Json>;
-      const checked = yield* checkOutput(schema, valueJson);
+      if (wait.request_json !== null) {
+        const problem = answerProblem(WorkflowStore.jsonValue(wait.request_json), value);
+        if (problem !== undefined) return yield* new WorkflowInputError({ problem });
+      }
+      const woke = { expired: false, value: answerStamped(wait, value, sender) };
+      const checked = yield* checkOutput(schema, WorkflowStore.jsonText(woke.value));
       if (Result.isFailure(checked)) {
         return yield* new WorkflowInputError({
           problem: `The value does not fit what ${wait.name} waits for. ${rejectionText(checked.failure)}`,
@@ -1124,14 +1134,18 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
         ? DateTime.formatIso(now)
         : "9999-12-31T23:59:59.999Z";
     if (yield* store.signalSeen(options.id)) return "delivered" as const;
-    yield* store.mailPut({ signalId: options.id, address, valueJson, expiresAt });
+    yield* store.mailPut({ signalId: options.id, address, valueJson, expiresAt, sender });
+    sender = (yield* store.mailSender(options.id)) ?? sender;
     // The wait may have opened and looked for mail between the look above and this write.
     while (true) {
       const late = yield* store.waitAt(address);
       if (late === undefined) return "buffered" as const;
       const schema = WorkflowStore.jsonValue(late.schema_json) as Record<string, Schema.Json>;
       // Kept for a wait it fits; this one, the oldest on the channel, is not it.
-      if (Result.isFailure(yield* checkOutput(schema, valueJson))) return "buffered" as const;
+      const woke = { expired: false, value: answerStamped(late, value, sender) };
+      if (Result.isFailure(yield* checkOutput(schema, WorkflowStore.jsonText(woke.value)))) {
+        return "buffered" as const;
+      }
       const outcome = yield* store.mailDeliver(
         options.id,
         late.run_id,
@@ -1152,12 +1166,17 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     (address, value, options) => signalWait(address, value, options),
   );
   const answer: Workflows["Service"]["answer"] = Effect.fn("Workflows.answer")(
-    function* (runId, name, value) {
+    function* (runId, name, value, answeredBy) {
       const wait = yield* store.waitAt({ runId, wait: name });
       // Answered already, or never asked: kept, it would answer whatever asks there next.
       if (wait === undefined || wait.request_json === null) return;
       // Named by this asking of the question, so every answer to it is one signal.
-      yield* signalWait({ runId, wait: name }, value, { id: `answer:${wait.token}` }, wait.token);
+      yield* signalWait(
+        { runId, wait: name },
+        value,
+        { id: `answer:${wait.token}`, ...(answeredBy === undefined ? {} : { answeredBy }) },
+        wait.token,
+      );
     },
   );
   const signalAll = Effect.fn("WorkflowEngine.signalAll")(function* (

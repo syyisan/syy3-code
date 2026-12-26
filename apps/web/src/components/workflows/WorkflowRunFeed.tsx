@@ -1541,9 +1541,22 @@ function WorkflowBeatCard({
         return <Note label={beat.name}>{`${gt("nobody answered")} · ${length}`}</Note>;
       return (
         <FeedCard label={beat.name}>
-          <CardHead mark={null} name={beat.name} sub={length} />
+          <CardHead
+            mark={null}
+            name={beat.name}
+            sub={
+              answer.answeredBy === undefined
+                ? length
+                : gt("Answered by {author}", { author: answer.answeredBy })
+            }
+          />
           <p className="mt-3 text-sm">
-            {answer.reason === null ? (
+            {answer.answeredBy !== undefined ? (
+              <>
+                <span className="font-semibold">{answer.choice}</span>
+                {answer.reason === null ? null : `: ${answer.reason}`}
+              </>
+            ) : answer.reason === null ? (
               <T>
                 You said{" "}
                 <span className="font-semibold">
@@ -1857,7 +1870,9 @@ function WorkflowQuestionCard({
   const drafts = useContext(AnswerDrafts);
   const [ownReason, setOwnReason] = useState<string | null>(null);
   const draftKey = `${question.runId}:${question.name}:${question.askedAt}`;
-  const reason = drafts === null ? ownReason : drafts.get(draftKey);
+  const required = view.choiceDetails?.some((choice) => choice.requireReason) ?? false;
+  const savedReason = drafts === null ? ownReason : drafts.get(draftKey);
+  const reason = savedReason ?? (required ? "" : null);
   const setReason = (next: string | null) =>
     drafts === null ? setOwnReason(next) : drafts.set(draftKey, next);
   const [busy, setBusy] = useState(false);
@@ -1873,8 +1888,11 @@ function WorkflowQuestionCard({
       : EnvironmentId.make(question.thread.environmentId);
   const reachable =
     useWorkflowThreadOpen(environmentId, threadEnvironmentId).open !== "unavailable";
+  const meetsReason = (choice: string) =>
+    !view.choiceDetails?.find((detail) => detail.value === choice)?.requireReason ||
+    (reason?.trim() ?? "") !== "";
   const choose = async (choice: string) => {
-    if (busy) return;
+    if (busy || !meetsReason(choice)) return;
     setBusy(true);
     const given = reason?.trim() ?? "";
     const result = await answer({
@@ -1909,18 +1927,41 @@ function WorkflowQuestionCard({
       {view.body ? (
         <ChatMarkdown text={view.body} cwd={undefined} className="mt-1 text-sm" />
       ) : null}
-      <div className="mt-2.5 flex flex-wrap items-center gap-2">
-        {view.choices.map((choice, index) => (
-          <Button
-            key={choice}
-            size="sm"
-            variant={index === 0 ? "default" : "outline"}
-            disabled={busy || !canAnswer}
-            onClick={() => void choose(choice)}
-          >
-            {choice}
-          </Button>
-        ))}
+      {view.links && (
+        <ul className="mt-2 flex flex-wrap gap-3 text-xs">
+          {view.links.map(({ label, url }) => (
+            <li key={JSON.stringify([url, label])}>
+              <a href={url} target="_blank" rel="noreferrer" className="underline">
+                {label}
+              </a>
+            </li>
+          ))}
+        </ul>
+      )}
+      <div className="mt-2.5 flex flex-wrap items-start gap-2">
+        {view.choices.map((choice, index) => {
+          const detail = view.choiceDetails?.find((entry) => entry.value === choice);
+          return (
+            <div key={choice}>
+              <Button
+                size="sm"
+                variant={index === 0 ? "default" : "outline"}
+                disabled={busy || !canAnswer || !meetsReason(choice)}
+                onClick={() => void choose(choice)}
+              >
+                {choice}
+              </Button>
+              {detail?.description && (
+                <p className="mt-1 text-xs text-muted-foreground">{detail.description}</p>
+              )}
+              {detail?.requireReason && (
+                <p className="mt-1 text-xs text-muted-foreground">
+                  <T>Requires a reason</T>
+                </p>
+              )}
+            </div>
+          );
+        })}
       </div>
       {reason === null || (question.thread !== null && reachable) ? (
         <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
@@ -1949,7 +1990,7 @@ function WorkflowQuestionCard({
         <div className="mt-2">
           <Input
             size="sm"
-            autoFocus
+            autoFocus={savedReason !== null}
             value={reason}
             disabled={busy || !canAnswer}
             aria-label={gt("Reason for {title}", { title: view.title })}
