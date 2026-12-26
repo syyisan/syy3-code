@@ -235,7 +235,7 @@ export function applyWorkflowRunsUpdate(
 ): WorkflowRunsSnapshot {
   if (!("_tag" in update)) return update;
   const base = snapshot ?? { workflows: [], runs: [], questions: [] };
-  // Stable sorts, so entries of the same moment keep the order they were sent in.
+  // A stable sort keeps runs of the same moment in the order they were sent.
   const runs = merged(base.runs, update.runs, update.removed, (run) => run.runId).sort(
     (left, right) =>
       left.startedAt === right.startedAt ? 0 : left.startedAt < right.startedAt ? 1 : -1,
@@ -245,10 +245,29 @@ export function applyWorkflowRunsUpdate(
     update.questions,
     update.closed.map(workflowQuestionKey),
     workflowQuestionKey,
-  ).sort((left, right) =>
-    left.askedAt === right.askedAt ? 0 : left.askedAt < right.askedAt ? -1 : 1,
+  ).sort(
+    (left, right) =>
+      compareText(left.askedAt, right.askedAt) ||
+      compareText(left.runId, right.runId) ||
+      compareQuestionNames(left.name, right.name),
   );
   return { ...base, runs, questions };
+}
+
+const compareText = (left: string, right: string) => (left === right ? 0 : left < right ? -1 : 1);
+
+const questionNameEncoder = new TextEncoder();
+
+// SQLite sorts question names by UTF-8 bytes; JavaScript's default sort uses UTF-16 code units.
+function compareQuestionNames(left: string, right: string): number {
+  if (left === right) return 0;
+  const a = questionNameEncoder.encode(left);
+  const b = questionNameEncoder.encode(right);
+  for (let i = 0; i < Math.min(a.length, b.length); i++) {
+    const difference = a[i]! - b[i]!;
+    if (difference !== 0) return difference;
+  }
+  return a.length - b.length;
 }
 
 /** What names an open question: one run asks one question of a name at a time. */

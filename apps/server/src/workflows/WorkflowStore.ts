@@ -1706,7 +1706,7 @@ export const make = Effect.gen(function* () {
     }),
     requests: sql<WaitRow>`
       SELECT ${waitColumns} FROM workflow_waits
-      WHERE request_json IS NOT NULL AND signalled_at IS NULL ORDER BY opened_at
+      WHERE request_json IS NOT NULL AND signalled_at IS NULL ORDER BY opened_at, run_id, name
     `.pipe(Effect.orDie),
     watches: sql<WaitRow>`
       SELECT ${waitColumns} FROM workflow_waits

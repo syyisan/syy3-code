@@ -1478,3 +1478,45 @@ it.effect("cancelling steps keeps the pool name in the queue step", () =>
     }),
   ),
 );
+
+it.effect("requests sort by run and name when opened at the same time", () =>
+  withStore(
+    Effect.gen(function* () {
+      const store = yield* WorkflowStore.WorkflowStore;
+      for (const runId of ["b", "a"]) {
+        yield* store.runStarted({
+          runId,
+          workflow: "ask",
+          engineTag: "ask@1",
+          version: 1,
+          idempotencyKey: runId,
+          input: {},
+        });
+        for (const name of ["😀", "\uE000"]) {
+          yield* store.waitOpened({
+            runId,
+            name,
+            workflow: "ask",
+            token: `${runId}/${name}`,
+            key: undefined,
+            schemaJson: "{}",
+            requestJson: "{}",
+            watchJson: null,
+            deadline: null,
+          });
+        }
+      }
+      const rows = yield* store.requests;
+      assert.equal(new Set(rows.map((row) => row.opened_at)).size, 1);
+      assert.deepStrictEqual(
+        rows.map((row) => [row.run_id, row.name]),
+        [
+          ["a", "\uE000"],
+          ["a", "😀"],
+          ["b", "\uE000"],
+          ["b", "😀"],
+        ],
+      );
+    }),
+  ),
+);
