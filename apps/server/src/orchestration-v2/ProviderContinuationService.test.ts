@@ -8,6 +8,7 @@ import {
   ProviderThreadId,
   RunId,
   ThreadId,
+  PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2Notification,
 } from "@t3tools/contracts";
@@ -216,6 +217,39 @@ describe("ProviderContinuationService", () => {
       );
     });
   });
+
+  it.effect("shortens an over-limit buffered wake but not an over-limit prompt", () =>
+    Effect.gen(function* () {
+      const dispatched = yield* Queue.unbounded<unknown>();
+      const detail = "report ".repeat(20_000);
+      const texts = yield* Effect.gen(function* () {
+        const requests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
+        const sent = [];
+        for (const delivery of [undefined, "message_text"] as const) {
+          yield* requests.offer({
+            threadId,
+            providerThreadId,
+            driver,
+            detail,
+            ...(delivery === undefined ? {} : { delivery }),
+          });
+          sent.push(((yield* Queue.take(dispatched)) as { readonly text: string }).text);
+        }
+        return sent;
+      }).pipe(
+        Effect.provide(
+          layerTest({ dispatched, getThreadRecords: () => Effect.succeed(projection) }),
+        ),
+        Effect.scoped,
+      );
+      const wake = texts[0]!;
+      assert.isAtMost(wake.length, PROVIDER_SEND_TURN_MAX_INPUT_CHARS);
+      assert.isTrue(wake.startsWith("report report "));
+      assert.include(wake, "Shortened from 140,000 characters");
+      // The provider has not seen this one, so cutting it would lose text.
+      assert.equal(texts[1], detail);
+    }),
+  );
 
   it.effect.each(["open", "stopped"] as const)(
     "holds a delayed delegated completion, then dispatches it once while its cohort is %s",
