@@ -12,6 +12,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
@@ -19,6 +20,7 @@ import * as NodePty from "node-pty";
 import { vi } from "vite-plus/test";
 
 import * as ProcessLauncher from "./ProcessLauncher.ts";
+import * as SpawnWorker from "./SpawnWorker.ts";
 
 const TIMEOUT = 30_000;
 const onLinux = it.live.skipIf(HostProcess.Platform.defaultValue() !== "linux");
@@ -263,6 +265,40 @@ describe("ProcessLauncher", () => {
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
     TIMEOUT,
   );
+
+  for (const { name, launchSpawner } of [
+    { name: "helper", launchSpawner: Effect.map(launch, ({ spawner }) => spawner) },
+    {
+      name: "spawn worker",
+      launchSpawner: Layer.build(SpawnWorker.layer).pipe(
+        Effect.map((context) => Context.get(context, ChildProcessSpawner.ChildProcessSpawner)),
+      ),
+    },
+  ]) {
+    onLinux(
+      `closes a command's unread output with its scope, from the ${name}`,
+      () =>
+        Effect.gen(function* () {
+          const spawner = yield* launchSpawner;
+          const fifo = yield* makeHeldFifo("held");
+          // The writer outlives its shell, blocks once its pipe is full, and ends when the pipe closes.
+          const command = ChildProcess.make(
+            "sh",
+            ["-c", 'exec 3>"$FIFO"; timeout 20 yes & exit 0'],
+            { detached: false, env: { FIFO: fifo.path }, extendEnv: true },
+          );
+
+          const exitCode = yield* spawner.spawn(command).pipe(
+            Effect.flatMap((handle) => handle.exitCode),
+            Effect.scoped,
+          );
+
+          expect(exitCode).toBe(0);
+          expect(yield* fifo.released).toBe("");
+        }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+      TIMEOUT,
+    );
+  }
 
   for (const { name, readStat } of [
     {

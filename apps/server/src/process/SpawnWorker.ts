@@ -228,9 +228,10 @@ class WorkerChild
       this.#finals.set(fd, callback);
       this.worker.post({ type: "end", id: this.id, fd });
     };
-    // A caller that destroys its end closes the child pipe, as it would with a real pipe.
+    // A caller that destroys its end closes the child pipe, as it would with a real pipe. This
+    // holds after the exit too: a paused pipe with unread output would never close by itself.
     const destroy = (error: Error | null, callback: (error?: Error | null) => void) => {
-      if (!this.exited) this.worker.post({ type: "destroy", id: this.id, fd });
+      this.worker.post({ type: "destroy", id: this.id, fd });
       callback(error);
     };
     if (fd === 0) return new NodeStream.Writable({ write, final, destroy });
