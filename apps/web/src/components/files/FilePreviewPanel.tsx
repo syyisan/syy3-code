@@ -674,6 +674,14 @@ function WorkspaceDocumentPreview(props: {
       asset={{ environmentId: props.environmentId, resource }}
       origin={gt("File", { $context: "label for a file opened from the workspace" })}
       sourceOnly={props.sourceOnly}
+      readingPositionKey={JSON.stringify([
+        "workspace",
+        props.environmentId,
+        props.threadRef.threadId,
+        props.draft,
+        props.workspaceRoot,
+        props.absolutePath,
+      ])}
       actionsTarget={props.actionsTarget}
     />
   );
