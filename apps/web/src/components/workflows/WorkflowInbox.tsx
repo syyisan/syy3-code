@@ -521,17 +521,20 @@ export function WorkflowInbox({
       : { ...picked, run: nodeById.get(picked.runId)?.run ?? picked.run };
   /** A whole run's row keeps the question on screen until it is answered here and gone. */
   const withShownAsk = (row: WorkflowInboxRow | null): WorkflowInboxRow | null => {
-    // A paused run's row asks nothing; resumed, what it asks next is decided here all the same.
-    if (row !== null && row.ask === null) {
-      const asks = open.find(({ ask, runId }) => runId === row.runId && askOpen(ask))?.ask ?? null;
-      return asks === null ? row : { ...row, ask: asks };
-    }
-    if (row === null || shownAsk === null || row.key !== `run:${row.runId}`) return row;
+    if (row === null) return null;
     const stays =
+      shownAsk !== null &&
+      row.key === `run:${row.runId}` &&
       names(row, shownAsk.question.runId) &&
       (openKeys.has(shownAsk.key) || !answered.has(shownAsk.key));
-    if (!stays || row.ask?.key === shownAsk.key) return row;
-    return { ...row, ask: open.find(({ key }) => key === shownAsk.key)?.ask ?? shownAsk };
+    if (stays) {
+      if (row.ask?.key === shownAsk.key) return row;
+      return { ...row, ask: open.find(({ key }) => key === shownAsk.key)?.ask ?? shownAsk };
+    }
+    if (row.ask !== null) return row;
+    // A paused run's row asks nothing; resumed, what it asks next is decided here all the same.
+    const asks = open.find(({ ask, runId }) => runId === row.runId && askOpen(ask))?.ask ?? null;
+    return asks === null ? row : { ...row, ask: asks };
   };
   // Opening the picked question's run names that run; the question stays the one picked, even
   // while a filter hides it from the list.

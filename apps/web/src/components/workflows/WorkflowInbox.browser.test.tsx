@@ -1331,6 +1331,25 @@ describe("WorkflowInbox answers only the question that was read", () => {
     await vi.waitFor(() => expect(answers()).toEqual(["parent"]));
   });
 
+  it("keeps what was written when a run's only question is closed elsewhere", async () => {
+    setup();
+    await using _ = await desktop();
+    state.snapshot = { workflows: [], runs: [run("a", "#1 Crash")], questions: [question("a", 1)] };
+    await using screen = await render(<QueueWithPane scope="all" />);
+    await readable("a: bug or intended?");
+    const reason = screen.getByRole("textbox", { name: "Reason for a: bug or intended?" });
+    await reason.click();
+    await userEvent.keyboard("Half");
+
+    state.snapshot = { ...state.snapshot, questions: [] };
+    await screen.rerender(<QueueWithPane scope="all" tick={1} />);
+    await expect
+      .element(screen.getByText("This question was closed somewhere else", { exact: false }))
+      .toBeVisible();
+    await expect.element(reason).toHaveFocus();
+    await expect.element(reason).toHaveValue("Half");
+  });
+
   it("keeps the question a filter brought up when a newer one arrives", async () => {
     setup();
     await using _ = await desktop();
