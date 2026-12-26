@@ -286,7 +286,7 @@ describe("IssueDetailPanel", () => {
         author: null,
         body: Array.from({ length: 40 }, (_, index) => `Log line ${index + 1}`).join("\n\n"),
         createdAt: "2026-01-02T00:00:00.000Z",
-        url: `${url}#issuecomment-long`,
+        url: "https://github.com/owner/repo/issues/7#issuecomment-long",
       },
     ]);
     const threadRef = { environmentId: "env-1", threadId: "thread-1" } as never;

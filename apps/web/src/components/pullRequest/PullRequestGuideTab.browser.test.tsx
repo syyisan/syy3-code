@@ -36,6 +36,16 @@ const reference: PullRequestRef = {
   number: 1,
 };
 
+const getShortcutContext = () => ({
+  terminalFocus: false,
+  terminalOpen: false,
+  previewFocus: false,
+  previewOpen: false,
+  isWeb: true,
+  isDesktop: false,
+  modelPickerOpen: false,
+});
+
 const verboseFailure = [
   "Codex CLI command failed: OpenAI Codex v0.164.0",
   ...Array.from({ length: 200 }, (_, line) => `prompt line ${line}: read the change in order`),
@@ -119,6 +129,7 @@ it("shows a failed guide read instead of the last running status", async () => {
       title="Test pull request"
       workspaceRoot="/workspace"
       active
+      getShortcutContext={getShortcutContext}
       canComment={false}
       rangeComments={false}
       completionScope={null}
@@ -146,16 +157,6 @@ const threeStopGuide: PullRequestReviewGuide = {
     questions: [],
   })),
 };
-
-const getShortcutContext = () => ({
-  terminalFocus: false,
-  terminalOpen: false,
-  previewFocus: false,
-  previewOpen: false,
-  isWeb: true,
-  isDesktop: false,
-  modelPickerOpen: false,
-});
 
 function ChatBeside({
   composerKeys,

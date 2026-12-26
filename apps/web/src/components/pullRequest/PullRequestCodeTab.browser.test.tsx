@@ -1233,7 +1233,7 @@ it("refreshes inline review pagination when comment count or cursor changes", as
 });
 
 it("follows whitespace setting changes until the tab toggle overrides it", async () => {
-  setup({ paged: false });
+  const { tab } = setup({ paged: false });
   mocks.whitespaceOnly = true;
   __setClientSettingsForTests({
     ...DEFAULT_CLIENT_SETTINGS,
