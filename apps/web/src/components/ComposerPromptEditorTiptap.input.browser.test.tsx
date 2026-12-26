@@ -662,19 +662,25 @@ it.each([
 );
 
 it.each([
-  { richText: true, composing: true, text: '"', expected: '"' },
-  { richText: true, composing: false, text: "*", expected: "*word*" },
-  { richText: false, composing: false, text: "*", expected: "*" },
-])("replaces or surrounds selected text: %j", async ({ richText, composing, text, expected }) => {
-  await using screen = await mountEditor("word", richText);
-  const { editor } = screen;
-  await act(async () => {
-    editor.commands.setTextSelection({ from: 1, to: 5 });
-    if (composing) editor.view.dom.dispatchEvent(new CompositionEvent("compositionstart"));
-    typeText(editor, 1, 5, text);
-  });
-  await vi.waitFor(() => expect(serializeEditorDoc(editor.state.doc).value).toBe(expected));
-});
+  { richText: true, composing: true, selectAll: false, text: '"', expected: '"' },
+  { richText: true, composing: false, selectAll: false, text: "*", expected: "*word*" },
+  { richText: true, composing: false, selectAll: true, text: "(", expected: "(word)" },
+  { richText: false, composing: false, selectAll: false, text: "*", expected: "*" },
+])(
+  "replaces or surrounds selected text: %j",
+  async ({ richText, composing, selectAll, text, expected }) => {
+    await using screen = await mountEditor("word", richText);
+    const { editor } = screen;
+    await act(async () => {
+      if (selectAll) editor.commands.selectAll();
+      else editor.commands.setTextSelection({ from: 1, to: 5 });
+      if (composing) editor.view.dom.dispatchEvent(new CompositionEvent("compositionstart"));
+      const { from, to } = editor.state.selection;
+      typeText(editor, from, to, text);
+    });
+    await vi.waitFor(() => expect(serializeEditorDoc(editor.state.doc).value).toBe(expected));
+  },
+);
 
 it.each([
   { code: "echo @prod next", from: 11, to: 16, expected: "echo @prod( next)" },
