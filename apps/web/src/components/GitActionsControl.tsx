@@ -109,7 +109,7 @@ import { Popover, PopoverPopup, PopoverTrigger } from "~/components/ui/popover";
 import { ScrollArea } from "~/components/ui/scroll-area";
 import { Textarea } from "~/components/ui/textarea";
 import { stackedThreadToast, toastManager } from "~/components/ui/toast";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
+import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
 import { useOpenInPreferredEditor } from "~/editorPreferences";
 import {
   useGitStackedAction,
@@ -401,21 +401,19 @@ function GitActionProgressButtonContent({
         )}
       >
         <div className="min-h-0 overflow-hidden">
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <p
-                  dir="ltr"
-                  className="truncate pt-0.5 text-left text-2xs font-normal text-muted-foreground"
-                />
-              }
-            >
-              {progress.output}
-            </TooltipTrigger>
-            <TooltipPopup side="bottom" className="max-w-96 break-words">
-              <bdi dir="ltr">{progress.output}</bdi>
-            </TooltipPopup>
-          </Tooltip>
+          <SharedTooltipTrigger
+            render={
+              <p
+                dir="ltr"
+                className="truncate pt-0.5 text-left text-2xs font-normal text-muted-foreground"
+              />
+            }
+            label={<bdi dir="ltr">{progress.output}</bdi>}
+            side="bottom"
+            className="max-w-96 break-words"
+          >
+            {progress.output}
+          </SharedTooltipTrigger>
         </div>
       </div>
     </div>
@@ -442,21 +440,19 @@ function GitActionSuccessButtonContent({ success }: { success: InlineGitActionSu
         )}
       >
         <div className="min-h-0 overflow-hidden">
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <p
-                  dir="auto"
-                  className="truncate pt-0.5 text-left text-2xs font-normal text-muted-foreground"
-                />
-              }
-            >
-              {success.description}
-            </TooltipTrigger>
-            <TooltipPopup side="bottom" className="max-w-96 break-words">
-              {success.description}
-            </TooltipPopup>
-          </Tooltip>
+          <SharedTooltipTrigger
+            render={
+              <p
+                dir="auto"
+                className="truncate pt-0.5 text-left text-2xs font-normal text-muted-foreground"
+              />
+            }
+            label={success.description}
+            side="bottom"
+            className="max-w-96 break-words"
+          >
+            {success.description}
+          </SharedTooltipTrigger>
         </div>
       </div>
     </div>
@@ -690,29 +686,27 @@ export function PublishRepositoryDialog(props: PublishRepositoryDialogProps) {
                       <span className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">
                         {option.label}
                       </span>
-                      <Tooltip>
-                        <TooltipTrigger
-                          render={
-                            <Button
-                              variant="warning-outline"
-                              size="micro"
-                              onClick={(event) => {
-                                event.preventDefault();
-                                event.stopPropagation();
-                                openSourceControlSettings();
-                              }}
-                            >
-                              <T>Setup Required</T>
-                            </Button>
-                          }
-                        />
-                        <TooltipPopup side="top" align="end">
-                          {readiness.hint ??
-                            gt(
-                              "Open Settings -> Source control & issues to configure this provider.",
-                            )}
-                        </TooltipPopup>
-                      </Tooltip>
+                      <SharedTooltipTrigger
+                        render={
+                          <Button
+                            variant="warning-outline"
+                            size="micro"
+                            onClick={(event) => {
+                              event.preventDefault();
+                              event.stopPropagation();
+                              openSourceControlSettings();
+                            }}
+                          >
+                            <T>Setup Required</T>
+                          </Button>
+                        }
+                        label={
+                          readiness.hint ??
+                          gt("Open Settings -> Source control & issues to configure this provider.")
+                        }
+                        side="top"
+                        align="end"
+                      />
                     </div>
                   );
                 }
@@ -1183,6 +1177,8 @@ function CheckoutGitActionsControl({
   );
   const changesTotals = resolvedChangesTotals ?? { insertions: 0, deletions: 0 };
   const changesBreakdown = resolvedChangesTotals?.breakdown ?? null;
+  const showsBreakdown =
+    changesBreakdown !== null && (changesTotals.insertions > 0 || changesTotals.deletions > 0);
   const changesBaseLabel = resolvedChangesTotals
     ? resolvedChangesTotals.baseRef === null
       ? gt("Uncommitted")
@@ -1782,36 +1778,35 @@ function CheckoutGitActionsControl({
               </PopoverPopup>
             </Popover>
           ) : (
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <ThreadDetailsControl
-                    data-toolbar-control=""
-                    variant="ghost"
-                    size="xs"
-                    part="primary"
-                    panel
-                    disabled={!canWriteSourceControl || isGitActionRunning || quickAction.disabled}
-                    onClick={runQuickAction}
-                  />
-                }
-              >
-                <GitQuickActionIcon
-                  quickAction={quickAction}
-                  SourceControlIcon={SourceControlIcon}
-                  className={THREAD_DETAILS_PANEL_ICON_CLASS}
+            <SharedTooltipTrigger
+              render={
+                <ThreadDetailsControl
+                  data-toolbar-control=""
+                  variant="ghost"
+                  size="xs"
+                  part="primary"
+                  panel
+                  disabled={!canWriteSourceControl || isGitActionRunning || quickAction.disabled}
+                  onClick={runQuickAction}
                 />
-                <span
-                  className={cn(
-                    "sr-only @3xl/header-actions:not-sr-only @3xl/header-actions:ml-0.5",
-                    cn("not-sr-only ml-0 truncate", THREAD_DETAILS_PANEL_LABEL_CLASS),
-                  )}
-                >
-                  {quickAction.label}
-                </span>
-              </TooltipTrigger>
-              <TooltipPopup side="top">{quickAction.label}</TooltipPopup>
-            </Tooltip>
+              }
+              label={quickAction.label}
+              side="top"
+            >
+              <GitQuickActionIcon
+                quickAction={quickAction}
+                SourceControlIcon={SourceControlIcon}
+                className={THREAD_DETAILS_PANEL_ICON_CLASS}
+              />
+              <span
+                className={cn(
+                  "sr-only @3xl/header-actions:not-sr-only @3xl/header-actions:ml-0.5",
+                  cn("not-sr-only ml-0 truncate", THREAD_DETAILS_PANEL_LABEL_CLASS),
+                )}
+              >
+                {quickAction.label}
+              </span>
+            </SharedTooltipTrigger>
           )}
           {gitActionProgress && vcsActionState.cancel ? (
             <div className="flex h-8 shrink-0 items-center self-start overflow-clip pe-2">
@@ -1835,33 +1830,30 @@ function CheckoutGitActionsControl({
                   }
                 }}
               >
-                <Tooltip>
-                  <TooltipTrigger
-                    render={
-                      <MenuTrigger
-                        render={
-                          <ThreadDetailsControl
-                            aria-label={gt("Git action options")}
-                            data-toolbar-control=""
-                            size="sm"
-                            variant="ghost"
-                            part="secondary"
-                            panel
-                          />
-                        }
-                        disabled={isGitActionRunning || !hasGitMenuContent}
-                      />
-                    }
-                  >
-                    <ChevronDownIcon
-                      aria-hidden="true"
-                      className={THREAD_DETAILS_PANEL_CHEVRON_CLASS}
+                <SharedTooltipTrigger
+                  render={
+                    <MenuTrigger
+                      render={
+                        <ThreadDetailsControl
+                          aria-label={gt("Git action options")}
+                          data-toolbar-control=""
+                          size="sm"
+                          variant="ghost"
+                          part="secondary"
+                          panel
+                        />
+                      }
+                      disabled={isGitActionRunning || !hasGitMenuContent}
                     />
-                  </TooltipTrigger>
-                  <TooltipPopup side="top">
-                    <T>Git action options</T>
-                  </TooltipPopup>
-                </Tooltip>
+                  }
+                  label={<T>Git action options</T>}
+                  side="top"
+                >
+                  <ChevronDownIcon
+                    aria-hidden="true"
+                    className={THREAD_DETAILS_PANEL_CHEVRON_CLASS}
+                  />
+                </SharedTooltipTrigger>
                 <MenuPopup align="end" anchor={panelAnchorRef} className="w-(--anchor-width)">
                   {gitItems}
                 </MenuPopup>
@@ -1872,92 +1864,91 @@ function CheckoutGitActionsControl({
       )}
 
       {showChanges && isRepo && !quietEmptyDraft ? (
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <ThreadDetailsControl
-                type="button"
-                variant="ghost"
-                size="sm"
-                part="row"
-                disabled={!onOpenChanges}
-                onClick={onOpenChanges}
-              />
-            }
-          >
-            <FileDiffIcon className={THREAD_DETAILS_PANEL_ICON_CLASS} aria-hidden />
-            <span className="flex min-w-0 flex-1 items-baseline gap-1.5">
-              <span className="shrink-0">
-                <T>Changes</T>
-              </span>
-              {changesBaseLabel ? (
-                <Tooltip>
-                  <TooltipTrigger
-                    render={
-                      <span
-                        dir="ltr"
-                        className="pointer-events-auto min-w-0 truncate font-normal text-muted-foreground"
-                      />
-                    }
-                  >
-                    {changesBaseLabel}
-                  </TooltipTrigger>
-                  <TooltipPopup side="top" className="max-w-96 break-words">
-                    <bdi dir="ltr">{changesBaseLabel}</bdi>
-                  </TooltipPopup>
-                </Tooltip>
-              ) : null}
-              {resolvedChangesTotals ? (
-                <span
-                  role="group"
-                  aria-label={gt("{additions} additions, {deletions} deletions", {
-                    additions: changesTotals.insertions,
-                    deletions: changesTotals.deletions,
-                  })}
-                  className="ml-auto flex shrink-0 items-baseline gap-2 ps-2 font-mono tabular-nums"
-                >
-                  <span
-                    aria-hidden="true"
-                    className={
-                      changesTotals.insertions
-                        ? "text-diff-addition-foreground"
-                        : "text-muted-foreground"
-                    }
-                  >
-                    +{formatDiffTotal(changesTotals.insertions)}
-                  </span>
-                  <span
-                    aria-hidden="true"
-                    className={
-                      changesTotals.deletions
-                        ? "text-diff-deletion-foreground"
-                        : "text-muted-foreground"
-                    }
-                  >
-                    -{formatDiffTotal(changesTotals.deletions)}
-                  </span>
-                </span>
-              ) : gitStatusError ? null : (
-                <span className="ml-auto flex shrink-0 items-center gap-2 self-center ps-2">
-                  <Skeleton shape="pill" className="h-3 w-5" />
-                  <Skeleton shape="pill" className="h-3 w-5" />
-                  <span className="sr-only">
-                    <T>Loading totals</T>
-                  </span>
-                </span>
-              )}
-            </span>
-          </TooltipTrigger>
-          {changesBreakdown && (changesTotals.insertions > 0 || changesTotals.deletions > 0) ? (
-            // Base UI fixes the popup width on open; remeasure when the breakdown changes.
-            <TooltipPopup key={JSON.stringify(changesBreakdown)} side="bottom">
+        <SharedTooltipTrigger
+          label={
+            showsBreakdown ? (
               <ChangeBreakdownGrid
+                // The popup keeps the width it opened with; remeasure when the breakdown changes.
+                key={JSON.stringify(changesBreakdown)}
                 breakdown={changesBreakdown}
                 total={{ additions: changesTotals.insertions, deletions: changesTotals.deletions }}
               />
-            </TooltipPopup>
-          ) : null}
-        </Tooltip>
+            ) : null
+          }
+          side="bottom"
+          disabled={!showsBreakdown}
+          render={
+            <ThreadDetailsControl
+              type="button"
+              variant="ghost"
+              size="sm"
+              part="row"
+              disabled={!onOpenChanges}
+              onClick={onOpenChanges}
+            />
+          }
+        >
+          <FileDiffIcon className={THREAD_DETAILS_PANEL_ICON_CLASS} aria-hidden />
+          <span className="flex min-w-0 flex-1 items-baseline gap-1.5">
+            <span className="shrink-0">
+              <T>Changes</T>
+            </span>
+            {changesBaseLabel ? (
+              <SharedTooltipTrigger
+                render={
+                  <span
+                    dir="ltr"
+                    className="pointer-events-auto min-w-0 truncate font-normal text-muted-foreground"
+                  />
+                }
+                label={<bdi dir="ltr">{changesBaseLabel}</bdi>}
+                side="top"
+                className="max-w-96 break-words"
+              >
+                {changesBaseLabel}
+              </SharedTooltipTrigger>
+            ) : null}
+            {resolvedChangesTotals ? (
+              <span
+                role="group"
+                aria-label={gt("{additions} additions, {deletions} deletions", {
+                  additions: changesTotals.insertions,
+                  deletions: changesTotals.deletions,
+                })}
+                className="ml-auto flex shrink-0 items-baseline gap-2 ps-2 font-mono tabular-nums"
+              >
+                <span
+                  aria-hidden="true"
+                  className={
+                    changesTotals.insertions
+                      ? "text-diff-addition-foreground"
+                      : "text-muted-foreground"
+                  }
+                >
+                  +{formatDiffTotal(changesTotals.insertions)}
+                </span>
+                <span
+                  aria-hidden="true"
+                  className={
+                    changesTotals.deletions
+                      ? "text-diff-deletion-foreground"
+                      : "text-muted-foreground"
+                  }
+                >
+                  -{formatDiffTotal(changesTotals.deletions)}
+                </span>
+              </span>
+            ) : gitStatusError ? null : (
+              <span className="ml-auto flex shrink-0 items-center gap-2 self-center ps-2">
+                <Skeleton shape="pill" className="h-3 w-5" />
+                <Skeleton shape="pill" className="h-3 w-5" />
+                <span className="sr-only">
+                  <T>Loading totals</T>
+                </span>
+              </span>
+            )}
+          </span>
+        </SharedTooltipTrigger>
       ) : null}
 
       <Dialog
