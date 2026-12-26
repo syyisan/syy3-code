@@ -351,11 +351,13 @@ type TimelineItem =
 function LinkedPullRequestRow({
   link,
   scope,
+  threadRef,
   onSelect,
 }: {
   link: IssueLinkedPullRequest;
   /** The issue's own repository, left off a pull request that lives in it. */
   scope: string;
+  threadRef: ScopedThreadRef | null;
   onSelect: (() => void) | null;
 }) {
   const body = (
@@ -390,9 +392,9 @@ function LinkedPullRequestRow({
       {body}
     </button>
   ) : (
-    <a href={link.url} target="_blank" rel="noopener noreferrer" className={className}>
+    <WebLink href={link.url} threadRef={threadRef} className={className}>
       {body}
-    </a>
+    </WebLink>
   );
 }
 
@@ -400,10 +402,12 @@ function LinkedPullRequestRow({
 function IssueEventText({
   event,
   sentence,
+  threadRef,
   onOpen,
 }: {
   event: IssueEvent;
   sentence: string;
+  threadRef: ScopedThreadRef | null;
   /** Opens the source beside this issue, and says whether it did; if not, the link goes to the host. */
   onOpen: (source: IssueEventReference) => boolean;
 }) {
@@ -415,7 +419,7 @@ function IssueEventText({
       {sentence.slice(0, at)}
       <InlineButton
         tone="muted"
-        render={<a href={source.url} target="_blank" rel="noopener noreferrer" />}
+        render={<WebLink href={source.url} threadRef={threadRef} />}
         onPointerEnter={source.kind === "pull-request" ? preloadPullRequestDetailPanel : undefined}
         onFocus={source.kind === "pull-request" ? preloadPullRequestDetailPanel : undefined}
         onClick={(click) => {
@@ -529,7 +533,7 @@ export function IssueDetailPanel({
         />
       );
     }
-    return <IssueDetailGhost seed={listEntry} />;
+    return <IssueDetailGhost seed={listEntry} threadRef={threadRef} />;
   }
 
   const markdownContext = {
@@ -968,6 +972,7 @@ export function IssueDetailPanel({
                   key={`${link.repository}#${link.number}`}
                   link={link}
                   scope={detail.scope}
+                  threadRef={threadRef}
                   onSelect={
                     onSelectPullRequest
                       ? () =>
@@ -1070,6 +1075,7 @@ export function IssueDetailPanel({
                   <IssueEventText
                     event={item.event}
                     sentence={issueEventSentence(item.event, messages)}
+                    threadRef={threadRef}
                     onOpen={openEventSource}
                   />
                   <span>

@@ -1,5 +1,8 @@
+import type { ScopedThreadRef } from "@t3tools/contracts";
 import { useGT } from "gt-react";
 import { DownloadIcon, ExternalLinkIcon } from "lucide-react";
+
+import { WebLink } from "~/browser/WebLink";
 
 import { resolveExternalWebLinkHost } from "../chat/externalLinkContextMenu";
 import { Button } from "../ui/button";
@@ -10,6 +13,7 @@ export function OpenMediaLink(props: {
   readonly src?: string | null | undefined;
   readonly fileName?: string | undefined;
   readonly className?: string | undefined;
+  readonly threadRef?: ScopedThreadRef | null | undefined;
 }) {
   const gt = useGT();
   const originalUrl =
@@ -31,12 +35,16 @@ export function OpenMediaLink(props: {
       variant="secondary"
       className={props.className}
       render={
-        <a
-          href={url}
-          target={isBlob ? undefined : "_blank"}
-          download={isBlob ? props.fileName || true : undefined}
-          rel="noopener noreferrer"
-        />
+        originalUrl ? (
+          <WebLink href={url} threadRef={props.threadRef ?? null} />
+        ) : (
+          <a
+            href={url}
+            target={isBlob ? undefined : "_blank"}
+            download={isBlob ? props.fileName || true : undefined}
+            rel="noopener noreferrer"
+          />
+        )
       }
     >
       {isBlob ? <DownloadIcon /> : <ExternalLinkIcon />}

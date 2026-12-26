@@ -13,6 +13,7 @@ import { createContext, useContext } from "react";
 import type { MarkdownExtensions } from "~/markdown/wordsHast";
 
 import { useAssetUrlRefresh, useAssetUrlState } from "~/assets/assetUrls";
+import { WebLink } from "~/browser/WebLink";
 import { cn } from "~/lib/utils";
 import { PULL_REQUESTS_PANEL_REF } from "~/rightPanelStore";
 
@@ -44,12 +45,14 @@ function PullRequestHostVideo({
   url,
   fetchUrl,
   repository,
+  threadRef,
 }: {
   environmentId: EnvironmentId;
   cwd: string;
   url: string;
   fetchUrl: string;
   repository: string | undefined;
+  threadRef: ScopedThreadRef | undefined;
 }) {
   const gt = useGT();
   const resource: AssetResource = {
@@ -66,6 +69,7 @@ function PullRequestHostVideo({
     <MediaVideoPlayer
       src={src === null ? null : src + markdownImageSourceFragment(url)}
       originalUrl={url}
+      threadRef={threadRef}
       label={gt("Pull request video")}
       className="w-full"
       videoClassName="rounded-lg border border-border/60"
@@ -166,6 +170,7 @@ function PullRequestBodySegmentView({
         url={segment.url}
         fetchUrl={hostMedia.fetchUrl}
         repository={repository}
+        threadRef={threadRef}
       />
     );
   }
@@ -175,6 +180,7 @@ function PullRequestBodySegmentView({
         key={`${segment.id}:${segment.url}`}
         src={segment.url}
         originalUrl={segment.url}
+        threadRef={threadRef}
         label={gt("Pull request video")}
         className="w-full"
         videoClassName="rounded-lg border border-border/60"
@@ -182,11 +188,9 @@ function PullRequestBodySegmentView({
     );
   }
   return (
-    // Desktop converts blocked _blank navigation to openExternal.
-    <a
+    <WebLink
       href={segment.url}
-      rel="noreferrer noopener"
-      target="_blank"
+      threadRef={threadRef ?? null}
       className="flex items-center gap-2 rounded-lg border border-border/60 bg-muted/30 px-3 py-2 text-sm hover:bg-muted/60"
     >
       <PaperclipIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
@@ -197,7 +201,7 @@ function PullRequestBodySegmentView({
         </T>
       </span>
       <ExternalLinkIcon aria-hidden className="size-3 shrink-0 text-muted-foreground" />
-    </a>
+    </WebLink>
   );
 }
 
