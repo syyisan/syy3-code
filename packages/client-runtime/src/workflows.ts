@@ -257,23 +257,6 @@ export function allWorkflowRunNodes(groups: WorkflowRunGroups): ReadonlyArray<Wo
   ]);
 }
 
-/** The run to show when none was picked: the first that waits on a person, else one under way. */
-export function defaultWorkflowRunId(groups: WorkflowRunGroups): string | null {
-  const waiting = flattenWorkflowRunNodes(groups.needsYou).find(
-    (node) => node.questions.length > 0 || node.run.status === "paused",
-  );
-  const rest = groups.workflows;
-  return (
-    waiting?.run.runId ??
-    rest.find((section) => section.active.length > 0)?.active[0]?.run.runId ??
-    rest
-      .flatMap((section) => section.finished)
-      .slice()
-      .sort((left, right) => right.run.updatedAt.localeCompare(left.run.updatedAt))[0]?.run.runId ??
-    null
-  );
-}
-
 /** What starts a workflow, in words. */
 export function workflowTriggerLine(
   section: WorkflowSection,
@@ -345,7 +328,7 @@ export function workflowListedKind(
 }
 
 /** The first run among these, or the runs they invoked, that itself asks a question listed under this kind. */
-export function workflowRunAskingKind(
+function workflowRunAskingKind(
   workflows: ReadonlyArray<WorkflowSummary>,
   nodes: ReadonlyArray<WorkflowRunNode>,
   kind: string,

@@ -91,7 +91,7 @@ workflow(
 );
 ```
 
-Under **Needs you**, a picker then shows each kind with how many questions of it are open, and **Other** for the rest; your pick is remembered on that device. A question whose kind is not in the workflow's own `asks` is asked like any other and shows under **Other**, as do questions asked without a kind. `syy3code workflow questions --kind feature` lists the questions asked with exactly that kind from the CLI.
+Under **Needs you**, a filter then shows each kind with how many questions of it are open, and **Other** for the rest; your pick is remembered on that device. A question whose kind is not in the workflow's own `asks` is asked like any other and shows under **Other**, as do questions asked without a kind. `syy3code workflow questions --kind feature` lists the questions asked with exactly that kind from the CLI.
 
 `tags([...])` labels a run for `syy3code workflow list --tag backlog`, whether or not it waits on anyone.
 
@@ -117,7 +117,9 @@ In `ask`, use a choice like `{ value: "Hold", description: "Keep the release ope
 
 ## Follow runs in the app
 
-Open the Workflows page with **Open workflows** in the command palette of the web or desktop app; the entry shows once a connected server has workflows on. Filter by **Needs you**, **Running**, or **All** (skipped runs stay hidden unless toggled on), open child runs from their parent, and answer questions, resume paused runs, or cancel active runs (requires permission to operate threads). The issues and pull requests a run touched show as chips under its title and on the steps that touched them; a chip opens the item beside the run, in a tab next to any agent transcripts you opened.
+Open the Workflows page with **Open workflows** in the command palette of the web or desktop app; the entry shows once a connected server has workflows on. **Needs you** lists the questions and paused runs waiting on you, and moves to the next one once you answer. **All runs** lists recent runs, along with any older ones that still need you; skipped runs stay hidden unless you show them. When a great many are waiting, the list stops at the newest 500 and says how many older ones it leaves out.
+
+Pick a run to answer its question right there: press a number, then Enter. Press L to open its linked issue or pull request and O to read the whole run; J and K move through the list. You can also resume paused runs, cancel active ones (requires permission to operate threads), and open child runs from their parent. The issues and pull requests a run touched show as chips; a chip opens the item over the run, in a tab next to any agent transcripts you opened.
 
 Top-level skipped runs, such as webhook deliveries a workflow chose to ignore, do not keep the payload they started with. Each workflow keeps its latest 500 of them and deletes older ones about an hour after they end; change the number in **Settings → Labs → Skipped runs kept** (0 keeps none), or set `"workflowSkippedRunsKept"` in `userdata/settings.json`. Runs that did anything else are never deleted. Once a skipped run is deleted, a start with its key or a webhook retry with its delivery header starts a new run.
 

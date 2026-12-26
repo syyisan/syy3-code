@@ -11,7 +11,6 @@ import {
   buildWorkflowFeed,
   buildWorkflowTimeline,
   defaultWorkflowListTab,
-  defaultWorkflowRunId,
   groupWorkflowRuns,
   listedWorkflowRuns,
   readWorkflowQuestion,
@@ -138,27 +137,6 @@ describe("groupWorkflowRuns", () => {
       "done",
       "orphan",
     ]);
-    // Opening the page lands on the first thing to act on, not on its untroubled parent.
-    expect(defaultWorkflowRunId(groups)).toBe("child");
-  });
-
-  it("opens a run that is under way when nothing waits on anyone, else the newest", () => {
-    const quiet = groupWorkflowRuns(
-      registered,
-      [run("old", { endedAt: at(2), updatedAt: at(2) }), run("live", { workflow: "report" })],
-      [],
-    );
-    expect(defaultWorkflowRunId(quiet)).toBe("live");
-    const over = groupWorkflowRuns(
-      registered,
-      [
-        run("first", { endedAt: at(2), updatedAt: at(2) }),
-        run("last", { workflow: "report", endedAt: at(5), updatedAt: at(5) }),
-      ],
-      [],
-    );
-    expect(defaultWorkflowRunId(over)).toBe("last");
-    expect(defaultWorkflowRunId(groupWorkflowRuns(registered, [], []))).toBeNull();
   });
 });
 
