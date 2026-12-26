@@ -1185,6 +1185,18 @@ Third}`;
                     "text/plain": "SVG with entities",
                   },
                 },
+                {
+                  data: {
+                    "image/png": "iVBORw0KGgoAAAANSUhEUgAAAAIAAAAB",
+                    "text/plain": "cut-off PNG label",
+                  },
+                },
+                {
+                  data: {
+                    "image/png": "iVBORw0KGgoAAAANSUhEUgAAAAIAAAAB",
+                    "text/plain": "a".repeat(256_001),
+                  },
+                },
               ],
             },
           ],
@@ -1220,6 +1232,16 @@ Third}`;
             },
             { kind: "text", text: "cut-off SVG label" },
             { kind: "text", text: "SVG with entities" },
+            {
+              kind: "image",
+              text: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAAB",
+              fallback: "cut-off PNG label",
+            },
+            {
+              kind: "image",
+              text: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAAB",
+              fallback: "",
+            },
           ],
         },
       ],
@@ -1400,7 +1422,7 @@ Third}`;
       return result.cells[0]!.outputs;
     };
     expect(outputs(image(20))).toEqual([
-      { kind: "image", text: `data:image/jpeg;base64,${image(20)}` },
+      { kind: "image", text: `data:image/jpeg;base64,${image(20)}`, fallback: "Photo" },
     ]);
     expect(outputs(image(60_000))).toEqual([{ kind: "text", text: "Photo" }]);
   });
