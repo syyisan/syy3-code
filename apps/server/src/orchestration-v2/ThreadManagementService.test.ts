@@ -4320,12 +4320,10 @@ it.effect("a background wait does not read the provider threads of the thread's 
       ],
     });
     const open = vi.spyOn(sessions, "get").mockReturnValue(
-      Effect.succeed(
-        Option.some({
-          awaitBackgroundTasks: ({ taskIds }: { readonly taskIds: ReadonlyArray<string> }) =>
-            Effect.succeed({ matched: taskIds }),
-        } as unknown as ProviderAdapter.ProviderAdapterV2SessionRuntime),
-      ),
+      Effect.succeedSome({
+        awaitBackgroundTasks: ({ taskIds }: { readonly taskIds: ReadonlyArray<string> }) =>
+          Effect.succeed({ matched: taskIds }),
+      } as unknown as ProviderAdapter.ProviderAdapterV2SessionRuntime),
     );
     yield* Effect.addFinalizer(() => Effect.sync(() => open.mockRestore()));
     // Reading this provider thread fails.
@@ -4335,5 +4333,8 @@ it.effect("a background wait does not read the provider threads of the thread's 
     expect(
       yield* threads.awaitBackgroundTasks({ threadId, taskIds: ["build"], awaited: true }),
     ).toMatchObject({ matched: ["build"], unmatched: [] });
-  }).pipe(Effect.scoped, Effect.provide(layerPromotedWait)),
+  }).pipe(
+    Effect.scoped,
+    Effect.provide(Layer.merge(layerPromotedWait, SqlitePersistence.layerMemory)),
+  ),
 );
