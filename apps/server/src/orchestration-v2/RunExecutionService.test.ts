@@ -623,6 +623,7 @@ it("routes only exact same-thread background items inherited from settled runs",
   const priorRunId = RunId.make("run:inherited-background-routing:prior");
   const currentRunId = RunId.make("run:inherited-background-routing:current");
   const itemId = TurnItemId.make("turn-item:inherited-background-routing");
+  const itemNodeId = NodeId.make("node:inherited-background-routing");
   const identity: RunExecutionService.ProviderEventRouteIdentity = {
     threadId,
     runId: currentRunId,
@@ -631,7 +632,7 @@ it("routes only exact same-thread background items inherited from settled runs",
   };
   const initial = RunExecutionService.makeProviderEventRoutingState({
     identity,
-    inheritedBackgroundTurnItems: [{ id: itemId, runId: priorRunId }],
+    inheritedBackgroundTurnItems: [{ id: itemId, runId: priorRunId, nodeId: itemNodeId }],
     providerTurnId: null,
   });
   const inheritedRunning = {
@@ -691,10 +692,35 @@ it("routes only exact same-thread background items inherited from settled runs",
   );
   assert.isFalse(RunExecutionService.routeProviderEvent(ordinaryItem, identity, afterRunning)[0]);
 
+  const nodeCompleted = (id: NodeId, runId = priorRunId, nodeThreadId = threadId) =>
+    ({
+      type: "node.updated",
+      driver,
+      node: {
+        id,
+        threadId: nodeThreadId,
+        runId,
+        kind: "tool_call",
+        status: "completed",
+        providerThreadId: identity.providerThreadId,
+      },
+    }) as ProviderAdapter.ProviderAdapterV2Event;
+  const acceptsNode = (event: ProviderAdapter.ProviderAdapterV2Event) =>
+    RunExecutionService.routeProviderEvent(event, identity, afterRunning)[0];
+  const [nodeAccepted, afterNode] = RunExecutionService.routeProviderEvent(
+    nodeCompleted(itemNodeId),
+    identity,
+    afterRunning,
+  );
+  assert.isTrue(nodeAccepted, "the item's node must not stay running after the item ends");
+  assert.isFalse(acceptsNode(nodeCompleted(NodeId.make("node:unlisted"))));
+  assert.isFalse(acceptsNode(nodeCompleted(itemNodeId, RunId.make("run:unlisted"))));
+  assert.isFalse(acceptsNode(nodeCompleted(itemNodeId, priorRunId, otherThreadId)));
+
   const [terminalAccepted, afterTerminal] = RunExecutionService.routeProviderEvent(
     inheritedTerminal,
     identity,
-    afterRunning,
+    afterNode,
   );
   assert.isTrue(terminalAccepted);
   assert.isFalse(
@@ -812,6 +838,7 @@ it("selects only live background items from non-completed settled prior runs", (
       id,
       threadId: itemThreadId,
       runId,
+      nodeId: NodeId.make(`node:${id}`),
       providerThreadId,
       type,
       status,
@@ -879,9 +906,9 @@ it("selects only live background items from non-completed settled prior runs", (
   });
 
   assert.deepEqual(selected, [
-    { id: inheritedItemId, runId: interruptedRunId },
-    { id: failedItemId, runId: failedRunId },
-    { id: cancelledItemId, runId: cancelledRunId },
+    { id: inheritedItemId, runId: interruptedRunId, nodeId: NodeId.make(`node:${inheritedItemId}`) },
+    { id: failedItemId, runId: failedRunId, nodeId: NodeId.make(`node:${failedItemId}`) },
+    { id: cancelledItemId, runId: cancelledRunId, nodeId: NodeId.make(`node:${cancelledItemId}`) },
   ]);
 });
 
@@ -2502,7 +2529,7 @@ it.effect("seeds inherited background items before their next update", () =>
       ],
       {
         loadInheritedBackgroundTurnItems: () =>
-          Effect.succeed([{ id: TurnItemId.make(`turn-item:${key}`), runId: priorRunId }]),
+          Effect.succeed([{ id: TurnItemId.make(`turn-item:${key}`), runId: priorRunId, nodeId: null }]),
       },
     );
 
@@ -2534,7 +2561,7 @@ it.effect("keeps an inherited item's completion when a replay queues behind it",
           Effect.andThen(Deferred.await(release)),
         ),
         loadInheritedBackgroundTurnItems: () =>
-          Effect.succeed([{ id: TurnItemId.make(`turn-item:${key}`), runId: priorRunId }]),
+          Effect.succeed([{ id: TurnItemId.make(`turn-item:${key}`), runId: priorRunId, nodeId: null }]),
       },
     ).pipe(Effect.forkScoped);
     yield* Deferred.await(committing);
