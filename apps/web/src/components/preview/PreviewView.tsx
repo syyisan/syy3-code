@@ -1100,7 +1100,9 @@ export function PreviewView({
           activeProfileId !== browserDefaults.profileId || hasTabInOtherBrowser ? (
             <Tooltip>
               <TooltipTrigger render={<Badge variant="outline" className="max-w-28 shrink-0" />}>
-                <span className="truncate">{activeProfileName}</span>
+                <span className="truncate" dir="auto">
+                  {activeProfileName}
+                </span>
                 {isElectron && isServerTab ? (
                   <EnvironmentMachineIcon aria-hidden kind={environmentMachine} />
                 ) : null}

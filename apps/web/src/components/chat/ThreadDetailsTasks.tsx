@@ -8,6 +8,7 @@ import { formatDuration } from "@t3tools/shared/orchestrationTimingCopy";
 import { type TaskListPlan } from "../../session-logic";
 import { Button } from "../ui/button";
 import { ThreadDetailsSection } from "./ThreadDetailsSection";
+import { textDirection } from "~/textDirection";
 
 const STATUS_LABEL = {
   pending: msg("Pending", { $context: "task step that has not started" }),
@@ -50,7 +51,10 @@ export function ThreadDetailsTasks({
       >
         <div className="flex h-6 min-w-0 items-center gap-2 px-2.5 text-xs">
           <span className="shrink-0 text-muted-foreground">{gt("Tasks")}</span>
-          <span className="min-w-0 flex-1 truncate text-foreground/80">
+          <span
+            className="min-w-0 flex-1 truncate text-foreground/80"
+            dir={current ? textDirection(current.text) : undefined}
+          >
             {current?.text ?? gt("All done")}
           </span>
           {count}

@@ -340,7 +340,9 @@ function SidebarThreadTooltip({
         {projectDisplayName ? (
           <div className="flex min-w-0 items-center gap-2">
             {project ? <ProjectFavicon project={project} className="size-3 shrink-0" /> : null}
-            <div className="min-w-0 truncate text-foreground/75">{projectDisplayName}</div>
+            <div className="min-w-0 truncate text-foreground/75" dir="auto">
+              {projectDisplayName}
+            </div>
           </div>
         ) : null}
         {environmentLabel ? (
@@ -349,7 +351,9 @@ function SidebarThreadTooltip({
               kind={environmentMachine}
               className="size-3 shrink-0 stroke-muted-foreground"
             />
-            <div className="min-w-0 truncate text-foreground/75">{environmentLabel}</div>
+            <div className="min-w-0 truncate text-foreground/75" dir="auto">
+              {environmentLabel}
+            </div>
           </div>
         ) : null}
         {thread.branch ? (
@@ -1401,7 +1405,9 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
             kind={props.environmentMachine}
             className="size-3.5 shrink-0 text-icon-muted"
           />
-          <span className="min-w-0 flex-auto truncate">{props.environmentLabel}</span>
+          <span className="min-w-0 flex-auto truncate" dir="auto">
+            {props.environmentLabel}
+          </span>
         </>
       ) : (
         <span className="flex-1" />
@@ -1801,6 +1807,7 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
               {props.projectDisplayName ? (
                 <span
                   className={cn("min-w-0 flex-1 truncate font-normal text-secondary-label text-xs")}
+                  dir="auto"
                 >
                   {props.projectDisplayName}
                 </span>
@@ -2138,6 +2145,7 @@ export const SidebarSearchResultRow = memo(function SidebarSearchResultRow(props
                       ? "text-secondary-label/70 group-hover/sidebar-row:text-foreground"
                       : "text-foreground",
                 )}
+                dir={textDirection(thread.title)}
               >
                 {thread.title}
                 {isRegeneratingTitle ? (

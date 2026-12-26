@@ -71,6 +71,7 @@ import {
   unplacedGuestMessages,
 } from "./guestStream.logic";
 import { guestTurnItemSource } from "./guestTurnItemSource";
+import { markdownProseDirection, textDirection } from "~/textDirection";
 
 interface GuestEntry {
   /** Unspent invite from the URL hash, if this load came from a link. */
@@ -570,7 +571,7 @@ function UnplacedGuestMessage({
           onOpenImage={(attachment) => openInNewTab(url(attachment))}
           {...(served ? { fileHref: url } : {})}
         />
-        {message.text ? <span>{message.text}</span> : null}
+        {message.text ? <span dir={textDirection(message.text)}>{message.text}</span> : null}
       </div>
       <p className="me-1 text-2xs text-muted-foreground">{m(STATUS_LABEL[message.status])}</p>
     </div>
@@ -733,7 +734,9 @@ function GuestComposer({
               ) : (
                 <span className="flex min-w-0 items-center gap-2 ps-2 text-sm">
                   <PierreEntryIcon pathValue={staged.file.name} kind="file" theme={resolvedTheme} />
-                  <span className="max-w-40 truncate">{staged.file.name}</span>
+                  <span className="max-w-40 truncate" dir="auto">
+                    {staged.file.name}
+                  </span>
                   <span className="shrink-0 text-xs text-muted-foreground">
                     {formatAttachmentSize(staged.file.size, m, locale)}
                   </span>
@@ -758,6 +761,7 @@ function GuestComposer({
         aria-label={gt("Message", { $context: "message input" })}
         placeholder={gt("Message", { $context: "message input" })}
         rows={2}
+        dir={markdownProseDirection(text) ?? "auto"}
         maxLength={GUEST_MESSAGE_MAX_LENGTH}
         value={text}
         onChange={(event) => {

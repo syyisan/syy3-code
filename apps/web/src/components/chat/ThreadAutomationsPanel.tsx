@@ -36,6 +36,7 @@ import {
   THREAD_DETAILS_PANEL_ICON_CLASS,
   THREAD_DETAILS_PANEL_ROW_CONTENT_CLASS,
 } from "./threadDetailsPanelStyles";
+import { textDirection } from "~/textDirection";
 
 const STATUS_DOT_CLASS: Record<ReturnType<typeof displayedScheduledRunStatus>, string> = {
   never: "bg-muted-foreground/40",
@@ -204,7 +205,10 @@ export function ThreadAutomationsPanel(props: {
             </span>
             <Tooltip>
               <TooltipTrigger render={<div className="min-w-0 flex-1" />}>
-                <span className="block truncate text-sm font-medium text-foreground/80">
+                <span
+                  className="block truncate text-sm font-medium text-foreground/80"
+                  dir={textDirection(task.title)}
+                >
                   {task.title}
                 </span>
                 <p className="truncate text-2xs text-muted-foreground">
@@ -212,7 +216,9 @@ export function ThreadAutomationsPanel(props: {
                 </p>
               </TooltipTrigger>
               <TooltipPopup side="left">
-                <p className="font-medium">{task.title}</p>
+                <p className="font-medium" dir={textDirection(task.title)}>
+                  {task.title}
+                </p>
                 <p className="text-muted-foreground">
                   {taskScheduleLine(task, timestampFormat, tasksQuery.data?.timeZone, m)}
                 </p>

@@ -149,7 +149,7 @@ export function SavedViewsMenu<Preferences extends Stored, Stored, Encoded>({
             }
           >
             <BookmarkIcon aria-hidden className="size-4" />
-            <span className="max-w-40 truncate">
+            <span className="max-w-40 truncate" dir="auto">
               {selectedView?.name ?? gt("Views", { $context: "saved filter views menu" })}
             </span>
             {modified ? <span aria-label={gt("Modified view")}>*</span> : null}
@@ -175,7 +175,7 @@ export function SavedViewsMenu<Preferences extends Stored, Stored, Encoded>({
                 ) : (
                   <BookmarkIcon aria-hidden />
                 )}
-                <MenuItemLabel>{view.name}</MenuItemLabel>
+                <MenuItemLabel dir="auto">{view.name}</MenuItemLabel>
               </TooltipTrigger>
               <TooltipPopup side="right">{view.name}</TooltipPopup>
             </Tooltip>

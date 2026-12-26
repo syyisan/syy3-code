@@ -98,7 +98,13 @@ function ChecksBody({
               >
                 <PullRequestCheckStatusIcon status={check.status} />
                 <Tooltip>
-                  <TooltipTrigger render={<span className="min-w-0 truncate">{check.name}</span>} />
+                  <TooltipTrigger
+                    render={
+                      <span dir="auto" className="min-w-0 truncate">
+                        {check.name}
+                      </span>
+                    }
+                  />
                   <TooltipPopup side="top">{check.description ?? check.name}</TooltipPopup>
                 </Tooltip>
                 <span className="justify-self-end whitespace-nowrap text-muted-foreground">

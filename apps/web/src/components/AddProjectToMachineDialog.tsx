@@ -312,7 +312,9 @@ function AddProjectToMachineDialog({ request }: { request: AddProjectToMachineRe
                     kind={resolveEnvironmentMachineKind(source?.serverConfig ?? null)}
                     className="size-3.5 shrink-0"
                   />
-                  <span className="truncate">{source?.label ?? gt("This machine")}</span>
+                  <span className="truncate" dir="auto">
+                    {source?.label ?? gt("This machine")}
+                  </span>
                 </span>
                 <span className="flex min-w-0 font-mono text-muted-foreground text-xs">
                   <MiddleTruncate value={project?.workspaceRoot ?? ""} />
@@ -366,7 +368,9 @@ function AddProjectToMachineDialog({ request }: { request: AddProjectToMachineRe
                     {target ? (
                       <EnvironmentMachineIcon kind={target.machine} className="size-3.5 shrink-0" />
                     ) : null}
-                    <span className="truncate">{target?.label ?? gt("No machine available")}</span>
+                    <span className="truncate" dir="auto">
+                      {target?.label ?? gt("No machine available")}
+                    </span>
                   </span>
                 )}
                 <span className="flex min-w-0 font-mono text-muted-foreground text-xs">
@@ -405,6 +409,7 @@ function AddProjectToMachineDialog({ request }: { request: AddProjectToMachineRe
               </Label>
               <Input
                 id={`${id}-path`}
+                dir="ltr"
                 value={destinationPath}
                 onChange={(event) => {
                   setPathOverride(resolvePastedPath(destinationPath, event.target.value));
@@ -441,6 +446,7 @@ function AddProjectToMachineDialog({ request }: { request: AddProjectToMachineRe
                 {canSearchFiles && (allIgnoredFiles.data?.truncated || fileQuery.length > 0) ? (
                   // Native search inputs clear on Escape even during IME composition.
                   <Input
+                    dir="ltr"
                     size="sm"
                     type="text"
                     role="searchbox"

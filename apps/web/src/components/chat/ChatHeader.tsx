@@ -278,6 +278,7 @@ export const ChatHeader = memo(function ChatHeader({
       <ProjectFavicon project={activeProject} className="size-3.5" />
       <MiddleTruncate
         data-slot="workspace-breadcrumb-text"
+        dir="auto"
         value={activeProjectName ?? ""}
         showTitle={false}
         variant="cap-aligned"
@@ -415,7 +416,9 @@ export const ChatHeader = memo(function ChatHeader({
                   className="size-3.5 shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover/thread-title:opacity-100 group-focus-visible/thread-title:opacity-100"
                 />
               </TooltipTrigger>
-              <TooltipPopup side="top">{activeThreadTitle}</TooltipPopup>
+              <TooltipPopup side="top" dir={textDirection(activeThreadTitle)}>
+                {activeThreadTitle}
+              </TooltipPopup>
             </Tooltip>
           ) : (
             <Tooltip>
@@ -430,7 +433,9 @@ export const ChatHeader = memo(function ChatHeader({
               >
                 <WorkspaceBreadcrumbText>{activeThreadTitle}</WorkspaceBreadcrumbText>
               </TooltipTrigger>
-              <TooltipPopup side="top">{activeThreadTitle}</TooltipPopup>
+              <TooltipPopup side="top" dir={textDirection(activeThreadTitle)}>
+                {activeThreadTitle}
+              </TooltipPopup>
             </Tooltip>
           )}
           {renamingTitle === null && activeThreadLinkOrigin ? (

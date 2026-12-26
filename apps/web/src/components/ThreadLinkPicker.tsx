@@ -9,6 +9,7 @@ import { useThreadSearch } from "~/state/queries";
 
 import { threadLinkMatcher } from "./ThreadLinkPicker.logic";
 import { Command, CommandInput, CommandItem, CommandList } from "./ui/command";
+import { textDirection } from "~/textDirection";
 
 type ThreadShell = ReturnType<typeof useVisibleThreadShells>[number];
 
@@ -73,8 +74,10 @@ export function ThreadLinkPicker({
               >
                 <MessageSquareIcon aria-hidden className="size-4 shrink-0" />
                 <span className="flex min-w-0 flex-1 flex-col">
-                  <span className="truncate">{thread.title || gt("Untitled thread")}</span>
-                  <span className="truncate text-xs text-muted-foreground">
+                  <span className="truncate" dir={textDirection(thread.title)}>
+                    {thread.title || gt("Untitled thread")}
+                  </span>
+                  <span className="truncate text-xs text-muted-foreground" dir="auto">
                     {projectNames.get(thread.projectId)}
                   </span>
                 </span>

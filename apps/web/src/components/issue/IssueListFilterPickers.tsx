@@ -214,7 +214,9 @@ function ProjectChoices(props: {
           >
             <span className="flex min-w-0 items-center gap-2">
               <ProjectFavicon project={project} className="size-3.5" />
-              <span className="min-w-0 flex-1 truncate">{project.title}</span>
+              <span className="min-w-0 flex-1 truncate" dir="auto">
+                {project.title}
+              </span>
             </span>
           </MenuCheckboxItem>
         );
@@ -281,7 +283,9 @@ function LabelChoices(props: {
                 className="size-2.5 shrink-0 rounded-full bg-muted-foreground"
                 {...(dot ? { style: { backgroundColor: dot } } : {})}
               />
-              <span className="min-w-0 flex-1 truncate">{label.name}</span>
+              <span className="min-w-0 flex-1 truncate" dir="auto">
+                {label.name}
+              </span>
             </span>
           </MenuCheckboxItem>
         );

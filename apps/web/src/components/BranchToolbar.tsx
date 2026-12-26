@@ -313,11 +313,17 @@ const RunContextSelector = memo(function RunContextSelector({
         <WorkspaceIcon className={isPanel ? THREAD_DETAILS_PANEL_ICON_CLASS : "size-3 shrink-0"} />
       </TooltipTrigger>
       <TooltipPopup>
-        {isPanel
-          ? forceNewWorktree
-            ? gt("Each model starts in its own worktree.")
-            : (workspacePath ?? workspaceLabel)
-          : workspaceLabel}
+        {isPanel ? (
+          forceNewWorktree ? (
+            gt("Each model starts in its own worktree.")
+          ) : workspacePath ? (
+            <bdi dir="ltr">{workspacePath}</bdi>
+          ) : (
+            workspaceLabel
+          )
+        ) : (
+          workspaceLabel
+        )}
       </TooltipPopup>
     </Tooltip>
   );

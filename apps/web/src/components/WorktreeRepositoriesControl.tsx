@@ -151,7 +151,7 @@ export const WorktreeRepositoriesControl = memo(function WorktreeRepositoriesCon
                 }
               >
                 <span className="flex min-w-0 items-baseline gap-2">
-                  <MenuItemLabel>{choice.name}</MenuItemLabel>
+                  <MenuItemLabel dir="auto">{choice.name}</MenuItemLabel>
                   {choice.relativePath !== undefined && choice.relativePath !== choice.name ? (
                     <MenuItemDetail>{choice.relativePath}</MenuItemDetail>
                   ) : null}
@@ -167,6 +167,7 @@ export const WorktreeRepositoriesControl = memo(function WorktreeRepositoriesCon
                   <T>Start from this branch where a repository has it</T>
                 </MenuGroupLabel>
                 <MenuSearchInput
+                  dir="ltr"
                   value={baseBranch}
                   onChange={(event) =>
                     setWorktreeBaseBranch(

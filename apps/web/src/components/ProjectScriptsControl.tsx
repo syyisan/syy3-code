@@ -212,7 +212,9 @@ export default function ProjectScriptsControl({
             <ScriptIcon icon={fileScript.icon ?? "play"} className="size-4" />
             <MenuItemLabel>
               <span className="flex min-w-0 items-center gap-1.5">
-                <span className="min-w-0 truncate">{fileScript.name}</span>
+                <span className="min-w-0 truncate" dir="auto">
+                  {fileScript.name}
+                </span>
                 <ProjectScriptFlags script={fileScript} />
               </span>
             </MenuItemLabel>
@@ -247,7 +249,7 @@ export default function ProjectScriptsControl({
             onClick={() => onRunScript?.(script)}
           >
             <ScriptIcon icon={script.icon} className="size-4" />
-            <MenuItemLabel>{projectScriptMenuLabel(script, messages)}</MenuItemLabel>
+            <MenuItemLabel dir="auto">{projectScriptMenuLabel(script, messages)}</MenuItemLabel>
             <span className="relative ms-auto flex h-6 min-w-6 items-center justify-end">
               {shortcutLabel &&
                 (presentation === "menu" ? (
@@ -367,6 +369,7 @@ export default function ProjectScriptsControl({
                 {...(isPanel ? { className: THREAD_DETAILS_PANEL_ICON_CLASS } : {})}
               />
               <span
+                dir="auto"
                 className={cn(
                   "sr-only @3xl/header-actions:not-sr-only @3xl/header-actions:ml-0.5",
                   isPanel &&

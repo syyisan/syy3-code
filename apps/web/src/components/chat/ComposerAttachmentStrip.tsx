@@ -561,6 +561,7 @@ export function ComposerAttachmentFileList({
               disabled={needsReattach}
               className="min-w-0 flex-1 truncate text-left hover:underline focus-visible:outline-2"
               onClick={() => onPreviewFile(file.id)}
+              dir="auto"
             >
               {file.name}
             </button>
@@ -788,7 +789,10 @@ export function ComposerQueuedAttachmentRow({
           {attachment.type === "image" && url ? (
             <img src={url} alt={attachment.name} className="h-full w-full object-cover" />
           ) : (
-            <div className="flex h-full w-full items-center justify-center px-1 text-center text-3xs text-secondary-label">
+            <div
+              className="flex h-full w-full items-center justify-center px-1 text-center text-3xs text-secondary-label"
+              dir="auto"
+            >
               {attachment.name}
             </div>
           )}

@@ -73,7 +73,7 @@ export function ProviderSetupSection(props: ProviderSetupSectionProps) {
         description={gt("Device that runs this provider.")}
         control={
           <div className="flex min-w-0 flex-col gap-2 sm:items-end">
-            <span className="text-muted-foreground [overflow-wrap:anywhere]">
+            <span className="text-muted-foreground [overflow-wrap:anywhere]" dir="auto">
               {props.environmentLabel}
             </span>
             {!props.enabled && !props.readOnly ? (

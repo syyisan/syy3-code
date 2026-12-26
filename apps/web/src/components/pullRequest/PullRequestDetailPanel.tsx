@@ -1830,7 +1830,9 @@ export function PullRequestDetailPanel({
                             </code>
                           }
                         />
-                        <TooltipPopup side="top">{detail.headBranch}</TooltipPopup>
+                        <TooltipPopup side="top">
+                          <bdi dir="ltr">{detail.headBranch}</bdi>
+                        </TooltipPopup>
                       </Tooltip>
                     </span>
                     <span className="ml-auto inline-flex shrink-0 items-baseline justify-end gap-2 text-2xs">

@@ -417,7 +417,7 @@ function ProjectDetail({
                 ) : null}
                 {!hasMultiple ? (
                   <Tooltip>
-                    <TooltipTrigger render={<span className="block truncate" />}>
+                    <TooltipTrigger render={<span dir="ltr" className="block truncate" />}>
                       {firstMember.workspaceRoot}
                     </TooltipTrigger>
                     <TooltipPopup>
@@ -439,7 +439,10 @@ function ProjectDetail({
                     <Tooltip>
                       <TooltipTrigger
                         render={
-                          <span className="min-w-0 max-w-full truncate text-xs text-muted-foreground/80" />
+                          <span
+                            dir="ltr"
+                            className="min-w-0 max-w-full truncate text-xs text-muted-foreground/80"
+                          />
                         }
                       >
                         {member.workspaceRoot}

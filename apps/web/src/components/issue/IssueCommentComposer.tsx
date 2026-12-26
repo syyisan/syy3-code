@@ -16,6 +16,7 @@ import { readableFailure } from "../pullRequest/pullRequestDetail.logic";
 import { usePullRequestReviewStore } from "../pullRequest/pullRequestReviewStore";
 import { Spinner } from "../ui/spinner";
 import { toastManager } from "../ui/toast";
+import { markdownProseDirection } from "~/textDirection";
 
 // Closing the issue unmounts the composer, so its draft and a running post live outside it.
 const usePostingComments = create<Record<string, boolean>>(() => ({}));
@@ -106,6 +107,7 @@ export function IssueCommentComposer({
               className="field-sizing-content max-h-64 min-h-[2lh] w-full resize-none bg-transparent px-3.5 pt-3 pb-1 text-base text-foreground outline-none wrap-anywhere placeholder:text-muted-foreground/70 disabled:opacity-64 sm:text-sm"
               aria-label={gt("Add a comment")}
               placeholder={blocked ?? gt("Leave a comment")}
+              dir={markdownProseDirection(body) ?? "auto"}
               value={body}
               // Lock while posting because success clears the draft.
               disabled={locked}

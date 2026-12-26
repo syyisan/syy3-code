@@ -657,6 +657,7 @@ export function AttachmentFilePreview(props: {
             <ChevronRightIcon className="mx-1 size-3.5 shrink-0 text-muted-foreground/60" />
             <span
               aria-current="page"
+              dir="auto"
               className="min-w-0 truncate px-0.5 font-medium text-foreground"
             >
               {props.name}

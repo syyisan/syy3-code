@@ -36,6 +36,7 @@ import {
   JUMP_HINT_SLOT_CLASS_NAME,
   JumpHintBadge,
 } from "./SidebarThreadRow";
+import { markdownProseDirection } from "~/textDirection";
 
 const EMPTY_COMPOSER_PARTS = {
   prompt: "",
@@ -207,7 +208,10 @@ const SidebarDraftRow = memo(function SidebarDraftRow(props: {
             {props.project ? (
               <ProjectFavicon project={props.project} className="size-4 shrink-0" />
             ) : null}
-            <span className="min-w-0 flex-1 truncate text-xs font-medium text-secondary-label">
+            <span
+              className="min-w-0 flex-1 truncate text-xs font-medium text-secondary-label"
+              dir="auto"
+            >
               {props.projectDisplayName}
             </span>
             <span
@@ -236,7 +240,12 @@ const SidebarDraftRow = memo(function SidebarDraftRow(props: {
               {props.jumpLabel ? <JumpHintBadge label={props.jumpLabel} /> : null}
             </span>
           </div>
-          <div className="mt-0.5 truncate text-sm font-medium text-foreground/90">{preview}</div>
+          <div
+            className="mt-0.5 truncate text-start text-sm font-medium text-foreground/90"
+            dir={markdownProseDirection(preview)}
+          >
+            {preview}
+          </div>
         </div>
       </div>
     </li>

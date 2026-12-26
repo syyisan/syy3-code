@@ -505,7 +505,11 @@ function ProcessTreeName({
       <span className={cn("size-1.5 rounded-full", categoryDotClass(process.category))} />
       <Tooltip>
         <TooltipTrigger
-          render={<span className="min-w-0 truncate font-medium text-foreground">{name}</span>}
+          render={
+            <span dir="ltr" className="min-w-0 truncate font-medium text-foreground">
+              {name}
+            </span>
+          }
         />
         <TooltipPopup side="top" variant="code">
           {process.command || process.name}
@@ -769,7 +773,7 @@ function HistoryProcessTable({
                   <Tooltip>
                     <TooltipTrigger
                       render={
-                        <span className="block truncate font-medium text-foreground">
+                        <span dir="ltr" className="block truncate font-medium text-foreground">
                           {process.name || process.command}
                         </span>
                       }
