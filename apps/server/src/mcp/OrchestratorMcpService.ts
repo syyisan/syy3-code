@@ -3,6 +3,7 @@ import {
   ProviderDriverKind,
   type RunId,
   idleCompactionOf,
+  isMovedThreadId,
   isProviderAvailable,
   linkOriginIsFenced,
   MessageId,
@@ -2146,7 +2147,10 @@ const make = Effect.gen(function* () {
         threadManagement,
         scope,
         threadId,
-        `Thread ${threadId} is no longer available.`,
+        // Handoff sources of every version match this exact text when an import never landed.
+        scope.client?.linked === true && isMovedThreadId(threadId)
+          ? `Thread ${threadId} is no longer available.`
+          : `Thread ${threadId} was not found.`,
       );
     }
     const input = { projectId: shell.projectId, threadId: shell.id };
