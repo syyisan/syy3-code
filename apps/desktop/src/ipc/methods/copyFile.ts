@@ -54,10 +54,13 @@ const removeCopies = Effect.fn("desktop.copyFile.removeCopies")(function* (
   );
 });
 
-const writeFileToClipboard = Effect.fn("desktop.copyFile.writeClipboard")(function* (file: string) {
+const writeFileToClipboard = Effect.fn("desktop.copyFile.writeClipboard")(function* (
+  file: string,
+  onWritten = Effect.void,
+) {
   const { path, platform } = yield* DesktopEnvironment.DesktopEnvironment;
   const uri = (yield* path.toFileUrl(file)).href;
-  yield* writeClipboardFile({
+  const formats = {
     // Electron maps this type to each platform's native "copied files" format.
     "text/uri-list": uri,
     // Thunar pastes files only from this one.
@@ -66,7 +69,8 @@ const writeFileToClipboard = Effect.fn("desktop.copyFile.writeClipboard")(functi
           'electron application/osclipboard;format="x-special/gnome-copied-files"': `copy\n${uri}`,
         }
       : {}),
-  }).pipe(Effect.mapError(failWith("clipboard-failed")));
+  };
+  yield* writeClipboardFile(formats, onWritten).pipe(Effect.mapError(failWith("clipboard-failed")));
 });
 
 const download = Effect.fn("desktop.copyFile.download")(function* (url: string, target: string) {
@@ -173,6 +177,7 @@ export const copyFile = makeIpcMethod({
         const created = yield* fs.makeTempDirectory({ directory: root, prefix: "copy-" });
         directory = created;
         const target = path.join(created, copiedFileName(input.name, platform, created));
+        let written = false;
         yield* download(input.url, target).pipe(
           // Not every file system can hold the mark, and the copy is still what was asked for.
           Effect.andThen(
@@ -182,15 +187,25 @@ export const copyFile = makeIpcMethod({
               ),
             ),
           ),
-          Effect.andThen(writeFileToClipboard(target)),
+          Effect.andThen(
+            writeFileToClipboard(
+              target,
+              Effect.sync(() => {
+                written = true;
+              }),
+            ),
+          ),
           Effect.onError(() =>
-            fs.remove(created, { recursive: true, force: true }).pipe(Effect.ignore),
+            written
+              ? Effect.void
+              : fs.remove(created, { recursive: true, force: true }).pipe(Effect.ignore),
           ),
         );
       }
+      const copies = yield* listCopies;
       // The clipboard now refers to this copy only, unless a newer one is already downloading.
       if (latestCopy === superseded) {
-        yield* removeCopies((yield* listCopies).filter((copy) => copy !== directory));
+        yield* removeCopies(copies.filter((copy) => copy !== directory));
       }
       return "copied" as const;
     });
