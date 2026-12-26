@@ -95,6 +95,20 @@ Under **Needs you**, a picker then shows each kind with how many questions of it
 
 `tags([...])` labels a run for `syy3code workflow list --tag backlog`, whether or not it waits on anyone.
 
+## Limit concurrent runs
+
+Set `concurrency: 1` in a workflow's options to run it one at a time across versions. To limit only part of a workflow, wrap that part in `within("builders", { limit: 2 }, body)`. Runs that use the same pool name share its places. A run waits when the pool is full. Pausing gives its places back, and resuming waits to reacquire them.
+
+If a sibling fails and interrupts a `within` block, a workflow that catches the failure and keeps running holds the place until it ends or pauses. A run whose definition is unavailable keeps its place until you cancel the run or restore the definition and let it finish.
+
+## Connect runs to issues and pull requests
+
+Use `yield* subject(issue)` or `yield* subject(pullRequest)` with the item supplied by a trigger or a listing. The item's detail view shows its related runs. A run can also declare a web URL or a thread as its subject.
+
+## Give a question context
+
+In `ask`, use a choice like `{ value: "Hold", description: "Keep the release open", requireReason: true }` to explain the choice and require a reason. This works for answers in the app and for signals sent from the CLI. Set `links` to a list of `{ label, url }` entries to show links beside the choices. Links support HTTP and HTTPS.
+
 ## Triggers
 
 - **Schedules:** `every` runs on an interval, starting one interval after the workflow loads; `daily` runs at a local time of day (a time missed by more than 10 minutes while the server is down is skipped).
