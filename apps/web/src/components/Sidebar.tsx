@@ -284,7 +284,7 @@ import { SidebarChromeFooter, SidebarChromeHeader } from "./sidebar/SidebarChrom
 import { isSidebarUtilityPage } from "./sidebar/mainAppLocation";
 import { SidebarProjectScopeMenu } from "./sidebar/SidebarProjectScopeMenu";
 import { SidebarThreadHeader } from "./sidebar/SidebarThreadHeader";
-import { TooltipProvider } from "./ui/tooltip";
+import { SharedTooltipDelay } from "./ui/shared-tooltip";
 import {
   composerDraftHasUserContent,
   DraftId,
@@ -3744,12 +3744,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         <SidebarGroup className="flex-1" role="presentation">
           {isSearchingThreads ? (
             threadSearchResults.length > 0 ? (
-              <TooltipProvider
-                key="sidebar-thread-search-tooltips-150"
-                delay={150}
-                closeDelay={0}
-                timeout={400}
-              >
+              <SharedTooltipDelay value={150}>
                 <DndContext
                   sensors={dndSensors}
                   autoScroll={false}
@@ -3820,7 +3815,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                     })}
                   </ul>
                 </DndContext>
-              </TooltipProvider>
+              </SharedTooltipDelay>
             ) : (
               <p
                 role="status"
@@ -3893,12 +3888,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             </div>
           ) : null}
           {!isSearchingThreads ? (
-            <TooltipProvider
-              key="sidebar-thread-tooltips-150"
-              delay={150}
-              closeDelay={0}
-              timeout={400}
-            >
+            <SharedTooltipDelay value={150}>
               <DndContext
                 sensors={dndSensors}
                 autoScroll={isContextDrag ? false : SIDEBAR_AUTO_SCROLL}
@@ -4422,7 +4412,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                   </ul>
                 </SidebarSortableContext>
               </DndContext>
-            </TooltipProvider>
+            </SharedTooltipDelay>
           ) : null}
         </SidebarGroup>
       </SidebarContent>

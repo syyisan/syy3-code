@@ -602,6 +602,7 @@ export function SharedTooltipTrigger({
   dir,
   interactive = false,
   onContextMenu,
+  delay,
   disabled,
 }: {
   render: ReactElement;
@@ -617,6 +618,7 @@ export function SharedTooltipTrigger({
   dir?: SharedTooltipContent["dir"];
   interactive?: boolean;
   onContextMenu?: SharedTooltipContent["onContextMenu"];
+  delay?: number;
   disabled?: boolean | undefined;
 }) {
   const inactive = disabled ?? renderedDisabled(render);
@@ -634,13 +636,16 @@ export function SharedTooltipTrigger({
       ...(dir ? { dir } : {}),
       ...(interactive ? { interactive } : {}),
       ...(onContextMenu ? { onContextMenu } : {}),
+      ...(delay === undefined ? {} : { delay }),
     },
     !inactive,
   );
   if (tooltip) return withSharedTooltip(render, tooltip, children);
   return (
     <Tooltip disabled={inactive}>
-      <TooltipTrigger render={render}>{children}</TooltipTrigger>
+      <TooltipTrigger render={render} delay={delay}>
+        {children}
+      </TooltipTrigger>
       <TooltipPopup
         side={side}
         collisionAvoidance={collisionAvoidance}
