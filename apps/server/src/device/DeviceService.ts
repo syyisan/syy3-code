@@ -1018,9 +1018,56 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
     }
   });
 
+  interface UnregisteredLease {
+    readonly ready: DeviceReadiness;
+    readonly deviceId: DeviceId;
+    readonly platform: DevicePlatform;
+    /** Opens that took the lease or are opening its device. */
+    opens: number;
+  }
+  /** Leases an open took and no thread has registered yet. */
+  const unregisteredLeases = new Map<string, UnregisteredLease>();
+  const leaseKey = (hostId: DeviceHostId, deviceId: string) => `${hostId}\u0000${deviceId}`;
+
+  const abandoned = (lease: UnregisteredLease) =>
+    lease.opens === 0 &&
+    unregisteredLeases.get(leaseKey(lease.ready.hostId, lease.deviceId)) === lease;
+
+  // Registering a device takes the same lock, so a lease is either registered or returned.
+  const returnLease = (lease: UnregisteredLease) =>
+    Effect.suspend(() => {
+      if (!abandoned(lease)) return Effect.void;
+      unregisteredLeases.delete(leaseKey(lease.ready.hostId, lease.deviceId));
+      return shutdownDevice(lease.ready, lease.deviceId, lease.platform).pipe(
+        Effect.andThen(refreshAfterShutdown(lease.ready, lease.platform)),
+        Effect.catch((cause) =>
+          Effect.logWarning("Could not return the device of a failed open", {
+            deviceId: lease.deviceId,
+            cause,
+          }),
+        ),
+      );
+    }).pipe(lifecycleLock.withPermit);
+
+  /**
+   * The last open to end without a thread registering the lease returns it, so nothing keeps
+   * renewing a lease no thread can close.
+   */
+  const useLease = (lease: UnregisteredLease) =>
+    Effect.acquireRelease(
+      Effect.sync(() => void lease.opens++),
+      () =>
+        Effect.suspend(() => {
+          lease.opens--;
+          return abandoned(lease) ? returnLease(lease) : Effect.void;
+        }),
+    );
+
   const open: DeviceService["Service"]["open"] = Effect.fn("DeviceService.open")(
     function* (input, context) {
       const host = yield* resolveHost(input.hostId);
+      const unregistered = unregisteredLeases.get(leaseKey(host.id, input.deviceId));
+      if (unregistered) yield* useLease(unregistered);
       yield* ensurePlatform(host, input.platform);
       const ready = yield* readiness(host.id);
       const fixedId = keepsId(ready, input.platform);
@@ -1074,7 +1121,9 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
         }
       }
       if (!device.booted && input.boot !== false) {
-        const booting = { ...device, threadId: input.threadId };
+        const listed = device;
+        const booting = { ...listed, threadId: input.threadId };
+        const leases = (yield* host.summary).kind === "simlock";
         yield* publish((current) => ({
           ...current,
           bootingDevices: [
@@ -1084,7 +1133,16 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
             booting,
           ],
         }));
-        const bootedId = yield* ready.devices.boot(device, context).pipe(
+        const bootedId = yield* Effect.uninterruptibleMask((restore) =>
+          restore(ready.devices.boot(listed, context)).pipe(
+            Effect.tap((id) => {
+              if (!leases || id === listed.id) return Effect.void;
+              const lease = { ready, deviceId: id, platform: listed.platform, opens: 0 };
+              unregisteredLeases.set(leaseKey(host.id, id), lease);
+              return useLease(lease);
+            }),
+          ),
+        ).pipe(
           Effect.catch(orMissing),
           Effect.ensuring(
             publish((current) => ({
@@ -1157,6 +1215,7 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
                 existing.hostId === session.hostId &&
                 existing.deviceId === session.deviceId,
             );
+            unregisteredLeases.delete(leaseKey(host.id, session.deviceId));
             // Reopening by the booted id keeps the id the device was first opened as.
             const openedAs = session.openedAs ?? replaced?.openedAs;
             return {
@@ -1171,6 +1230,8 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
       );
       return session;
     },
+    // Ends this open's use of a lease.
+    Effect.scoped,
   );
 
   // Only a device that changes id or disappears when it stops needs listing again, and only the
