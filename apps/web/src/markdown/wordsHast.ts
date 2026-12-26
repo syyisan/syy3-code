@@ -13,6 +13,7 @@ import { blankCodexQuestionFences } from "@t3tools/shared/codexQuestionBlocks";
 import type { ReferenceAutolink } from "@t3tools/client-runtime/source-control-clients";
 import { expandGithubEmojiAliases } from "@t3tools/client-runtime/pull-request-markdown";
 import { resolveChangeRequestMediaUrl } from "@t3tools/client-runtime/pull-request-references";
+import { markdownWithWholeDisplayMath } from "@t3tools/shared/markdownDisplayMath";
 import { expandIndentedCodeTabs } from "@t3tools/shared/markdownListIndentation";
 import {
   GITHUB_ALERT_MARKER,
@@ -498,10 +499,11 @@ function hasRawHeading(source: string, options: RenderOptions): boolean {
  */
 function parse(markdown: string, options: RenderOptions): Root {
   const offsetOf = utf16Offsets(markdown);
+  const whole = options.texDelimiters ? markdownWithWholeDisplayMath(markdown, false) : markdown;
   const render = (escapeHtml?: true) =>
     tokenize(
       decoder.decode(
-        renderToHtml(markdown, {
+        renderToHtml(whole, {
           ...options,
           ...(escapeHtml ? { escapeHtml } : {}),
           sourcePositions: true,
@@ -518,7 +520,7 @@ function parse(markdown: string, options: RenderOptions): Root {
       const rawBreakTag = `<br data-t3-raw-br-${Math.random().toString(36).slice(2)} />`;
       const probed = tokenize(
         decoder.decode(
-          renderToHtml(markdown.replaceAll("<br />", rawBreakTag), {
+          renderToHtml(whole.replaceAll("<br />", rawBreakTag), {
             ...options,
             sourcePositions: true,
           }),
@@ -538,7 +540,7 @@ function parse(markdown: string, options: RenderOptions): Root {
     const probed = blockquotes(
       tokenize(
         decoder.decode(
-          renderToHtml(markdown.replace(WRITTEN_ALERT_MARKER, "[\uE000"), {
+          renderToHtml(whole.replace(WRITTEN_ALERT_MARKER, "[\uE000"), {
             ...options,
             sourcePositions: true,
           }),
