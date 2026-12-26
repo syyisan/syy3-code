@@ -17,8 +17,8 @@ import { pullRequestReviewKey, usePullRequestReviewStore } from "./pullRequestRe
 import { setAppearanceMode } from "../../hooks/useTheme";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 
-const { diffAtom, leadingSpaceDiffAtom, testFileDiffAtom, pagedDiffAtom } = await vi.hoisted(
-  async () => {
+const { diffAtom, onlyTestFilesDiffAtom, leadingSpaceDiffAtom, testFileDiffAtom, pagedDiffAtom } =
+  await vi.hoisted(async () => {
     const { AsyncResult, Atom } = await import("effect/reactivity");
     const filePatch = (path: string, addition = "after()") =>
       [
@@ -62,6 +62,9 @@ const { diffAtom, leadingSpaceDiffAtom, testFileDiffAtom, pagedDiffAtom } = awai
       // An environment query whose refetch returns equal content hands back the previous value
       // itself, so a refresh publishes a new result around the very same page.
       diffAtom: Atom.make(() => AsyncResult.success(firstPage)),
+      onlyTestFilesDiffAtom: Atom.make(
+        AsyncResult.success({ ...firstPage, patch: filePatch("a.test.ts") }),
+      ),
       leadingSpaceDiffAtom: Atom.make(
         AsyncResult.success({
           ...firstPage,
@@ -81,13 +84,13 @@ const { diffAtom, leadingSpaceDiffAtom, testFileDiffAtom, pagedDiffAtom } = awai
       ),
       pagedDiffAtom,
     };
-  },
-);
+  });
 
 const mocks = vi.hoisted(() => ({
   paged: false,
   shortPages: false,
   withTestFile: false,
+  onlyTestFiles: false,
   withLeadingSpaceFile: false,
   refreshed: false,
   diffCommits: [] as Array<string | undefined>,
@@ -147,6 +150,7 @@ vi.mock(import("~/state/pullRequests"), async (original) => {
       diff: (({ input }: { input: { cursor?: string; commit?: string } }) => {
         mocks.diffCommits.push(input.commit);
         if (mocks.paged) return pagedDiffAtom(mocks.shortPages)(input.cursor ?? "first");
+        if (mocks.onlyTestFiles) return onlyTestFilesDiffAtom;
         if (mocks.withLeadingSpaceFile) return leadingSpaceDiffAtom;
         return mocks.withTestFile ? testFileDiffAtom : diffAtom;
       }) as never,
@@ -218,6 +222,7 @@ function setup({ paged }: { paged: boolean }) {
   mocks.paged = paged;
   mocks.shortPages = false;
   mocks.withTestFile = false;
+  mocks.onlyTestFiles = false;
   mocks.withLeadingSpaceFile = false;
   mocks.refreshed = false;
   mocks.diffCommits = [];
@@ -279,6 +284,19 @@ it("keeps the diff after a refresh that brings back the same page", async () => 
   await expect.element(screen.getByText("1 file", { exact: true })).toBeVisible();
 });
 
+it("can show test files again from the narrow Code tab empty state", async () => {
+  const { tab } = setup({ paged: false });
+  mocks.onlyTestFiles = true;
+  const container = document.createElement("div");
+  container.className = "h-[700px] w-[429px]";
+  await using screen = await render(tab(0), { container });
+  await screen.getByRole("button", { name: "Hide test files", exact: true }).click();
+
+  await expect.element(screen.getByText("1 test file hidden", { exact: true })).toBeVisible();
+  await screen.getByRole("button", { name: "Show test files", exact: true }).last().click();
+  await expect.element(screen.getByText("a.test.ts", { exact: true }).first()).toBeVisible();
+});
+
 it("folds only the diff whose title has a leading space", async () => {
   const { tab } = setup({ paged: false });
   mocks.withLeadingSpaceFile = true;
@@ -288,6 +306,8 @@ it("folds only the diff whose title has a leading space", async () => {
   await screen.getByRole("button", { name: "Expand all files", exact: true }).click();
 
   const toggles = screen.getByRole("button", { name: /^(Expand|Collapse) diff$/ });
+  await expect.element(toggles.nth(0)).toHaveAttribute("aria-expanded", "true");
+  await expect.element(toggles.nth(1)).toHaveAttribute("aria-expanded", "true");
   const titles = await vi.waitFor(() => {
     const elements = toggles
       .elements()
@@ -297,7 +317,6 @@ it("folds only the diff whose title has a leading space", async () => {
     expect(elements.map((title) => title?.textContent)).toEqual([" note.txt", "note.txt"]);
     return elements;
   });
-  await expect.element(toggles.nth(1)).toHaveAttribute("aria-expanded", "true");
 
   await act(() => {
     titles[0]!.dispatchEvent(new MouseEvent("click", { bubbles: true, composed: true }));
@@ -383,7 +402,7 @@ it("leaves another file's conversation alone during a review and still marks Shi
   mocks.shortPages = true;
   mocks.viewedPaths = new Set();
   const container = document.createElement("div");
-  container.className = "flex h-[1000px] w-[900px]";
+  container.className = "h-[1000px] w-[900px]";
   const reviewThreads = [
     {
       id: "thread",
@@ -647,7 +666,7 @@ async function renderShortPages(stack: AsyncDisposableStack) {
     ),
   );
   const container = document.createElement("div");
-  container.className = "flex h-[1000px] w-[900px]";
+  container.className = "h-[1000px] w-[900px]";
   const screen = stack.use(await render(tab(0), { container }));
   const loadNextPage = async () => {
     await screen.getByRole("button", { name: "Show file tree", exact: true }).click();
