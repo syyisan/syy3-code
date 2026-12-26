@@ -198,7 +198,8 @@ export interface ComposerPromptEditorHandle {
   pasteAtCodeBlockEnd: (text: string) => boolean;
   readSelectionRange: () => { start: number; end: number };
   captureAttachmentInsertion: () => ComposerAttachmentInsertion | undefined;
-  waitForComposition: (signal?: AbortSignal) => Promise<void> | undefined;
+  /** Skips the wait when `draftKey` is given and the editor shows another draft. */
+  waitForComposition: (signal?: AbortSignal, draftKey?: string) => Promise<void> | undefined;
   requestSelectionRange: (value: string, range: { start: number; end: number }) => void;
   requestCitationComment: (request: ComposerCitationCommentRequest) => void;
   readSnapshot: () => {
@@ -2564,7 +2565,8 @@ function ComposerPromptEditorTiptapInner(
         editor
           ? captureComposerAttachmentInsertion(editor, () => appliedDraftRef.current.documentKey)
           : undefined,
-      waitForComposition: (signal) => {
+      waitForComposition: (signal, forDraftKey) => {
+        if (forDraftKey !== undefined && forDraftKey !== props.draftKey) return;
         if (
           !editor ||
           editor.isDestroyed ||
@@ -2647,7 +2649,7 @@ function ComposerPromptEditorTiptapInner(
           : edgeRect.bottom - caretRect.bottom < threshold;
       },
     }),
-    [editor, focusAt, literalText, readSnapshot],
+    [editor, focusAt, literalText, props.draftKey, readSnapshot],
   );
 
   const handleCopyCut = (event: React.ClipboardEvent, cut: boolean) => {

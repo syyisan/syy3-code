@@ -572,8 +572,16 @@ export function useComposerAttachmentIntake(input: {
       rememberComposerImageSource(file, result.file);
       compressed.push({ id, file: result.file });
     }
-    // A chip inserted beside text being composed would split it, so the draft takes both afterwards.
-    if (pendingInsertion) await composerEditorRef.current?.waitForComposition();
+    // Inserting into an open composition duplicates its text. The limit is for Android, which can keep
+    // a word composing while idle and would block a held send.
+    if (
+      imageAttachmentsGetChips &&
+      compressed.some(({ id }) => isPreparingComposerImage(attachmentTargetKey, id))
+    )
+      await composerEditorRef.current?.waitForComposition(
+        AbortSignal.timeout(10_000),
+        attachmentTargetKey,
+      );
     pendingInsertion?.dispose();
     const movedThread = preparingImages.map(movedPreparingImageThread).find(Boolean);
     const completionTargetKey = movedThread ? composerTargetKey(movedThread) : attachmentTargetKey;
