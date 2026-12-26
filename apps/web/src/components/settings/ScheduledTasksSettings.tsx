@@ -175,7 +175,7 @@ import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../
 import { Switch } from "../ui/switch";
 import { Textarea } from "../ui/textarea";
 import { stackedThreadToast, toastManager } from "../ui/toast";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { useSearchableSetting } from "./settingsSearch";
 import {
   SettingsPageContainer,
@@ -696,19 +696,18 @@ function ScheduledTaskEnvironmentList({
             environments: entries.join(", "),
           });
           return (
-            <Tooltip key={label}>
-              <TooltipTrigger
-                render={
-                  <p
-                    className="truncate px-3 py-2.5 text-xs text-muted-foreground sm:px-4"
-                    role="status"
-                  />
-                }
-              >
-                {summary}
-              </TooltipTrigger>
-              <TooltipPopup>{summary}</TooltipPopup>
-            </Tooltip>
+            <SharedTooltipTrigger
+              key={label}
+              render={
+                <p
+                  className="truncate px-3 py-2.5 text-xs text-muted-foreground sm:px-4"
+                  role="status"
+                />
+              }
+              label={summary}
+            >
+              {summary}
+            </SharedTooltipTrigger>
           );
         })}
       </SettingsGroup>
