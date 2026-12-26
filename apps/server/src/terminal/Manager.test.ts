@@ -3960,6 +3960,39 @@ it.layer(
   );
 
   it.effect.each([
+    {
+      name: "drops the npm prefix of the nvm Node that started T3",
+      platform: "linux" as const,
+      execPath: "/home/user/.nvm/versions/node/v22/bin/node",
+      prefix: "/home/user/.nvm/versions/node/v22",
+      kept: false,
+    },
+    {
+      name: "drops the npm prefix of the Homebrew Node that started T3",
+      platform: "darwin" as const,
+      execPath: "/opt/homebrew/Cellar/node/26.15.1_2/bin/node",
+      prefix: "/opt/homebrew",
+      kept: false,
+    },
+    {
+      name: "keeps an npm prefix the user set",
+      platform: "linux" as const,
+      execPath: "/home/user/.nvm/versions/node/v22/bin/node",
+      prefix: "/home/user/custom-prefix",
+      kept: true,
+    },
+  ])("$name", ({ platform, execPath, prefix, kept }) =>
+    Effect.gen(function* () {
+      const { manager, ptyAdapter } = yield* createManager(5, {
+        env: { npm_node_execpath: execPath, npm_config_prefix: prefix },
+      }).pipe(Effect.provide(layerWithHostPlatform(platform)));
+      yield* manager.open(openInput());
+      const env = ptyAdapter.spawnInputs[0]?.env;
+      expect(env?.npm_config_prefix).toBe(kept ? prefix : undefined);
+    }),
+  );
+
+  it.effect.each([
     ["darwin", false, "en_US.UTF-8"],
     ["linux", true, "C.UTF-8"],
     ["linux", false, undefined],

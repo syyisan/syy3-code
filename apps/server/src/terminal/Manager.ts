@@ -1924,6 +1924,19 @@ export function shouldExcludeTerminalEnvKey(key: string): boolean {
   return TERMINAL_ENV_BLOCKLIST.has(normalizedKey) || isImportedCurrentDirectoryLookup(key);
 }
 
+// `npx t3` exports the launching Node's own prefix as npm_config_prefix. In a terminal it makes nvm
+// refuse to switch, or sends global installs to that Node. Any other prefix is the user's choice.
+function launcherNpmPrefix(
+  baseEnv: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform,
+): string | undefined {
+  if (platform === "win32") return undefined;
+  const execPath = baseEnv.npm_node_execpath;
+  if (!execPath) return undefined;
+  // Homebrew's Node runs from <prefix>/Cellar/<formula>/<version>/bin/node.
+  return execPath.replace(/(?:\/Cellar\/[^/]+\/[^/]+)?\/bin\/node$/u, "");
+}
+
 // Unset names are applied as a set (case-insensitively on Windows), so order and duplicates
 // must not count as a change to the shell environment.
 function normalizedRuntimeUnsetEnv(
@@ -1946,10 +1959,12 @@ function createTerminalSpawnEnv(
 ): NodeJS.ProcessEnv {
   const envName = (key: string) => (platform === "win32" ? key.toUpperCase() : key);
   const unset = new Set(runtimeUnsetEnv.map(envName));
+  const npmPrefix = launcherNpmPrefix(baseEnv, platform);
   const spawnEnv: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(baseEnv)) {
     if (value === undefined) continue;
     if (shouldExcludeTerminalEnvKey(key)) continue;
+    if (key === "npm_config_prefix" && value === npmPrefix) continue;
     if (unset.has(envName(key))) continue;
     // A server started from another server's terminal inherits that server's script.
     if (key === "BROWSER" && isTerminalBrowserCommand(value)) continue;
