@@ -1302,7 +1302,7 @@ describe("AcpRegistrySupport", () => {
     "removes the install lock when an update is interrupted right after creating it",
     () => {
       let agent = makeAgent({
-        binary: { "linux-x86_64": { archive: archiveUrl, cmd: "./example-agent" } },
+        binary: { [HOST_TARGET]: { archive: archiveUrl, cmd: "./example-agent" } },
       });
       return Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
@@ -1310,7 +1310,7 @@ describe("AcpRegistrySupport", () => {
         const cacheDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-acp-registry-lock-" });
         const lockCreated = yield* Deferred.make<void>();
         const finishWrite = yield* Deferred.make<void>();
-        const updateLock = path.join("1.2.4", "linux-x86_64.lock");
+        const updateLock = path.join("1.2.4", `${HOST_TARGET}.lock`);
         const resolver = yield* AcpRegistrySupport.makeAcpRegistryCatalog({
           cacheDir,
           toolsDir: `${cacheDir}/tools`,
