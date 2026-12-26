@@ -77,6 +77,7 @@ function Card({
           previewKey: null,
           measureDetailsCard: onMeasure,
           detailsCardTopInset: 0,
+          detailsCardWidth: 280,
           preferredDetailsCard: placement,
           detailsCardPlacement: inline ? placement : null,
         }}
@@ -255,6 +256,7 @@ it("keeps the repository list reachable after Show more expands it", async () =>
           previewKey: null,
           measureDetailsCard: () => {},
           detailsCardTopInset: 0,
+          detailsCardWidth: 280,
           preferredDetailsCard: placement,
           detailsCardPlacement: placement,
         }}

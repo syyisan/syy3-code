@@ -39,6 +39,7 @@ import { expect, it, vi } from "vite-plus/test";
 import { cdp, page, userEvent, type Locator } from "vite-plus/test/browser";
 
 import { AppRoot } from "~/AppRoot";
+import { useClosedViewStore } from "~/closedViewStore";
 import { openCommandPalette } from "~/commandPaletteBus";
 // The route loads ChatView lazily, and its first transform (React Compiler over ~4k lines)
 // takes 6-11s; importing it here keeps that out of the test's timeout.
@@ -52,6 +53,7 @@ import {
   subscribeMovedComposerDrafts,
   useComposerDraftStore,
 } from "~/composerDraftStore";
+import { resetConfirmDialogForTests } from "~/confirmDialog";
 import { isMacPlatform } from "~/lib/utils";
 import { selectThreadDiffPanelSelection, useDiffPanelStore } from "~/diffPanelStore";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
@@ -211,9 +213,9 @@ it("opens a linked Linear issue from an inactive thread's sidebar badge", async 
       pullRequests: [
         {
           host: "github.com",
-          repository: "pingdotgg/t3code",
+          repository: "example/app",
           number: 124,
-          url: "https://github.com/pingdotgg/t3code/pull/124",
+          url: "https://github.com/example/app/pull/124",
           source: "manual",
           linkedAt: "2026-01-01T00:00:00.000Z",
           snapshot: null,
@@ -256,7 +258,7 @@ it("opens a linked Linear issue from an inactive thread's sidebar badge", async 
         assignees: false,
         reactions: false,
         templates: false,
-        linkedPullRequests: false,
+        linkedPullRequests: !isCompleted,
         events: false,
         search: false,
       },
@@ -269,11 +271,25 @@ it("opens a linked Linear issue from an inactive thread's sidebar badge", async 
       },
       states: [],
       viewer: null,
-      body: "",
+      body: isCompleted
+        ? ""
+        : Array.from({ length: 40 }, (_, index) => `Reproduction step ${index + 1}`).join("\n\n"),
       comments: [],
       commentsCursor: null,
       events: [],
-      linkedPullRequests: [],
+      linkedPullRequests: isCompleted
+        ? []
+        : [
+            {
+              repository: "example/app",
+              number: 124,
+              url: "https://github.com/example/app/pull/124",
+              title: "Fix keyboard shortcuts",
+              state: "open",
+              isDraft: false,
+              closesIssue: false,
+            },
+          ],
     } satisfies IssueDetail);
   });
   __setClientSettingsForTests({
@@ -339,6 +355,19 @@ it("opens a linked Linear issue from an inactive thread's sidebar badge", async 
   await userEvent.click(issueRow);
   expect(router.history.location.pathname).toBe(`/${ENVIRONMENT_ID}/${linked.id}`);
   await expect.element(page.getByRole("heading", { name: liveTitle })).toBeVisible();
+  const linkedPr = page.getByRole("button", { name: /Fix keyboard shortcuts/ });
+  const issueScroller = () =>
+    linkedPr.element().closest<HTMLElement>("[data-pull-request-summary-scroll]")!;
+  const prRow = await linkedPr.findElement();
+  await expect.element(page.getByText("Reproduction step 40", { exact: true })).toBeVisible();
+  prRow.scrollIntoView({ block: "center" });
+  const issueScrollTop = issueScroller().scrollTop;
+  expect(issueScrollTop).toBeGreaterThan(0);
+  await userEvent.click(linkedPr);
+  // While the pull request panel loads, the issue is only hidden and would keep its own scroll.
+  await vi.waitFor(() => expect(prRow.isConnected).toBe(false), { timeout: 10_000 });
+  await userEvent.click(page.getByRole("button", { name: issue.key, exact: true }));
+  await vi.waitFor(() => expect(issueScroller().scrollTop).toBe(issueScrollTop));
   await act(() => useRightPanelStore.getState().close(scopeThreadRef(ENVIRONMENT_ID, linked.id)));
   await expect
     .element(
@@ -2379,6 +2408,10 @@ it("opening Settings without a page event closes the composer model picker and p
 });
 
 it("a new thread on a branch with changes opens them from thread details", async () => {
+  const style = document.createElement("style");
+  style.textContent = stylesheet;
+  document.head.append(style);
+  using _style = { [Symbol.dispose]: () => style.remove() };
   using _environment = installFakeEnvironment([]);
   using _status = answerRpc(WS_METHODS.subscribeVcsStatus, () =>
     Stream.concat(
@@ -2411,6 +2444,7 @@ it("a new thread on a branch with changes opens them from thread details", async
       worktreePath: "/workspace/render-43905",
     });
 
+  await page.viewport(1400, 900);
   const router = getRouter(createMemoryHistory({ initialEntries: [`/draft/${draftId}`] }));
   await router.load();
   await using _app = await render(<AppRoot router={router} />, {
@@ -3532,4 +3566,54 @@ it.each([
   await userEvent.keyboard("{Escape}");
 
   expect(reachedApp).toBe(!taken);
+});
+
+it("archiving a side chat from its header does not add it to Reopen Closed Tab history", async () => {
+  await page.viewport(1400, 900);
+  const style = document.createElement("style");
+  style.textContent = stylesheet;
+  document.head.append(style);
+  using _style = { [Symbol.dispose]: () => style.remove() };
+  const thread = threadWithHistory("side-archive-reopen", 1);
+  const parentRef = scopeThreadRef(ENVIRONMENT_ID, thread.id);
+  using _environment = installFakeEnvironment([thread], { acceptCommands: true });
+  resetConfirmDialogForTests();
+  using _confirmDialog = { [Symbol.dispose]: resetConfirmDialogForTests };
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  useRightPanelStore.setState({ byThreadKey: {} });
+  useClosedViewStore.setState({ entries: [] });
+  using _closedViews = { [Symbol.dispose]: () => useClosedViewStore.setState({ entries: [] }) };
+  useClosedViewStore.getState().remember({
+    kind: "panel-tab",
+    threadRef: parentRef,
+    surface: { kind: "diff", id: "diff" },
+  });
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
+  );
+  await router.load();
+  await using screen = await render(<AppRoot router={router} />, {
+    // AppRoot brings its own router.
+    router: false,
+  });
+  await expect.element(page.getByText(`Answer 0 for ${thread.id}.`)).toBeVisible();
+
+  const editor = page.getByRole("textbox", { name: `Message ${thread.title}`, exact: true });
+  await userEvent.click(editor);
+  await insertText("/side check this");
+  await userEvent.keyboard("{Enter}");
+
+  const archiveButton = screen.getByRole("button", { name: "Archive side chat", exact: true });
+  await expect.element(archiveButton).toBeEnabled();
+  await userEvent.click(archiveButton);
+
+  await expect.element(screen.getByTestId("side-thread-pane")).not.toBeInTheDocument();
+  expect(
+    useClosedViewStore
+      .getState()
+      .entries.map((entry) => (entry.kind === "panel-tab" ? entry.surface.id : entry.kind)),
+  ).toEqual(["diff"]);
 });
