@@ -193,6 +193,14 @@ export function useVisibleThreadShells(enabled = true): ReadonlyArray<Environmen
   );
 }
 
+const threadLinkPickerShellsAtom = quietThreadShellList(
+  environmentThreadShells.visibleThreadShellsAtom,
+);
+
+export function useThreadLinkPickerShells(): ReadonlyArray<EnvironmentThreadShell> {
+  return useAtomValue(threadLinkPickerShellsAtom);
+}
+
 // Only the scheduled task destination picker reads this, so it reseeds from live rows on each open.
 const destinationThreadShellsAtom = quietThreadShellList(
   environmentThreadShells.visibleThreadShellsAtom,
