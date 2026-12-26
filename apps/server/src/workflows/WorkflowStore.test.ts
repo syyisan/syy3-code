@@ -1441,3 +1441,40 @@ it.effect("a run waiting on a question is listed however many runs started after
     }),
   ),
 );
+
+it.effect("cancelling steps keeps the pool name in the queue step", () =>
+  withStore(
+    Effect.gen(function* () {
+      const store = yield* WorkflowStore.WorkflowStore;
+      yield* store.runStarted({
+        runId: "queued",
+        workflow: "release",
+        version: 1,
+        engineTag: "release@1",
+        idempotencyKey: "queued",
+        input: {},
+      });
+      yield* store.stepStarted("queued", "queue", "queue");
+      yield* store.stepDetail("queued", "queue", "builders");
+      yield* store.stepStarted("queued", "work", "step");
+      yield* store.stepsCancelled("queued", "onEnd", [], true);
+      const steps = yield* store.steps("queued");
+      assert.deepInclude(
+        steps.map(({ name, status, detail }) => ({ name, status, detail })),
+        {
+          name: "queue",
+          status: "failed",
+          detail: "builders",
+        },
+      );
+      assert.deepInclude(
+        steps.map(({ name, status, detail }) => ({ name, status, detail })),
+        {
+          name: "work",
+          status: "failed",
+          detail: "cancelled",
+        },
+      );
+    }),
+  ),
+);

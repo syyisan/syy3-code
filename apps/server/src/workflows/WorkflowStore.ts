@@ -1460,7 +1460,10 @@ export const make = Effect.gen(function* () {
           .withTransaction(
             Effect.gen(function* () {
               const rows = yield* sql`
-              UPDATE workflow_steps SET status = 'failed', detail = 'cancelled', ended_at = ${at}
+              UPDATE workflow_steps
+              SET status = 'failed',
+                  detail = CASE WHEN kind = 'queue' THEN detail ELSE 'cancelled' END,
+                  ended_at = ${at}
               WHERE run_id = ${runId} AND status = 'running' AND name != ${except}
                 AND (
                   (thread_id IS NULL AND (kind != 'agent' OR ${Number(closeAgentSteps)} = 1))
