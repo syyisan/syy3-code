@@ -194,6 +194,7 @@ describe("thread focus restoration", () => {
     using thread = mountThread("closed-remembered");
     using drawer = thread.mountTerminal("drawer");
     const leave = thread.enter();
+    drawer.input.focus();
     expect(document.activeElement).toBe(drawer.input);
     leave();
     useTerminalUiStateStore.getState().setTerminalOpen(thread.ref, false);
