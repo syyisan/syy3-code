@@ -54,7 +54,8 @@ import {
   ComboboxTrigger,
   useComboboxFilter,
 } from "../ui/combobox";
-import { Tooltip, TooltipPopup, TooltipScrollDismissArea, TooltipTrigger } from "../ui/tooltip";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import { TooltipScrollDismissArea } from "../ui/tooltip";
 import { useVirtualizedCombobox, VirtualizedComboboxList } from "../VirtualizedComboboxList";
 import { InlineButton } from "../ui/button";
 import { DraftProjectName } from "./DraftProjectName";
@@ -235,26 +236,26 @@ export function DraftHeroHeadline({
   const noProjectShortcut = shortcutLabelForCommand(keybindings, "chat.newWithoutProject");
   const orStartWithoutProject =
     scratchWorkspaceRoot !== null && !isScratchDraft && (hasResolvedProject || canChooseProject) ? (
-      <Tooltip>
-        <TooltipTrigger
-          render={
-            <InlineButton
-              tone="muted"
-              className="pointer-events-auto"
-              onClick={() =>
-                void startScratch().then((started) => {
-                  if (started) {
-                    document.querySelector<HTMLElement>("[data-draft-project-trigger]")?.focus();
-                  }
-                })
-              }
-            />
-          }
-        >
-          <T>or start without a project</T>
-        </TooltipTrigger>
-        {noProjectShortcut ? <TooltipPopup side="bottom">{noProjectShortcut}</TooltipPopup> : null}
-      </Tooltip>
+      <SharedTooltipTrigger
+        disabled={!noProjectShortcut}
+        render={
+          <InlineButton
+            tone="muted"
+            className="pointer-events-auto"
+            onClick={() =>
+              void startScratch().then((started) => {
+                if (started) {
+                  document.querySelector<HTMLElement>("[data-draft-project-trigger]")?.focus();
+                }
+              })
+            }
+          />
+        }
+        label={noProjectShortcut}
+        side="bottom"
+      >
+        <T>or start without a project</T>
+      </SharedTooltipTrigger>
     ) : null;
 
   if (isScratchDraft && isTriageDraftPrompt) {
@@ -439,28 +440,26 @@ function DraftHeroProjectPicker({
         commitSelection(key);
       }}
     >
-      <Tooltip>
-        <TooltipTrigger
-          render={
-            <ComboboxTrigger
-              render={<InlineButton tone="picker" />}
-              // A combobox is named only by attributes, never by the project name inside it.
-              aria-label={triggerLabel}
-              data-draft-project-trigger=""
-              className="pointer-events-auto min-w-0 max-w-full align-baseline"
-            />
-          }
-        >
-          <DraftProjectName value={triggerLabel} singleLine />
-        </TooltipTrigger>
-        {activeProjectTitle && !isScratchDraft ? (
-          <TooltipPopup side="top">{activeProjectTitle}</TooltipPopup>
-        ) : null}
-      </Tooltip>
+      <SharedTooltipTrigger
+        disabled={!activeProjectTitle || isScratchDraft}
+        render={
+          <ComboboxTrigger
+            render={<InlineButton tone="picker" />}
+            // A combobox is named only by attributes, never by the project name inside it.
+            aria-label={triggerLabel}
+            data-draft-project-trigger=""
+            className="pointer-events-auto min-w-0 max-w-full align-baseline"
+          />
+        }
+        label={activeProjectTitle}
+        side="top"
+      >
+        <DraftProjectName value={triggerLabel} singleLine />
+      </SharedTooltipTrigger>
       <ComboboxPopup
         align="center"
         className="w-72 overflow-hidden"
-        render={<TooltipScrollDismissArea />}
+        render={<TooltipScrollDismissArea holdPositionOnExit />}
       >
         <ComboboxSearchInput
           aria-label={gt("Search projects")}
@@ -509,12 +508,13 @@ function DraftHeroProjectPicker({
                     defer
                   />
                 ) : null}
-                <Tooltip>
-                  <TooltipTrigger render={<span className="min-w-0 flex-1 text-sm" />}>
-                    <DraftProjectName value={label} />
-                  </TooltipTrigger>
-                  <TooltipPopup side="top">{label}</TooltipPopup>
-                </Tooltip>
+                <SharedTooltipTrigger
+                  render={<span className="min-w-0 flex-1 text-sm" />}
+                  label={label}
+                  side="top"
+                >
+                  <DraftProjectName value={label} />
+                </SharedTooltipTrigger>
                 {entry && canPinProjectGroup(entry.group) ? (
                   <ProjectPinButton
                     name={entry.group.displayName}

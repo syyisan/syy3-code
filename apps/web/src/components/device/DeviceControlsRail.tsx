@@ -31,7 +31,7 @@ import {
   MenuRadioItem,
   MenuRadioItemIndicator,
 } from "~/components/ui/menu";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
+import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
 import { preloadThreadPreviewMiniPlayer } from "../preview/ThreadPreviewMiniPlayerHost";
 import type { DeviceStreamHandle, DeviceViewControls } from "./DeviceStreamView";
 import type { DeviceControls } from "./useDeviceControls";
@@ -320,19 +320,18 @@ function RailButton(props: {
     </Button>
   );
   return (
-    <Tooltip>
-      {props.disabled && props.description ? (
-        <TooltipTrigger
-          render={
-            <span className="inline-flex" tabIndex={0} role="group" aria-label={props.label} />
-          }
-        >
-          {button}
-        </TooltipTrigger>
-      ) : (
-        <TooltipTrigger render={button} />
-      )}
-      <TooltipPopup side={props.tooltipSide}>{props.description ?? props.label}</TooltipPopup>
-    </Tooltip>
+    <SharedTooltipTrigger
+      render={
+        props.disabled && props.description ? (
+          <span className="inline-flex" tabIndex={0} role="group" aria-label={props.label}>
+            {button}
+          </span>
+        ) : (
+          button
+        )
+      }
+      label={props.description ?? props.label}
+      side={props.tooltipSide}
+    />
   );
 }

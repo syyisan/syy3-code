@@ -76,7 +76,7 @@ import {
 import { Button } from "../ui/button";
 import { Spinner } from "../ui/spinner";
 import { toastManager } from "../ui/toast";
-import { SharedTooltipProvider, SharedTooltipTrigger } from "../ui/shared-tooltip";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import {
   THREAD_DETAILS_PANEL_ICON_CLASS,
   THREAD_DETAILS_PANEL_LABEL_CLASS,
@@ -547,8 +547,7 @@ export function ThreadDetailsPrRow({
   const showChecks = detail !== null && checksRollup !== null && !conflicting && !detail.isDraft;
 
   return (
-    // One tooltip for the row, so the title card closes when a button's opens.
-    <SharedTooltipProvider>
+    <>
       {detail !== null && (showChecks || trailingAction !== null || watching) ? (
         <div className="pb-1.5">
           {openRow(detail.title, "row", true)}
@@ -639,6 +638,6 @@ export function ThreadDetailsPrRow({
           </AlertDialogPopup>
         </AlertDialog>
       ) : null}
-    </SharedTooltipProvider>
+    </>
   );
 }

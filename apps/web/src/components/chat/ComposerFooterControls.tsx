@@ -5,7 +5,7 @@ import { type ComponentProps, memo, use, useId, useRef, useState } from "react";
 
 import { Menu as MenuPrimitive } from "@base-ui/react/menu";
 import { Menu, MenuPopup, MenuTrigger } from "../ui/menu";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { ComposerControl, ComposerControlIcon } from "./ComposerControl";
 import { focusRequestedPermission, useComposerMenuProps } from "./composerEventScope";
 import { ComposerPrimaryActions, type ComposerStopHandle } from "./ComposerPrimaryActions";
@@ -57,38 +57,37 @@ export const ComposerFooterModeControls = memo(function ComposerFooterModeContro
         focusRequestedPermission(isOpen, permissionsChipRef.current)
       }
     >
-      <Tooltip>
-        <TooltipTrigger
-          render={
-            <MenuTrigger
-              render={
-                <ComposerControl
-                  ref={permissionsChipRef}
-                  data-composer-shortcut="composer.mode"
-                  size={size}
-                  // Mirrors the model trigger's trailing pe-1 so the gaps on both sides of the chip match.
-                  className="ps-1.5"
-                  aria-label={gt("Permissions: {mode}", { mode: runtimeModeOption.label })}
-                />
-              }
-            />
-          }
-        >
-          <ComposerControlIcon
-            icon={RuntimeModeIcon}
-            size={size}
-            // Match the label, not full foreground: the chip's presence already marks the mode.
-            {...(props.emphasized ? { className: "text-current" } : {})}
+      <SharedTooltipTrigger
+        render={
+          <MenuTrigger
+            render={
+              <ComposerControl
+                ref={permissionsChipRef}
+                data-composer-shortcut="composer.mode"
+                size={size}
+                // Mirrors the model trigger's trailing pe-1 so the gaps on both sides of the chip match.
+                className="ps-1.5"
+                aria-label={gt("Permissions: {mode}", { mode: runtimeModeOption.label })}
+              />
+            }
           />
-          <span
-            data-composer-control-label
-            className={accessDisplay === "icon" ? "sr-only" : undefined}
-          >
-            {runtimeModeOption.label}
-          </span>
-        </TooltipTrigger>
-        <TooltipPopup side="top">{permissionsTooltip}</TooltipPopup>
-      </Tooltip>
+        }
+        label={permissionsTooltip}
+        side="top"
+      >
+        <ComposerControlIcon
+          icon={RuntimeModeIcon}
+          size={size}
+          // Match the label, not full foreground: the chip's presence already marks the mode.
+          {...(props.emphasized ? { className: "text-current" } : {})}
+        />
+        <span
+          data-composer-control-label
+          className={accessDisplay === "icon" ? "sr-only" : undefined}
+        >
+          {runtimeModeOption.label}
+        </span>
+      </SharedTooltipTrigger>
       <MenuPopup align="start" {...composerFloatingLayerProps}>
         <ComposerPermissionsSection
           runtimeMode={props.runtimeMode}

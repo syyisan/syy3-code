@@ -17,7 +17,8 @@ import {
   MenuSeparator,
   MenuTrigger,
 } from "~/components/ui/menu";
-import { Tooltip, TooltipPath, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
+import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
+import { TooltipPath } from "~/components/ui/tooltip";
 import { useTheme } from "~/hooks/useTheme";
 import { cn } from "~/lib/utils";
 import { isHostPath } from "@t3tools/shared/path";
@@ -57,24 +58,21 @@ function BreadcrumbLabel(props: {
   readonly pathLabel: string;
 }) {
   return (
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <span
-            dir={props.dir}
-            className={cn(
-              "block max-w-40 truncate rounded-sm px-0.5",
-              props.current ? "font-medium text-foreground" : "text-muted-foreground",
-            )}
-          />
-        }
-      >
-        {props.label}
-      </TooltipTrigger>
-      <TooltipPopup side="top">
-        <TooltipPath>{props.pathLabel}</TooltipPath>
-      </TooltipPopup>
-    </Tooltip>
+    <SharedTooltipTrigger
+      render={
+        <span
+          dir={props.dir}
+          className={cn(
+            "block max-w-40 truncate rounded-sm px-0.5",
+            props.current ? "font-medium text-foreground" : "text-muted-foreground",
+          )}
+        />
+      }
+      label={<TooltipPath>{props.pathLabel}</TooltipPath>}
+      side="top"
+    >
+      {props.label}
+    </SharedTooltipTrigger>
   );
 }
 
@@ -172,24 +170,21 @@ function BreadcrumbMenuContent(props: {
               const row = (
                 <>
                   <PierreEntryIcon pathValue={entry.path} kind={entry.kind} theme={resolvedTheme} />
-                  <Tooltip>
-                    <TooltipTrigger
-                      render={
-                        <span
-                          dir="ltr"
-                          className={cn(
-                            "min-w-0 flex-1 truncate",
-                            entry.ignored && "text-muted-foreground",
-                          )}
-                        />
-                      }
-                    >
-                      {entry.label}
-                    </TooltipTrigger>
-                    <TooltipPopup side="right">
-                      <TooltipPath>{entry.path}</TooltipPath>
-                    </TooltipPopup>
-                  </Tooltip>
+                  <SharedTooltipTrigger
+                    render={
+                      <span
+                        dir="ltr"
+                        className={cn(
+                          "min-w-0 flex-1 truncate",
+                          entry.ignored && "text-muted-foreground",
+                        )}
+                      />
+                    }
+                    label={<TooltipPath>{entry.path}</TooltipPath>}
+                    side="right"
+                  >
+                    {entry.label}
+                  </SharedTooltipTrigger>
                 </>
               );
               return entry.kind === "directory" ? (
@@ -295,27 +290,24 @@ function FolderBreadcrumb(props: {
   readonly projectName: string;
 }) {
   return (
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <button
-            type="button"
-            onClick={() => props.onNavigate(props.crumb.path)}
-            className={cn(
-              "relative block max-w-40 cursor-pointer rounded-sm px-0.5 text-left outline-none pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:-inset-y-3 hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-              props.descendant ? "text-muted-foreground/70" : "text-muted-foreground",
-            )}
-          />
-        }
-      >
-        <span dir={props.crumb.path ? "ltr" : "auto"} className="block truncate">
-          {props.crumb.label}
-        </span>
-      </TooltipTrigger>
-      <TooltipPopup side="top">
-        {props.crumb.path ? <TooltipPath>{props.crumb.path}</TooltipPath> : props.projectName}
-      </TooltipPopup>
-    </Tooltip>
+    <SharedTooltipTrigger
+      render={
+        <button
+          type="button"
+          onClick={() => props.onNavigate(props.crumb.path)}
+          className={cn(
+            "relative block max-w-40 cursor-pointer rounded-sm px-0.5 text-left outline-none pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:-inset-y-3 hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+            props.descendant ? "text-muted-foreground/70" : "text-muted-foreground",
+          )}
+        />
+      }
+      label={props.crumb.path ? <TooltipPath>{props.crumb.path}</TooltipPath> : props.projectName}
+      side="top"
+    >
+      <span dir={props.crumb.path ? "ltr" : "auto"} className="block truncate">
+        {props.crumb.label}
+      </span>
+    </SharedTooltipTrigger>
   );
 }
 

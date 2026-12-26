@@ -84,7 +84,7 @@ import { ScrollArea } from "../ui/scroll-area";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { AppRouteModal, AppRouteModalClose } from "../AppRouteModal";
 import { Skeleton } from "../ui/skeleton";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import {
@@ -1043,15 +1043,12 @@ function UsageOverview({
                       </td>
                       <td className={cn("py-2.5 pl-6 text-foreground", rowFigures)}>
                         {localCost === "estimate" ? (
-                          <Tooltip>
-                            {/* Above the row button's full-row hit area, so it can be hovered. */}
-                            <TooltipTrigger render={<span className="relative" />}>
-                              ~{formatUsd(model.estimatedCostUsd, locale)}
-                            </TooltipTrigger>
-                            <TooltipPopup>
-                              <T>Estimated equivalent API spend</T>
-                            </TooltipPopup>
-                          </Tooltip>
+                          <SharedTooltipTrigger
+                            render={<span className="relative" />}
+                            label={<T>Estimated equivalent API spend</T>}
+                          >
+                            ~{formatUsd(model.estimatedCostUsd, locale)}
+                          </SharedTooltipTrigger>
                         ) : localCost === "local" ? (
                           <span className="text-muted-foreground">
                             <T>Local</T>

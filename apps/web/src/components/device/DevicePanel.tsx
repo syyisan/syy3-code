@@ -24,7 +24,7 @@ import { Dialog } from "~/components/ui/dialog";
 import { Popover, PopoverPopup, PopoverTrigger } from "~/components/ui/popover";
 import { WizardPopup } from "~/components/ui/wizard";
 import { Spinner } from "~/components/ui/spinner";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
+import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
 import { ensureLocalApi } from "~/localApi";
 import { cn } from "~/lib/utils";
 import { focusPanelTerminalAfterClose } from "~/lib/terminalFocus";
@@ -446,27 +446,24 @@ export function DevicePanel(props: {
                                 </span>
                               </div>
                               {mayStop && device.booted && !device.physical ? (
-                                <Tooltip>
-                                  <TooltipTrigger
-                                    render={
-                                      <Button
-                                        variant="outline"
-                                        size="icon-sm"
-                                        disabled={
-                                          isStopping(device) ||
-                                          pendingDeviceKey === deviceKey(device)
-                                        }
-                                        aria-label={gt("Stop {name}", { name: device.name })}
-                                        onClick={() => void stopDevices([device])}
-                                      />
-                                    }
-                                  >
-                                    {isStopping(device) ? <Spinner size="xs" /> : <Square />}
-                                  </TooltipTrigger>
-                                  <TooltipPopup>
-                                    {gt("Stop", { $context: "verb, powers off a running device" })}
-                                  </TooltipPopup>
-                                </Tooltip>
+                                <SharedTooltipTrigger
+                                  render={
+                                    <Button
+                                      variant="outline"
+                                      size="icon-sm"
+                                      disabled={
+                                        isStopping(device) || pendingDeviceKey === deviceKey(device)
+                                      }
+                                      aria-label={gt("Stop {name}", { name: device.name })}
+                                      onClick={() => void stopDevices([device])}
+                                    />
+                                  }
+                                  label={gt("Stop", {
+                                    $context: "verb, powers off a running device",
+                                  })}
+                                >
+                                  {isStopping(device) ? <Spinner size="xs" /> : <Square />}
+                                </SharedTooltipTrigger>
                               ) : null}
                               <Button
                                 variant="outline"

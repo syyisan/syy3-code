@@ -16,6 +16,7 @@ import {
   SheetPopup,
   SheetTitle,
 } from "~/components/ui/sheet";
+import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
 import { useResizeDrag } from "~/hooks/useResizeDrag";
 import { useMediaQuery } from "~/hooks/useMediaQuery";
@@ -760,12 +761,7 @@ function SidebarRail({
   );
   if (canResize && resolvedResizable.collapseOnResize) return rail;
 
-  return (
-    <Tooltip>
-      <TooltipTrigger render={rail} />
-      <TooltipPopup side="right">{railTitle}</TooltipPopup>
-    </Tooltip>
-  );
+  return <SharedTooltipTrigger render={rail} label={railTitle} side="right" />;
 }
 
 function SidebarInput({ className, ...props }: Omit<InputProps, "unstyled" | "variant">) {

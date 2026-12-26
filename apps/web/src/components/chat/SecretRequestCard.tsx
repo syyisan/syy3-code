@@ -48,7 +48,7 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { Button } from "../ui/button";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "../ui/input-group";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { SecretSourceSelect } from "../settings/SecretSourceInput";
 import { UnencryptedKeyNotice } from "./PastedSecretChips";
 import { WorkLogRow } from "./WorkLog";
@@ -115,24 +115,22 @@ const VARIABLE_NAME = /^[A-Z_][A-Z0-9_]{0,47}$/;
 /** The host as a text link inside the reason; the full address shows on hover and focus. */
 function HostLink(props: { readonly href: string; readonly host: string }) {
   return (
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <a
-            href={props.href}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex items-center gap-0.5 font-medium text-foreground underline underline-offset-4"
-          />
-        }
-      >
-        {props.host}
-        <ArrowUpRightIcon aria-hidden className="size-3.5 shrink-0" />
-      </TooltipTrigger>
-      <TooltipPopup variant="code" side="bottom">
-        {props.href}
-      </TooltipPopup>
-    </Tooltip>
+    <SharedTooltipTrigger
+      render={
+        <a
+          href={props.href}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="inline-flex items-center gap-0.5 font-medium text-foreground underline underline-offset-4"
+        />
+      }
+      label={props.href}
+      variant="code"
+      side="bottom"
+    >
+      {props.host}
+      <ArrowUpRightIcon aria-hidden className="size-3.5 shrink-0" />
+    </SharedTooltipTrigger>
   );
 }
 

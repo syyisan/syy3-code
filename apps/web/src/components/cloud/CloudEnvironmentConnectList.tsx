@@ -44,7 +44,7 @@ import { Checkbox } from "../ui/checkbox";
 import { Button } from "../ui/button";
 import { Skeleton } from "../ui/skeleton";
 import { toastManager } from "../ui/toast";
-import { Tooltip, TooltipTrigger, TooltipPopup } from "../ui/tooltip";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { presentSavedCloudEnvironmentConnection } from "./cloudEnvironmentConnectionPresentation";
 
 const EMPTY_DISCOVERY_REFRESH_INTERVAL_MS = 5_000;
@@ -436,27 +436,29 @@ export function CloudEnvironmentConnectRows({
               </span>
             ) : null}
           </span>
-          <Tooltip>
-            <TooltipTrigger
-              render={<span tabIndex={0} />}
-              className={cn(
-                "max-w-[45%] shrink-0 truncate text-xs",
-                savedConnection?.tone === "error" ? "text-destructive" : "text-muted-foreground",
-              )}
-            >
-              {connectingEnvironmentIds.has(environment.environmentId)
-                ? gt("Connecting…")
-                : (savedConnection?.buttonLabel ??
-                  (availability === "online"
-                    ? gt("Available")
-                    : availability === "offline"
-                      ? gt("Offline")
-                      : availability === "error"
-                        ? gt("Unavailable")
-                        : gt("Checking…")))}
-            </TooltipTrigger>
-            <TooltipPopup>{unsupportedDetail ?? statusText}</TooltipPopup>
-          </Tooltip>
+          <SharedTooltipTrigger
+            render={
+              <span
+                tabIndex={0}
+                className={cn(
+                  "max-w-[45%] shrink-0 truncate text-xs",
+                  savedConnection?.tone === "error" ? "text-destructive" : "text-muted-foreground",
+                )}
+              />
+            }
+            label={unsupportedDetail ?? statusText}
+          >
+            {connectingEnvironmentIds.has(environment.environmentId)
+              ? gt("Connecting…")
+              : (savedConnection?.buttonLabel ??
+                (availability === "online"
+                  ? gt("Available")
+                  : availability === "offline"
+                    ? gt("Offline")
+                    : availability === "error"
+                      ? gt("Unavailable")
+                      : gt("Checking…")))}
+          </SharedTooltipTrigger>
         </label>
       );
     }
@@ -515,14 +517,14 @@ export function CloudEnvironmentConnectRows({
             </p>
           </div>
           {unsupported && !savedEnvironment ? (
-            <Tooltip>
-              <TooltipTrigger render={<span className="inline-flex" tabIndex={0} />}>
-                <Button size="sm" disabled>
-                  <T context="verb, adds an environment">Add</T>
-                </Button>
-              </TooltipTrigger>
-              <TooltipPopup>{unsupportedDetail ?? gt("Client not supported")}</TooltipPopup>
-            </Tooltip>
+            <SharedTooltipTrigger
+              render={<span className="inline-flex" tabIndex={0} />}
+              label={unsupportedDetail ?? gt("Client not supported")}
+            >
+              <Button size="sm" disabled>
+                <T context="verb, adds an environment">Add</T>
+              </Button>
+            </SharedTooltipTrigger>
           ) : savedConnection ? (
             <Button size="sm" variant="outline" disabled>
               {savedConnection.buttonLabel}

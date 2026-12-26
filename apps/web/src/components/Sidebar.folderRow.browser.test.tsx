@@ -108,3 +108,48 @@ it.each([
     expect(badge(long.title).element().getBoundingClientRect().width).toBeLessThan(80);
   }
 });
+
+it("opens the row above through the Snooze label, and names a focused row action", async () => {
+  await page.viewport(1400, 900);
+  using _environment = installFakeEnvironment(
+    ["one", "two", "three"].map((name) => threadWithHistory(name, 1)),
+  );
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    boringSidebarEnabled: true,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const router = getRouter(createMemoryHistory({ initialEntries: ["/"] }));
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, { router: false });
+  const rows = page.getByTestId("sidebar-row-folder");
+  await vi.waitFor(() => expect(rows.elements()).toHaveLength(3));
+  const row = rows.nth(1);
+  const above = rows.nth(0);
+  const popup = () => document.querySelector('[data-slot="tooltip-popup"][data-open]');
+
+  await userEvent.hover(row);
+  const snooze = row.getByRole("button", { name: "Snooze thread" });
+  await userEvent.hover(snooze);
+  await vi.waitFor(() => {
+    expect(popup()?.textContent).toBe("Snooze thread");
+    expect(popup()!.getAnimations({ subtree: true })).toEqual([]);
+  });
+  const label = popup()!.getBoundingClientRect();
+  const box = above.element().getBoundingClientRect();
+  expect(label.top).toBeLessThan(box.bottom);
+  await userEvent.click(above, {
+    position: { x: label.left + 4 - box.left, y: Math.max(label.top, box.top) + 2 - box.top },
+    timeout: 3_000,
+  });
+  await expect.element(above).toHaveAttribute("aria-current");
+
+  (row.element() as HTMLElement).focus();
+  await vi.waitFor(async () => {
+    await userEvent.keyboard("{Tab}");
+    expect(document.activeElement).toBe(snooze.element());
+  });
+  await vi.waitFor(() => expect(popup()?.textContent).toBe("Snooze thread"));
+  expect(snooze.element().getAttribute("aria-describedby")).toBe(popup()!.id);
+  expect(row.element()).not.toHaveAttribute("aria-describedby");
+});

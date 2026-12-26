@@ -42,7 +42,7 @@ import { useThreadRepositoryPins, useThreadRepositoryPinsStore } from "~/threadR
 import { GitActionsControl } from "../GitActionsControl";
 import { Menu, MenuItem, MenuItemLabel, MenuPopup, MenuTrigger } from "../ui/menu";
 import { stackedThreadToast, toastManager } from "../ui/toast";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { useDiffTotalFormat } from "./DiffStatLabel";
 import { ThreadDetailsControl } from "./ThreadDetailsControl";
 import {
@@ -114,71 +114,29 @@ const RepositorySection = memo(function RepositorySection(props: {
       data-thread-details-repository-overflow={props.overflow || undefined}
       className="flex flex-col"
     >
-      <Tooltip>
-        <TooltipTrigger
-          render={
-            <ThreadDetailsControl
-              size="sm"
-              variant="ghost"
-              part="row"
-              {...(expandable
-                ? {
-                    "aria-expanded": expanded,
-                    "aria-controls": expanded ? bodyId : undefined,
-                    onClick: () => props.onToggle(props.sectionKey),
-                  }
-                : {
-                    role: "group",
-                    "aria-label": detail
-                      ? gt("{label}: {value}", { label: props.name, value: detail })
-                      : props.name,
-                    className: "cursor-default [&:active:not([aria-haspopup])]:scale-100",
-                    render: <div tabIndex={0} />,
-                  })}
-            />
-          }
-        >
-          <Chevron
-            className={cn(THREAD_DETAILS_PANEL_CHEVRON_CLASS, !expandable && "invisible")}
-            aria-hidden
+      <SharedTooltipTrigger
+        render={
+          <ThreadDetailsControl
+            size="sm"
+            variant="ghost"
+            part="row"
+            {...(expandable
+              ? {
+                  "aria-expanded": expanded,
+                  "aria-controls": expanded ? bodyId : undefined,
+                  onClick: () => props.onToggle(props.sectionKey),
+                }
+              : {
+                  role: "group",
+                  "aria-label": detail
+                    ? gt("{label}: {value}", { label: props.name, value: detail })
+                    : props.name,
+                  className: "cursor-default [&:active:not([aria-haspopup])]:scale-100",
+                  render: <div tabIndex={0} />,
+                })}
           />
-          <span className="flex min-w-0 flex-1 items-baseline gap-1.5">
-            <span dir={textDirection(props.name)} className="min-w-0 max-w-2/3 truncate">
-              {props.name}
-            </span>
-            <span dir="ltr" className="min-w-0 flex-1 truncate font-normal text-muted-foreground">
-              {detail}
-            </span>
-            {summary?.isRepository ? (
-              <span className="ml-auto flex shrink-0 items-baseline gap-2 ps-2 font-mono tabular-nums">
-                {summary.pullRequest ? (
-                  <span className="font-sans font-normal text-muted-foreground">
-                    #{summary.pullRequest.number}
-                  </span>
-                ) : null}
-                {summary.changedFiles > 0 ? (
-                  <span
-                    role="group"
-                    aria-label={gt("{additions} additions, {deletions} deletions", {
-                      additions: summary.insertions,
-                      deletions: summary.deletions,
-                    })}
-                    className="flex items-baseline gap-2"
-                  >
-                    <span aria-hidden="true" className="text-diff-addition-foreground">
-                      +{formatDiffTotal(summary.insertions)}
-                    </span>
-                    <span aria-hidden="true" className="text-diff-deletion-foreground">
-                      -{formatDiffTotal(summary.deletions)}
-                    </span>
-                  </span>
-                ) : null}
-              </span>
-            ) : null}
-          </span>
-        </TooltipTrigger>
-        {/* Rows sit 8px inside the card; clear its edge instead of overlapping it. */}
-        <TooltipPopup side="left" sideOffset={16}>
+        }
+        label={
           <div className="flex flex-col gap-0.5">
             <span dir="auto" className="font-medium">
               {props.name}
@@ -189,8 +147,49 @@ const RepositorySection = memo(function RepositorySection(props: {
               </span>
             ) : null}
           </div>
-        </TooltipPopup>
-      </Tooltip>
+        }
+        side="left"
+        sideOffset={16}
+      >
+        <Chevron
+          className={cn(THREAD_DETAILS_PANEL_CHEVRON_CLASS, !expandable && "invisible")}
+          aria-hidden
+        />
+        <span className="flex min-w-0 flex-1 items-baseline gap-1.5">
+          <span dir={textDirection(props.name)} className="min-w-0 max-w-2/3 truncate">
+            {props.name}
+          </span>
+          <span dir="ltr" className="min-w-0 flex-1 truncate font-normal text-muted-foreground">
+            {detail}
+          </span>
+          {summary?.isRepository ? (
+            <span className="ml-auto flex shrink-0 items-baseline gap-2 ps-2 font-mono tabular-nums">
+              {summary.pullRequest ? (
+                <span className="font-sans font-normal text-muted-foreground">
+                  #{summary.pullRequest.number}
+                </span>
+              ) : null}
+              {summary.changedFiles > 0 ? (
+                <span
+                  role="group"
+                  aria-label={gt("{additions} additions, {deletions} deletions", {
+                    additions: summary.insertions,
+                    deletions: summary.deletions,
+                  })}
+                  className="flex items-baseline gap-2"
+                >
+                  <span aria-hidden="true" className="text-diff-addition-foreground">
+                    +{formatDiffTotal(summary.insertions)}
+                  </span>
+                  <span aria-hidden="true" className="text-diff-deletion-foreground">
+                    -{formatDiffTotal(summary.deletions)}
+                  </span>
+                </span>
+              ) : null}
+            </span>
+          ) : null}
+        </span>
+      </SharedTooltipTrigger>
       {expanded ? (
         <div id={bodyId} className="flex flex-col ps-4">
           {props.showActions ? (

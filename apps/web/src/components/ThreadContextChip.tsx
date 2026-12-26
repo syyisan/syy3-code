@@ -13,8 +13,7 @@ import { useEnvironmentQuery } from "~/state/query";
 import { ContextChip, ContextChipLabel } from "./ContextChip";
 import { ProjectFavicon } from "./ProjectFavicon";
 import { ThreadChipHoverCard } from "./ThreadChipHoverCard";
-import { ThreadHoverCardPopup } from "./ThreadHoverCard";
-import { Tooltip, TooltipTrigger } from "./ui/tooltip";
+import { ThreadHoverCardTrigger } from "./ThreadHoverCard";
 import { textDirection } from "~/textDirection";
 
 export function ThreadContextChip(props: {
@@ -41,52 +40,52 @@ export function ThreadContextChip(props: {
   const navigate = useNavigate();
   const view = useOwnerWindow();
   return (
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <ContextChip
-            kind="thread"
-            {...(props.unreadable ? { state: "invalid" as const } : {})}
-            render={
-              <Link
-                to="/$environmentId/$threadId"
-                params={{ environmentId, threadId }}
-                onClick={(event) => {
-                  if (shell?.lineage.sideChat !== true || event.button !== 0) return;
-                  if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-                  // A side chat opens as a tab beside its parent, not as its own page.
-                  event.preventDefault();
-                  void navigate({
-                    to: "/$environmentId/$threadId",
-                    params: buildThreadRouteParams(
-                      resolveThreadOpenRoute({ environmentId, threadId }, shell, view !== window),
-                    ),
-                  });
-                }}
-                draggable={false}
-              />
-            }
-            aria-label={gt("Thread, {title}", { title })}
-            data-markdown-copy={props.copyMarkdown}
-            className="no-underline"
-          >
-            {project ? (
-              <ProjectFavicon project={project} className="size-[1em] self-center" />
-            ) : (
-              <MessagesSquareIcon />
-            )}
-            <ContextChipLabel dir={textDirection(title)}>{title}</ContextChipLabel>
-          </ContextChip>
-        }
-      />
-      <ThreadHoverCardPopup side="top">
+    <ThreadHoverCardTrigger
+      render={
+        <ContextChip
+          kind="thread"
+          {...(props.unreadable ? { state: "invalid" as const } : {})}
+          render={
+            <Link
+              to="/$environmentId/$threadId"
+              params={{ environmentId, threadId }}
+              onClick={(event) => {
+                if (shell?.lineage.sideChat !== true || event.button !== 0) return;
+                if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+                // A side chat opens as a tab beside its parent, not as its own page.
+                event.preventDefault();
+                void navigate({
+                  to: "/$environmentId/$threadId",
+                  params: buildThreadRouteParams(
+                    resolveThreadOpenRoute({ environmentId, threadId }, shell, view !== window),
+                  ),
+                });
+              }}
+              draggable={false}
+            />
+          }
+          aria-label={gt("Thread, {title}", { title })}
+          data-markdown-copy={props.copyMarkdown}
+          className="no-underline"
+        >
+          {project ? (
+            <ProjectFavicon project={project} className="size-[1em] self-center" />
+          ) : (
+            <MessagesSquareIcon />
+          )}
+          <ContextChipLabel dir={textDirection(title)}>{title}</ContextChipLabel>
+        </ContextChip>
+      }
+      card={
         <ThreadChipHoverCard
           title={title}
           project={project}
           shell={shell}
           unreadable={props.unreadable === true}
         />
-      </ThreadHoverCardPopup>
-    </Tooltip>
+      }
+      side="top"
+      align="center"
+    />
   );
 }

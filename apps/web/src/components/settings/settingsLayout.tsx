@@ -24,6 +24,7 @@ import { cn } from "../../lib/utils";
 import { WorkspacePageContainer, type WorkspacePageWidth } from "../WorkspacePageContainer";
 import { Button } from "../ui/button";
 import { Spinner } from "../ui/spinner";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { useOptionalSettingsScope } from "./SettingsScopeContext";
 import { SettingsScopeSentence } from "./SettingsScopeSentence";
@@ -199,21 +200,20 @@ export const SETTINGS_PICKER_TRIGGER_CLASSNAME =
 export function PolicyTooltip({ children }: { readonly children: string }) {
   const gt = useGT();
   return (
-    <Tooltip>
-      <TooltipTrigger
-        delay={200}
-        render={
-          <Button
-            size="icon-micro"
-            variant="ghost-muted"
-            aria-label={gt("Background policy details")}
-          >
-            <InfoIcon className="size-3.5" />
-          </Button>
-        }
-      />
-      <TooltipPopup side="top">{children}</TooltipPopup>
-    </Tooltip>
+    <SharedTooltipTrigger
+      render={
+        <Button
+          size="icon-micro"
+          variant="ghost-muted"
+          aria-label={gt("Background policy details")}
+        >
+          <InfoIcon className="size-3.5" />
+        </Button>
+      }
+      label={children}
+      side="top"
+      delay={200}
+    />
   );
 }
 
@@ -734,30 +734,29 @@ export function SettingResetButton({
 }) {
   const gt = useGT();
   return (
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <Button
-            size="icon-micro"
-            variant="ghost-muted"
-            aria-label={ariaLabel}
-            disabled={disabled}
-            onClick={(event) => {
-              event.stopPropagation();
-              // A reset usually unmounts this button. Keep focus beside the setting, or focus
-              // recovery sends it to the area's default control and scrolls that into view.
-              event.currentTarget.parentElement
-                ?.closest<HTMLElement>("[tabindex]")
-                ?.focus({ preventScroll: true });
-              onClick();
-            }}
-          >
-            <Undo2Icon className="size-3" />
-          </Button>
-        }
-      />
-      <TooltipPopup side="top">{tooltip ?? gt("Reset to default")}</TooltipPopup>
-    </Tooltip>
+    <SharedTooltipTrigger
+      render={
+        <Button
+          size="icon-micro"
+          variant="ghost-muted"
+          aria-label={ariaLabel}
+          disabled={disabled}
+          onClick={(event) => {
+            event.stopPropagation();
+            // A reset usually unmounts this button. Keep focus beside the setting, or focus
+            // recovery sends it to the area's default control and scrolls that into view.
+            event.currentTarget.parentElement
+              ?.closest<HTMLElement>("[tabindex]")
+              ?.focus({ preventScroll: true });
+            onClick();
+          }}
+        >
+          <Undo2Icon className="size-3" />
+        </Button>
+      }
+      label={tooltip ?? gt("Reset to default")}
+      side="top"
+    />
   );
 }
 

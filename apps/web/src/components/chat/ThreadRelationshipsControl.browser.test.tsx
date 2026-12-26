@@ -96,6 +96,7 @@ vi.mock(import("../../state/use-atom-command"), () => ({
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 
 import { act, fakeTimers, render } from "../../../test/render";
+import { SharedTooltipProvider } from "../ui/shared-tooltip";
 import { isMacPlatform } from "../../lib/utils";
 import { selectThreadRightPanelState, useRightPanelStore } from "../../rightPanelStore";
 import { makeThreadFixture, makeThreadProjectionFixture } from "../../test-fixtures";
@@ -924,6 +925,7 @@ it.each([
 
 it("shares the hover delay between adjacent lineage rows", async () => {
   setup();
+  await page.viewport(900, 600);
   state.relatedShells = [
     { id: "source", title: "First agent", lineage: { parentThreadId: null } },
     {
@@ -933,22 +935,28 @@ it("shares the hover delay between adjacent lineage rows", async () => {
     },
   ];
   await using screen = await render(
-    <ThreadRelationshipsPanel
-      environmentId={environmentId}
-      threadId={threadId}
-      showLineage
-      showSideChats={false}
-    />,
+    <SharedTooltipProvider>
+      {/* At the right edge as in the app, so the tooltip opens beside the rows, not over them. */}
+      <div style={{ width: 240, marginInlineStart: "auto" }}>
+        <ThreadRelationshipsPanel
+          environmentId={environmentId}
+          threadId={threadId}
+          showLineage
+          showSideChats={false}
+        />
+      </div>
+    </SharedTooltipProvider>,
   );
   using _timers = fakeTimers();
   const first = screen.getByRole("button", { name: /^First agent/ });
   const second = screen.getByRole("button", { name: /^Second agent/ });
   await userEvent.hover(first);
   await act(() => vi.advanceTimersByTime(200));
-  expect(first.element()).toHaveAttribute("data-popup-open");
+  expect(first.element()).toHaveAttribute("aria-describedby");
   await userEvent.hover(second);
   await act(() => vi.advanceTimersByTime(1));
-  expect(second.element()).toHaveAttribute("data-popup-open");
+  expect(second.element()).toHaveAttribute("aria-describedby");
+  expect(first.element()).not.toHaveAttribute("aria-describedby");
 });
 
 it.each([1, 18])("continues scrolling the panel past a list of %i subagents", async (count) => {

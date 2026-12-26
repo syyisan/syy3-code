@@ -8,7 +8,7 @@ import {
   type AtomCommandResult,
 } from "@t3tools/client-runtime/state/runtime";
 import type { ContextMenuSource, EnvironmentId, ScopedThreadRef } from "@t3tools/contracts";
-import { memo, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
+import { memo, use, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { useGT } from "gt-react";
 import { FolderIcon } from "lucide-react";
 
@@ -20,8 +20,7 @@ import type { markdownFileCopyPaths } from "../../markdownFileHostPath";
 import { documentChipKindForFileName } from "../../pierre-icons";
 import { ContextChip } from "../ContextChip";
 import { stackedThreadToast, toastManager } from "../ui/toast";
-import { useSharedTooltip, withSharedTooltip } from "../ui/shared-tooltip";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { useSharedTooltip, withSharedTooltip, SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { MarkdownLinkContext } from "./ChatMarkdownMedia";
 import { FileTagChipContent } from "./FileTagChip";
 import {
@@ -30,6 +29,7 @@ import {
   shouldUseMarkdownFileBrowserPrimaryAction,
 } from "./MarkdownFileLink.logic";
 import { reportMarkdownActionFailure } from "./markdownActionFailure";
+import { FileMetadataThreadContext } from "../../hooks/FileMetadataThreadProvider";
 import { WorkspaceEntryTooltip } from "./WorkspaceEntryIcon";
 import { focusedClipboard } from "../../threadPopoutStore";
 import { writeTextToClipboard } from "../../hooks/useCopyToClipboard";
@@ -369,12 +369,19 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
     if (event.button === 1) event.preventDefault();
   };
 
+  // The shared tooltip draws this outside the thread, so the thread is read here.
+  const metadataThreadRef = use(FileMetadataThreadContext);
   const tooltipContent = (
-    <WorkspaceEntryTooltip path={iconPath} label={targetPath} environmentId={environmentId} />
+    <WorkspaceEntryTooltip
+      path={iconPath}
+      label={targetPath}
+      environmentId={environmentId}
+      threadRef={metadataThreadRef}
+    />
   );
   const sharedTooltip = useSharedTooltip({
     render: () => tooltipContent,
-    contentKey: `${iconPath}\u0000${targetPath}`,
+    contentKey: `${iconPath}\u0000${targetPath}\u0000${metadataThreadRef?.threadId}`,
     variant: "path",
   });
   const chip = hasPrimaryAction ? (
@@ -445,14 +452,7 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
       </a>
     );
   if (sharedTooltip) return withSharedTooltip(trigger, sharedTooltip);
-  return (
-    <Tooltip>
-      <TooltipTrigger render={trigger} />
-      <TooltipPopup side="top" variant="path" className="pointer-events-auto">
-        {tooltipContent}
-      </TooltipPopup>
-    </Tooltip>
-  );
+  return <SharedTooltipTrigger render={trigger} label={tooltipContent} side="top" variant="path" />;
 }, areMarkdownFileLinkPropsEqual);
 
 function areMarkdownFileLinkPropsEqual(
