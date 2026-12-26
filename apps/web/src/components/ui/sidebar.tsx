@@ -40,6 +40,11 @@ type SidebarContextProps = {
   state: ResponsiveSidebarState;
   open: boolean;
   setOpen: (open: boolean) => void;
+  /**
+   * Closes the sidebar for a page that wants its width, without changing what is remembered.
+   * The returned function reopens it, unless the person opened or closed it meanwhile.
+   */
+  holdClosed: () => () => void;
   openMobile: boolean;
   mobileSheetMounted: boolean;
   setMobileSheetMounted: (mounted: boolean) => void;
@@ -170,7 +175,8 @@ function createSidebarOpenStore(defaultOpen: boolean, storageKey: string | undef
     state = next;
     for (const listener of listeners) listener();
   };
-  const setOpen = (open: boolean) => {
+  let heldClosed = false;
+  const show = (open: boolean) => {
     if (!open && state.open) {
       for (const listener of collapseListeners) listener();
       moveFocusOutOfCollapsingSidebar();
@@ -179,6 +185,10 @@ function createSidebarOpenStore(defaultOpen: boolean, storageKey: string | undef
       if (!isMobileViewport()) announceSidebarVisibility(open);
       publish({ ...state, open });
     }
+  };
+  const setOpen = (open: boolean) => {
+    heldClosed = false;
+    show(open);
     if (storageKey) writeLocalStorageValue(storageKey, open, defaultOpen, Schema.Boolean);
   };
   const setOpenMobile = (openMobile: boolean) => {
@@ -196,6 +206,16 @@ function createSidebarOpenStore(defaultOpen: boolean, storageKey: string | undef
     },
     getSnapshot: () => state,
     setOpen,
+    holdClosed: () => {
+      if (isMobileViewport() || !state.open) return () => {};
+      heldClosed = true;
+      show(false);
+      return () => {
+        if (!heldClosed) return;
+        heldClosed = false;
+        show(true);
+      };
+    },
     setOpenMobile,
     toggle: () => (isMobileViewport() ? setOpenMobile(!state.openMobile) : setOpen(!state.open)),
     onCollapse: (listener: () => void) => {
@@ -243,6 +263,7 @@ function SidebarProvider({
     mobileSheetMounted,
     setMobileSheetMounted,
     setOpen: store.setOpen,
+    holdClosed: store.holdClosed,
     setOpenMobile: store.setOpenMobile,
     state,
     toggleSidebar: store.toggle,

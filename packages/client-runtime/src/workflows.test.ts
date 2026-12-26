@@ -593,11 +593,17 @@ describe("readWorkflowQuestion", () => {
       readWorkflowQuestion(
         question("r", { title: "Ship it?", choices: ["yes", 2], data: { body: "Diff is small." } }),
       ),
-    ).toEqual({ title: "Ship it?", choices: ["yes"], body: "Diff is small." });
+    ).toEqual({
+      title: "Ship it?",
+      choices: [{ value: "yes", description: null, requireReason: false }],
+      body: "Diff is small.",
+      links: [],
+    });
     expect(readWorkflowQuestion(question("r", null))).toEqual({
       title: "approve",
       choices: [],
       body: null,
+      links: [],
     });
   });
   it("adds details while keeping the choice values, and only shows web links", () => {
@@ -615,8 +621,10 @@ describe("readWorkflowQuestion", () => {
     ).toEqual({
       title: "approve",
       body: null,
-      choices: ["yes", "no"],
-      choiceDetails: [{ value: "no", description: "Decline", requireReason: true }],
+      choices: [
+        { value: "yes", description: null, requireReason: false },
+        { value: "no", description: "Decline", requireReason: true },
+      ],
       links: [{ label: "Check", url: "https://example.com" }],
     });
   });
