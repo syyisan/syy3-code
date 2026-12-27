@@ -46,7 +46,6 @@ function SettingsProvidersRoute() {
           : []
       }
       scoped
-      showMcpSettings={scope.kind === "environment" && target.instanceId === undefined}
     />
   );
 }

@@ -31,6 +31,7 @@ export type SettingsPath =
   | "/settings/snap-shot"
   | "/settings/providers"
   | "/settings/inference"
+  | "/settings/tools"
   | "/settings/threads"
   | "/settings/browser"
   | "/settings/devices"
@@ -112,6 +113,7 @@ export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string>> = {
   "/settings/snap-shot": msg("SnapShots"),
   "/settings/providers": msg("Providers"),
   "/settings/inference": msg("Inference"),
+  "/settings/tools": msg("Tools", { $context: "settings page, the MCP servers agents get" }),
   "/settings/threads": msg("Threads"),
   "/settings/browser": msg("Browser"),
   "/settings/devices": msg("Devices"),
@@ -164,6 +166,7 @@ const ALL_SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsNavGroup> = [
     paths: [
       "/settings/providers",
       "/settings/inference",
+      "/settings/tools",
       "/settings/threads",
       "/settings/browser",
       "/settings/devices",
@@ -1356,10 +1359,11 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "mcp-servers",
     title: msg("MCP servers"),
-    to: "/settings/providers",
-    scope: "environment",
+    to: "/settings/tools",
     searchTerms: [
-      msg("model context protocol tools add remove stdio http command url headers secrets agent"),
+      msg(
+        "model context protocol tools add edit remove turn on off stdio http command arguments url headers environment variables secrets agent project",
+      ),
     ],
     providerSettingsOnly: true,
     agentToolsOnly: true,
@@ -1835,6 +1839,7 @@ const SETTINGS_CATEGORY_SCOPES: Readonly<Record<SettingsPath, SettingsSearchScop
   "/settings/keybindings": null,
   "/settings/providers": null,
   "/settings/inference": null,
+  "/settings/tools": null,
   "/settings/threads": null,
   "/settings/browser": null,
   "/settings/devices": null,
@@ -1861,6 +1866,7 @@ const SPLIT_SETTINGS_PATHS: ReadonlySet<string> = new Set([
   "/settings/appearance",
   "/settings/source-control",
   "/settings/connections",
+  "/settings/providers",
   ...RENAMED_SETTINGS_PATHS.keys(),
 ]);
 // Section anchors that moved but are not search results themselves.
