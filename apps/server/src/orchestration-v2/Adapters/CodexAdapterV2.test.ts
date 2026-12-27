@@ -1,5 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off - Codex's callback listener is a plain node:http server.
 import * as NodeHttp from "node:http";
+import * as NodeUtil from "node:util";
 
 import { historyResponseItems } from "@t3tools/provider-core/server/handoffBudget";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
@@ -369,6 +370,11 @@ describe("CodexAdapterV2 runtime policy", () => {
   );
 });
 
+const requiredMcpFailure =
+  "error creating thread: Fatal error: Failed to initialize session: required MCP servers failed to initialize: docs: MCP startup failed: HTTP status 401: answered-header; answered-body: x";
+const requiredMcpFailureShown =
+  "The required MCP server docs failed to start: MCP startup failed: HTTP status 401";
+
 describe("CodexAdapterV2 native protocol logging", () => {
   it.effect("logs decoded app-server frames once with credentials redacted", () =>
     Effect.gen(function* () {
@@ -467,6 +473,21 @@ describe("CodexAdapterV2 native protocol logging", () => {
       const signInLog = JSON.stringify(writes.splice(0));
       assert.notInclude(signInLog, "answered-");
       assert.include(signInLog, "failed to start: HTTP status 401");
+      // A required server that doesn't start fails the thread's own request instead.
+      yield* protocolLogger({
+        direction: "incoming",
+        stage: "decoded",
+        payload: { id: 12, error: { code: -32603, message: requiredMcpFailure, data: answered } },
+      });
+      yield* protocolLogger({
+        direction: "incoming",
+        stage: "decoded",
+        payload: { id: 13, error: { code: -32600, message: "not logged in to Codex" } },
+      });
+      const requestLog = JSON.stringify(writes.splice(0));
+      assert.notInclude(requestLog, "answered-");
+      assert.include(requestLog, requiredMcpFailureShown);
+      assert.include(requestLog, "not logged in to Codex");
       yield* startThread(1, "thread-1", "native-1");
       yield* startThread(2, "thread-2", "native-2");
       yield* protocolLogger({
@@ -8357,6 +8378,82 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       );
       assert.equal(resumed.status, "idle");
       assert.equal(DateTime.toEpochMillis(resumed.updatedAt), 1782622450000);
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          layerAdapterServices,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
+  it.effect.each([
+    { request: "thread/start", message: requiredMcpFailure, shown: requiredMcpFailureShown },
+    { request: "thread/resume", message: requiredMcpFailure, shown: requiredMcpFailureShown },
+    { request: "thread/fork", message: requiredMcpFailure, shown: requiredMcpFailureShown },
+    // Anything else Codex says stays as it is.
+    { request: "thread/start", message: "model gpt-x not found", shown: "model gpt-x not found" },
+  ])("fails $request with fixed text for a required MCP server", ({ request, message, shown }) =>
+    Effect.gen(function* () {
+      const nativeThreadId = "required-mcp-thread";
+      const preamble = codexReplayPreamble({
+        nativeThreadId,
+        nativeTurnId: "unused-turn",
+        prompt: "unused-prompt",
+      });
+      const starts = request === "thread/start";
+      const id = starts ? 2 : 3;
+      const entries: Array<CodexReplay.CodexAppServerReplayEntry> = [
+        ...preamble.slice(0, starts ? 4 : 5),
+        ...(starts
+          ? []
+          : [
+              {
+                type: "expect_outbound" as const,
+                label: request,
+                frame: {
+                  id,
+                  method: request,
+                  params: {
+                    threadId: nativeThreadId,
+                    excludeTurns: true,
+                    cwd: CODEX_TEST_RUNTIME_POLICY.cwd,
+                    model: CODEX_TEST_MODEL_SELECTION.model,
+                    config: CodexAdapterV2.CODEX_THREAD_CONFIG,
+                  },
+                },
+              },
+            ]),
+        {
+          type: "emit_inbound",
+          label: "refused",
+          frame: { id, error: { code: -32603, message, data: message } },
+        },
+      ];
+      const harness = makeCodexReplayHarness(
+        makeCodexReplayTranscript({ scenario: `codex-required-mcp-${request.slice(7)}`, entries }),
+      );
+      const failure = yield* Effect.gen(function* () {
+        const { runtime, providerThread } = yield* harness;
+        const target = {
+          modelSelection: CODEX_TEST_MODEL_SELECTION,
+          runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
+        };
+        yield* request === "thread/resume"
+          ? runtime.resumeThread({ providerThread, ...target })
+          : runtime.forkThread({
+              sourceProviderThread: providerThread,
+              sourceProviderTurns: [],
+              targetThreadId: ThreadId.make("required-mcp-fork"),
+              ...target,
+            });
+      }).pipe(Effect.flip);
+      const everything = NodeUtil.inspect(failure, { depth: Infinity });
+      assert.include(everything, `errorMessage: '${shown}'`);
+      assert.notInclude(everything, "answered-");
     }).pipe(
       Effect.provide(
         Layer.mergeAll(

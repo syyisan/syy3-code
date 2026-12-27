@@ -14,7 +14,6 @@ import {
   promptSuggestionSource,
 } from "@t3tools/provider-core/server/promptSuggestion";
 import { makeProviderTextDeltaCoalescer } from "./ProviderTextDeltaCoalescer.ts";
-import { codexMcpError } from "./codexMcpError.ts";
 import {
   mcpToolPresentation,
   type McpToolPresentation,
@@ -115,6 +114,7 @@ import type {
 } from "@t3tools/contracts";
 import type * as CodexClient from "effect-codex-app-server/client";
 import * as CodexErrors from "effect-codex-app-server/errors";
+import { codexMcpError, codexRequiredMcpError } from "effect-codex-app-server/mcpErrors";
 import type * as CodexSchema from "effect-codex-app-server/schema";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
@@ -2420,9 +2420,14 @@ function makeCodexMcpErrorFilter() {
       if (typeof id !== "string" && typeof id !== "number") return frame;
       const server = signIns.get(id);
       signIns.delete(id);
-      return server === undefined || !("error" in frame)
-        ? frame
-        : { id, error: { message: codexMcpError(server, null) } };
+      const message = readCodexProtocolPath(frame, "error", "message");
+      const text =
+        server !== undefined && "error" in frame
+          ? codexMcpError(server, null)
+          : typeof message === "string"
+            ? codexRequiredMcpError(message)
+            : undefined;
+      return text === undefined ? frame : { id, error: { message: text } };
     }
     const reportsMcpError =
       method === "mcpServer/startupStatus/updated" || method === "mcpServer/oauthLogin/completed";

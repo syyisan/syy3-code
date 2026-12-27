@@ -1,6 +1,8 @@
 import * as Schema from "effect/Schema";
 import type * as SchemaIssue from "effect/SchemaIssue";
 
+import { codexRequiredMcpError } from "./mcpErrors.ts";
+
 const CodexAppServerRequestOperation = Schema.Literals([
   "decode-payload",
   "encode-payload",
@@ -275,6 +277,17 @@ export class CodexAppServerRequestError extends Schema.TaggedError<CodexAppServe
     method: string,
     requestId: string,
   ) {
+    // Replaced here, before any span, log or caller holds what the server answered.
+    const requiredMcpError = codexRequiredMcpError(error.message);
+    if (requiredMcpError !== undefined) {
+      return new CodexAppServerRequestError({
+        code: error.code,
+        errorMessage: requiredMcpError,
+        method,
+        requestId,
+        operation: "receive-response",
+      });
+    }
     return new CodexAppServerRequestError({
       code: error.code,
       errorMessage: error.message,
