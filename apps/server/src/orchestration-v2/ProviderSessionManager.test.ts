@@ -5691,6 +5691,12 @@ it.effect(
             url: "https://mcp.linear.app/mcp",
             headers: [{ name: "Authorization", value: "Bearer lin-123", sensitive: false }],
           },
+          // What settings wrote stays beside it.
+          configured: {
+            type: "http",
+            url: "https://mcp.linear.app/${LINEAR_PATH:-mcp}",
+            headers: [{ name: "Authorization", value: "Bearer ${LINEAR_TOKEN}", sensitive: false }],
+          },
         },
       ]);
     }),

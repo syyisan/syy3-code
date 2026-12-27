@@ -1520,7 +1520,12 @@ const layerMakeServer = Layer.unwrap(
       // One gateway: the routes sessions record are the ones the HTTP route answers.
       Layer.provideMerge(
         McpGateway.layer.pipe(
-          Layer.provideMerge(McpClientOAuth.layer.pipe(Layer.provide(ServerSecretStore.layer))),
+          Layer.provideMerge(
+            McpClientOAuth.layer.pipe(
+              Layer.provide(ServerSecretStore.layer),
+              Layer.provide(layerServerSettings),
+            ),
+          ),
         ),
       ),
       Layer.provide(layerActivation),

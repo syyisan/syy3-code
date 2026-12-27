@@ -23,8 +23,10 @@ import { APP_NAME } from "@t3tools/shared/appIdentity";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import { transportErrorCode, UNTRUSTED_CERTIFICATE_CODES } from "../httpClientErrors.ts";
-import { parseCredentialDestination, pointsBackHere } from "./mcpUpstreamDestination.ts";
+import { allConfiguredMcpServers, signInConfig, signInIdentity } from "./configuredMcpServers.ts";
+import { parseCredentialDestination, pointsInside } from "./mcpUpstreamDestination.ts";
 
 /** Safe to show: never carries a URL with a code, a token or a secret. */
 export class McpClientOAuthError extends Schema.TaggedError<McpClientOAuthError>()(
@@ -90,6 +92,9 @@ interface PendingSignIn {
   readonly issuedClientSecret: string | undefined;
   readonly discovery: Discovery;
   readonly url: string;
+  readonly resource: string;
+  /** Who may complete it. */
+  readonly startedBy: string | undefined;
   /** Set while the code is exchanged, so a second completion joins the first. */
   completion?: Deferred.Deferred<void, McpClientOAuthError> | undefined;
 }
@@ -168,13 +173,14 @@ const configuredSecret = (server: ResolvedMcpServer) =>
 
 /**
  * Where a client from settings may sign in: the issuer pinned in settings, else, when it has a
- * secret, only the server's own origin. Discovery alone never decides where a secret goes.
+ * secret, only the server's own origin. Discovery alone never decides where a secret goes, and
+ * neither does a variable: a secret saved while it named one host must not follow it to another.
  */
 const configuredIssuerAllowed = (server: ResolvedMcpServer, issuer: string) => {
   const pinned = configuredOAuth(server)?.issuer;
   if (pinned !== undefined) return sameIdentifier(pinned, issuer);
   if (configuredSecret(server) === undefined || server.transport.type !== "http") return true;
-  return new URL(issuer).origin === new URL(server.transport.url).origin;
+  return originIsWritten(server) && new URL(issuer).origin === new URL(server.transport.url).origin;
 };
 
 /**
@@ -210,7 +216,32 @@ const grantMatches = (
   return configured?.clientId === grant.clientId && configuredIssuerAllowed(server, grant.issuer);
 };
 
+/** Any part of an address a variable filled in may be a secret; only what is written out is shown. */
+const REFERENCE_TEXT = /\$\{[^}]*\}/;
+
+/**
+ * The address that names the server to its sign-in server (RFC 8707). It goes into the page the
+ * user opens, so a path or query a `${NAME}` filled in is cut back to the part before it.
+ */
+const resourceOf = (server: ResolvedMcpServer, url: string): string => {
+  const written = server.configured?.type === "http" ? server.configured.url : url;
+  const literal = written.split(REFERENCE_TEXT);
+  if (literal.length === 1) return url;
+  const segments = new Set(literal.flatMap((text) => text.split(/[?#]/)[0]!.split("/")));
+  const { origin, pathname, search } = new URL(url);
+  const path = pathname.split("/");
+  const filled = path.findIndex((segment) => !segments.has(segment));
+  if (filled !== -1) return `${origin}${path.slice(0, filled).join("/")}`;
+  return `${origin}${pathname}${literal.some((text) => text.includes(search)) ? search : ""}`;
+};
+
+/** Whether the server's own origin is written out, not filled in from a variable. */
+const originIsWritten = ({ configured }: ResolvedMcpServer) =>
+  configured?.type !== "http" ||
+  !(/^[a-z]+:\/\/[^/?#]*/i.exec(configured.url)?.[0] ?? "${").includes("${");
+
 function discoveryFrom(
+  resource: URL,
   issuer: string,
   protectedResource: Readonly<Record<string, unknown>> | undefined,
   authServer: Readonly<Record<string, unknown>> | undefined,
@@ -224,7 +255,9 @@ function discoveryFrom(
   const endpoint = (value: unknown) => {
     const text = stringOf(value);
     const url = text === undefined ? undefined : parseCredentialDestination(text);
-    return url === undefined || pointsBackHere(new URL(issuer), url) ? undefined : url.toString();
+    return url === undefined || pointsInside(new URL(issuer), url) || pointsInside(resource, url)
+      ? undefined
+      : url.toString();
   };
   const authorizationEndpoint = endpoint(authServer?.authorization_endpoint);
   const tokenEndpoint = endpoint(authServer?.token_endpoint);
@@ -254,13 +287,18 @@ function discoveryFrom(
 export class McpClientOAuth extends Context.Service<
   McpClientOAuth,
   {
-    /** The page to approve on. Its redirect is a loopback address the user pastes back. */
+    /**
+     * The page to approve on. Its redirect is a loopback address the user pastes back. Only a
+     * `complete` with the same `startedBy` can finish it.
+     */
     readonly start: (
       server: ResolvedMcpServer,
+      startedBy?: string,
     ) => Effect.Effect<{ readonly authorizationUrl: string }, McpClientOAuthError>;
     readonly complete: (
       server: ResolvedMcpServer,
       callbackUrl: string,
+      startedBy?: string,
     ) => Effect.Effect<void, McpClientOAuthError>;
     /**
      * `noSignIn`: it answers but offers no OAuth sign-in; `unreachable`: nothing answered.
@@ -278,20 +316,26 @@ export class McpClientOAuth extends Context.Service<
     ) => Effect.Effect<string | undefined>;
     readonly holdsToken: (server: ResolvedMcpServer) => Effect.Effect<boolean>;
     /**
-     * Whether T3 signed in to the server's URL and hasn't been signed out: it holds a sign-in, or
-     * one that lapsed or no longer fits the configured client. A forgotten lapsed one is
-     * remembered only while this process runs.
+     * Whether T3 signed in to the server and hasn't been signed out: it holds a sign-in, or one
+     * that lapsed. A forgotten lapsed one is remembered only while this process runs.
      */
     readonly ownsSignIn: (server: ResolvedMcpServer) => Effect.Effect<boolean>;
     /** Sign-ins completed for the server since this process started. */
     readonly signInCount: (server: ResolvedMcpServer) => Effect.Effect<number>;
-    /** Forgets T3's sign-in to the server, and any sign-in still waiting for its address. */
-    readonly signOut: (server: ResolvedMcpServer) => Effect.Effect<void, McpClientOAuthError>;
+    /**
+     * Forgets T3's sign-in to the server, and any sign-in still waiting for its address. `unless`
+     * is asked right before, while nothing else can change the sign-in; true keeps it.
+     */
+    readonly signOut: (
+      server: ResolvedMcpServer,
+      unless?: Effect.Effect<boolean>,
+    ) => Effect.Effect<void, McpClientOAuthError>;
   }
 >()("t3/mcp/McpClientOAuth") {}
 
 const make = Effect.gen(function* () {
   const store = yield* ServerSecretStore.ServerSecretStore;
+  const settings = yield* ServerSettings.ServerSettingsService;
   const http = yield* HttpClient.HttpClient;
   const digest = yield* Digest.Digest;
   const random = yield* SecureRandom.SecureRandom;
@@ -316,13 +360,11 @@ const make = Effect.gen(function* () {
   >();
   const backgroundRefreshes = yield* FiberMap.make<string>();
 
-  // Name and URL: two projects can give one name different servers, each with its own grant.
+  // Two projects can define one name, each with its own grant; a project that only inherits the
+  // environment's server shares that one's.
   const keyOf = (server: ResolvedMcpServer) =>
     digest
-      .digestHex(
-        Digest.sha256,
-        new TextEncoder().encode(`${server.name}\u0000${urlOf(server) ?? ""}`),
-      )
+      .digestHex(Digest.sha256, new TextEncoder().encode(signInIdentity(server)))
       .pipe(Effect.map((hex) => `mcp-client-oauth-${hex.slice(0, 32)}`));
   const urlOf = (server: ResolvedMcpServer) =>
     server.transport.type === "http" ? server.transport.url : undefined;
@@ -403,7 +445,7 @@ const make = Effect.gen(function* () {
     const issuerText =
       Array.isArray(servers) && typeof servers[0] === "string" ? servers[0] : resource.origin;
     const issuer = parseCredentialDestination(issuerText);
-    if (issuer === undefined || pointsBackHere(resource, issuer)) return null;
+    if (issuer === undefined || pointsInside(resource, issuer)) return null;
     const issuerPath = issuer.pathname === "/" ? "" : issuer.pathname;
     const authServer =
       (yield* metadata(`${issuer.origin}/.well-known/oauth-authorization-server${issuerPath}`)) ??
@@ -412,7 +454,7 @@ const make = Effect.gen(function* () {
       (issuerPath === ""
         ? undefined
         : yield* metadata(`${issuer.origin}${issuerPath}/.well-known/openid-configuration`));
-    const value = discoveryFrom(issuer.toString(), protectedResource, authServer);
+    const value = discoveryFrom(resource, issuer.toString(), protectedResource, authServer);
     discovered.set(url, { at: now, value });
     return value;
   });
@@ -526,7 +568,10 @@ const make = Effect.gen(function* () {
     return { clientId, issuedClientSecret: stringOf(response.body?.client_secret) };
   });
 
-  const start = Effect.fn("McpClientOAuth.start")(function* (server: ResolvedMcpServer) {
+  const start = Effect.fn("McpClientOAuth.start")(function* (
+    server: ResolvedMcpServer,
+    startedBy?: string,
+  ) {
     const key = yield* keyOf(server);
     const signOutsAtStart = signOuts.get(key) ?? 0;
     const url = urlOf(server);
@@ -570,7 +615,8 @@ const make = Effect.gen(function* () {
     params.set("state", state);
     params.set("code_challenge", challenge);
     params.set("code_challenge_method", "S256");
-    params.set("resource", url);
+    const resource = resourceOf(server, url);
+    params.set("resource", resource);
     if (discovery.scopes.length > 0) params.set("scope", discovery.scopes.join(" "));
     // Google issues a refresh token only when asked for offline access.
     if (authorization.hostname.endsWith("google.com")) {
@@ -592,6 +638,8 @@ const make = Effect.gen(function* () {
       issuedClientSecret: client.issuedClientSecret,
       discovery,
       url,
+      resource,
+      startedBy,
     });
     return { authorizationUrl: authorization.toString() };
   });
@@ -599,9 +647,14 @@ const make = Effect.gen(function* () {
   const complete = Effect.fn("McpClientOAuth.complete")(function* (
     server: ResolvedMcpServer,
     callbackUrl: string,
+    startedBy?: string,
   ) {
     const key = yield* keyOf(server);
     const attempt = pending.get(key);
+    // Left as it is for whoever started it.
+    if (attempt !== undefined && attempt.startedBy !== startedBy) {
+      return yield* fail(server, `Start the sign-in to ${server.name} again.`);
+    }
     const now = yield* Clock.currentTimeMillis;
     // The attempt must still be fresh, for the same URL, client and trusted issuer.
     if (
@@ -683,7 +736,7 @@ const make = Effect.gen(function* () {
         code,
         redirect_uri: attempt.redirectUri,
         code_verifier: attempt.verifier,
-        resource: attempt.url,
+        resource: attempt.resource,
       },
       {
         id: attempt.clientId,
@@ -703,7 +756,7 @@ const make = Effect.gen(function* () {
       ...(attempt.issuedClientSecret === undefined
         ? {}
         : { issuedClientSecret: attempt.issuedClientSecret }),
-      resource: attempt.url,
+      resource: attempt.resource,
       url: attempt.url,
     };
     // Under the refresh lock: a refresh already running must not overwrite the new grant. The
@@ -727,6 +780,17 @@ const make = Effect.gen(function* () {
     );
   });
 
+  /** Whether settings still sign the server in with this client; undefined when unreadable. */
+  const stillConfigured = (server: ResolvedMcpServer) =>
+    settings.getSettings.pipe(
+      Effect.map((current) =>
+        allConfiguredMcpServers(current).some(
+          (candidate) => signInConfig(candidate) === signInConfig(server),
+        ),
+      ),
+      Effect.orElseSucceed(() => undefined),
+    );
+
   /**
    * A token good for a few more minutes, refreshed when it isn't or when the upstream just
    * refused it; none once it can't be.
@@ -734,6 +798,7 @@ const make = Effect.gen(function* () {
   const freshToken = (
     server: ResolvedMcpServer,
     refused?: string,
+    background = false,
   ): Effect.Effect<StoredToken | undefined> =>
     keyOf(server).pipe(
       Effect.flatMap((key) =>
@@ -762,6 +827,10 @@ const make = Effect.gen(function* () {
               if (!rejected && token.expiresAt !== undefined && token.expiresAt > now) return token;
               yield* forget(server);
               return undefined;
+            }
+            if (background) {
+              const configured = yield* stillConfigured(server);
+              if (configured !== true) return configured === false ? undefined : token;
             }
             const refreshed = yield* tokenRequest(
               server,
@@ -821,7 +890,8 @@ const make = Effect.gen(function* () {
   /**
    * Refreshes a grant ahead of its expiry even while nothing calls the server, so a request
    * rarely waits on the issuer and an idle refresh token doesn't lapse. One per server, timed
-   * to the newest grant; it ends when the grant can no longer be refreshed, and a sign-out stops it.
+   * to the newest grant; it ends when the grant can no longer be refreshed or settings no longer
+   * have the server with this client, and a sign-out stops it.
    */
   const keepFresh = (key: string, server: ResolvedMcpServer, token: StoredToken | undefined) =>
     Effect.suspend(() => {
@@ -847,7 +917,7 @@ const make = Effect.gen(function* () {
       if (grant?.expiresAt !== expiresAt) return;
       // Only an unchanged grant (the issuer was unreachable) is retried here; a new one has
       // its own refresh, and a lapsed one has none.
-      if ((yield* freshToken(grant.server))?.expiresAt !== expiresAt) return;
+      if ((yield* freshToken(grant.server, undefined, true))?.expiresAt !== expiresAt) return;
     }
   });
 
@@ -856,6 +926,8 @@ const make = Effect.gen(function* () {
     if (url === undefined) return undefined;
     if ((yield* freshToken(server)) !== undefined) return "signedIn" as const;
     if ((yield* discover(url)) !== null) return "signedOut" as const;
+    // Nothing is asked where no sign-in may go.
+    if (parseCredentialDestination(url) === undefined) return "noSignIn" as const;
     // GET may open an event stream. Any HEAD response, even a 405, confirms the server answered.
     return yield* http.execute(HttpClientRequest.head(url)).pipe(
       Effect.provideService(FetchHttpClient.RequestInit, { redirect: "manual" }),
@@ -908,11 +980,15 @@ const make = Effect.gen(function* () {
     keyOf(server).pipe(Effect.map((key) => signIns.get(key) ?? 0)),
   );
 
-  const signOut = Effect.fn("McpClientOAuth.signOut")(function* (server: ResolvedMcpServer) {
+  const signOut = Effect.fn("McpClientOAuth.signOut")(function* (
+    server: ResolvedMcpServer,
+    unless: Effect.Effect<boolean> = Effect.succeed(false),
+  ) {
     const key = yield* keyOf(server);
     yield* refreshLock.withLock(
       key,
       Effect.gen(function* () {
+        if (yield* unless) return;
         signOuts.set(key, (signOuts.get(key) ?? 0) + 1);
         pending.delete(key);
         // Unlike a lapsed grant's cleanup, a sign-out the user asked for must not pretend.

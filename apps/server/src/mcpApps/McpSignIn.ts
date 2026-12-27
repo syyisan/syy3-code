@@ -17,6 +17,7 @@ import {
   type ProviderMcpSignInStartInput,
   type ProviderMcpSignInStartResult,
   type ResolvedMcpServer,
+  type AuthSessionId,
   ServerSettingsError,
 } from "@t3tools/contracts";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
@@ -33,14 +34,13 @@ import * as Semaphore from "effect/Semaphore";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import {
-  allConfiguredMcpServers,
   configuredMcpServers,
   expandMcpServers,
+  signInIdentity,
 } from "../mcp/configuredMcpServers.ts";
 import * as McpClientOAuth from "../mcp/McpClientOAuth.ts";
 import * as McpGateway from "../mcp/McpGateway.ts";
 import { gatewayServesThread } from "../mcp/mcpGatewayPolicy.ts";
-import { signInStillUsed } from "../mcp/McpSignInCleanup.ts";
 import { parseCredentialDestination } from "../mcp/mcpUpstreamDestination.ts";
 import { resolveAgentTools } from "../mcp/resolveAgentTools.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
@@ -49,7 +49,8 @@ import * as ThreadManagementService from "../orchestration-v2/ThreadManagementSe
 import * as ServerSettings from "../serverSettings.ts";
 
 /**
- * Signs MCP servers in. A thread's own sign-in goes through the agent session that reported it,
+ * Signs MCP servers in. Only the signed-in client session that started one, from the same place,
+ * can complete it; a reconnect keeps its session. A thread's own sign-in goes through the agent session that reported it,
  * and the agent keeps the credential, unless T3 is the one who signs that server in for its MCP
  * gateway. This never starts a session.
  */
@@ -58,9 +59,11 @@ export class McpSignIn extends Context.Service<
   {
     readonly start: (
       input: ProviderMcpSignInStartInput,
+      session: AuthSessionId,
     ) => Effect.Effect<ProviderMcpSignInStartResult, ProviderMcpSignInError>;
     readonly complete: (
       input: ProviderMcpSignInCompleteInput,
+      session: AuthSessionId,
     ) => Effect.Effect<ProviderMcpSignInCompleteResult, ProviderMcpSignInError>;
     /** The environment's servers as the gateway sees them, or one project's own. No secrets. */
     readonly gatewayServers: (
@@ -69,9 +72,11 @@ export class McpSignIn extends Context.Service<
     /** T3's own sign-in to a configured server, outside any thread. */
     readonly gatewaySignInStart: (
       input: McpGatewayServerInput,
+      session: AuthSessionId,
     ) => Effect.Effect<McpGatewaySignInStartResult, ProviderMcpSignInError>;
     readonly gatewaySignInComplete: (
       input: McpGatewaySignInCompleteInput,
+      session: AuthSessionId,
     ) => Effect.Effect<ProviderMcpSignInCompleteResult, ProviderMcpSignInError>;
     /** Forgets T3's sign-in; agents routed to the server are asked to sign in again. */
     readonly gatewaySignOut: (
@@ -164,7 +169,10 @@ const make = Effect.gen(function* () {
    * Who runs each thread's sign-in, fixed when it starts, so completion can't switch owners. Each
    * start stores a new entry, so a completion clears only its own, never a newer attempt's.
    */
-  const owners = new Map<string, { readonly owner: "t3" | "agent" }>();
+  const owners = new Map<
+    string,
+    { readonly owner: "t3" | "agent"; readonly session: AuthSessionId }
+  >();
   const startLocks = yield* KeyedLock.make<string>();
   const ownerKey = (input: ProviderMcpSignInStartInput) =>
     `${input.threadId}\u0000${input.providerThreadId}\u0000${input.server}`;
@@ -235,8 +243,11 @@ const make = Effect.gen(function* () {
             cause: Predicate.hasProperty(cause, "_tag") ? cause._tag : "unknown",
           }).pipe(Effect.andThen(Effect.fail(fail(input.server, detail))));
 
+  /** Who may complete a sign-in T3 started: this session, from this thread or from settings. */
+  const startedBy = (session: AuthSessionId, from: string) => `${session}\u0000${from}`;
+
   const start = Effect.fn("McpSignIn.start")(
-    function* (input: ProviderMcpSignInStartInput) {
+    function* (input: ProviderMcpSignInStartInput, session: AuthSessionId) {
       const key = ownerKey(input);
       const target = yield* threadTarget(input);
       if (target !== undefined) {
@@ -254,9 +265,11 @@ const make = Effect.gen(function* () {
             yield* signedIn(input.server, input);
             return { authorizationUrl: null, ...(yield* signedInNow) };
           }
-          const started = yield* target.oauth.start(target.server).pipe(Effect.result);
+          const started = yield* target.oauth
+            .start(target.server, startedBy(session, key))
+            .pipe(Effect.result);
           if (started._tag === "Success") {
-            owners.set(key, { owner: "t3" });
+            owners.set(key, { owner: "t3", session });
             return { authorizationUrl: started.success.authorizationUrl, signedInAt: null };
           }
           // The agent may still manage a server only its configured client gave to T3, but not one
@@ -271,7 +284,7 @@ const make = Effect.gen(function* () {
         providerThread,
         server: input.server,
       });
-      owners.set(key, { owner: "agent" });
+      owners.set(key, { owner: "agent", session });
       if (authorizationUrl === null) yield* signedIn(input.server, input);
       return authorizationUrl === null
         ? { authorizationUrl, ...(yield* signedInNow) }
@@ -284,10 +297,10 @@ const make = Effect.gen(function* () {
   );
 
   const complete = Effect.fn("McpSignIn.complete")(
-    function* (input: ProviderMcpSignInCompleteInput) {
+    function* (input: ProviderMcpSignInCompleteInput, session: AuthSessionId) {
       const key = ownerKey(input);
       const attempt = owners.get(key);
-      if (attempt === undefined) return yield* startAgain(input.server);
+      if (attempt?.session !== session) return yield* startAgain(input.server);
       if (attempt.owner === "agent") {
         const { providerThread, mcpSignIn } = yield* resolveAgent(input);
         yield* mcpSignIn.complete({
@@ -309,7 +322,7 @@ const make = Effect.gen(function* () {
       }
       // The next message reopens the session through the gateway (`McpGateway.routable`).
       yield* target.oauth
-        .complete(target.server, input.callbackUrl)
+        .complete(target.server, input.callbackUrl, startedBy(session, key))
         .pipe(Effect.mapError((error) => fail(input.server, error.detail)));
       yield* forgetAttempt;
       yield* signedIn(input.server, input);
@@ -329,14 +342,13 @@ const make = Effect.gen(function* () {
    */
   const checkStatus = Effect.fn("McpSignIn.checkStatus")(function* (
     oauth: McpClientOAuth.McpClientOAuth["Service"],
-    server: ResolvedMcpServer & { readonly transport: { readonly type: "http" } },
-    url: string,
+    server: ResolvedMcpServer,
   ) {
     const now = yield* Clock.currentTimeMillis;
     for (const [key, check] of statusChecks) {
       if (check.expiresAt !== undefined && check.expiresAt <= now) statusChecks.delete(key);
     }
-    const key = `${server.name}\u0000${url}`;
+    const key = signInIdentity(server);
     const known = statusChecks.get(key);
     if (known !== undefined) return yield* Deferred.await(known.result);
     const check: StatusCheck = { result: Deferred.makeUnsafe<ServerStatus>() };
@@ -420,11 +432,7 @@ const make = Effect.gen(function* () {
           // A sign-in T3 holds shows through an outage or a switch, so it can be signed out of.
           if (yield* oauth.holdsToken(server)) return { ...row, signIn: "signed-in" };
           if (unavailable !== undefined) return { ...row, signIn: "no-sign-in" };
-          const status = yield* checkStatus(
-            oauth,
-            { ...server, transport: server.transport },
-            server.transport.url,
-          ).pipe(
+          const status = yield* checkStatus(oauth, server).pipe(
             Effect.timeoutOption(STATUS_WAIT),
             Effect.map(Option.getOrElse(() => "unreachable" as const)),
           );
@@ -485,19 +493,21 @@ const make = Effect.gen(function* () {
 
   const gatewaySignInStart = Effect.fn("McpSignIn.gatewaySignInStart")(function* (
     input: McpGatewayServerInput,
+    session: AuthSessionId,
   ) {
     const { server, oauth } = yield* gatewayTarget(input);
     return yield* oauth
-      .start(server)
+      .start(server, startedBy(session, "settings"))
       .pipe(Effect.mapError((error) => fail(input.server, error.detail)));
   });
 
   const gatewaySignInComplete = Effect.fn("McpSignIn.gatewaySignInComplete")(function* (
     input: McpGatewaySignInCompleteInput,
+    session: AuthSessionId,
   ) {
     const { server, oauth } = yield* gatewayTarget(input);
     yield* oauth
-      .complete(server, input.callbackUrl)
+      .complete(server, input.callbackUrl, startedBy(session, "settings"))
       .pipe(Effect.mapError((error) => fail(input.server, error.detail)));
     yield* signedIn(input.server, input);
     return yield* signedInNow;
@@ -522,20 +532,9 @@ const make = Effect.gen(function* () {
       return removingFrom === undefined ? yield* notConfigured(input) : undefined;
     }
     const [server = configured] = yield* expand([configured]);
-    if (removingFrom !== undefined && server.transport.type === "http") {
-      const others = allConfiguredMcpServers(current).filter(
-        (other) => other.projectId !== projectId,
-      );
-      const used = yield* signInStillUsed(oauth, server, others).pipe(
-        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, signIns.value.spawner),
-      );
-      if (used) return;
-    }
     yield* oauth.signOut(server).pipe(Effect.mapError((error) => fail(input.server, error.detail)));
     // Open relays end, so each routed agent's next call finds no sign-in and asks for one.
-    if (server.transport.type === "http") {
-      yield* gateway.serverChanged(server.name, server.transport.url);
-    }
+    yield* gateway.serverChanged(server);
   });
 
   return McpSignIn.of({

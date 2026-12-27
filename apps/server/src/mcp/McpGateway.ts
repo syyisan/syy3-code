@@ -16,6 +16,7 @@ import * as Layer from "effect/Layer";
 
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as McpClientOAuth from "./McpClientOAuth.ts";
+import { signInIdentity } from "./configuredMcpServers.ts";
 import { gatewayStillAllows } from "./mcpGatewayPolicy.ts";
 import type { McpThreadInvocationScope } from "./McpInvocationContext.ts";
 import { parseCredentialDestination } from "./mcpUpstreamDestination.ts";
@@ -23,8 +24,7 @@ import { agentTools } from "./resolveAgentTools.ts";
 
 export const MCP_GATEWAY_PATH_PREFIX = "/mcp/up/";
 
-export interface McpGatewayUpstream {
-  readonly name: ResolvedMcpServer["name"];
+export interface McpGatewayUpstream extends ResolvedMcpServer {
   readonly transport: McpHttpTransport;
 }
 
@@ -108,16 +108,16 @@ export class McpGateway extends Context.Service<
       settings: Effect.Effect<ServerSettings | null>,
     ) => Effect.Effect<void, never, ProjectionStore.ProjectionStoreV2>;
     /**
-     * Ends open relays to one server, such as after T3 signs out of it. With `url`, only those to
-     * that address: a project can give the name another server.
+     * Ends open relays to one server, such as after T3 signs out of it. A project's own server of
+     * the same name keeps its relays.
      */
-    readonly serverChanged: (name: string, url?: string) => Effect.Effect<void>;
+    readonly serverChanged: (server: ResolvedMcpServer) => Effect.Effect<void>;
   }
 >()("t3/mcp/McpGateway") {}
 
 const asUpstream = (server: ResolvedMcpServer): McpGatewayUpstream | undefined =>
   server.transport.type === "http" && parseCredentialDestination(server.transport.url) !== undefined
-    ? { name: server.name, transport: server.transport }
+    ? { ...server, transport: server.transport }
     : undefined;
 
 const signInLabel = (name: string, count: number) => (count === 0 ? name : `${name}#${count}`);
@@ -126,12 +126,12 @@ const signInLabel = (name: string, count: number) => (count === 0 ? name : `${na
  * With the gateway on, every server the provider keeps for itself still loses a client secret
  * from settings: T3 alone decides where that may be sent, whatever the address or sign-in state.
  */
-const withoutConfiguredSecret = (server: ResolvedMcpServer): ResolvedMcpServer => {
-  if (server.transport.type !== "http" || server.transport.oauth?.clientSecret === undefined) {
-    return server;
+const withoutConfiguredSecret = ({ name, transport }: ResolvedMcpServer): ResolvedMcpServer => {
+  if (transport.type !== "http" || transport.oauth?.clientSecret === undefined) {
+    return { name, transport };
   }
-  const { clientSecret: _secret, ...publicClient } = server.transport.oauth;
-  return { name: server.name, transport: { ...server.transport, oauth: publicClient } };
+  const { clientSecret: _secret, ...publicClient } = transport.oauth;
+  return { name, transport: { ...transport, oauth: publicClient } };
 };
 
 const make = Effect.gen(function* () {
@@ -309,11 +309,12 @@ const make = Effect.gen(function* () {
     ),
     policyChanged,
     threadChanged,
-    serverChanged: Effect.fn("McpGateway.serverChanged")((name, url) =>
+    serverChanged: Effect.fn("McpGateway.serverChanged")((server) =>
       Effect.sync(() => {
         for (const binding of bindings.values()) {
-          if (url === undefined || binding.candidates.get(name)?.transport.url === url) {
-            endRelay(binding, name);
+          const candidate = binding.candidates.get(server.name);
+          if (candidate !== undefined && signInIdentity(candidate) === signInIdentity(server)) {
+            endRelay(binding, server.name);
           }
         }
       }),

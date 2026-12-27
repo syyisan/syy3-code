@@ -114,6 +114,7 @@ const makeShared = () => {
     McpGateway.layer.pipe(
       Layer.provideMerge(McpClientOAuth.layer),
       Layer.provide(ServerSecretStore.layer),
+      Layer.provide(ServerSettings.layerTest()),
       Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-mcp-gateway-test-" })),
       Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, FetchHttpClient.layer)),
     ),
@@ -552,7 +553,7 @@ it.live("refuses every request it can't tie to the routed session and current se
 
 it.live("ends open streams when the credential is revoked or settings change", () =>
   Effect.gen(function* () {
-    const { route, services, gateway, servers } = yield* setup;
+    const { route, services, gateway, servers, logs } = yield* setup;
     yield* route();
     const { handler } = yield* handlerFor(services, { servers });
     yield* call(handler, "/mcp/up/logs", { bearer: "session-a" });
@@ -573,10 +574,12 @@ it.live("ends open streams when the credential is revoked or settings change", (
 
     // A sign-out ends only that server's relays.
     const kept = yield* openHeldStream(handler);
-    yield* gateway.serverChanged("docs");
+    yield* gateway.serverChanged({ ...logs, name: "docs" });
+    // A project's own server of the same name and address has its own sign-in.
+    yield* gateway.serverChanged({ ...logs, projectId: ProjectId.make("project:other") });
     const relay = yield* gateway.upstream(scopeOf(threadA, "credential-a"), "logs");
     assert.isTrue(yield* relay!.active);
-    yield* gateway.serverChanged("logs");
+    yield* gateway.serverChanged(logs);
     assert.isFalse(yield* relay!.active);
     assert.isTrue((yield* Effect.promise(() => kept.reader.read())).done);
   }).pipe(Effect.scoped),

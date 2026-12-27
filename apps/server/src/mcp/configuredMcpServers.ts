@@ -54,9 +54,32 @@ export const expandMcpServers = Effect.fn("expandMcpServers")(function* <
       [server],
       (name) => environment[name] ?? shell[name],
     ).servers;
-    return expanded && { ...server, transport: expanded.transport };
+    return expanded && { ...server, ...expanded };
   });
 });
+
+/**
+ * What a sign-in belongs to: who defines the server, its name and address, and the client and
+ * sign-in server it names. A client secret isn't part of it, so replacing one keeps the sign-in.
+ */
+export const signInIdentity = ({ name, projectId, transport }: ResolvedMcpServer): string => {
+  const { url = null, oauth } = transport.type === "http" ? transport : {};
+  return JSON.stringify([
+    projectId ?? null,
+    name,
+    url,
+    oauth === undefined
+      ? null
+      : [oauth.clientId, oauth.issuer ?? null, oauth.tokenEndpoint ?? null],
+  ]);
+};
+
+/** The same for a server as settings write it, its secret included. */
+export const signInConfig = (server: ResolvedMcpServer): string => {
+  const transport = server.configured ?? server.transport;
+  const secret = transport.type === "http" ? transport.oauth?.clientSecret?.value : undefined;
+  return JSON.stringify([signInIdentity({ ...server, transport }), secret ?? null]);
+};
 
 export const mcpServerUrl = (server: ResolvedMcpServer | undefined) =>
   server?.transport.type === "http" ? server.transport.url : undefined;

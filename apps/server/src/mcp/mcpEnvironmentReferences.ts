@@ -1,7 +1,7 @@
 import type { McpServerOAuth, McpServerVariable, ResolvedMcpServer } from "@t3tools/contracts";
 
 // `${NAME}` and `${NAME:-default}` as in Claude Code's .mcp.json, and `${env:NAME}` as in Cursor's.
-export const REFERENCE = /\$\{(?:env:)?([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}/g;
+const REFERENCE = /\$\{(?:env:)?([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}/g;
 
 const serverValues = ({ transport }: ResolvedMcpServer): ReadonlyArray<string> =>
   transport.type === "stdio"
@@ -85,7 +85,7 @@ export function expandEnvironmentReferences(
       missing.set(server.name, [...unset]);
       return [];
     }
-    return [{ ...server, transport }];
+    return [{ ...server, transport, configured: server.configured ?? server.transport }];
   });
   return { servers: expanded, missing, values: [...values] };
 }

@@ -5,7 +5,12 @@ import * as NodeUtil from "node:util";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
-import type { ResolvedMcpServer } from "@t3tools/contracts";
+import {
+  DEFAULT_SERVER_SETTINGS,
+  type McpServerOAuth,
+  ProjectId,
+  type ResolvedMcpServer,
+} from "@t3tools/contracts";
 import { APP_NAME } from "@t3tools/shared/appIdentity";
 import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
@@ -19,8 +24,11 @@ import * as FetchHttpClient from "effect/http/FetchHttpClient";
 
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import * as McpClientOAuth from "./McpClientOAuth.ts";
+import { expandEnvironmentReferences } from "./mcpEnvironmentReferences.ts";
 import { parseCredentialDestination } from "./mcpUpstreamDestination.ts";
+import { resolveAgentTools } from "./resolveAgentTools.ts";
 
 interface TokenRequest {
   readonly grant: string;
@@ -28,6 +36,7 @@ interface TokenRequest {
   readonly secretInBody: boolean;
   readonly verifier: string | null;
   readonly redirectUri: string | null;
+  readonly resource: string | null;
 }
 
 /**
@@ -49,6 +58,8 @@ const oauthServer = (
     readonly oversizedMetadata?: boolean;
     /** The metadata promises an `iss` in each authorization response. */
     readonly namesIssuer?: boolean;
+    /** The resource document names no resource, so it serves any path. */
+    readonly unnamedResource?: boolean;
   } = {},
 ) =>
   Effect.acquireRelease(
@@ -83,7 +94,7 @@ const oauthServer = (
               const issuer =
                 options.issuer ?? (discovery === "oidc-appended" ? `${base}/tenant` : base);
               const resourceDocument = {
-                resource: `${base}/mcp`,
+                ...(options.unnamedResource ? {} : { resource: `${base}/mcp` }),
                 authorization_servers: [options.authorizationServer ?? issuer],
               };
               if (path.startsWith("/.well-known/oauth-protected-resource")) {
@@ -131,6 +142,7 @@ const oauthServer = (
                   secretInBody: form.has("client_secret"),
                   verifier: form.get("code_verifier"),
                   redirectUri: form.get("redirect_uri"),
+                  resource: form.get("resource"),
                 });
                 if (options.tokenError !== undefined) {
                   return json(400, { error: options.tokenError });
@@ -188,7 +200,16 @@ const approve = (authorizationUrl: string) => {
   return callback;
 };
 
+/** Settings have `server`, which its background refresh asks for. */
+const configure = Effect.fn("configure")(function* (server: ResolvedMcpServer) {
+  const settings = yield* ServerSettings.ServerSettingsService;
+  yield* settings.updateSettings({
+    mcpServers: { [server.name]: { enabled: true, transport: server.transport } },
+  });
+});
+
 const layer = McpClientOAuth.layer.pipe(
+  Layer.provideMerge(ServerSettings.layerTest()),
   Layer.provideMerge(ServerSecretStore.layer),
   Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-mcp-oauth-test-" })),
   Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, FetchHttpClient.layer)),
@@ -505,6 +526,7 @@ it.effect("refreshes an idle sign-in ahead of its expiry", () =>
       mock.held = { arrived: arrived.resolve, release: Promise.resolve() };
       return Effect.promise(() => arrived.promise);
     };
+    yield* configure(server);
     const oauth = yield* signedIn(server);
 
     // The first token is already inside the margin: refreshed after the minimum wait.
@@ -757,10 +779,28 @@ it.effect("signs in over plain HTTP only on this machine", () =>
   }).pipe(Effect.scoped, Effect.provide(layer)),
 );
 
-it.effect("never asks this machine on behalf of a server elsewhere", () =>
+it.effect("never asks this machine or its network on behalf of a server elsewhere", () =>
   Effect.gen(function* () {
     const oauth = yield* McpClientOAuth.McpClientOAuth;
-    for (const issuer of ["http://127.0.0.1:8080", "https://localhost"]) {
+    for (const issuer of [
+      "http://127.0.0.1:8080",
+      "https://localhost",
+      "https://localhost.",
+      "https://10.1.2.3",
+      "https://167838211",
+      "https://100.64.0.1",
+      "https://169.254.169.254",
+      "https://172.31.0.1",
+      "https://192.168.1.1",
+      "https://0.0.0.0",
+      "https://[::]",
+      "https://[::1]",
+      "https://[::ffff:10.1.2.3]",
+      "https://[fd00::1]",
+      "https://[fe80::1]",
+      "https://nas.local",
+      "https://metadata.internal",
+    ]) {
       const requested: Array<string> = [];
       const refused = yield* Effect.flip(
         oauth.start(httpServer("remote", `https://mcp.example/${issuer.length}`)),
@@ -782,6 +822,227 @@ it.effect("never asks this machine on behalf of a server elsewhere", () =>
       assert.isAbove(requested.length, 0);
       for (const url of requested) assert.equal(new URL(url).hostname, "mcp.example");
     }
+  }).pipe(Effect.scoped, Effect.provide(layer)),
+);
+
+it.effect("stops refreshing a sign-in in the background once settings name another client", () =>
+  Effect.gen(function* () {
+    const mock = yield* oauthServer();
+    const withClient = (oauth?: McpServerOAuth): ResolvedMcpServer => ({
+      name: "changed",
+      transport: { type: "http", url: mock.url, headers: [], ...(oauth && { oauth }) },
+    });
+    const changes: ReadonlyArray<ResolvedMcpServer> = [
+      withClient({ clientId: "other" }),
+      withClient({ clientId: "mine", issuer: "https://issuer.example" }),
+      withClient({ clientId: "mine", tokenEndpoint: "https://issuer.example/token" }),
+      withClient(),
+    ];
+    const server = withClient({ clientId: "mine" });
+    for (const [index, change] of changes.entries()) {
+      yield* configure(server);
+      const oauth = yield* signedIn(server);
+      const before = mock.grants.length;
+      yield* configure(change);
+      yield* TestClock.adjust("1 hour");
+      assert.strictEqual(mock.grants.length, before, `change ${index}`);
+      // Asking under the settings as they are now finds no sign-in to send either.
+      assert.isUndefined(yield* oauth.accessToken(change));
+      assert.strictEqual(mock.grants.length, before, `change ${index}`);
+      yield* oauth.signOut(server);
+    }
+  }).pipe(Effect.scoped, Effect.provide(layer)),
+);
+
+it.effect("keeps one sign-in per definition, shared by the projects that inherit it", () =>
+  Effect.gen(function* () {
+    const mock = yield* oauthServer();
+    const client = (clientId: string) =>
+      ({
+        enabled: true,
+        transport: { type: "http", url: mock.url, headers: [], oauth: { clientId } },
+      }) as const;
+    const settings = {
+      ...DEFAULT_SERVER_SETTINGS,
+      mcpServers: { notes: client("shared") },
+      projectSettingsOverrides: {
+        [ProjectId.make("one")]: { mcpServers: { notes: client("shared") } },
+        [ProjectId.make("two")]: { mcpServers: { notes: client("other") } },
+        // Only a switch on the environment's server.
+        [ProjectId.make("inheriting")]: { mcpServers: { notes: { enabled: true } } },
+      },
+    };
+    const serverFor = (project: string | null) =>
+      resolveAgentTools(settings, project === null ? null : ProjectId.make(project)).servers[0]!;
+    const oauth = yield* signedIn(serverFor(null));
+    assert.isTrue(yield* oauth.holdsToken(serverFor("inheriting")));
+    assert.isFalse(yield* oauth.holdsToken(serverFor("one")));
+    assert.isFalse(yield* oauth.holdsToken(serverFor("two")));
+
+    yield* signedIn(serverFor("two"));
+    yield* oauth.signOut(serverFor("two"));
+    assert.isTrue(yield* oauth.holdsToken(serverFor(null)));
+    yield* oauth.signOut(serverFor("inheriting"));
+    assert.isFalse(yield* oauth.holdsToken(serverFor(null)));
+  }).pipe(Effect.scoped, Effect.provide(layer)),
+);
+
+it.effect("names a server to its sign-in server without what a variable filled in", () =>
+  Effect.gen(function* () {
+    const mock = yield* oauthServer({ unnamedResource: true });
+    const { origin } = new URL(mock.base);
+    const cases: ReadonlyArray<readonly [written: string, resource: string]> = [
+      ["${ORIGIN}/mcp", `${origin}/mcp`],
+      [`${origin}/mcp?key=\${KEY}`, `${origin}/mcp`],
+      [`${origin}/team/\${KEY}/mcp`, `${origin}/team`],
+      [`${origin}/mcp-\${KEY}`, origin],
+      ["${BASE}", origin],
+      ["${BASE}/mcp?team=1", origin],
+      ["${ORIGIN}/mcp?team=1", `${origin}/mcp?team=1`],
+      [`${origin}/mcp?team=1`, `${origin}/mcp?team=1`],
+    ];
+    const environment: Record<string, string> = {
+      ORIGIN: origin,
+      BASE: `${origin}/filled-key`,
+      KEY: "filled-key",
+    };
+    for (const [written, resource] of cases) {
+      const [server] = expandEnvironmentReferences(
+        [httpServer("identified", written)],
+        (name) => environment[name],
+      ).servers;
+      const oauth = yield* McpClientOAuth.McpClientOAuth;
+      const { authorizationUrl } = yield* oauth.start(server!);
+      assert.strictEqual(new URL(authorizationUrl).searchParams.get("resource"), resource, written);
+      assert.notInclude(authorizationUrl, "filled-key");
+      yield* oauth.complete(server!, approve(authorizationUrl).href);
+      yield* oauth.accessToken(server!);
+      assert.deepStrictEqual(
+        mock.tokenRequests.splice(0).map(({ resource: sent }) => sent),
+        [resource, resource],
+        written,
+      );
+    }
+  }).pipe(Effect.scoped, Effect.provide(layer)),
+);
+
+it.effect("sends a client secret to no host that only a variable names", () =>
+  Effect.gen(function* () {
+    const mock = yield* oauthServer();
+    const oauth = yield* McpClientOAuth.McpClientOAuth;
+    const server = (issuer?: string) =>
+      expandEnvironmentReferences(
+        [
+          {
+            name: "variable-host",
+            transport: {
+              type: "http",
+              url: "${ORIGIN}/mcp",
+              headers: [],
+              oauth: {
+                clientId: "mine",
+                clientSecret: { value: "client-secret", sensitive: true },
+                ...(issuer === undefined ? {} : { issuer }),
+              },
+            },
+          },
+        ],
+        () => mock.base,
+      ).servers[0]!;
+    assert.isTrue((yield* Effect.flip(oauth.start(server()))).untrusted);
+    // Written out in settings, the sign-in server is what the secret was entered for.
+    yield* signedIn(server(mock.base));
+    assert.deepStrictEqual(mock.grants, ["authorization_code"]);
+  }).pipe(Effect.scoped, Effect.provide(layer)),
+);
+
+it.effect("uses a sign-in server on the network only for a server that is there too", () =>
+  Effect.gen(function* () {
+    const oauth = yield* McpClientOAuth.McpClientOAuth;
+    const start = (mcp: string, endpoint: string) => {
+      const issuer = mcp;
+      return oauth.start(httpServer("network", `${mcp}/mcp`)).pipe(
+        Effect.provideService(FetchHttpClient.Fetch, async (input) => {
+          const url = String(input);
+          if (url.includes("oauth-protected-resource")) {
+            return Response.json({ authorization_servers: [issuer] });
+          }
+          return url.endsWith("/register")
+            ? Response.json({ client_id: "registered" })
+            : Response.json({
+                issuer,
+                authorization_endpoint: `${endpoint}/authorize`,
+                token_endpoint: `${endpoint}/token`,
+                registration_endpoint: `${endpoint}/register`,
+              });
+        }),
+        Effect.result,
+        Effect.map(({ _tag }) => _tag),
+      );
+    };
+    // The issuer is the server's own; its endpoints are elsewhere.
+    assert.strictEqual(yield* start("https://a.example", "https://b.example"), "Success");
+    assert.strictEqual(yield* start("https://c.example", "https://10.0.0.5"), "Failure");
+    assert.strictEqual(yield* start("https://d.example", "https://sso.internal"), "Failure");
+    assert.strictEqual(yield* start("https://10.0.0.4", "https://10.0.0.5"), "Success");
+    assert.strictEqual(yield* start("https://mcp.internal", "https://192.168.0.5"), "Success");
+    assert.strictEqual(yield* start("https://mcp2.internal", "https://sso.example"), "Success");
+    // Not this machine, though.
+    assert.strictEqual(yield* start("https://mcp3.internal", "https://127.0.0.1"), "Failure");
+  }).pipe(Effect.scoped, Effect.provide(layer)),
+);
+
+it.effect("asks nothing of an address no credential may go to", () =>
+  Effect.gen(function* () {
+    const oauth = yield* McpClientOAuth.McpClientOAuth;
+    for (const url of ["http://mcp.example/mcp", "https://user:password@mcp.example/mcp"]) {
+      const requested: Array<string> = [];
+      const status = yield* oauth.status(httpServer("refused", url)).pipe(
+        Effect.provideService(FetchHttpClient.Fetch, async (input) => {
+          requested.push(String(input));
+          return new Response(null, { status: 405 });
+        }),
+      );
+      assert.strictEqual(status, "noSignIn");
+      assert.deepStrictEqual(requested, []);
+    }
+  }).pipe(Effect.scoped, Effect.provide(layer)),
+);
+
+it.effect("completes a sign-in only for whoever started it", () =>
+  Effect.gen(function* () {
+    const mock = yield* oauthServer();
+    const oauth = yield* McpClientOAuth.McpClientOAuth;
+    const server = httpServer("started", mock.url);
+    const callback = approve((yield* oauth.start(server, "mine")).authorizationUrl).href;
+    for (const other of ["theirs", undefined]) {
+      const refused = yield* Effect.flip(oauth.complete(server, callback, other));
+      assert.include(refused.detail, "Start the sign-in to started again");
+    }
+    assert.deepStrictEqual(mock.grants, []);
+    // Their tries left it as it was.
+    yield* oauth.complete(server, callback, "mine");
+    assert.isTrue(yield* oauth.holdsToken(server));
+  }).pipe(Effect.scoped, Effect.provide(layer)),
+);
+
+it.effect("keeps a sign-in that is wanted again by the time it would be forgotten", () =>
+  Effect.gen(function* () {
+    const mock = yield* oauthServer();
+    const server = httpServer("back", mock.url);
+    const oauth = yield* signedIn(server);
+    const asked: Array<boolean> = [];
+    const answer = (keep: boolean) =>
+      Effect.gen(function* () {
+        // Asked while the sign-in is still there, with nothing able to replace it.
+        asked.push(yield* oauth.holdsToken(server));
+        return keep;
+      });
+    yield* oauth.signOut(server, answer(true));
+    assert.isTrue(yield* oauth.holdsToken(server));
+    yield* oauth.signOut(server, answer(false));
+    assert.isFalse(yield* oauth.holdsToken(server));
+    assert.deepStrictEqual(asked, [true, true]);
   }).pipe(Effect.scoped, Effect.provide(layer)),
 );
 
@@ -809,6 +1070,7 @@ it.effect("stays signed out when a background refresh was under way", () =>
       body: { access_token: "second", refresh_token: "r2", expires_in: 3600 },
     };
     mock.held = { arrived: arrived.resolve, release: release.promise };
+    yield* configure(server);
     const oauth = yield* signedIn(server);
     yield* TestClock.adjust("1 minute");
     yield* Effect.promise(() => arrived.promise);
@@ -920,6 +1182,7 @@ it.effect("keeps every credential out of errors, logs and spans", () => {
     Effect.provide(
       McpClientOAuth.layer.pipe(
         Layer.provideMerge(failingStore),
+        Layer.provide(ServerSettings.layerTest()),
         Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-mcp-oauth-test-" })),
         Layer.provideMerge(
           Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, FetchHttpClient.layer),

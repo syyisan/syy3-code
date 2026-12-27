@@ -5,6 +5,7 @@ import {
   type AgentToolsSkill,
   mcpServerTransportSummary,
   type ProjectId,
+  type ProjectSettingsOverrides,
   type ProviderInstanceId,
   type ResolvedMcpServer,
   type ServerProvider,
@@ -33,9 +34,15 @@ export function resolveAgentTools(
     resolveProjectSettings(settings, projectId).settings,
     threadOverrides,
   );
+  const own: ProjectSettingsOverrides["mcpServers"] & {} =
+    projectId === null ? {} : (settings.projectSettingsOverrides[projectId]?.mcpServers ?? {});
   const servers: ResolvedMcpServer[] = Object.entries(effective.mcpServers)
     .filter(([, server]) => server.enabled)
-    .map(([name, server]) => ({ name, transport: server.transport }))
+    .map(([name, server]) => ({
+      name,
+      transport: server.transport,
+      ...(projectId !== null && own[name]?.transport !== undefined ? { projectId } : {}),
+    }))
     .toSorted((left, right) => left.name.localeCompare(right.name));
   // A server T3 itself gives the agent has its own switch; the list only reaches the agent's own.
   const agentServersOff = settings.disabledAgentMcpServers.filter(

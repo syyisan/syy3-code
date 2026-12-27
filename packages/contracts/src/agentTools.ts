@@ -184,6 +184,10 @@ export type ThreadToolOverrides = typeof ThreadToolOverrides.Type;
 export interface ResolvedMcpServer {
   readonly name: McpServerName;
   readonly transport: McpServerTransport;
+  /** The project that defines it; absent or null for the environment's own. */
+  readonly projectId?: ProjectId | null;
+  /** The transport as settings hold it, once `transport` has its `${NAME}` references filled in. */
+  readonly configured?: McpServerTransport;
 }
 
 /** Variables as a provider needs them; a redacted value that never materialized is dropped. */

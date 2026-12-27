@@ -63,7 +63,10 @@ it("fills in an OAuth client's ID and secret, and leaves its server out without 
   const lookup = (name: string) => ({ ID: "id", SECRET: "secret" })[name];
   const servers = [mail("${ID}", "${SECRET}")];
   expect(environmentReferenceNames(servers)).toEqual(["ID", "SECRET"]);
-  expect(expandEnvironmentReferences(servers, lookup).servers).toEqual([mail("id", "secret")]);
+  // What settings wrote stays beside it.
+  expect(expandEnvironmentReferences(servers, lookup).servers).toEqual([
+    { ...mail("id", "secret"), configured: servers[0]!.transport },
+  ]);
   expect(expandEnvironmentReferences([mail("${NO_ID}", "${NO_SECRET}")], lookup)).toEqual({
     servers: [],
     missing: new Map([["mail", ["NO_ID", "NO_SECRET"]]]),

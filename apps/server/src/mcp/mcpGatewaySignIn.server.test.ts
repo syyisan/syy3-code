@@ -193,27 +193,33 @@ it.live(
 
       const token = yield* cli(["auth", "session", "issue", "--token-only"]);
       const origin = `127.0.0.1:${port}`;
-      const { ticket } = yield* HttpClient.execute(
-        HttpClientRequest.post(`http://${origin}/api/auth/websocket-ticket`).pipe(
-          HttpClientRequest.bearerToken(token),
-        ),
-      ).pipe(
-        Effect.flatMap(HttpClientResponse.filterStatusOk),
-        Effect.flatMap(HttpClientResponse.schemaBodyJson(Schema.Struct({ ticket: Schema.String }))),
-        Effect.provide(FetchHttpClient.layer),
-      );
-      const protocol = yield* Layer.build(
-        RpcClient.layerProtocolSocket().pipe(
-          Layer.provide(
-            Socket.layerWebSocket(
-              `ws://${origin}/ws?orchestrationProtocol=${ORCHESTRATION_PROTOCOL_VERSION}&wsTicket=${encodeURIComponent(ticket)}`,
-            ),
+      // A socket of its own, as a client opens again after its connection drops.
+      const connect = Effect.fn("test.connect")(function* (session: string) {
+        const { ticket } = yield* HttpClient.execute(
+          HttpClientRequest.post(`http://${origin}/api/auth/websocket-ticket`).pipe(
+            HttpClientRequest.bearerToken(session),
           ),
-          Layer.provide(RpcSerialization.layerJson),
-          Layer.provide(NodeWS.layerWebSocketConstructor),
-        ),
-      );
-      const client = yield* RpcClient.make(WsRpcGroup).pipe(Effect.provideContext(protocol));
+        ).pipe(
+          Effect.flatMap(HttpClientResponse.filterStatusOk),
+          Effect.flatMap(
+            HttpClientResponse.schemaBodyJson(Schema.Struct({ ticket: Schema.String })),
+          ),
+          Effect.provide(FetchHttpClient.layer),
+        );
+        const protocol = yield* Layer.build(
+          RpcClient.layerProtocolSocket().pipe(
+            Layer.provide(
+              Socket.layerWebSocket(
+                `ws://${origin}/ws?orchestrationProtocol=${ORCHESTRATION_PROTOCOL_VERSION}&wsTicket=${encodeURIComponent(ticket)}`,
+              ),
+            ),
+            Layer.provide(RpcSerialization.layerJson),
+            Layer.provide(NodeWS.layerWebSocketConstructor),
+          ),
+        );
+        return yield* RpcClient.make(WsRpcGroup).pipe(Effect.provideContext(protocol));
+      });
+      const client = yield* connect(token);
       const signInState = client[WS_METHODS.mcpGatewayServers]({}).pipe(
         Effect.map(({ servers }) => servers.map(({ name, signIn }) => `${name} ${signIn}`)),
       );
@@ -250,10 +256,15 @@ it.live(
       const { authorizationUrl } = yield* client[WS_METHODS.mcpGatewaySignInStart]({
         server: DOCS,
       });
-      yield* client[WS_METHODS.mcpGatewaySignInComplete]({
-        server: DOCS,
-        callbackUrl: approve(authorizationUrl),
-      });
+      const completion = { server: DOCS, callbackUrl: approve(authorizationUrl) };
+      const other = yield* connect(yield* cli(["auth", "session", "issue", "--token-only"]));
+      const refused = yield* other[WS_METHODS.mcpGatewaySignInComplete](completion).pipe(
+        Effect.flip,
+      );
+      expect(refused.message).toContain("Start the sign-in");
+      expect(yield* signInState).toEqual(["docs signed-out"]);
+      const reconnected = yield* connect(token);
+      yield* reconnected[WS_METHODS.mcpGatewaySignInComplete](completion);
       expect(yield* signInState).toEqual(["docs signed-in"]);
       expect(yield* nextReply).toBe("gateway 200 done");
 
