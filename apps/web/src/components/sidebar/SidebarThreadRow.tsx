@@ -893,6 +893,70 @@ function ThreadRenameInput(props: {
   );
 }
 
+function SidebarRowBranch(props: {
+  thread: SidebarThreadSummary;
+  worktreePath: string | null;
+  isRepo: boolean;
+  compact: boolean;
+  className: string;
+}) {
+  const gt = useGT();
+  const label =
+    props.thread.branch ||
+    (props.isRepo || props.worktreePath === null
+      ? gt("Detached HEAD")
+      : formatWorktreePathForDisplay(props.worktreePath));
+  const worktree =
+    props.worktreePath === null ? null : <ThreadWorktreeIndicator thread={props.thread} />;
+  if (!props.compact) {
+    return (
+      <span className={cn("flex items-center gap-1.5", props.className)}>
+        {worktree}
+        <span className="flex min-w-0">
+          <MiddleTruncate value={label} showTitle={false} />
+        </span>
+      </span>
+    );
+  }
+  // A worktree's own icon names its branch too, so icon only keeps it for worktree threads.
+  return (
+    worktree ?? (
+      <SharedTooltipTrigger
+        render={
+          <span role="img" aria-label={label} className="inline-flex shrink-0 items-center" />
+        }
+        side="top"
+        label={<bdi dir="ltr">{label}</bdi>}
+      >
+        <GitBranchIcon aria-hidden className="size-3 shrink-0 text-icon-muted" />
+      </SharedTooltipTrigger>
+    )
+  );
+}
+
+function SidebarRowSubagents(props: { count: number }) {
+  const gt = useGT();
+  const label = gt("{count, plural, one {# subagent running} other {# subagents running}}", {
+    count: props.count,
+  });
+  return (
+    <SharedTooltipTrigger
+      render={
+        <span
+          role="img"
+          aria-label={label}
+          className="inline-flex shrink-0 items-center gap-1 text-secondary-label text-xs"
+        />
+      }
+      side="top"
+      label={label}
+    >
+      <BotIcon aria-hidden className="size-3.5 shrink-0 text-icon-muted" />
+      {props.count}
+    </SharedTooltipTrigger>
+  );
+}
+
 const NO_INTENT_PREFETCH = {
   onPointerEnter: undefined,
   onPointerLeave: undefined,
@@ -1532,21 +1596,6 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     )
   ) : null;
 
-  const branchPath = props.project?.isScratch ? null : checkoutThread.worktreePath?.trim() || null;
-  const branchLabel =
-    checkoutThread.branch ||
-    (branchPath === null
-      ? null
-      : visibleGitStatus?.isRepo === false
-        ? formatWorktreePathForDisplay(branchPath)
-        : gt("Detached HEAD"));
-  const runningSubagents = thread.pendingBackgroundTasks.filter(
-    (task) => task.kind === "subagent",
-  ).length;
-  const subagentsLabel = gt(
-    "{count, plural, one {# subagent running} other {# subagents running}}",
-    { count: runningSubagents },
-  );
   const arrangedItem = (token: SidebarRowToken): ReactNode => {
     const textClassName = cn(
       "text-secondary-label text-xs",
@@ -1596,54 +1645,25 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         );
       }
       case "branch": {
-        if (branchLabel === null) return null;
-        // A worktree's own icon names its branch too, so icon only keeps it for worktree threads.
-        const worktree =
-          branchPath === null ? null : <ThreadWorktreeIndicator thread={checkoutThread} />;
-        return token.form === "compact" ? (
-          (worktree ?? (
-            <SharedTooltipTrigger
-              render={
-                <span
-                  role="img"
-                  aria-label={branchLabel}
-                  className="inline-flex shrink-0 items-center"
-                />
-              }
-              side="top"
-              label={<bdi dir="ltr">{branchLabel}</bdi>}
-            >
-              <GitBranchIcon aria-hidden className="size-3 shrink-0 text-icon-muted" />
-            </SharedTooltipTrigger>
-          ))
-        ) : (
-          <span className={cn("flex items-center gap-1.5", textClassName)}>
-            {worktree}
-            <span className="flex min-w-0">
-              <MiddleTruncate value={branchLabel} showTitle={false} />
-            </span>
-          </span>
-        );
+        const path = props.project?.isScratch ? null : checkoutThread.worktreePath?.trim() || null;
+        return checkoutThread.branch || path !== null ? (
+          <SidebarRowBranch
+            thread={checkoutThread}
+            worktreePath={path}
+            isRepo={visibleGitStatus?.isRepo !== false}
+            compact={token.form === "compact"}
+            className={textClassName}
+          />
+        ) : null;
       }
       case "terminals":
         return showsTerminals ? terminalStatusIcon : null;
-      case "subagents":
-        return runningSubagents > 0 ? (
-          <SharedTooltipTrigger
-            render={
-              <span
-                role="img"
-                aria-label={subagentsLabel}
-                className="inline-flex shrink-0 items-center gap-1 text-secondary-label text-xs"
-              />
-            }
-            side="top"
-            label={subagentsLabel}
-          >
-            <BotIcon aria-hidden className="size-3.5 shrink-0 text-icon-muted" />
-            {runningSubagents}
-          </SharedTooltipTrigger>
-        ) : null;
+      case "subagents": {
+        const count = thread.pendingBackgroundTasks.filter(
+          (task) => task.kind === "subagent",
+        ).length;
+        return count > 0 ? <SidebarRowSubagents count={count} /> : null;
+      }
       case "pullRequest":
         return prBadge;
       case "issues":
