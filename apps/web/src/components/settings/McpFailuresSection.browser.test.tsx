@@ -90,9 +90,10 @@ vi.mock(import("../../state/use-atom-command"), async (original) => ({
   useAtomCommand: (() => fake.updateSettings) as never,
 }));
 
+import { mcpFailureKey } from "@t3tools/shared/agentTools";
 import { appAtomRegistry, AppAtomRegistryProvider } from "../../rpc/atomRegistry";
 import { useIncrementalTimelineEntries } from "../../hooks/useIncrementalTimelineEntries";
-import { useUnseenMcpFailureNames } from "../../state/seenMcpFailures";
+import { useUnseenMcpFailures } from "../../state/seenMcpFailures";
 import { MessagesTimeline } from "../chat/MessagesTimeline";
 import { closeMcpSignIn } from "../mcp/mcpSignInFlow";
 import { SidebarChromeFooter } from "../sidebar/SidebarChrome";
@@ -313,7 +314,7 @@ const startupNotice = {
     type: "system_notice",
     title: "MCP server tracker failed to start",
     message: "MCP server tracker failed to start.",
-    mcpStartupServers: ["tracker"],
+    mcpStartupFailures: [mcpFailureKey(failure())],
     startedAt: DateTime.makeUnsafe("2026-12-27T00:00:00.000Z"),
     completedAt: null,
     updatedAt: DateTime.makeUnsafe("2026-12-27T00:00:00.000Z"),
@@ -322,7 +323,7 @@ const startupNotice = {
 const noticeRows = [startupNotice];
 
 function Chat() {
-  const unseenMcpFailures = useUnseenMcpFailureNames(laptop);
+  const unseenMcpFailures = useUnseenMcpFailures(laptop);
   const [listRef] = useState(() => createRef<LegendListRef | null>());
   const timelineEntries = useIncrementalTimelineEntries("failures-chat", {
     visibleTurnItems: noticeRows,
@@ -375,9 +376,13 @@ it("keeps a failure in the thread until it was seen in Settings, and again when 
   await using screen = await render(chat(), { router: "/" });
   const notice = page.getByText("MCP server tracker failed to start.");
   await expect.element(notice).toBeVisible();
-  // Another server's failure says nothing about this one.
-  await report(inLaptop(failure({ name: "files" })));
-  await expect.element(notice).not.toBeInTheDocument();
+  // Another server's failure says nothing about this one, even one of the same name.
+  for (const other of [{ name: "files" }, { definedBy: "project", projectId: shop } as const]) {
+    await report(inLaptop(failure(other)));
+    await expect.element(notice).not.toBeInTheDocument();
+    await report(inLaptop(failure()));
+    await expect.element(notice).toBeVisible();
+  }
   await report(inLaptop(failure()));
   await expect.element(notice).toBeVisible();
 

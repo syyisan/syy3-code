@@ -540,7 +540,7 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
         server={payload.mcpSignIn.server}
         noticeAt={DateTime.toEpochMillis(payload.updatedAt)}
       />
-    ) : payload?.type === "system_notice" && payload.mcpStartupServers !== undefined ? (
+    ) : payload?.type === "system_notice" && payload.mcpStartupFailures !== undefined ? (
       <McpStartupAction environmentId={ctx.activeThreadEnvironmentId} />
     ) : null;
   const skill =

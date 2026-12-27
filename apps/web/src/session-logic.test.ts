@@ -1087,7 +1087,7 @@ describe("V2 session presentation", () => {
     };
     const input = {
       visibleTurnItems: [
-        row("startup", { mcpStartupServers: ["files", "mail"] }),
+        row("startup", { mcpStartupFailures: ["files", "mail"] }),
         row("sign-in", { mcpSignIn: { server: "tracker" } }),
         row("subagent", {}),
       ],

@@ -1,6 +1,6 @@
 import { providerGoalEndsWithProcess } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as NodeUtil from "node:util";
-import { canTurnOffAgentMcpServer } from "@t3tools/shared/agentTools";
+import { canTurnOffAgentMcpServer, mcpFailureKey } from "@t3tools/shared/agentTools";
 import { mcpVariablesUnsetMessage } from "@t3tools/shared/mcpServersLeftOut";
 import { backgroundWorkStoppedMessage } from "@t3tools/shared/backgroundWorkStopped";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -822,14 +822,16 @@ export const layerWithOptions = (
             ? undefined
             : yield* serverSettings.value.getSettings.pipe(Effect.orElseSucceed(() => undefined));
           const delegated = (yield* mcpSessions.read(threadId))?.subagent === true;
+          const listed: Array<string> = [];
           for (const [name, unsetVariables] of missing) {
-            yield* mcpSessions.reportStartup(
+            const failure = yield* mcpSessions.reportStartup(
               threadId,
               providerInstanceId,
               name,
               { canDisable: true, reason: "unset-variables", unsetVariables },
               settings,
             );
+            if (failure !== undefined) listed.push(mcpFailureKey(failure));
           }
           const message = mcpVariablesUnsetMessage(
             Array.from(missing, ([name, variables]) => `${name} (${variables.join(", ")})`),
@@ -865,7 +867,7 @@ export const layerWithOptions = (
                   title: "MCP servers left out",
                   message,
                   level: "warning",
-                  ...(delegated ? {} : { mcpStartupServers: [...missing.keys()] }),
+                  ...(delegated ? {} : { mcpStartupFailures: listed }),
                   startedAt: now,
                   completedAt: now,
                   updatedAt: now,

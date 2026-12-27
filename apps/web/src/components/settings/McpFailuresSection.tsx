@@ -1,6 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
-  mcpFailureKey,
   mcpFailureSettingPath,
   mcpFailuresInScope,
   mcpServerForProject,
@@ -13,6 +12,7 @@ import {
   type EnvironmentId,
   type ProjectId,
 } from "@t3tools/contracts";
+import { mcpFailureKey } from "@t3tools/shared/agentTools";
 import { T, useGT } from "gt-react";
 import { CircleAlertIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";

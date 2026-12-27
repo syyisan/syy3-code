@@ -1,4 +1,9 @@
-import type { ServerSettings, ThreadToolOverrides } from "@t3tools/contracts";
+import type {
+  McpStartupFailure,
+  ProviderInstanceId,
+  ServerSettings,
+  ThreadToolOverrides,
+} from "@t3tools/contracts";
 
 import { mergeProjectDisabledSkills } from "./projectSettings.ts";
 
@@ -121,3 +126,14 @@ export function canTurnOffAgentMcpServer(driver: string, name: string): boolean 
   if (name.trim() === "") return false;
   return driver === "claudeAgent" || (driver === "codex" && !name.includes("."));
 }
+
+/** One startup failure's identity. A server that fails for another reason is another failure. */
+export const mcpFailureKey = ({
+  instanceId,
+  name,
+  definedBy,
+  projectId,
+  reason,
+  signIn,
+}: McpStartupFailure & { readonly instanceId: ProviderInstanceId }): string =>
+  JSON.stringify([instanceId, name, definedBy, projectId, signIn ? "sign-in" : (reason ?? null)]);

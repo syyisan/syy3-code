@@ -3,6 +3,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import { AgentScope } from "@t3tools/shared/AgentScope";
+import { mcpFailureKey } from "@t3tools/shared/agentTools";
 import { mcpVariablesUnsetMessage } from "@t3tools/shared/mcpServersLeftOut";
 import {
   EnvironmentId,
@@ -5848,8 +5849,8 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("unset MCP vari
           const notices = getThreadRecords(threadId, ["turnItems"]).pipe(
             Effect.map(({ turnItems }) =>
               turnItems.flatMap((item) =>
-                item.type === "system_notice" && item.mcpStartupServers !== undefined
-                  ? [[item.level, item.message, item.mcpStartupServers]]
+                item.type === "system_notice" && item.mcpStartupFailures !== undefined
+                  ? [[item.level, item.message, item.mcpStartupFailures]]
                   : [],
               ),
             ),
@@ -5865,6 +5866,15 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("unset MCP vari
               ]),
             ),
           );
+          const listedAs = (name: string) =>
+            mcpFailureKey({
+              instanceId: modelSelection.instanceId,
+              name,
+              definedBy: "settings",
+              projectId: null,
+              canDisable: true,
+              reason: "unset-variables",
+            });
           const docsFailed = ["docs", "settings", "unset-variables", ["DOCS_PATH"]];
           const reopen = manager.detach({ threadId, providerSessionId });
 
@@ -5872,7 +5882,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("unset MCP vari
           const first = [
             "warning",
             mcpVariablesUnsetMessage(["docs (DOCS_PATH)", "tracker (tracker_token, TRACKER_KEY)"]),
-            ["docs", "tracker"],
+            [listedAs("docs"), listedAs("tracker")],
           ];
           assert.deepEqual(yield* notices, [first]);
           assert.deepEqual(yield* failed, [
@@ -5890,7 +5900,11 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("unset MCP vari
           );
           yield* reopen;
           yield* turn(3);
-          const second = ["warning", mcpVariablesUnsetMessage(["docs (DOCS_PATH)"]), ["docs"]];
+          const second = [
+            "warning",
+            mcpVariablesUnsetMessage(["docs (DOCS_PATH)"]),
+            [listedAs("docs")],
+          ];
           assert.deepEqual(yield* notices, [first, second]);
           assert.deepEqual(yield* failed, [docsFailed]);
           const servers = (yield* Ref.get(mcpConfigs)).at(-1)?.tools?.servers;

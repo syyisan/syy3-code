@@ -60,7 +60,7 @@ import {
   ThreadId,
   type TurnItemId,
 } from "@t3tools/contracts";
-import { canTurnOffAgentMcpServer } from "@t3tools/shared/agentTools";
+import { canTurnOffAgentMcpServer, mcpFailureKey } from "@t3tools/shared/agentTools";
 import { SKILL_MENTION_PATTERN } from "@t3tools/shared/composerInlineTokens";
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -3739,6 +3739,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               !(yield* Ref.get(subagentThreads)).has(nativeThreadId);
             for (const [name, failure] of failures) {
               const reported = listed && !CODEX_T3_MCP_SERVERS.has(name);
+              const startupFailures: Array<string> = [];
               if (failure === null) {
                 if (reported) {
                   yield* mcpSessions.reportStartup(threadId, adapterOptions.instanceId, name, null);
@@ -3748,7 +3749,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               // Codex can't tell a server T3 must sign in to again from any other failure.
               const signIn = failure.signIn || (yield* gatewaySignInRequired(threadId, name));
               if (reported) {
-                yield* mcpSessions.reportStartup(
+                const row = yield* mcpSessions.reportStartup(
                   threadId,
                   adapterOptions.instanceId,
                   name,
@@ -3763,6 +3764,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   },
                   yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => undefined)),
                 );
+                if (row !== undefined) startupFailures.push(mcpFailureKey(row));
               }
               if (shown.get(name) === failure.message) continue;
               // Only a sign-in stands between this server and starting: the user turned that off.
@@ -3798,7 +3800,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   ...(signIn
                     ? { mcpSignIn: { server: name } }
                     : reported
-                      ? { mcpStartupServers: [name] }
+                      ? { mcpStartupFailures: startupFailures }
                       : {}),
                   startedAt,
                   completedAt: startedAt,

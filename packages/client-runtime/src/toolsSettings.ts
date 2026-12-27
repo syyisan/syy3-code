@@ -323,17 +323,6 @@ export function mcpFailuresInScope(
     : failures.filter(({ projectId }) => projectId === null || projectIds.includes(projectId));
 }
 
-/** One failure's identity. A server that fails for another reason is another failure. */
-export const mcpFailureKey = ({
-  instanceId,
-  name,
-  definedBy,
-  projectId,
-  reason,
-  signIn,
-}: McpServerFailure) =>
-  JSON.stringify([instanceId, name, definedBy, projectId, signIn ? "sign-in" : (reason ?? null)]);
-
 /** The patch that turns a failed server off, or null when settings can't stop it from loading. */
 export function turnOffFailedMcpServerPatch(
   settings: ServerSettings,

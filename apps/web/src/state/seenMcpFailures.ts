@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
-import { type EnvironmentMcpFailures, mcpFailureKey } from "@t3tools/client-runtime/tools-settings";
+import type { EnvironmentMcpFailures } from "@t3tools/client-runtime/tools-settings";
 import type { EnvironmentId } from "@t3tools/contracts";
+import { mcpFailureKey } from "@t3tools/shared/agentTools";
 import * as Schema from "effect/Schema";
 import { useEffect } from "react";
 
@@ -74,19 +75,10 @@ export function useHasUnseenMcpFailures(): boolean {
   return hasUnseenMcpFailures(current, seen);
 }
 
-/** The environment's servers that failed to start since someone last looked at Settings → Tools here. */
-export function useUnseenMcpFailureNames(environmentId: EnvironmentId): ReadonlyArray<string> {
-  const { seen } = useMcpFailureKeys();
-  const failures = useAtomValue(mcpFailuresByEnvironmentAtom, (environments) =>
-    JSON.stringify(
-      environments
-        .find((environment) => environment.environmentId === environmentId)
-        ?.failures.map((failure) => [mcpFailureKey(failure), failure.name]) ?? [],
-    ),
-  );
-  return (JSON.parse(failures) as ReadonlyArray<readonly [string, string]>).flatMap(([key, name]) =>
-    seen[environmentId]?.includes(key) ? [] : [name],
-  );
+/** The environment's failures nobody saw in Settings → Tools here yet, by `mcpFailureKey`. */
+export function useUnseenMcpFailures(environmentId: EnvironmentId): ReadonlyArray<string> {
+  const { current, seen } = useMcpFailureKeys();
+  return (current[environmentId] ?? []).filter((key) => !seen[environmentId]?.includes(key));
 }
 
 export function markMcpFailuresSeen(

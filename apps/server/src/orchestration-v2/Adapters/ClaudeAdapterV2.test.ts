@@ -29,6 +29,7 @@ import type {
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { toolOutputImages } from "@t3tools/shared/toolOutput";
+import { mcpFailureKey } from "@t3tools/shared/agentTools";
 import { mcpServersLeftOutNames } from "@t3tools/shared/mcpServersLeftOut";
 import {
   ChatAttachmentId,
@@ -9376,11 +9377,13 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       }
       const notices = harness.events.flatMap((event) =>
         event.type === "turn_item.updated" && event.turnItem.type === "system_notice"
-          ? [[mcpServersLeftOutNames(event.turnItem.message), event.turnItem.mcpStartupServers]]
+          ? [[mcpServersLeftOutNames(event.turnItem.message), event.turnItem.mcpStartupFailures]]
           : [],
       );
-      assert.deepEqual(notices, [["tracker, offline", ["tracker", "offline"]]]);
       const { startupFailures } = yield* McpProviderSessions.McpProviderSessions;
+      assert.deepEqual(notices, [
+        ["tracker, offline", (yield* startupFailures).map((failure) => mcpFailureKey(failure))],
+      ]);
       assert.deepEqual(
         (yield* startupFailures).map(({ name, reason }) => [name, reason]),
         [
@@ -9653,13 +9656,17 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     ),
   );
 
-  it.effect(
-    "asks to sign in to an MCP server once per lost sign-in, even after an idle release reopens Claude",
-    () =>
+  it.effect.each([
+    { broken: "needs-auth", tells: "asks to sign in to" },
+    { broken: "failed", tells: "reports" },
+  ] as const)(
+    "$tells an MCP server once per $broken, even after an idle release reopens Claude",
+    ({ broken }) =>
       Effect.gen(function* () {
-        let linearStatus: "needs-auth" | "connected" = "needs-auth";
+        let linearStatus: typeof broken | "connected" = broken;
         const noticesAfterTurn: Array<number> = [];
         const failuresAfterTurn: Array<number> = [];
+        let listedKeys: ReadonlyArray<string> = [];
         const sessions = yield* McpProviderSessions.McpProviderSessions;
         const harness = yield* makeWakeHarnessWithOptions({
           environment: yield* savedClaudeHome(WAKE_NATIVE_SESSION),
@@ -9700,13 +9707,18 @@ describe("ClaudeAdapterV2 background wake turns", () => {
             makeResultFrame({ uuid: `mcp-sign-in-once-result-${ordinal}`, result: "Planned" }),
           );
           yield* Queue.take(harness.terminalReceipts);
-          failuresAfterTurn.push((yield* sessions.startupFailures).length);
+          const listed = yield* sessions.startupFailures;
+          failuresAfterTurn.push(listed.length);
+          if (listed.length > 0) listedKeys = listed.map((failure) => mcpFailureKey(failure));
           noticesAfterTurn.push(
             harness.events.filter(
               (event) =>
                 event.type === "turn_item.updated" &&
                 event.turnItem.type === "system_notice" &&
-                event.turnItem.mcpSignIn !== undefined,
+                (broken === "failed"
+                  ? event.turnItem.mcpStartupFailures?.length === 1 &&
+                    event.turnItem.mcpStartupFailures[0] === listedKeys[0]
+                  : event.turnItem.mcpSignIn !== undefined),
             ).length,
           );
         });
@@ -9742,7 +9754,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         yield* runTurn(reopened, resumed, 2);
         linearStatus = "connected";
         yield* runTurn(reopened, resumed, 3);
-        linearStatus = "needs-auth";
+        linearStatus = broken;
         yield* runTurn(reopened, resumed, 4);
 
         assert.deepEqual(noticesAfterTurn, [1, 1, 1, 2]);

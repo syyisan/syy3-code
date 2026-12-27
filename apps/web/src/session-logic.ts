@@ -660,8 +660,8 @@ export interface TimelineEntriesInput {
   readonly resolve?: MessageResolver;
   readonly locale?: string;
   /**
-   * The MCP servers whose failed start nobody has seen in Settings → Tools on this client. Chat
-   * leaves out notices about any other. Undefined shows every notice.
+   * The MCP startup failures nobody has seen in Settings → Tools on this client, by
+   * `mcpFailureKey`. Chat leaves out notices about any other. Undefined shows every notice.
    */
   readonly unseenMcpFailures?: ReadonlyArray<string> | undefined;
 }
@@ -714,8 +714,8 @@ export function deriveTimelineEntriesFromVisibleTurnItems(
     if (item.type === "checkpoint") continue;
     if (
       item.type === "system_notice" &&
-      item.mcpStartupServers?.some((name) => input.unseenMcpFailures?.includes(name) !== false) ===
-        false
+      input.unseenMcpFailures !== undefined &&
+      item.mcpStartupFailures?.some((key) => input.unseenMcpFailures?.includes(key)) === false
     )
       continue;
     if (turnItemIsWithdrawnReply(item)) continue;

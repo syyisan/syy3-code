@@ -52,6 +52,7 @@ import * as Effect from "effect/Effect";
 import * as Predicate from "effect/Predicate";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
+import { mcpFailureKey } from "@t3tools/shared/agentTools";
 import { CODEX_UPDATED_NOTICE } from "@t3tools/shared/codexUpdatedNotice";
 import { MCP_APP_OUTPUT_KEY, readMcpAppReference } from "@t3tools/shared/mcpApp";
 import { toolOutputImages } from "@t3tools/shared/toolOutput";
@@ -6552,11 +6553,11 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           harness.events.flatMap((event) =>
             event.type === "turn_item.updated" &&
             event.turnItem.type === "system_notice" &&
-            event.turnItem.mcpStartupServers !== undefined
-              ? [[event.turnItem.message, event.turnItem.mcpStartupServers]]
+            event.turnItem.mcpStartupFailures !== undefined
+              ? [[event.turnItem.message, event.turnItem.mcpStartupFailures]]
               : [],
           ),
-          relayed ? [] : [[startupError, ["example_mcp"]]],
+          relayed ? [] : [[startupError, [mcpFailureKey((yield* sessions.startupFailures)[0]!)]]],
         );
       }).pipe(
         Effect.provide(

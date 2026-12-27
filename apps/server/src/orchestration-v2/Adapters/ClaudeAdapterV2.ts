@@ -55,7 +55,7 @@ import {
 } from "./claudePreparedCompaction.ts";
 
 import { viewedImagePreviewPath } from "@t3tools/shared/mediaPreview";
-import { canTurnOffAgentMcpServer } from "@t3tools/shared/agentTools";
+import { canTurnOffAgentMcpServer, mcpFailureKey } from "@t3tools/shared/agentTools";
 import { mcpServersLeftOutMessage } from "@t3tools/shared/mcpServersLeftOut";
 import { pastedUrl } from "@t3tools/shared/oauthCallback";
 import {
@@ -7370,6 +7370,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
   // Outlives sessions: idle release reopens one every few minutes. A connected server is forgotten,
   // so losing its sign-in later is announced again.
   const announcedMcpSignIns = new Set<string>();
+  /** As `announcedMcpSignIns`, for a server that failed, with the reason last announced. */
+  const announcedMcpFailures = new Map<string, string>();
   const mcpSignInKey = (nativeThreadId: string, server: string) =>
     `${nativeThreadId}\u0000${server}`;
 
@@ -8100,6 +8102,15 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           for (const key of rekeyedSignIns) {
             announcedMcpSignIns.delete(key);
             announcedMcpSignIns.add(mcpSignInKey(toId, key.slice(signInPrefix.length)));
+          }
+          for (const key of announcedMcpFailures.keys()) {
+            if (key.startsWith(signInPrefix)) {
+              moveMapKey(
+                announcedMcpFailures,
+                key,
+                mcpSignInKey(toId, key.slice(signInPrefix.length)),
+              );
+            }
           }
           yield* moveRefMapKey(taskListsByNativeThread, fromId, toId);
           yield* moveRefMapKey(lastTurnRouteByNativeThread, fromId, toId);
@@ -10943,7 +10954,10 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 stalledMcpServers.set(key, (yield* Clock.currentTimeMillis) + 15 * 60_000);
             }
             const key = mcpSignInKey(liveQuery.nativeThreadId, status.name);
-            if (status.status === "connected") announcedMcpSignIns.delete(key);
+            if (status.status === "connected") {
+              announcedMcpSignIns.delete(key);
+              announcedMcpFailures.delete(key);
+            }
             // Every claude.ai connector the user never connected reports this too.
             if (status.scope === "claudeai" || status.name === CLAUDE_T3_MCP_SERVER) continue;
             const { threadId } = context.input;
@@ -10960,7 +10974,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               status.status === "needs-auth" ||
               (yield* gatewaySignInRequired(threadId, status.name));
             const detail = needsSignIn ? undefined : claudeMcpError(status.error);
-            yield* mcpSessions.reportStartup(
+            const listed = yield* mcpSessions.reportStartup(
               threadId,
               adapterOptions.instanceId,
               status.name,
@@ -10973,12 +10987,17 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               },
               yield* currentSettings,
             );
-            if (!needsSignIn) continue;
-            if (announcedMcpSignIns.has(key)) continue;
-            if (yield* ServerSettings.mcpSignInNoticeDismissed(serverSettings, status.name))
-              continue;
-            announcedMcpSignIns.add(key);
-            const nativeItemId = `mcp-sign-in:${context.providerTurnId}:${status.name}`;
+            if (needsSignIn) {
+              if (announcedMcpSignIns.has(key)) continue;
+              if (yield* ServerSettings.mcpSignInNoticeDismissed(serverSettings, status.name))
+                continue;
+              announcedMcpSignIns.add(key);
+            } else {
+              if (announcedMcpFailures.get(key) === (detail ?? "")) continue;
+              announcedMcpFailures.set(key, detail ?? "");
+            }
+            const delegated = (yield* mcpSessions.read(threadId))?.subagent === true;
+            const nativeItemId = `mcp-${needsSignIn ? "sign-in" : "failed"}:${context.providerTurnId}:${status.name}`;
             const now = yield* DateTime.now;
             yield* emitProviderEvent({
               type: "turn_item.updated",
@@ -11002,9 +11021,22 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 ordinal: yield* resolveItemOrdinal(context, nativeItemId),
                 type: "system_notice",
                 status: "completed",
-                title: `MCP server ${status.name} needs a sign-in`,
-                message: `The ${status.name} MCP server needs a sign-in before Claude can use it.`,
-                mcpSignIn: { server: status.name },
+                ...(needsSignIn
+                  ? {
+                      title: `MCP server ${status.name} needs a sign-in`,
+                      message: `The ${status.name} MCP server needs a sign-in before Claude can use it.`,
+                      mcpSignIn: { server: status.name },
+                    }
+                  : {
+                      title: `MCP server ${status.name} failed to start`,
+                      message: `The ${status.name} MCP server failed to start${detail === undefined ? "" : `: ${detail}`}.`,
+                      level: "warning" as const,
+                      ...(delegated
+                        ? {}
+                        : {
+                            mcpStartupFailures: listed === undefined ? [] : [mcpFailureKey(listed)],
+                          }),
+                    }),
                 startedAt: now,
                 completedAt: now,
                 updatedAt: now,
@@ -11020,14 +11052,16 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             liveQuery.leftOutMcpServers = [];
             const { threadId } = context.input;
             const delegated = (yield* mcpSessions.read(threadId))?.subagent === true;
+            const listed: Array<string> = [];
             for (const server of servers) {
-              yield* mcpSessions.reportStartup(
+              const failure = yield* mcpSessions.reportStartup(
                 threadId,
                 adapterOptions.instanceId,
                 server,
                 { canDisable: true, reason: "left-out" },
                 yield* currentSettings,
               );
+              if (failure !== undefined) listed.push(mcpFailureKey(failure));
             }
             const nativeItemId = `mcp-left-out:${context.providerTurnId}`;
             const now = yield* DateTime.now;
@@ -11056,7 +11090,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 title: "Claude started without your MCP servers",
                 message: mcpServersLeftOutMessage(servers),
                 level: "warning",
-                ...(delegated ? {} : { mcpStartupServers: servers }),
+                ...(delegated ? {} : { mcpStartupFailures: listed }),
                 startedAt: now,
                 completedAt: now,
                 updatedAt: now,
@@ -16984,9 +17018,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                       if (server.status === "connected") {
                         if (stalledMcpServers.size && queryOptions.mcpServers?.[server.name])
                           stalledMcpServers.delete(startupKey(queryOptions, program, server.name));
-                        announcedMcpSignIns.delete(
-                          mcpSignInKey(context.nativeThreadId, server.name),
-                        );
+                        const key = mcpSignInKey(context.nativeThreadId, server.name);
+                        announcedMcpSignIns.delete(key);
+                        announcedMcpFailures.delete(key);
                         yield* mcpSessions.reportStartup(
                           turnInput.threadId,
                           adapterOptions.instanceId,

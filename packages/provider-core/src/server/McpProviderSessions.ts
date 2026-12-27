@@ -164,7 +164,8 @@ export class McpProviderSessions extends Context.Service<
     readonly startupFailureChanges: Stream.Stream<ReadonlyArray<StartupFailure>>;
     /**
      * A running process keeps listing servers removed or turned off since it started. With the
-     * current `settings`, a failure of one is dropped, since nothing would clear it later.
+     * current `settings`, a failure of one is dropped, since nothing would clear it later. Returns
+     * the failure as listed for the server now, if it is.
      */
     readonly reportStartup: (
       threadId: ThreadId,
@@ -172,7 +173,7 @@ export class McpProviderSessions extends Context.Service<
       name: string,
       failure: StartupStatus | null,
       settings?: ServerSettings,
-    ) => Effect.Effect<void>;
+    ) => Effect.Effect<StartupFailure | undefined>;
     readonly clearStartupFailures: (
       matches: (failure: StartupFailure) => boolean,
     ) => Effect.Effect<void>;
@@ -487,25 +488,25 @@ const make = Effect.gen(function* () {
     startupFailureChanges: SubscriptionRef.changes(failures),
     reportStartup: Effect.fn("McpProviderSessions.reportStartup")(
       function* (threadId, instanceId, name, status, settings) {
-        if (status === null && (yield* SubscriptionRef.get(failures)).length === 0) return;
+        if (status === null && (yield* SubscriptionRef.get(failures)).length === 0)
+          return undefined;
         const { sessions } = yield* Ref.get(store);
         const session = sessions.get(threadId);
-        if (session?.subagent) return;
+        if (session?.subagent) return undefined;
         const { definedBy, projectId } = startupScope(session, name);
         if (
           status !== null &&
           settings &&
           !stillLoads(settings, session?.mcpProject, name, definedBy)
         )
-          return;
-        yield* SubscriptionRef.updateSome(failures, (current) => {
-          const index = current.findIndex(
-            (entry) =>
-              entry.instanceId === instanceId &&
-              entry.name === name &&
-              entry.definedBy === definedBy &&
-              entry.projectId === projectId,
-          );
+          return undefined;
+        const isListed = (entry: StartupFailure) =>
+          entry.instanceId === instanceId &&
+          entry.name === name &&
+          entry.definedBy === definedBy &&
+          entry.projectId === projectId;
+        const listed = yield* SubscriptionRef.updateSomeAndGet(failures, (current) => {
+          const index = current.findIndex(isListed);
           const row = current[index];
           if (row === undefined && status === null) return Option.none();
           const waiting: WaitingThreads = (row && waitingThreads.get(row)) ?? {
@@ -536,6 +537,7 @@ const make = Effect.gen(function* () {
           if (next === undefined) return Option.some(current.toSpliced(index, 1));
           return Option.some(row === undefined ? [...current, next] : current.with(index, next));
         });
+        return listed.find(isListed);
       },
     ),
     clearStartupFailures: Effect.fn("McpProviderSessions.clearStartupFailures")((matches) =>
