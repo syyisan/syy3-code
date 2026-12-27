@@ -10,6 +10,7 @@ import {
   type IssueListResult,
   ORCHESTRATION_V2_WS_METHODS,
   type OrchestrationV2ArchivedShellSnapshot,
+  AuthPreviewOperateScope,
   ThreadId,
   ProjectId,
   REVIEW_FILE_GROUP_LIMIT,
@@ -56,6 +57,7 @@ import type * as RpcSession from "../rpc/session.ts";
 import { createOrchestrationEnvironmentAtoms } from "./orchestration.ts";
 import { createReviewEnvironmentAtoms } from "./review.ts";
 import { createPreviewEnvironmentAtoms } from "./preview.ts";
+import { createEnvironmentSessionAtoms } from "./session.ts";
 import { createFilesystemEnvironmentAtoms } from "./filesystem.ts";
 import { createIssueEnvironmentAtoms, createMergedIssueListAtoms } from "./issues.ts";
 import type { QueryPersistence } from "./queryPersistence.ts";
@@ -811,10 +813,30 @@ describe("preview event subscriptions", () => {
           },
         } as unknown as RpcSession.RpcSession,
       });
-      const registry = AtomRegistry.make();
+      const { environmentId } = QUERY_ENVIRONMENT;
+      const session = createEnvironmentSessionAtoms(harness.runtime).sessionStateAtom(
+        environmentId,
+      );
+      const registry = AtomRegistry.make({
+        initialValues: [
+          Atom.initialValue(
+            session,
+            AsyncResult.success({
+              authenticated: true,
+              auth: {
+                policy: "remote-reachable",
+                bootstrapMethods: [],
+                sessionMethods: [],
+                sessionCookieName: "test",
+              },
+              scopes: [AuthPreviewOperateScope],
+              permissions: [AuthPreviewOperateScope],
+            }),
+          ),
+        ],
+      });
       yield* Effect.addFinalizer(() => Effect.sync(() => registry.dispose()));
       const preview = createPreviewEnvironmentAtoms(harness.runtime);
-      const { environmentId } = QUERY_ENVIRONMENT;
       const threadId = ThreadId.make("thread");
       const closing = yield* Effect.forEach(["first", "second"], (tabId) =>
         preview.close
