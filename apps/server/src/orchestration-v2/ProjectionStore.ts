@@ -3291,6 +3291,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       { readonly sequence: number; readonly index: TimelineIndex }
     >();
 
+    // Only a hint for choosing the narrower SET list. Concurrent or rolled-back writes can
+    // make it stale, so the conflict guard still checks the stored row.
+    let lastItemId: TurnItemId | undefined;
+    let lastItemStatus: OrchestrationV2TurnItem["status"] | undefined;
     const apply: ProjectionStoreV2Shape["apply"] =
       /* This helper runs for individual orchestration events; the enclosing operation owns the span. */
       Effect.fnUntraced(
@@ -4116,13 +4120,18 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               )
               ON CONFLICT(turn_item_id)
             `;
-              // As for messages: leave alone the indexes of columns that stay the same. A running item
-              // usually repeats its status; a settling one changes it.
-              const active = isOrchestrationV2WorkActive(event.payload.status);
+              // As for messages: leave alone the indexes of columns that stay the same. Consecutive tool
+              // updates can alternate between running and pending. Write the new status directly so
+              // the fallback doesn't rewrite unchanged identity indexes.
+              const keepStatus =
+                isOrchestrationV2WorkActive(event.payload.status) &&
+                (lastItemId !== event.payload.id || lastItemStatus === event.payload.status);
+              lastItemId = event.payload.id;
+              lastItemStatus = event.payload.status;
               const written = yield* sql`
                   ${insert} DO UPDATE SET
                     ${
-                      active
+                      keepStatus
                         ? sql``
                         : sql`status = excluded.status,
                     inline_work_output = excluded.inline_work_output,`
@@ -4138,7 +4147,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                     AND ordinal IS excluded.ordinal
                     AND type IS excluded.type
                     ${
-                      active
+                      keepStatus
                         ? sql`AND status IS excluded.status
                     AND inline_work_output IS excluded.inline_work_output`
                         : sql``

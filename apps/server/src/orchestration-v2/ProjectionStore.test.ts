@@ -70,6 +70,7 @@ import {
 } from "./threadHistoryPaging.ts";
 import { buildBoundedThreadStreamSnapshot } from "./ThreadStream.ts";
 import { limitRecoveryCommand } from "./usageLimitRecovery.ts";
+import { makeTurnItem, turnItemUpdatedEvent } from "./testkit/PersistenceFixtures.ts";
 
 import { layerReaderDatabase, traceSqlRouting } from "../persistence/testkit/SqliteRouting.ts";
 
@@ -6213,6 +6214,40 @@ it.effect("a fork reads older local history without indexing its parent", () =>
     assert.deepEqual((yield* read()).items, exact.items);
     yield* append(1);
     assert.lengthOf((yield* read()).items, older.items.length - 1);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("changes a tool's active status without rewriting its position indexes", () =>
+  Effect.gen(function* () {
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const sql = yield* SqlClient.SqlClient;
+    const now = yield* DateTime.now;
+    const threadId = ThreadId.make("thread:tool-status");
+    const itemId = TurnItemId.make("item:tool-status");
+    const item = makeTurnItem(threadId, itemId, now, {
+      type: "dynamic_tool",
+      toolName: "mcp__test_tool",
+      input: {},
+      status: "running",
+    });
+    yield* store.apply(turnItemUpdatedEvent("event:start", item));
+    yield* sql`
+      CREATE TEMP TRIGGER reject_position_rewrite
+      BEFORE UPDATE OF thread_id, run_id, ordinal ON orchestration_v2_projection_turn_items
+      BEGIN
+        SELECT RAISE(ABORT, 'Tool status changes must reuse the existing position');
+      END
+    `;
+    const statuses = ["pending", "running", "waiting", "running"] as const;
+    for (const [index, status] of statuses.entries()) {
+      const next = { ...item, status, output: { index } };
+      yield* store.apply(turnItemUpdatedEvent(`event:update:${index}`, next));
+      assert.deepEqual(yield* store.getTurnItem({ threadId, itemId }), next);
+      assert.deepEqual(
+        yield* sql`SELECT status FROM orchestration_v2_projection_turn_items WHERE turn_item_id = ${itemId}`,
+        [{ status }],
+      );
+    }
   }).pipe(Effect.provide(layerTest)),
 );
 
