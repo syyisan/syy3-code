@@ -14846,12 +14846,67 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     },
   );
 
+  const ensureQueueProviderAvailable = Effect.fnUntraced(function* (
+    command: Extract<
+      OrchestrationV2Command,
+      { readonly type: "queue.resume" | "queued-run.start" | "queued-message.promote-to-steer" }
+    >,
+    { thread, runs }: Pick<OrchestrationV2ThreadProjection, "thread" | "runs">,
+    instanceId: ProviderInstanceId,
+    automaticStartAt?: DateTime.Utc,
+    loaded?: Pick<OrchestrationV2ThreadProjection, "turnItems" | "providerSessions">,
+  ) {
+    // A manual start only honors a usage limit on the latest executed run.
+    const latest = latestExecutedRun(
+      automaticStartAt === undefined
+        ? runs
+        : runs.filter((run) => run.providerInstanceId === instanceId),
+    );
+    const failure =
+      loaded ??
+      (latest?.providerInstanceId === instanceId &&
+      (latest.status === "failed" ||
+        // A rewound limit still holds automatic starts.
+        (automaticStartAt !== undefined && latest.status === "rolled_back"))
+        ? yield* loadProjectionForCommand(command, ["turnItems", "providerSessions"], {
+            turnItemTypes: ["error"],
+            turnItemStatuses: ["failed"],
+            turnItemRunId: latest.id,
+          })
+        : undefined);
+    if (
+      failure !== undefined &&
+      usageLimitHoldsQueue({ ...failure, runs }, instanceId, automaticStartAt)
+    ) {
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: "Continue the limited thread before resuming its queue.",
+      });
+    }
+    if (
+      command.type !== "queue.resume" &&
+      instanceDisabledForProject(
+        yield* serverSettings.getSettings.pipe(Effect.orDie),
+        thread.projectId,
+        instanceId,
+      )
+    ) {
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: `Provider instance ${instanceId} is disabled for this project. Choose another provider or enable it before sending this message.`,
+      });
+    }
+  });
+
   const dispatchQueuedMessagePromoteToSteer = Effect.fn(
     "Orchestrator.dispatchQueuedMessagePromoteToSteer",
   )(function* (
     command: Extract<OrchestrationV2Command, { readonly type: "queued-message.promote-to-steer" }>,
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
     effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
+    startsQueuedRun: Ref.Ref<boolean>,
   ) {
     const loadRecords = (recentCommandRuns?: ProjectionRecordFilter["recentCommandRuns"]) =>
       loadProjectionForCommand(
@@ -14959,12 +15014,33 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     ) {
       return yield* unattendedRefusal;
     }
+    const releaseHold = Effect.gen(function* () {
+      if (queuedRun.queueHeld !== true) return queuedRun;
+      // Released first in line, a message that cannot start would keep the rest of the queue waiting.
+      yield* ensureQueueProviderAvailable(
+        command,
+        projection,
+        modelSelection.instanceId,
+        projection.runs.some(isActiveRun) ? now : undefined,
+      );
+      if (worktreeSetupPending(projection)) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: "Retry worktree setup or choose a workspace before resuming the queue.",
+        });
+      }
+      return { ...queuedRun, queueHeld: false };
+    });
+    // The ended turn's reaction already skipped this message, so nothing else would start it.
+    const startsReleased =
+      queuedRun.queueHeld === true && target !== undefined && !isLiveRun(target);
     // A compacting turn cannot take steering input, so steering skips the compaction instead.
     if (
       target !== undefined &&
-      targetMessage !== undefined &&
-      isCompactionCommandMessage(targetMessage)
+      (startsReleased || (targetMessage !== undefined && isCompactionCommandMessage(targetMessage)))
     ) {
+      if (startsReleased) yield* Ref.set(startsQueuedRun, true);
       if (goalCommand !== null) {
         yield* ensureGoalCommandSupported(command, queuedMessage, modelSelection.instanceId);
       }
@@ -14975,7 +15051,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         events,
         effects,
         projection,
-        queuedRun,
+        queuedRun: yield* releaseHold,
+        changesRun: queuedRun.queueHeld === true,
         targetRunId: stops ? target.id : undefined,
         reason: "Skipped compaction to send a queued message",
         now,
@@ -15042,8 +15119,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           (run) => !isAutomaticCompletionRun(projection, run),
         )?.id === queuedRun.id;
       // A parked steer still has its mark to drop, or it would be offered to the turn again.
-      const { steerWhenReadyRunId: parkedFor, ...movedRun } = queuedRun;
-      if (!stops && alreadyFirst && parkedFor === undefined) {
+      const { steerWhenReadyRunId: parkedFor, ...movedRun } = yield* releaseHold;
+      const changesRun = parkedFor !== undefined || queuedRun.queueHeld === true;
+      if (!stops && alreadyFirst && !changesRun) {
         return yield* new OrchestratorDispatchError({
           commandId: command.commandId,
           commandType: command.type,
@@ -15060,7 +15138,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         effects,
         projection,
         queuedRun: movedRun,
-        changesRun: parkedFor !== undefined,
+        changesRun,
         targetRunId: stops ? target.id : undefined,
         reason: "Stopped to apply /goal",
         now,
@@ -19694,6 +19772,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         readonly reason: string;
       };
       readonly updateDelegatedCompletionOnlyRunId?: RunId;
+      readonly startsQueuedRun?: boolean;
     },
     OrchestratorV2Error
   > {
@@ -19713,6 +19792,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         }
       | undefined;
     let updateDelegatedCompletionOnlyRunId: RunId | undefined;
+    const startsQueuedRun = yield* Ref.make(false);
     switch (command.type) {
       case "thread.create": {
         yield* dispatchThreadCreate(command, events);
@@ -20095,6 +20175,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           command,
           events,
           effects,
+          startsQueuedRun,
         );
         break;
       case "queued-run.start":
@@ -20206,37 +20287,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           nextRun === undefined
             ? thread.providerInstanceId
             : queuedRunModelSelection(projection, nextRun).instanceId;
-        const latest = latestExecutedRun(runs);
-        const failure =
-          retryProjection ??
-          (latest?.status === "failed" && latest.providerInstanceId === nextInstanceId
-            ? yield* loadProjectionForCommand(command, ["turnItems", "providerSessions"], {
-                turnItemTypes: ["error"],
-                turnItemStatuses: ["failed"],
-                turnItemRunId: latest.id,
-              })
-            : undefined);
-        if (failure !== undefined && usageLimitHoldsQueue({ ...failure, runs }, nextInstanceId)) {
-          return yield* new OrchestratorDispatchError({
-            commandId: command.commandId,
-            commandType: command.type,
-            cause: "Continue the limited thread before resuming its queue.",
-          });
-        }
-        if (
-          selectedRun !== undefined &&
-          instanceDisabledForProject(
-            yield* serverSettings.getSettings.pipe(Effect.orDie),
-            thread.projectId,
-            nextInstanceId,
-          )
-        ) {
-          return yield* new OrchestratorDispatchError({
-            commandId: command.commandId,
-            commandType: command.type,
-            cause: `Provider instance ${nextInstanceId} is disabled for this project. Choose another provider or enable it before sending this message.`,
-          });
-        }
+        yield* ensureQueueProviderAvailable(
+          command,
+          projection,
+          nextInstanceId,
+          undefined,
+          retryProjection,
+        );
         if (
           thread.worktreePath === null &&
           worktreeSetupPending(
@@ -20396,6 +20453,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ...(updateDelegatedCompletionOnlyRunId === undefined
         ? {}
         : { updateDelegatedCompletionOnlyRunId }),
+      startsQueuedRun: yield* Ref.get(startsQueuedRun),
     };
   });
 
@@ -20793,6 +20851,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         startNextQueuedRun(commandThreadId(command), {
           userStarted: startedByUser(command),
           ...(command.type === "queued-run.start" ? { queuedRunId: command.runId } : {}),
+        }),
+      );
+    }
+    if (command.type === "queued-message.promote-to-steer" && plan.startsQueuedRun === true) {
+      yield* mapDispatchError(command)(
+        startNextQueuedRun(command.threadId, {
+          userStarted: true,
+          queuedRunId: command.queuedRunId,
         }),
       );
     }
