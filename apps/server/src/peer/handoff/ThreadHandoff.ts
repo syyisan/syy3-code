@@ -1,5 +1,6 @@
 import {
   AgentAttachmentCreateUploadUrlInput,
+  type ChatAttachment,
   ChatAttachmentId,
   CommandId,
   type EnvironmentId,
@@ -10,7 +11,7 @@ import {
   type OrchestratorMcpFailure,
   ThreadHandoffError,
   type OrchestrationV2AppThread,
-  type OrchestrationV2ConversationMessage,
+  type OrchestrationMessageContext,
   type OrchestrationV2ThreadHandoff,
   type OrchestratorMcpImportedMessage,
   type OrchestratorMcpThreadImportInput,
@@ -163,6 +164,15 @@ const SUBAGENTS_STILL_WORK =
 
 const MAX_SUBAGENTS_CARRIED = 500;
 const MAX_HANDOFF_MESSAGES = 2_000;
+
+interface ShownMessage {
+  readonly id: MessageId;
+  readonly role: "user" | "assistant";
+  readonly text: string;
+  readonly createdAt: string;
+  readonly attachments: ReadonlyArray<ChatAttachment>;
+  readonly context: OrchestrationMessageContext | undefined;
+}
 const decodeAttachmentUpload = Schema.decodeUnknownEffect(AgentAttachmentCreateUploadUrlInput);
 const MAX_SUBAGENT_REPORT_CHARS = 8_000;
 const MAX_SUBAGENT_REPORTS_CHARS = 150_000;
@@ -589,37 +599,62 @@ const make = Effect.gen(function* () {
       message: "The conversation could not be read.",
       cause,
     });
-  const conversationRecords = (threadId: ThreadId) =>
-    threads
-      .getThreadRecords(threadId, ["messages"], {
-        messageRoles: ["user", "assistant"],
-        recentMessageLimit: MAX_HANDOFF_MESSAGES,
-      })
-      .pipe(
-        Effect.map(({ messages }) => ({
-          reachedLimit: messages.length === MAX_HANDOFF_MESSAGES,
-          messages: messages.filter(
-            (message) =>
-              !message.streaming &&
-              message.notification === undefined &&
-              message.delegatedCompletion === undefined,
-          ),
-        })),
-        Effect.mapError(conversationReadFailed),
-      );
 
-  const portableHistory = (records: ReadonlyArray<OrchestrationV2ConversationMessage>) => {
+  /**
+   * The conversation the thread shows, newest first: with what a fork inherits, without what was
+   * rewound. `earlierAttachments` are on messages past the ones a move can carry.
+   */
+  const shownConversation = Effect.fn("ThreadHandoff.shownConversation")(function* (
+    threadId: ThreadId,
+  ) {
+    const messages: Array<ShownMessage> = [];
+    const earlierAttachments: Array<Pick<ChatAttachment, "id" | "name">> = [];
+    let beforePosition = Number.POSITIVE_INFINITY;
+    let hasEarlier = true;
+    while (hasEarlier) {
+      const page = yield* threads.getTimelinePage(threadId, {
+        view: "messages",
+        beforePosition,
+        limit: MAX_HANDOFF_MESSAGES,
+      });
+      for (const { item } of page.items.toReversed()) {
+        if (
+          (item.type !== "user_message" && item.type !== "assistant_message") ||
+          (item.type === "assistant_message" && item.streaming)
+        )
+          continue;
+        const attachments = item.attachments ?? [];
+        if (item.text.trim() === "" && attachments.length === 0) continue;
+        if (messages.length === MAX_HANDOFF_MESSAGES) {
+          earlierAttachments.push(...attachments.map(({ id, name }) => ({ id, name })));
+          continue;
+        }
+        messages.push({
+          id: item.messageId,
+          role: item.type === "user_message" ? "user" : "assistant",
+          text: item.text.slice(0, 200_000),
+          createdAt: DateTime.formatIso(item.startedAt ?? item.updatedAt),
+          attachments,
+          context: item.type === "user_message" ? item.context : undefined,
+        });
+      }
+      hasEarlier = page.hasEarlier;
+      beforePosition = page.items[0]?.position ?? beforePosition;
+    }
+    return { messages, earlierAttachments };
+  }, Effect.mapError(conversationReadFailed));
+
+  const portableHistory = (shown: ReadonlyArray<ShownMessage>) => {
     const messages: OrchestratorMcpImportedMessage[] = [];
     let bytes = 0;
-    for (const message of records.toReversed()) {
-      if (message.text.trim() === "" && message.attachments.length === 0) continue;
+    for (const message of shown) {
       const records = message.context?.records.filter(
         ({ kind }) => kind === "image" || kind === "file" || kind === "response",
       );
       const imported: OrchestratorMcpImportedMessage = {
-        role: message.role === "user" ? "user" : "assistant",
-        text: message.text.slice(0, 200_000),
-        createdAt: DateTime.formatIso(message.createdAt),
+        role: message.role,
+        text: message.text,
+        createdAt: message.createdAt,
         sourceMessageId: message.id,
         attachmentIds: message.attachments.map(({ id }) => id),
         ...(records?.length ? { context: { version: 1, records } } : {}),
@@ -636,19 +671,14 @@ const make = Effect.gen(function* () {
     threadId: ThreadId,
     supported: boolean,
   ) {
-    const { messages, reachedLimit } = yield* conversationRecords(threadId);
+    const { messages, earlierAttachments } = yield* shownConversation(threadId);
     const history = supported ? portableHistory(messages) : [];
-    const earlier = reachedLimit
-      ? yield* projections
-          .getEarlierConversationAttachments(threadId, MAX_HANDOFF_MESSAGES)
-          .pipe(Effect.mapError(conversationReadFailed))
-      : [];
     return yield* HandoffAttachments.plan(
       attachmentsDir,
-      messages.toReversed().flatMap((message) => message.attachments),
+      messages.flatMap((message) => message.attachments),
       supported,
       supported ? new Set(history.flatMap((message) => message.attachmentIds ?? [])) : undefined,
-      earlier,
+      earlierAttachments,
     ).pipe(
       Effect.provideService(FileSystem.FileSystem, fileSystem),
       Effect.provideService(Digest.Digest, digest),
@@ -671,8 +701,8 @@ const make = Effect.gen(function* () {
 
   /** The conversation as the thread there will see it, with these reports in it. */
   const conversation = (threadId: ThreadId) =>
-    conversationRecords(threadId).pipe(
-      Effect.flatMap(({ messages: records }) =>
+    shownConversation(threadId).pipe(
+      Effect.flatMap(({ messages: shown }) =>
         DateTime.now.pipe(
           Effect.map((now) => (reports: ReadonlyArray<string>) => {
             const chunks: Array<OrchestratorMcpImportedMessage> = reports.map((text) => ({
@@ -685,13 +715,13 @@ const make = Effect.gen(function* () {
               (sum, message) => sum + Buffer.byteLength(JSON.stringify(message)) + 1,
               0,
             );
-            for (const message of records.toReversed()) {
+            for (const message of shown) {
               if (messages.length + chunks.length === MAX_HANDOFF_MESSAGES) break;
               if (message.text.trim() === "") continue;
               const imported = {
-                role: message.role === "user" ? ("user" as const) : ("assistant" as const),
-                text: message.text.slice(0, 200_000),
-                createdAt: DateTime.formatIso(message.createdAt),
+                role: message.role,
+                text: message.text,
+                createdAt: message.createdAt,
               };
               bytes += Buffer.byteLength(JSON.stringify(imported)) + 1;
               if (bytes > 4 * 1024 * 1024) break;
