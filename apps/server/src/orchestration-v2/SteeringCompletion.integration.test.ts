@@ -55,6 +55,7 @@ import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import * as Orchestrator from "./Orchestrator.ts";
+import { queuedRunsInDeliveryOrder } from "./QueuedRunOrder.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderRuntimeRecoveryService from "./ProviderRuntimeRecoveryService.ts";
@@ -1945,6 +1946,115 @@ it.effect.each(declinedSteerTimings)(
         assert.equal(started[1]?.runId, queued?.id);
       }).pipe(Effect.provide(layer));
     }),
+);
+
+// The user acts on the queue while the provider still holds a steer that it then declines.
+it.effect.each([
+  { name: "newer-message", expected: ["one", "two", "three"] },
+  { name: "reordered", expected: ["three", "one", "two", "four"] },
+  { name: "promoted-command", expected: ["/help", "one", "two"] },
+  { name: "ordinary-steer", expected: ["one", "steer", "three", "two"] },
+] as const)("returns a declined steer to its place in the queue: $name", ({ name, expected }) =>
+  Effect.gen(function* () {
+    let whileInFlight: Effect.Effect<unknown, Orchestrator.OrchestratorV2Error> = Effect.void;
+    const { layer, startFirstTurn } = yield* nextTurnSelectionHarness(
+      `declined-place-${name}`,
+      false,
+      true,
+      Effect.void,
+      true,
+      undefined,
+      (turn) =>
+        Effect.suspend(() => {
+          const actions = whileInFlight;
+          whileInFlight = Effect.void;
+          return actions;
+        }).pipe(
+          Effect.orDie,
+          Effect.andThen(
+            Effect.fail(
+              new ProviderAdapter.ProviderAdapterSteerDeclinedError({
+                driver,
+                providerThreadId: turn.providerThread.id,
+                providerTurnId: turn.providerTurnId,
+              }),
+            ),
+          ),
+        ),
+    );
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const threadId = yield* startFirstTurn;
+      const targetRunId = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!.id;
+      const send = (text: string, steer = false) =>
+        orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make(`send:${text}`),
+          threadId,
+          messageId: MessageId.make(text),
+          text,
+          attachments: [],
+          dispatchMode: steer
+            ? { type: "steer_active", targetRunId }
+            : { type: "queue_after_active" },
+          createdBy: "user",
+          creationSource: "web",
+        });
+      const runOf = (text: string) =>
+        orchestrator
+          .getThreadProjection(threadId)
+          .pipe(Effect.map(({ runs }) => runs.find((run) => run.userMessageId === text)!.id));
+      const promote = Effect.fnUntraced(function* (text: string) {
+        yield* orchestrator.dispatch({
+          type: "queued-message.promote-to-steer",
+          commandId: CommandId.make(`promote:${text}`),
+          threadId,
+          queuedRunId: yield* runOf(text),
+          targetRunId,
+        });
+      });
+      const moveBefore = Effect.fnUntraced(function* (text: string, before: string) {
+        yield* orchestrator.dispatch({
+          type: "queued-run.reorder",
+          commandId: CommandId.make(`move:${text}`),
+          threadId,
+          runId: yield* runOf(text),
+          beforeRunId: yield* runOf(before),
+        });
+      });
+      yield* send("one");
+      if (name === "ordinary-steer") {
+        whileInFlight = send("two").pipe(
+          Effect.andThen(send("three")),
+          Effect.andThen(moveBefore("three", "two")),
+        );
+        yield* send("steer", true);
+      } else {
+        yield* send("two");
+        if (name === "newer-message") {
+          whileInFlight = promote("one").pipe(Effect.andThen(send("three")));
+          yield* promote("two");
+        } else if (name === "reordered") {
+          yield* send("three");
+          yield* send("four");
+          whileInFlight = moveBefore("three", "one");
+          yield* promote("two");
+        } else {
+          yield* send("/help");
+          whileInFlight = promote("/help");
+          yield* promote("one");
+        }
+      }
+      yield* worker.drain();
+      assert.deepEqual(
+        queuedRunsInDeliveryOrder(yield* orchestrator.getThreadProjection(threadId)).map((run) =>
+          String(run.userMessageId),
+        ),
+        [...expected],
+      );
+    }).pipe(Effect.provide(layer));
+  }),
 );
 
 const steerNotices = (projection: OrchestrationV2ThreadProjection) =>
