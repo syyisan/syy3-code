@@ -53,13 +53,19 @@ function Card({
   rows = 1,
   automationRows = 0,
   serverOverflowRows = 0,
+  compactHeight = 50,
+  topInset = 0,
   onMeasure = () => {},
 }: {
   threadRef: ScopedThreadRef;
   inline: boolean;
   fixture: ReturnType<typeof setup>;
-  /** Rows of 100px shown at full density. Compact always takes 50px. */
+  /** Rows of 100px shown at full density. */
   rows?: number;
+  /** What the rows take at the other densities. */
+  compactHeight?: number;
+  /** The find bar's height over the card. */
+  topInset?: number;
   /** Rows of 100px in an automations list shown at full density. */
   automationRows?: number;
   /** Rows of 100px that expanded server lists add, which density ignores. */
@@ -76,7 +82,7 @@ function Card({
           layout: resolveChatCanvasLayout({ container, preview: null }),
           previewKey: null,
           measureDetailsCard: onMeasure,
-          detailsCardTopInset: 0,
+          detailsCardTopInset: topInset,
           detailsCardWidth: 280,
           preferredDetailsCard: placement,
           detailsCardPlacement: inline ? placement : null,
@@ -90,7 +96,7 @@ function Card({
         >
           {(density) => (
             <>
-              <p style={{ height: density === "full" ? rows * 100 : 50 }}>
+              <p style={{ height: density === "full" ? rows * 100 : compactHeight }}>
                 Details for {threadRef.threadId}
               </p>
               <button type="button">Details action</button>
@@ -295,3 +301,38 @@ it("keeps the repository list reachable after Show more expands it", async () =>
     .element(page.getByRole("region", { name: "Thread details" }))
     .not.toHaveAttribute("data-density", "essential");
 });
+
+it.for([0, 48])(
+  "opens below the title bar when the window is too low for it (find bar: %i)",
+  async (topInset) => {
+    // The size limits are in the styles. Loaded here, as the tests above run without them.
+    await import("~/index.css");
+    using fixture = setup();
+    const size = { width: window.innerWidth, height: window.innerHeight };
+    await using _viewport = {
+      [Symbol.asyncDispose]: () => page.viewport(size.width, size.height),
+    };
+    await page.viewport(900, 440);
+    fixture.anchor.current.style.cssText = "position:fixed;inset:0 0 auto 200px;height:52px";
+    await using _screen = await render(
+      <Card
+        threadRef={threadB}
+        inline={false}
+        fixture={fixture}
+        rows={6}
+        compactHeight={420}
+        topInset={topInset}
+      />,
+    );
+    await act(() => useRightPanelStore.getState().setThreadPanelOpen(threadB, "popover", true));
+    const action = page.getByRole("button", { name: "Details action" });
+    await expect.element(action).toBeInTheDocument();
+    await vi.waitFor(() => {
+      const card = document.querySelector("[data-thread-details-card]")!.getBoundingClientRect();
+      expect(card.top).toBeGreaterThanOrEqual(52 + topInset);
+      expect(card.bottom).toBeLessThanOrEqual(440);
+    });
+    action.element().scrollIntoView();
+    await expect.element(action).toBeInViewport({ ratio: 1 });
+  },
+);
