@@ -231,8 +231,14 @@ it.live("signs in from settings, serves the sign-in to threads, and signs out", 
     const { servers } = yield* route;
     assert.include(JSON.stringify(servers), "/mcp/up/logs");
     assert.notInclude(JSON.stringify(servers), url);
+    const relay = yield* gateway.upstream(
+      { thread: { threadId, providerSessionId: "credential" } } as never,
+      "logs",
+    );
+    assert.isTrue(yield* relay!.active);
 
     yield* signIn.gatewaySignOut({ server: "logs" });
+    assert.isFalse(yield* relay!.active);
     assert.equal(yield* status(), "signed-out");
     assert.deepEqual(yield* gateway.routable(threadId), []);
     // Signing out twice changes nothing.
