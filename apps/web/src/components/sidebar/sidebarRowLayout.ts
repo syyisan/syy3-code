@@ -33,7 +33,7 @@ export function sidebarRowItemFlexClassName(token: SidebarRowToken, titleStretch
 }
 
 /** An arranged card's height in rem, from the lines it shows; summed in px at the 16px default. */
-export function sidebarCardHeightRem(input: {
+function sidebarCardHeightRem(input: {
   readonly middleFolds: boolean;
   readonly bottomFolds: boolean;
   readonly titleLine: SidebarRowVisibleLine;
@@ -50,7 +50,7 @@ export function sidebarCardHeightRem(input: {
 }
 
 /** Lines joined into one keep a spacer only where it separates two items. */
-export function withoutStraySpacers(tokens: ReadonlyArray<SidebarRowToken>) {
+function withoutStraySpacers(tokens: ReadonlyArray<SidebarRowToken>) {
   return tokens.filter(
     (token, index) =>
       token.id !== "spacer" ||
