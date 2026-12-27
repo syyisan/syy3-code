@@ -117,6 +117,20 @@ const make = Effect.gen(function* () {
     Effect.map((now) => ({ signedInAt: DateTime.formatIso(now) })),
   );
 
+  /** A sign-in turns the server's notice back on, so a later lapse in it is announced again. */
+  const restoreNotice = Effect.fn("McpSignIn.restoreNotice")(
+    function* (server: string) {
+      if (Option.isNone(signIns)) return;
+      const { settings } = signIns.value;
+      const { dismissedMcpSignIns } = yield* settings.getSettings;
+      if (!dismissedMcpSignIns.includes(server)) return;
+      yield* settings.updateSettings({
+        dismissedMcpSignIns: dismissedMcpSignIns.filter((name) => name !== server),
+      });
+    },
+    Effect.ignoreCause({ log: true }),
+  );
+
   const gatewayDenial = Option.isNone(signIns)
     ? undefined
     : managedCapabilityDenial(signIns.value.settings.managedPolicy, "mcpGateway");
@@ -219,6 +233,7 @@ const make = Effect.gen(function* () {
         if (relayed || target.hasOwnClient || (yield* agentCannot)) {
           // Signed in since this session opened: its next message goes through the gateway.
           if (!target.routed && (yield* target.oauth.holdsToken(target.server))) {
+            yield* restoreNotice(input.server);
             return { authorizationUrl: null, ...(yield* signedInNow) };
           }
           const started = yield* target.oauth.start(target.server).pipe(Effect.result);
@@ -239,6 +254,7 @@ const make = Effect.gen(function* () {
         server: input.server,
       });
       owners.set(key, { owner: "agent" });
+      if (authorizationUrl === null) yield* restoreNotice(input.server);
       return authorizationUrl === null
         ? { authorizationUrl, ...(yield* signedInNow) }
         : { authorizationUrl, signedInAt: null };
@@ -261,6 +277,7 @@ const make = Effect.gen(function* () {
           server: input.server,
           callbackUrl: input.callbackUrl,
         });
+        yield* restoreNotice(input.server);
         return yield* signedInNow;
       }
       const forgetAttempt = Effect.sync(() => {
@@ -277,6 +294,7 @@ const make = Effect.gen(function* () {
         .complete(target.server, input.callbackUrl)
         .pipe(Effect.mapError((error) => fail(input.server, error.detail)));
       yield* forgetAttempt;
+      yield* restoreNotice(input.server);
       return yield* signedInNow;
     },
     (effect, input) =>
@@ -463,6 +481,7 @@ const make = Effect.gen(function* () {
     yield* oauth
       .complete(server, input.callbackUrl)
       .pipe(Effect.mapError((error) => fail(input.server, error.detail)));
+    yield* restoreNotice(input.server);
     return yield* signedInNow;
   });
 

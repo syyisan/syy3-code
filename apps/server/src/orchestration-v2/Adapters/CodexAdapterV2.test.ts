@@ -6228,12 +6228,16 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     ),
   );
 
-  it.effect.each(["before", "during"] as const)(
+  it.effect.each(["before", "during", "before, with its notice dismissed,"] as const)(
     "surfaces a user MCP server that fails to start %s the turn, with a sign-in when it needs one",
     (timing) =>
       Effect.gen(function* () {
         // During the turn, the gateway also says example_mcp waits on T3's own sign-in.
         const relayed = timing === "during";
+        const dismissed = timing === "before, with its notice dismissed,";
+        yield* (yield* ServerSettings.ServerSettingsService).updateSettings({
+          dismissedMcpSignIns: dismissed ? ["example_mcp", "login_mcp"] : [],
+        });
         const nativeThreadId = "mcp-startup-failed-thread";
         const nativeTurnId = "mcp-startup-failed-turn";
         const startupError =
@@ -6295,7 +6299,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         const transcript = makeCodexReplayTranscript({
           scenario: "codex-mcp-startup-failed",
           entries: [
-            ...(timing === "before"
+            ...(!relayed
               ? [...preamble.slice(0, turnStart), ...startup, ...preamble.slice(turnStart)]
               : [...preamble, ...startup]),
             {
@@ -6351,7 +6355,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         );
         assert.deepEqual(notices, [
           ["MCP server example_mcp failed to start", relayed ? "example_mcp" : null],
-          ["MCP server login_mcp failed to start", "login_mcp"],
+          ...(dismissed ? [] : [["MCP server login_mcp failed to start", "login_mcp"]]),
         ]);
       }).pipe(
         Effect.provide(

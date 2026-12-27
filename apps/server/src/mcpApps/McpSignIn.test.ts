@@ -247,6 +247,28 @@ it.live("signs in from settings, serves the sign-in to threads, and signs out", 
   }).pipe(Effect.scoped, Effect.provide(nodeLayer)),
 );
 
+it.live("a sign-in turns the server's dismissed notice back on, and no other's", () =>
+  Effect.gen(function* () {
+    const { save, settings, signIn, signInFromSettings } = yield* makeHarness();
+    const dismissed = settings.getSettings.pipe(
+      Effect.map(({ dismissedMcpSignIns }) => dismissedMcpSignIns),
+    );
+    const dismiss = save({ dismissedMcpSignIns: ["other", "logs"] });
+    yield* dismiss;
+    yield* signIn.start(card);
+    assert.deepEqual(yield* dismissed, ["other", "logs"]);
+    yield* signIn.complete({ ...card, callbackUrl: AGENT_CALLBACK });
+    assert.deepEqual(yield* dismissed, ["other"]);
+    yield* dismiss;
+    yield* signInFromSettings();
+    assert.deepEqual(yield* dismissed, ["other"]);
+    // T3 holds the sign-in now, so the card only has to say so.
+    yield* dismiss;
+    assert.isNull((yield* signIn.start(card)).authorizationUrl);
+    assert.deepEqual(yield* dismissed, ["other"]);
+  }).pipe(Effect.scoped, Effect.provide(nodeLayer)),
+);
+
 it.live("leaves a card's sign-in to the agent while T3 has none of its own", () =>
   Effect.gen(function* () {
     const { agent, route, signIn, status, upstream } = yield* makeHarness();

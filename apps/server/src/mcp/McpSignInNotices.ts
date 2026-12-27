@@ -5,10 +5,12 @@ import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import { gatewayServesThread } from "./mcpGatewayPolicy.ts";
 
 export class McpSignInNotices extends Context.Service<
@@ -16,7 +18,8 @@ export class McpSignInNotices extends Context.Service<
   {
     /**
      * Shows the thread a Sign in notice for a server T3 holds no usable grant for. The agent's
-     * own client never sees the upstream, so only T3 can ask; once per run.
+     * own client never sees the upstream, so only T3 can ask; once per run, and never for a
+     * server whose notice the user turned off.
      */
     readonly announce: (threadId: ThreadId, server: string) => Effect.Effect<void>;
   }
@@ -26,8 +29,10 @@ const make = Effect.gen(function* () {
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const eventSink = yield* EventSink.EventSinkV2;
   const ids = yield* IdAllocator.IdAllocatorV2;
+  const settings = Option.some(yield* ServerSettings.ServerSettingsService);
   const announce = Effect.fn("McpSignInNotices.announce")(
     function* (threadId: ThreadId, server: string) {
+      if (yield* ServerSettings.mcpSignInNoticeDismissed(settings, server)) return;
       const { thread, runs } = yield* projections.getThreadRecords(threadId, ["runs"], {
         runStatuses: ["running", "waiting"],
       });

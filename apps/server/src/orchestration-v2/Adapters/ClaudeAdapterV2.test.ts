@@ -93,6 +93,7 @@ import * as PortScanner from "../../preview/PortScanner.ts";
 import { attachmentRelativePath } from "../../attachmentStore.ts";
 import { WorkflowAgentTranscriptReadObserver } from "../workflowAgentTranscript.ts";
 import * as ServerConfig from "../../config.ts";
+import * as ServerSettings from "../../serverSettings.ts";
 import * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
 import { T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH } from "@t3tools/provider-core/server/orchestrationInstructions";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
@@ -9392,6 +9393,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         mcp: {
           mcpServerStatus: Effect.succeed([
             { name: "linear", status: "needs-auth" },
+            { name: "dismissed", status: "needs-auth" },
             { name: "claude.ai Gmail", status: "needs-auth", scope: "claudeai" },
             { name: "docs", status: "connected" },
           ]),
@@ -9440,6 +9442,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       Effect.scoped,
       Effect.provide(
         Layer.mergeAll(
+          ServerSettings.layerTest({ dismissedMcpSignIns: ["dismissed"] }).pipe(Layer.orDie),
           IdAllocator.layer,
           McpProviderSessions.layer,
           NodeServices.layer,

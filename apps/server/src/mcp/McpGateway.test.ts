@@ -862,12 +862,19 @@ it.live("asks the thread to sign in when a call finds no usable sign-in", () =>
       Effect.provide(
         McpSignInNotices.layer.pipe(
           Layer.provide(Layer.merge(Layer.succeedContext(services), IdAllocator.layer)),
+          Layer.provide(ServerSettings.layerTest({ dismissedMcpSignIns: ["docs"] })),
           Layer.provide(NodeCrypto.layer),
         ),
       ),
     );
     yield* signInNotices.announce(threadFenced, "logs");
     assert.deepStrictEqual(yield* notices(threadFenced), []);
+
+    // Nor is any thread asked again about a server whose notice the user turned off.
+    yield* signInNotices.announce(threadA, "docs");
+    assert.deepStrictEqual(yield* notices(threadA), notice);
+    yield* signInNotices.announce(threadA, "wiki");
+    assert.strictEqual((yield* notices(threadA)).length, 2);
   }).pipe(Effect.scoped),
 );
 
