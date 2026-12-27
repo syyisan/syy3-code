@@ -6,6 +6,7 @@ import { useFormattingLocale } from "~/i18n/I18nProvider";
 import { useTheme } from "~/hooks/useTheme";
 import { cn } from "~/lib/utils";
 import { type ChatFileAttachment, isFileAttachment, isImageAttachment } from "../../types";
+import { AnimatedImageBadge } from "../media/AnimatedImageBadge";
 import { AttachmentImage } from "../media/AttachmentImage";
 import { PierreEntryIcon } from "./PierreEntryIcon";
 
@@ -44,7 +45,7 @@ export function GuestMessageAttachments(props: {
                 {src ? (
                   <button
                     type="button"
-                    className="block size-full cursor-zoom-in"
+                    className="relative block size-full cursor-zoom-in"
                     aria-label={gt("Preview {name}", { name: image.name })}
                     onClick={() => props.onOpenImage(image)}
                   >
@@ -57,6 +58,7 @@ export function GuestMessageAttachments(props: {
                       decoding="async"
                       className="block size-full transform-gpu object-cover"
                     />
+                    <AnimatedImageBadge src={src} name={image.name} mimeType={image.mimeType} />
                   </button>
                 ) : (
                   <div className="flex size-full items-center justify-center px-2 text-center text-2xs text-muted-foreground/70">

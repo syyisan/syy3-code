@@ -1,10 +1,10 @@
 import { projectPanelPath } from "@t3tools/client-runtime/project-entry-path";
 import { mediaFileReference, mediaUrlReference } from "@t3tools/client-runtime/media-reference";
-import type {
-  AssetImageDimensions,
-  AssetResource,
-  EnvironmentId,
-  ScopedThreadRef,
+import {
+  type AssetImageDimensions,
+  type AssetResource,
+  type EnvironmentId,
+  type ScopedThreadRef,
   SOURCE_CONTROL_MEDIA_ASSET,
 } from "@t3tools/contracts";
 import {
@@ -18,6 +18,7 @@ import {
   createContext,
   memo,
   use,
+  useId,
   useState,
   type ComponentProps,
   type CSSProperties,
@@ -35,6 +36,8 @@ import { cn } from "../../lib/utils";
 import { DRIVE_COLON } from "@t3tools/shared/markdownClipboard";
 import { rightPanelHostRef, useRightPanelStore } from "../../rightPanelStore";
 import { readProject, readThreadShell } from "../../state/entities";
+import { AnimatedImageBadge } from "../media/AnimatedImageBadge";
+import type { AnimatedImageSource } from "../media/animatedImageProbe";
 import { cancelDetachedImage } from "../media/cancelDetachedImage";
 import { MediaActions, type MediaActionSource } from "../media/MediaActions";
 import { MediaVideoPlayer } from "../media/MediaVideoPlayer";
@@ -244,10 +247,13 @@ export function ChatMarkdownImage(props: {
     | undefined;
   readonly actionsSource: MediaActionSource;
   readonly originalUrl?: string | undefined;
+  /** Set when `src` comes from the user's own server; without it the image is another site's. */
+  readonly servedFile?: Pick<AnimatedImageSource, "name"> | undefined;
   readonly onImageExpand?: ((preview: ExpandedImagePreview) => void) | undefined;
 }) {
   const gt = useGT();
   const m = useMessages();
+  const anchorName = `--image-${useId().replace(/[^\w-]/g, "")}`;
   const [loadedSrc, setLoadedSrc] = useState<string | null>(null);
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
   const src = props.src ?? loadedSrc;
@@ -278,25 +284,33 @@ export function ChatMarkdownImage(props: {
 
   if (settled) {
     return (
-      <MediaActions source={props.actionsSource}>
-        <img
-          {...props.imageProps}
-          ref={markLoadedIfComplete}
+      <>
+        <MediaActions source={props.actionsSource}>
+          <img
+            {...props.imageProps}
+            ref={markLoadedIfComplete}
+            src={src}
+            alt={props.alt}
+            data-markdown-copy={props.copyMarkdown}
+            decoding="async"
+            loading="lazy"
+            className={cn(
+              CHAT_MARKDOWN_IMAGE_SIZE_CLASS_NAME,
+              props.className,
+              props.onImageExpand && "cursor-zoom-in",
+            )}
+            style={{ ...props.style, anchorName }}
+            {...expandableMarkdownImageProps(props.onImageExpand, props.alt, m)}
+            {...imageEvents(src)}
+          />
+        </MediaActions>
+        <AnimatedImageBadge
           src={src}
-          alt={props.alt}
-          data-markdown-copy={props.copyMarkdown}
-          decoding="async"
-          loading="lazy"
-          className={cn(
-            CHAT_MARKDOWN_IMAGE_SIZE_CLASS_NAME,
-            props.className,
-            props.onImageExpand && "cursor-zoom-in",
-          )}
-          style={props.style}
-          {...expandableMarkdownImageProps(props.onImageExpand, props.alt, m)}
-          {...imageEvents(src)}
+          name={props.servedFile?.name}
+          external={props.servedFile === undefined}
+          anchorName={anchorName}
         />
-      </MediaActions>
+      </>
     );
   }
   if (!props.standalone) {
@@ -592,6 +606,10 @@ export const ChatMarkdownAssetImage = memo(function ChatMarkdownAssetImage(props
       imageProps={props.imageProps}
       actionsSource={actionsSource}
       originalUrl={props.originalUrl}
+      servedFile={
+        // The server requests source control media from its host again for each read.
+        assetUrl._tag === "Success" && resource._tag !== SOURCE_CONTROL_MEDIA_ASSET ? {} : undefined
+      }
       onImageExpand={props.onImageExpand}
     />
   );

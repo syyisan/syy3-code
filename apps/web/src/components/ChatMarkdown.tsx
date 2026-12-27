@@ -330,6 +330,8 @@ export interface ChatMarkdownContextReference {
   /** Whether it starts or ends its block, for a reference that renders as a block. */
   leading?: boolean;
   trailing?: boolean;
+  /** An image that stands where it can show as a picture, as groupContextImages marked it. */
+  placed?: boolean;
 }
 
 const EMPTY_MARKDOWN_SKILLS: ReadonlyArray<ServerProviderSkill> = [];
@@ -1932,7 +1934,11 @@ const CHAT_MARKDOWN_COMPONENTS = {
     if (contextReference) {
       const label = alt || contextReference.contextId;
       return renderContextReference ? (
-        renderContextReference({ ...contextReference, label })
+        renderContextReference({
+          ...contextReference,
+          label,
+          placed: node?.properties.dataContextImage !== undefined,
+        })
       ) : (
         <span>{label}</span>
       );
@@ -2088,6 +2094,7 @@ const CHAT_MARKDOWN_COMPONENTS = {
           style={authoredSizeStyle}
           imageProps={imageProps}
           actionsSource={{ kind, name: altText || kind, src: hostSrc }}
+          servedFile={{ name: imageSource.path }}
           onImageExpand={imageExpand}
         />
       );

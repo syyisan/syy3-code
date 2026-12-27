@@ -1,7 +1,6 @@
 import { copySnapshot as copySnapshotToClipboard } from "./copySnapshot";
 import { InlineAudioPreview } from "../files/InlineAudioPreview";
 import { filePreviewKind } from "@t3tools/shared/filePreview";
-import type { MarkdownExtensions } from "~/markdown/wordsHast";
 import { T, useGT, useMessages, Var } from "gt-react";
 import { findRevealRef } from "./markdownFindContext";
 import {
@@ -35,6 +34,7 @@ import {
 } from "../../session-logic";
 import {
   type ChatFileAttachment,
+  type ChatImageAttachment,
   isFileAttachment,
   isImageAttachment,
   isVideoAttachment,
@@ -57,6 +57,7 @@ import { Button } from "../ui/button";
 import { TimelineSystemDivider } from "./TimelineSystemDivider";
 import { FreshSessionRow, useModelSwitchNote } from "./V2LifecycleRow";
 import { useAssetUrlRefresh, useAssetUrls, useAssetUrlState } from "../../assets/assetUrls";
+import { AnimatedImageBadge } from "../media/AnimatedImageBadge";
 import { AttachmentImage } from "../media/AttachmentImage";
 import { MediaVideoPlayer } from "../media/MediaVideoPlayer";
 import {
@@ -106,17 +107,16 @@ import {
 import { linkPastedSecretReferences } from "@t3tools/client-runtime/secret-request";
 import { SavedSecretChip } from "./SavedSecretChip";
 import { UserMessageContextReferenceChip } from "./UserMessageContextChips";
+import { InlineMessageImage } from "./InlineMessageImage";
 import {
-  LONE_IMAGE_MIN_SIDE_PX,
-  loneImageFrameSize,
+  MEDIA_EDGE_CLASS_NAME,
+  messageImageFrameStyle,
+  resolveInlineMessageImages,
   resolvePreviewAnnotationImage,
+  USER_MESSAGE_MARKDOWN,
   userMessageFileLabel,
 } from "./TimelineUserMessageRow.logic";
 import { APP_BASE_NAME } from "~/branding";
-
-// Drawn inside the media so dark screenshots keep an edge on the dark background.
-const MEDIA_EDGE_CLASS_NAME =
-  "relative after:pointer-events-none after:absolute after:inset-0 after:z-10 after:rounded-[inherit] after:ring-1 after:ring-inset after:ring-black/9 dark:after:ring-white/12";
 
 // Attachments carry no dimensions, so the frame keeps its 192px reservation until the image
 // loads. Most screenshots fill that height; only a short image that loads on screen shrinks it.
@@ -135,7 +135,7 @@ function LoneMessageImage({
     if (image.naturalWidth <= 0 || image.naturalHeight <= 0) return;
     setNatural({ width: image.naturalWidth, height: image.naturalHeight });
   };
-  const frame = natural ? loneImageFrameSize(natural) : null;
+  const frame = natural ? messageImageFrameStyle(natural) : null;
   return (
     <AttachmentImage
       ref={measure}
@@ -150,16 +150,7 @@ function LoneMessageImage({
         "block max-w-full transform-gpu object-contain",
         frame ? "h-auto" : "h-48 w-auto min-w-24",
       )}
-      style={
-        frame
-          ? {
-              width: frame.width,
-              // A narrower column shrinks the frame through its aspect ratio.
-              aspectRatio: `${frame.width} / ${frame.height}`,
-              minHeight: Math.min(LONE_IMAGE_MIN_SIDE_PX, frame.height),
-            }
-          : undefined
-      }
+      style={frame ?? undefined}
     />
   );
 }
@@ -697,17 +688,37 @@ function UserTimelineRow({
   const chippedAttachmentIds = new Set(
     attachmentReferences.map((reference) => reference.attachmentId),
   );
-  const regularImages = userImages.filter((image) => !isAnnotationScreenshot(image));
+  const messageImages = userImages.filter((image) => !isAnnotationScreenshot(image));
   const unchippedFiles = otherUserFiles.filter((file) => !chippedAttachmentIds.has(file.id));
+  // References to the images alone say no more than the images do.
+  const wordless =
+    replaceComposerContextReferences(resolvedContext.text, (reference) =>
+      attachmentReferences.some(
+        (attached) =>
+          attached.contextId === reference.contextId &&
+          messageImages.some((image) => image.id === attached.attachmentId),
+      )
+        ? ""
+        : reference.label,
+    ).trim() === "";
   // Images or videos sent without words show as media, not as a bubble around them.
   const mediaOnly =
     !folded &&
     userMessage.attribution !== "guest" &&
-    resolvedContext.text.trim() === "" &&
+    wordless &&
     userAudio.length === 0 &&
     unchippedFiles.length === 0 &&
     unknownAttachments.length === 0 &&
-    regularImages.length + userVideos.length > 0;
+    messageImages.length + userVideos.length > 0;
+  const inlineImages = resolveInlineMessageImages({
+    text: folded || mediaOnly ? "" : body.text,
+    recordsById: resolvedContext.recordsById,
+    images: messageImages,
+  });
+  const inlineImageList = [...inlineImages.values()];
+  // The rest shows as a block of its own, ahead of the text.
+  const regularImages = messageImages.filter((image) => !inlineImageList.includes(image));
+  const imagesInReadingOrder = [...regularImages, ...inlineImageList];
   // Media sent with words sits above the bubble as its own shape, like a chat app.
   const mediaAboveText =
     !folded &&
@@ -866,17 +877,22 @@ function UserTimelineRow({
                 candidate.type === "file" && candidate.id === record.attachmentId,
             ) ?? null)
           : null;
-    return (
+    const expandImage = (image: ChatImageAttachment) => {
+      const preview = buildExpandedImagePreview(
+        isAnnotationScreenshot(image) ? userImages : imagesInReadingOrder,
+        image.id,
+        copySnapshot,
+      );
+      if (preview) onImageExpand(preview);
+    };
+    const chip = (
       <span data-thread-find-ignore>
         <UserMessageContextReferenceChip
           reference={reference}
           record={record}
           annotationImage={annotationImage}
           attachment={attachment}
-          onExpandImage={(image) => {
-            const preview = buildExpandedImagePreview(userImages, image.id, copySnapshot);
-            if (preview) onImageExpand(preview);
-          }}
+          onExpandImage={expandImage}
           onOpenFile={onFileOpen}
           onExpandVideo={(file) => {
             const preview = buildAttachmentVideoPreview(ctx.activeThreadEnvironmentId, file);
@@ -884,6 +900,23 @@ function UserTimelineRow({
           }}
         />
       </span>
+    );
+    const inlineImage = reference.placed ? inlineImages.get(reference.contextId) : undefined;
+    if (!inlineImage || record?.kind !== "image") return chip;
+    return (
+      <InlineMessageImage
+        contextId={record.contextId}
+        image={inlineImage}
+        environmentId={ctx.activeThreadEnvironmentId}
+        resource={resources.find((resource) => resource.attachmentId === inlineImage.id) ?? null}
+        copyMarkdown={formatComposerContextReference({
+          kind: record.kind,
+          contextId: record.contextId,
+          label: reference.label,
+        })}
+        fallback={chip}
+        onExpand={() => expandImage(inlineImage)}
+      />
     );
   };
 
@@ -947,10 +980,14 @@ function UserTimelineRow({
             {image.previewUrl ? (
               <button
                 type="button"
-                className="block h-full w-full cursor-zoom-in"
+                className="relative block h-full w-full cursor-zoom-in"
                 aria-label={gt("Preview {label}", { label: image.name })}
                 onClick={() => {
-                  const preview = buildExpandedImagePreview(regularImages, image.id, copySnapshot);
+                  const preview = buildExpandedImagePreview(
+                    imagesInReadingOrder,
+                    image.id,
+                    copySnapshot,
+                  );
                   if (!preview) return;
                   ctx.onImageExpand(preview);
                 }}
@@ -978,6 +1015,11 @@ function UserTimelineRow({
                     )}
                   />
                 )}
+                <AnimatedImageBadge
+                  src={image.previewUrl}
+                  name={image.name}
+                  mimeType={image.mimeType}
+                />
               </button>
             ) : (
               <div
@@ -1274,7 +1316,7 @@ function UserTimelineRow({
                   ))}
                 </div>
               ) : null}
-              {fileCardsOnly || audioOnly ? null : (
+              {fileCardsOnly || audioOnly || mediaOnly ? null : (
                 <div onCopyCapture={onBodyCopyCapture}>
                   <CollapsibleUserMessageBody
                     text={body.text}
@@ -1475,8 +1517,6 @@ const CollapsibleUserMessageBody = memo(function CollapsibleUserMessageBody(prop
     </div>
   );
 });
-
-const USER_MESSAGE_MARKDOWN: MarkdownExtensions = { userMessage: true, leadingWhitespace: true };
 
 const UserMessageBody = memo(function UserMessageBody(props: {
   text: string;
