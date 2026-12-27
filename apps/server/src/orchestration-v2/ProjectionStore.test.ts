@@ -3107,6 +3107,9 @@ const commandReadsSkipSettledLeafNodes = Effect.gen(function* () {
         // One settled task ran in a provider session this thread also uses.
         providerSessionId: name === "acknowledged" ? sharedSessionId : null,
         ownerNodeId: null,
+        ...(name === "delivered" || name === "running"
+          ? { pendingBackgroundTasks: [{ taskId: `task:${name}`, kind: "command" }] }
+          : {}),
         nativeThreadRef: null,
         nativeConversationHeadRef: null,
         lastRunOrdinal: null,
@@ -3152,6 +3155,12 @@ const commandReadsSkipSettledLeafNodes = Effect.gen(function* () {
   assert.lengthOf(
     (yield* store.getThreadRecords(threadId, ["providerThreads"])).providerThreads,
     subagents.length,
+  );
+  assert.deepEqual(
+    (yield* store.getThreadRecords(threadId, ["providerThreads"], {
+      providerThreadsWithPendingBackgroundTasksOnly: true,
+    })).providerThreads.map((thread) => thread.id.split(":").at(-1)),
+    ["delivered", "running"],
   );
   // A dispatch narrows to recent runs and still drops their settled tasks' nodes.
   const dispatchTrace = traceSqlStatements();
