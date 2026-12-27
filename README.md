@@ -23,9 +23,33 @@ Personal Windows / Linux fork of [M3 Code](https://github.com/MiaAI-Lab/m3code) 
 
 ## インストールと更新
 
-1. [GitHub Releases](https://github.com/syyisan/syy3-code/releases) から Windows x64 インストーラ（`.exe`）を取得して実行します。
+くわしい手順、プロキシの設定、アンインストールは [インストールの手引き](./docs/user/install.md)（英語）にあります。
+
+### Windows（x64）
+
+1. [GitHub Releases](https://github.com/syyisan/syy3-code/releases) からインストーラ（`.exe`）を取得して実行します。
 2. 未署名ビルドのため、初回実行時に Windows SmartScreen の警告が出た場合は **詳細情報 → 実行**（**More info → Run anyway**）を選んでください。
-3. 自動更新（Windows）: Stable では新しい正式版が、Nightly では新しい正式版と rc がサイドバーに表示されます。rc の初期設定は Nightly です。更新トラックは **設定 → 情報 → バージョン** で選べます。ダウンロードしてから再起動すると適用されます。更新情報は GitHub Releases（`https://github.com/syyisan/syy3-code/releases/download/update-feed/`）から取得し、Ed25519 署名を検証します。インストーラはその版の Release から取得します。`T3CODE_DISABLE_AUTO_UPDATE=1` または管理ポリシーで無効にできます。v1.2.0-rc.1 より前の版をお使いの場合は、GitHub Releases から新しい版のインストーラを取得し、手動で実行してください。
+
+### Linux（x64）: デスクトップアプリ
+
+glibc 2.39 以降（Ubuntu 24.04 以降など）が必要です。最新の正式版を `~/Applications` に置いて起動します。
+
+```bash
+mkdir -p ~/Applications && cd ~/Applications &&
+  curl -fLO https://github.com/syyisan/syy3-code/releases/latest/download/syy3code-x86_64.AppImage &&
+  chmod +x syy3code-x86_64.AppImage &&
+  ./syy3code-x86_64.AppImage
+```
+
+rc 版は [GitHub Releases](https://github.com/syyisan/syy3-code/releases) から取得してください。v1.2.2 以降（rc を含む）では、**設定 → 情報 → アプリ一覧** で、デスクトップのアプリ一覧に追加できます。
+
+### Linux（x64）: 画面のないサーバー
+
+デスクトップアプリを使わず、`syy3code` コマンドだけを入れられます。[サーバーへの入れ方](./docs/user/install.md#linux-without-the-desktop-app) のコマンドを実行してから、`syy3code service install` で常駐させます（[常駐の手引き](./docs/user/background-service.md)）。更新は `syy3code update` です。
+
+### 自動更新（Windows と Linux の AppImage）
+
+Stable では新しい正式版が、Nightly では新しい正式版と rc がサイドバーに表示されます。rc の初期設定は Nightly です。更新トラックは **設定 → 情報 → バージョン** で選べます。ダウンロードしてから再起動すると適用されます。更新情報は GitHub Releases（`https://github.com/syyisan/syy3-code/releases/download/update-feed/`）から取得し、Ed25519 署名を検証します。アプリ本体はその版の Release から取得します。`T3CODE_DISABLE_AUTO_UPDATE=1` または管理ポリシーで無効にできます。v1.2.0-rc.1 より前の版をお使いの場合は、GitHub Releases から新しい版のインストーラを取得し、手動で実行してください。
 
 ## リモート接続とモバイルアプリ
 
