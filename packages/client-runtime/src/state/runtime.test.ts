@@ -793,6 +793,43 @@ describe("preview event subscriptions", () => {
       expect(observed).toEqual([...opened, ...closed]);
     }),
   );
+
+  it.effect("opens a tab while an earlier one is still closing, and closes in order", () =>
+    Effect.gen(function* () {
+      const calls: string[] = [];
+      const closeStarted = yield* Deferred.make<void>();
+      const pageUnloaded = yield* Deferred.make<void>();
+      const harness = yield* makeEnvironmentQueryHarness(Effect.void, {
+        rpcSession: {
+          client: {
+            [WS_METHODS.previewClose]: ({ tabId }: { tabId: string }) =>
+              Effect.sync(() => calls.push(`close ${tabId}`)).pipe(
+                Effect.andThen(Deferred.succeed(closeStarted, undefined)),
+                Effect.andThen(tabId === "first" ? Deferred.await(pageUnloaded) : Effect.void),
+              ),
+            [WS_METHODS.previewOpen]: () => Effect.sync(() => calls.push("open")),
+          },
+        } as unknown as RpcSession.RpcSession,
+      });
+      const registry = AtomRegistry.make();
+      yield* Effect.addFinalizer(() => Effect.sync(() => registry.dispose()));
+      const preview = createPreviewEnvironmentAtoms(harness.runtime);
+      const { environmentId } = QUERY_ENVIRONMENT;
+      const threadId = ThreadId.make("thread");
+      const closing = yield* Effect.forEach(["first", "second"], (tabId) =>
+        preview.close
+          .run(registry, { environmentId, input: { threadId, tabId } })
+          .pipe(Effect.forkChild({ startImmediately: true })),
+      );
+      yield* Deferred.await(closeStarted);
+      yield* preview.open.run(registry, { environmentId, input: { threadId } });
+      expect(calls).toEqual(["close first", "open"]);
+
+      yield* Deferred.succeed(pageUnloaded, undefined);
+      yield* Effect.forEach(closing, Fiber.join);
+      expect(calls).toEqual(["close first", "open", "close second"]);
+    }),
+  );
 });
 
 describe("finite environment subscription lifecycle", () => {
