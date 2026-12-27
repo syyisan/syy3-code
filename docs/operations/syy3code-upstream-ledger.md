@@ -343,6 +343,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#1061 使用量と診断の画面の表示](upstream-ledger/syy3-1061.md)
 - [#1058 ワークフローの画面の表示と操作](upstream-ledger/syy3-1058.md)
 - [#1055 ワークフローの画面を 1 つの作業場所にまとめる](upstream-ledger/syy3-1055.md)
+- [#1142 ワークフローの実行の画面を、広い画面の幅いっぱいに使う](upstream-ledger/syy3-1142.md)
 - [#1113 会話内の検索（数式と HTML の図）](upstream-ledger/syy3-1113.md)
 - [#1112 チャットのファイルのリンクを小窓で開く設定](upstream-ledger/syy3-1112.md)
 - [#1097 取り込んだテーマの構文の色を、コードの表示にも使う](upstream-ledger/syy3-1097.md)

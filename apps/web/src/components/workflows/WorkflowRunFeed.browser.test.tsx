@@ -206,10 +206,10 @@ const issue101: WorkflowRunReference = {
 };
 
 /** Wide enough for the list and the run side by side; put back when the test ends. */
-async function desktop() {
+async function desktop(columns = 1280) {
   const width = window.innerWidth;
   const height = window.innerHeight;
-  await browserPage.viewport(1280, 800);
+  await browserPage.viewport(columns, 800);
   return { [Symbol.asyncDispose]: () => browserPage.viewport(width, height) };
 }
 
@@ -308,6 +308,36 @@ describe("WorkflowRunFeed", () => {
       expect(state.commands).toEqual([["workflow resume", { runId: "sync" }]]),
     );
   });
+
+  it.each([{ columns: 2200 }, { columns: 1280 }, { columns: 390 }])(
+    "gives a run the whole pane in a window $columns wide",
+    async ({ columns }) => {
+      setup(
+        {
+          runs: [
+            run({ runId: "fix", title: "Wrong minutes", status: "completed", endedAt: at(12) }),
+          ],
+          questions: [],
+        },
+        { fix: [step({ name: "triage", kind: "agent", endedAt: at(3), said: "Reproduced." })] },
+      );
+      await using _desktop = await desktop(columns);
+      await using screen = await render(page("fix"));
+
+      const story = screen.getByRole("article", { name: "Wrong minutes" });
+      const steps = screen.getByRole("navigation", { name: "Steps so far" });
+      const panel = screen.getByRole("region", { name: "What happened" });
+      await expect.element(panel).toBeVisible();
+      const pane = story.element().parentElement!;
+      expect(story.element().clientWidth).toBe(pane.clientWidth);
+      expect(pane.scrollWidth).toBe(pane.clientWidth);
+      const list = steps.element().getBoundingClientRect();
+      const beside = panel.element().getBoundingClientRect();
+      if (columns === 2200) expect(list.width).toBeGreaterThan(384);
+      if (columns === 390) expect(beside.top).toBeGreaterThanOrEqual(list.bottom);
+      else expect(beside.left).toBeGreaterThanOrEqual(list.right);
+    },
+  );
 
   it("draws a finished run as a flow, and shows the step that is picked", async () => {
     setup(
