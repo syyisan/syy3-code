@@ -1,4 +1,5 @@
 import type { ProjectId, ResolvedMcpServer, ServerSettings } from "@t3tools/contracts";
+import { hasMcpVariable } from "@t3tools/shared/agentTools";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 
@@ -38,7 +39,7 @@ export const allConfiguredMcpServers = (
 
 /**
  * Each server as an agent's session gets it, `${NAME}` references filled in, in the same order;
- * undefined where a variable isn't set. T3's sign-ins are kept per expanded address.
+ * undefined where a variable isn't set.
  */
 export const expandMcpServers = Effect.fn("expandMcpServers")(function* <
   Server extends ResolvedMcpServer,
@@ -60,9 +61,11 @@ export const expandMcpServers = Effect.fn("expandMcpServers")(function* <
 
 /**
  * What a sign-in belongs to: who defines the server, its name and address, and the client and
- * sign-in server it names. A client secret isn't part of it, so replacing one keeps the sign-in.
+ * sign-in server it names, as settings write them. A client secret isn't part of it, so replacing
+ * one keeps the sign-in.
  */
-export const signInIdentity = ({ name, projectId, transport }: ResolvedMcpServer): string => {
+export const signInIdentity = ({ name, projectId, ...server }: ResolvedMcpServer): string => {
+  const transport = server.configured ?? server.transport;
   const { url = null, oauth } = transport.type === "http" ? transport : {};
   return JSON.stringify([
     projectId ?? null,
@@ -74,12 +77,21 @@ export const signInIdentity = ({ name, projectId, transport }: ResolvedMcpServer
   ]);
 };
 
-/** The same for a server as settings write it, its secret included. */
+/** The same with its secret included. */
 export const signInConfig = (server: ResolvedMcpServer): string => {
   const transport = server.configured ?? server.transport;
   const secret = transport.type === "http" ? transport.oauth?.clientSecret?.value : undefined;
-  return JSON.stringify([signInIdentity({ ...server, transport }), secret ?? null]);
+  return JSON.stringify([signInIdentity(server), secret ?? null]);
 };
 
 export const mcpServerUrl = (server: ResolvedMcpServer | undefined) =>
   server?.transport.type === "http" ? server.transport.url : undefined;
+
+/** Whether a variable gives any part of the address, even one with a default. T3 won't sign in to it. */
+export const hasVariableAddress = (server: ResolvedMcpServer) =>
+  hasMcpVariable(
+    mcpServerUrl({ ...server, transport: server.configured ?? server.transport }) ?? "",
+  );
+
+export const variableAddressDetail = (name: string) =>
+  `To use a sign-in, write the URL of ${name} without variables.`;

@@ -619,6 +619,7 @@ function McpServerSignIn({
     unreachable: gt("No answer"),
     "untrusted-certificate": gt("Untrusted certificate"),
     "cannot-sign-in": gt("Can't sign in"),
+    "variable-address": gt("Can't sign in"),
   };
   const details: Partial<Record<McpServerStatus, string>> = {
     unreachable: gt("The environment could not reach it to ask about a sign-in."),
@@ -627,8 +628,9 @@ function McpServerSignIn({
       { variable: "NODE_EXTRA_CA_CERTS", appName: APP_BASE_NAME },
     ),
     "cannot-sign-in": gt(
-      "A sign-in needs an https:// address. If the address uses an environment variable, check that it is set.",
+      "A sign-in needs an https:// address, and every environment variable the server uses must be set.",
     ),
+    "variable-address": gt("To use a sign-in, write the URL without variables."),
   };
   if (status === undefined && onSignOut === undefined && !muted) return null;
   const Icon = status && STATUS_ICONS[status];

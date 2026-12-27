@@ -5,13 +5,11 @@ import type { ServerSettings as ServerSettingsValue } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
-import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as ServerSettings from "../serverSettings.ts";
 import {
   allConfiguredMcpServers,
   type ConfiguredMcpServer,
-  expandMcpServers,
   mcpServerUrl,
   signInIdentity,
 } from "./configuredMcpServers.ts";
@@ -30,31 +28,14 @@ export const layer = Layer.effectDiscard(
     const settings = yield* ServerSettings.ServerSettingsService;
     const gateway = yield* McpGateway.McpGateway;
     const oauth = yield* McpClientOAuth.McpClientOAuth;
-    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
 
-    /** Whether settings have the server again, or have it under another spelling of its address. */
-    const configuredNow = Effect.fn("McpSignInCleanup.configuredNow")(
-      function* (server: ConfiguredMcpServer) {
-        const same = allConfiguredMcpServers(yield* settings.getSettings).filter(
-          ({ name, projectId }) => name === server.name && projectId === server.projectId,
-        );
-        return (yield* expandMcpServers(same)).some(
-          (other) => other !== undefined && signInIdentity(other) === signInIdentity(server),
-        );
-      },
-      // Unread settings say nothing about the server, so its sign-in stays.
-      Effect.orElseSucceed(() => true),
-      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-    );
+    /** Whether settings have the server again. */
+    const configuredNow = (server: ConfiguredMcpServer) =>
+      settings.getSettings.pipe(
+        Effect.map((current) => httpServers(current).has(signInIdentity(server))),
+      );
 
-    const forget = Effect.fn("McpSignInCleanup.forget")(function* (
-      configured: ConfiguredMcpServer,
-    ) {
-      const [server] = yield* expandMcpServers([configured]);
-      if (server === undefined) {
-        // Without its variables the address, and so the sign-in, can't be told.
-        return yield* Effect.logWarning("mcp-sign-in.cleanup-skipped", { server: configured.name });
-      }
+    const forget = Effect.fn("McpSignInCleanup.forget")(function* (server: ConfiguredMcpServer) {
       // Changes are handled a while after they are made, so this asks what holds now: a server put
       // back and signed in to meanwhile keeps that sign-in.
       let kept = false;

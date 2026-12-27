@@ -20,6 +20,7 @@ import {
   canTurnOffAgentMcpServer,
   isAgentMcpServerOff,
   isT3McpServer,
+  hasMcpVariable,
 } from "@t3tools/shared/agentTools";
 import { fileDisplayName } from "@t3tools/shared/path";
 import * as Equal from "effect/Equal";
@@ -98,7 +99,8 @@ export type McpServerStatus =
   | "no-sign-in"
   | "unreachable"
   | "untrusted-certificate"
-  | "cannot-sign-in";
+  | "cannot-sign-in"
+  | "variable-address";
 
 /**
  * A listed server's status, or undefined when there is nothing to say: it is off, or a policy keeps
@@ -111,7 +113,11 @@ export function mcpServerStatus(
   if (config.transport.type === "stdio") return "local";
   // The list can be older than the settings: a row never offers the sign-in of another address.
   if (listed?.summary !== mcpServerTransportSummary(config.transport)) return "checking";
-  if (listed.unavailable === "insecure-address") return "cannot-sign-in";
+  if (listed.unavailable === "insecure-address") {
+    const { headers, oauth, url } = config.transport;
+    if (!hasMcpVariable(url)) return "cannot-sign-in";
+    return headers.length > 0 && oauth === undefined ? "headers" : "variable-address";
+  }
   if (listed.signIn === "signed-in") return "signed-in";
   if (listed.unavailable !== undefined) return undefined;
   switch (listed.signIn) {

@@ -36,7 +36,9 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import {
   configuredMcpServers,
   expandMcpServers,
+  hasVariableAddress,
   signInIdentity,
+  variableAddressDetail,
 } from "../mcp/configuredMcpServers.ts";
 import * as McpClientOAuth from "../mcp/McpClientOAuth.ts";
 import * as McpGateway from "../mcp/McpGateway.ts";
@@ -388,6 +390,7 @@ const make = Effect.gen(function* () {
       : !switchedOn
         ? "turned-off"
         : server?.transport.type !== "http" ||
+            hasVariableAddress(server) ||
             parseCredentialDestination(server.transport.url) === undefined
           ? "insecure-address"
           : gatewayDenial === undefined
@@ -486,6 +489,7 @@ const make = Effect.gen(function* () {
     );
     const found = servers.find(({ saved }) => saved.name === name);
     if (found === undefined || Option.isNone(signIns)) return yield* notConfigured(input);
+    if (hasVariableAddress(found.saved)) return yield* fail(name, variableAddressDetail(name));
     if (found.server === undefined) {
       return yield* fail(name, `${name} uses an environment variable that isn't set.`);
     }
@@ -535,10 +539,11 @@ const make = Effect.gen(function* () {
       // Already removed, which signed it out (`McpSignInCleanup`).
       return removingFrom === undefined ? yield* notConfigured(input) : undefined;
     }
-    const [server = configured] = yield* expand([configured]);
-    yield* oauth.signOut(server).pipe(Effect.mapError((error) => fail(input.server, error.detail)));
+    yield* oauth
+      .signOut(configured)
+      .pipe(Effect.mapError((error) => fail(input.server, error.detail)));
     // Open relays end, so each routed agent's next call finds no sign-in and asks for one.
-    yield* gateway.serverChanged(server);
+    yield* gateway.serverChanged(configured);
   });
 
   return McpSignIn.of({

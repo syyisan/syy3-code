@@ -887,72 +887,51 @@ it.effect("keeps one sign-in per definition, shared by the projects that inherit
   }).pipe(Effect.scoped, Effect.provide(layer)),
 );
 
-it.effect("names a server to its sign-in server without what a variable filled in", () =>
+it.effect("signs in only to an address settings write without variables", () =>
   Effect.gen(function* () {
     const mock = yield* oauthServer({ unnamedResource: true });
     const { origin } = new URL(mock.base);
-    const cases: ReadonlyArray<readonly [written: string, resource: string]> = [
-      ["${ORIGIN}/mcp", `${origin}/mcp`],
-      [`${origin}/mcp?key=\${KEY}`, `${origin}/mcp`],
-      [`${origin}/team/\${KEY}/mcp`, `${origin}/team`],
-      [`${origin}/mcp-\${KEY}`, origin],
-      ["${BASE}", origin],
-      ["${BASE}/mcp?team=1", origin],
-      ["${ORIGIN}/mcp?team=1", `${origin}/mcp?team=1`],
-      [`${origin}/mcp?team=1`, `${origin}/mcp?team=1`],
-    ];
-    const environment: Record<string, string> = {
-      ORIGIN: origin,
-      BASE: `${origin}/filled-key`,
-      KEY: "filled-key",
-    };
-    for (const [written, resource] of cases) {
-      const [server] = expandEnvironmentReferences(
-        [httpServer("identified", written)],
-        (name) => environment[name],
-      ).servers;
-      const oauth = yield* McpClientOAuth.McpClientOAuth;
-      const { authorizationUrl } = yield* oauth.start(server!);
-      assert.strictEqual(new URL(authorizationUrl).searchParams.get("resource"), resource, written);
-      assert.notInclude(authorizationUrl, "filled-key");
-      yield* oauth.complete(server!, approve(authorizationUrl).href);
-      yield* oauth.accessToken(server!);
-      assert.deepStrictEqual(
-        mock.tokenRequests.splice(0).map(({ resource: sent }) => sent),
-        [resource, resource],
-        written,
-      );
-    }
-  }).pipe(Effect.scoped, Effect.provide(layer)),
-);
-
-it.effect("sends a client secret to no host that only a variable names", () =>
-  Effect.gen(function* () {
-    const mock = yield* oauthServer();
     const oauth = yield* McpClientOAuth.McpClientOAuth;
-    const server = (issuer?: string) =>
+    const environment: Record<string, string> = { ORIGIN: origin, CLIENT: "mine" };
+    const expanded = (url: string, client?: string) =>
       expandEnvironmentReferences(
         [
           {
-            name: "variable-host",
+            name: "written",
             transport: {
               type: "http",
-              url: "${ORIGIN}/mcp",
+              url,
               headers: [],
-              oauth: {
-                clientId: "mine",
-                clientSecret: { value: "client-secret", sensitive: true },
-                ...(issuer === undefined ? {} : { issuer }),
-              },
+              ...(client === undefined ? {} : { oauth: { clientId: client } }),
             },
           },
         ],
-        () => mock.base,
+        (name) => environment[name],
       ).servers[0]!;
-    assert.isTrue((yield* Effect.flip(oauth.start(server()))).untrusted);
-    // Written out in settings, the sign-in server is what the secret was entered for.
-    yield* signedIn(server(mock.base));
-    assert.deepStrictEqual(mock.grants, ["authorization_code"]);
+    for (const url of [
+      "${ORIGIN}/mcp",
+      `\${ORIGIN:-${origin}}/mcp`,
+      `${origin}/\${env:PATH_:-mcp}`,
+    ]) {
+      const refused = yield* Effect.flip(oauth.start(expanded(url)));
+      assert.include(refused.detail, "without variables", url);
+      assert.isTrue(refused.untrusted);
+      assert.notInclude(refused.detail, origin);
+    }
+    // A client from a variable keeps its sign-in only while the variable gives the same one.
+    const url = `${origin}/mcp?team=1`;
+    const { authorizationUrl } = yield* oauth.start(expanded(url, "${CLIENT}"));
+    const { searchParams } = new URL(authorizationUrl);
+    assert.strictEqual(searchParams.get("resource"), url);
+    assert.strictEqual(searchParams.get("client_id"), "mine");
+    yield* oauth.complete(expanded(url, "${CLIENT}"), approve(authorizationUrl).href);
+    assert.deepStrictEqual(
+      mock.tokenRequests.map(({ resource }) => resource),
+      [url],
+    );
+    assert.isTrue(yield* oauth.holdsToken(expanded(url, "${CLIENT}")));
+    environment.CLIENT = "another";
+    assert.isFalse(yield* oauth.holdsToken(expanded(url, "${CLIENT}")));
   }).pipe(Effect.scoped, Effect.provide(layer)),
 );
 

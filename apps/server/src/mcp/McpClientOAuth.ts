@@ -1,7 +1,7 @@
 // T3 Code signs agents' MCP servers in itself and keeps the tokens in its secret store.
 // Only the MCP gateway reads them, to add them to the upstream request; they never reach
 // provider config, logs, transcripts or tool output.
-import type { ResolvedMcpServer } from "@t3tools/contracts";
+import type { ResolvedMcpServer, ServerSettingsError } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
@@ -25,7 +25,13 @@ import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { transportErrorCode, UNTRUSTED_CERTIFICATE_CODES } from "../httpClientErrors.ts";
-import { allConfiguredMcpServers, signInConfig, signInIdentity } from "./configuredMcpServers.ts";
+import {
+  allConfiguredMcpServers,
+  hasVariableAddress,
+  signInConfig,
+  signInIdentity,
+  variableAddressDetail,
+} from "./configuredMcpServers.ts";
 import { parseCredentialDestination, pointsInside } from "./mcpUpstreamDestination.ts";
 
 /** Safe to show: never carries a URL with a code, a token or a secret. */
@@ -34,7 +40,7 @@ export class McpClientOAuthError extends Schema.TaggedError<McpClientOAuthError>
   {
     server: Schema.String,
     detail: Schema.String,
-    /** T3 refused where the server sends its sign-in; no other client may sign it in either. */
+    /** T3 refused where the sign-in would go; no other client may sign the server in either. */
     untrusted: Schema.optional(Schema.Boolean),
     /** The authorization server refused the grant or client; retrying won't help. */
     rejected: Schema.optional(Schema.Boolean),
@@ -57,7 +63,6 @@ const StoredToken = Schema.fromJsonString(
     issuer: Schema.String,
     /** The token endpoint takes the client secret only as HTTP Basic. */
     basicAuth: Schema.optional(Schema.Boolean),
-    resource: Schema.String,
     /** The server's URL when it was signed in; a changed URL needs a new sign-in. */
     url: Schema.String,
   }),
@@ -92,7 +97,6 @@ interface PendingSignIn {
   readonly issuedClientSecret: string | undefined;
   readonly discovery: Discovery;
   readonly url: string;
-  readonly resource: string;
   /** Who may complete it. */
   readonly startedBy: string | undefined;
   /** Set while the code is exchanged, so a second completion joins the first. */
@@ -173,14 +177,13 @@ const configuredSecret = (server: ResolvedMcpServer) =>
 
 /**
  * Where a client from settings may sign in: the issuer pinned in settings, else, when it has a
- * secret, only the server's own origin. Discovery alone never decides where a secret goes, and
- * neither does a variable: a secret saved while it named one host must not follow it to another.
+ * secret, only the server's own origin. Discovery alone never decides where a secret goes.
  */
 const configuredIssuerAllowed = (server: ResolvedMcpServer, issuer: string) => {
   const pinned = configuredOAuth(server)?.issuer;
   if (pinned !== undefined) return sameIdentifier(pinned, issuer);
   if (configuredSecret(server) === undefined || server.transport.type !== "http") return true;
-  return originIsWritten(server) && new URL(issuer).origin === new URL(server.transport.url).origin;
+  return new URL(issuer).origin === new URL(server.transport.url).origin;
 };
 
 /**
@@ -215,30 +218,6 @@ const grantMatches = (
   if (grant.configuredClient !== true) return configured === undefined;
   return configured?.clientId === grant.clientId && configuredIssuerAllowed(server, grant.issuer);
 };
-
-/** Any part of an address a variable filled in may be a secret; only what is written out is shown. */
-const REFERENCE_TEXT = /\$\{[^}]*\}/;
-
-/**
- * The address that names the server to its sign-in server (RFC 8707). It goes into the page the
- * user opens, so a path or query a `${NAME}` filled in is cut back to the part before it.
- */
-const resourceOf = (server: ResolvedMcpServer, url: string): string => {
-  const written = server.configured?.type === "http" ? server.configured.url : url;
-  const literal = written.split(REFERENCE_TEXT);
-  if (literal.length === 1) return url;
-  const segments = new Set(literal.flatMap((text) => text.split(/[?#]/)[0]!.split("/")));
-  const { origin, pathname, search } = new URL(url);
-  const path = pathname.split("/");
-  const filled = path.findIndex((segment) => !segments.has(segment));
-  if (filled !== -1) return `${origin}${path.slice(0, filled).join("/")}`;
-  return `${origin}${pathname}${literal.some((text) => text.includes(search)) ? search : ""}`;
-};
-
-/** Whether the server's own origin is written out, not filled in from a variable. */
-const originIsWritten = ({ configured }: ResolvedMcpServer) =>
-  configured?.type !== "http" ||
-  !(/^[a-z]+:\/\/[^/?#]*/i.exec(configured.url)?.[0] ?? "${").includes("${");
 
 function discoveryFrom(
   resource: URL,
@@ -324,11 +303,12 @@ export class McpClientOAuth extends Context.Service<
     readonly signInCount: (server: ResolvedMcpServer) => Effect.Effect<number>;
     /**
      * Forgets T3's sign-in to the server, and any sign-in still waiting for its address. `unless`
-     * is asked right before, while nothing else can change the sign-in; true keeps it.
+     * is asked right before, while nothing else can change the sign-in; true keeps it, and a
+     * failure fails the sign-out.
      */
     readonly signOut: (
       server: ResolvedMcpServer,
-      unless?: Effect.Effect<boolean>,
+      unless?: Effect.Effect<boolean, ServerSettingsError>,
     ) => Effect.Effect<void, McpClientOAuthError>;
   }
 >()("t3/mcp/McpClientOAuth") {}
@@ -578,6 +558,13 @@ const make = Effect.gen(function* () {
     if (url === undefined) {
       return yield* fail(server, `${server.name} runs locally; it has no sign-in.`);
     }
+    if (hasVariableAddress(server)) {
+      return yield* new McpClientOAuthError({
+        server: server.name,
+        detail: variableAddressDetail(server.name),
+        untrusted: true,
+      });
+    }
     const discovery = yield* discover(url);
     if (discovery === null) {
       return yield* fail(server, `${server.name} doesn't offer an OAuth sign-in.`);
@@ -615,8 +602,8 @@ const make = Effect.gen(function* () {
     params.set("state", state);
     params.set("code_challenge", challenge);
     params.set("code_challenge_method", "S256");
-    const resource = resourceOf(server, url);
-    params.set("resource", resource);
+    // Names the server to its sign-in server (RFC 8707).
+    params.set("resource", url);
     if (discovery.scopes.length > 0) params.set("scope", discovery.scopes.join(" "));
     // Google issues a refresh token only when asked for offline access.
     if (authorization.hostname.endsWith("google.com")) {
@@ -638,7 +625,6 @@ const make = Effect.gen(function* () {
       issuedClientSecret: client.issuedClientSecret,
       discovery,
       url,
-      resource,
       startedBy,
     });
     return { authorizationUrl: authorization.toString() };
@@ -736,7 +722,7 @@ const make = Effect.gen(function* () {
         code,
         redirect_uri: attempt.redirectUri,
         code_verifier: attempt.verifier,
-        resource: attempt.resource,
+        resource: attempt.url,
       },
       {
         id: attempt.clientId,
@@ -756,7 +742,6 @@ const make = Effect.gen(function* () {
       ...(attempt.issuedClientSecret === undefined
         ? {}
         : { issuedClientSecret: attempt.issuedClientSecret }),
-      resource: attempt.resource,
       url: attempt.url,
     };
     // Under the refresh lock: a refresh already running must not overwrite the new grant. The
@@ -838,7 +823,7 @@ const make = Effect.gen(function* () {
               {
                 grant_type: "refresh_token",
                 refresh_token: token.refreshToken,
-                resource: token.resource,
+                resource: token.url,
               },
               { id: token.clientId, secret: clientSecretOf(server, token) },
               token.basicAuth === true,
@@ -982,19 +967,18 @@ const make = Effect.gen(function* () {
 
   const signOut = Effect.fn("McpClientOAuth.signOut")(function* (
     server: ResolvedMcpServer,
-    unless: Effect.Effect<boolean> = Effect.succeed(false),
+    unless: Effect.Effect<boolean, ServerSettingsError> = Effect.succeed(false),
   ) {
     const key = yield* keyOf(server);
+    const notSignedOut = () => fail(server, `Couldn't sign out of ${server.name}.`);
     yield* refreshLock.withLock(
       key,
       Effect.gen(function* () {
-        if (yield* unless) return;
+        if (yield* unless.pipe(Effect.mapError(notSignedOut))) return;
         signOuts.set(key, (signOuts.get(key) ?? 0) + 1);
         pending.delete(key);
         // Unlike a lapsed grant's cleanup, a sign-out the user asked for must not pretend.
-        yield* store
-          .remove(key)
-          .pipe(Effect.mapError(() => fail(server, `Couldn't sign out of ${server.name}.`)));
+        yield* store.remove(key).pipe(Effect.mapError(notSignedOut));
         // Only now: if the removal failed, a rotated grant held here is still the current one.
         unsaved.delete(key);
         lapsed.delete(key);

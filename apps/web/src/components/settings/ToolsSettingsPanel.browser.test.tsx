@@ -673,6 +673,21 @@ it("says in words how each server is signed in, and offers what helps", async ()
   await expect.element(rowOf("private").getByText(/NODE_EXTRA_CA_CERTS/)).toBeVisible();
 });
 
+it("says how to use a sign-in with an address that has a variable", async () => {
+  const url = "${DOCS_URL:-https://docs.example.test}/mcp";
+  await using _screen = await renderTools({
+    servers: { docs: http("docs", { transport: { type: "http", url, headers: [] } }) },
+    signIns: { docs: { signIn: "no-sign-in", unavailable: "insecure-address" } },
+  });
+  const advice = "To use a sign-in, write the URL without variables.";
+  await expect.element(rowOf("docs").getByText("Can't sign in", { exact: true })).toBeVisible();
+  await expect.element(rowOf("docs").getByText(advice)).toBeVisible();
+  await button("Edit docs").click();
+  await expect.element(dialog().getByText(advice)).toBeVisible();
+  await field("URL").fill("https://docs.example.test/mcp");
+  await expect.element(dialog().getByText(advice)).not.toBeInTheDocument();
+});
+
 it("signs in to the server's own address, and out", async () => {
   await using _screen = await renderTools({
     servers: { docs: http("docs"), done: http("done") },

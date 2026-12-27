@@ -10,6 +10,7 @@ import {
   type McpServerVariable,
   type ProjectId,
 } from "@t3tools/contracts";
+import { MCP_VARIABLE } from "@t3tools/shared/agentTools";
 import { isWebUrl } from "@t3tools/shared/url";
 import * as Schema from "effect/Schema";
 import { msg } from "gt-i18n";
@@ -205,14 +206,12 @@ export function draftProblemCopy(problem: McpServerDraftProblem): string {
 
 const isServerName = Schema.is(McpServerName);
 const VARIABLE_NAME = /^[^\s=:]+$/;
-// The server expands `${NAME}`, `${NAME:-default}` and `${env:NAME}` when a session starts.
-const ENVIRONMENT_REFERENCE = /\$\{(?:env:)?[A-Za-z_][A-Za-z0-9_]*(?::-[^}]*)?\}/g;
 
 /** Whether `url` is an http(s) URL once expanded. A leading reference can supply the scheme. */
 function isHttpUrl(url: string) {
-  if (url.search(ENVIRONMENT_REFERENCE) === 0) return true;
+  if (url.search(MCP_VARIABLE) === 0) return true;
   // A port needs digits, but a numeric last host label (`mcp.0`) is parsed as a bad IPv4.
-  const filled = url.replace(ENVIRONMENT_REFERENCE, (_, offset: number) =>
+  const filled = url.replace(MCP_VARIABLE, (_match, _name, _default, offset: number) =>
     /:\d*$/.test(url.slice(0, offset)) ? "0" : "x",
   );
   return isWebUrl(filled);

@@ -38,7 +38,7 @@ const routedFrom = (configured: ResolvedMcpServer["transport"]) => ({ ...routed,
 it("allows a route only while settings write its server as they did when it was made", () => {
   const thread = { projectId };
   // Sessions route the expanded config; settings keep the references.
-  const written = settingsWith("${NOTES_URL:-https://notes.example/mcp}", "Bearer ${TOKEN}");
+  const written = settingsWith("https://notes.example/mcp", "Bearer ${TOKEN:-abc123}");
   const { transport } = written.mcpServers[routed.name]!;
   assert.isTrue(gatewayStillAllows(written, thread, routedFrom(transport)));
   // A read gives the same config in another order, or a field left undefined.
@@ -47,12 +47,12 @@ it("allows a route only while settings write its server as they did when it was 
     gatewayStillAllows(written, thread, routedFrom({ ...rest, oauth: undefined, type } as never)),
   );
   const changed: ReadonlyArray<readonly [url: string, authorization: string]> = [
+    ["https://other.example/mcp", "Bearer ${TOKEN:-abc123}"],
     // Another default, though what it filled in before still fits it.
-    ["${NOTES_URL:-https://other.example/mcp}", "Bearer ${TOKEN}"],
-    ["${NOTES_URL}", "Bearer ${TOKEN}"],
-    ["${OTHER_URL:-https://notes.example/mcp}", "Bearer ${TOKEN}"],
-    ["${NOTES_URL:-https://notes.example/mcp}", "Token ${TOKEN}"],
-    ["${NOTES_URL:-https://notes.example/mcp}", "Bearer other"],
+    ["https://notes.example/mcp", "Bearer ${TOKEN:-other}"],
+    ["https://notes.example/mcp", "Bearer ${TOKEN}"],
+    ["https://notes.example/mcp", "Token ${TOKEN:-abc123}"],
+    ["https://notes.example/mcp", "Bearer other"],
   ];
   for (const [url, authorization] of changed) {
     assert.isFalse(

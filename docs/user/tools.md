@@ -56,11 +56,10 @@ server from the agent's own config, the notice has **Turn off** instead.
 If the service makes you register an app first, as Google does, edit the server and choose **Your
 own** under **OAuth client**. Register a desktop app with the service, then enter its client ID and,
 if it has one, its client secret. The secret is stored like the other secrets and never shown again.
-If an environment variable fills in the host of the server's URL, enter the **Issuer** too, so the
-client secret can be used.
 
-- **Can't sign in** means the server's address isn't `https://`, or uses an environment variable that
-  isn't set.
+- **Can't sign in** means the server's address isn't `https://`, the server uses an environment
+  variable that isn't set, or its URL has a variable in it. To use a sign-in, write the URL without
+  variables. Headers, the client ID and the client secret can still use them.
 - **Untrusted certificate** is common with a company's own server. Set `NODE_EXTRA_CA_CERTS` to the
   certificate authority's PEM file where syy3code runs, then restart syy3code.
 

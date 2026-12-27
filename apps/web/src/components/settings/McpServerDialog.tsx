@@ -21,6 +21,7 @@ import {
   saveMcpServerPatch,
 } from "@t3tools/client-runtime/tools-settings";
 import type { AgentMcpServer, EnvironmentId } from "@t3tools/contracts";
+import { hasMcpVariable } from "@t3tools/shared/agentTools";
 import { useAtomValue } from "@effect/atom-react";
 import { T, useGT, useMessages } from "gt-react";
 import { PlusIcon, XIcon } from "lucide-react";
@@ -430,15 +431,17 @@ function OAuthFields({
           </ToggleGroup>
         </div>
         <Hint>
-          {oauth.manual
-            ? gt(
-                "For services that make you register an app first, such as Google. Register a desktop app, so it can return to {address} on any port.",
-                { address: "http://127.0.0.1" },
-              )
-            : gt(
-                "If the server signs in with OAuth, {appName} registers itself. Choose Your own only when the service gave you a client ID.",
-                { appName: APP_BASE_NAME },
-              )}
+          {hasMcpVariable(draft.url)
+            ? gt("To use a sign-in, write the URL without variables.")
+            : oauth.manual
+              ? gt(
+                  "For services that make you register an app first, such as Google. Register a desktop app, so it can return to {address} on any port.",
+                  { address: "http://127.0.0.1" },
+                )
+              : gt(
+                  "If the server signs in with OAuth, {appName} registers itself. Choose Your own only when the service gave you a client ID.",
+                  { appName: APP_BASE_NAME },
+                )}
         </Hint>
       </div>
       {oauth.manual ? (

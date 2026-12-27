@@ -302,6 +302,19 @@ describe("mcpServerStatus", () => {
     expect(mcpServerStatus(savedServer, server)).toBe(status);
   });
 
+  it("says an address with a variable takes no sign-in, unless headers are its way in", () => {
+    const url = "${TRACKER_URL:-https://tracker.example/mcp}";
+    const read = (more: object) =>
+      mcpServerStatus(
+        { ...savedServer, transport: { ...transport, ...more, url } } as McpServerConfig,
+        { name: "tracker", summary: url, signIn: "no-sign-in", unavailable: "insecure-address" },
+      );
+    const headers = [{ name: "Authorization", value: "", sensitive: true, valueRedacted: true }];
+    expect(read({})).toBe("variable-address");
+    expect(read({ headers })).toBe("headers");
+    expect(read({ headers, oauth: { clientId: "mine" } })).toBe("variable-address");
+  });
+
   it("needs no list for a command, and names headers as the way in", () => {
     expect(mcpServerStatus(files, undefined)).toBe("local");
     const transport = {

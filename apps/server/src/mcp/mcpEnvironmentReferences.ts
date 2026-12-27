@@ -1,7 +1,5 @@
 import type { McpServerOAuth, McpServerVariable, ResolvedMcpServer } from "@t3tools/contracts";
-
-// `${NAME}` and `${NAME:-default}` as in Claude Code's .mcp.json, and `${env:NAME}` as in Cursor's.
-const REFERENCE = /\$\{(?:env:)?([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}/g;
+import { MCP_VARIABLE } from "@t3tools/shared/agentTools";
 
 const serverValues = ({ transport }: ResolvedMcpServer): ReadonlyArray<string> =>
   transport.type === "stdio"
@@ -20,7 +18,7 @@ export function environmentReferenceNames(
   const names = new Set<string>();
   for (const server of servers) {
     for (const value of serverValues(server)) {
-      for (const match of value.matchAll(REFERENCE)) names.add(match[1]!);
+      for (const match of value.matchAll(MCP_VARIABLE)) names.add(match[1]!);
     }
   }
   return [...names];
@@ -44,7 +42,7 @@ export function expandEnvironmentReferences(
   const expanded = servers.flatMap((server): ReadonlyArray<ResolvedMcpServer> => {
     const unset = new Set<string>();
     const expand = (value: string) =>
-      value.replace(REFERENCE, (_match, name: string, fallback: string | undefined) => {
+      value.replace(MCP_VARIABLE, (_match, name: string, fallback: string | undefined) => {
         const variable = lookup(name);
         // As in a shell, a default also stands in for an empty variable.
         if (fallback !== undefined) return variable || fallback;

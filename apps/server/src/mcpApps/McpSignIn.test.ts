@@ -16,7 +16,7 @@ import {
   ProviderMcpSignInError,
   ProviderSessionId,
   ProviderThreadId,
-  type ServerSettingsError,
+  ServerSettingsError,
   type ServerSettingsPatch,
   ThreadId,
   type ThreadToolOverrides,
@@ -82,6 +82,8 @@ interface HarnessOptions {
   readonly agentCannot?: boolean;
   /** Forgetting a sign-in waits until settings have the server again. */
   readonly slowCleanup?: boolean;
+  /** Settings can't be read while the first sign-in is forgotten. */
+  readonly unreadCleanup?: boolean;
   readonly layer?: Layer.Layer<never>;
 }
 
@@ -103,6 +105,34 @@ const makeHarness = Effect.fn("makeHarness")(function* (
     complete: ({ callbackUrl }) => Effect.sync(() => void agent.push(callbackUrl)),
   };
   const signedOut = yield* Queue.unbounded<string>();
+  let unread = options.unreadCleanup === true;
+  let reading = true;
+  const whileUnread = <A, E>(effect: Effect.Effect<A, E>) =>
+    Effect.suspend(() => {
+      if (!unread) return effect;
+      unread = false;
+      reading = false;
+      return effect.pipe(Effect.ensuring(Effect.sync(() => (reading = true))));
+    });
+  const layerSettings = Layer.effect(
+    ServerSettings.ServerSettingsService,
+    Effect.map(ServerSettings.ServerSettingsService, (settings) =>
+      ServerSettings.ServerSettingsService.of({
+        ...settings,
+        getSettings: Effect.suspend(() =>
+          reading
+            ? settings.getSettings
+            : Effect.fail(
+                new ServerSettingsError({
+                  settingsPath: "settings.json",
+                  operation: "read-file",
+                  cause: "unread",
+                }),
+              ),
+        ),
+      }),
+    ),
+  ).pipe(Layer.provide(ServerSettings.layer));
   const layerOAuth = Layer.effect(
     McpClientOAuth.McpClientOAuth,
     Effect.gen(function* () {
@@ -117,7 +147,7 @@ const makeHarness = Effect.fn("makeHarness")(function* (
         ...oauth,
         signOut: (server, unless) =>
           (options.slowCleanup === true ? configuredAgain(server.name) : Effect.void).pipe(
-            Effect.andThen(oauth.signOut(server, unless)),
+            Effect.andThen(whileUnread(oauth.signOut(server, unless))),
             Effect.tap(() => Queue.offer(signedOut, server.name)),
           ),
       });
@@ -173,7 +203,7 @@ const makeHarness = Effect.fn("makeHarness")(function* (
           Effect.flatMap(ServerSettings.ServerSettingsService, (settings) =>
             settings.updateSettings({ mcpServers: servers(upstream.base) }),
           ),
-        ).pipe(Layer.provideMerge(ServerSettings.layer)),
+        ).pipe(Layer.provideMerge(layerSettings)),
       ),
       Layer.provideMerge(ServerSecretStore.layer),
       Layer.provide(ManagedPolicy.layerTest(options.policy)),
@@ -513,46 +543,62 @@ it.live("a policy without the gateway stops sign-ins from settings but not a sig
   }).pipe(Effect.scoped, Effect.provide(nodeLayer)),
 );
 
-it.live("signs in to the address a variable gives, and lists only the variable", () => {
+it.live("doesn't sign in to an address with a variable, and says what to change", () => {
   const environment: Record<string, string> = { SHELL: "/bin/false" };
   return Effect.gen(function* () {
-    const { holds, signedOut, signIn, signInFromSettings, save, upstream, url } =
-      yield* makeHarness({}, (base) => {
-        environment.LOGS_ORIGIN = base;
-        return { logs: http("${LOGS_ORIGIN}/mcp"), unset: http("${NOT_SET}/mcp") };
-      });
-    const refused = yield* signIn.gatewaySignInStart({ server: "unset" }, mine).pipe(Effect.flip);
-    assert.include(refused.detail, "environment variable");
-    yield* signInFromSettings();
-    assert.isTrue(yield* holds(url));
+    const { agent, signIn, upstream } = yield* makeHarness({}, (base) => {
+      environment.LOGS_ORIGIN = base;
+      return {
+        logs: http("${LOGS_ORIGIN}/mcp", { oauth: { clientId: "registered" } }),
+        unset: http("${NOT_SET}/mcp"),
+        header: http(`${base}/mcp`, {
+          headers: [{ name: "X-Team", value: "${NOT_SET}", sensitive: false }],
+        }),
+      };
+    });
+    const reason = "write the URL of logs without variables";
+    const start = (server: string) =>
+      signIn.gatewaySignInStart({ server }, mine).pipe(
+        Effect.flip,
+        Effect.map(({ detail }) => detail),
+      );
+    assert.include(yield* start("logs"), reason);
+    assert.include(yield* start("unset"), "without variables");
+    assert.include(yield* start("header"), "variable that isn't set");
+    // From a thread too, and its agent isn't sent there instead.
+    assert.include((yield* Effect.flip(signIn.start(card, mine))).detail, reason);
+    assert.deepEqual(agent, []);
 
     const listed = yield* signIn.gatewayServers({});
-    assert.deepEqual(listed.servers, [
-      { name: "logs", summary: "${LOGS_ORIGIN}/mcp", signIn: "signed-in" },
-      {
-        name: "unset",
-        summary: "${NOT_SET}/mcp",
-        unavailable: "insecure-address",
-        signIn: "no-sign-in",
-      },
-    ]);
-    assert.notInclude(JSON.stringify(listed), upstream.base);
-
-    // The same address written out keeps the sign-in; removing the server forgets it.
-    yield* save({ mcpServers: { logs: http(url), last: http(`${url}/last`) } });
-    yield* save({ mcpServers: { last: null } });
-    assert.equal(yield* Queue.take(signedOut), "logs");
-    assert.equal(yield* Queue.take(signedOut), "last");
-    assert.isTrue(yield* holds(url));
-    yield* save({ mcpServers: { logs: null } });
-    assert.equal(yield* Queue.take(signedOut), "logs");
-    assert.isFalse(yield* holds(url));
+    assert.deepEqual(
+      listed.servers.map(({ name, unavailable, signIn: state }) => [name, unavailable, state]),
+      [
+        ["header", "insecure-address", "no-sign-in"],
+        ["logs", "insecure-address", "no-sign-in"],
+        ["unset", "insecure-address", "no-sign-in"],
+      ],
+    );
+    assert.equal(listed.servers[1]!.summary, "${LOGS_ORIGIN}/mcp");
+    assert.equal(upstream.discoveries(), 0);
   }).pipe(
     Effect.scoped,
     Effect.provideService(HostProcess.Environment, environment),
     Effect.provide(nodeLayer),
   );
 });
+
+it.live("tries a sign-in's cleanup again when settings couldn't be read", () =>
+  Effect.gen(function* () {
+    const { holds, save, savedTokens, signedOut, signInFromSettings, upstream, url } =
+      yield* makeHarness({ unreadCleanup: true });
+    yield* signInFromSettings();
+    yield* save({ mcpServers: { logs: null } });
+    yield* save({ mcpServers: { other: http(`${upstream.base}/other`) } });
+    assert.equal(yield* Queue.take(signedOut), "logs");
+    assert.isFalse(yield* holds(url));
+    assert.isFalse(yield* savedTokens);
+  }).pipe(Effect.scoped, Effect.provide(nodeLayer)),
+);
 
 const otherProject = ProjectId.make("project:other");
 const removals: ReadonlyArray<{

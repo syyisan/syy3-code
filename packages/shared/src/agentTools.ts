@@ -137,3 +137,9 @@ export const mcpFailureKey = ({
   signIn,
 }: McpStartupFailure & { readonly instanceId: ProviderInstanceId }): string =>
   JSON.stringify([instanceId, name, definedBy, projectId, signIn ? "sign-in" : (reason ?? null)]);
+
+/** `${NAME}` and `${NAME:-default}` as in Claude Code's .mcp.json, and `${env:NAME}` as in Cursor's. */
+export const MCP_VARIABLE = /\$\{(?:env:)?([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}/g;
+
+/** T3 signs in only to an address written out in full, so what it signed in to can't change unseen. */
+export const hasMcpVariable = (text: string): boolean => text.search(MCP_VARIABLE) !== -1;
