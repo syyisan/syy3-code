@@ -88,7 +88,7 @@ function ThreadHandoffDialog({
         threadId: threadRef.threadId,
         environmentId: chosen.environmentId,
         ...(projectId === undefined ? {} : { projectId }),
-        ...(notice === undefined ? {} : { attachmentNoticeKey: notice.key }),
+        attachmentNoticeKey: notice?.key ?? null,
       },
     }).then((result) => {
       if (result._tag !== "Failure" || isAtomCommandInterrupted(result)) return;

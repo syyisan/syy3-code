@@ -1208,7 +1208,11 @@ const WsThreadHandoffStartRpc = Rpc.make(WS_METHODS.threadHandoffStart, {
     projectId: Schema.optional(ProjectId),
     /** The agent's request this accepts, when the move answers one. */
     turnItemId: Schema.optional(TurnItemId),
-    attachmentNoticeKey: Schema.optional(ThreadHandoffAttachmentNotice.fields.key),
+    /**
+     * The notice of attachments that stay here, as the user saw it; null when there was none. A
+     * client without the notice sends nothing, and its move goes ahead as it did before.
+     */
+    attachmentNoticeKey: Schema.optional(Schema.NullOr(ThreadHandoffAttachmentNotice.fields.key)),
   }),
   success: OrchestrationV2ThreadHandoff,
   error: Schema.Union([ThreadHandoffError, EnvironmentAuthorizationError]),

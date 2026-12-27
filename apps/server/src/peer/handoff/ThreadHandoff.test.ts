@@ -918,71 +918,76 @@ const idle = (orchestrator: Orchestrator.OrchestratorV2["Service"], id: ThreadId
       ),
   );
 
-it.live("a box without attachment support needs confirmation before a move", () =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      const path = yield* Path.Path;
-      const { root, laptopRepo, boxRepo } = yield* makeRepos;
-      const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
-      const b = yield* serveBox(boxRepo, path.join(root, "box-state"), turns);
-      const a = yield* makeLaptop(laptopRepo, turns);
-      yield* linkTo(a.links, b, "full-access");
-      yield* createThread(a, laptopRepo);
-      const now = yield* DateTime.now;
-      yield* a.sink.write({
-        events: [
-          {
-            id: EventId.make("event:laptop-attachment"),
-            threadId,
-            type: "message.updated",
-            occurredAt: now,
-            payload: {
-              id: MessageId.make("message:laptop-attachment"),
+it.live.each([{ client: "current" }, { client: "older" }])(
+  "a box without attachment support gets the text once a $client client starts the move",
+  ({ client }) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const path = yield* Path.Path;
+        const { root, laptopRepo, boxRepo } = yield* makeRepos;
+        const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+        const b = yield* serveBox(boxRepo, path.join(root, "box-state"), turns);
+        const a = yield* makeLaptop(laptopRepo, turns);
+        yield* linkTo(a.links, b, "full-access");
+        yield* createThread(a, laptopRepo);
+        const now = yield* DateTime.now;
+        yield* a.sink.write({
+          events: [
+            {
+              id: EventId.make("event:laptop-attachment"),
               threadId,
-              runId: null,
-              nodeId: null,
-              role: "user",
-              text: "See the screenshot",
-              attachments: [
-                {
-                  type: "image",
-                  id: ChatAttachmentId.make(
-                    "thread-laptop-login-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
-                  ),
-                  name: "screenshot.png",
-                  mimeType: "image/png",
-                  sizeBytes: 10,
-                },
-              ],
-              createdBy: "user",
-              creationSource: "web",
-              createdAt: now,
-              updatedAt: now,
-              streaming: false,
+              type: "message.updated",
+              occurredAt: now,
+              payload: {
+                id: MessageId.make("message:laptop-attachment"),
+                threadId,
+                runId: null,
+                nodeId: null,
+                role: "user",
+                text: "See the screenshot",
+                attachments: [
+                  {
+                    type: "image",
+                    id: ChatAttachmentId.make(
+                      "thread-laptop-login-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+                    ),
+                    name: "screenshot.png",
+                    mimeType: "image/png",
+                    sizeBytes: 10,
+                  },
+                ],
+                createdBy: "user",
+                creationSource: "web",
+                createdAt: now,
+                updatedAt: now,
+                streaming: false,
+              },
             },
-          },
-        ],
-      });
+          ],
+        });
 
-      const options = yield* a.handoff.options(threadId);
-      expect(options).toMatchObject({
-        attachments: { legacy: { omitted: [{ name: "screenshot.png", reason: "unsupported" }] } },
-      });
-      yield* a.handoff.start({ threadId, environmentId: box.environmentId }).pipe(Effect.flip);
-      expect((yield* b.orchestrator.getShellSnapshot()).threads).toHaveLength(0);
-      const moved = yield* a.handoff.start({
-        threadId,
-        environmentId: box.environmentId,
-        attachmentNoticeKey: options.attachments?.legacy.key,
-      });
-      expect(moved.state).toBe("departed");
-      if (moved.state !== "departed") return;
-      const received = yield* b.orchestrator.getThreadProjection(moved.threadId);
-      expect(
-        received.messages.find(({ text }) => text === "See the screenshot")?.attachments,
-      ).toEqual([]);
-    }),
-  ).pipe(Effect.provide(layerTestHost)),
+        const options = yield* a.handoff.options(threadId);
+        expect(options).toMatchObject({
+          attachments: { legacy: { omitted: [{ name: "screenshot.png", reason: "unsupported" }] } },
+        });
+        yield* a.handoff
+          .start({ threadId, environmentId: box.environmentId, attachmentNoticeKey: null })
+          .pipe(Effect.flip);
+        expect((yield* b.orchestrator.getShellSnapshot()).threads).toHaveLength(0);
+        const moved = yield* a.handoff.start({
+          threadId,
+          environmentId: box.environmentId,
+          // An older client does not know the notice, and moved such a thread before.
+          ...(client === "older" ? {} : { attachmentNoticeKey: options.attachments?.legacy.key }),
+        });
+        expect(moved.state).toBe("departed");
+        if (moved.state !== "departed") return;
+        const received = yield* b.orchestrator.getThreadProjection(moved.threadId);
+        expect(
+          received.messages.find(({ text }) => text === "See the screenshot")?.attachments,
+        ).toEqual([]);
+      }),
+    ).pipe(Effect.provide(layerTestHost)),
 );
 
 it.live("finishes the original thread move after disconnecting during packaging", () =>

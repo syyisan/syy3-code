@@ -124,7 +124,7 @@ export class ThreadHandoff extends Context.Service<
       readonly environmentId: EnvironmentId;
       readonly projectId?: ProjectId | undefined;
       readonly turnItemId?: TurnItemId | undefined;
-      readonly attachmentNoticeKey?: string | undefined;
+      readonly attachmentNoticeKey?: string | null | undefined;
     }) => Effect.Effect<OrchestrationV2ThreadHandoff, ThreadHandoffError>;
     /**
      * Declines the request `turnItemId`, cancels a move still waiting for its turn to end, or
@@ -1558,7 +1558,11 @@ const make = Effect.gen(function* () {
       }
       const supported = link.threadHandoffAttachments === true;
       const noticeKey = (yield* attachmentPlan(input.threadId, supported)).notice?.key;
-      if (noticeKey !== undefined && noticeKey !== input.attachmentNoticeKey) {
+      if (
+        input.attachmentNoticeKey !== undefined &&
+        noticeKey !== undefined &&
+        noticeKey !== input.attachmentNoticeKey
+      ) {
         return yield* attachmentsChanged();
       }
       // The project the agent named holds only for the machine it suggested.

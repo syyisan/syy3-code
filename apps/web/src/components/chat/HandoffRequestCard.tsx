@@ -157,7 +157,7 @@ function PendingHandoffRequest(props: {
         environmentId,
         turnItemId: item.id,
         ...(projectId === undefined ? {} : { projectId }),
-        ...(notice === undefined ? {} : { attachmentNoticeKey: notice.key }),
+        attachmentNoticeKey: notice?.key ?? null,
       },
     });
 
