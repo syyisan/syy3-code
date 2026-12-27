@@ -49,7 +49,8 @@ server's address or removing it signs you out of it. Sign in to a project's own 
 project selected, and to the environment's servers with **All projects** selected.
 
 An agent that starts without a server's sign-in says so in the thread, and you can sign in from
-there. **Don't ask again** stops that notice in new threads, on all your devices, until you sign in.
+there. Claude and Codex then keep that sign-in to themselves. To sign in for every agent, use
+**Sign in** next to the server in the list of MCP servers. **Don't ask again** stops that notice in new threads, on all your devices, until you sign in.
 **Ask again**, on the notice or next to the server in **Settings → Tools**, brings it back. For a
 server from the agent's own config, the notice has **Turn off** instead.
 
