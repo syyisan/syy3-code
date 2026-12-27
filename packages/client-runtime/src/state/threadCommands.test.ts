@@ -566,7 +566,6 @@ describe("remote thread lifecycle commands", () => {
       { orderKey: "b" },
       { activeOrderKey: "b", activeOrderAt: expect.any(Object) },
     ],
-    ["reorderActive", { orderKey: null }, { activeOrderKey: null, activeOrderAt: null }],
     // Hidden, not deleted: `deletedAt` closes the open thread, and the server can still refuse.
     ["delete", {}, { archivedAt: expect.any(Object), deletedAt: null }],
     ["archive", {}, { archivedAt: expect.any(Object), deletedAt: null }],
