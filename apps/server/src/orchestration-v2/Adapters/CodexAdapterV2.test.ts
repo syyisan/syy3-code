@@ -6251,7 +6251,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
               frame: {
                 id: 5,
                 method: "mcpServer/oauth/login",
-                params: { name: "linear", threadId: nativeThreadId },
+                params: { name: "linear", threadId: nativeThreadId, timeoutSecs: 120 },
               },
             },
             {
@@ -6353,7 +6353,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
               frame: {
                 id: 4,
                 method: "mcpServer/oauth/login",
-                params: { name: "linear", threadId: nativeThreadId },
+                params: { name: "linear", threadId: nativeThreadId, timeoutSecs: 120 },
               },
             },
             {
@@ -6406,120 +6406,106 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     );
   });
 
-  it.effect.each([true, false])(
-    "keeps two threads' sign-ins to one server apart (Codex names the thread: %s)",
-    (namesThread) =>
-      Effect.gen(function* () {
-        const reached = yield* Deferred.make<string>();
-        const port = yield* Effect.acquireRelease(
-          Effect.callback<NodeHttp.Server>((resume) => {
-            const server = NodeHttp.createServer((request, response) => {
-              response.end();
-              Deferred.doneUnsafe(reached, Effect.succeed(request.url ?? ""));
-            });
-            server.listen(0, "127.0.0.1", () => resume(Effect.succeed(server)));
-          }),
-          (server) => Effect.sync(() => server.close()),
-        ).pipe(Effect.map((server) => (server.address() as { port: number }).port));
-        const callback = (thread: string) => `http://127.0.0.1:${port}/${thread}`;
-        const authorizationUrl = (thread: string) =>
-          `https://linear.example/authorize?redirect_uri=${encodeURIComponent(callback(thread))}&state=${thread}`;
-        const [first, second] = ["sign-in-first", "sign-in-second"] as const;
-        const started = (
-          id: number,
-          thread: string,
-        ): Array<CodexReplay.CodexAppServerReplayEntry> => [
-          {
-            type: "expect_outbound",
-            label: "mcpServerStatus/list",
-            frame: {
-              id,
-              method: "mcpServerStatus/list",
-              params: { serverName: "linear", threadId: thread, detail: "toolsAndAuthOnly" },
-            },
-          },
-          {
-            type: "emit_inbound",
-            label: "mcpServerStatus/list",
-            frame: { id, result: { data: [] } },
-          },
-          {
-            type: "expect_outbound",
-            label: "mcpServer/oauth/login",
-            frame: {
-              id: id + 1,
-              method: "mcpServer/oauth/login",
-              params: { name: "linear", threadId: thread },
-            },
-          },
-          {
-            type: "emit_inbound",
-            label: "mcpServer/oauth/login",
-            frame: { id: id + 1, result: { authorizationUrl: authorizationUrl(thread) } },
-          },
-        ];
-        const completed = (
-          thread: string,
-          success: boolean,
-        ): CodexReplay.CodexAppServerReplayEntry => ({
-          type: "emit_inbound",
-          label: `completed:${thread}:${success}`,
+  it.effect("replaces a sign-in in the same thread and frees the server when it expires", () =>
+    Effect.gen(function* () {
+      const [first, second] = ["sign-in-first", "sign-in-second"] as const;
+      const authorizationUrl = (state: string) =>
+        `https://linear.example/authorize?redirect_uri=http%3A%2F%2F127.0.0.1%3A50123%2Fcallback&state=${state}`;
+      const started = (
+        id: number,
+        thread: string,
+        state = thread,
+      ): Array<CodexReplay.CodexAppServerReplayEntry> => [
+        {
+          type: "expect_outbound",
+          label: "mcpServerStatus/list",
           frame: {
-            method: "mcpServer/oauthLogin/completed",
-            params: { name: "linear", success, ...(namesThread ? { threadId: thread } : {}) },
+            id,
+            method: "mcpServerStatus/list",
+            params: { serverName: "linear", threadId: thread, detail: "toolsAndAuthOnly" },
           },
-        });
-        const harness = yield* makeCodexReplayHarness(
-          makeCodexReplayTranscript({
-            scenario: "codex-mcp-two-sign-ins",
-            entries: [
-              ...codexReplayPreamble({
-                nativeThreadId: first,
-                nativeTurnId: "unused",
-                prompt: "work",
-              }).slice(0, 5),
-              ...started(3, first),
-              ...started(5, second),
-              // The second thread gives up, which says nothing about the first.
-              completed(second, false),
-              completed(first, true),
-            ],
-          }),
-          undefined,
-          undefined,
-          undefined,
-          (entry) =>
-            entry.label === `completed:${first}:true`
-              ? Deferred.await(reached).pipe(Effect.asVoid)
-              : Effect.void,
-        );
-        const { mcpSignIn } = harness.runtime;
-        assert.isDefined(mcpSignIn);
-        const input = { providerThread: harness.providerThread, server: "linear" };
-        yield* mcpSignIn.start(input);
-        yield* mcpSignIn.start({
-          ...input,
-          providerThread: {
-            ...harness.providerThread,
-            id: ProviderThreadId.make("provider-thread-second"),
-            nativeThreadRef: { ...harness.providerThread.nativeThreadRef!, nativeId: second },
+        },
+        {
+          type: "emit_inbound",
+          label: "mcpServerStatus/list",
+          frame: { id, result: { data: [] } },
+        },
+        {
+          type: "expect_outbound",
+          label: "mcpServer/oauth/login",
+          frame: {
+            id: id + 1,
+            method: "mcpServer/oauth/login",
+            params: { name: "linear", threadId: thread, timeoutSecs: 120 },
           },
+        },
+        {
+          type: "emit_inbound",
+          label: "mcpServer/oauth/login",
+          frame: { id: id + 1, result: { authorizationUrl: authorizationUrl(state) } },
+        },
+      ];
+      const harness = yield* makeCodexReplayHarness(
+        makeCodexReplayTranscript({
+          scenario: "codex-mcp-abandoned-sign-in",
+          entries: [
+            ...codexReplayPreamble({
+              nativeThreadId: first,
+              nativeTurnId: "unused",
+              prompt: "work",
+            }).slice(0, 5),
+            ...started(3, first),
+            ...started(5, first, "replacement"),
+            ...started(7, second),
+          ],
+        }),
+      );
+      const { mcpSignIn } = harness.runtime;
+      assert.isDefined(mcpSignIn);
+      const input = { providerThread: harness.providerThread, server: "linear" };
+      const other = {
+        ...input,
+        providerThread: {
+          ...harness.providerThread,
+          id: ProviderThreadId.make("provider-thread-second"),
+          nativeThreadRef: { ...harness.providerThread.nativeThreadRef!, nativeId: second },
+        },
+      };
+      yield* mcpSignIn.start(input);
+      const refused = yield* mcpSignIn.start(other).pipe(Effect.result);
+      assert.equal(refused._tag, "Failure");
+      if (refused._tag === "Failure") {
+        assert.include(refused.failure, {
+          detail: "Another conversation is signing in to linear. Try again when it finishes.",
         });
-        yield* mcpSignIn.complete({
+      }
+      assert.deepEqual(yield* mcpSignIn.start(input), {
+        authorizationUrl: authorizationUrl("replacement"),
+      });
+      const stale = yield* Effect.flip(
+        mcpSignIn.complete({
           ...input,
-          callbackUrl: `${callback(first)}?code=c1&state=${first}`,
-        });
-        assert.equal(yield* Deferred.await(reached), `/${first}?code=c1&state=${first}`);
-      }).pipe(
-        Effect.provide(
-          Layer.mergeAll(
-            IdAllocator.layer,
-            layerAdapterServices,
-            NodeServices.layer,
-            NodeCrypto.layer,
-          ),
+          callbackUrl: `http://127.0.0.1:50123/callback?code=c1&state=${first}`,
+        }),
+      );
+      assert.include(stale, {
+        detail:
+          "That address isn't from this sign-in. Paste the address your browser went to after you approved.",
+      });
+      yield* TestClock.adjust("2 minutes");
+      assert.deepEqual(yield* mcpSignIn.start(other), {
+        authorizationUrl: authorizationUrl(second),
+      });
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          layerAdapterServices,
+          NodeServices.layer,
+          NodeCrypto.layer,
         ),
       ),
+    ),
   );
 
   it.effect.each(["before", "during", "before, with its notice dismissed,"] as const)(
