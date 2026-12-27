@@ -1948,6 +1948,64 @@ it.effect.each(declinedSteerTimings)(
     }),
 );
 
+it.effect("an agent's reworded message keeps the context a person attached to it", () =>
+  Effect.gen(function* () {
+    const { layer, startFirstTurn } = yield* nextTurnSelectionHarness("reworded-context");
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const threadId = yield* startFirstTurn;
+      const terminal = (id: string) =>
+        ({
+          version: 1,
+          kind: "terminal",
+          contextId: ComposerContextId.make(id),
+          label: id,
+          terminalId: id,
+          terminalLabel: id,
+          lineStart: 1,
+          lineEnd: 1,
+          text: `${id} failed`,
+        }) as const;
+      const build = "[build](t3-context://v1/terminal/build)";
+      const tests = "[tests](t3-context://v1/terminal/tests)";
+      const messageId = MessageId.make("waiting");
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("send:waiting"),
+        threadId,
+        messageId,
+        text: `Fix ${build} and ${tests}, then ${build} again`,
+        attachments: [],
+        // A record whose link was already gone from the text stays out.
+        context: { version: 1, records: ["build", "tests", "removed"].map(terminal) },
+        dispatchMode: { type: "queue_after_active" },
+        createdBy: "user",
+        creationSource: "web",
+      });
+      const queued = (yield* orchestrator.getThreadProjection(threadId)).runs.at(-1)!;
+      const edit = Effect.fnUntraced(function* (text: string, keepContextLinks: boolean) {
+        yield* orchestrator.dispatch({
+          type: "queued-run.edit",
+          commandId: CommandId.make(`edit:${text}:${keepContextLinks}`),
+          threadId,
+          runId: queued.id,
+          text,
+          ...(keepContextLinks ? { keepContextLinks } : {}),
+        });
+        const { messages } = yield* orchestrator.getThreadProjection(threadId);
+        return messages.find((message) => message.id === messageId)!.text;
+      });
+      assert.equal(yield* edit("Run the tests", true), `Run the tests\n\n${build} ${tests}`);
+      assert.equal(yield* edit(`Fix ${tests} first`, true), `Fix ${tests} first\n\n${build}`);
+      assert.equal(yield* edit(`${build}, then ${tests}`, true), `${build}, then ${tests}`);
+      // A person's edit removes the links it leaves out.
+      assert.equal(yield* edit(`Only ${build}`, false), `Only ${build}`);
+      // Compaction runs only when the command is the whole text.
+      assert.equal(yield* edit("/compact", true), "/compact");
+    }).pipe(Effect.provide(layer));
+  }),
+);
+
 // The user acts on the queue while the provider still holds a steer that it then declines.
 it.effect.each([
   { name: "newer-message", expected: ["one", "two", "three"] },
