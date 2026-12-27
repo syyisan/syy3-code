@@ -105,7 +105,11 @@ vi.mock(import("~/state/query"), async (original) => ({
   })) as never,
 }));
 
-const stubbedAsset = vi.hoisted(() => ({ url: "", failed: false }));
+const stubbedAsset = vi.hoisted(() => ({
+  url: "",
+  failed: false,
+  imageDimensions: undefined as { width: number; height: number } | undefined,
+}));
 const previewAccess = vi.hoisted(() => ({ granted: false }));
 vi.mock(import("~/browser/previewRuntime"), async (original) => {
   const actual = await original();
@@ -134,7 +138,11 @@ vi.mock(import("~/assets/assetUrls"), async (original) => {
       stubbedAsset.failed
         ? { _tag: "Failure" }
         : stubbedAsset.url
-          ? { _tag: "Success", url: stubbedAsset.url }
+          ? {
+              _tag: "Success",
+              url: stubbedAsset.url,
+              imageDimensions: stubbedAsset.imageDimensions,
+            }
           : actual.useAssetUrlState(...args)) as typeof actual.useAssetUrlState,
     useAssetUrls: ((...args: Parameters<typeof actual.useAssetUrls>) =>
       stubbedAsset.url
@@ -3502,6 +3510,247 @@ describe("MessagesTimeline attachments", () => {
       await expect.element(page.getByText("Screenshot unavailable")).toBeVisible();
       expect(screen.buttons(`Preview ${name}`)).toHaveLength(1);
     }
+  });
+
+  describe("images referenced in the text", () => {
+    const picture = (id: string, width = 400, height = 240) => {
+      const name = `${id}.png`;
+      const contextId = ComposerContextId.make(`image_${id}`);
+      const image = {
+        type: "image" as const,
+        id,
+        name,
+        mimeType: "image/png",
+        sizeBytes: 70,
+        previewUrl: `data:image/svg+xml,${encodeURIComponent(
+          `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><rect width="100%" height="100%" fill="teal"/></svg>`,
+        )}`,
+      };
+      const record = {
+        version: 1 as const,
+        kind: "image" as const,
+        contextId,
+        label: name,
+        attachmentId: id,
+        name,
+        mimeType: image.mimeType,
+        sizeBytes: image.sizeBytes,
+      };
+      return { name, image, record, reference: formatComposerContextReference(record) };
+    };
+    const withPictures = (text: string, pictures: ReadonlyArray<ReturnType<typeof picture>>) =>
+      message(text, {
+        attachments: pictures.map(({ image }) => image),
+        context: { version: 1, records: pictures.map(({ record }) => record) },
+      });
+    const body = (screen: { container: HTMLElement }) =>
+      screen.container.querySelector<HTMLElement>("[data-user-message-body]")!;
+    const previewed = (scope: HTMLElement) =>
+      [...scope.querySelectorAll<HTMLElement>("button")].flatMap((button) =>
+        button.querySelector("img:not([data-slot])") &&
+        button.getAttribute("aria-label")?.startsWith("Preview ")
+          ? [button.getAttribute("aria-label")!.slice("Preview ".length)]
+          : [],
+      );
+    const inline = (screen: { container: HTMLElement }) => [
+      ...body(screen).querySelectorAll<HTMLElement>("[data-message-image]"),
+    ];
+
+    it("shows each between the words around it and leaves the rest above", async () => {
+      const [first, second, loose] = [picture("first"), picture("second"), picture("loose")];
+      const onImageExpand = vi.fn();
+      await using screen = await renderTimeline(
+        [
+          withPictures(`Before ${second.reference} middle\n${first.reference}\nafter`, [
+            first,
+            second,
+            loose,
+          ]),
+        ],
+        { onImageExpand },
+      );
+      expect(inline(screen).map((image) => image.getAttribute("data-message-image"))).toEqual([
+        second.name,
+        first.name,
+      ]);
+      expect(previewed(screen.container)).toEqual([loose.name, second.name, first.name]);
+
+      const lineOf = (words: string) => {
+        const [found] = collectThreadFindRanges(screen.container, words);
+        return found!.range.getBoundingClientRect();
+      };
+      const [upper, lower] = inline(screen).map((image) => image.getBoundingClientRect());
+      expect(lineOf("Before").bottom).toBeLessThanOrEqual(upper!.top);
+      expect(lineOf("middle").top).toBeGreaterThanOrEqual(upper!.bottom);
+      expect(lineOf("middle").bottom).toBeLessThanOrEqual(lower!.top);
+      expect(lineOf("after").top).toBeGreaterThanOrEqual(lower!.bottom);
+      // No empty line where the text broke around the image.
+      expect(lineOf("after").top - lower!.bottom).toBeLessThan(16);
+
+      await click(screen.button(`Preview ${first.name}`));
+      const preview = onImageExpand.mock.calls[0]![0];
+      expect(preview.images.map((image: { name: string }) => image.name)).toEqual([
+        loose.name,
+        second.name,
+        first.name,
+      ]);
+      expect(preview.index).toBe(2);
+    });
+
+    it("sets neighbours side by side, whole and never enlarged", async () => {
+      const [wide, small] = [picture("wide", 800, 600), picture("small", 60, 30)];
+      await using screen = await renderTimeline([
+        withPictures(`Compare\n${wide.reference} ${small.reference}`, [wide, small]),
+      ]);
+      await vi.waitFor(() => {
+        const [left, right] = inline(screen).map((image) =>
+          image.querySelector("img")!.getBoundingClientRect(),
+        );
+        expect(left!.height).toBeCloseTo(192, 0);
+        expect(left!.width).toBeCloseTo(256, 0);
+        expect([right!.width, right!.height]).toEqual([60, 30]);
+        expect(right!.left).toBeGreaterThan(left!.right);
+      });
+    });
+
+    it("keeps a chip where an image would break the text, and for a repeat", async () => {
+      const [once, heading, quoted, cell] = [
+        picture("once"),
+        picture("heading"),
+        picture("quoted"),
+        picture("cell"),
+      ];
+      await using screen = await renderTimeline([
+        withPictures(
+          [
+            `See ${once.reference} and again ${once.reference}`,
+            `# Title ${heading.reference}`,
+            `> Quote ${quoted.reference}`,
+            `| a |\n| - |\n| ${cell.reference} |`,
+          ].join("\n\n"),
+          [once, heading, quoted, cell],
+        ),
+      ]);
+      expect(inline(screen).map((image) => image.getAttribute("data-message-image"))).toEqual([
+        once.name,
+      ]);
+      const chips = [...body(screen).querySelectorAll("[data-slot=context-chip-label]")];
+      expect(chips.map((chip) => chip.textContent.replace(/\s*1 KB$/, ""))).toEqual([
+        once.name,
+        heading.name,
+        quoted.name,
+        cell.name,
+      ]);
+    });
+
+    it("shows a message of references alone as media, and still copies them", async () => {
+      const [first, second] = [picture("first"), picture("second")];
+      const text = `${first.reference} ${second.reference}`;
+      await using screen = await renderTimeline([withPictures(text, [first, second])]);
+      expect(previewed(screen.container)).toEqual([first.name, second.name]);
+      expect(screen.container.querySelector("[data-user-message-body]")).toBeNull();
+      using write = vi.spyOn(navigator.clipboard, "write").mockResolvedValue();
+      await click(screen.button("Copy message"));
+      await vi.waitFor(() => expect(write).toHaveBeenCalledOnce());
+      const [item] = write.mock.calls[0]![0];
+      expect(await (await item!.getType("text/plain")).text()).toBe(text);
+    });
+
+    it("copies a selection across an image as the reference it was sent with", async () => {
+      const shot = picture("shot");
+      const text = `Before\n${shot.reference}\nafter`;
+      await using screen = await renderTimeline([withPictures(text, [shot])]);
+      const selection = getSelection()!;
+      selection.selectAllChildren(body(screen));
+      const data = new DataTransfer();
+      body(screen).dispatchEvent(
+        new ClipboardEvent("copy", { bubbles: true, cancelable: true, clipboardData: data }),
+      );
+      selection.removeAllRanges();
+      expect(data.getData("text/plain").trim()).toBe(text);
+      expect(
+        decodeComposerContextFragment(data.getData(COMPOSER_CONTEXT_CLIPBOARD_MIME))?.records,
+      ).toEqual([shot.record]);
+    });
+
+    it("falls back to the chip when the image does not load", async () => {
+      const broken = picture("broken");
+      await using screen = await renderTimeline([
+        withPictures(`Look at ${broken.reference} here`, [
+          { ...broken, image: { ...broken.image, previewUrl: "data:image/png;base64,AAAA" } },
+        ]),
+      ]);
+      await vi.waitFor(() => expect(inline(screen)).toHaveLength(0));
+      expect(body(screen).textContent).toContain(broken.name);
+      expect(body(screen).getBoundingClientRect().height).toBeLessThan(40);
+    });
+
+    it("folds by the length of the words, not the height of the images", async () => {
+      const [first, second] = [picture("first"), picture("second")];
+      const text = `One\n${first.reference}\ntwo\n${second.reference}\nthree`;
+      await using screen = await renderTimeline([withPictures(text, [first, second])]);
+      await vi.waitFor(() => expect(body(screen).offsetHeight).toBeGreaterThan(440));
+      expect(screen.buttons("Show full message")).toHaveLength(0);
+      const long = `${text}\n${Array.from({ length: 30 }, (_, line) => `Line ${line}`).join("\n")}`;
+      await screen.rerender(
+        <MessagesTimeline
+          {...baseProps()}
+          timelineEntries={[withPictures(long, [first, second])]}
+        />,
+      );
+      await expect.element(page.getByRole("button", { name: "Show full message" })).toBeVisible();
+    });
+
+    it("keeps an image's place when the sent message replaces the one being sent", async () => {
+      const sending = picture("sending", 300, 90);
+      const text = `Before\n${sending.reference}\nafter`;
+      const props = baseProps();
+      await using screen = await renderElement(
+        <MessagesTimeline {...props} timelineEntries={[withPictures(text, [sending])]} />,
+      );
+      const heightOf = () => inline(screen)[0]!.getBoundingClientRect().height;
+      await vi.waitFor(() => expect(heightOf()).toBeCloseTo(90, 0));
+      using _unloaded = vi
+        .spyOn(HTMLImageElement.prototype, "naturalWidth", "get")
+        .mockReturnValue(0);
+      const sent = {
+        ...sending,
+        image: {
+          ...sending.image,
+          id: "sent",
+          previewUrl: picture("sent", 300, 90).image.previewUrl,
+        },
+        record: { ...sending.record, attachmentId: "sent" },
+      };
+      await screen.rerender(
+        <MessagesTimeline {...props} timelineEntries={[withPictures(text, [sent])]} />,
+      );
+      expect(heightOf()).toBeCloseTo(90, 0);
+    });
+
+    it("holds an image's place from the size its file reports, before it loads", async () => {
+      const shot = picture("reported");
+      const { previewUrl, ...image } = shot.image;
+      stubbedAsset.url = previewUrl;
+      stubbedAsset.imageDimensions = { width: 300, height: 90 };
+      using _asset = {
+        [Symbol.dispose]: () => {
+          stubbedAsset.url = "";
+          stubbedAsset.imageDimensions = undefined;
+        },
+      };
+      using _unloaded = vi
+        .spyOn(HTMLImageElement.prototype, "naturalWidth", "get")
+        .mockReturnValue(0);
+      await using screen = await renderTimeline([
+        message(`Before\n${shot.reference}\nafter`, {
+          attachments: [image],
+          context: { version: 1, records: [shot.record] },
+        }),
+      ]);
+      const [shown] = inline(screen);
+      expect(shown!.getBoundingClientRect().height).toBeCloseTo(90, 0);
+    });
   });
 
   it.each(["image", "file"] as const)(
