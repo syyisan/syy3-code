@@ -133,6 +133,12 @@ const policies = (): ReadonlyArray<Policy> => [
     toggle: "WorktreeLayoutCommands",
   },
   {
+    id: "McpGateway",
+    title: "Allow the MCP gateway",
+    help: `Disabled stops ${APP_NAME} from adding its own sign-ins to the MCP servers agents use. Agents reach every server directly and sign in themselves.`,
+    toggle: "McpGateway",
+  },
+  {
     id: "AllowedDrivers",
     title: "Allowed providers",
     help: "Only the checked providers may run. Threads on other providers stay, marked unavailable.\n\nDisabled or Not Configured: no restriction.",

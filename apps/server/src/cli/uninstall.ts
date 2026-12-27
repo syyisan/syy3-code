@@ -412,10 +412,13 @@ const findUnrecordedLaunchers = Effect.fn("cli.uninstall.find_unrecorded_launche
   return owned;
 });
 
-// cmd.exe needs verbatim quoting and literal paths, with delayed expansion disabled. The shell
-// starts in System32 and runs ping from there, whatever directory `t3 uninstall` was run in.
-// Detached, it has no console, so ping would open a window of its own without headless conhost.
-export function spawnWindowsRemoval(environment: NodeJS.ProcessEnv, dir: string) {
+// Verbatim quoting and literal paths, without delayed expansion, starting in System32. ping would
+// open a window of its own without headless conhost. Launchers wait for this shell too: cmd.exe
+// reopens a .cmd once the CLI exits, and fails the command when the file is gone.
+export function spawnWindowsRemoval(
+  environment: NodeJS.ProcessEnv,
+  targets: { readonly dir?: string | undefined; readonly launchers: ReadonlyArray<string> },
+) {
   const ping = windowsSystem32Path(environment, "ping.exe");
   const conhost = windowsSystem32Path(environment, "conhost.exe");
   return NodeChildProcess.spawn(
@@ -425,7 +428,11 @@ export function spawnWindowsRemoval(environment: NodeJS.ProcessEnv, dir: string)
       "/v:off",
       "/s",
       "/c",
-      '"start "" /wait "%T3_UNINSTALL_CONHOST%" --headless "%T3_UNINSTALL_PING%" -n 3 127.0.0.1 >nul & rmdir /s /q "%T3_UNINSTALL_RUNTIME%""',
+      `"${[
+        'start "" /wait "%T3_UNINSTALL_CONHOST%" --headless "%T3_UNINSTALL_PING%" -n 3 127.0.0.1 >nul',
+        ...(targets.dir === undefined ? [] : ['rmdir /s /q "%T3_UNINSTALL_RUNTIME%"']),
+        ...targets.launchers.map((_, index) => `del /f /q "%T3_UNINSTALL_LAUNCHER_${index}%"`),
+      ].join(" & ")}"`,
     ],
     {
       cwd: NodePath.win32.dirname(ping),
@@ -433,7 +440,10 @@ export function spawnWindowsRemoval(environment: NodeJS.ProcessEnv, dir: string)
         ...process.env,
         T3_UNINSTALL_CONHOST: conhost,
         T3_UNINSTALL_PING: ping,
-        T3_UNINSTALL_RUNTIME: dir,
+        ...(targets.dir === undefined ? {} : { T3_UNINSTALL_RUNTIME: targets.dir }),
+        ...Object.fromEntries(
+          targets.launchers.map((launcher, index) => [`T3_UNINSTALL_LAUNCHER_${index}`, launcher]),
+        ),
       },
       windowsVerbatimArguments: true,
       detached: true,
@@ -686,9 +696,14 @@ const runUninstall = Effect.fn("cli.uninstall.run")(function* (input: {
   const owned = yield* Effect.filter(plan.launchers, (launcher) =>
     ownsLauncher(launcher, plan.versionsDir),
   );
+  const removedAfterExit: Array<string> = [];
   for (const launcher of plan.launchers) {
     if (!owned.includes(launcher)) {
       yield* Console.log(`Left ${launcher}: it no longer runs this installation.`);
+      continue;
+    }
+    if (platform === "win32") {
+      removedAfterExit.push(launcher);
       continue;
     }
     yield* fs.remove(launcher, { force: true }).pipe(
@@ -703,6 +718,10 @@ const runUninstall = Effect.fn("cli.uninstall.run")(function* (input: {
     yield* Console.log(`Removed ${launcher}.`);
   }
   for (const shim of plan.desktopShims) {
+    if (platform === "win32") {
+      removedAfterExit.push(shim);
+      continue;
+    }
     yield* fs.remove(shim, { force: true }).pipe(
       Effect.mapError(
         (cause) =>
@@ -725,27 +744,34 @@ const runUninstall = Effect.fn("cli.uninstall.run")(function* (input: {
     yield* Console.log(`Removed ${target}.`);
   }
   const dirToRemove = plan.baseDir ?? plan.runtimeDir;
-  if (dirToRemove !== undefined) {
-    // Windows refuses to unlink this running executable; a detached shell removes it after exit.
-    if (platform === "win32") {
-      const notScheduled = () =>
-        new CliUninstallError({
-          reason: `Could not schedule removal of ${dirToRemove}. Delete it yourself once this window is closed.`,
-        });
-      yield* awaitDetachedSpawn(() => spawnWindowsRemoval(environment, dirToRemove)).pipe(
-        Effect.mapError(notScheduled),
+  // Windows refuses to unlink this running executable; a detached shell removes it after exit.
+  if (platform === "win32") {
+    const removals = [...removedAfterExit, ...(dirToRemove === undefined ? [] : [dirToRemove])];
+    if (removals.length > 0) {
+      yield* awaitDetachedSpawn(() =>
+        spawnWindowsRemoval(environment, { dir: dirToRemove, launchers: removedAfterExit }),
+      ).pipe(
+        Effect.mapError(
+          (cause) =>
+            new CliUninstallError({
+              reason: `Could not schedule removal of ${removals.join(", ")}. Delete it yourself once this window is closed.`,
+              cause,
+            }),
+        ),
       );
-      yield* Console.log(`${dirToRemove} will be removed once the CLI exits.`);
-    } else {
-      yield* fs
-        .remove(dirToRemove, { recursive: true, force: true })
-        .pipe(
-          Effect.mapError(
-            (cause) => new CliUninstallError({ reason: `Could not remove ${dirToRemove}.`, cause }),
-          ),
-        );
-      yield* Console.log(`Removed ${dirToRemove}.`);
     }
+    for (const target of removals) {
+      yield* Console.log(`${target} will be removed once the CLI exits.`);
+    }
+  } else if (dirToRemove !== undefined) {
+    yield* fs
+      .remove(dirToRemove, { recursive: true, force: true })
+      .pipe(
+        Effect.mapError(
+          (cause) => new CliUninstallError({ reason: `Could not remove ${dirToRemove}.`, cause }),
+        ),
+      );
+    yield* Console.log(`Removed ${dirToRemove}.`);
   }
   yield* Console.log("");
   yield* Console.log(

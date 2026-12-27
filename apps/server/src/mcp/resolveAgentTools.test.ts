@@ -5,6 +5,7 @@ import {
   type ServerProvider,
   type ServerSettings,
 } from "@t3tools/contracts";
+import { isAgentMcpServerOff } from "@t3tools/shared/agentTools";
 import { describe, expect, it } from "vite-plus/test";
 
 import { listAgentTools, resolveAgentTools } from "./resolveAgentTools.ts";
@@ -28,6 +29,7 @@ const settings = {
         type: "http",
         url: "https://api.example.com/mcp",
         headers: [{ name: "X-Value", value: "private-header", sensitive: true }],
+        oauth: { clientId: "mine", clientSecret: { value: "private-client", sensitive: true } },
       },
     },
     docs: {
@@ -89,7 +91,7 @@ describe("listAgentTools", () => {
         enabled: true,
       },
     ]);
-    expect(JSON.stringify(listed)).not.toMatch(/private-header|private-variable/);
+    expect(JSON.stringify(listed)).not.toMatch(/private-header|private-variable|private-client/);
     // Skills are one row per name across providers; one a provider turned off is not offered.
     expect(listed.skills).toEqual([
       { name: "grill-me", providers: [claude], settingsEnabled: false, enabled: true },
@@ -134,5 +136,19 @@ describe("listAgentTools", () => {
       }).skills.map((row) => row.name);
     expect(listed("/work")).toEqual(["lint"]);
     expect(listed("/elsewhere")).toEqual(["machine-only"]);
+  });
+});
+
+describe("resolveAgentTools", () => {
+  it("turns off only the agents' own servers, never one syy3code gives them", () => {
+    const off = { ...settings, disabledAgentMcpServers: ["figma", "docs", "tracker", "figma"] };
+    const tools = resolveAgentTools(off, projectId);
+    expect(tools.disabledAgentMcpServers).toEqual(["figma"]);
+    expect(tools.servers.map((server) => server.name)).toEqual(["docs", "tracker"]);
+    // The notice and every project agree: a name a project defines is never "turned off".
+    expect(resolveAgentTools(off, null).disabledAgentMcpServers).toEqual(["figma"]);
+    expect(["figma", "docs", "tracker"].filter((name) => isAgentMcpServerOff(off, name))).toEqual([
+      "figma",
+    ]);
   });
 });

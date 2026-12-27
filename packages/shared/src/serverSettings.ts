@@ -15,6 +15,11 @@ import {
   resolveTextGenerationSelectionEnabled,
   textGeneratorForSelection,
   isProviderTextGenerationCapable,
+  type McpServerConfig,
+  type McpServerConfigWrite,
+  type McpServerName,
+  type McpServerProjectOverride,
+  type McpServerProjectOverrideWrite,
   type ModelSelection,
   type ProjectId,
   type ProjectScopedServerSettingKey,
@@ -301,6 +306,11 @@ const byHost = (tokens: unknown) =>
     ]),
   );
 
+/** A project's overrides as a client sends them. */
+type ProjectSettingsOverridesWrite = NonNullable<
+  NonNullable<ServerSettingsPatch["projectSettingsOverrides"]>[ProjectId]
+>;
+
 const knownProjectOverrideKeys = new Set(Object.keys(ProjectSettingsOverrides.fields));
 
 function pickOverrideKeys(entry: ProjectSettingsOverrides | undefined, known: boolean) {
@@ -319,7 +329,7 @@ const KEPT_WHEN_OMITTED = ["providerInstances", "mcpServers", "disabledSkills"] 
 
 function keptWhenOmitted(
   stored: ProjectSettingsOverrides | undefined,
-  entry: ProjectSettingsOverrides,
+  entry: ProjectSettingsOverridesWrite,
 ) {
   return Object.fromEntries(
     KEPT_WHEN_OMITTED.flatMap((key) =>
@@ -327,6 +337,32 @@ function keptWhenOmitted(
       entry[key] !== undefined || stored?.[key] === undefined ? [] : [[key, stored[key]]],
     ),
   );
+}
+
+/**
+ * A saved MCP server as it is stored. A client that doesn't know `oauth` leaves it out of what it
+ * sends back, so it stays while the URL does; `null` clears it.
+ */
+function withStoredOAuth(
+  stored: McpServerProjectOverride | undefined,
+  next: McpServerConfigWrite,
+): McpServerConfig;
+function withStoredOAuth(
+  stored: McpServerProjectOverride | undefined,
+  next: McpServerProjectOverrideWrite,
+): McpServerProjectOverride;
+function withStoredOAuth(
+  stored: McpServerProjectOverride | undefined,
+  next: McpServerProjectOverrideWrite,
+): McpServerProjectOverride {
+  const { transport, ...entry } = next;
+  if (transport === undefined) return entry;
+  if (transport.type !== "http") return { ...entry, transport };
+  const { oauth: sent, ...http } = transport;
+  const before = stored?.transport;
+  const oauth =
+    sent === undefined && before?.type === "http" && before.url === http.url ? before.oauth : sent;
+  return { ...entry, transport: oauth ? { ...http, oauth } : http };
 }
 
 /** An empty set of switches changes nothing, so it is not stored as an override. */
@@ -339,9 +375,27 @@ function withoutEmptyTools(entry: ProjectSettingsOverrides): ProjectSettingsOver
   };
 }
 
+function withKeptOAuth(
+  stored: ProjectSettingsOverrides | undefined,
+  entry: ProjectSettingsOverridesWrite,
+): ProjectSettingsOverrides {
+  const { mcpServers, ...rest } = entry;
+  if (mcpServers === undefined) return rest;
+  const before: Readonly<Record<string, McpServerProjectOverride>> = stored?.mcpServers ?? {};
+  return {
+    ...rest,
+    mcpServers: Object.fromEntries(
+      Object.entries(mcpServers).map(([name, server]) => [
+        name,
+        withStoredOAuth(before[name], server),
+      ]),
+    ),
+  };
+}
+
 function mergeProjectSettingsOverridesPatch(
   current: Readonly<Record<string, ProjectSettingsOverrides>>,
-  patch: Readonly<Record<string, ProjectSettingsOverrides | null>>,
+  patch: Readonly<Record<string, ProjectSettingsOverridesWrite | null>>,
 ): Record<string, ProjectSettingsOverrides> {
   const next = new Map(Object.entries(current));
   for (const [projectId, entry] of Object.entries(patch)) {
@@ -352,7 +406,7 @@ function mergeProjectSettingsOverridesPatch(
     next.set(projectId, {
       // Preserve downgraded storage, but reject new unknown writes so clients can detect unsupported settings.
       ...pickOverrideKeys(current[projectId], false),
-      ...pickOverrideKeys(withoutEmptyTools(entry), true),
+      ...pickOverrideKeys(withoutEmptyTools(withKeptOAuth(current[projectId], entry)), true),
       ...keptWhenOmitted(current[projectId], entry),
     });
   }
@@ -401,7 +455,7 @@ function translateLegacyProjectOverridePatch(
   }
   const currentEntries: Readonly<Record<string, ProjectSettingsOverrides>> =
     current.projectSettingsOverrides;
-  const entries = new Map<string, ProjectSettingsOverrides | null>(
+  const entries = new Map<string, ProjectSettingsOverridesWrite | null>(
     Object.entries(rest.projectSettingsOverrides ?? {}),
   );
   // Canonical entries outrank legacy maps, including deliberately omitted keys.
@@ -413,7 +467,7 @@ function translateLegacyProjectOverridePatch(
     if (map === undefined) return;
     for (const [projectId, value] of Object.entries(map)) {
       if (canonicalProjectIds.has(projectId)) continue;
-      const entry: ProjectSettingsOverrides = {
+      const entry: ProjectSettingsOverridesWrite = {
         ...(entries.get(projectId) ?? currentEntries[projectId]),
       };
       if (value === null || value === undefined) {
@@ -433,6 +487,28 @@ function translateLegacyProjectOverridePatch(
   } as ServerSettingsPatch;
 }
 
+/** `settings` with one server in a project's overrides set, or removed with `null`; the rest is kept. */
+function setProjectMcpServer(
+  settings: ServerSettings,
+  projectId: ProjectId,
+  name: McpServerName,
+  server: McpServerProjectOverrideWrite | null,
+): ServerSettings {
+  const { [projectId]: entry, ...projects }: Readonly<Record<string, ProjectSettingsOverrides>> =
+    settings.projectSettingsOverrides;
+  if (server === null && !Object.hasOwn(entry?.mcpServers ?? {}, name)) return settings;
+  const { [name]: replaced, ...others } = entry?.mcpServers ?? {};
+  const next = withoutEmptyTools({
+    ...entry,
+    mcpServers: server === null ? others : { ...others, [name]: withStoredOAuth(replaced, server) },
+  });
+  return {
+    ...settings,
+    projectSettingsOverrides:
+      Object.keys(next).length === 0 ? projects : { ...projects, [projectId]: next },
+  };
+}
+
 /**
  * A client from before `idleCompaction` patches the old boolean switch. Turning
  * it off keeps "Never" rather than reverting to the default.
@@ -447,6 +523,11 @@ function patchedIdleCompaction(
   if (typeof legacy === "string") return legacy;
   if (legacy) return "beforeCacheExpires";
   return globalIdleCompaction(current) === "off" ? "off" : "onReturn";
+}
+
+function setMembership(names: readonly string[], name: string, include: boolean) {
+  if (!include) return names.filter((entry) => entry !== name);
+  return names.includes(name) ? names : [...names, name];
 }
 
 export function applyServerSettingsPatch(
@@ -475,8 +556,11 @@ export function applyServerSettingsPatch(
     usagePriceOverrides: usagePriceOverridesPatch,
     usageModelAliases: usageModelAliasesPatch,
     mcpServers: mcpServersPatch,
+    removeProjectMcpServer,
+    setProjectMcpServer: projectMcpServer,
     rememberCodexMcpToolApproval,
     revokeCodexMcpToolApprovals,
+    setAgentMcpServerOff,
     // Entry replacement: deepMerge would keep keys the client meant to clear.
     projectSettingsOverrides: projectSettingsOverridesPatch,
     projectAgentBrowserAccessOverrides: _legacyBrowserAccess,
@@ -587,6 +671,13 @@ export function applyServerSettingsPatch(
   const next = deepMerge(current, patchForMerge);
   const nextWithReplacementsBase = {
     ...next,
+    disabledAgentMcpServers: setAgentMcpServerOff
+      ? setMembership(
+          next.disabledAgentMcpServers,
+          setAgentMcpServerOff.name,
+          setAgentMcpServerOff.off,
+        )
+      : next.disabledAgentMcpServers,
     favorites,
     providerModelPreferences: nextModelPreferences,
     ...(worktreeCleanupPatch === undefined
@@ -744,7 +835,17 @@ export function applyServerSettingsPatch(
     // Each server is replaced whole: deepMerge would mix a stdio and an http
     // transport, or keep a variable the client removed.
     ...(mcpServersPatch !== undefined
-      ? { mcpServers: mergeSettingsEntries(current.mcpServers, mcpServersPatch) }
+      ? {
+          mcpServers: mergeSettingsEntries(
+            current.mcpServers,
+            Object.fromEntries(
+              Object.entries(mcpServersPatch).map(([name, server]) => [
+                name,
+                server && withStoredOAuth(current.mcpServers[name], server),
+              ]),
+            ),
+          ),
+        }
       : {}),
     ...(patch.disabledSkills !== undefined ? { disabledSkills: patch.disabledSkills } : {}),
     ...(patch.sourceControlWriterModelSelection !== undefined
@@ -762,7 +863,7 @@ export function applyServerSettingsPatch(
   const resolvedBackgroundActivity = resolveBackgroundActivitySettings(
     normalizedBackgroundActivity,
   );
-  const nextWithReplacements = {
+  const updated = {
     ...withIdleCompaction(nextWithReplacementsBase, patchedIdleCompaction(current, patch)),
     codexMcpToolApprovals,
     ...deriveLegacyProjectOverrides(nextWithReplacementsBase),
@@ -771,6 +872,16 @@ export function applyServerSettingsPatch(
     providerHealthRefreshInterval: resolvedBackgroundActivity.providerHealthRefreshInterval,
     backgroundActivityProfile: resolvedBackgroundActivity.profile,
   };
+  const projectServer =
+    projectMcpServer ?? (removeProjectMcpServer && { ...removeProjectMcpServer, server: null });
+  const nextWithReplacements = projectServer
+    ? setProjectMcpServer(
+        updated,
+        projectServer.projectId,
+        projectServer.name,
+        projectServer.server,
+      )
+    : updated;
   if (!selectionPatch) {
     return nextWithReplacements;
   }

@@ -9,6 +9,7 @@ import {
   EnvironmentId,
   ProviderDriverKind,
   ProviderInstanceId,
+  ProviderThreadId,
   ProjectId,
   IssueTrackerKind,
   SecretProviderId,
@@ -25,6 +26,9 @@ import {
   RunId,
   WS_METHODS,
   WsRpcGroup,
+  type AuthEnvironmentScope,
+  AuthStandardClientScopes,
+  mcpClientScopes,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
@@ -473,6 +477,177 @@ it.effect.each([WS_METHODS.subscribeVcsBranch, WS_METHODS.subscribeVcsStatus] as
     }),
 );
 
+describe("agents' MCP servers", () => {
+  const isAgentMcpMethod = (tag: string) =>
+    tag === WS_METHODS.toolsAgentMcpServers || tag === WS_METHODS.toolsImportAgentMcpServer;
+  const group = WsRpcGroup.omit(
+    ...[...WsRpcGroup.requests.keys()].filter(
+      (
+        tag,
+      ): tag is Exclude<
+        keyof typeof RPC_REQUIRED_SCOPES,
+        typeof WS_METHODS.toolsAgentMcpServers | typeof WS_METHODS.toolsImportAgentMcpServer
+      > => !isAgentMcpMethod(tag),
+    ),
+  );
+  const input = {
+    from: { name: "docs", file: "~/.claude.json" },
+    name: "docs",
+    server: {
+      enabled: true,
+      transport: { type: "stdio" as const, command: "docs-mcp", args: [], env: [] },
+    },
+  };
+  const call = Effect.fnUntraced(function* (scopes: ReadonlyArray<AuthEnvironmentScope>) {
+    let handled = 0;
+    const count = <A>(value: A) => Effect.sync(() => (handled++, value));
+    const client = yield* RpcTest.makeClient(group).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          group.toLayerHandler(WS_METHODS.toolsAgentMcpServers, () => count({ servers: [] })),
+          group.toLayerHandler(WS_METHODS.toolsImportAgentMcpServer, () => count({})),
+          RpcAuthorization.layer(scopes),
+        ),
+      ),
+    );
+    return {
+      list: yield* client[WS_METHODS.toolsAgentMcpServers]({}).pipe(Effect.result),
+      copy: yield* client[WS_METHODS.toolsImportAgentMcpServer](input).pipe(Effect.result),
+      handled: () => handled,
+    };
+  });
+
+  it.effect.each([
+    ["a guest, who has no scopes", []],
+    // Every level an outside MCP client signs in with, full access included.
+    ...(
+      ["read-only", "approval-required", "auto-accept-edits", "auto", "full-access"] as const
+    ).map((access) => [`an mcp-client session with ${access}`, mcpClientScopes(access)] as const),
+    [
+      "a limited link that may change settings and run work",
+      AuthStandardClientScopes.filter((scope) => scope !== AuthProvidersManageScope),
+    ],
+  ] as ReadonlyArray<readonly [string, ReadonlyArray<AuthEnvironmentScope>]>)(
+    "refuses to list or copy them for %s",
+    ([, scopes]) =>
+      Effect.gen(function* () {
+        const { list, copy, handled } = yield* call(scopes);
+        expect(list).toMatchObject({ failure: { requiredPermission: AuthProvidersManageScope } });
+        expect(copy).toMatchObject({ failure: { _tag: "EnvironmentAuthorizationError" } });
+        expect(handled()).toBe(0);
+      }),
+  );
+
+  it.effect("needs the settings grant too for a copy, which saves a setting", () =>
+    Effect.gen(function* () {
+      const { copy, handled } = yield* call([AuthProvidersManageScope]);
+      expect(copy).toMatchObject({ failure: { requiredPermission: AuthSettingsWriteScope } });
+      expect(handled()).toBe(1);
+      expect((yield* call([AuthProvidersManageScope, AuthSettingsWriteScope])).handled()).toBe(2);
+    }),
+  );
+});
+
+describe("T3's MCP sign-ins", () => {
+  const methods = [
+    WS_METHODS.mcpGatewayServers,
+    WS_METHODS.mcpGatewaySignInStart,
+    WS_METHODS.mcpGatewaySignInComplete,
+    WS_METHODS.mcpGatewaySignOut,
+    WS_METHODS.providerMcpSignInStart,
+    WS_METHODS.providerMcpSignInComplete,
+  ] as const;
+  type Method = (typeof methods)[number];
+  const isMethod = (tag: string): tag is Method => (methods as ReadonlyArray<string>).includes(tag);
+  const group = WsRpcGroup.omit(
+    ...[...WsRpcGroup.requests.keys()].filter(
+      (tag): tag is Exclude<keyof typeof RPC_REQUIRED_SCOPES, Method> => !isMethod(tag),
+    ),
+  );
+  const call = Effect.fnUntraced(function* (scopes: ReadonlyArray<AuthEnvironmentScope>) {
+    const handled: Array<string> = [];
+    const answer = <A>(name: string, value: A) => Effect.sync(() => (handled.push(name), value));
+    const authorizationUrl = "https://logs.example/authorize";
+    const signedInAt = "2026-01-01T00:00:00.000Z";
+    const client = yield* RpcTest.makeClient(group).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          group.toLayerHandler(WS_METHODS.mcpGatewayServers, () =>
+            answer("list", { enabled: true, servers: [] }),
+          ),
+          group.toLayerHandler(WS_METHODS.mcpGatewaySignInStart, () =>
+            answer("start", { authorizationUrl }),
+          ),
+          group.toLayerHandler(WS_METHODS.mcpGatewaySignInComplete, () =>
+            answer("complete", { signedInAt }),
+          ),
+          group.toLayerHandler(WS_METHODS.mcpGatewaySignOut, () => answer("sign-out", undefined)),
+          group.toLayerHandler(WS_METHODS.providerMcpSignInStart, () =>
+            answer("card start", { authorizationUrl, signedInAt: null }),
+          ),
+          group.toLayerHandler(WS_METHODS.providerMcpSignInComplete, () =>
+            answer("card complete", { signedInAt }),
+          ),
+          RpcAuthorization.layer(scopes),
+        ),
+      ),
+    );
+    const server = "logs";
+    const callbackUrl = "http://127.0.0.1:4000/callback?code=c";
+    const card = {
+      threadId: ThreadId.make("thread"),
+      providerThreadId: ProviderThreadId.make("provider-thread"),
+      server,
+    };
+    const changes = [
+      yield* client[WS_METHODS.mcpGatewaySignInStart]({ server }).pipe(Effect.result),
+      yield* client[WS_METHODS.mcpGatewaySignInComplete]({ server, callbackUrl }).pipe(
+        Effect.result,
+      ),
+      yield* client[WS_METHODS.mcpGatewaySignOut]({ server }).pipe(Effect.result),
+      yield* client[WS_METHODS.providerMcpSignInStart](card).pipe(Effect.result),
+      yield* client[WS_METHODS.providerMcpSignInComplete]({ ...card, callbackUrl }).pipe(
+        Effect.result,
+      ),
+    ];
+    const list = yield* client[WS_METHODS.mcpGatewayServers]({}).pipe(Effect.result);
+    return { changes, list, handled };
+  });
+
+  it.effect.each([
+    ["a guest, who has no scopes", []],
+    ["someone who may only read", [AuthOrchestrationReadScope]],
+    ...(
+      ["read-only", "approval-required", "auto-accept-edits", "auto", "full-access"] as const
+    ).map((access) => [`an mcp-client session with ${access}`, mcpClientScopes(access)] as const),
+    [
+      "a limited link that may change settings and run work",
+      AuthStandardClientScopes.filter((scope) => scope !== AuthProvidersManageScope),
+    ],
+  ] as ReadonlyArray<readonly [string, ReadonlyArray<AuthEnvironmentScope>]>)(
+    "refuses to start, complete or end one for %s",
+    ([, scopes]) =>
+      Effect.gen(function* () {
+        const { changes, handled } = yield* call(scopes);
+        expect(changes).toHaveLength(5);
+        for (const change of changes) {
+          expect(change).toMatchObject({
+            failure: { requiredPermission: AuthProvidersManageScope },
+          });
+        }
+        // The list shows no more than the settings a reader already sees.
+        expect(handled).toEqual(scopes.includes(AuthOrchestrationReadScope) ? ["list"] : []);
+      }),
+  );
+
+  it.effect("serves whoever manages providers", () =>
+    Effect.gen(function* () {
+      const { handled } = yield* call([AuthProvidersManageScope]);
+      expect(handled).toEqual(["start", "complete", "sign-out", "card start", "card complete"]);
+    }),
+  );
+});
+
 describe("settings mutation authorization", () => {
   const group = WsRpcGroup.omit(
     ...[...WsRpcGroup.requests.keys()].filter(
@@ -532,6 +707,11 @@ describe("settings mutation authorization", () => {
           providerInstanceMutation,
         }).pipe(Effect.flip),
       ).toMatchObject({ requiredPermission: AuthSettingsWriteScope });
+      expect(
+        yield* client[WS_METHODS.serverUpdateSettings]({
+          patch: { removeProjectMcpServer: { projectId: ProjectId.make("project"), name: "docs" } },
+        }).pipe(Effect.flip),
+      ).toMatchObject({ requiredPermission: AuthSettingsWriteScope });
       // Removing a secret provider clears settings fields that read from it.
       expect(
         yield* client[WS_METHODS.serverUpdateSettings]({
@@ -571,6 +751,50 @@ describe("settings mutation authorization", () => {
             providerInstanceMutation,
           }).pipe(Effect.flip),
         ).toMatchObject({ requiredPermission: AuthProvidersManageScope });
+        const projectServer = { projectId: ProjectId.make("project"), name: "docs" };
+        for (const patch of [
+          { setAgentMcpServerOff: { name: "docs", off: true } },
+          { disabledAgentMcpServers: ["docs"] },
+        ]) {
+          const update = (scopes: ReadonlyArray<AuthEnvironmentScope>) =>
+            Effect.gen(function* () {
+              const limited = yield* RpcTest.makeClient(group);
+              return yield* limited[WS_METHODS.serverUpdateSettings]({ patch }).pipe(Effect.result);
+            }).pipe(
+              Effect.provide(
+                Layer.merge(
+                  group.toLayerHandler(WS_METHODS.serverUpdateSettings, () =>
+                    Effect.succeed(DEFAULT_SERVER_SETTINGS),
+                  ),
+                  RpcAuthorization.layer(scopes),
+                ),
+              ),
+              Effect.scoped,
+            );
+          // What a limited link or a read-only guest holds never turns an agent's server off.
+          expect(
+            yield* update([AuthOrchestrationReadScope, AuthOrchestrationOperateScope]),
+          ).toMatchObject({ failure: { requiredPermission: AuthSettingsWriteScope } });
+          expect((yield* update([AuthSettingsWriteScope]))._tag).toBe("Success");
+        }
+        for (const patch of [
+          { removeProjectMcpServer: projectServer },
+          {
+            setProjectMcpServer: {
+              ...projectServer,
+              server: {
+                enabled: true,
+                transport: { type: "stdio" as const, command: "docs-mcp", args: [], env: [] },
+              },
+            },
+          },
+          // Even a switch, which a whole project entry may carry without this grant.
+          { setProjectMcpServer: { ...projectServer, server: { enabled: false } } },
+        ]) {
+          expect(
+            yield* client[WS_METHODS.serverUpdateSettings]({ patch }).pipe(Effect.flip),
+          ).toMatchObject({ requiredPermission: AuthProvidersManageScope });
+        }
         expect(
           yield* client[WS_METHODS.serverUpdateSettings]({
             patch: { secretProviders: { [SecretProviderId.make("personal")]: null } },

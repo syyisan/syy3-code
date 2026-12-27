@@ -29,6 +29,7 @@ import type {
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { toolOutputImages } from "@t3tools/shared/toolOutput";
+import { mcpFailureKey } from "@t3tools/shared/agentTools";
 import { mcpServersLeftOutNames } from "@t3tools/shared/mcpServersLeftOut";
 import {
   ChatAttachmentId,
@@ -93,6 +94,7 @@ import * as PortScanner from "../../preview/PortScanner.ts";
 import { attachmentRelativePath } from "../../attachmentStore.ts";
 import { WorkflowAgentTranscriptReadObserver } from "../workflowAgentTranscript.ts";
 import * as ServerConfig from "../../config.ts";
+import * as ServerSettings from "../../serverSettings.ts";
 import * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
 import { T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH } from "@t3tools/provider-core/server/orchestrationInstructions";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
@@ -890,8 +892,19 @@ describe("ClaudeAdapterV2 MCP query overrides", () => {
               env: [{ name: "SUPABASE_ACCESS_TOKEN", value: "token", sensitive: true }],
             },
           },
+          {
+            name: "mail",
+            transport: {
+              type: "http",
+              url: "https://mail.example.test/mcp",
+              headers: [],
+              oauth: { clientId: "client-id", clientSecret: { value: "kept", sensitive: true } },
+            },
+          },
         ],
         disabledSkills: ["grill-me"],
+        // From `.claude.json`, a repository's `.mcp.json` or a plugin, whatever its name.
+        disabledAgentMcpServers: ["figma", "odd name.x"],
       },
     };
     const queryPolicy = ClaudeAdapterV2.claudeRuntimeQueryPolicyForRuntimePolicy(
@@ -915,9 +928,14 @@ describe("ClaudeAdapterV2 MCP query overrides", () => {
           args: ["-y", "@supabase/mcp-server-supabase"],
           env: { SUPABASE_ACCESS_TOKEN: "token" },
         },
+        // The agent signs in as before; the client from settings stays in T3 Code.
+        mail: { type: "http", url: "https://mail.example.test/mcp", headers: {} },
         ...T3_MCP_SERVERS,
       },
-      sdkSettings: { skillOverrides: { "grill-me": "off" } },
+      sdkSettings: {
+        skillOverrides: { "grill-me": "off" },
+        deniedMcpServers: [{ serverName: "figma" }, { serverName: "odd name.x" }],
+      },
     });
 
     const initialKey = ClaudeAdapterV2.claudeEffectiveQueryPolicyKey(queryPolicy, overrides);
@@ -1648,7 +1666,7 @@ describe("ClaudeAdapterV2 append-system-prompt-file launch argument", () => {
         endpoint: "http://127.0.0.1:43123/mcp",
         authorizationHeader: "Bearer secret-claude-token",
         browserToolsAvailable: true,
-        tools: { servers: [], disabledSkills },
+        tools: { servers: [], disabledSkills, disabledAgentMcpServers: ["docs"] },
       });
     }
     const runtime = yield* adapter.openSession({
@@ -1744,7 +1762,7 @@ describe("ClaudeAdapterV2 append-system-prompt-file launch argument", () => {
 
   // regression: #15073 the SDK replaced the --settings launch argument with T3's settings
   it.effect.each([
-    `--settings '{"skillOverrides":{"lint":"off"},"showThinkingSummaries":false}'`,
+    `--settings '{"skillOverrides":{"lint":"off"},"deniedMcpServers":[{"serverName":"figma"}],"showThinkingSummaries":false}'`,
     "--settings user-settings.json",
   ])("merges %s beneath T3's settings", (launchArgs) =>
     Effect.gen(function* () {
@@ -1752,13 +1770,14 @@ describe("ClaudeAdapterV2 append-system-prompt-file launch argument", () => {
       const cwd = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-claude-settings-" });
       yield* fileSystem.writeFileString(
         NodePath.join(cwd, "user-settings.json"),
-        '{"skillOverrides":{"lint":"off"},"showThinkingSummaries":false}',
+        '{"skillOverrides":{"lint":"off"},"deniedMcpServers":[{"serverName":"figma"}],"showThinkingSummaries":false}',
       );
       const { exit, opened } = yield* startTurnWithLaunchArgs(launchArgs, cwd, ["grill-me"]);
       assert.isTrue(Exit.isSuccess(exit));
       // The thread's skill switches join the launch settings instead of replacing them.
       assert.deepInclude(opened[0]!.settings, {
         skillOverrides: { lint: "off", "grill-me": "off" },
+        deniedMcpServers: [{ serverName: "figma" }, { serverName: "docs" }],
         showThinkingSummaries: true,
       });
       assert.isUndefined(opened[0]!.extraArgs?.["settings"]);
@@ -9358,10 +9377,20 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       }
       const notices = harness.events.flatMap((event) =>
         event.type === "turn_item.updated" && event.turnItem.type === "system_notice"
-          ? [mcpServersLeftOutNames(event.turnItem.message)]
+          ? [[mcpServersLeftOutNames(event.turnItem.message), event.turnItem.mcpStartupFailures]]
           : [],
       );
-      assert.deepEqual(notices, ["tracker, offline"]);
+      const { startupFailures } = yield* McpProviderSessions.McpProviderSessions;
+      assert.deepEqual(notices, [
+        ["tracker, offline", (yield* startupFailures).map((failure) => mcpFailureKey(failure))],
+      ]);
+      assert.deepEqual(
+        (yield* startupFailures).map(({ name, reason }) => [name, reason]),
+        [
+          ["tracker", "left-out"],
+          ["offline", "left-out"],
+        ],
+      );
     }).pipe(
       Effect.scoped,
       Effect.provide(
@@ -9381,6 +9410,9 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         mcp: {
           mcpServerStatus: Effect.succeed([
             { name: "linear", status: "needs-auth" },
+            { name: "dismissed", status: "needs-auth" },
+            { name: "broken", status: "failed", error: "Error POSTing (HTTP 500): bad key abc" },
+            { name: "t3-code", status: "failed" },
             { name: "claude.ai Gmail", status: "needs-auth", scope: "claudeai" },
             { name: "docs", status: "connected" },
           ]),
@@ -9425,10 +9457,22 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           : [],
       );
       assert.deepEqual(signIns, ["linear"]);
+      const { startupFailures } = yield* McpProviderSessions.McpProviderSessions;
+      const { threadId, providerThread } = harness;
+      const signIn = { threadId, providerThreadId: providerThread.id };
+      assert.deepEqual(
+        (yield* startupFailures).map((failure) => [failure.name, failure.signIn, failure.detail]),
+        [
+          ["linear", signIn, undefined],
+          ["dismissed", signIn, undefined],
+          ["broken", undefined, "HTTP 500"],
+        ],
+      );
     }).pipe(
       Effect.scoped,
       Effect.provide(
         Layer.mergeAll(
+          ServerSettings.layerTest({ dismissedMcpSignIns: ["dismissed"] }).pipe(Layer.orDie),
           IdAllocator.layer,
           McpProviderSessions.layer,
           NodeServices.layer,
@@ -9541,17 +9585,96 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     ),
   );
 
-  it.effect(
-    "asks to sign in to an MCP server once per lost sign-in, even after an idle release reopens Claude",
-    () =>
+  it.effect("asks to sign in to a server T3 relays when it failed for want of T3's sign-in", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeWakeHarnessWithOptions({
+        mcp: {
+          mcpServerStatus: Effect.succeed([
+            { name: "logs", status: "failed" },
+            { name: "other", status: "failed" },
+          ]),
+          readMcpResource: () => Effect.die("unexpected MCP resource read"),
+          callMcpTool: () => Effect.die("unexpected MCP tool call"),
+        },
+      });
+      yield* (yield* McpProviderSessions.McpProviderSessions).set({
+        environmentId: EnvironmentId.make("environment-claude-gateway"),
+        threadId: harness.threadId,
+        providerSessionId: "provider-session-claude-gateway",
+        providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+        endpoint: "http://127.0.0.1:43123/mcp",
+        authorizationHeader: "Bearer secret-claude-token",
+        browserToolsAvailable: true,
+        // The gateway refused only logs for want of a sign-in; other failed for another reason.
+        gatewaySignInRequired: (server) => Effect.succeed(server === "logs"),
+      });
+      yield* harness.runtime.startTurn(
+        makeClaudeTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make("mcp-gateway-sign-in"),
+          text: "Read the logs",
+          attachments: [],
+        }),
+      );
+      yield* harness.offerAndWait(
+        claudeSdkFrame({
+          type: "system",
+          subtype: "init",
+          uuid: "mcp-gateway-sign-in-init",
+          session_id: WAKE_NATIVE_SESSION,
+          mcp_servers: [
+            { name: "logs", status: "failed" },
+            { name: "other", status: "failed" },
+          ],
+        }),
+      );
+      yield* Queue.offer(
+        harness.sdkMessages,
+        makeResultFrame({ uuid: "mcp-gateway-sign-in-result", result: "Done" }),
+      );
+      yield* Queue.take(harness.terminalReceipts);
+      const signIns = harness.events.flatMap((event) =>
+        event.type === "turn_item.updated" &&
+        event.turnItem.type === "system_notice" &&
+        event.turnItem.mcpSignIn !== undefined
+          ? [event.turnItem.mcpSignIn.server]
+          : [],
+      );
+      assert.deepEqual(signIns, ["logs"]);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
+  it.effect.each([
+    { broken: "needs-auth", tells: "asks to sign in to" },
+    { broken: "failed", tells: "reports" },
+  ] as const)(
+    "$tells an MCP server once per $broken, even after an idle release reopens Claude",
+    ({ broken }) =>
       Effect.gen(function* () {
-        let linearStatus: "needs-auth" | "connected" = "needs-auth";
+        let linearStatus: typeof broken | "connected" = broken;
         const noticesAfterTurn: Array<number> = [];
+        const failuresAfterTurn: Array<number> = [];
+        let listedKeys: ReadonlyArray<string> = [];
+        const sessions = yield* McpProviderSessions.McpProviderSessions;
         const harness = yield* makeWakeHarnessWithOptions({
           environment: yield* savedClaudeHome(WAKE_NATIVE_SESSION),
           freshQueueOnReopen: true,
           mcp: {
-            mcpServerStatus: Effect.sync(() => [{ name: "linear", status: linearStatus }]),
+            mcpServerStatus: Effect.sync(() => [
+              { name: "linear", status: linearStatus, error: "connect ECONNREFUSED" },
+            ]),
             readMcpResource: () => Effect.die("unexpected MCP resource read"),
             callMcpTool: () => Effect.die("unexpected MCP tool call"),
           },
@@ -9586,12 +9709,19 @@ describe("ClaudeAdapterV2 background wake turns", () => {
             makeResultFrame({ uuid: `mcp-sign-in-once-result-${ordinal}`, result: "Planned" }),
           );
           yield* Queue.take(harness.terminalReceipts);
+          const listed = yield* sessions.startupFailures;
+          failuresAfterTurn.push(listed.length);
+          if (listed.length > 0) listedKeys = listed.map((failure) => mcpFailureKey(failure));
           noticesAfterTurn.push(
             harness.events.filter(
               (event) =>
                 event.type === "turn_item.updated" &&
                 event.turnItem.type === "system_notice" &&
-                event.turnItem.mcpSignIn !== undefined,
+                (broken === "failed"
+                  ? event.turnItem.message === "The linear MCP server failed to start." &&
+                    event.turnItem.mcpStartupFailures?.length === 1 &&
+                    event.turnItem.mcpStartupFailures[0] === listedKeys[0]
+                  : event.turnItem.mcpSignIn !== undefined),
             ).length,
           );
         });
@@ -9627,10 +9757,11 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         yield* runTurn(reopened, resumed, 2);
         linearStatus = "connected";
         yield* runTurn(reopened, resumed, 3);
-        linearStatus = "needs-auth";
+        linearStatus = broken;
         yield* runTurn(reopened, resumed, 4);
 
         assert.deepEqual(noticesAfterTurn, [1, 1, 1, 2]);
+        assert.deepEqual(failuresAfterTurn, [1, 1, 0, 1]);
       }).pipe(
         Effect.scoped,
         Effect.provide(

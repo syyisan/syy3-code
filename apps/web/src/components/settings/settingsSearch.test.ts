@@ -285,7 +285,7 @@ describe("searchSettings", () => {
         filterAvailableSettingsSearchItems({ ...availability, hasAgentToolsEnvironment }),
       );
     expect(results(false).map((item) => item.id)).not.toContain("mcp-servers");
-    expect(results(true)[0]).toMatchObject({ id: "mcp-servers", to: "/settings/providers" });
+    expect(results(true)[0]).toMatchObject({ id: "mcp-servers", to: "/settings/tools" });
   });
 
   it("finds keybinding commands by label, command id, and default key", () => {
@@ -513,6 +513,7 @@ describe("movedSettingsPath", () => {
     expect(movedSettingsPath("/settings/appearance", "diff-color-scheme")).toBe("/settings/diffs");
     expect(movedSettingsPath("/settings/connections", "network-access")).toBe("/settings/access");
     expect(movedSettingsPath("/settings/storage", "storage-worktrees")).toBe("/settings/worktrees");
+    expect(movedSettingsPath("/settings/providers", "mcp-servers")).toBe("/settings/tools");
     expect(movedSettingsPath("/settings/storage", "")).toBe("/settings/maintenance");
     expect(movedSettingsPath("/settings/integrations", "devices")).toBe("/settings/devices");
     expect(movedSettingsPath("/settings/beta", "")).toBe("/settings/labs");
@@ -525,6 +526,9 @@ describe("movedSettingsPath", () => {
     expect(movedSettingsPath("/settings/general", "constructor")).toBeNull();
     expect(movedSettingsPath("/settings/general", "__proto__")).toBeNull();
     expect(movedSettingsPath("/settings/projects", "project-defaults")).toBeNull();
+    expect(movedSettingsPath("/settings/providers", "")).toBeNull();
+    expect(movedSettingsPath("/settings/providers", "usage-providers")).toBeNull();
+    expect(movedSettingsPath("/settings/providers", "codex-auth=%7B%7D")).toBeNull();
     expect(movedSettingsPath("/settings/connections", "remote-environments")).toBeNull();
     expect(movedSettingsPath("/settings/appearance", "theme")).toBeNull();
   });
@@ -548,6 +552,12 @@ describe("syy3code settings tab and desktopOnly search", () => {
     // Unit tests run outside Electron (isElectron === false), so desktopOnly items are excluded.
     expect(settingsForThisPlatform(SETTINGS_SEARCH_ITEMS).map((entry) => entry.id)).not.toContain(
       "window-close-behavior",
+    );
+  });
+
+  it("offers the default side chat model on web too", () => {
+    expect(settingsForThisPlatform(SETTINGS_SEARCH_ITEMS).map((entry) => entry.id)).toContain(
+      "side-chat-default-model",
     );
   });
 

@@ -25,6 +25,7 @@ import { GuestShareDialogHost } from "../components/chat/GuestShareControls";
 import { ThreadToolsDialogHost } from "../components/chat/ThreadToolsDialog";
 import { ThreadWorkspaceDialogHost } from "../components/chat/ThreadWorkspaceDialog";
 import { ThreadHandoffDialogHost } from "../components/chat/ThreadHandoffDialog";
+import { McpSignInDialogHost } from "../components/mcp/McpSignInDialog";
 import { UseInAnotherAppDialogHost } from "../components/mcp/UseInAnotherAppDialog";
 import { AddProjectToMachineDialogHost } from "../components/AddProjectToMachineDialog";
 import { AddProjectDialogHost } from "../components/AddProjectDialog";
@@ -217,6 +218,7 @@ function RootRouteBranch() {
       <ThreadToolsDialogHost />
       <ThreadHandoffDialogHost />
       <ThreadWorkspaceDialogHost />
+      <McpSignInDialogHost />
       <ProjectCloneToastCoordinator />
       <SavedKeyNotice />
       <AddProjectToMachineDialogHost />

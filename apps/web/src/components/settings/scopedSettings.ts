@@ -6,6 +6,8 @@ import {
   globalIdleCompaction,
   idleCompactionPatch,
   isNullableProjectSettingsOverride,
+  type McpServerOAuth,
+  type McpServerProjectOverrideWrite,
   type McpServerVariable,
   readsIdleCompactionModes,
   PROJECT_SCOPED_SERVER_SETTING_KEYS,
@@ -697,12 +699,24 @@ const redactedVariables = (variables: readonly McpServerVariable[]) =>
     ...(sensitive && (value.length > 0 || valueRedacted === true) ? { valueRedacted: true } : {}),
   }));
 
+const redactedClientSecret = ({
+  value,
+  valueRedacted,
+}: NonNullable<McpServerOAuth["clientSecret"]>) => ({
+  value: "",
+  sensitive: true,
+  ...(value.length > 0 || valueRedacted === true ? { valueRedacted: true } : {}),
+});
+
 /** MCP servers as the response shows them: replacing a saved secret changes nothing visible. */
-function redactedMcpServers(servers: NonNullable<ServerSettingsPatch["mcpServers"]>) {
+function redactedMcpServers(
+  servers: Readonly<Record<string, McpServerProjectOverrideWrite | null>>,
+) {
   return Object.fromEntries(
     Object.entries(servers).map(([name, server]) => {
       if (server === null) return [name, null];
       const { transport } = server;
+      if (transport === undefined) return [name, server];
       return [
         name,
         {
@@ -710,7 +724,16 @@ function redactedMcpServers(servers: NonNullable<ServerSettingsPatch["mcpServers
           transport:
             transport.type === "stdio"
               ? { ...transport, env: redactedVariables(transport.env) }
-              : { ...transport, headers: redactedVariables(transport.headers) },
+              : {
+                  ...transport,
+                  headers: redactedVariables(transport.headers),
+                  ...(transport.oauth?.clientSecret && {
+                    oauth: {
+                      ...transport.oauth,
+                      clientSecret: redactedClientSecret(transport.oauth.clientSecret),
+                    },
+                  }),
+                },
         },
       ];
     }),
@@ -731,15 +754,38 @@ function redactedWebhookNotifications(
 /** Older servers silently drop unknown keys; report them so rows cannot stay mixed forever. */
 function droppedSettingKeys(write: ScopedServerWrite, saved: ServerSettings | undefined) {
   if (saved === undefined) return [];
-  const { mcpServers, webhookNotifications } = write.patch;
+  const {
+    mcpServers,
+    webhookNotifications,
+    setProjectMcpServer,
+    removeProjectMcpServer,
+    setAgentMcpServerOff,
+    ...plainPatch
+  } = write.patch;
+  const projectServer =
+    setProjectMcpServer ?? (removeProjectMcpServer && { ...removeProjectMcpServer, server: null });
   const patch = {
-    ...write.patch,
+    ...plainPatch,
+    ...(projectServer && {
+      projectSettingsOverrides: {
+        ...plainPatch.projectSettingsOverrides,
+        [projectServer.projectId]: {
+          ...plainPatch.projectSettingsOverrides?.[projectServer.projectId],
+          mcpServers: redactedMcpServers({ [projectServer.name]: projectServer.server }),
+        },
+      },
+    }),
     ...(mcpServers === undefined ? {} : { mcpServers: redactedMcpServers(mcpServers) }),
     ...(webhookNotifications === undefined
       ? {}
       : { webhookNotifications: redactedWebhookNotifications(webhookNotifications) }),
   };
-  return Object.entries(patch).flatMap(([key, value]) => {
+  // The response has only the list this one change ends up in.
+  const agentServerDropped =
+    setAgentMcpServerOff !== undefined &&
+    (saved.disabledAgentMcpServers ?? []).includes(setAgentMcpServerOff.name) !==
+      setAgentMcpServerOff.off;
+  const dropped = Object.entries(patch).flatMap(([key, value]) => {
     if (key === "backgroundActivity" && write.patch.backgroundActivity !== undefined) {
       // Servers normalize this object, so compare effective values rather than the raw patch.
       const before = resolveServerBackgroundActivitySettings(write.previous);
@@ -766,6 +812,7 @@ function droppedSettingKeys(write: ScopedServerWrite, saved: ServerSettings | un
       ? [key]
       : [];
   });
+  return agentServerDropped ? [...dropped, "setAgentMcpServerOff"] : dropped;
 }
 
 type ScopedSettingsPlan = ReturnType<typeof planScopedSettingsPatch>;

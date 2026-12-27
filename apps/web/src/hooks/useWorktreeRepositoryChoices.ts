@@ -3,9 +3,8 @@ import {
   type WorktreeRepositoryChoice,
 } from "@t3tools/client-runtime/state/thread-repositories";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
-import { useEffect, useEffectEvent } from "react";
 
-import { subscribeDocumentReturn } from "~/lib/documentActivity";
+import { useDocumentReturn } from "~/hooks/useDocumentReturn";
 import { filesystemEnvironment } from "~/state/filesystem";
 import { useEnvironmentQuery } from "~/state/query";
 
@@ -16,9 +15,6 @@ interface WorktreeRepositoryChoices {
   readonly tracksGitRepositories: boolean;
   readonly refresh: (() => void) | null;
 }
-
-// A tab return fires both focus and visibilitychange; one read serves both.
-const RETURN_DEBOUNCE_MS = 250;
 
 const NO_TRACKED_FOLDERS: WorktreeRepositoryChoices = Object.freeze({
   choices: Object.freeze([]),
@@ -57,20 +53,7 @@ export function useWorktreeRepositoryChoices(
         folders: folders.data.folders,
         projectRoot: project.workspaceRoot,
       }).length === 0);
-  const refreshFolders = useEffectEvent(folders.refresh);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to the window's return to re-read folders changed outside the app
-  useEffect(() => {
-    if (!awaitsChoice) return;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const unsubscribe = subscribeDocumentReturn(() => {
-      clearTimeout(timer);
-      timer = setTimeout(refreshFolders, RETURN_DEBOUNCE_MS);
-    });
-    return () => {
-      unsubscribe();
-      clearTimeout(timer);
-    };
-  }, [awaitsChoice]);
+  useDocumentReturn(awaitsChoice, folders.refresh);
   if (project === null || !tracksFolders) return NO_TRACKED_FOLDERS;
   if (folders.data === null) {
     // Unknown, whether loading or unreadable: the server decides, so a worktree send it cannot

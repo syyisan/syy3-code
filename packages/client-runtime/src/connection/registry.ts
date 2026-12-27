@@ -129,6 +129,8 @@ export class EnvironmentRegistry extends Context.Service<
     readonly assertKnownAddress: (
       route: ConnectionRoute,
     ) => Effect.Effect<void, ConnectionBlockedError>;
+    /** Pairing checks this before it spends a one-time code on a credential it could not keep. */
+    readonly assertCanSave: Effect.Effect<void, Persistence.ConnectionPersistenceError>;
     readonly reconcilePlatform: (
       registrations: ReadonlyArray<PlatformConnectionRegistration>,
     ) => Effect.Effect<void>;
@@ -1330,6 +1332,7 @@ export const make = Effect.gen(function* () {
     start,
     register,
     assertKnownAddress,
+    assertCanSave: registrations.assertCanSave,
     reconcilePlatform,
     remove,
     removeRoute,

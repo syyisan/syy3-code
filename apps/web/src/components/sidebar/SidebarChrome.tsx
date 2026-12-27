@@ -3,6 +3,7 @@ import {
   ArrowRightIcon,
   ChartNoAxesColumnIcon,
   PuzzleIcon,
+  CircleAlertIcon,
   SettingsIcon,
 } from "lucide-react";
 import type { ReactNode } from "react";
@@ -12,6 +13,7 @@ import { Link, useLocation, useNavigate, useRouter } from "@tanstack/react-route
 
 import { useAtomValue } from "@effect/atom-react";
 import { useEnvironmentIdentificationMode } from "../../hooks/useSettings";
+import { useHasUnseenMcpFailures } from "../../state/seenMcpFailures";
 import { useHiddenNavigationEntries } from "../../hooks/useHiddenNavigationEntries";
 import { isHomeDraftOpen } from "../../homeDraft";
 import { shortcutLabelForCommand } from "../../keybindings";
@@ -261,6 +263,7 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
   const issuesSupported = useIssuesSupported();
   const [hiddenEntries] = useHiddenNavigationEntries();
   const hasUsablePlugin = useHasUsablePlugin();
+  const toolsNeedAttention = useHasUnseenMcpFailures();
   const closeMobileSidebar = () => {
     if (isMobile) {
       setOpenMobile(false);
@@ -313,8 +316,22 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
       ) : (
         <>
           <SidebarUtilityItem
-            icon={<SettingsIcon />}
-            label={gt("Settings")}
+            icon={
+              <>
+                <SettingsIcon />
+                {toolsNeedAttention ? (
+                  <span
+                    aria-hidden
+                    className="absolute end-0.5 top-0.5 rounded-full bg-sidebar text-warning-foreground"
+                  >
+                    <CircleAlertIcon className="size-3" />
+                  </span>
+                ) : null}
+              </>
+            }
+            label={
+              toolsNeedAttention ? gt("Settings: an MCP server needs attention") : gt("Settings")
+            }
             onClick={handleSettingsClick}
           />
           {pullRequestsSupported && !hiddenEntries.includes("pullRequests") ? (

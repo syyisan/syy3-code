@@ -209,6 +209,17 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   threadHandoffBlocked: Schema.optionalKey(Schema.Boolean),
   /** Server adds the user's MCP servers and skill switches to sessions, and answers `tools.list`. */
   agentTools: Schema.optionalKey(Schema.Boolean),
+  /** Settings patches take `setProjectMcpServer` and `removeProjectMcpServer`; older servers drop
+      them without an error. */
+  projectMcpServerEdits: Schema.optionalKey(Schema.Boolean),
+  /** Serves `tools.agentMcpServers` and `tools.importAgentMcpServer`. Absent on upstream servers,
+      which list agents' servers but can't copy one without its secrets being entered again. */
+  agentMcpServerImport: Schema.optionalKey(Schema.Boolean),
+  /** Settings patches take `setAgentMcpServerOff`; older servers drop it without an error. */
+  agentMcpServerUpdates: Schema.optionalKey(Schema.Boolean),
+  /** Serves `mcpGateway.servers`, its sign-in and sign-out. Upstream servers can serve them without
+      saying so. */
+  mcpGatewaySignIn: Schema.optionalKey(Schema.Boolean),
   /** Server has the Thread groups beta and its `threadGroupsEnabled` setting. */
   threadGroups: Schema.optionalKey(Schema.Boolean),
   /** Serves `orchestration.updateThreadGroup`. Elsewhere clients change each member they loaded. */

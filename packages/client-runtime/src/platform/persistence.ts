@@ -63,6 +63,8 @@ export class ConnectionTargetStore extends Context.Service<
 export class ConnectionRegistrationStore extends Context.Service<
   ConnectionRegistrationStore,
   {
+    /** Fails when a registration could not be saved now. Leaves nothing behind. */
+    readonly assertCanSave: Effect.Effect<void, ConnectionPersistenceError>;
     /**
      * Records of routes missing from `routes` are dropped.
      */

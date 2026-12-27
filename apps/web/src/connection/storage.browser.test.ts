@@ -107,3 +107,32 @@ it.effect("opens a saved thread whose text is gzipped", () =>
     expect(loaded.projection.thread.id).toBe(projection.thread.id);
   }).pipe(Effect.provide(ConnectionStorage.layer)),
 );
+
+it.effect("checks that a connection can be saved without leaving anything in the catalog", () =>
+  Effect.gen(function* () {
+    const registrations = yield* Persistence.ConnectionRegistrationStore;
+    const catalogRows = Effect.promise(
+      () =>
+        new Promise<ReadonlyArray<IDBValidKey>>((resolve, reject) => {
+          const opened = indexedDB.open("t3code:connection-runtime");
+          opened.addEventListener("error", () => reject(opened.error));
+          opened.addEventListener("success", () => {
+            const database = opened.result;
+            const keys = database.transaction("catalog").objectStore("catalog").getAllKeys();
+            keys.addEventListener("error", () => reject(keys.error));
+            keys.addEventListener("success", () => {
+              database.close();
+              resolve(keys.result);
+            });
+          });
+        }),
+    );
+    yield* registrations.setPinned(EnvironmentId.make("pinned"), true);
+    const before = yield* catalogRows;
+
+    yield* registrations.assertCanSave;
+
+    expect(before).not.toEqual([]);
+    expect(yield* catalogRows).toEqual(before);
+  }).pipe(Effect.provide(ConnectionStorage.layer)),
+);

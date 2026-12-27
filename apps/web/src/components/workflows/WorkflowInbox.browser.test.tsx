@@ -1271,8 +1271,10 @@ describe("WorkflowInbox answers only the question that was read", () => {
     await readable("b: bug or intended?");
     clickChoice("Bug", 2);
     expect(answers()).toEqual(["a"]);
-    await screen.getByRole("button", { name: /Bug/ }).click();
+    // The second press lands on what took the question's place, and selects none of its text.
+    await screen.getByRole("button", { name: /Bug/ }).dblClick();
     await expect.element(screen.getByText("Queue clear.")).toBeVisible();
+    expect(getSelection()?.type).not.toBe("Range");
     expect(answers()).toEqual(["a", "b"]);
   });
 
@@ -1418,6 +1420,8 @@ describe("WorkflowInbox answers only the question that was read", () => {
     };
     await screen.rerender(<QueueWithPane tick={1} />);
     await readable("p: bug or intended?");
+    expect(document.querySelectorAll("[data-inbox-row]")).toHaveLength(1);
+    expect(selectedRow()).toContain("Sync labels");
     await screen.getByRole("button", { name: /Intended/ }).click();
     await vi.waitFor(() => expect(answers()).toEqual(["p"]));
   });

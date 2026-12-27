@@ -1,5 +1,6 @@
 import {
   DEFAULT_SERVER_SETTINGS,
+  McpServerOAuth,
   type McpServerProjectOverride,
   type McpServerVariable,
   ProjectId,
@@ -123,6 +124,62 @@ describe("changesProjectMcpServers", () => {
     ],
   ])("catches %s", (_, mcpServers) => {
     expect(changesServers(mcpServers)).toBe(true);
+  });
+
+  const client = {
+    clientId: "mine",
+    issuer: "https://accounts.example.test",
+    tokenEndpoint: "https://tokens.example.test/token",
+    clientSecret: { value: "", sensitive: true, valueRedacted: true },
+  } satisfies McpServerOAuth;
+  const mail = (oauth?: McpServerOAuth): McpServerProjectOverride => ({
+    enabled: true,
+    transport: {
+      type: "http",
+      url: "https://mail.example.test/mcp",
+      headers: [],
+      ...(oauth && { oauth }),
+    },
+  });
+  const withMail = (mcpServer: McpServerProjectOverride): ServerSettings => ({
+    ...settings,
+    projectSettingsOverrides: { [projectId]: { mcpServers: { mail: mcpServer } } },
+  });
+  const changesMail = (from: McpServerProjectOverride, to: McpServerProjectOverride) =>
+    changesProjectMcpServers(withMail(from), {
+      projectSettingsOverrides: { [projectId]: { mcpServers: { mail: to } } },
+    });
+
+  it("catches a change to any part of a server's OAuth client", () => {
+    const { clientSecret, ...addresses } = client;
+    const edits: Record<keyof McpServerOAuth, ReadonlyArray<McpServerOAuth>> = {
+      clientId: [{ ...client, clientId: "theirs" }],
+      issuer: [
+        { ...client, issuer: "https://attacker.example.test" },
+        { clientId: "mine", tokenEndpoint: client.tokenEndpoint, clientSecret },
+      ],
+      tokenEndpoint: [
+        { ...client, tokenEndpoint: "https://attacker.example.test/token" },
+        { clientId: "mine", issuer: client.issuer, clientSecret },
+      ],
+      clientSecret: [
+        addresses,
+        { ...client, clientSecret: { ...clientSecret, value: "typed" } },
+        { ...client, clientSecret: { value: "", sensitive: true } },
+        { ...client, clientSecret: { ...clientSecret, storedAs: { server: "docs" } } },
+      ],
+    };
+    // A field added to the client later has to be compared as well.
+    expect(Object.keys(edits).toSorted()).toEqual(Object.keys(McpServerOAuth.fields).toSorted());
+    for (const edit of Object.values(edits).flat()) {
+      expect(changesMail(mail(client), mail(edit)), JSON.stringify(edit)).toBe(true);
+    }
+    expect(changesMail(mail(), mail(client))).toBe(true);
+    expect(changesMail(mail(client), mail(client))).toBe(false);
+  });
+
+  it("lets an older client send a server back without the OAuth client it doesn't know", () => {
+    expect(changesMail(mail(client), mail())).toBe(false);
   });
 
   it("does not tell a caller that a typed value is the stored secret", () => {

@@ -3,6 +3,8 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import { AgentScope } from "@t3tools/shared/AgentScope";
+import { mcpFailureKey } from "@t3tools/shared/agentTools";
+import { mcpVariablesUnsetMessage } from "@t3tools/shared/mcpServersLeftOut";
 import {
   EnvironmentId,
   MessageId,
@@ -26,6 +28,8 @@ import {
   ThreadId,
   TurnItemId,
   ServerSettingsError,
+  type ManagedPolicySummary,
+  type OrchestrationV2LinkOrigin,
   type ThreadToolOverrides,
   type McpServerProjectOverrides,
   type ServerSettings as ServerSettingsType,
@@ -56,6 +60,8 @@ import * as ProjectService from "../project/ProjectService.ts";
 import * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as McpClientOAuth from "../mcp/McpClientOAuth.ts";
+import * as McpGateway from "../mcp/McpGateway.ts";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -402,6 +408,7 @@ function makeThreadCreatedEvent(input: {
   readonly projectId?: ProjectId;
   readonly delegatedBy?: ThreadId;
   readonly toolOverrides?: ThreadToolOverrides;
+  readonly linkOrigin?: OrchestrationV2LinkOrigin;
 }) {
   return Effect.gen(function* () {
     const projectId =
@@ -443,6 +450,7 @@ function makeThreadCreatedEvent(input: {
       lastVisitedAt: null,
       deletedAt: null,
       ...(input.toolOverrides === undefined ? {} : { toolOverrides: input.toolOverrides }),
+      ...(input.linkOrigin === undefined ? {} : { linkOrigin: input.linkOrigin }),
     };
     return {
       id: yield* input.idAllocator.allocate.event({ threadId: input.threadId }),
@@ -628,6 +636,7 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
     readonly failEventStream?: boolean;
     readonly normalizeThreadLoadModelSelection?: (selection: ModelSelection) => ModelSelection;
     readonly driver?: ProviderDriverKind;
+    readonly threadTools?: ProviderAdapter.ProviderAdapterV2["Service"]["threadTools"];
     readonly capabilities?: OrchestrationV2ProviderCapabilities;
     readonly extensionStatuses?: OrchestrationV2ProviderSession["extensionStatuses"];
     readonly mcpConfigs?: Ref.Ref<
@@ -690,7 +699,7 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
     driver: options.driver ?? CODEX_DRIVER,
     ...(options.viewedIdlePolicy ? { viewedIdlePolicy: options.viewedIdlePolicy } : {}),
     getCapabilities: () => Effect.succeed(options.capabilities ?? CodexCapabilities),
-    threadTools: Effect.succeed({ mcpServers: true, skills: true }),
+    threadTools: options.threadTools ?? Effect.succeed({ mcpServers: true, skills: true }),
     planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" }),
     openSession: (input) =>
       Effect.gen(function* () {
@@ -939,6 +948,7 @@ function layerTest(input: {
   readonly hangSessionScopeClose?: boolean;
   readonly startTurn?: Effect.Effect<void, ProviderAdapter.ProviderAdapterProtocolError>;
   readonly driver?: ProviderDriverKind;
+  readonly threadTools?: ProviderAdapter.ProviderAdapterV2["Service"]["threadTools"];
   readonly prepareCompaction?: ProviderAdapter.ProviderAdapterV2SessionRuntime["prepareCompaction"];
   readonly interruptTurn?: Effect.Effect<void>;
   readonly beforeUnload?: Effect.Effect<void>;
@@ -960,6 +970,7 @@ function layerTest(input: {
     readonly resume: Deferred.Deferred<void>;
   };
   readonly serverSettingsLayer?: ReturnType<typeof ServerSettings.layerTest>;
+  readonly mcpGatewayLayer?: Layer.Layer<McpGateway.McpGateway>;
   readonly projectServiceLayer?: Layer.Layer<ProjectService.ProjectService>;
   readonly installationGateLayer?: Layer.Layer<ProviderInstallationGate.ProviderInstallationGate>;
   readonly portDiscoveryLayer?: Layer.Layer<PortScanner.PortDiscovery>;
@@ -994,6 +1005,7 @@ function layerTest(input: {
         ? {}
         : { normalizeThreadLoadModelSelection: input.normalizeThreadLoadModelSelection }),
       ...(input.driver === undefined ? {} : { driver: input.driver }),
+      ...(input.threadTools === undefined ? {} : { threadTools: input.threadTools }),
       ...(input.capabilities === undefined ? {} : { capabilities: input.capabilities }),
       ...(input.extensionStatuses === undefined
         ? {}
@@ -1096,6 +1108,7 @@ function layerTest(input: {
           input.installationGateLayer ?? ProviderInstallationGate.layer,
           ThreadCommandExecutor.layer,
           ...(input.serverSettingsLayer === undefined ? [] : [input.serverSettingsLayer]),
+          ...(input.mcpGatewayLayer === undefined ? [] : [input.mcpGatewayLayer]),
           ...(input.projectServiceLayer === undefined ? [] : [input.projectServiceLayer]),
           ...(input.portDiscoveryLayer === undefined ? [] : [input.portDiscoveryLayer]),
           ...(input.toolCallSweepGate === undefined
@@ -1198,9 +1211,11 @@ function runBrowserAccessScenario(input: {
   readonly delegatedBy?: ThreadId;
   readonly toolOverrides?: ThreadToolOverrides;
   readonly settingsUnreadable?: boolean;
+  readonly disabledAgentMcpServers?: ReadonlyArray<string>;
   readonly nextToolOverrides?: ThreadToolOverrides;
   readonly mcpServers?: ServerSettingsType["mcpServers"];
   readonly projectMcpServers?: McpServerProjectOverrides;
+  readonly takesMcpServers?: boolean;
 }) {
   return Effect.gen(function* () {
     const state = yield* Ref.make(emptyState);
@@ -1273,6 +1288,9 @@ function runBrowserAccessScenario(input: {
       Effect.provide(
         layerTest({
           state,
+          ...(input.takesMcpServers === false && {
+            threadTools: Effect.succeed({ mcpServers: false, skills: false }),
+          }),
           idleTimeoutMs: 1_000,
           mcpConfigs,
           projectServiceLayer: layerProjectService,
@@ -1282,6 +1300,9 @@ function runBrowserAccessScenario(input: {
             ServerSettings.layerTest({
               enableAgentBrowserAccess: input.enableAgentBrowserAccess,
               ...(input.mcpServers === undefined ? {} : { mcpServers: input.mcpServers }),
+              ...(input.disabledAgentMcpServers === undefined
+                ? {}
+                : { disabledAgentMcpServers: input.disabledAgentMcpServers }),
               ...(input.enableAgentDeviceAccess === undefined
                 ? {}
                 : { enableAgentDeviceAccess: input.enableAgentDeviceAccess }),
@@ -5601,6 +5622,22 @@ it.effect("ProviderSessionManagerV2 keeps a thread's skills off when settings ca
   }),
 );
 
+it.effect("keeps the agent's own servers off for a thread that can't be read", () =>
+  Effect.gen(function* () {
+    const captured = yield* runBrowserAccessScenario({
+      enableAgentBrowserAccess: true,
+      projectOverride: true,
+      createThread: false,
+      disabledAgentMcpServers: ["figma"],
+      mcpServers: {
+        docs: { enabled: true, transport: { type: "stdio", command: "docs", args: [], env: [] } },
+      },
+    });
+    assert.deepEqual(captured?.tools?.servers, []);
+    assert.deepEqual(captured?.tools?.disabledAgentMcpServers, ["figma"]);
+  }),
+);
+
 it.effect(
   "ProviderSessionManagerV2 keeps a project's tool settings when the project can't be found",
   () =>
@@ -5620,6 +5657,285 @@ it.effect(
       assert.deepEqual(captured?.tools?.servers, []);
     }),
 );
+
+it.effect(
+  "fills the environment variables MCP servers name and leaves out one that isn't set",
+  () =>
+    Effect.gen(function* () {
+      const captured = yield* runBrowserAccessScenario({
+        enableAgentBrowserAccess: true,
+        projectOverride: true,
+        mcpServers: {
+          linear: {
+            enabled: true,
+            transport: {
+              type: "http",
+              url: "https://mcp.linear.app/${LINEAR_PATH:-mcp}",
+              headers: [
+                { name: "Authorization", value: "Bearer ${LINEAR_TOKEN}", sensitive: false },
+              ],
+            },
+          },
+          tracker: {
+            enabled: true,
+            transport: {
+              type: "stdio",
+              command: "tracker-mcp",
+              args: [],
+              env: [{ name: "TOKEN", value: "${env:TRACKER_TOKEN}", sensitive: false }],
+            },
+          },
+        },
+      }).pipe(
+        Effect.provideService(HostProcess.Environment, { LINEAR_TOKEN: "lin-123" }),
+        // No login shell to read on Windows, so only the environment counts.
+        Effect.provideService(HostProcess.Platform, "win32"),
+      );
+      assert.deepEqual(captured?.tools?.servers, [
+        {
+          name: "linear",
+          transport: {
+            type: "http",
+            url: "https://mcp.linear.app/mcp",
+            headers: [{ name: "Authorization", value: "Bearer lin-123", sensitive: false }],
+          },
+          // What settings wrote stays beside it.
+          configured: {
+            type: "http",
+            url: "https://mcp.linear.app/${LINEAR_PATH:-mcp}",
+            headers: [{ name: "Authorization", value: "Bearer ${LINEAR_TOKEN}", sensitive: false }],
+          },
+        },
+      ]);
+    }),
+);
+
+it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+  "reads no login shell for a provider that takes no MCP servers",
+  () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const home = yield* fileSystem.makeTempDirectoryScoped();
+      yield* fileSystem.writeFileString(`${home}/sh`, `#!/bin/sh\necho read >> "${home}/reads"\n`);
+      yield* fileSystem.chmod(`${home}/sh`, 0o755);
+      const open = (takesMcpServers: boolean) =>
+        runBrowserAccessScenario({
+          enableAgentBrowserAccess: true,
+          projectOverride: true,
+          takesMcpServers,
+          mcpServers: {
+            docs: {
+              enabled: true,
+              transport: { type: "http", url: "https://docs.example.test/${DOCS}", headers: [] },
+            },
+          },
+        }).pipe(
+          Effect.provideService(HostProcess.Platform, "linux"),
+          Effect.provideService(HostProcess.Environment, { SHELL: `${home}/sh` }),
+        );
+      assert.isDefined(yield* open(false));
+      assert.isFalse(yield* fileSystem.exists(`${home}/reads`));
+      yield* open(true);
+      assert.isTrue(yield* fileSystem.exists(`${home}/reads`));
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+// Windows can't run the stand-in login shell; os-jank.test.ts covers its environment-only path.
+describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("unset MCP variables", () => {
+  it.effect.each([
+    { kind: "exclusive", capabilities: ExclusiveCapabilities },
+    { kind: "shared", capabilities: CodexCapabilities },
+  ])(
+    "tells a thread once which MCP servers an unset variable left out of its $kind session",
+    ({ kind, capabilities }) =>
+      Effect.gen(function* () {
+        const state = yield* Ref.make(emptyState);
+        const mcpConfigs = yield* Ref.make<
+          ReadonlyArray<McpProviderSession.McpProviderSessionConfig | undefined>
+        >([]);
+        const fileSystem = yield* FileSystem.FileSystem;
+        const home = yield* fileSystem.makeTempDirectoryScoped();
+        yield* fileSystem.writeFileString(`${home}/profile`, "");
+        yield* fileSystem.writeFileString(`${home}/reads`, "");
+        yield* fileSystem.writeFileString(
+          `${home}/sh`,
+          `#!/bin/sh\necho read >> "${home}/reads"\n. "${home}/profile"\neval "$2"\n`,
+        );
+        yield* fileSystem.chmod(`${home}/sh`, 0o755);
+        const shellReads = fileSystem
+          .readFileString(`${home}/reads`)
+          .pipe(Effect.map((reads) => reads.split("\n").length - 1));
+        const settings = yield* ServerSettings.ServerSettingsService.pipe(
+          Effect.provide(
+            ServerSettings.layerTest({
+              mcpServers: {
+                docs: {
+                  enabled: true,
+                  transport: {
+                    type: "http",
+                    url: "https://docs.example.test/${DOCS_PATH}",
+                    headers: [],
+                  },
+                },
+                tracker: {
+                  enabled: true,
+                  transport: {
+                    type: "stdio",
+                    command: "tracker",
+                    args: ["${tracker_token}"],
+                    env: [{ name: "KEY", value: "${TRACKER_KEY}", sensitive: true }],
+                  },
+                },
+              },
+            }),
+          ),
+        );
+        yield* Effect.gen(function* () {
+          const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+          const eventSink = yield* EventSink.EventSinkV2;
+          const idAllocator = yield* IdAllocator.IdAllocatorV2;
+          const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+          const threadId = ThreadId.make("thread-mcp-variables");
+          const providerSessionId = idAllocator.derive.providerSession({
+            providerInstanceId: modelSelection.instanceId,
+          });
+          const now = yield* DateTime.now;
+          yield* eventSink.write({
+            events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+          });
+          const providerThread = makeProviderThread({
+            idAllocator,
+            threadId,
+            providerSessionId,
+            now,
+          });
+          const turn = Effect.fnUntraced(function* (runOrdinal: number) {
+            const runtime = yield* manager.open({
+              threadId,
+              providerSessionId,
+              modelSelection,
+              runtimePolicy,
+            });
+            if (kind === "shared") {
+              yield* runtime.resumeThread({
+                providerThread,
+                threadId,
+                modelSelection,
+                runtimePolicy,
+              });
+            }
+            const runId = idAllocator.derive.run({ threadId, ordinal: runOrdinal });
+            yield* runtime.startTurn({
+              appThread: (yield* projectionStore.getThreadProjection(threadId)).thread,
+              threadId,
+              runId,
+              runOrdinal,
+              providerTurnOrdinal: runOrdinal,
+              attemptId: idAllocator.derive.runAttempt({ runId, attemptOrdinal: 1 }),
+              rootNodeId: idAllocator.derive.rootNode({ runId }),
+              providerThread,
+              message: {
+                createdBy: "user",
+                creationSource: "web",
+                messageId: yield* idAllocator.allocate.message({ threadId, ordinal: runOrdinal }),
+                text: "turn",
+                attachments: [],
+              },
+              modelSelection,
+              runtimePolicy,
+            });
+          }, Effect.scoped);
+          const { getThreadRecords } = projectionStore;
+          const notices = getThreadRecords(threadId, ["turnItems"]).pipe(
+            Effect.map(({ turnItems }) =>
+              turnItems.flatMap((item) =>
+                item.type === "system_notice" && item.mcpStartupFailures !== undefined
+                  ? [[item.level, item.message, item.mcpStartupFailures]]
+                  : [],
+              ),
+            ),
+          );
+          const { startupFailures } = yield* McpProviderSessions.McpProviderSessions;
+          const failed = startupFailures.pipe(
+            Effect.map((failures) =>
+              failures.map(({ name, definedBy, reason, unsetVariables }) => [
+                name,
+                definedBy,
+                reason,
+                unsetVariables,
+              ]),
+            ),
+          );
+          const listedAs = (name: string) =>
+            mcpFailureKey({
+              instanceId: modelSelection.instanceId,
+              name,
+              definedBy: "settings",
+              projectId: null,
+              canDisable: true,
+              reason: "unset-variables",
+            });
+          const docsFailed = ["docs", "settings", "unset-variables", ["DOCS_PATH"]];
+          const reopen = manager.detach({ threadId, providerSessionId });
+
+          yield* turn(1);
+          const first = [
+            "warning",
+            mcpVariablesUnsetMessage(["docs (DOCS_PATH)", "tracker (tracker_token, TRACKER_KEY)"]),
+            [listedAs("docs"), listedAs("tracker")],
+          ];
+          assert.deepEqual(yield* notices, [first]);
+          assert.deepEqual(yield* failed, [
+            docsFailed,
+            ["tracker", "settings", "unset-variables", ["tracker_token", "TRACKER_KEY"]],
+          ]);
+          assert.equal(yield* shellReads, 1);
+          yield* turn(2);
+          assert.deepEqual(yield* notices, [first], "the same servers are missing");
+          assert.equal(yield* shellReads, 1, "a live session does not read the shell again");
+
+          yield* fileSystem.writeFileString(
+            `${home}/profile`,
+            "export tracker_token=shell-token TRACKER_KEY=shell-key\n",
+          );
+          yield* reopen;
+          yield* turn(3);
+          const second = [
+            "warning",
+            mcpVariablesUnsetMessage(["docs (DOCS_PATH)"]),
+            [listedAs("docs")],
+          ];
+          assert.deepEqual(yield* notices, [first, second]);
+          assert.deepEqual(yield* failed, [docsFailed]);
+          const servers = (yield* Ref.get(mcpConfigs)).at(-1)?.tools?.servers;
+          assert.deepEqual(
+            servers?.map(({ transport }) => transport),
+            [
+              {
+                type: "stdio",
+                command: "tracker",
+                args: ["shell-token"],
+                env: [{ name: "KEY", value: "shell-key", sensitive: true }],
+              },
+            ],
+          );
+          assert.notInclude(JSON.stringify(yield* notices), "shell-");
+        }).pipe(
+          Effect.provide(
+            layerTest({
+              state,
+              mcpConfigs,
+              idleTimeoutMs: 60_000,
+              capabilities,
+              serverSettingsLayer: Layer.succeed(ServerSettings.ServerSettingsService, settings),
+            }),
+          ),
+          Effect.provideService(HostProcess.Platform, "linux"),
+          Effect.provideService(HostProcess.Environment, { SHELL: `${home}/sh` }),
+        );
+      }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+});
 
 it.effect("ProviderSessionManagerV2 revokes MCP credentials when release persistence fails", () =>
   Effect.gen(function* () {
@@ -9389,12 +9705,20 @@ it.effect.each([
         yield* settings.updateSettings({ disabledSkills: ["review"] });
         assert.equal(yield* nextTurn, 4, "a skill switched off");
         assert.deepEqual((yield* latestTools)?.disabledSkills, ["review"]);
+        yield* settings.updateSettings({ setAgentMcpServerOff: { name: "figma", off: true } });
+        assert.equal(yield* nextTurn, 5, "the agent's own server turned off");
+        assert.deepEqual((yield* latestTools)?.disabledAgentMcpServers, ["figma"]);
+        // Codex can't start without a server whose name has a dot, so a restart would be for nothing.
+        yield* settings.updateSettings({ setAgentMcpServerOff: { name: "a.b", off: true } });
+        assert.equal(yield* nextTurn, 5, "one the agent can't turn off");
+        yield* settings.updateSettings({ setAgentMcpServerOff: { name: "figma", off: false } });
+        assert.equal(yield* nextTurn, 6, "turned on again");
 
         yield* Ref.set(pendingWork, true);
         yield* settings.updateSettings({ mcpServers: { notes: server("two", false) } });
-        assert.equal(yield* nextTurn, 4, "background work would be lost");
+        assert.equal(yield* nextTurn, 6, "background work would be lost");
         yield* Ref.set(pendingWork, false);
-        assert.equal(yield* nextTurn, 5, "the work ended");
+        assert.equal(yield* nextTurn, 7, "the work ended");
         assert.deepEqual((yield* latestTools)?.servers, []);
       }).pipe(
         Effect.provide(
@@ -9410,6 +9734,258 @@ it.effect.each([
         ),
       );
     }),
+);
+
+const NOTES_TRANSPORT = {
+  type: "http" as const,
+  url: "https://notes.example.test/mcp",
+  headers: [{ name: "X-Team", value: "team-secret", sensitive: true }],
+};
+
+/** One thread with an HTTP server `notes` and a command server, and T3's sign-ins under test control. */
+const makeGatewayScenario = Effect.fn("makeGatewayScenario")(function* (input: {
+  readonly kind: "exclusive" | "shared";
+  readonly linkOrigin?: OrchestrationV2LinkOrigin;
+  readonly managedPolicy?: ManagedPolicySummary;
+  readonly withoutGateway?: boolean;
+}) {
+  const state = yield* Ref.make(emptyState);
+  const mcpConfigs = yield* Ref.make<
+    ReadonlyArray<McpProviderSession.McpProviderSessionConfig | undefined>
+  >([]);
+  const pendingWork = yield* Ref.make(false);
+  const signedIn = new Set<string>();
+  const signInCounts = new Map<string, number>();
+  const settings = yield* ServerSettings.ServerSettingsService.pipe(
+    Effect.provide(
+      ServerSettings.layerTest(
+        {
+          mcpServers: {
+            files: {
+              enabled: true,
+              transport: { type: "stdio", command: "files", args: [], env: [] },
+            },
+            notes: { enabled: true, transport: NOTES_TRANSPORT },
+          },
+        },
+        input.managedPolicy,
+      ),
+    ),
+  );
+  const gateway = yield* McpGateway.McpGateway.pipe(
+    Effect.provide(
+      McpGateway.layer.pipe(
+        Layer.provide(
+          Layer.mock(McpClientOAuth.McpClientOAuth)({
+            holdsToken: ({ name }) => Effect.sync(() => signedIn.has(name)),
+            signInCount: ({ name }) => Effect.sync(() => signInCounts.get(name) ?? 0),
+          }),
+        ),
+      ),
+    ),
+  );
+  const services = yield* Layer.build(
+    layerTest({
+      state,
+      mcpConfigs,
+      idleTimeoutMs: 60_000,
+      capabilities: input.kind === "shared" ? CodexCapabilities : ExclusiveCapabilities,
+      hasPendingBackgroundWork: Ref.get(pendingWork),
+      hasPendingBackgroundWorkForThread: Ref.get(pendingWork),
+      serverSettingsLayer: Layer.succeed(ServerSettings.ServerSettingsService, settings),
+      ...(input.withoutGateway === true
+        ? {}
+        : { mcpGatewayLayer: Layer.succeed(McpGateway.McpGateway, gateway) }),
+    }),
+  );
+  return yield* Effect.gen(function* () {
+    const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+    const eventSink = yield* EventSink.EventSinkV2;
+    const idAllocator = yield* IdAllocator.IdAllocatorV2;
+    const registry = yield* McpSessionRegistry.McpSessionRegistry;
+    const threadId = ThreadId.make("thread-mcp-gateway");
+    const providerSessionId = idAllocator.derive.providerSession({
+      providerInstanceId: modelSelection.instanceId,
+    });
+    const now = yield* DateTime.now;
+    yield* eventSink.write({
+      events: [
+        yield* makeThreadCreatedEvent({
+          idAllocator,
+          threadId,
+          now,
+          ...(input.linkOrigin === undefined ? {} : { linkOrigin: input.linkOrigin }),
+        }),
+      ],
+    });
+    const providerThread = makeProviderThread({ idAllocator, threadId, providerSessionId, now });
+    /** Starts a turn's session, and how often the provider read its tools so far. */
+    const nextTurn = Effect.gen(function* () {
+      const runtime = yield* manager
+        .open({ threadId, providerSessionId, modelSelection, runtimePolicy })
+        .pipe(Effect.scoped);
+      if (input.kind === "shared") {
+        yield* runtime.resumeThread({ providerThread, threadId, modelSelection, runtimePolicy });
+      }
+      const { openCount, resumeCount } = yield* Ref.get(state);
+      return input.kind === "shared" ? resumeCount : openCount;
+    });
+    const latest = Ref.get(mcpConfigs).pipe(Effect.map((configs) => configs.at(-1)!));
+    const notes = latest.pipe(
+      Effect.map(({ tools }) => tools?.servers.find(({ name }) => name === "notes")?.transport),
+    );
+    /** The relay the session's bearer reaches `notes` through, as an HTTP request finds it. */
+    const relay = Effect.gen(function* () {
+      const { authorizationHeader } = yield* latest;
+      const scope = yield* registry.resolve(authorizationHeader.replace(/^Bearer /, ""));
+      return scope === undefined ? undefined : yield* gateway.upstream(scope, "notes");
+    });
+    return {
+      gateway,
+      latest,
+      manager,
+      nextTurn,
+      notes,
+      pendingWork,
+      providerSessionId,
+      relay,
+      settings,
+      signedIn,
+      signInCounts,
+      threadId,
+    };
+  }).pipe(Effect.provideContext(services));
+});
+
+it.effect.each([{ kind: "exclusive" }, { kind: "shared" }] as const)(
+  "changes nothing for a $kind session while T3 holds no MCP sign-in",
+  ({ kind }) =>
+    Effect.gen(function* () {
+      const without = yield* makeGatewayScenario({ kind, withoutGateway: true });
+      const withGateway = yield* makeGatewayScenario({ kind });
+      for (const { nextTurn, notes, latest, relay } of [without, withGateway]) {
+        assert.equal(yield* nextTurn, 1);
+        assert.equal(yield* nextTurn, 1, "no reopen");
+        assert.deepEqual(yield* notes, NOTES_TRANSPORT);
+        assert.isUndefined(yield* relay);
+        assert.notInclude(JSON.stringify((yield* latest).tools), "/mcp/up/");
+      }
+      assert.deepEqual((yield* withGateway.latest).tools, (yield* without.latest).tools);
+    }).pipe(Effect.scoped),
+);
+
+it.effect.each([{ kind: "exclusive" }, { kind: "shared" }] as const)(
+  "an MCP sign-in reaches an idle $kind session's next turn, once",
+  ({ kind }) =>
+    Effect.gen(function* () {
+      const { latest, nextTurn, notes, pendingWork, relay, settings, signedIn, signInCounts } =
+        yield* makeGatewayScenario({ kind });
+      assert.equal(yield* nextTurn, 1);
+
+      yield* Ref.set(pendingWork, true);
+      signedIn.add("notes");
+      assert.equal(yield* nextTurn, 1, "background work would be lost");
+      yield* Ref.set(pendingWork, false);
+      assert.equal(yield* nextTurn, 2, "signed in");
+      const routed = yield* latest;
+      assert.deepEqual(yield* notes, {
+        type: "http",
+        url: `${routed.endpoint}/up/notes`,
+        headers: [{ name: "Authorization", value: routed.authorizationHeader, sensitive: true }],
+      });
+      assert.notInclude(JSON.stringify(routed.tools), "team-secret");
+      assert.equal(routed.tools?.servers[0]?.transport.type, "stdio");
+      const open = yield* relay;
+      assert.deepEqual(open?.upstream.transport, NOTES_TRANSPORT);
+
+      assert.equal(yield* nextTurn, 2, "nothing changed");
+      yield* settings.updateSettings({ threadTitleInstructions: "Short." });
+      assert.equal(yield* nextTurn, 2, "an unrelated setting");
+      assert.isTrue(yield* open!.active);
+      open!.setSignInRequired(true);
+      assert.isTrue(yield* routed.gatewaySignInRequired!("notes"));
+
+      signInCounts.set("notes", 1);
+      assert.equal(yield* nextTurn, 3, "signed in again");
+      assert.equal(yield* nextTurn, 3, "nothing changed");
+
+      signedIn.delete("notes");
+      assert.equal(yield* nextTurn, 4, "signed out");
+      assert.deepEqual(yield* notes, NOTES_TRANSPORT);
+      assert.isFalse(yield* open!.active);
+      assert.isUndefined(yield* relay);
+      assert.equal(yield* nextTurn, 4, "nothing changed");
+    }).pipe(Effect.scoped),
+);
+
+const link = { sessionId: "laptop", label: "laptop" };
+it.effect.each<{
+  readonly name: string;
+  readonly linkOrigin?: OrchestrationV2LinkOrigin;
+  readonly managedPolicy?: ManagedPolicySummary;
+  readonly routed: boolean;
+}>([
+  { name: "a limited link's thread", linkOrigin: { ...link, access: "auto" }, routed: false },
+  { name: "a thread from a link of unknown access", linkOrigin: link, routed: false },
+  {
+    name: "a full-access link's thread",
+    linkOrigin: { ...link, access: "full-access" },
+    routed: true,
+  },
+  {
+    name: "an adopted thread",
+    linkOrigin: { ...link, access: "auto", adopted: true },
+    routed: true,
+  },
+  {
+    name: "any thread under a policy without the gateway",
+    managedPolicy: {
+      organization: "Example Corp",
+      lockedSettings: [],
+      limits: { mcpGateway: false },
+    },
+    routed: false,
+  },
+])("uses T3's MCP sign-ins for $name: $routed", ({ linkOrigin, managedPolicy, routed }) =>
+  Effect.gen(function* () {
+    for (const kind of ["exclusive", "shared"] as const) {
+      const { nextTurn, notes, relay, signedIn } = yield* makeGatewayScenario({
+        kind,
+        ...(linkOrigin === undefined ? {} : { linkOrigin }),
+        ...(managedPolicy === undefined ? {} : { managedPolicy }),
+      });
+      signedIn.add("notes");
+      assert.equal(yield* nextTurn, 1);
+      assert.equal(yield* nextTurn, 1, "no reopen");
+      assert.equal((yield* relay) !== undefined, routed);
+      if (!routed) assert.deepEqual(yield* notes, NOTES_TRANSPORT);
+    }
+  }).pipe(Effect.scoped),
+);
+
+it.effect.each([
+  { kind: "exclusive", revokeMcpCredential: false },
+  { kind: "shared", revokeMcpCredential: false },
+  { kind: "shared", revokeMcpCredential: true },
+] as const)(
+  "ends a $kind thread's open MCP relays as it detaches (revoking: $revokeMcpCredential)",
+  ({ kind, revokeMcpCredential }) =>
+    Effect.gen(function* () {
+      const { gateway, manager, nextTurn, providerSessionId, relay, signedIn, threadId } =
+        yield* makeGatewayScenario({ kind });
+      signedIn.add("notes");
+      yield* nextTurn;
+      const open = yield* relay;
+      const waiting = yield* open!.ended.pipe(Effect.forkChild({ startImmediately: true }));
+      yield* manager.detach({ threadId, providerSessionId, revokeMcpCredential });
+      yield* Fiber.join(waiting);
+      assert.isUndefined(yield* relay);
+      assert.deepEqual(yield* gateway.routed(threadId), []);
+
+      // The thread's next turn is served again.
+      yield* nextTurn;
+      assert.isTrue(yield* (yield* relay)!.active);
+    }).pipe(Effect.scoped),
 );
 
 it.effect.each([

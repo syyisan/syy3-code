@@ -23,6 +23,11 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   // An MCP sign-in stores a credential for the agent, as an account sign-in does.
   [WS_METHODS.providerMcpSignInStart]: AuthProvidersManageScope,
   [WS_METHODS.providerMcpSignInComplete]: AuthProvidersManageScope,
+  [WS_METHODS.mcpGatewaySignInStart]: AuthProvidersManageScope,
+  [WS_METHODS.mcpGatewaySignInComplete]: AuthProvidersManageScope,
+  [WS_METHODS.mcpGatewaySignOut]: AuthProvidersManageScope,
+  // Copying a server saves a command to run, as adding one in settings does.
+  [WS_METHODS.toolsImportAgentMcpServer]: AuthSettingsWriteScope,
   [WS_METHODS.previewClose]: AuthPreviewOperateScope,
   [WS_METHODS.agentSessionsRestore]: AuthOrchestrationOperateScope,
   // Stopping a server signals its processes, as closing a terminal does.
@@ -171,8 +176,12 @@ export function clientRpcRequiredScopes(
   ) {
     return [AuthOrchestrationOperateScope];
   }
-  // Checking a secret source resolves a caller-named reference and applies it to providers.
-  if (method === WS_METHODS.serverCheckSecretSource) {
+  // Checking a secret source resolves a caller-named reference and applies it to providers. An
+  // imported MCP server is a setting that every agent runs.
+  if (
+    method === WS_METHODS.serverCheckSecretSource ||
+    method === WS_METHODS.toolsImportAgentMcpServer
+  ) {
     return [AuthSettingsWriteScope, AuthProvidersManageScope];
   }
   return Object.hasOwn(CLIENT_GUARDED_RPC_SCOPES, method)

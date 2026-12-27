@@ -318,6 +318,36 @@ function writeDatabaseValueOnConnection(
   }).pipe(Effect.withSpan("web.connectionStorage.writeDatabaseValue"));
 }
 
+/** Makes a write and rolls it back, so the store ends as it was. */
+function probeDatabaseWriteOnConnection(
+  database: IDBDatabase,
+  storeName: string,
+  key: IDBValidKey,
+) {
+  return Effect.callback<void, ConnectionTransientError>((resume) => {
+    try {
+      const transaction = database.transaction(storeName, "readwrite");
+      let accepted = false;
+      transaction.addEventListener("abort", () => {
+        resume(
+          accepted
+            ? Effect.void
+            : Effect.fail(
+                catalogError("write", transaction.error ?? m(msg("Unknown IndexedDB write error"))),
+              ),
+        );
+      });
+      const request = transaction.objectStore(storeName).put("", key);
+      request.addEventListener("success", () => {
+        accepted = true;
+        transaction.abort();
+      });
+    } catch (cause) {
+      resume(Effect.fail(catalogError("write", cause)));
+    }
+  }).pipe(Effect.withSpan("web.connectionStorage.probeDatabaseWrite"));
+}
+
 function removeDatabaseValueOnConnection(
   database: IDBDatabase,
   storeName: string,
@@ -527,6 +557,7 @@ const encodeCatalog = Effect.fn("web.connectionStorage.encodeCatalog")(function*
 });
 
 export interface CatalogBackend {
+  readonly assertWritable: Effect.Effect<void, ConnectionTransientError>;
   readonly read: Effect.Effect<string | null, ConnectionTransientError>;
   readonly write: (raw: string) => Effect.Effect<void, ConnectionTransientError>;
   readonly quarantine?: (raw: string) => Effect.Effect<void, ConnectionTransientError>;
@@ -535,7 +566,21 @@ export interface CatalogBackend {
 export function makeCatalogBackend(database: DatabaseHandle): CatalogBackend {
   const bridge = window.desktopBridge;
   if (bridge !== undefined) {
+    const requireStored = (stored: boolean) =>
+      stored
+        ? Effect.void
+        : Effect.fail(
+            catalogError(
+              "save",
+              m(msg("Desktop secure storage is unavailable in this system context.")),
+            ),
+          );
     return {
+      assertWritable: Effect.tryPromise({
+        // A desktop app from before this check reports the failure when it saves.
+        try: async () => (await bridge.canStoreConnectionCatalog?.()) ?? true,
+        catch: (cause) => catalogError("save", cause),
+      }).pipe(Effect.flatMap(requireStored)),
       read: Effect.tryPromise({
         try: () => bridge.getConnectionCatalog(),
         catch: (cause) => catalogError("load", cause),
@@ -544,22 +589,14 @@ export function makeCatalogBackend(database: DatabaseHandle): CatalogBackend {
         Effect.tryPromise({
           try: () => bridge.setConnectionCatalog(raw),
           catch: (cause) => catalogError("save", cause),
-        }).pipe(
-          Effect.flatMap((stored) =>
-            stored
-              ? Effect.void
-              : Effect.fail(
-                  catalogError(
-                    "save",
-                    m(msg("Desktop secure storage is unavailable in this system context.")),
-                  ),
-                ),
-          ),
-        ),
+        }).pipe(Effect.flatMap(requireStored)),
     };
   }
 
   return {
+    assertWritable: withDatabase(database, (opened) =>
+      probeDatabaseWriteOnConnection(opened, CATALOG_STORE_NAME, `${CATALOG_KEY}:write-check`),
+    ),
     read: readDatabaseValue(database, CATALOG_STORE_NAME, CATALOG_KEY).pipe(
       Effect.map((value) => (typeof value === "string" ? value : null)),
     ),
@@ -577,7 +614,7 @@ interface CatalogStore {
 }
 
 export const makeCatalogStore = Effect.fn("web.connectionStorage.makeCatalogStore")(function* (
-  backend: CatalogBackend,
+  backend: Omit<CatalogBackend, "assertWritable">,
 ) {
   const state = yield* Ref.make<Option.Option<ConnectionCatalogDocumentType>>(Option.none());
   const lock = yield* Semaphore.make(1);
@@ -765,7 +802,8 @@ export const layer = Layer.effectContext(
       makeDatabaseHandle(),
       (owned) => owned.close,
     );
-    const catalog = yield* makeCatalogStore(makeCatalogBackend(database));
+    const catalogBackend = makeCatalogBackend(database);
+    const catalog = yield* makeCatalogStore(catalogBackend);
     const pullRequestRoutingPermissions = makeBrowserPullRequestRoutingPermissions();
     // Remembers each thread row's encoding, so a save only encodes rows that changed.
     const encodeStoredShellSnapshot = makeStoredShellSnapshotEncoder({
@@ -792,6 +830,9 @@ export const layer = Layer.effectContext(
       ),
     });
     const registrationStore = Persistence.ConnectionRegistrationStore.of({
+      assertCanSave: catalogBackend.assertWritable.pipe(
+        Effect.mapError((cause) => persistenceError("register-connection", cause)),
+      ),
       register: Effect.fn("Persistence.ConnectionRegistrationStore.register")(
         function (registration, routes) {
           return catalog

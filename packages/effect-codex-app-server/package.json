@@ -26,6 +26,10 @@
     "./errors": {
       "types": "./src/errors.ts",
       "import": "./src/errors.ts"
+    },
+    "./mcpErrors": {
+      "types": "./src/mcpErrors.ts",
+      "import": "./src/mcpErrors.ts"
     }
   },
   "scripts": {
