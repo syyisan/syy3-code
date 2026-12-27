@@ -3042,3 +3042,96 @@ it.effect(
     });
   },
 );
+
+it.effect("finds the server behind an SSH alias from gt and sends requests only there", () => {
+  const commands: Array<ReadonlyArray<string>> = [];
+  const sshHosts: Record<string, string> = { "https://git.example.test": "ssh.example.test" };
+  const configReads = () => commands.filter((args) => args[0] === "config").length;
+  return Effect.gen(function* () {
+    const cli = yield* ForgejoCli.ForgejoCli;
+    const read = (remoteUrl: string) =>
+      cli.api({
+        cwd: "/repo",
+        path: "repos/maria/project/pulls",
+        context: {
+          provider: {
+            kind: SourceControlProviderKind.make("forgejo"),
+            name: "Forgejo",
+            baseUrl: "https://ssh.example.test",
+          },
+          remoteName: "origin",
+          remoteUrl,
+        },
+      });
+    const requests = () => commands.filter((args) => args[0] === "api");
+
+    yield* read("git@ssh.example.test:maria/project.git");
+    yield* read("ssh://git@ssh.example.test:2222/maria/project.git");
+    assert.strictEqual(requests().length, 2);
+    for (const args of requests()) {
+      assert.strictEqual(args[args.indexOf("--host") + 1], "https://git.example.test");
+      assert.strictEqual(args[args.indexOf("--user") + 1], "maria");
+      assert.strictEqual(args.at(-1), "https://git.example.test/api/v1/repos/maria/project/pulls");
+    }
+    // Two servers, asked once each however many requests follow.
+    assert.strictEqual(configReads(), 2);
+
+    // A host no server claims gets no credentials, though it shares a parent domain.
+    const unclaimed = yield* read("git@other.example.test:maria/project.git").pipe(Effect.flip);
+    assert.strictEqual(unclaimed.reason, "authentication");
+    // An HTTP remote names its own server; an SSH setting never redirects it.
+    const http = yield* read("https://ssh.example.test/maria/project.git").pipe(Effect.flip);
+    assert.strictEqual(http.reason, "authentication");
+    assert.strictEqual(requests().length, 2);
+    assert.strictEqual(configReads(), 2);
+
+    // Two servers claiming one alias leave it unresolved rather than picking an account.
+    sshHosts["https://elsewhere.test"] = "ssh.example.test";
+    yield* TestClock.adjust("1 minute");
+    const ambiguous = yield* read("git@ssh.example.test:maria/project.git").pipe(Effect.flip);
+    assert.strictEqual(ambiguous.reason, "authentication");
+    assert.strictEqual(requests().length, 2);
+    assert.strictEqual(configReads(), 4);
+  }).pipe(
+    Effect.provide(ForgejoCli.layer),
+    Effect.provideService(
+      HttpClient.HttpClient,
+      HttpClient.make(() => Effect.die("no fj login")),
+    ),
+    Effect.provide(FileSystem.layerNoop({ exists: () => Effect.succeed(false) })),
+    Effect.provide(
+      TestSourceControlHost.layer({
+        process: {
+          run: (input) => {
+            assert.strictEqual(input.command, "gt");
+            commands.push(input.args);
+            if (input.args[0] === "auth")
+              return Effect.succeed(
+                processOutput(
+                  encodeJson([
+                    { host: "https://git.example.test", user: "maria", active: true },
+                    { host: "https://elsewhere.test", user: "maria-elsewhere", active: true },
+                  ]),
+                ),
+              );
+            if (input.args[0] === "config") {
+              assert.deepStrictEqual(input.args.slice(0, 4), [
+                "config",
+                "get",
+                "ssh_host",
+                "--host",
+              ]);
+              const host = sshHosts[input.args[4]!];
+              return Effect.succeed(
+                host
+                  ? processOutput(`${host}\n`)
+                  : processOutput("", { exitCode: ChildProcessSpawner.ExitCode(1) }),
+              );
+            }
+            return Effect.succeed(processOutput("[]", { stderr: "HTTP/1.1 200 OK\n" }));
+          },
+        },
+      }),
+    ),
+  );
+});
