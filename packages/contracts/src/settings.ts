@@ -1175,6 +1175,13 @@ export const SourceControlWritingStyleSettings = Schema.Struct({
 });
 export type SourceControlWritingStyleSettings = typeof SourceControlWritingStyleSettings.Type;
 
+export const InheritedSourceControlWritingStyle = Schema.Struct({
+  mode: Schema.optionalKey(SourceControlWritingStyleMode),
+  customInstructions: Schema.optionalKey(TrimmedString),
+  followChangeRequestTemplates: Schema.optionalKey(Schema.Boolean),
+});
+export type InheritedSourceControlWritingStyle = typeof InheritedSourceControlWritingStyle.Type;
+
 const LegacySourceControlWritingStyle = TrimmedString.pipe(
   Schema.decodeTo(
     Schema.toType(SourceControlWritingStyleSettings),
@@ -1342,7 +1349,8 @@ export const ProjectProviderInstanceOverride = Schema.Struct({
 export type ProjectProviderInstanceOverride = typeof ProjectProviderInstanceOverride.Type;
 
 /** Absent keys inherit; null is a value for nullable settings.
- * providerInstances overrides fields per instance; other keys replace the whole setting. */
+ * providerInstances overrides fields per instance; other keys replace the whole setting.
+ * sourceControlWritingStyleInherited names the writing style fields that still inherit. */
 export const ProjectSettingsOverrides = Schema.Struct({
   worktreeCleanup: Schema.optionalKey(WorktreeCleanup),
   defaultModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
@@ -1360,6 +1368,9 @@ export const ProjectSettingsOverrides = Schema.Struct({
   reviewGuideModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
   reviewGuideInstructions: Schema.optionalKey(TrimmedString),
   sourceControlWritingStyle: Schema.optionalKey(SourceControlWritingStyleSetting),
+  // Fields the project takes from the environment, with the value last copied into the whole
+  // override. A field whose override differs was changed by a client that doesn't know this key.
+  sourceControlWritingStyleInherited: ForwardCompatibleOptional(InheritedSourceControlWritingStyle),
   removeAgentCreditsOnMerge: Schema.optionalKey(Schema.Boolean),
   branchNamingMode: Schema.optionalKey(BranchNamingMode),
   branchNamePrefix: Schema.optionalKey(TrimmedString),
@@ -1377,7 +1388,10 @@ export const ProjectSettingsOverrides = Schema.Struct({
   // Sparse: merged per name over the environment's value, not a replacement.
   mcpServers: ForwardCompatibleOptional(McpServerProjectOverrides),
   disabledSkills: ForwardCompatibleOptional(DisabledSkillsProjectOverride),
-} satisfies Record<ProjectScopedServerSettingKey | "providerInstances", unknown>);
+} satisfies Record<
+  ProjectScopedServerSettingKey | "providerInstances" | "sourceControlWritingStyleInherited",
+  unknown
+>);
 export type ProjectSettingsOverrides = typeof ProjectSettingsOverrides.Type;
 
 // Whole-entry writers must round-trip unknown keys; keep the type closed to catch misspellings.

@@ -752,6 +752,49 @@ describe("serverSettings helpers", () => {
     ).toEqual({ newWorktreesStartFromOrigin: true });
   });
 
+  it("reads what an older client saves over a writing style that inherits some fields", () => {
+    const projectId = ProjectId.make("project-a");
+    const style = {
+      mode: "conventional_commits",
+      customInstructions: "",
+      followChangeRequestTemplates: true,
+    } as const;
+    const current = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
+      projectSettingsOverrides: {
+        [projectId]: {
+          sourceControlWritingStyle: style,
+          sourceControlWritingStyleInherited: { followChangeRequestTemplates: true },
+        },
+      },
+    });
+    const save = (entry: ProjectSettingsOverrides) =>
+      applyServerSettingsPatch(current, { projectSettingsOverrides: { [projectId]: entry } });
+    const templatesOff = { sourceControlWritingStyle: { followChangeRequestTemplates: false } };
+    const templatesOn = { sourceControlWritingStyle: { followChangeRequestTemplates: true } };
+
+    // Saving something else keeps the field inherited.
+    const unrelated = applyServerSettingsPatch(
+      save({ defaultAutoPull: true, sourceControlWritingStyle: style }),
+      templatesOff,
+    );
+    expect(unrelated.projectSettingsOverrides[projectId]).toEqual({
+      defaultAutoPull: true,
+      sourceControlWritingStyle: { ...style, followChangeRequestTemplates: false },
+      sourceControlWritingStyleInherited: { followChangeRequestTemplates: false },
+    });
+
+    // Changing the field fixes it.
+    const edited = { ...style, followChangeRequestTemplates: false };
+    expect(
+      applyServerSettingsPatch(
+        applyServerSettingsPatch(save({ sourceControlWritingStyle: edited }), templatesOff),
+        templatesOn,
+      ).projectSettingsOverrides[projectId],
+    ).toEqual({ sourceControlWritingStyle: edited });
+
+    expect(save({}).projectSettingsOverrides).toEqual({});
+  });
+
   // regression: #18334 a newer client must still see this server drop a key it does not know
   it("drops an override key this server does not know from a patch and keeps one it stored", () => {
     const projectId = ProjectId.make("project-a");
