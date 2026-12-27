@@ -32,8 +32,9 @@ shows the servers and says why they can't be changed.
 ### Server icons
 
 **Settings → Tools** and the tool calls in a thread show the icon of a server's website. syy3code
-looks for `/favicon.ico` at the server's own address and sends none of its headers, sign-in, path or
-keys. A server without one there, such as many at an `mcp.` address, keeps the plain look. So does a
+looks for `/favicon.ico` at the server's own address, then at its main domain, such as `example.com`
+for `mcp.example.com`. It sends none of the server's headers, sign-in, path or keys. A server without
+one in either place keeps the plain look. So does a
 server that is off, runs as a command, has a variable in its URL, or uses `http://` on another
 machine. An icon that wasn't found is looked for again after 10 minutes.
 

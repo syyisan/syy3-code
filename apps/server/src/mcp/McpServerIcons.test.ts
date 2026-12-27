@@ -8,7 +8,7 @@ import * as TestClock from "effect/testing/TestClock";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 
 import * as McpServerIcons from "./McpServerIcons.ts";
-import { iconDataUrl } from "./McpServerIcons.ts";
+import { faviconOrigins, iconDataUrl } from "./McpServerIcons.ts";
 
 const PIXEL = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=",
@@ -16,6 +16,7 @@ const PIXEL = Buffer.from(
 );
 const PIXEL_URL = `data:image/png;base64,${PIXEL.toString("base64")}`;
 const ORIGIN = "https://mcp.example.com";
+const DOMAIN = "https://example.com";
 
 /** An ICO with one entry per image, padded to `size` bytes. */
 const ico = (images: ReadonlyArray<Buffer>, size = 0) => {
@@ -62,7 +63,70 @@ const harness = Effect.fnUntraced(function* (
   return { iconFor, asked, urls: () => asked.map(({ url }) => url) };
 });
 
-it.effect("asks only for the favicon at the server's origin, with nothing of its address", () =>
+it.each([
+  ["https://mcp.example.com/mcp", "https://example.com"],
+  ["https://mcp.example.com:8443/mcp", "https://example.com"],
+  ["https://example.com:8443/mcp", "https://example.com"],
+  ["https://a.b.example.co.uk/mcp", "https://example.co.uk"],
+  // A customer's name under a shared one is as far up as it goes.
+  ["https://api.my-mcp.vercel.app/mcp", "https://my-mcp.vercel.app"],
+  ...[
+    "https://example.com/mcp",
+    "https://example.co.uk/mcp",
+    "https://co.uk/mcp",
+    "https://my-mcp.vercel.app/mcp",
+    "https://vercel.app/mcp",
+    "http://localhost:3000/mcp",
+    "http://app.localhost:3000/mcp",
+    "https://mcp.corp.internal/mcp",
+    "https://mcp.intranet.example.com/mcp",
+    "https://mcp.nas.home.arpa/mcp",
+    "https://mcp.laptop.tail1234.ts.net/mcp",
+    "https://mcp.unlisted-name/mcp",
+    "https://wiki/mcp",
+    "http://127.0.0.1:3000/mcp",
+    "https://192.168.1.20/mcp",
+    "https://8.8.8.8/mcp",
+    "https://[2606:4700::1]/mcp",
+  ].map((url) => [url, undefined] as const),
+] as const)("looks for the icon of %s at its own origin, then %s", (text, fallback) => {
+  const url = new URL(text);
+  assert.deepStrictEqual(
+    faviconOrigins(url),
+    fallback === undefined ? [url.origin] : [url.origin, fallback],
+  );
+});
+
+it.effect("goes to the registrable domain only when the server's origin has none", () =>
+  Effect.gen(function* () {
+    const at = (origin: string) =>
+      harness((url) =>
+        url.startsWith(origin) ? image(PIXEL) : new Response(null, { status: 404 }),
+      );
+    const own = yield* at("https://mcp.example.com:8443/");
+    const address = "https://mcp.example.com:8443/team-key/mcp?api_key=secret";
+    assert.strictEqual(yield* own.iconFor(address), PIXEL_URL);
+    assert.deepStrictEqual(own.urls(), ["https://mcp.example.com:8443/favicon.ico"]);
+
+    const parent = yield* at(`${DOMAIN}/`);
+    assert.strictEqual(yield* parent.iconFor(address), PIXEL_URL);
+    assert.deepStrictEqual(parent.asked, [
+      { url: "https://mcp.example.com:8443/favicon.ico", headers: [], redirect: "manual" },
+      { url: `${DOMAIN}/favicon.ico`, headers: [], redirect: "manual" },
+    ]);
+    yield* parent.iconFor(address);
+    assert.strictEqual(parent.asked.length, 2);
+
+    // No connection to the first is no reason to stop, and neither place redirects elsewhere.
+    const refused = yield* harness((url) =>
+      url.startsWith(ORIGIN) ? Promise.reject(new Error("refused")) : redirect(`${ORIGIN}/a.png`),
+    );
+    assert.isUndefined(yield* refused.iconFor(`${ORIGIN}/mcp`));
+    assert.deepStrictEqual(refused.urls(), [`${ORIGIN}/favicon.ico`, `${DOMAIN}/favicon.ico`]);
+  }).pipe(Effect.scoped),
+);
+
+it.effect("asks for the favicon with nothing of the server's address", () =>
   Effect.gen(function* () {
     const { iconFor, asked } = yield* harness(() => image(PIXEL));
     assert.strictEqual(
@@ -120,14 +184,14 @@ it.effect("follows a redirect within the origin, at most twice", () =>
       `${ORIGIN}/static/b.png`,
     ]);
     const looping = yield* harness(() => redirect("/favicon.ico"));
-    assert.isUndefined(yield* looping.iconFor(`${ORIGIN}/mcp`));
+    assert.isUndefined(yield* looping.iconFor(`${DOMAIN}/mcp`));
     assert.strictEqual(looping.asked.length, 3);
   }).pipe(Effect.scoped),
 );
 
 it.effect.each([
   "https://cdn.example.net/icon.png",
-  "https://example.com/favicon.ico",
+  "https://www.example.com/favicon.ico",
   "http://mcp.example.com/favicon.ico",
   "https://mcp.example.com:8443/favicon.ico",
   "http://127.0.0.1/admin",
@@ -139,7 +203,7 @@ it.effect.each([
   Effect.gen(function* () {
     const { iconFor, urls } = yield* harness(() => redirect(location));
     assert.isUndefined(yield* iconFor(`${ORIGIN}/mcp`));
-    assert.deepStrictEqual(urls(), [`${ORIGIN}/favicon.ico`]);
+    assert.deepStrictEqual(urls(), [`${ORIGIN}/favicon.ico`, `${DOMAIN}/favicon.ico`]);
   }).pipe(Effect.scoped),
 );
 
@@ -168,8 +232,8 @@ it.effect("shows none for a page, an error, a mislabeled file or an endless body
       const { iconFor } = yield* harness(answer);
       assert.isUndefined(yield* iconFor(`${ORIGIN}/mcp`));
     }
-    // One megabyte, and what was already on its way.
-    assert.isAtMost(sent, 32);
+    // One megabyte from each of the two places, and what was already on its way.
+    assert.isAtMost(sent, 64);
   }).pipe(Effect.scoped),
 );
 
@@ -210,7 +274,7 @@ it.effect("asks once for everyone, and again only after a while", () =>
     const { iconFor, asked } = yield* harness(() =>
       found ? image(PIXEL) : new Response(null, { status: 404 }),
     );
-    const both = [`${ORIGIN}/mcp`, `${ORIGIN}/other?key=2`];
+    const both = [`${DOMAIN}/mcp`, `${DOMAIN}/other?key=2`];
     yield* Effect.forEach(both, iconFor, { concurrency: "unbounded" });
     yield* iconFor(both[0]!);
     assert.strictEqual(asked.length, 1);
@@ -237,13 +301,13 @@ it.effect("gives up on a server that never answers, though its first caller left
       Deferred.doneUnsafe(started, Effect.void);
       return new Promise<never>(() => undefined);
     });
-    const first = yield* iconFor(`${ORIGIN}/mcp`).pipe(Effect.forkChild);
+    const first = yield* iconFor(`${DOMAIN}/mcp`).pipe(Effect.forkChild);
     yield* Deferred.await(started);
     yield* Fiber.interrupt(first);
-    const second = yield* iconFor(`${ORIGIN}/mcp`).pipe(Effect.forkChild);
+    const second = yield* iconFor(`${DOMAIN}/mcp`).pipe(Effect.forkChild);
     yield* TestClock.adjust("4 seconds");
     assert.isUndefined(yield* Fiber.join(second));
-    assert.isUndefined(yield* iconFor(`${ORIGIN}/mcp`));
+    assert.isUndefined(yield* iconFor(`${DOMAIN}/mcp`));
     assert.strictEqual(asked.length, 1);
   }).pipe(Effect.scoped),
 );

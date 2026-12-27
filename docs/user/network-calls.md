@@ -33,7 +33,8 @@ such as the update checks below.
   the status of their pull requests from your code host.
 - **MCP server icons**: when you open **Settings → Tools**, or a thread that used one of the MCP
   servers you added, the environment asks that server's address for `/favicon.ico`, without its
-  headers or keys. It keeps the answer for up to 6 hours. Switched-off servers are not asked.
+  headers or keys. If there is none, it asks the main domain, such as `example.com` for
+  `mcp.example.com`, but not for an internal name or an IP address. It keeps the answer for up to 6 hours. Switched-off servers are not asked.
 
 Other features connect when you set them up or use them, such as webhook notifications, cloud voice
 input, linked environments, and installing a provider CLI. Your agents and their tools make their own

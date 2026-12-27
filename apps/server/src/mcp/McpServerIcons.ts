@@ -1,8 +1,10 @@
 /**
  * MCP server icons for Settings → Tools and a transcript's tool rows, sent as data URLs so clients
- * load no arbitrary hosts. T3 asks only for `/favicon.ico` at the origin a server is configured
- * at, with none of its headers, its sign-in, or the rest of its URL, which can hold a key.
+ * load no arbitrary hosts. T3 asks only for `/favicon.ico`, at the origin a server is configured
+ * at and then at its registrable domain, with none of the server's headers, its sign-in, or the
+ * rest of its URL, which can hold a key.
  */
+import { isPublicFaviconHost } from "@t3tools/shared/hostClassification";
 import { imageMimeTypeFromBytes } from "@t3tools/shared/image";
 import { readImageDimensions } from "@t3tools/shared/imageDimensions";
 import { extractPng } from "@t3tools/shared/png";
@@ -17,6 +19,7 @@ import * as Stream from "effect/Stream";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
+import { parse } from "tldts";
 
 import { parseCredentialDestination } from "./mcpUpstreamDestination.ts";
 
@@ -30,6 +33,20 @@ const LOOKUP_TIMEOUT = "4 seconds";
 const LOOKUP_CONCURRENCY = 4;
 const FOUND_TTL_MS = 6 * 60 * 60_000;
 const MISSING_TTL_MS = 10 * 60_000;
+
+/**
+ * The server's own origin, port included, then its registrable domain on the default port:
+ * `mcp.example.com` falls back to `example.com`. A shared suffix such as `co.uk` or `vercel.app`
+ * is nobody's domain, and an internal name or an IP address has none.
+ */
+export function faviconOrigins(url: URL): ReadonlyArray<string> {
+  const { domain, isIcann, isPrivate } = parse(url.hostname, { allowPrivateDomains: true });
+  if (domain === null || !(isIcann || isPrivate) || !isPublicFaviconHost(url.hostname)) {
+    return [url.origin];
+  }
+  const fallback = `${url.protocol}//${domain}`;
+  return fallback === url.origin ? [url.origin] : [url.origin, fallback];
+}
 
 const isIco = (bytes: Uint8Array) =>
   bytes.length >= 22 && bytes[0] === 0 && bytes[1] === 0 && bytes[2] === 1 && bytes[3] === 0;
@@ -152,14 +169,23 @@ const make = Effect.gen(function* () {
     return undefined;
   });
 
+  const lookUp = Effect.fn("McpServerIcons.lookUp")(function* (destination: URL) {
+    for (const origin of faviconOrigins(destination)) {
+      const icon = yield* favicon(origin).pipe(Effect.orElseSucceed(() => undefined));
+      if (icon !== undefined) return icon;
+    }
+    return undefined;
+  });
+
   /**
    * Anyone who may read the environment can ask, so callers share one lookup per origin and what
    * it found, a miss included, and one that leaves doesn't stop it.
    */
   const iconFor = Effect.fn("McpServerIcons.iconFor")(function* (url: string) {
     // Only addresses T3 would contact for the server itself.
-    const origin = parseCredentialDestination(url)?.origin;
-    if (origin === undefined) return undefined;
+    const destination = parseCredentialDestination(url);
+    if (destination === undefined) return undefined;
+    const { origin } = destination;
     const now = yield* Clock.currentTimeMillis;
     for (const [key, lookup] of lookups) {
       if (lookup.expiresAt !== undefined && lookup.expiresAt <= now) lookups.delete(key);
@@ -168,8 +194,8 @@ const make = Effect.gen(function* () {
     if (known !== undefined) return yield* Deferred.await(known.icon);
     const lookup: Lookup = { icon: Deferred.makeUnsafe<string | undefined>() };
     lookups.set(origin, lookup);
-    yield* favicon(origin).pipe(
-      // Body reads included, so a server that stalls gets no icon.
+    yield* lookUp(destination).pipe(
+      // Both places and body reads included, so a server that stalls gets no icon.
       Effect.timeout(LOOKUP_TIMEOUT),
       Effect.catchCause(() => Effect.undefined),
       permits.withPermits(1),
