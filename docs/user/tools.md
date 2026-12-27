@@ -1,6 +1,8 @@
 # MCP servers and skills
 
-syy3code can add MCP servers to agent sessions and hide skills from supported agents. Use **Settings → Providers** in an environment's settings to add or edit a server. You can also edit the environment's `<syy3code-home>/userdata/settings.json`.
+syy3code can add MCP servers to agent sessions and hide skills from supported agents. Set up servers
+in **Settings → Tools**. You can also edit the environment's
+`<syy3code-home>/userdata/settings.json`, which is where skills are hidden.
 
 If the file isn't valid JSON or holds a value T3 Code can't read, T3 Code runs on default settings
 until the file is fixed. The server log says where in the file the problem is, without the value.
@@ -11,6 +13,23 @@ until that work ends. **Restart agent session** in the command palette applies t
 An agent that can't resume a conversation keeps the old settings until its session is reopened.
 
 ## MCP servers
+
+In **Settings → Tools**, pick the environment and select **Add server**. A server is either a command
+the environment runs or a URL. Its switch turns it off without removing it.
+
+Commands, arguments and URLs stay readable in settings, so don't put a key or token in them. Use an
+environment variable or a header instead, and leave **Secret** checked: the environment then stores
+the value separately and never shows it again. When you edit the server, leave the value blank to
+keep it, or type a new one to replace it. Moving a server to a different site asks for its secrets
+again, because they were entered for the old address.
+
+If a server is changed or removed elsewhere while you edit it, syy3code doesn't save over that. Close
+the form and open it again to start from the current server.
+
+Editing servers needs permission to manage providers and to change settings. Without it, the page
+shows the servers and says why they can't be changed.
+
+### In the settings file
 
 Add servers under `mcpServers`, keyed by name. A name starts with a lowercase letter and uses only
 lowercase letters, digits, `-` and `_`, up to 48 characters. Otherwise the JSON from a server's docs
@@ -50,12 +69,8 @@ session** in the command palette, then send a message. If you set it outside you
 restart syy3code first.
 
 Environment variables and headers entered this way stay in the file until any setting is saved, then
-their values move to the environment's secret store. In Settings, mark secrets with
-`"sensitive": true` to store them there. Keep `"valueRedacted": true` and the blank value to keep an
-existing secret, or enter a new value to replace it. Renaming a variable, or switching a server
-between a command and a URL, asks for its value again.
-Set `"enabled": false` on a server to
-switch it off without removing it. The names `t3-code` and `t3-code-direct` are taken by T3 Code's
+their values move to the environment's secret store. `${NAME}` works in the form in Settings too.
+Set `"enabled": false` on a server to switch it off without removing it. The names `t3-code` and `t3-code-direct` are taken by T3 Code's
 own servers.
 
 These servers are added alongside the ones loaded from the agent's own configuration. Claude,
@@ -70,7 +85,13 @@ exact name. Claude, Codex and OpenCode 1.x apply skill switches.
 
 ## Per project
 
-`projectSettingsOverrides`, keyed by project id, changes these for one project:
+Select a project in **Settings → Tools** to add servers only its agents get, or to switch one of the
+environment's servers off or on just there. A project server with the same name as one of the
+environment's replaces it in that project. If the environment runs an older version of syy3code, the
+page asks you to update it first.
+
+In the settings file, `projectSettingsOverrides`, keyed by project id, does the same, and also covers
+skills:
 
 ```json
 {
