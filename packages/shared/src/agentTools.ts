@@ -84,3 +84,40 @@ export function withThreadToolOverride(
   const { [kind]: _kind, ...others } = overrides ?? {};
   return Object.keys(switches).length === 0 ? others : { ...others, [kind]: switches };
 }
+
+/** Whether T3 itself gives agents a server named `name`, on the environment or in any project. */
+export function isT3McpServer(
+  settings: Pick<ServerSettings, "mcpServers" | "projectSettingsOverrides">,
+  name: string,
+): boolean {
+  return (
+    Object.hasOwn(settings.mcpServers, name) ||
+    Object.values(settings.projectSettingsOverrides).some((project) => {
+      const servers = project?.mcpServers ?? {};
+      return Object.hasOwn(servers, name) && servers[name]?.transport !== undefined;
+    })
+  );
+}
+
+/**
+ * Whether T3's agent sessions skip the agent's own server `name`. A server T3 gives agents has its
+ * own switch in `mcpServers`, so the list never reaches it.
+ */
+export function isAgentMcpServerOff(
+  settings: Pick<
+    ServerSettings,
+    "disabledAgentMcpServers" | "mcpServers" | "projectSettingsOverrides"
+  >,
+  name: string,
+): boolean {
+  return settings.disabledAgentMcpServers.includes(name) && !isT3McpServer(settings, name);
+}
+
+/**
+ * Whether T3 can start this agent without its own server `name`. Only Claude and Codex take that at
+ * launch, and Codex's `-c mcp_servers.<name>.enabled` can't address a name with a dot.
+ */
+export function canTurnOffAgentMcpServer(driver: string, name: string): boolean {
+  if (name.trim() === "") return false;
+  return driver === "claudeAgent" || (driver === "codex" && !name.includes("."));
+}

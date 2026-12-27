@@ -113,6 +113,7 @@ import * as McpClientOAuth from "./mcp/McpClientOAuth.ts";
 import * as McpGateway from "./mcp/McpGateway.ts";
 import * as McpGatewayHttp from "./mcp/McpGatewayHttp.ts";
 import * as McpSignInCleanup from "./mcp/McpSignInCleanup.ts";
+import * as McpStartupFailureCleanup from "./mcp/McpStartupFailureCleanup.ts";
 import * as McpSignInNotices from "./mcp/McpSignInNotices.ts";
 import * as McpHttpServer from "./mcp/McpHttpServer.ts";
 import * as PeerForwarding from "./peer/PeerForwarding.ts";
@@ -1079,6 +1080,7 @@ const layerMakeRoutes = Layer.mergeAll(
     ),
   ),
   McpSignInCleanup.layer,
+  McpStartupFailureCleanup.layer,
   InferenceGateway.routeLayer.pipe(
     Layer.provide(InferenceGateway.layer),
     Layer.provide(Layer.mergeAll(InferenceAdmission.layer, InferenceRouting.layer)),

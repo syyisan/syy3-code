@@ -201,7 +201,7 @@ const make = Effect.gen(function* () {
     } else {
       for (const [name, count] of signIns) previous.signIns.set(name, count);
     }
-    return agentTools(servers, input.tools.disabledSkills);
+    return agentTools(servers, input.tools.disabledSkills, input.tools.disabledAgentMcpServers);
   });
 
   const upstream = Effect.fn("McpGateway.upstream")(

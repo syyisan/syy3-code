@@ -4215,6 +4215,11 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         endpoint: "http://127.0.0.1:43123/mcp",
         authorizationHeader: "Bearer secret-codex-token",
         browserToolsAvailable: true,
+        tools: {
+          servers: [],
+          disabledSkills: [],
+          disabledAgentMcpServers: ["absent", "dotted.name", "remote"],
+        },
       });
       const requests: Array<unknown> = [];
       const preamble = codexReplayPreamble({
@@ -4286,6 +4291,8 @@ describe("CodexAdapterV2 post-settle continuation", () => {
               enabled_tools: ["t3_thread_wait", "delegate_task"],
               omit_tools_from: ["code_mode", "deferred"],
             },
+            // Only one the config defines: Codex refuses a thread with half a definition.
+            "mcp_servers.remote.enabled": false,
           },
         },
       ]);
@@ -6357,6 +6364,30 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           ["MCP server example_mcp failed to start", relayed ? "example_mcp" : null],
           ...(dismissed ? [] : [["MCP server login_mcp failed to start", "login_mcp"]]),
         ]);
+        // Settings lists both, and only what it lists without a sign-in may leave the thread.
+        const { threadId, providerThread } = harness;
+        const signIn = { threadId, providerThreadId: providerThread.id };
+        assert.deepEqual(
+          (yield* sessions.startupFailures).map((failure) => [
+            failure.name,
+            failure.definedBy,
+            failure.signIn ?? failure.detail,
+          ]),
+          [
+            ["example_mcp", "agent", relayed ? signIn : startupError],
+            ["login_mcp", "agent", signIn],
+          ],
+        );
+        assert.deepEqual(
+          harness.events.flatMap((event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.type === "system_notice" &&
+            event.turnItem.mcpStartup === true
+              ? [event.turnItem.message]
+              : [],
+          ),
+          relayed ? [] : [startupError],
+        );
       }).pipe(
         Effect.provide(
           Layer.mergeAll(
@@ -6494,6 +6525,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       });
       const first = codexReplayPreamble({ nativeThreadId, nativeTurnId: "repeat-turn-1", prompt });
       const second = codexReplayPreamble({ nativeThreadId, nativeTurnId: "repeat-turn-2", prompt });
+      const third = codexReplayPreamble({ nativeThreadId, nativeTurnId: "repeat-turn-3", prompt });
       const turnStart = first.findIndex(
         (entry) => entry.type === "expect_outbound" && entry.label === "turn/start",
       );
@@ -6510,9 +6542,13 @@ describe("CodexAdapterV2 post-settle continuation", () => {
             status("computer-use", "failed"),
             status("flaky", "ready"),
             status("flaky", "failed"),
-            status("other", "failed", "boom"),
+            status("other", "failed", "boom at https://me:key@other.test/mcp?token=abc"),
+            status("t3-code", "failed"),
             ...second.slice(5, 7).map((entry) => withReplayRequestId(entry, 4)),
             completed("repeat-turn-2"),
+            status("computer-use", "ready"),
+            ...third.slice(5, 7).map((entry) => withReplayRequestId(entry, 5)),
+            completed("repeat-turn-3"),
           ],
         }),
       );
@@ -6544,7 +6580,30 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         `${turn.runId}: MCP server flaky failed to start`,
         "mcp-startup-repeat-run-2: MCP server flaky failed to start",
         "mcp-startup-repeat-run-2: MCP server other failed to start",
+        "mcp-startup-repeat-run-2: MCP server t3-code failed to start",
       ]);
+      assert.include(JSON.stringify(harness.events), "boom at https://other.test");
+      assert.notMatch(JSON.stringify(harness.events), /me:key|token=abc/);
+      const sessions = yield* McpProviderSessions.McpProviderSessions;
+      const failed = (yield* sessions.startupFailures).map(({ name, detail }) => [name, detail]);
+      assert.deepEqual(
+        failed.map(([name]) => name),
+        ["computer-use", "flaky", "other"],
+      );
+      assert.equal(failed[2]?.[1], "boom at https://other.test");
+      yield* harness.runtime.startTurn({
+        ...turn,
+        runId: RunId.make("mcp-startup-repeat-run-3"),
+        attemptId: RunAttemptId.make("mcp-startup-repeat-attempt-3"),
+        rootNodeId: NodeId.make("mcp-startup-repeat-root-3"),
+        runOrdinal: 3,
+        providerTurnOrdinal: 3,
+      });
+      yield* harness.awaitTerminal(3);
+      assert.deepEqual(
+        (yield* sessions.startupFailures).map(({ name }) => name),
+        ["flaky", "other"],
+      );
     }).pipe(
       Effect.scoped,
       Effect.provide(

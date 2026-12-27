@@ -19,6 +19,7 @@ import {
   type ResolvedMcpServer,
   ServerSettingsError,
 } from "@t3tools/contracts";
+import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -107,6 +108,7 @@ const make = Effect.gen(function* () {
     settings: yield* Effect.serviceOption(ServerSettings.ServerSettingsService),
     spawner: yield* Effect.serviceOption(ChildProcessSpawner.ChildProcessSpawner),
   });
+  const mcpSessions = yield* Effect.serviceOption(McpProviderSessions.McpProviderSessions);
   const layerScope = yield* Effect.scope;
 
   const fail = (server: string, detail: string) => new ProviderMcpSignInError({ server, detail });
@@ -117,9 +119,25 @@ const make = Effect.gen(function* () {
     Effect.map((now) => ({ signedInAt: DateTime.formatIso(now) })),
   );
 
-  /** A sign-in turns the server's notice back on, so a later lapse in it is announced again. */
-  const restoreNotice = Effect.fn("McpSignIn.restoreNotice")(
-    function* (server: string) {
+  /**
+   * A signed-in server no longer counts as failed, and its notice comes back on, so a later lapse
+   * in the sign-in is announced again.
+   */
+  const signedIn = Effect.fn("McpSignIn.signedIn")(
+    function* (server: string, target: ProviderMcpSignInStartInput | McpGatewayServerInput) {
+      if (Option.isSome(mcpSessions)) {
+        yield* mcpSessions.value.clearStartupFailures(
+          (failure) =>
+            failure.name === server &&
+            ("threadId" in target
+              ? failure.signIn?.threadId === target.threadId &&
+                failure.signIn.providerThreadId === target.providerThreadId
+              : (failure.reason === undefined || failure.reason === "left-out") &&
+                (target.projectId === undefined
+                  ? failure.definedBy === "settings"
+                  : failure.definedBy === "project" && failure.projectId === target.projectId)),
+        );
+      }
       if (Option.isNone(signIns)) return;
       const { settings } = signIns.value;
       const { dismissedMcpSignIns } = yield* settings.getSettings;
@@ -233,7 +251,7 @@ const make = Effect.gen(function* () {
         if (relayed || target.hasOwnClient || (yield* agentCannot)) {
           // Signed in since this session opened: its next message goes through the gateway.
           if (!target.routed && (yield* target.oauth.holdsToken(target.server))) {
-            yield* restoreNotice(input.server);
+            yield* signedIn(input.server, input);
             return { authorizationUrl: null, ...(yield* signedInNow) };
           }
           const started = yield* target.oauth.start(target.server).pipe(Effect.result);
@@ -254,7 +272,7 @@ const make = Effect.gen(function* () {
         server: input.server,
       });
       owners.set(key, { owner: "agent" });
-      if (authorizationUrl === null) yield* restoreNotice(input.server);
+      if (authorizationUrl === null) yield* signedIn(input.server, input);
       return authorizationUrl === null
         ? { authorizationUrl, ...(yield* signedInNow) }
         : { authorizationUrl, signedInAt: null };
@@ -277,7 +295,7 @@ const make = Effect.gen(function* () {
           server: input.server,
           callbackUrl: input.callbackUrl,
         });
-        yield* restoreNotice(input.server);
+        yield* signedIn(input.server, input);
         return yield* signedInNow;
       }
       const forgetAttempt = Effect.sync(() => {
@@ -294,7 +312,7 @@ const make = Effect.gen(function* () {
         .complete(target.server, input.callbackUrl)
         .pipe(Effect.mapError((error) => fail(input.server, error.detail)));
       yield* forgetAttempt;
-      yield* restoreNotice(input.server);
+      yield* signedIn(input.server, input);
       return yield* signedInNow;
     },
     (effect, input) =>
@@ -481,7 +499,7 @@ const make = Effect.gen(function* () {
     yield* oauth
       .complete(server, input.callbackUrl)
       .pipe(Effect.mapError((error) => fail(input.server, error.detail)));
-    yield* restoreNotice(input.server);
+    yield* signedIn(input.server, input);
     return yield* signedInNow;
   });
 

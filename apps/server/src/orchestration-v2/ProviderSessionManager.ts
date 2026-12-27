@@ -1,5 +1,6 @@
 import { providerGoalEndsWithProcess } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as NodeUtil from "node:util";
+import { canTurnOffAgentMcpServer } from "@t3tools/shared/agentTools";
 import { mcpVariablesUnsetMessage } from "@t3tools/shared/mcpServersLeftOut";
 import { backgroundWorkStoppedMessage } from "@t3tools/shared/backgroundWorkStopped";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -12,6 +13,7 @@ import {
   isOrchestrationV2WorkActive,
   ModelSelection,
   type OrchestrationV2AppThread,
+  type ServerSettings as ServerSettingsValue,
   OrchestrationV2DomainEvent,
   OrchestrationV2ProviderSession,
   type OrchestrationV2PromptSuggestion,
@@ -548,7 +550,23 @@ function isLoadKeyFor(
 const mcpServersKey = (tools: McpProviderSessionTools): string => JSON.stringify(tools.servers);
 
 const mcpSetupKey = (linkedEnvironments: boolean, tools: McpProviderSessionTools): string =>
-  JSON.stringify([linkedEnvironments, tools.servers, tools.disabledSkills]);
+  JSON.stringify([
+    linkedEnvironments,
+    tools.servers,
+    tools.disabledSkills,
+    tools.disabledAgentMcpServers ?? [],
+  ]);
+
+/** What an agent may repeat when it says why a server failed, and nobody should read. */
+const mcpServerSecrets = (servers: McpProviderSessionTools["servers"]): ReadonlyArray<string> =>
+  servers.flatMap(({ transport }) =>
+    transport.type === "stdio"
+      ? transport.env.flatMap(({ value, sensitive }) => (sensitive ? [value] : []))
+      : [
+          ...transport.headers.flatMap(({ value }) => [value, value.replace(/^\S+\s+/, "")]),
+          transport.oauth?.clientSecret?.value ?? "",
+        ],
+  );
 
 /** Tool settings as configured, before the gateway changes any address. */
 interface McpSetup {
@@ -648,17 +666,33 @@ export const layerWithOptions = (
             Effect.map((settings) => settings.backgroundCompactionEnabled),
             Effect.orElseSucceed(() => false),
           );
+      const mcpProjectFor = (settings: ServerSettingsValue, thread: OrchestrationV2AppThread) => ({
+        id: thread.projectId,
+        servers: new Set(
+          Object.entries(
+            settings.projectSettingsOverrides[thread.projectId]?.mcpServers ?? {},
+          ).flatMap(([name, config]) => (config.transport ? [name] : [])),
+        ),
+        toolOverrides: thread.toolOverrides,
+      });
       const agentAccessSettings = Effect.fn("ProviderSessionManagerV2.agentAccessSettings")(
         function* (threadId: ThreadId) {
           if (Option.isNone(serverSettings))
             return {
+              mcpProject: undefined,
               browser: true,
               device: false,
               tools: EMPTY_MCP_PROVIDER_SESSION_TOOLS,
             };
+          let settingsRead: ServerSettingsValue | undefined;
           return yield* Effect.gen(function* () {
             const settings = yield* serverSettings.value.getSettings;
+            settingsRead = settings;
             const thread = yield* projectionStore.getThread(threadId);
+            const mcp = {
+              mcpProject: mcpProjectFor(settings, thread),
+              tools: resolveAgentTools(settings, thread.projectId, thread.toolOverrides),
+            };
             const entries = Object.values(settings.projectSettingsOverrides);
             const browserOverridden = entries.some(
               (entry) => entry.enableAgentBrowserAccess !== undefined,
@@ -672,20 +706,20 @@ export const layerWithOptions = (
                 : Option.none();
               if (Option.isNone(project))
                 return {
+                  // Tool settings are keyed by id, so they apply without the project.
+                  ...mcp,
                   browser: browserOverridden ? false : settings.enableAgentBrowserAccess,
                   device:
                     settings.enableDeviceSupport &&
                     !deviceOverridden &&
                     settings.enableAgentDeviceAccess,
-                  // Project tool settings are keyed by id, so they apply without the project.
-                  tools: resolveAgentTools(settings, thread.projectId, thread.toolOverrides),
                 };
             }
             const effective = resolveProjectSettings(settings, thread.projectId).settings;
             return {
+              ...mcp,
               browser: effective.enableAgentBrowserAccess,
               device: settings.enableDeviceSupport && effective.enableAgentDeviceAccess,
-              tools: resolveAgentTools(settings, thread.projectId, thread.toolOverrides),
             };
           }).pipe(
             Effect.catch((cause) =>
@@ -694,9 +728,14 @@ export const layerWithOptions = (
                   "Could not resolve agent access; withholding browser, device and user MCP servers.",
                   { threadId, cause },
                 );
-                // Servers can be withheld, but skills belong to the provider: every skill still
-                // known to be off stays off.
-                const lastKnown = (yield* mcpSessions.read(threadId))?.tools?.disabledSkills ?? [];
+                // Servers can be withheld, but skills and the agent's own servers belong to the
+                // provider: every one still known to be off stays off.
+                const lastTools = (yield* mcpSessions.read(threadId))?.tools;
+                const lastKnown = lastTools?.disabledSkills ?? [];
+                const agentServersOff =
+                  settingsRead === undefined
+                    ? lastTools?.disabledAgentMcpServers
+                    : resolveAgentTools(settingsRead, null).disabledAgentMcpServers;
                 const threadOff = yield* projectionStore.getThread(threadId).pipe(
                   Effect.map((thread) =>
                     Object.entries(thread.toolOverrides?.skills ?? {}).flatMap(([name, on]) =>
@@ -708,7 +747,8 @@ export const layerWithOptions = (
                 return {
                   browser: false,
                   device: false,
-                  tools: agentTools([], [...lastKnown, ...threadOff]),
+                  mcpProject: undefined,
+                  tools: agentTools([], [...lastKnown, ...threadOff], agentServersOff),
                 };
               }),
             ),
@@ -744,7 +784,7 @@ export const layerWithOptions = (
           (reason === "attach" || (reason === "load" && !last.loaded))
         ) {
           if (reason === "load") last.loaded = true;
-          return agentTools(last.servers, tools.disabledSkills);
+          return agentTools(last.servers, tools.disabledSkills, tools.disabledAgentMcpServers);
         }
         const environment = yield* HostProcess.Environment;
         const unset = names.filter((name) => environment[name] === undefined);
@@ -759,14 +799,25 @@ export const layerWithOptions = (
           (name) => environment[name] ?? shell[name],
         );
         mcpExpansions.set(threadId, { ...expanded, configured, loaded: reason === "load" });
-        if (expanded.missing.length > 0) {
+        if (expanded.missing.size > 0) {
           yield* Effect.logWarning("Left out MCP servers whose environment variables aren't set.", {
             threadId,
-            missing: expanded.missing,
+            missing: Object.fromEntries(expanded.missing),
           });
         }
-        return agentTools(expanded.servers, tools.disabledSkills);
+        return agentTools(expanded.servers, tools.disabledSkills, tools.disabledAgentMcpServers);
       });
+      /** What a session keeps about its servers beside the tools themselves. */
+      const mcpServerContext = (threadId: ThreadId, configured: McpProviderSessionTools) => {
+        const expansion = mcpExpansions.get(threadId);
+        return {
+          mcpServersWithoutVariables: expansion?.missing ?? new Map(),
+          mcpSecrets: [
+            ...mcpServerSecrets(expansion?.servers ?? configured.servers),
+            ...(expansion?.values ?? []),
+          ],
+        };
+      };
       /** The notice each thread last got, so a turn repeats it only when the servers change. */
       const unsetMcpVariableNotices = new Map<ThreadId, string>();
       const announceUnsetMcpVariables = Effect.fn(
@@ -777,17 +828,32 @@ export const layerWithOptions = (
           providerInstanceId: ProviderInstanceId,
         ) {
           const { threadId, runId } = input;
-          const missing = mcpExpansions.get(threadId)?.missing ?? [];
-          if (missing.length === 0) {
+          const missing = mcpExpansions.get(threadId)?.missing;
+          if (missing === undefined || missing.size === 0) {
             unsetMcpVariableNotices.delete(threadId);
             return;
           }
-          const message = mcpVariablesUnsetMessage(missing);
-          if (unsetMcpVariableNotices.get(threadId) === message) return;
           const adapter = yield* registry.get(providerInstanceId);
           if (!(yield* adapter.threadTools ?? Effect.succeed({ mcpServers: false })).mcpServers) {
             return;
           }
+          const settings = Option.isNone(serverSettings)
+            ? undefined
+            : yield* serverSettings.value.getSettings.pipe(Effect.orElseSucceed(() => undefined));
+          const delegated = (yield* mcpSessions.read(threadId))?.subagent === true;
+          for (const [name, unsetVariables] of missing) {
+            yield* mcpSessions.reportStartup(
+              threadId,
+              providerInstanceId,
+              name,
+              { canDisable: true, reason: "unset-variables", unsetVariables },
+              settings,
+            );
+          }
+          const message = mcpVariablesUnsetMessage(
+            Array.from(missing, ([name, variables]) => `${name} (${variables.join(", ")})`),
+          );
+          if (unsetMcpVariableNotices.get(threadId) === message) return;
           const now = yield* DateTime.now;
           yield* eventSink.write({
             events: [
@@ -818,6 +884,7 @@ export const layerWithOptions = (
                   title: "MCP servers left out",
                   message,
                   level: "warning",
+                  ...(delegated ? {} : { mcpStartup: true }),
                   startedAt: now,
                   completedAt: now,
                   updatedAt: now,
@@ -863,6 +930,9 @@ export const layerWithOptions = (
             key: mcpSetupKey(settings.linkedEnvironmentsEnabled, {
               servers: applies.mcpServers ? tools.servers : [],
               disabledSkills: applies.skills ? tools.disabledSkills : [],
+              disabledAgentMcpServers: (tools.disabledAgentMcpServers ?? []).filter((name) =>
+                canTurnOffAgentMcpServer(adapter.driver, name),
+              ),
             }),
             usesServers: applies.mcpServers,
           } satisfies McpSetup;
@@ -1074,11 +1144,16 @@ export const layerWithOptions = (
               Effect.gen(function* () {
                 // Live providers build MCP clients once; reuse credentials across workspace handoffs.
                 const {
+                  mcpProject,
                   browser: browserToolsAvailable,
                   device: deviceToolsAvailable,
                   tools: configured,
                 } = yield* agentAccessSettings(threadId);
                 const tools = yield* withEnvironmentReferences(threadId, configured, reason);
+                const serverContext = {
+                  ...mcpServerContext(threadId, configured),
+                  mcpProject,
+                };
                 const capabilities = new Set<
                   import("../mcp/McpInvocationContext.ts").McpCapability
                 >(["orchestration", "worktree", "pull-requests", "issues"]);
@@ -1130,7 +1205,9 @@ export const layerWithOptions = (
                     // Routing reads the secret store, so an interruption before the caller gets
                     // the credential releases the reservation, as during resolution.
                     yield* routeThroughGateway(existing, tools).pipe(
-                      Effect.flatMap((routed) => mcpSessions.set({ ...existing, tools: routed })),
+                      Effect.flatMap((routed) =>
+                        mcpSessions.set({ ...existing, ...serverContext, subagent, tools: routed }),
+                      ),
                       Effect.onInterrupt(() =>
                         Effect.sync(() =>
                           dropMcpCredentialReservation(threadId, existing.providerSessionId),
@@ -1156,6 +1233,8 @@ export const layerWithOptions = (
                 });
                 yield* mcpSessions.set({
                   ...credential.config,
+                  ...serverContext,
+                  subagent,
                   tools: yield* routeThroughGateway(credential.config, tools),
                   ...(Option.isNone(mcpGateway)
                     ? {}
@@ -2816,12 +2895,14 @@ export const layerWithOptions = (
           yield* mcpPrepareLock.withLock(
             threadId,
             Effect.gen(function* () {
-              const { tools: configured } = yield* agentAccessSettings(threadId);
+              const { mcpProject, tools: configured } = yield* agentAccessSettings(threadId);
               const tools = yield* withEnvironmentReferences(threadId, configured, "load");
               const session = yield* mcpSessions.read(threadId);
               if (session !== undefined) {
                 yield* mcpSessions.set({
                   ...session,
+                  ...mcpServerContext(threadId, configured),
+                  mcpProject,
                   tools: yield* routeThroughGateway(session, tools),
                 });
               }

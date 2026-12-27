@@ -60,6 +60,7 @@ import {
   ThreadId,
   type TurnItemId,
 } from "@t3tools/contracts";
+import { canTurnOffAgentMcpServer } from "@t3tools/shared/agentTools";
 import { SKILL_MENTION_PATTERN } from "@t3tools/shared/composerInlineTokens";
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -176,6 +177,7 @@ import {
   withVendorCliInstallPath,
 } from "@t3tools/provider-core/server/instanceEnvironment";
 import * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
+import { mcpStartupDetail } from "@t3tools/provider-core/server/mcpStartupDetail";
 import { resolveT3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import {
@@ -2172,6 +2174,18 @@ function codexThreadRuntimeParams(input: {
               omit_tools_from: ["code_mode", "deferred"],
             },
           }),
+      // A partial entry for a server Codex has no definition of fails the thread, so only the
+      // names its config defines are switched off.
+      ...Object.fromEntries(
+        (tools.disabledAgentMcpServers ?? [])
+          .filter(
+            (name) =>
+              canTurnOffAgentMcpServer(CODEX_PROVIDER, name) &&
+              input.stdioMcpServers?.allNames.has(name) &&
+              !Object.hasOwn(userMcpServers, `mcp_servers.${name}`),
+          )
+          .map((name) => [`mcp_servers.${name}.enabled`, false]),
+      ),
       // Thread config is Codex's session-flags layer, which its skill rules
       // read alongside the user's config.toml; a later name rule wins.
       ...(tools.disabledSkills.length === 0
@@ -3111,6 +3125,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               }),
             ),
             Effect.map((response) => codexStdioMcpServers(response.config)),
+            Effect.tap(({ allNames }) => Effect.sync(() => (configuredMcpServers = allNames))),
             Effect.catch(() =>
               Effect.logDebug("Codex config read failed.").pipe(
                 Effect.as<CodexStdioMcpServers>({
@@ -3153,7 +3168,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
         );
         const activeTurns = yield* Ref.make(new Map<string, ActiveCodexTurnContext>());
         // Codex reports MCP startup on thread start, usually before the turn context exists.
-        const mcpStartupFailures = new Map<string, Map<string, CodexMcpStartupFailure>>();
+        const mcpStartupFailures = new Map<string, Map<string, CodexMcpStartupFailure | null>>();
+        // Servers from elsewhere, such as a plugin, are not in the config, so nothing there stops them.
+        let configuredMcpServers: ReadonlySet<string> = new Set();
         // By server name: the shared app-server signs a server in for every thread at once.
         const mcpSignIns = new Map<string, CodexMcpSignIn>();
         const turnTokenUsageByThread = new Map<string, CodexTurnTokenUsageState>();
@@ -3670,11 +3687,44 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             mcpStartupFailures.delete(nativeThreadId);
             const shown = shownMcpStartupFailures.get(nativeThreadId) ?? new Map<string, string>();
             shownMcpStartupFailures.set(nativeThreadId, shown);
+            const threadId = context.projectionThreadId;
+            const session = yield* mcpSessions.read(threadId);
+            // Settings lists what the user's own threads miss, not what a subagent does.
+            const listed =
+              session?.subagent !== true &&
+              !messagedSubagents.has(nativeThreadId) &&
+              !(yield* Ref.get(subagentThreads)).has(nativeThreadId);
             for (const [name, failure] of failures) {
-              if (shown.get(name) === failure.message) continue;
+              const reported = listed && !CODEX_T3_MCP_SERVERS.has(name);
+              if (failure === null) {
+                if (reported) {
+                  yield* mcpSessions.reportStartup(threadId, adapterOptions.instanceId, name, null);
+                }
+                continue;
+              }
               // Codex can't tell a server T3 must sign in to again from any other failure.
-              const signIn =
-                failure.signIn || (yield* gatewaySignInRequired(context.projectionThreadId, name));
+              const signIn = failure.signIn || (yield* gatewaySignInRequired(threadId, name));
+              const detail = mcpStartupDetail(failure.message, session?.mcpSecrets);
+              if (reported) {
+                yield* mcpSessions.reportStartup(
+                  threadId,
+                  adapterOptions.instanceId,
+                  name,
+                  {
+                    canDisable:
+                      canTurnOffAgentMcpServer(CODEX_PROVIDER, name) &&
+                      (configuredMcpServers.has(name) ||
+                        session?.tools?.servers.some((server) => server.name === name) === true),
+                    ...(signIn
+                      ? { signIn: { threadId, providerThreadId: context.providerThread.id } }
+                      : detail === undefined
+                        ? {}
+                        : { detail }),
+                  },
+                  yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => undefined)),
+                );
+              }
+              if (shown.get(name) === failure.message) continue;
               // Only a sign-in stands between this server and starting: the user turned that off.
               if (
                 signIn &&
@@ -3704,8 +3754,12 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   type: "system_notice",
                   status: "completed",
                   title: `MCP server ${name} failed to start`,
-                  message: failure.message,
-                  ...(signIn ? { mcpSignIn: { server: name } } : {}),
+                  message: detail ?? `MCP server ${name} failed to start.`,
+                  ...(signIn
+                    ? { mcpSignIn: { server: name } }
+                    : reported
+                      ? { mcpStartup: true }
+                      : {}),
                   startedAt,
                   completedAt: startedAt,
                   updatedAt: startedAt,
@@ -6870,19 +6924,21 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             else startingMcpServers.set(payload.threadId, starting);
             yield* reportStartupPhase();
             const failures =
-              mcpStartupFailures.get(payload.threadId) ?? new Map<string, CodexMcpStartupFailure>();
+              mcpStartupFailures.get(payload.threadId) ??
+              new Map<string, CodexMcpStartupFailure | null>();
             if (payload.status === "failed") {
               failures.set(payload.name, {
                 message: payload.error?.trim() || `MCP server ${payload.name} failed to start.`,
                 signIn: codexMcpStartupNeedsSignIn(payload),
               });
               mcpStartupFailures.set(payload.threadId, failures);
+            } else if (payload.status === "ready") {
+              failures.set(payload.name, null);
+              shownMcpStartupFailures.get(payload.threadId)?.delete(payload.name);
+              mcpStartupFailures.set(payload.threadId, failures);
             } else {
               failures.delete(payload.name);
               if (failures.size === 0) mcpStartupFailures.delete(payload.threadId);
-              if (payload.status === "ready") {
-                shownMcpStartupFailures.get(payload.threadId)?.delete(payload.name);
-              }
               return;
             }
             const context = yield* findActiveTurnByNativeThreadId(payload.threadId);

@@ -54,6 +54,7 @@ import {
 } from "./claudePreparedCompaction.ts";
 
 import { viewedImagePreviewPath } from "@t3tools/shared/mediaPreview";
+import { canTurnOffAgentMcpServer } from "@t3tools/shared/agentTools";
 import { mcpServersLeftOutMessage } from "@t3tools/shared/mcpServersLeftOut";
 import { pastedUrl } from "@t3tools/shared/oauthCallback";
 import {
@@ -281,6 +282,7 @@ import {
   STREAMED_TOOL_JSON_SCAN_LIMIT,
 } from "@t3tools/provider-core/server/mcpToolPresentation";
 import * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
+import { mcpStartupDetail } from "@t3tools/provider-core/server/mcpStartupDetail";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import {
@@ -3264,18 +3266,35 @@ export function claudeMcpQueryOverrides(input: {
         timeout: CLAUDE_T3_MCP_TOOL_TIMEOUT_MS,
       },
     },
-    ...(tools.disabledSkills.length === 0
-      ? {}
-      : {
-          // The flag-settings layer outranks the user's and project's
-          // settings files, so an "off" here hides the skill from both the
-          // model and the slash menu whatever those files say.
-          sdkSettings: {
+    ...claudeToolSwitchSettings(tools),
+  };
+}
+
+function claudeToolSwitchSettings(tools: McpProviderSession.McpProviderSessionTools): {
+  readonly sdkSettings?: ClaudeSdkSettings;
+} {
+  const serversOff = (tools.disabledAgentMcpServers ?? []).filter((name) =>
+    canTurnOffAgentMcpServer(CLAUDE_PROVIDER, name),
+  );
+  if (tools.disabledSkills.length === 0 && serversOff.length === 0) return {};
+  return {
+    sdkSettings: {
+      // The flag-settings layer outranks the user's and project's
+      // settings files, so an "off" here hides the skill from both the
+      // model and the slash menu whatever those files say.
+      ...(tools.disabledSkills.length === 0
+        ? {}
+        : {
             skillOverrides: Object.fromEntries(
               tools.disabledSkills.map((name) => [name, "off" as const]),
             ),
-          },
-        }),
+          }),
+      // Claude merges this list from every settings source, so a server from `.claude.json`, a
+      // repository's `.mcp.json` or a plugin stays out without editing that file.
+      ...(serversOff.length === 0
+        ? {}
+        : { deniedMcpServers: serversOff.map((serverName) => ({ serverName })) }),
+    },
   };
 }
 
@@ -4414,6 +4433,14 @@ function withThreadSkillSettings(
     ...launch,
     ...thread,
     skillOverrides: { ...launch.skillOverrides, ...thread.skillOverrides },
+    ...(launch.deniedMcpServers === undefined && thread.deniedMcpServers === undefined
+      ? {}
+      : {
+          deniedMcpServers: [
+            ...(launch.deniedMcpServers ?? []),
+            ...(thread.deniedMcpServers ?? []),
+          ],
+        }),
   };
 }
 
@@ -7077,6 +7104,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
   yield* mcpSessions.showsApprovalRequests(adapterOptions.instanceId);
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const serverSettings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
+  const currentSettings = Option.isNone(serverSettings)
+    ? Effect.undefined
+    : serverSettings.value.getSettings.pipe(Effect.orElseSucceed(() => undefined));
   const { attachmentsDir, fileSystem, path, random, idAllocator, queryRunner } = adapterOptions;
   const loadModelCatalog = (
     adapterOptions.modelCatalog ?? Effect.succeed(BUNDLED_CLAUDE_MODEL_CATALOG)
@@ -10915,11 +10945,39 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             const key = mcpSignInKey(liveQuery.nativeThreadId, status.name);
             if (status.status === "connected") announcedMcpSignIns.delete(key);
             // Every claude.ai connector the user never connected reports this too.
-            if (status.scope === "claudeai") continue;
+            if (status.scope === "claudeai" || status.name === CLAUDE_T3_MCP_SERVER) continue;
+            const { threadId } = context.input;
+            if (status.status === "connected") {
+              yield* mcpSessions.reportStartup(
+                threadId,
+                adapterOptions.instanceId,
+                status.name,
+                null,
+              );
+            }
+            if (status.status !== "needs-auth" && status.status !== "failed") continue;
             const needsSignIn =
               status.status === "needs-auth" ||
-              (status.status === "failed" &&
-                (yield* gatewaySignInRequired(context.input.threadId, status.name)));
+              (yield* gatewaySignInRequired(threadId, status.name));
+            const detail = needsSignIn
+              ? undefined
+              : mcpStartupDetail(
+                  status.error ?? "",
+                  (yield* mcpSessions.read(threadId))?.mcpSecrets,
+                );
+            yield* mcpSessions.reportStartup(
+              threadId,
+              adapterOptions.instanceId,
+              status.name,
+              {
+                canDisable: canTurnOffAgentMcpServer(CLAUDE_PROVIDER, status.name),
+                ...(needsSignIn
+                  ? { signIn: { threadId, providerThreadId: context.input.providerThread.id } }
+                  : {}),
+                ...(detail === undefined ? {} : { detail }),
+              },
+              yield* currentSettings,
+            );
             if (!needsSignIn) continue;
             if (announcedMcpSignIns.has(key)) continue;
             if (yield* ServerSettings.mcpSignInNoticeDismissed(serverSettings, status.name))
@@ -10965,6 +11023,17 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             const servers = liveQuery.leftOutMcpServers;
             if (servers.length === 0) return;
             liveQuery.leftOutMcpServers = [];
+            const { threadId } = context.input;
+            const delegated = (yield* mcpSessions.read(threadId))?.subagent === true;
+            for (const server of servers) {
+              yield* mcpSessions.reportStartup(
+                threadId,
+                adapterOptions.instanceId,
+                server,
+                { canDisable: true, reason: "left-out" },
+                yield* currentSettings,
+              );
+            }
             const nativeItemId = `mcp-left-out:${context.providerTurnId}`;
             const now = yield* DateTime.now;
             yield* emitProviderEvent({
@@ -10992,6 +11061,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 title: "Claude started without your MCP servers",
                 message: mcpServersLeftOutMessage(servers),
                 level: "warning",
+                ...(delegated ? {} : { mcpStartup: true }),
                 startedAt: now,
                 completedAt: now,
                 updatedAt: now,
@@ -16921,6 +16991,12 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                           stalledMcpServers.delete(startupKey(queryOptions, program, server.name));
                         announcedMcpSignIns.delete(
                           mcpSignInKey(context.nativeThreadId, server.name),
+                        );
+                        yield* mcpSessions.reportStartup(
+                          turnInput.threadId,
+                          adapterOptions.instanceId,
+                          server.name,
+                          null,
                         );
                       }
                     }

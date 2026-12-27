@@ -28,8 +28,10 @@ export function environmentReferenceNames(
 
 export interface ExpandedMcpServers {
   readonly servers: ReadonlyArray<ResolvedMcpServer>;
-  /** Each server left out, with the variables that aren't set: `linear (LINEAR_TOKEN)`. */
-  readonly missing: ReadonlyArray<string>;
+  /** Each server left out, with the variables that aren't set. */
+  readonly missing: ReadonlyMap<string, ReadonlyArray<string>>;
+  /** Every value filled in, to keep out of what is shown or logged. */
+  readonly values: ReadonlyArray<string>;
 }
 
 /**
@@ -40,15 +42,20 @@ export function expandEnvironmentReferences(
   servers: ReadonlyArray<ResolvedMcpServer>,
   lookup: (name: string) => string | undefined,
 ): ExpandedMcpServers {
-  const missing: string[] = [];
+  const missing = new Map<string, ReadonlyArray<string>>();
+  const values = new Set<string>();
   const expanded = servers.flatMap((server): ReadonlyArray<ResolvedMcpServer> => {
     const unset = new Set<string>();
     const expand = (value: string) =>
       value.replace(REFERENCE, (_match, name: string, fallback: string | undefined) => {
         const variable = lookup(name);
         // As in a shell, a default also stands in for an empty variable.
-        if (fallback !== undefined) return variable || fallback;
+        if (fallback !== undefined) {
+          if (variable) values.add(variable);
+          return variable || fallback;
+        }
         if (variable === undefined) unset.add(name);
+        else values.add(variable);
         return variable ?? "";
       });
     const variables = (list: ReadonlyArray<McpServerVariable>) =>
@@ -75,10 +82,10 @@ export function expandEnvironmentReferences(
             ...(server.transport.oauth && { oauth: oauth(server.transport.oauth) }),
           };
     if (unset.size > 0) {
-      missing.push(`${server.name} (${[...unset].join(", ")})`);
+      missing.set(server.name, [...unset]);
       return [];
     }
     return [{ ...server, transport }];
   });
-  return { servers: expanded, missing };
+  return { servers: expanded, missing, values: [...values] };
 }

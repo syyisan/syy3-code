@@ -3327,7 +3327,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
           headers: [],
           oauth: {
             clientId: "mine",
-            clientSecret,
+            ...(clientSecret && { clientSecret }),
             ...(issuer && { issuer }),
             ...(tokenEndpoint && { tokenEndpoint }),
           },

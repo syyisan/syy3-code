@@ -753,6 +753,31 @@ describe("settings mutation authorization", () => {
         ).toMatchObject({ requiredPermission: AuthProvidersManageScope });
         const projectServer = { projectId: ProjectId.make("project"), name: "docs" };
         for (const patch of [
+          { setAgentMcpServerOff: { name: "docs", off: true } },
+          { disabledAgentMcpServers: ["docs"] },
+        ]) {
+          const update = (scopes: ReadonlyArray<AuthEnvironmentScope>) =>
+            Effect.gen(function* () {
+              const limited = yield* RpcTest.makeClient(group);
+              return yield* limited[WS_METHODS.serverUpdateSettings]({ patch }).pipe(Effect.result);
+            }).pipe(
+              Effect.provide(
+                Layer.merge(
+                  group.toLayerHandler(WS_METHODS.serverUpdateSettings, () =>
+                    Effect.succeed(DEFAULT_SERVER_SETTINGS),
+                  ),
+                  RpcAuthorization.layer(scopes),
+                ),
+              ),
+              Effect.scoped,
+            );
+          // What a limited link or a read-only guest holds never turns an agent's server off.
+          expect(
+            yield* update([AuthOrchestrationReadScope, AuthOrchestrationOperateScope]),
+          ).toMatchObject({ failure: { requiredPermission: AuthSettingsWriteScope } });
+          expect((yield* update([AuthSettingsWriteScope]))._tag).toBe("Success");
+        }
+        for (const patch of [
           { removeProjectMcpServer: projectServer },
           {
             setProjectMcpServer: {

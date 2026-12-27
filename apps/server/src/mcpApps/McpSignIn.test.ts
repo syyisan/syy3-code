@@ -1,10 +1,12 @@
 // @effect-diagnostics nodeBuiltinImport:off
+import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as NodeUtil from "node:util";
 
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
+  EnvironmentId,
   type McpServerConfigWrite,
   type OrchestrationV2LinkOrigin,
   ProjectId,
@@ -147,6 +149,7 @@ const makeHarness = Effect.fn("makeHarness")(function* (
   );
   const services = yield* Layer.build(
     Layer.mergeAll(McpSignIn.layer, McpSignInCleanup.layer).pipe(
+      Layer.provideMerge(McpProviderSessions.layer),
       Layer.provideMerge(McpGateway.layer),
       Layer.provideMerge(layerOAuth),
       Layer.provideMerge(layerThreads),
@@ -174,6 +177,7 @@ const makeHarness = Effect.fn("makeHarness")(function* (
   const settings = Context.get(services, ServerSettings.ServerSettingsService);
   const oauth = Context.get(services, McpClientOAuth.McpClientOAuth);
   const gateway = Context.get(services, McpGateway.McpGateway);
+  const mcpSessions = Context.get(services, McpProviderSessions.McpProviderSessions);
   const save = (patch: ServerSettingsPatch) => settings.updateSettings(patch);
   const signInFromSettings = Effect.fnUntraced(function* (server = "logs", project?: ProjectId) {
     const target = { server, ...(project === undefined ? {} : { projectId: project }) };
@@ -204,6 +208,7 @@ const makeHarness = Effect.fn("makeHarness")(function* (
     agent,
     gateway,
     holds,
+    mcpSessions,
     oauth,
     route,
     save,
@@ -267,6 +272,44 @@ it.live("a sign-in turns the server's dismissed notice back on, and no other's",
     assert.isNull((yield* signIn.start(card)).authorizationUrl);
     assert.deepEqual(yield* dismissed, ["other"]);
   }).pipe(Effect.scoped, Effect.provide(nodeLayer)),
+);
+
+it.live(
+  "a sign-in takes the server off the list of failed ones, and only for who it signed in",
+  () =>
+    Effect.gen(function* () {
+      const { mcpSessions, route, signIn, signInFromSettings } = yield* makeHarness();
+      const other = ThreadId.make("thread-other");
+      for (const id of [threadId, other]) {
+        yield* mcpSessions.set({
+          environmentId: EnvironmentId.make("environment"),
+          threadId: id,
+          providerSessionId: `credential-${id}`,
+          providerInstanceId: claude,
+          endpoint: "http://127.0.0.1:3773/mcp",
+          authorizationHeader: "Bearer session",
+          browserToolsAvailable: false,
+          tools: yield* route,
+        });
+      }
+      const report = (id: ThreadId) =>
+        mcpSessions.reportStartup(id, claude, "logs", {
+          canDisable: true,
+          signIn: { threadId: id, providerThreadId },
+        });
+      const waiting = mcpSessions.startupFailures.pipe(
+        Effect.map((failures) => failures.map(({ signIn }) => signIn?.threadId)),
+      );
+      yield* report(other);
+      yield* report(threadId);
+      assert.deepEqual(yield* waiting, [threadId]);
+      yield* signIn.start(card);
+      assert.deepEqual(yield* waiting, [threadId], "only started");
+      yield* signIn.complete({ ...card, callbackUrl: AGENT_CALLBACK });
+      assert.deepEqual(yield* waiting, [other]);
+      yield* signInFromSettings();
+      assert.deepEqual(yield* waiting, []);
+    }).pipe(Effect.scoped, Effect.provide(nodeLayer)),
 );
 
 it.live("leaves a card's sign-in to the agent while T3 has none of its own", () =>

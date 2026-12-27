@@ -29,6 +29,7 @@ import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Equal from "effect/Equal";
 import * as Effect from "effect/Effect";
+import { isAgentMcpServerOff } from "@t3tools/shared/agentTools";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
@@ -2134,7 +2135,7 @@ const make = Effect.gen(function* () {
 
 export const layer = Layer.effect(ServerSettingsService, make);
 
-/** Whether the user turned off `server`'s MCP sign-in notice on this environment. */
+/** Whether the user turned off `server`, or its MCP sign-in notice, on this environment. */
 export const mcpSignInNoticeDismissed = (
   settings: Option.Option<ServerSettingsService["Service"]>,
   server: string,
@@ -2142,6 +2143,9 @@ export const mcpSignInNoticeDismissed = (
   Option.isNone(settings)
     ? Effect.succeed(false)
     : settings.value.getSettings.pipe(
-        Effect.map((current) => current.dismissedMcpSignIns.includes(server)),
+        Effect.map(
+          (current) =>
+            current.dismissedMcpSignIns.includes(server) || isAgentMcpServerOff(current, server),
+        ),
         Effect.orElseSucceed(() => false),
       );

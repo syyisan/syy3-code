@@ -1207,6 +1207,7 @@ function runBrowserAccessScenario(input: {
   readonly delegatedBy?: ThreadId;
   readonly toolOverrides?: ThreadToolOverrides;
   readonly settingsUnreadable?: boolean;
+  readonly disabledAgentMcpServers?: ReadonlyArray<string>;
   readonly nextToolOverrides?: ThreadToolOverrides;
   readonly mcpServers?: ServerSettingsType["mcpServers"];
   readonly projectMcpServers?: McpServerProjectOverrides;
@@ -1291,6 +1292,9 @@ function runBrowserAccessScenario(input: {
             ServerSettings.layerTest({
               enableAgentBrowserAccess: input.enableAgentBrowserAccess,
               ...(input.mcpServers === undefined ? {} : { mcpServers: input.mcpServers }),
+              ...(input.disabledAgentMcpServers === undefined
+                ? {}
+                : { disabledAgentMcpServers: input.disabledAgentMcpServers }),
               ...(input.enableAgentDeviceAccess === undefined
                 ? {}
                 : { enableAgentDeviceAccess: input.enableAgentDeviceAccess }),
@@ -5610,6 +5614,22 @@ it.effect("ProviderSessionManagerV2 keeps a thread's skills off when settings ca
   }),
 );
 
+it.effect("keeps the agent's own servers off for a thread that can't be read", () =>
+  Effect.gen(function* () {
+    const captured = yield* runBrowserAccessScenario({
+      enableAgentBrowserAccess: true,
+      projectOverride: true,
+      createThread: false,
+      disabledAgentMcpServers: ["figma"],
+      mcpServers: {
+        docs: { enabled: true, transport: { type: "stdio", command: "docs", args: [], env: [] } },
+      },
+    });
+    assert.deepEqual(captured?.tools?.servers, []);
+    assert.deepEqual(captured?.tools?.disabledAgentMcpServers, ["figma"]);
+  }),
+);
+
 it.effect(
   "ProviderSessionManagerV2 keeps a project's tool settings when the project can't be found",
   () =>
@@ -5783,10 +5803,24 @@ it.effect.each([
         const notices = getThreadRecords(threadId, ["turnItems"]).pipe(
           Effect.map(({ turnItems }) =>
             turnItems.flatMap((item) =>
-              item.type === "system_notice" ? [[item.level, item.message]] : [],
+              item.type === "system_notice" && item.mcpStartup === true
+                ? [[item.level, item.message]]
+                : [],
             ),
           ),
         );
+        const { startupFailures } = yield* McpProviderSessions.McpProviderSessions;
+        const failed = startupFailures.pipe(
+          Effect.map((failures) =>
+            failures.map(({ name, definedBy, reason, unsetVariables }) => [
+              name,
+              definedBy,
+              reason,
+              unsetVariables,
+            ]),
+          ),
+        );
+        const docsFailed = ["docs", "settings", "unset-variables", ["DOCS_PATH"]];
         const reopen = manager.detach({ threadId, providerSessionId });
 
         yield* turn(1);
@@ -5795,6 +5829,10 @@ it.effect.each([
           mcpVariablesUnsetMessage(["docs (DOCS_PATH)", "tracker (tracker_token, TRACKER_KEY)"]),
         ];
         assert.deepEqual(yield* notices, [first]);
+        assert.deepEqual(yield* failed, [
+          docsFailed,
+          ["tracker", "settings", "unset-variables", ["tracker_token", "TRACKER_KEY"]],
+        ]);
         assert.equal(yield* shellReads, 1);
         yield* turn(2);
         assert.deepEqual(yield* notices, [first], "the same servers are missing");
@@ -5808,6 +5846,9 @@ it.effect.each([
         yield* turn(3);
         const second = ["warning", mcpVariablesUnsetMessage(["docs (DOCS_PATH)"])];
         assert.deepEqual(yield* notices, [first, second]);
+        assert.deepEqual(yield* failed, [docsFailed]);
+        const secrets = (yield* Ref.get(mcpConfigs)).at(-1)?.mcpSecrets;
+        assert.includeMembers([...(secrets ?? [])], ["shell-token", "shell-key"]);
         const servers = (yield* Ref.get(mcpConfigs)).at(-1)?.tools?.servers;
         assert.deepEqual(
           servers?.map(({ transport }) => transport),
@@ -9605,12 +9646,20 @@ it.effect.each([
         yield* settings.updateSettings({ disabledSkills: ["review"] });
         assert.equal(yield* nextTurn, 4, "a skill switched off");
         assert.deepEqual((yield* latestTools)?.disabledSkills, ["review"]);
+        yield* settings.updateSettings({ setAgentMcpServerOff: { name: "figma", off: true } });
+        assert.equal(yield* nextTurn, 5, "the agent's own server turned off");
+        assert.deepEqual((yield* latestTools)?.disabledAgentMcpServers, ["figma"]);
+        // Codex can't start without a server whose name has a dot, so a restart would be for nothing.
+        yield* settings.updateSettings({ setAgentMcpServerOff: { name: "a.b", off: true } });
+        assert.equal(yield* nextTurn, 5, "one the agent can't turn off");
+        yield* settings.updateSettings({ setAgentMcpServerOff: { name: "figma", off: false } });
+        assert.equal(yield* nextTurn, 6, "turned on again");
 
         yield* Ref.set(pendingWork, true);
         yield* settings.updateSettings({ mcpServers: { notes: server("two", false) } });
-        assert.equal(yield* nextTurn, 4, "background work would be lost");
+        assert.equal(yield* nextTurn, 6, "background work would be lost");
         yield* Ref.set(pendingWork, false);
-        assert.equal(yield* nextTurn, 5, "the work ended");
+        assert.equal(yield* nextTurn, 7, "the work ended");
         assert.deepEqual((yield* latestTools)?.servers, []);
       }).pipe(
         Effect.provide(

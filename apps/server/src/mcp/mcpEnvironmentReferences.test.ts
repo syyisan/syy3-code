@@ -43,7 +43,7 @@ it("leaves out only the server naming an unset variable, and names each once", (
   expect(environmentReferenceNames(servers)).toEqual(["BIN", "TOKEN", "KEY", "X"]);
   const expanded = expandEnvironmentReferences(servers, (name) => environment[name]);
   expect(expanded.servers.map(({ name }) => name)).toEqual(["notes"]);
-  expect(expanded.missing).toEqual(["docs (TOKEN, KEY)"]);
+  expect(expanded.missing).toEqual(new Map([["docs", ["TOKEN", "KEY"]]]));
 });
 
 it("fills in an OAuth client's ID and secret, and leaves its server out without them", () => {
@@ -66,6 +66,7 @@ it("fills in an OAuth client's ID and secret, and leaves its server out without 
   expect(expandEnvironmentReferences(servers, lookup).servers).toEqual([mail("id", "secret")]);
   expect(expandEnvironmentReferences([mail("${NO_ID}", "${NO_SECRET}")], lookup)).toEqual({
     servers: [],
-    missing: ["mail (NO_ID, NO_SECRET)"],
+    missing: new Map([["mail", ["NO_ID", "NO_SECRET"]]]),
+    values: [],
   });
 });
