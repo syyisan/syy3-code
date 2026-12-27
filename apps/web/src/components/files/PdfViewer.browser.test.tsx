@@ -101,6 +101,35 @@ function testPdf(
   return new Blob([source], { type: "application/pdf" });
 }
 
+it("says it is searching as soon as a PDF query is typed, and ignores a blank one", async () => {
+  setup(1);
+  const url = URL.createObjectURL(testPdf());
+  try {
+    await using screen = await render(
+      <div className="flex h-[300px] w-[500px]">
+        <PdfViewer src={url} title="Planning PDF" />
+      </div>,
+    );
+    await expect.element(screen.getByText("1 / 2 pages"), { timeout: 10_000 }).toBeVisible();
+    const find = screen.getByRole("searchbox", { name: "Find in PDF" });
+    const status = screen.getByRole("status");
+    await find.fill("  ");
+    expect(status.query()).toBeNull();
+    // Page 1's text is held back, so nothing but the typed query can change the status.
+    await find.fill("budget");
+    expect(status.element().textContent).toBe("Searching…");
+    expect(
+      screen.getByRole("button", { name: "Next matching page" }).element().matches(":disabled"),
+    ).toBe(true);
+    findGate.open();
+    await expect.element(status).toHaveTextContent("1/1");
+  } finally {
+    findGate.page = 0;
+    findGate.open();
+    URL.revokeObjectURL(url);
+  }
+});
+
 it("fits the width, then finds split and rotated text and jumps to its page", async () => {
   textReads.count = 0;
   const url = URL.createObjectURL(testPdf());
@@ -167,7 +196,7 @@ it("fits the width, then finds split and rotated text and jumps to its page", as
     selection.removeAllRanges();
 
     await find.fill(" ");
-    await expect.element(screen.getByRole("status")).toHaveTextContent("0/0");
+    await expect.element(screen.getByRole("status")).not.toBeInTheDocument();
     await vi.waitFor(() => expect(region.querySelector(".pdf-find-match")).toBeNull());
   } finally {
     URL.revokeObjectURL(url);
