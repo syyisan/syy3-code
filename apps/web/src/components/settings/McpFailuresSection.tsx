@@ -40,12 +40,13 @@ export function McpFailuresSection({
   readonly projectIds: ReadonlyArray<ProjectId> | null;
 }) {
   const gt = useGT();
+  const settings = useAtomValue(serverEnvironment.settingsValueAtom(environmentId));
   const failures = mcpFailuresInScope(
     useAtomValue(mcpFailuresByEnvironmentAtom),
     environmentId,
     projectIds,
+    settings,
   );
-  const settings = useAtomValue(serverEnvironment.settingsValueAtom(environmentId));
   const projects = useProjects();
   const access = useMcpServerAccess(environmentId);
   const save = useMcpServerSave(environmentId);
