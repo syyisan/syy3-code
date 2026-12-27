@@ -122,13 +122,33 @@ const browserTestArgs = [
   "--enable-features=CDPScreenshotNewSurface,TcpPortRandomizationWin:TcpPortRandomizationWinVersionMinimum/100000",
 ];
 
-// Requests under this path never answer, so a test can hold a download open without CDP Fetch
-// interception (Fetch.enable can reply before the test frame's requests pass through it).
+// Requests under this path stay open until a test POSTs an image to the same URL, so a test can hold
+// a download without CDP Fetch interception (Fetch.enable can reply before the test frame's requests
+// pass through it).
 function pendingResponsePlugin(): Plugin {
   return {
     name: "t3code:test-pending-response",
     configureServer(server) {
-      server.middlewares.use("/__test-pending/", () => {});
+      const answered = new Set<string>();
+      const held = new Map<string, Array<() => void>>();
+      server.middlewares.use("/__test-pending/", (request, response) => {
+        const url = request.url ?? "";
+        const answer = () => {
+          response.setHeader("Content-Type", "image/png");
+          response.setHeader("Cache-Control", "no-store");
+          response.end("image");
+        };
+        if (request.method === "POST") {
+          answered.add(url);
+          for (const release of held.get(url) ?? []) release();
+          held.delete(url);
+          response.end();
+        } else if (answered.has(url)) {
+          answer();
+        } else {
+          held.set(url, [...(held.get(url) ?? []), answer]);
+        }
+      });
     },
   };
 }
