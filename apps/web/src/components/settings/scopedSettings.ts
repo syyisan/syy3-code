@@ -759,6 +759,7 @@ function droppedSettingKeys(write: ScopedServerWrite, saved: ServerSettings | un
     webhookNotifications,
     setProjectMcpServer,
     removeProjectMcpServer,
+    setAgentMcpServerOff,
     ...plainPatch
   } = write.patch;
   const projectServer =
@@ -779,7 +780,12 @@ function droppedSettingKeys(write: ScopedServerWrite, saved: ServerSettings | un
       ? {}
       : { webhookNotifications: redactedWebhookNotifications(webhookNotifications) }),
   };
-  return Object.entries(patch).flatMap(([key, value]) => {
+  // The response has only the list this one change ends up in.
+  const agentServerDropped =
+    setAgentMcpServerOff !== undefined &&
+    (saved.disabledAgentMcpServers ?? []).includes(setAgentMcpServerOff.name) !==
+      setAgentMcpServerOff.off;
+  const dropped = Object.entries(patch).flatMap(([key, value]) => {
     if (key === "backgroundActivity" && write.patch.backgroundActivity !== undefined) {
       // Servers normalize this object, so compare effective values rather than the raw patch.
       const before = resolveServerBackgroundActivitySettings(write.previous);
@@ -806,6 +812,7 @@ function droppedSettingKeys(write: ScopedServerWrite, saved: ServerSettings | un
       ? [key]
       : [];
   });
+  return agentServerDropped ? [...dropped, "setAgentMcpServerOff"] : dropped;
 }
 
 type ScopedSettingsPlan = ReturnType<typeof planScopedSettingsPatch>;

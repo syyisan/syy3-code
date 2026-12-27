@@ -476,6 +476,13 @@ describe("scoped settings writes", () => {
     expect(await failures(stored, remove, empty)).toEqual([]);
     expect(await failures(empty, remove, empty)).toEqual([]);
     expect(await failures(stored, remove, stored)).toEqual(dropped);
+
+    const turned = (off: boolean) => ({ setAgentMcpServerOff: { name: "files", off } });
+    const without = { ...empty, disabledAgentMcpServers: ["files"] };
+    expect(await failures(empty, turned(true), without)).toEqual([]);
+    expect(await failures(empty, turned(true), empty)).toEqual(dropped);
+    expect(await failures(without, turned(false), empty)).toEqual([]);
+    expect(await failures(without, turned(false), without)).toEqual(dropped);
   });
 
   it("treats a redacted webhook URL replacement as saved while still reporting dropped saves", async () => {

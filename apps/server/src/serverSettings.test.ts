@@ -144,7 +144,7 @@ it.effect("copies settings this version does not support before a save drops the
     const secret = "private-export-header";
     const unsupported = {
       observability: { otlpTracesUrl: `https://${secret}@example.test` },
-      disabledAgentMcpServers: ["tracker"],
+      laterVersionList: ["tracker"],
       speechNested: null,
     };
     yield* Effect.gen(function* () {
@@ -206,7 +206,7 @@ it.effect("copies settings this version does not support before a save drops the
     );
     const logs = logged.join("\n");
     assert.include(logs, "copied settings this version does not support");
-    assert.include(logs, "disabledAgentMcpServers");
+    assert.include(logs, "laterVersionList");
     assert.notInclude(logs, secret);
   }),
 );
