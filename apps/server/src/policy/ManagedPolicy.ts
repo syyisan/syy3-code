@@ -136,6 +136,7 @@ function summarizeLimits(
     browserCookieImport,
     previewTunnel,
     worktreeLayoutCommands,
+    mcpGateway,
     providers,
     updates,
   } = document.limits ?? {};
@@ -148,6 +149,7 @@ function summarizeLimits(
     ...(browserCookieImport === undefined ? {} : { browserCookieImport }),
     ...(previewTunnel === undefined ? {} : { previewTunnel }),
     ...(worktreeLayoutCommands === undefined ? {} : { worktreeLayoutCommands }),
+    ...(mcpGateway === undefined ? {} : { mcpGateway }),
     ...(providers?.allowedDrivers === undefined && Object.keys(lockedInstanceFields).length === 0
       ? {}
       : {

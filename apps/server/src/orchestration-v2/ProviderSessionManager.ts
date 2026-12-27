@@ -7,6 +7,7 @@ import { AgentScope } from "@t3tools/shared/AgentScope";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import {
+  managedCapabilityDenial,
   CommandId,
   isOrchestrationV2WorkActive,
   ModelSelection,
@@ -71,6 +72,8 @@ import { agentTools, resolveAgentTools } from "../mcp/resolveAgentTools.ts";
 import { readLoginShellVariables } from "../os-jank.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { threadPullRequestsOf } from "../sourceControl/threadPullRequests.ts";
+import * as McpGateway from "../mcp/McpGateway.ts";
+import { gatewayServesThread } from "../mcp/mcpGatewayPolicy.ts";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import * as AgentPullRequestEnds from "./AgentPullRequestEnds.ts";
 import * as InferenceServerRegistry from "../inference/InferenceServerRegistry.ts";
@@ -412,7 +415,7 @@ interface LiveSessionEntry {
   readonly attachedThreadIds: ReadonlySet<ThreadId>;
   readonly lastDetachedThreadId?: ThreadId;
   readonly loadedProviderThreadKeyByThread: ReadonlyMap<ThreadId, string>;
-  /** From `readMcpSetup`. */
+  /** From `withSignIns`. */
   readonly openedWithMcpSetup: string | null | undefined;
   readonly mcpSetupByThread: ReadonlyMap<ThreadId, string | null>;
   /** Scope revocation to recorded credential ids so superseded sessions cannot revoke replacements opened before detach. */
@@ -546,6 +549,16 @@ const mcpServersKey = (tools: McpProviderSessionTools): string => JSON.stringify
 
 const mcpSetupKey = (linkedEnvironments: boolean, tools: McpProviderSessionTools): string =>
   JSON.stringify([linkedEnvironments, tools.servers, tools.disabledSkills]);
+
+/** Tool settings as configured, before the gateway changes any address. */
+interface McpSetup {
+  readonly key: string;
+  readonly usesServers: boolean;
+}
+
+/** Without a sign-in the key stays as configured. */
+const mcpSignInsKey = (key: string, signedIn: ReadonlyArray<string>): string =>
+  signedIn.length === 0 ? key : JSON.stringify([key, signedIn]);
 
 function providerThreadLoadKey(input: {
   readonly runtime: ProviderAdapter.ProviderAdapterV2SessionRuntime;
@@ -846,11 +859,73 @@ export const layerWithOptions = (
             adapter.threadTools ?? Effect.succeed({ mcpServers: false, skills: false })
           );
           const tools = resolveAgentTools(settings, thread.projectId, thread.toolOverrides);
-          return mcpSetupKey(settings.linkedEnvironmentsEnabled, {
-            servers: applies.mcpServers ? tools.servers : [],
-            disabledSkills: applies.skills ? tools.disabledSkills : [],
-          });
+          return {
+            key: mcpSetupKey(settings.linkedEnvironmentsEnabled, {
+              servers: applies.mcpServers ? tools.servers : [],
+              disabledSkills: applies.skills ? tools.disabledSkills : [],
+            }),
+            usesServers: applies.mcpServers,
+          } satisfies McpSetup;
         }).pipe(Effect.orElseSucceed(() => null));
+      });
+      const mcpGateway = yield* Effect.serviceOption(McpGateway.McpGateway);
+      const mcpGatewayEnabled =
+        Option.isSome(serverSettings) &&
+        managedCapabilityDenial(serverSettings.value.managedPolicy, "mcpGateway") === undefined;
+      const routeThroughGateway = Effect.fn("ProviderSessionManagerV2.routeThroughGateway")(
+        function* (credential: McpProviderSessionConfig, tools: McpProviderSessionTools) {
+          if (Option.isNone(mcpGateway)) return tools;
+          const { threadId } = credential;
+          const enabled =
+            mcpGatewayEnabled &&
+            tools.servers.some(({ transport }) => transport.type === "http") &&
+            // A thread that can't be read may be a fenced link's, so it gets no sign-ins.
+            (yield* projectionStore.getThread(threadId).pipe(
+              Effect.map(gatewayServesThread),
+              Effect.orElseSucceed(() => false),
+            ));
+          return yield* mcpGateway.value.route({
+            enabled,
+            providerInstanceId: credential.providerInstanceId,
+            threadId,
+            credentialId: credential.providerSessionId,
+            endpoint: credential.endpoint,
+            authorizationHeader: credential.authorizationHeader,
+            tools,
+          });
+        },
+      );
+      const forgetGatewayThread = (threadId: ThreadId) =>
+        Option.isSome(mcpGateway) ? mcpGateway.value.forgetThread(threadId) : Effect.void;
+      const revokeGatewayCredential = (mcpCredentialId: string | undefined) =>
+        Option.isSome(mcpGateway) && mcpCredentialId !== undefined
+          ? mcpGateway.value.revokeCredential(mcpCredentialId)
+          : Effect.void;
+      /**
+       * The setup with the servers T3 signs in to. An attach routes the thread again while its
+       * provider keeps the addresses it loaded with, so a load records what it was given (`routed`)
+       * and later turns compare that with the sign-ins T3 holds now (`routable`).
+       */
+      const withSignIns = Effect.fn("ProviderSessionManagerV2.withSignIns")(function* (
+        threadId: ThreadId,
+        setup: McpSetup | null | undefined,
+        read: "routed" | "routable",
+      ) {
+        if (setup === null || setup === undefined) return setup;
+        if (!setup.usesServers || Option.isNone(mcpGateway)) return setup.key;
+        const { routable, routed } = mcpGateway.value;
+        const signedIn = yield* read === "routed" ? routed(threadId) : routable(threadId);
+        return mcpSignInsKey(setup.key, signedIn);
+      });
+      const currentMcpSetup = Effect.fn("ProviderSessionManagerV2.currentMcpSetup")(function* (
+        threadId: ThreadId,
+        providerInstanceId: ProviderInstanceId,
+      ) {
+        return yield* withSignIns(
+          threadId,
+          yield* readMcpSetup(threadId, providerInstanceId),
+          "routable",
+        );
       });
       const layerScope = yield* Effect.scope;
       // Group signals stop providers before restart capture; drop post-signal events so recovery owns that state.
@@ -1052,12 +1127,25 @@ export const layerWithOptions = (
                     (resolved.thread.subagent === true) === subagent &&
                     keepsRoute
                   ) {
-                    yield* mcpSessions.set({ ...existing, tools });
+                    // Routing reads the secret store, so an interruption before the caller gets
+                    // the credential releases the reservation, as during resolution.
+                    yield* routeThroughGateway(existing, tools).pipe(
+                      Effect.flatMap((routed) => mcpSessions.set({ ...existing, tools: routed })),
+                      Effect.onInterrupt(() =>
+                        Effect.sync(() =>
+                          dropMcpCredentialReservation(threadId, existing.providerSessionId),
+                        ),
+                      ),
+                    );
                     return { mcpCredentialId: existing.providerSessionId, issued: false };
                   }
                   dropMcpCredentialReservation(threadId, existing.providerSessionId);
                 }
-                yield* mcpSessionRegistry.revokeThread(threadId);
+                // The old bearer's gateway routes end with it, before routing the new one can be
+                // interrupted, so its open relays don't outlive the revocation.
+                yield* mcpSessionRegistry
+                  .revokeThread(threadId)
+                  .pipe(Effect.andThen(forgetGatewayThread(threadId)), Effect.uninterruptible);
                 const credential = yield* mcpSessionRegistry.issue({
                   threadId,
                   providerInstanceId,
@@ -1068,7 +1156,7 @@ export const layerWithOptions = (
                 });
                 yield* mcpSessions.set({
                   ...credential.config,
-                  tools,
+                  tools: yield* routeThroughGateway(credential.config, tools),
                   hasPendingWake: Effect.gen(function* () {
                     // Before the watches: a command gone from here has already ended its watch.
                     const agentEnds = [
@@ -1137,10 +1225,12 @@ export const layerWithOptions = (
         });
       const clearMcpSession = (threadId: ThreadId, mcpCredentialId?: string) =>
         mcpCredentialId === undefined
-          ? mcpSessionRegistry
-              .revokeThread(threadId)
-              .pipe(Effect.tap(() => forgetMcpSession(threadId)))
+          ? mcpSessionRegistry.revokeThread(threadId).pipe(
+              Effect.tap(() => forgetGatewayThread(threadId)),
+              Effect.tap(() => forgetMcpSession(threadId)),
+            )
           : mcpSessionRegistry.revokeProviderSession(mcpCredentialId).pipe(
+              Effect.tap(() => revokeGatewayCredential(mcpCredentialId)),
               Effect.tap(() =>
                 Effect.gen(function* () {
                   if ((yield* mcpSessions.read(threadId))?.providerSessionId === mcpCredentialId) {
@@ -2723,11 +2813,17 @@ export const layerWithOptions = (
               const { tools: configured } = yield* agentAccessSettings(threadId);
               const tools = yield* withEnvironmentReferences(threadId, configured, "load");
               const session = yield* mcpSessions.read(threadId);
-              if (session !== undefined) yield* mcpSessions.set({ ...session, tools });
+              if (session !== undefined) {
+                yield* mcpSessions.set({
+                  ...session,
+                  tools: yield* routeThroughGateway(session, tools),
+                });
+              }
             }),
           );
         }
-        return { loaded: yield* load, mcpSetup };
+        const loadedSetup = yield* withSignIns(threadId, mcpSetup, "routed");
+        return { loaded: yield* load, mcpSetup: loadedSetup };
       });
 
       const ensureThreadAttached = (input: {
@@ -2766,16 +2862,18 @@ export const layerWithOptions = (
               preparedForCleanup = prepared;
               if (prepared.mcpCredentialId !== undefined) {
                 const mcpCredentialId = prepared.mcpCredentialId;
-                yield* Ref.update(sessions, (current) => {
+                const attachedStill = yield* Ref.modify(sessions, (current) => {
                   const key = sessionKey(input.providerSessionId);
                   const entry = current.get(key);
-                  if (entry === undefined) return current;
+                  if (entry === undefined) return [false, current] as const;
                   const mcpCredentialIdByThread = new Map(entry.mcpCredentialIdByThread);
                   mcpCredentialIdByThread.set(input.threadId, mcpCredentialId);
                   const updated = new Map(current);
                   updated.set(key, { ...entry, mcpCredentialIdByThread });
-                  return updated;
+                  return [entry.attachedThreadIds.has(input.threadId), updated] as const;
                 });
+                // Detached while preparing: its detach found no route to end, so this does.
+                if (!attachedStill) yield* revokeGatewayCredential(mcpCredentialId);
               }
               const entry = (yield* Ref.get(sessions)).get(sessionKey(input.providerSessionId));
               if (entry !== undefined) {
@@ -2798,9 +2896,8 @@ export const layerWithOptions = (
                     Effect.andThen(
                       Effect.suspend(() => {
                         dropReservation();
-                        // Other live processes hold reused MCP credentials; revocation would break their clients.
-                        if (preparedForCleanup?.issued !== true) return Effect.void;
-                        const mcpCredentialId = preparedForCleanup.mcpCredentialId;
+                        if (preparedForCleanup === undefined) return Effect.void;
+                        const { issued, mcpCredentialId } = preparedForCleanup;
                         const attachedRuntime = attachedTo;
                         return Ref.get(sessions).pipe(
                           Effect.flatMap((current) =>
@@ -2815,7 +2912,11 @@ export const layerWithOptions = (
                                       mcpCredentialId)),
                             )
                               ? Effect.void
-                              : clearMcpSession(input.threadId, mcpCredentialId),
+                              : issued
+                                ? clearMcpSession(input.threadId, mcpCredentialId)
+                                : // Live processes may hold a reused credential, so it stays; the
+                                  // route this attempt restored for the thread does not.
+                                  revokeGatewayCredential(mcpCredentialId),
                           ),
                         );
                       }),
@@ -3304,7 +3405,7 @@ export const layerWithOptions = (
           ) {
             return;
           }
-          const mcpSetup = yield* readMcpSetup(input.threadId, entry.runtime.instanceId);
+          const mcpSetup = yield* currentMcpSetup(input.threadId, entry.runtime.instanceId);
           if (typeof mcpSetup !== "string" || mcpSetup === loadedWith) return;
           yield* threadAttachment.withLock(
             threadAttachmentKey(input),
@@ -3452,7 +3553,7 @@ export const layerWithOptions = (
         ) {
           return;
         }
-        const mcpSetup = yield* readMcpSetup(threadId, entry.runtime.instanceId);
+        const mcpSetup = yield* currentMcpSetup(threadId, entry.runtime.instanceId);
         if (typeof mcpSetup !== "string" || mcpSetup === entry.openedWithMcpSetup) {
           return;
         }
@@ -4572,10 +4673,7 @@ export const layerWithOptions = (
                     }),
                 ),
               );
-              const openedWithMcpSetup = yield* readMcpSetup(
-                input.threadId,
-                input.modelSelection.instanceId,
-              );
+              const mcpSetup = yield* readMcpSetup(input.threadId, input.modelSelection.instanceId);
               const prepared = yield* prepareMcpSession(
                 input.threadId,
                 input.modelSelection.instanceId,
@@ -4605,6 +4703,11 @@ export const layerWithOptions = (
                     yield* Scope.addFinalizer(
                       sessionScope,
                       Deferred.done(sessionClosed, Exit.void),
+                    );
+                    const openedWithMcpSetup = yield* withSignIns(
+                      input.threadId,
+                      mcpSetup,
+                      "routed",
                     );
                     yield* agentScope.clear(input.threadId);
                     const viewedIdlePolicy = adapter.viewedIdlePolicy?.();
@@ -5009,6 +5112,7 @@ export const layerWithOptions = (
                 return [
                   Option.none<{
                     readonly entry: LiveSessionEntry;
+                    readonly mcpCredentialId: string | undefined;
                     readonly idleUnloadFibers: ReadonlyArray<Fiber.Fiber<void, never>>;
                   }>(),
                   current,
@@ -5052,11 +5156,19 @@ export const layerWithOptions = (
               return [
                 Option.some({
                   entry: updatedEntry,
+                  mcpCredentialId: entry.mcpCredentialIdByThread.get(input.threadId),
                   idleUnloadFibers,
                 }),
                 updated,
               ] as const;
-            });
+            }).pipe(
+              // A shared provider keeps the credential, not the way to the user's upstreams: the
+              // route ends with the attachment, in one step, since a retry finds none to end it for.
+              Effect.tap((result) =>
+                revokeGatewayCredential(Option.getOrUndefined(result)?.mcpCredentialId),
+              ),
+              Effect.uninterruptible,
+            );
             if (Option.isSome(detachResult)) {
               yield* Effect.forEach(detachResult.value.idleUnloadFibers, cancelIdleFiber, {
                 discard: true,
