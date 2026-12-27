@@ -153,6 +153,47 @@ describe("mcpServers patches", () => {
     expect(next.mcpServers).toEqual({ supabase: switched });
   });
 
+  it("sets or removes one project server and keeps the rest of the project's entry", () => {
+    const other = ProjectId.make("project-b");
+    const current = {
+      ...DEFAULT_SERVER_SETTINGS,
+      mcpServers: { linear },
+      projectSettingsOverrides: {
+        [projectId]: { defaultAutoPull: false, mcpServers: { linear: { enabled: false } } },
+        [other]: { mcpServers: { supabase } },
+      },
+    };
+
+    const added = applyServerSettingsPatch(current, {
+      setProjectMcpServer: { projectId, name: "supabase", server: supabase },
+    });
+    expect(added.mcpServers).toEqual({ linear });
+    expect(added.projectSettingsOverrides).toEqual({
+      ...current.projectSettingsOverrides,
+      [projectId]: {
+        defaultAutoPull: false,
+        mcpServers: { linear: { enabled: false }, supabase },
+      },
+    });
+    const replaced = applyServerSettingsPatch(added, {
+      setProjectMcpServer: { projectId, name: "supabase", server: linear },
+    });
+    // A command edited into a URL keeps no command fields.
+    expect(replaced.projectSettingsOverrides[projectId]?.mcpServers?.supabase).toEqual(linear);
+
+    const remove = (settings: ServerSettings, project: ProjectId, name: string) =>
+      applyServerSettingsPatch(settings, { removeProjectMcpServer: { projectId: project, name } });
+    expect(remove(added, projectId, "supabase").projectSettingsOverrides).toEqual(
+      current.projectSettingsOverrides,
+    );
+    // The last one leaves no empty override behind, and an unknown name changes nothing.
+    expect(remove(current, projectId, "linear").projectSettingsOverrides[projectId]).toEqual({
+      defaultAutoPull: false,
+    });
+    expect(remove(current, other, "supabase").projectSettingsOverrides).not.toHaveProperty(other);
+    expect(remove(current, projectId, "missing")).toEqual(applyServerSettingsPatch(current, {}));
+  });
+
   it("needs provider management to define a server", () => {
     expect(requiredScopesForServerSettingsPatch({ mcpServers: { linear } })).toEqual([
       AuthProvidersManageScope,

@@ -3633,6 +3633,72 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
     }).pipe(Effect.provide(layerServerSettingsWithSecrets())),
   );
 
+  it.effect("saves one project MCP server without losing another's secret", () =>
+    Effect.gen(function* () {
+      const serverConfig = yield* ServerConfig.ServerConfig;
+      const fileSystem = yield* FileSystem.FileSystem;
+      const serverSettings = yield* ServerSettingsModule.ServerSettingsService;
+      const projectId = ProjectId.make("project-app");
+      const server = (url: string, header: McpServerVariable) => ({
+        enabled: true,
+        transport: { type: "http" as const, url, headers: [header] },
+      });
+      const secret = (value: string) => ({ name: "Authorization", value, sensitive: true });
+      const headerOf = (settings: ServerSettings, name: string) => {
+        const transport =
+          settings.projectSettingsOverrides[projectId]?.mcpServers?.[name]?.transport;
+        return transport?.type === "http" ? transport.headers[0]?.value : undefined;
+      };
+      yield* serverSettings.updateSettings({
+        projectSettingsOverrides: {
+          [projectId]: {
+            defaultAutoPull: false,
+            mcpServers: { linear: server("https://linear.example.test", secret("lin-secret")) },
+          },
+        },
+      });
+
+      yield* serverSettings.updateSettings({
+        setProjectMcpServer: {
+          projectId,
+          name: "docs",
+          server: server("https://${DOCS_HOST}/mcp", secret("Bearer ${DOCS_TOKEN}")),
+        },
+      });
+      // A client sends the server back with its secret redacted.
+      const edited = yield* serverSettings.updateSettings({
+        setProjectMcpServer: {
+          projectId,
+          name: "linear",
+          server: server("https://linear.example.test/v2", { ...secret(""), valueRedacted: true }),
+        },
+      });
+      assert.equal(headerOf(edited, "linear"), "lin-secret");
+      // References are filled in only for a session: settings keep them as written.
+      assert.equal(headerOf(edited, "docs"), "Bearer ${DOCS_TOKEN}");
+      const file = yield* fileSystem.readFileString(serverConfig.settingsPath);
+      assert.include(file, "https://${DOCS_HOST}/mcp");
+      assert.notInclude(file, "lin-secret");
+
+      const removed = yield* serverSettings.updateSettings({
+        removeProjectMcpServer: { projectId, name: "linear" },
+      });
+      assert.deepEqual(Object.keys(removed.projectSettingsOverrides[projectId]?.mcpServers ?? {}), [
+        "docs",
+      ]);
+      assert.equal(removed.projectSettingsOverrides[projectId]?.defaultAutoPull, false);
+      // Its secret went with it, so a later server of that name starts without one.
+      const again = yield* serverSettings.updateSettings({
+        setProjectMcpServer: {
+          projectId,
+          name: "linear",
+          server: server("https://linear.example.test", { ...secret(""), valueRedacted: true }),
+        },
+      });
+      assert.equal(headerOf(again, "linear"), "");
+    }).pipe(Effect.provide(layerServerSettingsWithSecrets())),
+  );
+
   it.effect("keeps the retired keys for another load when a token cannot be copied", () => {
     const cause = new ServerSecretStore.SecretStoreReadError({
       resource: "bitbucket-access-token",

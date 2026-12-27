@@ -532,6 +532,11 @@ describe("settings mutation authorization", () => {
           providerInstanceMutation,
         }).pipe(Effect.flip),
       ).toMatchObject({ requiredPermission: AuthSettingsWriteScope });
+      expect(
+        yield* client[WS_METHODS.serverUpdateSettings]({
+          patch: { removeProjectMcpServer: { projectId: ProjectId.make("project"), name: "docs" } },
+        }).pipe(Effect.flip),
+      ).toMatchObject({ requiredPermission: AuthSettingsWriteScope });
       // Removing a secret provider clears settings fields that read from it.
       expect(
         yield* client[WS_METHODS.serverUpdateSettings]({
@@ -571,6 +576,25 @@ describe("settings mutation authorization", () => {
             providerInstanceMutation,
           }).pipe(Effect.flip),
         ).toMatchObject({ requiredPermission: AuthProvidersManageScope });
+        const projectServer = { projectId: ProjectId.make("project"), name: "docs" };
+        for (const patch of [
+          { removeProjectMcpServer: projectServer },
+          {
+            setProjectMcpServer: {
+              ...projectServer,
+              server: {
+                enabled: true,
+                transport: { type: "stdio" as const, command: "docs-mcp", args: [], env: [] },
+              },
+            },
+          },
+          // Even a switch, which a whole project entry may carry without this grant.
+          { setProjectMcpServer: { ...projectServer, server: { enabled: false } } },
+        ]) {
+          expect(
+            yield* client[WS_METHODS.serverUpdateSettings]({ patch }).pipe(Effect.flip),
+          ).toMatchObject({ requiredPermission: AuthProvidersManageScope });
+        }
         expect(
           yield* client[WS_METHODS.serverUpdateSettings]({
             patch: { secretProviders: { [SecretProviderId.make("personal")]: null } },

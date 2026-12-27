@@ -15,6 +15,8 @@ import {
   resolveTextGenerationSelectionEnabled,
   textGeneratorForSelection,
   isProviderTextGenerationCapable,
+  type McpServerName,
+  type McpServerProjectOverride,
   type ModelSelection,
   type ProjectId,
   type ProjectScopedServerSettingKey,
@@ -433,6 +435,28 @@ function translateLegacyProjectOverridePatch(
   } as ServerSettingsPatch;
 }
 
+/** `settings` with one server in a project's overrides set, or removed with `null`; the rest is kept. */
+function setProjectMcpServer(
+  settings: ServerSettings,
+  projectId: ProjectId,
+  name: McpServerName,
+  server: McpServerProjectOverride | null,
+): ServerSettings {
+  const { [projectId]: entry, ...projects }: Readonly<Record<string, ProjectSettingsOverrides>> =
+    settings.projectSettingsOverrides;
+  if (server === null && !Object.hasOwn(entry?.mcpServers ?? {}, name)) return settings;
+  const { [name]: _replaced, ...others } = entry?.mcpServers ?? {};
+  const next = withoutEmptyTools({
+    ...entry,
+    mcpServers: server === null ? others : { ...others, [name]: server },
+  });
+  return {
+    ...settings,
+    projectSettingsOverrides:
+      Object.keys(next).length === 0 ? projects : { ...projects, [projectId]: next },
+  };
+}
+
 /**
  * A client from before `idleCompaction` patches the old boolean switch. Turning
  * it off keeps "Never" rather than reverting to the default.
@@ -475,6 +499,8 @@ export function applyServerSettingsPatch(
     usagePriceOverrides: usagePriceOverridesPatch,
     usageModelAliases: usageModelAliasesPatch,
     mcpServers: mcpServersPatch,
+    removeProjectMcpServer,
+    setProjectMcpServer: projectMcpServer,
     rememberCodexMcpToolApproval,
     revokeCodexMcpToolApprovals,
     // Entry replacement: deepMerge would keep keys the client meant to clear.
@@ -762,7 +788,7 @@ export function applyServerSettingsPatch(
   const resolvedBackgroundActivity = resolveBackgroundActivitySettings(
     normalizedBackgroundActivity,
   );
-  const nextWithReplacements = {
+  const updated = {
     ...withIdleCompaction(nextWithReplacementsBase, patchedIdleCompaction(current, patch)),
     codexMcpToolApprovals,
     ...deriveLegacyProjectOverrides(nextWithReplacementsBase),
@@ -771,6 +797,16 @@ export function applyServerSettingsPatch(
     providerHealthRefreshInterval: resolvedBackgroundActivity.providerHealthRefreshInterval,
     backgroundActivityProfile: resolvedBackgroundActivity.profile,
   };
+  const projectServer =
+    projectMcpServer ?? (removeProjectMcpServer && { ...removeProjectMcpServer, server: null });
+  const nextWithReplacements = projectServer
+    ? setProjectMcpServer(
+        updated,
+        projectServer.projectId,
+        projectServer.name,
+        projectServer.server,
+      )
+    : updated;
   if (!selectionPatch) {
     return nextWithReplacements;
   }
