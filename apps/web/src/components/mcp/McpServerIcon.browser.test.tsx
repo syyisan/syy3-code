@@ -78,7 +78,6 @@ const call = (id: string, server: string | null, status = "completed") => ({
     itemType: "dynamic_tool",
     label: `Call ${id}`,
     toolLifecycleStatus: status,
-    runId: run,
     ...(server && {
       toolSource: { key: `mcp:${server}`, name: server, kind: "integration" },
     }),
@@ -86,7 +85,7 @@ const call = (id: string, server: string | null, status = "completed") => ({
 });
 
 async function renderCalls(
-  calls: ReadonlyArray<unknown>,
+  calls: ReadonlyArray<ReturnType<typeof call>>,
   options: {
     readonly settings?: Partial<ServerSettings>;
     readonly icons?: Readonly<Record<string, Readonly<Record<string, string>>>>;
@@ -106,7 +105,12 @@ async function renderCalls(
   const environmentId = options.environmentId ?? laptop;
   const timeline = (
     <MessagesTimeline
-      timelineEntries={calls as Entries}
+      timelineEntries={
+        (options.running === true
+          ? // A settled run folds its calls away.
+            calls.map((entry) => ({ ...entry, entry: { ...entry.entry, runId: run } }))
+          : calls) as Entries
+      }
       isWorking={options.running === true}
       runningRunId={options.running === true ? run : null}
       listRef={createRef<LegendListRef | null>()}

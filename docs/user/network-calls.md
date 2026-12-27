@@ -31,6 +31,9 @@ such as the update checks below.
   `off` stops it.
 - **Git and pull requests**: syy3code fetches from the remotes of repositories you have open and reads
   the status of their pull requests from your code host.
+- **MCP server icons**: when you open **Settings → Tools**, or a thread that used one of the MCP
+  servers you added, the environment asks that server's address for `/favicon.ico`, without its
+  headers or keys. It keeps the answer for up to 6 hours. Switched-off servers are not asked.
 
 Other features connect when you set them up or use them, such as webhook notifications, cloud voice
 input, linked environments, and installing a provider CLI. Your agents and their tools make their own
