@@ -104,6 +104,13 @@ const ICON_PATHS: Record<string, ReadonlyArray<{ tag: string; attrs: Record<stri
       },
     },
   ],
+  "arrow-down-wide-narrow": [
+    { tag: "path", attrs: { d: "m3 16 4 4 4-4" } },
+    { tag: "path", attrs: { d: "M7 20V4" } },
+    { tag: "path", attrs: { d: "M11 4h10" } },
+    { tag: "path", attrs: { d: "M11 7h7" } },
+    { tag: "path", attrs: { d: "M11 10h4" } },
+  ],
   "pin-off": [
     { tag: "path", attrs: { d: "M12 17v5" } },
     { tag: "path", attrs: { d: "M15 9.34V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H7.89" } },

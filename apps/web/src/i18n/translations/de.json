@@ -3061,6 +3061,8 @@
   "e26ae432b56a2577": "Thread konnte nicht angeheftet werden",
   "b08fe4c9d5c1ef5f": "Thread konnte nicht losgelöst werden",
   "ce12d88ccfbf1221": "Aktive Threads konnten nicht neu sortiert werden",
+  "5040f62c58699df0": "Wieder nach Zeit sortieren",
+  "44dbb27d139bf864": "Wieder nach Zeit sortieren ({count})",
   "bfbb62b05e014f62": "Angeheftete Threads konnten nicht neu sortiert werden",
   "195a5029df504a1e": "Thread konnte nicht zurückgestellt werden",
   "8af746628aa06e30": "Erledigen ({count})",

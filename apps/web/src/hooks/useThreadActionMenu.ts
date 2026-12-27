@@ -14,6 +14,7 @@ import {
   settlePromise,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
+import { isActiveThreadArranged } from "@t3tools/client-runtime/state/thread-inbox";
 import { canSnooze, effectiveSnoozed } from "@t3tools/client-runtime/state/thread-settled";
 import {
   AuthOrchestrationOperateScope,
@@ -49,6 +50,7 @@ import { threadTriagePermitted, useOrchestrationCommand } from "../state/use-orc
 import { readEnvironmentScope } from "../state/session";
 import {
   readEnvironmentServerConfigLoaded,
+  readEnvironmentStampsActiveOrder,
   readEnvironmentSupportsAutoSettleOptOut,
   readThreadShell,
   useProjects,
@@ -112,6 +114,7 @@ export function useThreadActionMenu(input: {
     unsnoozeThread,
     pinThread,
     confirmAndUnpinThread,
+    reorderActiveThread,
     setThreadAutoSettle,
     archiveThread,
     deleteThread,
@@ -126,6 +129,8 @@ export function useThreadActionMenu(input: {
   const handleNewThread = useNewThreadHandler();
   const confirmThreadDelete = useClientSettings((s) => s.confirmThreadDelete);
   const confirmThreadArchive = useClientSettings((s) => s.confirmThreadArchive);
+  const boringSidebarEnabled = useClientSettings((s) => s.boringSidebarEnabled);
+  const workingShelfEnabled = useClientSettings((s) => s.sidebarWorkingShelfEnabled);
   const timestampFormat = useClientSettings((s) => s.timestampFormat);
   const threadPopoutWindowsEnabled = useClientSettings((s) => s.threadPopoutWindowsEnabled);
   const { copyToClipboard: copyPathToClipboard } = useCopyToClipboard<{ path: string }>({
@@ -174,6 +179,10 @@ export function useThreadActionMenu(input: {
       branch: thread.branch ?? null,
       projectFilter: null,
       isPinned: thread.pinnedAt != null,
+      canResetPosition:
+        !boringSidebarEnabled &&
+        readEnvironmentStampsActiveOrder(threadRef.environmentId) &&
+        isActiveThreadArranged(thread, workingShelfEnabled),
       isSettled: supports.settlement && thread.settledOverride === "settled",
       autoSettleEnabled: thread.autoSettleDisabledAt == null,
       isSnoozed: supports.snooze && effectiveSnoozed(thread, { now: now.toISOString() }),
@@ -311,6 +320,11 @@ export function useThreadActionMenu(input: {
           );
           return;
         }
+        case "reset-position":
+          await reportFailure(m(msg("Failed to reorder active threads")), () =>
+            reorderActiveThread(threadRef, null),
+          );
+          return;
         case "auto-settle:enabled":
         case "auto-settle:disabled":
           await reportFailure(m(msg("Failed to update auto-settle")), () =>

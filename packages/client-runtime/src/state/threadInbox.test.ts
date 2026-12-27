@@ -3,10 +3,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 
 import {
   createInboxReturnTracker,
+  isActiveThreadArranged,
   isThreadWorking,
   sortInboxThreadsByReturn,
   sortWorkingThreadsBySend,
 } from "./threadInbox.ts";
+import { activeOrderKeyAt } from "./threadSort.ts";
 
 const environmentId = EnvironmentId.make("environment-1");
 
@@ -230,6 +232,52 @@ describe("createInboxReturnTracker", () => {
     tracker.observe([finished]);
     expect(tracker.isWorking(finished)).toBe(false);
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("keeps only a moved thread's place, until its next return or a reset", () => {
+    const moved = {
+      ...thread("moved", false),
+      createdAt: "2026-06-01T00:00:00Z",
+      activeOrderKey: activeOrderKeyAt(Date.parse("2026-05-01T12:00:00Z")),
+      activeOrderAt: "2026-06-02T00:00:00Z",
+    };
+    const newer = { ...thread("newer", false), createdAt: "2026-05-02T00:00:00Z" };
+    const older = { ...thread("older", false), createdAt: "2026-05-01T00:00:00Z" };
+    const order = (threads: Parameters<typeof sortInboxThreadsByReturn>[0]) =>
+      sortInboxThreadsByReturn(threads).map((entry) => entry.id);
+    expect(order([moved, older, newer])).toEqual(["newer", "moved", "older"]);
+    // A key saved without a time, before Working allowed moves, leaves the time order as it was.
+    expect(order([older, newer, { ...moved, activeOrderAt: null }])).toEqual([
+      "moved",
+      "newer",
+      "older",
+    ]);
+    expect(isActiveThreadArranged(moved, true)).toBe(true);
+    expect(isActiveThreadArranged({ ...moved, activeOrderAt: null }, true)).toBe(false);
+
+    const top = { ...moved, id: ThreadId.make("top"), activeOrderKey: "0a" };
+    const returned = {
+      ...moved,
+      latestRun: {
+        runId: RunId.make("next"),
+        status: "completed" as const,
+        assistantMessageId: null,
+        requestedAt: "2026-06-02T01:00:00Z",
+        startedAt: "2026-06-02T01:00:00Z",
+        completedAt: "2026-06-02T01:00:01Z",
+      },
+    };
+    expect(order([newer, top, returned])).toEqual(["moved", "top", "newer"]);
+    expect(isActiveThreadArranged(returned, true)).toBe(false);
+
+    const tracker = createInboxReturnTracker();
+    tracker.observe([{ ...moved, ...thread("moved", true) }]);
+    tracker.observe([returned]);
+    vi.advanceTimersByTime(2_000);
+    expect(tracker.returnedAt(returned)).toBeDefined();
+    // A move after the return wins, even when its server stamp reads older than the return.
+    tracker.observe([{ ...returned, activeOrderAt: "2026-06-02T01:00:00Z" }]);
+    expect(tracker.returnedAt(returned)).toBeUndefined();
   });
 
   it("stamps only stable returns and sorts them in their actual return order", () => {

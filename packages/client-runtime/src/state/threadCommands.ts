@@ -114,6 +114,7 @@ function applySettle(
         settledAt: thread.settledOverride === "settled" ? (thread.settledAt ?? now) : now,
         unsettledAt: thread.activeOrderKey == null ? thread.unsettledAt : null,
         activeOrderKey: null,
+        activeOrderAt: null,
         pinnedAt: null,
         pinOrderKey: null,
         snoozedAt: null,
@@ -819,9 +820,15 @@ export function createThreadEnvironmentAtoms<R, E>(
       ...thread,
       pinOrderKey: input.orderKey,
     })),
-    reorderActive: optimistic.wrap(commands.reorderActive, (thread, input) => ({
+    reorderActive: optimistic.wrap(commands.reorderActive, (thread, input, now) => ({
       ...thread,
       activeOrderKey: input.orderKey,
+      activeOrderAt:
+        input.orderKey === null || input.orderedAt === null
+          ? null
+          : input.orderedAt === undefined
+            ? now
+            : DateTime.makeUnsafe(input.orderedAt),
     })),
     // A new title shows until the server publishes it; other metadata is sent as before.
     updateMetadata: {

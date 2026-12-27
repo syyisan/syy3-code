@@ -1,4 +1,5 @@
 import { type PointerEvent as ReactPointerEvent } from "react";
+import { flushSync } from "react-dom";
 import { type SensorProps } from "@dnd-kit/core";
 import { getOwnerDocument, getWindow } from "@dnd-kit/utilities";
 import { isPressMove } from "../lib/pressPointer";
@@ -13,6 +14,8 @@ type Options = {
   onMove?: (point: { x: number; y: number }) => boolean;
   /** Return true to consume the release and cancel sorting. */
   onDrop?: (point: { x: number; y: number }) => boolean;
+  /** Sort at the release point. Off, a release that a move reports late cancels. */
+  commitReleasePosition?: boolean;
 };
 
 // A browser that scrolls with a finger takes it over after about 15px and cancels the pointer. Safari
@@ -71,7 +74,8 @@ export class SidebarPointerSensor {
     // Desktop may report buttons=0 before pointerup: a pending press is released like pointerup so its
     // click lands; an active drag drops context before cancelling sort.
     if ((event.buttons & 1) === 0) {
-      if (this.phase === "pending") return this.finish(false);
+      if (this.phase === "pending" || this.props.options.commitReleasePosition)
+        return this.release(coordinates);
       this.props.options.onDrop?.(coordinates);
       return this.cancel();
     }
@@ -108,11 +112,16 @@ export class SidebarPointerSensor {
   };
 
   private end = (event: PointerEvent) => {
-    if (event.pointerId !== this.pointer.pointerId) return;
-    const dropped =
-      this.phase === "dragging" &&
-      this.props.options.onDrop?.({ x: event.clientX, y: event.clientY }) === true;
-    this.finish(dropped);
+    if (event.pointerId === this.pointer.pointerId)
+      this.release({ x: event.clientX, y: event.clientY });
+  };
+  private release = (point: { x: number; y: number }) => {
+    if (this.phase === "dragging") {
+      if (this.props.options.onDrop?.(point)) return this.cancel();
+      // A fast release can beat React's last pointermove commit. Measure the release before dnd-kit ends.
+      if (this.props.options.commitReleasePosition) flushSync(() => this.props.onMove(point));
+    }
+    this.finish(false);
   };
   private pointerCancel = (event: PointerEvent) => {
     if (event.pointerId === this.pointer.pointerId) this.cancel();

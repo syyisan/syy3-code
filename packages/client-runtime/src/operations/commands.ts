@@ -36,6 +36,7 @@ import {
 import { derivePendingBackgroundWork } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { visibleThreadPullRequests } from "@t3tools/shared/threadPullRequests";
 import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Context from "effect/Context";
 import * as Exit from "effect/Exit";
@@ -135,7 +136,8 @@ export interface ReorderPinnedThreadInput extends ThreadCommandInput {
 }
 
 export interface ReorderActiveThreadInput extends ThreadCommandInput {
-  readonly orderKey: string;
+  readonly orderKey: string | null;
+  readonly orderedAt?: string | null;
 }
 
 export interface SnoozeThreadInput extends ThreadCommandInput {
@@ -722,6 +724,11 @@ export const reorderActiveThread = Effect.fn("EnvironmentCommands.reorderActiveT
     commandId: yield* allocateCommandId(input),
     threadId: input.threadId,
     orderKey: input.orderKey,
+    ...(input.orderedAt === undefined
+      ? {}
+      : {
+          orderedAt: input.orderedAt === null ? null : DateTime.makeUnsafe(input.orderedAt),
+        }),
   });
 });
 

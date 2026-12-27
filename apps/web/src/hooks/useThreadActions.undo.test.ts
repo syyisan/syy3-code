@@ -354,7 +354,7 @@ describe("settle and snooze Undo", () => {
     expect(commands.unsettle).toHaveBeenCalledOnce();
     expect(commands.reorderActive).toHaveBeenCalledExactlyOnceWith({
       environmentId: target.environmentId,
-      input: { threadId: target.threadId, orderKey: "b5" },
+      input: { threadId: target.threadId, orderKey: "b5", orderedAt: null },
     });
     expect(commands.unsettle.mock.invocationCallOrder[0]).toBeLessThan(
       commands.reorderActive.mock.invocationCallOrder[0]!,
