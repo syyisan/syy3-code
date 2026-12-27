@@ -768,16 +768,13 @@ describe("v2 thread shell lists", () => {
       latestRunCompletedAt: DateTime.makeUnsafe("2026-12-07T11:30:00.000Z"),
       latestRunPermissionDenied: true,
     };
-    const needsUser = (
-      thread: Parameters<typeof hasUnseenPermissionDenial>[0],
-      visited: string | null,
-    ) => hasUnseenPermissionDenial({ ...thread, lastVisitedAt: visited });
-
-    // Neither background work nor a delegate on another machine hides it in Working.
+    // Neither background work nor a delegate on another machine hides it, and both show once seen.
     const { registry, threads, snapshotAtom } = makeHarness([environmentId, remoteEnvironmentId]);
     const pendingBackgroundTasks = [{ taskId: "build", kind: "subagent" as const }];
-    for (const thread of [shell, { ...shell, pendingBackgroundTasks }]) {
-      registry.set(snapshotAtom(environmentId), { ...v2ShellSnapshot, threads: [thread] });
+    for (const [thread, seen] of [
+      [shell, "working"],
+      [{ ...shell, pendingBackgroundTasks }, "waiting"],
+    ] as const) {
       registry.set(snapshotAtom(remoteEnvironmentId), {
         ...v2ShellSnapshot,
         threads: [
@@ -791,11 +788,20 @@ describe("v2 thread shell lists", () => {
           },
         ],
       });
-      const denied = registry.get(threads.threadShellAtom({ environmentId, threadId: shell.id }))!;
-      expect(isThreadWorking(denied)).toBe(false);
-      expect(needsUser(denied, null)).toBe(true);
-      expect(needsUser(denied, "2026-12-07T11:00:00.000Z")).toBe(true);
-      expect(needsUser(denied, "2026-12-07T12:00:00.000Z")).toBe(false);
+      for (const [visited, status] of [
+        [null, "action"],
+        ["2026-12-07T11:00:00.000Z", "action"],
+        ["2026-12-07T12:00:00.000Z", seen],
+      ] as const) {
+        const lastVisitedAt = visited === null ? null : DateTime.makeUnsafe(visited);
+        registry.set(snapshotAtom(environmentId), {
+          ...v2ShellSnapshot,
+          threads: [{ ...thread, lastVisitedAt }],
+        });
+        const row = registry.get(threads.threadShellAtom({ environmentId, threadId: shell.id }))!;
+        expect(hasUnseenPermissionDenial(row)).toBe(status === "action");
+        expect(isThreadWorking(row)).toBe(status !== "action");
+      }
     }
   });
 

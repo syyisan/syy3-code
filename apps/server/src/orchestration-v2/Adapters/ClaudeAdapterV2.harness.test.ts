@@ -573,6 +573,8 @@ describe("ClaudeAdapterV2 with the fake query runner", () => {
             ({ turnItem }) => turnItem.type === "system_notice",
           );
           assert.isTrue(notice.sessionScoped);
+          // Its retry shares the row.
+          yield* h.claude.emitAndWait(F.permissionDenied("Bash", "agent-retry", "No", "agent"));
           yield* h.claude.emitAll([wakeNotification, wakeTurnInit, ...block]);
           yield* h.awaitContinuation(1);
           yield* h.startWakeTurn("Background task completed.", { providerTurnOrdinal: 2 });
