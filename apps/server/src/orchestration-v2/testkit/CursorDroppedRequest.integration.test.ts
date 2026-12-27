@@ -15,6 +15,7 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
@@ -34,6 +35,7 @@ const AGENT_ID = "cursor-dropped-request-agent";
 
 /** What Cursor does with a run: end it, hold it with or without a checkpoint, or never get as far as opening the agent. */
 type RunPlan = "finish" | "hold" | "hold-checkpointed" | "unopened";
+type PlannedRestart = { readonly kind: "continue" | "resend"; readonly plan: RunPlan };
 
 type Step =
   | { readonly type: "send"; readonly text: string; readonly plan: RunPlan }
@@ -43,8 +45,9 @@ type Step =
   | { readonly type: "stop" }
   /** Cursor's store cannot be read the next time it is asked about a run. */
   | { readonly type: "unreadable" }
+  | { readonly type: "await-recovery" }
   /** The server dies here; `planned` lets it prepare its own continuation or resend first. */
-  | { readonly type: "restart"; readonly planned?: RunPlan };
+  | { readonly type: "restart"; readonly planned?: PlannedRestart };
 
 const send = (text: string, plan: RunPlan = "hold"): Step => ({ type: "send", text, plan });
 const stop: Step = { type: "stop" };
@@ -57,7 +60,7 @@ const makeCursorStore = Effect.fn("makeCursorStore")(function* () {
   const views: Array<string> = [];
   const plans: Array<RunPlan> = [];
   const unreadable = yield* Ref.make(false);
-  const sent = yield* Queue.unbounded<string>();
+  const openBlocked = yield* Deferred.make<void>();
   const steered = yield* Queue.unbounded<string>();
   const session: CursorAgentSdk.CursorAgentSdkSession = {
     agentId: AGENT_ID,
@@ -87,7 +90,6 @@ const makeCursorStore = Effect.fn("makeCursorStore")(function* () {
         }
         const ended = yield* Deferred.make<"finished" | "cancelled">();
         if (plan === "finish") yield* Deferred.succeed(ended, "finished");
-        yield* Queue.offer(sent, runId);
         return {
           agentId: AGENT_ID,
           runId,
@@ -109,7 +111,7 @@ const makeCursorStore = Effect.fn("makeCursorStore")(function* () {
   return {
     plans,
     views,
-    sent,
+    openBlocked,
     steered,
     unreadable,
     runner: {
@@ -118,7 +120,7 @@ const makeCursorStore = Effect.fn("makeCursorStore")(function* () {
         Effect.suspend(() => {
           if (plans[0] !== "unopened") return Effect.succeed(session);
           plans.shift();
-          return Queue.offer(sent, "").pipe(Effect.andThen(Effect.never));
+          return Deferred.succeed(openBlocked, undefined).pipe(Effect.andThen(Effect.never));
         }),
     },
   };
@@ -133,7 +135,8 @@ const runSteps = Effect.fn("runSteps")(function* (steps: ReadonlyArray<Step>) {
   const continues = steps.some((step) => step.type === "restart" && step.planned !== undefined);
   let boot = 0;
   let sends = 0;
-  let lastOrdinal = 0;
+  let restartSource: RunId | undefined;
+  let queuedRun: RunId | undefined;
   const databasePath = (index: number) => path.join(directory, `state-${index}.sqlite`);
 
   const layerServer = (
@@ -168,31 +171,41 @@ const runSteps = Effect.fn("runSteps")(function* (steps: ReadonlyArray<Step>) {
       databaseLayer,
     );
   };
-  const awaitEvent = (matches: (event: OrchestrationV2StoredEvent["event"]) => boolean) =>
+  const awaitEvent = <A>(select: (event: OrchestrationV2StoredEvent["event"]) => A | undefined) =>
     Orchestrator.OrchestratorV2.use((orchestrator) =>
       orchestrator.streamStoredEvents.pipe(
-        Stream.filter(({ event }) => matches(event)),
+        Stream.map(({ event }) => select(event)),
+        Stream.filter((result) => result !== undefined),
         Stream.runHead,
+        Effect.map(Option.getOrThrow),
       ),
     );
-  const awaitRun = Effect.fn("awaitRun")(function* (plan: RunPlan) {
-    const runId = yield* Queue.take(store.sent);
-    if (plan === "unopened") return;
-    yield* awaitEvent(
-      (event) =>
-        event.type === "provider-turn.updated" &&
-        event.payload.nativeTurnRef?.nativeId === runId &&
-        (plan !== "finish" || event.payload.status === "completed"),
+  const awaitRun = Effect.fn("awaitRun")(function* (runId: RunId, plan: RunPlan) {
+    if (plan === "unopened") return yield* Deferred.await(store.openBlocked);
+    yield* awaitEvent((event) =>
+      event.type === "provider-turn.updated" &&
+      event.runId === runId &&
+      event.payload.nativeTurnRef !== null &&
+      (plan !== "finish" || event.payload.status === "completed")
+        ? event.payload.id
+        : undefined,
     );
     if (plan !== "finish") return;
-    yield* awaitEvent(
-      (event) =>
-        event.type === "run.updated" &&
-        event.payload.ordinal === lastOrdinal &&
-        event.payload.status === "completed",
+    yield* awaitEvent((event) =>
+      event.type === "run.updated" &&
+      event.payload.id === runId &&
+      event.payload.status === "completed"
+        ? event.payload.id
+        : undefined,
     );
     yield* EffectWorker.OrchestrationEffectWorkerV2.use((worker) => worker.drain());
   });
+  const awaitContinuation = (sourceRunId: RunId) =>
+    awaitEvent((event) =>
+      event.type === "run.created" && event.payload.restartContinuationOfRunId === sourceRunId
+        ? event.payload.id
+        : undefined,
+    );
   const dispatch = Effect.fn("dispatch")(function* (input: {
     readonly text: string;
     readonly plan: RunPlan;
@@ -203,9 +216,8 @@ const runSteps = Effect.fn("runSteps")(function* (steps: ReadonlyArray<Step>) {
   }) {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
     sends += 1;
-    if (input.mode?.type !== "steer_active") lastOrdinal += 1;
     if (input.mode === undefined) store.plans.push(input.plan);
-    yield* orchestrator.dispatch({
+    const { storedEvents } = yield* orchestrator.dispatch({
       type: "message.dispatch",
       createdBy: "user",
       creationSource: "web",
@@ -218,7 +230,14 @@ const runSteps = Effect.fn("runSteps")(function* (steps: ReadonlyArray<Step>) {
       dispatchMode: input.mode ?? { type: "start_immediately" },
       ...(input.resumes === undefined ? {} : { manualContinuationOfRunId: input.resumes }),
     });
-    if (input.mode === undefined) yield* awaitRun(input.plan);
+    if (input.mode?.type === "steer_active") return;
+    const created = storedEvents
+      .map(({ event }) => event)
+      .find((event) => event.type === "run.created");
+    assert.exists(created);
+    const runId = created!.payload.id;
+    if (input.mode === undefined) yield* awaitRun(runId, input.plan);
+    return runId;
   });
 
   const lives = steps.reduce<Array<Array<Step>>>(
@@ -233,8 +252,7 @@ const runSteps = Effect.fn("runSteps")(function* (steps: ReadonlyArray<Step>) {
     const resumed =
       boot === 0 ? undefined : steps.filter((step) => step.type === "restart")[boot - 1];
     if (resumed?.type === "restart" && resumed.planned !== undefined)
-      store.plans.push(resumed.planned);
-    const resumesQueue = boot > 0 && lives[boot - 1]!.some((step) => step.type === "queue");
+      store.plans.push(resumed.planned.plan);
     yield* Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
       if (boot === 0)
@@ -253,22 +271,26 @@ const runSteps = Effect.fn("runSteps")(function* (steps: ReadonlyArray<Step>) {
           worktreePath: null,
         });
       if (resumed?.type === "restart" && resumed.planned !== undefined) {
-        lastOrdinal = (yield* orchestrator.getThreadProjection(threadId)).runs.length;
-        yield* awaitRun(resumed.planned === "finish" ? "hold" : resumed.planned);
+        const runId =
+          resumed.planned.kind === "resend"
+            ? restartSource!
+            : yield* awaitContinuation(restartSource!);
+        yield* awaitRun(runId, resumed.planned.plan);
       }
-      if (resumesQueue) {
+      if (queuedRun !== undefined) {
         yield* orchestrator.dispatch({
           type: "queue.resume",
           commandId: CommandId.make(`command:cursor-dropped-request:resume-queue:${boot}`),
           threadId,
         });
-        yield* awaitRun("finish");
+        yield* awaitRun(queuedRun, "finish");
+        queuedRun = undefined;
       }
       for (const step of life) {
         const latest = (yield* orchestrator.getThreadProjection(threadId)).runs.at(-1);
         if (step.type === "send") yield* dispatch(step);
         else if (step.type === "queue")
-          yield* dispatch({
+          queuedRun = yield* dispatch({
             text: step.text,
             plan: "finish",
             mode: { type: "queue_after_active" },
@@ -283,6 +305,8 @@ const runSteps = Effect.fn("runSteps")(function* (steps: ReadonlyArray<Step>) {
           yield* EffectWorker.OrchestrationEffectWorkerV2.use((worker) => worker.drain());
         } else if (step.type === "resume")
           yield* dispatch({ text: "", plan: step.plan, resumes: latest!.id });
+        else if (step.type === "await-recovery")
+          yield* awaitRun(yield* awaitContinuation(restartSource!), "finish");
         else if (step.type === "unreadable") yield* Ref.set(store.unreadable, true);
         else if (step.type === "stop") {
           yield* orchestrator.dispatch({
@@ -291,14 +315,16 @@ const runSteps = Effect.fn("runSteps")(function* (steps: ReadonlyArray<Step>) {
             threadId,
             runId: latest!.id,
           });
-          yield* awaitEvent(
-            (event) =>
-              event.type === "run.updated" &&
-              event.payload.id === latest!.id &&
-              event.payload.status === "interrupted",
+          yield* awaitEvent((event) =>
+            event.type === "run.updated" &&
+            event.payload.id === latest!.id &&
+            event.payload.status === "interrupted"
+              ? event.payload.id
+              : undefined,
           );
           yield* EffectWorker.OrchestrationEffectWorkerV2.use((worker) => worker.drain());
         } else {
+          restartSource = latest!.id;
           // Copied while the turn runs, so nothing the closing runtime writes reaches the next one.
           const sql = yield* SqlClient.SqlClient;
           yield* sql`VACUUM INTO ${databasePath(boot + 1)}`;
@@ -325,7 +351,11 @@ const THIRD = "Third request charlie";
 const LAST = "Last request delta";
 
 describe("requests Cursor drops before its first checkpoint", () => {
-  it.live.each<{ readonly name: string; readonly steps: ReadonlyArray<Step> }>([
+  it.live.each<{
+    readonly name: string;
+    readonly steps: ReadonlyArray<Step>;
+    readonly expectedSends?: number;
+  }>([
     {
       name: "restart",
       steps: [send(FIRST, "finish"), send(SECOND), restart, send(LAST, "finish")],
@@ -429,9 +459,10 @@ describe("requests Cursor drops before its first checkpoint", () => {
       steps: [
         send(FIRST, "finish"),
         send(SECOND),
-        { type: "restart", planned: "finish" },
+        { type: "restart", planned: { kind: "continue", plan: "finish" } },
         send(LAST, "finish"),
       ],
+      expectedSends: 4,
     },
     {
       name: "steer, restart",
@@ -457,14 +488,18 @@ describe("requests Cursor drops before its first checkpoint", () => {
       name: "unopened, planned restart",
       steps: [
         send(FIRST, "unopened"),
-        { type: "restart", planned: "hold" },
+        { type: "restart", planned: { kind: "resend", plan: "hold" } },
         restart,
+        // The recovery turn gets to Cursor before the next user request does.
+        { type: "await-recovery" },
         send(LAST, "finish"),
       ],
+      expectedSends: 3,
     },
-  ])("reach the agent once: $name", ({ steps }) =>
+  ])("reach the agent once: $name", ({ steps, expectedSends }) =>
     Effect.gen(function* () {
       const views = yield* runSteps(steps);
+      if (expectedSends !== undefined) assert.lengthOf(views, expectedSends);
       const occurrences = (view: string, request: string) => view.split(request).length - 1;
       for (const request of steps.flatMap((step) => ("text" in step ? [step.text] : []))) {
         // Resuming a dropped request prompts it again under the record of its stopped run.
