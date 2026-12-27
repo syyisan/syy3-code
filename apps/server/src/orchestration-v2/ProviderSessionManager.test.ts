@@ -5668,166 +5668,169 @@ it.effect(
     }),
 );
 
-it.effect.each([
-  { kind: "exclusive", capabilities: ExclusiveCapabilities },
-  { kind: "shared", capabilities: CodexCapabilities },
-])(
-  "tells a thread once which MCP servers an unset variable left out of its $kind session",
-  ({ kind, capabilities }) =>
-    Effect.gen(function* () {
-      const state = yield* Ref.make(emptyState);
-      const mcpConfigs = yield* Ref.make<
-        ReadonlyArray<McpProviderSession.McpProviderSessionConfig | undefined>
-      >([]);
-      const fileSystem = yield* FileSystem.FileSystem;
-      const home = yield* fileSystem.makeTempDirectoryScoped();
-      yield* fileSystem.writeFileString(`${home}/profile`, "");
-      yield* fileSystem.writeFileString(`${home}/reads`, "");
-      yield* fileSystem.writeFileString(
-        `${home}/sh`,
-        `#!/bin/sh\necho read >> "${home}/reads"\n. "${home}/profile"\neval "$2"\n`,
-      );
-      yield* fileSystem.chmod(`${home}/sh`, 0o755);
-      const shellReads = fileSystem
-        .readFileString(`${home}/reads`)
-        .pipe(Effect.map((reads) => reads.split("\n").length - 1));
-      const settings = yield* ServerSettings.ServerSettingsService.pipe(
-        Effect.provide(
-          ServerSettings.layerTest({
-            mcpServers: {
-              docs: {
-                enabled: true,
-                transport: {
-                  type: "http",
-                  url: "https://docs.example.test/${DOCS_PATH}",
-                  headers: [],
+// Windows can't run the stand-in login shell; the test above covers its environment-only path.
+describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("unset MCP variables", () => {
+  it.effect.each([
+    { kind: "exclusive", capabilities: ExclusiveCapabilities },
+    { kind: "shared", capabilities: CodexCapabilities },
+  ])(
+    "tells a thread once which MCP servers an unset variable left out of its $kind session",
+    ({ kind, capabilities }) =>
+      Effect.gen(function* () {
+        const state = yield* Ref.make(emptyState);
+        const mcpConfigs = yield* Ref.make<
+          ReadonlyArray<McpProviderSession.McpProviderSessionConfig | undefined>
+        >([]);
+        const fileSystem = yield* FileSystem.FileSystem;
+        const home = yield* fileSystem.makeTempDirectoryScoped();
+        yield* fileSystem.writeFileString(`${home}/profile`, "");
+        yield* fileSystem.writeFileString(`${home}/reads`, "");
+        yield* fileSystem.writeFileString(
+          `${home}/sh`,
+          `#!/bin/sh\necho read >> "${home}/reads"\n. "${home}/profile"\neval "$2"\n`,
+        );
+        yield* fileSystem.chmod(`${home}/sh`, 0o755);
+        const shellReads = fileSystem
+          .readFileString(`${home}/reads`)
+          .pipe(Effect.map((reads) => reads.split("\n").length - 1));
+        const settings = yield* ServerSettings.ServerSettingsService.pipe(
+          Effect.provide(
+            ServerSettings.layerTest({
+              mcpServers: {
+                docs: {
+                  enabled: true,
+                  transport: {
+                    type: "http",
+                    url: "https://docs.example.test/${DOCS_PATH}",
+                    headers: [],
+                  },
+                },
+                tracker: {
+                  enabled: true,
+                  transport: {
+                    type: "stdio",
+                    command: "tracker",
+                    args: ["${tracker_token}"],
+                    env: [{ name: "KEY", value: "${TRACKER_KEY}", sensitive: true }],
+                  },
                 },
               },
-              tracker: {
-                enabled: true,
-                transport: {
-                  type: "stdio",
-                  command: "tracker",
-                  args: ["${tracker_token}"],
-                  env: [{ name: "KEY", value: "${TRACKER_KEY}", sensitive: true }],
-                },
-              },
-            },
-          }),
-        ),
-      );
-      yield* Effect.gen(function* () {
-        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
-        const eventSink = yield* EventSink.EventSinkV2;
-        const idAllocator = yield* IdAllocator.IdAllocatorV2;
-        const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
-        const threadId = ThreadId.make("thread-mcp-variables");
-        const providerSessionId = idAllocator.derive.providerSession({
-          providerInstanceId: modelSelection.instanceId,
-        });
-        const now = yield* DateTime.now;
-        yield* eventSink.write({
-          events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
-        });
-        const providerThread = makeProviderThread({
-          idAllocator,
-          threadId,
-          providerSessionId,
-          now,
-        });
-        const turn = Effect.fnUntraced(function* (runOrdinal: number) {
-          const runtime = yield* manager.open({
+            }),
+          ),
+        );
+        yield* Effect.gen(function* () {
+          const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+          const eventSink = yield* EventSink.EventSinkV2;
+          const idAllocator = yield* IdAllocator.IdAllocatorV2;
+          const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+          const threadId = ThreadId.make("thread-mcp-variables");
+          const providerSessionId = idAllocator.derive.providerSession({
+            providerInstanceId: modelSelection.instanceId,
+          });
+          const now = yield* DateTime.now;
+          yield* eventSink.write({
+            events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+          });
+          const providerThread = makeProviderThread({
+            idAllocator,
             threadId,
             providerSessionId,
-            modelSelection,
-            runtimePolicy,
+            now,
           });
-          if (kind === "shared") {
-            yield* runtime.resumeThread({
-              providerThread,
+          const turn = Effect.fnUntraced(function* (runOrdinal: number) {
+            const runtime = yield* manager.open({
               threadId,
+              providerSessionId,
               modelSelection,
               runtimePolicy,
             });
-          }
-          const runId = idAllocator.derive.run({ threadId, ordinal: runOrdinal });
-          yield* runtime.startTurn({
-            appThread: (yield* projectionStore.getThreadProjection(threadId)).thread,
-            threadId,
-            runId,
-            runOrdinal,
-            providerTurnOrdinal: runOrdinal,
-            attemptId: idAllocator.derive.runAttempt({ runId, attemptOrdinal: 1 }),
-            rootNodeId: idAllocator.derive.rootNode({ runId }),
-            providerThread,
-            message: {
-              createdBy: "user",
-              creationSource: "web",
-              messageId: yield* idAllocator.allocate.message({ threadId, ordinal: runOrdinal }),
-              text: "turn",
-              attachments: [],
-            },
-            modelSelection,
-            runtimePolicy,
-          });
-        }, Effect.scoped);
-        const { getThreadRecords } = projectionStore;
-        const notices = getThreadRecords(threadId, ["turnItems"]).pipe(
-          Effect.map(({ turnItems }) =>
-            turnItems.flatMap((item) =>
-              item.type === "system_notice" ? [[item.level, item.message]] : [],
+            if (kind === "shared") {
+              yield* runtime.resumeThread({
+                providerThread,
+                threadId,
+                modelSelection,
+                runtimePolicy,
+              });
+            }
+            const runId = idAllocator.derive.run({ threadId, ordinal: runOrdinal });
+            yield* runtime.startTurn({
+              appThread: (yield* projectionStore.getThreadProjection(threadId)).thread,
+              threadId,
+              runId,
+              runOrdinal,
+              providerTurnOrdinal: runOrdinal,
+              attemptId: idAllocator.derive.runAttempt({ runId, attemptOrdinal: 1 }),
+              rootNodeId: idAllocator.derive.rootNode({ runId }),
+              providerThread,
+              message: {
+                createdBy: "user",
+                creationSource: "web",
+                messageId: yield* idAllocator.allocate.message({ threadId, ordinal: runOrdinal }),
+                text: "turn",
+                attachments: [],
+              },
+              modelSelection,
+              runtimePolicy,
+            });
+          }, Effect.scoped);
+          const { getThreadRecords } = projectionStore;
+          const notices = getThreadRecords(threadId, ["turnItems"]).pipe(
+            Effect.map(({ turnItems }) =>
+              turnItems.flatMap((item) =>
+                item.type === "system_notice" ? [[item.level, item.message]] : [],
+              ),
             ),
+          );
+          const reopen = manager.detach({ threadId, providerSessionId });
+
+          yield* turn(1);
+          const first = [
+            "warning",
+            mcpVariablesUnsetMessage(["docs (DOCS_PATH)", "tracker (tracker_token, TRACKER_KEY)"]),
+          ];
+          assert.deepEqual(yield* notices, [first]);
+          assert.equal(yield* shellReads, 1);
+          yield* turn(2);
+          assert.deepEqual(yield* notices, [first], "the same servers are missing");
+          assert.equal(yield* shellReads, 1, "a live session does not read the shell again");
+
+          yield* fileSystem.writeFileString(
+            `${home}/profile`,
+            "export tracker_token=shell-token TRACKER_KEY=shell-key\n",
+          );
+          yield* reopen;
+          yield* turn(3);
+          const second = ["warning", mcpVariablesUnsetMessage(["docs (DOCS_PATH)"])];
+          assert.deepEqual(yield* notices, [first, second]);
+          const servers = (yield* Ref.get(mcpConfigs)).at(-1)?.tools?.servers;
+          assert.deepEqual(
+            servers?.map(({ transport }) => transport),
+            [
+              {
+                type: "stdio",
+                command: "tracker",
+                args: ["shell-token"],
+                env: [{ name: "KEY", value: "shell-key", sensitive: true }],
+              },
+            ],
+          );
+          assert.notInclude(JSON.stringify(yield* notices), "shell-");
+        }).pipe(
+          Effect.provide(
+            layerTest({
+              state,
+              mcpConfigs,
+              idleTimeoutMs: 60_000,
+              capabilities,
+              serverSettingsLayer: Layer.succeed(ServerSettings.ServerSettingsService, settings),
+            }),
           ),
+          Effect.provideService(HostProcess.Platform, "linux"),
+          Effect.provideService(HostProcess.Environment, { SHELL: `${home}/sh` }),
         );
-        const reopen = manager.detach({ threadId, providerSessionId });
-
-        yield* turn(1);
-        const first = [
-          "warning",
-          mcpVariablesUnsetMessage(["docs (DOCS_PATH)", "tracker (tracker_token, TRACKER_KEY)"]),
-        ];
-        assert.deepEqual(yield* notices, [first]);
-        assert.equal(yield* shellReads, 1);
-        yield* turn(2);
-        assert.deepEqual(yield* notices, [first], "the same servers are missing");
-        assert.equal(yield* shellReads, 1, "a live session does not read the shell again");
-
-        yield* fileSystem.writeFileString(
-          `${home}/profile`,
-          "export tracker_token=shell-token TRACKER_KEY=shell-key\n",
-        );
-        yield* reopen;
-        yield* turn(3);
-        const second = ["warning", mcpVariablesUnsetMessage(["docs (DOCS_PATH)"])];
-        assert.deepEqual(yield* notices, [first, second]);
-        const servers = (yield* Ref.get(mcpConfigs)).at(-1)?.tools?.servers;
-        assert.deepEqual(
-          servers?.map(({ transport }) => transport),
-          [
-            {
-              type: "stdio",
-              command: "tracker",
-              args: ["shell-token"],
-              env: [{ name: "KEY", value: "shell-key", sensitive: true }],
-            },
-          ],
-        );
-        assert.notInclude(JSON.stringify(yield* notices), "shell-");
-      }).pipe(
-        Effect.provide(
-          layerTest({
-            state,
-            mcpConfigs,
-            idleTimeoutMs: 60_000,
-            capabilities,
-            serverSettingsLayer: Layer.succeed(ServerSettings.ServerSettingsService, settings),
-          }),
-        ),
-        Effect.provideService(HostProcess.Platform, "linux"),
-        Effect.provideService(HostProcess.Environment, { SHELL: `${home}/sh` }),
-      );
-    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
-);
+      }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+});
 
 it.effect("ProviderSessionManagerV2 revokes MCP credentials when release persistence fails", () =>
   Effect.gen(function* () {
