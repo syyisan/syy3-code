@@ -2294,6 +2294,31 @@ it("draws a notebook's saved SVG and shows its text when it cannot be drawn", as
   expect(screen.container.textContent).not.toContain("Drawn label");
 });
 
+it("shows the pictures pasted into a notebook's Markdown cell and loads no other image", async () => {
+  const canvas = document.createElement("canvas");
+  canvas.width = 40;
+  canvas.height = 20;
+  const pasted = canvas.toDataURL("image/png");
+  const cells = [
+    {
+      kind: "markdown" as const,
+      source:
+        "![plot](attachment:my%20plot.png) ![lost](attachment:lost.png) ![web](https://example.com/web.png)",
+      images: new Map([["my plot.png", pasted]]),
+      outputs: [],
+    },
+    { kind: "markdown" as const, source: "![alone](attachment:alone.png)", outputs: [] },
+  ];
+  await using screen = await render(
+    <NotebookPreview notebook={{ type: "notebook", language: "python", cells }} />,
+  );
+  await expect.element(screen.getByAltText("plot")).toHaveAttribute("src", pasted);
+  expect(screen.container.querySelectorAll("img")).toHaveLength(1);
+  for (const missing of ["lost", "web", "alone"]) {
+    expect(screen.container.textContent).toContain(missing);
+  }
+});
+
 it("selects only notebook content on Cmd/Ctrl+A", async () => {
   using _style = withAppCss();
   const baseCells = [

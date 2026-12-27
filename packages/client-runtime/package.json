@@ -235,6 +235,10 @@
       "types": "./src/markdownImages.ts",
       "default": "./src/markdownImages.ts"
     },
+    "./notebook-images": {
+      "types": "./src/notebookImages.ts",
+      "default": "./src/notebookImages.ts"
+    },
     "./media-reference": {
       "types": "./src/mediaReference.ts",
       "default": "./src/mediaReference.ts"
