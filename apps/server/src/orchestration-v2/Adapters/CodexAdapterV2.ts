@@ -1230,10 +1230,37 @@ const codexMcpStartupNeedsSignIn = (payload: {
 
 /** A sign-in Codex started, waiting for its callback page on this machine to be opened. */
 interface CodexMcpSignIn {
+  readonly server: string;
+  readonly threadId: string;
   readonly redirectUri: string;
   readonly state: string;
   readonly succeeded: Deferred.Deferred<boolean>;
+  /** Codex got this one's callback address, so its result is due. */
+  delivered: boolean;
 }
+
+/** Whose result Codex reported; undefined when it could be more than one sign-in's. */
+const reportedMcpSignIn = (
+  signIns: Iterable<CodexMcpSignIn>,
+  result: {
+    readonly name: string;
+    readonly success: boolean;
+    readonly threadId?: string | null;
+  },
+): CodexMcpSignIn | undefined => {
+  const open = [...signIns].filter(
+    (signIn) =>
+      signIn.server === result.name &&
+      (result.threadId == null || signIn.threadId === result.threadId) &&
+      !Deferred.isDoneUnsafe(signIn.succeeded),
+  );
+  if (open.length < 2) return open[0];
+  // A thread's abandoned sign-ins fail first, when Codex stops waiting for them.
+  if (!result.success) return result.threadId == null ? undefined : open[0];
+  const delivered = open.filter((signIn) => signIn.delivered);
+  if (delivered.length === 1) return delivered[0];
+  return result.threadId == null ? undefined : open.at(-1);
+};
 
 const LOOPBACK_HOSTNAMES = new Set(["127.0.0.1", "localhost", "[::1]"]);
 
@@ -3214,8 +3241,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
         const mcpStartupFailures = new Map<string, Map<string, CodexMcpStartupFailure | null>>();
         // Servers from elsewhere, such as a plugin, are not in the config, so nothing there stops them.
         let configuredMcpServers: ReadonlySet<string> = new Set();
-        // By server name: the shared app-server signs a server in for every thread at once.
-        const mcpSignIns = new Map<string, CodexMcpSignIn>();
+        // Oldest first. Threads share this app-server, so two can sign in to one server at once.
+        const mcpSignIns = new Set<CodexMcpSignIn>();
         const turnTokenUsageByThread = new Map<string, CodexTurnTokenUsageState>();
         const usageStateForThread = (nativeThreadId: string) => {
           let state = turnTokenUsageByThread.get(nativeThreadId);
@@ -6990,7 +7017,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
 
         yield* client.handleServerNotification("mcpServer/oauthLogin/completed", (payload) =>
           Effect.suspend(() => {
-            const signIn = mcpSignIns.get(payload.name);
+            const signIn = reportedMcpSignIn(mcpSignIns, payload);
             return signIn === undefined
               ? Effect.void
               : Deferred.succeed(signIn.succeeded, payload.success).pipe(Effect.asVoid);
@@ -11986,10 +12013,22 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 const redirectUri = params.get("redirect_uri");
                 const state = params.get("state");
                 if (redirectUri !== null && state !== null) {
-                  mcpSignIns.set(server, {
+                  for (const signIn of mcpSignIns) {
+                    if (
+                      signIn.server === server &&
+                      signIn.threadId === threadId &&
+                      Deferred.isDoneUnsafe(signIn.succeeded)
+                    ) {
+                      mcpSignIns.delete(signIn);
+                    }
+                  }
+                  mcpSignIns.add({
+                    server,
+                    threadId,
                     redirectUri,
                     state,
                     succeeded: yield* Deferred.make<boolean>(),
+                    delivered: false,
                   });
                 }
                 return { authorizationUrl };
@@ -12005,11 +12044,15 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               ),
             ),
             complete: Effect.fn("CodexAdapterV2.mcpSignIn.complete")(function* ({
+              providerThread,
               server,
               callbackUrl,
             }) {
               const fail = (detail: string) => new ProviderMcpSignInError({ server, detail });
-              const signIn = mcpSignIns.get(server);
+              const threadId = yield* getNativeThreadId(providerThread);
+              const signIn = [...mcpSignIns].findLast(
+                (candidate) => candidate.server === server && candidate.threadId === threadId,
+              );
               if (signIn === undefined) return yield* fail(`Start the sign-in to ${server} again.`);
               // A browser on this machine may already have opened Codex's callback page.
               let delivered = true;
@@ -12026,6 +12069,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                     `Codex takes this sign-in at ${callback.host}. Finish it in a browser that can reach that address.`,
                   );
                 }
+                signIn.delivered = true;
                 // Codex listens on the machine it runs on, which may not be the browser's. Its
                 // listener closes once a browser reached it, so a refused request can still win.
                 delivered = yield* HttpClient.get(callback).pipe(
@@ -12052,10 +12096,14 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                     ),
                 }),
               );
-              // A newer start may have replaced this sign-in while it finished.
-              if (mcpSignIns.get(server) === signIn) mcpSignIns.delete(server);
+              mcpSignIns.delete(signIn);
               if (!succeeded) {
                 return yield* fail(`${server} didn't accept the sign-in. Start again.`);
+              }
+              for (const other of mcpSignIns) {
+                if (other.server === server && other.threadId === threadId) {
+                  mcpSignIns.delete(other);
+                }
               }
             }),
           },
