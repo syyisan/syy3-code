@@ -37,6 +37,7 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpBody from "effect/http/HttpBody";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
@@ -690,6 +691,7 @@ const make = Effect.gen(function* () {
     const response = yield* httpClient
       .execute(HttpClientRequest.post(url.href).pipe(HttpClientRequest.setBody(body)))
       .pipe(
+        Effect.provideService(FetchHttpClient.RequestInit, { redirect: "manual" }),
         Effect.mapError(
           () =>
             // oxlint-disable-next-line t3code/require-error-cause -- the request error names the signed upload URL
