@@ -172,10 +172,13 @@ describe.skipIf(platform === "win32")("MCP command process", () => {
         { platform },
       );
       const connection = connectStdio(child, () => {});
-      const failed = yield* Effect.tryPromise(() =>
-        connection.initialize({ method: "initialize", id: 1 }),
-      ).pipe(Effect.flip);
-      assert.strictEqual((failed.cause as Error).message, "MCP server stopped");
+      const failed = yield* Effect.promise(() =>
+        connection.initialize({ method: "initialize", id: 1 }).then(
+          () => undefined,
+          (error: Error) => error.message,
+        ),
+      );
+      assert.strictEqual(failed, "MCP server stopped");
     }).pipe(Effect.scoped),
   );
 

@@ -1269,7 +1269,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("Claude CLI pro
       yield* route.handle("POST", undefined, Buffer.from('{"method":"initialize","id":1}'));
       yield* Effect.promise(() => started);
       yield* session.close;
-      yield* session.exited;
+      yield* session.exited ?? Effect.void;
       yield* TestClock.adjust("2 seconds");
       yield* Effect.promise(() => stopped);
     }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),

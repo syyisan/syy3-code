@@ -47,13 +47,13 @@ const volatileName =
   /^(?:PWD|OLDPWD|SHLVL|_|JOURNAL_STREAM|INVOCATION_ID|SYSTEMD_EXEC_PID|T3CODE_(?:THREAD_ID|CLAUDE_CLI)|CLAUDE_PROJECT_DIR|CLAUDE_CODE_(?:SESSION_ID|TASK_LIST_ID|PROMPT_CACHE_TTL|RESUME_REASON|RESUME_INTERRUPTED_TURN)|MCP_CONNECTION_NONBLOCKING)$/i;
 
 /** The variables a server's tools can depend on, for a key that threads with equal ones share. */
-export const lastingVariables = (environment: NodeJS.ProcessEnv) =>
+const lastingVariables = (environment: NodeJS.ProcessEnv) =>
   Object.keys(environment)
     .filter((key) => !volatileName.test(key) && environment[key] !== undefined)
     .sort()
     .map((key) => [key, environment[key]]);
 
-export const digest = (value: unknown) =>
+const digest = (value: unknown) =>
   NodeCrypto.createHash("sha256").update(stringify(value)).digest("hex");
 
 /** A route that answers from the tool list an earlier session saved, and saves what this one learns. */
