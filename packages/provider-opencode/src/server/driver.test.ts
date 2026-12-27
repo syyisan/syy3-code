@@ -33,6 +33,7 @@ import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as UrlParams from "effect/http/UrlParams";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
+import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderLatestVersions";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
@@ -79,11 +80,24 @@ const openCode2Runtime = {
   connectToOpenCodeServer: () => reachedServer("connect"),
 } as unknown as OpenCodeRuntime.OpenCodeRuntime["Service"];
 
+// An update check runs the real `npm view` in the latest-versions layer, which outlives an instance,
+// so npm could still write to the host's folder while a test removes it.
+const hostSettings = { ...DEFAULT_SERVER_SETTINGS, enableProviderUpdateChecks: false };
+const layerHost = (options?: TestProviderHost.TestProviderHostOptions) =>
+  TestProviderHost.layer({ settings: hostSettings, ...options });
+// Unlike `Effect.provide`, keeps the host's folder until the instance's scope closes.
+const provideHost =
+  (options?: TestProviderHost.TestProviderHostOptions) =>
+  <A, E, R>(self: Effect.Effect<A, E, R>) =>
+    Layer.build(layerHost(options)).pipe(
+      Effect.flatMap((context) => Effect.provideContext(self, context)),
+    );
+
 const layer = Layer.mergeAll(
   IdAllocator.layer,
   McpProviderSessions.layer,
   ProviderLatestVersions.layer,
-  TestProviderHost.layer(),
+  layerHost(),
   Layer.succeed(
     ProviderEventLoggers.ProviderEventLoggers,
     ProviderEventLoggers.NoOpProviderEventLoggers,
@@ -343,7 +357,7 @@ it.live("discovers models through a home-relative OpenCode wrapper", () =>
         IdAllocator.layer,
         McpProviderSessions.layer,
         ProviderLatestVersions.layer,
-        TestProviderHost.layer({ runBackgroundWork: false }),
+        layerHost({ runBackgroundWork: false }),
         Layer.succeed(
           ProviderEventLoggers.ProviderEventLoggers,
           ProviderEventLoggers.NoOpProviderEventLoggers,
@@ -410,11 +424,9 @@ it.layer(layer)("OpenCodeDriver runtime selection", (it) => {
           enabled: true,
           config: OpenCodeDriver.defaultConfig(),
         }).pipe(
-          Effect.provide(
-            TestProviderHost.layer({
-              settings: { ...DEFAULT_SERVER_SETTINGS, backgroundCompactionEnabled: enabled },
-            }),
-          ),
+          provideHost({
+            settings: { ...hostSettings, backgroundCompactionEnabled: enabled },
+          }),
           Effect.provideService(HttpClient.HttpClient, noHttp),
           Effect.provideService(OpenCodeRuntime.OpenCodeRuntime, {
             ...openCode2Runtime,
@@ -491,9 +503,12 @@ it.layer(layer)("OpenCodeDriver runtime selection", (it) => {
       serverStarts.length = 0;
       const instance = yield* create({}, noHttp).pipe(
         Effect.provideService(OpenCodeRuntime.OpenCodeRuntime, lazyMiseShim),
-        // The background status check probes offline, which this shim always fails.
-        Effect.provide(TestProviderHost.layer({ runBackgroundWork: false })),
+        provideHost({ runBackgroundWork: false }),
       );
+      // The startup check probes offline, which this shim always fails. It takes the refresh permit
+      // first, so it is over when this returns and cannot replace what the session's probe finds.
+      yield* Effect.yieldNow;
+      yield* instance.snapshot.refresh;
 
       yield* instance.orchestrationAdapter
         .openSession({
@@ -660,19 +675,21 @@ it.layer(layer)("OpenCodeDriver runtime selection", (it) => {
     "retires sessions with their instance only when it stops their server: $name",
     ({ config, version, retires }) =>
       Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
         const scope = yield* Scope.make();
-        const instance = yield* create(
-          config,
-          replayOpenCodeServer(OPENCODE_2_RESPONSES, "secret"),
-        ).pipe(
+        const [instance, hostFolder] = yield* Effect.all([
+          create(config, replayOpenCodeServer(OPENCODE_2_RESPONSES, "secret")),
+          Effect.map(ProviderHost.ProviderHost, (host) => host.paths.baseDir),
+        ]).pipe(
           Effect.provideService(OpenCodeRuntime.OpenCodeRuntime, {
             ...openCode2Runtime,
             runOpenCodeCommand: () =>
               Effect.succeed({ stdout: `opencode v${version}\n`, stderr: "", code: 0 }),
           }),
-          Effect.provide(TestProviderHost.layer({ runBackgroundWork: false })),
+          provideHost({ runBackgroundWork: false }),
           Scope.provide(scope),
         );
+        assert.isTrue(yield* fs.exists(hostFolder), "the instance can still write to its host");
         yield* instance.snapshot.resolveMaintenance({ fresh: true });
         const retired = yield* (instance.orchestrationAdapter.retired ?? Effect.never).pipe(
           Effect.forkChild({ startImmediately: true }),
@@ -1397,7 +1414,7 @@ it.layer(layer)("OpenCodeDriver runtime selection", (it) => {
           if (scenario.unsupported)
             return Effect.succeed(
               HttpClientResponse.fromWeb(request, new Response(null, { status: 403 })),
-            );
+            ).pipe(Effect.tap(Deferred.succeed(usageStarted, undefined)));
           if (usageReads === 1)
             return Deferred.succeed(usageStarted, undefined).pipe(Effect.andThen(Effect.never));
           const window = {
@@ -1477,22 +1494,20 @@ it.layer(layer)("OpenCodeDriver runtime selection", (it) => {
         enabled: scenario.enabled,
         config: OpenCodeDriver.defaultConfig(),
       }).pipe(
-        Effect.provide(
-          TestProviderHost.layer({
-            runBackgroundWork: scenario.demand,
-            settings: scenario.intervalOff
-              ? {
-                  ...DEFAULT_SERVER_SETTINGS,
-                  refreshUsagePeriodically: true,
-                  backgroundActivity: {
-                    ...DEFAULT_SERVER_SETTINGS.backgroundActivity,
-                    profile: "custom",
-                    overrides: { providerHealthRefreshInterval: Duration.zero },
-                  },
-                }
-              : { ...DEFAULT_SERVER_SETTINGS, refreshUsagePeriodically: scenario.periodic },
-          }),
-        ),
+        provideHost({
+          runBackgroundWork: scenario.demand,
+          settings: scenario.intervalOff
+            ? {
+                ...hostSettings,
+                refreshUsagePeriodically: true,
+                backgroundActivity: {
+                  ...DEFAULT_SERVER_SETTINGS.backgroundActivity,
+                  profile: "custom",
+                  overrides: { providerHealthRefreshInterval: Duration.zero },
+                },
+              }
+            : { ...hostSettings, refreshUsagePeriodically: scenario.periodic },
+        }),
         Effect.provideService(HttpClient.HttpClient, server),
         Effect.provideService(OpenCodeRuntime.OpenCodeRuntime, runtime),
       );
@@ -1504,7 +1519,7 @@ it.layer(layer)("OpenCodeDriver runtime selection", (it) => {
             Effect.forkChild,
           )
         : undefined;
-      if (scenario.enabled && !scenario.unsupported) yield* Deferred.await(usageStarted);
+      if (scenario.enabled) yield* Deferred.await(usageStarted);
       yield* TestClock.adjust("5 seconds");
       const failed = initial
         ? Array.from(yield* Fiber.join(initial))[0]
@@ -1616,7 +1631,7 @@ it.layer(layer)("OpenCodeDriver runtime selection", (it) => {
         enabled: true,
         config: OpenCodeDriver.defaultConfig(),
       }).pipe(
-        Effect.provide(TestProviderHost.layer()),
+        provideHost(),
         Effect.provideService(HttpClient.HttpClient, server),
         Effect.provideService(OpenCodeRuntime.OpenCodeRuntime, runtime),
       );
@@ -1697,7 +1712,7 @@ it.layer(layer)("OpenCodeDriver runtime selection", (it) => {
           enabled: true,
           config: OpenCodeDriver.defaultConfig(),
         }).pipe(
-          Effect.provide(TestProviderHost.layer()),
+          provideHost(),
           Effect.provideService(HttpClient.HttpClient, server),
           Effect.provideService(OpenCodeRuntime.OpenCodeRuntime, slowColdRuntime),
         );
@@ -1817,7 +1832,7 @@ const layerUpdate = Layer.mergeAll(
   IdAllocator.layer,
   McpProviderSessions.layer,
   ProviderLatestVersions.layer,
-  TestProviderHost.layer(),
+  layerHost(),
   Layer.succeed(
     ProviderEventLoggers.ProviderEventLoggers,
     ProviderEventLoggers.NoOpProviderEventLoggers,
@@ -1920,9 +1935,9 @@ it.layer(Layer.mergeAll(layer, Layer.succeed(OpenCodeRuntime.OpenCodeRuntime, op
         Effect.scoped,
         Effect.provide(
           Layer.mergeAll(
-            TestProviderHost.layer({
+            layerHost({
               runBackgroundWork: false,
-              settings: { ...DEFAULT_SERVER_SETTINGS, refreshUsagePeriodically: true },
+              settings: { ...hostSettings, refreshUsagePeriodically: true },
             }),
             TestClock.layer(),
           ),
