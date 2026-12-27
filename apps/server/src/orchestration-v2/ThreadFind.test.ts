@@ -537,6 +537,39 @@ describe("V2 thread find", () => {
     ),
   );
 
+  it.effect("finds an inherited diagram at its original timeline row", () =>
+    Effect.gen(function* () {
+      const projection = yield* setup;
+      yield* seedForkedHistory;
+      const fs = yield* FileSystem.FileSystem;
+      const config = yield* ServerConfig.ServerConfig;
+      const attachmentId = createAttachmentId(sourceId, "html")!;
+      const path = `${config.attachmentsDir}/${attachmentId}.html`;
+      yield* fs.writeFileString(path, "<p>Quarterly report</p>");
+      yield* fs.writeFileString(`${path}.txt`, "Quarterly report");
+      const diagram = {
+        type: "dynamic_tool" as const,
+        toolName: "mcp__t3-code__html_render",
+        input: {},
+        output: { htmlRender: { attachmentId, title: "Report", height: 140 } },
+      };
+      const inherited = { ...sourceItem("completed", "diagram", 2), ...diagram };
+      yield* putItems([inherited, { ...item("copied-reference", 2, ""), ...diagram }]);
+
+      const found = yield* projection.searchThread({ threadId, query: "Quarterly report" });
+      assert.deepEqual(found.navigation, [
+        { entryId: inherited.id, runId: inherited.runId, startIndex: 0, count: 1 },
+      ]);
+    }).pipe(
+      Effect.provide(
+        layerTest.pipe(
+          Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-find-" })),
+          Layer.provideMerge(NodeServices.layer),
+        ),
+      ),
+    ),
+  );
+
   it.effect("finds the question and same-run answer shown in an answered question card", () =>
     Effect.gen(function* () {
       const projection = yield* setup;

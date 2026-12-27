@@ -28,7 +28,7 @@ import * as Stream from "effect/Stream";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
-import { resolveAttachmentPathById } from "../attachmentStore.ts";
+import { resolveAttachmentPathById, threadHtmlRenderAttachmentIds } from "../attachmentStore.ts";
 import * as ServerConfig from "../config.ts";
 import { opensWindowsDrivePaths } from "../workspace/hostDrivePath.ts";
 import { JAVASCRIPT_TRIM_WHITESPACE } from "./deferredCommandMessage.ts";
@@ -611,14 +611,16 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
         );
         if (fileSystem && config && data.visuals?.length) {
           for (const visual of data.visuals) {
-            const page = htmlRenderFromToolItem({
+            const item = {
               toolName: visual.toolName,
               output: Option.getOrUndefined(decodeOutput(visual.output)),
-            });
-            if (!page) continue;
+            };
+            if (!htmlRenderFromToolItem(item)) continue;
+            const [attachmentId] = threadHtmlRenderAttachmentIds(visual.thread_id, [item]);
+            if (attachmentId === undefined) continue;
             const path = resolveAttachmentPathById({
               attachmentsDir: config.attachmentsDir,
-              attachmentId: page.attachmentId,
+              attachmentId,
             });
             if (!path?.endsWith(".html")) continue;
             const text = yield* fileSystem
