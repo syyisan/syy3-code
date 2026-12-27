@@ -29,6 +29,40 @@ the form and open it again to start from the current server.
 Editing servers needs permission to manage providers and to change settings. Without it, the page
 shows the servers and says why they can't be changed.
 
+### Sign in to a server
+
+Some servers, such as Linear or Notion, want you to sign in. **Settings → Tools** says so next to the
+server, and every agent in the environment then uses your one sign-in.
+
+1. Select **Sign in**. The dialog shows which page you will sign in on. Select **Open sign-in page**
+   and approve access.
+2. Your browser then goes to an address that starts with `http://127.0.0.1` and usually says the page
+   can't be reached. That is expected: the address holds what syy3code needs to finish.
+3. Copy the whole address from the address bar, paste it into the dialog, and select **Finish
+   sign-in**.
+
+You have 10 minutes. If the address isn't accepted, select **Start over**: only the page you opened
+last works, also when you started the same sign-in in another window or on another device.
+
+**Sign out** is in the same place. Signing in or out applies from an agent's next message. Changing a
+server's address or removing it signs you out of it. Sign in to a project's own server with that
+project selected, and to the environment's servers with **All projects** selected.
+
+An agent that starts without a server's sign-in says so in the thread, and you can sign in from
+there. **Don't ask again** stops that notice in new threads, on all your devices, until you sign in.
+**Ask again** on the notice brings it back.
+
+If the service makes you register an app first, as Google does, edit the server and choose **Your own**
+under **OAuth client**. Register a desktop app with the service, then enter its client ID and, if it
+has one, its client secret. The secret is stored like the other secrets and never shown again.
+
+- **Can't sign in** means the server's address isn't `https://`, or uses an environment variable that
+  isn't set.
+- **Untrusted certificate** is common with a company's own server. Set `NODE_EXTRA_CA_CERTS` to the
+  certificate authority's PEM file where syy3code runs, then restart syy3code.
+
+Signing in needs permission to manage providers, and an administrator can turn it off.
+
 ### Copy servers from your agents
 
 **Found in your agents**, below the environment's servers, lists the MCP servers in the agents' own
