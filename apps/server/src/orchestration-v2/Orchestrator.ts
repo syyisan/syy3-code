@@ -214,6 +214,9 @@ import {
   delegatedTaskResultRun,
   delegatedTaskRuns,
   delegatedWakeRetryDelayMs,
+  isPeerMessage,
+  isQuietFollowup,
+  parentJoinedFollowup,
   isRestartContinuationSource,
   isRestartNoteSource,
   restartContinuationBlockReason,
@@ -1798,7 +1801,7 @@ function runForSourcePoint(
   }
 }
 
-const DELEGATED_CHILD_RUN_WINDOW = 20;
+export const DELEGATED_CHILD_RUN_WINDOW = 20;
 
 type DelegatedChildControls = ProjectionRecords<
   "runs" | "messages" | "subagents" | "providerThreads" | "turnItems"
@@ -12921,6 +12924,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     readonly commandId: CommandId;
     readonly createdBy: OrchestrationV2Subagent["createdBy"];
     readonly prompt: string;
+    /** Another agent than the parent sent it, so the parent tracks it without being woken. */
+    readonly startedByPeer: boolean;
     readonly now: DateTime.Utc;
   }) {
     const { parent, template, child, run, now } = input;
@@ -12954,7 +12959,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       modelSelection: run.modelSelection,
       prompt: input.prompt,
       title: child.title,
-      completionWake: "always",
+      completionWake: input.startedByPeer ? undefined : "always",
       completionDelivery: { state: "pending", observedByRunId: null },
       status: run.status === "queued" ? (run.queueHeld === true ? "idle" : "pending") : "running",
       progress: undefined,
@@ -13006,10 +13011,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       result: null,
     };
     const taskEvents: Array<Omit<OrchestrationV2DomainEvent, "id">> = [];
-    // Stop disposed the results owed at the time; a follow-up started after it is owed a wake again.
+    // Stop disposed the results owed at the time; a follow-up the parent or user starts after it
+    // is owed a wake again, while a peer follow-up leaves the stopped cohort closed.
     // Re-read the owner so a terminal update since `parent` was read is kept.
     const currentOwner =
-      owner.delegatedCompletion?.disposition === "stopped"
+      !input.startedByPeer && owner.delegatedCompletion?.disposition === "stopped"
         ? (yield* projectionStore.getThreadRecords(parentThreadId, ["runs"], {
             runIds: [owner.id],
           })).runs[0]
@@ -13090,8 +13096,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     if (!startsAttempt) return;
     const child = yield* projectionStore.getThread(command.threadId);
     const parentThreadId = child.lineage.parentThreadId;
-    // Any thread's send, a sibling's included, is work the parent waits on; a run the child
-    // queues for itself continues its current task instead.
+    // A run the child queues for itself continues its current task; sends from another agent
+    // (a peer or linked thread) are tracked quietly for the parent without waking it.
     if (
       child.lineage.relationshipToParent !== "subagent" ||
       parentThreadId === null ||
@@ -13194,6 +13200,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       commandId: command.commandId,
       createdBy: command.createdBy,
       prompt: command.text,
+      startedByPeer:
+        command.usageLimitContinuationOfRunId === undefined &&
+        isPeerMessage(command, parentThreadId),
       now: message.createdAt,
     }).pipe(mapDispatchError(command));
     yield* Effect.forEach(taskEvents, emit(events, command), { discard: true });
@@ -19353,6 +19362,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             commandId: CommandId.make(`command:system:held-steer-task:${taskDigest}:${run.id}`),
             createdBy: message.createdBy,
             prompt: message.text,
+            startedByPeer: isPeerMessage(message, parentThreadId),
             now: yield* DateTime.now,
           });
           if (taskEvents.length > 0) yield* writeSystemEvents(taskEvents);
@@ -19535,15 +19545,27 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           turnItemTypes: ["subagent"],
         },
       );
-      const task = parentTask.subagents.find(
+      const recordedTask = parentTask.subagents.find(
         (candidate) =>
           candidate.id === options.task.id &&
           candidate.origin === "app_owned" &&
           candidate.childThreadId === childThreadId,
       );
-      if (task === undefined) {
+      if (recordedTask === undefined) {
         return;
       }
+      const joined =
+        isQuietFollowup(recordedTask, childControls.thread) &&
+        parentJoinedFollowup(
+          (yield* projectionStore.getThreadRecords(childThreadId, ["messages"], {
+            messageRoles: ["user"],
+            messageRunIds: taskRuns.map((run) => run.id),
+          })).messages,
+          parentThreadId,
+        );
+      const task: OrchestrationV2Subagent = joined
+        ? { ...recordedTask, completionWake: "always" }
+        : recordedTask;
       // A cancelled task's completed run ends it interrupted, as does one whose provider turn its
       // parent's Stop interrupted to kill background work. Stop's marker on an idle run names no
       // provider turn and interrupted nothing.
@@ -19583,10 +19605,23 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
       const now = yield* DateTime.now;
       const result = subagentResultForRun(childProjection, { ...childRun, status: outcome });
-      const { parentRun, ...parentProjection } = yield* readDelegatedCompletionPlanRecords(
-        parentThreadId,
-        task,
-      );
+      const { parentRun: ownerRun, ...parentProjection } =
+        yield* readDelegatedCompletionPlanRecords(parentThreadId, task);
+      // A message that joined after the parent's Stop is owed a wake, as a follow-up it starts is.
+      // A Stop made after the task began has already disposed the task's own delivery.
+      const parentRun =
+        joined &&
+        task.completionDelivery?.state === "pending" &&
+        ownerRun?.delegatedCompletion?.disposition === "stopped"
+          ? {
+              ...ownerRun,
+              delegatedCompletion: {
+                ...ownerRun.delegatedCompletion,
+                disposition: "open" as const,
+                reopenedAfterStop: true as const,
+              },
+            }
+          : ownerRun;
       const parentNode = parentTask.nodes.find((candidate) => candidate.id === task.id);
       const parentTurnItem = parentTask.turnItems.find(
         (candidate) => candidate.type === "subagent" && candidate.subagentId === task.id,
@@ -19622,7 +19657,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         updatedAt: now,
         // The cancelling parent gets no wake, and the task records the run it settled from.
         ...(cancelled ? { cancelledRunId: childRun.id } : {}),
-        ...(cancelled || abandonedResume || retryingResume || followedUpAfterSettle
+        ...(cancelled ||
+        abandonedResume ||
+        retryingResume ||
+        followedUpAfterSettle ||
+        isQuietFollowup(task, childControls.thread)
           ? { completionDelivery: { state: "disposed" as const, observedByRunId: null } }
           : {}),
       };

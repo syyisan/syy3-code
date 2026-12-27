@@ -4521,14 +4521,19 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer))(
       }),
     );
 
-    it.effect.each([{ settled: true }, { settled: false }])(
-      "wakes a parent for another thread's follow-up only while it is open, settled=$settled",
-      ({ settled }) =>
+    it.effect.each([
+      { from: "the user", settled: false, joined: false, delivery: "claimed" },
+      { from: "the user", settled: true, joined: false, delivery: "disposed" },
+      { from: "a peer", settled: false, joined: false, delivery: "disposed" },
+      { from: "a peer", settled: false, joined: true, delivery: "claimed" },
+    ])(
+      "a follow-up from $from leaves its result $delivery, settled=$settled joined=$joined",
+      ({ from, settled, joined, delivery }) =>
         Effect.gen(function* () {
           const orchestrator = yield* Orchestrator.OrchestratorV2;
           const eventSink = yield* EventSink.EventSinkV2;
           const now = yield* DateTime.now;
-          const name = `followup-settled-${settled}`;
+          const name = `followup-from-${from.replaceAll(" ", "-")}-${settled}-${joined}`;
           const parentThreadId = ThreadId.make(`thread:${name}-parent`);
           const projectId = ProjectId.make(`project:${name}`);
           const parentRunId = RunId.make(`run:${name}-parent`);
@@ -4580,19 +4585,40 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer))(
           const messageId = MessageId.make(`message:${name}-send`);
           yield* orchestrator.dispatch({
             type: "message.dispatch",
-            createdBy: "agent",
-            creationSource: "mcp",
+            ...(from === "the user"
+              ? { createdBy: "user", creationSource: "web" }
+              : {
+                  createdBy: "agent",
+                  creationSource: "mcp",
+                  senderThreadId: ThreadId.make(`thread:${name}-peer`),
+                }),
             commandId: CommandId.make(`command:${name}-send`),
             threadId: child.childThreadId,
-            senderThreadId: ThreadId.make(`thread:${name}-peer`),
             messageId,
             text: "Clear the old copies.",
             attachments: [],
             dispatchMode: { type: "queue_after_active" },
           });
-          const run = (yield* orchestrator.getThreadProjection(child.childThreadId)).runs.find(
-            (row) => row.userMessageId === messageId,
-          )!;
+          const sent = yield* orchestrator.getThreadProjection(child.childThreadId);
+          const run = sent.runs.find((row) => row.userMessageId === messageId)!;
+          if (joined) {
+            yield* eventSink.write({
+              events: [
+                {
+                  id: EventId.make(`event:${name}-joined`),
+                  type: "message.updated",
+                  threadId: child.childThreadId,
+                  runId: run.id,
+                  occurredAt: now,
+                  payload: {
+                    ...sent.messages.find((message) => message.id === messageId)!,
+                    id: MessageId.make(`message:${name}-joined`),
+                    senderThreadId: parentThreadId,
+                  },
+                },
+              ],
+            });
+          }
           yield* eventSink.write({
             commandId: reconcileCommandId(`${name}-finished`),
             events: [
@@ -4611,7 +4637,7 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer))(
           const parent = yield* orchestrator.getThreadProjection(parentThreadId);
           const task = parent.subagents.find((row) => row.id === run.delegatedTaskId);
           assert.equal(task?.status, "completed");
-          assert.equal(task?.completionDelivery?.state, settled ? "disposed" : "claimed");
+          assert.equal(task?.completionDelivery?.state, delivery);
           assert.equal(parent.thread.settledOverride === "settled", settled);
         }),
     );
