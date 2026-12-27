@@ -620,6 +620,14 @@ export function readEnvironmentSupportsAutoSettleOptOut(environmentId: Environme
   );
 }
 
+/** Older servers save an active position without its time, so Working cannot tell if it holds. */
+export function readEnvironmentStampsActiveOrder(environmentId: EnvironmentId): boolean {
+  return (
+    appAtomRegistry.get(environmentServerConfigsAtom).get(environmentId)?.environment.capabilities
+      .threadActiveOrderTime === true
+  );
+}
+
 const environmentSupportsReviewFileGroupsAtomFamily = Atom.family((environmentId: EnvironmentId) =>
   Atom.make(
     (get) =>

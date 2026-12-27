@@ -3062,6 +3062,8 @@
   "e26ae432b56a2577": "Failed to pin thread",
   "b08fe4c9d5c1ef5f": "Failed to unpin thread",
   "ce12d88ccfbf1221": "Failed to reorder active threads",
+  "5040f62c58699df0": "Return to time order",
+  "44dbb27d139bf864": "Return to time order ({count})",
   "bfbb62b05e014f62": "Failed to reorder pinned threads",
   "195a5029df504a1e": "Failed to snooze thread",
   "8af746628aa06e30": "Settle ({count})",

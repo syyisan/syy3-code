@@ -294,6 +294,7 @@ export function clearProjectSettingsOverrides(
   if (current === undefined) return null;
   const next = { ...current };
   for (const key of keys) delete next[key];
+  if (next.sourceControlWritingStyle === undefined) delete next.sourceControlWritingStyleInherited;
   if (Object.keys(next).length === 0) return null;
   // An omitted key reads as one an older client doesn't know and is kept, so clear it by value.
   for (const key of ["mcpServers", "disabledSkills"] as const) {

@@ -561,7 +561,11 @@ describe("remote thread lifecycle commands", () => {
     ["unpin", {}, { pinnedAt: null, pinOrderKey: null }],
     ["setAutoSettle", { enabled: false }, { autoSettleDisabledAt: expect.any(Object) }],
     ["reorderPin", { orderKey: "b" }, { pinOrderKey: "b" }],
-    ["reorderActive", { orderKey: "b" }, { activeOrderKey: "b" }],
+    [
+      "reorderActive",
+      { orderKey: "b" },
+      { activeOrderKey: "b", activeOrderAt: expect.any(Object) },
+    ],
     // Hidden, not deleted: `deletedAt` closes the open thread, and the server can still refuse.
     ["delete", {}, { archivedAt: expect.any(Object), deletedAt: null }],
     ["archive", {}, { archivedAt: expect.any(Object), deletedAt: null }],

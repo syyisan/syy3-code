@@ -261,6 +261,7 @@ export interface EnvironmentThreadShell {
   readonly autoSettleDisabledAt?: string | null;
   readonly pinOrderKey: string | null;
   readonly activeOrderKey: string | null;
+  readonly activeOrderAt?: string | null;
   readonly group?: OrchestrationV2ThreadShell["group"];
   readonly toolOverrides?: OrchestrationV2ThreadShell["toolOverrides"];
   readonly pullRequests: ReadonlyArray<import("@t3tools/contracts").ThreadPullRequestLink>;
@@ -447,6 +448,9 @@ export function presentThreadShell(
     autoSettleDisabledAt: nullableIso(thread.autoSettleDisabledAt ?? null),
     pinOrderKey: thread.pinOrderKey ?? null,
     activeOrderKey: thread.activeOrderKey ?? null,
+    ...(thread.activeOrderAt === undefined
+      ? {}
+      : { activeOrderAt: nullableIso(thread.activeOrderAt) }),
     ...(thread.group ? { group: thread.group } : {}),
     ...(thread.toolOverrides === undefined ? {} : { toolOverrides: thread.toolOverrides }),
     ...(thread.lastVisitedAt === undefined

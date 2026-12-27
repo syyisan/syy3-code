@@ -13,6 +13,7 @@ export type ThreadActionMenuId =
   | "project-settings"
   | "pin"
   | "unpin"
+  | "reset-position"
   | "settle"
   | "unsettle"
   | "auto-settle"
@@ -120,6 +121,8 @@ export interface ThreadActionMenuState {
     readonly isActive: boolean;
   } | null;
   readonly isPinned: boolean;
+  /** The user moved the thread within Active, and its server can put it back in time order. */
+  readonly canResetPosition?: boolean;
   readonly isSettled: boolean;
   readonly autoSettleEnabled: boolean;
   readonly isSnoozed: boolean;
@@ -305,6 +308,15 @@ export function buildThreadActionMenuItems(
           state.isPinned
             ? { id: "unpin" as const, label: resolve(msg("Unpin thread")), icon: "pin-off" }
             : { id: "pin" as const, label: resolve(msg("Pin thread")), icon: "pin" },
+        ]
+      : []),
+    ...(state.canResetPosition
+      ? [
+          {
+            id: "reset-position" as const,
+            label: resolve(msg("Return to time order")),
+            icon: "arrow-down-wide-narrow",
+          },
         ]
       : []),
     ...(state.supports.settlement

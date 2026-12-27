@@ -8,6 +8,7 @@ import {
   type ServerSettingsPatch,
 } from "@t3tools/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
+import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { applyServerSettingsPatch } from "@t3tools/shared/serverSettings";
 import * as Cause from "effect/Cause";
 import { resolveWorktreeCleanup } from "@t3tools/shared/projectSettings";
@@ -407,6 +408,31 @@ describe("scoped settings writes", () => {
         message: `This environment does not support this setting. Update ${APP_BASE_NAME} on it.`,
       }),
     ]);
+  });
+
+  it("accepts a field reset saved by an environment that cannot record what inherits", async () => {
+    const style = { ...DEFAULT_SERVER_SETTINGS.sourceControlWritingStyle, mode: "custom" as const };
+    const saves = (sourceControlWritingStyle: typeof style) => ({
+      ...DEFAULT_SERVER_SETTINGS,
+      projectSettingsOverrides: { [projectId]: { sourceControlWritingStyle } },
+    });
+    const plan = planScopedSettingsClear(
+      checkout,
+      [
+        environment("Server", {
+          settings: saves({ ...style, followChangeRequestTemplates: false }),
+        }),
+      ],
+      ["sourceControlWritingStyle"],
+      "followChangeRequestTemplates",
+    );
+    const { failedEnvironments } = await persistScopedSettingsPatch(
+      plan,
+      async () => ({ _tag: "Success" as const, value: saves(style) }),
+      vi.fn(),
+    );
+    expect(plan.serverWrites).toHaveLength(1);
+    expect(failedEnvironments).toEqual([]);
   });
 
   it("reports a project's MCP server an older environment dropped", async () => {
@@ -950,6 +976,7 @@ describe("scoped settings writes", () => {
             customInstructions: "Keep it short.",
             followChangeRequestTemplates: true,
           },
+          sourceControlWritingStyleInherited: { followChangeRequestTemplates: true },
         },
       },
     });
@@ -1001,6 +1028,7 @@ describe("scoped settings writes", () => {
             customInstructions: "",
             followChangeRequestTemplates: false,
           },
+          sourceControlWritingStyleInherited: { mode: "repo_conventions", customInstructions: "" },
         },
       },
     });
@@ -1014,6 +1042,66 @@ describe("scoped settings writes", () => {
     expect(
       listProjectOverrides([writingOverride("custom")], ["sourceControlWritingStyle"], writingRow),
     ).toEqual([{ environmentId: server.environmentId, projectId }]);
+  });
+
+  it.each([
+    {
+      name: "a reset row of an override saved with every field fixed",
+      steps: ["resetTemplates"],
+      expected: { mode: "conventional_commits", followChangeRequestTemplates: false },
+    },
+    {
+      name: "a row reset after both rows were overridden",
+      steps: ["resetAll", "setTemplates", "setMode", "resetTemplates"],
+      expected: { mode: "conventional_commits", followChangeRequestTemplates: false },
+    },
+    {
+      name: "the writing row when only templates were overridden",
+      steps: ["resetAll", "setTemplates"],
+      expected: {
+        mode: "custom",
+        customInstructions: "Later.",
+        followChangeRequestTemplates: true,
+      },
+    },
+    {
+      name: "no row that was overridden again after its reset",
+      steps: ["resetTemplates", "setTemplates"],
+      expected: { mode: "conventional_commits", followChangeRequestTemplates: true },
+    },
+  ])("follows later environment changes for $name", ({ steps, expected }) => {
+    const key = "sourceControlWritingStyle";
+    const plans = {
+      resetAll: (target: typeof server) => planScopedSettingsClear(checkout, [target], [key]),
+      resetTemplates: (target: typeof server) =>
+        planScopedSettingsClear(checkout, [target], [key], "followChangeRequestTemplates"),
+      setTemplates: (target: typeof server) =>
+        planScopedSettingsPatch(checkout, [target], {
+          [key]: { followChangeRequestTemplates: true },
+        }),
+      setMode: (target: typeof server) =>
+        planScopedSettingsPatch(checkout, [target], { [key]: { mode: "conventional_commits" } }),
+    };
+    let settings = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
+      projectSettingsOverrides: {
+        [projectId]: {
+          [key]: {
+            mode: "conventional_commits",
+            customInstructions: "",
+            followChangeRequestTemplates: false,
+          },
+        },
+      },
+    });
+    for (const step of steps as (keyof typeof plans)[]) {
+      const write = plans[step](environment("Server", { settings })).serverWrites[0]!;
+      settings = applyServerSettingsPatch(settings, write.patch);
+    }
+    settings = applyServerSettingsPatch(settings, {
+      [key]: { mode: "custom", customInstructions: "Later.", followChangeRequestTemplates: false },
+    });
+
+    expect(resolveProjectSettings(settings, projectId).settings[key]).toMatchObject(expected);
   });
 
   it("never substitutes an environment-default write for an invalid scope", () => {

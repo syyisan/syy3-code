@@ -46,6 +46,7 @@ import {
   type ThreadSnoozeShell,
 } from "@t3tools/client-runtime/state/thread-settled";
 import {
+  activeOrderKeyAt,
   getThreadSortTimestamp,
   planPinnedReorder,
   toSortableTimestamp,
@@ -285,6 +286,8 @@ type SidebarDropTarget = {
   readonly section: "pinned" | "active" | "settled";
   readonly pinnedOrder: readonly string[];
   readonly activeOrder: readonly string[];
+  /** Active without its groups. Groups list first whatever their keys, so they bound no drop. */
+  readonly looseActiveOrder?: readonly string[];
 };
 
 export function resolveSidebarDropTarget(
@@ -309,6 +312,7 @@ export function resolveSidebarDropTarget(
   }
   const pinnedOrder: string[] = [];
   const activeOrder: string[] = [];
+  const looseActiveOrder: string[] = [];
   let currentSection: SidebarSection = "pinned";
   for (const item of moved) {
     if (item.kind === "marker") {
@@ -320,9 +324,12 @@ export function resolveSidebarDropTarget(
       )
         break;
     } else if (currentSection === "pinned") pinnedOrder.push(item.key);
-    else activeOrder.push(item.key);
+    else {
+      activeOrder.push(item.key);
+      if (groupOf(item) === null) looseActiveOrder.push(item.key);
+    }
   }
-  return { section, pinnedOrder, activeOrder };
+  return { section, pinnedOrder, activeOrder, looseActiveOrder };
 }
 
 type SidebarThreadDropPlan =
@@ -447,6 +454,7 @@ export function planSidebarThreadDrop(input: {
   readonly activeOrder: readonly string[];
   readonly activeKeysById: ReadonlyMap<string, string | null | undefined>;
   readonly activeReorderableKeys?: ReadonlySet<string>;
+  /** The moved row's server cannot hold a position in this order, so it lands by time. */
   readonly activeTimeOrdered?: boolean;
 }): SidebarThreadDropPlan {
   const {
@@ -480,6 +488,9 @@ export function planSidebarThreadDrop(input: {
       keysById,
       movedId: activeKey,
       blockKeysById,
+      writableIds: writable,
+      // Leave space above the first Active row for future returns.
+      topKey: target.section === "active" ? activeOrderKeyAt(Date.now()) : null,
     });
     if (assignments.some(({ id }) => !writable.has(id))) return null;
 
@@ -526,7 +537,11 @@ export function planSidebarThreadDrop(input: {
       ) {
         return { kind: "none" };
       }
-      const assignments = arrange(order, activeKeysById, activeReorderableKeys);
+      const assignments = arrange(
+        target.looseActiveOrder ?? order,
+        activeKeysById,
+        activeReorderableKeys,
+      );
       if (assignments === null) return { kind: "none" };
       return {
         kind: "move-active",
@@ -578,6 +593,7 @@ export function applySidebarThreadDrop<
     | "pinnedAt"
     | "pinOrderKey"
     | "activeOrderKey"
+    | "activeOrderAt"
     | "snoozedAt"
     | "snoozedUntil"
     | "settledAt"
@@ -593,6 +609,7 @@ export function applySidebarThreadDrop<
       pinnedAt: null,
       pinOrderKey: null,
       activeOrderKey: null,
+      activeOrderAt: null,
       settledOverride: "settled",
       settledAt: wasSettled ? (thread.settledAt ?? now) : now,
       unsettledAt: thread.activeOrderKey == null ? thread.unsettledAt : null,
@@ -605,7 +622,9 @@ export function applySidebarThreadDrop<
     ...resumed,
     pinnedAt: section === "pinned" ? (thread.pinnedAt ?? now) : null,
     pinOrderKey: section === "pinned" ? (orderKey ?? thread.pinOrderKey) : null,
-    ...(section === "active" && orderKey !== undefined ? { activeOrderKey: orderKey } : {}),
+    ...(section === "active" && orderKey !== undefined
+      ? { activeOrderKey: orderKey, activeOrderAt: now }
+      : {}),
   };
 }
 

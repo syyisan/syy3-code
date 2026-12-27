@@ -46,7 +46,11 @@ export type ThreadUndoStep =
   | { readonly action: "unsettle"; readonly restoreUnsettledAt?: string | null }
   | { readonly action: "unsnooze" }
   | { readonly action: "pin"; readonly orderKey?: string }
-  | { readonly action: "reorderActive"; readonly orderKey: string }
+  | {
+      readonly action: "reorderActive";
+      readonly orderKey: string;
+      readonly orderedAt: string | null;
+    }
   | { readonly action: "snooze"; readonly snoozedUntil: string };
 
 export type ThreadUndoPlan = readonly [ThreadUndoStep, ...ThreadUndoStep[]];
@@ -55,6 +59,7 @@ export type ThreadUndoSource = {
   readonly pinnedAt?: string | null;
   readonly pinOrderKey?: string | null;
   readonly activeOrderKey?: string | null;
+  readonly activeOrderAt?: string | null;
   readonly unsettledAt?: string | null;
 } & Partial<ThreadSnoozeShell>;
 
@@ -91,7 +96,14 @@ export function planThreadUndo(
   // The server rejects active reorders while pinned, so the active order goes first.
   const active: ThreadUndoStep[] =
     thread?.activeOrderKey != null
-      ? [{ action: "reorderActive", orderKey: thread.activeOrderKey }]
+      ? [
+          {
+            action: "reorderActive",
+            orderKey: thread.activeOrderKey,
+            // The first time, not the undo's: a position that a later return replaced stays replaced.
+            orderedAt: thread.activeOrderAt ?? null,
+          },
+        ]
       : [];
   const placement = thread?.pinnedAt != null ? [...active, pin] : active;
   const unsettle: ThreadUndoStep =

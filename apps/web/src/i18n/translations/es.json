@@ -3061,6 +3061,8 @@
   "e26ae432b56a2577": "No se pudo fijar el hilo",
   "b08fe4c9d5c1ef5f": "No se pudo desfijar el hilo",
   "ce12d88ccfbf1221": "No se pudieron reordenar los hilos activos",
+  "5040f62c58699df0": "Volver al orden por hora",
+  "44dbb27d139bf864": "Volver al orden por hora ({count})",
   "bfbb62b05e014f62": "No se pudieron reordenar los hilos fijados",
   "195a5029df504a1e": "No se pudo posponer el hilo",
   "8af746628aa06e30": "Resolver ({count})",
