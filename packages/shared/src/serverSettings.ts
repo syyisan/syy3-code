@@ -8,6 +8,7 @@ import {
   defaultInstanceIdForDriver,
   globalIdleCompaction,
   type IdleCompactionMode,
+  type InheritedSourceControlWritingStyle,
   isLocalProviderInstance,
   isProviderAvailable,
   isProviderCheckoutInvestigationCapable,
@@ -29,9 +30,11 @@ import {
   type ServerProvider,
   ServerSettings,
   type ServerSettingsPatch,
+  type SourceControlWritingStyleSettings,
   type TextGenerationFallback,
   withIdleCompaction,
 } from "@t3tools/contracts";
+import * as Equal from "effect/Equal";
 import * as Predicate from "effect/Predicate";
 import { deepMerge } from "./Struct.ts";
 import { createModelSelection, readCustomModelEntries } from "./model.ts";
@@ -325,7 +328,12 @@ function pickOverrideKeys(entry: ProjectSettingsOverrides | undefined, known: bo
  * Older clients drop the keys they don't know from the whole entry they send back, so for these
  * an omitted key keeps the stored value. `{}` clears one; see `clearProjectSettingsOverrides`.
  */
-const KEPT_WHEN_OMITTED = ["providerInstances", "mcpServers", "disabledSkills"] as const;
+const KEPT_WHEN_OMITTED = [
+  "providerInstances",
+  "mcpServers",
+  "disabledSkills",
+  "sourceControlWritingStyleInherited",
+] as const;
 
 function keptWhenOmitted(
   stored: ProjectSettingsOverrides | undefined,
@@ -411,6 +419,50 @@ function mergeProjectSettingsOverridesPatch(
     });
   }
   return Object.fromEntries(next);
+}
+
+/**
+ * Copies the environment's writing style into the fields each project inherits. Overrides stay
+ * whole, so every reader, older versions included, finds the current value there.
+ */
+export function syncInheritedWritingStyles(settings: ServerSettings): ServerSettings {
+  const environment = settings.sourceControlWritingStyle;
+  let changed = false;
+  const entries = Object.entries(settings.projectSettingsOverrides).flatMap(
+    ([projectId, entry]) => {
+      const { sourceControlWritingStyleInherited: inherited, ...rest } = entry;
+      if (inherited === undefined) return [[projectId, entry] as const];
+      const style = rest.sourceControlWritingStyle;
+      const fields = pickInheritedWritingStyle(
+        environment,
+        (field) => style !== undefined && inherited[field] === style[field],
+      );
+      const next: ProjectSettingsOverrides = {
+        ...rest,
+        ...(style && { sourceControlWritingStyle: { ...style, ...fields } }),
+        ...(Object.keys(fields).length > 0 && { sourceControlWritingStyleInherited: fields }),
+      };
+      if (Equal.equals(next, entry)) return [[projectId, entry] as const];
+      changed = true;
+      return Object.keys(next).length === 0 ? [] : [[projectId, next] as const];
+    },
+  );
+  return changed
+    ? { ...settings, projectSettingsOverrides: Object.fromEntries(entries) }
+    : settings;
+}
+
+export function pickInheritedWritingStyle(
+  environment: SourceControlWritingStyleSettings,
+  inherits: (field: keyof SourceControlWritingStyleSettings) => boolean,
+): InheritedSourceControlWritingStyle {
+  return {
+    ...(inherits("mode") && { mode: environment.mode }),
+    ...(inherits("customInstructions") && { customInstructions: environment.customInstructions }),
+    ...(inherits("followChangeRequestTemplates") && {
+      followChangeRequestTemplates: environment.followChangeRequestTemplates,
+    }),
+  };
 }
 
 export function deriveLegacyProjectOverrides(
@@ -864,7 +916,10 @@ export function applyServerSettingsPatch(
     normalizedBackgroundActivity,
   );
   const updated = {
-    ...withIdleCompaction(nextWithReplacementsBase, patchedIdleCompaction(current, patch)),
+    ...withIdleCompaction(
+      syncInheritedWritingStyles(nextWithReplacementsBase),
+      patchedIdleCompaction(current, patch),
+    ),
     codexMcpToolApprovals,
     ...deriveLegacyProjectOverrides(nextWithReplacementsBase),
     backgroundActivity: normalizedBackgroundActivity,

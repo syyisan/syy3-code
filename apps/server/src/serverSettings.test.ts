@@ -915,6 +915,39 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
     }).pipe(Effect.provide(layerServerSettings())),
   );
 
+  it.effect("loads the environment's writing style into fields a project inherits", () =>
+    Effect.gen(function* () {
+      const { settingsPath } = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      // An older version changed the environment's templates and the project's mode.
+      yield* fs.writeFileString(
+        settingsPath,
+        encodeUnknownJson({
+          sourceControlWritingStyle: { followChangeRequestTemplates: false },
+          projectSettingsOverrides: {
+            "project-a": {
+              sourceControlWritingStyle: { mode: "conventional_commits" },
+              sourceControlWritingStyleInherited: {
+                mode: "repo_conventions",
+                followChangeRequestTemplates: true,
+              },
+            },
+          },
+        }),
+      );
+      const { projectSettingsOverrides } = yield* service.getSettings;
+      assert.deepEqual(projectSettingsOverrides[ProjectId.make("project-a")], {
+        sourceControlWritingStyle: {
+          mode: "conventional_commits",
+          customInstructions: "",
+          followChangeRequestTemplates: false,
+        },
+        sourceControlWritingStyleInherited: { followChangeRequestTemplates: false },
+      });
+    }).pipe(Effect.provide(layerServerSettings())),
+  );
+
   const approvalsFor = (...instanceIds: ReadonlyArray<string>) =>
     instanceIds.map((instanceId) => ({
       projectId: ProjectId.make("project-a"),

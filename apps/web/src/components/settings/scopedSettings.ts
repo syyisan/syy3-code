@@ -28,7 +28,10 @@ import {
   resolveWorktreeCleanup,
   type ProjectSettingSource,
 } from "@t3tools/shared/projectSettings";
-import { applyServerSettingsPatch } from "@t3tools/shared/serverSettings";
+import {
+  applyServerSettingsPatch,
+  pickInheritedWritingStyle,
+} from "@t3tools/shared/serverSettings";
 import * as Equal from "effect/Equal";
 import * as Cause from "effect/Cause";
 import { Atom } from "effect/reactivity";
@@ -432,6 +435,14 @@ export function planScopedSettingsPatch(
                 next[key] =
                   isPlainObject(value) && isPlainObject(base) ? { ...base, ...value } : value;
               }
+              if (serverPatch.sourceControlWritingStyle !== undefined) {
+                const inherited = inheritedAfterWritingStyleEdit(
+                  current,
+                  settings,
+                  serverPatch.sourceControlWritingStyle,
+                );
+                if (inherited) next.sourceControlWritingStyleInherited = inherited;
+              }
               return next as ProjectSettingsOverrides;
             })
         : scope.kind === "all" || scope.kind === "environment"
@@ -504,6 +515,24 @@ export function pickSettingField(value: unknown, field: SettingField | undefined
     : Object.fromEntries(field.map((name) => [name, record[name]]));
 }
 
+/** The mode and its instructions are one choice, so editing either stops both from inheriting. */
+function inheritedAfterWritingStyleEdit(
+  current: ProjectSettingsOverrides,
+  settings: ServerSettings,
+  edited: NonNullable<ServerSettingsPatch["sourceControlWritingStyle"]>,
+) {
+  const stored = current.sourceControlWritingStyleInherited;
+  // An override without the record was saved with every field fixed.
+  if (current.sourceControlWritingStyle !== undefined && stored === undefined) return undefined;
+  const editsWriting = edited.mode !== undefined || edited.customInstructions !== undefined;
+  return pickInheritedWritingStyle(
+    settings.sourceControlWritingStyle,
+    (field) =>
+      (stored === undefined || stored[field] !== undefined) &&
+      (field === "followChangeRequestTemplates" ? edited[field] === undefined : !editsWriting),
+  );
+}
+
 /** A row that edits fields of an object setting resets only those fields, keeping the rest of the override. */
 function clearProjectOverrideField(
   settings: ServerSettings,
@@ -530,10 +559,17 @@ function clearProjectOverrideField(
       const kept = { ...override, ...(pickSettingField(inherited, names) as object) };
       if (!Equal.equals(kept, inherited)) {
         next[key] = kept;
+        if (key === "sourceControlWritingStyle") {
+          next.sourceControlWritingStyleInherited = {
+            ...current.sourceControlWritingStyleInherited,
+            ...pickInheritedWritingStyle(settings[key], (name) => names.includes(name)),
+          };
+        }
         continue;
       }
     }
     delete next[key];
+    if (key === "sourceControlWritingStyle") delete next.sourceControlWritingStyleInherited;
   }
   return Object.keys(next).length === 0 ? null : (next as ProjectSettingsOverrides);
 }
@@ -760,8 +796,22 @@ function droppedSettingKeys(write: ScopedServerWrite, saved: ServerSettings | un
     setProjectMcpServer,
     removeProjectMcpServer,
     setAgentMcpServerOff,
-    ...plainPatch
+    projectSettingsOverrides,
+    ...otherPatch
   } = write.patch;
+  // A server that drops the inherited fields' record still saves the values themselves.
+  const plainPatch: ServerSettingsPatch = {
+    ...otherPatch,
+    ...(projectSettingsOverrides && {
+      projectSettingsOverrides: Object.fromEntries(
+        Object.entries(projectSettingsOverrides).map(([projectId, entry]) => {
+          if (entry === null) return [projectId, entry];
+          const { sourceControlWritingStyleInherited: _inherited, ...rest } = entry;
+          return [projectId, rest];
+        }),
+      ),
+    }),
+  };
   const projectServer =
     setProjectMcpServer ?? (removeProjectMcpServer && { ...removeProjectMcpServer, server: null });
   const patch = {
