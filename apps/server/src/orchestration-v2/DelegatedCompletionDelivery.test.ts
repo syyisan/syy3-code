@@ -4521,6 +4521,101 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer))(
       }),
     );
 
+    it.effect.each([{ settled: true }, { settled: false }])(
+      "wakes a parent for another thread's follow-up only while it is open, settled=$settled",
+      ({ settled }) =>
+        Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const eventSink = yield* EventSink.EventSinkV2;
+          const now = yield* DateTime.now;
+          const name = `followup-settled-${settled}`;
+          const parentThreadId = ThreadId.make(`thread:${name}-parent`);
+          const projectId = ProjectId.make(`project:${name}`);
+          const parentRunId = RunId.make(`run:${name}-parent`);
+          const rootNodeId = NodeId.make(`node:${name}-parent`);
+          yield* seedParentWithTerminalTask({
+            threadId: parentThreadId,
+            projectId,
+            runId: parentRunId,
+            rootNodeId,
+            taskId: NodeId.make(`node:${name}-seed`),
+            deliveryState: "acknowledged",
+            now,
+          });
+          const child = yield* seedRestartCancelledChild({
+            parentThreadId,
+            projectId,
+            parentRunId,
+            rootNodeId,
+            name: `${name}-child`,
+            completionWake: "always",
+            continuationPending: false,
+            runStatus: "completed",
+            now,
+          });
+          yield* orchestrator.recoverDelegatedTasks;
+          const parentRun = (yield* orchestrator.getThreadProjection(parentThreadId)).runs.find(
+            (row) => row.id === parentRunId,
+          )!;
+          yield* eventSink.write({
+            events: [
+              {
+                id: EventId.make(`event:${name}-parent-finished`),
+                type: "run.updated",
+                threadId: parentThreadId,
+                runId: parentRunId,
+                occurredAt: now,
+                payload: { ...parentRun, status: "completed", completedAt: now },
+              },
+            ],
+          });
+          if (settled) {
+            yield* orchestrator.dispatch({
+              type: "thread.settle",
+              commandId: CommandId.make(`command:${name}-settle`),
+              threadId: parentThreadId,
+            });
+          }
+
+          const messageId = MessageId.make(`message:${name}-send`);
+          yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            createdBy: "agent",
+            creationSource: "mcp",
+            commandId: CommandId.make(`command:${name}-send`),
+            threadId: child.childThreadId,
+            senderThreadId: ThreadId.make(`thread:${name}-peer`),
+            messageId,
+            text: "Clear the old copies.",
+            attachments: [],
+            dispatchMode: { type: "queue_after_active" },
+          });
+          const run = (yield* orchestrator.getThreadProjection(child.childThreadId)).runs.find(
+            (row) => row.userMessageId === messageId,
+          )!;
+          yield* eventSink.write({
+            commandId: reconcileCommandId(`${name}-finished`),
+            events: [
+              {
+                id: EventId.make(`event:${name}-finished`),
+                type: "run.updated",
+                threadId: child.childThreadId,
+                runId: run.id,
+                occurredAt: now,
+                payload: { ...run, status: "completed", startedAt: now, completedAt: now },
+              },
+            ],
+          });
+          yield* orchestrator.recoverDelegatedTasks;
+
+          const parent = yield* orchestrator.getThreadProjection(parentThreadId);
+          const task = parent.subagents.find((row) => row.id === run.delegatedTaskId);
+          assert.equal(task?.status, "completed");
+          assert.equal(task?.completionDelivery?.state, settled ? "disposed" : "claimed");
+          assert.equal(parent.thread.settledOverride === "settled", settled);
+        }),
+    );
+
     it.effect("settles a follow-up when its own work ends while another's still runs", () =>
       Effect.gen(function* () {
         const orchestrator = yield* Orchestrator.OrchestratorV2;
