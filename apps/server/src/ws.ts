@@ -3150,6 +3150,7 @@ export const layerWsRpc = (
         [WS_METHODS.providerMcpSignInComplete]: (input) =>
           mcpSignIn.complete(input, currentSessionId),
         [WS_METHODS.mcpGatewayServers]: (input) => mcpSignIn.gatewayServers(input),
+        [WS_METHODS.mcpServerIcons]: (input) => mcpSignIn.serverIcons(input),
         [WS_METHODS.mcpGatewaySignInStart]: (input) =>
           mcpSignIn.gatewaySignInStart(input, currentSessionId),
         [WS_METHODS.mcpGatewaySignInComplete]: (input) =>

@@ -551,6 +551,7 @@ describe("agents' MCP servers", () => {
 describe("T3's MCP sign-ins", () => {
   const methods = [
     WS_METHODS.mcpGatewayServers,
+    WS_METHODS.mcpServerIcons,
     WS_METHODS.mcpGatewaySignInStart,
     WS_METHODS.mcpGatewaySignInComplete,
     WS_METHODS.mcpGatewaySignOut,
@@ -575,6 +576,7 @@ describe("T3's MCP sign-ins", () => {
           group.toLayerHandler(WS_METHODS.mcpGatewayServers, () =>
             answer("list", { enabled: true, servers: [] }),
           ),
+          group.toLayerHandler(WS_METHODS.mcpServerIcons, () => answer("icons", { icons: {} })),
           group.toLayerHandler(WS_METHODS.mcpGatewaySignInStart, () =>
             answer("start", { authorizationUrl }),
           ),
@@ -611,7 +613,8 @@ describe("T3's MCP sign-ins", () => {
       ),
     ];
     const list = yield* client[WS_METHODS.mcpGatewayServers]({}).pipe(Effect.result);
-    return { changes, list, handled };
+    const icons = yield* client[WS_METHODS.mcpServerIcons]({}).pipe(Effect.result);
+    return { changes, list, icons, handled };
   });
 
   it.effect.each([
@@ -628,7 +631,7 @@ describe("T3's MCP sign-ins", () => {
     "refuses to start, complete or end one for %s",
     ([, scopes]) =>
       Effect.gen(function* () {
-        const { changes, handled } = yield* call(scopes);
+        const { changes, icons, handled } = yield* call(scopes);
         expect(changes).toHaveLength(5);
         for (const change of changes) {
           expect(change).toMatchObject({
@@ -636,7 +639,14 @@ describe("T3's MCP sign-ins", () => {
           });
         }
         // The list shows no more than the settings a reader already sees.
-        expect(handled).toEqual(scopes.includes(AuthOrchestrationReadScope) ? ["list"] : []);
+        // Nobody without that scope makes the server contact one for its icon.
+        const mayRead = scopes.includes(AuthOrchestrationReadScope);
+        expect(handled).toEqual(mayRead ? ["list", "icons"] : []);
+        if (!mayRead) {
+          expect(icons).toMatchObject({
+            failure: { requiredPermission: AuthOrchestrationReadScope },
+          });
+        }
       }),
   );
 

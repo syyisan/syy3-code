@@ -43,6 +43,7 @@ import { findRevealRef } from "./markdownFindContext";
 import { workGroupImageGallery } from "./markdownImageGallery";
 import { McpSignInAction } from "./McpSignInAction";
 import { McpStartupAction } from "./McpStartupAction";
+import { useMcpToolServerIcon } from "../mcp/McpServerIcon";
 import { WindowsSandboxSetupNotice } from "./WindowsSandboxSetupNotice";
 import * as DateTime from "effect/DateTime";
 import {
@@ -320,6 +321,7 @@ export function ViewedImagesTimelineRow({
 function WorkEntryLogRow(props: WorkEntryRowProps) {
   const { workEntry, workspaceRoot, displayLabel, groupAnchorKey } = props;
   const ctx = use(TimelineRowCtx);
+  const serverIcon = useMcpToolServerIcon(workEntry.toolSource?.key);
   const gt = useGT();
   const m = useMessages();
   const { threadRef, onImageExpand, timestampFormat } = ctx;
@@ -498,7 +500,7 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
   const entryToolIcon =
     showWarningIndicator || showDestructiveRowStyle
       ? undefined
-      : (workEntry.toolIcon ?? workEntry.toolSource?.icon);
+      : (workEntry.toolIcon ?? workEntry.toolSource?.icon ?? serverIcon);
   const isReasoning = workEntry.itemType === "reasoning";
   const questionHeading = workEntry.questionAnswer
     ? getQuestionTextPreview(workEntry.questionAnswer)

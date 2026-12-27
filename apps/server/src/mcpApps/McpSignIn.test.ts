@@ -41,6 +41,7 @@ import * as ServerConfig from "../config.ts";
 import * as McpClientOAuth from "../mcp/McpClientOAuth.ts";
 import * as McpGateway from "../mcp/McpGateway.ts";
 import * as McpSignInCleanup from "../mcp/McpSignInCleanup.ts";
+import * as McpServerIcons from "../mcp/McpServerIcons.ts";
 import { idleThreadProjection, liveThreadShell } from "../mcp/McpToolAccess.testkit.ts";
 import { approve, mockUpstream, UPSTREAM_SECRETS } from "../mcp/mcpUpstream.testkit.ts";
 import { resolveAgentTools } from "../mcp/resolveAgentTools.ts";
@@ -85,6 +86,8 @@ interface HarnessOptions {
   /** Settings can't be read while the first sign-in is forgotten. */
   readonly unreadCleanup?: boolean;
   readonly layer?: Layer.Layer<never>;
+  /** Addresses asked for an icon, each of which has one. */
+  readonly icons?: Array<string>;
 }
 
 const makeHarness = Effect.fn("makeHarness")(function* (
@@ -196,6 +199,16 @@ const makeHarness = Effect.fn("makeHarness")(function* (
       Layer.provideMerge(McpProviderSessions.layer),
       Layer.provideMerge(McpGateway.layer),
       Layer.provideMerge(layerOAuth),
+      Layer.provideMerge(
+        options.icons === undefined
+          ? Layer.empty
+          : Layer.mock(McpServerIcons.McpServerIcons)({
+              iconFor: (url) =>
+                Effect.sync(
+                  () => (options.icons?.push(url), `data:image/png;base64,${url.length}`),
+                ),
+            }),
+      ),
       Layer.provideMerge(layerThreads),
       Layer.provideMerge(
         // Saved before the cleanup watch starts, as on a server that has run before.
@@ -751,6 +764,44 @@ it.live("an unrelated save and a switch keep the sign-in", () =>
     assert.isTrue(yield* holds(url));
     // Still listed as signed in, so it can be signed out of.
     assert.equal(yield* status(), "signed-in");
+  }).pipe(Effect.scoped, Effect.provide(nodeLayer)),
+);
+
+it.live("finds icons only for the servers a session can get, by the scope that has them", () => {
+  const environment: Record<string, string> = { SHELL: "/bin/false", KEY: "expanded-secret" };
+  return Effect.gen(function* () {
+    const icons: Array<string> = [];
+    const { save, signIn, upstream } = yield* makeHarness({ icons }, (base) => ({
+      logs: http(`${base}/mcp`),
+      off: { ...http(`${base}/off`), enabled: false },
+      local: {
+        enabled: true,
+        transport: { type: "stdio", command: "tracker", args: [], env: [] },
+      },
+      plain: http("http://192.168.1.20/mcp"),
+      variable: http(`${base}/${"${KEY}"}/mcp`),
+    }));
+    yield* save({
+      setProjectMcpServer: { projectId, name: "mail", server: http("https://mail.example/mcp") },
+    });
+    const found = yield* signIn.serverIcons({});
+    assert.deepEqual(Object.keys(found.icons), ["logs"]);
+    assert.deepEqual(icons, [`${upstream.base}/mcp`]);
+    assert.deepEqual(Object.keys((yield* signIn.serverIcons({ projectId })).icons), ["mail"]);
+    assert.equal(upstream.hits.length, 0);
+  }).pipe(
+    Effect.scoped,
+    Effect.provideService(HostProcess.Environment, environment),
+    Effect.provide(nodeLayer),
+  );
+});
+
+it.live("contacts no server for an icon under a policy without the gateway", () =>
+  Effect.gen(function* () {
+    const icons: Array<string> = [];
+    const { signIn } = yield* makeHarness({ icons, policy: gatewayOff });
+    assert.deepEqual(yield* signIn.serverIcons({}), { icons: {} });
+    assert.deepEqual(icons, []);
   }).pipe(Effect.scoped, Effect.provide(nodeLayer)),
 );
 

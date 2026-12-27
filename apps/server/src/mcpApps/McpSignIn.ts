@@ -10,6 +10,7 @@ import {
   type McpGatewaySignInStartResult,
   type McpGatewaySignOutInput,
   type McpGatewayUnavailableReason,
+  type McpServerIcons as McpServerIconsResult,
   mcpServerTransportSummary,
   ProviderMcpSignInError,
   type ProviderMcpSignInCompleteInput,
@@ -42,6 +43,7 @@ import {
 } from "../mcp/configuredMcpServers.ts";
 import * as McpClientOAuth from "../mcp/McpClientOAuth.ts";
 import * as McpGateway from "../mcp/McpGateway.ts";
+import * as McpServerIcons from "../mcp/McpServerIcons.ts";
 import { gatewayServesThread } from "../mcp/mcpGatewayPolicy.ts";
 import { parseCredentialDestination } from "../mcp/mcpUpstreamDestination.ts";
 import { resolveAgentTools } from "../mcp/resolveAgentTools.ts";
@@ -71,6 +73,10 @@ export class McpSignIn extends Context.Service<
     readonly gatewayServers: (
       input: McpGatewayServersInput,
     ) => Effect.Effect<McpGatewayServers, ServerSettingsError>;
+    /** The icons of the servers T3 may contact there, so `gatewayServers` never waits for one. */
+    readonly serverIcons: (
+      input: McpGatewayServersInput,
+    ) => Effect.Effect<McpServerIconsResult, ServerSettingsError>;
     /** T3's own sign-in to a configured server, outside any thread. */
     readonly gatewaySignInStart: (
       input: McpGatewayServerInput,
@@ -115,6 +121,7 @@ const make = Effect.gen(function* () {
     settings: yield* Effect.serviceOption(ServerSettings.ServerSettingsService),
     spawner: yield* Effect.serviceOption(ChildProcessSpawner.ChildProcessSpawner),
   });
+  const icons = yield* Effect.serviceOption(McpServerIcons.McpServerIcons);
   const mcpSessions = yield* Effect.serviceOption(McpProviderSessions.McpProviderSessions);
   const layerScope = yield* Effect.scope;
 
@@ -468,6 +475,23 @@ const make = Effect.gen(function* () {
     };
   });
 
+  const serverIcons = Effect.fn("McpSignIn.serverIcons")(function* (input: McpGatewayServersInput) {
+    if (Option.isNone(icons)) return { icons: {} };
+    const found = yield* Effect.forEach(
+      yield* scopeServers(input),
+      ({ saved, server, unavailable }) =>
+        unavailable !== undefined || server?.transport.type !== "http"
+          ? Effect.succeed([])
+          : icons.value
+              .iconFor(server.transport.url)
+              .pipe(
+                Effect.map((icon) => (icon === undefined ? [] : [[saved.name, icon] as const])),
+              ),
+      { concurrency: "unbounded" },
+    );
+    return { icons: Object.fromEntries(found.flat()) };
+  });
+
   const unreadableSettings = (server: string) =>
     fail(server, "Couldn't read this environment's settings.");
   const notConfigured = ({ server, projectId }: McpGatewayServerInput) =>
@@ -550,6 +574,7 @@ const make = Effect.gen(function* () {
     start,
     complete,
     gatewayServers,
+    serverIcons,
     gatewaySignInStart,
     gatewaySignInComplete,
     gatewaySignOut,

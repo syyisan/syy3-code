@@ -117,6 +117,12 @@ export const McpGatewayServers = Schema.Struct({
 });
 export type McpGatewayServers = typeof McpGatewayServers.Type;
 
+/** Each server's icon by name, as a small data URL. A server without one is left out. */
+export const McpServerIcons = Schema.Struct({
+  icons: Schema.Record(McpServerName, Schema.String),
+});
+export type McpServerIcons = typeof McpServerIcons.Type;
+
 /** One of the environment's servers, or with `projectId` one of that project's own. */
 export const McpGatewayServerInput = Schema.Struct({
   server: McpServerName,

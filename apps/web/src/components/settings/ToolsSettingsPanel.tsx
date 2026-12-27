@@ -33,6 +33,7 @@ import { cn } from "~/lib/utils";
 import { useDocumentReturn } from "../../hooks/useDocumentReturn";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
+import { McpServerIcon, useMcpServerIcons } from "../mcp/McpServerIcon";
 import { startMcpSignIn } from "../mcp/mcpSignInFlow";
 import {
   AlertDialog,
@@ -173,6 +174,8 @@ function McpServersSection({
       : null,
     m,
   );
+  const ownIcons = useMcpServerIcons(environmentId, projectId);
+  const environmentIcons = useMcpServerIcons(environmentId);
   // Another window or device can sign in or out, which settings don't record.
   useDocumentReturn(true, () => {
     ownSignIns.refresh();
@@ -187,6 +190,12 @@ function McpServersSection({
   // An environment that doesn't know the project answers with its own servers.
   const ownListed =
     ownSignIns.data?.projectId === projectId ? (ownSignIns.data?.servers ?? null) : null;
+
+  const iconOf = (name: string, ownServer: boolean) =>
+    (ownServer ? ownIcons : environmentIcons).get(name);
+  // Until one is found the list has no icon column, so names never sit out of line.
+  const showIcons =
+    own.some(([name]) => iconOf(name, true)) || inherited.some(([name]) => iconOf(name, false));
 
   const hasHttpServer = [...own, ...inherited].some(
     ([, { transport }]) => transport.type === "http",
@@ -314,6 +323,14 @@ function McpServersSection({
         key={name}
         name={name}
         config={config}
+        icon={
+          showIcons ? (
+            <McpServerIcon
+              src={iconOf(name, ownServer)}
+              command={config.transport.type === "stdio"}
+            />
+          ) : null
+        }
         enabled={switching.get(name) ?? config.enabled}
         disabled={disabledReason !== undefined || locked}
         note={locked && !allLocked ? managed : undefined}
@@ -488,6 +505,7 @@ function McpServerList({
 function McpServerRow({
   name,
   config,
+  icon,
   enabled,
   disabled,
   note,
@@ -498,6 +516,7 @@ function McpServerRow({
 }: {
   readonly name: string;
   readonly config: McpServerConfig;
+  readonly icon: ReactNode;
   readonly enabled: boolean;
   readonly disabled: boolean;
   /** Why only this server can't be changed. */
@@ -512,21 +531,24 @@ function McpServerRow({
   const summary = mcpServerTransportSummary(config.transport);
   return (
     <li className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-0.5 px-3 py-2 sm:px-4 @min-[36rem]/tools:grid-cols-[12rem_minmax(0,1fr)_auto]">
-      <SharedTooltipTrigger
-        render={
-          <span
-            dir="ltr"
-            className={cn(
-              "min-w-0 justify-self-start max-w-full truncate text-sm font-medium",
-              !enabled && "text-muted-foreground",
-            )}
-          />
-        }
-        label={name}
-        align="start"
-      >
-        {name}
-      </SharedTooltipTrigger>
+      <div className="flex min-w-0 items-center gap-2">
+        {icon}
+        <SharedTooltipTrigger
+          render={
+            <span
+              dir="ltr"
+              className={cn(
+                "min-w-0 truncate text-sm font-medium",
+                !enabled && "text-muted-foreground",
+              )}
+            />
+          }
+          label={name}
+          align="start"
+        >
+          {name}
+        </SharedTooltipTrigger>
+      </div>
       <div className="col-start-1 row-start-2 min-w-0 @min-[36rem]/tools:col-start-2 @min-[36rem]/tools:row-start-1">
         <SharedTooltipTrigger
           render={

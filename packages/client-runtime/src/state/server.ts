@@ -1904,6 +1904,13 @@ export function createServerEnvironmentAtoms<R, E>(
       refreshTrigger: ({ environmentId, input }) =>
         mcpGatewayInputs(JSON.stringify([environmentId, input.projectId ?? null])),
     }),
+    /** Their icons by name, apart from the list, which would wait for them. */
+    mcpServerIcons: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:server:mcp-server-icons",
+      tag: WS_METHODS.mcpServerIcons,
+      refreshTrigger: ({ environmentId, input }) =>
+        mcpGatewayInputs(JSON.stringify([environmentId, input.projectId ?? null])),
+    }),
     mcpGatewaySignInStart: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:mcp-gateway-sign-in-start",
       tag: WS_METHODS.mcpGatewaySignInStart,

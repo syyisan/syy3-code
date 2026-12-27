@@ -39,6 +39,8 @@ interface FakeEnvironment {
   readonly policy?: ManagedPolicySummary;
   /** What each server's sign-in is; one left out needs none. An older environment lists nothing. */
   readonly signIns?: SignIns | "older" | "failed";
+  /** Icons by server name; an environment without them can't look for any. */
+  readonly icons?: Readonly<Record<string, string>>;
   /** The environment ignores the project it is asked about, as one without project servers does. */
   readonly ignoresProject?: boolean;
 }
@@ -77,13 +79,16 @@ vi.mock(import("../../state/server"), async (original) => {
   );
   const configValueAtom = Atom.family((id: EnvironmentId) =>
     Atom.make((get) => {
-      const { projectEdits, policy, agents, agentSwitches, signIns } = get(environmentAtom(id));
+      const { projectEdits, policy, agents, agentSwitches, signIns, icons } = get(
+        environmentAtom(id),
+      );
       return {
         environment: {
           capabilities: {
             agentTools: true,
             projectMcpServerEdits: projectEdits,
             ...(signIns !== "older" && { mcpGatewaySignIn: true }),
+            ...(icons && { mcpServerIcons: true }),
             ...(agents !== undefined && { agentMcpServerImport: true }),
             ...(agentSwitches && { agentMcpServerUpdates: true }),
           },
@@ -125,6 +130,16 @@ vi.mock(import("../../state/server"), async (original) => {
       });
     }),
   );
+  const mcpServerIcons = Atom.family((key: string) =>
+    Atom.make((get) => {
+      const [id, asked] = JSON.parse(key) as [EnvironmentId, ProjectId | null];
+      const { settings, icons = {} } = get(environmentAtom(id));
+      const servers = mcpServerConfigs(settings, asked ?? undefined);
+      return AsyncResult.success({
+        icons: Object.fromEntries(Object.entries(icons).filter(([name]) => name in servers)),
+      });
+    }),
+  );
   return {
     ...actual,
     serverEnvironment: {
@@ -139,6 +154,10 @@ vi.mock(import("../../state/server"), async (original) => {
         readonly input: McpGatewayServersInput;
       }) =>
         mcpGatewayServers(JSON.stringify([target.environmentId, target.input.projectId ?? null])),
+      mcpServerIcons: (target: {
+        readonly environmentId: EnvironmentId;
+        readonly input: McpGatewayServersInput;
+      }) => mcpServerIcons(JSON.stringify([target.environmentId, target.input.projectId ?? null])),
       mcpGatewaySignInStart: {
         label: "sign-in",
         permissionAtom: () => Atom.make(() => !state.denied.has(AuthProvidersManageScope)),
@@ -289,6 +308,7 @@ function renderTools(options: {
   readonly turnedOff?: ReadonlyArray<string>;
   readonly signIns?: FakeEnvironment["signIns"];
   readonly dismissed?: ReadonlyArray<string>;
+  readonly icons?: FakeEnvironment["icons"];
   readonly ignoresProject?: boolean;
 }) {
   state.scope = options.scope ?? inEnvironment(laptop);
@@ -315,6 +335,7 @@ function renderTools(options: {
     ...(options.agents && { agents: options.agents }),
     ...(options.agentSwitches && { agentSwitches: true }),
     ...(options.signIns && { signIns: options.signIns }),
+    ...(options.icons && { icons: options.icons }),
     ...(options.ignoresProject && { ignoresProject: true }),
   });
   appAtomRegistry.set(environmentAtom(remote), {
@@ -389,6 +410,57 @@ it("adds a command server, then an HTTP one", async () => {
       },
     },
   ]);
+});
+
+const PIXEL =
+  "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
+const iconsInRows = () =>
+  page
+    .getByRole("listitem")
+    .elements()
+    .map((row) => {
+      const icon = row.querySelector("img, svg.lucide-globe, svg.lucide-terminal");
+      return icon instanceof HTMLImageElement ? icon.src : (icon?.getAttribute("class") ?? null);
+    });
+
+it("shows the icons it finds, and no icon column until there is one", async () => {
+  await using screen = await renderTools({ servers: { mail, tracker }, icons: {} });
+  await expect.element(page.getByRole("switch", { name: "mail" })).toBeVisible();
+  expect(iconsInRows()).toEqual([null, null]);
+
+  await act(async () => setEnvironment(laptop, { icons: { mail: PIXEL } }));
+  await vi.waitFor(() =>
+    expect(iconsInRows()).toEqual([PIXEL, expect.stringContaining("lucide-terminal")]),
+  );
+  const [first, second] = [...screen.container.querySelectorAll("li")].map(
+    (row) => row.querySelector<HTMLElement>("[dir=ltr]")!.getBoundingClientRect().left,
+  );
+  expect(first).toBe(second);
+
+  // An image the browser can't read.
+  await act(async () => setEnvironment(laptop, { icons: { mail: "data:image/png;base64,AAAA" } }));
+  await vi.waitFor(() =>
+    expect(iconsInRows()).toEqual([
+      expect.stringContaining("lucide-globe"),
+      expect.stringContaining("lucide-terminal"),
+    ]),
+  );
+});
+
+it("shows a project's own icon beside those of the environment's servers", async () => {
+  const other = {
+    ...mail,
+    transport: { ...mail.transport, url: "https://other.example.test/mcp" },
+  };
+  await using _screen = await renderTools({
+    scope: inProject(laptop),
+    servers: { mail },
+    project: { shop: other as McpServerConfig },
+    icons: { shop: PIXEL },
+  });
+  await vi.waitFor(() =>
+    expect(iconsInRows()).toEqual([PIXEL, expect.stringContaining("lucide-globe")]),
+  );
 });
 
 it("keeps an untouched secret and the OAuth client through an edit and a switch", async () => {
