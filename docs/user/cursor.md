@@ -89,6 +89,9 @@ request the sandbox and cannot start on Windows. Explicit sandbox policies remai
 including restrictive policies that the Windows SDK rejects. Explicit approval policy overrides
 control Auto-review, which is not represented as an interactive syy3code approval flow.
 
+Even in the modes that ask for approval, Cursor writes to the system's temporary folder (`%TEMP%` on
+Windows, `/tmp` elsewhere) without asking.
+
 The existing Cursor binary path and API endpoint settings belong to the CLI/ACP integration. Cursor
 V2 execution does not launch that binary, and the SDK does not expose an API endpoint override.
 
