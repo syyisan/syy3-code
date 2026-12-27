@@ -9376,10 +9376,10 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       }
       const notices = harness.events.flatMap((event) =>
         event.type === "turn_item.updated" && event.turnItem.type === "system_notice"
-          ? [[mcpServersLeftOutNames(event.turnItem.message), event.turnItem.mcpStartup]]
+          ? [[mcpServersLeftOutNames(event.turnItem.message), event.turnItem.mcpStartupServers]]
           : [],
       );
-      assert.deepEqual(notices, [["tracker, offline", true]]);
+      assert.deepEqual(notices, [["tracker, offline", ["tracker", "offline"]]]);
       const { startupFailures } = yield* McpProviderSessions.McpProviderSessions;
       assert.deepEqual(
         (yield* startupFailures).map(({ name, reason }) => [name, reason]),

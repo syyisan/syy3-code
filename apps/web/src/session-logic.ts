@@ -659,8 +659,11 @@ export interface TimelineEntriesInput {
   readonly plans?: ReadonlyArray<OrchestrationV2PlanArtifact>;
   readonly resolve?: MessageResolver;
   readonly locale?: string;
-  /** This client marks Settings → Tools for MCP servers that didn't start, so chat leaves them out. */
-  readonly mcpStartupInSettings?: boolean;
+  /**
+   * The MCP servers whose failed start nobody has seen in Settings → Tools on this client. Chat
+   * leaves out notices about any other. Undefined shows every notice.
+   */
+  readonly unseenMcpFailures?: ReadonlyArray<string> | undefined;
 }
 
 export interface TimelineEntriesProjection {
@@ -709,7 +712,12 @@ export function deriveTimelineEntriesFromVisibleTurnItems(
     const { item } = row;
     if (turnItemIsWorkspacePreparation(item) && !item.deferredWork) continue;
     if (item.type === "checkpoint") continue;
-    if (input.mcpStartupInSettings && item.type === "system_notice" && item.mcpStartup) continue;
+    if (
+      item.type === "system_notice" &&
+      item.mcpStartupServers?.some((name) => input.unseenMcpFailures?.includes(name) !== false) ===
+        false
+    )
+      continue;
     if (turnItemIsWithdrawnReply(item)) continue;
     if (
       item.type === "user_message" &&
@@ -1101,7 +1109,7 @@ function reuseTimelineEntries(
     !shallow(input.nodes, before.nodes) ||
     !samePlanStatuses(input.plans, before.plans) ||
     input.resolve !== before.resolve ||
-    input.mcpStartupInSettings !== before.mcpStartupInSettings
+    !shallow(input.unseenMcpFailures, before.unseenMcpFailures)
   ) {
     return null;
   }

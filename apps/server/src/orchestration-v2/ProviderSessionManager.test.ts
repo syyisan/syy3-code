@@ -5846,8 +5846,8 @@ it.effect.each([
         const notices = getThreadRecords(threadId, ["turnItems"]).pipe(
           Effect.map(({ turnItems }) =>
             turnItems.flatMap((item) =>
-              item.type === "system_notice" && item.mcpStartup === true
-                ? [[item.level, item.message]]
+              item.type === "system_notice" && item.mcpStartupServers !== undefined
+                ? [[item.level, item.message, item.mcpStartupServers]]
                 : [],
             ),
           ),
@@ -5870,6 +5870,7 @@ it.effect.each([
         const first = [
           "warning",
           mcpVariablesUnsetMessage(["docs (DOCS_PATH)", "tracker (tracker_token, TRACKER_KEY)"]),
+          ["docs", "tracker"],
         ];
         assert.deepEqual(yield* notices, [first]);
         assert.deepEqual(yield* failed, [
@@ -5887,7 +5888,7 @@ it.effect.each([
         );
         yield* reopen;
         yield* turn(3);
-        const second = ["warning", mcpVariablesUnsetMessage(["docs (DOCS_PATH)"])];
+        const second = ["warning", mcpVariablesUnsetMessage(["docs (DOCS_PATH)"]), ["docs"]];
         assert.deepEqual(yield* notices, [first, second]);
         assert.deepEqual(yield* failed, [docsFailed]);
         const secrets = (yield* Ref.get(mcpConfigs)).at(-1)?.mcpSecrets;

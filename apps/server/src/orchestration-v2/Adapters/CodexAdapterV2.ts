@@ -3793,7 +3793,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   ...(signIn
                     ? { mcpSignIn: { server: name } }
                     : reported
-                      ? { mcpStartup: true }
+                      ? { mcpStartupServers: [name] }
                       : {}),
                   startedAt,
                   completedAt: startedAt,

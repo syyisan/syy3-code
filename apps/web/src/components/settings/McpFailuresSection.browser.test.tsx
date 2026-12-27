@@ -10,6 +10,7 @@ import {
   EnvironmentId,
   type ManagedPolicySummary,
   type McpServerConfig,
+  type OrchestrationV2ProjectedTurnItem,
   ProjectId,
   ProviderInstanceId,
   ProviderThreadId,
@@ -18,8 +19,11 @@ import {
   ThreadId,
 } from "@t3tools/contracts";
 import { applyServerSettingsPatch } from "@t3tools/shared/serverSettings";
+import type { LegendListRef } from "@legendapp/list/react";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import { AsyncResult, Atom } from "effect/reactivity";
+import { createRef, useState } from "react";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
@@ -52,6 +56,7 @@ vi.mock(import("../../state/server"), async (original) => {
   const actual = await original();
   const configValueAtom = Atom.make((get) => ({
     environment: {
+      platform: { os: "linux", arch: "x64" },
       capabilities: { agentTools: true, agentMcpServerUpdates: true, mcpGatewaySignIn: true },
     },
     managedPolicy: get(policyAtom),
@@ -86,6 +91,9 @@ vi.mock(import("../../state/use-atom-command"), async (original) => ({
 }));
 
 import { appAtomRegistry, AppAtomRegistryProvider } from "../../rpc/atomRegistry";
+import { useIncrementalTimelineEntries } from "../../hooks/useIncrementalTimelineEntries";
+import { useUnseenMcpFailureNames } from "../../state/seenMcpFailures";
+import { MessagesTimeline } from "../chat/MessagesTimeline";
 import { closeMcpSignIn } from "../mcp/mcpSignInFlow";
 import { SidebarChromeFooter } from "../sidebar/SidebarChrome";
 import { SidebarProvider } from "../ui/sidebar";
@@ -284,4 +292,118 @@ it("leads from the settings list to each environment's failures", async () => {
   expect(screen.router?.state.location.search).toMatchObject({ machine: remote });
   await report(inLaptop());
   await expect.element(page.getByText(/attention/)).not.toBeInTheDocument();
+});
+
+const startupNotice = {
+  position: 0,
+  visibility: "local",
+  sourceThreadId: signIn.threadId,
+  sourceItemId: "startup-notice",
+  item: {
+    id: "startup-notice",
+    threadId: signIn.threadId,
+    runId: "failures-run",
+    nodeId: null,
+    providerThreadId: null,
+    providerTurnId: null,
+    nativeItemRef: null,
+    parentItemId: null,
+    ordinal: 0,
+    status: "completed",
+    type: "system_notice",
+    title: "MCP server tracker failed to start",
+    message: "MCP server tracker failed to start.",
+    mcpStartupServers: ["tracker"],
+    startedAt: DateTime.makeUnsafe("2026-12-27T00:00:00.000Z"),
+    completedAt: null,
+    updatedAt: DateTime.makeUnsafe("2026-12-27T00:00:00.000Z"),
+  },
+} as unknown as OrchestrationV2ProjectedTurnItem;
+const noticeRows = [startupNotice];
+
+function Chat() {
+  const unseenMcpFailures = useUnseenMcpFailureNames(laptop);
+  const [listRef] = useState(() => createRef<LegendListRef | null>());
+  const timelineEntries = useIncrementalTimelineEntries("failures-chat", {
+    visibleTurnItems: noticeRows,
+    optimisticMessages: [],
+    unseenMcpFailures,
+  });
+  return (
+    <div className="flex h-60 w-160 flex-col">
+      <MessagesTimeline
+        isWorking={false}
+        listRef={listRef}
+        latestRun={null}
+        turnDiffSummaries={[]}
+        runs={[]}
+        routeThreadKey="failures-laptop:failures-thread"
+        onOpenThread={() => {}}
+        onForkFromRun={async () => {}}
+        supportsConversationRollback={false}
+        onRevertToTurnCount={() => {}}
+        isRevertingCheckpoint={false}
+        onImageExpand={() => {}}
+        activeThreadEnvironmentId={laptop}
+        markdownCwd={undefined}
+        resolvedTheme="light"
+        timestampFormat="locale"
+        workspaceRoot={undefined}
+        anchorMessageId={null}
+        onAnchorReady={() => {}}
+        onAnchorSizeChanged={() => {}}
+        contentInsetEndAdjustment={0}
+        emptyPlaceholderInset={0}
+        liveFollowEnabled
+        onIsAtEndChange={() => {}}
+        timelineEntries={timelineEntries}
+      />
+    </div>
+  );
+}
+const chat = (tools = false) => (
+  <AppAtomRegistryProvider>
+    <ToastProvider>
+      <Chat />
+      {tools ? <McpFailuresSection environmentId={laptop} projectIds={null} /> : null}
+    </ToastProvider>
+  </AppAtomRegistryProvider>
+);
+
+it("keeps a failure in the thread until it was seen in Settings, and again when it comes back", async () => {
+  setup(inLaptop(failure()));
+  await using screen = await render(chat(), { router: "/" });
+  const notice = page.getByText("MCP server tracker failed to start.");
+  await expect.element(notice).toBeVisible();
+  // Another server's failure says nothing about this one.
+  await report(inLaptop(failure({ name: "files" })));
+  await expect.element(notice).not.toBeInTheDocument();
+  await report(inLaptop(failure()));
+  await expect.element(notice).toBeVisible();
+
+  await screen.rerender(chat(true));
+  await expect.element(page.getByText("It did not start in Claude.")).toBeVisible();
+  await expect.element(notice).not.toBeInTheDocument();
+  await screen.rerender(chat());
+  await expect.element(page.getByText("It did not start in Claude.")).not.toBeInTheDocument();
+  await expect.element(notice).not.toBeInTheDocument();
+
+  await report(inLaptop());
+  await report(inLaptop(failure()));
+  await expect.element(notice).toBeVisible();
+});
+
+it("leads from the thread's notice to the environment's tools", async () => {
+  setup(inLaptop(failure()));
+  await using screen = await render(chat(), { router: "/" });
+  await page.getByRole("link", { name: "Open settings" }).click();
+  await vi.waitFor(() => expect(screen.router?.state.location.pathname).toBe("/settings/tools"));
+  expect(screen.router?.state.location.search).toMatchObject({ machine: laptop });
+});
+
+it("offers no way to the tools to someone who may not see them", async () => {
+  setup(inLaptop(failure()), { denied: [AuthProvidersManageScope] });
+  await using _screen = await render(chat(), { router: "/" });
+  await expect.element(page.getByText("MCP server tracker failed to start.")).toBeVisible();
+  await expect.element(page.getByRole("link", { name: "Open settings" })).not.toBeInTheDocument();
 });

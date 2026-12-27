@@ -887,7 +887,7 @@ export const layerWithOptions = (
                   title: "MCP servers left out",
                   message,
                   level: "warning",
-                  ...(delegated ? {} : { mcpStartup: true }),
+                  ...(delegated ? {} : { mcpStartupServers: [...missing.keys()] }),
                   startedAt: now,
                   completedAt: now,
                   updatedAt: now,

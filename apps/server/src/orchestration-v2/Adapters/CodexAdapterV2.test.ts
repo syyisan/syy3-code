@@ -6531,11 +6531,11 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           harness.events.flatMap((event) =>
             event.type === "turn_item.updated" &&
             event.turnItem.type === "system_notice" &&
-            event.turnItem.mcpStartup === true
-              ? [event.turnItem.message]
+            event.turnItem.mcpStartupServers !== undefined
+              ? [[event.turnItem.message, event.turnItem.mcpStartupServers]]
               : [],
           ),
-          relayed ? [] : [startupError],
+          relayed ? [] : [[startupError, ["example_mcp"]]],
         );
       }).pipe(
         Effect.provide(

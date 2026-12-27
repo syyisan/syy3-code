@@ -42,6 +42,7 @@ import type { ExpandedImagePreview } from "./ExpandedImagePreview";
 import { findRevealRef } from "./markdownFindContext";
 import { workGroupImageGallery } from "./markdownImageGallery";
 import { McpSignInAction } from "./McpSignInAction";
+import { McpStartupAction } from "./McpStartupAction";
 import { WindowsSandboxSetupNotice } from "./WindowsSandboxSetupNotice";
 import * as DateTime from "effect/DateTime";
 import {
@@ -528,7 +529,7 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
     : null;
   const viewedImagePath = workEntryViewedImagePath(workEntry);
   const payload = workEntry.structuredPayload;
-  const mcpSignIn =
+  const mcpAction =
     payload?.type === "system_notice" &&
     payload.mcpSignIn !== undefined &&
     payload.providerThreadId !== null ? (
@@ -539,6 +540,8 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
         server={payload.mcpSignIn.server}
         noticeAt={DateTime.toEpochMillis(payload.updatedAt)}
       />
+    ) : payload?.type === "system_notice" && payload.mcpStartupServers !== undefined ? (
+      <McpStartupAction environmentId={ctx.activeThreadEnvironmentId} />
     ) : null;
   const skill =
     payload?.type === "dynamic_tool"
@@ -705,7 +708,7 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
             <span
               ref={commandNotice ? undefined : labelRef}
               className={cn(
-                answerPreview || mcpSignIn ? "min-w-0" : "min-w-0 flex-1",
+                answerPreview || mcpAction ? "min-w-0" : "min-w-0 flex-1",
                 wrapLabel
                   ? "whitespace-pre-wrap wrap-anywhere"
                   : commandNotice
@@ -757,7 +760,7 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
                 {answerPreview}
               </span>
             ) : null}
-            {mcpSignIn}
+            {mcpAction}
           </p>
         </div>
       }

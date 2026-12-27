@@ -11061,7 +11061,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 title: "Claude started without your MCP servers",
                 message: mcpServersLeftOutMessage(servers),
                 level: "warning",
-                ...(delegated ? {} : { mcpStartup: true }),
+                ...(delegated ? {} : { mcpStartupServers: servers }),
                 startedAt: now,
                 completedAt: now,
                 updatedAt: now,

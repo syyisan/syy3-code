@@ -46,8 +46,10 @@ function forgetSettledMcpFailures(
   );
 }
 
-/** Whether an MCP server failed to start since someone last looked at Settings → Tools here. */
-export function useHasUnseenMcpFailures(): boolean {
+function useMcpFailureKeys(): {
+  readonly current: SeenMcpFailures;
+  readonly seen: SeenMcpFailures;
+} {
   // As text, so a caller renders again only when the failures themselves change.
   const currentText = useAtomValue(mcpFailuresByEnvironmentAtom, (environments) =>
     JSON.stringify(keysByEnvironment(environments)),
@@ -63,7 +65,28 @@ export function useHasUnseenMcpFailures(): boolean {
       );
     }
   });
+  return { current, seen };
+}
+
+/** Whether an MCP server failed to start since someone last looked at Settings → Tools here. */
+export function useHasUnseenMcpFailures(): boolean {
+  const { current, seen } = useMcpFailureKeys();
   return hasUnseenMcpFailures(current, seen);
+}
+
+/** The environment's servers that failed to start since someone last looked at Settings → Tools here. */
+export function useUnseenMcpFailureNames(environmentId: EnvironmentId): ReadonlyArray<string> {
+  const { seen } = useMcpFailureKeys();
+  const failures = useAtomValue(mcpFailuresByEnvironmentAtom, (environments) =>
+    JSON.stringify(
+      environments
+        .find((environment) => environment.environmentId === environmentId)
+        ?.failures.map((failure) => [mcpFailureKey(failure), failure.name]) ?? [],
+    ),
+  );
+  return (JSON.parse(failures) as ReadonlyArray<readonly [string, string]>).flatMap(([key, name]) =>
+    seen[environmentId]?.includes(key) ? [] : [name],
+  );
 }
 
 export function markMcpFailuresSeen(

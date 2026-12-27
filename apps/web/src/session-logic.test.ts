@@ -1054,7 +1054,7 @@ describe("V2 session presentation", () => {
     expect(entry?.kind === "work" ? entry.entry.label : undefined).toBe("translated");
   });
 
-  it("leaves out MCP startup notices only on a client that shows them in Settings", () => {
+  it("leaves out the MCP startup notices that were seen in Settings", () => {
     const now = DateTime.makeUnsafe("2026-06-20T00:00:00.000Z");
     const threadId = ThreadId.make("thread-mcp-startup");
     const row = (id: string, extra: object) => {
@@ -1087,7 +1087,7 @@ describe("V2 session presentation", () => {
     };
     const input = {
       visibleTurnItems: [
-        row("startup", { mcpStartup: true }),
+        row("startup", { mcpStartupServers: ["files", "mail"] }),
         row("sign-in", { mcpSignIn: { server: "tracker" } }),
         row("subagent", {}),
       ],
@@ -1098,10 +1098,20 @@ describe("V2 session presentation", () => {
     expect(ids(shown.entries)).toEqual(["startup", "sign-in", "subagent"]);
     // The permission can arrive after the thread is on screen.
     const hidden = deriveTimelineEntriesFromVisibleTurnItemsWithState(
-      { ...input, mcpStartupInSettings: true },
+      { ...input, unseenMcpFailures: [] },
       shown,
     );
     expect(ids(hidden.entries)).toEqual(["sign-in", "subagent"]);
+    const other = deriveTimelineEntriesFromVisibleTurnItemsWithState(
+      { ...input, unseenMcpFailures: ["tracker"] },
+      hidden,
+    );
+    expect(ids(other.entries)).toEqual(["sign-in", "subagent"]);
+    const unseen = deriveTimelineEntriesFromVisibleTurnItemsWithState(
+      { ...input, unseenMcpFailures: ["tracker", "mail"] },
+      other,
+    );
+    expect(ids(unseen.entries)).toEqual(["startup", "sign-in", "subagent"]);
   });
 
   it("uses projected plan status and file contents in timeline entries", () => {

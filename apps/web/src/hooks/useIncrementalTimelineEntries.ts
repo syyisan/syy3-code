@@ -1,5 +1,6 @@
 import { useLocale, useMessages } from "gt-react";
 import { useState } from "react";
+import { shallow } from "zustand/vanilla/shallow";
 import {
   deriveTimelineEntriesFromVisibleTurnItemsWithState,
   type TimelineEntriesInput,
@@ -30,7 +31,7 @@ function sameInput(left: TimelineEntriesInput, right: TimelineEntriesInput): boo
     left.attempts === right.attempts &&
     left.nodes === right.nodes &&
     left.plans === right.plans &&
-    left.mcpStartupInSettings === right.mcpStartupInSettings
+    shallow(left.unseenMcpFailures, right.unseenMcpFailures)
   );
 }
 

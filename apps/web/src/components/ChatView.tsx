@@ -325,6 +325,7 @@ import { useKnownTerminalSessions, useThreadRunningTerminalIds } from "../state/
 import { useEnvironmentQuery, useEnvironmentQueryRefresh } from "../state/query";
 import { filesystemEnvironment } from "../state/filesystem";
 import { useEnvironmentScope } from "~/state/session";
+import { useUnseenMcpFailureNames } from "~/state/seenMcpFailures";
 import { primaryServerKeybindingsAtom, providersIgnoringCheckedAtAtom } from "../state/server";
 import { hostEnvironmentIdAtom } from "../state/primaryEnvironment";
 import { FORK_UNAVAILABLE } from "@t3tools/client-runtime/state/composer-dispatch";
@@ -660,7 +661,8 @@ export default function ChatView(props: ChatViewProps) {
   const canOperateThread = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const canOperateTerminal = useEnvironmentScope(environmentId, AuthTerminalOperateScope);
   // The environment lists MCP startup failures only for sessions that may manage providers.
-  const mcpStartupInSettings = useEnvironmentScope(environmentId, AuthProvidersManageScope);
+  const canSeeMcpFailures = useEnvironmentScope(environmentId, AuthProvidersManageScope);
+  const unseenMcpFailures = useUnseenMcpFailureNames(environmentId);
   const draftId = routeKind === "draft" ? props.draftId : null;
   const handleNewThread = useNewThreadHandler();
   const routeThreadRef = scopeThreadRef(environmentId, threadId);
@@ -1916,7 +1918,7 @@ export default function ChatView(props: ChatViewProps) {
   const timelineEntriesInput = {
     optimisticMessages: optimisticUserMessages,
     attachmentUrlById: timelineAttachmentUrlById,
-    mcpStartupInSettings,
+    unseenMcpFailures: canSeeMcpFailures ? unseenMcpFailures : undefined,
     ...(serverProjection === null
       ? {}
       : { attempts: serverProjection.attempts, plans: serverProjection.plans }),
