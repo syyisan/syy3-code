@@ -42,6 +42,7 @@ import { useThreadRouteTarget } from "../hooks/useThreadRouteTarget";
 import { settleAndAdvance } from "../settleAndAdvance";
 import {
   readEnvironmentServerConfigLoaded,
+  readEnvironmentStampsActiveOrder,
   readThreadShell,
   useDelegatedUnderParent,
   useProjects,
@@ -1046,6 +1047,114 @@ describe("sidebar settle sweep", () => {
     });
 
     expect(settle).not.toHaveBeenCalled();
+  });
+});
+
+describe("sidebar thread order with the Working section on", () => {
+  it("drops an Active thread where it is released, and puts it back in time order", async () => {
+    using stack = new DisposableStack();
+    const style = document.createElement("style");
+    style.textContent = appCss;
+    document.head.append(style);
+    stack.defer(() => style.remove());
+    const previousSettings = getClientSettings();
+    stack.defer(() => __setClientSettingsForTests(previousSettings));
+    __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, sidebarWorkingShelfEnabled: true });
+
+    const activeProject = project("active");
+    const { environmentId } = activeProject;
+    let shells: ReadonlyArray<EnvironmentThreadShell> = [0, 1, 2, 3].map((index) => ({
+      ...threadShell(activeProject.id, index),
+      createdAt: `2026-01-0${9 - index}T00:00:00.000Z`,
+    }));
+    const listeners = new Set<() => void>();
+    const reorder = vi
+      .fn()
+      .mockImplementation(
+        async ({ input }: { input: { threadId: string; orderKey: string | null } }) => {
+          shells = shells.map((thread) =>
+            thread.id === input.threadId
+              ? {
+                  ...thread,
+                  activeOrderKey: input.orderKey,
+                  activeOrderAt: input.orderKey === null ? null : new Date().toISOString(),
+                }
+              : thread,
+          );
+          for (const listener of listeners) listener();
+          return AsyncResult.success(undefined);
+        },
+      );
+    const show = vi.fn().mockResolvedValue("reset-position");
+    vi.mocked(readLocalApi).mockReturnValue({ contextMenu: { show } } as unknown as LocalApi);
+    vi.mocked(useProjects).mockReturnValue([activeProject]);
+    vi.mocked(useQuietThreadShells).mockImplementation(() =>
+      useSyncExternalStore(
+        (listener) => {
+          listeners.add(listener);
+          return () => listeners.delete(listener);
+        },
+        () => shells,
+      ),
+    );
+    vi.mocked(useThreadRouteTarget).mockReset();
+    vi.mocked(useConnectedEnvironmentIds).mockReturnValue([environmentId]);
+    vi.mocked(useServerConfigEnvironmentIds).mockReturnValue(new Set([environmentId]));
+    vi.mocked(readEnvironmentServerConfigLoaded).mockReturnValue(true);
+    vi.mocked(readEnvironmentStampsActiveOrder).mockReturnValue(true);
+    vi.mocked(useEnvironmentScope).mockReturnValue(true);
+    vi.mocked(readEnvironmentScope).mockReturnValue(true);
+    vi.mocked(useOrchestrationCommand).mockReturnValue(reorder);
+    stack.defer(() => {
+      vi.mocked(readLocalApi).mockReset();
+      vi.mocked(useProjects).mockReset();
+      vi.mocked(useQuietThreadShells).mockReset();
+      vi.mocked(useConnectedEnvironmentIds).mockReset();
+      vi.mocked(useServerConfigEnvironmentIds).mockReset();
+      vi.mocked(readEnvironmentServerConfigLoaded).mockReset();
+      vi.mocked(readEnvironmentStampsActiveOrder).mockReset();
+      vi.mocked(useEnvironmentScope).mockReset();
+      vi.mocked(readEnvironmentScope).mockReset();
+      vi.mocked(useOrchestrationCommand).mockReset();
+    });
+
+    await using screen = await render(
+      <SidebarProvider>
+        <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+      </SidebarProvider>,
+      { router: "/" },
+    );
+    const listed = () =>
+      [...screen.container.querySelectorAll<HTMLElement>("[data-sidebar-row]")].map(
+        (row) => /Thread \d/.exec(row.textContent)?.[0],
+      );
+    await vi.waitFor(() =>
+      expect(listed()).toEqual(["Thread 0", "Thread 1", "Thread 2", "Thread 3"]),
+    );
+    await userEvent.dragAndDrop(
+      screen.getByText("Thread 3").first(),
+      screen.getByText("Thread 1").first(),
+    );
+
+    await vi.waitFor(() =>
+      expect(listed()).toEqual(["Thread 0", "Thread 3", "Thread 1", "Thread 2"]),
+    );
+    expect(reorder).toHaveBeenCalledExactlyOnceWith({
+      environmentId,
+      input: { threadId: "thread-3", orderKey: expect.any(String) },
+    });
+
+    await userEvent.click(screen.getByText("Thread 1").first(), { button: "right" });
+    await vi.waitFor(() => expect(show).toHaveBeenCalledOnce());
+    const offersReset = () =>
+      show.mock.lastCall![0].some((item: { id: string }) => item.id === "reset-position");
+    expect(offersReset()).toBe(false);
+    await userEvent.click(screen.getByText("Thread 3").first(), { button: "right" });
+    await vi.waitFor(() => expect(show).toHaveBeenCalledTimes(2));
+    expect(offersReset()).toBe(true);
+    await vi.waitFor(() =>
+      expect(listed()).toEqual(["Thread 0", "Thread 1", "Thread 2", "Thread 3"]),
+    );
   });
 });
 

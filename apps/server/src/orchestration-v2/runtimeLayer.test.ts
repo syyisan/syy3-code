@@ -4646,6 +4646,25 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
 
       const shellOf = (shell: Pick<OrchestrationV2ShellSnapshot, "threads">) =>
         shell.threads.find((thread) => thread.id === threadId)!;
+      const placedShell = shellOf(yield* orchestrator.getShellSnapshot());
+      const placedAt = placedShell.activeOrderAt;
+      assert.deepEqual(placedAt, yield* DateTime.now);
+      yield* TestClock.adjust("1 minute");
+      for (const [step, orderKey, orderedAt] of [
+        ["reset", null, undefined],
+        ["undo", "a0", placedAt],
+      ] as const) {
+        yield* orchestrator.dispatch({
+          type: "thread.active.reorder",
+          commandId: CommandId.make(`runtime-layer-lifecycle-active-order-${step}`),
+          threadId,
+          orderKey,
+          ...(orderedAt === undefined ? {} : { orderedAt }),
+        });
+        const { activeOrderKey, activeOrderAt } = shellOf(yield* orchestrator.getShellSnapshot());
+        assert.equal(activeOrderKey, orderKey);
+        assert.deepEqual(activeOrderAt ?? null, orderedAt ?? null);
+      }
       const untaggedShell = shellOf(yield* orchestrator.getShellSnapshot());
       yield* TestClock.adjust("1 minute");
       for (const [step, tag, tagged, expected] of [
