@@ -158,7 +158,8 @@ export type ManagedCapability =
   | "webhookTasks"
   | "browserCookieImport"
   | "previewTunnel"
-  | "worktreeLayoutCommands";
+  | "worktreeLayoutCommands"
+  | "mcpGateway";
 
 function managedCapabilityDeniedMessage(
   organization: string,
@@ -197,6 +198,13 @@ function managedCapabilityDeniedMessage(
       return resolve(
         msg("{organization}'s policy does not allow project worktree layout commands.", {
           organization,
+        }),
+      );
+    case "mcpGateway":
+      return resolve(
+        msg("{organization}'s policy does not let {appName} sign in to MCP servers.", {
+          organization,
+          appName: APP_NAME,
         }),
       );
   }

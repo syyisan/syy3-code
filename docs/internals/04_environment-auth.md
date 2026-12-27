@@ -82,6 +82,26 @@ model.
   picks its own modes, so only a caller at the broadest mode a thread may run in here (full access,
   or an administrator's ceiling below it) can start or change runs, change what workflows store, or
   read webhook paths. Narrower callers can still read runs.
+- **`/mcp/up/<server>` accepts only a provider session's own credential.** It relays an agent to an
+  HTTP MCP server T3 signed in to and adds the token on the last hop, so the agent's config, T3's
+  logs and its errors must never carry the token or the server's headers
+  ([McpGatewayHttp](../../apps/server/src/mcp/McpGatewayHttp.ts)). Outside MCP clients, linked
+  environments and guests have no way in, and a thread started by a link below full access gets no
+  route, nor does what it delegates or forks. A route is a promise from when the session was
+  prepared: settings, the thread's switches and its origin are checked again before every request
+  leaves, and a change to any of them ends the streams it no longer allows. A sign-out is not such a
+  change, so whatever calls `McpClientOAuth.signOut` must also call `McpGateway.serverChanged`.
+- **T3's MCP sign-ins belong to the environment, not to who started them.** Starting, finishing and
+  ending one takes `providers:manage`, and a thread the gateway doesn't serve can neither start one
+  nor be shown one. A sign-in is stored under who
+  defines the server, its name, address and client, which nothing can list later, so
+  [`McpSignInCleanup`](../../apps/server/src/mcp/McpSignInCleanup.ts) forgets it by comparing
+  settings as they change. A new way to remove or move a server must go through settings, and
+  a client only saves the change: signing out first would lose the sign-in when the save fails.
+- **An agent keeps signing in the servers it always did.** A thread's Sign in card goes to T3 only
+  for a server T3 already relays or signed in to, one with an OAuth client in settings (agents never
+  get it), or one whose agent has no sign-in. The owner is fixed when the sign-in starts
+  ([McpSignIn](../../apps/server/src/mcpApps/McpSignIn.ts)).
 - **A project's worktree layout commands run only as a person approved them.** The commands come
   from the project folder's `t3.json` and run as the server's OS user, so each runs only after a
   client session holding `terminal:operate` approved its exact text for that project.

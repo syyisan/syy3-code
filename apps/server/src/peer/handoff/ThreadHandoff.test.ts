@@ -43,6 +43,7 @@ import * as ServerSecretStore from "../../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../../config.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import * as ServerHttp from "../../http.ts";
+import { gatewayServesThread } from "../../mcp/mcpGatewayPolicy.ts";
 import * as McpHttpServer from "../../mcp/McpHttpServer.ts";
 import * as EventSink from "../../orchestration-v2/EventSink.ts";
 import * as EventStore from "../../orchestration-v2/EventStore.ts";
@@ -2287,6 +2288,7 @@ it.live("a thread moved over a limited link stays fenced until its user there ad
       );
       expect(arrived?.access).toBe("auto");
       expect(arrived !== undefined && linkOriginIsFenced(arrived)).toBe(true);
+      expect(gatewayServesThread({ linkOrigin: arrived })).toBe(false);
 
       const adopt = b.orchestrator.dispatch({
         type: "thread.link-origin.adopt",
@@ -2297,6 +2299,7 @@ it.live("a thread moved over a limited link stays fenced until its user there ad
       const adopted = yield* origin;
       expect(adopted).toMatchObject({ access: "auto", adopted: true });
       expect(adopted !== undefined && linkOriginIsFenced(adopted)).toBe(false);
+      expect(gatewayServesThread({ linkOrigin: adopted })).toBe(true);
     }),
   ).pipe(Effect.provide(layerTestHost)),
 );

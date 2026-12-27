@@ -128,7 +128,6 @@ import {
   SettingsSection,
   useSettingsSearchTargetId,
 } from "./settingsLayout";
-import { McpServerSettings } from "./McpServerSettings";
 import { RememberedToolApprovals } from "./RememberedToolApprovals";
 import {
   buildProviderEnvironmentOptions,
@@ -336,7 +335,6 @@ interface ProviderSettingsTarget {
   readonly scoped?: boolean;
   readonly environmentIds?: readonly EnvironmentId[];
   readonly projectIds?: readonly ProjectId[];
-  readonly showMcpSettings?: boolean;
 }
 
 export function ProviderSettingsPanel(target: ProviderSettingsTarget) {
@@ -346,9 +344,6 @@ export function ProviderSettingsPanel(target: ProviderSettingsTarget) {
         key={`${target.environmentId ?? ""}:${target.instanceId ?? ""}`}
         {...target}
       />
-      {target.showMcpSettings && target.environmentId !== undefined ? (
-        <McpServerSettings key={target.environmentId} environmentId={target.environmentId} />
-      ) : null}
       {target.environmentId !== undefined && target.instanceId === undefined ? (
         <RememberedToolApprovals
           environmentId={target.environmentId}

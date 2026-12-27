@@ -1,4 +1,5 @@
 import type {
+  McpServerOAuth,
   ProjectSettingsOverrides,
   ServerSettings,
   ServerSettingsPatch,
@@ -6,6 +7,20 @@ import type {
 import { applyServerSettingsPatch } from "@t3tools/shared/serverSettings";
 
 import { redactMcpServerSecrets } from "../mcpServerSecrets.ts";
+
+/** Its addresses choose where the client secret and the sign-in go. */
+function oauthClient(oauth: McpServerOAuth | undefined) {
+  if (oauth === undefined) return null;
+  const { clientId, issuer, tokenEndpoint, clientSecret: secret } = oauth;
+  return [
+    clientId,
+    issuer ?? null,
+    tokenEndpoint ?? null,
+    secret === undefined
+      ? null
+      : [secret.value, secret.sensitive, secret.valueRedacted === true, secret.storedAs ?? null],
+  ];
+}
 
 /** Every field a session reads, in order. An entry without a transport defines nothing. */
 function definitions(entry: ProjectSettingsOverrides | undefined): string {
@@ -24,7 +39,14 @@ function definitions(entry: ProjectSettingsOverrides | undefined): string {
       return [
         transport.type === "stdio"
           ? [server, enabled, transport.type, transport.command, transport.args, variables]
-          : [server, enabled, transport.type, transport.url, variables],
+          : [
+              server,
+              enabled,
+              transport.type,
+              transport.url,
+              variables,
+              oauthClient(transport.oauth),
+            ],
       ];
     }),
   );

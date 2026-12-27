@@ -2454,6 +2454,8 @@ function turnItemSchema<T extends Schema.DateTimeUtc | Schema.DateTimeUtcFromStr
       message: Schema.String,
       level: Schema.optional(OrchestrationV2SystemNoticeLevel),
       mcpSignIn: Schema.optional(OrchestrationV2McpSignIn),
+      /** The MCP servers the thread runs without, by the key Settings → Tools lists each under. */
+      mcpStartupFailures: Schema.optional(Schema.Array(Schema.String)),
       windowsSandboxSetup: Schema.optional(OrchestrationV2WindowsSandboxSetup),
       skippedRepositories: Schema.optional(Schema.Array(OrchestrationV2SkippedRepository)),
     }),

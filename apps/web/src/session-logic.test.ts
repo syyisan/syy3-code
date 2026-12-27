@@ -27,7 +27,10 @@ import { deriveMessagesTimelineRows } from "./components/chat/MessagesTimeline.l
 import * as DateTime from "effect/DateTime";
 import { CODEX_UPDATED_NOTICE } from "@t3tools/shared/codexUpdatedNotice";
 import { backgroundWorkStoppedMessage } from "@t3tools/shared/backgroundWorkStopped";
-import { mcpServersLeftOutMessage } from "@t3tools/shared/mcpServersLeftOut";
+import {
+  mcpServersLeftOutMessage,
+  mcpVariablesUnsetMessage,
+} from "@t3tools/shared/mcpServersLeftOut";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -1017,6 +1020,7 @@ describe("V2 session presentation", () => {
   it.each([
     ["a Codex update", CODEX_UPDATED_NOTICE],
     ["Claude starting without MCP servers", mcpServersLeftOutMessage(["tracker"])],
+    ["MCP servers left out over an unset variable", mcpVariablesUnsetMessage(["tracker (TOKEN)"])],
     ["background work a new conversation stopped", backgroundWorkStoppedMessage(["dev server"])],
   ])("translates the notice for %s", (_case, message) => {
     const now = DateTime.makeUnsafe("2026-06-20T00:00:00.000Z");
@@ -1048,6 +1052,75 @@ describe("V2 session presentation", () => {
       resolve: (() => "translated") as MessageResolver,
     });
     expect(entry?.kind === "work" ? entry.entry.label : undefined).toBe("translated");
+  });
+
+  it("leaves out the MCP startup notices that were seen in Settings", () => {
+    const now = DateTime.makeUnsafe("2026-06-20T00:00:00.000Z");
+    const threadId = ThreadId.make("thread-mcp-startup");
+    const row = (id: string, extra: object) => {
+      const item = {
+        id: TurnItemId.make(id),
+        threadId,
+        runId: RunId.make("run-mcp-startup"),
+        nodeId: NodeId.make("node-mcp-startup"),
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 0,
+        type: "system_notice" as const,
+        status: "completed" as const,
+        title: "Notice",
+        message: id,
+        startedAt: now,
+        completedAt: now,
+        updatedAt: now,
+        ...extra,
+      } satisfies OrchestrationV2TurnItem;
+      return {
+        position: 0,
+        visibility: "local" as const,
+        sourceThreadId: threadId,
+        sourceItemId: item.id,
+        item,
+      };
+    };
+    const mail = JSON.stringify(["provider", "mail", "settings", null, null]);
+    const mailSignIn = JSON.stringify(["provider", "mail", "settings", null, "sign-in"]);
+    const input = {
+      visibleTurnItems: [
+        row("startup", { mcpStartupFailures: ["files", mail] }),
+        row("sign-in", { mcpSignIn: { server: "tracker" } }),
+        row("subagent", {}),
+      ],
+      optimisticMessages: [],
+    };
+    const ids = (entries: ReadonlyArray<{ readonly id: string }>) => entries.map(({ id }) => id);
+    const shown = deriveTimelineEntriesFromVisibleTurnItemsWithState(input);
+    expect(ids(shown.entries)).toEqual(["startup", "sign-in", "subagent"]);
+    // The permission can arrive after the thread is on screen.
+    const hidden = deriveTimelineEntriesFromVisibleTurnItemsWithState(
+      { ...input, unseenMcpFailures: [] },
+      shown,
+    );
+    expect(ids(hidden.entries)).toEqual(["sign-in", "subagent"]);
+    const other = deriveTimelineEntriesFromVisibleTurnItemsWithState(
+      { ...input, unseenMcpFailures: ["tracker"] },
+      hidden,
+    );
+    expect(ids(other.entries)).toEqual(["sign-in", "subagent"]);
+    const priority = {
+      ...input,
+      unseenMcpFailures: ["tracker"],
+      listedMcpFailures: ["tracker", mailSignIn],
+    };
+    const shadowed = deriveTimelineEntriesFromVisibleTurnItemsWithState(priority, other);
+    expect(ids(shadowed.entries)).toEqual(["startup", "sign-in", "subagent"]);
+    const unseen = deriveTimelineEntriesFromVisibleTurnItemsWithState(
+      { ...input, unseenMcpFailures: ["tracker", mail] },
+      shadowed,
+    );
+    expect(ids(unseen.entries)).toEqual(["startup", "sign-in", "subagent"]);
   });
 
   it("uses projected plan status and file contents in timeline entries", () => {

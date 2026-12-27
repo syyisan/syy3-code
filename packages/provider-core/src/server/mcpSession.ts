@@ -1,8 +1,10 @@
 import type {
   EnvironmentId,
+  ProjectId,
   ProviderInstanceId,
   ResolvedMcpServer,
   ThreadId,
+  ThreadToolOverrides,
 } from "@t3tools/contracts";
 import type * as Effect from "effect/Effect";
 
@@ -39,6 +41,8 @@ export interface McpProviderSessionTools {
   readonly servers: ReadonlyArray<ResolvedMcpServer>;
   /** Skill names hidden from the agent, sorted. */
   readonly disabledSkills: ReadonlyArray<string>;
+  /** Servers of the agent's own config the session skips, sorted; absent means none. */
+  readonly disabledAgentMcpServers?: ReadonlyArray<string>;
 }
 
 export const EMPTY_MCP_PROVIDER_SESSION_TOOLS: McpProviderSessionTools = {
@@ -51,6 +55,8 @@ export interface McpProviderSessionConfig {
   readonly threadId: ThreadId;
   readonly providerSessionId: string;
   readonly providerInstanceId: ProviderInstanceId;
+  /** A delegated task's thread: its failed servers are its own, never Settings' to show. */
+  readonly subagent?: boolean;
   readonly endpoint: string;
   readonly authorizationHeader: string;
   /** Omit preview_* instructions when the user withholds agent browser access. */
@@ -62,6 +68,18 @@ export interface McpProviderSessionConfig {
   /** True while a delegated task, or a pull request watch the current goal asked for, will wake this thread. */
   readonly hasPendingWake?: Effect.Effect<boolean>;
   readonly tools?: McpProviderSessionTools;
+  /** T3's servers `tools` lacks because a variable they name isn't set, with those variables. */
+  readonly mcpServersWithoutVariables?: ReadonlyMap<string, ReadonlyArray<string>>;
+  readonly mcpProject?:
+    | {
+        readonly id: ProjectId;
+        /** The names the project defines itself, not only switches. */
+        readonly servers: ReadonlySet<string>;
+        readonly toolOverrides?: ThreadToolOverrides | undefined;
+      }
+    | undefined;
+  /** Whether a server T3 relays failed because T3 must sign it in again. Absent without a gateway. */
+  readonly gatewaySignInRequired?: (server: string) => Effect.Effect<boolean>;
 }
 
 /** A token for T3's inference gateway only; MCP rejects it, and it never reaches argv or logs. */

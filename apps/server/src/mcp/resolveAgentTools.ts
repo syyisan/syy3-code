@@ -5,13 +5,18 @@ import {
   type AgentToolsSkill,
   mcpServerTransportSummary,
   type ProjectId,
+  type ProjectSettingsOverrides,
   type ProviderInstanceId,
   type ResolvedMcpServer,
   type ServerProvider,
   type ServerSettings,
   type ThreadToolOverrides,
 } from "@t3tools/contracts";
-import { applyThreadToolOverrides, isSkillDisabled } from "@t3tools/shared/agentTools";
+import {
+  applyThreadToolOverrides,
+  isSkillDisabled,
+  isT3McpServer,
+} from "@t3tools/shared/agentTools";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 
 import type { McpProviderSessionTools } from "@t3tools/provider-core/server/mcpSession";
@@ -29,19 +34,35 @@ export function resolveAgentTools(
     resolveProjectSettings(settings, projectId).settings,
     threadOverrides,
   );
+  const own: ProjectSettingsOverrides["mcpServers"] & {} =
+    projectId === null ? {} : (settings.projectSettingsOverrides[projectId]?.mcpServers ?? {});
   const servers: ResolvedMcpServer[] = Object.entries(effective.mcpServers)
     .filter(([, server]) => server.enabled)
-    .map(([name, server]) => ({ name, transport: server.transport }))
+    .map(([name, server]) => ({
+      name,
+      transport: server.transport,
+      ...(projectId !== null && own[name]?.transport !== undefined ? { projectId } : {}),
+    }))
     .toSorted((left, right) => left.name.localeCompare(right.name));
-  return agentTools(servers, effective.disabledSkills);
+  // A server T3 itself gives the agent has its own switch; the list only reaches the agent's own.
+  const agentServersOff = settings.disabledAgentMcpServers.filter(
+    (name) => !isT3McpServer(settings, name),
+  );
+  return agentTools(servers, effective.disabledSkills, agentServersOff);
 }
 
 export function agentTools(
   servers: ReadonlyArray<ResolvedMcpServer>,
   skills: ReadonlyArray<string>,
+  agentServersOff: ReadonlyArray<string> = [],
 ): McpProviderSessionTools {
   const disabledSkills = [...new Set(skills)].toSorted();
-  return { servers, disabledSkills };
+  const disabledAgentMcpServers = [...new Set(agentServersOff)].toSorted();
+  return {
+    servers,
+    disabledSkills,
+    ...(disabledAgentMcpServers.length === 0 ? {} : { disabledAgentMcpServers }),
+  };
 }
 
 const byName = (left: { readonly name: string }, right: { readonly name: string }) =>

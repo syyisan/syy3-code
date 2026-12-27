@@ -32,6 +32,7 @@ import {
   createGuardedEnvironmentCommand,
   environmentConnectionAtom,
 } from "./runtime.ts";
+import { bumpMcpGatewayRevision } from "./mcpGatewayRevision.ts";
 import { waitForTitleRegenerationOutcome } from "./threadTitleRegeneration.ts";
 import {
   type InterruptThreadTurnInput,
@@ -614,6 +615,7 @@ export function createThreadEnvironmentAtoms<R, E>(
         Effect.sync(() => {
           if (result.signedInAt !== null) {
             markMcpSignedIn(registry, environmentId, input, result.signedInAt);
+            bumpMcpGatewayRevision(registry, environmentId);
           }
         }),
     }),
@@ -621,7 +623,11 @@ export function createThreadEnvironmentAtoms<R, E>(
       label: "environment-data:commands:thread:mcp-sign-in-complete",
       tag: WS_METHODS.providerMcpSignInComplete,
       onSuccess: ({ environmentId, input }, registry, result) =>
-        Effect.sync(() => markMcpSignedIn(registry, environmentId, input, result.signedInAt)),
+        Effect.sync(() => {
+          markMcpSignedIn(registry, environmentId, input, result.signedInAt);
+          // The sign-in may be T3's own, which settings lists.
+          bumpMcpGatewayRevision(registry, environmentId);
+        }),
     }),
   };
   const commands = {

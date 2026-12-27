@@ -29,6 +29,7 @@ import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Equal from "effect/Equal";
 import * as Effect from "effect/Effect";
+import { isAgentMcpServerOff } from "@t3tools/shared/agentTools";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
@@ -716,9 +717,15 @@ function readInstanceBinaryPaths(file: unknown): unknown {
   return { ...file, providerInstances };
 }
 
+/** Google's docs and some editors write `serverUrl`. */
+function snippetUrl(entry: { readonly url?: unknown; readonly serverUrl?: unknown }) {
+  const url = typeof entry.url === "string" ? entry.url : entry.serverUrl;
+  return typeof url === "string" ? url : undefined;
+}
+
 /**
  * An MCP server written the way other agents' configs and server docs write one, as
- * `{command, args, env}` or `{url, headers}`, read as T3's shape.
+ * `{command, args, env}` or `{url, headers, oauth}`, read as T3's shape.
  */
 function readMcpServerSnippet(entry: unknown): unknown {
   if (!Predicate.isObject(entry) || "transport" in entry) return entry;
@@ -737,8 +744,18 @@ function readMcpServerSnippet(entry: unknown): unknown {
     const transport = { type: "stdio", command: entry.command, args, env: variables(env) };
     return { ...enabled, transport: withoutUndefined(transport) };
   }
-  if (typeof entry.url === "string") {
-    const transport = { type: "http", url: entry.url, headers: variables(entry.headers) };
+  const url = snippetUrl(entry);
+  if (url !== undefined) {
+    const { oauth } = entry;
+    const transport = {
+      type: "http",
+      url,
+      headers: variables(entry.headers),
+      oauth:
+        Predicate.isObject(oauth) && typeof oauth.clientSecret === "string"
+          ? { ...oauth, clientSecret: { value: oauth.clientSecret, sensitive: true } }
+          : oauth,
+    };
     return { ...enabled, transport: withoutUndefined(transport) };
   }
   return entry;
@@ -754,7 +771,7 @@ function withoutImpliedTransportType(entry: unknown): unknown {
   const implied =
     typeof entry.command === "string"
       ? type === "stdio"
-      : typeof entry.url === "string" &&
+      : snippetUrl(entry) !== undefined &&
         (type === "http" || type === "streamable-http" || type === "streamableHttp");
   return implied ? rest : entry;
 }
@@ -2117,3 +2134,18 @@ const make = Effect.gen(function* () {
 });
 
 export const layer = Layer.effect(ServerSettingsService, make);
+
+/** Whether the user turned off `server`, or its MCP sign-in notice, on this environment. */
+export const mcpSignInNoticeDismissed = (
+  settings: Option.Option<ServerSettingsService["Service"]>,
+  server: string,
+) =>
+  Option.isNone(settings)
+    ? Effect.succeed(false)
+    : settings.value.getSettings.pipe(
+        Effect.map(
+          (current) =>
+            current.dismissedMcpSignIns.includes(server) || isAgentMcpServerOff(current, server),
+        ),
+        Effect.orElseSucceed(() => false),
+      );

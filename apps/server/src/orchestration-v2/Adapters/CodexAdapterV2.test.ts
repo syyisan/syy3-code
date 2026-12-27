@@ -1,3 +1,7 @@
+// @effect-diagnostics nodeBuiltinImport:off - Codex's callback listener is a plain node:http server.
+import * as NodeHttp from "node:http";
+import * as NodeUtil from "node:util";
+
 import { historyResponseItems } from "@t3tools/provider-core/server/handoffBudget";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
 import {
@@ -48,6 +52,7 @@ import * as Effect from "effect/Effect";
 import * as Predicate from "effect/Predicate";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
+import { mcpFailureKey } from "@t3tools/shared/agentTools";
 import { CODEX_UPDATED_NOTICE } from "@t3tools/shared/codexUpdatedNotice";
 import { MCP_APP_OUTPUT_KEY, readMcpAppReference } from "@t3tools/shared/mcpApp";
 import { toolOutputImages } from "@t3tools/shared/toolOutput";
@@ -58,6 +63,7 @@ import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
+import * as Tracer from "effect/Tracer";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import * as Sink from "effect/Sink";
@@ -365,6 +371,11 @@ describe("CodexAdapterV2 runtime policy", () => {
   );
 });
 
+const requiredMcpFailure =
+  "error creating thread: Fatal error: Failed to initialize session: required MCP servers failed to initialize: docs: MCP startup failed: HTTP status 401: answered-header; answered-body: x";
+const requiredMcpFailureShown =
+  "The required MCP server docs failed to start: MCP startup failed: HTTP status 401";
+
 describe("CodexAdapterV2 native protocol logging", () => {
   it.effect("logs decoded app-server frames once with credentials redacted", () =>
     Effect.gen(function* () {
@@ -409,6 +420,75 @@ describe("CodexAdapterV2 native protocol logging", () => {
             payload: { id: requestId, result: { thread: { id: nativeThreadId } } },
           });
         });
+      yield* protocolLogger({
+        direction: "outgoing",
+        stage: "decoded",
+        payload: {
+          id: 0,
+          method: "thread/start",
+          params: {
+            config: {
+              "mcp_servers.docs": {
+                url: "https://docs.example.test/filled-url-key",
+                http_headers: { "X-Key": "filled-header" },
+              },
+              "mcp_servers.notes": {
+                command: "filled-command",
+                args: ["--key", "filled-argument"],
+                env: { KEY: "filled-variable" },
+              },
+            },
+          },
+        },
+      });
+      // A `${NAME}` in the address or the command line can hold a secret too.
+      assert.notInclude(JSON.stringify(writes.splice(0)), "filled-");
+      // What a server answered, and the sign-in pages it gave, can repeat a credential too.
+      const answered = "HTTP status 401: answered-header answered-body";
+      const frames: ReadonlyArray<["incoming" | "outgoing", unknown]> = [
+        [
+          "incoming",
+          {
+            method: "mcpServer/startupStatus/updated",
+            params: { threadId: null, name: "docs", status: "failed", error: answered },
+          },
+        ],
+        ["outgoing", { id: 10, method: "mcpServer/oauth/login", params: { name: "docs" } }],
+        [
+          "incoming",
+          { id: 10, result: { authorizationUrl: "https://docs.test/?state=answered-state" } },
+        ],
+        ["outgoing", { id: 11, method: "mcpServer/oauth/login", params: { name: "docs" } }],
+        ["incoming", { id: 11, error: { code: 1, message: answered, data: answered } }],
+        [
+          "incoming",
+          {
+            method: "mcpServer/oauthLogin/completed",
+            params: { name: "docs", success: false, error: answered },
+          },
+        ],
+      ];
+      for (const [direction, payload] of frames) {
+        yield* protocolLogger({ direction, stage: "decoded", payload });
+      }
+      const signInLog = JSON.stringify(writes.splice(0));
+      assert.notInclude(signInLog, "answered-");
+      assert.include(signInLog, "failed to start: HTTP status 401");
+      // A required server that doesn't start fails the thread's own request instead.
+      yield* protocolLogger({
+        direction: "incoming",
+        stage: "decoded",
+        payload: { id: 12, error: { code: -32603, message: requiredMcpFailure, data: answered } },
+      });
+      yield* protocolLogger({
+        direction: "incoming",
+        stage: "decoded",
+        payload: { id: 13, error: { code: -32600, message: "not logged in to Codex" } },
+      });
+      const requestLog = JSON.stringify(writes.splice(0));
+      assert.notInclude(requestLog, "answered-");
+      assert.include(requestLog, requiredMcpFailureShown);
+      assert.include(requestLog, "not logged in to Codex");
       yield* startThread(1, "thread-1", "native-1");
       yield* startThread(2, "thread-2", "native-2");
       yield* protocolLogger({
@@ -4192,6 +4272,11 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         endpoint: "http://127.0.0.1:43123/mcp",
         authorizationHeader: "Bearer secret-codex-token",
         browserToolsAvailable: true,
+        tools: {
+          servers: [],
+          disabledSkills: [],
+          disabledAgentMcpServers: ["absent", "dotted.name", "remote"],
+        },
       });
       const requests: Array<unknown> = [];
       const preamble = codexReplayPreamble({
@@ -4263,6 +4348,8 @@ describe("CodexAdapterV2 post-settle continuation", () => {
               enabled_tools: ["t3_thread_wait", "delegate_task"],
               omit_tools_from: ["code_mode", "deferred"],
             },
+            // Only one the config defines: Codex refuses a thread with half a definition.
+            "mcp_servers.remote.enabled": false,
           },
         },
       ]);
@@ -4827,6 +4914,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
                 type: "http",
                 url: "https://mcp.linear.app/mcp",
                 headers: [{ name: "Authorization", value: "Bearer lin", sensitive: true }],
+                oauth: { clientId: "client-id", clientSecret: { value: "kept", sensitive: true } },
               },
             },
           ],
@@ -4877,6 +4965,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         args: [],
         env: { T3CODE_THREAD_ID: `thread-${scenario}`, T3CODE_MCP_SERVER: "1" },
       });
+      // The agent signs in as before; the client from settings stays in T3 Code.
       assert.deepEqual(config["mcp_servers.linear"], {
         url: "https://mcp.linear.app/mcp",
         http_headers: { Authorization: "Bearer lin" },
@@ -6162,7 +6251,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
               frame: {
                 id: 5,
                 method: "mcpServer/oauth/login",
-                params: { name: "linear", threadId: nativeThreadId },
+                params: { name: "linear", threadId: nativeThreadId, timeoutSecs: 300 },
               },
             },
             {
@@ -6203,10 +6292,232 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     ),
   );
 
-  it.effect.each(["before", "during"] as const)(
+  it.effect("delivers a pasted sign-in address to Codex without recording it", () => {
+    const spans: Array<unknown> = [];
+    const tracer = Tracer.make({
+      span: (options) => {
+        const span = new Tracer.NativeSpan(options);
+        const end = span.end.bind(span);
+        span.end = (endTime, exit) => {
+          spans.push([span.name, [...span.attributes], span.events]);
+          end(endTime, exit);
+        };
+        return span;
+      },
+    });
+    return Effect.gen(function* () {
+      const nativeThreadId = "mcp-pasted-sign-in-thread";
+      const reached = yield* Deferred.make<string>();
+      const port = yield* Effect.acquireRelease(
+        Effect.callback<NodeHttp.Server>((resume) => {
+          const server = NodeHttp.createServer((request, response) => {
+            response.end();
+            Deferred.doneUnsafe(reached, Effect.succeed(request.url ?? ""));
+          });
+          server.listen(0, "127.0.0.1", () => resume(Effect.succeed(server)));
+        }),
+        (server) => Effect.sync(() => server.close()),
+      ).pipe(Effect.map((server) => (server.address() as { port: number }).port));
+      const redirectUri = `http://127.0.0.1:${port}/callback`;
+      const authorizationUrl = `https://linear.example/authorize?redirect_uri=${encodeURIComponent(redirectUri)}&state=pasted-state`;
+      const harness = yield* makeCodexReplayHarness(
+        makeCodexReplayTranscript({
+          scenario: "codex-mcp-pasted-sign-in",
+          entries: [
+            ...codexReplayPreamble({
+              nativeThreadId,
+              nativeTurnId: "unused",
+              prompt: "work",
+            }).slice(0, 5),
+            {
+              type: "expect_outbound",
+              label: "mcpServerStatus/list",
+              frame: {
+                id: 3,
+                method: "mcpServerStatus/list",
+                params: {
+                  serverName: "linear",
+                  threadId: nativeThreadId,
+                  detail: "toolsAndAuthOnly",
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              label: "mcpServerStatus/list",
+              frame: { id: 3, result: { data: [] } },
+            },
+            {
+              type: "expect_outbound",
+              label: "mcpServer/oauth/login",
+              frame: {
+                id: 4,
+                method: "mcpServer/oauth/login",
+                params: { name: "linear", threadId: nativeThreadId, timeoutSecs: 300 },
+              },
+            },
+            {
+              type: "emit_inbound",
+              label: "mcpServer/oauth/login",
+              frame: { id: 4, result: { authorizationUrl } },
+            },
+            {
+              type: "emit_inbound",
+              label: "mcpServer/oauthLogin/completed",
+              frame: {
+                method: "mcpServer/oauthLogin/completed",
+                params: { name: "linear", threadId: nativeThreadId, success: true },
+              },
+            },
+          ],
+        }),
+        undefined,
+        undefined,
+        undefined,
+        (entry) =>
+          entry.label === "mcpServer/oauthLogin/completed"
+            ? Deferred.await(reached).pipe(Effect.asVoid)
+            : Effect.void,
+      );
+      const { mcpSignIn } = harness.runtime;
+      assert.isDefined(mcpSignIn);
+      const input = { providerThread: harness.providerThread, server: "linear" };
+      yield* mcpSignIn.start(input);
+      yield* mcpSignIn.complete({
+        ...input,
+        callbackUrl: `${redirectUri}?code=pasted-code&state=pasted-state`,
+      });
+      assert.equal(yield* Deferred.await(reached), "/callback?code=pasted-code&state=pasted-state");
+      const recorded = JSON.stringify(spans, (_, value: unknown) =>
+        typeof value === "bigint" ? String(value) : value,
+      );
+      assert.include(recorded, "CodexAdapterV2.mcpSignIn.complete");
+      assert.notMatch(recorded, /pasted-(?:code|state)/);
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          layerAdapterServices,
+          NodeServices.layer,
+          NodeCrypto.layer,
+          Layer.succeed(Tracer.Tracer, tracer),
+        ),
+      ),
+    );
+  });
+
+  it.effect("replaces a sign-in in the same thread and frees the server when it expires", () =>
+    Effect.gen(function* () {
+      const [first, second] = ["sign-in-first", "sign-in-second"] as const;
+      const authorizationUrl = (state: string) =>
+        `https://linear.example/authorize?redirect_uri=http%3A%2F%2F127.0.0.1%3A50123%2Fcallback&state=${state}`;
+      const started = (
+        id: number,
+        thread: string,
+        state = thread,
+      ): Array<CodexReplay.CodexAppServerReplayEntry> => [
+        {
+          type: "expect_outbound",
+          label: "mcpServerStatus/list",
+          frame: {
+            id,
+            method: "mcpServerStatus/list",
+            params: { serverName: "linear", threadId: thread, detail: "toolsAndAuthOnly" },
+          },
+        },
+        {
+          type: "emit_inbound",
+          label: "mcpServerStatus/list",
+          frame: { id, result: { data: [] } },
+        },
+        {
+          type: "expect_outbound",
+          label: "mcpServer/oauth/login",
+          frame: {
+            id: id + 1,
+            method: "mcpServer/oauth/login",
+            params: { name: "linear", threadId: thread, timeoutSecs: 300 },
+          },
+        },
+        {
+          type: "emit_inbound",
+          label: "mcpServer/oauth/login",
+          frame: { id: id + 1, result: { authorizationUrl: authorizationUrl(state) } },
+        },
+      ];
+      const harness = yield* makeCodexReplayHarness(
+        makeCodexReplayTranscript({
+          scenario: "codex-mcp-abandoned-sign-in",
+          entries: [
+            ...codexReplayPreamble({
+              nativeThreadId: first,
+              nativeTurnId: "unused",
+              prompt: "work",
+            }).slice(0, 5),
+            ...started(3, first),
+            ...started(5, first, "replacement"),
+            ...started(7, second),
+          ],
+        }),
+      );
+      const { mcpSignIn } = harness.runtime;
+      assert.isDefined(mcpSignIn);
+      const input = { providerThread: harness.providerThread, server: "linear" };
+      const other = {
+        ...input,
+        providerThread: {
+          ...harness.providerThread,
+          id: ProviderThreadId.make("provider-thread-second"),
+          nativeThreadRef: { ...harness.providerThread.nativeThreadRef!, nativeId: second },
+        },
+      };
+      yield* mcpSignIn.start(input);
+      const refused = yield* mcpSignIn.start(other).pipe(Effect.result);
+      assert.equal(refused._tag, "Failure");
+      if (refused._tag === "Failure") {
+        assert.include(refused.failure, {
+          detail: "Another conversation is signing in to linear. Try again when it finishes.",
+        });
+      }
+      assert.deepEqual(yield* mcpSignIn.start(input), {
+        authorizationUrl: authorizationUrl("replacement"),
+      });
+      const stale = yield* Effect.flip(
+        mcpSignIn.complete({
+          ...input,
+          callbackUrl: `http://127.0.0.1:50123/callback?code=c1&state=${first}`,
+        }),
+      );
+      assert.include(stale, {
+        detail:
+          "That address isn't from this sign-in. Paste the address your browser went to after you approved.",
+      });
+      yield* TestClock.adjust("5 minutes");
+      assert.deepEqual(yield* mcpSignIn.start(other), {
+        authorizationUrl: authorizationUrl(second),
+      });
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          layerAdapterServices,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
+  it.effect.each(["before", "during", "before, with its notice dismissed,"] as const)(
     "surfaces a user MCP server that fails to start %s the turn, with a sign-in when it needs one",
     (timing) =>
       Effect.gen(function* () {
+        // During the turn, the gateway also says example_mcp waits on T3's own sign-in.
+        const relayed = timing === "during";
+        const dismissed = timing === "before, with its notice dismissed,";
+        yield* (yield* ServerSettings.ServerSettingsService).updateSettings({
+          dismissedMcpSignIns: dismissed ? ["example_mcp", "login_mcp"] : [],
+        });
         const nativeThreadId = "mcp-startup-failed-thread";
         const nativeTurnId = "mcp-startup-failed-turn";
         const startupError =
@@ -6268,7 +6579,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         const transcript = makeCodexReplayTranscript({
           scenario: "codex-mcp-startup-failed",
           entries: [
-            ...(timing === "before"
+            ...(!relayed
               ? [...preamble.slice(0, turnStart), ...startup, ...preamble.slice(turnStart)]
               : [...preamble, ...startup]),
             {
@@ -6284,7 +6595,29 @@ describe("CodexAdapterV2 post-settle continuation", () => {
             },
           ],
         });
-        const harness = yield* makeCodexReplayHarness(transcript);
+        const sessions = yield* McpProviderSessions.McpProviderSessions;
+        let relayedThread: ThreadId | undefined;
+        const harness = yield* makeCodexReplayHarness(
+          transcript,
+          undefined,
+          undefined,
+          undefined,
+          // Once the turn runs: a session known earlier would change how the turn starts.
+          (entry) =>
+            entry.label !== "mcp-starting" || relayedThread === undefined
+              ? Effect.void
+              : sessions.set({
+                  environmentId: EnvironmentId.make("environment-codex-gateway"),
+                  threadId: relayedThread,
+                  providerSessionId: "provider-session-codex-gateway",
+                  providerInstanceId: ProviderInstanceId.make("codex"),
+                  endpoint: "http://127.0.0.1:43123/mcp",
+                  authorizationHeader: "Bearer secret-codex-token",
+                  browserToolsAvailable: true,
+                  gatewaySignInRequired: (server) => Effect.succeed(server === "example_mcp"),
+                }),
+        );
+        if (relayed) relayedThread = harness.threadId;
         yield* harness.runtime.startTurn(
           makeCodexTestTurnInput({
             threadId: harness.threadId,
@@ -6301,9 +6634,33 @@ describe("CodexAdapterV2 post-settle continuation", () => {
             : [],
         );
         assert.deepEqual(notices, [
-          ["MCP server example_mcp failed to start", null],
-          ["MCP server login_mcp failed to start", "login_mcp"],
+          ["MCP server example_mcp failed to start", relayed ? "example_mcp" : null],
+          ...(dismissed ? [] : [["MCP server login_mcp failed to start", "login_mcp"]]),
         ]);
+        // Settings lists both, and only what it lists without a sign-in may leave the thread.
+        const { threadId, providerThread } = harness;
+        const signIn = { threadId, providerThreadId: providerThread.id };
+        assert.deepEqual(
+          (yield* sessions.startupFailures).map((failure) => [
+            failure.name,
+            failure.definedBy,
+            failure.signIn ?? failure.detail,
+          ]),
+          [
+            ["example_mcp", "agent", relayed ? signIn : startupError],
+            ["login_mcp", "agent", signIn],
+          ],
+        );
+        assert.deepEqual(
+          harness.events.flatMap((event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.type === "system_notice" &&
+            event.turnItem.mcpStartupFailures !== undefined
+              ? [[event.turnItem.message, event.turnItem.mcpStartupFailures]]
+              : [],
+          ),
+          relayed ? [] : [[startupError, [mcpFailureKey((yield* sessions.startupFailures)[0]!)]]],
+        );
       }).pipe(
         Effect.provide(
           Layer.mergeAll(
@@ -6441,6 +6798,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       });
       const first = codexReplayPreamble({ nativeThreadId, nativeTurnId: "repeat-turn-1", prompt });
       const second = codexReplayPreamble({ nativeThreadId, nativeTurnId: "repeat-turn-2", prompt });
+      const third = codexReplayPreamble({ nativeThreadId, nativeTurnId: "repeat-turn-3", prompt });
       const turnStart = first.findIndex(
         (entry) => entry.type === "expect_outbound" && entry.label === "turn/start",
       );
@@ -6457,9 +6815,13 @@ describe("CodexAdapterV2 post-settle continuation", () => {
             status("computer-use", "failed"),
             status("flaky", "ready"),
             status("flaky", "failed"),
-            status("other", "failed", "boom"),
+            status("other", "failed", "boom at https://me:key@other.test/mcp?token=abc"),
+            status("t3-code", "failed"),
             ...second.slice(5, 7).map((entry) => withReplayRequestId(entry, 4)),
             completed("repeat-turn-2"),
+            status("computer-use", "ready"),
+            ...third.slice(5, 7).map((entry) => withReplayRequestId(entry, 5)),
+            completed("repeat-turn-3"),
           ],
         }),
       );
@@ -6491,7 +6853,30 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         `${turn.runId}: MCP server flaky failed to start`,
         "mcp-startup-repeat-run-2: MCP server flaky failed to start",
         "mcp-startup-repeat-run-2: MCP server other failed to start",
+        "mcp-startup-repeat-run-2: MCP server t3-code failed to start",
       ]);
+      assert.include(JSON.stringify(harness.events), "MCP server other failed to start.");
+      assert.notMatch(JSON.stringify(harness.events), /me:key|token=abc|boom/);
+      const sessions = yield* McpProviderSessions.McpProviderSessions;
+      const failed = (yield* sessions.startupFailures).map(({ name, detail }) => [name, detail]);
+      assert.deepEqual(
+        failed.map(([name]) => name),
+        ["computer-use", "flaky", "other"],
+      );
+      assert.equal(failed[2]?.[1], "MCP server other failed to start.");
+      yield* harness.runtime.startTurn({
+        ...turn,
+        runId: RunId.make("mcp-startup-repeat-run-3"),
+        attemptId: RunAttemptId.make("mcp-startup-repeat-attempt-3"),
+        rootNodeId: NodeId.make("mcp-startup-repeat-root-3"),
+        runOrdinal: 3,
+        providerTurnOrdinal: 3,
+      });
+      yield* harness.awaitTerminal(3);
+      assert.deepEqual(
+        (yield* sessions.startupFailures).map(({ name }) => name),
+        ["flaky", "other"],
+      );
     }).pipe(
       Effect.scoped,
       Effect.provide(
@@ -8096,6 +8481,82 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       );
       assert.equal(resumed.status, "idle");
       assert.equal(DateTime.toEpochMillis(resumed.updatedAt), 1782622450000);
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          layerAdapterServices,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
+  it.effect.each([
+    { request: "thread/start", message: requiredMcpFailure, shown: requiredMcpFailureShown },
+    { request: "thread/resume", message: requiredMcpFailure, shown: requiredMcpFailureShown },
+    { request: "thread/fork", message: requiredMcpFailure, shown: requiredMcpFailureShown },
+    // Anything else Codex says stays as it is.
+    { request: "thread/start", message: "model gpt-x not found", shown: "model gpt-x not found" },
+  ])("fails $request with fixed text for a required MCP server", ({ request, message, shown }) =>
+    Effect.gen(function* () {
+      const nativeThreadId = "required-mcp-thread";
+      const preamble = codexReplayPreamble({
+        nativeThreadId,
+        nativeTurnId: "unused-turn",
+        prompt: "unused-prompt",
+      });
+      const starts = request === "thread/start";
+      const id = starts ? 2 : 3;
+      const entries: Array<CodexReplay.CodexAppServerReplayEntry> = [
+        ...preamble.slice(0, starts ? 4 : 5),
+        ...(starts
+          ? []
+          : [
+              {
+                type: "expect_outbound" as const,
+                label: request,
+                frame: {
+                  id,
+                  method: request,
+                  params: {
+                    threadId: nativeThreadId,
+                    excludeTurns: true,
+                    cwd: CODEX_TEST_RUNTIME_POLICY.cwd,
+                    model: CODEX_TEST_MODEL_SELECTION.model,
+                    config: CodexAdapterV2.CODEX_THREAD_CONFIG,
+                  },
+                },
+              },
+            ]),
+        {
+          type: "emit_inbound",
+          label: "refused",
+          frame: { id, error: { code: -32603, message, data: message } },
+        },
+      ];
+      const harness = makeCodexReplayHarness(
+        makeCodexReplayTranscript({ scenario: `codex-required-mcp-${request.slice(7)}`, entries }),
+      );
+      const failure = yield* Effect.gen(function* () {
+        const { runtime, providerThread } = yield* harness;
+        const target = {
+          modelSelection: CODEX_TEST_MODEL_SELECTION,
+          runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
+        };
+        yield* request === "thread/resume"
+          ? runtime.resumeThread({ providerThread, ...target })
+          : runtime.forkThread({
+              sourceProviderThread: providerThread,
+              sourceProviderTurns: [],
+              targetThreadId: ThreadId.make("required-mcp-fork"),
+              ...target,
+            });
+      }).pipe(Effect.flip);
+      const everything = NodeUtil.inspect(failure, { depth: Infinity });
+      assert.include(everything, `errorMessage: '${shown}'`);
+      assert.notInclude(everything, "answered-");
     }).pipe(
       Effect.provide(
         Layer.mergeAll(

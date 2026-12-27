@@ -175,6 +175,7 @@ A few settings need care:
     "browserCookieImport": false,
     "previewTunnel": false,
     "worktreeLayoutCommands": false,
+    "mcpGateway": false,
     "providers": {
       "allowedDrivers": ["claudeAgent", "codex"],
       "instances": {
@@ -269,6 +270,8 @@ so restart syy3code after that.
   `t3.json` declares, whether or not a user approved them. Such a project gets no new worktree
   threads; existing thread folders are restored as plain checkouts and removed without the
   project's `remove` command.
+- `mcpGateway: false`: syy3code does not add its own sign-ins to the [MCP servers](./tools.md)
+  agents use. Agents reach every server directly and sign in themselves.
 
 ### Providers
 

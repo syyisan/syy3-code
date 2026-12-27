@@ -21,7 +21,8 @@ import { extractToolActivityPresentation } from "@t3tools/client-runtime/work-lo
 import { classifyToolActivity, collectToolFilePaths } from "@t3tools/shared/toolActivity";
 import { CODEX_UPDATED_NOTICE } from "@t3tools/shared/codexUpdatedNotice";
 import { backgroundWorkStoppedNames } from "@t3tools/shared/backgroundWorkStopped";
-import { mcpServersLeftOutNames } from "@t3tools/shared/mcpServersLeftOut";
+import { APP_NAME } from "@t3tools/shared/appIdentity";
+import { mcpServersLeftOutNames, mcpVariablesUnsetNames } from "@t3tools/shared/mcpServersLeftOut";
 import { worktreeSetAsideFolder } from "@t3tools/shared/worktreeSetAside";
 import { formatReadToolLabel, formatSearchToolLabel } from "@t3tools/shared/toolActivityCopy";
 import type { HtmlRenderReference } from "@t3tools/shared/htmlRender";
@@ -516,6 +517,7 @@ function projectedWorkEntry(
     case "system_notice": {
       const setAsideFolder = worktreeSetAsideFolder(item.message);
       const leftOutMcpServers = mcpServersLeftOutNames(item.message);
+      const unsetMcpVariables = mcpVariablesUnsetNames(item.message);
       const stoppedWork = backgroundWorkStoppedNames(item.message);
       return {
         ...common,
@@ -550,13 +552,20 @@ function projectedWorkEntry(
                         { servers: leftOutMcpServers },
                       ),
                     )
-                  : stoppedWork !== null
+                  : unsetMcpVariables !== null
                     ? resolve(
-                        msg("Starting a new conversation stopped this background work: {work}", {
-                          work: stoppedWork,
-                        }),
+                        msg(
+                          "The agent started without these MCP servers because an environment variable they name isn't set: {servers}. Set the variable in your shell profile, or in the environment {app} runs in and restart {app}. Then choose Restart agent session in the command palette and send a message.",
+                          { servers: unsetMcpVariables, app: APP_NAME },
+                        ),
                       )
-                    : item.message,
+                    : stoppedWork !== null
+                      ? resolve(
+                          msg("Starting a new conversation stopped this background work: {work}", {
+                            work: stoppedWork,
+                          }),
+                        )
+                      : item.message,
         ...(item.level === "info" ? {} : { sourceActivityKind: "runtime.warning" }),
       };
     }
@@ -650,6 +659,12 @@ export interface TimelineEntriesInput {
   readonly plans?: ReadonlyArray<OrchestrationV2PlanArtifact>;
   readonly resolve?: MessageResolver;
   readonly locale?: string;
+  /**
+   * The MCP startup failures nobody has seen in Settings → Tools on this client, by
+   * `mcpFailureKey`. Undefined shows every notice.
+   */
+  readonly unseenMcpFailures?: ReadonlyArray<string> | undefined;
+  readonly listedMcpFailures?: ReadonlyArray<string> | undefined;
 }
 
 export interface TimelineEntriesProjection {
@@ -663,6 +678,11 @@ export function deriveTimelineEntriesFromVisibleTurnItems(
 ): TimelineEntry[] {
   const committedMessageIds = new Set<string>();
   const entries: TimelineEntry[] = [];
+  // The last field of mcpFailureKey is the reason. The rest identifies the server in Settings.
+  const failureScope = (key: string) => key.slice(0, key.lastIndexOf(",") + 1) || key;
+  const listedFailures = new Set(input.listedMcpFailures);
+  const listedScopes = new Set(input.listedMcpFailures?.map(failureScope));
+  const unseenFailures = new Set(input.unseenMcpFailures);
   const attemptByRootNodeId = new Map(
     (input.attempts ?? []).map((attempt) => [attempt.rootNodeId, attempt] as const),
   );
@@ -698,6 +718,16 @@ export function deriveTimelineEntriesFromVisibleTurnItems(
     const { item } = row;
     if (turnItemIsWorkspacePreparation(item) && !item.deferredWork) continue;
     if (item.type === "checkpoint") continue;
+    if (
+      item.type === "system_notice" &&
+      input.unseenMcpFailures !== undefined &&
+      item.mcpStartupFailures?.some(
+        (key) =>
+          unseenFailures.has(key) ||
+          (!listedFailures.has(key) && listedScopes.has(failureScope(key))),
+      ) === false
+    )
+      continue;
     if (turnItemIsWithdrawnReply(item)) continue;
     if (
       item.type === "user_message" &&
@@ -1088,7 +1118,9 @@ function reuseTimelineEntries(
     !shallow(input.attempts, before.attempts) ||
     !shallow(input.nodes, before.nodes) ||
     !samePlanStatuses(input.plans, before.plans) ||
-    input.resolve !== before.resolve
+    input.resolve !== before.resolve ||
+    !shallow(input.unseenMcpFailures, before.unseenMcpFailures) ||
+    !shallow(input.listedMcpFailures, before.listedMcpFailures)
   ) {
     return null;
   }

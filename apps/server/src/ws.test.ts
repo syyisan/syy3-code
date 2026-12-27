@@ -1,3 +1,4 @@
+import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import { WebSocket } from "@effect/platform-node/NodeWS";
@@ -115,6 +116,7 @@ import * as HostResources from "./resourceMonitor/HostResources.ts";
 import * as ManagedProjectFolders from "./project/ManagedProjectFolders.ts";
 import * as ThreadWorkspaceService from "./project/ThreadWorkspaceService.ts";
 import * as McpAppRequests from "./mcpApps/McpAppRequests.ts";
+import * as AgentMcpServers from "./mcp/AgentMcpServers.ts";
 import * as McpSignIn from "./mcpApps/McpSignIn.ts";
 import * as ModelManifest from "./provider/ModelManifest.ts";
 import * as Orchestrator from "./orchestration-v2/Orchestrator.ts";
@@ -1522,6 +1524,7 @@ it.effect("shell snapshots omit idle children and older settled threads only on 
 
 // Build the production RPC layer; unrelated capabilities fail if this test calls them.
 const layerUnusedConfigRpcServices = Layer.mergeAll(
+  McpProviderSessions.layer,
   Layer.mock(DocumentText.DocumentText)({}),
   Layer.mock(ServerSecretStore.ServerSecretStore)({}),
   Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
@@ -1592,6 +1595,7 @@ const layerUnusedConfigRpcServices = Layer.mergeAll(
   ),
   Layer.mock(McpAppRequests.McpAppRequests)({}),
   Layer.mock(McpSignIn.McpSignIn)({}),
+  Layer.mock(AgentMcpServers.AgentMcpServers)({}),
   Layer.mock(ModelManifest.ModelManifest)({}),
   Layer.mock(OrchestrationEventStore.OrchestrationEventStore)({
     eventLogId: "test-log",
@@ -2305,8 +2309,10 @@ it.effect("on-demand clients get provider config without workspace snapshots", (
       }),
     ).pipe(Layer.provide(layerUnusedConfigRpcServices));
     const preparedCheckpoints = yield* Queue.unbounded<string>();
+    const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
     const configRpcServices = Layer.mergeAll(
       layerUnusedConfigRpcServices,
+      Layer.succeed(McpProviderSessions.McpProviderSessions, mcpSessions),
       layerCopyingSettings,
       Layer.mock(CheckpointStore.CheckpointStore)({
         prepareProjectCheckpoint: (cwd) => Queue.offer(preparedCheckpoints, cwd),
@@ -2707,9 +2713,52 @@ it.effect("on-demand clients get provider config without workspace snapshots", (
     }
     assert.equal(yield* Queue.take(preparedCheckpoints), "/composer");
     assert.deepEqual(yield* Queue.clear(preparedCheckpoints), []);
+
+    // Each stream below shares its queue with these, which would take its events.
+    yield* readOnlyServer.write(0, {
+      _tag: "Interrupt",
+      requestId: RpcMessage.RequestId("read-only-config"),
+      interruptors: [],
+    });
+    // Failed MCP servers name what the agents are set up with: only who manages providers sees them.
+    const failure = { name: "docs", canDisable: true };
+    const thread = ThreadId.make("thread-with-a-failed-server");
+    yield* mcpSessions.reportStartup(thread, instanceId, "docs", failure);
+    for (const [scope, listed] of [
+      [AuthSettingsWriteScope, undefined],
+      [AuthProvidersManageScope, ["docs"]],
+    ] as const) {
+      const rpc = yield* makeServer([AuthOrchestrationReadScope, scope]);
+      const requestId = RpcMessage.RequestId(`mcp-failures-${scope}`);
+      yield* rpc.write(0, {
+        _tag: "Request",
+        id: requestId,
+        tag: WS_METHODS.subscribeServerConfig,
+        payload: { workspaceSnapshotsOnDemand: true, providerStatusDeltas: true },
+        headers: Headers.empty,
+      });
+      const first = (yield* Queue.take(responses)) as ServerConfigStreamEvent;
+      if (first.type !== "snapshot") return yield* Effect.die("Missing snapshot");
+      assert.deepEqual(
+        first.config.providers[0]?.mcpStartupFailures?.map(({ name }) => name),
+        listed && [...listed],
+      );
+      if (listed !== undefined) {
+        yield* rpc.write(0, { _tag: "Ack", requestId });
+        yield* mcpSessions.reportStartup(thread, instanceId, "docs", null);
+        yield* Queue.offer(providerChanges, registryProviders);
+        yield* Queue.take(pulled);
+        yield* TestClock.adjust("1 second");
+        const recovered = (yield* Queue.take(responses)) as ServerConfigStreamEvent;
+        if (recovered.type !== "providerStatusDeltas") return yield* Effect.die("Missing recovery");
+        assert.notProperty(recovered.payload.providers[0], "mcpStartupFailures");
+      }
+      yield* rpc.write(0, { _tag: "Interrupt", requestId, interruptors: [] });
+    }
   }).pipe(
     Effect.provide(
       Layer.mergeAll(
+        McpProviderSessions.layer,
         Layer.fresh(layerConfigSources),
         Layer.mock(PreviewAutomationBroker.PreviewAutomationBroker)({}),
         Layer.mock(ServerBrowser.ServerBrowser)({}),
