@@ -2,6 +2,7 @@ import * as NodeHttpPlatform from "@effect/platform-node/NodeHttpPlatform";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   GUEST_HISTORY_ROUTE,
+  GUEST_MEDIA_ROUTE,
   GUEST_MESSAGE_MAX_LENGTH,
   GUEST_ROUTE_PREFIX,
   GUEST_SHARE_PARAM,
@@ -15,6 +16,7 @@ import {
 import { assert, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
@@ -198,6 +200,46 @@ it.effect("negotiates compact guest SSE snapshots and history pages on the wire"
       assert.strictEqual(decodedHistory.items[0]?.item.id, turnItem.id);
     }),
   ),
+);
+
+it.effect("serves the part of an image a guest page asks for", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const directory = yield* fs.makeTempDirectoryScoped({ prefix: "guest-media-" });
+    const path = `${directory}/loop.gif`;
+    yield* fs.writeFileString(path, "0123456789");
+    const layerApp = layer.pipe(
+      Layer.provideMerge(
+        Layer.mock(GuestShareService)({
+          media: () => Effect.succeed({ path, mimeType: "image/gif" }),
+        }),
+      ),
+      Layer.provideMerge(Layer.mergeAll(NodeHttpPlatform.layer, NodeServices.layer)),
+    );
+    const { handler, dispose } = HttpRouter.toWebHandler(layerApp, { disableLogger: true });
+    yield* Effect.addFinalizer(() => Effect.promise(dispose));
+    for (const [range, status, contentRange, body] of [
+      [undefined, 200, null, "0123456789"],
+      ["bytes=0-3", 206, "bytes 0-3/10", "0123"],
+      ["bytes=4-99", 206, "bytes 4-9/10", "456789"],
+      ["bytes=10-99", 416, null, ""],
+    ] as const) {
+      const response = yield* Effect.promise(() =>
+        handler(
+          new Request(`http://localhost${GUEST_MEDIA_ROUTE}?${GUEST_SHARE_PARAM}=s&path=${path}`, {
+            headers: {
+              cookie: `${guestSessionCookieName(GuestShareId.make("s"))}=session-token`,
+              ...(range === undefined ? {} : { range }),
+            },
+          }),
+        ),
+      );
+      assert.strictEqual(response.status, status);
+      assert.strictEqual(response.headers.get("content-range"), contentRange);
+      assert.strictEqual(response.headers.get("cache-control"), "no-store");
+      assert.strictEqual(yield* Effect.promise(() => response.text()), body);
+    }
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
 it.effect("keeps a JSON file a guest attaches as a file, not a form field", () =>

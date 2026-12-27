@@ -2971,6 +2971,16 @@ describe("AssetAccess", () => {
         expect(head.headers.get("content-length")).toBe(String(screenshotPng.byteLength));
         expect(yield* Effect.promise(() => head.text())).toBe("");
 
+        const start = yield* Effect.promise(() =>
+          handler(new Request(url, { headers: { range: "bytes=0-7" } })),
+        );
+        expect(start.status).toBe(206);
+        expect(start.headers.get("content-type")).toBe("image/png");
+        expect(start.headers.get("content-range")).toBe(`bytes 0-7/${screenshotPng.byteLength}`);
+        expect(new Uint8Array(yield* Effect.promise(() => start.arrayBuffer()))).toEqual(
+          screenshotPng.slice(0, 8),
+        );
+
         const unchanged = yield* Effect.promise(() =>
           handler(new Request(url, { headers: { "if-none-match": etag! } })),
         );

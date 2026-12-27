@@ -22,6 +22,7 @@ import {
 import * as ByteSize from "effect/ByteSize";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import { HttpRouter, HttpServerRequest, HttpServerResponse, Multipart } from "effect/http";
@@ -30,7 +31,7 @@ import * as HttpIncomingMessage from "effect/http/HttpIncomingMessage";
 import { htmlRenderFileName } from "@t3tools/shared/htmlRender";
 
 import { eventStreamResponse } from "../eventStreamResponse.ts";
-import { assetFileResponse, downloadContentDisposition } from "../http.ts";
+import { assetByteRange, assetFileResponse, downloadContentDisposition } from "../http.ts";
 import type { GuestUpload } from "./guestAttachments.ts";
 import { GuestShareAccessError, GuestShareService } from "./GuestShareService.ts";
 
@@ -311,6 +312,27 @@ const commandOutputRoute = HttpRouter.add(
   }),
 );
 
+/** A stored file, or the part of it that the page asks for to see whether it moves. */
+const storedFileResponse = Effect.fn("guest.storedFileResponse")(function* (
+  path: string,
+  headers: Record<string, string>,
+) {
+  const request = yield* HttpServerRequest.HttpServerRequest;
+  const fs = yield* FileSystem.FileSystem;
+  const range =
+    request.headers.range === undefined || request.headers["if-range"] !== undefined
+      ? null
+      : assetByteRange(request.headers.range, (yield* fs.stat(path)).size);
+  if (range === null) return yield* HttpServerResponse.file(path, { headers });
+  if (range._tag === "Unsatisfiable") return HttpServerResponse.empty({ status: 416, headers });
+  return yield* HttpServerResponse.file(path, {
+    status: 206,
+    offset: range.offset,
+    bytesToRead: range.bytesToRead,
+    headers: { ...headers, "content-range": range.contentRange },
+  });
+});
+
 // Images of the four checked types load inline; anything else downloads as bytes, so a guest's
 // HTML or SVG never renders as a page on this origin.
 const attachmentRoute = HttpRouter.add(
@@ -323,17 +345,15 @@ const attachmentRoute = HttpRouter.add(
     const guestShares = yield* GuestShareService;
     return yield* guestShares.attachment(yield* sessionToken, attachmentId).pipe(
       Effect.flatMap(({ path, attachment }) =>
-        HttpServerResponse.file(path, {
-          headers: {
-            ...FILE_HEADERS,
-            ...(attachment.type === "image" &&
-            isProviderSendTurnSupportedImageMimeType(attachment.mimeType)
-              ? { "content-type": attachment.mimeType }
-              : {
-                  "content-type": "application/octet-stream",
-                  "content-disposition": downloadContentDisposition(attachment.name),
-                }),
-          },
+        storedFileResponse(path, {
+          ...FILE_HEADERS,
+          ...(attachment.type === "image" &&
+          isProviderSendTurnSupportedImageMimeType(attachment.mimeType)
+            ? { "content-type": attachment.mimeType }
+            : {
+                "content-type": "application/octet-stream",
+                "content-disposition": downloadContentDisposition(attachment.name),
+              }),
         }),
       ),
       Effect.catchTags({ GuestShareAccessError: errorResponse }),
@@ -353,7 +373,7 @@ const mediaRoute = HttpRouter.add(
     const guestShares = yield* GuestShareService;
     return yield* guestShares.media(yield* sessionToken, path).pipe(
       Effect.flatMap(({ path, mimeType }) =>
-        HttpServerResponse.file(path, { headers: { ...FILE_HEADERS, "content-type": mimeType } }),
+        storedFileResponse(path, { ...FILE_HEADERS, "content-type": mimeType }),
       ),
       Effect.catchTags({ GuestShareAccessError: errorResponse }),
       Effect.orElseSucceed(() => HttpServerResponse.empty({ status: 500, headers: NO_STORE })),

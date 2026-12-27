@@ -477,6 +477,13 @@ open those files in another app. Ebooks protected by DRM need a compatible reade
 Select an image or video attachment or link to preview it. Playback support depends
 on your browser or device; save an unsupported video to open it in another app.
 
+On web and desktop, an image you mention in your text shows right there once you send the message;
+images you don't mention show above it. Headings, tables, quotes, and a second mention of the same
+image keep the chip.
+
+On web and desktop, an image that moves shows its format, such as `GIF`, in its top left corner until
+you point at it. An image from another site shows it only when its address ends in `.gif` or `.apng`.
+
 On web and desktop, right-click media to save it or copy its path or URL. On mobile,
 touch and hold an image or video thumbnail and choose **Save or share**. On iOS,
 return to the thumbnail to open this menu after watching a full-screen video.

@@ -444,6 +444,10 @@
       "types": "./src/filePreview.ts",
       "import": "./src/filePreview.ts"
     },
+    "./animatedImage": {
+      "types": "./src/animatedImage.ts",
+      "import": "./src/animatedImage.ts"
+    },
     "./imageDimensions": {
       "types": "./src/imageDimensions.ts",
       "import": "./src/imageDimensions.ts"

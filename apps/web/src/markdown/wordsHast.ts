@@ -29,6 +29,7 @@ import {
 } from "@t3tools/shared/markdownHast";
 
 import { rehypeChipPunctuation } from "../components/chat/markdownChipPunctuation";
+import { groupContextImages } from "../components/chat/markdownContextImages";
 import { rehypeHeadingIds } from "../components/chat/markdownFragments";
 import { rehypeTextDirection } from "../components/chat/markdownTextDirection";
 import { setBareLinkMeasure } from "@t3tools/shared/markdownClipboard";
@@ -38,7 +39,8 @@ import { ascendingRangeLookup, type MarkdownRange } from "@t3tools/shared/markdo
 export interface MarkdownExtensions {
   /**
    * A sent user message: a single `~` stays text, and a written list number that breaks the
-   * sequence stays, so the bubble shows what the composer showed.
+   * sequence stays, so the bubble shows what the composer showed. Images named in the text are
+   * grouped so that they can show there (groupContextImages).
    */
   readonly userMessage?: boolean;
   /** Spaces typed at the start of a line show, as the composer showed them (keepLeadingWhitespace). */
@@ -1760,6 +1762,7 @@ export function wordsHast(markdown: string, options: WordsHastOptions): Root {
   addHeadingIds(hast);
   addTextDirection(hast as never);
   groupChipPunctuation(hast as never);
+  if (extensions.userMessage) groupContextImages(hast, source);
   return hast;
 }
 

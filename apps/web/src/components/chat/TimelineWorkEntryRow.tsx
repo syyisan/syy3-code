@@ -55,6 +55,7 @@ import type { SideThreadOpenIntent } from "@t3tools/client-runtime/side-thread";
 import { Button, InlineButton } from "../ui/button";
 import { SideThreadsOpenContext, useSideThreadTrigger } from "../../hooks/useSideThreadTrigger";
 import { useAssetUrls } from "../../assets/assetUrls";
+import { AnimatedImageBadge } from "../media/AnimatedImageBadge";
 import { observeResize } from "../../lib/observeResize";
 import { useQuietThreadShell } from "../../state/entities";
 import {
@@ -957,14 +958,21 @@ function QuestionAnswerHistory({
                     href={url ?? undefined}
                     target="_blank"
                     rel="noreferrer"
-                    className="text-sm underline"
+                    className="relative text-sm underline"
                   >
                     {attachment.type === "image" && url ? (
-                      <img
-                        src={url}
-                        alt={attachment.name}
-                        className="h-20 max-w-32 rounded object-contain"
-                      />
+                      <>
+                        <img
+                          src={url}
+                          alt={attachment.name}
+                          className="h-20 max-w-32 rounded object-contain"
+                        />
+                        <AnimatedImageBadge
+                          src={url}
+                          name={attachment.name}
+                          mimeType={attachment.mimeType}
+                        />
+                      </>
                     ) : (
                       attachment.name
                     )}

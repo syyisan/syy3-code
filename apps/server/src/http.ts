@@ -159,7 +159,7 @@ export function assetResponseHeaders(
   };
 }
 
-function assetByteRange(header: string, size: bigint) {
+export function assetByteRange(header: string, size: bigint) {
   const match = /^bytes=(\d*)-(\d*)$/i.exec(header.trim());
   if (!match || (!match[1] && !match[2])) return null;
   const first = match[1] ? BigInt(match[1]) : null;
@@ -217,6 +217,29 @@ const bytesOrHeadResponse = (
         ...(contentType !== undefined ? { contentType } : {}),
       });
 
+/** `null` when the header asks for no range this server serves, so the whole body answers. */
+const bytesRangeResponse = (
+  body: Uint8Array,
+  headers: Record<string, string>,
+  rangeHeader: string,
+  contentType?: string,
+) => {
+  const range = assetByteRange(rangeHeader, BigInt(body.byteLength));
+  if (range === null) return null;
+  if (range._tag === "Unsatisfiable") {
+    return HttpServerResponse.empty({
+      status: 416,
+      headers: { ...headers, "Content-Range": `bytes */${body.byteLength}` },
+    });
+  }
+  const start = Number(range.offset);
+  return HttpServerResponse.uint8Array(body.subarray(start, start + Number(range.bytesToRead)), {
+    status: 206,
+    headers: { ...headers, "Content-Range": range.contentRange },
+    ...(contentType !== undefined ? { contentType } : {}),
+  });
+};
+
 const filePreviewHashedResponse = (
   body: Uint8Array,
   headers: Record<string, string>,
@@ -235,23 +258,8 @@ const filePreviewHashedResponse = (
     headers["Accept-Ranges"] = "bytes";
   }
   if (options?.rangeHeader) {
-    const range = assetByteRange(options.rangeHeader, BigInt(body.byteLength));
-    if (range?._tag === "Unsatisfiable") {
-      return HttpServerResponse.empty({
-        status: 416,
-        headers: { ...headers, "Content-Range": `bytes */${body.byteLength}` },
-      });
-    }
-    if (range?._tag === "Range") {
-      const start = Number(range.offset);
-      return HttpServerResponse.uint8Array(
-        body.subarray(start, start + Number(range.bytesToRead)),
-        {
-          status: 206,
-          headers: { ...headers, "Content-Range": range.contentRange },
-        },
-      );
-    }
+    const ranged = bytesRangeResponse(body, headers, options.rangeHeader);
+    if (ranged !== null) return ranged;
   }
   headers.ETag = etag;
   return bytesOrHeadResponse(body, headers, method);
@@ -798,6 +806,7 @@ export const layerAssetRoute = HttpRouter.add(
       const headers = {
         "cache-control": "private, max-age=3600",
         "x-content-type-options": "nosniff",
+        "accept-ranges": "bytes",
         etag,
       };
       if (matchesIfNoneMatch(request.headers["if-none-match"], etag)) {
@@ -806,6 +815,13 @@ export const layerAssetRoute = HttpRouter.add(
           headers: { ...headers, vary: "Accept-Encoding" },
         });
       }
+      const ranged =
+        request.method === "GET" &&
+        request.headers.range !== undefined &&
+        request.headers["if-range"] === undefined
+          ? bytesRangeResponse(asset.bytes, headers, request.headers.range, asset.mimeType)
+          : null;
+      if (ranged !== null) return ranged;
       return bytesOrHeadResponse(
         asset.bytes,
         headers,

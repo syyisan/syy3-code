@@ -10,6 +10,7 @@ export const browserApiCorsAllowedHeaders = [
   "dpop",
   "if-none-match",
   "if-modified-since",
+  "range",
   ORCHESTRATION_PROTOCOL_HEADER,
 ] as const;
 export const browserApiCorsExposedHeaders = ["etag", "content-encoding"] as const;
