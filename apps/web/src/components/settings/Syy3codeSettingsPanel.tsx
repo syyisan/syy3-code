@@ -295,7 +295,7 @@ export function Syy3codeSettingsPanel({ desktop = isElectron }: { readonly deskt
           )}
           status={
             // Each environment lists its own models, and the choice applies on all of them.
-            environments.length > 1 && environmentLabel
+            pickerInstanceId && environments.length > 1 && environmentLabel
               ? gt("Showing models from {environment}.", { environment: environmentLabel })
               : undefined
           }

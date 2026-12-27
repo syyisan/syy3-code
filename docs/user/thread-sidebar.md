@@ -510,10 +510,11 @@ setting says which one's models it lists. If the model is unavailable on the
 connected server, the side chat uses the parent's model.
 
 On web and desktop, put a model mention before the question to pick a model for one
-side chat, for example `/side @opus Is this result correct?`. If the name you type
-matches several models or none, the side chat does not start and your message stays
-in the composer. Pick the model from the `@` menu instead. To mention something
-other than a model, write your question first.
+side chat, for example `/side @claude-opus-5-6 Is this result correct?`. If the name
+you type matches several models or none, the side chat does not start and your message
+stays in the composer, so you can pick the model from the `@` menu. When several
+accounts offer the same model, its full name uses the parent thread's account. To
+mention something other than a model, write your question first.
 You can change the model and reasoning level in the side chat's composer.
 
 To use what you learned, choose **Add to chat** at the top of the side chat, or type

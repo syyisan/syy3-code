@@ -49,13 +49,19 @@ export function matchComposerModelItems(input: {
 const namesPath = (query: string) =>
   /[\\/]|\.[a-z]\w*\W*$/iu.test(query) || isLineReferenceQuery(query);
 
-/** The one model a typed `@` name stands for; undefined when it reads as a file instead. */
+/**
+ * The one model a typed `@` name stands for; undefined when it reads as a file instead. A full
+ * model name that several accounts offer means the one the chat already uses.
+ */
 export function resolveTypedModelMention(
-  input: Parameters<typeof matchComposerModelItems>[0],
+  input: Parameters<typeof matchComposerModelItems>[0] & {
+    readonly currentInstanceId: ProviderInstanceId;
+  },
 ): ModelSelection | "ambiguous" | "unavailable" | undefined {
   const matches = matchComposerModelItems(input);
   const exact = matches.filter((item) => item.model.toLowerCase() === input.query.toLowerCase());
-  const [match, ...others] = exact.length > 0 ? exact : matches;
+  const current = exact.filter((item) => item.instanceId === input.currentInstanceId);
+  const [match, ...others] = current.length > 0 ? current : exact.length > 0 ? exact : matches;
   if (!match) return namesPath(input.query) ? undefined : "unavailable";
   return others.length > 0 ? "ambiguous" : createModelSelection(match.instanceId, match.model);
 }

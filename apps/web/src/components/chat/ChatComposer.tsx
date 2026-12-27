@@ -4897,6 +4897,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
             instanceEntries: providerInstanceEntries,
             modelOptionsByInstance,
             query,
+            currentInstanceId: selectedInstanceId,
           });
         },
         multipleModelSelections:
