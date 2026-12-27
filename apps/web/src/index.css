@@ -548,6 +548,18 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   );
 }
 
+/* Limits above and below a sum reach outside the SVG's box, so the tint reaches past it too. */
+[data-thread-find-highlights] [data-markdown-math="display"][data-thread-find-match="match"] > svg {
+  box-shadow: 0 0 0 0.3em var(--app-theme-search-match-background, oklch(0.915 0.11 85));
+}
+
+[data-thread-find-highlights]
+  [data-markdown-math="display"][data-thread-find-match="active"]
+  > svg {
+  box-shadow: 0 0 0 0.3em
+    var(--app-theme-search-match-active-background, oklch(0.774202 0.151946 74.331));
+}
+
 @utility dialog-glass {
   background: color-mix(in srgb, var(--background) var(--glass-opacity), transparent);
   @apply glass-backdrop;
