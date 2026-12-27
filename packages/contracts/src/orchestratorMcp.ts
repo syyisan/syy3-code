@@ -50,6 +50,13 @@ import {
 import { ProviderOptionSelection, ProviderOptionSelectionValue } from "./model.ts";
 import { ModelSelection } from "./modelSelection.ts";
 import { ProviderDriverKind, ProviderInstanceId } from "./providerInstance.ts";
+import { ThreadHandoffAttachmentOmission } from "./peerLink.ts";
+import {
+  ChatAttachmentId,
+  PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
+  ThreadHandoffAttachmentUpload,
+} from "./chatAttachment.ts";
+import { OrchestrationMessageContext } from "./composerContext.ts";
 
 const OrchestratorMcpPrompt = TrimmedNonEmptyString.check(Schema.isMaxLength(120_000));
 const OrchestratorMcpTitle = TrimmedNonEmptyString.check(Schema.isMaxLength(512));
@@ -701,6 +708,11 @@ export const OrchestratorMcpImportedMessage = Schema.Struct({
   role: Schema.Literals(["user", "assistant"]),
   text: Schema.String.check(Schema.isMaxLength(200_000)),
   createdAt: IsoDateTime,
+  sourceMessageId: Schema.optionalKey(MessageId),
+  attachmentIds: Schema.optionalKey(
+    Schema.Array(ChatAttachmentId).check(Schema.isMaxLength(PROVIDER_SEND_TURN_MAX_ATTACHMENTS)),
+  ),
+  context: Schema.optionalKey(OrchestrationMessageContext),
 });
 export type OrchestratorMcpImportedMessage = typeof OrchestratorMcpImportedMessage.Type;
 
@@ -766,6 +778,11 @@ export const OrchestratorMcpThreadImportInput = Schema.Struct({
     ).check(Schema.isMaxLength(MAX_HANDOFF_SUBAGENT_BRANCHES)),
   ),
   messages: Schema.Array(OrchestratorMcpImportedMessage).check(Schema.isMaxLength(2_000)),
+  conversationAttachments: Schema.optionalKey(
+    Schema.Array(ThreadHandoffAttachmentUpload).check(
+      Schema.isMaxLength(PROVIDER_SEND_TURN_MAX_ATTACHMENTS),
+    ),
+  ),
   /** Sent as the thread's first message here, so its agent picks up where it left off. */
   continuationPrompt: Schema.optional(OrchestratorMcpPrompt),
 });
@@ -819,6 +836,7 @@ export const OrchestratorMcpThreadHandoffResult = Schema.Struct({
   environmentId: Schema.NullOr(EnvironmentId),
   label: Schema.NullOr(Schema.String),
   message: Schema.String,
+  omittedAttachments: Schema.optionalKey(Schema.Array(ThreadHandoffAttachmentOmission)),
 });
 export type OrchestratorMcpThreadHandoffResult = typeof OrchestratorMcpThreadHandoffResult.Type;
 

@@ -46,7 +46,11 @@ import {
 } from "./baseSchemas.ts";
 import { AuthMcpClientAccess } from "./auth.ts";
 import { AssetImageDimensions } from "./assets.ts";
-import { ChatAttachment } from "./chatAttachment.ts";
+import {
+  ChatAttachment,
+  PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
+  ThreadHandoffAttachmentUpload,
+} from "./chatAttachment.ts";
 import { ThreadGuestShare } from "./guestShare.ts";
 import { StoredThreadTags, ThreadTag } from "./threadTags.ts";
 import { ThreadTitleRegenerationOutcome } from "./threadTitle.ts";
@@ -223,6 +227,11 @@ const OrchestrationV2ThreadHandoffBundle = Schema.Struct({
   ),
 });
 
+const ThreadHandoffAttachmentPreflight = Schema.Struct({
+  supported: Schema.Boolean,
+  noticeKey: Schema.optionalKey(Schema.String),
+});
+
 /**
  * A thread moving to a linked environment. `pending` waits for the thread's turn to end;
  * `departing` takes no new runs; `departed` continues there as `threadId` and only reads here.
@@ -235,6 +244,7 @@ export const OrchestrationV2ThreadHandoff = Schema.Union([
     label: Schema.String,
     projectId: Schema.optional(ProjectId),
     continuationPrompt: Schema.optional(Schema.String),
+    attachmentPreflight: Schema.optionalKey(ThreadHandoffAttachmentPreflight),
     /** When the user accepted, as ISO text; a message after it keeps the thread here. */
     acceptedAt: Schema.optional(Schema.String),
   }),
@@ -245,10 +255,16 @@ export const OrchestrationV2ThreadHandoff = Schema.Union([
     label: Schema.String,
     projectId: Schema.optional(ProjectId),
     continuationPrompt: Schema.optional(Schema.String),
+    attachmentPreflight: Schema.optionalKey(ThreadHandoffAttachmentPreflight),
     confirmingImport: Schema.optionalKey(Schema.Literal(true)),
     sentBundle: Schema.optionalKey(OrchestrationV2ThreadHandoffBundle),
     /** The uploaded folder of a No project thread, as `sentBundle` is for git work. */
     sentScratch: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(256))),
+    sentAttachments: Schema.optionalKey(
+      Schema.Array(ThreadHandoffAttachmentUpload).check(
+        Schema.isMaxLength(PROVIDER_SEND_TURN_MAX_ATTACHMENTS),
+      ),
+    ),
   }),
   Schema.Struct({
     state: Schema.Literal("departed"),

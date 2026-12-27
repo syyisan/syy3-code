@@ -344,6 +344,7 @@ export interface EffectOutboxV2Shape {
     readonly effectTypes: ReadonlyArray<OrchestrationEffectRequestV2["type"]>;
     /** Cancels only these effects. */
     readonly effectIds?: ReadonlyArray<string>;
+    readonly pendingOnly?: boolean;
     readonly reason: string;
   }) => Effect.Effect<ReadonlyArray<string>, EffectOutboxError>;
   readonly signalCancellations: (effectIds: ReadonlyArray<string>) => Effect.Effect<void>;
@@ -741,7 +742,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
         ),
       ),
       cancelUnsettled: Effect.fn("EffectOutbox.cancelUnsettled")(
-        function* ({ threadId, threadIds, effectTypes, effectIds, reason }) {
+        function* ({ threadId, threadIds, effectTypes, effectIds, reason, pendingOnly }) {
           const targetThreadIds = Array.from(new Set(threadIds ?? [threadId]));
           if (effectTypes.length === 0 || targetThreadIds.length === 0) return [];
           const now = DateTime.formatIso(yield* DateTime.now);
@@ -754,7 +755,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
               updated_at = ${now},
               last_error = ${reason}
             WHERE thread_id IN ${sql.in(targetThreadIds)}
-              AND status IN ('pending', 'running')
+              AND ${pendingOnly === true ? sql`status = 'pending'` : sql`status IN ('pending', 'running')`}
               AND effect_type IN ${sql.in(effectTypes)}
               ${effectIds === undefined ? sql`` : sql`AND effect_id IN ${sql.in(effectIds)}`}
             RETURNING effect_id

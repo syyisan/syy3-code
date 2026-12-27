@@ -17,6 +17,7 @@ import {
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Hex from "effect/encoding/Hex";
@@ -27,12 +28,14 @@ import * as Schema from "effect/Schema";
 import { keptWorktreeNote } from "../vcs/worktreeRemoval.ts";
 import { DispatchModeLimit } from "./DispatchModeLimit.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
+import * as AttachmentClaims from "./AttachmentClaims.ts";
+import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ImportedHistory from "./importedHistory.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
 
-const IMPORT_EVENT_PREFIX = "thread-import:v1";
+export const IMPORT_EVENT_PREFIX = "thread-import:v1";
 
 /** The imported thread's events could not be written. */
 export class ThreadImportWriteError extends Schema.TaggedError<ThreadImportWriteError>()(
@@ -83,7 +86,7 @@ export class ThreadImportRefusedError extends Schema.TaggedError<ThreadImportRef
 /** The import's own upload cannot be used. It decides nothing: another upload may still do. */
 export class ThreadImportUploadError extends Schema.TaggedError<ThreadImportUploadError>()(
   "ThreadImportUploadError",
-  { reason: Schema.String },
+  { reason: Schema.String, cause: Schema.optionalKey(Schema.Defect()) },
 ) {
   override get message(): string {
     return this.reason;
@@ -107,6 +110,12 @@ export interface ImportedWorkspace {
   readonly commit?: Effect.Effect<void>;
 }
 
+export interface ImportedConversation {
+  readonly messages: ReadonlyArray<ImportedHistory.ImportedHistoryMessage>;
+  readonly undo: Effect.Effect<void>;
+  readonly commit: Effect.Effect<void>;
+}
+
 /**
  * Creates a thread here from another environment's conversation. Its history is run-less and
  * marked imported, so the first run gets it as context whatever the provider. Ids derive from
@@ -128,6 +137,12 @@ export class ThreadImportService extends Context.Service<
         readonly workspace?: (
           threadId: ThreadId,
         ) => Effect.Effect<ImportedWorkspace, OrchestratorMcpFailure | ThreadImportUploadError>;
+        readonly conversation?: (
+          threadId: ThreadId,
+          reserve: (
+            ids: ReadonlyArray<string>,
+          ) => Effect.Effect<void, AttachmentClaims.AttachmentClaimError>,
+        ) => Effect.Effect<ImportedConversation, OrchestratorMcpFailure | ThreadImportUploadError>;
       },
     ) => Effect.Effect<OrchestratorMcpThreadImportResult, ThreadImportError>;
     /**
@@ -147,6 +162,8 @@ const make = Effect.gen(function* () {
   const providers = yield* ProviderAdapterRegistry.ProviderAdapterRegistryV2;
   const crypto = yield* Digest.Digest;
   const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
+  const outbox = yield* EffectOutbox.EffectOutboxV2;
+  const random = yield* SecureRandom.SecureRandom;
   const imports = yield* KeyedLock.make<ThreadId>();
 
   /** The thread an import of `source` creates here, the same on every retry. */
@@ -213,7 +230,7 @@ const make = Effect.gen(function* () {
 
   const historyEvents = (
     threadId: ThreadId,
-    messages: OrchestratorMcpThreadImportInput["messages"],
+    messages: ReadonlyArray<ImportedHistory.ImportedHistoryMessage>,
   ): ReadonlyArray<OrchestrationV2DomainEvent> =>
     messages.flatMap((message, index) =>
       ImportedHistory.importedMessageEvents({
@@ -268,6 +285,54 @@ const make = Effect.gen(function* () {
                     OrchestratorMcpFailure: (error) => refuse(threadId, error.message),
                   }),
                 );
+          let cleanup: { id: string; threadId: ThreadId } | undefined;
+          const reserve = Effect.fn("ThreadImportService.reserveAttachments")(function* (
+            ids: ReadonlyArray<string>,
+          ) {
+            if (ids.length === 0) return;
+            const attempt = yield* random.uuidV4();
+            const commandId = CommandId.make(`command:thread-import:attachments:${attempt}`);
+            const id = `effect:${commandId}:attachment.cleanup`;
+            // An abandoned attempt must not hold the new thread's own outbox lane.
+            const cleanupThreadId = ThreadId.make(`thread:import-attachments:${attempt}`);
+            yield* outbox
+              .enqueue([
+                {
+                  id,
+                  commandId,
+                  threadId: cleanupThreadId,
+                  availableAt: DateTime.add(yield* DateTime.now, { hours: 24 }),
+                  request: { type: "attachment.cleanup", attachmentIds: ids },
+                },
+              ])
+              .pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new AttachmentClaims.AttachmentClaimError({
+                      message: "The imported attachments could not be reserved.",
+                      cause,
+                    }),
+                ),
+              );
+            cleanup = { id, threadId: cleanupThreadId };
+            yield* outbox.notifyAvailable(["housekeeping"]);
+          });
+          const history = yield* (
+            input.conversation?.(threadId, reserve).pipe(
+              Effect.onError(() => workspace?.undo ?? Effect.void),
+              Effect.catchTags({
+                OrchestratorMcpFailure: (error) => refuse(threadId, error.message),
+              }),
+            ) ?? Effect.undefined
+          );
+          const undo = Effect.andThen(
+            history?.undo ?? Effect.void,
+            workspace?.undo ?? Effect.succeed(null),
+          );
+          const commit = Effect.andThen(
+            history?.commit ?? Effect.void,
+            workspace?.commit ?? Effect.void,
+          );
           const now = yield* DateTime.now;
           const thread: OrchestrationV2AppThread = {
             createdBy: "agent",
@@ -310,6 +375,23 @@ const make = Effect.gen(function* () {
           };
           landed = yield* sink
             .write({
+              ...(cleanup === undefined
+                ? {}
+                : {
+                    // This runs in the same transaction that makes the thread and its messages visible.
+                    onlyIf: outbox
+                      .cancelUnsettled({
+                        threadId: cleanup.threadId,
+                        effectIds: [cleanup.id],
+                        effectTypes: ["attachment.cleanup"],
+                        reason: "The attachments belong to the imported thread.",
+                        pendingOnly: true,
+                      })
+                      .pipe(
+                        Effect.map((cancelled) => cancelled.length === 1),
+                        Effect.orElseSucceed(() => false),
+                      ),
+                  }),
               events: [
                 {
                   id: EventId.make(`${IMPORT_EVENT_PREFIX}:thread:${threadId}:created`),
@@ -319,11 +401,19 @@ const make = Effect.gen(function* () {
                   occurredAt: now,
                   payload: thread,
                 },
-                ...historyEvents(threadId, input.messages),
+                ...historyEvents(threadId, history?.messages ?? input.messages),
               ],
             })
             .pipe(
-              Effect.as(null),
+              Effect.flatMap((written) =>
+                cleanup !== undefined && written.length === 0
+                  ? Effect.fail(
+                      new ThreadImportUploadError({
+                        reason: "The attachment reservation expired.",
+                      }),
+                    )
+                  : Effect.succeed(null),
+              ),
               // A concurrent retry may have written the same events first.
               Effect.catchCause((cause) =>
                 threads.getThreadShell(threadId).pipe(
@@ -336,20 +426,14 @@ const make = Effect.gen(function* () {
               ),
               // The checkout was made for a thread that now does not exist.
               Effect.tapError(() =>
-                workspace === undefined
-                  ? Effect.void
-                  : Effect.map(workspace.undo, (kept) => {
-                      keptWorktree = kept;
-                    }),
+                Effect.map(undo, (kept) => {
+                  keptWorktree = kept;
+                }),
               ),
               // An interrupt can land after the write committed; the thread then owns the checkout.
               Effect.onInterrupt(() =>
                 threads.getThreadShell(threadId).pipe(
-                  Effect.flatMap((written) =>
-                    written === null
-                      ? (workspace?.undo ?? Effect.void)
-                      : (workspace?.commit ?? Effect.void),
-                  ),
+                  Effect.flatMap((written) => (written === null ? undo : commit)),
                   // A lookup that fails says nothing about the write: keep the checkout.
                   Effect.ignore,
                 ),
@@ -363,6 +447,7 @@ const make = Effect.gen(function* () {
                   }),
               ),
             );
+          yield* history?.commit ?? Effect.void;
         }
         // A retry, or the loser of a race, continues the thread only as the import that made it.
         if (landed !== null) {

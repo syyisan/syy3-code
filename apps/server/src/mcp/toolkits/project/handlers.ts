@@ -31,6 +31,7 @@ import * as ThreadLaunch from "../../../orchestration-v2/ThreadLaunchService.ts"
 import * as HandoffImport from "../../../peer/handoff/HandoffImport.ts";
 import * as ThreadMessageIntake from "../../../orchestration-v2/ThreadMessageIntake.ts";
 import * as Claims from "../../../orchestration-v2/AttachmentClaims.ts";
+import * as DocumentText from "../../../provider/DocumentText.ts";
 import * as Project from "../../../project/ProjectService.ts";
 import * as ProjectCloneTracker from "../../../project/ProjectCloneTracker.ts";
 import { mutateProjectWithClone } from "../../../project/ProjectMutation.ts";
@@ -959,6 +960,7 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
                     });
           // A moved thread keeps its group only where Thread groups is on.
           const { group, toolOverrides, ...moved } = input;
+          const documents = yield* DocumentText.DocumentText;
           return yield* imports
             .importThread({
               ...moved,
@@ -974,6 +976,14 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
               interactionMode,
               linkOrigin,
               ...(workspace === undefined ? {} : { workspace }),
+              ...(input.conversationAttachments === undefined
+                ? {}
+                : {
+                    conversation: (threadId, reserve) =>
+                      handoffs
+                        .conversation(input, uploadOwner, scope.environmentId, threadId, reserve)
+                        .pipe(Effect.provideService(DocumentText.DocumentText, documents)),
+                  }),
             })
             .pipe(Effect.mapError(importFailure));
         }).pipe(Effect.mapError(unsettledImport));

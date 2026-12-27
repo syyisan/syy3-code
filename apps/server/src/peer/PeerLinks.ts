@@ -792,7 +792,13 @@ const make = Effect.gen(function* () {
         ...(refused ? { lastError: transportRefusedMessage(link.label) } : {}),
       };
     }
-    return { ...(yield* withLabel(link, answered.value.label)), status: "reachable" };
+    return {
+      ...(yield* withLabel(link, answered.value.label)),
+      status: "reachable",
+      ...(answered.value.capabilities.threadHandoffAttachments === true
+        ? { threadHandoffAttachments: true as const }
+        : {}),
+    };
   });
 
   const list: PeerLinks["Service"]["list"] = Effect.gen(function* () {

@@ -607,6 +607,13 @@ A thread can move to a linked machine with its conversation and its code: commit
 
 You can also tell the agent to move it, for example "I need to wrap up, move this to my VPS". The agent can only ask: a card in the thread lets you pick the machine and confirm, or decline. Once you accept, the agent finishes its reply, then the thread moves and picks up where it said it would. Sending a message before then cancels the move.
 
+When both machines support attachment moves, images and files travel with their messages. A move
+carries up to 100 attachments and 50 MiB of attachment data. Each image can be up to 10 MiB.
+The move screen lists files that will stay behind when they are missing, exceed a limit, or the
+destination runs an older version. You can continue or cancel, and the source keeps its attachments.
+A move from an older machine still carries the text. An updated app can warn about this before you
+confirm. The older machine's `t3_thread_handoff` result has no attachment warning.
+
 If you choose a machine this app is connected to and it still needs a link, you can set up that link from the move card. If the project is missing, choose **Add project and move** to clone it on the destination as part of the move.
 
 A **No project** thread continues in its own new folder under **No project** on the other machine. Update syy3code on both machines first. The folder can hold up to 10,000 files and folders and must fit in a 50 MiB transfer. Files excluded by `.gitignore`, `.env` files and their variants, and `node_modules` do not travel. Git must be installed here if the folder has a `.gitignore`. The move stops if the folder contains links, special files, nested Git repositories, or names with colons, backslashes or control characters, or if the other machine cannot store its file names, such as `CON` on Windows or two names that differ only by case. Files travel only over a link with full access. Over any other link, a thread whose folder has files to send stays here: link the machines again with full access, or copy the files yourself and take them out of the folder. A thread without files moves over either kind of link. The folder here is never deleted by a move, and the thread stays usable here when a move is refused. If the banner keeps waiting for the other machine to confirm, choose **Keep it here** to end the move.

@@ -2,6 +2,7 @@ import * as Schema from "effect/Schema";
 
 import { AuthEnvironmentScope, AuthMcpClientAccess } from "./auth.ts";
 import { EnvironmentId, ThreadId, TrimmedNonEmptyString, TurnItemId } from "./baseSchemas.ts";
+import { ChatAttachmentId } from "./chatAttachment.ts";
 
 /**
  * A link from this environment to another one (the peer). This environment
@@ -29,8 +30,22 @@ export type PeerLinkStatus = typeof PeerLinkStatus.Type;
 export const PeerLinkSummary = Schema.Struct({
   ...PeerLink.fields,
   status: PeerLinkStatus,
+  threadHandoffAttachments: Schema.optionalKey(Schema.Literal(true)),
 });
 export type PeerLinkSummary = typeof PeerLinkSummary.Type;
+
+export const ThreadHandoffAttachmentOmission = Schema.Struct({
+  id: ChatAttachmentId,
+  name: TrimmedNonEmptyString.check(Schema.isMaxLength(255)),
+  reason: Schema.Literals(["unsupported", "unavailable", "limit"]),
+});
+export type ThreadHandoffAttachmentOmission = typeof ThreadHandoffAttachmentOmission.Type;
+
+export const ThreadHandoffAttachmentNotice = Schema.Struct({
+  key: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/)),
+  omitted: Schema.Array(ThreadHandoffAttachmentOmission),
+});
+export type ThreadHandoffAttachmentNotice = typeof ThreadHandoffAttachmentNotice.Type;
 
 /**
  * A link's name only, for a client that may read threads here but not manage access: enough to

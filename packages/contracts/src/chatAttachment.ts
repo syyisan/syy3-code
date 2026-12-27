@@ -241,6 +241,17 @@ export const ChatAttachment = Schema.Union([
 ]);
 export type ChatAttachment = typeof ChatAttachment.Type;
 
+export const ThreadHandoffAttachmentUpload = Schema.Struct({
+  id: ChatAttachmentId,
+  uploadId: ChatAttachmentId,
+  type: Schema.Literals(["file", "image"]),
+  name: TrimmedNonEmptyString.check(Schema.isMaxLength(255)),
+  mimeType: TrimmedNonEmptyString.check(Schema.isMaxLength(100)),
+  sizeBytes: PositiveInt.check(Schema.isLessThanOrEqualTo(PROVIDER_SEND_TURN_MAX_FILE_BYTES)),
+  pastedText: Schema.optionalKey(Schema.Literal(true)),
+});
+export type ThreadHandoffAttachmentUpload = typeof ThreadHandoffAttachmentUpload.Type;
+
 export function getProviderAttachmentLimitError(
   attachments: ReadonlyArray<Pick<ChatAttachment, "type" | "mimeType" | "sizeBytes">>,
 ): string | undefined {

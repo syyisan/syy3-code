@@ -2,6 +2,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
+  ChatAttachmentId,
   CommandId,
   EnvironmentId,
   OrchestratorMcpFailure,
@@ -20,14 +21,23 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Ref from "effect/Ref";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as Option from "effect/Option";
+import * as TestClock from "effect/testing/TestClock";
 
+import * as ServerConfig from "../config.ts";
+import * as DeviceService from "../device/DeviceService.ts";
+import * as PreviewManager from "../preview/Manager.ts";
+import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
+import * as TerminalManager from "../terminal/Manager.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import * as EventSink from "./EventSink.ts";
+import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventStore from "./EventStore.ts";
 import { OrchestratorDispatchError, OrchestratorProjectionError } from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
+import * as ResourceCleanup from "./ResourceCleanupService.ts";
 import * as ThreadImportService from "./ThreadImportService.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
 
@@ -130,6 +140,7 @@ const layerService = (
       ),
     ),
     Layer.provide(EventSink.layer),
+    Layer.provide(EffectOutbox.layer),
     Layer.provide(CommandReceiptStore.layer),
     Layer.provide(NodeCrypto.layer),
   );
@@ -489,4 +500,113 @@ it.effect("a refusal still holds for a late import after a restart", () =>
     );
     assert.deepEqual(threads.threads, []);
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect.each([false, true])(
+  "attachment claims survive reopening the database (commit: %s)",
+  (committed) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-import-attachments-" });
+      const config = ServerConfig.layerTest(process.cwd(), dir);
+      const storage = Layer.mergeAll(
+        EventStore.layer,
+        ProjectionStore.layer,
+        EffectOutbox.layer,
+      ).pipe(
+        Layer.provideMerge(SqlitePersistence.layerFromPath(path.join(dir, "import.sqlite"))),
+        Layer.provide(NodeCrypto.layer),
+        Layer.fresh,
+      );
+      const dispatched = yield* Ref.make<ReadonlyArray<CommandId>>([]);
+      const id = ChatAttachmentId.make("thread-import-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee-txt");
+      const attachmentsDir = yield* ServerConfig.ServerConfig.pipe(
+        Effect.map((config) => config.attachmentsDir),
+        Effect.provide(config),
+      );
+      const file = path.join(attachmentsDir, `${id}.txt`);
+      const attempt = yield* ThreadImportService.ThreadImportService.pipe(
+        Effect.flatMap((service) =>
+          service.importThread({
+            ...request,
+            conversation: (_threadId, reserve) =>
+              reserve([id]).pipe(
+                Effect.andThen(fs.writeFileString(file, "attached text").pipe(Effect.orDie)),
+                Effect.andThen(
+                  committed
+                    ? Effect.succeed({
+                        messages: [
+                          {
+                            ...history[0]!,
+                            attachments: [
+                              {
+                                id,
+                                name: "notes.txt",
+                                type: "file" as const,
+                                mimeType: "text/plain",
+                                sizeBytes: 13,
+                              },
+                            ],
+                          },
+                        ],
+                        undo: Effect.die("the process stopped before cleanup"),
+                        commit: Effect.die("the process stopped after commit"),
+                      })
+                    : Effect.die("the process stopped before commit"),
+                ),
+                Effect.orDie,
+              ),
+          }),
+        ),
+        Effect.provide(layerService(dispatched).pipe(Layer.provide(storage))),
+        Effect.exit,
+      );
+      assert.equal(attempt._tag, "Failure");
+      assert.isTrue(yield* fs.exists(file));
+      yield* TestClock.adjust("24 hours");
+      yield* Effect.gen(function* () {
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        const outbox = yield* EffectOutbox.EffectOutboxV2;
+        const threads = (yield* projections.getShellSnapshot()).threads;
+        assert.lengthOf(threads, committed ? 1 : 0);
+        const cleanup = yield* outbox.claimNext({ workerId: "test-cleanup", lane: "housekeeping" });
+        if (committed) {
+          assert.isTrue(Option.isNone(cleanup));
+          const service = yield* ThreadImportService.ThreadImportService;
+          const retried = yield* service.importThread({
+            ...request,
+            conversation: () => Effect.die("a committed import must not claim again"),
+          });
+          assert.isFalse(retried.created);
+          const { messages } = yield* projections.getThreadRecords(retried.threadId, ["messages"]);
+          assert.equal(messages[0]?.attachments[0]?.id, id);
+          assert.equal(yield* fs.readFileString(file), "attached text");
+        } else {
+          const job = yield* Effect.fromOption(cleanup);
+          assert.equal(job.request.type, "attachment.cleanup");
+          if (job.request.type !== "attachment.cleanup") return;
+          const resources = yield* ResourceCleanup.ResourceCleanupService;
+          yield* resources.cleanupAttachments(job.request.attachmentIds);
+          assert.isFalse(yield* fs.exists(file));
+        }
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            layerService(dispatched).pipe(Layer.provideMerge(storage)),
+            ResourceCleanup.layer.pipe(
+              Layer.provide(
+                Layer.mergeAll(
+                  config,
+                  Layer.mock(DeviceService.DeviceService)({}),
+                  Layer.mock(PreviewManager.PreviewManager)({}),
+                  Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
+                  Layer.mock(TerminalManager.TerminalManager)({}),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );

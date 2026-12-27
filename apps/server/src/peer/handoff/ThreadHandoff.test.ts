@@ -2,6 +2,8 @@ import { NodeHttpServer } from "@effect/platform-node";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
+  ChatAttachmentId,
+  ComposerContextId,
   CommandId,
   EnvironmentId,
   EventId,
@@ -19,6 +21,7 @@ import {
   type ThreadGroup,
   type ThreadToolOverrides,
   ThreadId,
+  TurnItemId,
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { expect, it } from "@effect/vitest";
@@ -46,6 +49,7 @@ import * as ServerHttp from "../../http.ts";
 import { gatewayServesThread } from "../../mcp/mcpGatewayPolicy.ts";
 import * as McpHttpServer from "../../mcp/McpHttpServer.ts";
 import * as EventSink from "../../orchestration-v2/EventSink.ts";
+import * as EffectOutbox from "../../orchestration-v2/EffectOutbox.ts";
 import * as EventStore from "../../orchestration-v2/EventStore.ts";
 import * as CommandReceiptStore from "../../orchestration-v2/CommandReceiptStore.ts";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
@@ -286,6 +290,7 @@ const serveBox = (
           ),
         ),
         Layer.provide(CommandReceiptStore.layer),
+        Layer.provide(EffectOutbox.layer),
         Layer.provide(layerProvider("box", captured, providerSelection)),
         Layer.provideMerge(
           layerOrchestration("box", boxRepo, captured, undefined, providerSelection),
@@ -607,6 +612,7 @@ const makeLaptop = (
       orchestrator: Context.get(core, Orchestrator.OrchestratorV2),
       threads: Context.get(core, ThreadManagement.ThreadManagementService),
       handoff: Context.get(here, ThreadHandoff.ThreadHandoff),
+      attachmentsDir: Context.get(core, ServerConfig.ServerConfig).attachmentsDir,
     };
   });
 
@@ -663,6 +669,229 @@ const seedThread = (laptopEnv: Effect.Success<ReturnType<typeof makeLaptop>>, la
     yield* idle(laptopEnv.orchestrator, threadId);
   });
 
+it.live.each([
+  { lost: 2, rejected: 0, access: "full-access" as const },
+  { lost: 0, rejected: 2, access: "auto" as const },
+])(
+  "a move keeps its attachments after $lost lost replies and $rejected failed writes",
+  ({ lost, rejected, access }) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const { root, laptopRepo, boxRepo } = yield* makeRepos;
+        const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+        const failures = yield* Ref.make(rejected);
+        const b = yield* serveBox(
+          boxRepo,
+          path.join(root, "box-state"),
+          turns,
+          undefined,
+          undefined,
+          Ref.getAndUpdate(failures, (left) => Math.max(0, left - 1)).pipe(
+            Effect.flatMap((left) =>
+              left === 0
+                ? Effect.void
+                : Effect.fail(new EventSink.EventSinkWriteError({ eventCount: 1 })),
+            ),
+          ),
+          descriptorOf(box.environmentId, "Box", { threadHandoffAttachments: true }),
+        );
+        const dropped = yield* Ref.make(lost);
+        const a = yield* makeLaptop(laptopRepo, turns, undefined, dropped);
+        yield* linkTo(a.links, b, access);
+        yield* createThread(a, laptopRepo);
+        const now = yield* DateTime.now;
+        const id = ChatAttachmentId.make(
+          "thread-laptop-login-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+        );
+        const bytes = Buffer.from(
+          "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jqHcAAAAASUVORK5CYII=",
+          "base64",
+        );
+        const image = {
+          type: "image" as const,
+          id,
+          name: "screenshot.png",
+          mimeType: "image/png",
+          sizeBytes: bytes.length,
+        };
+        const contextId = ComposerContextId.make("image-login");
+        const answerId = MessageId.make("message:laptop-answer");
+        const replyId = ComposerContextId.make("reply-login");
+        const text = "This is the screenshot: [screenshot](t3-context://v1/image/image-login)";
+        const fileText = "Saved notes for this thread.";
+        const fileId = ChatAttachmentId.make(
+          "thread-laptop-login-bbbbbbbb-bbbb-cccc-dddd-eeeeeeeeeeee-txt",
+        );
+        const file = {
+          type: "file" as const,
+          id: fileId,
+          name: "notes.txt",
+          mimeType: "text/plain",
+          sizeBytes: Buffer.byteLength(fileText),
+        };
+        const common = {
+          threadId,
+          runId: null,
+          nodeId: null,
+          creationSource: "web" as const,
+          streaming: false,
+        };
+        yield* fs.writeFile(path.join(a.attachmentsDir, `${id}.png`), bytes);
+        yield* fs.writeFileString(path.join(a.attachmentsDir, `${fileId}.txt`), fileText);
+        yield* a.sink.write({
+          events: [
+            {
+              id: EventId.make("event:laptop-answer"),
+              threadId,
+              type: "message.updated",
+              occurredAt: now,
+              payload: {
+                ...common,
+                id: answerId,
+                role: "assistant",
+                createdBy: "agent",
+                text: "Open the log",
+                attachments: [],
+                createdAt: now,
+                updatedAt: now,
+              },
+            },
+            {
+              id: EventId.make("event:laptop-attachment"),
+              threadId,
+              type: "message.updated",
+              occurredAt: DateTime.add(now, { milliseconds: 1 }),
+              payload: {
+                id: MessageId.make("message:laptop-attachment"),
+                threadId,
+                runId: null,
+                nodeId: null,
+                role: "user",
+                text,
+                context: {
+                  version: 1,
+                  records: [
+                    {
+                      version: 1,
+                      contextId,
+                      label: image.name,
+                      kind: "image",
+                      attachmentId: id,
+                      name: image.name,
+                      mimeType: image.mimeType,
+                      sizeBytes: image.sizeBytes,
+                    },
+                    {
+                      version: 1,
+                      contextId: replyId,
+                      kind: "response",
+                      label: "Open the log",
+                      itemId: TurnItemId.make("item:laptop-answer"),
+                      citation: {
+                        version: 1,
+                        threadId,
+                        environmentId: laptop.environmentId,
+                        messageId: answerId,
+                        text: "Open the log",
+                        start: 0,
+                        end: 12,
+                        prefix: "",
+                        suffix: "",
+                      },
+                    },
+                  ],
+                },
+                attachments: [image],
+                createdBy: "user",
+                creationSource: "web",
+                createdAt: DateTime.add(now, { milliseconds: 1 }),
+                updatedAt: DateTime.add(now, { milliseconds: 1 }),
+                streaming: false,
+              },
+            },
+            {
+              id: EventId.make("event:laptop-file"),
+              threadId,
+              type: "message.updated",
+              occurredAt: DateTime.add(now, { milliseconds: 2 }),
+              payload: {
+                ...common,
+                id: MessageId.make("message:laptop-file"),
+                role: "user",
+                createdBy: "user",
+                text: "",
+                attachments: [file],
+                createdAt: DateTime.add(now, { milliseconds: 2 }),
+                updatedAt: DateTime.add(now, { milliseconds: 2 }),
+              },
+            },
+          ],
+        });
+
+        yield* a.handoff.start({ threadId, environmentId: box.environmentId }).pipe(Effect.flip);
+        if (rejected > 0) {
+          expect((yield* b.orchestrator.getShellSnapshot()).threads).toHaveLength(0);
+          expect(
+            (yield* fs.readDirectory(b.attachmentsDir)).filter((name) =>
+              name.startsWith("thread-"),
+            ),
+          ).toEqual([]);
+        }
+        yield* a.handoff.settle(threadId);
+        const move = (yield* a.orchestrator.getThreadProjection(threadId)).thread.handoff;
+        expect(move?.state).toBe("departed");
+        if (move?.state !== "departed") return;
+        const received = yield* idle(b.orchestrator, move.threadId);
+        const answer = received.messages.find((message) => message.text === "Open the log")!;
+        const message = received.messages.find((message) => message.text === text);
+        expect(message?.attachments).toEqual([
+          expect.objectContaining({
+            ...image,
+            id: expect.not.stringMatching(id),
+          }),
+        ]);
+        const [attachment] = message!.attachments;
+        expect(message?.context?.records).toMatchObject([
+          { contextId, attachmentId: attachment!.id },
+          {
+            contextId: replyId,
+            citation: {
+              environmentId: box.environmentId,
+              threadId: move.threadId,
+              messageId: answer.id,
+            },
+          },
+        ]);
+        const fileMessage = received.messages.find(({ attachments }) =>
+          attachments.some(({ name }) => name === file.name),
+        )!;
+        expect(fileMessage.text).toBe("");
+        expect(received.messages.indexOf(answer)).toBeLessThan(received.messages.indexOf(message!));
+        expect(received.messages.indexOf(message!)).toBeLessThan(
+          received.messages.indexOf(fileMessage),
+        );
+        expect(
+          yield* fs.readFileString(
+            path.join(b.attachmentsDir, `${fileMessage.attachments[0]!.id}.txt`),
+          ),
+        ).toBe(fileText);
+        expect(yield* fs.readFileString(path.join(a.attachmentsDir, `${fileId}.txt`))).toBe(
+          fileText,
+        );
+        expect((yield* Ref.get(turns))[0]?.text).toContain(file.name);
+        expect(yield* fs.readFile(path.join(b.attachmentsDir, `${attachment!.id}.png`))).toEqual(
+          bytes,
+        );
+        expect(yield* fs.readFile(path.join(a.attachmentsDir, `${id}.png`))).toEqual(bytes);
+        expect(
+          (yield* fs.readDirectory(b.attachmentsDir)).filter((name) => name.endsWith(".png")),
+        ).toHaveLength(1);
+      }),
+    ).pipe(Effect.provide(layerTestHost)),
+);
+
 /** The thread's projection once `done` holds, read after each of its events. */
 const until = (
   orchestrator: Orchestrator.OrchestratorV2["Service"],
@@ -688,6 +917,78 @@ const idle = (orchestrator: Orchestrator.OrchestratorV2["Service"], id: ThreadId
         (run) => !["queued", "starting", "running", "waiting", "preparing"].includes(run.status),
       ),
   );
+
+it.live.each([{ client: "current" }, { client: "older" }])(
+  "a box without attachment support gets the text once a $client client starts the move",
+  ({ client }) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const path = yield* Path.Path;
+        const { root, laptopRepo, boxRepo } = yield* makeRepos;
+        const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+        const b = yield* serveBox(boxRepo, path.join(root, "box-state"), turns);
+        const a = yield* makeLaptop(laptopRepo, turns);
+        yield* linkTo(a.links, b, "full-access");
+        yield* createThread(a, laptopRepo);
+        const now = yield* DateTime.now;
+        yield* a.sink.write({
+          events: [
+            {
+              id: EventId.make("event:laptop-attachment"),
+              threadId,
+              type: "message.updated",
+              occurredAt: now,
+              payload: {
+                id: MessageId.make("message:laptop-attachment"),
+                threadId,
+                runId: null,
+                nodeId: null,
+                role: "user",
+                text: "See the screenshot",
+                attachments: [
+                  {
+                    type: "image",
+                    id: ChatAttachmentId.make(
+                      "thread-laptop-login-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+                    ),
+                    name: "screenshot.png",
+                    mimeType: "image/png",
+                    sizeBytes: 10,
+                  },
+                ],
+                createdBy: "user",
+                creationSource: "web",
+                createdAt: now,
+                updatedAt: now,
+                streaming: false,
+              },
+            },
+          ],
+        });
+
+        const options = yield* a.handoff.options(threadId);
+        expect(options).toMatchObject({
+          attachments: { legacy: { omitted: [{ name: "screenshot.png", reason: "unsupported" }] } },
+        });
+        yield* a.handoff
+          .start({ threadId, environmentId: box.environmentId, attachmentNoticeKey: null })
+          .pipe(Effect.flip);
+        expect((yield* b.orchestrator.getShellSnapshot()).threads).toHaveLength(0);
+        const moved = yield* a.handoff.start({
+          threadId,
+          environmentId: box.environmentId,
+          // An older client does not know the notice, and moved such a thread before.
+          ...(client === "older" ? {} : { attachmentNoticeKey: options.attachments?.legacy.key }),
+        });
+        expect(moved.state).toBe("departed");
+        if (moved.state !== "departed") return;
+        const received = yield* b.orchestrator.getThreadProjection(moved.threadId);
+        expect(
+          received.messages.find(({ text }) => text === "See the screenshot")?.attachments,
+        ).toEqual([]);
+      }),
+    ).pipe(Effect.provide(layerTestHost)),
+);
 
 it.live("finishes the original thread move after disconnecting during packaging", () =>
   Effect.scoped(

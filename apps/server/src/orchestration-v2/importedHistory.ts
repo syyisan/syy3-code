@@ -23,6 +23,14 @@ export interface ImportedHistoryMessage {
   readonly context?: OrchestrationMessageContext;
 }
 
+export const importedMessageIdentity = (prefix: string, threadId: ThreadId, index: number) => {
+  const suffix = String(index).padStart(6, "0");
+  return {
+    messageId: MessageId.make(`${threadId}:${suffix}`),
+    turnItemId: TurnItemId.make(`${prefix}:turn-item:${threadId}:${suffix}`),
+  };
+};
+
 /**
  * The run-less events for one imported message. A thread marked `v1_import` hands these to its
  * first run as context. `prefix` names the importer, so two importers' ids never collide.
@@ -34,9 +42,11 @@ export function importedMessageEvents(input: {
   readonly message: ImportedHistoryMessage;
 }): ReadonlyArray<OrchestrationV2DomainEvent> {
   const ordinal = input.index + 1;
-  const suffix = String(input.index).padStart(6, "0");
-  const messageId = MessageId.make(`${input.threadId}:${suffix}`);
-  const turnItemId = TurnItemId.make(`${input.prefix}:turn-item:${input.threadId}:${suffix}`);
+  const { messageId, turnItemId } = importedMessageIdentity(
+    input.prefix,
+    input.threadId,
+    input.index,
+  );
   const at = DateTime.makeUnsafe(input.message.createdAt);
   const createdBy = input.message.createdBy ?? "user";
   const attachments = input.message.attachments ?? [];
@@ -107,7 +117,7 @@ export function importedMessageEvents(input: {
         };
   return [
     {
-      id: EventId.make(`${input.prefix}:message:${input.threadId}:${suffix}`),
+      id: EventId.make(`${input.prefix}:message:${messageId}`),
       type: "message.updated",
       threadId: input.threadId,
       occurredAt: at,
