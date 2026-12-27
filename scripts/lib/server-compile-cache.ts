@@ -133,7 +133,10 @@ export function enablePreparedServerCache(entry: string, cacheRoot: string): boo
         } catch {}
       });
     }
-    const active = enableRuntimeCompileCache(cacheRoot, directory);
+    const active = enableRuntimeCompileCache(cacheRoot, {
+      group: "server",
+      name: NodePath.basename(directory),
+    });
     if (!active) return false;
     const seeded = seedPreparedCache(prepared, active, runtimeIdentity());
     if (seeded) Reflect.set(globalThis, Symbol.for("t3code.preparedServerCache"), true);
