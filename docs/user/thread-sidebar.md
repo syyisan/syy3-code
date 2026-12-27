@@ -183,9 +183,11 @@ On web and desktop, the list also animates section changes made with thread acti
 preference. While dragging, rows follow the insertion gap without replaying a second transition
 after the drop.
 
-New threads appear above the active threads you have arranged. Settling clears a thread's active
+New threads appear above the active threads you have arranged. **Return to time order** in a thread's
+menu clears its active position. Settling clears a thread's active
 position, so using **Un-settle** returns it to the top. Pinning and snoozing preserve its active
-position until you move it again. Thread activity does not change the order. The settled shelf
+position until you move it again. Thread activity does not change the order while the
+[Working section](#fold-working-threads-beta) is off. The settled shelf
 continues to use settlement time.
 
 If dragging is unavailable for one environment, update the syy3code server running in that
@@ -219,8 +221,14 @@ This is on by default. Turn it off with **Settings → General → Working secti
 or **Settings → General → Working section** on iOS and Android. Each device keeps its own
 choice.
 
-While this is on, the active list is ordered by when each thread last came back to you, so you
-cannot drag or move threads within it. Your saved order returns when you turn it off.
+While this is on, the active list is ordered by when each thread last came back to you. On web and
+desktop, drag a thread to keep it at another spot. Only the threads you drag hold their place; the
+rest stay in time order around them. A dragged thread that works again returns to the top like any
+other. To undo a drag, open the thread's menu and choose **Return to time order**. Select several
+threads to return them together. On an older syy3code server, a thread you drag goes
+back to its place by time.
+
+Positions you saved with this off do not change the order here. They return when you turn it off.
 
 ### Thread groups (beta)
 
