@@ -7,6 +7,7 @@ import {
   createEnvironmentPresentationAtoms,
   createEnvironmentSummaryAtoms,
 } from "@t3tools/client-runtime/state/presentation";
+import { createMcpFailuresAtom } from "@t3tools/client-runtime/tools-settings";
 import type { EnvironmentId, HostPressure, ServerConfig } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import { Atom } from "effect/reactivity";
@@ -14,7 +15,11 @@ import { shallow } from "zustand/shallow";
 
 import { environmentCatalog } from "../connection/catalog";
 import { expectsPrimaryEnvironment } from "../expectedPrimaryEnvironment";
-import { environmentServerConfigsAtom, serverEnvironment } from "./server";
+import {
+  environmentServerConfigsAtom,
+  providersByEnvironmentIgnoringCheckedAtAtom,
+  serverEnvironment,
+} from "./server";
 
 const presentationConfigAtom = Atom.family((environmentId: EnvironmentId) =>
   Atom.make((get) => {
@@ -30,6 +35,11 @@ export const environmentPresentations = createEnvironmentPresentationAtoms({
   catalogValueAtom: environmentCatalog.catalogValueAtom,
   stateAtom: environmentCatalog.stateAtom,
   serverConfigValueAtom: presentationConfigAtom,
+});
+
+export const mcpFailuresByEnvironmentAtom = createMcpFailuresAtom({
+  presentationsAtom: environmentPresentations.presentationsAtom,
+  providersByEnvironmentAtom: providersByEnvironmentIgnoringCheckedAtAtom,
 });
 
 // Host telemetry replaces the config on every sample. Only pressure widgets read the samples.

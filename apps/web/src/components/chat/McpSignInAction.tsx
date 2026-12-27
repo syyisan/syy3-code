@@ -7,11 +7,13 @@ import {
   type ThreadId,
 } from "@t3tools/contracts";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { isAgentMcpServerOff, isT3McpServer } from "@t3tools/shared/agentTools";
 import { mcpServerForProject } from "@t3tools/client-runtime/tools-settings";
 import { useAtomValue } from "@effect/atom-react";
 import { T, useGT } from "gt-react";
 import type { KeyboardEvent } from "react";
 
+import { APP_BASE_NAME } from "../../branding";
 import { useManagedPolicy } from "../../state/managedPolicy";
 import { readThreadShell } from "../../state/entities";
 import { serverEnvironment } from "../../state/server";
@@ -51,6 +53,10 @@ export function McpSignInAction({
     serverEnvironment.configValueAtom(environmentId),
     (config) => config?.environment.capabilities.mcpGatewaySignIn === true,
   );
+  const switchesAgentServers = useAtomValue(
+    serverEnvironment.configValueAtom(environmentId),
+    (config) => config?.environment.capabilities.agentMcpServerUpdates === true,
+  );
   const canWriteSettings = useEnvironmentScope(environmentId, AuthSettingsWriteScope);
   const policy = useManagedPolicy(environmentId);
   const updateSettings = useAtomCommand(serverEnvironment.updateSettings);
@@ -65,6 +71,40 @@ export function McpSignInAction({
     return (
       <span className="shrink-0 text-sm text-muted-foreground">
         <T>No permission to sign in</T>
+      </span>
+    );
+  }
+  // Codex can't be started without a server whose name has a dot.
+  const canTurnOff =
+    switchesAgentServers &&
+    canWriteSettings &&
+    settings !== null &&
+    !isT3McpServer(settings, server) &&
+    !server.includes(".") &&
+    !isManagedSettingPath(policy, "disabledAgentMcpServers");
+  const setOff = (off: boolean) =>
+    void updateSettings({
+      environmentId,
+      input: { patch: { setAgentMcpServerOff: { name: server, off } } },
+    });
+  if (settings !== null && isAgentMcpServerOff(settings, server)) {
+    return (
+      <span className="flex shrink-0 items-center gap-3 text-sm text-muted-foreground">
+        <span>
+          <T context="an MCP server agents no longer start">Turned off</T>
+        </span>
+        {canTurnOff ? (
+          <InlineButton
+            aria-label={gt("Turn {server} back on", { server })}
+            onClick={(event) => {
+              event.stopPropagation();
+              setOff(false);
+            }}
+            onKeyDown={stopRowToggle}
+          >
+            <T context="verb, lets agents start an MCP server again">Turn on</T>
+          </InlineButton>
+        ) : null}
       </span>
     );
   }
@@ -110,7 +150,18 @@ export function McpSignInAction({
       >
         <T>Sign in</T>
       </InlineButton>
-      {canDismiss ? (
+      {canTurnOff && !isDismissed ? (
+        <InlineButton
+          aria-label={gt("Turn off {server} in {appName}", { server, appName: APP_BASE_NAME })}
+          onClick={(event) => {
+            event.stopPropagation();
+            setOff(true);
+          }}
+          onKeyDown={stopRowToggle}
+        >
+          <T context="verb, stops agents from starting an MCP server">Turn off</T>
+        </InlineButton>
+      ) : canDismiss ? (
         <InlineButton
           aria-label={
             isDismissed

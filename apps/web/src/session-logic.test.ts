@@ -1054,6 +1054,56 @@ describe("V2 session presentation", () => {
     expect(entry?.kind === "work" ? entry.entry.label : undefined).toBe("translated");
   });
 
+  it("leaves out MCP startup notices only on a client that shows them in Settings", () => {
+    const now = DateTime.makeUnsafe("2026-06-20T00:00:00.000Z");
+    const threadId = ThreadId.make("thread-mcp-startup");
+    const row = (id: string, extra: object) => {
+      const item = {
+        id: TurnItemId.make(id),
+        threadId,
+        runId: RunId.make("run-mcp-startup"),
+        nodeId: NodeId.make("node-mcp-startup"),
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 0,
+        type: "system_notice" as const,
+        status: "completed" as const,
+        title: "Notice",
+        message: id,
+        startedAt: now,
+        completedAt: now,
+        updatedAt: now,
+        ...extra,
+      } satisfies OrchestrationV2TurnItem;
+      return {
+        position: 0,
+        visibility: "local" as const,
+        sourceThreadId: threadId,
+        sourceItemId: item.id,
+        item,
+      };
+    };
+    const input = {
+      visibleTurnItems: [
+        row("startup", { mcpStartup: true }),
+        row("sign-in", { mcpSignIn: { server: "tracker" } }),
+        row("subagent", {}),
+      ],
+      optimisticMessages: [],
+    };
+    const ids = (entries: ReadonlyArray<{ readonly id: string }>) => entries.map(({ id }) => id);
+    const shown = deriveTimelineEntriesFromVisibleTurnItemsWithState(input);
+    expect(ids(shown.entries)).toEqual(["startup", "sign-in", "subagent"]);
+    // The permission can arrive after the thread is on screen.
+    const hidden = deriveTimelineEntriesFromVisibleTurnItemsWithState(
+      { ...input, mcpStartupInSettings: true },
+      shown,
+    );
+    expect(ids(hidden.entries)).toEqual(["sign-in", "subagent"]);
+  });
+
   it("uses projected plan status and file contents in timeline entries", () => {
     const now = DateTime.makeUnsafe("2026-06-20T00:00:00.000Z");
     const threadId = ThreadId.make("thread-timeline-artifacts");

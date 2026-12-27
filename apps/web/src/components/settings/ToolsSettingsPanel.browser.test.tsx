@@ -34,6 +34,8 @@ interface FakeEnvironment {
   readonly projectEdits: boolean;
   /** Absent on an environment that can't copy the agents' servers. */
   readonly agents?: AgentMcpServers | "failed" | "reading";
+  /** The environment can start agents without their own servers. */
+  readonly agentSwitches?: boolean;
   readonly policy?: ManagedPolicySummary;
   /** What each server's sign-in is; one left out needs none. An older environment lists nothing. */
   readonly signIns?: SignIns | "older" | "failed";
@@ -73,7 +75,7 @@ vi.mock(import("../../state/server"), async (original) => {
   );
   const configValueAtom = Atom.family((id: EnvironmentId) =>
     Atom.make((get) => {
-      const { projectEdits, policy, agents, signIns } = get(environmentAtom(id));
+      const { projectEdits, policy, agents, agentSwitches, signIns } = get(environmentAtom(id));
       return {
         environment: {
           capabilities: {
@@ -81,6 +83,7 @@ vi.mock(import("../../state/server"), async (original) => {
             projectMcpServerEdits: projectEdits,
             ...(signIns !== "older" && { mcpGatewaySignIn: true }),
             ...(agents !== undefined && { agentMcpServerImport: true }),
+            ...(agentSwitches && { agentMcpServerUpdates: true }),
           },
         },
         managedPolicy: policy,
@@ -278,6 +281,8 @@ function renderTools(options: {
   readonly policy?: ManagedPolicySummary;
   readonly denied?: ReadonlyArray<string>;
   readonly agents?: FakeEnvironment["agents"];
+  readonly agentSwitches?: boolean;
+  readonly turnedOff?: ReadonlyArray<string>;
   readonly signIns?: FakeEnvironment["signIns"];
   readonly ignoresProject?: boolean;
 }) {
@@ -293,6 +298,7 @@ function renderTools(options: {
     settings: {
       ...DEFAULT_SERVER_SETTINGS,
       mcpServers: options.servers ?? {},
+      disabledAgentMcpServers: options.turnedOff ?? [],
       projectSettingsOverrides: options.project
         ? { [projectId]: { mcpServers: options.project } }
         : {},
@@ -300,6 +306,7 @@ function renderTools(options: {
     projectEdits: options.projectEdits ?? true,
     ...(options.policy && { policy: options.policy }),
     ...(options.agents && { agents: options.agents }),
+    ...(options.agentSwitches && { agentSwitches: true }),
     ...(options.signIns && { signIns: options.signIns }),
     ...(options.ignoresProject && { ignoresProject: true }),
   });
@@ -942,4 +949,57 @@ it.each([
 it("shows the agents' servers but adds none without permission to change settings", async () => {
   await using _screen = await renderTools({ agents: found, denied: [AuthSettingsWriteScope] });
   await expect.element(button("Add files to syy3code")).toBeDisabled();
+});
+
+const agentSwitch = (name: string) =>
+  agentList().getByRole("switch", { name: `Use ${name} in syy3code`, exact: true });
+
+it("switches an agent's own server off and on, only where the agent can go without it", async () => {
+  const inCursor = source("cursor", "Cursor", "~/.cursor/mcp.json");
+  await using _screen = await renderTools({
+    agents: {
+      servers: [
+        { ...files, sources: [inCodex, inCursor] },
+        { ...files, name: "cursor-only", sources: [inCursor] },
+        { ...files, name: "dotted.name", sources: [inCodex] },
+        { ...files, name: "tracker", sources: [inClaude] },
+      ],
+    },
+    servers: { tracker },
+    agentSwitches: true,
+    turnedOff: ["from-a-plugin"],
+  });
+  for (const name of ["cursor-only", "dotted.name", "tracker"]) {
+    await expect.element(agentSwitch(name)).not.toBeInTheDocument();
+  }
+  await agentSwitch("files").click();
+  await expect.element(agentSwitch("files")).not.toBeChecked();
+  await expect
+    .element(page.getByText("Turned off in syy3code, but Cursor still starts it"))
+    .toBeVisible();
+  await agentSwitch("files").click();
+  await expect.element(agentSwitch("files")).toBeChecked();
+  // The only way back for a server no config file names.
+  await agentSwitch("from-a-plugin").click();
+  await expect.element(agentList().getByText("from-a-plugin")).not.toBeInTheDocument();
+  expect(patches().map(({ input }) => input.patch)).toEqual([
+    { setAgentMcpServerOff: { name: "files", off: true } },
+    { setAgentMcpServerOff: { name: "files", off: false } },
+    { setAgentMcpServerOff: { name: "from-a-plugin", off: false } },
+  ]);
+});
+
+it("shows no agent switches on an environment that ignores them", async () => {
+  await using _screen = await renderTools({ agents: found, turnedOff: ["files"] });
+  await expect.element(button("Add files to syy3code")).toBeVisible();
+  await expect.element(agentList().getByRole("switch")).not.toBeInTheDocument();
+});
+
+it("locks the agent switches without permission to change settings", async () => {
+  await using _screen = await renderTools({
+    agents: found,
+    agentSwitches: true,
+    denied: [AuthSettingsWriteScope],
+  });
+  await expect.element(agentSwitch("files")).toBeDisabled();
 });

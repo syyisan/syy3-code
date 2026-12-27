@@ -27,6 +27,7 @@ const fake = vi.hoisted(() => ({
 const settingsAtom = Atom.make<ServerSettings | null>(DEFAULT_SERVER_SETTINGS).pipe(Atom.keepAlive);
 const environmentAtom = Atom.make<{
   readonly signIn: boolean;
+  readonly agentSwitches?: boolean;
   readonly policy?: ManagedPolicySummary;
 }>({ signIn: true }).pipe(Atom.keepAlive);
 const allowedAtom = Atom.make(true).pipe(Atom.keepAlive);
@@ -43,9 +44,14 @@ vi.mock(import("../../state/session"), async (original) => ({
 vi.mock(import("../../state/server"), async (original) => {
   const actual = await original();
   const configValueAtom = Atom.make((get) => {
-    const { signIn, policy } = get(environmentAtom);
+    const { signIn, agentSwitches, policy } = get(environmentAtom);
     return {
-      environment: { capabilities: signIn ? { mcpGatewaySignIn: true } : {} },
+      environment: {
+        capabilities: {
+          ...(signIn && { mcpGatewaySignIn: true }),
+          ...(agentSwitches && { agentMcpServerUpdates: true }),
+        },
+      },
       managedPolicy: policy,
     };
   });
@@ -127,11 +133,12 @@ const renderDialog = (
   options: {
     readonly allowed?: boolean;
     readonly signIn?: boolean;
+    readonly agentSwitches?: boolean;
     readonly policy?: ManagedPolicySummary;
     readonly denied?: ReadonlyArray<string>;
   } = {},
 ) => {
-  const { allowed = true, signIn = true, policy, denied } = options;
+  const { allowed = true, signIn = true, agentSwitches = false, policy, denied } = options;
   closeMcpSignIn();
   fake.denied = new Set(denied);
   fake.start.mockReset().mockReturnValue(opens(signInPage("s1")));
@@ -139,7 +146,7 @@ const renderDialog = (
   fake.updateSettings.mockReset().mockReturnValue(Effect.succeed(DEFAULT_SERVER_SETTINGS));
   fake.openExternal.mockReset().mockResolvedValue(undefined);
   appAtomRegistry.set(settingsAtom, DEFAULT_SERVER_SETTINGS);
-  appAtomRegistry.set(environmentAtom, { signIn, ...(policy && { policy }) });
+  appAtomRegistry.set(environmentAtom, { signIn, agentSwitches, ...(policy && { policy }) });
   appAtomRegistry.set(allowedAtom, allowed);
   return render(
     <AppAtomRegistryProvider>
@@ -300,6 +307,22 @@ it("stops and restores a server's notices for every device", async () => {
   expect(fake.updateSettings.mock.calls.map(([{ input }]) => input.patch)).toEqual([
     { dismissedMcpSignIns: ["mail", "tracker"] },
     { dismissedMcpSignIns: ["mail"] },
+  ]);
+});
+
+it("turns an agent's own server off from its notice, and back on", async () => {
+  await using _screen = await renderDialog(notice, { agentSwitches: true });
+  await button("Turn off tracker in syy3code").click();
+  appAtomRegistry.set(settingsAtom, {
+    ...DEFAULT_SERVER_SETTINGS,
+    disabledAgentMcpServers: ["tracker"],
+  });
+  await expect.element(page.getByText("Turned off")).toBeVisible();
+  await expect.element(button("Sign in to tracker")).not.toBeInTheDocument();
+  await button("Turn tracker back on").click();
+  expect(fake.updateSettings.mock.calls.map(([{ input }]) => input.patch)).toEqual([
+    { setAgentMcpServerOff: { name: "tracker", off: true } },
+    { setAgentMcpServerOff: { name: "tracker", off: false } },
   ]);
 });
 

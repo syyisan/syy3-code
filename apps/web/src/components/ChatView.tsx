@@ -118,6 +118,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import {
   AuthOrchestrationOperateScope,
+  AuthProvidersManageScope,
   AuthSourceControlWriteScope,
   AuthPreviewOperateScope,
   AuthTerminalOperateScope,
@@ -658,6 +659,8 @@ export default function ChatView(props: ChatViewProps) {
   );
   const canOperateThread = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const canOperateTerminal = useEnvironmentScope(environmentId, AuthTerminalOperateScope);
+  // The environment lists MCP startup failures only for sessions that may manage providers.
+  const mcpStartupInSettings = useEnvironmentScope(environmentId, AuthProvidersManageScope);
   const draftId = routeKind === "draft" ? props.draftId : null;
   const handleNewThread = useNewThreadHandler();
   const routeThreadRef = scopeThreadRef(environmentId, threadId);
@@ -1913,6 +1916,7 @@ export default function ChatView(props: ChatViewProps) {
   const timelineEntriesInput = {
     optimisticMessages: optimisticUserMessages,
     attachmentUrlById: timelineAttachmentUrlById,
+    mcpStartupInSettings,
     ...(serverProjection === null
       ? {}
       : { attempts: serverProjection.attempts, plans: serverProjection.plans }),

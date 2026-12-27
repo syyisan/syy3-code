@@ -659,6 +659,8 @@ export interface TimelineEntriesInput {
   readonly plans?: ReadonlyArray<OrchestrationV2PlanArtifact>;
   readonly resolve?: MessageResolver;
   readonly locale?: string;
+  /** This client marks Settings → Tools for MCP servers that didn't start, so chat leaves them out. */
+  readonly mcpStartupInSettings?: boolean;
 }
 
 export interface TimelineEntriesProjection {
@@ -707,6 +709,7 @@ export function deriveTimelineEntriesFromVisibleTurnItems(
     const { item } = row;
     if (turnItemIsWorkspacePreparation(item) && !item.deferredWork) continue;
     if (item.type === "checkpoint") continue;
+    if (input.mcpStartupInSettings && item.type === "system_notice" && item.mcpStartup) continue;
     if (turnItemIsWithdrawnReply(item)) continue;
     if (
       item.type === "user_message" &&
@@ -1097,7 +1100,8 @@ function reuseTimelineEntries(
     !shallow(input.attempts, before.attempts) ||
     !shallow(input.nodes, before.nodes) ||
     !samePlanStatuses(input.plans, before.plans) ||
-    input.resolve !== before.resolve
+    input.resolve !== before.resolve ||
+    input.mcpStartupInSettings !== before.mcpStartupInSettings
   ) {
     return null;
   }

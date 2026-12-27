@@ -48,6 +48,7 @@ import { Spinner } from "../ui/spinner";
 import { Switch } from "../ui/switch";
 import { toastManager } from "../ui/toast";
 import { stackedThreadToast } from "../ui/toastHelpers";
+import { McpFailuresSection } from "./McpFailuresSection";
 import { useMcpServerDialog } from "./McpServerDialog";
 import {
   SettingsLoadingNotice,
@@ -87,19 +88,26 @@ export function ToolsSettingsPanel() {
     <SettingsPageContainer>
       {projects === null ? (
         <Fragment key={environmentId}>
+          <McpFailuresSection environmentId={environmentId} projectIds={null} />
           <McpServersSection environmentId={environmentId} searchTarget />
           <AgentMcpServersSection environmentId={environmentId} />
         </Fragment>
       ) : (
-        projects.map((project, index) => (
-          <McpServersSection
-            key={`${environmentId}:${project.id}`}
+        <Fragment key={environmentId}>
+          <McpFailuresSection
             environmentId={environmentId}
-            project={project}
-            showFolder={projects.length > 1}
-            searchTarget={index === 0}
+            projectIds={projects.map((project) => project.id)}
           />
-        ))
+          {projects.map((project, index) => (
+            <McpServersSection
+              key={project.id}
+              environmentId={environmentId}
+              project={project}
+              showFolder={projects.length > 1}
+              searchTarget={index === 0}
+            />
+          ))}
+        </Fragment>
       )}
     </SettingsPageContainer>
   );

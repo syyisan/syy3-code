@@ -6,6 +6,7 @@ import {
   BotIcon,
   createLucideIcon,
   CalendarClockIcon,
+  CircleAlertIcon,
   CpuIcon,
   FileDiffIcon,
   FolderTreeIcon,
@@ -29,12 +30,14 @@ import {
   WrenchIcon,
   XIcon,
 } from "lucide-react";
+import { useAtomValue } from "@effect/atom-react";
 import { resolveEventKeys } from "@t3tools/shared/keybindings";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import { T, useGT, useMessages } from "gt-react";
 
 import { useMediaQuery } from "../../hooks/useMediaQuery";
 import { cn } from "../../lib/utils";
+import { mcpFailuresByEnvironmentAtom } from "../../state/presentation";
 import { Button } from "../ui/button";
 import { Kbd } from "../ui/kbd";
 import {
@@ -137,6 +140,9 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
   const [compactSearchOpen, setCompactSearchOpen] = useState(false);
   const isNarrow = useMediaQuery("(width < 48rem)");
   const [activeResultIndex, setActiveResultIndex] = useState(0);
+  const mcpIssues = useAtomValue(mcpFailuresByEnvironmentAtom).filter(
+    ({ failures }) => failures.length > 0,
+  );
   const searchableItems = useAvailableSettingsSearchItems();
   const navGroups = settingsNavGroups(useHasSecretProvidersEnvironment());
   const results = searchSettings(query, searchableItems, m);
@@ -418,6 +424,58 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
                   </SidebarMenu>
                 )}
                 <div onKeyDown={handleSettingsSectionKeyDown} className="flex flex-col gap-4">
+                  {mcpIssues.length === 0 ? null : (
+                    <SidebarMenu>
+                      {mcpIssues.map(({ environmentId, label, failures }) => {
+                        const count = new Set(
+                          failures.map(({ definedBy, projectId, name }) =>
+                            JSON.stringify([definedBy, projectId, name]),
+                          ),
+                        ).size;
+                        const message = gt(
+                          "{count, plural, one {{count} MCP server needs attention} other {{count} MCP servers need attention}}",
+                          { count },
+                        );
+                        return (
+                          <SidebarMenuItem key={environmentId}>
+                            <SidebarMenuButton
+                              size="lg"
+                              aria-label={mcpIssues.length > 1 ? `${message} (${label})` : message}
+                              onClick={() => {
+                                setCompactSearchOpen(false);
+                                void navigate({
+                                  to: "/settings/tools",
+                                  search: { machine: environmentId },
+                                  hash: "",
+                                  replace: true,
+                                  hashScrollIntoView: false,
+                                });
+                              }}
+                            >
+                              <span className="shrink-0 text-warning-foreground">
+                                <CircleAlertIcon aria-hidden className="size-4" />
+                              </span>
+                              <span
+                                className={cn(
+                                  "min-w-0 text-xs",
+                                  !compactSearchOpen && "max-md:sr-only",
+                                )}
+                              >
+                                <span className="block leading-tight whitespace-normal">
+                                  {message}
+                                </span>
+                                {mcpIssues.length > 1 ? (
+                                  <span className="block truncate text-sidebar-muted-foreground">
+                                    {label}
+                                  </span>
+                                ) : null}
+                              </span>
+                            </SidebarMenuButton>
+                          </SidebarMenuItem>
+                        );
+                      })}
+                    </SidebarMenu>
+                  )}
                   {navGroups.map((group, index) => (
                     <div
                       key={group.heading}

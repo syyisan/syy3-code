@@ -2,11 +2,14 @@ import { useAtomValue } from "@effect/atom-react";
 import {
   ALL_AGENTS,
   agentMcpServerList,
+  agentMcpServerSwitch,
   formatAgentSourcesCompact,
   formatAgentSourcesDetail,
   isAgentMcpServerAdded,
 } from "@t3tools/client-runtime/tools-settings";
+import { isAgentMcpServerOff } from "@t3tools/shared/agentTools";
 import {
+  DEFAULT_SERVER_SETTINGS,
   mcpServerTransportSummary,
   suggestMcpServerName,
   type AgentMcpServer,
@@ -27,9 +30,13 @@ import { Button } from "../ui/button";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { Spinner } from "../ui/spinner";
+import { Switch } from "../ui/switch";
+import { toastManager } from "../ui/toast";
+import { stackedThreadToast } from "../ui/toastHelpers";
 import { useMcpServerDialog } from "./McpServerDialog";
 import { SettingsRow, SettingsSection } from "./settingsLayout";
 import { useMcpServerAccess } from "./useMcpServerAccess";
+import { useMcpServerSave } from "./useMcpServerSave";
 
 /** The MCP servers in the agents' own configs, each to copy into the environment's. */
 export function AgentMcpServersSection({
@@ -41,20 +48,30 @@ export function AgentMcpServersSection({
     serverEnvironment.configValueAtom(environmentId),
     (config) => config?.environment.capabilities.agentMcpServerImport === true,
   );
-  const { canManageProviders, disabledReason } = useMcpServerAccess(environmentId);
+  const { canManageProviders, disabledReason, agentSwitch } = useMcpServerAccess(environmentId);
   // The environment refuses the list without the permission, and the section above says so.
   if (!supported || !canManageProviders) return null;
-  return <AgentMcpServers environmentId={environmentId} disabledReason={disabledReason} />;
+  return (
+    <AgentMcpServers
+      environmentId={environmentId}
+      disabledReason={disabledReason}
+      agentSwitch={agentSwitch}
+    />
+  );
 }
 
 function AgentMcpServers({
   environmentId,
   disabledReason,
+  agentSwitch,
 }: {
   readonly environmentId: EnvironmentId;
   readonly disabledReason: string | undefined;
+  readonly agentSwitch: ReturnType<typeof useMcpServerAccess>["agentSwitch"];
 }) {
   const gt = useGT();
+  const save = useMcpServerSave(environmentId);
+  const [switching, setSwitching] = useState<ReadonlyMap<string, boolean>>(new Map());
   const settings = useAtomValue(serverEnvironment.settingsValueAtom(environmentId));
   const query = useEnvironmentQuery(
     serverEnvironment.agentMcpServers({ environmentId, input: {} }),
@@ -68,10 +85,23 @@ function AgentMcpServers({
     <SettingsSection
       id="agent-mcp-servers"
       title={title}
-      description={gt(
-        "Servers from your agents' own configs. Adding one copies it to {appName} without changing their files.",
-        { appName: APP_BASE_NAME },
-      )}
+      description={
+        <>
+          {gt(
+            "Servers from your agents' own configs. Adding one copies it to {appName} without changing their files.",
+            { appName: APP_BASE_NAME },
+          )}
+          {agentSwitch.supported ? (
+            <>
+              {" "}
+              {gt(
+                "A switch turns a server off only in {appName}, for Claude and Codex. Other agents always start their own servers.",
+                { appName: APP_BASE_NAME },
+              )}
+            </>
+          ) : null}
+        </>
+      }
       headerAction={filter}
     >
       {children}
@@ -103,8 +133,33 @@ function AgentMcpServers({
       ),
     );
   }
-  const configs = settings?.mcpServers ?? {};
-  const { agents, shown, servers } = agentMcpServerList(query.data.servers, configs, agentFilter);
+  const current = settings ?? DEFAULT_SERVER_SETTINGS;
+  const configs = current.mcpServers;
+  const { agents, shown, servers, unlisted } = agentMcpServerList(
+    query.data.servers,
+    current,
+    agentFilter,
+  );
+  const setOn = async (name: string, on: boolean) => {
+    if (switching.has(name)) return;
+    setSwitching((pending) => new Map(pending).set(name, on));
+    const failed = await save({ setAgentMcpServerOff: { name, off: !on } });
+    setSwitching((pending) => new Map([...pending].filter(([other]) => other !== name)));
+    if (failed !== null) {
+      toastManager.add(
+        stackedThreadToast({
+          type: "error",
+          title: gt("Could not change {server}", { server: name }),
+          description: failed,
+        }),
+      );
+    }
+  };
+  const switchFor = (name: string) => ({
+    on: switching.get(name) ?? !isAgentMcpServerOff(current, name),
+    disabled: agentSwitch.disabled,
+    onChange: (on: boolean) => void setOn(name, on),
+  });
   const unread = query.data.unread ?? [];
   const filter =
     agents.length < 2 ? undefined : (
@@ -137,28 +192,44 @@ function AgentMcpServers({
     );
   return section(
     <>
-      {servers.length > 0 ? (
+      {agentSwitch.supported && agentSwitch.lockedReason !== undefined ? (
+        <p className="px-3 py-2.5 text-xs text-muted-foreground sm:px-4">
+          {agentSwitch.lockedReason}
+        </p>
+      ) : null}
+      {servers.length > 0 || (agentSwitch.supported && unlisted.length > 0) ? (
         <ul
           ref={listRef}
           tabIndex={-1}
           aria-label={title}
           className="@container/agents divide-y divide-border/50 outline-none"
         >
-          {servers.map((server) => (
-            <AgentMcpServerRow
-              key={`${server.name}\n${formatAgentSourcesDetail(server.sources)}`}
-              server={server}
-              added={isAgentMcpServerAdded(server, configs)}
-              disabled={disabledReason !== undefined}
-              onAdd={() =>
-                dialog.open({
-                  kind: "import",
-                  name: suggestMcpServerName(server.name, new Set(Object.keys(configs))),
-                  server,
-                })
-              }
-            />
-          ))}
+          {servers.map((server) => {
+            const choice = agentSwitch.supported ? agentMcpServerSwitch(current, server) : null;
+            return (
+              <AgentMcpServerRow
+                key={`${server.name}\n${formatAgentSourcesDetail(server.sources)}`}
+                server={server}
+                added={isAgentMcpServerAdded(server, configs)}
+                disabled={disabledReason !== undefined}
+                {...(choice && {
+                  control: { ...switchFor(server.name), stillStartedBy: choice.stillStartedBy },
+                })}
+                onAdd={() =>
+                  dialog.open({
+                    kind: "import",
+                    name: suggestMcpServerName(server.name, new Set(Object.keys(configs))),
+                    server,
+                  })
+                }
+              />
+            );
+          })}
+          {agentSwitch.supported
+            ? unlisted.map((name) => (
+                <UnlistedAgentMcpServerRow key={name} name={name} control={switchFor(name)} />
+              ))
+            : null}
         </ul>
       ) : unread.length > 0 ? null : (
         <SettingsRow
@@ -196,23 +267,73 @@ function UnreadFileText({ file: { agent, file, reason } }: { readonly file: Unre
   }
 }
 
+interface AgentMcpServerControl {
+  readonly on: boolean;
+  readonly disabled: boolean;
+  readonly onChange: (on: boolean) => void;
+}
+
+function AgentMcpServerSwitch({
+  name,
+  control: { on, disabled, onChange },
+}: {
+  readonly name: string;
+  readonly control: AgentMcpServerControl;
+}) {
+  const gt = useGT();
+  return (
+    <Switch
+      checked={on}
+      disabled={disabled}
+      aria-label={gt("Use {server} in {appName}", { server: name, appName: APP_BASE_NAME })}
+      onCheckedChange={onChange}
+    />
+  );
+}
+
+/** A server turned off that no config file names any more, or one only the agent knows about. */
+function UnlistedAgentMcpServerRow({
+  name,
+  control,
+}: {
+  readonly name: string;
+  readonly control: AgentMcpServerControl;
+}) {
+  return (
+    <li className="flex min-h-11 items-center justify-between gap-3 px-3 py-2 sm:px-4">
+      <div className="min-w-0">
+        <p dir="ltr" className="text-sm font-medium wrap-anywhere text-muted-foreground">
+          {name}
+        </p>
+        <p className="text-xs text-muted-foreground">
+          <T>Turned off. It isn't in the config files read here.</T>
+        </p>
+      </div>
+      <AgentMcpServerSwitch name={name} control={control} />
+    </li>
+  );
+}
+
 function AgentMcpServerRow({
   server,
   added,
   disabled,
+  control,
   onAdd,
 }: {
   readonly server: AgentMcpServer;
   readonly added: boolean;
   readonly disabled: boolean;
+  /** Absent when no agent that names the server can start without it. */
+  readonly control?: AgentMcpServerControl & { readonly stillStartedBy: ReadonlyArray<string> };
   readonly onAdd: () => void;
 }) {
   const gt = useGT();
   const { name, sources, transport } = server;
-  const quiet = added || transport === undefined;
+  const quiet = added || transport === undefined || control?.on === false;
   const summary = transport && mcpServerTransportSummary(transport);
   return (
-    <li className="grid min-h-11 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-0.5 px-3 py-2 sm:px-4 @min-[36rem]/agents:grid-cols-[10rem_minmax(0,1fr)_9rem_6.5rem]">
+    <li className="grid min-h-11 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-0.5 px-3 py-2 sm:px-4 @min-[36rem]/agents:grid-cols-[10rem_minmax(0,1fr)_9rem_9rem]">
       <SharedTooltipTrigger
         render={
           <span
@@ -248,6 +369,16 @@ function AgentMcpServerRow({
             {summary}
           </SharedTooltipTrigger>
         )}
+        {control?.on === false ? (
+          <p className="text-xs text-muted-foreground">
+            {control.stillStartedBy.length === 0
+              ? gt("Turned off in {appName}", { appName: APP_BASE_NAME })
+              : gt("Turned off in {appName}, but {agents} still starts it", {
+                  appName: APP_BASE_NAME,
+                  agents: control.stillStartedBy.join(", "),
+                })}
+          </p>
+        ) : null}
       </div>
       <div className="col-start-1 row-start-3 min-w-0 @min-[36rem]/agents:col-start-3 @min-[36rem]/agents:row-start-1">
         <SharedTooltipTrigger
@@ -264,7 +395,7 @@ function AgentMcpServerRow({
           <bdi className="truncate">{formatAgentSourcesCompact(sources)}</bdi>
         </SharedTooltipTrigger>
       </div>
-      <div className="col-start-2 row-span-3 row-start-1 flex justify-end text-xs text-muted-foreground @min-[36rem]/agents:col-start-4 @min-[36rem]/agents:row-span-1">
+      <div className="col-start-2 row-span-3 row-start-1 flex items-center justify-end gap-3 text-xs text-muted-foreground @min-[36rem]/agents:col-start-4 @min-[36rem]/agents:row-span-1">
         {added ? (
           <span className="inline-flex items-center gap-1">
             <CheckIcon aria-hidden className="size-3.5 shrink-0" />
@@ -283,6 +414,7 @@ function AgentMcpServerRow({
             <T context="verb, copies an agent's MCP server into the app's settings">Add</T>
           </Button>
         )}
+        {control === undefined ? null : <AgentMcpServerSwitch name={name} control={control} />}
       </div>
     </li>
   );

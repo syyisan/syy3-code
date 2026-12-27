@@ -1,19 +1,31 @@
 import {
   type AgentMcpServer,
   type AgentMcpServerSource,
+  type EnvironmentId,
   isSuggestedMcpServerName,
   type McpServerConfig,
   type McpServerConfigWrite,
   type McpGatewayServer,
   type McpServerProjectOverride,
+  type McpStartupFailure,
   mcpServerTransportSummary,
   type McpServerTransport,
   type ProjectId,
+  type ProviderInstanceId,
+  type ServerProvider,
   type ServerSettings,
   type ServerSettingsPatch,
 } from "@t3tools/contracts";
+import {
+  canTurnOffAgentMcpServer,
+  isAgentMcpServerOff,
+  isT3McpServer,
+} from "@t3tools/shared/agentTools";
 import { fileDisplayName } from "@t3tools/shared/path";
 import * as Equal from "effect/Equal";
+import { Atom } from "effect/reactivity";
+
+import type { EnvironmentPresentation } from "./connection/index.ts";
 
 /** Own entries only: a name such as `constructor` would otherwise read `Object.prototype`. */
 export function configOf<Config extends McpServerProjectOverride>(
@@ -237,13 +249,135 @@ function sortAgentMcpServers(
   );
 }
 
+/** An MCP server an agent couldn't start in a thread, and the provider that reported it. */
+export interface McpServerFailure extends McpStartupFailure {
+  readonly instanceId: ProviderInstanceId;
+  readonly provider: string;
+}
+
+/** What the environment's enabled agents couldn't start, without the servers turned off since. */
+function mcpServerFailures(
+  settings: ServerSettings,
+  providers: ReadonlyArray<ServerProvider>,
+): ReadonlyArray<McpServerFailure> {
+  return providers.flatMap((provider) =>
+    !provider.enabled
+      ? []
+      : (provider.mcpStartupFailures ?? [])
+          .filter(
+            ({ name, definedBy }) => definedBy !== "agent" || !isAgentMcpServerOff(settings, name),
+          )
+          .map((failure) => ({
+            ...failure,
+            instanceId: provider.instanceId,
+            provider: provider.displayName ?? provider.driver,
+          })),
+  );
+}
+
+export interface EnvironmentMcpFailures {
+  readonly environmentId: EnvironmentId;
+  readonly label: string;
+  /** Empty when every server started, so that differs from an environment that can't be asked. */
+  readonly failures: ReadonlyArray<McpServerFailure>;
+}
+
+/** What the connected environments' agents couldn't start. */
+export function createMcpFailuresAtom(input: {
+  readonly presentationsAtom: Atom.Atom<ReadonlyMap<EnvironmentId, EnvironmentPresentation>>;
+  readonly providersByEnvironmentAtom: Atom.Atom<
+    ReadonlyMap<EnvironmentId, ReadonlyArray<ServerProvider>>
+  >;
+}): Atom.Atom<ReadonlyArray<EnvironmentMcpFailures>> {
+  return Atom.make((get) => {
+    const presentations = get(input.presentationsAtom);
+    return [...get(input.providersByEnvironmentAtom)].flatMap(([environmentId, providers]) => {
+      const environment = presentations.get(environmentId);
+      const settings = environment?.serverConfig?.settings;
+      if (environment?.connection.phase !== "connected" || !settings) return [];
+      return [
+        {
+          environmentId,
+          label: environment.entry.target.label,
+          failures: mcpServerFailures(settings, providers),
+        },
+      ];
+    });
+  }).pipe(Atom.withLabel("environment-mcp-failures"));
+}
+
+/**
+ * One environment's failures. With projects selected, only theirs and those of servers every
+ * project gets.
+ */
+export function mcpFailuresInScope(
+  environments: ReadonlyArray<EnvironmentMcpFailures>,
+  environmentId: EnvironmentId,
+  projectIds: ReadonlyArray<ProjectId> | null,
+): ReadonlyArray<McpServerFailure> {
+  const failures =
+    environments.find((entry) => entry.environmentId === environmentId)?.failures ?? [];
+  return projectIds === null
+    ? failures
+    : failures.filter(({ projectId }) => projectId === null || projectIds.includes(projectId));
+}
+
+/** One failure's identity. A server that fails for another reason is another failure. */
+export const mcpFailureKey = ({
+  instanceId,
+  name,
+  definedBy,
+  projectId,
+  reason,
+  signIn,
+}: McpServerFailure) =>
+  JSON.stringify([instanceId, name, definedBy, projectId, signIn ? "sign-in" : (reason ?? null)]);
+
+/** The patch that turns a failed server off, or null when settings can't stop it from loading. */
+export function turnOffFailedMcpServerPatch(
+  settings: ServerSettings,
+  { name, definedBy, projectId, canDisable }: McpServerFailure,
+): ServerSettingsPatch | null {
+  switch (definedBy) {
+    case "settings":
+      return switchMcpServerPatch(settings, name, false, undefined);
+    case "project":
+      return projectId === null ? null : switchMcpServerPatch(settings, name, false, projectId);
+    case "agent":
+      return canDisable && !isT3McpServer(settings, name)
+        ? { setAgentMcpServerOff: { name, off: true } }
+        : null;
+  }
+}
+
+/** The setting that turns a failed server off, which an administrator's policy can lock. */
+export function mcpFailureSettingPath({ name, definedBy }: McpServerFailure): string {
+  return definedBy === "agent" ? "disabledAgentMcpServers" : `mcpServers.${name}`;
+}
+
+/** Which of an agent's own server's agents can run without it, once T3 is told to. */
+export function agentMcpServerSwitch(
+  settings: Pick<ServerSettings, "mcpServers" | "projectSettingsOverrides">,
+  { name, sources }: Pick<AgentMcpServer, "name" | "sources">,
+) {
+  if (isT3McpServer(settings, name)) return null;
+  const agents = [...new Map(sources.map((source) => [source.driver, source.agent])).entries()];
+  const stays = agents.filter(([driver]) => !canTurnOffAgentMcpServer(driver, name));
+  return stays.length === agents.length
+    ? null
+    : { stillStartedBy: stays.map(([, agent]) => agent) };
+}
+
 /** The filter's value for servers from every agent. */
 export const ALL_AGENTS = "all";
 
 /** What "Found in your agents" lists for the chosen agent. */
 export function agentMcpServerList(
   servers: ReadonlyArray<AgentMcpServer>,
-  configs: Readonly<Record<string, McpServerConfig>>,
+  settings: Pick<
+    ServerSettings,
+    "disabledAgentMcpServers" | "mcpServers" | "projectSettingsOverrides"
+  >,
   agentFilter: string,
 ) {
   // The agents found, once each, in the order they first appear.
@@ -256,6 +390,8 @@ export function agentMcpServerList(
   ];
   // An agent whose servers are gone falls back to all of them.
   const shown = agents.some((source) => source.driver === agentFilter) ? agentFilter : ALL_AGENTS;
+  // A server turned off may come from a file T3 doesn't read, such as a plugin's.
+  const found = new Set(servers.map((server) => server.name));
   return {
     agents,
     shown,
@@ -264,8 +400,14 @@ export function agentMcpServerList(
         (server) =>
           shown === ALL_AGENTS || server.sources.some((source) => source.driver === shown),
       ),
-      configs,
+      settings.mcpServers,
     ),
+    unlisted:
+      shown === ALL_AGENTS
+        ? settings.disabledAgentMcpServers.filter(
+            (name) => isAgentMcpServerOff(settings, name) && !found.has(name),
+          )
+        : [],
   };
 }
 

@@ -1,23 +1,28 @@
 import {
   DEFAULT_SERVER_SETTINGS,
+  EnvironmentId,
   ProjectId,
+  ProviderInstanceId,
   suggestMcpServerName,
   type AgentMcpServer,
   type McpServerConfig,
   type ServerSettings,
 } from "@t3tools/contracts";
 import { applyServerSettingsPatch } from "@t3tools/shared/serverSettings";
+import { Atom, AtomRegistry } from "effect/reactivity";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
   ALL_AGENTS,
   agentMcpServerList,
+  createMcpFailuresAtom,
   inheritedMcpServers,
   isAgentMcpServerAdded,
   mcpServerConfigs,
   mcpServerConflict,
   mcpServerStatus,
   switchMcpServerPatch,
+  turnOffFailedMcpServerPatch,
 } from "./toolsSettings.ts";
 
 const projectId = ProjectId.make("project");
@@ -150,11 +155,119 @@ it("lists the chosen agent's servers, with the ones left to add first", () => {
     { ...agentServer("other"), sources: from("cursor") },
   ] as ReadonlyArray<AgentMcpServer>;
   const names = (filter: string) =>
-    agentMcpServerList(servers, { added: savedServer }, filter).servers.map(({ name }) => name);
+    agentMcpServerList(
+      servers,
+      { ...DEFAULT_SERVER_SETTINGS, mcpServers: { added: savedServer } },
+      filter,
+    ).servers.map(({ name }) => name);
   expect(names(ALL_AGENTS)).toEqual(["new", "other", "added", "old"]);
   expect(names("cursor")).toEqual(["other"]);
   // An agent whose servers are gone leaves the filter.
   expect(names("claudeAgent")).toEqual(["new", "other", "added", "old"]);
+});
+
+it("keeps a way back for servers turned off that no config names", () => {
+  const settings = {
+    ...DEFAULT_SERVER_SETTINGS,
+    mcpServers: { mail },
+    disabledAgentMcpServers: ["found", "plugin", "mail"],
+  };
+  const servers = [
+    {
+      ...agentServer("found"),
+      sources: [{ agent: "Codex", driver: "codex", file: "~/codex" }] as never,
+    },
+  ];
+  // `mail` is the environment's own now, with a switch of its own.
+  expect(agentMcpServerList(servers, settings, ALL_AGENTS).unlisted).toEqual(["plugin"]);
+  expect(agentMcpServerList(servers, settings, "codex").unlisted).toEqual([]);
+});
+
+describe("MCP startup failures", () => {
+  const laptop = EnvironmentId.make("laptop");
+  const failure = {
+    name: "tracker",
+    canDisable: true,
+    definedBy: "agent",
+    projectId: null,
+  } as const;
+  const failuresOf = (options: {
+    readonly phase?: string;
+    readonly enabled?: boolean;
+    readonly settings?: Partial<ServerSettings>;
+  }) => {
+    const settings = { ...DEFAULT_SERVER_SETTINGS, ...options.settings };
+    const atom = createMcpFailuresAtom({
+      presentationsAtom: Atom.make(
+        new Map([
+          [
+            laptop,
+            {
+              entry: { target: { label: "Laptop" } },
+              connection: { phase: options.phase ?? "connected" },
+              serverConfig: { settings },
+            },
+          ],
+        ]),
+      ) as never,
+      providersByEnvironmentAtom: Atom.make(
+        new Map([
+          [
+            laptop,
+            [
+              {
+                instanceId: "claude",
+                driver: "claudeAgent",
+                displayName: "Claude",
+                enabled: options.enabled ?? true,
+                mcpStartupFailures: [failure],
+              },
+            ],
+          ],
+        ]),
+      ) as never,
+    });
+    return AtomRegistry.make().get(atom);
+  };
+
+  it("counts only what an enabled agent still starts on a connected environment", () => {
+    expect(failuresOf({})).toEqual([
+      {
+        environmentId: laptop,
+        label: "Laptop",
+        failures: [{ ...failure, instanceId: "claude", provider: "Claude" }],
+      },
+    ]);
+    expect(failuresOf({ enabled: false })[0]?.failures).toEqual([]);
+    expect(failuresOf({ settings: { disabledAgentMcpServers: ["tracker"] } })[0]?.failures).toEqual(
+      [],
+    );
+    expect(failuresOf({ phase: "reconnecting" })).toEqual([]);
+  });
+
+  it("turns a server off where it is defined", () => {
+    const own = {
+      ...failure,
+      instanceId: ProviderInstanceId.make("claude"),
+      provider: "Claude",
+    };
+    const settings: ServerSettings = {
+      ...DEFAULT_SERVER_SETTINGS,
+      projectSettingsOverrides: { [projectId]: { mcpServers: { shop: mail } } },
+    };
+    expect(turnOffFailedMcpServerPatch(settings, own)).toEqual({
+      setAgentMcpServerOff: { name: "tracker", off: true },
+    });
+    expect(turnOffFailedMcpServerPatch(settings, { ...own, canDisable: false })).toBeNull();
+    const ofProject = { ...own, name: "shop", definedBy: "project", projectId } as const;
+    const patch = turnOffFailedMcpServerPatch(settings, ofProject);
+    expect(
+      applyServerSettingsPatch(settings, patch!).projectSettingsOverrides[projectId]?.mcpServers
+        ?.shop?.enabled,
+    ).toBe(false);
+    // Removed meanwhile.
+    expect(turnOffFailedMcpServerPatch(settings, { ...own, definedBy: "settings" })).toBeNull();
+  });
 });
 
 describe("mcpServerStatus", () => {

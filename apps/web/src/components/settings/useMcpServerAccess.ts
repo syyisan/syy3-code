@@ -3,6 +3,7 @@ import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels
 import {
   AuthProvidersManageScope,
   AuthSettingsWriteScope,
+  isManagedSettingPath,
   type EnvironmentId,
   type ProjectId,
 } from "@t3tools/contracts";
@@ -40,6 +41,19 @@ export function useMcpServerAccess(environmentId: EnvironmentId, projectId?: Pro
       : allLocked
         ? managed
         : undefined;
+  const switchesAgentServers = useAtomValue(
+    serverEnvironment.configValueAtom(environmentId),
+    (config) => config?.environment.capabilities.agentMcpServerUpdates === true,
+  );
+  const agentSwitch = {
+    /** The environment can start agents without their own servers. */
+    supported: switchesAgentServers,
+    disabled:
+      !canWriteSettings ||
+      !canManageProviders ||
+      isManagedSettingPath(policy, "disabledAgentMcpServers"),
+    lockedReason: isManagedSettingPath(policy, "disabledAgentMcpServers") ? managed : undefined,
+  };
   const canSignIn = useAtomValue(
     serverEnvironment.mcpGatewaySignInStart.permissionAtom(environmentId),
   );
@@ -59,5 +73,5 @@ export function useMcpServerAccess(environmentId: EnvironmentId, projectId?: Pro
         })
       : signInDenied,
   };
-  return { signIn, policy, managed, allLocked, canManageProviders, disabledReason };
+  return { signIn, agentSwitch, policy, managed, allLocked, canManageProviders, disabledReason };
 }
