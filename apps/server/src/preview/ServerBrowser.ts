@@ -388,6 +388,7 @@ export type ServerBrowserViewerOutput =
       readonly controller: "agent" | "you" | "another-viewer" | "unclaimed";
       readonly generation: number;
       readonly dialog: {
+        readonly dialogId: string;
         readonly type: string;
         readonly message: string;
         readonly defaultValue: string;
@@ -546,6 +547,8 @@ const recorderCrashed = (stage: string) =>
 
 interface DialogResponse {
   readonly accept: boolean;
+  /** Older clients do not name the dialog they answer. */
+  readonly dialogId?: string | undefined;
   readonly promptText?: string | undefined;
   readonly authChallengeId?: string | undefined;
   readonly username?: string;
@@ -553,6 +556,7 @@ interface DialogResponse {
 }
 
 interface PendingDialog {
+  readonly dialogId: string;
   readonly authChallengeId?: string;
   readonly type: string;
   readonly message: string;
@@ -932,6 +936,9 @@ const make = Effect.gen(function* () {
         }
       : null;
 
+  const viewerDialogStatus = (tab: ServerTab) =>
+    tab.dialog ? { dialogId: tab.dialog.dialogId, ...dialogStatus(tab)! } : null;
+
   const updateFileChooserInterception = (tab: ServerTab) => {
     // Only agents and streamed controllers can answer intercepted uploads; native desktop views use the OS picker.
     const intercept = !tab.desktop || tab.agentOperating || tab.control.controller !== null;
@@ -956,14 +963,17 @@ const make = Effect.gen(function* () {
                 ? "agent"
                 : "unclaimed",
         generation: tab.control.generation,
-        dialog: dialogStatus(tab),
+        dialog: viewerDialogStatus(tab),
       });
   };
 
   const resolveDialog = async (tab: ServerTab, input: DialogResponse) => {
     const dialog = tab.dialog;
     if (!dialog) throw new Error("No dialog is pending.");
-    if (dialog.authChallengeId !== input.authChallengeId) {
+    if (
+      dialog.authChallengeId !== input.authChallengeId ||
+      (input.dialogId !== undefined && dialog.dialogId !== input.dialogId)
+    ) {
       throw new Error("The browser dialog has changed. Read its current status before responding.");
     }
     // A wrong password is challenged again at once, and an abandoned request cannot be answered.
@@ -998,6 +1008,7 @@ const make = Effect.gen(function* () {
       return;
     }
     tab.dialog = {
+      dialogId: NodeCrypto.randomUUID(),
       type: "auth",
       authChallengeId: NodeCrypto.randomUUID(),
       message: `${challenge.source === "Proxy" ? "The proxy " : ""}${challenge.origin} asks you to sign in.${challenge.realm ? ` It says: ${challenge.realm}` : ""}`,
@@ -1756,6 +1767,7 @@ const make = Effect.gen(function* () {
       }
       if (tab.dialog?.type === "auth") void tab.dialog.dismiss().catch(constVoid);
       tab.dialog = {
+        dialogId: NodeCrypto.randomUUID(),
         type: dialog.type(),
         message: dialog.message(),
         defaultValue: dialog.defaultValue(),
@@ -4355,6 +4367,7 @@ const make = Effect.gen(function* () {
             ) {
               await resolveDialog(tab, {
                 accept: message.accept,
+                ...(typeof message.dialogId === "string" ? { dialogId: message.dialogId } : {}),
                 ...(typeof message.promptText === "string"
                   ? { promptText: message.promptText }
                   : {}),

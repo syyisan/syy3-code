@@ -2652,6 +2652,60 @@ it.effect("reports a pending dialog without evaluating the page and resolves it 
   ).pipe(Effect.provide(layer)),
 );
 
+it.effect(
+  "keeps a pending JS prompt's dialogId across reconnects, and an answer naming it never reaches the next prompt",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { browser, broker, tabId } = yield* ready;
+        const page = contexts[0]!.page;
+        const openPrompt = () => ({
+          type: () => "prompt",
+          message: () => "Enter token",
+          defaultValue: () => "initial",
+          accept: vi.fn(async () => {}),
+          dismiss: vi.fn(async () => {}),
+        });
+        const firstDialog = openPrompt();
+        page.emit("dialog", firstDialog);
+
+        const readControlDialogId = Effect.fnUntraced(function* () {
+          const viewerScope = yield* Scope.fork(yield* Effect.scope);
+          const viewer = yield* browser
+            .attachViewer(viewerInput(tabId, false))
+            .pipe(Scope.provide(viewerScope));
+          const control = yield* Stream.fromQueue(viewer.output).pipe(
+            Stream.filter((item) => item._tag === "control"),
+            Stream.runHead,
+          );
+          yield* Scope.close(viewerScope, Exit.void);
+          expect(Option.isSome(control)).toBe(true);
+          return Option.isSome(control) ? control.value.dialog?.dialogId : undefined;
+        });
+
+        const firstId = yield* readControlDialogId();
+        const reconnectedId = yield* readControlDialogId();
+        expect(firstId).toBeTypeOf("string");
+        expect(reconnectedId).toBe(firstId);
+
+        yield* broker.invoke({ scope, tabId, operation: "dialog", input: { accept: false } });
+        const secondDialog = openPrompt();
+        page.emit("dialog", secondDialog);
+
+        const secondId = yield* readControlDialogId();
+        expect(secondId).toBeTypeOf("string");
+        expect(secondId).not.toBe(firstId);
+
+        const viewer = yield* browser.attachViewer(viewerInput(tabId, true));
+        yield* viewer.input({ type: "takeControl" });
+        yield* viewer.input({ type: "dialog", accept: true, dialogId: firstId });
+        expect(secondDialog.accept).not.toHaveBeenCalled();
+        yield* viewer.input({ type: "dialog", accept: true, dialogId: secondId });
+        expect(secondDialog.accept).toHaveBeenCalledTimes(1);
+      }),
+    ).pipe(Effect.provide(layer)),
+);
+
 const basicChallenge = {
   requestId: "auth-1",
   frameId: "main",
