@@ -16759,6 +16759,23 @@ describe("AcpAdapterV2", () => {
             ...(outcome === "stopped" ? [] : [["Also say PINEAPPLE", undefined]]),
           ],
         );
+        // Declined, not failed: the server then runs the late message as its own turn.
+        const late = yield* runtime
+          .steerTurn({
+            threadId,
+            runId: RunId.make(`run:${threadId}:1`),
+            providerThread,
+            providerTurnId,
+            message: {
+              createdBy: "user",
+              creationSource: "web",
+              messageId: MessageId.make("steer-meta-late"),
+              text: "Too late",
+              attachments: [],
+            },
+          })
+          .pipe(Effect.flip);
+        assert.equal(late._tag, "ProviderAdapterSteerDeclinedError");
       }).pipe(Effect.provide(layerTest)),
   );
 
