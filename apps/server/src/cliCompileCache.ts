@@ -4,6 +4,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { APP_NAME } from "@t3tools/shared/appIdentity";
 import { enableRuntimeCompileCache } from "../../../scripts/lib/compile-cache.ts";
+import packageJson from "../package.json" with { type: "json" };
 
 export function enableCliCompileCache(): void {
   try {
@@ -22,6 +23,6 @@ export function enableCliCompileCache(): void {
       }
       return;
     }
-    enableRuntimeCompileCache(directory);
+    enableRuntimeCompileCache(directory, { group: "cli", name: packageJson.version });
   } catch {}
 }
