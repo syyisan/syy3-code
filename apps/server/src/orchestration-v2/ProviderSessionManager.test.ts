@@ -9949,16 +9949,26 @@ it.effect.each<{
 ])("uses T3's MCP sign-ins for $name: $routed", ({ linkOrigin, managedPolicy, routed }) =>
   Effect.gen(function* () {
     for (const kind of ["exclusive", "shared"] as const) {
-      const { nextTurn, notes, relay, signedIn } = yield* makeGatewayScenario({
-        kind,
-        ...(linkOrigin === undefined ? {} : { linkOrigin }),
-        ...(managedPolicy === undefined ? {} : { managedPolicy }),
-      });
+      const { gateway, latest, nextTurn, notes, relay, settings, signedIn, threadId } =
+        yield* makeGatewayScenario({
+          kind,
+          ...(linkOrigin === undefined ? {} : { linkOrigin }),
+          ...(managedPolicy === undefined ? {} : { managedPolicy }),
+        });
       signedIn.add("notes");
       assert.equal(yield* nextTurn, 1);
       assert.equal(yield* nextTurn, 1, "no reopen");
       assert.equal((yield* relay) !== undefined, routed);
       if (!routed) assert.deepEqual(yield* notes, NOTES_TRANSPORT);
+      // Command servers start on first use only through a route of the thread's own, HTTP or not.
+      yield* settings.updateSettings({ mcpServers: { notes: null } });
+      yield* nextTurn;
+      const { providerSessionId, tools } = yield* latest;
+      assert.deepEqual(
+        tools?.servers.map(({ transport }) => transport.type),
+        ["stdio"],
+      );
+      assert.equal((yield* gateway.stdio(threadId, providerSessionId)) !== undefined, routed);
     }
   }).pipe(Effect.scoped),
 );

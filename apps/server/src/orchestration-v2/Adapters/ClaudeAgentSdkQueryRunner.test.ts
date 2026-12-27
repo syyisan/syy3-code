@@ -9,7 +9,7 @@ import * as NodeStream from "node:stream";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
-import { ProviderSessionId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ProviderInstanceId, ProviderSessionId, ThreadId } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -21,6 +21,7 @@ import * as Path from "effect/Path";
 import * as Stream from "effect/Stream";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as TestClock from "effect/testing/TestClock";
 import { vi } from "vite-plus/test";
 
@@ -29,6 +30,12 @@ import { AgentScope } from "@t3tools/shared/AgentScope";
 import { ProviderEventLoggers } from "@t3tools/provider-core/server/ProviderEventLoggers";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
 import { signalProcessGroup } from "@t3tools/provider-core/server/processGroup";
+import * as ServerSecretStore from "../../auth/ServerSecretStore.ts";
+import * as ServerConfig from "../../config.ts";
+import * as McpClientOAuth from "../../mcp/McpClientOAuth.ts";
+import * as Gateway from "../../mcp/McpGateway.ts";
+import { agentTools } from "../../mcp/resolveAgentTools.ts";
+import { ServerSettingsService } from "../../serverSettings.ts";
 import * as PortScanner from "../../preview/PortScanner.ts";
 import * as LaunchedChild from "../../process/launchedChild.ts";
 import * as ProcessLauncher from "../../process/ProcessLauncher.ts";
@@ -1134,6 +1141,140 @@ const openFakeCli = (cli: string) =>
   });
 
 describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("Claude CLI process", () => {
+  const scopes = HostProcess.Platform.defaultValue() === "linux" ? [false, true] : [false];
+  it.effect.each(scopes)("stops detached MCP helpers (scope missing: %s)", (missingScope) =>
+    Effect.gen(function* () {
+      const cli = fakeClaudeCli("cat >/dev/null");
+      const dir = NodePath.dirname(cli);
+      const fifo = NodePath.join(dir, "alive");
+      NodeChildProcess.execFileSync("mkfifo", [fifo]);
+      const alive = NodeFS.createReadStream(fifo);
+      const started = new Promise<void>((resolve) => alive.once("open", () => resolve()));
+      const stopped = new Promise<void>((resolve) => alive.once("close", () => resolve()));
+      alive.resume();
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          try {
+            process.kill(Number(NodeFS.readFileSync(NodePath.join(dir, "pid"), "utf8")));
+          } catch {}
+          NodeFS.rmSync(dir, { recursive: true, force: true });
+        }),
+      );
+      const threadId = ThreadId.make("thread-helper");
+      const config = ServerConfig.layerTest(dir, dir);
+      const gateway = yield* Gateway.McpGateway.pipe(
+        Effect.provide(
+          Gateway.layer.pipe(
+            Layer.provide(McpClientOAuth.layer),
+            Layer.provide(ServerSettingsService.layerTest()),
+            Layer.provide(ServerSecretStore.layer),
+            Layer.provide(config),
+            Layer.provide(FetchHttpClient.layer),
+          ),
+        ),
+      );
+      const instance = ProviderInstanceId.make("claude");
+      const endpoint = "http://localhost/mcp";
+      const authorizationHeader = "Bearer test-token";
+      yield* gateway.route({
+        enabled: true,
+        threadId,
+        credentialId: "credential",
+        providerInstanceId: instance,
+        endpoint,
+        authorizationHeader,
+        tools: agentTools([], []),
+      });
+      const routes = yield* gateway.stdio(threadId, "credential");
+      assert.isDefined(routes);
+      const env = { HOME: dir, PATH: (yield* HostProcess.Environment).PATH };
+      const querySpy = vi.spyOn(ClaudeSdk, "query").mockImplementation(({ options }) => {
+        const child = options!.spawnClaudeCodeProcess!({
+          command: cli,
+          args: [],
+          cwd: dir,
+          env,
+          signal: new AbortController().signal,
+        });
+        return {
+          initializationResult: async () => ({}),
+          setMcpServers: async () => ({ errors: {} }),
+          close: () => child.stdin.end(),
+        } as unknown as ClaudeSdk.Query;
+      });
+      yield* Effect.addFinalizer(() => Effect.sync(() => querySpy.mockRestore()));
+      const runner = yield* ClaudeAgentSdkQueryRunner.pipe(
+        Effect.provide(
+          layerQueryRunner.pipe(
+            Layer.provide(PortScanner.layerTest),
+            Layer.provide(
+              Layer.succeed(ProviderEventLoggers, { native: undefined, canonical: undefined }),
+            ),
+            Layer.provide(
+              Layer.mergeAll(
+                Layer.succeed(Gateway.McpGateway, gateway),
+                // A login session can start Claude in a scope without being able to join it.
+                Layer.succeed(AgentScope, {
+                  ...AgentScope.defaultValue(),
+                  wrap: ({ command, args }) =>
+                    Effect.succeed({
+                      command,
+                      args,
+                      unit: missingScope ? "t3code-missing.scope" : undefined,
+                    }),
+                }),
+                config,
+              ),
+            ),
+          ),
+        ),
+      );
+      const command = "/bin/sh";
+      const args = [
+        "-c",
+        `read -r line
+        perl -e 'setpgrp(0,0); exec @ARGV' sh -c 'sleep 600 > alive & echo $! > pid'
+        echo '{"id":1,"result":{"capabilities":{}}}'
+        cat >/dev/null`,
+      ];
+      const session = yield* runner.open({
+        threadId,
+        providerSessionId: ProviderSessionId.make("session-helper"),
+        mcpSession: {
+          threadId,
+          environmentId: EnvironmentId.make("env"),
+          providerInstanceId: instance,
+          providerSessionId: "credential",
+          endpoint,
+          authorizationHeader,
+          browserToolsAvailable: false,
+          tools: agentTools(
+            [{ name: "files", transport: { type: "stdio", command, args, env: [] } }],
+            [],
+          ),
+        },
+        options: {
+          cwd: dir,
+          pathToClaudeCodeExecutable: cli,
+          env,
+          sessionId: "test",
+          model: "test",
+          tools: [],
+          permissionMode: "default",
+          mcpServers: { files: { command, args } },
+        },
+      });
+      const [route] = routes.values();
+      assert.isDefined(route);
+      yield* route.handle("POST", undefined, Buffer.from('{"method":"initialize","id":1}'));
+      yield* Effect.promise(() => started);
+      yield* session.close;
+      yield* session.exited;
+      yield* TestClock.adjust("2 seconds");
+      yield* Effect.promise(() => stopped);
+    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
   // The leftover child holds a FIFO open; its death produces EOF without polling.
   it.effect("stops what the CLI left running when the session closes", () =>
     Effect.gen(function* () {

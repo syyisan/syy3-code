@@ -4322,6 +4322,8 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       taskId: string,
     ) => Effect.Effect<void, ClaudeAdapterV2.ClaudeAgentSdkQueryRunnerError>;
     readonly hasListeningServer?: Effect.Effect<boolean>;
+    /** Whether the first process has lost a command server's route. */
+    readonly lostStdioRoute?: () => boolean;
     readonly backgroundTasks?: (
       toolUseId: string,
     ) => Effect.Effect<boolean, ClaudeAdapterV2.ClaudeAgentSdkQueryRunnerError>;
@@ -4484,6 +4486,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
               processQueues.push(sdkMessages);
               return {
                 messages,
+                ...(options?.lostStdioRoute && { lostStdioRoute: options.lostStdioRoute }),
                 offer: (message) =>
                   Effect.sync(() => {
                     offeredMessages.push(message);
@@ -15605,6 +15608,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       readonly scheduledWakeup?: boolean;
       readonly wakeFiresDuringRead?: boolean;
       readonly pinnedHead?: string;
+      readonly lostStdioRoute?: () => boolean;
     }) {
       const fileSystem = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
@@ -15626,6 +15630,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       const harness = yield* makeWakeHarnessWithOptions({
         environment: { CLAUDE_CONFIG_DIR: configDir },
         freshQueueOnReopen: true,
+        ...(input.lostStdioRoute && { lostStdioRoute: input.lostStdioRoute }),
       }).pipe(
         input.wakeFiresDuringRead === true
           ? Effect.provideService(FileSystem.FileSystem, heldFileSystem)
@@ -15709,6 +15714,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
             { type: "text", text: "y".repeat(1_200_000) },
           ]),
       },
+      { name: "it lost a command server", transcript: null, lostStdioRoute: () => true },
     ])("replaces a warm process when $name", (row) =>
       Effect.gen(function* () {
         const harness = yield* nextTurnAfter(row);
@@ -15761,6 +15767,12 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         name: "replacing it would cancel a scheduled wakeup",
         transcript: (promptUuid: string) => t3Turn(promptUuid) + terminalExchange,
         scheduledWakeup: true,
+      },
+      {
+        name: "it lost a command server but runs background work",
+        transcript: null,
+        backgroundShell: true,
+        lostStdioRoute: () => true,
       },
       {
         name: "its scheduled wakeup fires while the transcript is read",
