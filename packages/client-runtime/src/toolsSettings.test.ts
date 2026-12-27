@@ -18,6 +18,7 @@ import {
   createMcpFailuresAtom,
   inheritedMcpServers,
   isAgentMcpServerAdded,
+  mcpFailuresInScope,
   mcpServerConfigs,
   mcpServerConflict,
   mcpServerStatus,
@@ -251,6 +252,27 @@ describe("MCP startup failures", () => {
       [],
     );
     expect(failuresOf({ phase: "reconnecting" })).toEqual([]);
+  });
+
+  it("leaves out an environment server's failure for a project that turned it off or has its own", () => {
+    const failed = {
+      ...failure,
+      name: "files",
+      definedBy: "settings",
+      instanceId: ProviderInstanceId.make("claude"),
+      provider: "Claude",
+    } as const;
+    const environments = [{ environmentId: laptop, label: "Laptop", failures: [failed] }];
+    const base: ServerSettings = { ...DEFAULT_SERVER_SETTINGS, mcpServers: { files } };
+    const off = switched(base, "files", false, projectId);
+    const other = ProjectId.make("other");
+    const seen = (from: ServerSettings, ids: ReadonlyArray<ProjectId> | null) =>
+      mcpFailuresInScope(environments, laptop, ids, from).length;
+    expect(seen(base, [projectId])).toBe(1);
+    expect(seen(off, [projectId])).toBe(0);
+    expect(seen(settings, [projectId])).toBe(0);
+    expect(seen(off, [projectId, other])).toBe(1);
+    expect(seen(off, null)).toBe(1);
   });
 
   it("turns a server off where it is defined", () => {

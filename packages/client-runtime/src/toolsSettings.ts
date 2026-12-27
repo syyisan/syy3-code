@@ -315,18 +315,25 @@ export function createMcpFailuresAtom(input: {
 
 /**
  * One environment's failures. With projects selected, only theirs and those of servers every
- * project gets.
+ * project gets, without the ones these projects turned off or replaced.
  */
 export function mcpFailuresInScope(
   environments: ReadonlyArray<EnvironmentMcpFailures>,
   environmentId: EnvironmentId,
   projectIds: ReadonlyArray<ProjectId> | null,
+  settings: Pick<ServerSettings, "mcpServers" | "projectSettingsOverrides"> | null,
 ): ReadonlyArray<McpServerFailure> {
   const failures =
     environments.find((entry) => entry.environmentId === environmentId)?.failures ?? [];
   return projectIds === null
     ? failures
-    : failures.filter(({ projectId }) => projectId === null || projectIds.includes(projectId));
+    : failures.filter(({ name, definedBy, projectId }) =>
+        projectId === null
+          ? definedBy !== "settings" ||
+            settings === null ||
+            projectIds.some((id) => configOf(inheritedMcpServers(settings, id), name)?.enabled)
+          : projectIds.includes(projectId),
+      );
 }
 
 /** The patch that turns a failed server off, or null when settings can't stop it from loading. */
