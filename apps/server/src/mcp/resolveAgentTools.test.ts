@@ -28,6 +28,7 @@ const settings = {
         type: "http",
         url: "https://api.example.com/mcp",
         headers: [{ name: "X-Value", value: "private-header", sensitive: true }],
+        oauth: { clientId: "mine", clientSecret: { value: "private-client", sensitive: true } },
       },
     },
     docs: {
@@ -89,7 +90,7 @@ describe("listAgentTools", () => {
         enabled: true,
       },
     ]);
-    expect(JSON.stringify(listed)).not.toMatch(/private-header|private-variable/);
+    expect(JSON.stringify(listed)).not.toMatch(/private-header|private-variable|private-client/);
     // Skills are one row per name across providers; one a provider turned off is not offered.
     expect(listed.skills).toEqual([
       { name: "grill-me", providers: [claude], settingsEnabled: false, enabled: true },

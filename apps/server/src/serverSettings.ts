@@ -716,9 +716,15 @@ function readInstanceBinaryPaths(file: unknown): unknown {
   return { ...file, providerInstances };
 }
 
+/** Google's docs and some editors write `serverUrl`. */
+function snippetUrl(entry: { readonly url?: unknown; readonly serverUrl?: unknown }) {
+  const url = typeof entry.url === "string" ? entry.url : entry.serverUrl;
+  return typeof url === "string" ? url : undefined;
+}
+
 /**
  * An MCP server written the way other agents' configs and server docs write one, as
- * `{command, args, env}` or `{url, headers}`, read as T3's shape.
+ * `{command, args, env}` or `{url, headers, oauth}`, read as T3's shape.
  */
 function readMcpServerSnippet(entry: unknown): unknown {
   if (!Predicate.isObject(entry) || "transport" in entry) return entry;
@@ -737,8 +743,18 @@ function readMcpServerSnippet(entry: unknown): unknown {
     const transport = { type: "stdio", command: entry.command, args, env: variables(env) };
     return { ...enabled, transport: withoutUndefined(transport) };
   }
-  if (typeof entry.url === "string") {
-    const transport = { type: "http", url: entry.url, headers: variables(entry.headers) };
+  const url = snippetUrl(entry);
+  if (url !== undefined) {
+    const { oauth } = entry;
+    const transport = {
+      type: "http",
+      url,
+      headers: variables(entry.headers),
+      oauth:
+        Predicate.isObject(oauth) && typeof oauth.clientSecret === "string"
+          ? { ...oauth, clientSecret: { value: oauth.clientSecret, sensitive: true } }
+          : oauth,
+    };
     return { ...enabled, transport: withoutUndefined(transport) };
   }
   return entry;
@@ -754,7 +770,7 @@ function withoutImpliedTransportType(entry: unknown): unknown {
   const implied =
     typeof entry.command === "string"
       ? type === "stdio"
-      : typeof entry.url === "string" &&
+      : snippetUrl(entry) !== undefined &&
         (type === "http" || type === "streamable-http" || type === "streamableHttp");
   return implied ? rest : entry;
 }

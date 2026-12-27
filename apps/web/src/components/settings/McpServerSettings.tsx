@@ -5,6 +5,7 @@ import {
   McpServerConfig,
   McpServerName,
   type EnvironmentId,
+  type McpServerConfigWrite,
 } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 import { T, useGT } from "gt-react";
@@ -16,7 +17,7 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { Textarea } from "../ui/textarea";
-import { variablesNeedingValue } from "./McpServerSettings.logic";
+import { addsOAuthClient, mcpServerWrite, variablesNeedingValue } from "./McpServerSettings.logic";
 import { persistScopedSettingsPatch } from "./scopedSettings";
 import { SettingsRow, SettingsSection } from "./settingsLayout";
 
@@ -53,7 +54,7 @@ export function McpServerSettings({ environmentId }: { environmentId: Environmen
     setProblem(null);
   }
 
-  function write(name: string, config: McpServerConfig | null) {
+  function write(name: string, config: McpServerConfigWrite | null) {
     setSaving(true);
     setProblem(null);
     return persistScopedSettingsPatch(
@@ -87,6 +88,7 @@ export function McpServerSettings({ environmentId }: { environmentId: Environmen
     if (
       name._tag === "None" ||
       config._tag === "None" ||
+      addsOAuthClient(servers[name.value], config.value) ||
       draft.original !== JSON.stringify(servers[name.value], null, 2)
     ) {
       setProblem(invalidMessage);
@@ -102,7 +104,7 @@ export function McpServerSettings({ environmentId }: { environmentId: Environmen
       );
       return;
     }
-    void write(name.value, config.value);
+    void write(name.value, mcpServerWrite(servers[name.value], config.value));
   }
 
   return (

@@ -15,8 +15,11 @@ import {
   resolveTextGenerationSelectionEnabled,
   textGeneratorForSelection,
   isProviderTextGenerationCapable,
+  type McpServerConfig,
+  type McpServerConfigWrite,
   type McpServerName,
   type McpServerProjectOverride,
+  type McpServerProjectOverrideWrite,
   type ModelSelection,
   type ProjectId,
   type ProjectScopedServerSettingKey,
@@ -331,6 +334,32 @@ function keptWhenOmitted(
   );
 }
 
+/**
+ * A saved MCP server as it is stored. A client that doesn't know `oauth` leaves it out of what it
+ * sends back, so it stays while the URL does; `null` clears it.
+ */
+function withStoredOAuth(
+  stored: McpServerProjectOverride | undefined,
+  next: McpServerConfigWrite,
+): McpServerConfig;
+function withStoredOAuth(
+  stored: McpServerProjectOverride | undefined,
+  next: McpServerProjectOverrideWrite,
+): McpServerProjectOverride;
+function withStoredOAuth(
+  stored: McpServerProjectOverride | undefined,
+  next: McpServerProjectOverrideWrite,
+): McpServerProjectOverride {
+  const { transport, ...entry } = next;
+  if (transport === undefined) return entry;
+  if (transport.type !== "http") return { ...entry, transport };
+  const { oauth: sent, ...http } = transport;
+  const before = stored?.transport;
+  const oauth =
+    sent === undefined && before?.type === "http" && before.url === http.url ? before.oauth : sent;
+  return { ...entry, transport: oauth ? { ...http, oauth } : http };
+}
+
 /** An empty set of switches changes nothing, so it is not stored as an override. */
 function withoutEmptyTools(entry: ProjectSettingsOverrides): ProjectSettingsOverrides {
   const { mcpServers, disabledSkills, ...rest } = entry;
@@ -338,6 +367,23 @@ function withoutEmptyTools(entry: ProjectSettingsOverrides): ProjectSettingsOver
     ...rest,
     ...(Object.keys(mcpServers ?? {}).length === 0 ? {} : { mcpServers }),
     ...(Object.keys(disabledSkills ?? {}).length === 0 ? {} : { disabledSkills }),
+  };
+}
+
+function withKeptOAuth(
+  stored: ProjectSettingsOverrides | undefined,
+  entry: ProjectSettingsOverrides,
+): ProjectSettingsOverrides {
+  if (entry.mcpServers === undefined) return entry;
+  const before: Readonly<Record<string, McpServerProjectOverride>> = stored?.mcpServers ?? {};
+  return {
+    ...entry,
+    mcpServers: Object.fromEntries(
+      Object.entries(entry.mcpServers).map(([name, server]) => [
+        name,
+        withStoredOAuth(before[name], server),
+      ]),
+    ),
   };
 }
 
@@ -354,7 +400,7 @@ function mergeProjectSettingsOverridesPatch(
     next.set(projectId, {
       // Preserve downgraded storage, but reject new unknown writes so clients can detect unsupported settings.
       ...pickOverrideKeys(current[projectId], false),
-      ...pickOverrideKeys(withoutEmptyTools(entry), true),
+      ...pickOverrideKeys(withoutEmptyTools(withKeptOAuth(current[projectId], entry)), true),
       ...keptWhenOmitted(current[projectId], entry),
     });
   }
@@ -440,15 +486,15 @@ function setProjectMcpServer(
   settings: ServerSettings,
   projectId: ProjectId,
   name: McpServerName,
-  server: McpServerProjectOverride | null,
+  server: McpServerProjectOverrideWrite | null,
 ): ServerSettings {
   const { [projectId]: entry, ...projects }: Readonly<Record<string, ProjectSettingsOverrides>> =
     settings.projectSettingsOverrides;
   if (server === null && !Object.hasOwn(entry?.mcpServers ?? {}, name)) return settings;
-  const { [name]: _replaced, ...others } = entry?.mcpServers ?? {};
+  const { [name]: replaced, ...others } = entry?.mcpServers ?? {};
   const next = withoutEmptyTools({
     ...entry,
-    mcpServers: server === null ? others : { ...others, [name]: server },
+    mcpServers: server === null ? others : { ...others, [name]: withStoredOAuth(replaced, server) },
   });
   return {
     ...settings,
@@ -770,7 +816,17 @@ export function applyServerSettingsPatch(
     // Each server is replaced whole: deepMerge would mix a stdio and an http
     // transport, or keep a variable the client removed.
     ...(mcpServersPatch !== undefined
-      ? { mcpServers: mergeSettingsEntries(current.mcpServers, mcpServersPatch) }
+      ? {
+          mcpServers: mergeSettingsEntries(
+            current.mcpServers,
+            Object.fromEntries(
+              Object.entries(mcpServersPatch).map(([name, server]) => [
+                name,
+                server && withStoredOAuth(current.mcpServers[name], server),
+              ]),
+            ),
+          ),
+        }
       : {}),
     ...(patch.disabledSkills !== undefined ? { disabledSkills: patch.disabledSkills } : {}),
     ...(patch.sourceControlWriterModelSelection !== undefined

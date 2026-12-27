@@ -65,10 +65,39 @@ export const McpStdioTransport = Schema.Struct({
 });
 export type McpStdioTransport = typeof McpStdioTransport.Type;
 
+/**
+ * A client the user registered with the server's OAuth provider, for servers such as Google's
+ * that don't let a client register itself. Its secret is kept like a variable's value.
+ */
+export const McpServerOAuth = Schema.Struct({
+  clientId: TrimmedNonEmptyString,
+  /**
+   * The authorization server this client belongs to. Without it, a client with a secret signs in
+   * only at the MCP server's own origin, so a discovery document can't send the secret elsewhere.
+   */
+  issuer: Schema.optionalKey(TrimmedNonEmptyString),
+  /**
+   * The token endpoint, when it isn't on the issuer's origin. A client secret set here goes only
+   * to the issuer's origin or to this exact address.
+   */
+  tokenEndpoint: Schema.optionalKey(TrimmedNonEmptyString),
+  clientSecret: Schema.optionalKey(
+    Schema.Struct({
+      value: Schema.String.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
+      sensitive: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+      valueRedacted: Schema.optionalKey(Schema.Boolean),
+      /** The server it was saved under, after a rename. */
+      storedAs: Schema.optionalKey(Schema.Struct({ server: TrimmedNonEmptyString })),
+    }),
+  ),
+});
+export type McpServerOAuth = typeof McpServerOAuth.Type;
+
 export const McpHttpTransport = Schema.Struct({
   type: Schema.Literal("http"),
   url: TrimmedNonEmptyString,
   headers: Schema.Array(McpServerVariable).pipe(Schema.withDecodingDefault(Effect.succeed([]))),
+  oauth: Schema.optionalKey(McpServerOAuth),
 });
 export type McpHttpTransport = typeof McpHttpTransport.Type;
 
@@ -91,6 +120,30 @@ export const McpServerProjectOverride = Schema.Struct({
   transport: Schema.optionalKey(McpServerTransport),
 });
 export type McpServerProjectOverride = typeof McpServerProjectOverride.Type;
+
+/**
+ * A transport as a client saves it. Leaving `oauth` out keeps what the server holds for the same
+ * URL, since older clients don't know the key; `null` clears it.
+ */
+const McpServerTransportWrite = Schema.Union([
+  McpStdioTransport,
+  Schema.Struct({
+    ...McpHttpTransport.fields,
+    oauth: Schema.optionalKey(Schema.NullOr(McpServerOAuth)),
+  }),
+]);
+
+export const McpServerConfigWrite = Schema.Struct({
+  ...McpServerConfig.fields,
+  transport: McpServerTransportWrite,
+});
+export type McpServerConfigWrite = typeof McpServerConfigWrite.Type;
+
+export const McpServerProjectOverrideWrite = Schema.Struct({
+  ...McpServerProjectOverride.fields,
+  transport: Schema.optionalKey(McpServerTransportWrite),
+});
+export type McpServerProjectOverrideWrite = typeof McpServerProjectOverrideWrite.Type;
 
 export const McpServers = Schema.Record(McpServerName, McpServerConfig);
 export type McpServers = typeof McpServers.Type;
@@ -150,6 +203,16 @@ export function mcpServerTransportSummary(transport: McpServerTransport): string
   return transport.type === "stdio"
     ? [transport.command, ...transport.args].join(" ")
     : transport.url;
+}
+
+/** Whether a secret saved for `saved` may stay when the server moves to `next`. */
+export function sameMcpServerOrigin(saved: string, next: string): boolean {
+  if (saved === next) return true;
+  // `${NAME}` can stand for any part of the address, and parsing would fold its case.
+  if (saved.includes("${") || next.includes("${")) return false;
+  if (!URL.canParse(saved) || !URL.canParse(next)) return false;
+  const { origin } = new URL(saved);
+  return origin !== "null" && origin === new URL(next).origin;
 }
 
 // ── Listing ──────────────────────────────────────────────────────────

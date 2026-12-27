@@ -75,9 +75,9 @@ import {
 import {
   DisabledSkills,
   DisabledSkillsProjectOverride,
-  McpServerConfig,
+  McpServerConfigWrite,
   McpServerName,
-  McpServerProjectOverride,
+  McpServerProjectOverrideWrite,
   McpServerProjectOverrides,
   McpServers,
 } from "./agentTools.ts";
@@ -2296,14 +2296,18 @@ export const ServerSettingsPatch = Schema.Struct({
    * Each entry replaces one server; `null` removes it. A sensitive variable
    * sent back with `valueRedacted` and no value keeps its stored secret.
    */
-  mcpServers: Schema.optionalKey(Schema.Record(McpServerName, Schema.NullOr(McpServerConfig))),
+  mcpServers: Schema.optionalKey(Schema.Record(McpServerName, Schema.NullOr(McpServerConfigWrite))),
   /** Remove just this server under the settings write lock, preserving concurrent project edits. */
   removeProjectMcpServer: Schema.optionalKey(
     Schema.Struct({ projectId: ProjectId, name: McpServerName }),
   ),
   /** Save just this server, as above. */
   setProjectMcpServer: Schema.optionalKey(
-    Schema.Struct({ projectId: ProjectId, name: McpServerName, server: McpServerProjectOverride }),
+    Schema.Struct({
+      projectId: ProjectId,
+      name: McpServerName,
+      server: McpServerProjectOverrideWrite,
+    }),
   ),
   disabledSkills: Schema.optionalKey(DisabledSkills),
 });

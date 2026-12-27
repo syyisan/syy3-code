@@ -6,6 +6,7 @@ import {
   globalIdleCompaction,
   idleCompactionPatch,
   isNullableProjectSettingsOverride,
+  type McpServerOAuth,
   type McpServerVariable,
   readsIdleCompactionModes,
   PROJECT_SCOPED_SERVER_SETTING_KEYS,
@@ -697,6 +698,15 @@ const redactedVariables = (variables: readonly McpServerVariable[]) =>
     ...(sensitive && (value.length > 0 || valueRedacted === true) ? { valueRedacted: true } : {}),
   }));
 
+const redactedClientSecret = ({
+  value,
+  valueRedacted,
+}: NonNullable<McpServerOAuth["clientSecret"]>) => ({
+  value: "",
+  sensitive: true,
+  ...(value.length > 0 || valueRedacted === true ? { valueRedacted: true } : {}),
+});
+
 /** MCP servers as the response shows them: replacing a saved secret changes nothing visible. */
 function redactedMcpServers(servers: NonNullable<ServerSettingsPatch["mcpServers"]>) {
   return Object.fromEntries(
@@ -710,7 +720,16 @@ function redactedMcpServers(servers: NonNullable<ServerSettingsPatch["mcpServers
           transport:
             transport.type === "stdio"
               ? { ...transport, env: redactedVariables(transport.env) }
-              : { ...transport, headers: redactedVariables(transport.headers) },
+              : {
+                  ...transport,
+                  headers: redactedVariables(transport.headers),
+                  ...(transport.oauth?.clientSecret && {
+                    oauth: {
+                      ...transport.oauth,
+                      clientSecret: redactedClientSecret(transport.oauth.clientSecret),
+                    },
+                  }),
+                },
         },
       ];
     }),

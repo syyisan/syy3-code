@@ -1,4 +1,4 @@
-import type { McpServerVariable, ResolvedMcpServer } from "@t3tools/contracts";
+import type { McpServerOAuth, McpServerVariable, ResolvedMcpServer } from "@t3tools/contracts";
 
 // `${NAME}` and `${NAME:-default}` as in Claude Code's .mcp.json, and `${env:NAME}` as in Cursor's.
 const REFERENCE = /\$\{(?:env:)?([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}/g;
@@ -6,7 +6,12 @@ const REFERENCE = /\$\{(?:env:)?([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}/g;
 const serverValues = ({ transport }: ResolvedMcpServer): ReadonlyArray<string> =>
   transport.type === "stdio"
     ? [transport.command, ...transport.args, ...transport.env.map((v) => v.value)]
-    : [transport.url, ...transport.headers.map((v) => v.value)];
+    : [
+        transport.url,
+        ...transport.headers.map((v) => v.value),
+        transport.oauth?.clientId ?? "",
+        transport.oauth?.clientSecret?.value ?? "",
+      ];
 
 /** The environment variables the servers name, each once. */
 export function environmentReferenceNames(
@@ -48,6 +53,13 @@ export function expandEnvironmentReferences(
       });
     const variables = (list: ReadonlyArray<McpServerVariable>) =>
       list.map((variable) => ({ ...variable, value: expand(variable.value) }));
+    const oauth = ({ clientId, clientSecret, ...client }: McpServerOAuth): McpServerOAuth => ({
+      ...client,
+      clientId: expand(clientId),
+      ...(clientSecret && {
+        clientSecret: { ...clientSecret, value: expand(clientSecret.value) },
+      }),
+    });
     const transport =
       server.transport.type === "stdio"
         ? {
@@ -60,6 +72,7 @@ export function expandEnvironmentReferences(
             ...server.transport,
             url: expand(server.transport.url),
             headers: variables(server.transport.headers),
+            ...(server.transport.oauth && { oauth: oauth(server.transport.oauth) }),
           };
     if (unset.size > 0) {
       missing.push(`${server.name} (${[...unset].join(", ")})`);

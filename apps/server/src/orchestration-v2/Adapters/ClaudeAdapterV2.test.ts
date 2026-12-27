@@ -890,6 +890,15 @@ describe("ClaudeAdapterV2 MCP query overrides", () => {
               env: [{ name: "SUPABASE_ACCESS_TOKEN", value: "token", sensitive: true }],
             },
           },
+          {
+            name: "mail",
+            transport: {
+              type: "http",
+              url: "https://mail.example.test/mcp",
+              headers: [],
+              oauth: { clientId: "client-id", clientSecret: { value: "kept", sensitive: true } },
+            },
+          },
         ],
         disabledSkills: ["grill-me"],
       },
@@ -915,6 +924,8 @@ describe("ClaudeAdapterV2 MCP query overrides", () => {
           args: ["-y", "@supabase/mcp-server-supabase"],
           env: { SUPABASE_ACCESS_TOKEN: "token" },
         },
+        // The agent signs in as before; the client from settings stays in T3 Code.
+        mail: { type: "http", url: "https://mail.example.test/mcp", headers: {} },
         ...T3_MCP_SERVERS,
       },
       sdkSettings: { skillOverrides: { "grill-me": "off" } },

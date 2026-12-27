@@ -3,12 +3,14 @@
  * the wire, as `{value: "", valueRedacted: true}`; sending that back keeps the secret.
  * Servers sit in the environment's `mcpServers` and each project's entry; helpers walk both.
  */
-import type {
-  McpServerConfig,
-  McpServerProjectOverride,
-  McpServerVariable,
-  ProjectSettingsOverrides,
-  ServerSettings,
+import {
+  type McpServerConfig,
+  type McpServerOAuth,
+  type McpServerProjectOverride,
+  type McpServerVariable,
+  type ProjectSettingsOverrides,
+  sameMcpServerOrigin,
+  type ServerSettings,
 } from "@t3tools/contracts";
 
 /** Where a server lives: the environment, or one project's overrides. */
@@ -22,45 +24,77 @@ const encode = (value: string) => Buffer.from(value, "utf8").toString("base64url
 function mcpServerSecretName(input: {
   readonly owner: McpServerOwner;
   readonly server: string;
-  readonly variableKind: "env" | "header";
+  readonly variableKind: VariableKind;
   readonly variable: string;
 }): string {
   const owner = input.owner.kind === "environment" ? "env" : `project-${encode(input.owner.id)}`;
   return `mcp-${owner}-${encode(input.server)}-${input.variableKind}-${encode(input.variable)}`;
 }
 
+type VariableKind = "env" | "header" | "oauth";
+
 interface VariableSite {
   readonly owner: McpServerOwner;
   readonly server: string;
-  readonly variableKind: "env" | "header";
+  readonly variableKind: VariableKind;
   readonly variable: McpServerVariable;
+  /** The server's address, for a secret that must not follow it to another origin. */
+  readonly url?: string;
 }
 
-function variablesOf(entry: ServerEntry): {
-  readonly kind: "env" | "header";
-  readonly variables: ReadonlyArray<McpServerVariable>;
-} | null {
+type OAuthClientSecret = NonNullable<McpServerOAuth["clientSecret"]>;
+
+/** As a variable, an OAuth client secret shares a header's handling, but it is always a secret. */
+const oauthSecretVariable = (secret: OAuthClientSecret): McpServerVariable => ({
+  name: "clientSecret",
+  value: secret.value,
+  sensitive: true,
+  ...(secret.valueRedacted === undefined ? {} : { valueRedacted: secret.valueRedacted }),
+  ...(secret.storedAs === undefined
+    ? {}
+    : { storedAs: { server: secret.storedAs.server, variable: "clientSecret" } }),
+});
+
+const oauthSecretOf = (variable: McpServerVariable): OAuthClientSecret => ({
+  value: variable.value,
+  sensitive: variable.sensitive,
+  ...(variable.valueRedacted === undefined ? {} : { valueRedacted: variable.valueRedacted }),
+  ...(variable.storedAs === undefined ? {} : { storedAs: { server: variable.storedAs.server } }),
+});
+
+function variablesOf(
+  entry: ServerEntry,
+): ReadonlyArray<Pick<VariableSite, "variableKind" | "variable" | "url">> {
   const transport = entry.transport;
-  if (transport === undefined) return null;
-  return transport.type === "stdio"
-    ? { kind: "env", variables: transport.env }
-    : { kind: "header", variables: transport.headers };
+  if (transport === undefined) return [];
+  if (transport.type === "stdio") {
+    return transport.env.map((variable) => ({ variableKind: "env", variable }));
+  }
+  const secret = transport.oauth?.clientSecret;
+  return [
+    ...transport.headers.map((variable) => ({ variableKind: "header" as const, variable })),
+    ...(secret === undefined
+      ? []
+      : [
+          {
+            variableKind: "oauth" as const,
+            variable: oauthSecretVariable(secret),
+            url: transport.url,
+          },
+        ]),
+  ];
 }
 
 function* variableSites(settings: ServerSettings): Generator<VariableSite> {
   for (const [server, entry] of Object.entries(settings.mcpServers)) {
-    const variables = variablesOf(entry);
-    if (variables === null) continue;
-    for (const variable of variables.variables) {
-      yield { owner: { kind: "environment" }, server, variableKind: variables.kind, variable };
+    for (const variable of variablesOf(entry)) {
+      yield { owner: { kind: "environment" }, server, ...variable };
     }
   }
   for (const [id, overrides] of Object.entries(settings.projectSettingsOverrides)) {
     for (const [server, entry] of Object.entries(overrides.mcpServers ?? {})) {
-      const variables = variablesOf(entry);
-      if (variables === null) continue;
-      for (const variable of variables.variables) {
-        yield { owner: { kind: "project", id }, server, variableKind: variables.kind, variable };
+      for (const variable of variablesOf(entry)) {
+        yield { owner: { kind: "project", id }, server, ...variable };
       }
     }
   }
@@ -101,7 +135,8 @@ function mapVariables(
         },
       };
     }
-    if (transport.headers.length === 0) return entry;
+    const secret = transport.oauth?.clientSecret;
+    if (transport.headers.length === 0 && secret === undefined) return entry;
     return {
       ...entry,
       transport: {
@@ -109,6 +144,22 @@ function mapVariables(
         headers: transport.headers.map((variable) =>
           map({ owner, server, variableKind: "header", variable }),
         ),
+        ...(transport.oauth === undefined || secret === undefined
+          ? {}
+          : {
+              oauth: {
+                ...transport.oauth,
+                clientSecret: oauthSecretOf(
+                  map({
+                    owner,
+                    server,
+                    variableKind: "oauth",
+                    variable: oauthSecretVariable(secret),
+                    url: transport.url,
+                  }),
+                ),
+              },
+            }),
       },
     };
   };
@@ -166,9 +217,9 @@ export function planMcpServerSecrets(
   current: ServerSettings,
   next: ServerSettings,
 ): { readonly settings: ServerSettings; readonly changes: ReadonlyArray<McpSecretChange> } {
-  const stored = new Map<string, McpServerVariable>();
+  const stored = new Map<string, VariableSite>();
   for (const site of variableSites(current)) {
-    if (site.variable.sensitive) stored.set(siteSecretName(site), site.variable);
+    if (site.variable.sensitive) stored.set(siteSecretName(site), site);
   }
   const changes: McpSecretChange[] = [];
   const kept = new Set<string>();
@@ -191,8 +242,17 @@ export function planMcpServerSecrets(
             server: storedAs.server,
             variable: { ...plain, name: storedAs.variable },
           });
-    const previous = stored.get(from);
-    if (previous === undefined) return plain;
+    const source = stored.get(from);
+    if (source === undefined) return plain;
+    // An OAuth client secret belongs to the address it was entered for.
+    if (
+      source.url !== undefined &&
+      site.url !== undefined &&
+      !sameMcpServerOrigin(source.url, site.url)
+    ) {
+      return plain;
+    }
+    const previous = source.variable;
     kept.add(secretName);
     if (!previous.valueRedacted && previous.value.length > 0) {
       changes.push({ kind: "write", secretName, value: previous.value });

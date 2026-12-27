@@ -45,3 +45,27 @@ it("leaves out only the server naming an unset variable, and names each once", (
   expect(expanded.servers.map(({ name }) => name)).toEqual(["notes"]);
   expect(expanded.missing).toEqual(["docs (TOKEN, KEY)"]);
 });
+
+it("fills in an OAuth client's ID and secret, and leaves its server out without them", () => {
+  const mail = (clientId: string, value: string): ResolvedMcpServer => ({
+    name: "mail",
+    transport: {
+      type: "http",
+      url: "https://mail.example.test/mcp",
+      headers: [],
+      oauth: {
+        clientId,
+        issuer: "https://accounts.example.test",
+        clientSecret: { value, sensitive: true },
+      },
+    },
+  });
+  const lookup = (name: string) => ({ ID: "id", SECRET: "secret" })[name];
+  const servers = [mail("${ID}", "${SECRET}")];
+  expect(environmentReferenceNames(servers)).toEqual(["ID", "SECRET"]);
+  expect(expandEnvironmentReferences(servers, lookup).servers).toEqual([mail("id", "secret")]);
+  expect(expandEnvironmentReferences([mail("${NO_ID}", "${NO_SECRET}")], lookup)).toEqual({
+    servers: [],
+    missing: ["mail (NO_ID, NO_SECRET)"],
+  });
+});

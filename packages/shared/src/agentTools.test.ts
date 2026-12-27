@@ -6,6 +6,7 @@ import {
   requiredScopesForServerSettingsPatch,
   ServerSettings,
   type McpServerConfig,
+  sameMcpServerOrigin,
 } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
@@ -192,6 +193,61 @@ describe("mcpServers patches", () => {
     });
     expect(remove(current, other, "supabase").projectSettingsOverrides).not.toHaveProperty(other);
     expect(remove(current, projectId, "missing")).toEqual(applyServerSettingsPatch(current, {}));
+  });
+
+  it("keeps an OAuth client an older client leaves out, until the URL changes or null clears it", () => {
+    const oauth = { clientId: "mine", issuer: "https://accounts.example.com" };
+    const http = (url: string) => ({ type: "http" as const, url, headers: [] });
+    const known = {
+      enabled: true,
+      transport: { ...http("https://mail.example.com/mcp"), oauth },
+    } satisfies McpServerConfig;
+    const current = {
+      ...DEFAULT_SERVER_SETTINGS,
+      mcpServers: { mail: known },
+      projectSettingsOverrides: { [projectId]: { mcpServers: { mail: known } } },
+    };
+    const same = { enabled: false, transport: http("https://mail.example.com/mcp") };
+    const moved = { enabled: false, transport: http("https://mail.example.com/v2") };
+    const cleared = { enabled: false, transport: { ...same.transport, oauth: null } };
+    const kept = { enabled: false, transport: known.transport };
+    const saves = [
+      (server: typeof same | typeof cleared) =>
+        applyServerSettingsPatch(current, { mcpServers: { mail: server } }).mcpServers,
+      (server: typeof same | typeof cleared) =>
+        applyServerSettingsPatch(current, {
+          setProjectMcpServer: { projectId, name: "mail", server },
+        }).projectSettingsOverrides[projectId]?.mcpServers,
+    ];
+    for (const save of saves) {
+      expect(save(same)).toEqual({ mail: kept });
+      expect(save(moved)).toEqual({ mail: moved });
+      expect(save(cleared)).toEqual({ mail: same });
+    }
+    // Clients that send a project's whole entry back.
+    const entry = (server: McpServerConfig) =>
+      applyServerSettingsPatch(current, {
+        projectSettingsOverrides: { [projectId]: { mcpServers: { mail: server } } },
+      }).projectSettingsOverrides[projectId]?.mcpServers;
+    expect(entry(same)).toEqual({ mail: kept });
+    expect(entry(moved)).toEqual({ mail: moved });
+  });
+
+  it("holds a saved secret to the server's origin", () => {
+    const saved = "https://mail.example.com/mcp";
+    expect(sameMcpServerOrigin(saved, "https://mail.example.com/v2")).toBe(true);
+    for (const next of [
+      "http://mail.example.com/mcp",
+      "https://mail.example.com:8443/mcp",
+      "https://mail.example.org/mcp",
+      "https://mail.example.com@attacker.example/mcp",
+      "https://${HOST}/mcp",
+      "not an address",
+    ]) {
+      expect(sameMcpServerOrigin(saved, next), next).toBe(false);
+    }
+    expect(sameMcpServerOrigin("https://${HOST}/mcp", "https://${HOST}/mcp")).toBe(true);
+    expect(sameMcpServerOrigin("https://${HOST}/mcp", "https://${host}/mcp")).toBe(false);
   });
 
   it("needs provider management to define a server", () => {

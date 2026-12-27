@@ -363,6 +363,18 @@ describe("scoped settings writes", () => {
         ],
       },
     });
+    const mail = (value: string, valueRedacted: boolean) => ({
+      enabled: true,
+      transport: {
+        type: "http" as const,
+        url: "https://mail.example.test/mcp",
+        headers: [],
+        oauth: {
+          clientId: "mine",
+          clientSecret: { value, sensitive: true, ...(valueRedacted ? { valueRedacted } : {}) },
+        },
+      },
+    });
     const save = (previous: ServerSettings["mcpServers"], saved: ServerSettings["mcpServers"]) =>
       persistScopedSettingsPatch(
         {
@@ -373,7 +385,9 @@ describe("scoped settings writes", () => {
               environmentId: server.environmentId,
               label: server.label,
               previous: { ...DEFAULT_SERVER_SETTINGS, mcpServers: previous },
-              patch: { mcpServers: { tracker: tracker("typed", false) } },
+              patch: {
+                mcpServers: { tracker: tracker("typed", false), mail: mail("typed", false) },
+              },
             },
           ],
           unavailableReason: null,
@@ -385,7 +399,7 @@ describe("scoped settings writes", () => {
         vi.fn(),
       );
 
-    const redacted = { tracker: tracker("", true) };
+    const redacted = { tracker: tracker("", true), mail: mail("", true) };
     expect((await save(redacted, redacted)).failedEnvironments).toEqual([]);
     expect((await save({}, redacted)).failedEnvironments).toEqual([]);
     expect((await save({}, {})).failedEnvironments).toEqual([

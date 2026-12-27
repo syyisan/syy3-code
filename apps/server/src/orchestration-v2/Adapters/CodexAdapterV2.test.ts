@@ -4850,6 +4850,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
                 type: "http",
                 url: "https://mcp.linear.app/mcp",
                 headers: [{ name: "Authorization", value: "Bearer lin", sensitive: true }],
+                oauth: { clientId: "client-id", clientSecret: { value: "kept", sensitive: true } },
               },
             },
           ],
@@ -4900,6 +4901,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         args: [],
         env: { T3CODE_THREAD_ID: `thread-${scenario}`, T3CODE_MCP_SERVER: "1" },
       });
+      // The agent signs in as before; the client from settings stays in T3 Code.
       assert.deepEqual(config["mcp_servers.linear"], {
         url: "https://mcp.linear.app/mcp",
         http_headers: { Authorization: "Bearer lin" },

@@ -6,6 +6,9 @@ import {
   globalIdleCompaction,
   InferenceServerId,
   type ManagedPolicyDocument,
+  type McpServerConfig,
+  type McpServerOAuth,
+  type McpServerProjectOverride,
   type McpServerVariable,
   ModelSelection,
   ProjectId,
@@ -57,7 +60,13 @@ const encodeServerSettingsError = Schema.encodeSync(ServerSettingsError);
 const encodeUnknownJson = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 const decodeUnknownJson = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
 
-it.effect("keeps malformed MCP variables out of settings logs and update errors", () =>
+it.effect.each([
+  { invalid: "headers.0.value", entry: (secret: object) => ({ headers: { "X-Value": secret } }) },
+  {
+    invalid: "oauth.clientSecret.value",
+    entry: (secret: object) => ({ oauth: { clientId: "mine", clientSecret: { value: secret } } }),
+  },
+])("keeps malformed MCP $invalid out of settings logs and update errors", ({ invalid, entry }) =>
   Effect.gen(function* () {
     const logged: string[] = [];
     const logger = Logger.map(Logger.formatJson, (entry) => {
@@ -72,7 +81,7 @@ it.effect("keeps malformed MCP variables out of settings logs and update errors"
         config.settingsPath,
         JSON.stringify({
           mcpServers: {
-            tracker: { url: "https://example.test/mcp", headers: { "X-Value": { secret } } },
+            tracker: { url: "https://example.test/mcp", ...entry({ secret }) },
           },
         }),
       );
@@ -92,7 +101,7 @@ it.effect("keeps malformed MCP variables out of settings logs and update errors"
     );
     const logs = logged.join("\n");
     assert.include(logs, "failed to parse settings.json");
-    assert.include(logs, "mcpServers.tracker.transport.headers.0.value");
+    assert.include(logs, `mcpServers.tracker.transport.${invalid}`);
     assert.notInclude(logs, secret);
   }),
 );
@@ -3181,6 +3190,82 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
       }).pipe(Effect.provide(layerServerSettingsWithSecrets())),
   );
 
+  it.effect(
+    "holds an MCP server's OAuth client secret in the secret store, for its own origin",
+    () =>
+      Effect.gen(function* () {
+        const serverSettings = yield* ServerSettingsModule.ServerSettingsService;
+        const serverConfig = yield* ServerConfig.ServerConfig;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const projectId = ProjectId.make("project-oauth");
+        const http = (url: string, oauth?: McpServerOAuth) => ({
+          enabled: true,
+          transport: { type: "http" as const, url, headers: [], ...(oauth && { oauth }) },
+        });
+        const url = "https://mail.example.test/mcp";
+        const typed = (value: string): McpServerOAuth => ({
+          clientId: "mine",
+          // A client that forgets to mark it still doesn't get it written to the file.
+          clientSecret: { value, sensitive: false },
+        });
+        const oauthOf = (server: McpServerProjectOverride | undefined) =>
+          server?.transport?.type === "http" ? server.transport.oauth : undefined;
+        const secretsOf = (settings: ServerSettings) => [
+          oauthOf(settings.mcpServers.mail)?.clientSecret?.value,
+          oauthOf(settings.projectSettingsOverrides[projectId]?.mcpServers?.mail)?.clientSecret
+            ?.value,
+        ];
+        const saveBoth = (environment: McpServerConfig, project: McpServerConfig) =>
+          serverSettings.updateSettings({
+            mcpServers: { mail: environment },
+            setProjectMcpServer: { projectId, name: "mail", server: project },
+          });
+
+        const saved = yield* saveBoth(http(url, typed("env-oauth")), http(url, typed("own-oauth")));
+        assert.deepEqual(secretsOf(saved), ["env-oauth", "own-oauth"]);
+        const file = yield* fileSystem.readFileString(serverConfig.settingsPath);
+        const forClient = ServerSettingsModule.redactServerSettingsForClient(saved, {
+          secretReferences: true,
+        });
+        for (const text of [file, JSON.stringify(forClient)]) {
+          assert.notMatch(text, /env-oauth|own-oauth/);
+        }
+        const redacted = {
+          clientId: "mine",
+          clientSecret: { value: "", sensitive: true, valueRedacted: true },
+        };
+        assert.deepEqual(oauthOf(forClient.mcpServers.mail), redacted);
+
+        // A client that doesn't know `oauth` sends the server back without it.
+        const older = yield* saveBoth(http(url), http(url));
+        assert.deepEqual(secretsOf(older), ["env-oauth", "own-oauth"]);
+
+        // The same origin keeps the secret; another one has to be given it again.
+        const moved = yield* saveBoth(
+          http("https://mail.example.test/v2", redacted),
+          http("https://attacker.example.test/mcp", redacted),
+        );
+        assert.deepEqual(secretsOf(moved), ["env-oauth", ""]);
+        const back = yield* saveBoth(http(url, redacted), http(url, redacted));
+        assert.deepEqual(secretsOf(back), ["env-oauth", ""]);
+
+        // Nor does a rename take it to another origin.
+        const renamed = (server: string) => ({
+          ...redacted,
+          clientSecret: { ...redacted.clientSecret, storedAs: { server } },
+        });
+        const copies = yield* serverSettings.updateSettings({
+          mcpServers: {
+            mail: null,
+            post: http(url, renamed("mail")),
+            leak: http("https://attacker.example.test/mcp", renamed("mail")),
+          },
+        });
+        assert.equal(oauthOf(copies.mcpServers.post)?.clientSecret?.value, "env-oauth");
+        assert.equal(oauthOf(copies.mcpServers.leak)?.clientSecret?.value, "");
+      }).pipe(Effect.provide(layerServerSettingsWithSecrets())),
+  );
+
   it.effect("moves an MCP secret when its server or variable is renamed", () =>
     Effect.gen(function* () {
       const serverSettings = yield* ServerSettingsModule.ServerSettingsService;
@@ -3310,6 +3395,10 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
               headers: { Authorization: "Bearer hand-edited" },
             },
             docs: { command: "npx", args: ["-y", "docs-mcp"] },
+            mail: {
+              serverUrl: "https://mail.example.test/mcp",
+              oauth: { clientId: "mine", clientSecret: "hand-edited-client" },
+            },
           },
           projectSettingsOverrides: {
             "project-a": { mcpServers: { tracker: { command: "tracker-mcp" } } },
@@ -3333,6 +3422,18 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
           docs: {
             enabled: true,
             transport: { type: "stdio", command: "npx", args: ["-y", "docs-mcp"], env: [] },
+          },
+          mail: {
+            enabled: true,
+            transport: {
+              type: "http",
+              url: "https://mail.example.test/mcp",
+              headers: [],
+              oauth: {
+                clientId: "mine",
+                clientSecret: { value: "hand-edited-client", sensitive: true },
+              },
+            },
           },
         });
         // A project's server is added, not read as a switch for one it lacks.
