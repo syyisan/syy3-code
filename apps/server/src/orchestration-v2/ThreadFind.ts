@@ -56,6 +56,9 @@ interface FindDocument extends FindRow {
   readonly runId: OrchestrationV2TurnItem["runId"];
   readonly count: number;
 }
+interface FindVisual extends Omit<FindDocument, "count"> {
+  readonly attachmentId: string;
+}
 interface RenderedDocument extends Omit<FindDocument, "count"> {
   readonly visual?: boolean;
   readonly segments: readonly string[];
@@ -74,7 +77,9 @@ interface RenderedSnapshot {
     | {
         key: string;
         sequence: number;
-        documents: readonly RenderedDocument[];
+        documents?: readonly RenderedDocument[];
+        readonly visualText: Map<string, string>;
+        visualLength: number;
       }
     | undefined;
 }
@@ -148,6 +153,8 @@ function countSegments(segments: readonly string[], query: string) {
 }
 
 const LARGE_TEXT_CAPACITY = 32;
+const RENDERED_SNAPSHOT_MAX_DOCUMENTS = 8192;
+const RENDERED_SNAPSHOT_MAX_LENGTH = 2_097_152;
 
 /** Source characters counted in already rendered messages before other work gets a turn. */
 const RENDERED_SCAN_BATCH_LENGTH = 65_536;
@@ -310,7 +317,6 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
       }),
     ),
   );
-  const encodeThreadIds = Schema.encodeEffect(Schema.fromJsonString(Schema.Array(ThreadId)));
   const encodeSources = Schema.encodeEffect(
     Schema.fromJsonString(Schema.Array(Schema.Struct({ threadId: ThreadId, id: TurnItemId }))),
   );
@@ -439,36 +445,40 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
         ...(noneSelectedLabel === undefined ? {} : { noneSelectedLabel }),
       });
       const rendered = renderedSnapshot.current;
-      if (rendered?.key === documentKey && rendered.sequence === sequence)
+      if (rendered?.key === documentKey && rendered.sequence === sequence && rendered.documents)
         return { rendered: rendered.documents, cwd, sequence, cacheKey, documentKey };
       const index = yield* readIndex(threadId);
-      const sourceThreadIds = [...new Set([threadId, ...index.map((row) => row.sourceThreadId)])];
-      // Only fetch output for likely visuals. The full payload can include the entire HTML source.
-      const renders = yield* sql<{
-        thread_id: ThreadId;
-        turn_item_id: TurnItemId;
-        run_id: FindDocument["runId"];
-        toolName: string;
-        output: string | null;
-      }>`
-        SELECT thread_id, turn_item_id, run_id,
-          json_extract(payload_json, '$.toolName') AS toolName,
-          payload_json -> '$.output' AS output
-        FROM orchestration_v2_projection_turn_items
-        WHERE thread_id IN (SELECT value FROM json_each(${yield* encodeThreadIds(sourceThreadIds)}))
-          AND type = 'dynamic_tool' AND status = 'completed'
-          AND inline_work_output = 1
+      const visualRows = index.flatMap((row, position) =>
+        row.item.type === "dynamic_tool" ? [{ ...row, position }] : [],
+      );
+      // The fork index sets the visible rows. Fetch only their output, since the full payload
+      // can include the entire HTML source.
+      const renders =
+        visualRows.length === 0
+          ? []
+          : yield* sql<{
+              row_index: number;
+              run_id: FindDocument["runId"];
+              toolName: string;
+              output: string | null;
+            }>`
+        SELECT CAST(wanted.key AS INTEGER) AS row_index, item.run_id,
+          json_extract(item.payload_json, '$.toolName') AS toolName,
+          item.payload_json -> '$.output' AS output
+        FROM json_each(${yield* encodeSources(
+          visualRows.map((row) => ({ threadId: row.sourceThreadId, id: row.sourceItemId })),
+        )}) AS wanted
+        CROSS JOIN orchestration_v2_projection_turn_items AS item
+          ON item.thread_id = json_extract(wanted.value, '$.threadId')
+          AND item.turn_item_id = json_extract(wanted.value, '$.id')
+        WHERE item.type = 'dynamic_tool' AND item.status = 'completed'
+          AND item.inline_work_output = 1
           AND (instr(toolName, 'html_render') > 0 OR toolName = 'execute')
       `;
-      const byId = new Map(renders.map((render) => [render.turn_item_id, render]));
-      const visuals = renders.length
-        ? index.flatMap((row, position) => {
-            const render = byId.get(row.sourceItemId);
-            return render?.thread_id === row.sourceThreadId
-              ? [{ ...render, position, visibility: row.visibility }]
-              : [];
-          })
-        : [];
+      const visuals = renders.map(({ row_index, ...render }) => ({
+        ...visualRows[row_index]!,
+        ...render,
+      }));
       const candidates = index
         .map((row, position) => ({ ...row, position }))
         .filter((row) =>
@@ -603,7 +613,7 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
               : [],
           ),
         );
-        const uncached: Array<FindPayload | RenderedDocument> = payloads.filter(
+        const uncached: Array<FindPayload | FindVisual> = payloads.filter(
           (row) =>
             !(blankReplies.has(row) && row.runId !== null && answeredRunIds.has(row.runId)) &&
             (row.type !== "user_input_request" || answeredCards.has(row.position)) &&
@@ -616,33 +626,57 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
               output: Option.getOrUndefined(decodeOutput(visual.output)),
             };
             if (!htmlRenderFromToolItem(item)) continue;
-            const [attachmentId] = threadHtmlRenderAttachmentIds(visual.thread_id, [item]);
+            const [attachmentId] = threadHtmlRenderAttachmentIds(visual.sourceThreadId, [item]);
             if (attachmentId === undefined) continue;
-            const path = resolveAttachmentPathById({
-              attachmentsDir: config.attachmentsDir,
-              attachmentId,
-            });
-            if (!path?.endsWith(".html")) continue;
-            const text = yield* fileSystem
-              .readFileString(`${path}.txt`)
-              .pipe(Effect.orElseSucceed(() => ""));
-            if (!text) continue;
             uncached.push({
               position: visual.position,
               visibility: visual.visibility,
-              sourceThreadId: visual.thread_id,
-              sourceItemId: visual.turn_item_id,
-              entryId: visual.turn_item_id,
+              sourceThreadId: visual.sourceThreadId,
+              sourceItemId: visual.sourceItemId,
+              entryId: visual.sourceItemId,
               runId: visual.run_id,
-              visual: true,
-              segments: [text],
-              sourceLength: text.length,
+              attachmentId,
             });
           }
           uncached.sort((a, b) => a.position - b.position);
         }
         const rows = data.rendered ?? uncached;
+        const current = renderedSnapshot.current;
+        const retained: NonNullable<RenderedSnapshot["current"]> =
+          current?.key === documentKey && current.sequence === sequence
+            ? current
+            : {
+                key: documentKey,
+                sequence,
+                visualText: new Map<string, string>(),
+                visualLength: 0,
+              };
+        renderedSnapshot.current = retained;
         const documents = new Map<number, FindDocument & RenderedDocument>();
+        const visualText = Effect.fnUntraced(function* (attachmentId: string) {
+          const cached = retained.visualText.get(attachmentId);
+          if (cached !== undefined) return cached;
+          if (!fileSystem || !config) return "";
+          const path = resolveAttachmentPathById({
+            attachmentsDir: config.attachmentsDir,
+            attachmentId,
+          });
+          if (!path?.endsWith(".html")) return "";
+          const text = yield* fileSystem
+            .readFileString(`${path}.txt`)
+            .pipe(Effect.orElseSucceed(() => ""));
+          // Keep text already seen if typing cancels the scan before a full snapshot is ready.
+          if (
+            text &&
+            retained.documents === undefined &&
+            retained.visualText.size < RENDERED_SNAPSHOT_MAX_DOCUMENTS &&
+            retained.visualLength + text.length <= RENDERED_SNAPSHOT_MAX_LENGTH
+          ) {
+            retained.visualText.set(attachmentId, text);
+            retained.visualLength += text.length;
+          }
+          return text;
+        });
         // Large bodies this scan resolved; the first LARGE_TEXT_CAPACITY are the ones it holds in
         // the LRU. Caching more would evict one the next keystroke's scan needs first, so every
         // lookup would miss; the rest are parsed once per scan instead.
@@ -660,13 +694,19 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
           return segments;
         });
         let scannedLength = 0;
-        const count = Effect.fnUntraced(function* (row: FindPayload | RenderedDocument) {
+        const count = Effect.fnUntraced(function* (
+          row: FindPayload | FindVisual | RenderedDocument,
+        ) {
           const cached = documents.get(row.position);
           if (cached) return cached;
           let rendered: RenderedDocument;
           const card = "segments" in row ? undefined : answeredCards.get(row.position);
           if ("segments" in row) {
             rendered = row;
+          } else if ("attachmentId" in row) {
+            const { attachmentId, ...document } = row;
+            const text = yield* visualText(attachmentId);
+            rendered = { ...document, visual: true, segments: [text], sourceLength: text.length };
           } else if (card) {
             rendered = card;
           } else {
@@ -698,9 +738,11 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
         });
         const finish = Effect.gen(function* () {
           for (const row of rows) yield* count(row);
-          const ordered = rows.map((row) => documents.get(row.position)!);
-          renderedSnapshot.current =
-            ordered.length <= 8192 &&
+          const ordered = rows
+            .map((row) => documents.get(row.position)!)
+            .filter((doc) => !doc.visual || doc.sourceLength > 0);
+          if (
+            ordered.length <= RENDERED_SNAPSHOT_MAX_DOCUMENTS &&
             ordered.reduce(
               (size, doc) =>
                 size +
@@ -708,9 +750,12 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
                 // A visual's one segment is its source, so it is held once.
                 (doc.visual ? 0 : doc.segments.reduce((sum, text) => sum + text.length, 0)),
               0,
-            ) <= 2_097_152
-              ? { key: documentKey, sequence, documents: ordered }
-              : undefined;
+            ) <= RENDERED_SNAPSHOT_MAX_LENGTH
+          ) {
+            retained.documents = ordered;
+            retained.visualText.clear();
+            retained.visualLength = 0;
+          }
           scans.delete(cacheKey);
           scans.set(cacheKey, {
             sequence,
@@ -737,10 +782,12 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
         });
         if (input.index !== undefined || (input.offset ?? 0) !== 0)
           return Stream.fromEffect(finish);
-        const anchor = Math.max(
-          0,
-          rows.findIndex((row) => row.entryId === input.start?.entryId),
-        );
+        const startIndex = rows.findIndex((row) => row.entryId === input.start?.entryId);
+        const startRow = rows[startIndex];
+        const anchor =
+          startRow && (!("attachmentId" in startRow) || (yield* count(startRow)).sourceLength > 0)
+            ? startIndex
+            : 0;
         for (let step = 0; step <= rows.length; step++) {
           const index = (anchor + step) % rows.length;
           const row = rows[index];

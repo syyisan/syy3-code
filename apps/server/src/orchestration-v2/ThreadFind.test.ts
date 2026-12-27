@@ -494,14 +494,52 @@ describe("V2 thread find", () => {
           output: { htmlRender: { attachmentId, title: "Report", height: 140 } },
         };
       });
+      const hiddenRun = RunId.make("run:hidden-diagram");
+      yield* commit([run(threadId, hiddenRun, 2, "rolled_back")]);
       yield* putItems([
         item("user", 1, "Check **the build**", "user_message"),
-        yield* chart("chart", 2, "Check the build. Check the build."),
+        yield* chart("chart", 2, "Check the build. Check the build. Quarterly revenue."),
         yield* chart("older", 3),
         item("assistant", 4, "check the build twice: check the build"),
         item("plan-item", 5, "# Check the build\nShip it", "proposed_plan"),
         item("url", 6, "[documentation](https://hidden.example/needle)"),
+        { ...(yield* chart("hidden-chart", 7, "Quarterly revenue")), runId: hiddenRun },
       ]);
+      const visualSources: unknown[] = [];
+      const sidecarReads: number[] = [];
+      using read = vi.spyOn(fs, "readFileString");
+      for (const query of ["Quarterly", "revenue"]) {
+        const first = yield* projection.searchThreadStream({ threadId, query }).pipe(
+          Stream.take(1),
+          Stream.runCollect,
+          Effect.provideService(Statement.CurrentTransformer, (statement) => {
+            const [sql, params] = statement.compile();
+            if (sql.includes(" AS output") && sql.includes("inline_work_output"))
+              visualSources.push(JSON.parse(String(params[0])));
+            return Effect.succeed(statement);
+          }),
+        );
+        assert.equal(first[0]?.match?.entryId, "chart");
+        assert.isFalse(first[0]?.complete);
+        sidecarReads.push(read.mock.calls.filter(([file]) => file.endsWith(".html.txt")).length);
+      }
+      const visible = ["chart", "older"].map((id) => ({ threadId, id }));
+      assert.deepEqual(
+        { sidecarReads, visualSources },
+        {
+          sidecarReads: [1, 1],
+          visualSources: [visible, visible],
+        },
+      );
+      const fromMissingText = yield* projection
+        .searchThreadStream({
+          threadId,
+          query: "check",
+          start: { entryId: "older", occurrence: 0 },
+        })
+        .pipe(Stream.take(1), Stream.runCollect);
+      assert.equal(fromMissingText[0]?.match?.entryId, "user");
+
       const matches = [];
       for (let index = 0; index < 5; index++) {
         const result = yield* projection.searchThread({
