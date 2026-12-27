@@ -64,7 +64,7 @@ export function McpSignInAction({
   if (!allowed) {
     return (
       <span className="shrink-0 text-sm text-muted-foreground">
-        <T>You need permission to manage providers to sign in.</T>
+        <T>No permission to sign in</T>
       </span>
     );
   }
@@ -89,7 +89,7 @@ export function McpSignInAction({
     });
 
   return (
-    <>
+    <span className="flex shrink-0 items-center gap-3">
       <InlineButton
         aria-label={gt("Sign in to {server}", { server })}
         onClick={(event) => {
@@ -126,6 +126,6 @@ export function McpSignInAction({
           {isDismissed ? <T>Ask again</T> : <T>Don't ask again</T>}
         </InlineButton>
       ) : null}
-    </>
+    </span>
   );
 }

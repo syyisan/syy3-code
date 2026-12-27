@@ -305,7 +305,7 @@ it("stops and restores a server's notices for every device", async () => {
 
 it("explains in a thread why this connection can't sign in", async () => {
   await using screen = await renderDialog(notice, { allowed: false });
-  await expect.element(page.getByText(/need permission to manage providers/)).toBeVisible();
+  await expect.element(page.getByText("No permission to sign in")).toBeVisible();
   await expect.element(screen.getByRole("button")).not.toBeInTheDocument();
 });
 

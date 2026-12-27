@@ -458,7 +458,9 @@ function OAuthFields({
                 placeholder={
                   keepsSavedClientSecret(draft)
                     ? gt("Saved. Type to replace it.")
-                    : gt("Only if the client has one")
+                    : problemOf("clientSecret") === undefined
+                      ? gt("Only if the client has one")
+                      : undefined
                 }
                 onChange={(event) => onChange({ clientSecret: event.target.value })}
               />
