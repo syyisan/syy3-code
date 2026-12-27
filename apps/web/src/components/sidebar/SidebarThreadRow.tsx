@@ -967,6 +967,9 @@ const NO_INTENT_PREFETCH = {
 // below it. A clipped line ending in it keeps room past its right edge without moving its items.
 const LINE_BADGE_ROOM_CLASS_NAME = "-mr-0.75 pr-0.75";
 
+// Beside a title that may wrap, the smaller items center on its first line.
+const WRAPPED_TITLE_LINE_CLASS_NAME = "items-start [&>:not([data-row-title])]:mt-0.5";
+const CARD_MARKS_CLASS_NAME = "flex h-4 shrink-0 items-center gap-1.5 empty:hidden";
 const TITLE_TOKEN: SidebarRowToken = { id: "title", form: null, key: "title" };
 
 export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowProps) {
@@ -1393,6 +1396,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
               ),
       )}
       dir={textDirection(thread.title)}
+      data-row-title={titleWraps ? "" : undefined}
     >
       {thread.title}
       {isRegeneratingTitle ? (
@@ -1738,8 +1742,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             arrangement.titleLine === "bottom" &&
             (arrangement.titleWraps
               ? arrangement.titleGrows
-                ? "min-h-5 items-start"
-                : "h-10 items-start"
+                ? cn("min-h-5", WRAPPED_TITLE_LINE_CLASS_NAME)
+                : cn("h-10", WRAPPED_TITLE_LINE_CLASS_NAME)
               : "h-5"),
         )}
       >
@@ -2258,15 +2262,17 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                 className={cn(
                   "flex min-w-0 flex-1 gap-1.5 overflow-x-clip",
                   arrangement.titleWraps && arrangement.titleLine === "top"
-                    ? "items-start"
+                    ? WRAPPED_TITLE_LINE_CLASS_NAME
                     : "items-center",
                   LINE_BADGE_ROOM_CLASS_NAME,
                 )}
               >
-                {draftIndicator}
+                <span className={CARD_MARKS_CLASS_NAME}>{draftIndicator}</span>
                 {arrangedLine(topLine.slice(0, topLeading))}
-                {pinIndicator}
-                {hostPressureIcon}
+                <span className={CARD_MARKS_CLASS_NAME}>
+                  {pinIndicator}
+                  {hostPressureIcon}
+                </span>
                 {arrangedLine(topLine.slice(topLeading))}
               </div>
               {corner}
@@ -2278,8 +2284,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                   LINE_BADGE_ROOM_CLASS_NAME,
                   arrangement.titleWraps && arrangement.titleLine === "middle"
                     ? arrangement.titleGrows
-                      ? "min-h-5 items-start"
-                      : "h-10 items-start"
+                      ? cn("min-h-5", WRAPPED_TITLE_LINE_CLASS_NAME)
+                      : cn("h-10", WRAPPED_TITLE_LINE_CLASS_NAME)
                     : "h-5 items-center",
                 )}
               >
