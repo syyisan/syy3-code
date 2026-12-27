@@ -377,7 +377,13 @@ it("keeps an opened resolved conversation open when the right panel remounts the
     {
       await using screen = await render(value);
       await userEvent.click(screen.getByRole("button", { name: "Resolved", exact: true }));
-      await userEvent.click(screen.getByRole("button", { name: "Show full comment" }));
+      const showFull = screen.getByRole("button", { name: "Show full comment" });
+      await expect.element(showFull).toBeInTheDocument();
+      const panel = showFull.element().closest('[data-slot="collapsible-panel"]')!;
+      // Clicking a button the opening panel still clips scrolls the panel, and the button then
+      // moves with the panel's edge, away from the click.
+      await vi.waitFor(() => expect(panel.clientHeight).toBe(panel.scrollHeight));
+      await userEvent.click(showFull);
       await expect.element(screen.getByRole("button", { name: "Show less" })).toBeVisible();
     }
     {
