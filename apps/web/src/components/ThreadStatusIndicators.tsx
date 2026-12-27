@@ -451,6 +451,7 @@ export function ThreadPullRequestBadgeControl({
   onOpenList,
   onOpenPullRequest,
   side,
+  showDetails,
 }: {
   render: ReactElement<{ render?: useRender.RenderProp }>;
   badge: ThreadPullRequestBadge | null;
@@ -461,6 +462,8 @@ export function ThreadPullRequestBadgeControl({
   onOpenList: () => void;
   onOpenPullRequest: (event: MouseEvent<HTMLElement>, url?: string) => void;
   side?: ThreadLinkBadgeSide | undefined;
+  /** False leaves out the hover card, which looks its items up. */
+  showDetails?: boolean | undefined;
 }) {
   const m = useMessages();
   const presentation = resolveThreadPullRequestBadgePresentation({ badge, number, url, status }, m);
@@ -477,6 +480,7 @@ export function ThreadPullRequestBadgeControl({
       onOpenList={onOpenList}
       onOpenPullRequest={onOpenPullRequest}
       side={side}
+      showDetails={showDetails}
     />
   );
 }
@@ -492,6 +496,7 @@ function PullRequestBadge({
   onOpenList,
   onOpenPullRequest,
   side,
+  showDetails,
 }: {
   render: ReactElement<{ render?: useRender.RenderProp }>;
   presentation: NonNullable<ReturnType<typeof resolveThreadPullRequestBadgePresentation>>;
@@ -503,6 +508,8 @@ function PullRequestBadge({
   onOpenList: () => void;
   onOpenPullRequest: (event: MouseEvent<HTMLElement>, url?: string) => void;
   side?: ThreadLinkBadgeSide | undefined;
+  /** False leaves out the hover card, which looks its items up. */
+  showDetails?: boolean | undefined;
 }) {
   const onClick = opensList
     ? (event: MouseEvent<HTMLElement>) => {
@@ -536,6 +543,7 @@ function PullRequestBadge({
       toneClassName={presentation.toneClassName}
       text={presentation.text}
       side={side}
+      showDetails={showDetails}
     >
       {pullRequests.some((link) => link.source !== "stack-dismissed") ? (
         <ThreadPullRequestsMiniList
@@ -567,6 +575,7 @@ function ThreadLinkBadge({
   text,
   capText = true,
   side = "top",
+  showDetails = true,
   children,
 }: {
   control: ReactElement;
@@ -575,12 +584,14 @@ function ThreadLinkBadge({
   text: string | number;
   capText?: boolean | undefined;
   side?: ThreadLinkBadgeSide | undefined;
+  showDetails?: boolean | undefined;
   children: ReactNode;
 }) {
   return (
     <SharedTooltipTrigger
       render={control}
       side={side}
+      disabled={showDetails ? undefined : true}
       align={side === "right" ? "start" : "center"}
       sideOffset={0}
       holdPositionOnExit={side === "right"}
@@ -612,6 +623,7 @@ export function ThreadLinkedIssueBadgeControl({
   onOpenList,
   onActivate,
   side,
+  showDetails,
 }: {
   render: ReactElement<{ render?: useRender.RenderProp }>;
   environmentId: EnvironmentId;
@@ -625,6 +637,8 @@ export function ThreadLinkedIssueBadgeControl({
   /** Runs after a row click already opened the issue panel; the sidebar activates its thread then. */
   onActivate?: (() => void) | undefined;
   side?: ThreadLinkBadgeSide | undefined;
+  /** False leaves out the hover card, which looks its items up. */
+  showDetails?: boolean | undefined;
 }) {
   const gt = useGT();
   const firstIssue = issues[0];
@@ -666,6 +680,7 @@ export function ThreadLinkedIssueBadgeControl({
       text={issueCount === 1 ? firstIssue.displayKey.replace(/^#/, "") : issueCount}
       capText={capText}
       side={side}
+      showDetails={showDetails}
     >
       <ThreadDetailsIssueRows
         links={issues.slice(0, LINKED_ITEMS_PREVIEW_LIMIT)}

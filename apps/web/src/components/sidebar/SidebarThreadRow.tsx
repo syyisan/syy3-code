@@ -1038,7 +1038,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   const isSelected = useThreadSelectionStore((state) => state.selectedThreadKeys.has(threadKey));
   const openPrLink = useOpenPrLink();
   const runningTerminalIds = useThreadRunningTerminalIds({
-    environmentId: thread.environmentId,
+    environmentId: props.preview ? null : thread.environmentId,
     threadId: thread.id,
   });
   const terminalStatus = terminalStatusFromRunningIds(runningTerminalIds, messages);
@@ -1424,6 +1424,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         onOpenList={openLinkedItems}
         onOpenPullRequest={handlePrClick}
         side="right"
+        showDetails={!props.preview}
       />
     ) : null;
   const issueBadge =
@@ -1451,6 +1452,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
           if (!props.isRouteThread) onThreadActivate(threadRef);
         }}
         side="right"
+        showDetails={!props.preview}
       />
     ) : null;
   const showsTerminals = runningTerminalIds.length > 0 && !hides("terminals");
@@ -1891,7 +1893,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                     <TopStatusIcon icon={topStatus.icon} className="size-3" />
                     {topStatus.label}
                   </span>
-                ) : arrangement?.timeInSlot === false ? null : (
+                ) : hides("time") || arrangement?.timeInSlot === false ? null : (
                   <span className="text-xs">
                     <RelativeTimeLabel
                       timestamp={

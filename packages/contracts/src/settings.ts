@@ -621,8 +621,9 @@ export const ClientSettingsSchema = Schema.Struct({
   ),
   // Sidebar thread row item ids per line ("top", "middle", "bottom", "hidden"), and the lines that
   // hold their height under "keep". Plain strings, so a layout from a newer version still reads;
-  // clients skip what they do not know. Empty is the stock card.
+  // clients skip what they do not know. Empty is the stock card, and so is a value that does not read.
   sidebarRowLayout: Schema.Record(Schema.String, Schema.Array(Schema.String)).pipe(
+    Schema.catchDecoding(() => Effect.succeedSome({})),
     Schema.withDecodingDefault(Effect.succeed({})),
   ),
   sidebarWorkingShelfEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),

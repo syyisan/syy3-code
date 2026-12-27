@@ -184,6 +184,22 @@ describe("SidebarRowLayoutRow", () => {
     expect(cards()).toHaveLength(8);
   });
 
+  it("opens no details for the preview's made-up pull requests and issues", async () => {
+    await page.viewport(1280, 900);
+    await resetLayout();
+    await using screen = await render(<SidebarRowLayoutRow />);
+    const dialog = await openEditor(screen);
+    for (const badge of [
+      dialog.getByRole("button", { name: /linked issues$/ }).first(),
+      dialog.getByRole("link", { name: /^PR #/ }).first(),
+    ]) {
+      await expect.element(badge).toHaveAttribute("data-trigger-disabled");
+    }
+    await expect
+      .element(dialog.getByRole("button", { name: "Settle thread" }).first())
+      .not.toHaveAttribute("data-trigger-disabled");
+  });
+
   it("sets an item's look and the row height, and resets all of it", async () => {
     await page.viewport(1280, 900);
     await resetLayout();

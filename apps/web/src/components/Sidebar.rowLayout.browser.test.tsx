@@ -167,7 +167,10 @@ it("keeps every status when the time is hidden", async () => {
   })) {
     expect(marksOf(name), name).toContain(status);
   }
-  expect(marksOf("plain")).not.toContain("10m");
+  for (const name of ["plain", "member-a", "member-b", "settled"]) {
+    expect(marksOf(name), name).not.toContain("10m");
+  }
+  expect(marksOf("snoozed")).toContain("23h");
   // Settling still works from the corner the time left.
   expect(marksOf("plain")).toContain("Settle thread");
 });
