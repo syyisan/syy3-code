@@ -4396,6 +4396,7 @@
   "a065c22b5d2b1a35": "Ange klient-ID:t du registrerade.",
   "8b97dfec19927c7e": "Ange klienthemligheten igen. Den sparade hör till adressen den angavs för.",
   "4a31db14935aac47": "Fråga om inloggning på {server} igen",
+  "5fc0432d36fc176d": "Trådar ber inte om inloggning till den.",
   "a31c6109b93b8215": "Fråga inte om inloggning på {server} igen",
   "59388c104cc609a5": "Behörighet att logga in saknas",
   "08b2a7e156b013a7": "Fråga igen",

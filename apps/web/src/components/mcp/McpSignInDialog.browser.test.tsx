@@ -225,7 +225,7 @@ it("starts over after another window took the sign-in, without the old address",
   await expect.element(page.getByRole("alert")).not.toBeInTheDocument();
 });
 
-it("notices that the time ran out", async () => {
+it("notices that the time ran out, and lets go of the addresses", async () => {
   await using _screen = await renderDialog();
   const started = new Date("2026-01-01T00:00:00Z");
   vi.setSystemTime(started);
@@ -234,6 +234,11 @@ it("notices that the time ran out", async () => {
     vi.setSystemTime(started.getTime() + (MCP_SIGN_IN_MINUTES * 60 + 1) * 1000);
     await finish(returned("s1"));
     await expect.element(page.getByText(/took too long/)).toBeVisible();
+    await expect.element(field()).not.toBeInTheDocument();
+    await expect.element(button("Copy link")).not.toBeInTheDocument();
+    expect(JSON.stringify(useMcpSignInFlow.getState())).not.toContain("s1");
+    await button("Try again").click();
+    await expect.element(field()).toHaveValue("");
   } finally {
     vi.useRealTimers();
   }
@@ -254,16 +259,19 @@ it("ends with Cancel, whatever the server answers afterwards", async () => {
   await expect.element(page.getByRole("dialog", { name: /Sign in to/ })).not.toBeInTheDocument();
 });
 
-it("offers no way to open a page that isn't a web address", async () => {
-  await using _screen = await renderDialog();
-  fake.start.mockReturnValue(opens("javascript:alert(1)"));
-  await act(() => startMcpSignIn(target));
-  await expect.element(page.getByRole("alert")).toMatchTextContent(/not a web address/);
-  await expect.element(button("Open sign-in page")).not.toBeInTheDocument();
-  await expect.element(button("Copy link")).not.toBeInTheDocument();
-  await button("Try again").click();
-  await vi.waitFor(() => expect(fake.start).toHaveBeenCalledTimes(2));
-});
+it.each(["javascript:alert(1)", "https://accounts.example.test@login.example.test/authorize"])(
+  "offers no way to open a page that isn't a plain web address: %s",
+  async (url) => {
+    await using _screen = await renderDialog();
+    fake.start.mockReturnValue(opens(url));
+    await act(() => startMcpSignIn(target));
+    await expect.element(page.getByRole("alert")).toMatchTextContent(/not a web address/);
+    await expect.element(button("Open sign-in page")).not.toBeInTheDocument();
+    await expect.element(button("Copy link")).not.toBeInTheDocument();
+    await button("Try again").click();
+    await vi.waitFor(() => expect(fake.start).toHaveBeenCalledTimes(2));
+  },
+);
 
 it("offers the link when the browser can't be opened", async () => {
   await using _screen = await renderDialog();

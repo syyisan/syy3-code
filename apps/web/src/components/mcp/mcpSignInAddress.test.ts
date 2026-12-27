@@ -10,12 +10,6 @@ describe("mcpSignInPage", () => {
     expect(mcpSignInPage(page)).toEqual({ address: "https://login.example/authorize", returnsTo });
   });
 
-  it("shows the host that opens, not one written before it", () => {
-    expect(mcpSignInPage("https://accounts.example@evil.example/a")?.address).toBe(
-      "https://evil.example/a",
-    );
-  });
-
   it("promises no return address when a hosted page comes between", () => {
     expect(
       mcpSignInPage("https://login.example/a?redirect_uri=https%3A%2F%2Fhop.example%2Fcb")
@@ -23,10 +17,15 @@ describe("mcpSignInPage", () => {
     ).toBeNull();
   });
 
-  it.each(["javascript:alert(1)", "file:///etc/passwd", "vscode://open", "login.example"])(
-    "opens nothing but a web page: %s",
-    (url) => expect(mcpSignInPage(url)).toBeNull(),
-  );
+  it.each([
+    "javascript:alert(1)",
+    "file:///etc/passwd",
+    "vscode://open",
+    "login.example",
+    "https://accounts.example@login.example/a",
+    "https://user:password@login.example/a",
+    "https://:password@login.example/a",
+  ])("opens nothing but a plain web page: %s", (url) => expect(mcpSignInPage(url)).toBeNull());
 });
 
 describe("readPastedAddress", () => {

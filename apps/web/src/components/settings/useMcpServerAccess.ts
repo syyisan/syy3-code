@@ -73,5 +73,17 @@ export function useMcpServerAccess(environmentId: EnvironmentId, projectId?: Pro
         })
       : signInDenied,
   };
-  return { signIn, agentSwitch, policy, managed, allLocked, canManageProviders, disabledReason };
+  /** Whether a server's stopped sign-in notices can be shown again from here. */
+  const canAskAgain =
+    servesSignIns && canWriteSettings && !isManagedSettingPath(policy, "dismissedMcpSignIns");
+  return {
+    signIn,
+    canAskAgain,
+    agentSwitch,
+    policy,
+    managed,
+    allLocked,
+    canManageProviders,
+    disabledReason,
+  };
 }

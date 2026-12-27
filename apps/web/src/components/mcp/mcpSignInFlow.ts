@@ -31,7 +31,7 @@ export type McpSignInPhase =
       readonly step: "open";
       readonly url: string;
       readonly finishing: boolean;
-      readonly problem?: PastedAddressProblem | "expired";
+      readonly problem?: PastedAddressProblem;
       /** Why the environment didn't take a pasted address that looked right. */
       readonly failure?: string;
     };
@@ -157,7 +157,14 @@ export async function finishMcpSignIn(pasted: string): Promise<void> {
   }
   // An agent's own sign-in keeps its own time.
   if (target.thread === undefined && Date.now() - flow.startedAt > MCP_SIGN_IN_MINUTES * 60_000) {
-    show({ problem: "expired" });
+    // Without the page's address, which only a new start could use.
+    setFlow({
+      ...flow,
+      phase: {
+        step: "not-started",
+        failure: m(msg("This sign-in took too long and no longer works. Start over.")),
+      },
+    });
     return;
   }
   const finishing = show({ finishing: true });

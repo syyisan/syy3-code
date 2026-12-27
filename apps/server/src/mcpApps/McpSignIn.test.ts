@@ -27,6 +27,7 @@ import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
@@ -177,7 +178,7 @@ const makeHarness = Effect.fn("makeHarness")(function* (
       Layer.provideMerge(ServerSecretStore.layer),
       Layer.provide(ManagedPolicy.layerTest(options.policy)),
       Layer.provide(Layer.fresh(SqlitePersistence.layerMemory)),
-      Layer.provide(
+      Layer.provideMerge(
         Layer.fresh(ServerConfig.layerTest(process.cwd(), { prefix: "t3-mcp-sign-in-test-" })),
       ),
       Layer.provideMerge(
@@ -206,6 +207,15 @@ const makeHarness = Effect.fn("makeHarness")(function* (
       transport: { type: "http", url, headers: [] },
       ...(project === undefined ? {} : { projectId: project }),
     });
+  /** Whether the secret store's files still hold any part of a sign-in. */
+  const savedTokens = Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const { secretsDir } = Context.get(services, ServerConfig.ServerConfig);
+    const files = yield* Effect.forEach(yield* fs.readDirectory(secretsDir), (file) =>
+      fs.readFileString(`${secretsDir}/${file}`),
+    );
+    return UPSTREAM_SECRETS.some((token) => files.some((text) => text.includes(token)));
+  });
   /** Prepares the thread's session as the session manager does. */
   const route = settings.getSettings.pipe(
     Effect.flatMap((current) =>
@@ -232,6 +242,7 @@ const makeHarness = Effect.fn("makeHarness")(function* (
     oauth,
     route,
     save,
+    savedTokens,
     settings,
     signedOut,
     signIn,
@@ -591,7 +602,17 @@ it.live.each(removals)("forgets the sign-in of a server $name", ({ change, proje
     const harness = yield* makeHarness({}, (base) =>
       project === true ? {} : { logs: http(`${base}/mcp`) },
     );
-    const { gateway, holds, save, signedOut, signIn, signInFromSettings, url } = harness;
+    const {
+      gateway,
+      holds,
+      save,
+      savedTokens,
+      settings,
+      signedOut,
+      signIn,
+      signInFromSettings,
+      url,
+    } = harness;
     if (project === true) {
       yield* save({ setProjectMcpServer: { projectId, name: "logs", server: http(url) } });
     }
@@ -604,11 +625,17 @@ it.live.each(removals)("forgets the sign-in of a server $name", ({ change, proje
       "logs",
     );
     assert.isTrue(yield* relay!.active);
+    assert.isTrue(yield* savedTokens);
+    yield* save({ dismissedMcpSignIns: ["logs", "other"] });
 
+    // Only the save: no client signs out first.
     yield* change(harness);
     assert.equal(yield* Queue.take(signedOut), "logs");
     yield* relay!.ended;
     assert.isFalse(yield* holds(url, scope));
+    assert.isFalse(yield* savedTokens);
+    // The next server of this name asks for its sign-in again.
+    assert.deepEqual((yield* settings.getSettings).dismissedMcpSignIns, ["other"]);
     // A client that signs out for the removal itself finds it done.
     yield* signIn.gatewaySignOut({ server: "logs", removingFrom: scope ?? null });
   }).pipe(Effect.scoped, Effect.provide(nodeLayer)),

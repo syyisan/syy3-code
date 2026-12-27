@@ -5,6 +5,7 @@ import {
   ProjectId,
   requiredScopesForServerSettingsPatch,
   ServerSettings,
+  ServerSettingsPatch,
   type McpServerConfig,
   sameMcpServerOrigin,
 } from "@t3tools/contracts";
@@ -16,6 +17,7 @@ import { resolveProjectSettings } from "./projectSettings.ts";
 import { applyServerSettingsPatch } from "./serverSettings.ts";
 
 const projectId = ProjectId.make("project-a");
+const decodePatch = Schema.decodeUnknownSync(ServerSettingsPatch);
 
 const linear: McpServerConfig = {
   enabled: true,
@@ -225,12 +227,17 @@ describe("mcpServers patches", () => {
       expect(save(cleared)).toEqual({ mail: same });
     }
     // Clients that send a project's whole entry back.
-    const entry = (server: McpServerConfig) =>
-      applyServerSettingsPatch(current, {
-        projectSettingsOverrides: { [projectId]: { mcpServers: { mail: server } } },
-      }).projectSettingsOverrides[projectId]?.mcpServers;
+    const entry = (server: typeof same | typeof cleared) =>
+      applyServerSettingsPatch(
+        current,
+        // As the environment reads what a client sends.
+        decodePatch({
+          projectSettingsOverrides: { [projectId]: { mcpServers: { mail: server } } },
+        }),
+      ).projectSettingsOverrides[projectId]?.mcpServers;
     expect(entry(same)).toEqual({ mail: kept });
     expect(entry(moved)).toEqual({ mail: moved });
+    expect(entry(cleared)).toEqual({ mail: same });
   });
 
   it("holds a saved secret to the server's origin", () => {

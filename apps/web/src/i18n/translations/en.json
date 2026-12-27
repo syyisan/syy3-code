@@ -4398,6 +4398,7 @@
   "a065c22b5d2b1a35": "Enter the client ID you registered.",
   "8b97dfec19927c7e": "Enter the client secret again. The saved one belongs to the address it was entered for.",
   "4a31db14935aac47": "Ask to sign in to {server} again",
+  "5fc0432d36fc176d": "Threads don't ask for its sign-in.",
   "a31c6109b93b8215": "Don't ask to sign in to {server} again",
   "59388c104cc609a5": "No permission to sign in",
   "08b2a7e156b013a7": "Ask again",

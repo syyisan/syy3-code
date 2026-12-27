@@ -4395,6 +4395,7 @@
   "a065c22b5d2b1a35": "Escribe el ID de cliente que registraste.",
   "8b97dfec19927c7e": "Vuelve a introducir el secreto del cliente. El guardado pertenece a la dirección para la que se introdujo.",
   "4a31db14935aac47": "Volver a pedir iniciar sesión en {server}",
+  "5fc0432d36fc176d": "Los hilos no piden iniciar sesión en él.",
   "a31c6109b93b8215": "No volver a pedir iniciar sesión en {server}",
   "59388c104cc609a5": "Sin permiso para iniciar sesión",
   "08b2a7e156b013a7": "Volver a preguntar",

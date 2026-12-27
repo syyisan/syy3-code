@@ -46,12 +46,7 @@ import { ToggleGroup, ToggleGroupItem } from "../ui/toggle-group";
 import { toastManager } from "../ui/toast";
 import { ArgumentRows } from "./ArgumentRows";
 import { useMcpServerAccess } from "./useMcpServerAccess";
-import {
-  readMcpSettings,
-  useAgentMcpServerImport,
-  useMcpServerSave,
-  useMcpServerSignOut,
-} from "./useMcpServerSave";
+import { readMcpSettings, useAgentMcpServerImport, useMcpServerSave } from "./useMcpServerSave";
 
 /** Adding and editing the MCP servers of an environment, or of one of its projects. */
 export function useMcpServerDialog(options: {
@@ -124,7 +119,6 @@ function McpServerForm({
   const formRef = useRef<HTMLFormElement>(null);
   const save = useMcpServerSave(environmentId);
   const importServer = useAgentMcpServerImport(environmentId);
-  const signOut = useMcpServerSignOut(environmentId);
   const { signIn } = useMcpServerAccess(environmentId, mode.projectId);
   const settings = useAtomValue(serverEnvironment.settingsValueAtom(environmentId));
   const configs = mcpServerConfigs(settings, mode.projectId);
@@ -157,10 +151,9 @@ function McpServerForm({
       ),
     });
 
-  const readServers = () => mcpServerConfigs(readMcpSettings(environmentId), mode.projectId);
   const submit = async () => {
     if (saving || removed || disabledReason !== undefined) return;
-    const latest = readServers();
+    const latest = mcpServerConfigs(readMcpSettings(environmentId), mode.projectId);
     if (draftProblem(draft, takenNames(latest)) !== undefined) {
       flushSync(() => setAttempted(true));
       formRef.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus();
@@ -170,16 +163,6 @@ function McpServerForm({
     setSaving(true);
     setFailure(null);
     const name = draft.name.trim();
-    const opened = mode.kind === "edit" ? mode.config.transport : undefined;
-    // A sign-in belongs to the server's address, so the old one's goes before a new one is saved.
-    if (signIn.canManage && opened?.type === "http" && opened.url !== draft.url.trim()) {
-      const failed = await signOut(name, mode.projectId, { removing: true });
-      if (failed !== null || conflictIn(readServers()) !== undefined) {
-        setSaving(false);
-        setFailure(failed);
-        return;
-      }
-    }
     const imported = mode.kind === "import" ? agentMcpServerImport(draft, mode.server) : undefined;
     const failed = await (imported === undefined
       ? save(saveMcpServerPatch(name, draftConfig(draft, configOf(latest, name)), mode.projectId))

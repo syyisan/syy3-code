@@ -52,6 +52,8 @@ const state = vi.hoisted(() => ({
   signIn: vi.fn<(value: unknown) => Effect.Effect<unknown>>(),
   signOut: vi.fn(),
   reads: 0,
+  /** What another window did to the sign-ins, which this one learns only by asking again. */
+  elsewhere: undefined as Readonly<Record<string, Partial<McpGatewayServer>>> | undefined,
 }));
 const environmentAtom = Atom.family((_: EnvironmentId) =>
   Atom.make<FakeEnvironment>({ settings: DEFAULT_SERVER_SETTINGS, projectEdits: true }).pipe(
@@ -103,7 +105,9 @@ vi.mock(import("../../state/server"), async (original) => {
   const mcpGatewayServers = Atom.family((key: string) =>
     Atom.make((get) => {
       const [id, asked] = JSON.parse(key) as [EnvironmentId, ProjectId | null];
-      const { settings, signIns = {}, ignoresProject } = get(environmentAtom(id));
+      const current = get(environmentAtom(id));
+      const { settings, ignoresProject } = current;
+      const signIns = state.elsewhere ?? current.signIns ?? {};
       if (signIns === "failed") return AsyncResult.failure(Cause.fail(new Error("No answer.")));
       const ofProject = ignoresProject ? undefined : (asked ?? undefined);
       const servers = Object.entries(mcpServerConfigs(settings, ofProject)).map(
@@ -284,6 +288,7 @@ function renderTools(options: {
   readonly agentSwitches?: boolean;
   readonly turnedOff?: ReadonlyArray<string>;
   readonly signIns?: FakeEnvironment["signIns"];
+  readonly dismissed?: ReadonlyArray<string>;
   readonly ignoresProject?: boolean;
 }) {
   state.scope = options.scope ?? inEnvironment(laptop);
@@ -294,11 +299,13 @@ function renderTools(options: {
   state.signOut.mockReset().mockResolvedValue({ _tag: "Success", value: {} });
   closeMcpSignIn();
   state.reads = 0;
+  state.elsewhere = undefined;
   appAtomRegistry.set(environmentAtom(laptop), {
     settings: {
       ...DEFAULT_SERVER_SETTINGS,
       mcpServers: options.servers ?? {},
       disabledAgentMcpServers: options.turnedOff ?? [],
+      dismissedMcpSignIns: options.dismissed ?? [],
       projectSettingsOverrides: options.project
         ? { [projectId]: { mcpServers: options.project } }
         : {},
@@ -442,16 +449,10 @@ it("asks for the secrets again when the address moves to another site", async ()
   await expect.element(secret("Client secret")).toHaveFocus();
   expect(state.signOut).not.toHaveBeenCalled();
   await secret("Client secret").fill("new secret");
-  // The old address's sign-in goes while the environment still knows that address.
-  state.signOut.mockImplementation(async () => {
-    expect(patches()).toEqual([]);
-    return { _tag: "Success", value: {} };
-  });
   await submit("Save");
   await expect.element(dialog()).not.toBeInTheDocument();
-  expect(state.signOut.mock.calls).toEqual([
-    [{ environmentId: laptop, input: { server: "mail", removingFrom: null } }],
-  ]);
+  // The environment forgets the old address's sign-in once this is saved.
+  expect(state.signOut).not.toHaveBeenCalled();
   expect(patches()[0].input.patch.mcpServers.mail.transport).toEqual({
     type: "http",
     url: "https://elsewhere.example.test/mcp",
@@ -685,6 +686,38 @@ it("signs in to the server's own address, and out", async () => {
   ]);
 });
 
+it("says which servers threads don't ask about, and asks again", async () => {
+  const options = {
+    servers: { docs: http("docs"), other: http("other") },
+    signIns: { docs: { signIn: "signed-out" }, other: { signIn: "signed-out" } },
+    dismissed: ["docs", "agents-own"],
+  } as const;
+  {
+    await using _screen = await renderTools({ ...options, denied: [AuthSettingsWriteScope] });
+    await expect.element(rowOf("docs").getByText(/Threads don't ask/)).toBeVisible();
+    await expect.element(button("Ask to sign in to docs again")).not.toBeInTheDocument();
+  }
+  await using _screen = await renderTools(options);
+  await expect.element(rowOf("other").getByText(/Threads don't ask/)).not.toBeInTheDocument();
+  await button("Ask to sign in to docs again").click();
+  await expect.element(page.getByText(/Threads don't ask/)).not.toBeInTheDocument();
+  expect(patches()).toEqual([
+    { environmentId: laptop, input: { patch: { dismissedMcpSignIns: ["agents-own"] } } },
+  ]);
+});
+
+it("asks for the sign-ins again when the user comes back to the window", async () => {
+  await using _screen = await renderTools({
+    servers: { docs: http("docs") },
+    signIns: { docs: { signIn: "signed-in" } },
+  });
+  await expect.element(button("Sign out of docs")).toBeVisible();
+  // Signed out in another window: nothing here hears of it.
+  state.elsewhere = { docs: { signIn: "signed-out" } };
+  window.dispatchEvent(new Event("focus"));
+  await expect.element(button("Sign in to docs")).toBeVisible();
+});
+
 it("signs in to a project's own server, and leaves the environment's to its own page", async () => {
   await using _screen = await renderTools({
     scope: inProject(laptop),
@@ -757,7 +790,7 @@ it("checks the sign-ins again after a failure", async () => {
   await expect.element(button("Sign in to docs")).toBeVisible();
 });
 
-it("signs out before it removes a server, and keeps the server when that fails", async () => {
+it("leaves the sign-in alone when a server can't be removed", async () => {
   await using _screen = await renderTools({
     scope: inProject(laptop),
     project: { shop: http("shop") },
@@ -765,20 +798,18 @@ it("signs out before it removes a server, and keeps the server when that fails",
   });
   const confirm = () =>
     page.getByRole("alertdialog").getByRole("button", { name: "Remove", exact: true }).click();
-  state.signOut.mockResolvedValue(AsyncResult.failure(Cause.fail(new Error("Disk is full."))));
+  state.updateSettings.mockResolvedValueOnce(
+    AsyncResult.failure(Cause.fail(new Error("Disk is full."))),
+  );
   await button("Remove shop").click();
   await confirm();
   await expect.element(page.getByRole("alertdialog")).not.toBeInTheDocument();
-  expect(patches()).toEqual([]);
+  await expect.element(button("Sign out of shop")).toBeEnabled();
 
-  state.signOut.mockResolvedValue({ _tag: "Success", value: {} });
   await button("Remove shop").click();
   await confirm();
   await expect.element(button("Remove shop")).not.toBeInTheDocument();
-  expect(state.signOut).toHaveBeenLastCalledWith({
-    environmentId: laptop,
-    input: { server: "shop", removingFrom: projectId },
-  });
+  expect(state.signOut).not.toHaveBeenCalled();
 });
 
 it("takes the user's own OAuth client, and drops it again", async () => {

@@ -79,6 +79,7 @@ import {
   McpServerName,
   McpServerProjectOverrideWrite,
   McpServerProjectOverrides,
+  McpServerProjectOverridesWrite,
   McpServers,
 } from "./agentTools.ts";
 
@@ -2196,6 +2197,7 @@ export const ServerSettingsPatch = Schema.Struct({
           Schema.Struct({
             ...ProjectSettingsOverrides.fields,
             sourceControlWritingStyle: Schema.optionalKey(SourceControlWritingStyleSettings),
+            mcpServers: ForwardCompatibleOptional(McpServerProjectOverridesWrite),
           }),
         ),
       ),

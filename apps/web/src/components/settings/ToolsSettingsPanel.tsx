@@ -30,6 +30,7 @@ import { Fragment, type ReactNode, useRef, useState } from "react";
 
 import { APP_BASE_NAME } from "~/branding";
 import { cn } from "~/lib/utils";
+import { useDocumentReturn } from "../../hooks/useDocumentReturn";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { startMcpSignIn } from "../mcp/mcpSignInFlow";
@@ -134,7 +135,7 @@ function McpServersSection({
   const section = useSearchableSetting()("mcp-servers");
   const projectId = project?.id;
   const settings = useAtomValue(serverEnvironment.settingsValueAtom(environmentId));
-  const { signIn, policy, managed, allLocked, disabledReason } = useMcpServerAccess(
+  const { signIn, canAskAgain, policy, managed, allLocked, disabledReason } = useMcpServerAccess(
     environmentId,
     projectId,
   );
@@ -172,6 +173,11 @@ function McpServersSection({
       : null,
     m,
   );
+  // Another window or device can sign in or out, which settings don't record.
+  useDocumentReturn(true, () => {
+    ownSignIns.refresh();
+    inheritedSignIns.refresh();
+  });
   if (settings === null) return null;
   const own = Object.entries(ownConfigs).toSorted(byName);
   const inherited = Object.entries(inheritedConfigs).toSorted(byName);
@@ -229,9 +235,8 @@ function McpServersSection({
         ? gt("This MCP server was changed elsewhere.")
         : conflict === "removed"
           ? null
-          : ((signIn.canManage && config.transport.type === "http"
-              ? await signOut(name, projectId, { removing: true })
-              : null) ?? (await save(removeMcpServerPatch(name, projectId))));
+          : // The environment forgets the server's sign-in with it.
+            await save(removeMcpServerPatch(name, projectId));
     setBusy(false);
     closeRemoval();
     if (failed !== null) {
@@ -253,6 +258,16 @@ function McpServersSection({
     }
   };
 
+  const askAgain = async (name: string) => {
+    const latest = readMcpSettings(environmentId)?.dismissedMcpSignIns ?? [];
+    const failed = await save({
+      dismissedMcpSignIns: latest.filter((dismissed) => dismissed !== name),
+    });
+    if (failed !== null) {
+      showFailure(gt("Could not change {server}", { server: name }), failed);
+    }
+  };
+
   /** A server's sign-in, with what can be done about it here. */
   const signInRow = (name: string, config: McpServerConfig, ownServer: boolean) => {
     const query = ownServer ? ownSignIns : inheritedSignIns;
@@ -265,6 +280,12 @@ function McpServersSection({
       <McpServerSignIn
         name={name}
         status={status}
+        muted={
+          config.transport.type === "http" &&
+          status !== "signed-in" &&
+          settings.dismissedMcpSignIns.includes(name)
+        }
+        {...(canAskAgain ? { onAskAgain: () => void askAgain(name) } : {})}
         {...(canAct && listed.signIn === "signed-in"
           ? { busy: signingOut.has(name), onSignOut: () => void leave(name) }
           : {})}
@@ -571,6 +592,8 @@ function McpServerSignIn({
   name,
   status,
   busy = false,
+  muted,
+  onAskAgain,
   onSignIn,
   onSignOut,
   onCheck,
@@ -578,6 +601,9 @@ function McpServerSignIn({
   readonly name: string;
   readonly status: McpServerStatus | undefined;
   readonly busy?: boolean;
+  /** Someone chose not to be asked for its sign-in in threads. */
+  readonly muted: boolean;
+  readonly onAskAgain?: () => void;
   readonly onSignIn?: () => void;
   readonly onSignOut?: () => void;
   readonly onCheck?: () => void;
@@ -604,7 +630,7 @@ function McpServerSignIn({
       "A sign-in needs an https:// address. If the address uses an environment variable, check that it is set.",
     ),
   };
-  if (status === undefined && onSignOut === undefined) return null;
+  if (status === undefined && onSignOut === undefined && !muted) return null;
   const Icon = status && STATUS_ICONS[status];
   const detail = status && details[status];
   return (
@@ -654,6 +680,19 @@ function McpServerSignIn({
         )}
       </div>
       {detail === undefined ? null : <p>{detail}</p>}
+      {muted ? (
+        <p className="flex flex-wrap items-center gap-x-2">
+          <T>Threads don't ask for its sign-in.</T>
+          {onAskAgain === undefined ? null : (
+            <InlineButton
+              aria-label={gt("Ask to sign in to {server} again", { server: name })}
+              onClick={onAskAgain}
+            >
+              <T>Ask again</T>
+            </InlineButton>
+          )}
+        </p>
+      ) : null}
     </div>
   );
 }

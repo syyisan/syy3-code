@@ -48,6 +48,7 @@ function McpSignInDialog({ flow }: { readonly flow: McpSignInFlow }) {
   const page = open && mcpSignInPage(open.url);
   // The address holds the sign-in's code: kept here only, and gone with the dialog.
   const [pasted, setPasted] = useState("");
+  if (phase.step === "not-started" && pasted !== "") setPasted("");
   const restart = () => {
     setPasted("");
     void startMcpSignIn(target);
@@ -307,7 +308,7 @@ function AddressProblem({
   problem,
   returnsTo,
 }: {
-  readonly problem: PastedAddressProblem | "expired";
+  readonly problem: PastedAddressProblem;
   readonly returnsTo: string | null;
 }) {
   const gt = useGT();
@@ -330,7 +331,5 @@ function AddressProblem({
       return gt("Part of the address is missing. Copy all of it, to the very end.");
     case "declined":
       return gt("Access was declined on the sign-in page. Start over to approve it.");
-    case "expired":
-      return gt("This sign-in took too long and no longer works. Start over.");
   }
 }

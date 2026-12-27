@@ -4396,6 +4396,7 @@
   "a065c22b5d2b1a35": "Saisissez l’ID client que vous avez enregistré.",
   "8b97dfec19927c7e": "Saisissez à nouveau le secret client. Celui enregistré est lié à l’adresse pour laquelle il a été saisi.",
   "4a31db14935aac47": "Redemander la connexion à {server}",
+  "5fc0432d36fc176d": "Les fils ne demandent pas de s'y connecter.",
   "a31c6109b93b8215": "Ne plus demander la connexion à {server}",
   "59388c104cc609a5": "Connexion non autorisée",
   "08b2a7e156b013a7": "Redemander",

@@ -4398,6 +4398,7 @@
   "a065c22b5d2b1a35": "Gib die Client-ID ein, die du registriert hast.",
   "8b97dfec19927c7e": "Gib das Client-Secret erneut ein. Das gespeicherte gehört zu der Adresse, für die es eingegeben wurde.",
   "4a31db14935aac47": "Wieder nach der Anmeldung bei {server} fragen",
+  "5fc0432d36fc176d": "Threads fragen nicht nach der Anmeldung.",
   "a31c6109b93b8215": "Nicht mehr nach der Anmeldung bei {server} fragen",
   "59388c104cc609a5": "Keine Berechtigung zum Anmelden",
   "08b2a7e156b013a7": "Wieder fragen",

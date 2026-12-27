@@ -306,6 +306,11 @@ const byHost = (tokens: unknown) =>
     ]),
   );
 
+/** A project's overrides as a client sends them. */
+type ProjectSettingsOverridesWrite = NonNullable<
+  NonNullable<ServerSettingsPatch["projectSettingsOverrides"]>[ProjectId]
+>;
+
 const knownProjectOverrideKeys = new Set(Object.keys(ProjectSettingsOverrides.fields));
 
 function pickOverrideKeys(entry: ProjectSettingsOverrides | undefined, known: boolean) {
@@ -324,7 +329,7 @@ const KEPT_WHEN_OMITTED = ["providerInstances", "mcpServers", "disabledSkills"] 
 
 function keptWhenOmitted(
   stored: ProjectSettingsOverrides | undefined,
-  entry: ProjectSettingsOverrides,
+  entry: ProjectSettingsOverridesWrite,
 ) {
   return Object.fromEntries(
     KEPT_WHEN_OMITTED.flatMap((key) =>
@@ -372,14 +377,15 @@ function withoutEmptyTools(entry: ProjectSettingsOverrides): ProjectSettingsOver
 
 function withKeptOAuth(
   stored: ProjectSettingsOverrides | undefined,
-  entry: ProjectSettingsOverrides,
+  entry: ProjectSettingsOverridesWrite,
 ): ProjectSettingsOverrides {
-  if (entry.mcpServers === undefined) return entry;
+  const { mcpServers, ...rest } = entry;
+  if (mcpServers === undefined) return rest;
   const before: Readonly<Record<string, McpServerProjectOverride>> = stored?.mcpServers ?? {};
   return {
-    ...entry,
+    ...rest,
     mcpServers: Object.fromEntries(
-      Object.entries(entry.mcpServers).map(([name, server]) => [
+      Object.entries(mcpServers).map(([name, server]) => [
         name,
         withStoredOAuth(before[name], server),
       ]),
@@ -389,7 +395,7 @@ function withKeptOAuth(
 
 function mergeProjectSettingsOverridesPatch(
   current: Readonly<Record<string, ProjectSettingsOverrides>>,
-  patch: Readonly<Record<string, ProjectSettingsOverrides | null>>,
+  patch: Readonly<Record<string, ProjectSettingsOverridesWrite | null>>,
 ): Record<string, ProjectSettingsOverrides> {
   const next = new Map(Object.entries(current));
   for (const [projectId, entry] of Object.entries(patch)) {
@@ -449,7 +455,7 @@ function translateLegacyProjectOverridePatch(
   }
   const currentEntries: Readonly<Record<string, ProjectSettingsOverrides>> =
     current.projectSettingsOverrides;
-  const entries = new Map<string, ProjectSettingsOverrides | null>(
+  const entries = new Map<string, ProjectSettingsOverridesWrite | null>(
     Object.entries(rest.projectSettingsOverrides ?? {}),
   );
   // Canonical entries outrank legacy maps, including deliberately omitted keys.
@@ -461,7 +467,7 @@ function translateLegacyProjectOverridePatch(
     if (map === undefined) return;
     for (const [projectId, value] of Object.entries(map)) {
       if (canonicalProjectIds.has(projectId)) continue;
-      const entry: ProjectSettingsOverrides = {
+      const entry: ProjectSettingsOverridesWrite = {
         ...(entries.get(projectId) ?? currentEntries[projectId]),
       };
       if (value === null || value === undefined) {

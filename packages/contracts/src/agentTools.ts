@@ -151,6 +151,11 @@ export type McpServers = typeof McpServers.Type;
 export const McpServerProjectOverrides = Schema.Record(McpServerName, McpServerProjectOverride);
 export type McpServerProjectOverrides = typeof McpServerProjectOverrides.Type;
 
+export const McpServerProjectOverridesWrite = Schema.Record(
+  McpServerName,
+  McpServerProjectOverrideWrite,
+);
+
 /**
  * Skills switched off on the environment, by the name agents invoke them
  * with. A name rather than a path: the same skill is reached through several

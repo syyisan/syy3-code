@@ -14,10 +14,13 @@ const withoutQuery = (url: URL) => `${url.origin}${url.pathname}`;
 
 const parseWebUrl = (text: string) => (isWebUrl(text) ? new URL(text) : null);
 
-/** Null for anything but an http(s) page, which is never opened. */
+/**
+ * Null for anything but an http(s) page, which is never opened. Nor is one that carries a user name
+ * or a password: that part can pass for the site it opens.
+ */
 export function mcpSignInPage(authorizationUrl: string): McpSignInPage | null {
   const url = parseWebUrl(authorizationUrl);
-  if (url === null) return null;
+  if (url === null || url.username !== "" || url.password !== "") return null;
   const redirect = parseWebUrl(url.searchParams.get("redirect_uri") ?? "");
   return {
     address: withoutQuery(url),

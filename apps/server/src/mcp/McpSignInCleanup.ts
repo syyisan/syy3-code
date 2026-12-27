@@ -65,6 +65,18 @@ export const layer = Layer.effectDiscard(
       if (!kept) yield* gateway.serverChanged(server);
     });
 
+    /** "Don't ask again" was said about a server that is gone; the next one of its name asks. */
+    const askAgain = Effect.fn("McpSignInCleanup.askAgain")(
+      function* (names: Set<string>) {
+        const { dismissedMcpSignIns: dismissed } = yield* settings.getSettings;
+        const rest = dismissed.filter((name) => !names.has(name));
+        if (rest.length < dismissed.length) {
+          yield* settings.updateSettings({ dismissedMcpSignIns: rest });
+        }
+      },
+      Effect.ignoreCause({ log: true }),
+    );
+
     // Subscribed before the read, so a change in between is still compared with it.
     const changes = yield* settings.subscribeChanges;
     let known = yield* settings.getSettings.pipe(
@@ -77,6 +89,9 @@ export const layer = Layer.effectDiscard(
           const current = httpServers(next);
           const removed = [...known].filter(([key]) => !current.has(key));
           known = current;
+          if (removed.length > 0) {
+            yield* askAgain(new Set(removed.map(([, server]) => server.name)));
+          }
           for (const [key, server] of removed) {
             yield* forget(server).pipe(
               Effect.catch(() =>
