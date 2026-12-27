@@ -134,7 +134,7 @@ vi.mock(import("../../state/server"), async (original) => {
     Atom.make((get) => {
       const [id, asked] = JSON.parse(key) as [EnvironmentId, ProjectId | null];
       const { settings, icons = {} } = get(environmentAtom(id));
-      const servers = mcpServerConfigs(settings, asked ?? undefined);
+      const servers = { ...settings.mcpServers, ...mcpServerConfigs(settings, asked ?? undefined) };
       return AsyncResult.success({
         icons: Object.fromEntries(Object.entries(icons).filter(([name]) => name in servers)),
       });

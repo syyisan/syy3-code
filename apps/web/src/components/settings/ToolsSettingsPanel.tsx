@@ -174,8 +174,7 @@ function McpServersSection({
       : null,
     m,
   );
-  const ownIcons = useMcpServerIcons(environmentId, projectId);
-  const environmentIcons = useMcpServerIcons(environmentId);
+  const icons = useMcpServerIcons(environmentId, projectId);
   // Another window or device can sign in or out, which settings don't record.
   useDocumentReturn(true, () => {
     ownSignIns.refresh();
@@ -191,11 +190,8 @@ function McpServersSection({
   const ownListed =
     ownSignIns.data?.projectId === projectId ? (ownSignIns.data?.servers ?? null) : null;
 
-  const iconOf = (name: string, ownServer: boolean) =>
-    (ownServer ? ownIcons : environmentIcons).get(name);
   // Until one is found the list has no icon column, so names never sit out of line.
-  const showIcons =
-    own.some(([name]) => iconOf(name, true)) || inherited.some(([name]) => iconOf(name, false));
+  const showIcons = [...own, ...inherited].some(([name]) => icons.has(name));
 
   const hasHttpServer = [...own, ...inherited].some(
     ([, { transport }]) => transport.type === "http",
@@ -325,10 +321,7 @@ function McpServersSection({
         config={config}
         icon={
           showIcons ? (
-            <McpServerIcon
-              src={iconOf(name, ownServer)}
-              command={config.transport.type === "stdio"}
-            />
+            <McpServerIcon src={icons.get(name)} command={config.transport.type === "stdio"} />
           ) : null
         }
         enabled={switching.get(name) ?? config.enabled}

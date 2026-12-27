@@ -767,7 +767,7 @@ it.live("an unrelated save and a switch keep the sign-in", () =>
   }).pipe(Effect.scoped, Effect.provide(nodeLayer)),
 );
 
-it.live("finds icons only for the servers a session can get, by the scope that has them", () => {
+it.live("finds icons only for the servers a session can get there", () => {
   const environment: Record<string, string> = { SHELL: "/bin/false", KEY: "expanded-secret" };
   return Effect.gen(function* () {
     const icons: Array<string> = [];
@@ -787,7 +787,28 @@ it.live("finds icons only for the servers a session can get, by the scope that h
     const found = yield* signIn.serverIcons({});
     assert.deepEqual(Object.keys(found.icons), ["logs"]);
     assert.deepEqual(icons, [`${upstream.base}/mcp`]);
-    assert.deepEqual(Object.keys((yield* signIn.serverIcons({ projectId })).icons), ["mail"]);
+    icons.length = 0;
+    const inProject = signIn
+      .serverIcons({ projectId })
+      .pipe(Effect.map((answer) => Object.keys(answer.icons)));
+    assert.deepEqual(yield* inProject, ["logs", "mail"]);
+
+    // The project's switches decide there, either way.
+    icons.length = 0;
+    yield* save({
+      setProjectMcpServer: { projectId, name: "logs", server: { enabled: false } },
+    });
+    yield* save({ setProjectMcpServer: { projectId, name: "off", server: { enabled: true } } });
+    assert.deepEqual(yield* inProject, ["mail", "off"]);
+    assert.deepEqual(icons, ["https://mail.example/mcp", `${upstream.base}/off`]);
+
+    // Its own server of the same name replaces the environment's.
+    icons.length = 0;
+    yield* save({
+      setProjectMcpServer: { projectId, name: "logs", server: http("https://shop.example/mcp") },
+    });
+    assert.deepEqual(yield* inProject, ["logs", "mail", "off"]);
+    assert.notInclude(icons, `${upstream.base}/mcp`);
     assert.equal(upstream.hits.length, 0);
   }).pipe(
     Effect.scoped,

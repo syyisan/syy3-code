@@ -222,7 +222,7 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   /** Serves `mcpGateway.servers`, its sign-in and sign-out. Upstream servers can serve them without
       saying so. */
   mcpGatewaySignIn: Schema.optionalKey(Schema.Boolean),
-  /** Serves `mcpGateway.serverIcons`, a project's own servers included. Upstream servers can serve
+  /** Serves `mcpGateway.serverIcons`, for a project's servers too. Upstream servers can serve
       the environment's without saying so. */
   mcpServerIcons: Schema.optionalKey(Schema.Boolean),
   /** Server has the Thread groups beta and its `threadGroupsEnabled` setting. */

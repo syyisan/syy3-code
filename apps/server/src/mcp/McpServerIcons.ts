@@ -12,8 +12,10 @@ import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Base64 from "effect/encoding/Base64";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
@@ -31,6 +33,8 @@ const MAX_ICON_PIXELS = 1024;
 const MAX_REDIRECTS = 2;
 const LOOKUP_TIMEOUT = "4 seconds";
 const LOOKUP_CONCURRENCY = 4;
+/** How long a caller waits, its turn included. The lookup goes on, for whoever asks next. */
+const CALLER_WAIT = "8 seconds";
 const FOUND_TTL_MS = 6 * 60 * 60_000;
 const MISSING_TTL_MS = 10 * 60_000;
 
@@ -48,8 +52,25 @@ export function faviconOrigins(url: URL): ReadonlyArray<string> {
   return fallback === url.origin ? [url.origin] : [url.origin, fallback];
 }
 
-const isIco = (bytes: Uint8Array) =>
-  bytes.length >= 22 && bytes[0] === 0 && bytes[1] === 0 && bytes[2] === 1 && bytes[3] === 0;
+/** Where an ICO's directory says each image is; undefined for another kind of file. */
+function icoImages(bytes: Uint8Array) {
+  const data = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (bytes.length < 6 || data.getUint16(0, true) !== 0 || data.getUint16(2, true) !== 1) {
+    return undefined;
+  }
+  const count = data.getUint16(4, true);
+  const directoryEnd = 6 + count * 16;
+  if (count > 256 || directoryEnd > bytes.length) return [];
+  return Array.from({ length: count }, (_, index) => {
+    const size = data.getUint32(6 + index * 16 + 8, true);
+    const offset = data.getUint32(6 + index * 16 + 12, true);
+    return {
+      size,
+      offset,
+      inside: size > 0 && offset >= directoryEnd && offset + size <= bytes.length,
+    };
+  });
+}
 
 const fits = (bytes: Uint8Array, limit: number) => {
   const dimensions = readImageDimensions(bytes);
@@ -58,16 +79,8 @@ const fits = (bytes: Uint8Array, limit: number) => {
 
 // An ICO can bundle large raw bitmaps alongside a small, independently usable PNG.
 function embeddedIconPng(bytes: Uint8Array) {
-  if (!isIco(bytes)) return undefined;
-  const data = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const count = data.getUint16(4, true);
-  const directoryEnd = 6 + count * 16;
-  if (count > 256 || directoryEnd > bytes.length) return undefined;
-  for (let entry = 6; entry < directoryEnd; entry += 16) {
-    const size = data.getUint32(entry + 8, true);
-    const offset = data.getUint32(entry + 12, true);
-    if (size > MAX_ICON_BYTES || offset < directoryEnd || offset + size > bytes.length) continue;
-    if (bytes[offset] !== 0x89) continue;
+  for (const { size, offset, inside } of icoImages(bytes) ?? []) {
+    if (!inside || size > MAX_ICON_BYTES || bytes[offset] !== 0x89) continue;
     const png = extractPng(bytes.subarray(offset, offset + size));
     if (png?.length === size && fits(png, 256)) return png;
   }
@@ -86,7 +99,12 @@ export function iconDataUrl(bytes: Uint8Array, contentType: string): string | un
   }
   const raster = imageMimeTypeFromBytes(bytes);
   if (raster !== null) return fits(bytes, MAX_ICON_PIXELS) ? dataUrl(raster, bytes) : undefined;
-  if (isIco(bytes)) return dataUrl("image/x-icon", bytes);
+  const images = icoImages(bytes);
+  if (images !== undefined) {
+    return images.length > 0 && images.every(({ inside }) => inside)
+      ? dataUrl("image/x-icon", bytes)
+      : undefined;
+  }
   return contentType === "image/svg+xml" && /<svg[\s>]/i.test(new TextDecoder().decode(bytes))
     ? dataUrl(contentType, bytes)
     : undefined;
@@ -177,6 +195,34 @@ const make = Effect.gen(function* () {
     return undefined;
   });
 
+  // Uninterruptible until it runs, or a caller that leaves could keep a lookup nobody started.
+  const startLookup = Effect.fnUntraced(function* (destination: URL) {
+    const lookup: Lookup = { icon: Deferred.makeUnsafe<string | undefined>() };
+    lookups.set(destination.origin, lookup);
+    const fiber = yield* lookUp(destination).pipe(
+      // Both places and body reads included, so a server that stalls gets no icon.
+      Effect.timeout(LOOKUP_TIMEOUT),
+      Effect.orElseSucceed(() => undefined),
+      Effect.catchDefect(() => Effect.undefined),
+      Effect.tap((icon) =>
+        Effect.map(Clock.currentTimeMillis, (at) => {
+          lookup.expiresAt = at + (icon === undefined ? MISSING_TTL_MS : FOUND_TTL_MS);
+        }),
+      ),
+      permits.withPermits(1),
+      Effect.forkIn(layerScope),
+    );
+    // Also called for a lookup that ends before it began, as when the server shuts down.
+    fiber.addObserver((exit) => {
+      if (Exit.isFailure(exit)) lookups.delete(destination.origin);
+      Deferred.doneUnsafe(
+        lookup.icon,
+        Effect.succeed(Exit.isSuccess(exit) ? exit.value : undefined),
+      );
+    });
+    return lookup;
+  }, Effect.uninterruptible);
+
   /**
    * Anyone who may read the environment can ask, so callers share one lookup per origin and what
    * it found, a miss included, and one that leaves doesn't stop it.
@@ -190,26 +236,11 @@ const make = Effect.gen(function* () {
     for (const [key, lookup] of lookups) {
       if (lookup.expiresAt !== undefined && lookup.expiresAt <= now) lookups.delete(key);
     }
-    const known = lookups.get(origin);
-    if (known !== undefined) return yield* Deferred.await(known.icon);
-    const lookup: Lookup = { icon: Deferred.makeUnsafe<string | undefined>() };
-    lookups.set(origin, lookup);
-    yield* lookUp(destination).pipe(
-      // Both places and body reads included, so a server that stalls gets no icon.
-      Effect.timeout(LOOKUP_TIMEOUT),
-      Effect.catchCause(() => Effect.undefined),
-      permits.withPermits(1),
-      Effect.flatMap((icon) =>
-        Clock.currentTimeMillis.pipe(
-          Effect.flatMap((at) => {
-            lookup.expiresAt = at + (icon === undefined ? MISSING_TTL_MS : FOUND_TTL_MS);
-            return Deferred.succeed(lookup.icon, icon);
-          }),
-        ),
-      ),
-      Effect.forkIn(layerScope),
+    const lookup = lookups.get(origin) ?? (yield* startLookup(destination));
+    return yield* Deferred.await(lookup.icon).pipe(
+      Effect.timeoutOption(CALLER_WAIT),
+      Effect.map(Option.getOrUndefined),
     );
-    return yield* Deferred.await(lookup.icon);
   });
 
   return McpServerIcons.of({ iconFor });

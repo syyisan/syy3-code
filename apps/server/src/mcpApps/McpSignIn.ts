@@ -73,7 +73,7 @@ export class McpSignIn extends Context.Service<
     readonly gatewayServers: (
       input: McpGatewayServersInput,
     ) => Effect.Effect<McpGatewayServers, ServerSettingsError>;
-    /** The icons of the servers T3 may contact there, so `gatewayServers` never waits for one. */
+    /** The icons of the servers a session there gets, so `gatewayServers` never waits for one. */
     readonly serverIcons: (
       input: McpGatewayServersInput,
     ) => Effect.Effect<McpServerIconsResult, ServerSettingsError>;
@@ -475,17 +475,26 @@ const make = Effect.gen(function* () {
     };
   });
 
-  const serverIcons = Effect.fn("McpSignIn.serverIcons")(function* (input: McpGatewayServersInput) {
-    if (Option.isNone(icons)) return { icons: {} };
+  const serverIcons = Effect.fn("McpSignIn.serverIcons")(function* ({
+    projectId,
+  }: McpGatewayServersInput) {
+    if (Option.isNone(icons) || Option.isNone(signIns)) return { icons: {} };
+    const settings = yield* signIns.value.settings.getSettings;
+    // What a session there gets, so a project's switches count, not only its own servers.
+    const servers = yield* expand(
+      resolveAgentTools(settings, projectId ?? null).servers.filter(
+        ({ transport }) => transport.type === "http",
+      ),
+    );
     const found = yield* Effect.forEach(
-      yield* scopeServers(input),
-      ({ saved, server, unavailable }) =>
-        unavailable !== undefined || server?.transport.type !== "http"
+      servers,
+      (server) =>
+        server?.transport.type !== "http" || unavailableReason(server, true) !== undefined
           ? Effect.succeed([])
           : icons.value
               .iconFor(server.transport.url)
               .pipe(
-                Effect.map((icon) => (icon === undefined ? [] : [[saved.name, icon] as const])),
+                Effect.map((icon) => (icon === undefined ? [] : [[server.name, icon] as const])),
               ),
       { concurrency: "unbounded" },
     );

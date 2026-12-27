@@ -2,8 +2,10 @@ import { assert, it } from "@effect/vitest";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Scope from "effect/Scope";
 import * as TestClock from "effect/testing/TestClock";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 
@@ -252,6 +254,19 @@ it("reads the type from the bytes, and keeps an icon small", () => {
   const bitmap = Buffer.alloc(100 * 1024, 1);
   assert.strictEqual(iconDataUrl(ico([bitmap, wide, PIXEL]), "image/x-icon"), PIXEL_URL);
   assert.isUndefined(iconDataUrl(ico([bitmap]), "image/x-icon"));
+  // Small ones too, or a broken file would keep T3 from looking further.
+  for (const change of [
+    (file: Buffer) => file.writeUInt16LE(0, 4),
+    (file: Buffer) => file.writeUInt16LE(300, 4),
+    (file: Buffer) => file.writeUInt32LE(0, 14),
+    (file: Buffer) => file.writeUInt32LE(PIXEL.length + 1, 14),
+    (file: Buffer) => file.writeUInt32LE(4, 18),
+    (file: Buffer) => file.writeUInt32LE(0xffff_fff0, 18),
+  ]) {
+    const bad = ico([PIXEL]);
+    change(bad);
+    assert.isUndefined(iconDataUrl(bad, "image/x-icon"));
+  }
   // A directory that points outside the file.
   const broken = ico([PIXEL], 30 * 1024);
   broken.writeUInt32LE(0xffff_fff0, 18);
@@ -310,4 +325,50 @@ it.effect("gives up on a server that never answers, though its first caller left
     assert.isUndefined(yield* iconFor(`${DOMAIN}/mcp`));
     assert.strictEqual(asked.length, 1);
   }).pipe(Effect.scoped),
+);
+
+it.effect("keeps a caller waiting only so long behind servers that never answer", () =>
+  Effect.gen(function* () {
+    const { iconFor, urls } = yield* harness((url) =>
+      url.includes("//slow-") ? new Promise<never>(() => undefined) : image(PIXEL),
+    );
+    // Three rounds of lookups that take their whole time.
+    for (let index = 0; index < 12; index += 1) {
+      yield* iconFor(`http://slow-${index}.localhost/mcp`).pipe(Effect.forkChild);
+    }
+    yield* TestClock.adjust("1 millis");
+    const waiting = yield* iconFor(`${DOMAIN}/mcp`).pipe(Effect.forkChild);
+    yield* TestClock.adjust("8 seconds");
+    assert.isUndefined(yield* Fiber.join(waiting));
+    assert.notInclude(urls(), `${DOMAIN}/favicon.ico`);
+    // Its turn still comes, and the wait isn't remembered as a server without an icon.
+    yield* TestClock.adjust("5 seconds");
+    assert.strictEqual(yield* iconFor(`${DOMAIN}/mcp`), PIXEL_URL);
+  }).pipe(Effect.scoped),
+);
+
+it.live("answers whoever still waits when the server shuts down", () =>
+  Effect.gen(function* () {
+    const scope = yield* Scope.make();
+    let asked = 0;
+    const full = yield* Deferred.make<void>();
+    const { iconFor } = yield* harness(() => {
+      asked += 1;
+      if (asked === 4) Deferred.doneUnsafe(full, Effect.void);
+      return new Promise<never>(() => undefined);
+    }).pipe(Scope.provide(scope));
+    const waiting = yield* Effect.forEach(
+      Array.from({ length: 6 }, (_, index) => `http://slow-${index}.localhost/mcp`),
+      iconFor,
+      { concurrency: "unbounded" },
+    ).pipe(Effect.forkChild);
+    yield* Deferred.await(full);
+    yield* Scope.close(scope, Exit.void);
+    // Well before any lookup or caller would give up.
+    const none = Array.from({ length: 6 }, () => undefined);
+    assert.deepStrictEqual(yield* Fiber.join(waiting).pipe(Effect.timeout("2 seconds")), none);
+    assert.isUndefined(
+      yield* iconFor("http://late.localhost/mcp").pipe(Effect.timeout("2 seconds")),
+    );
+  }),
 );

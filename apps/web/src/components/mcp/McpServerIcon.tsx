@@ -1,6 +1,16 @@
 import { useAtomValue } from "@effect/atom-react";
-import { configOf, mcpServerConfigs } from "@t3tools/client-runtime/tools-settings";
-import type { EnvironmentId, ProjectId, ToolActivityIcon } from "@t3tools/contracts";
+import {
+  configOf,
+  inheritedMcpServers,
+  mcpServerConfigs,
+} from "@t3tools/client-runtime/tools-settings";
+import type {
+  EnvironmentId,
+  McpServerConfig,
+  ProjectId,
+  ServerSettings,
+  ToolActivityIcon,
+} from "@t3tools/contracts";
 import { Atom } from "effect/reactivity";
 import { GlobeIcon, TerminalIcon } from "lucide-react";
 import { createContext, type ReactNode, use, useState } from "react";
@@ -11,6 +21,18 @@ import { serverEnvironment } from "../../state/server";
 /** Data URLs by server name. */
 type McpServerIconSources = ReadonlyMap<string, string>;
 const NO_ICONS: McpServerIconSources = new Map();
+
+/** What a project's agents get: the environment's servers under its switches, then its own. */
+const serversFor = (settings: ServerSettings | null, projectId: ProjectId | null) =>
+  settings === null || projectId === null
+    ? mcpServerConfigs(settings, undefined)
+    : {
+        ...inheritedMcpServers(settings, projectId),
+        ...mcpServerConfigs(settings, projectId),
+      };
+const mayHaveIcon = ({ enabled, transport }: McpServerConfig) =>
+  enabled && transport.type === "http";
+
 const NO_ICON = Atom.make((): string | undefined => undefined);
 
 const scopeIconsAtom = Atom.family((key: string) => {
@@ -18,12 +40,9 @@ const scopeIconsAtom = Atom.family((key: string) => {
   return Atom.make((get): McpServerIconSources => {
     const config = get(serverEnvironment.configValueAtom(environmentId));
     if (config?.environment.capabilities.mcpServerIcons !== true) return NO_ICONS;
-    const servers = mcpServerConfigs(
-      get(serverEnvironment.settingsValueAtom(environmentId)),
-      projectId ?? undefined,
-    );
+    const settings = get(serverEnvironment.settingsValueAtom(environmentId));
     // Reading the query asks the environment, which then contacts the servers.
-    if (!Object.values(servers).some(({ transport }) => transport.type === "http")) return NO_ICONS;
+    if (!Object.values(serversFor(settings, projectId)).some(mayHaveIcon)) return NO_ICONS;
     const query = serverEnvironment.mcpServerIcons({
       environmentId,
       input: projectId === null ? {} : { projectId },
@@ -41,16 +60,14 @@ const serverIconAtom = Atom.family((key: string) => {
   ];
   return Atom.make((get): string | undefined => {
     const settings = get(serverEnvironment.settingsValueAtom(environmentId));
-    // A project's own server replaces the environment's of the same name.
-    const owner = [projectId, null].find(
-      (scope) => configOf(mcpServerConfigs(settings, scope ?? undefined), name) !== undefined,
-    );
-    if (owner === undefined) return undefined;
-    return get(scopeIconsAtom(JSON.stringify([environmentId, owner]))).get(name);
+    const server = configOf(serversFor(settings, projectId), name);
+    return server !== undefined && mayHaveIcon(server)
+      ? get(scopeIconsAtom(JSON.stringify([environmentId, projectId]))).get(name)
+      : undefined;
   });
 });
 
-/** The icons found so far for one list: a project's own servers, or the environment's. */
+/** The icons found so far for the servers a project gets, or the environment's. */
 export const useMcpServerIcons = (environmentId: EnvironmentId, projectId?: ProjectId) =>
   useAtomValue(scopeIconsAtom(JSON.stringify([environmentId, projectId ?? null])));
 

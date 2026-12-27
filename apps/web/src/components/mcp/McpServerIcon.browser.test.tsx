@@ -203,10 +203,34 @@ it("takes the icon from the project's own server of that name, found or not", as
       icons: { environment: { logs: RED }, [shop]: { logs: BLUE } },
     });
     await vi.waitFor(() => expect(shown(screen)).toEqual([BLUE]));
+    expect(state.asked).toEqual([shop]);
   }
   await using screen = await renderCalls([call("1", "logs")], { settings, projectId: shop });
   await rowShown(screen, "work");
   expect(shown(screen)).toEqual([]);
+});
+
+it("asks about the project's servers, and not for one it switched off", async () => {
+  const servers = { mcpServers: { logs: http("https://logs.example.test/mcp") } };
+  const icons = { environment: { logs: RED }, [shop]: { logs: BLUE } };
+  const switched = (environment: boolean, project: boolean) => ({
+    mcpServers: { logs: { ...servers.mcpServers.logs, enabled: environment } },
+    projectSettingsOverrides: { [shop]: { mcpServers: { logs: { enabled: project } } } },
+  });
+  for (const [settings, asked] of [
+    [servers, true],
+    [switched(false, true), true],
+    [switched(true, false), false],
+  ] as const) {
+    await using screen = await renderCalls([call("1", "logs")], {
+      settings,
+      projectId: shop,
+      icons,
+    });
+    await rowShown(screen, "work");
+    await vi.waitFor(() => expect(shown(screen)).toEqual(asked ? [BLUE] : []));
+    expect(state.asked).toEqual(asked ? [shop] : []);
+  }
 });
 
 it("asks for no icons where no row needs one or the environment can't be asked", async () => {
