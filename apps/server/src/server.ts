@@ -14,6 +14,7 @@ import * as DelegatedTaskQuestionReactor from "./orchestration-v2/DelegatedTaskQ
 import * as MilestoneHub from "./milestones/MilestoneHub.ts";
 import * as OrchestrationMilestones from "./milestones/OrchestrationMilestones.ts";
 import * as McpWebhookTransport from "./mcp/McpWebhookTransport.ts";
+import * as AgentMcpServers from "./mcp/AgentMcpServers.ts";
 import * as WebhookNotifications from "./notifications/WebhookNotifications.ts";
 // Effect wraps this raw Node HTTP server after its startup and write-error guards attach.
 // @effect-diagnostics nodeBuiltinImport:off
@@ -886,6 +887,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
     Layer.provide(McpWebhookTransport.layerPublicOnly),
     Layer.provide(ProjectionStoreV2.layer),
   ),
+  AgentMcpServers.layer,
   ProviderUsageLimitsIngestion.layer,
   layerProviderInstallationRefresh,
   ProviderInstallation.layer,

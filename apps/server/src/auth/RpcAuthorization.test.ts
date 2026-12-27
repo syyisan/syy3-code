@@ -25,6 +25,9 @@ import {
   RunId,
   WS_METHODS,
   WsRpcGroup,
+  type AuthEnvironmentScope,
+  AuthStandardClientScopes,
+  mcpClientScopes,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
@@ -472,6 +475,77 @@ it.effect.each([WS_METHODS.subscribeVcsBranch, WS_METHODS.subscribeVcsStatus] as
       expect(handled).toBe(1);
     }),
 );
+
+describe("agents' MCP servers", () => {
+  const isAgentMcpMethod = (tag: string) =>
+    tag === WS_METHODS.toolsAgentMcpServers || tag === WS_METHODS.toolsImportAgentMcpServer;
+  const group = WsRpcGroup.omit(
+    ...[...WsRpcGroup.requests.keys()].filter(
+      (
+        tag,
+      ): tag is Exclude<
+        keyof typeof RPC_REQUIRED_SCOPES,
+        typeof WS_METHODS.toolsAgentMcpServers | typeof WS_METHODS.toolsImportAgentMcpServer
+      > => !isAgentMcpMethod(tag),
+    ),
+  );
+  const input = {
+    from: { name: "docs", file: "~/.claude.json" },
+    name: "docs",
+    server: {
+      enabled: true,
+      transport: { type: "stdio" as const, command: "docs-mcp", args: [], env: [] },
+    },
+  };
+  const call = Effect.fnUntraced(function* (scopes: ReadonlyArray<AuthEnvironmentScope>) {
+    let handled = 0;
+    const count = <A>(value: A) => Effect.sync(() => (handled++, value));
+    const client = yield* RpcTest.makeClient(group).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          group.toLayerHandler(WS_METHODS.toolsAgentMcpServers, () => count({ servers: [] })),
+          group.toLayerHandler(WS_METHODS.toolsImportAgentMcpServer, () => count({})),
+          RpcAuthorization.layer(scopes),
+        ),
+      ),
+    );
+    return {
+      list: yield* client[WS_METHODS.toolsAgentMcpServers]({}).pipe(Effect.result),
+      copy: yield* client[WS_METHODS.toolsImportAgentMcpServer](input).pipe(Effect.result),
+      handled: () => handled,
+    };
+  });
+
+  it.effect.each([
+    ["a guest, who has no scopes", []],
+    // Every level an outside MCP client signs in with, full access included.
+    ...(
+      ["read-only", "approval-required", "auto-accept-edits", "auto", "full-access"] as const
+    ).map((access) => [`an mcp-client session with ${access}`, mcpClientScopes(access)] as const),
+    [
+      "a limited link that may change settings and run work",
+      AuthStandardClientScopes.filter((scope) => scope !== AuthProvidersManageScope),
+    ],
+  ] as ReadonlyArray<readonly [string, ReadonlyArray<AuthEnvironmentScope>]>)(
+    "refuses to list or copy them for %s",
+    ([, scopes]) =>
+      Effect.gen(function* () {
+        const { list, copy, handled } = yield* call(scopes);
+        expect(list).toMatchObject({ failure: { requiredPermission: AuthProvidersManageScope } });
+        expect(copy).toMatchObject({ failure: { _tag: "EnvironmentAuthorizationError" } });
+        expect(handled()).toBe(0);
+      }),
+  );
+
+  it.effect("needs the settings grant too for a copy, which saves a setting", () =>
+    Effect.gen(function* () {
+      const { copy, handled } = yield* call([AuthProvidersManageScope]);
+      expect(copy).toMatchObject({ failure: { requiredPermission: AuthSettingsWriteScope } });
+      expect(handled()).toBe(1);
+      expect((yield* call([AuthProvidersManageScope, AuthSettingsWriteScope])).handled()).toBe(2);
+    }),
+  );
+});
 
 describe("settings mutation authorization", () => {
   const group = WsRpcGroup.omit(

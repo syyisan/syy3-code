@@ -7,7 +7,7 @@ import {
   ThreadId,
   TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
-import { ProviderInstanceId } from "./providerInstance.ts";
+import { ProviderDriverKind, ProviderInstanceId } from "./providerInstance.ts";
 
 /**
  * MCP servers and skill switches that T3 applies to every provider session.
@@ -274,3 +274,123 @@ export class AgentToolsListError extends Schema.TaggedError<AgentToolsListError>
     cause: Schema.optional(Schema.Defect()),
   },
 ) {}
+
+// ── Servers agents configure themselves ─────────────────────────────
+
+/** Where an agent's own config names a server. */
+export const AgentMcpServerSource = Schema.Struct({
+  /** The agent, as the user knows it: "Claude", "Codex", "Cursor". */
+  agent: Schema.String,
+  /** The provider driver that runs that agent, for its icon. */
+  driver: ProviderDriverKind,
+  /** The config file, with the home folder written as `~`. */
+  file: Schema.String,
+  /** The folder of the one project the agent loads it in. */
+  project: Schema.optionalKey(Schema.String),
+  /** Switched off in that agent's config. */
+  disabled: Schema.optionalKey(Schema.Boolean),
+});
+export type AgentMcpServerSource = typeof AgentMcpServerSource.Type;
+
+/**
+ * A server an agent loads from its own config, as T3 would save it. Written environment and
+ * header values stay behind: they are left empty and sensitive for the user to enter, while
+ * `${NAME}` references come along as they are.
+ */
+export const AgentMcpServer = Schema.Struct({
+  /** The agent's name for it, which T3 may not accept as is. */
+  name: Schema.String,
+  /** Absent when T3 can't run it: `sse` servers predate the HTTP transport T3 speaks. */
+  transport: Schema.optionalKey(McpServerTransport),
+  unsupported: Schema.optionalKey(Schema.Literal("sse")),
+  /** Variables and headers whose written values the user enters again. */
+  valuesToEnter: Schema.Array(Schema.String),
+  /** Settings T3 keeps no place for, such as a working folder or timeouts. */
+  dropped: Schema.Array(Schema.String),
+  sources: Schema.Array(AgentMcpServerSource),
+  /**
+   * Environment variables standing in for keys written into the command, arguments or URL, which
+   * settings keep readable. The keys stay behind, so the user sets these.
+   */
+  keysToSet: Schema.optionalKey(Schema.Array(Schema.String)),
+  /** `${…}` text the agent and T3 may not fill in alike, so a copy could mean something else. */
+  referencesToCheck: Schema.optionalKey(Schema.Array(Schema.String)),
+});
+export type AgentMcpServer = typeof AgentMcpServer.Type;
+
+/** An agent's config that couldn't be read, so its servers aren't listed. Never says what it holds. */
+export const UnreadAgentMcpFile = Schema.Struct({
+  agent: Schema.String,
+  driver: ProviderDriverKind,
+  file: Schema.String,
+  reason: Schema.Literals(["unreadable", "too-large", "invalid"]),
+});
+export type UnreadAgentMcpFile = typeof UnreadAgentMcpFile.Type;
+
+export const AgentMcpServers = Schema.Struct({
+  servers: Schema.Array(AgentMcpServer),
+  unread: Schema.optionalKey(Schema.Array(UnreadAgentMcpFile)),
+});
+export type AgentMcpServers = typeof AgentMcpServers.Type;
+
+/**
+ * Adds an agent's server to the environment's. A variable sent back empty with `valueRedacted` is
+ * filled in on the server from the agent's config, so its value never reaches a client; after a
+ * rename, `storedAs.variable` is its name in that config.
+ */
+export const AgentMcpServerImportInput = Schema.Struct({
+  /** Where the agent's config names it, as listed. */
+  from: Schema.Struct({
+    name: Schema.String,
+    file: Schema.String,
+    project: Schema.optionalKey(Schema.String),
+  }),
+  name: McpServerName,
+  server: McpServerConfigWrite,
+});
+export type AgentMcpServerImportInput = typeof AgentMcpServerImportInput.Type;
+
+export class AgentMcpServerImportError extends Schema.TaggedError<AgentMcpServerImportError>()(
+  "AgentMcpServerImportError",
+  {
+    /** `changed`: the agent's config no longer has the server at this address with these values. */
+    reason: Schema.Literals(["changed", "name-taken"]),
+  },
+) {
+  override get message(): string {
+    return this.reason === "changed"
+      ? "The agent's config changed since it was read."
+      : "There is already a server with this name.";
+  }
+}
+
+const mcpServerNameBase = (name: string) =>
+  name
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, "-")
+    .replace(/^[^a-z]+/, "")
+    .replace(/-+$/, "")
+    .slice(0, MCP_SERVER_NAME_MAX_CHARS) || "server";
+
+const numberedMcpServerName = (base: string, suffix: number) =>
+  `${base.slice(0, MCP_SERVER_NAME_MAX_CHARS - String(suffix).length - 1)}-${suffix}`;
+
+/** A name T3 accepts for a server an agent named `name`, unused among `taken`. */
+export function suggestMcpServerName(name: string, taken: ReadonlySet<string>): string {
+  const base = mcpServerNameBase(name);
+  const free = (candidate: string) =>
+    !taken.has(candidate) && !RESERVED_MCP_SERVER_NAMES.has(candidate);
+  if (free(base)) return base;
+  for (let suffix = 2; ; suffix += 1) {
+    const candidate = numberedMcpServerName(base, suffix);
+    if (free(candidate)) return candidate;
+  }
+}
+
+/** Whether `suggestMcpServerName` can pick `candidate` for a server an agent named `name`. */
+export function isSuggestedMcpServerName(name: string, candidate: string): boolean {
+  if (RESERVED_MCP_SERVER_NAMES.has(candidate)) return false;
+  const base = mcpServerNameBase(name);
+  const suffix = Number(/-(\d+)$/.exec(candidate)?.[1]);
+  return candidate === base || (suffix >= 2 && candidate === numberedMcpServerName(base, suffix));
+}

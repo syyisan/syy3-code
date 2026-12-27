@@ -1862,6 +1862,18 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:provider:install-remove",
       tag: WS_METHODS.providerInstallRemove,
     }),
+    /** Servers the environment's agents load from their own configs. */
+    agentMcpServers: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:server:agent-mcp-servers",
+      tag: WS_METHODS.toolsAgentMcpServers,
+    }),
+    // Saves a setting, so it takes its turn among this client's other saves.
+    importAgentMcpServer: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:import-agent-mcp-server",
+      tag: WS_METHODS.toolsImportAgentMcpServer,
+      scheduler: configScheduler,
+      concurrency: configConcurrency,
+    }),
     // Short-lived so opening a mode picker shows a setting changed a moment ago.
     providerRuntimeModeLimits: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:server:provider-runtime-mode-limits",

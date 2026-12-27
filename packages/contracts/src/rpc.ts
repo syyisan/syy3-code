@@ -33,7 +33,14 @@ import {
   OrchestrationV2SearchThreadsResult,
 } from "./orchestrationV2.ts";
 import { OrchestrationDispatchCommandError } from "./orchestrationDispatch.ts";
-import { AgentToolsList, AgentToolsListError, AgentToolsListInput } from "./agentTools.ts";
+import {
+  AgentMcpServerImportError,
+  AgentMcpServerImportInput,
+  AgentMcpServers,
+  AgentToolsList,
+  AgentToolsListError,
+  AgentToolsListInput,
+} from "./agentTools.ts";
 import {
   McpAppCallToolInput,
   McpAppCallToolResult,
@@ -646,6 +653,8 @@ export const WS_METHODS = {
   serverGetNpmRelease: "server.getNpmRelease",
   serverRefreshProviders: "server.refreshProviders",
   toolsList: "tools.list",
+  toolsAgentMcpServers: "tools.agentMcpServers",
+  toolsImportAgentMcpServer: "tools.importAgentMcpServer",
   serverRefreshInferenceServers: "server.refreshInferenceServers",
   serverRefreshRemoteOpenTargets: "server.refreshRemoteOpenTargets",
   serverDiscoverInferenceServers: "server.discoverInferenceServers",
@@ -1110,6 +1119,22 @@ const WsToolsListRpc = Rpc.make(WS_METHODS.toolsList, {
   payload: AgentToolsListInput,
   success: AgentToolsList,
   error: Schema.Union([AgentToolsListError, ServerSettingsError, EnvironmentAuthorizationError]),
+});
+
+const WsToolsAgentMcpServersRpc = Rpc.make(WS_METHODS.toolsAgentMcpServers, {
+  payload: Schema.Struct({}),
+  success: AgentMcpServers,
+  error: EnvironmentAuthorizationError,
+});
+
+const WsToolsImportAgentMcpServerRpc = Rpc.make(WS_METHODS.toolsImportAgentMcpServer, {
+  payload: AgentMcpServerImportInput,
+  success: Schema.Struct({}),
+  error: Schema.Union([
+    AgentMcpServerImportError,
+    ServerSettingsError,
+    EnvironmentAuthorizationError,
+  ]),
 });
 
 const WsServerRunStorageCleanupRpc = Rpc.make(WS_METHODS.serverRunStorageCleanup, {
@@ -2832,6 +2857,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerGetConfigRpc,
   WsServerRefreshProvidersRpc,
   WsToolsListRpc,
+  WsToolsAgentMcpServersRpc,
+  WsToolsImportAgentMcpServerRpc,
   WsServerRefreshInferenceServersRpc,
   WsServerRefreshRemoteOpenTargetsRpc,
   WsServerDiscoverInferenceServersRpc,

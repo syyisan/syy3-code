@@ -323,6 +323,7 @@ export const make = Effect.gen(function* () {
       threadGroupUpdate: true,
       agentTools: true,
       projectMcpServerEdits: true,
+      agentMcpServerImport: true,
       mcpModeLimitHeader: true,
       linkFence: true,
       linkThreadStream: true,

@@ -212,6 +212,9 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   /** Settings patches take `setProjectMcpServer` and `removeProjectMcpServer`; older servers drop
       them without an error. */
   projectMcpServerEdits: Schema.optionalKey(Schema.Boolean),
+  /** Serves `tools.agentMcpServers` and `tools.importAgentMcpServer`. Absent on upstream servers,
+      which list agents' servers but can't copy one without its secrets being entered again. */
+  agentMcpServerImport: Schema.optionalKey(Schema.Boolean),
   /** Server has the Thread groups beta and its `threadGroupsEnabled` setting. */
   threadGroups: Schema.optionalKey(Schema.Boolean),
   /** Serves `orchestration.updateThreadGroup`. Elsewhere clients change each member they loaded. */
