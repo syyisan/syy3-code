@@ -1248,6 +1248,8 @@ export interface DesktopBridge {
   onClientSettingsChange?: (listener: (settings: ClientSettings) => void) => () => void;
   getConnectionCatalog: () => Promise<string | null>;
   setConnectionCatalog: (catalog: string) => Promise<boolean>;
+  /** Whether `setConnectionCatalog` could protect a catalog now. Saves nothing. */
+  canStoreConnectionCatalog?: () => Promise<boolean>;
   discoverSshHosts: () => Promise<readonly DesktopDiscoveredSshHost[]>;
   resolveSshHost: (alias: string) => Promise<DesktopSshEnvironmentTarget>;
   requestSnapShotPermissions: (includeAccessibility: boolean) => Promise<void>;

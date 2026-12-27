@@ -14,6 +14,7 @@ export function createPreviewEnvironmentAtoms<R, E>(
   runtime: Atom.AtomRuntime<EnvironmentRegistry | R, E>,
 ) {
   const lifecycleScheduler = createAtomCommandScheduler();
+  const closeScheduler = createAtomCommandScheduler();
   const statusScheduler = createAtomCommandScheduler();
   const lifecycleConcurrency = {
     mode: "serial" as const,
@@ -63,7 +64,9 @@ export function createPreviewEnvironmentAtoms<R, E>(
     close: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:preview:close",
       tag: WS_METHODS.previewClose,
-      scheduler: lifecycleScheduler,
+      // The server lets a page unload first, which can take seconds. A tab opened meanwhile must
+      // not wait for that; closes stay in order, so the last one closed is the first to reopen.
+      scheduler: closeScheduler,
       concurrency: lifecycleConcurrency,
     }),
     clearProfile: createEnvironmentRpcCommand(runtime, {
