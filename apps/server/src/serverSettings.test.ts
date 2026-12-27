@@ -3266,6 +3266,79 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
       }).pipe(Effect.provide(layerServerSettingsWithSecrets())),
   );
 
+  it.effect("keeps an MCP server's stored header values only while its URL keeps its origin", () =>
+    Effect.gen(function* () {
+      const serverSettings = yield* ServerSettingsModule.ServerSettingsService;
+      const projectId = ProjectId.make("project-headers");
+      const http = (url: string, value: string, storedAs?: string): McpServerConfig => ({
+        enabled: true,
+        transport: {
+          type: "http",
+          url,
+          headers: [
+            {
+              name: "X-Key",
+              value,
+              sensitive: true,
+              ...(value === "" ? { valueRedacted: true } : {}),
+              ...(storedAs && { storedAs: { server: storedAs, variable: "X-Key" } }),
+            },
+          ],
+        },
+      });
+      const keyOf = (server: McpServerProjectOverride | undefined) =>
+        server?.transport?.type === "http" ? server.transport.headers[0]?.value : undefined;
+      const url = "https://notes.example.test/mcp";
+      const templated = "https://${NOTES_HOST}/mcp";
+      yield* serverSettings.updateSettings({
+        mcpServers: {
+          same: http(url, "same-key"),
+          moved: http(url, "moved-key"),
+          renamed: http(url, "renamed-key"),
+          carried: http(url, "carried-key"),
+          kept: http(templated, "kept-key"),
+          refilled: http(templated, "refilled-key"),
+        },
+        setProjectMcpServer: { projectId, name: "own", server: http(url, "own-key") },
+      });
+      const { mcpServers } = yield* serverSettings.updateSettings({
+        mcpServers: {
+          same: http("https://notes.example.test/v2", ""),
+          moved: http("https://other.example.test/mcp", ""),
+          renamed: null,
+          "renamed-here": http(url, "", "renamed"),
+          carried: null,
+          "carried-away": http("https://other.example.test/mcp", "", "carried"),
+          kept: http(templated, ""),
+          refilled: http("https://${OTHER_HOST}/mcp", ""),
+        },
+      });
+      assert.deepEqual(
+        Object.fromEntries(Object.entries(mcpServers).map(([name, own]) => [name, keyOf(own)])),
+        {
+          same: "same-key",
+          moved: "",
+          "renamed-here": "renamed-key",
+          "carried-away": "",
+          kept: "kept-key",
+          refilled: "",
+        },
+      );
+      const saveOwn = (server: McpServerConfig) =>
+        serverSettings
+          .updateSettings({ setProjectMcpServer: { projectId, name: "own", server } })
+          .pipe(
+            Effect.map((saved) =>
+              keyOf(saved.projectSettingsOverrides[projectId]?.mcpServers?.own),
+            ),
+          );
+      assert.equal(yield* saveOwn(http("https://notes.example.test/v2", "")), "own-key");
+      assert.equal(yield* saveOwn(http("https://other.example.test/mcp", "")), "");
+      // Gone for good: the old address doesn't bring it back.
+      assert.equal(yield* saveOwn(http(url, "")), "");
+    }).pipe(Effect.provide(layerServerSettingsWithSecrets())),
+  );
+
   it.effect("moves an MCP secret when its server or variable is renamed", () =>
     Effect.gen(function* () {
       const serverSettings = yield* ServerSettingsModule.ServerSettingsService;

@@ -72,7 +72,11 @@ function variablesOf(
   }
   const secret = transport.oauth?.clientSecret;
   return [
-    ...transport.headers.map((variable) => ({ variableKind: "header" as const, variable })),
+    ...transport.headers.map((variable) => ({
+      variableKind: "header" as const,
+      variable,
+      url: transport.url,
+    })),
     ...(secret === undefined
       ? []
       : [
@@ -142,7 +146,7 @@ function mapVariables(
       transport: {
         ...transport,
         headers: transport.headers.map((variable) =>
-          map({ owner, server, variableKind: "header", variable }),
+          map({ owner, server, variableKind: "header", variable, url: transport.url }),
         ),
         ...(transport.oauth === undefined || secret === undefined
           ? {}
@@ -211,7 +215,7 @@ export type McpSecretChange =
 /**
  * The secret-store changes from `current` to `next`, and the redacted settings to persist.
  * A redacted variable keeps its secret (moved when `storedAs` names a rename, or taken from
- * a hand-edited inline value); a typed value replaces it; empty or non-sensitive removes it.
+ * a hand-edited inline value), but an HTTP server's only while its URL keeps its origin; a typed value replaces it; empty or non-sensitive removes it.
  */
 export function planMcpServerSecrets(
   current: ServerSettings,
@@ -244,7 +248,7 @@ export function planMcpServerSecrets(
           });
     const source = stored.get(from);
     if (source === undefined) return plain;
-    // An OAuth client secret belongs to the address it was entered for.
+    // A header's value or an OAuth client secret belongs to the address it was entered for.
     if (
       source.url !== undefined &&
       site.url !== undefined &&
