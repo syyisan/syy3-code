@@ -22,8 +22,8 @@ build is unsigned, so Windows SmartScreen may warn on the first run: choose
 [Updating syy3code](./updating.md).
 
 On x64 Linux, download `syy3code-x86_64.AppImage` from the same page, make it
-executable (`chmod +x syy3code-x86_64.AppImage`), and run it. For a server without a
-desktop, see [Linux without the desktop app](#linux-without-the-desktop-app).
+executable (`chmod +x syy3code-x86_64.AppImage`), and run it. It needs glibc 2.39 or
+later, as in Ubuntu 24.04. For a server without a desktop, see [Linux without the desktop app](#linux-without-the-desktop-app).
 
 To put the AppImage in your app launcher, move it to a folder where it will stay,
 such as `~/Applications`, start it, and choose **Settings → About → App launcher →
@@ -115,7 +115,7 @@ runtime. Set `VERSION` to a release from
 later), without the `v`:
 
 ```bash
-VERSION=1.2.0-rc.4
+VERSION=1.2.1
 BASE=https://github.com/syyisan/syy3-code/releases/download/v$VERSION
 ARCHIVE=t3-$VERSION-linux-x64.tar.gz
 RUNTIME=$HOME/.syy3code/runtime/versions/$VERSION
