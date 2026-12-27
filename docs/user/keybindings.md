@@ -170,7 +170,8 @@ Combine keys with `!` for not, `&&` for and, `||` for or, and parentheses:
 
 ## Find in the current thread
 
-`chat.find` searches conversation messages and proposed plans in the active thread. Entering a
+`chat.find` searches conversation messages, including formulas, proposed plans and the text of
+[visual replies](html-renders.md) in the active thread. Entering a
 query searches the entire thread, including older messages. Thread search requires server support;
 update an older server to enable it. Plain letters also find accented ones, so `resume` finds
 `résumé`; type the accent to find only that letter. Select **Retry** if a search fails. It defaults to

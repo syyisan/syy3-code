@@ -22,6 +22,8 @@ import {
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as Layer from "effect/Layer";
 import * as PlatformError from "effect/PlatformError";
@@ -34,6 +36,8 @@ import * as TestClock from "effect/testing/TestClock";
 import * as Tracer from "effect/Tracer";
 import { vi } from "vite-plus/test";
 
+import { createAttachmentId } from "../attachmentStore.ts";
+import * as ServerConfig from "../config.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProjectStore from "./ProjectStore.ts";
@@ -472,27 +476,83 @@ describe("V2 thread find", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
-  it.effect("searches visible rendered messages and plans in canonical item order", () =>
+  it.effect("searches visible rendered messages, visuals and plans in canonical item order", () =>
     Effect.gen(function* () {
       const projection = yield* setup;
+      const fs = yield* FileSystem.FileSystem;
+      const config = yield* ServerConfig.ServerConfig;
+      const chart = Effect.fn("test.chart")(function* (id: string, ordinal: number, text?: string) {
+        const attachmentId = createAttachmentId(threadId, "html")!;
+        const path = `${config.attachmentsDir}/${attachmentId}.html`;
+        yield* fs.writeFileString(path, "<script>hidden.example</script>Check the build");
+        if (text) yield* fs.writeFileString(`${path}.txt`, text);
+        return {
+          ...item(id, ordinal, ""),
+          type: "dynamic_tool" as const,
+          toolName: "mcp__t3-code__html_render",
+          input: { html: "hidden.example" },
+          output: { htmlRender: { attachmentId, title: "Report", height: 140 } },
+        };
+      });
+      const hiddenRun = RunId.make("run:hidden-diagram");
+      yield* commit([run(threadId, hiddenRun, 2, "rolled_back")]);
       yield* putItems([
         item("user", 1, "Check **the build**", "user_message"),
-        item("assistant", 2, "check the build twice: check the build"),
-        item("plan-item", 3, "# Check the build\nShip it", "proposed_plan"),
-        item("url", 4, "[documentation](https://hidden.example/needle)"),
+        yield* chart("chart", 2, "Check the build. Check the build. Quarterly revenue."),
+        yield* chart("older", 3),
+        item("assistant", 4, "check the build twice: check the build"),
+        item("plan-item", 5, "# Check the build\nShip it", "proposed_plan"),
+        item("url", 6, "[documentation](https://hidden.example/needle)"),
+        { ...(yield* chart("hidden-chart", 7, "Quarterly revenue")), runId: hiddenRun },
       ]);
+      const visualSources: unknown[] = [];
+      const sidecarReads: number[] = [];
+      using read = vi.spyOn(fs, "readFileString");
+      for (const query of ["Quarterly", "revenue"]) {
+        const first = yield* projection.searchThreadStream({ threadId, query }).pipe(
+          Stream.take(1),
+          Stream.runCollect,
+          Effect.provideService(Statement.CurrentTransformer, (statement) => {
+            const [sql, params] = statement.compile();
+            if (sql.includes(" AS output") && sql.includes("inline_work_output"))
+              visualSources.push(JSON.parse(String(params[0])));
+            return Effect.succeed(statement);
+          }),
+        );
+        assert.equal(first[0]?.match?.entryId, "chart");
+        assert.isFalse(first[0]?.complete);
+        sidecarReads.push(read.mock.calls.filter(([file]) => file.endsWith(".html.txt")).length);
+      }
+      const visible = ["chart", "older"].map((id) => ({ threadId, id }));
+      assert.deepEqual(
+        { sidecarReads, visualSources },
+        {
+          sidecarReads: [1, 1],
+          visualSources: [visible, visible],
+        },
+      );
+      const fromMissingText = yield* projection
+        .searchThreadStream({
+          threadId,
+          query: "check",
+          start: { entryId: "older", occurrence: 0 },
+        })
+        .pipe(Stream.take(1), Stream.runCollect);
+      assert.equal(fromMissingText[0]?.match?.entryId, "user");
+
       const matches = [];
-      for (let index = 0; index < 4; index++) {
+      for (let index = 0; index < 5; index++) {
         const result = yield* projection.searchThread({
           threadId,
           query: "CHECK THE BUILD",
           index,
         });
-        assert.equal(result.totalMatches, 4);
+        assert.equal(result.totalMatches, 5);
         matches.push(result.match);
       }
       assert.deepEqual(matches, [
         { entryId: "user", runId, occurrence: 0 },
+        { entryId: "chart", runId, occurrence: 0 },
         { entryId: "assistant", runId, occurrence: 0 },
         { entryId: "assistant", runId, occurrence: 1 },
         { entryId: "plan-item", runId, occurrence: 0 },
@@ -503,9 +563,49 @@ describe("V2 thread find", () => {
       );
       assert.equal(
         (yield* projection.searchThread({ threadId, query: "check", index: 99 })).activeIndex,
-        3,
+        4,
       );
-    }).pipe(Effect.provide(layerTest)),
+    }).pipe(
+      Effect.provide(
+        layerTest.pipe(
+          Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-find-" })),
+          Layer.provideMerge(NodeServices.layer),
+        ),
+      ),
+    ),
+  );
+
+  it.effect("finds an inherited diagram at its original timeline row", () =>
+    Effect.gen(function* () {
+      const projection = yield* setup;
+      yield* seedForkedHistory;
+      const fs = yield* FileSystem.FileSystem;
+      const config = yield* ServerConfig.ServerConfig;
+      const attachmentId = createAttachmentId(sourceId, "html")!;
+      const path = `${config.attachmentsDir}/${attachmentId}.html`;
+      yield* fs.writeFileString(path, "<p>Quarterly report</p>");
+      yield* fs.writeFileString(`${path}.txt`, "Quarterly report");
+      const diagram = {
+        type: "dynamic_tool" as const,
+        toolName: "mcp__t3-code__html_render",
+        input: {},
+        output: { htmlRender: { attachmentId, title: "Report", height: 140 } },
+      };
+      const inherited = { ...sourceItem("completed", "diagram", 2), ...diagram };
+      yield* putItems([inherited, { ...item("copied-reference", 2, ""), ...diagram }]);
+
+      const found = yield* projection.searchThread({ threadId, query: "Quarterly report" });
+      assert.deepEqual(found.navigation, [
+        { entryId: inherited.id, runId: inherited.runId, startIndex: 0, count: 1 },
+      ]);
+    }).pipe(
+      Effect.provide(
+        layerTest.pipe(
+          Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-find-" })),
+          Layer.provideMerge(NodeServices.layer),
+        ),
+      ),
+    ),
   );
 
   it.effect("finds the question and same-run answer shown in an answered question card", () =>

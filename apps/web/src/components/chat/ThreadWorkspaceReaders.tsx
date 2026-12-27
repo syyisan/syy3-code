@@ -6,6 +6,7 @@ import {
   useThreadWorkspaceRevision,
   useWorkspaceMutationId,
 } from "../../hooks/useWorkspaceRevision";
+import { FilePreviewDialogHost } from "../files/FilePreviewDialog";
 import { WorkspaceMutationIdContext } from "./ChatMarkdownMedia";
 import { RightPanelSurfaceContent } from "./RightPanelSurfaceContent";
 import { ThreadDetailsPanel } from "./ThreadDetailsPanel";
@@ -48,5 +49,20 @@ export function ThreadDetailsPanelHost(
   const { workspace, ...rest } = props;
   return (
     <ThreadDetailsPanel {...rest} workspaceMutationId={useThreadWorkspaceRevision(workspace)} />
+  );
+}
+
+export function ThreadFilePreviewDialogHost(
+  props: Omit<ComponentProps<typeof FilePreviewDialogHost>, "workspaceMutationId"> & {
+    readonly workspace: ThreadWorkspace;
+    readonly filesHead: string | null;
+  },
+) {
+  const { workspace, filesHead, ...rest } = props;
+  return (
+    <FilePreviewDialogHost
+      {...rest}
+      workspaceMutationId={useThreadFilesMutationId(workspace.detailRef, filesHead)}
+    />
   );
 }

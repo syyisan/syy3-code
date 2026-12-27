@@ -82,6 +82,9 @@ With several `gt` servers and no `fj` login, `owner/repo` and newly published re
 Choose it with `gt config set default_host https://your-server`. Graphite's CLI is also named `gt`;
 syy3code does not use it for Forgejo or Gitea.
 
+If an SSH remote uses a different host name than the server's web address, run
+`gt config set ssh_host <ssh-host> --host https://your-server`.
+
 ### GitLab
 
 Install [GitLab CLI](https://gitlab.com/gitlab-org/cli), then sign in:

@@ -29,6 +29,7 @@ const MAX_THEMES_PER_EXTENSION = 40;
 const MAX_INCLUDE_DEPTH = 8;
 const MAX_PACKAGE_PATH_LENGTH = 1_024;
 const MAX_COLOR_VALUE_LENGTH = 128;
+const MAX_TOKEN_COLOR_RULES = 2_000;
 const MAX_RESOLVED_THEME_FILES = MAX_THEMES_PER_EXTENSION * MAX_INCLUDE_DEPTH;
 const SUPPORTED_LICENSES = new Set([
   "0BSD",
@@ -354,7 +355,49 @@ function sanitizeThemeObject(value: Record<string, unknown>): Record<string, unk
   return {
     ...(typeof value.include === "string" ? { include: value.include } : {}),
     colors,
+    ...(Array.isArray(value.tokenColors)
+      ? { tokenColors: value.tokenColors.slice(0, MAX_TOKEN_COLOR_RULES) }
+      : typeof value.tokenColors === "string" && value.tokenColors.trim()
+        ? { tokenColors: value.tokenColors }
+        : {}),
   };
+}
+
+function plistValue(element: Element): unknown {
+  const children = [...element.children];
+  switch (element.tagName) {
+    case "dict": {
+      const entries: Record<string, unknown> = {};
+      for (let index = 0; index + 1 < children.length; index += 2) {
+        const key = children[index]!;
+        if (key.tagName === "key")
+          entries[key.textContent ?? ""] = plistValue(children[index + 1]!);
+      }
+      return entries;
+    }
+    case "array":
+      return children.map(plistValue);
+    case "string":
+      return element.textContent ?? "";
+    default:
+      return undefined;
+  }
+}
+
+function parseTextMateTokenColors(source: string): unknown[] {
+  // Real themes define no entities; nested ones expand a small file into a huge document.
+  if (/<!ENTITY/i.test(source)) throw new Error("not a TextMate theme");
+  const document = new DOMParser().parseFromString(source, "application/xml");
+  const root = document.querySelector("parsererror")
+    ? null
+    : document.documentElement.tagName === "plist"
+      ? document.documentElement.firstElementChild
+      : null;
+  const theme = root ? plistValue(root) : null;
+  if (!isRecord(theme) || !Array.isArray(theme.settings)) {
+    throw new Error("not a TextMate theme");
+  }
+  return theme.settings.slice(0, MAX_TOKEN_COLOR_RULES);
 }
 
 function normalizePackagePath(path: string, relativeTo = "extension/"): string {
@@ -555,10 +598,36 @@ async function readZipText(
   });
 }
 
+/** The app's own colors do not need this file, so one that cannot be read leaves code on the default. */
+async function loadTextMateTokenColors(
+  zip: JSZip,
+  file: { readonly path: string; readonly relativeTo: string },
+  cache: Map<string, unknown[]>,
+  budget: { files: number },
+  signal?: AbortSignal,
+): Promise<unknown[]> {
+  try {
+    const path = normalizePackagePath(file.path, file.relativeTo);
+    const cached = cache.get(path);
+    if (cached) return cached;
+    if (budget.files >= MAX_RESOLVED_THEME_FILES) return [];
+    budget.files += 1;
+    // Kept first, so a broken file many themes share is read once.
+    cache.set(path, []);
+    const tokenColors = parseTextMateTokenColors(await readZipText(zip, path, path, signal));
+    cache.set(path, tokenColors);
+    return tokenColors;
+  } catch {
+    signal?.throwIfAborted();
+    return [];
+  }
+}
+
 async function loadThemeObject(
   zip: JSZip,
   path: string,
   cache: Map<string, Record<string, unknown>>,
+  textMateCache: Map<string, unknown[]>,
   budget: { files: number },
   ancestors: ReadonlySet<string> = new Set(),
   signal?: AbortSignal,
@@ -577,6 +646,30 @@ async function loadThemeObject(
   const value = sanitizeThemeObject(
     parseJsoncObject(await readZipText(zip, path, path, signal), path),
   );
+  if (typeof value.tokenColors === "string") {
+    const tokenColors = await loadTextMateTokenColors(
+      zip,
+      { path: value.tokenColors, relativeTo: path },
+      textMateCache,
+      budget,
+      signal,
+    );
+    value.tokenColors = tokenColors;
+    // VS Code turns a token file's unscoped rule into this file's editor foreground.
+    const defaultForeground = tokenColors.findLast(
+      (rule) => isRecord(rule) && !rule.scope && isRecord(rule.settings),
+    );
+    const foreground =
+      isRecord(defaultForeground) && isRecord(defaultForeground.settings)
+        ? defaultForeground.settings.foreground
+        : undefined;
+    if (typeof foreground === "string" && foreground.length <= MAX_COLOR_VALUE_LENGTH) {
+      value.colors = {
+        ...(isRecord(value.colors) ? value.colors : {}),
+        "editor.foreground": foreground,
+      };
+    }
+  }
   if (typeof value.include !== "string") {
     cache.set(path, value);
     return value;
@@ -585,7 +678,15 @@ async function loadThemeObject(
   const includePath = normalizePackagePath(value.include, path);
   const nextAncestors = new Set(ancestors);
   nextAncestors.add(path);
-  const base = await loadThemeObject(zip, includePath, cache, budget, nextAncestors, signal);
+  const base = await loadThemeObject(
+    zip,
+    includePath,
+    cache,
+    textMateCache,
+    budget,
+    nextAncestors,
+    signal,
+  );
   const resolved = {
     ...base,
     ...value,
@@ -593,6 +694,10 @@ async function loadThemeObject(
       ...(isRecord(base.colors) ? base.colors : {}),
       ...(isRecord(value.colors) ? value.colors : {}),
     },
+    // Later rules win ties, so the including theme's rules follow its base's.
+    tokenColors: [base.tokenColors, value.tokenColors].flatMap((rules) =>
+      Array.isArray(rules) ? rules : [],
+    ),
   };
   cache.set(path, resolved);
   return resolved;
@@ -774,6 +879,7 @@ export async function importOpenVsxThemeExtension(
   const parsed: Array<{ theme: ThemeDefinition; sourceName: string; sourcePath: string }> = [];
   const failures: string[] = [];
   const themeCache = new Map<string, Record<string, unknown>>();
+  const textMateCache = new Map<string, unknown[]>();
   const themeBudget = { files: 0 };
   for (const contribution of contributions) {
     signal?.throwIfAborted();
@@ -787,6 +893,7 @@ export async function importOpenVsxThemeExtension(
         zip,
         path,
         themeCache,
+        textMateCache,
         themeBudget,
         new Set(),
         signal,

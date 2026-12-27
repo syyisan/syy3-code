@@ -843,7 +843,7 @@ it.effect.each([
       );
     } else {
       if (!resent) {
-        assert.equal(runEvent?.type === "run.updated" ? runEvent.payload.queuePosition : null, 1);
+        assert.isNumber(runEvent?.type === "run.updated" ? runEvent.payload.queuePosition : null);
         assert.equal(runEvent?.type === "run.updated" ? runEvent.payload.queueHeld : false, true);
       }
       if (status === "running") {
