@@ -1179,7 +1179,7 @@ it.live(
           Effect.sync(() => refreshed.resolve({ pages: catalog.pages, complete })),
       );
       routes.set("~files", local);
-      yield* Effect.addFinalizer(() => Effect.sync(local.close));
+      yield* Effect.addFinalizer(() => Effect.promise(local.close));
       const auth = { bearer: "session-a" };
       // Settings can change while the adapter is reading the catalog, before it registers this route.
       const { handler: without } = yield* handlerFor(services, {
@@ -1287,14 +1287,22 @@ it.live(
         assert.isUndefined(yield* gateway.stdio(threadA, "credential-a-old"));
         const command = yield* makeStdioRoute(
           { name: "files", transport: { type: "stdio", command: "files-mcp", args: [], env: [] } },
-          () => ({
-            closed: false,
-            stopped: Promise.resolve(),
-            close: () => void stops++,
-            send: () => {},
-            initialize: async () => ({}),
-            ask: async () => ({ result: { capabilities: {} } }),
-          }),
+          () => {
+            let closed = false;
+            return {
+              get closed() {
+                return closed;
+              },
+              stopped: Promise.resolve(),
+              close: () => {
+                if (!closed) stops++;
+                closed = true;
+              },
+              send: () => {},
+              initialize: async () => ({}),
+              ask: async () => ({ result: { capabilities: {} } }),
+            };
+          },
           undefined,
           () => "session",
           Effect.void,

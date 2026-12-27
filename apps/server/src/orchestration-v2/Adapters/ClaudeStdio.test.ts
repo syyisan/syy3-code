@@ -88,7 +88,7 @@ it.effect("keeps the newer MCP catalog across sessions and excludes echoed crede
         pid: () => undefined,
       });
       assert.isDefined(prepared);
-      yield* Effect.addFinalizer(() => Effect.sync(prepared.close));
+      yield* Effect.addFinalizer(() => Effect.promise(prepared.close));
       const [route] = routes.values();
       assert.isDefined(route);
       const post = (method: string, name?: string) =>

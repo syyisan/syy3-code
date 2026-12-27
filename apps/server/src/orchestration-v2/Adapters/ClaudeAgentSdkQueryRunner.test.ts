@@ -1270,7 +1270,14 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("Claude CLI pro
       yield* Effect.promise(() => started);
       yield* session.close;
       yield* session.exited ?? Effect.void;
+      let ended = false;
+      const commandsEnded = yield* session.commandsEnded!.pipe(
+        Effect.tap(() => Effect.sync(() => (ended = true))),
+        Effect.forkChild({ startImmediately: true }),
+      );
+      assert.isFalse(ended, "it waits for the command and its helper");
       yield* TestClock.adjust("2 seconds");
+      yield* Fiber.join(commandsEnded);
       yield* Effect.promise(() => stopped);
     }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );

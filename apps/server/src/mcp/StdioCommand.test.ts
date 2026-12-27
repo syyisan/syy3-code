@@ -59,7 +59,7 @@ const makeFixture = Effect.gen(function* () {
     child.once("spawn", () => child.pid !== undefined && pids.push(child.pid));
     return child;
   };
-  return { dir, start, started, stopped };
+  return { dir, pids, start, started, stopped };
 });
 
 const answer = `printf '%s\\n' '{"jsonrpc":"2.0","id":1,"result":{"capabilities":{}}}'`;
@@ -149,7 +149,7 @@ describe.skipIf(platform === "win32")("MCP command process", () => {
 
   it.live("stops a command still starting when its route closes", () =>
     Effect.gen(function* () {
-      const { start, started, stopped } = yield* makeFixture;
+      const { pids, start, started, stopped } = yield* makeFixture;
       const route = yield* makeStdioRoute(
         { name: "files", transport: { type: "stdio", command: "files", args: [], env: [] } },
         (push) => connectStdio(start("exec sleep 600 > alive"), push),
@@ -161,7 +161,9 @@ describe.skipIf(platform === "win32")("MCP command process", () => {
         .handle("POST", undefined, post("initialize"))
         .pipe(Effect.forkChild({ startImmediately: true }));
       yield* Effect.promise(() => started);
-      route.close();
+      yield* Effect.promise(route.close);
+      // Closing waits for the group, so a caller can remove the folder next.
+      for (const pid of pids) assert.throws(() => signalProcessGroup(pid, 0));
       yield* Effect.promise(() => stopped);
       yield* Fiber.await(opening);
       assert.strictEqual((yield* route.handle("POST", undefined, post("initialize"))).status, 404);

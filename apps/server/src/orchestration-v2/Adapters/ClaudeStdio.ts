@@ -237,11 +237,10 @@ export const prepareClaudeStdio = Effect.fn("ClaudeAdapter.prepareStdio")(
       };
     }
     for (const [id, route] of owned) routes.set(id, route);
-    const close = () => {
-      for (const [id, route] of owned) {
-        routes.delete(id);
-        route.close();
-      }
+    /** Settles once the commands and what they started have ended. */
+    const close = async () => {
+      for (const id of owned.keys()) routes.delete(id);
+      await Promise.all(Array.from(owned.values(), (route) => route.close()));
     };
     return {
       servers,

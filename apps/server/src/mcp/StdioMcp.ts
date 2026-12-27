@@ -57,6 +57,14 @@ const parseCatalog = Schema.decodeUnknownOption(Catalog);
 type Catalog = typeof Catalog.Type;
 const pageKey = (message: Message) => JSON.stringify([message.method, message.params?.cursor]);
 
+const isRunning = (pid: number) => {
+  try {
+    return process.kill(pid, 0);
+  } catch {
+    return false;
+  }
+};
+
 /** Windows jobs outlive the server, and a shutdown can end before a closing command's grace does. */
 const openJobs = new Set<WindowsKillJob>();
 const stopOpenJobs = () => {
@@ -114,17 +122,31 @@ export function connectStdio(
         return false;
       }
     };
+    const waitUntil = Effect.fnUntraced(function* (done: () => boolean, ms: number) {
+      for (let waited = 0; waited < ms && !done(); waited += 50) yield* Effect.sleep(50);
+    });
+    const groupRuns = () => {
+      try {
+        if (!("killsTree" in child) && child.pid) signalProcessGroup(child.pid, 0);
+        else return false;
+        return true;
+      } catch {
+        return false;
+      }
+    };
     if (signal("SIGINT")) {
       Effect.runFork(
-        Effect.delay(
-          Effect.sync(() => {
-            signal("SIGKILL");
-            killDetached();
-            if (exited) stopped.resolve();
-            else child.once("exit", () => stopped.resolve());
-          }),
-          "2 seconds",
-        ),
+        Effect.gen(function* () {
+          // Only a Windows job says that nothing is left. A Unix group still holds its watcher.
+          yield* waitUntil(() => exited && job?.pids().length === 0, 2_000);
+          const left = job?.pids() ?? [];
+          signal("SIGKILL");
+          killDetached();
+          // They end after the call, and on Windows each keeps its folder in use until then.
+          yield* waitUntil(() => !left.some(isRunning) && !groupRuns(), 1_000);
+          if (exited || child.pid === undefined) stopped.resolve();
+          else child.once("exit", () => stopped.resolve());
+        }),
       );
     } else {
       killDetached();
@@ -242,7 +264,7 @@ export class StdioRoutes extends Map<string, StdioRoute> {
   closeWhere(drop: (route: StdioRoute) => boolean) {
     for (const [id, route] of this) {
       if (!drop(route)) continue;
-      route.close();
+      void route.close();
       this.delete(id);
     }
   }
@@ -736,9 +758,12 @@ export const makeStdioRoute = Effect.fn("McpGateway.makeStdioRoute")(function* <
       yield* reset;
       yield* forget;
     }),
-    close: () => {
+    /** Settles once the command and what it started have ended. */
+    close: async () => {
       disposed = true;
       current.close();
+      last?.close();
+      await last?.stopped;
     },
   };
 });

@@ -1051,6 +1051,8 @@ export interface ClaudeAgentSdkQuerySession {
   readonly hasListeningServer?: Effect.Effect<boolean>;
   /** Completes once the CLI process has exited, after its last transcript write. */
   readonly exited?: Effect.Effect<void>;
+  /** Completes once the MCP commands started for the CLI, and what those started, have ended. */
+  readonly commandsEnded?: Effect.Effect<void>;
 }
 
 type ClaudeQueryStreamExit = Exit.Exit<void, ClaudeAgentSdkQueryRunnerError>;
@@ -2139,6 +2141,8 @@ export const layerQueryRunner: Layer.Layer<
       let spawnedProcess: ClaudeSpawnedProcess | undefined;
       let processExited = false;
       let processExit: Promise<void> | undefined;
+      let commandsClosed: Promise<void> | undefined;
+      let leftoversStopped: Fiber.Fiber<void> | undefined;
       let stopped = false;
       let closed = false;
       const cliPid = () =>
@@ -2211,14 +2215,16 @@ export const layerQueryRunner: Layer.Layer<
         const child = spawnProcess(spawnOptions);
         spawnedProcess = child;
         const endCommands = () => {
-          stdio?.close();
+          commandsClosed = stdio?.close();
           if (descendants === undefined) return;
           // Stop polling the dead CLI's pid at once, but give MCP commands time to exit.
           descendants.retire();
-          runFork(startedStdio ? Effect.delay(descendants.stop, "2 seconds") : descendants.stop);
+          leftoversStopped = runFork(
+            startedStdio ? Effect.delay(descendants.stop, "2 seconds") : descendants.stop,
+          );
         };
         child.once("exit", endCommands);
-        child.once("error", () => stdio?.close());
+        child.once("error", () => void stdio?.close());
         // A spawn that fails emits only "error".
         const releaseAgent = portDiscovery.trackAgent();
         child.once("exit", releaseAgent);
@@ -2365,7 +2371,7 @@ export const layerQueryRunner: Layer.Layer<
               ),
             ),
           ),
-          Effect.onError(() => Effect.sync(() => stdio?.close())),
+          Effect.onError(() => Effect.sync(() => void stdio?.close())),
         ),
       );
 
@@ -2731,6 +2737,14 @@ export const layerQueryRunner: Layer.Layer<
           ),
         ),
         exited: Effect.promise(() => processExit ?? Promise.resolve()),
+        commandsEnded: Effect.gen(function* () {
+          if (!startedStdio) return;
+          yield* Effect.promise(async () => {
+            await processExit;
+            await commandsClosed;
+          });
+          if (leftoversStopped) yield* Fiber.await(leftoversStopped);
+        }),
       } satisfies ClaudeAgentSdkQuerySession;
     });
 
@@ -18316,6 +18330,12 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             // the scope interrupts the stream fiber, so it may never mark its query closed.
             yield* Deferred.succeed(existing.closed, undefined);
             yield* existing.query.close.pipe(Effect.ignore);
+            // What follows can remove the folder they run in, which Windows refuses until they end.
+            if (existing.query.commandsEnded !== undefined) {
+              yield* Effect.interruptible(existing.query.commandsEnded).pipe(
+                Effect.timeoutOption("10 seconds"),
+              );
+            }
           }
           yield* Effect.yieldNow;
           yield* queryRunner.assertComplete.pipe(
