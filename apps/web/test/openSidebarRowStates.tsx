@@ -1,6 +1,6 @@
 import { createMemoryHistory } from "@tanstack/react-router";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { CALM_HOST_PRESSURE, ThreadId } from "@t3tools/contracts";
+import { CALM_HOST_PRESSURE, ThreadId, type AuthEnvironmentScope } from "@t3tools/contracts";
 import { DEFAULT_CLIENT_SETTINGS, type ClientSettings } from "@t3tools/contracts/settings";
 import { vi } from "vite-plus/test";
 
@@ -29,7 +29,12 @@ export async function openSidebarRowStates(
   {
     threads = SIDEBAR_ROW_STATES,
     path = "/",
-  }: { readonly threads?: ReadonlyArray<FakeThread>; readonly path?: string } = {},
+    scopes,
+  }: {
+    readonly threads?: ReadonlyArray<FakeThread>;
+    readonly path?: string;
+    readonly scopes?: ReadonlyArray<AuthEnvironmentScope>;
+  } = {},
 ): Promise<AsyncDisposable & { readonly router: ReturnType<typeof getRouter> }> {
   await using stack = new AsyncDisposableStack();
   stack.use(fakeTimers({ now: Date.parse(SIDEBAR_ROW_STATES_NOW), toFake: ["Date"] }));
@@ -41,6 +46,7 @@ export async function openSidebarRowStates(
       providers: [CODEX_PROVIDER, CLAUDE_PROVIDER],
       settings: { threadGroupsEnabled: true },
       acceptCommands: true,
+      ...(scopes ? { scopes } : {}),
     }),
   );
   __setClientSettingsForTests({
