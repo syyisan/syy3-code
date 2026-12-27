@@ -9,6 +9,7 @@ import { SquarePenIcon, XIcon } from "lucide-react";
 import {
   memo,
   useState,
+  type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
 } from "react";
@@ -36,7 +37,14 @@ import {
   JUMP_HINT_SLOT_CLASS_NAME,
   JumpHintBadge,
 } from "./SidebarThreadRow";
+import { arrangeSidebarRow, type SidebarRowLayout } from "./sidebarRowLayout";
 import { markdownProseDirection } from "~/textDirection";
+
+/** As tall as a thread card with something for every item, and never shorter than its own lines. */
+function draftCardHeight(layout: SidebarRowLayout): string {
+  const { cardHeight } = arrangeSidebarRow(layout, { folder: false, hasContent: () => true });
+  return `max(${cardHeight}, 3.75rem)`;
+}
 
 const EMPTY_COMPOSER_PARTS = {
   prompt: "",
@@ -101,6 +109,8 @@ const SidebarDraftRow = memo(function SidebarDraftRow(props: {
   projectDisplayName: string | null;
   isActive: boolean;
   jumpLabel: string | null;
+  /** Null keeps the stock card's height. */
+  cardHeight: string | null;
   onNavigate: (draftId: DraftId) => void;
   onDiscard: (draftId: DraftId) => void;
   onContextMenu: (
@@ -202,7 +212,16 @@ const SidebarDraftRow = memo(function SidebarDraftRow(props: {
         onContextMenu={handleContextMenu}
         onKeyDown={handleKeyDown}
       >
-        <div className="relative z-10 h-[4.875rem] px-(--sidebar-row-content-inset) py-(--sidebar-content-inset)">
+        <div
+          className={cn(
+            "relative z-10",
+            props.cardHeight === null ? "h-[4.875rem]" : "h-(--sidebar-card-height)",
+            "px-(--sidebar-row-content-inset) py-(--sidebar-content-inset)",
+          )}
+          {...(props.cardHeight === null
+            ? {}
+            : { style: { "--sidebar-card-height": props.cardHeight } as CSSProperties })}
+        >
           <div className="flex h-5 min-w-0 items-center gap-1.5">
             <SquarePenIcon aria-hidden className={draftPenClassName} />
             {props.project ? (
@@ -315,6 +334,7 @@ export const SidebarDraftBlock = memo(function SidebarDraftBlock(props: {
   projectByKey: ReadonlyMap<string, EnvironmentProject>;
   projectDisplayNameByKey: ReadonlyMap<string, string>;
   routeDraftId: string | null;
+  layout: SidebarRowLayout | null;
   onNavigateToDraft: (draftId: DraftId) => void;
   onDraftContextMenu: (
     draftId: DraftId,
@@ -349,6 +369,7 @@ export const SidebarDraftBlock = memo(function SidebarDraftBlock(props: {
   if (drafts.length === 0) {
     return null;
   }
+  const cardHeight = props.layout === null ? null : draftCardHeight(props.layout);
   return (
     <>
       {drafts.map(({ composer, draftId, session }) => {
@@ -366,6 +387,7 @@ export const SidebarDraftBlock = memo(function SidebarDraftBlock(props: {
             projectDisplayName={props.projectDisplayNameByKey.get(projectKey) ?? null}
             isActive={draftId === props.routeDraftId}
             jumpLabel={props.jumpLabelByDraftId?.get(draftId) ?? null}
+            cardHeight={cardHeight}
             onNavigate={props.onNavigateToDraft}
             onDiscard={discardComposerDraft}
             onContextMenu={props.onDraftContextMenu}

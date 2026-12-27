@@ -19,6 +19,25 @@ Sidebar → Navigation entries** and clear the ones you do not use. The choice i
 device you change it on. Settings always stays in the sidebar, so you can turn a link back on from
 the same menu, or use its reset button to show them all.
 
+## Choose what thread rows show
+
+On web and desktop, open **Settings → Appearance → Sidebar thread rows → Customize** to pick what
+each thread's card shows, and where. Rows look as they always have until you change something here.
+
+- **Move an item**: Drag it to another place or line. With the keyboard, focus an item and use the arrow keys: left and right within its line, up and down to another line.
+- **Hide an item**: Drop it on **Hidden**. Branch and running subagents start there. The title always shows.
+- **Icon only**: The menu on Environment and Branch leaves out the name, which still shows on hover. The menu on the title lets a long one wrap to a second line.
+- **Row height**: **Fit each thread** drops lines a thread has nothing for. **Same height** keeps every card the same size.
+
+A thread's status takes the place of its time. If you hide the time, the status still shows at the
+end of the top line. Marks such as the pin, an unsent draft, and a low-memory warning always show.
+
+With **Boring sidebar (group by project)** and two-line rows, folder threads follow the same choice
+under their title. Threads in a group, one-line folder rows, and **Snoozed** and **Settled** keep
+their own arrangement and only leave out what you hide.
+
+**Reset** brings back the original rows. Each device keeps its own choice.
+
 ## Filter the thread list
 
 On web and desktop, open **Projects** beside Search. With more than one environment, expand

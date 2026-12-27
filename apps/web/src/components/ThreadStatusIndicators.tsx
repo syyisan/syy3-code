@@ -19,7 +19,7 @@ import {
   type VcsStatusResult,
 } from "@t3tools/contracts";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
-import { TerminalIcon } from "lucide-react";
+import { FolderGit2Icon, TerminalIcon } from "lucide-react";
 import { m, type MessageResolver } from "../i18n/messages";
 import {
   useEnvironmentLabel,
@@ -72,6 +72,7 @@ import {
 } from "./Sidebar.logic";
 
 import type { SidebarThreadSummary } from "../types";
+import { formatWorktreePathForDisplay } from "../worktreeCleanup";
 import { SharedTooltipTrigger } from "./ui/shared-tooltip";
 import { InferenceWaitStatus } from "./chat/InferenceWaitStatus";
 import {
@@ -450,6 +451,7 @@ export function ThreadPullRequestBadgeControl({
   onOpenList,
   onOpenPullRequest,
   side,
+  showDetails,
 }: {
   render: ReactElement<{ render?: useRender.RenderProp }>;
   badge: ThreadPullRequestBadge | null;
@@ -460,6 +462,8 @@ export function ThreadPullRequestBadgeControl({
   onOpenList: () => void;
   onOpenPullRequest: (event: MouseEvent<HTMLElement>, url?: string) => void;
   side?: ThreadLinkBadgeSide | undefined;
+  /** False leaves out the hover card, which looks its items up. */
+  showDetails?: boolean | undefined;
 }) {
   const m = useMessages();
   const presentation = resolveThreadPullRequestBadgePresentation({ badge, number, url, status }, m);
@@ -476,6 +480,7 @@ export function ThreadPullRequestBadgeControl({
       onOpenList={onOpenList}
       onOpenPullRequest={onOpenPullRequest}
       side={side}
+      showDetails={showDetails}
     />
   );
 }
@@ -491,6 +496,7 @@ function PullRequestBadge({
   onOpenList,
   onOpenPullRequest,
   side,
+  showDetails,
 }: {
   render: ReactElement<{ render?: useRender.RenderProp }>;
   presentation: NonNullable<ReturnType<typeof resolveThreadPullRequestBadgePresentation>>;
@@ -502,6 +508,8 @@ function PullRequestBadge({
   onOpenList: () => void;
   onOpenPullRequest: (event: MouseEvent<HTMLElement>, url?: string) => void;
   side?: ThreadLinkBadgeSide | undefined;
+  /** False leaves out the hover card, which looks its items up. */
+  showDetails?: boolean | undefined;
 }) {
   const onClick = opensList
     ? (event: MouseEvent<HTMLElement>) => {
@@ -535,6 +543,7 @@ function PullRequestBadge({
       toneClassName={presentation.toneClassName}
       text={presentation.text}
       side={side}
+      showDetails={showDetails}
     >
       {pullRequests.some((link) => link.source !== "stack-dismissed") ? (
         <ThreadPullRequestsMiniList
@@ -566,6 +575,7 @@ function ThreadLinkBadge({
   text,
   capText = true,
   side = "top",
+  showDetails = true,
   children,
 }: {
   control: ReactElement;
@@ -574,12 +584,14 @@ function ThreadLinkBadge({
   text: string | number;
   capText?: boolean | undefined;
   side?: ThreadLinkBadgeSide | undefined;
+  showDetails?: boolean | undefined;
   children: ReactNode;
 }) {
   return (
     <SharedTooltipTrigger
       render={control}
       side={side}
+      disabled={showDetails ? undefined : true}
       align={side === "right" ? "start" : "center"}
       sideOffset={0}
       holdPositionOnExit={side === "right"}
@@ -611,6 +623,7 @@ export function ThreadLinkedIssueBadgeControl({
   onOpenList,
   onActivate,
   side,
+  showDetails,
 }: {
   render: ReactElement<{ render?: useRender.RenderProp }>;
   environmentId: EnvironmentId;
@@ -624,6 +637,8 @@ export function ThreadLinkedIssueBadgeControl({
   /** Runs after a row click already opened the issue panel; the sidebar activates its thread then. */
   onActivate?: (() => void) | undefined;
   side?: ThreadLinkBadgeSide | undefined;
+  /** False leaves out the hover card, which looks its items up. */
+  showDetails?: boolean | undefined;
 }) {
   const gt = useGT();
   const firstIssue = issues[0];
@@ -665,6 +680,7 @@ export function ThreadLinkedIssueBadgeControl({
       text={issueCount === 1 ? firstIssue.displayKey.replace(/^#/, "") : issueCount}
       capText={capText}
       side={side}
+      showDetails={showDetails}
     >
       <ThreadDetailsIssueRows
         links={issues.slice(0, LINKED_ITEMS_PREVIEW_LIMIT)}
@@ -992,6 +1008,40 @@ export function ThreadTerminalStatusButton({
         className="size-3.5 motion-safe:animate-status-pulse"
         onAnimationStart={synchronizeTerminalPulse}
       />
+    </SharedTooltipTrigger>
+  );
+}
+
+export function ThreadWorktreeIndicator({
+  thread,
+}: {
+  thread: Pick<SidebarThreadSummary, "id" | "branch" | "worktreePath">;
+}) {
+  const gt = useGT();
+  const worktreePath = thread.worktreePath?.trim();
+  if (!worktreePath) {
+    return null;
+  }
+
+  const displayPath = formatWorktreePathForDisplay(worktreePath);
+  const tooltip = thread.branch
+    ? gt("Worktree: {path} ({branch})", { path: displayPath, branch: thread.branch })
+    : gt("Worktree: {path}", { path: displayPath });
+
+  return (
+    <SharedTooltipTrigger
+      render={
+        <span
+          role="img"
+          aria-label={tooltip}
+          data-testid={`thread-worktree-${thread.id}`}
+          className="inline-flex items-center justify-center"
+        />
+      }
+      side="top"
+      label={tooltip}
+    >
+      <FolderGit2Icon className="size-3.5 shrink-0 text-icon-muted" />
     </SharedTooltipTrigger>
   );
 }

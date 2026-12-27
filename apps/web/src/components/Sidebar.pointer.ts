@@ -5,6 +5,8 @@ import { isPressMove } from "../lib/pressPointer";
 
 type Options = {
   distance: number;
+  /** The handle is `touch-none`: the browser never scrolls with a finger that starts there. */
+  touchNone?: boolean;
   onAttach: (sensor: SidebarPointerSensor) => void;
   onFinish: (started: boolean) => void;
   /** Return true to claim the move and hide this position from sorting. */
@@ -80,7 +82,7 @@ export class SidebarPointerSensor {
       };
       const distance = Math.hypot(offset.x, offset.y);
       const starts =
-        this.pointer.pointerType === "touch"
+        this.pointer.pointerType === "touch" && !this.props.options.touchNone
           ? distance > TOUCH_SLOP && ++this.movesPastSlop > TOUCH_MOVES_BEFORE_DRAG
           : distance > this.props.options.distance;
       if (!starts) {
