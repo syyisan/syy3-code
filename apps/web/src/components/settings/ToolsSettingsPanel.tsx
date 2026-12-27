@@ -8,8 +8,6 @@ import {
   switchMcpServerPatch,
 } from "@t3tools/client-runtime/tools-settings";
 import {
-  AuthProvidersManageScope,
-  AuthSettingsWriteScope,
   isManagedSettingPath,
   mcpServerTransportSummary,
   type EnvironmentId,
@@ -18,13 +16,11 @@ import {
 } from "@t3tools/contracts";
 import { T, useGT } from "gt-react";
 import { PencilIcon, PlusIcon, Trash2Icon } from "lucide-react";
-import { type ReactNode, useRef, useState } from "react";
+import { Fragment, type ReactNode, useRef, useState } from "react";
 
 import { APP_BASE_NAME } from "~/branding";
 import { cn } from "~/lib/utils";
-import { useManagedPolicy } from "../../state/managedPolicy";
 import { serverEnvironment } from "../../state/server";
-import { useEnvironmentScope } from "../../state/session";
 import {
   AlertDialog,
   AlertDialogClose,
@@ -47,7 +43,9 @@ import {
   SettingsSection,
 } from "./settingsLayout";
 import { useSettingsScope } from "./SettingsScopeContext";
+import { AgentMcpServersSection } from "./AgentMcpServersSection";
 import { useSearchableSetting } from "./settingsSearch";
+import { useMcpServerAccess } from "./useMcpServerAccess";
 import { readMcpSettings, useMcpServerSave } from "./useMcpServerSave";
 
 /** Settings → Tools: the MCP servers syy3code gives an environment's agents, or a project's. */
@@ -75,7 +73,10 @@ export function ToolsSettingsPanel() {
   return (
     <SettingsPageContainer>
       {projects === null ? (
-        <McpServersSection key={environmentId} environmentId={environmentId} searchTarget />
+        <Fragment key={environmentId}>
+          <McpServersSection environmentId={environmentId} searchTarget />
+          <AgentMcpServersSection environmentId={environmentId} />
+        </Fragment>
       ) : (
         projects.map((project, index) => (
           <McpServersSection
@@ -111,29 +112,10 @@ function McpServersSection({
   const section = useSearchableSetting()("mcp-servers");
   const projectId = project?.id;
   const settings = useAtomValue(serverEnvironment.settingsValueAtom(environmentId));
-  const supported = useAtomValue(
-    serverEnvironment.configValueAtom(environmentId),
-    (config) =>
-      config?.environment.capabilities.agentTools === true &&
-      (projectId === undefined || config.environment.capabilities.projectMcpServerEdits === true),
+  const { policy, managed, allLocked, disabledReason } = useMcpServerAccess(
+    environmentId,
+    projectId,
   );
-  const canManageProviders = useEnvironmentScope(environmentId, AuthProvidersManageScope);
-  const canWriteSettings = useEnvironmentScope(environmentId, AuthSettingsWriteScope);
-  const policy = useManagedPolicy(environmentId);
-  const managed = policy && gt("Managed by {organization}.", { organization: policy.organization });
-  // A lock on the environment's servers holds in projects too. One on a single server leaves the rest.
-  const allLocked = policy?.lockedSettings.includes("mcpServers") === true;
-  const disabledReason = !supported
-    ? gt("This environment does not support this setting. Update {appName} on it.", {
-        appName: APP_BASE_NAME,
-      })
-    : !canManageProviders || !canWriteSettings
-      ? gt(
-          "This connection can only view these servers. Changing them needs permission to manage providers and to change settings.",
-        )
-      : allLocked
-        ? managed
-        : undefined;
   const save = useMcpServerSave(environmentId);
   const dialog = useMcpServerDialog({ environmentId, disabledReason });
   const addButton = useRef<HTMLButtonElement>(null);

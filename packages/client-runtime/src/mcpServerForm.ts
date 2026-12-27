@@ -1,4 +1,6 @@
 import {
+  type AgentMcpServer,
+  type AgentMcpServerImportInput,
   McpServerName,
   sameMcpServerOrigin,
   type McpServerConfig,
@@ -22,6 +24,14 @@ export type McpServerFormMode =
       readonly name: string;
       readonly config: McpServerConfig;
       readonly projectId?: ProjectId | undefined;
+    }
+  | {
+      readonly kind: "import";
+      /** A free name to suggest for it. */
+      readonly name: string;
+      readonly server: AgentMcpServer;
+      /** Only the environment's list takes a copy. */
+      readonly projectId?: undefined;
     };
 
 /** An environment variable or header being edited. */
@@ -57,8 +67,20 @@ export const newVariableDraft = (): McpVariableDraft => ({
   sensitive: true,
 });
 
-export const initialDraft = (mode: McpServerFormMode): McpServerDraft =>
-  mode.kind === "add" ? draftOf("") : draftOf(mode.name, mode.config.transport);
+export function initialDraft(mode: McpServerFormMode): McpServerDraft {
+  if (mode.kind === "add") return draftOf("");
+  if (mode.kind === "edit") return draftOf(mode.name, mode.config.transport);
+  const draft = draftOf(mode.name, mode.server.transport);
+  return {
+    ...draft,
+    // A value written in the agent's config is listed as empty. The environment copies it itself.
+    variables: draft.variables.map((variable) =>
+      variable.sensitive && variable.value.length === 0
+        ? { ...variable, savedAs: variable.name }
+        : variable,
+    ),
+  };
+}
 
 export function draftOf(name: string, transport?: McpServerTransport): McpServerDraft {
   const variables = (
@@ -233,5 +255,26 @@ export function draftConfig(
       headers: variables,
       ...(moves && draft.savedOAuth !== undefined ? { oauth: draft.savedOAuth } : {}),
     },
+  };
+}
+
+/** What to send to copy an agent's server, or undefined when nothing says where it came from. */
+export function agentMcpServerImport(
+  draft: McpServerDraft,
+  server: AgentMcpServer,
+): AgentMcpServerImportInput | undefined {
+  const source = server.sources[0];
+  if (source === undefined) return undefined;
+  return {
+    from: {
+      name: server.name,
+      file: source.file,
+      ...(source.project === undefined ? {} : { project: source.project }),
+    },
+    name: McpServerName.make(draft.name.trim()),
+    // Off only when every agent that names it has it switched off.
+    server: draftConfig(draft, {
+      enabled: server.sources.some(({ disabled }) => disabled !== true),
+    }),
   };
 }

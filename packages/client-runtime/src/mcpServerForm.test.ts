@@ -1,11 +1,13 @@
-import type { McpServerConfig } from "@t3tools/contracts";
+import type { AgentMcpServer, McpServerConfig } from "@t3tools/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { editArgumentRow, newArgumentRow } from "./argumentRows.ts";
 import {
+  agentMcpServerImport,
   draftConfig,
   draftOf,
   draftProblem,
+  initialDraft,
   secretsLeftBehind,
   type McpServerDraft,
 } from "./mcpServerForm.ts";
@@ -138,5 +140,66 @@ describe("MCP server form", () => {
     ],
   ])("refuses %s", (_case, patch, problem) => {
     expect(draftProblem({ ...draft, ...patch }, new Set(["docs"]))).toEqual(problem);
+  });
+});
+
+describe("copying an agent's MCP server", () => {
+  const source = { agent: "Claude", driver: "claudeAgent", file: "~/.claude.json" };
+  const found = {
+    name: "Mail",
+    transport: {
+      type: "http",
+      url: "https://mail.example/mcp",
+      headers: [
+        { name: "X-Key", value: "", sensitive: true },
+        { name: "X-Team", value: "${TEAM}", sensitive: false },
+      ],
+    },
+    valuesToEnter: ["X-Key"],
+    dropped: [],
+    sources: [{ ...source, project: "~/shop", disabled: true }, source] as never,
+  } satisfies AgentMcpServer;
+  const opened = initialDraft({ kind: "import", name: "mail", server: found });
+
+  it("asks the environment for the values it can't see, under their names in the config", () => {
+    expect(draftProblem(opened, none)).toBeUndefined();
+    const renamed = {
+      ...opened,
+      variables: opened.variables.map((variable) =>
+        variable.name === "X-Key" ? { ...variable, name: "X-Api-Key" } : variable,
+      ),
+    };
+    expect(agentMcpServerImport(renamed, found)).toEqual({
+      from: { name: "Mail", file: "~/.claude.json", project: "~/shop" },
+      name: "mail",
+      server: {
+        enabled: true,
+        transport: {
+          type: "http",
+          url: "https://mail.example/mcp",
+          headers: [
+            {
+              name: "X-Api-Key",
+              value: "",
+              sensitive: true,
+              valueRedacted: true,
+              storedAs: { server: "mail", variable: "X-Key" },
+            },
+            { name: "X-Team", value: "${TEAM}", sensitive: false },
+          ],
+        },
+      },
+    });
+  });
+
+  it("needs the value typed in for another address", () => {
+    const moved = { ...opened, url: "https://elsewhere.example/mcp" };
+    expect(draftProblem(moved, none)).toMatchObject({ field: "variable", reason: "value" });
+    expect(secretsLeftBehind(moved)).toEqual({ values: true, oauth: false });
+  });
+
+  it("stays off when every agent has it off", () => {
+    const off = { ...found, sources: [found.sources[0]] as never };
+    expect(agentMcpServerImport(opened, off)?.server.enabled).toBe(false);
   });
 });

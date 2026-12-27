@@ -1,4 +1,8 @@
 import {
+  type AgentMcpServer,
+  type AgentMcpServerImportInput,
+  AgentMcpServerImportError,
+  type AgentMcpServers,
   AuthProvidersManageScope,
   AuthSettingsWriteScope,
   type AuthEnvironmentScope,
@@ -7,12 +11,14 @@ import {
   type ManagedPolicySummary,
   type McpServerConfig,
   ProjectId,
+  ProviderDriverKind,
   type ServerSettings,
   type ServerSettingsPatch,
 } from "@t3tools/contracts";
 import { configOf, mcpServerConfigs } from "@t3tools/client-runtime/tools-settings";
 import { applyServerSettingsPatch } from "@t3tools/shared/serverSettings";
-import { Atom } from "effect/reactivity";
+import * as Cause from "effect/Cause";
+import { AsyncResult, Atom } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
@@ -22,6 +28,8 @@ import "../../index.css";
 interface FakeEnvironment {
   readonly settings: ServerSettings;
   readonly projectEdits: boolean;
+  /** Absent on an environment that can't copy the agents' servers. */
+  readonly agents?: AgentMcpServers | "failed" | "reading";
   readonly policy?: ManagedPolicySummary;
 }
 
@@ -29,6 +37,8 @@ const state = vi.hoisted(() => ({
   scope: null as unknown,
   denied: new Set<string>(),
   updateSettings: vi.fn(),
+  importServer: vi.fn(),
+  reads: 0,
 }));
 const environmentAtom = Atom.family((_: EnvironmentId) =>
   Atom.make<FakeEnvironment>({ settings: DEFAULT_SERVER_SETTINGS, projectEdits: true }).pipe(
@@ -52,11 +62,27 @@ vi.mock(import("../../state/server"), async (original) => {
   );
   const configValueAtom = Atom.family((id: EnvironmentId) =>
     Atom.make((get) => {
-      const { projectEdits, policy } = get(environmentAtom(id));
+      const { projectEdits, policy, agents } = get(environmentAtom(id));
       return {
-        environment: { capabilities: { agentTools: true, projectMcpServerEdits: projectEdits } },
+        environment: {
+          capabilities: {
+            agentTools: true,
+            projectMcpServerEdits: projectEdits,
+            ...(agents !== undefined && { agentMcpServerImport: true }),
+          },
+        },
         managedPolicy: policy,
       };
+    }),
+  );
+  const agentMcpServers = Atom.family((id: EnvironmentId) =>
+    Atom.make((get) => {
+      state.reads += 1;
+      const { agents } = get(environmentAtom(id));
+      if (agents === "failed") return AsyncResult.failure(Cause.fail(new Error("No answer.")));
+      return agents === undefined || agents === "reading"
+        ? AsyncResult.initial(true)
+        : AsyncResult.success(agents);
     }),
   );
   return {
@@ -65,12 +91,16 @@ vi.mock(import("../../state/server"), async (original) => {
       ...actual.serverEnvironment,
       settingsValueAtom,
       configValueAtom,
+      agentMcpServers: (target: { readonly environmentId: EnvironmentId }) =>
+        agentMcpServers(target.environmentId),
+      importAgentMcpServer: "import",
     } as never,
   };
 });
 vi.mock(import("../../state/use-atom-command"), async (original) => ({
   ...(await original()),
-  useAtomCommand: (() => state.updateSettings) as never,
+  useAtomCommand: ((command: unknown) =>
+    command === "import" ? state.importServer : state.updateSettings) as never,
 }));
 
 import { appAtomRegistry, AppAtomRegistryProvider } from "../../rpc/atomRegistry";
@@ -155,6 +185,21 @@ function saveOnEnvironment({
   return Promise.resolve({ _tag: "Success", value: settings });
 }
 
+function importOnEnvironment({
+  environmentId,
+  input: { name, server },
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly input: AgentMcpServerImportInput;
+}) {
+  const { mcpServers } = environment(environmentId).settings;
+  setServers(environmentId, {
+    ...mcpServers,
+    [name]: stored(undefined, server as McpServerConfig),
+  });
+  return Promise.resolve({ _tag: "Success", value: undefined });
+}
+
 const inEnvironment = (environmentId: EnvironmentId) => ({
   environment: { environmentId },
   scope: { kind: "all" },
@@ -182,10 +227,13 @@ function renderTools(options: {
   readonly projectEdits?: boolean;
   readonly policy?: ManagedPolicySummary;
   readonly denied?: ReadonlyArray<string>;
+  readonly agents?: FakeEnvironment["agents"];
 }) {
   state.scope = options.scope ?? inEnvironment(laptop);
   state.denied = new Set(options.denied);
   state.updateSettings.mockReset().mockImplementation(saveOnEnvironment);
+  state.importServer.mockReset().mockImplementation(importOnEnvironment);
+  state.reads = 0;
   appAtomRegistry.set(environmentAtom(laptop), {
     settings: {
       ...DEFAULT_SERVER_SETTINGS,
@@ -196,6 +244,7 @@ function renderTools(options: {
     },
     projectEdits: options.projectEdits ?? true,
     ...(options.policy && { policy: options.policy }),
+    ...(options.agents && { agents: options.agents }),
   });
   appAtomRegistry.set(environmentAtom(remote), {
     settings: DEFAULT_SERVER_SETTINGS,
@@ -485,4 +534,147 @@ it("works with the keyboard alone", async () => {
     enabled: false,
     transport: { type: "http", url: "https://t.example.test", headers: [] },
   });
+});
+
+const source = (driver: string, agent: string, file: string) => ({
+  agent,
+  driver: ProviderDriverKind.make(driver),
+  file,
+});
+const inClaude = source("claudeAgent", "Claude", "~/.claude.json");
+const inCodex = source("codex", "Codex", "~/.codex/config.toml");
+const notes: AgentMcpServer = {
+  name: "Notes",
+  transport: {
+    type: "http",
+    url: "https://notes.example.test/mcp?key=${NOTES_KEY}",
+    headers: [
+      { name: "Authorization", value: "", sensitive: true },
+      { name: "X-Team", value: "${TEAM}", sensitive: false },
+    ],
+  },
+  valuesToEnter: ["Authorization"],
+  dropped: ["timeout"],
+  keysToSet: ["NOTES_KEY"],
+  referencesToCheck: ["${TEAM}"],
+  sources: [{ ...inClaude, project: "~/work/shop" }, inCodex],
+};
+const files: AgentMcpServer = {
+  name: "files",
+  transport: { type: "stdio", command: "npx", args: ["-y", "files-mcp", "/srv/files"], env: [] },
+  valuesToEnter: [],
+  dropped: [],
+  sources: [inCodex],
+};
+const legacy: AgentMcpServer = {
+  name: "legacy",
+  unsupported: "sse",
+  valuesToEnter: [],
+  dropped: [],
+  sources: [inClaude],
+};
+const found = { servers: [legacy, files, notes] } satisfies AgentMcpServers;
+const agentList = () => page.getByRole("list", { name: "Found in your agents" });
+
+it("copies an agent's server without ever holding its written values", async () => {
+  await using _screen = await renderTools({ agents: found, servers: { notes: mail } });
+  await button("Add Notes to syy3code").click();
+  // Its own name is taken by another server, which the copy must not replace.
+  await expect.element(field("Name")).toHaveValue("notes-2");
+  await expect
+    .element(secret("Value of header Authorization"))
+    .toHaveAttribute("placeholder", "Copied when you add it");
+  for (const text of ["NOTES_KEY", "${TEAM}", "timeout"]) {
+    await expect.element(dialog().getByText(text, { exact: true })).toBeVisible();
+  }
+  await field("Name").fill("notes");
+  await submit("Add server");
+  await expect.element(page.getByText("There is already a server with this name.")).toBeVisible();
+  await field("Name").fill("notes-2");
+  await submit("Add server");
+  await expect.element(dialog()).not.toBeInTheDocument();
+
+  expect(state.importServer.mock.calls).toEqual([
+    [
+      {
+        environmentId: laptop,
+        input: {
+          from: { name: "Notes", file: "~/.claude.json", project: "~/work/shop" },
+          name: "notes-2",
+          server: {
+            enabled: true,
+            transport: {
+              type: "http",
+              url: "https://notes.example.test/mcp?key=${NOTES_KEY}",
+              headers: [
+                { name: "Authorization", value: "", sensitive: true, valueRedacted: true },
+                { name: "X-Team", value: "${TEAM}", sensitive: false },
+              ],
+            },
+          },
+        },
+      },
+    ],
+  ]);
+  expect(patches()).toEqual([]);
+  await expect.element(button("Add Notes to syy3code")).not.toBeInTheDocument();
+  await expect.element(agentList().getByText("Added")).toBeVisible();
+  // The button that opened the form is gone.
+  await expect.poll(() => agentList().element().contains(document.activeElement)).toBe(true);
+});
+
+it("keeps the form open and reads the configs again when one changed", async () => {
+  await using _screen = await renderTools({ agents: found });
+  state.importServer.mockResolvedValue(
+    AsyncResult.failure(Cause.fail(new AgentMcpServerImportError({ reason: "changed" }))),
+  );
+  await button("Add files to syy3code").click();
+  const reads = state.reads;
+  await submit("Add server");
+  await expect.element(page.getByText(/The agent's config has changed/)).toBeVisible();
+  await expect.poll(() => state.reads).toBeGreaterThan(reads);
+  await userEvent.keyboard("{Escape}");
+  await expect.element(dialog()).not.toBeInTheDocument();
+  await expect.element(button("Add files to syy3code")).toHaveFocus();
+});
+
+it("lists one agent's servers, and says which configs it couldn't read", async () => {
+  await using _screen = await renderTools({
+    agents: {
+      ...found,
+      unread: [{ ...source("cursor", "Cursor", "~/.cursor/mcp.json"), reason: "invalid" }],
+    },
+  });
+  await expect.element(page.getByText(/~\/.cursor\/mcp.json has a mistake in it/)).toBeVisible();
+  await expect.element(agentList().getByText("Unsupported")).toBeVisible();
+  await page.getByRole("combobox", { name: "Show servers from" }).click();
+  await page.getByRole("option", { name: "Codex" }).click();
+  await expect.element(agentList().getByText("legacy")).not.toBeInTheDocument();
+  await expect.element(button("Add files to syy3code")).toBeVisible();
+});
+
+it("retries a list it couldn't get", async () => {
+  await using _screen = await renderTools({ agents: "failed" });
+  await expect.element(page.getByText("No answer.")).toBeVisible();
+  await act(() => setEnvironment(laptop, { agents: { servers: [] } }));
+  await expect.element(page.getByText("No MCP servers found")).toBeVisible();
+});
+
+it.each([
+  ["an environment that can't copy them", {}],
+  [
+    "a connection that can't manage providers",
+    { agents: found, denied: [AuthProvidersManageScope] },
+  ],
+  ["a project", { agents: found, scope: inProject(laptop) }],
+])("never asks for the agents' servers for %s", async (_, options) => {
+  await using _screen = await renderTools({ servers: { tracker }, ...options });
+  await button("Add server").click({ force: true });
+  await expect.element(page.getByText("Found in your agents")).not.toBeInTheDocument();
+  expect(state.reads).toBe(0);
+});
+
+it("shows the agents' servers but adds none without permission to change settings", async () => {
+  await using _screen = await renderTools({ agents: found, denied: [AuthSettingsWriteScope] });
+  await expect.element(button("Add files to syy3code")).toBeDisabled();
 });

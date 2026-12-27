@@ -1,4 +1,5 @@
 import {
+  agentMcpServerImport,
   draftConfig,
   draftProblem,
   draftProblemCopy,
@@ -17,13 +18,14 @@ import {
   mcpServerConflict,
   saveMcpServerPatch,
 } from "@t3tools/client-runtime/tools-settings";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { AgentMcpServer, EnvironmentId } from "@t3tools/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import { T, useGT, useMessages } from "gt-react";
 import { PlusIcon, XIcon } from "lucide-react";
-import { useId, useRef, useState, type ReactNode } from "react";
+import { useId, useRef, useState, type ReactNode, type RefObject } from "react";
 import { flushSync } from "react-dom";
 
+import { APP_BASE_NAME } from "~/branding";
 import { serverEnvironment } from "../../state/server";
 import { Button } from "../ui/button";
 import { Checkbox } from "../ui/checkbox";
@@ -41,14 +43,17 @@ import { Label } from "../ui/label";
 import { ToggleGroup, ToggleGroupItem } from "../ui/toggle-group";
 import { toastManager } from "../ui/toast";
 import { ArgumentRows } from "./ArgumentRows";
-import { readMcpSettings, useMcpServerSave } from "./useMcpServerSave";
+import { readMcpSettings, useAgentMcpServerImport, useMcpServerSave } from "./useMcpServerSave";
 
 /** Adding and editing the MCP servers of an environment, or of one of its projects. */
 export function useMcpServerDialog(options: {
   readonly environmentId: EnvironmentId;
   /** Why nothing can be saved now, which can start while the dialog is open. */
   readonly disabledReason: string | undefined;
+  /** Takes focus after a save, for a button that goes away once its server is added. */
+  readonly savedFocus?: RefObject<HTMLElement | null>;
 }) {
+  const saved = useRef(false);
   const [session, setSession] = useState<{
     readonly mode: McpServerFormMode;
     readonly id: number;
@@ -62,13 +67,21 @@ export function useMcpServerDialog(options: {
         if (!next) setSession(null);
       }}
     >
-      <DialogPopup className="max-w-xl">
+      <DialogPopup
+        className="max-w-xl"
+        {...(options.savedFocus && {
+          finalFocus: () => (saved.current ? options.savedFocus?.current : true),
+        })}
+      >
         {session === null ? null : (
           <McpServerForm
             key={session.id}
             mode={session.mode}
             environmentId={options.environmentId}
             disabledReason={options.disabledReason}
+            onSaved={() => {
+              saved.current = true;
+            }}
             // A save that finishes after this dialog was replaced leaves the new one open.
             onClose={() => setSession((current) => (current?.id === session.id ? null : current))}
           />
@@ -77,7 +90,10 @@ export function useMcpServerDialog(options: {
     </Dialog>
   );
   return {
-    open: (mode: McpServerFormMode) => setSession({ mode, id: ++sessions.current }),
+    open: (mode: McpServerFormMode) => {
+      saved.current = false;
+      setSession({ mode, id: ++sessions.current });
+    },
     dialog,
   };
 }
@@ -86,17 +102,20 @@ function McpServerForm({
   mode,
   environmentId,
   disabledReason,
+  onSaved,
   onClose,
 }: {
   readonly mode: McpServerFormMode;
   readonly environmentId: EnvironmentId;
   readonly disabledReason: string | undefined;
+  readonly onSaved: () => void;
   readonly onClose: () => void;
 }) {
   const gt = useGT();
   const formId = useId();
   const formRef = useRef<HTMLFormElement>(null);
   const save = useMcpServerSave(environmentId);
+  const importServer = useAgentMcpServerImport(environmentId);
   const settings = useAtomValue(serverEnvironment.settingsValueAtom(environmentId));
   const configs = mcpServerConfigs(settings, mode.projectId);
   const [draft, setDraft] = useState(() => initialDraft(mode));
@@ -112,7 +131,7 @@ function McpServerForm({
   if (!removed && current === "removed") setRemoved(true);
   const conflict = removed ? "removed" : current;
   const takenNames = (servers: typeof configs) =>
-    new Set(mode.kind === "add" ? Object.keys(servers) : []);
+    new Set(mode.kind === "edit" ? [] : Object.keys(servers));
   const problem = attempted ? draftProblem(draft, takenNames(configs)) : undefined;
   const leftBehind = secretsLeftBehind(draft);
   const replacesInherited =
@@ -140,13 +159,16 @@ function McpServerForm({
     setSaving(true);
     setFailure(null);
     const name = draft.name.trim();
-    const config = draftConfig(draft, configOf(latest, name));
-    const failed = await save(saveMcpServerPatch(name, config, mode.projectId));
+    const imported = mode.kind === "import" ? agentMcpServerImport(draft, mode.server) : undefined;
+    const failed = await (imported === undefined
+      ? save(saveMcpServerPatch(name, draftConfig(draft, configOf(latest, name)), mode.projectId))
+      : importServer(imported));
     setSaving(false);
     if (failed !== null) {
       setFailure(failed);
       return;
     }
+    onSaved();
     onClose();
     toastManager.add({
       type: "success",
@@ -171,10 +193,17 @@ function McpServerForm({
         <DialogTitle>
           {mode.kind === "add"
             ? gt("Add an MCP server")
-            : gt("Edit {server}", { server: mode.name })}
+            : mode.kind === "edit"
+              ? gt("Edit {server}", { server: mode.name })
+              : gt("Add {server} to {appName}", {
+                  server: mode.server.name,
+                  appName: APP_BASE_NAME,
+                })}
         </DialogTitle>
         <DialogDescription>
-          {mode.projectId === undefined ? (
+          {mode.kind === "import" ? (
+            <T>Every agent in this environment gets it. The agent's own config stays as it is.</T>
+          ) : mode.projectId === undefined ? (
             <T>Every agent in this environment gets it.</T>
           ) : (
             <T>Only agents working in this project get it.</T>
@@ -192,6 +221,7 @@ function McpServerForm({
             void submit();
           }}
         >
+          {mode.kind === "import" ? <ImportNotes server={mode.server} /> : null}
           <Field
             label={<T>Name</T>}
             problem={problem?.field === "name" ? problem : undefined}
@@ -303,6 +333,11 @@ function McpServerForm({
           )}
           <VariableRows
             draft={draft}
+            savedPlaceholder={
+              mode.kind === "import"
+                ? gt("Copied when you add it")
+                : gt("Saved. Type to replace it.")
+            }
             problem={problem}
             onChange={updateVariable}
             onReplace={(variables) => update({ variables })}
@@ -331,13 +366,70 @@ function McpServerForm({
   );
 }
 
+/** What a copy of an agent's server leaves out or could change. */
+function ImportNotes({ server }: { readonly server: AgentMcpServer }) {
+  const gt = useGT();
+  const { dropped, keysToSet = [], referencesToCheck = [] } = server;
+  if (dropped.length + keysToSet.length + referencesToCheck.length === 0) return null;
+  return (
+    <div role="note" className="grid gap-3 rounded-lg border bg-muted/25 px-3 py-2.5">
+      {keysToSet.length === 0 ? null : (
+        <ImportNote names={keysToSet}>
+          {gt(
+            "Keys written in its command, arguments or URL are not copied, because settings keep those readable. Set these environment variables where {appName} runs:",
+            { appName: APP_BASE_NAME },
+          )}
+        </ImportNote>
+      )}
+      {referencesToCheck.length === 0 ? null : (
+        <ImportNote names={referencesToCheck}>
+          {gt("{appName} may fill these in differently than the agent does. Check them:", {
+            appName: APP_BASE_NAME,
+          })}
+        </ImportNote>
+      )}
+      {dropped.length === 0 ? null : (
+        <ImportNote names={dropped}>
+          {gt("{appName} has no place for these settings, so they are not copied:", {
+            appName: APP_BASE_NAME,
+          })}
+        </ImportNote>
+      )}
+    </div>
+  );
+}
+
+function ImportNote({
+  names,
+  children,
+}: {
+  readonly names: ReadonlyArray<string>;
+  readonly children: ReactNode;
+}) {
+  return (
+    <div className="grid gap-1 text-xs text-muted-foreground">
+      <p>{children}</p>
+      <ul className="flex flex-wrap gap-x-3 gap-y-0.5">
+        {names.map((name) => (
+          <li key={name} dir="ltr" className="font-mono break-all text-foreground">
+            {name}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 function VariableRows({
   draft,
+  savedPlaceholder,
   problem,
   onChange,
   onReplace,
 }: {
   readonly draft: McpServerDraft;
+  /** Stands in for a value this client never sees. */
+  readonly savedPlaceholder: string;
   readonly problem: McpServerDraftProblem | undefined;
   readonly onChange: (id: number, patch: Partial<McpVariableDraft>) => void;
   readonly onReplace: (variables: ReadonlyArray<McpVariableDraft>) => void;
@@ -371,6 +463,7 @@ function VariableRows({
           variable={variable}
           http={http}
           saved={keepsSavedValue(draft, variable)}
+          savedPlaceholder={savedPlaceholder}
           added={variable.id === addedId}
           problem={
             problem?.field === "variable" && problem.id === variable.id ? problem : undefined
@@ -448,6 +541,7 @@ function VariableRow({
   variable,
   http,
   saved,
+  savedPlaceholder,
   added,
   problem,
   onChange,
@@ -457,6 +551,7 @@ function VariableRow({
   readonly http: boolean;
   /** The environment keeps its secret, which this client never sees. */
   readonly saved: boolean;
+  readonly savedPlaceholder: string;
   readonly added: boolean;
   readonly problem: (McpServerDraftProblem & { field: "variable" }) | undefined;
   readonly onChange: (patch: Partial<McpVariableDraft>) => void;
@@ -492,7 +587,7 @@ function VariableRow({
           value={variable.value}
           autoComplete="off"
           spellCheck={false}
-          placeholder={saved ? gt("Saved. Type to replace it.") : gt("Value")}
+          placeholder={saved ? savedPlaceholder : gt("Value")}
           aria-label={
             http ? gt("Value of header {name}", { name }) : gt("Value of {name}", { name })
           }

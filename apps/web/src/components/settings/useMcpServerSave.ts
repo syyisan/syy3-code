@@ -1,7 +1,16 @@
-import type { EnvironmentId, ServerSettings, ServerSettingsPatch } from "@t3tools/contracts";
-import { useGT } from "gt-react";
+import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import {
+  AgentMcpServerImportError,
+  type AgentMcpServerImportInput,
+  type EnvironmentId,
+  type ServerSettings,
+  type ServerSettingsPatch,
+} from "@t3tools/contracts";
+import * as Schema from "effect/Schema";
+import { useGT, useMessages } from "gt-react";
 
 import { appAtomRegistry } from "../../rpc/atomRegistry";
+import { formatEnvironmentQueryError } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { persistScopedSettingsPatch } from "./scopedSettings";
@@ -30,5 +39,28 @@ export function useMcpServerSave(environmentId: EnvironmentId) {
       () => {},
     );
     return failedEnvironments[0]?.message ?? null;
+  };
+}
+
+const isImportError = Schema.is(AgentMcpServerImportError);
+
+/** Copies a server from an agent's own config. Resolves to why it didn't, or null. */
+export function useAgentMcpServerImport(environmentId: EnvironmentId) {
+  const gt = useGT();
+  const m = useMessages();
+  const importServer = useAtomCommand(serverEnvironment.importAgentMcpServer, {
+    reportFailure: false,
+  });
+  return async (input: AgentMcpServerImportInput): Promise<string | null> => {
+    if (readMcpSettings(environmentId) === null) {
+      return gt("Reconnect the selected environment to change this setting.");
+    }
+    const result = await importServer({ environmentId, input });
+    if (result._tag === "Success") return null;
+    const error = squashAtomCommandFailure(result);
+    if (!isImportError(error)) return formatEnvironmentQueryError(result.cause, m);
+    if (error.reason === "name-taken") return gt("There is already a server with this name.");
+    appAtomRegistry.refresh(serverEnvironment.agentMcpServers({ environmentId, input: {} }));
+    return gt("The agent's config has changed. Close this and add the server again.");
   };
 }
