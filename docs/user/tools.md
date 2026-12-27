@@ -29,6 +29,15 @@ the form and open it again to start from the current server.
 Editing servers needs permission to manage providers and to change settings. Without it, the page
 shows the servers and says why they can't be changed.
 
+### Server icons
+
+**Settings → Tools** and the tool calls in a thread show the icon of a server's website. syy3code
+looks for `/favicon.ico` at the server's own address, then at its main domain, such as `example.com`
+for `mcp.example.com`. It sends none of the server's headers, sign-in, path or keys. A server without
+one in either place keeps the plain look. So does a server that runs as a command, has a variable in
+its URL, uses `http://` on another machine, or is off, in the environment or in the project you are
+looking at. An icon that wasn't found is looked for again after 10 minutes.
+
 ### Sign in to a server
 
 Some servers, such as Linear or Notion, want you to sign in. **Settings → Tools** says so next to the

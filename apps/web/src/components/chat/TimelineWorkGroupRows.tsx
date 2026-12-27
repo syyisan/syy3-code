@@ -65,6 +65,7 @@ import {
   toolGroupSummaryIconName,
   workEntryIconName,
 } from "./TimelineWorkEntryRow.logic";
+import { useMcpToolServerIcon } from "../mcp/McpServerIcon";
 import { formatWorkingTimerNow } from "./TimelineWorkGroupRows.logic";
 
 export const WorkGroupSection = memo(function WorkGroupSection({
@@ -616,6 +617,7 @@ export function LiveWorkEntryTimelineRow({
   row: Extract<TimelineRow, { kind: "work-live" }>;
 }) {
   const ctx = use(TimelineRowCtx);
+  const serverIcon = useMcpToolServerIcon(row.entry.toolSource?.key);
   const gt = useGT();
   const m = useMessages();
   const threadTarget = useThreadReadTarget(row.entry, ctx.activeThreadEnvironmentId);
@@ -708,7 +710,7 @@ export function LiveWorkEntryTimelineRow({
           )
         }
         iconName={workEntryIconName(row.entry)}
-        toolIcon={row.entry.toolIcon ?? row.entry.toolSource?.icon}
+        toolIcon={row.entry.toolIcon ?? row.entry.toolSource?.icon ?? serverIcon}
         failed={failed}
         active={row.active}
       />
@@ -722,11 +724,12 @@ export function WorkGroupToggleTimelineRow({
   row: Extract<TimelineRow, { kind: "work-toggle" }>;
 }) {
   const ctx = use(TimelineRowCtx);
+  const serverIcon = useMcpToolServerIcon(row.toolSourceKey);
   return (
     <WorkGroupHeader
       label={row.summary}
       iconName={row.toolSurface ?? toolGroupSummaryIconName(row.summaryKind)}
-      toolIcon={row.toolIcon}
+      toolIcon={row.toolIcon ?? serverIcon}
       failed={row.hasFailure}
       expanded={row.expanded}
       createdAt={row.createdAt}

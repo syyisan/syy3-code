@@ -680,6 +680,8 @@ type MessagesTimelineRowContent =
       summaryKind: ToolGroupSummaryKind;
       toolSurface?: WorkLogEntry["toolSurface"];
       toolIcon?: WorkLogEntry["toolIcon"];
+      /** The group's tool source, so a client can show an icon the provider didn't send. */
+      toolSourceKey?: string;
       hasFailure: boolean;
     }
   | {
@@ -2621,6 +2623,7 @@ export function deriveMessagesTimelineRows(
             summaryKind,
             ...(groupToolSurface ? { toolSurface: groupToolSurface } : {}),
             ...(groupToolIcon ? { toolIcon: groupToolIcon } : {}),
+            ...(primarySourceKey ? { toolSourceKey: primarySourceKey } : {}),
             hasFailure:
               latestToolEntry !== undefined &&
               workEntryDisplayIndicatesToolFailure(latestToolEntry),
@@ -3401,6 +3404,7 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
         a.summaryKind === bw.summaryKind &&
         a.toolSurface === bw.toolSurface &&
         Equal.equals(a.toolIcon, bw.toolIcon) &&
+        a.toolSourceKey === bw.toolSourceKey &&
         a.hasFailure === bw.hasFailure
       );
     }

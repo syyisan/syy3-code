@@ -111,6 +111,7 @@ import * as ProjectSettingsOverrideSweep from "./provider/ProjectSettingsOverrid
 import * as TerminalManager from "./terminal/Manager.ts";
 import * as McpClientOAuth from "./mcp/McpClientOAuth.ts";
 import * as McpGateway from "./mcp/McpGateway.ts";
+import * as McpServerIcons from "./mcp/McpServerIcons.ts";
 import * as McpGatewayHttp from "./mcp/McpGatewayHttp.ts";
 import * as McpSignInCleanup from "./mcp/McpSignInCleanup.ts";
 import * as McpStartupFailureCleanup from "./mcp/McpStartupFailureCleanup.ts";
@@ -1517,6 +1518,7 @@ const layerMakeServer = Layer.unwrap(
       // Serve and session recovery can shut down together while the HTTP listener still owns its port.
       Layer.merge(layerTailscaleServe),
       Layer.provideMerge(McpSessionRegistry.layer.pipe(Layer.provide(layerServerEnvironment))),
+      Layer.provideMerge(McpServerIcons.layer),
       // One gateway: the routes sessions record are the ones the HTTP route answers.
       Layer.provideMerge(
         McpGateway.layer.pipe(

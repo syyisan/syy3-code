@@ -224,6 +224,9 @@ it.live(
         Effect.map(({ servers }) => servers.map(({ name, signIn }) => `${name} ${signIn}`)),
       );
 
+      // The running server looks for icons, and shows none for a server without a favicon.
+      expect(yield* client[WS_METHODS.mcpServerIcons]({})).toEqual({ icons: {} });
+      expect(upstream.hits.filter(({ path }) => path === "/favicon.ico")).toHaveLength(1);
       yield* cli(["project", "add", project]);
       const opened = yield* cli([
         "thread",
