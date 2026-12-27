@@ -19,6 +19,7 @@ import { htmlRenderFromToolItem, mcpAppFromToolItem } from "@t3tools/shared/tool
 import * as Cache from "effect/Cache";
 import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as MutableHashMap from "effect/MutableHashMap";
 import * as Option from "effect/Option";
 import * as RcRef from "effect/RcRef";
@@ -27,6 +28,8 @@ import * as Stream from "effect/Stream";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+import { resolveAttachmentPathById } from "../attachmentStore.ts";
+import * as ServerConfig from "../config.ts";
 import { opensWindowsDrivePaths } from "../workspace/hostDrivePath.ts";
 import { JAVASCRIPT_TRIM_WHITESPACE } from "./deferredCommandMessage.ts";
 import {
@@ -54,6 +57,7 @@ interface FindDocument extends FindRow {
   readonly count: number;
 }
 interface RenderedDocument extends Omit<FindDocument, "count"> {
+  readonly visual?: boolean;
   readonly segments: readonly string[];
   readonly sourceLength: number;
 }
@@ -280,6 +284,8 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
   >,
 ) {
   const sql = yield* SqlClient.SqlClient;
+  const fileSystem = Option.getOrUndefined(yield* Effect.serviceOption(FileSystem.FileSystem));
+  const config = Option.getOrUndefined(yield* Effect.serviceOption(ServerConfig.ServerConfig));
   // Chat shows inline `C:\x` as code where this host cannot open drive paths; find matches that.
   // Without a spawner the capability is unknown, and chat links drive paths when it is unknown.
   const spawner = yield* Effect.serviceOption(ChildProcessSpawner.ChildProcessSpawner);
@@ -304,9 +310,11 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
       }),
     ),
   );
+  const encodeThreadIds = Schema.encodeEffect(Schema.fromJsonString(Schema.Array(ThreadId)));
   const encodeSources = Schema.encodeEffect(
     Schema.fromJsonString(Schema.Array(Schema.Struct({ threadId: ThreadId, id: TurnItemId }))),
   );
+  const decodeOutput = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
   const decodeItem = Schema.decodeUnknownEffect(Schema.fromJsonString(OrchestrationV2TurnItemJson));
   const isSnapshotError = Schema.is(
     Schema.Union([ProjectionStoreReadError, ProjectionStoreThreadNotFoundError]),
@@ -434,6 +442,33 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
       if (rendered?.key === documentKey && rendered.sequence === sequence)
         return { rendered: rendered.documents, cwd, sequence, cacheKey, documentKey };
       const index = yield* readIndex(threadId);
+      const sourceThreadIds = [...new Set([threadId, ...index.map((row) => row.sourceThreadId)])];
+      // Only fetch output for likely visuals. The full payload can include the entire HTML source.
+      const renders = yield* sql<{
+        thread_id: ThreadId;
+        turn_item_id: TurnItemId;
+        run_id: FindDocument["runId"];
+        toolName: string;
+        output: string | null;
+      }>`
+        SELECT thread_id, turn_item_id, run_id,
+          json_extract(payload_json, '$.toolName') AS toolName,
+          payload_json -> '$.output' AS output
+        FROM orchestration_v2_projection_turn_items
+        WHERE thread_id IN (SELECT value FROM json_each(${yield* encodeThreadIds(sourceThreadIds)}))
+          AND type = 'dynamic_tool' AND status = 'completed'
+          AND inline_work_output = 1
+          AND (instr(toolName, 'html_render') > 0 OR toolName = 'execute')
+      `;
+      const byId = new Map(renders.map((render) => [render.turn_item_id, render]));
+      const visuals = renders.length
+        ? index.flatMap((row, position) => {
+            const render = byId.get(row.sourceItemId);
+            return render?.thread_id === row.sourceThreadId
+              ? [{ ...render, position, visibility: row.visibility }]
+              : [];
+          })
+        : [];
       const candidates = index
         .map((row, position) => ({ ...row, position }))
         .filter((row) =>
@@ -475,6 +510,7 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
       return {
         payloads,
         toolPayloads,
+        visuals,
         compactedRunIds,
         cwd,
         sequence,
@@ -567,14 +603,43 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
               : [],
           ),
         );
-        const rows =
-          data.rendered ??
-          payloads.filter(
-            (row) =>
-              !(blankReplies.has(row) && row.runId !== null && answeredRunIds.has(row.runId)) &&
-              (row.type !== "user_input_request" || answeredCards.has(row.position)) &&
-              !(row.type === "user_message" && foldedAnswerRunIds.get(row.entryId) === row.runId),
-          );
+        const uncached: Array<FindPayload | RenderedDocument> = payloads.filter(
+          (row) =>
+            !(blankReplies.has(row) && row.runId !== null && answeredRunIds.has(row.runId)) &&
+            (row.type !== "user_input_request" || answeredCards.has(row.position)) &&
+            !(row.type === "user_message" && foldedAnswerRunIds.get(row.entryId) === row.runId),
+        );
+        if (fileSystem && config && data.visuals?.length) {
+          for (const visual of data.visuals) {
+            const page = htmlRenderFromToolItem({
+              toolName: visual.toolName,
+              output: Option.getOrUndefined(decodeOutput(visual.output)),
+            });
+            if (!page) continue;
+            const path = resolveAttachmentPathById({
+              attachmentsDir: config.attachmentsDir,
+              attachmentId: page.attachmentId,
+            });
+            if (!path?.endsWith(".html")) continue;
+            const text = yield* fileSystem
+              .readFileString(`${path}.txt`)
+              .pipe(Effect.orElseSucceed(() => ""));
+            if (!text) continue;
+            uncached.push({
+              position: visual.position,
+              visibility: visual.visibility,
+              sourceThreadId: visual.thread_id,
+              sourceItemId: visual.turn_item_id,
+              entryId: visual.turn_item_id,
+              runId: visual.run_id,
+              visual: true,
+              segments: [text],
+              sourceLength: text.length,
+            });
+          }
+          uncached.sort((a, b) => a.position - b.position);
+        }
+        const rows = data.rendered ?? uncached;
         const documents = new Map<number, FindDocument & RenderedDocument>();
         // Large bodies this scan resolved; the first LARGE_TEXT_CAPACITY are the ones it holds in
         // the LRU. Caching more would evict one the next keystroke's scan needs first, so every
@@ -615,9 +680,10 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
                   : yield* largeSegments(key);
             rendered = { ...documentFor(decoded, 0), segments, sourceLength: key.text.length };
           }
+          const hits = countSegments(rendered.segments, input.query);
           const document = {
             ...rendered,
-            count: countSegments(rendered.segments, input.query),
+            count: rendered.visual ? Math.min(1, hits) : hits,
           };
           documents.set(row.position, document);
           // Parsing a message can be slow; counting in rendered text is not, so it yields per batch.
@@ -635,7 +701,10 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
             ordered.length <= 8192 &&
             ordered.reduce(
               (size, doc) =>
-                size + doc.sourceLength + doc.segments.reduce((sum, text) => sum + text.length, 0),
+                size +
+                doc.sourceLength +
+                // A visual's one segment is its source, so it is held once.
+                (doc.visual ? 0 : doc.segments.reduce((sum, text) => sum + text.length, 0)),
               0,
             ) <= 2_097_152
               ? { key: documentKey, sequence, documents: ordered }
