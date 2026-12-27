@@ -12680,6 +12680,7 @@
   "336b30a025b43d10": "Always minimize",
   "16c77f8b490d2bbf": "Reset window close behavior to default",
   "15603742f62cc5cb": "Use this model when available. Otherwise, inherit the parent chat's model.",
+  "152e324ed50eaad2": "Showing models from {environment}.",
   "58b598b09637e2c4": "Reset side chat model",
   "ffaaea2ba6dcba1f": "Inherit parent model",
   "fd98d83e4153203f": "Delete a one-time task once its run finishes successfully. A run that fails, is interrupted, or is postponed keeps the task so you can check the result.",

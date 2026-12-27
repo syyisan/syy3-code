@@ -157,6 +157,7 @@ export function Syy3codeSettingsPanel({ desktop = isElectron }: { readonly deskt
     connected[0] ??
     environments.find((candidate) => candidate.serverConfig);
   const environmentId = target?.environmentId ?? standIn?.environmentId ?? null;
+  const environmentLabel = target?.label ?? standIn?.label;
   // Custom models come from settings, so they must be the same environment's as its providers.
   const modelSettings = useMergedSettings(
     target?.settings ?? standIn?.serverConfig?.settings ?? DEFAULT_SERVER_SETTINGS,
@@ -243,51 +244,6 @@ export function Syy3codeSettingsPanel({ desktop = isElectron }: { readonly deskt
               }
             />
           </SettingsSection>
-          <SettingsSection id="side-chat" title={gt("Side chats")}>
-            <SettingsRow
-              {...setting("side-chat-default-model")}
-              devicePreference
-              description={gt(
-                "Use this model when available. Otherwise, inherit the parent chat's model.",
-              )}
-              resetAction={
-                sideChatModel ? (
-                  <SettingResetButton
-                    ariaLabel={gt("Reset side chat model")}
-                    onClick={() =>
-                      void updateClientSettings({ sideChatDefaultModelSelection: null })
-                    }
-                  />
-                ) : null
-              }
-              control={
-                pickerInstanceId ? (
-                  <ProviderModelPicker
-                    environmentId={environmentId}
-                    activeInstanceId={pickerInstanceId}
-                    model={sideChatModel?.model ?? ""}
-                    lockedProvider={null}
-                    instanceEntries={entries}
-                    modelOptionsByInstance={options}
-                    {...(sideChatTriggerLabel === undefined
-                      ? {}
-                      : { triggerLabel: sideChatTriggerLabel })}
-                    onInstanceModelChange={(instanceId, model) =>
-                      void updateClientSettings({
-                        sideChatDefaultModelSelection: pickModelSelection(
-                          sideChatModel,
-                          instanceId,
-                          model,
-                        ),
-                      })
-                    }
-                  />
-                ) : (
-                  gt("Inherit parent model")
-                )
-              }
-            />
-          </SettingsSection>
           <SettingsSection id="automations" title={gt("Automations")}>
             <SettingsRow
               serverScoped
@@ -330,6 +286,55 @@ export function Syy3codeSettingsPanel({ desktop = isElectron }: { readonly deskt
           </div>
         </SettingsSection>
       )}
+      <SettingsSection id="side-chat" title={gt("Side chats")}>
+        <SettingsRow
+          {...setting("side-chat-default-model")}
+          devicePreference
+          description={gt(
+            "Use this model when available. Otherwise, inherit the parent chat's model.",
+          )}
+          status={
+            // Each environment lists its own models, and the choice applies on all of them.
+            environments.length > 1 && environmentLabel
+              ? gt("Showing models from {environment}.", { environment: environmentLabel })
+              : undefined
+          }
+          resetAction={
+            sideChatModel ? (
+              <SettingResetButton
+                ariaLabel={gt("Reset side chat model")}
+                onClick={() => void updateClientSettings({ sideChatDefaultModelSelection: null })}
+              />
+            ) : null
+          }
+          control={
+            pickerInstanceId ? (
+              <ProviderModelPicker
+                environmentId={environmentId}
+                activeInstanceId={pickerInstanceId}
+                model={sideChatModel?.model ?? ""}
+                lockedProvider={null}
+                instanceEntries={entries}
+                modelOptionsByInstance={options}
+                {...(sideChatTriggerLabel === undefined
+                  ? {}
+                  : { triggerLabel: sideChatTriggerLabel })}
+                onInstanceModelChange={(instanceId, model) =>
+                  void updateClientSettings({
+                    sideChatDefaultModelSelection: pickModelSelection(
+                      sideChatModel,
+                      instanceId,
+                      model,
+                    ),
+                  })
+                }
+              />
+            ) : (
+              gt("Inherit parent model")
+            )
+          }
+        />
+      </SettingsSection>
       <UsageRefreshSettings />
       <WebhookNotificationSettings />
     </SettingsPageContainer>

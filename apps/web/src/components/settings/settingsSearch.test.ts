@@ -555,6 +555,12 @@ describe("syy3code settings tab and desktopOnly search", () => {
     );
   });
 
+  it("offers the default side chat model on web too", () => {
+    expect(settingsForThisPlatform(SETTINGS_SEARCH_ITEMS).map((entry) => entry.id)).toContain(
+      "side-chat-default-model",
+    );
+  });
+
   it("offers the update track only in the desktop app, even in a hosted build", async () => {
     vi.stubEnv("VITE_HOSTED_APP_CHANNEL", "latest");
     vi.resetModules();

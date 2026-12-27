@@ -504,10 +504,16 @@ with the selection quoted in its composer. Nothing is sent until you send it, an
 the parent thread's draft stays as it is.
 
 A side chat starts in the same folder with the parent thread's permissions and
-model. On desktop, set a **Default side chat model** in **Settings → syy3code**.
-If that model is unavailable on the connected server, the side chat uses the
-parent's model. On web and desktop, put a model mention before the question to
-pick a model for one side chat, for example `/side @opus Is this result correct?`.
+model. On web and desktop, set a **Default side chat model** in **Settings →
+syy3code**. It is saved on that device. If you have more than one environment, the
+setting says which one's models it lists. If the model is unavailable on the
+connected server, the side chat uses the parent's model.
+
+On web and desktop, put a model mention before the question to pick a model for one
+side chat, for example `/side @opus Is this result correct?`. If the name you type
+matches several models or none, the side chat does not start and your message stays
+in the composer. Pick the model from the `@` menu instead. To mention something
+other than a model, write your question first.
 You can change the model and reasoning level in the side chat's composer.
 
 To use what you learned, choose **Add to chat** at the top of the side chat, or type
