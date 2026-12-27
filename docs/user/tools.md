@@ -29,6 +29,26 @@ the form and open it again to start from the current server.
 Editing servers needs permission to manage providers and to change settings. Without it, the page
 shows the servers and says why they can't be changed.
 
+### Copy servers from your agents
+
+**Found in your agents**, below the environment's servers, lists the MCP servers in the agents' own
+configs on that environment: Claude, Codex, Cursor, Kiro, Antigravity and fx. Select **Add** to check
+a server and copy it, so every agent gets it. syy3code never changes the agents' files, and listing a
+server doesn't start it.
+
+- Secrets in environment variables and headers are copied into the environment's secret store. They
+  are never shown. Leave a value blank to copy it, or type a new one.
+- Keys written in the command, arguments or URL are not copied. The form shows a `${NAME}` in their
+  place, and you set that environment variable where syy3code runs.
+- `${NAME}` references are copied as written. The form warns when the agent reads one differently.
+- Settings syy3code has no place for, such as timeouts, a working folder or sign-in details, are left
+  out. The form names them.
+- A server that is off in every agent that has it is added switched off.
+
+The agent keeps its own copy, so it can end up with the server twice. Remove or turn off the one in
+the agent's config if you only want one. Servers in a repository's own files, such as `.mcp.json`,
+aren't listed, and servers that use SSE can't be added.
+
 ### In the settings file
 
 Add servers under `mcpServers`, keyed by name. A name starts with a lowercase letter and uses only
