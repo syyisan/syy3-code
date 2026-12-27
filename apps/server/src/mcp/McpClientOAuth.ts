@@ -4,6 +4,7 @@
 import type { ResolvedMcpServer } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
+import * as Deferred from "effect/Deferred";
 import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Duration from "effect/Duration";
@@ -75,6 +76,8 @@ interface Discovery {
   readonly registrationEndpoint: string | undefined;
   readonly scopes: ReadonlyArray<string>;
   readonly basicAuthOnly: boolean;
+  /** The server says it names itself in every authorization response (RFC 9207). */
+  readonly namesIssuer: boolean;
 }
 
 interface PendingSignIn {
@@ -87,6 +90,8 @@ interface PendingSignIn {
   readonly issuedClientSecret: string | undefined;
   readonly discovery: Discovery;
   readonly url: string;
+  /** Set while the code is exchanged, so a second completion joins the first. */
+  completion?: Deferred.Deferred<void, McpClientOAuthError> | undefined;
 }
 
 const REFRESH_MARGIN_MS = 5 * 60_000;
@@ -241,6 +246,7 @@ function discoveryFrom(
       (Array.isArray(methods) &&
         methods.includes("client_secret_basic") &&
         !methods.includes("client_secret_post")),
+    namesIssuer: authServer?.authorization_response_iss_parameter_supported === true,
   };
 }
 
@@ -612,6 +618,17 @@ const make = Effect.gen(function* () {
         "That address isn't from this sign-in. Paste the address your browser went to after you approved.",
       );
     }
+    // RFC 9207: a response from another issuer than the one this sign-in went to is refused.
+    const issuers = callback.searchParams.getAll("iss");
+    if (
+      issuers.some((issuer) => !sameIdentifier(issuer, attempt.discovery.issuer)) ||
+      (issuers.length === 0 && attempt.discovery.namesIssuer)
+    ) {
+      return yield* fail(
+        server,
+        `That address isn't from the server ${server.name} signs in with. Start the sign-in again.`,
+      );
+    }
     const code = callback.searchParams.get("code");
     if (code === null) {
       return yield* fail(
@@ -621,6 +638,26 @@ const make = Effect.gen(function* () {
           : `${server.name} didn't finish the sign-in. Start again.`,
       );
     }
+    if (attempt.completion !== undefined) return yield* Deferred.await(attempt.completion);
+    // Nothing may run between that check and this: a code works once.
+    const completion = Deferred.makeUnsafe<void, McpClientOAuthError>();
+    attempt.completion = completion;
+    yield* exchange(server, key, attempt, code).pipe(
+      Effect.onExit((exit) => {
+        attempt.completion = undefined;
+        return Deferred.done(completion, exit);
+      }),
+      // The code is spent once sent, so a caller that stops must not lose the grant.
+      Effect.uninterruptible,
+    );
+  });
+
+  const exchange = Effect.fn("McpClientOAuth.exchange")(function* (
+    server: ResolvedMcpServer,
+    key: string,
+    attempt: PendingSignIn,
+    code: string,
+  ) {
     const granted = yield* tokenRequest(
       server,
       attempt.discovery.tokenEndpoint,
@@ -667,7 +704,7 @@ const make = Effect.gen(function* () {
         // A newer sign-in may have started while this one saved; leave its attempt alone.
         if (pending.get(key) === attempt) pending.delete(key);
         yield* keepFresh(key, server, grant);
-      }).pipe(Effect.uninterruptible),
+      }),
     );
   });
 

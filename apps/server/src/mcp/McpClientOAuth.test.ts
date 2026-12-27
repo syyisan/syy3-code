@@ -47,6 +47,8 @@ const oauthServer = (
     readonly discovery?: "standard" | "oidc-appended" | "challenge";
     /** Metadata past the size T3 reads. */
     readonly oversizedMetadata?: boolean;
+    /** The metadata promises an `iss` in each authorization response. */
+    readonly namesIssuer?: boolean;
   } = {},
 ) =>
   Effect.acquireRelease(
@@ -108,6 +110,9 @@ const oauthServer = (
                   authorization_endpoint: options.authorizationEndpoint ?? `${base}/authorize`,
                   token_endpoint: `${options.tokenEndpointBase ?? base}/token`,
                   registration_endpoint: `${options.tokenEndpointBase ?? base}/register`,
+                  ...(options.namesIssuer
+                    ? { authorization_response_iss_parameter_supported: true }
+                    : {}),
                   ...(options.basicOnly
                     ? { token_endpoint_auth_methods_supported: ["client_secret_basic"] }
                     : {}),
@@ -225,6 +230,31 @@ it.effect("signs a server in, hands sessions its token and refreshes it before i
       transport: { type: "http", url: `${mock.url}/elsewhere`, headers: [] },
     };
     assert.isUndefined(yield* oauth.accessToken(moved));
+  }).pipe(Effect.scoped, Effect.provide(layer)),
+);
+
+it.effect("checks the issuer an authorization response names before sending its code", () =>
+  Effect.gen(function* () {
+    const oauth = yield* McpClientOAuth.McpClientOAuth;
+    for (const namesIssuer of [false, true]) {
+      const mock = yield* oauthServer({ namesIssuer });
+      const server = httpServer(`named-${namesIssuer}`, mock.url);
+      const callback = approve((yield* oauth.start(server)).authorizationUrl);
+      const returning = (...issuers: ReadonlyArray<string>) => {
+        const address = new URL(callback);
+        for (const issuer of issuers) address.searchParams.append("iss", issuer);
+        return oauth.complete(server, address.toString());
+      };
+      const wrong = [["https://issuer.example"], [""], [mock.base, "https://issuer.example"]];
+      for (const issuers of namesIssuer ? [...wrong, []] : wrong) {
+        const refused = yield* Effect.flip(returning(...issuers));
+        assert.include(refused.detail, "isn't from the server");
+      }
+      assert.deepStrictEqual(mock.grants, []);
+      yield* returning(mock.base);
+      assert.deepStrictEqual(mock.grants, ["authorization_code"]);
+      assert.isTrue(yield* oauth.holdsToken(server));
+    }
   }).pipe(Effect.scoped, Effect.provide(layer)),
 );
 
@@ -645,11 +675,14 @@ it.effect("completes a sign-in once, however often its address is pasted", () =>
     const callback = approve((yield* oauth.start(server)).authorizationUrl).href;
     const paste = oauth.complete(server, callback).pipe(Effect.result);
     const attempts = yield* Effect.all([paste, paste], { concurrency: "unbounded" });
-    assert.deepStrictEqual(attempts.map(({ _tag }) => _tag).toSorted(), ["Failure", "Success"]);
-    const exchanges = mock.grants.length;
+    assert.deepStrictEqual(
+      attempts.map(({ _tag }) => _tag),
+      ["Success", "Success"],
+    );
+    assert.deepStrictEqual(mock.grants, ["authorization_code"]);
     const again = yield* Effect.flip(oauth.complete(server, callback));
     assert.include(again.detail, "Start the sign-in to twice again");
-    assert.strictEqual(mock.grants.length, exchanges);
+    assert.deepStrictEqual(mock.grants, ["authorization_code"]);
     assert.isTrue(yield* oauth.holdsToken(server));
   }).pipe(Effect.scoped, Effect.provide(layer)),
 );
