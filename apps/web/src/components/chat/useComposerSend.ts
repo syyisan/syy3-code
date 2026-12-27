@@ -705,7 +705,31 @@ export function useComposerSend(input: ComposerSendInput) {
       const replyTo =
         useComposerDraftStore.getState().getComposerDraft(composerDraftTarget)?.replyTo ?? null;
       const mention = leadingModelMention(sideChatCommand.prompt);
-      const modelSelection = mention && sendCtx.resolveSideChatModel?.(mention.query);
+      const resolved = mention ? sendCtx.resolveSideChatModel?.(mention.query) : undefined;
+      if (mention && (resolved === "ambiguous" || resolved === "unavailable")) {
+        const name = mention.query;
+        toastManager.add(
+          stackedThreadToast({
+            type: "warning",
+            title: m(msg("Side chat not started")),
+            description:
+              resolved === "ambiguous"
+                ? m(
+                    msg('"{name}" matches more than one model. Pick one from the @ menu.', {
+                      name,
+                    }),
+                  )
+                : m(
+                    msg(
+                      'No available model matches "{name}". Pick one from the @ menu, or start with your question to mention something else.',
+                      { name },
+                    ),
+                  ),
+          }),
+        );
+        return;
+      }
+      const modelSelection = typeof resolved === "object" ? resolved : undefined;
       const prompt = withReplyReference(
         modelSelection && mention
           ? sideChatCommand.prompt.slice(mention.length)
@@ -766,7 +790,7 @@ export function useComposerSend(input: ComposerSendInput) {
         writeToEditor("");
       }
       const started = await settlePromise(async () => {
-        if (!hasSendableContent) return onSideChat(undefined, modelSelection || undefined);
+        if (!hasSendableContent) return onSideChat(undefined, modelSelection);
         const attachments = await prepareTurnAttachments({
           environmentId,
           attachments: snapshot.attachments,
@@ -792,7 +816,7 @@ export function useComposerSend(input: ComposerSendInput) {
             }),
             titleSeed: deriveComposerSendTitle(snapshot),
           },
-          modelSelection || undefined,
+          modelSelection,
         );
       }).finally(() => {
         sendInFlightRef.current = false;

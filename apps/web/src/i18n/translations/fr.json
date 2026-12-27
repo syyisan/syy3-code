@@ -5451,6 +5451,8 @@
   "6d00220bfee72afd": "Non connecté : message non envoyé",
   "f62c43120e8c60e7": "Reconnexion à l’environnement. Réessayez une fois la connexion établie.",
   "74e7e5c0536cda02": "Discussion annexe non démarrée",
+  "42a03e264bed896b": "« {name} » correspond à plusieurs modèles. Choisissez-en un dans le menu @.",
+  "2ef8c02a367a30cd": "Aucun modèle disponible ne correspond à « {name} ». Choisissez-en un dans le menu @, ou commencez par votre question pour mentionner autre chose.",
   "87d59d5dbb3eaf83": "Le fil joint se trouve sur une autre machine",
   "4236b99f3807de4b": "L’agent de cette machine ne peut pas lire « {title} ». Retirez-le, ou revenez sur sa machine pour l’envoyer.",
   "811b25d99525bcf7": "L’agent de cette machine ne peut pas lire « {title} ». Retirez-le, ou revenez à {owner} pour envoyer.",

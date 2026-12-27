@@ -1,4 +1,4 @@
-import { matchComposerModelItems } from "./composerModelMentions";
+import { resolveTypedModelMention } from "./composerModelMentions";
 import { copySnapshot } from "./copySnapshot";
 import { VoiceInputSetup } from "./VoiceInputSetup";
 import { useInferenceOutageBannerItem } from "./useInferenceOutageBannerItem";
@@ -510,7 +510,7 @@ export interface ChatComposerHandle {
     environmentContexts: EnvironmentContextRecord[];
     selectedPromptEffort: string | null;
     selectedModelSelection: ModelSelection;
-    resolveSideChatModel?: (query: string) => ModelSelection | undefined;
+    resolveSideChatModel?: (query: string) => ReturnType<typeof resolveTypedModelMention>;
     multipleModelSelections: ReadonlyArray<ModelSelection> | null;
     providerAvailable: boolean;
     selectedProvider: ProviderDriverKind;
@@ -4891,16 +4891,13 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
               modelOptionsByInstance
                 .get(instanceId)
                 ?.some((option) => option.slug === inserted.model && !option.isUnavailable);
-            return available ? createModelSelection(instanceId, inserted.model) : undefined;
+            return available ? createModelSelection(instanceId, inserted.model) : "unavailable";
           }
-          const matches = matchComposerModelItems({
+          return resolveTypedModelMention({
             instanceEntries: providerInstanceEntries,
             modelOptionsByInstance,
             query,
           });
-          const match =
-            matches.find((item) => item.model.toLowerCase() === query.toLowerCase()) ?? matches[0];
-          return match ? createModelSelection(match.instanceId, match.model) : undefined;
         },
         multipleModelSelections:
           routeKind === "draft" && multipleModelSelections !== null

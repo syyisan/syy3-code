@@ -5451,6 +5451,8 @@
   "6d00220bfee72afd": "Inte ansluten: meddelandet skickades inte",
   "f62c43120e8c60e7": "Återansluter till miljön. Försök igen när den är ansluten.",
   "74e7e5c0536cda02": "Sidochatten startades inte",
+  "42a03e264bed896b": "”{name}” matchar mer än en modell. Välj en i @-menyn.",
+  "2ef8c02a367a30cd": "Ingen tillgänglig modell matchar ”{name}”. Välj en i @-menyn, eller börja med din fråga för att nämna något annat.",
   "87d59d5dbb3eaf83": "Den bifogade tråden finns på en annan dator",
   "4236b99f3807de4b": "Agenten på den här datorn kan inte läsa ”{title}”. Ta bort den eller byt tillbaka till dess dator för att skicka.",
   "811b25d99525bcf7": "Den här datorns agent kan inte läsa ”{title}”. Ta bort den eller byt tillbaka till {owner} för att skicka.",

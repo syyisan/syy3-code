@@ -5450,6 +5450,8 @@
   "6d00220bfee72afd": "Sin conexión: mensaje no enviado",
   "f62c43120e8c60e7": "Reconectando con el entorno. Vuelve a intentarlo cuando esté conectado.",
   "74e7e5c0536cda02": "Chat lateral no iniciado",
+  "42a03e264bed896b": "«{name}» coincide con más de un modelo. Elige uno en el menú @.",
+  "2ef8c02a367a30cd": "Ningún modelo disponible coincide con «{name}». Elige uno en el menú @ o empieza con tu pregunta para mencionar otra cosa.",
   "87d59d5dbb3eaf83": "El hilo adjunto está en otra máquina",
   "4236b99f3807de4b": "El agente de esta máquina no puede leer \"{title}\". Quítalo o vuelve a su máquina para enviarlo.",
   "811b25d99525bcf7": "El agente de esta máquina no puede leer \"{title}\". Quítalo o vuelve a {owner} para enviar.",
