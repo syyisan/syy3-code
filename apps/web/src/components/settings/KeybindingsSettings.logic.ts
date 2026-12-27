@@ -12,6 +12,7 @@ import {
   createKeybindingShortcutMatcher,
   ctrlShiftPunctuationKey,
   duplicateSymbolLetterKey,
+  normalizeEventKey,
   parseKeybindingShortcut,
   parseKeybindingWhenExpression,
   US_SHIFTED_TO_UNSHIFTED_KEYS,
@@ -689,7 +690,7 @@ function recordedLayoutShortcutKey(
   const letterKey = duplicateSymbolLetterKey(event, getKeyboardLayoutMap());
   if (letterKey) return letterKey;
   const physicalKey = shortcutKeyFromEvent(event, platform);
-  const layoutKey = ctrlShiftPunctuationKey(event) ?? event.key.toLowerCase();
+  const layoutKey = ctrlShiftPunctuationKey(event) ?? normalizeEventKey(event.key);
   if (event.altKey || layoutKey.length !== 1) return physicalKey;
   // Normalize only US shifted glyphs at their US position. Other layouts can
   // produce the same glyph without Shift or at a different position.
