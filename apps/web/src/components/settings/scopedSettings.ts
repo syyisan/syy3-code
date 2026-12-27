@@ -7,6 +7,7 @@ import {
   idleCompactionPatch,
   isNullableProjectSettingsOverride,
   type McpServerOAuth,
+  type McpServerProjectOverrideWrite,
   type McpServerVariable,
   readsIdleCompactionModes,
   PROJECT_SCOPED_SERVER_SETTING_KEYS,
@@ -708,11 +709,14 @@ const redactedClientSecret = ({
 });
 
 /** MCP servers as the response shows them: replacing a saved secret changes nothing visible. */
-function redactedMcpServers(servers: NonNullable<ServerSettingsPatch["mcpServers"]>) {
+function redactedMcpServers(
+  servers: Readonly<Record<string, McpServerProjectOverrideWrite | null>>,
+) {
   return Object.fromEntries(
     Object.entries(servers).map(([name, server]) => {
       if (server === null) return [name, null];
       const { transport } = server;
+      if (transport === undefined) return [name, server];
       return [
         name,
         {
@@ -750,9 +754,26 @@ function redactedWebhookNotifications(
 /** Older servers silently drop unknown keys; report them so rows cannot stay mixed forever. */
 function droppedSettingKeys(write: ScopedServerWrite, saved: ServerSettings | undefined) {
   if (saved === undefined) return [];
-  const { mcpServers, webhookNotifications } = write.patch;
+  const {
+    mcpServers,
+    webhookNotifications,
+    setProjectMcpServer,
+    removeProjectMcpServer,
+    ...plainPatch
+  } = write.patch;
+  const projectServer =
+    setProjectMcpServer ?? (removeProjectMcpServer && { ...removeProjectMcpServer, server: null });
   const patch = {
-    ...write.patch,
+    ...plainPatch,
+    ...(projectServer && {
+      projectSettingsOverrides: {
+        ...plainPatch.projectSettingsOverrides,
+        [projectServer.projectId]: {
+          ...plainPatch.projectSettingsOverrides?.[projectServer.projectId],
+          mcpServers: redactedMcpServers({ [projectServer.name]: projectServer.server }),
+        },
+      },
+    }),
     ...(mcpServers === undefined ? {} : { mcpServers: redactedMcpServers(mcpServers) }),
     ...(webhookNotifications === undefined
       ? {}

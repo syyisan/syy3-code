@@ -1,0 +1,142 @@
+import type { McpServerConfig } from "@t3tools/contracts";
+import { describe, expect, it, vi } from "vite-plus/test";
+
+import { editArgumentRow, newArgumentRow } from "./argumentRows.ts";
+import {
+  draftConfig,
+  draftOf,
+  draftProblem,
+  secretsLeftBehind,
+  type McpServerDraft,
+} from "./mcpServerForm.ts";
+
+const saved = {
+  enabled: false,
+  transport: {
+    type: "http",
+    url: "https://tracker.example/mcp",
+    headers: [{ name: "Authorization", value: "", sensitive: true, valueRedacted: true }],
+    oauth: {
+      clientId: "mine",
+      clientSecret: { value: "", sensitive: true, valueRedacted: true },
+    },
+  },
+} as const satisfies McpServerConfig;
+const draft = draftOf("tracker", saved.transport);
+const none: ReadonlySet<string> = new Set();
+
+describe("MCP server form", () => {
+  it("leaves an untouched secret and OAuth client to the environment", () => {
+    const { oauth: _kept, ...http } = saved.transport;
+    expect(draftConfig(draft, saved)).toEqual({ enabled: false, transport: http });
+    expect(draftProblem(draft, none)).toBeUndefined();
+  });
+
+  it("moves a saved secret when its variable is renamed", () => {
+    const renamed = {
+      ...draft,
+      variables: draft.variables.map((variable) => ({ ...variable, name: "X-Api-Key" })),
+    };
+    expect(draftConfig(renamed, saved).transport).toMatchObject({
+      headers: [
+        {
+          name: "X-Api-Key",
+          valueRedacted: true,
+          storedAs: { server: "tracker", variable: "Authorization" },
+        },
+      ],
+    });
+  });
+
+  it("carries secrets and the OAuth client along on the same origin", () => {
+    const moved = { ...draft, url: "https://tracker.example/v2" };
+    expect(secretsLeftBehind(moved)).toBeNull();
+    expect(draftConfig(moved, saved).transport).toEqual({ ...saved.transport, url: moved.url });
+  });
+
+  it.each(["https://other.example/mcp", "http://tracker.example/mcp", "https://${HOST}/mcp"])(
+    "leaves secrets and the OAuth client behind on a new address: %s",
+    (url) => {
+      const moved = { ...draft, url };
+      expect(secretsLeftBehind(moved)).toEqual({ values: true, oauth: true });
+      expect(draftProblem(moved, none)).toMatchObject({ field: "variable", reason: "value" });
+      const retyped = {
+        ...moved,
+        variables: moved.variables.map((variable) => ({ ...variable, value: "new" })),
+      };
+      expect(draftProblem(retyped, none)).toBeUndefined();
+      expect(draftConfig(retyped, saved).transport).toEqual({
+        type: "http",
+        url,
+        headers: [{ name: "Authorization", value: "new", sensitive: true }],
+      });
+      // Back at the old address, nothing was lost.
+      expect(draftProblem({ ...moved, url: saved.transport.url }, none)).toBeUndefined();
+    },
+  );
+
+  it("keeps arguments exactly unless they're edited", () => {
+    const args = ["--label", "", "two\nlines"];
+    const notes = draftOf("notes", { type: "stdio", command: "notes-mcp", args, env: [] });
+    expect(draftConfig(notes).transport).toMatchObject({ args });
+    const edited = notes.args.map((row) =>
+      row.value === "--label" ? { ...row, value: " x " } : row,
+    );
+    expect(
+      draftConfig({ ...notes, args: [...edited, newArgumentRow("last"), newArgumentRow(" ")] })
+        .transport,
+    ).toMatchObject({ args: [" x ", "two\nlines", "last"] });
+  });
+
+  it("makes a row of each pasted line", () => {
+    const [row, last] = [newArgumentRow("a"), newArgumentRow("z")];
+    const { rows, focus } = editArgumentRow([row, last], row.id, "a\n\n--port\r\n80");
+    expect(rows.map(({ value }) => value)).toEqual(["a", "--port", "80", "z"]);
+    expect(focus).toBe(rows[2]?.id);
+  });
+
+  it.each([
+    ["${MCP_URL:-https://tracker.example/mcp}", undefined],
+    ["https://mcp.${MCP_DOMAIN}:${MCP_PORT}/mcp", undefined],
+    ["https://mcp.1${MCP_DOMAIN}:8${MCP_PORT}/mcp", undefined],
+    ["tracker.example/mcp?token=${MCP_TOKEN}", { field: "url", reason: "invalid" }],
+    ["ftp://tracker.example", { field: "url", reason: "invalid" }],
+    ["", { field: "url", reason: "missing" }],
+  ])("checks the URL once its variables are filled in: %s", (url, problem) => {
+    expect(draftProblem({ ...draft, url, variables: [] }, none)).toEqual(problem);
+  });
+
+  it("works in browsers without URL.canParse", () => {
+    const canParse = vi.spyOn(URL, "canParse").mockImplementation(() => {
+      throw new TypeError("URL.canParse is not a function");
+    });
+    try {
+      expect(draftProblem({ ...draft, url: "https://tracker.example/v2" }, none)).toBeUndefined();
+    } finally {
+      canParse.mockRestore();
+    }
+  });
+
+  it.each<[string, Partial<McpServerDraft>, object]>([
+    ["a name in use", { name: "docs" }, { field: "name", reason: "taken" }],
+    ["a reserved name", { name: "t3-code" }, { field: "name", reason: "invalid" }],
+    ["no command", { kind: "stdio" }, { field: "command", reason: "missing" }],
+    [
+      "one header twice",
+      {
+        variables: [
+          ...draft.variables,
+          { id: -1, name: "authorization", value: "", sensitive: false },
+        ],
+      },
+      { field: "variable", id: -1, reason: "duplicate" },
+    ],
+    [
+      "a new secret without a value",
+      { variables: [{ id: -1, name: "KEY", value: "", sensitive: true }] },
+      { field: "variable", id: -1, reason: "value" },
+    ],
+  ])("refuses %s", (_case, patch, problem) => {
+    expect(draftProblem({ ...draft, ...patch }, new Set(["docs"]))).toEqual(problem);
+  });
+});

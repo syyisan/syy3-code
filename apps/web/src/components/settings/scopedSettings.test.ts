@@ -409,6 +409,75 @@ describe("scoped settings writes", () => {
     ]);
   });
 
+  it("reports a project's MCP server an older environment dropped", async () => {
+    const tracker = {
+      enabled: true,
+      transport: { type: "stdio" as const, command: "tracker-mcp", args: [], env: [] },
+    };
+    const withServers = (
+      mcpServers: ServerSettings["projectSettingsOverrides"][ProjectId]["mcpServers"],
+    ) => ({
+      ...DEFAULT_SERVER_SETTINGS,
+      projectSettingsOverrides: { [projectId]: { mcpServers } },
+    });
+    const failures = async (
+      previous: ServerSettings,
+      patch: ServerSettingsPatch,
+      saved: ServerSettings,
+    ) => {
+      const { failedEnvironments } = await persistScopedSettingsPatch(
+        {
+          clientPatch: {},
+          hasClientWrite: false,
+          serverWrites: [
+            { environmentId: server.environmentId, label: server.label, previous, patch },
+          ],
+          unavailableReason: null,
+        },
+        async () => ({ _tag: "Success" as const, value: saved }),
+        vi.fn(),
+      );
+      return failedEnvironments.map(({ message }) => message);
+    };
+    const dropped = [
+      `This environment does not support this setting. Update ${APP_BASE_NAME} on it.`,
+    ];
+    const empty = DEFAULT_SERVER_SETTINGS;
+    const stored = withServers({ tracker });
+    const add = { setProjectMcpServer: { projectId, name: "tracker", server: tracker } };
+    expect(await failures(empty, add, stored)).toEqual([]);
+    expect(await failures(empty, add, empty)).toEqual(dropped);
+
+    const typed = {
+      ...tracker.transport,
+      env: [{ name: "TOKEN", value: "typed", sensitive: true }],
+    };
+    const redacted = {
+      ...tracker.transport,
+      env: [{ name: "TOKEN", value: "", sensitive: true, valueRedacted: true }],
+    };
+    const edit = {
+      setProjectMcpServer: {
+        projectId,
+        name: "tracker",
+        server: { enabled: true, transport: typed },
+      },
+    };
+    const edited = withServers({ tracker: { enabled: true, transport: redacted } });
+    expect(await failures(stored, edit, edited)).toEqual([]);
+    expect(await failures(edited, edit, edited)).toEqual([]);
+    expect(await failures(stored, edit, stored)).toEqual(dropped);
+
+    const off = { setProjectMcpServer: { projectId, name: "docs", server: { enabled: false } } };
+    expect(await failures(empty, off, withServers({ docs: { enabled: false } }))).toEqual([]);
+    expect(await failures(empty, off, empty)).toEqual(dropped);
+
+    const remove = { removeProjectMcpServer: { projectId, name: "tracker" } };
+    expect(await failures(stored, remove, empty)).toEqual([]);
+    expect(await failures(empty, remove, empty)).toEqual([]);
+    expect(await failures(stored, remove, stored)).toEqual(dropped);
+  });
+
   it("treats a redacted webhook URL replacement as saved while still reporting dropped saves", async () => {
     const redacted = "\u2022\u2022\u2022\u2022\u2022\u2022";
     const save = (previousUrl: string, nextUrl: string, savedUrl: string) =>

@@ -210,9 +210,13 @@ export function sameMcpServerOrigin(saved: string, next: string): boolean {
   if (saved === next) return true;
   // `${NAME}` can stand for any part of the address, and parsing would fold its case.
   if (saved.includes("${") || next.includes("${")) return false;
-  if (!URL.canParse(saved) || !URL.canParse(next)) return false;
-  const { origin } = new URL(saved);
-  return origin !== "null" && origin === new URL(next).origin;
+  try {
+    // Not `URL.canParse`: clients ask too, and Safari before 17 lacks it.
+    const { origin } = new URL(saved);
+    return origin !== "null" && origin === new URL(next).origin;
+  } catch {
+    return false;
+  }
 }
 
 // ── Listing ──────────────────────────────────────────────────────────
