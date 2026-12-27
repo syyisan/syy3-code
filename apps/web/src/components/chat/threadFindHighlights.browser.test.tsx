@@ -280,6 +280,38 @@ it("opens a folded match when find navigates to it, and leaves a fold the user c
   expect(reveals).toBe(3);
 });
 
+it("tints a formula that holds a match, keeps text around it highlighted, and clears both", async () => {
+  using timeline = mountTimeline(
+    `<div data-timeline-row-id="row"><div data-thread-find-text><p>x and <span data-markdown-math="inline" data-thread-find-math="$x + x$"><svg width="20" height="10" aria-label="x + x"></svg></span> end</p></div></div>`,
+  );
+  const formula = timeline.container.querySelector<HTMLElement>("[data-markdown-math]")!;
+  const onActiveRange = vi.fn<(range: Range | null) => void>();
+  const at = (query: string, activeOccurrence: number) => (
+    <Highlights
+      container={timeline.container}
+      query={query}
+      activeRowId="row"
+      activeOccurrence={activeOccurrence}
+      navigationId={activeOccurrence}
+      onActiveRange={onActiveRange}
+    />
+  );
+  await using screen = await render(at("x", 0));
+  expect(formula.dataset.threadFindMatch).toBe("match");
+
+  await screen.rerender(at("x", 2));
+  expect(formula.dataset.threadFindMatch).toBe("active");
+  expect(onActiveRange.mock.lastCall?.[0]?.getBoundingClientRect().width).toBeGreaterThan(0);
+
+  await screen.rerender(at("x$ end", 0));
+  expect(formula.dataset.threadFindMatch).toBe("active");
+  const active = [...CSS.highlights.get("t3-thread-find-active")!] as Range[];
+  expect(active.map(String)).toEqual([" end"]);
+
+  await screen.rerender(at("missing", 0));
+  expect(formula.dataset.threadFindMatch).toBeUndefined();
+});
+
 it("starts at occurrence 0 when the top visible row forwards to another entry", () => {
   using timeline = mountTimeline(
     `<div data-timeline-row-id="work-1" style="height: 120px">
