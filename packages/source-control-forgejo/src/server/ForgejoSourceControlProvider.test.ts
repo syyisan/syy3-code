@@ -3046,6 +3046,7 @@ it.effect(
 it.effect("finds the server behind an SSH alias from gt and sends requests only there", () => {
   const commands: Array<ReadonlyArray<string>> = [];
   const sshHosts: Record<string, string> = { "https://git.example.test": "ssh.example.test" };
+  let otherServer = "https://elsewhere.test";
   const configReads = () => commands.filter((args) => args[0] === "config").length;
   return Effect.gen(function* () {
     const cli = yield* ForgejoCli.ForgejoCli;
@@ -3092,6 +3093,20 @@ it.effect("finds the server behind an SSH alias from gt and sends requests only 
     assert.strictEqual(ambiguous.reason, "authentication");
     assert.strictEqual(requests().length, 2);
     assert.strictEqual(configReads(), 4);
+
+    otherServer = "https://ssh.example.test";
+    sshHosts[otherServer] = "ssh.example.test:2222";
+    yield* TestClock.adjust("1 minute");
+    const portRemote = "ssh://git@ssh.example.test:2222/maria/project.git";
+    yield* read(portRemote);
+    const selected = requests().at(-1)!;
+    assert.strictEqual(selected[selected.indexOf("--host") + 1], otherServer);
+
+    sshHosts["https://git.example.test"] = "ssh.example.test:2222";
+    yield* TestClock.adjust("1 minute");
+    const portTie = yield* read(portRemote).pipe(Effect.flip);
+    assert.strictEqual(portTie.reason, "authentication");
+    assert.strictEqual(requests().length, 3);
   }).pipe(
     Effect.provide(
       ForgejoCli.layer.pipe(
@@ -3112,7 +3127,7 @@ it.effect("finds the server behind an SSH alias from gt and sends requests only 
                       processOutput(
                         encodeJson([
                           { host: "https://git.example.test", user: "maria", active: true },
-                          { host: "https://elsewhere.test", user: "maria-elsewhere", active: true },
+                          { host: otherServer, user: "maria-elsewhere", active: true },
                         ]),
                       ),
                     );

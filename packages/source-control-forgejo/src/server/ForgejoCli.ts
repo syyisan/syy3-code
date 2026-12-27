@@ -273,26 +273,24 @@ export function matchForgejoLogin(
   requestedHost?: string,
   hostOnly = false,
 ) {
-  let matches = [
-    ...new Map(
-      logins
-        .filter((login) => {
-          const url = parseForgejoRemote(login.url);
-          if (!url) return false;
-          if (requestedHost !== undefined && url.host !== requestedHost.toLowerCase()) return false;
-          return remote.ssh
-            ? login.ssh_host?.toLowerCase() === remote.host ||
-                login.ssh_host?.toLowerCase() === remote.hostname ||
-                url.hostname === remote.hostname
-            : url.host === remote.host &&
-                ((hostOnly && !remote.path) ||
-                  !url.path ||
-                  remote.path === url.path ||
-                  remote.path.startsWith(`${url.path}/`));
-        })
-        .map((login) => [login.name, login]),
-    ).values(),
-  ];
+  let matches = logins.filter((login) => {
+    const url = parseForgejoRemote(login.url);
+    if (!url) return false;
+    if (requestedHost !== undefined && url.host !== requestedHost.toLowerCase()) return false;
+    const sshHost = login.ssh_host?.toLowerCase();
+    return remote.ssh
+      ? sshHost === remote.host || sshHost === remote.hostname || url.hostname === remote.hostname
+      : url.host === remote.host &&
+          ((hostOnly && !remote.path) ||
+            !url.path ||
+            remote.path === url.path ||
+            remote.path.startsWith(`${url.path}/`));
+  });
+  if (remote.ssh && remote.host !== remote.hostname) {
+    const exact = matches.filter((login) => login.ssh_host?.toLowerCase() === remote.host);
+    if (exact.length > 0) matches = exact;
+  }
+  matches = [...new Map(matches.map((login) => [login.name, login])).values()];
   if (!remote.ssh && remote.path) {
     // A root login matches every path on its host; the instance mounted deepest owns the remote.
     const depth = (login: (typeof matches)[number]) =>
@@ -484,16 +482,19 @@ export const make = Effect.gen(function* () {
     const logins = parseForgejoLogins(accounts.stdout);
     const remote = input.remoteUrl ? parseForgejoRemote(input.remoteUrl) : null;
     if (!remote?.ssh) return logins;
-    // Only a server's `ssh_host` setting maps an SSH alias to it. One named after the
-    // remote matches without it; every other server is asked.
-    const others = new Set(
+    // A same-host server can claim a specific port, so check its setting for ported remotes too.
+    const servers = new Set(
       logins
         .map((login) => login.url)
-        .filter((url) => parseForgejoRemote(url)?.hostname !== remote.hostname),
+        .filter(
+          (url) =>
+            remote.host !== remote.hostname ||
+            parseForgejoRemote(url)?.hostname !== remote.hostname,
+        ),
     );
-    yield* readSshHosts(input.cwd, others);
+    yield* readSshHosts(input.cwd, servers);
     return logins.map((login) => {
-      const ssh_host = others.has(login.url) ? sshHosts.get(login.url)?.host : undefined;
+      const ssh_host = servers.has(login.url) ? sshHosts.get(login.url)?.host : undefined;
       return ssh_host ? { ...login, ssh_host } : login;
     });
   });
