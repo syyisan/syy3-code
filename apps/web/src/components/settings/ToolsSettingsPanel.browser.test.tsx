@@ -341,8 +341,8 @@ it("does not bring back a server removed while its form is open", async () => {
   await button("Edit tracker").click();
   await act(() => setServers(laptop, {}));
   await expect.element(page.getByText("This MCP server no longer exists.")).toBeVisible();
-  // A different server under the same name must not be overwritten either.
-  await act(() => setServers(laptop, { tracker: mail }));
+  // A server added under the name since then isn't the one this form opened, even if it looks alike.
+  await act(() => setServers(laptop, { tracker }));
   await expect.element(dialog().getByRole("button", { name: "Save" })).toBeDisabled();
   await field("Command").click();
   await userEvent.keyboard("{Enter}");

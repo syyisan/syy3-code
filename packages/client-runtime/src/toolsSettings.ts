@@ -24,7 +24,7 @@ const projectEntries = (
   settings?.projectSettingsOverrides[projectId]?.mcpServers ?? {};
 
 /** A project's own servers. An entry without a transport only switches the environment's server. */
-export function projectMcpServerConfigs(
+function projectMcpServerConfigs(
   settings: Pick<ServerSettings, "projectSettingsOverrides"> | null,
   projectId: ProjectId,
 ): Readonly<Record<string, McpServerConfig>> {
