@@ -20261,80 +20261,96 @@ it.layer(layerQueueResumeDisabledInstanceTest)(
         }),
     );
 
-    it.effect("rejects Send now on a queued run whose instance the project turned off", () =>
-      Effect.gen(function* () {
-        const orchestrator = yield* Orchestrator.OrchestratorV2;
-        const events = yield* EventSink.EventSinkV2;
-        const threadId = ThreadId.make("queued-run-start-disabled-instance-thread");
+    it.effect.each(["idle", "unheld compaction", "held compaction"] as const)(
+      "rejects Send now on a project-disabled instance during $0",
+      (target) =>
+        Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const events = yield* EventSink.EventSinkV2;
+          const threadId = ThreadId.make(
+            `queued-run-start-disabled-${target.replaceAll(" ", "-")}`,
+          );
 
-        yield* orchestrator.dispatch({
-          type: "thread.create",
-          createdBy: "user",
-          creationSource: "web",
-          commandId: CommandId.make(`${threadId}:create`),
-          threadId,
-          projectId: queueResumeDisabledInstanceProjectId,
-          title: "Send now disabled instance",
-          modelSelection,
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          branch: null,
-          worktreePath: null,
-        });
-        yield* orchestrator.dispatch({
-          type: "message.dispatch",
-          createdBy: "user",
-          creationSource: "web",
-          commandId: CommandId.make(`${threadId}:message:active`),
-          threadId,
-          messageId: MessageId.make(`${threadId}:message:active`),
-          text: "Active",
-          attachments: [],
-          dispatchMode: { type: "defer_start" },
-        });
-        yield* orchestrator.dispatch({
-          type: "message.dispatch",
-          createdBy: "user",
-          creationSource: "web",
-          commandId: CommandId.make(`${threadId}:message:queued`),
-          threadId,
-          messageId: MessageId.make(`${threadId}:message:queued`),
-          text: "Queued",
-          attachments: [],
-          modelSelection: { instanceId: alternateInstanceId, model: "gpt-5.5" },
-          dispatchMode: { type: "queue_after_active" },
-        });
-
-        const before = yield* orchestrator.getThreadProjection(threadId);
-        const activeRun = before.runs.find((run) => run.status !== "queued")!;
-        const queuedRun = before.runs.find((run) => run.status === "queued")!;
-        const now = yield* DateTime.now;
-        yield* events.write({
-          events: [
-            {
-              id: EventId.make(`${threadId}:active-interrupted`),
-              type: "run.updated",
-              threadId,
-              runId: activeRun.id,
-              occurredAt: now,
-              payload: { ...activeRun, status: "interrupted", completedAt: now },
-            },
-          ],
-        });
-
-        const rejected = yield* orchestrator
-          .dispatch({
-            type: "queued-run.start",
-            commandId: CommandId.make(`${threadId}:send-now`),
+          yield* orchestrator.dispatch({
+            type: "thread.create",
+            createdBy: "user",
+            creationSource: "web",
+            commandId: CommandId.make(`${threadId}:create`),
             threadId,
-            runId: queuedRun.id,
-          })
-          .pipe(Effect.flip);
-        assert.include(String(rejected.cause), alternateInstanceId);
+            projectId: queueResumeDisabledInstanceProjectId,
+            title: "Send now disabled instance",
+            modelSelection,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: null,
+          });
+          yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            createdBy: "user",
+            creationSource: "web",
+            commandId: CommandId.make(`${threadId}:message:active`),
+            threadId,
+            messageId: MessageId.make(`${threadId}:message:active`),
+            text: target === "idle" ? "Active" : "/compact",
+            attachments: [],
+            dispatchMode: { type: "defer_start" },
+          });
+          yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            createdBy: "user",
+            creationSource: "web",
+            commandId: CommandId.make(`${threadId}:message:queued`),
+            threadId,
+            messageId: MessageId.make(`${threadId}:message:queued`),
+            text: "Queued",
+            attachments: [],
+            modelSelection: { instanceId: alternateInstanceId, model: "gpt-5.5" },
+            dispatchMode: { type: "queue_after_active" },
+          });
 
-        const after = yield* orchestrator.getThreadProjection(threadId);
-        assert.equal(after.runs.find((run) => run.id === queuedRun.id)?.status, "queued");
-      }),
+          const before = yield* orchestrator.getThreadProjection(threadId);
+          const activeRun = before.runs.find((run) => run.status !== "queued")!;
+          const queuedRun = before.runs.find((run) => run.status === "queued")!;
+          const now = yield* DateTime.now;
+          if (target !== "unheld compaction") {
+            const run =
+              target === "idle"
+                ? { ...activeRun, status: "interrupted" as const, completedAt: now }
+                : { ...queuedRun, queueHeld: true };
+            yield* events.write({
+              events: [
+                {
+                  id: EventId.make(`${threadId}:run-state`),
+                  type: "run.updated",
+                  threadId,
+                  runId: run.id,
+                  occurredAt: now,
+                  payload: run,
+                },
+              ],
+            });
+          }
+
+          const rejected = yield* orchestrator
+            .dispatch({
+              commandId: CommandId.make(`${threadId}:send-now`),
+              threadId,
+              ...(target === "idle"
+                ? { type: "queued-run.start", runId: queuedRun.id }
+                : {
+                    type: "queued-message.promote-to-steer",
+                    queuedRunId: queuedRun.id,
+                    targetRunId: activeRun.id,
+                  }),
+            })
+            .pipe(Effect.flip);
+          assert.include(String(rejected.cause), alternateInstanceId);
+
+          const after = yield* orchestrator.getThreadProjection(threadId);
+          assert.equal(after.runs.find((run) => run.id === queuedRun.id)?.status, "queued");
+          assert.isFalse(after.turnItems.some((item) => item.type === "run_interrupt_request"));
+        }),
     );
   },
 );

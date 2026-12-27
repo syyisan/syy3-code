@@ -14867,6 +14867,27 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   );
 
   const ensureQueueProviderAvailable = Effect.fnUntraced(function* (
+    command: Pick<OrchestrationV2Command, "type" | "commandId">,
+    thread: Pick<OrchestrationV2AppThread, "projectId">,
+    instanceId: ProviderInstanceId,
+  ) {
+    if (
+      command.type !== "queue.resume" &&
+      instanceDisabledForProject(
+        yield* serverSettings.getSettings.pipe(Effect.orDie),
+        thread.projectId,
+        instanceId,
+      )
+    ) {
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: `Provider instance ${instanceId} is disabled for this project. Choose another provider or enable it before sending this message.`,
+      });
+    }
+  });
+
+  const ensureQueueCanStart = Effect.fnUntraced(function* (
     command: Extract<
       OrchestrationV2Command,
       { readonly type: "queue.resume" | "queued-run.start" | "queued-message.promote-to-steer" }
@@ -14904,20 +14925,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         cause: "Continue the limited thread before resuming its queue.",
       });
     }
-    if (
-      command.type !== "queue.resume" &&
-      instanceDisabledForProject(
-        yield* serverSettings.getSettings.pipe(Effect.orDie),
-        thread.projectId,
-        instanceId,
-      )
-    ) {
-      return yield* new OrchestratorDispatchError({
-        commandId: command.commandId,
-        commandType: command.type,
-        cause: `Provider instance ${instanceId} is disabled for this project. Choose another provider or enable it before sending this message.`,
-      });
-    }
+    yield* ensureQueueProviderAvailable(command, thread, instanceId);
   });
 
   const dispatchQueuedMessagePromoteToSteer = Effect.fn(
@@ -15037,7 +15045,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const releaseHold = Effect.gen(function* () {
       if (queuedRun.queueHeld !== true) return queuedRun;
       // Released first in line, a message that cannot start would keep the rest of the queue waiting.
-      yield* ensureQueueProviderAvailable(
+      yield* ensureQueueCanStart(
         command,
         projection,
         modelSelection.instanceId,
@@ -17879,7 +17887,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       >;
       readonly events: Ref.Ref<Array<OrchestrationV2DomainEvent>>;
       readonly effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>;
-      readonly projection: Pick<OrchestrationV2ThreadProjection, "runs" | "messages">;
+      readonly projection: Pick<OrchestrationV2ThreadProjection, "thread" | "runs" | "messages">;
       readonly queuedRun: OrchestrationV2Run;
       /** `queuedRun` differs from the stored run, so it is written even when it is already first. */
       readonly changesRun?: boolean;
@@ -17888,6 +17896,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       readonly now: DateTime.Utc;
     }) {
       const { command, events, effects, projection, now, targetRunId } = input;
+      if (targetRunId !== undefined) {
+        yield* ensureQueueProviderAvailable(
+          command,
+          projection.thread,
+          queuedRunModelSelection(projection, input.queuedRun).instanceId,
+        );
+      }
       // Place the command ahead of every queued run, including promotions currently in flight.
       const moved = moveQueuedRun(projection.runs, input.queuedRun, "first");
       const changedInPlace =
@@ -20307,13 +20322,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           nextRun === undefined
             ? thread.providerInstanceId
             : queuedRunModelSelection(projection, nextRun).instanceId;
-        yield* ensureQueueProviderAvailable(
-          command,
-          projection,
-          nextInstanceId,
-          undefined,
-          retryProjection,
-        );
+        yield* ensureQueueCanStart(command, projection, nextInstanceId, undefined, retryProjection);
         if (
           thread.worktreePath === null &&
           worktreeSetupPending(
