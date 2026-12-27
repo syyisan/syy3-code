@@ -9,6 +9,7 @@ import {
   EnvironmentId,
   ProviderDriverKind,
   ProviderInstanceId,
+  ProviderThreadId,
   ProjectId,
   IssueTrackerKind,
   SecretProviderId,
@@ -543,6 +544,106 @@ describe("agents' MCP servers", () => {
       expect(copy).toMatchObject({ failure: { requiredPermission: AuthSettingsWriteScope } });
       expect(handled()).toBe(1);
       expect((yield* call([AuthProvidersManageScope, AuthSettingsWriteScope])).handled()).toBe(2);
+    }),
+  );
+});
+
+describe("T3's MCP sign-ins", () => {
+  const methods = [
+    WS_METHODS.mcpGatewayServers,
+    WS_METHODS.mcpGatewaySignInStart,
+    WS_METHODS.mcpGatewaySignInComplete,
+    WS_METHODS.mcpGatewaySignOut,
+    WS_METHODS.providerMcpSignInStart,
+    WS_METHODS.providerMcpSignInComplete,
+  ] as const;
+  type Method = (typeof methods)[number];
+  const isMethod = (tag: string): tag is Method => (methods as ReadonlyArray<string>).includes(tag);
+  const group = WsRpcGroup.omit(
+    ...[...WsRpcGroup.requests.keys()].filter(
+      (tag): tag is Exclude<keyof typeof RPC_REQUIRED_SCOPES, Method> => !isMethod(tag),
+    ),
+  );
+  const call = Effect.fnUntraced(function* (scopes: ReadonlyArray<AuthEnvironmentScope>) {
+    const handled: Array<string> = [];
+    const answer = <A>(name: string, value: A) => Effect.sync(() => (handled.push(name), value));
+    const authorizationUrl = "https://logs.example/authorize";
+    const signedInAt = "2026-01-01T00:00:00.000Z";
+    const client = yield* RpcTest.makeClient(group).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          group.toLayerHandler(WS_METHODS.mcpGatewayServers, () =>
+            answer("list", { enabled: true, servers: [] }),
+          ),
+          group.toLayerHandler(WS_METHODS.mcpGatewaySignInStart, () =>
+            answer("start", { authorizationUrl }),
+          ),
+          group.toLayerHandler(WS_METHODS.mcpGatewaySignInComplete, () =>
+            answer("complete", { signedInAt }),
+          ),
+          group.toLayerHandler(WS_METHODS.mcpGatewaySignOut, () => answer("sign-out", undefined)),
+          group.toLayerHandler(WS_METHODS.providerMcpSignInStart, () =>
+            answer("card start", { authorizationUrl, signedInAt: null }),
+          ),
+          group.toLayerHandler(WS_METHODS.providerMcpSignInComplete, () =>
+            answer("card complete", { signedInAt }),
+          ),
+          RpcAuthorization.layer(scopes),
+        ),
+      ),
+    );
+    const server = "logs";
+    const callbackUrl = "http://127.0.0.1:4000/callback?code=c";
+    const card = {
+      threadId: ThreadId.make("thread"),
+      providerThreadId: ProviderThreadId.make("provider-thread"),
+      server,
+    };
+    const changes = [
+      yield* client[WS_METHODS.mcpGatewaySignInStart]({ server }).pipe(Effect.result),
+      yield* client[WS_METHODS.mcpGatewaySignInComplete]({ server, callbackUrl }).pipe(
+        Effect.result,
+      ),
+      yield* client[WS_METHODS.mcpGatewaySignOut]({ server }).pipe(Effect.result),
+      yield* client[WS_METHODS.providerMcpSignInStart](card).pipe(Effect.result),
+      yield* client[WS_METHODS.providerMcpSignInComplete]({ ...card, callbackUrl }).pipe(
+        Effect.result,
+      ),
+    ];
+    const list = yield* client[WS_METHODS.mcpGatewayServers]({}).pipe(Effect.result);
+    return { changes, list, handled };
+  });
+
+  it.effect.each([
+    ["a guest, who has no scopes", []],
+    ["someone who may only read", [AuthOrchestrationReadScope]],
+    ...(
+      ["read-only", "approval-required", "auto-accept-edits", "auto", "full-access"] as const
+    ).map((access) => [`an mcp-client session with ${access}`, mcpClientScopes(access)] as const),
+    [
+      "a limited link that may change settings and run work",
+      AuthStandardClientScopes.filter((scope) => scope !== AuthProvidersManageScope),
+    ],
+  ] as ReadonlyArray<readonly [string, ReadonlyArray<AuthEnvironmentScope>]>)(
+    "refuses to start, complete or end one for %s",
+    ([, scopes]) =>
+      Effect.gen(function* () {
+        const { changes, handled } = yield* call(scopes);
+        expect(changes).toHaveLength(5);
+        for (const change of changes) {
+          expect(change).toMatchObject({
+            failure: { requiredPermission: AuthProvidersManageScope },
+          });
+        }
+        // The list shows no more than the settings a reader already sees.
+        expect(handled).toEqual(scopes.includes(AuthOrchestrationReadScope) ? ["list"] : []);
+      }),
+  );
+
+  it.effect("serves whoever manages providers", () =>
+    Effect.gen(function* () {
+      const { handled } = yield* call([AuthProvidersManageScope]);
+      expect(handled).toEqual(["start", "complete", "sign-out", "card start", "card complete"]);
     }),
   );
 });

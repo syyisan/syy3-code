@@ -757,6 +757,47 @@ it.effect("signs in over plain HTTP only on this machine", () =>
   }).pipe(Effect.scoped, Effect.provide(layer)),
 );
 
+it.effect("never asks this machine on behalf of a server elsewhere", () =>
+  Effect.gen(function* () {
+    const oauth = yield* McpClientOAuth.McpClientOAuth;
+    for (const issuer of ["http://127.0.0.1:8080", "https://localhost"]) {
+      const requested: Array<string> = [];
+      const refused = yield* Effect.flip(
+        oauth.start(httpServer("remote", `https://mcp.example/${issuer.length}`)),
+      ).pipe(
+        Effect.provideService(FetchHttpClient.Fetch, async (input) => {
+          const url = String(input);
+          requested.push(url);
+          return url.includes("oauth-protected-resource")
+            ? Response.json({ authorization_servers: [issuer] })
+            : Response.json({
+                issuer,
+                authorization_endpoint: `${issuer}/authorize`,
+                token_endpoint: `${issuer}/token`,
+                registration_endpoint: `${issuer}/register`,
+              });
+        }),
+      );
+      assert.include(refused.detail, "doesn't offer an OAuth sign-in");
+      assert.isAbove(requested.length, 0);
+      for (const url of requested) assert.equal(new URL(url).hostname, "mcp.example");
+    }
+  }).pipe(Effect.scoped, Effect.provide(layer)),
+);
+
+it.effect("offers no page that isn't a web address", () =>
+  Effect.gen(function* () {
+    const oauth = yield* McpClientOAuth.McpClientOAuth;
+    for (const page of ["javascript:alert(1)", "file:///etc/passwd", "data:text/html,x"]) {
+      const mock = yield* oauthServer({ authorizationEndpoint: page });
+      const refused = yield* Effect.flip(oauth.start(httpServer("page", mock.url)));
+      assert.include(refused.detail, "doesn't offer an OAuth sign-in");
+      assert.notInclude(refused.detail, page);
+      assert.deepStrictEqual(mock.registrations, []);
+    }
+  }).pipe(Effect.scoped, Effect.provide(layer)),
+);
+
 it.effect("stays signed out when a background refresh was under way", () =>
   Effect.gen(function* () {
     const mock = yield* oauthServer();

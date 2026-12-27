@@ -1,0 +1,706 @@
+// @effect-diagnostics nodeBuiltinImport:off
+import * as NodeUtil from "node:util";
+
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { assert, it } from "@effect/vitest";
+import {
+  type McpServerConfigWrite,
+  type OrchestrationV2LinkOrigin,
+  ProjectId,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  ProviderMcpSignInError,
+  ProviderSessionId,
+  ProviderThreadId,
+  type ServerSettingsError,
+  type ServerSettingsPatch,
+  ThreadId,
+  type ThreadToolOverrides,
+} from "@t3tools/contracts";
+import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
+import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
+import * as Queue from "effect/Queue";
+import * as TestClock from "effect/testing/TestClock";
+import * as Tracer from "effect/Tracer";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+
+import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
+import * as ServerConfig from "../config.ts";
+import * as McpClientOAuth from "../mcp/McpClientOAuth.ts";
+import * as McpGateway from "../mcp/McpGateway.ts";
+import * as McpSignInCleanup from "../mcp/McpSignInCleanup.ts";
+import { idleThreadProjection, liveThreadShell } from "../mcp/McpToolAccess.testkit.ts";
+import { approve, mockUpstream, UPSTREAM_SECRETS } from "../mcp/mcpUpstream.testkit.ts";
+import { resolveAgentTools } from "../mcp/resolveAgentTools.ts";
+import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import * as ProviderSessionManager from "../orchestration-v2/ProviderSessionManager.ts";
+import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
+import * as ServerSettings from "../serverSettings.ts";
+import * as McpSignIn from "./McpSignIn.ts";
+
+const threadId = ThreadId.make("thread-sign-in");
+const providerThreadId = ProviderThreadId.make("provider-thread-sign-in");
+const providerSessionId = ProviderSessionId.make("provider-session-sign-in");
+const claude = ProviderInstanceId.make("claudeAgent");
+const now = DateTime.makeUnsafe("2026-01-01T00:00:00.000Z");
+const card = { threadId, providerThreadId, server: "logs" };
+const projectId = liveThreadShell(threadId).projectId;
+const AGENT_PAGE = "https://agent.example/authorize";
+const AGENT_CALLBACK = "http://127.0.0.1:4000/callback?code=agent";
+const gatewayOff = {
+  schemaVersion: 1 as const,
+  organization: "Example Corp",
+  limits: { mcpGateway: false },
+};
+
+const http = (url: string, extra: object = {}): McpServerConfigWrite => ({
+  enabled: true,
+  transport: { type: "http", url, headers: [], ...extra },
+});
+
+interface HarnessOptions {
+  readonly linkOrigin?: OrchestrationV2LinkOrigin;
+  readonly toolOverrides?: ThreadToolOverrides;
+  readonly policy?: typeof gatewayOff;
+  /** The agent has no sign-in of its own. */
+  readonly agentCannot?: boolean;
+  readonly layer?: Layer.Layer<never>;
+}
+
+const makeHarness = Effect.fn("makeHarness")(function* (
+  options: HarnessOptions = {},
+  servers: (base: string) => Record<string, McpServerConfigWrite> = (base) => ({
+    logs: http(`${base}/mcp`),
+  }),
+) {
+  const upstream = yield* mockUpstream;
+  const shell = {
+    ...liveThreadShell(threadId),
+    ...(options.linkOrigin === undefined ? {} : { linkOrigin: options.linkOrigin }),
+    ...(options.toolOverrides === undefined ? {} : { toolOverrides: options.toolOverrides }),
+  };
+  const agent: Array<string> = [];
+  const mcpSignIn: ProviderAdapter.ProviderAdapterV2McpSignIn = {
+    start: () => Effect.sync(() => (agent.push("start"), { authorizationUrl: AGENT_PAGE })),
+    complete: ({ callbackUrl }) => Effect.sync(() => void agent.push(callbackUrl)),
+  };
+  const signedOut = yield* Queue.unbounded<string>();
+  const layerOAuth = Layer.effect(
+    McpClientOAuth.McpClientOAuth,
+    Effect.gen(function* () {
+      const oauth = yield* McpClientOAuth.McpClientOAuth;
+      return McpClientOAuth.McpClientOAuth.of({
+        ...oauth,
+        signOut: (server) =>
+          oauth.signOut(server).pipe(Effect.tap(() => Queue.offer(signedOut, server.name))),
+      });
+    }),
+  ).pipe(Layer.provide(McpClientOAuth.layer));
+  const layerThreads = Layer.mergeAll(
+    Layer.mock(ProjectionStore.ProjectionStoreV2)({
+      getThreadShell: () => Effect.succeed(shell),
+    }),
+    Layer.mock(ThreadManagementService.ThreadManagementService)({
+      getThreadRecords: () =>
+        Effect.succeed({
+          ...idleThreadProjection(shell),
+          providerThreads: [
+            {
+              id: providerThreadId,
+              driver: ProviderDriverKind.make("claudeAgent"),
+              providerInstanceId: claude,
+              providerSessionId,
+              appThreadId: threadId,
+              ownerNodeId: null,
+              nativeThreadRef: null,
+              nativeConversationHeadRef: null,
+              status: "idle",
+              firstRunOrdinal: 1,
+              lastRunOrdinal: 1,
+              handoffIds: [],
+              forkedFrom: null,
+              createdAt: now,
+              updatedAt: now,
+            },
+          ],
+        }),
+    }),
+    Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({
+      get: () =>
+        Effect.succeedSome(
+          (options.agentCannot === true
+            ? {}
+            : { mcpSignIn }) as ProviderAdapter.ProviderAdapterV2SessionRuntime,
+        ),
+    }),
+  );
+  const services = yield* Layer.build(
+    Layer.mergeAll(McpSignIn.layer, McpSignInCleanup.layer).pipe(
+      Layer.provideMerge(McpGateway.layer),
+      Layer.provideMerge(layerOAuth),
+      Layer.provideMerge(layerThreads),
+      Layer.provideMerge(
+        // Saved before the cleanup watch starts, as on a server that has run before.
+        Layer.effectDiscard(
+          Effect.flatMap(ServerSettings.ServerSettingsService, (settings) =>
+            settings.updateSettings({ mcpServers: servers(upstream.base) }),
+          ),
+        ).pipe(Layer.provideMerge(ServerSettings.layer)),
+      ),
+      Layer.provideMerge(ServerSecretStore.layer),
+      Layer.provide(ManagedPolicy.layerTest(options.policy)),
+      Layer.provide(Layer.fresh(SqlitePersistence.layerMemory)),
+      Layer.provide(
+        Layer.fresh(ServerConfig.layerTest(process.cwd(), { prefix: "t3-mcp-sign-in-test-" })),
+      ),
+      Layer.provideMerge(
+        Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, FetchHttpClient.layer),
+      ),
+      Layer.provideMerge(options.layer ?? Layer.empty),
+    ),
+  );
+  const signIn = Context.get(services, McpSignIn.McpSignIn);
+  const settings = Context.get(services, ServerSettings.ServerSettingsService);
+  const oauth = Context.get(services, McpClientOAuth.McpClientOAuth);
+  const gateway = Context.get(services, McpGateway.McpGateway);
+  const save = (patch: ServerSettingsPatch) => settings.updateSettings(patch);
+  const signInFromSettings = Effect.fnUntraced(function* (server = "logs", project?: ProjectId) {
+    const target = { server, ...(project === undefined ? {} : { projectId: project }) };
+    const { authorizationUrl } = yield* signIn.gatewaySignInStart(target);
+    yield* signIn.gatewaySignInComplete({ ...target, callbackUrl: approve(authorizationUrl) });
+  });
+  const holds = (url: string, name = "logs") =>
+    oauth.holdsToken({ name, transport: { type: "http", url, headers: [] } });
+  /** Prepares the thread's session as the session manager does. */
+  const route = settings.getSettings.pipe(
+    Effect.flatMap((current) =>
+      gateway.route({
+        enabled: true,
+        providerInstanceId: claude,
+        threadId,
+        credentialId: "credential",
+        endpoint: "http://127.0.0.1:3773/mcp",
+        authorizationHeader: "Bearer session",
+        tools: resolveAgentTools(current, projectId, options.toolOverrides),
+      }),
+    ),
+  );
+  const status = (server = "logs") =>
+    signIn
+      .gatewayServers({})
+      .pipe(Effect.map(({ servers: rows }) => rows.find(({ name }) => name === server)?.signIn));
+  return {
+    agent,
+    gateway,
+    holds,
+    oauth,
+    route,
+    save,
+    settings,
+    signedOut,
+    signIn,
+    signInFromSettings,
+    status,
+    upstream,
+    url: `${upstream.base}/mcp`,
+  };
+});
+
+const nodeLayer = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer);
+
+it.live("signs in from settings, serves the sign-in to threads, and signs out", () =>
+  Effect.gen(function* () {
+    const { gateway, route, signIn, signInFromSettings, status, url } = yield* makeHarness();
+    assert.equal(yield* status(), "signed-out");
+    yield* route;
+    assert.isFalse(yield* gateway.routes(threadId, "logs"));
+    yield* signInFromSettings();
+    assert.equal(yield* status(), "signed-in");
+    // What the session manager compares at the next message, so its session reopens.
+    assert.notDeepEqual(yield* gateway.routed(threadId), yield* gateway.routable(threadId));
+    const { servers } = yield* route;
+    assert.include(JSON.stringify(servers), "/mcp/up/logs");
+    assert.notInclude(JSON.stringify(servers), url);
+
+    yield* signIn.gatewaySignOut({ server: "logs" });
+    assert.equal(yield* status(), "signed-out");
+    assert.deepEqual(yield* gateway.routable(threadId), []);
+    // Signing out twice changes nothing.
+    yield* signIn.gatewaySignOut({ server: "logs" });
+  }).pipe(Effect.scoped, Effect.provide(nodeLayer)),
+);
+
+it.live("leaves a card's sign-in to the agent while T3 has none of its own", () =>
+  Effect.gen(function* () {
+    const { agent, route, signIn, status, upstream } = yield* makeHarness();
+    yield* route;
+    const started = yield* signIn.start(card);
+    assert.deepEqual(started, { authorizationUrl: AGENT_PAGE, signedInAt: null });
+    yield* signIn.complete({ ...card, callbackUrl: AGENT_CALLBACK });
+    assert.deepEqual(agent, ["start", AGENT_CALLBACK]);
+    // T3 asked the server nothing, and holds nothing.
+    assert.equal(upstream.discoveries(), 0);
+    assert.equal(yield* status(), "signed-out");
+  }).pipe(Effect.scoped, Effect.provide(nodeLayer)),
+);
+
+it.live.each<{ readonly name: string; readonly options?: HarnessOptions; readonly oauth?: object }>(
+  [
+    { name: "a client from settings", oauth: { oauth: { clientId: "registered" } } },
+    { name: "an agent without a sign-in", options: { agentCannot: true } },
+  ],
+)("T3 signs in what only it can: $name", ({ options, oauth = {} }) =>
+  Effect.gen(function* () {
+    const { agent, signIn, status } = yield* makeHarness(options, (base) => ({
+      logs: http(`${base}/mcp`, oauth),
+    }));
+    const { authorizationUrl } = yield* signIn.start(card);
+    yield* signIn.complete({ ...card, callbackUrl: approve(authorizationUrl!) });
+    assert.deepEqual(agent, []);
+    assert.equal(yield* status(), "signed-in");
+  }).pipe(Effect.scoped, Effect.provide(nodeLayer)),
+);
+
+it.live("keeps a server T3 signed in to with T3, until T3 is signed out", () =>
+  Effect.gen(function* () {
+    const { agent, gateway, holds, oauth, route, signIn, signInFromSettings, upstream, url } =
+      yield* makeHarness();
+    yield* signInFromSettings();
+    // The session opened before the sign-in, so its card needs nothing more.
+    const known = yield* signIn.start(card);
+    assert.isNull(known.authorizationUrl);
+    assert.isNotNull(known.signedInAt);
+
+    yield* route;
+    const before = yield* gateway.routed(threadId);
+    const again = yield* signIn.start(card);
+    yield* signIn.complete({ ...card, callbackUrl: approve(again.authorizationUrl!) });
+    // The same server, but a new sign-in: a session that failed to connect must reopen.
+    assert.notDeepEqual(yield* gateway.routable(threadId), before);
+
+    // The service revokes it, and T3 can't refresh.
+    const server = { name: "logs", transport: { type: "http" as const, url, headers: [] } };
+    upstream.refuseRefresh();
+    yield* oauth.accessToken(server, "first-access-token");
+    assert.isFalse(yield* holds(url));
+    assert.include((yield* signIn.start(card)).authorizationUrl!, upstream.base);
+    assert.deepEqual(agent, []);
+
+    yield* gateway.forgetThread(threadId);
+    yield* signIn.gatewaySignOut({ server: "logs" });
+    assert.equal((yield* signIn.start(card)).authorizationUrl, AGENT_PAGE);
+  }).pipe(Effect.scoped, Effect.provide(nodeLayer)),
+);
+
+const link = { sessionId: "laptop", label: "laptop" };
+it.live.each<{
+  readonly name: string;
+  readonly options: HarnessOptions;
+  readonly t3: boolean;
+}>([
+  {
+    name: "a limited link's thread",
+    options: { linkOrigin: { ...link, access: "auto" } },
+    t3: false,
+  },
+  { name: "a thread from a link of unknown access", options: { linkOrigin: link }, t3: false },
+  {
+    name: "any thread under a policy without the gateway",
+    options: { policy: gatewayOff },
+    t3: false,
+  },
+  {
+    name: "a thread with the server switched off",
+    options: { toolOverrides: { mcpServers: { logs: false } } },
+    t3: false,
+  },
+  {
+    name: "a full-access link's thread",
+    options: { linkOrigin: { ...link, access: "full-access" } },
+    t3: true,
+  },
+  {
+    name: "an adopted thread",
+    options: { linkOrigin: { ...link, access: "auto", adopted: true } },
+    t3: true,
+  },
+])("T3 signs in for $name: $t3", ({ options, t3 }) =>
+  Effect.gen(function* () {
+    // Only T3 could sign this one in, so nothing but the thread rules it out.
+    const { agent, signIn, upstream } = yield* makeHarness(options, (base) => ({
+      logs: http(`${base}/mcp`, { oauth: { clientId: "registered" } }),
+    }));
+    const { authorizationUrl } = yield* signIn.start(card);
+    assert.equal(authorizationUrl!.startsWith(upstream.base), t3);
+    assert.deepEqual(agent, t3 ? [] : ["start"]);
+    if (!t3) assert.equal(upstream.discoveries(), 0);
+  }).pipe(Effect.scoped, Effect.provide(nodeLayer)),
+);
+
+it.live("only the sign-in that was started can be completed", () =>
+  Effect.gen(function* () {
+    const { agent, holds, save, signIn, url } = yield* makeHarness({}, (base) => ({
+      logs: http(`${base}/mcp`, { oauth: { clientId: "registered" } }),
+    }));
+    const failure = (callbackUrl: string, input: Partial<typeof card> = {}) =>
+      signIn.complete({ ...card, ...input, callbackUrl }).pipe(Effect.flip);
+    // Nobody started one: it is neither T3's nor passed on to the agent.
+    assert.include((yield* failure(AGENT_CALLBACK)).detail, "Start the sign-in");
+
+    const first = (yield* signIn.start(card)).authorizationUrl!;
+    // Another thread can't finish it, and neither can someone without its state.
+    const other = { threadId: ThreadId.make("thread-other") };
+    assert.include((yield* failure(approve(first), other)).detail, "Start the sign-in");
+    const forged = new URL(approve(first));
+    forged.searchParams.set("state", "guessed");
+    assert.include((yield* failure(forged.toString())).detail, "isn't from this sign-in");
+    const elsewhere = yield* signIn
+      .gatewaySignInComplete({ server: "logs", callbackUrl: forged.toString() })
+      .pipe(Effect.flip);
+    assert.include(elsewhere.detail, "isn't from this sign-in");
+
+    // A newer start replaces it.
+    const second = (yield* signIn.start(card)).authorizationUrl!;
+    assert.include((yield* failure(approve(first))).detail, "isn't from this sign-in");
+    // Settings moved on meanwhile: the old address must not get a sign-in.
+    yield* save({ mcpServers: { logs: { ...http(url), enabled: false } } });
+    assert.include((yield* failure(approve(second))).detail, "Start the sign-in");
+    assert.isFalse(yield* holds(url));
+    assert.deepEqual(agent, []);
+  }).pipe(Effect.scoped, Effect.provide(nodeLayer)),
+);
+
+it.live("a policy without the gateway stops sign-ins from settings but not a sign-out", () =>
+  Effect.gen(function* () {
+    const { signIn, upstream } = yield* makeHarness({ policy: gatewayOff });
+    const refused = yield* signIn.gatewaySignInStart({ server: "logs" }).pipe(Effect.flip);
+    assert.instanceOf(refused, ProviderMcpSignInError);
+    assert.include(refused.detail, "Example Corp");
+    assert.deepEqual(yield* signIn.gatewayServers({}), {
+      enabled: false,
+      servers: [
+        {
+          name: "logs",
+          summary: `${upstream.base}/mcp`,
+          unavailable: "labs-off",
+          signIn: "no-sign-in",
+        },
+      ],
+    });
+    assert.equal(upstream.discoveries(), 0);
+    yield* signIn.gatewaySignOut({ server: "logs" });
+  }).pipe(Effect.scoped, Effect.provide(nodeLayer)),
+);
+
+it.live("signs in to the address a variable gives, and lists only the variable", () => {
+  const environment: Record<string, string> = { SHELL: "/bin/false" };
+  return Effect.gen(function* () {
+    const { holds, signedOut, signIn, signInFromSettings, save, upstream, url } =
+      yield* makeHarness({}, (base) => {
+        environment.LOGS_ORIGIN = base;
+        return { logs: http("${LOGS_ORIGIN}/mcp"), unset: http("${NOT_SET}/mcp") };
+      });
+    const refused = yield* signIn.gatewaySignInStart({ server: "unset" }).pipe(Effect.flip);
+    assert.include(refused.detail, "environment variable");
+    yield* signInFromSettings();
+    assert.isTrue(yield* holds(url));
+
+    const listed = yield* signIn.gatewayServers({});
+    assert.deepEqual(listed.servers, [
+      { name: "logs", summary: "${LOGS_ORIGIN}/mcp", signIn: "signed-in" },
+      {
+        name: "unset",
+        summary: "${NOT_SET}/mcp",
+        unavailable: "insecure-address",
+        signIn: "no-sign-in",
+      },
+    ]);
+    assert.notInclude(JSON.stringify(listed), upstream.base);
+
+    // The same address written out keeps the sign-in; removing the server forgets it.
+    yield* save({ mcpServers: { logs: http(url), last: http(`${url}/last`) } });
+    yield* save({ mcpServers: { last: null } });
+    assert.equal(yield* Queue.take(signedOut), "last");
+    assert.isTrue(yield* holds(url));
+    yield* save({ mcpServers: { logs: null } });
+    assert.equal(yield* Queue.take(signedOut), "logs");
+    assert.isFalse(yield* holds(url));
+  }).pipe(
+    Effect.scoped,
+    Effect.provideService(HostProcess.Environment, environment),
+    Effect.provide(nodeLayer),
+  );
+});
+
+const otherProject = ProjectId.make("project:other");
+const removals: ReadonlyArray<{
+  readonly name: string;
+  readonly change: (
+    harness: Effect.Success<ReturnType<typeof makeHarness>>,
+  ) => Effect.Effect<unknown, ServerSettingsError>;
+  readonly project?: boolean;
+}> = [
+  { name: "removed", change: ({ save }) => save({ mcpServers: { logs: null } }) },
+  {
+    name: "renamed",
+    change: ({ save, url }) => save({ mcpServers: { logs: null, journal: http(url) } }),
+  },
+  {
+    name: "moved to another address",
+    change: ({ save, url }) => save({ mcpServers: { logs: http(`${url}/v2`) } }),
+  },
+  {
+    name: "turned into a command",
+    change: ({ save }) =>
+      save({
+        mcpServers: {
+          logs: { enabled: true, transport: { type: "stdio", command: "logs", args: [], env: [] } },
+        },
+      }),
+  },
+  {
+    name: "removed from a project",
+    project: true,
+    change: ({ save }) => save({ removeProjectMcpServer: { projectId, name: "logs" } }),
+  },
+  {
+    name: "moved within a project",
+    project: true,
+    change: ({ save, url }) =>
+      save({ setProjectMcpServer: { projectId, name: "logs", server: http(`${url}/v2`) } }),
+  },
+  {
+    name: "gone from a whole project save",
+    project: true,
+    change: ({ settings }) =>
+      settings.updateProjectSettingsOverrides(projectId, () => ({ mcpServers: {} })),
+  },
+];
+it.live.each(removals)("forgets the sign-in of a server $name", ({ change, project }) =>
+  Effect.gen(function* () {
+    const harness = yield* makeHarness({}, (base) =>
+      project === true ? {} : { logs: http(`${base}/mcp`) },
+    );
+    const { gateway, holds, save, signedOut, signIn, signInFromSettings, url } = harness;
+    if (project === true) {
+      yield* save({ setProjectMcpServer: { projectId, name: "logs", server: http(url) } });
+    }
+    const scope = project === true ? projectId : undefined;
+    yield* signInFromSettings("logs", scope);
+    assert.isTrue(yield* holds(url));
+    yield* harness.route;
+    const relay = yield* gateway.upstream(
+      { thread: { threadId, providerSessionId: "credential" } } as never,
+      "logs",
+    );
+    assert.isTrue(yield* relay!.active);
+
+    yield* change(harness);
+    assert.equal(yield* Queue.take(signedOut), "logs");
+    yield* relay!.ended;
+    assert.isFalse(yield* holds(url));
+    // A client that signs out for the removal itself finds it done.
+    yield* signIn.gatewaySignOut({ server: "logs", removingFrom: scope ?? null });
+  }).pipe(Effect.scoped, Effect.provide(nodeLayer)),
+);
+
+it.live("keeps a sign-in another project's same server still uses", () =>
+  Effect.gen(function* () {
+    const { holds, save, signedOut, signIn, signInFromSettings, url } = yield* makeHarness();
+    yield* save({
+      setProjectMcpServer: { projectId: otherProject, name: "logs", server: http(url) },
+    });
+    yield* signInFromSettings();
+    // The client's own sign-out ahead of the removal, then the removal.
+    yield* signIn.gatewaySignOut({ server: "logs", removingFrom: null });
+    yield* save({ mcpServers: { logs: null, last: http(`${url}/last`) } });
+    // Changes are handled in order, so this one's sign-out means the first was handled.
+    yield* save({ mcpServers: { last: null } });
+    assert.equal(yield* Queue.take(signedOut), "last");
+    assert.isTrue(yield* holds(url));
+    yield* save({ removeProjectMcpServer: { projectId: otherProject, name: "logs" } });
+    assert.equal(yield* Queue.take(signedOut), "logs");
+    assert.isFalse(yield* holds(url));
+  }).pipe(Effect.scoped, Effect.provide(nodeLayer)),
+);
+
+it.live("an unrelated save and a switch keep the sign-in", () =>
+  Effect.gen(function* () {
+    const { holds, save, signedOut, signInFromSettings, status, url } = yield* makeHarness();
+    yield* signInFromSettings();
+    yield* save({ threadTitleInstructions: "Short." });
+    yield* save({
+      mcpServers: { logs: { ...http(url), enabled: false }, last: http(`${url}/last`) },
+    });
+    yield* save({ mcpServers: { last: null } });
+    assert.equal(yield* Queue.take(signedOut), "last");
+    assert.isTrue(yield* holds(url));
+    // Still listed as signed in, so it can be signed out of.
+    assert.equal(yield* status(), "signed-in");
+  }).pipe(Effect.scoped, Effect.provide(nodeLayer)),
+);
+
+it.live("asks a server once however often it is listed", () =>
+  Effect.gen(function* () {
+    const { signIn, upstream } = yield* makeHarness();
+    yield* Effect.all([signIn.gatewayServers({}), signIn.gatewayServers({})], {
+      concurrency: "unbounded",
+    });
+    const asked = upstream.discoveries();
+    assert.isAbove(asked, 0);
+    yield* signIn.gatewayServers({});
+    assert.equal(upstream.discoveries(), asked);
+  }).pipe(Effect.scoped, Effect.provide(nodeLayer)),
+);
+
+/** The list alone, over a scripted status check. */
+const listHarness = Effect.fnUntraced(function* (
+  names: ReadonlyArray<string>,
+  status: McpClientOAuth.McpClientOAuth["Service"]["status"],
+) {
+  const services = yield* Layer.build(
+    McpSignIn.layer.pipe(
+      Layer.provide([
+        Layer.mock(ThreadManagementService.ThreadManagementService)({}),
+        Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({}),
+        Layer.mock(ProjectionStore.ProjectionStoreV2)({}),
+        Layer.mock(McpGateway.McpGateway)({}),
+        Layer.mock(McpClientOAuth.McpClientOAuth)({
+          holdsToken: () => Effect.succeed(false),
+          status,
+        }),
+        ServerSettings.layerTest({
+          mcpServers: Object.fromEntries(
+            names.map((name) => [name, http(`https://${name}.example/mcp`)]),
+          ),
+        }),
+      ]),
+    ),
+  );
+  return Context.get(services, McpSignIn.McpSignIn);
+});
+
+it.effect("lists servers that never answer after one wait, asking a few at a time", () =>
+  Effect.gen(function* () {
+    let running = 0;
+    let most = 0;
+    let asked = 0;
+    const full = yield* Deferred.make<void>();
+    const names = Array.from({ length: 9 }, (_, index) => `slow-${index}`);
+    const signIn = yield* listHarness(names, () =>
+      Effect.gen(function* () {
+        asked += 1;
+        running += 1;
+        most = Math.max(most, running);
+        if (running === 4) yield* Deferred.succeed(full, undefined);
+        return yield* Effect.never;
+      }).pipe(Effect.onExit(() => Effect.sync(() => (running -= 1)))),
+    );
+    const listing = yield* signIn.gatewayServers({}).pipe(Effect.forkChild);
+    yield* Deferred.await(full);
+    yield* TestClock.adjust("10 seconds");
+    const { servers } = yield* Fiber.join(listing);
+    assert.deepEqual([...new Set(servers.map(({ signIn: state }) => state))], ["unreachable"]);
+    assert.equal(most, 4);
+    // One that just didn't answer isn't asked again at once.
+    const before = asked;
+    const again = yield* signIn.gatewayServers({}).pipe(Effect.forkChild);
+    yield* TestClock.adjust("10 seconds");
+    yield* Fiber.join(again);
+    assert.isAtMost(asked, names.length);
+    assert.isAtLeast(asked, before);
+  }).pipe(Effect.scoped, Effect.provide(nodeLayer)),
+);
+
+it.effect("a caller that leaves doesn't end the check others wait for", () =>
+  Effect.gen(function* () {
+    const answer = yield* Deferred.make<"signedOut">();
+    const started = yield* Deferred.make<void>();
+    let asked = 0;
+    const signIn = yield* listHarness(["logs"], () =>
+      Effect.sync(() => (asked += 1)).pipe(
+        Effect.andThen(Deferred.succeed(started, undefined)),
+        Effect.andThen(Deferred.await(answer)),
+      ),
+    );
+    const first = yield* signIn.gatewayServers({}).pipe(Effect.forkChild);
+    yield* Deferred.await(started);
+    yield* Fiber.interrupt(first);
+    yield* Deferred.succeed(answer, "signedOut");
+    assert.equal((yield* signIn.gatewayServers({})).servers[0]?.signIn, "signed-out");
+    assert.equal(asked, 1);
+    // A later visit asks again.
+    yield* TestClock.adjust("61 seconds");
+    yield* signIn.gatewayServers({});
+    assert.equal(asked, 2);
+  }).pipe(Effect.scoped, Effect.provide(nodeLayer)),
+);
+
+it.live("keeps every credential out of answers, errors, logs and spans", () => {
+  const recorded: Array<string> = [];
+  const record = (...values: ReadonlyArray<unknown>) => {
+    recorded.push(NodeUtil.inspect(values, { depth: 12, maxStringLength: null }));
+  };
+  const tracer = Tracer.make({
+    span: (options) => {
+      const span = new Tracer.NativeSpan(options);
+      const end = span.end.bind(span);
+      span.end = (endTime, exit) => {
+        record(span.name, [...span.attributes], span.events, exit._tag === "Failure" && exit.cause);
+        end(endTime, exit);
+      };
+      return span;
+    },
+  });
+  const layer = Layer.merge(
+    Logger.layer([Logger.make(({ message, cause }) => record(message, cause))], {
+      mergeWithExisting: false,
+    }),
+    Layer.succeed(Tracer.Tracer, tracer),
+  );
+  return Effect.gen(function* () {
+    const { save, signedOut, signIn } = yield* makeHarness({ layer }, (base) => ({
+      logs: http(`${base}/mcp`, {
+        headers: [{ name: "X-Key", value: "header-secret", sensitive: true }],
+        oauth: {
+          clientId: "registered",
+          clientSecret: { value: "client-secret", sensitive: true },
+        },
+      }),
+    }));
+    const { authorizationUrl } = yield* signIn.start(card);
+    const callbackUrl = approve(authorizationUrl!);
+    const wrong = new URL(callbackUrl);
+    wrong.searchParams.set("state", "guessed-state");
+    record(yield* signIn.complete({ ...card, callbackUrl: wrong.toString() }).pipe(Effect.flip));
+    record(yield* signIn.complete({ ...card, callbackUrl }));
+    record(yield* signIn.complete({ ...card, callbackUrl }).pipe(Effect.flip));
+    record(yield* signIn.gatewayServers({}));
+    yield* save({ mcpServers: { logs: null } });
+    yield* Queue.take(signedOut);
+    record(yield* signIn.gatewayServers({}));
+
+    const all = recorded.join("\n");
+    assert.include(all, "McpSignIn.complete");
+    const state = new URL(callbackUrl).searchParams.get("state")!;
+    for (const secret of [
+      ...UPSTREAM_SECRETS,
+      "header-secret",
+      "client-secret",
+      "guessed-state",
+      state,
+    ]) {
+      assert.notInclude(all, secret);
+    }
+  }).pipe(Effect.withTracer(tracer), Effect.scoped, Effect.provide(nodeLayer));
+});

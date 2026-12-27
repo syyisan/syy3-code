@@ -6232,6 +6232,8 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     "surfaces a user MCP server that fails to start %s the turn, with a sign-in when it needs one",
     (timing) =>
       Effect.gen(function* () {
+        // During the turn, the gateway also says example_mcp waits on T3's own sign-in.
+        const relayed = timing === "during";
         const nativeThreadId = "mcp-startup-failed-thread";
         const nativeTurnId = "mcp-startup-failed-turn";
         const startupError =
@@ -6309,7 +6311,29 @@ describe("CodexAdapterV2 post-settle continuation", () => {
             },
           ],
         });
-        const harness = yield* makeCodexReplayHarness(transcript);
+        const sessions = yield* McpProviderSessions.McpProviderSessions;
+        let relayedThread: ThreadId | undefined;
+        const harness = yield* makeCodexReplayHarness(
+          transcript,
+          undefined,
+          undefined,
+          undefined,
+          // Once the turn runs: a session known earlier would change how the turn starts.
+          (entry) =>
+            entry.label !== "mcp-starting" || relayedThread === undefined
+              ? Effect.void
+              : sessions.set({
+                  environmentId: EnvironmentId.make("environment-codex-gateway"),
+                  threadId: relayedThread,
+                  providerSessionId: "provider-session-codex-gateway",
+                  providerInstanceId: ProviderInstanceId.make("codex"),
+                  endpoint: "http://127.0.0.1:43123/mcp",
+                  authorizationHeader: "Bearer secret-codex-token",
+                  browserToolsAvailable: true,
+                  gatewaySignInRequired: (server) => Effect.succeed(server === "example_mcp"),
+                }),
+        );
+        if (relayed) relayedThread = harness.threadId;
         yield* harness.runtime.startTurn(
           makeCodexTestTurnInput({
             threadId: harness.threadId,
@@ -6326,7 +6350,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
             : [],
         );
         assert.deepEqual(notices, [
-          ["MCP server example_mcp failed to start", null],
+          ["MCP server example_mcp failed to start", relayed ? "example_mcp" : null],
           ["MCP server login_mcp failed to start", "login_mcp"],
         ]);
       }).pipe(

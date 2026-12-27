@@ -1,6 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off - The upstream MCP server is a plain node:http server the gateway reaches over a real socket.
-import * as NodeHttp from "node:http";
-
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
@@ -11,9 +8,14 @@ import {
   EventId,
   type OrchestrationV2LinkOrigin,
   ProjectId,
+  MessageId,
+  ProviderDriverKind,
   ProviderInstanceId,
+  ProviderThreadId,
   type ResolvedMcpServer,
+  RunId,
   ThreadId,
+  type ThreadToolOverrides,
 } from "@t3tools/contracts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as Context from "effect/Context";
@@ -46,191 +48,9 @@ import type { McpThreadInvocationScope } from "./McpInvocationContext.ts";
 import * as McpSessionRegistry from "./McpSessionRegistry.ts";
 import * as McpSignInNotices from "./McpSignInNotices.ts";
 import { agentTools } from "./resolveAgentTools.ts";
+import { LARGE_ANSWER, mockUpstream, signIn } from "./mcpUpstream.testkit.ts";
 
 // Live clock throughout: the sign-in's expiry and the handler's refresh check must agree.
-
-interface UpstreamHit {
-  readonly path: string;
-  readonly headers: NodeHttp.IncomingHttpHeaders;
-  readonly body: string;
-}
-
-const LARGE_ANSWER = 4 * 1024 * 1024;
-
-/**
- * An OAuth-protected MCP server: JSON for most methods, SSE for tools/call. A call to the tool
- * `slow` sends one event and holds the stream until released or the caller goes away.
- */
-const mockUpstream = Effect.acquireRelease(
-  Effect.promise(
-    () =>
-      new Promise<{
-        readonly base: string;
-        readonly hits: Array<UpstreamHit>;
-        /** Access tokens /mcp refuses as if the upstream revoked them. */
-        readonly refused: Set<string>;
-        readonly refreshes: () => number;
-        /** Resolves when a held stream's caller disconnects. */
-        readonly heldClosed: Promise<void>;
-        /** Resolves when a stalled call reached the upstream. */
-        readonly stallArrived: Promise<void>;
-        readonly releaseHeld: () => void;
-        readonly close: () => void;
-      }>((resolve) => {
-        const hits: Array<UpstreamHit> = [];
-        const refused = new Set<string>();
-        let refreshes = 0;
-        let held: NodeHttp.ServerResponse | undefined;
-        let markClosed: () => void = () => undefined;
-        const heldClosed = new Promise<void>((done) => (markClosed = done));
-        let markStalled: () => void = () => undefined;
-        const stallArrived = new Promise<void>((done) => (markStalled = done));
-        const server = NodeHttp.createServer((request, response) => {
-          let body = "";
-          request.on("data", (chunk) => (body += chunk));
-          request.on("end", () => {
-            const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
-            const json = (status: number, value: unknown, headers = {}) => {
-              response.writeHead(status, { "content-type": "application/json", ...headers });
-              response.end(JSON.stringify(value));
-            };
-            const path = (request.url ?? "").split("?")[0] ?? "";
-            if (path.startsWith("/.well-known/oauth-protected-resource")) {
-              const resource = path.slice("/.well-known/oauth-protected-resource".length) || "/mcp";
-              return json(200, { resource: `${base}${resource}`, authorization_servers: [base] });
-            }
-            if (path === "/.well-known/oauth-authorization-server") {
-              return json(200, {
-                issuer: base,
-                authorization_endpoint: `${base}/authorize`,
-                token_endpoint: `${base}/token`,
-                registration_endpoint: `${base}/register`,
-              });
-            }
-            if (path === "/register") return json(201, { client_id: "registered" });
-            if (path === "/token") {
-              const form = new URLSearchParams(body);
-              if (form.get("grant_type") === "refresh_token") refreshes += 1;
-              return form.get("grant_type") === "refresh_token"
-                ? json(200, { access_token: "second", expires_in: 3600 })
-                : json(200, { access_token: "first", expires_in: 3600, refresh_token: "r" });
-            }
-            hits.push({ path, headers: request.headers, body });
-            if (path === "/moved") {
-              response.writeHead(302, { location: `${base}/elsewhere` });
-              return response.end();
-            }
-            if (path !== "/mcp") return json(404, {});
-            const token = (request.headers.authorization ?? "").replace(/^Bearer /, "");
-            if (refused.has(token)) {
-              return json(
-                401,
-                { error: "invalid_token" },
-                {
-                  "www-authenticate": `Bearer resource_metadata="${base}/.well-known/oauth-protected-resource"`,
-                },
-              );
-            }
-            const message = JSON.parse(body) as {
-              id?: number;
-              method: string;
-              params?: { name?: string; protocolVersion?: string };
-            };
-            if (message.id === undefined) {
-              response.writeHead(202);
-              return response.end();
-            }
-            const event = (value: unknown) => `event: message\ndata: ${JSON.stringify(value)}\n\n`;
-            if (message.method === "tools/call" && message.params?.name === "drop") {
-              request.socket.destroy();
-              return;
-            }
-            if (message.method === "tools/call" && message.params?.name === "large") {
-              return json(200, {
-                jsonrpc: "2.0",
-                id: message.id,
-                result: { content: [{ type: "text", text: "x".repeat(LARGE_ANSWER) }] },
-              });
-            }
-            if (message.method === "tools/call" && message.params?.name === "stall") {
-              // Answers nothing until the caller goes away.
-              held = response;
-              markStalled();
-              response.on("close", () => markClosed());
-              return;
-            }
-            if (message.method === "tools/call") {
-              response.writeHead(200, { "content-type": "text/event-stream" });
-              response.write(
-                event({
-                  jsonrpc: "2.0",
-                  method: "notifications/progress",
-                  params: { progress: 1 },
-                }),
-              );
-              if (message.params?.name === "slow") {
-                held = response;
-                response.on("close", () => markClosed());
-                return;
-              }
-              response.end(
-                event({
-                  jsonrpc: "2.0",
-                  id: message.id,
-                  result: { content: [{ type: "text", text: "done" }] },
-                }),
-              );
-              return;
-            }
-            if (message.method === "tools/list") {
-              return json(200, {
-                jsonrpc: "2.0",
-                id: message.id,
-                result: {
-                  tools: [
-                    {
-                      name: "echo",
-                      description: "Echo the given text back.",
-                      inputSchema: { type: "object", properties: { text: { type: "string" } } },
-                    },
-                  ],
-                },
-              });
-            }
-            return json(
-              200,
-              {
-                jsonrpc: "2.0",
-                id: message.id,
-                result: {
-                  protocolVersion: message.params?.protocolVersion ?? "2025-06-18",
-                  capabilities: { tools: {} },
-                  serverInfo: { name: "mock-logs", version: "1.0.0" },
-                },
-              },
-              { "mcp-session-id": "upstream-session", "set-cookie": "upstream=1" },
-            );
-          });
-        });
-        server.listen(0, "127.0.0.1", () =>
-          resolve({
-            base: `http://127.0.0.1:${(server.address() as { port: number }).port}`,
-            hits,
-            refused,
-            refreshes: () => refreshes,
-            heldClosed,
-            stallArrived,
-            releaseHeld: () => held?.end(),
-            close: () => {
-              held?.destroy();
-              server.close();
-            },
-          }),
-        );
-      }),
-  ),
-  (server) => Effect.sync(server.close),
-);
 
 const threadA = ThreadId.make("thread-a");
 const threadB = ThreadId.make("thread-b");
@@ -400,15 +220,6 @@ const handlerFor = (
 const rpc = (method: string, id = 1, params: object = {}) =>
   JSON.stringify({ jsonrpc: "2.0", id, method, params });
 
-const signIn = Effect.fn("signIn")(function* (server: ResolvedMcpServer) {
-  const oauth = yield* McpClientOAuth.McpClientOAuth;
-  const approved = new URL((yield* oauth.start(server)).authorizationUrl);
-  const callback = new URL(approved.searchParams.get("redirect_uri")!);
-  callback.searchParams.set("code", "c");
-  callback.searchParams.set("state", approved.searchParams.get("state")!);
-  yield* oauth.complete(server, callback.toString());
-});
-
 const setup = Effect.gen(function* () {
   const upstream = yield* mockUpstream;
   const services = yield* Layer.build(makeShared());
@@ -501,7 +312,7 @@ it.live("points every agent at the gateway while it is on", () =>
       });
       // Provider config never sees the upstream's address, token, client secret or headers.
       const config = JSON.stringify(routed);
-      for (const secret of ["first", "client-secret", upstream.base, "X-Team"]) {
+      for (const secret of ["first-access-token", "client-secret", upstream.base, "X-Team"]) {
         assert.notInclude(config, secret);
       }
       // Servers T3 holds no sign-in for keep their own; stdio servers stay direct.
@@ -579,7 +390,7 @@ it.live("relays a routed session to its upstream with T3's token added only ther
     assert.strictEqual(initialized.headers.get("mcp-session-id"), "upstream-session");
     assert.isNull(initialized.headers.get("set-cookie"));
     const [hit] = upstream.hits;
-    assert.strictEqual(hit?.headers.authorization, "Bearer first");
+    assert.strictEqual(hit?.headers.authorization, "Bearer first-access-token");
     assert.strictEqual(hit?.headers["x-team"], "core");
     assert.strictEqual(hit?.headers["mcp-protocol-version"], "2025-06-18");
     assert.isUndefined(hit?.headers.cookie);
@@ -604,12 +415,12 @@ it.live("relays a routed session to its upstream with T3's token added only ther
     assert.isTrue((yield* Effect.promise(() => held.reader.read())).done);
 
     // A token the upstream revoked early is refreshed once and the call retried.
-    upstream.refused.add("first");
+    upstream.refused.add("first-access-token");
     const retried = yield* call(handler, "/mcp/up/logs", { bearer: "session-a" });
     assert.strictEqual(retried.status, 200);
     assert.deepStrictEqual(
       upstream.hits.slice(-2).map((entry) => entry.headers.authorization),
-      ["Bearer first", "Bearer second"],
+      ["Bearer first-access-token", "Bearer second-access-token"],
     );
   }).pipe(Effect.scoped),
 );
@@ -844,8 +655,8 @@ it.live("asks for a sign-in when a routed grant is lost, and recovers without a 
     yield* route();
     const { handler } = yield* handlerFor(services, { servers });
     yield* call(handler, "/mcp/up/logs", { bearer: "session-a" });
-    upstream.refused.add("first");
-    upstream.refused.add("second");
+    upstream.refused.add("first-access-token");
+    upstream.refused.add("second-access-token");
     const lost = yield* call(handler, "/mcp/up/logs", {
       bearer: "session-a",
       body: rpc("tools/call", 5),
@@ -905,6 +716,161 @@ it.live("keeps a call running through an unrelated settings change, and ends it 
   }).pipe(Effect.scoped),
 );
 
+it.live("ends an open stream when its thread switches the server off", () =>
+  Effect.gen(function* () {
+    const { gateway, route, services, upstream, servers } = yield* setup;
+    yield* route();
+    const { handler } = yield* handlerFor(services, { servers });
+    yield* call(handler, "/mcp/up/logs", { bearer: "session-a" });
+    const held = yield* openHeldStream(handler);
+    const relay = yield* gateway.upstream(scopeOf(threadA, "credential-a"), "logs");
+
+    const sink = Context.get(services, EventSink.EventSinkV2);
+    const projections = Context.get(services, ProjectionStore.ProjectionStoreV2);
+    const update = Effect.fnUntraced(function* (
+      threadId: ThreadId,
+      change: { readonly title?: string; readonly toolOverrides?: ThreadToolOverrides },
+    ) {
+      const { thread } = yield* projections.getThreadRecords(threadId, []);
+      yield* sink.write({
+        events: [
+          {
+            id: EventId.make(`event:update:${threadId}:${JSON.stringify(change)}`),
+            type: "thread.metadata-updated",
+            threadId,
+            occurredAt: yield* DateTime.now,
+            payload: { ...thread, ...change },
+          },
+        ],
+      });
+    });
+    const off = { mcpServers: { logs: false } };
+    // Another thread's switch, and a change to this one that leaves its servers alone.
+    yield* update(threadB, { toolOverrides: off });
+    yield* update(threadA, { title: "Renamed" });
+    const settings = Effect.succeed(settingsFor(servers));
+    yield* gateway.threadChanged(threadA, settings).pipe(Effect.provide(services));
+    assert.isTrue(yield* relay!.active);
+
+    yield* update(threadA, { toolOverrides: off });
+    assert.isTrue((yield* Effect.promise(() => held.reader.read())).done);
+    yield* Effect.promise(() => upstream.heldClosed);
+    assert.isFalse(yield* relay!.active);
+  }).pipe(Effect.scoped),
+);
+
+it.live("asks the thread to sign in when a call finds no usable sign-in", () =>
+  Effect.gen(function* () {
+    const { gateway, route, services, upstream, servers, logs } = yield* setup;
+    const sink = Context.get(services, EventSink.EventSinkV2);
+    const projections = Context.get(services, ProjectionStore.ProjectionStoreV2);
+    const notices = (threadId: ThreadId) =>
+      projections
+        .getThreadRecords(threadId, ["turnItems"])
+        .pipe(
+          Effect.map(({ turnItems }) =>
+            turnItems.flatMap((item) =>
+              item.type === "system_notice" ? [[item.mcpSignIn?.server, item.message]] : [],
+            ),
+          ),
+        );
+    const startRun = Effect.fnUntraced(function* (threadId: ThreadId, instanceId = claude) {
+      const occurredAt = yield* DateTime.now;
+      const runId = RunId.make(`run:${threadId}`);
+      yield* sink.write({
+        events: [
+          {
+            id: EventId.make(`event:run:${threadId}`),
+            type: "run.created",
+            threadId,
+            runId,
+            occurredAt,
+            payload: {
+              id: runId,
+              threadId,
+              ordinal: 1,
+              providerInstanceId: instanceId,
+              modelSelection: { instanceId, model: "test" },
+              providerThreadId: ProviderThreadId.make(`provider-thread:${threadId}`),
+              userMessageId: MessageId.make(`message:${threadId}`),
+              rootNodeId: null,
+              activeAttemptId: null,
+              status: "running",
+              requestedAt: occurredAt,
+              startedAt: occurredAt,
+              completedAt: null,
+              checkpointId: null,
+              contextHandoffId: null,
+            },
+          },
+        ],
+      });
+    });
+    yield* route();
+    yield* gateway.route({
+      enabled: true,
+      providerInstanceId: antigravity,
+      threadId: threadAntigravity,
+      credentialId: "credential-antigravity",
+      endpoint: "http://127.0.0.1:3773/mcp",
+      authorizationHeader: "Bearer session-antigravity",
+      tools: agentTools(servers, []),
+    });
+    yield* startRun(threadA);
+    yield* startRun(threadAntigravity, antigravity);
+    const { handler } = yield* handlerFor(services, {
+      servers,
+      settings: ServerSettings.layerTest({
+        mcpServers: settingsFor(servers).mcpServers,
+        providerInstances: {
+          [claude]: { driver: ProviderDriverKind.make("claudeAgent"), enabled: true },
+          [antigravity]: { driver: ProviderDriverKind.make("antigravity"), enabled: true },
+        },
+      }),
+    });
+    const status = (body: string, bearer = "session-a") =>
+      call(handler, "/mcp/up/logs", { bearer, body }).pipe(
+        Effect.map((response) => response.status),
+      );
+    const listTools = rpc("tools/list");
+    assert.strictEqual(yield* status(listTools), 200);
+    assert.isFalse(yield* gateway.signInRequired(threadA, "logs"));
+
+    upstream.refused.add("first-access-token");
+    upstream.refused.add("second-access-token");
+    // Claude reports a server that fails to start itself, and asks the gateway why.
+    assert.strictEqual(yield* status(rpc("initialize")), 401);
+    assert.isTrue(yield* gateway.signInRequired(threadA, "logs"));
+    assert.deepStrictEqual(yield* notices(threadA), []);
+    // A failed call only T3 can explain; asked for again, it is still one notice.
+    assert.strictEqual(yield* status(listTools), 401);
+    assert.strictEqual(yield* status(listTools), 401);
+    const notice = [["logs", "Sign in to logs in syy3code for the agent to use it."]];
+    assert.deepStrictEqual(yield* notices(threadA), notice);
+    // Antigravity doesn't report it, so its handshake asks too.
+    assert.strictEqual(yield* status(rpc("initialize"), "session-antigravity"), 401);
+    assert.deepStrictEqual(yield* notices(threadAntigravity), notice);
+
+    upstream.refused.clear();
+    yield* signIn(logs).pipe(Effect.provide(services));
+    assert.strictEqual(yield* status(listTools), 200);
+    assert.isFalse(yield* gateway.signInRequired(threadA, "logs"));
+
+    // A limited link's thread is never offered a sign-in it couldn't use.
+    yield* startRun(threadFenced);
+    const signInNotices = yield* McpSignInNotices.McpSignInNotices.pipe(
+      Effect.provide(
+        McpSignInNotices.layer.pipe(
+          Layer.provide(Layer.merge(Layer.succeedContext(services), IdAllocator.layer)),
+          Layer.provide(NodeCrypto.layer),
+        ),
+      ),
+    );
+    yield* signInNotices.announce(threadFenced, "logs");
+    assert.deepStrictEqual(yield* notices(threadFenced), []);
+  }).pipe(Effect.scoped),
+);
+
 it.live("aborting a call that has no answer yet cancels it upstream", () =>
   Effect.gen(function* () {
     const { route, services, upstream, servers } = yield* setup;
@@ -946,7 +912,7 @@ it.live("refreshes a refused token once for calls made at the same time", () =>
     const { route, services, upstream, servers } = yield* setup;
     yield* route();
     const { handler } = yield* handlerFor(services, { servers });
-    upstream.refused.add("first");
+    upstream.refused.add("first-access-token");
     const statuses = yield* Effect.all(
       Array.from({ length: 5 }, () =>
         call(handler, "/mcp/up/logs", { bearer: "session-a" }).pipe(
@@ -1105,8 +1071,8 @@ it.live("keeps tokens, secrets and upstream addresses out of its own answers and
     assert.strictEqual(yield* record({ bearer: "session-a" }), 200);
     assert.strictEqual(yield* record({ bearer: "session-b" }), 404);
     assert.strictEqual(yield* record({ bearer: "made-up" }), 401);
-    upstream.refused.add("first");
-    upstream.refused.add("second");
+    upstream.refused.add("first-access-token");
+    upstream.refused.add("second-access-token");
     assert.strictEqual(yield* record({ bearer: "session-a" }), 401);
     upstream.refused.clear();
     // The connection drops: the error names no address.
@@ -1122,9 +1088,9 @@ it.live("keeps tokens, secrets and upstream addresses out of its own answers and
       "session-b",
       "made-up",
       upstream.base,
-      "Bearer first",
-      '"first"',
-      '"second"',
+      "Bearer first-access-token",
+      "first-access-token",
+      "second-access-token",
       "core",
     ]) {
       assert.notInclude(seen, secret);
