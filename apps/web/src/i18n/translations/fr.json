@@ -14525,5 +14525,10 @@
     },
     " de plus dans Éléments associés"
   ],
-  "90dfebe26eb86b2d": "Options de sélection de la page"
+  "90dfebe26eb86b2d": "Options de sélection de la page",
+  "b94e09b4e1570d52": "La destination ne peut pas recevoir de pièces jointes.",
+  "5576c31d332f3ff1": "Le fichier est introuvable ou illisible.",
+  "be496bcd4427242b": "Le fichier dépasse les limites du transfert.",
+  "051ec643e54cf4e3": "Les pièces jointes restent ici lors du transfert depuis cette version.",
+  "177fe6f0349c3d03": "{count, plural, one {{count} pièce jointe restera ici.} other {{count} pièces jointes resteront ici.}}"
 }

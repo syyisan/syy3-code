@@ -14525,5 +14525,10 @@
     },
     " mais em Itens vinculados"
   ],
-  "90dfebe26eb86b2d": "Opções de seleção da página"
+  "90dfebe26eb86b2d": "Opções de seleção da página",
+  "b94e09b4e1570d52": "O destino não pode receber anexos.",
+  "5576c31d332f3ff1": "O arquivo está ausente ou não pode ser lido.",
+  "be496bcd4427242b": "O arquivo excede os limites da transferência.",
+  "051ec643e54cf4e3": "Ao transferir desta versão, os anexos ficam aqui.",
+  "177fe6f0349c3d03": "{count, plural, one {{count} anexo ficará aqui.} other {{count} anexos ficarão aqui.}}"
 }

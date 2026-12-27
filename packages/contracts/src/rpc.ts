@@ -56,6 +56,7 @@ import {
   PeerLinkRemoveResult,
   PeerLinkRequestAnswerInput,
   PeerLinkRequestError,
+  ThreadHandoffAttachmentNotice,
   ThreadHandoffError,
   PeerLinkSummary,
   PeerLinkThreadHistoryInput,
@@ -1145,6 +1146,7 @@ const ThreadHandoffOption = Schema.Struct({
   reason: Schema.NullOr(Schema.String),
   projectSelectionRequired: Schema.optionalKey(Schema.Boolean),
   projectChoices: Schema.optionalKey(Schema.Array(ThreadHandoffProjectChoice)),
+  attachmentReceiving: Schema.optionalKey(Schema.Literal(true)),
 });
 export type ThreadHandoffOption = typeof ThreadHandoffOption.Type;
 
@@ -1154,6 +1156,12 @@ const WsThreadHandoffOptionsRpc = Rpc.make(WS_METHODS.threadHandoffOptions, {
     options: Schema.Array(ThreadHandoffOption),
     /** The thread moves with its No project folder, so no destination project is chosen. */
     scratch: Schema.optionalKey(Schema.Boolean),
+    attachments: Schema.optionalKey(
+      Schema.Struct({
+        legacy: ThreadHandoffAttachmentNotice,
+        supported: Schema.optionalKey(ThreadHandoffAttachmentNotice),
+      }),
+    ),
   }),
   error: Schema.Union([ThreadHandoffError, EnvironmentAuthorizationError]),
 });
@@ -1165,6 +1173,7 @@ const WsThreadHandoffStartRpc = Rpc.make(WS_METHODS.threadHandoffStart, {
     projectId: Schema.optional(ProjectId),
     /** The agent's request this accepts, when the move answers one. */
     turnItemId: Schema.optional(TurnItemId),
+    attachmentNoticeKey: Schema.optional(ThreadHandoffAttachmentNotice.fields.key),
   }),
   success: OrchestrationV2ThreadHandoff,
   error: Schema.Union([ThreadHandoffError, EnvironmentAuthorizationError]),

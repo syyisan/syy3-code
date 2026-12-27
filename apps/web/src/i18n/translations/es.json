@@ -14521,5 +14521,10 @@
     },
     " más en Elementos vinculados"
   ],
-  "90dfebe26eb86b2d": "Opciones de selección de la página"
+  "90dfebe26eb86b2d": "Opciones de selección de la página",
+  "b94e09b4e1570d52": "El destino no puede recibir archivos adjuntos.",
+  "5576c31d332f3ff1": "El archivo falta o no se puede leer.",
+  "be496bcd4427242b": "El archivo supera los límites del traslado.",
+  "051ec643e54cf4e3": "Al trasladar desde esta versión, los archivos adjuntos se quedan aquí.",
+  "177fe6f0349c3d03": "{count, plural, one {{count} archivo adjunto se quedará aquí.} other {{count} archivos adjuntos se quedarán aquí.}}"
 }

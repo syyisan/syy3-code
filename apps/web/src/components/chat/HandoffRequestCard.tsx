@@ -26,6 +26,7 @@ import { useRef, useState } from "react";
 import { mintPairingCodeOn } from "~/state/peerPairingCode";
 import { peerLinkEnvironment, useLinkableMachines } from "~/state/peerLinks";
 import { useEnvironmentQuery } from "~/state/query";
+import { environmentPresentations } from "~/state/presentation";
 import { useEnvironmentsWithScope } from "~/state/session";
 import { canMoveThreadsAtom, threadHandoffEnvironment } from "~/state/threadHandoff";
 import { useAtomCommand } from "~/state/use-atom-command";
@@ -33,6 +34,7 @@ import { Button } from "../ui/button";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { LinkAccessPicker } from "../settings/LinkAccessPicker";
 import { useHandoffProject } from "./useHandoffProject";
+import { HandoffAttachmentWarning } from "./HandoffAttachmentWarning";
 import { WorkLogRow } from "./WorkLog";
 
 const TITLE = msg("Move this thread");
@@ -107,6 +109,15 @@ function PendingHandoffRequest(props: {
   const toLink = linkable.find((machine) => machine.environmentId === wanted);
   const chosen = toLink === undefined ? handoffRequestTarget(options, wanted) : undefined;
   const target = toLink ?? chosen;
+  const configs = useAtomValue(environmentPresentations.serverConfigsAtom);
+  const sourceConfig = configs.get(props.environmentId);
+  const notices = targets.data?.attachments;
+  const supportsAttachments =
+    toLink === undefined
+      ? chosen?.attachmentReceiving === true
+      : configs.get(toLink.environmentId)?.environment.capabilities.threadHandoffAttachments ===
+        true;
+  const notice = supportsAttachments ? notices?.supported : notices?.legacy;
   const suggestedProject =
     target?.environmentId === item.environmentId ? item.projectId : undefined;
   const needsProject =
@@ -132,6 +143,7 @@ function PendingHandoffRequest(props: {
       setSubmitting(false);
     });
     if (result._tag !== "Failure" || isAtomCommandInterrupted(result)) return;
+    targets.refresh();
     const failure = squashAtomCommandFailure(result);
     setError(failure instanceof Error ? failure.message : gt("The thread could not be moved."));
   };
@@ -145,6 +157,7 @@ function PendingHandoffRequest(props: {
         environmentId,
         turnItemId: item.id,
         ...(projectId === undefined ? {} : { projectId }),
+        ...(notice === undefined ? {} : { attachmentNoticeKey: notice.key }),
       },
     });
 
@@ -256,6 +269,15 @@ function PendingHandoffRequest(props: {
           </div>
         ) : null}
         {project.picker}
+        {target !== undefined && (
+          <HandoffAttachmentWarning
+            notice={notice}
+            legacySource={
+              sourceConfig !== undefined &&
+              sourceConfig.environment.capabilities.threadHandoffAttachments !== true
+            }
+          />
+        )}
         {needsProject && project.picker === null && project.clone === undefined ? (
           <p className="px-1 text-xs text-muted-foreground">
             {chosen?.reason ?? gt("No project is available on this machine.")}

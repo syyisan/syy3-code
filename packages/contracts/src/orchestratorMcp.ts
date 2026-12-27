@@ -50,6 +50,7 @@ import {
 import { ProviderOptionSelection, ProviderOptionSelectionValue } from "./model.ts";
 import { ModelSelection } from "./modelSelection.ts";
 import { ProviderDriverKind, ProviderInstanceId } from "./providerInstance.ts";
+import { ThreadHandoffAttachmentOmission } from "./peerLink.ts";
 
 const OrchestratorMcpPrompt = TrimmedNonEmptyString.check(Schema.isMaxLength(120_000));
 const OrchestratorMcpTitle = TrimmedNonEmptyString.check(Schema.isMaxLength(512));
@@ -819,6 +820,7 @@ export const OrchestratorMcpThreadHandoffResult = Schema.Struct({
   environmentId: Schema.NullOr(EnvironmentId),
   label: Schema.NullOr(Schema.String),
   message: Schema.String,
+  omittedAttachments: Schema.optionalKey(Schema.Array(ThreadHandoffAttachmentOmission)),
 });
 export type OrchestratorMcpThreadHandoffResult = typeof OrchestratorMcpThreadHandoffResult.Type;
 

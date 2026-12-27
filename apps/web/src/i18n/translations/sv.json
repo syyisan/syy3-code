@@ -14533,5 +14533,10 @@
     },
     " till i Länkade objekt"
   ],
-  "90dfebe26eb86b2d": "Sidans valalternativ"
+  "90dfebe26eb86b2d": "Sidans valalternativ",
+  "b94e09b4e1570d52": "Målet kan inte ta emot bilagor.",
+  "5576c31d332f3ff1": "Filen saknas eller kan inte läsas.",
+  "be496bcd4427242b": "Filen överskrider gränserna för flytten.",
+  "051ec643e54cf4e3": "När du flyttar från den här versionen blir bilagorna kvar här.",
+  "177fe6f0349c3d03": "{count, plural, one {{count} bilaga blir kvar här.} other {{count} bilagor blir kvar här.}}"
 }

@@ -14539,5 +14539,10 @@
     },
     " more in Linked items"
   ],
-  "90dfebe26eb86b2d": "Page select options"
+  "90dfebe26eb86b2d": "Page select options",
+  "b94e09b4e1570d52": "The destination cannot receive attachments.",
+  "5576c31d332f3ff1": "The file is missing or unreadable.",
+  "be496bcd4427242b": "The file exceeds the move limits.",
+  "051ec643e54cf4e3": "Attachments stay here when moving from this version.",
+  "177fe6f0349c3d03": "{count, plural, one {{count} attachment will stay here.} other {{count} attachments will stay here.}}"
 }

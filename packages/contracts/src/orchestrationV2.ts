@@ -223,6 +223,11 @@ const OrchestrationV2ThreadHandoffBundle = Schema.Struct({
   ),
 });
 
+const ThreadHandoffAttachmentPreflight = Schema.Struct({
+  supported: Schema.Boolean,
+  noticeKey: Schema.optionalKey(Schema.String),
+});
+
 /**
  * A thread moving to a linked environment. `pending` waits for the thread's turn to end;
  * `departing` takes no new runs; `departed` continues there as `threadId` and only reads here.
@@ -235,6 +240,7 @@ export const OrchestrationV2ThreadHandoff = Schema.Union([
     label: Schema.String,
     projectId: Schema.optional(ProjectId),
     continuationPrompt: Schema.optional(Schema.String),
+    attachmentPreflight: Schema.optionalKey(ThreadHandoffAttachmentPreflight),
     /** When the user accepted, as ISO text; a message after it keeps the thread here. */
     acceptedAt: Schema.optional(Schema.String),
   }),
@@ -245,6 +251,7 @@ export const OrchestrationV2ThreadHandoff = Schema.Union([
     label: Schema.String,
     projectId: Schema.optional(ProjectId),
     continuationPrompt: Schema.optional(Schema.String),
+    attachmentPreflight: Schema.optionalKey(ThreadHandoffAttachmentPreflight),
     confirmingImport: Schema.optionalKey(Schema.Literal(true)),
     sentBundle: Schema.optionalKey(OrchestrationV2ThreadHandoffBundle),
     /** The uploaded folder of a No project thread, as `sentBundle` is for git work. */
