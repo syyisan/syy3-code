@@ -23,6 +23,7 @@ import {
   type ThemeColorRole,
   type ThemeDefinition,
 } from "./themePalette";
+import type { ThemeSyntax } from "@t3tools/shared/themePalettes";
 
 type VsCodeRgba = { r: number; g: number; b: number; a: number };
 type VsCodeRgb = { r: number; g: number; b: number };
@@ -76,8 +77,11 @@ function parseColorFunction(value: string): VsCodeRgba | null {
   return { r: srgb[0], g: srgb[1], b: srgb[2], a: Math.max(0, Math.min(1, alpha)) };
 }
 
+// A theme file is untrusted, and the color patterns below take quadratic time on a long value.
+const MAX_COLOR_LENGTH = 128;
+
 function parseVsCodeColor(value: unknown): VsCodeRgba | null {
-  if (typeof value !== "string") return null;
+  if (typeof value !== "string" || value.length > MAX_COLOR_LENGTH) return null;
   const trimmed = value.trim();
   if (trimmed.startsWith("color(")) return parseColorFunction(trimmed);
   const hex = trimmed.replace(/^#/, "");
@@ -134,6 +138,108 @@ function contrastRatio(first: VsCodeRgb, second: VsCodeRgb): number {
 
 function hexToRgb(value: string): VsCodeRgb {
   return parseVsCodeColor(themeColorToHex(value) ?? value) ?? { r: 0, g: 0, b: 0, a: 1 };
+}
+
+// Highlights token types and the TextMate scopes that stand for them, tried in order.
+// An unmatched subtype such as `keyword.import` inherits its parent's style.
+const SYNTAX_SCOPES: ReadonlyArray<readonly [string, ...string[]]> = [
+  ["comment", "comment"],
+  ["string", "string.quoted"],
+  ["string.escape", "constant.character.escape"],
+  ["string.regex", "string.regexp"],
+  ["number", "constant.numeric"],
+  ["boolean", "constant.language.boolean", "constant.language"],
+  ["constant", "variable.other.constant", "constant"],
+  ["keyword", "keyword.control", "keyword", "storage"],
+  ["keyword.declaration", "storage.type", "storage"],
+  ["keyword.import", "keyword.control.import"],
+  ["operator", "keyword.operator"],
+  ["function", "entity.name.function", "support.function"],
+  ["type", "entity.name.type", "entity.name.class", "support.type"],
+  ["variable", "variable.other.readwrite", "variable"],
+  ["variable.parameter", "variable.parameter"],
+  ["variable.special", "variable.language"],
+  ["property", "variable.other.property", "support.type.property-name"],
+  ["selector.class", "entity.other.attribute-name.class.css"],
+  ["selector.id", "entity.other.attribute-name.id.css"],
+  ["selector.pseudo", "entity.other.attribute-name.pseudo-class.css"],
+  ["punctuation", "punctuation"],
+  ["tag", "entity.name.tag"],
+  ["attribute", "entity.other.attribute-name"],
+  ["namespace", "entity.name.namespace"],
+  ["title", "markup.heading"],
+  ["emphasis", "markup.italic"],
+  ["emphasis.strong", "markup.bold"],
+  ["link_uri", "markup.underline.link"],
+  ["text.literal", "markup.inline.raw"],
+  ["diff.plus", "markup.inserted.diff"],
+  ["diff.minus", "markup.deleted.diff"],
+];
+
+// Far above what real themes hold; a hostile file stops costing time here.
+const MAX_TOKEN_COLOR_RULES = 2_000;
+const MAX_SCOPE_SELECTORS = 10_000;
+const MAX_SCOPE_LENGTH = 128;
+
+function parseTokenColors(
+  tokenColors: unknown,
+  canvas: VsCodeRgb,
+  foreground: string | null,
+): ThemeSyntax | undefined {
+  if (!Array.isArray(tokenColors)) return undefined;
+  let selectorBudget = MAX_SCOPE_SELECTORS;
+  // Later rules win, so the last ones are the ones to keep.
+  const rules = tokenColors.slice(-MAX_TOKEN_COLOR_RULES).flatMap((rule) => {
+    if (!isRecord(rule) || !isRecord(rule.settings)) return [];
+    const scopes: unknown[] =
+      typeof rule.scope === "string" ? rule.scope.split(",") : [rule.scope].flat();
+    // Highlights tokens carry no parent scopes, so descendant and exclusion selectors never match.
+    const selectors = scopes.flatMap((scope) =>
+      typeof scope === "string" &&
+      scope.length <= MAX_SCOPE_LENGTH &&
+      /^\w[\w.-]*$/.test(scope.trim())
+        ? [scope.trim()]
+        : [],
+    );
+    if (selectors.length === 0 || selectors.length > selectorBudget) return [];
+    selectorBudget -= selectors.length;
+    return [{ selectors, settings: rule.settings }];
+  });
+  // TextMate precedence: the longest matching selector wins, then the later rule.
+  const lookup = (scope: string, key: "foreground" | "fontStyle") => {
+    let value: unknown;
+    let depth = 0;
+    for (const { selectors, settings } of rules) {
+      if (settings[key] === undefined) continue;
+      for (const selector of selectors) {
+        if (scope !== selector && !scope.startsWith(`${selector}.`)) continue;
+        if (selector.split(".").length < depth) continue;
+        depth = selector.split(".").length;
+        value = settings[key];
+      }
+    }
+    return value;
+  };
+  const syntax: Record<string, ThemeSyntax[string]> = {};
+  for (const [tokenType, ...scopes] of SYNTAX_SCOPES) {
+    for (const scope of scopes) {
+      const color = parseVsCodeColor(lookup(scope, "foreground"));
+      const fontStyle = lookup(scope, "fontStyle");
+      const fontStyles = typeof fontStyle === "string" ? fontStyle.split(/\s+/) : [];
+      const style = {
+        ...(color ? { color: flattenOver(color, canvas) } : {}),
+        ...(fontStyle === "" ? { font_style: "normal" as const, font_weight: 400 as const } : {}),
+        ...(fontStyles.includes("italic") ? { font_style: "italic" as const } : {}),
+        ...(fontStyles.includes("bold") ? { font_weight: 700 as const } : {}),
+      };
+      if (Object.keys(style).length === 0) continue;
+      syntax[tokenType] = style;
+      break;
+    }
+  }
+  if (Object.keys(syntax).length === 0) return undefined;
+  // Unscoped code takes the editor's text color, as it does in VS Code.
+  return foreground ? { ...syntax, foreground: { color: foreground } } : syntax;
 }
 
 export function isVsCodeThemeFile(value: unknown): boolean {
@@ -416,12 +522,18 @@ export function parseVsCodeThemeFile(value: unknown): ThemeDefinition {
 
   const name = resolveName(value);
   const generatedId = themeIdFromName(name);
+  const syntax = parseTokenColors(
+    value.tokenColors,
+    canvas,
+    solidOver(canvas, "editor.foreground", "foreground"),
+  );
   return parseThemeFile({
     version: THEME_FILE_VERSION,
     ...(isReservedThemeId(generatedId) ? { id: `${generatedId}-vscode` } : {}),
     name,
     appearance,
     colors: { ...derived, ...overrides },
+    ...(syntax ? { syntax: { [appearance]: syntax } } : {}),
   });
 }
 
@@ -495,6 +607,7 @@ export function pairVsCodeThemes(
             colors: light.colors,
             variants: { dark: dark.colors },
             css: light.css ?? dark.css,
+            syntax: { ...light.syntax, ...dark.syntax },
           }),
         });
         continue;

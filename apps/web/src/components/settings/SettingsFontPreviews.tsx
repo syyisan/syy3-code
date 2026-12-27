@@ -13,7 +13,7 @@ import { EMPTY_COMPOSER_CONTEXT_RECORDS } from "../composerContextPresentation";
 import { terminalThemeFromApp } from "../ThreadTerminalDrawer";
 import { useRenderedAppearance } from "../../hooks/useTheme";
 import { DEFAULT_COMPOSER_PLACEHOLDER } from "../../composerPlaceholder";
-import { resolveDiffThemeName, type DiffThemeName } from "../../lib/diffRendering";
+import { useDiffThemeName, type DiffThemeName } from "../../lib/diffRendering";
 import { PREFERRED_HIGHLIGHTER } from "../../lib/syntaxHighlighting";
 import { GhosttyTerminalSurface } from "@t3tools/terminal-ghostty/surface";
 import { webGhosttyHost } from "~/terminal/ghostty/host";
@@ -120,7 +120,7 @@ const diffPreviewHtmlAtom = Atom.family((theme: DiffThemeName) =>
 export function CodeFontPreview() {
   const resolvedTheme = useRenderedAppearance();
   const loadedHtml = AsyncResult.getOrElse(
-    useAtomValue(diffPreviewHtmlAtom(resolveDiffThemeName(resolvedTheme))),
+    useAtomValue(diffPreviewHtmlAtom(useDiffThemeName(resolvedTheme))),
     () => null,
   );
   // An appearance switch keeps the previous theme's preview up while the new one renders.

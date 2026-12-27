@@ -24,6 +24,7 @@ import {
   resolveAssistantCitationRange,
 } from "~/lib/assistantTextSelection";
 import { collectThreadFindRanges } from "./chat/threadFindHighlights";
+import { MarkdownFindContext } from "./chat/markdownFindContext";
 import { HostImageUrlContext } from "./chat/hostImageUrl";
 import { getSyntaxHighlighterPromise } from "~/lib/syntaxHighlighting";
 import { markdownTree } from "../markdown/wordsHast";
@@ -225,6 +226,7 @@ import {
   serializeTableElementToHtml,
 } from "@t3tools/shared/markdownClipboard";
 import { AudioPreview } from "./files/AudioPreview";
+import { FileLinkOpenerContext } from "./files/fileLinkOpener";
 
 it("keeps compact audio playback loaded across signed URL renewals", async () => {
   const original =
@@ -901,6 +903,28 @@ describe("ChatMarkdown workspace file opens", () => {
 
     expect(openFile).toHaveBeenCalledExactlyOnceWith(threadRef, "/elsewhere/b.md", 9);
     expect(workspaceSearch).toHaveBeenCalledOnce();
+  });
+
+  it("opens a looked-up file through the opener of the surface it is shown on", async () => {
+    setup();
+    workspaceSearch.mockResolvedValue(
+      AsyncResult.success({
+        entries: [{ path: "packages/app/notes/a.md", kind: "file" }],
+        truncated: false,
+      }),
+    );
+    const openLink = vi.fn();
+    using openFile = vi.spyOn(useRightPanelStore.getState(), "openFile");
+    await using screen = await render(
+      <FileLinkOpenerContext value={openLink}>
+        <ChatMarkdown text="[Notes](notes/a.md:9)" cwd="/repo" threadRef={threadRef} />
+      </FileLinkOpenerContext>,
+    );
+    await act(async () => screen.container.querySelector("a")!.click());
+    await vi.waitFor(() =>
+      expect(openLink).toHaveBeenCalledExactlyOnceWith(threadRef, "packages/app/notes/a.md", 9),
+    );
+    expect(openFile).not.toHaveBeenCalled();
   });
 
   it("opens a path from markdown rendered in another checkout under that checkout", async () => {
@@ -2644,6 +2668,42 @@ describe("file links with dollar signs while math is on", () => {
     expect(copied).toContain("](/r/$org-$repo.ts)");
     expect(copied).toContain("](/r/x$y.md)");
   });
+});
+
+it("counts the matches in and around formulas that the server counts", async () => {
+  settingsOverrides.mathRenderingEnabled = true;
+  const cases: ReadonlyArray<readonly [text: string, ...queries: string[]]> = [
+    ["The energy $E = mc^2$ holds, and mc is not E.", "mc", "energy $E", "E"],
+    ["Then\n\n$$\n\\frac{a_1}{b_1} + c\n$$\n\nand a_1.", "frac", "a_1", "c"],
+    ["Sum \\(x_i + *y* + x_i\\) and \\[z_i\\].", "x_i", "y", "z_i"],
+    ["Entity $a &lt; b$ and $a < b$.", "a < b", "&lt;"],
+    ["| f | g |\n| - | - |\n| $x_1$ | $x_2$ |", "x_", "x_2"],
+    ["```math\nq^2 + q\n```", "q"],
+    ["Line one $u$\nline two $u + v$", "u", "line"],
+    ["-       $w_1$ first\n-       $w_2$ second", "w_", "first"],
+  ];
+  for (const [text, ...queries] of cases) {
+    await using screen = await render(
+      <div data-timeline-row-id="row">
+        <div data-thread-find-text>
+          <MarkdownFindContext value>
+            <ChatMarkdown cwd="/tmp/project" text={text} />
+          </MarkdownFindContext>
+        </div>
+      </div>,
+    );
+    expect(screen.container.querySelector("[data-markdown-math]"), text).not.toBeNull();
+    const segments = searchableMessageSegments({ role: "assistant", text, streaming: false })!;
+    for (const query of queries) {
+      const indexed = segments.reduce(
+        (total, segment) => total + countThreadSearchOccurrences(segment, query),
+        0,
+      );
+      expect(collectThreadFindRanges(screen.container, query), `${query} in ${text}`).toHaveLength(
+        indexed,
+      );
+    }
+  }
 });
 
 it("colors every code block of a long reply while it streams and after it finishes", async () => {

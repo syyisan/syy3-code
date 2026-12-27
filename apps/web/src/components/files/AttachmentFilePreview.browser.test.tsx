@@ -1,8 +1,9 @@
 import DocumentPages, { sanitizeDocumentHtml } from "./DocumentPages";
+import { trackPendingRequests } from "../../../test/pendingRequests";
 import { act, fakeTimers, render, stubGlobal, type Screen } from "../../../test/render";
 import { EnvironmentId, ThreadId, type ClientSettings } from "@t3tools/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
-import { cdp, page, userEvent } from "vite-plus/test/browser";
+import { page, userEvent } from "vite-plus/test/browser";
 import { inFrame } from "../../../test/inFrame";
 import { ToastProvider } from "~/components/ui/toast";
 import "~/index.css";
@@ -2345,36 +2346,21 @@ it("numbers a decimal ODT list in decimal inside a Roman-numbered item", async (
 });
 
 it("cancels a sent video's pending download when its preview closes", async () => {
-  const session = cdp();
-  const paused = vi.fn<(event: { networkId?: string }) => void>();
-  const failed = vi.fn();
-  session.on("Fetch.requestPaused", paused);
-  session.on("Network.loadingFailed", failed);
-  await session.send("Network.enable");
-  refresh.mockReset().mockResolvedValue("/pending-attachment.mp4");
-  try {
-    await session.send("Fetch.enable", { patterns: [{ urlPattern: "*/pending-attachment.mp4" }] });
-    await using screen = await render(
-      <AttachmentFilePreview
-        name="clip.mp4"
-        mimeType="video/mp4"
-        sizeBytes={1_000_000}
-        asset={{ environmentId: EnvironmentId.make("test"), attachmentId: "clip" }}
-      />,
-    );
-    await vi.waitFor(() => expect(paused).toHaveBeenCalledTimes(1));
-    const requestId = paused.mock.calls[0]![0].networkId;
-    expect(requestId).toBeDefined();
-    await screen.unmount();
-    await vi.waitFor(() =>
-      expect(failed).toHaveBeenCalledWith(expect.objectContaining({ requestId, canceled: true })),
-    );
-  } finally {
-    session.off("Fetch.requestPaused", paused);
-    session.off("Network.loadingFailed", failed);
-    await session.send("Fetch.disable");
-    await session.send("Network.disable");
-  }
+  const src = "/__test-pending/attachment.mp4";
+  await using requests = await trackPendingRequests(src);
+  refresh.mockReset().mockResolvedValue(src);
+  await using screen = await render(
+    <AttachmentFilePreview
+      name="clip.mp4"
+      mimeType="video/mp4"
+      sizeBytes={1_000_000}
+      asset={{ environmentId: EnvironmentId.make("test"), attachmentId: "clip" }}
+    />,
+  );
+  const requestId = await requests.firstRequest;
+  await screen.unmount();
+  await requests.canceled(requestId);
+  expect(requests.requestIds).toEqual([requestId]);
 });
 
 it("keeps an open attachment through fresh asset objects and a dropped connection", async () => {

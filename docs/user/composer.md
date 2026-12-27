@@ -495,6 +495,9 @@ during the download; the copy finishes then. It replaces anything you copied in 
 while syy3code was waiting for focus.
 
 File links refer to the environment's machine, including when you connect remotely.
+On web and desktop, a click on one opens the file in the right panel. To keep the panel as it is,
+set **Settings → Chat → Open file links in** to **Dialog**: files then open over the chat, and
+**Open in panel** moves one beside it. Folders always open in the panel.
 Previews use the original file, even outside the workspace. Moving or deleting it
 can break the preview, so save a copy if you need to keep it.
 
