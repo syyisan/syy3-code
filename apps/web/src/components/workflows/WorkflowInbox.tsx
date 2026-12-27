@@ -356,6 +356,7 @@ export function WorkflowInbox({
   // The question the person went to by hand, which keys may answer at once.
   const wentTo = useRef<string | null>(null);
   const detailSection = useRef<HTMLElement | null>(null);
+  const pressedChoice = useRef(false);
 
   // A run the address comes to name, as from a link, shows as itself, whatever the list holds:
   // a run another invoked, or one this scope does not list. Picking a row leaves it, and puts its
@@ -462,7 +463,12 @@ export function WorkflowInbox({
     !openKeys.has(picked.key)
       ? { ...picked, run: nodeById.get(picked.runId)?.run ?? picked.run }
       : null;
-  const kept = closedElsewhere ?? resumed;
+  // Until it asks something: then its question's row stands for it.
+  const resumedAsk =
+    resumed === null
+      ? null
+      : (open.find((row) => row.runId === resumed.runId && askOpen(row.ask)) ?? null);
+  const kept = closedElsewhere ?? (resumedAsk === null ? resumed : null);
   const queue = allRuns
     ? workflowInboxRunList(
         workflowInboxRunRows(
@@ -511,7 +517,7 @@ export function WorkflowInbox({
   const pickedRow =
     picked === null
       ? null
-      : (queueByKey.get(picked.key) ??
+      : (queueByKey.get(resumedAsk?.key ?? picked.key) ??
         queue.find((row) => row.ask !== null && row.ask.key === (shownAsk ?? picked.ask)?.key) ??
         queue.find((row) => names(row, picked.runId)) ??
         null);
@@ -1361,7 +1367,20 @@ export function WorkflowInbox({
   );
 
   return (
-    <div ref={root} className="flex min-h-0 min-w-0 flex-1 flex-col">
+    <div
+      ref={root}
+      className="flex min-h-0 min-w-0 flex-1 flex-col"
+      // A choice can give way to other content on the first press of a double click, and the
+      // second would then select a whole block of it.
+      onMouseDown={(event) => {
+        if (event.detail > 1) {
+          if (pressedChoice.current) event.preventDefault();
+          return;
+        }
+        pressedChoice.current =
+          (event.target as Element).closest("[data-workflow-choice]") !== null;
+      }}
+    >
       {problemAlert}
       <div className="flex min-h-0 min-w-0 flex-1">
         <section
@@ -2129,6 +2148,7 @@ function InboxPreview({
                 <button
                   key={choice.value}
                   type="button"
+                  data-workflow-choice
                   disabled={locked}
                   aria-pressed={isArmed}
                   // Said, not disabled: disabling would drop the focus a choice has.

@@ -83,6 +83,7 @@ describe("ConnectionStorage.makeCatalogBackend", () => {
               transaction.error = new DOMException("Quota exceeded", "QuotaExceededError");
               transaction.dispatchEvent(new Event("abort"));
             });
+            return new EventTarget();
           },
         }),
       });
@@ -93,6 +94,27 @@ describe("ConnectionStorage.makeCatalogBackend", () => {
       const error = yield* backend.write("{}").pipe(Effect.flip);
 
       expect(error.message).toContain("QuotaExceededError");
+      const checked = yield* backend.assertWritable.pipe(Effect.flip);
+      expect(checked.message).toContain("QuotaExceededError");
+    }),
+  );
+
+  it.effect.each([
+    { shell: "can store", canStore: async () => true, writable: true },
+    { shell: "cannot store", canStore: async () => false, writable: false },
+    { shell: "predates the check", canStore: undefined, writable: true },
+  ])("asks a desktop app that $shell without saving", ({ canStore, writable }) =>
+    Effect.gen(function* () {
+      const setConnectionCatalog = vi.fn();
+      vi.stubGlobal("window", {
+        desktopBridge: { setConnectionCatalog, canStoreConnectionCatalog: canStore },
+      });
+      const backend = ConnectionStorage.makeCatalogBackend(fixedHandle({} as IDBDatabase));
+
+      const result = yield* Effect.exit(backend.assertWritable);
+
+      expect(result._tag).toBe(writable ? "Success" : "Failure");
+      expect(setConnectionCatalog).not.toHaveBeenCalled();
     }),
   );
 });

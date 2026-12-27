@@ -52,7 +52,12 @@ it.live(
       const path = yield* Path.Path;
       const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-uninstall-shell-" });
       const runtimeDir = path.join(baseDir, "runtime");
-      yield* fs.makeDirectory(runtimeDir);
+      const executable = path.join(runtimeDir, "versions", "0.1.0", "t3.exe");
+      yield* fs.makeDirectory(path.dirname(executable), { recursive: true });
+      yield* fs.writeFileString(executable, "");
+      const launcher = path.join(baseDir, "bin", `${APP_CLI_COMMAND}.cmd`);
+      yield* fs.makeDirectory(path.dirname(launcher));
+      yield* fs.writeFileString(launcher, `@echo off\r\n"${executable}" %*\r\n`);
       vi.spyOn(BootService, "layer").mockReturnValue(
         Layer.succeed(
           BootService.BootService,
@@ -94,6 +99,7 @@ it.live(
         Effect.provideService(HostProcess.Environment, {
           ComSpec: path.join(baseDir, "missing-cmd.exe"),
           SystemRoot: String.raw`C:\Windows`,
+          PATH: path.dirname(launcher),
         }),
         Effect.provideService(HostProcess.Platform, "win32"),
         Effect.provideService(HostProcess.HomeDirectory, path.join(path.dirname(baseDir), "home")),
@@ -109,14 +115,19 @@ it.live(
       expect(result._tag, "an unavailable cleanup shell must fail uninstall").toBe("Failure");
       const [, args, options] = spawned[0]!;
       expect(args.at(-1)).toBe(
-        '"start "" /wait "%T3_UNINSTALL_CONHOST%" --headless "%T3_UNINSTALL_PING%" -n 3 127.0.0.1 >nul & rmdir /s /q "%T3_UNINSTALL_RUNTIME%""',
+        '"start "" /wait "%T3_UNINSTALL_CONHOST%" --headless "%T3_UNINSTALL_PING%" -n 3 127.0.0.1 >nul & rmdir /s /q "%T3_UNINSTALL_RUNTIME%" & del /f /q "%T3_UNINSTALL_LAUNCHER_0%""',
       );
+      expect(
+        yield* fs.exists(launcher),
+        "cmd.exe still reads the running launcher after the CLI exits",
+      ).toBe(true);
       expect(options).toMatchObject({
         cwd: String.raw`C:\Windows\System32`,
         env: {
           T3_UNINSTALL_CONHOST: String.raw`C:\Windows\System32\conhost.exe`,
           T3_UNINSTALL_PING: String.raw`C:\Windows\System32\ping.exe`,
           T3_UNINSTALL_RUNTIME: runtimeDir,
+          T3_UNINSTALL_LAUNCHER_0: launcher,
         },
       });
     }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NetService.layer))),
@@ -904,7 +915,7 @@ it.layer(NodeServices.layer)("t3 uninstall launcher", (it) => {
 });
 
 it.live.runIf(HostProcess.Platform.defaultValue() === "win32")(
-  "t3 uninstall has cmd.exe remove the runtime directory with System32 tools, preserving spaces and literal environment-variable syntax",
+  "t3 uninstall has cmd.exe remove the runtime directory and launcher with System32 tools, preserving spaces and literal environment-variable syntax",
   () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -926,7 +937,14 @@ it.live.runIf(HostProcess.Platform.defaultValue() === "win32")(
         (previous) => Effect.sync(() => process.chdir(previous)),
       );
 
-      const child = spawnWindowsRemoval(yield* HostProcess.Environment, runtimeDir);
+      const launcher = path.join(root, "bin %COMSPEC% !COMSPEC! & more", `${APP_CLI_COMMAND}.cmd`);
+      yield* fs.makeDirectory(path.dirname(launcher));
+      yield* fs.writeFileString(launcher, "@echo off\r\n");
+
+      const child = spawnWindowsRemoval(yield* HostProcess.Environment, {
+        dir: runtimeDir,
+        launchers: [launcher],
+      });
       yield* Effect.callback<void, Error>((resume) => {
         child.once("error", (error) => resume(Effect.fail(error)));
         child.once("exit", (code) =>
@@ -935,6 +953,7 @@ it.live.runIf(HostProcess.Platform.defaultValue() === "win32")(
       });
 
       assert.isFalse(yield* fs.exists(runtimeDir));
+      assert.isFalse(yield* fs.exists(launcher));
       assert.isFalse(yield* fs.exists(marker));
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );

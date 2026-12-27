@@ -227,7 +227,14 @@ export function ThreadDetailsCard({
         padding="none"
       >
         {mode === "popover" ? (
-          <div data-density={density} data-thread-details-panel="popover">
+          // Base UI measures the popup with --available-height unset, which voids the card's own limit.
+          // Without this one it takes the card for taller than the window and moves it over the title bar.
+          <div
+            className="grid grid-rows-[minmax(0,1fr)]"
+            style={{ maxHeight: `calc(100dvh - 6.5rem - ${topInset}px)` }}
+            data-density={density}
+            data-thread-details-panel="popover"
+          >
             {card}
           </div>
         ) : null}
