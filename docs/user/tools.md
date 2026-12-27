@@ -50,12 +50,14 @@ project selected, and to the environment's servers with **All projects** selecte
 
 An agent that starts without a server's sign-in says so in the thread, and you can sign in from
 there. **Don't ask again** stops that notice in new threads, on all your devices, until you sign in.
-**Ask again** on the notice brings it back. For a server from the agent's own config, the notice has
+**Ask again**, on the notice or next to the server in **Settings → Tools**, brings it back. For a server from the agent's own config, the notice has
 **Turn off** instead.
 
 If the service makes you register an app first, as Google does, edit the server and choose **Your own**
 under **OAuth client**. Register a desktop app with the service, then enter its client ID and, if it
-has one, its client secret. The secret is stored like the other secrets and never shown again.
+has one, its client secret. The secret is stored like the other secrets and never shown again. If
+an environment variable fills in the host of the server's URL, enter the **Issuer** too, so the client
+secret can be used.
 
 - **Can't sign in** means the server's address isn't `https://`, or uses an environment variable that
   isn't set.
@@ -68,7 +70,8 @@ Signing in needs permission to manage providers, and an administrator can turn i
 
 Agents carry on without an MCP server that fails to start. **Settings** then shows a warning mark, and
 **Settings → Tools** lists the server under **Needs attention** with the reason. Sign in, fix the
-server or select **Turn off** there. The mark goes away once you open the list. The server leaves the
+server or select **Turn off** there. The mark goes away once you open the list. Until then the thread shows the failure too, with a link
+to the list. The server leaves the
 list when it starts in a thread, when you turn it off or change it, or when syy3code restarts.
 
 Claude and Codex report these failures. Other agents don't, so theirs aren't listed. A failure in a
@@ -84,8 +87,10 @@ server doesn't start it.
 
 - Secrets in environment variables and headers are copied into the environment's secret store. They
   are never shown. Leave a value blank to copy it, or type a new one.
-- Keys written in the command, arguments or URL are not copied. The form shows a `${NAME}` in their
-  place, and you set that environment variable where syy3code runs.
+- What looks like a key in the command, arguments or URL is not copied. The form shows a `${NAME}` in
+  its place, and you set that environment variable where syy3code runs. Check that no other key is
+  left there, because settings keep those fields readable.
+- If you change the command or its arguments in the form, enter the secrets again.
 - `${NAME}` references are copied as written. The form warns when the agent reads one differently.
 - Settings syy3code has no place for, such as timeouts, a working folder or sign-in details, are left
   out. The form names them.

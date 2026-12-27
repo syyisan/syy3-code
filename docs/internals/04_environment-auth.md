@@ -93,9 +93,11 @@ model.
   change, so whatever calls `McpClientOAuth.signOut` must also call `McpGateway.serverChanged`.
 - **T3's MCP sign-ins belong to the environment, not to who started them.** Starting, finishing and
   ending one takes `providers:manage`, and a thread the gateway doesn't serve can neither start one
-  nor be shown one. A sign-in is stored by server name and address, which nothing can list later, so
+  nor be shown one. A sign-in is stored under who
+  defines the server, its name, address and client, which nothing can list later, so
   [`McpSignInCleanup`](../../apps/server/src/mcp/McpSignInCleanup.ts) forgets it by comparing
-  settings as they change. A new way to remove or move a server must go through settings.
+  settings as they change. A new way to remove or move a server must go through settings, and
+  a client only saves the change: signing out first would lose the sign-in when the save fails.
 - **An agent keeps signing in the servers it always did.** A thread's Sign in card goes to T3 only
   for a server T3 already relays or signed in to, one with an OAuth client in settings (agents never
   get it), or one whose agent has no sign-in. The owner is fixed when the sign-in starts
