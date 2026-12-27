@@ -43,6 +43,7 @@ import { cn } from "~/lib/utils";
 import { getRestingComposerImagePreviewCounts } from "../composerFooterLayout";
 import { RefreshIcon } from "~/components/ui/refresh-icon";
 import { AttachmentFilePreview } from "../files/AttachmentFilePreview";
+import { AnimatedImageBadge } from "../media/AnimatedImageBadge";
 import { AttachmentImage } from "../media/AttachmentImage";
 import { Button } from "../ui/button";
 import { Dialog, DialogPopup, DialogTitle } from "../ui/dialog";
@@ -302,6 +303,8 @@ export function ComposerAttachmentMediaRow({
                     file={image.file}
                     alt={image.name}
                     className="h-full w-full object-cover"
+                    // Below the warning in the same corner.
+                    badgeClassName={nonPersistedImageIdSet.has(image.id) ? "top-6" : undefined}
                     fallback={
                       ready && isHeicImageFile({ name: ready.name, type: ready.mimeType }) ? (
                         <AttachmentImage
@@ -778,7 +781,10 @@ export function ComposerQueuedAttachmentRow({
           className="relative h-16 w-16 overflow-hidden rounded-lg border border-border/80 bg-background"
         >
           {attachment.type === "image" && url ? (
-            <img src={url} alt={attachment.name} className="h-full w-full object-cover" />
+            <>
+              <img src={url} alt={attachment.name} className="h-full w-full object-cover" />
+              <AnimatedImageBadge src={url} name={attachment.name} mimeType={attachment.mimeType} />
+            </>
           ) : (
             <div
               className="flex h-full w-full items-center justify-center px-1 text-center text-3xs text-secondary-label"

@@ -2088,6 +2088,7 @@ const CHAT_MARKDOWN_COMPONENTS = {
           style={authoredSizeStyle}
           imageProps={imageProps}
           actionsSource={{ kind, name: altText || kind, src: hostSrc }}
+          servedFile={{ name: imageSource.path }}
           onImageExpand={imageExpand}
         />
       );

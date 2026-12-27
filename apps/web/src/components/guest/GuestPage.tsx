@@ -49,6 +49,7 @@ import { HostImageUrlContext } from "../chat/hostImageUrl";
 import { PierreEntryIcon } from "../chat/PierreEntryIcon";
 import { GuestMessageName, guestBubbleClassName } from "../chat/guestMessageStyle";
 import type { MessagesTimelineHistoryControls } from "../chat/MessagesTimeline";
+import { AnimatedImageBadge } from "../media/AnimatedImageBadge";
 import { ReadOnlyThreadTimeline } from "../chat/ReadOnlyThreadTimeline";
 import { OwnerMessageAuthorContext } from "../chat/TimelineRowParts";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
@@ -612,16 +613,19 @@ interface StagedFile {
 /** A staged image's thumbnail; its object URL lives as long as the element. */
 function StagedImage({ file }: { readonly file: File }) {
   return (
-    <img
-      alt={file.name}
-      className="size-full object-cover"
-      ref={(image) => {
-        if (!image) return;
-        const url = URL.createObjectURL(file);
-        image.src = url;
-        return () => URL.revokeObjectURL(url);
-      }}
-    />
+    <span className="relative block size-full">
+      <img
+        alt={file.name}
+        className="size-full object-cover"
+        ref={(image) => {
+          if (!image) return;
+          const url = URL.createObjectURL(file);
+          image.src = url;
+          return () => URL.revokeObjectURL(url);
+        }}
+      />
+      <AnimatedImageBadge src={file} name={file.name} />
+    </span>
   );
 }
 

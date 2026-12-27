@@ -57,6 +57,7 @@ import { Button } from "../ui/button";
 import { TimelineSystemDivider } from "./TimelineSystemDivider";
 import { FreshSessionRow, useModelSwitchNote } from "./V2LifecycleRow";
 import { useAssetUrlRefresh, useAssetUrls, useAssetUrlState } from "../../assets/assetUrls";
+import { AnimatedImageBadge } from "../media/AnimatedImageBadge";
 import { AttachmentImage } from "../media/AttachmentImage";
 import { MediaVideoPlayer } from "../media/MediaVideoPlayer";
 import {
@@ -947,7 +948,7 @@ function UserTimelineRow({
             {image.previewUrl ? (
               <button
                 type="button"
-                className="block h-full w-full cursor-zoom-in"
+                className="relative block h-full w-full cursor-zoom-in"
                 aria-label={gt("Preview {label}", { label: image.name })}
                 onClick={() => {
                   const preview = buildExpandedImagePreview(regularImages, image.id, copySnapshot);
@@ -978,6 +979,11 @@ function UserTimelineRow({
                     )}
                   />
                 )}
+                <AnimatedImageBadge
+                  src={image.previewUrl}
+                  name={image.name}
+                  mimeType={image.mimeType}
+                />
               </button>
             ) : (
               <div

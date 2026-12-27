@@ -9,16 +9,19 @@ import {
   MAX_COMPRESSIBLE_SOURCE_BYTES,
   readComposerImageThumbnail,
 } from "../../lib/imageCompression";
+import { AnimatedImageBadge } from "../media/AnimatedImageBadge";
 
 export const ComposerImageThumbnail = memo(function ComposerImageThumbnail({
   file,
   alt,
   className,
+  badgeClassName,
   fallback,
 }: {
   file: File;
   alt: string;
   className: string;
+  badgeClassName?: string | undefined;
   fallback: ReactNode;
 }) {
   const [preview, setPreview] = useState(() => ({
@@ -76,6 +79,7 @@ export const ComposerImageThumbnail = memo(function ComposerImageThumbnail({
         onError={() => setFailedSrc(src)}
         className={cn(className, loadedSrc !== src && "invisible absolute inset-0")}
       />
+      <AnimatedImageBadge src={file} name={file.name} className={badgeClassName} />
     </span>
   ) : (
     fallback
