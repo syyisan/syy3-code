@@ -20,7 +20,7 @@ import { v2Now, v2ShellSnapshot, v2ThreadShell } from "./orchestrationV2TestFixt
 import { threadKey } from "./entities.ts";
 import { presentThreadShell } from "./models.ts";
 import { applyShellStreamEvent } from "./shellReducer.ts";
-import { canSnooze, effectiveSnoozed } from "./threadSettled.ts";
+import { canSnooze, effectiveSnoozed, hasUnseenPermissionDenial } from "./threadSettled.ts";
 import { isThreadWorking } from "./threadInbox.ts";
 import { filterSearchableThreads } from "./threadSearch.ts";
 import {
@@ -757,6 +757,46 @@ describe("v2 thread shell lists", () => {
     const done = child(null);
     expect(done.runtime).toBeNull();
     expect(isThreadWorking(done)).toBe(false);
+  });
+
+  // regression: `18386`
+  it("needs the user after the provider blocked tool calls, until they open the thread", () => {
+    const shell = {
+      ...v2ThreadShell,
+      status: "completed" as const,
+      latestRunId: RunId.make("denied-run"),
+      latestRunCompletedAt: DateTime.makeUnsafe("2026-12-07T11:30:00.000Z"),
+      latestRunPermissionDenied: true,
+    };
+    const needsUser = (
+      thread: Parameters<typeof hasUnseenPermissionDenial>[0],
+      visited: string | null,
+    ) => hasUnseenPermissionDenial({ ...thread, lastVisitedAt: visited });
+
+    // Neither background work nor a delegate on another machine hides it in Working.
+    const { registry, threads, snapshotAtom } = makeHarness([environmentId, remoteEnvironmentId]);
+    const pendingBackgroundTasks = [{ taskId: "build", kind: "subagent" as const }];
+    for (const thread of [shell, { ...shell, pendingBackgroundTasks }]) {
+      registry.set(snapshotAtom(environmentId), { ...v2ShellSnapshot, threads: [thread] });
+      registry.set(snapshotAtom(remoteEnvironmentId), {
+        ...v2ShellSnapshot,
+        threads: [
+          {
+            ...v2ThreadShell,
+            id: ThreadId.make("remote-child"),
+            status: "running",
+            latestRunId: RunId.make("remote-run"),
+            activityRunStatus: "running",
+            delegatedFrom: { environmentId, threadId: shell.id, title: "Parent" },
+          },
+        ],
+      });
+      const denied = registry.get(threads.threadShellAtom({ environmentId, threadId: shell.id }))!;
+      expect(isThreadWorking(denied)).toBe(false);
+      expect(needsUser(denied, null)).toBe(true);
+      expect(needsUser(denied, "2026-12-07T11:00:00.000Z")).toBe(true);
+      expect(needsUser(denied, "2026-12-07T12:00:00.000Z")).toBe(false);
+    }
   });
 
   it("asks for input while the agent waits on work only the user can finish", () => {

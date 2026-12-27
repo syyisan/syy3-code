@@ -1120,6 +1120,8 @@ export const OrchestrationV2Run = Schema.Struct({
   output: Schema.optional(OrchestrationV2RunOutput),
   /** Optional short reply buttons suggested by the agent during this run; absent on older servers. */
   replySuggestions: Schema.optional(OrchestrationV2RunReplySuggestions),
+  /** The run ended on tool calls the provider blocked without asking the user. */
+  permissionDenied: Schema.optional(Schema.Literal(true)),
 });
 export type OrchestrationV2Run = typeof OrchestrationV2Run.Type;
 
@@ -2944,6 +2946,8 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   latestRunBackgroundWake: Schema.optional(Schema.Boolean),
   /** The latest run is a completed scheduled task run with no reply. Absent from older servers. */
   latestRunQuiet: Schema.optional(Schema.Boolean),
+  /** The latest run ended on tool calls the provider blocked itself. Absent from older servers. */
+  latestRunPermissionDenied: Schema.optional(Schema.Boolean),
   activeRunId: Schema.NullOr(RunId),
   activityRunStartedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   activityRunStatus: Schema.optional(
