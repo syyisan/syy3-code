@@ -15609,6 +15609,10 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       readonly wakeFiresDuringRead?: boolean;
       readonly pinnedHead?: string;
       readonly lostStdioRoute?: () => boolean;
+      readonly hasListeningServer?: Effect.Effect<boolean>;
+      readonly beforeNextTurn?: (
+        threadId: ThreadId,
+      ) => Effect.Effect<void, never, McpProviderSessions.McpProviderSessions>;
     }) {
       const fileSystem = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
@@ -15631,6 +15635,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         environment: { CLAUDE_CONFIG_DIR: configDir },
         freshQueueOnReopen: true,
         ...(input.lostStdioRoute && { lostStdioRoute: input.lostStdioRoute }),
+        ...(input.hasListeningServer && { hasListeningServer: input.hasListeningServer }),
       }).pipe(
         input.wakeFiresDuringRead === true
           ? Effect.provideService(FileSystem.FileSystem, heldFileSystem)
@@ -15680,6 +15685,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           input.transcript(harness.promptUuid(0)),
         );
       }
+      yield* input.beforeNextTurn?.(harness.threadId) ?? Effect.void;
       if (input.wakeFiresDuringRead !== true) {
         yield* harness.runtime.startTurn(turn(2));
         return harness;
@@ -15721,6 +15727,43 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         assert.lengthOf(harness.processQueues, 2, "the next turn must open a fresh process");
         assert.equal(harness.getOpenedOptions()?.resume, WAKE_NATIVE_SESSION);
         assert.isUndefined(harness.getOpenedOptions()?.resumeSessionAt);
+      }).pipe(Effect.provide(layer)),
+    );
+
+    it.effect("a process that replaces one without its command server gets today's servers", () =>
+      Effect.gen(function* () {
+        const sessions = yield* McpProviderSessions.McpProviderSessions;
+        const harness = yield* nextTurnAfter({
+          transcript: null,
+          lostStdioRoute: () => true,
+          beforeNextTurn: (threadId) => {
+            const withServer = (name: string) => ({
+              environmentId: EnvironmentId.make("environment-lost-route"),
+              threadId,
+              providerSessionId: "mcp-session-lost-route",
+              providerInstanceId: ClaudeAdapterV2.CLAUDE_DEFAULT_INSTANCE_ID,
+              endpoint: "http://127.0.0.1:43123/mcp",
+              authorizationHeader: "Bearer secret-claude-token",
+              browserToolsAvailable: true,
+              tools: {
+                servers: [
+                  {
+                    name,
+                    transport: { type: "http" as const, url: `https://${name}.test`, headers: [] },
+                  },
+                ],
+                disabledSkills: [],
+              },
+            });
+            return sessions.set({
+              ...withServer("before"),
+              refreshTools: sessions.set(withServer("after")),
+            });
+          },
+        });
+        const servers = Object.keys(harness.getOpenedOptions()?.mcpServers ?? {});
+        assert.include(servers, "after");
+        assert.notInclude(servers, "before");
       }).pipe(Effect.provide(layer)),
     );
 
@@ -15773,6 +15816,12 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         transcript: null,
         backgroundShell: true,
         lostStdioRoute: () => true,
+      },
+      {
+        name: "it lost a command server but its dev server listens",
+        transcript: null,
+        lostStdioRoute: () => true,
+        hasListeningServer: Effect.succeed(true),
       },
       {
         name: "its scheduled wakeup fires while the transcript is read",

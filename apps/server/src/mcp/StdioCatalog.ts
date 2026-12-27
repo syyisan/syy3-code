@@ -3,6 +3,7 @@ import * as NodeCrypto from "node:crypto";
 
 import type { McpStdioTransport } from "@t3tools/contracts";
 import type { McpProviderSessionConfig } from "@t3tools/provider-core/server/mcpSession";
+import { resolveCommandPath } from "@t3tools/shared/shell";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -27,19 +28,11 @@ const decodeCatalog = Schema.decodeUnknownEffect(
 
 // Claude Code’s MCP_DISCOVERY_CACHE_MAX_STALE_S default.
 const catalogMaxAgeMs = 4 * 60 * 60_000;
-// Claude Code's MCP_DISCOVERY_CACHE_TTL_S default.
-const refreshMs = 15 * 60_000;
 const catalogWrites = Semaphore.makeUnsafe(1);
 
-function catalogTtl(catalog: typeof Catalog.Type) {
-  const results = [catalog.handshake, ...Object.values(catalog.pages).map((page) => page.result)];
-  const hints = results.flatMap((result) =>
-    Predicate.isReadonlyObject(result) && typeof result.ttlMs === "number" ? [result.ttlMs] : [],
-  );
-  return hints.length ? Math.max(refreshMs, Math.min(...hints)) : refreshMs;
-}
-
 const credentialUrl = /^[a-z][\w+.-]*:\/\/[^/]*@/i;
+// Changes when a saved list means something else to a later version of T3.
+const CATALOG_FORMAT = 2;
 const trivialEnvValue = /^(?:0|1|true|false|trace|debug|info|warn|error|off)$/i;
 const credentialName =
   /(?:TOKEN|KEY|PASSWORD|SECRET|AUTH|AUTHORIZATION|AUTH_CONFIG|DATABASE_URL|CONNECTION_STRING|DSN)$/i;
@@ -56,18 +49,35 @@ const lastingVariables = (environment: NodeJS.ProcessEnv) =>
 const digest = (value: unknown) =>
   NodeCrypto.createHash("sha256").update(stringify(value)).digest("hex");
 
+/** Which file a command runs, so an updated program never gets the list of the one before it. */
+const executableIdentity = Effect.fn("StdioCatalog.executableIdentity")(
+  function* (command: string, cwd: string, env: NodeJS.ProcessEnv) {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const found = /[\\/]/.test(command)
+      ? path.resolve(cwd, command)
+      : yield* resolveCommandPath(command, { env });
+    if (found === null) return null;
+    const file = yield* fs.realPath(found);
+    const { size, mtime, ino } = yield* fs.stat(file);
+    const modified = Option.map(mtime, (time) => time.getTime());
+    return [file, String(size), Option.getOrNull(modified), String(Option.getOrNull(ino))];
+  },
+  Effect.orElseSucceed(() => null),
+);
+
 /** A route that answers from the tool list an earlier session saved, and saves what this one learns. */
 export const openCatalogRoute = Effect.fn("StdioCatalog.openCatalogRoute")(function* (input: {
   readonly server: StdioServer;
   readonly session: McpProviderSessionConfig;
   readonly directory: string;
+  /** Where the command runs. Its tools can depend on the files there. */
+  readonly cwd: string;
   readonly environment: NodeJS.ProcessEnv;
-  /** What else the list depends on, such as the provider instance and the project. */
-  readonly key: ReadonlyArray<string | undefined>;
   readonly connect: Connect;
   readonly startupMs?: number;
 }) {
-  const { server, session, directory, environment, connect } = input;
+  const { server, session, directory, cwd, environment, connect } = input;
   const { name, transport } = server;
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -75,7 +85,15 @@ export const openCatalogRoute = Effect.fn("StdioCatalog.openCatalogRoute")(funct
   const runFork = Effect.runForkWith(yield* Effect.context<never>());
   const ensureDirectory = fs.makeDirectory(directory, { recursive: true, mode: 0o700 });
   // Account, backend and tool selection can depend on arbitrary inherited variables.
-  const hash = digest([...input.key, lastingVariables(environment), name, transport]);
+  const hash = digest([
+    CATALOG_FORMAT,
+    session.providerInstanceId,
+    yield* fs.realPath(cwd).pipe(Effect.orElseSucceed(() => cwd)),
+    yield* executableIdentity(transport.command, cwd, environment),
+    lastingVariables(environment),
+    name,
+    transport,
+  ]);
   const file = path.join(directory, hash);
   const stale = file + ".stale";
   const readMarker = fs.readFileString(stale).pipe(Effect.orElseSucceed(() => undefined));
@@ -117,7 +135,7 @@ export const openCatalogRoute = Effect.fn("StdioCatalog.openCatalogRoute")(funct
     const time = complete || savedTime === undefined ? yield* Clock.currentTimeMillis : savedTime;
     const next = NodeCrypto.randomUUID();
     const text = stringify({ time, revision: next, catalog });
-    if (exposesSecret(text, transport, environment, session)) {
+    if (exposesSecret(stringify(catalog), transport, environment, session)) {
       yield* fs.remove(file, { force: true });
       revision = undefined;
       return yield* Effect.fail("sensitive catalog");
@@ -154,7 +172,6 @@ export const openCatalogRoute = Effect.fn("StdioCatalog.openCatalogRoute")(funct
     forget,
     input.startupMs,
     (value, complete) => save(value, marker, complete),
-    !catalog || age >= catalogTtl(catalog),
   );
 });
 
@@ -207,7 +224,7 @@ function exposesSecret(
         : [],
     ) ?? []),
     ...transport.env.flatMap(({ value, sensitive }) =>
-      trivialEnvValue.test(value) || (!sensitive && /^[a-z]{1,12}$/i.test(value)) ? [] : [value],
+      !sensitive && (trivialEnvValue.test(value) || /^[a-z]{1,12}$/i.test(value)) ? [] : [value],
     ),
     ...Object.entries(env).flatMap(([key, s]) =>
       s && !trivialEnvValue.test(s) && (credentialName.test(key) || credentialUrl.test(s))

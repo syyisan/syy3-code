@@ -10,9 +10,8 @@ import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 
-import type * as SpawnWorker from "../process/SpawnWorker.ts";
-import type * as LaunchedChild from "../process/launchedChild.ts";
 import { windowsKillJob, type WindowsKillJob } from "../process/windowsJob.ts";
+import type { spawnStdioCommand } from "./StdioCommand.ts";
 
 const fields = Schema.Record(Schema.String, Schema.Unknown);
 const Message = Schema.StructWithRest(
@@ -27,6 +26,16 @@ const Message = Schema.StructWithRest(
 );
 type Message = typeof Message.Type;
 const parse = Schema.decodeUnknownOption(Schema.fromJsonString(Message));
+/** A broken answer still names the request it was for. */
+const parseId = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Struct({ id: Schema.Union([Schema.String, Schema.Number]) })),
+);
+/**
+ * The longest message a command may send. Claude refuses results over 10 MB, and base64 images and
+ * files stay well under this; a server that never ends its line must not fill T3's memory.
+ */
+const MAX_MESSAGE_BYTES = 32 * 1024 * 1024;
+const LF = 0x0a;
 const initialized = { jsonrpc: "2.0", method: "notifications/initialized" };
 const cancelled = (requestId: Message["id"]) => ({
   jsonrpc: "2.0",
@@ -63,11 +72,14 @@ const stopJob = (job: WindowsKillJob) => {
 };
 
 export function connectStdio(
-  child: ReturnType<LaunchedChild.Spawn | typeof SpawnWorker.spawnPiped>,
+  child: ReturnType<typeof spawnStdioCommand>,
   push: (message: Message) => void,
+  maxMessageBytes = MAX_MESSAGE_BYTES,
 ) {
   const pending = new Map<Message["id"], ReturnType<typeof Promise.withResolvers<Message>>>();
   let closed = false;
+  let exited = false;
+  const stopped = Promise.withResolvers<void>();
   let job: WindowsKillJob | undefined;
   if ("killsTree" in child) {
     child.once("spawn", () => {
@@ -77,6 +89,9 @@ export function connectStdio(
       else trackJob(job);
     });
   }
+  const killDetached = () => {
+    if ("killDetached" in child) child.killDetached();
+  };
   const close = () => {
     if (closed) return;
     closed = true;
@@ -99,37 +114,70 @@ export function connectStdio(
         return false;
       }
     };
-    if (signal("SIGINT"))
+    if (signal("SIGINT")) {
       Effect.runFork(
         Effect.delay(
-          Effect.sync(() => signal("SIGKILL")),
+          Effect.sync(() => {
+            signal("SIGKILL");
+            killDetached();
+            if (exited) stopped.resolve();
+            else child.once("exit", () => stopped.resolve());
+          }),
           "2 seconds",
         ),
       );
+    } else {
+      killDetached();
+      stopped.resolve();
+    }
   };
   // Allow a buffered final reply to drain, but a helper may keep stdout open after a crash.
   child.once("exit", () => {
+    exited = true;
     if (!closed) Effect.runFork(Effect.delay(Effect.sync(close), "2 seconds"));
   });
-  child.once("error", close).once("close", close);
+  child.once("close", close).once("error", () => {
+    // Without a pid it never ran, so no exit follows.
+    if (child.pid === undefined) stopped.resolve();
+    close();
+  });
   child.stdin!.on("error", close);
   // Only LF frames MCP messages. JSON strings can contain literal U+2028 and U+2029.
-  let partial = "";
+  let partial: Array<Buffer> = [];
+  let partialBytes = 0;
+  const receive = (line: string) => {
+    const message = Option.getOrUndefined(parse(line));
+    if (message?.method !== undefined) return push(message);
+    // Servers log to stdout too, so anything that answers no request is skipped.
+    const id = message ? message.id : Option.getOrUndefined(parseId(line))?.id;
+    pending.get(id)?.resolve(
+      message ?? {
+        jsonrpc: "2.0",
+        id: id!,
+        error: { code: -32603, message: "The MCP server sent an invalid response." },
+      },
+    );
+    pending.delete(id);
+  };
   child
-    .stdout!.setEncoding("utf8")
-    .on("error", close)
-    .on("data", (chunk: string) => {
-      const lines = chunk.split("\n");
-      lines[0] = partial + lines[0];
-      partial = lines.pop()!;
-      for (const line of lines) {
-        const message = Option.getOrUndefined(parse(line));
-        if (!message) continue;
-        if (message.method !== undefined) push(message);
-        else {
-          pending.get(message.id)?.resolve(message);
-          pending.delete(message.id);
+    .stdout!.on("error", close)
+    .on("data", (chunk: Buffer) => {
+      for (let start = 0; start < chunk.length;) {
+        if (closed) return;
+        const end = chunk.indexOf(LF, start);
+        const piece = chunk.subarray(start, end < 0 ? chunk.length : end);
+        partialBytes += piece.length;
+        if (partialBytes > maxMessageBytes) {
+          partial = [];
+          return close();
         }
+        partial.push(piece);
+        if (end < 0) return;
+        const line = Buffer.concat(partial, partialBytes).toString("utf8");
+        partial = [];
+        partialBytes = 0;
+        start = end + 1;
+        receive(line);
       }
     })
     .on("end", close)
@@ -177,6 +225,8 @@ export function connectStdio(
     get closed() {
       return closed;
     },
+    /** Settles once a closed command and what it started have ended. */
+    stopped: stopped.promise,
   };
 }
 
@@ -226,11 +276,11 @@ export const makeStdioRoute = Effect.fn("McpGateway.makeStdioRoute")(function* <
   forget: Effect.Effect<void>,
   startupMs = 30_000,
   save?: (catalog: Catalog, complete: boolean) => Effect.Effect<void, E>,
-  refresh = true,
 ) {
   const expired = HttpServerResponse.empty({ status: 404 });
   let disposed = false;
   let latest = initial;
+  let last: Connection | undefined;
   const open = Effect.gen(function* () {
     const catalog = latest;
     const session = nextSession();
@@ -244,7 +294,7 @@ export const makeStdioRoute = Effect.fn("McpGateway.makeStdioRoute")(function* <
         return messages;
       }),
     );
-    const waiting = new Map<unknown, Message>();
+    const waiting = new Map<unknown, { message: Message; cancel: () => void }>();
     const progress = new Map<unknown, typeof events>();
     const encode = (message: object) =>
       new TextEncoder().encode(`event: message\ndata: ${JSON.stringify(message)}\n\n`);
@@ -315,8 +365,14 @@ export const makeStdioRoute = Effect.fn("McpGateway.makeStdioRoute")(function* <
     let live: ReturnType<typeof connectStdio> | undefined;
     let ready: Promise<typeof live> | undefined;
     const spawn = async (signal: AbortSignal) => {
-      if (closed || disposed) throw new Error("MCP session ended");
+      // Two copies of one server can fight over a port or a lock, so the old one ends first.
+      for (let previous; previous !== last;) {
+        previous = last;
+        if (previous?.closed) await previous.stopped;
+      }
+      if (closed || disposed || signal.aborted) throw new Error("MCP session ended");
       const child = await connect(push);
+      last = child;
       if (closed || disposed || signal.aborted) child.close();
       return child;
     };
@@ -376,7 +432,7 @@ export const makeStdioRoute = Effect.fn("McpGateway.makeStdioRoute")(function* <
         Effect.tap((child) =>
           Effect.gen(function* () {
             // A full refresh replaces only lists Claude still requests. Don't renew skipped pages.
-            const refreshing = catalog && refresh && pending.size > 0;
+            const refreshing = catalog && pending.size > 0;
             let removed = false;
             for (const method of lists.keys()) {
               if (offers(method) && (!refreshing || pending.has(method))) continue;
@@ -505,11 +561,14 @@ export const makeStdioRoute = Effect.fn("McpGateway.makeStdioRoute")(function* <
       if (!hello || (!stateless && id !== session)) return expired;
       // Replies to server requests and cancellation must get through even during initialization.
       if (!message.method || message.id === undefined) {
-        if (
-          message.method === "notifications/cancelled" &&
-          waiting.delete(message.params?.requestId)
-        )
+        const cancels =
+          message.method === "notifications/cancelled"
+            ? waiting.get(message.params?.requestId)
+            : undefined;
+        if (cancels) {
+          cancels.cancel();
           return HttpServerResponse.empty({ status: 202 });
+        }
         if (message.method !== initialized.method || !catalog) live?.send(message);
         return HttpServerResponse.empty({ status: 202 });
       }
@@ -547,7 +606,8 @@ export const makeStdioRoute = Effect.fn("McpGateway.makeStdioRoute")(function* <
       }
       const page = latest?.pages[pageKey(message)];
       if (page && (!live || live.closed)) {
-        if (refresh && learning) pending.set(message.method, message);
+        // Its start checks the list again: a package runner's own file says nothing of the version.
+        if (learning) pending.set(message.method, message);
         return reply(page);
       }
       const init = hello;
@@ -558,7 +618,9 @@ export const makeStdioRoute = Effect.fn("McpGateway.makeStdioRoute")(function* <
       });
       const result = Effect.gen(function* () {
         calls++;
-        waiting.set(message.id, message);
+        const cancelled = Promise.withResolvers<"cancelled">();
+        const wait = { message, cancel: () => cancelled.resolve("cancelled") };
+        waiting.set(message.id, wait);
         if (closed) return failure("MCP session ended.");
         // A connected server may exit between calls. A failed handshake stays failed until reconnect.
         if (!ready || (handshake && live?.closed)) {
@@ -567,9 +629,14 @@ export const makeStdioRoute = Effect.fn("McpGateway.makeStdioRoute")(function* <
         const started = ready;
         const response = yield* Effect.tryPromise({
           try: async (signal) => {
-            const connection = await started;
+            const connection = await Promise.race([started, cancelled.promise]);
             // Check both HTTP disconnects and MCP cancellation immediately before dispatch.
-            if (signal.aborted || closed || waiting.get(message.id) !== message)
+            if (
+              connection === "cancelled" ||
+              signal.aborted ||
+              closed ||
+              waiting.get(message.id) !== wait
+            )
               return failure("MCP request cancelled.");
             waiting.delete(message.id);
             if (!connection)
@@ -595,7 +662,7 @@ export const makeStdioRoute = Effect.fn("McpGateway.makeStdioRoute")(function* <
         Effect.ensuring(
           Effect.sync(() => {
             calls--;
-            if (waiting.get(message.id) === message) waiting.delete(message.id);
+            if (waiting.get(message.id)?.message === message) waiting.delete(message.id);
           }),
         ),
       );
@@ -620,6 +687,8 @@ export const makeStdioRoute = Effect.fn("McpGateway.makeStdioRoute")(function* <
       session,
       post,
       close,
+      /** Stops the command but keeps the session, whose next call starts it again. */
+      stop: () => live?.close(),
       initialized: () => !!hello,
       failed: () => ready !== undefined && live === undefined,
       busy: () => calls > 0,
@@ -659,6 +728,7 @@ export const makeStdioRoute = Effect.fn("McpGateway.makeStdioRoute")(function* <
     ...server,
     handle,
     failed: () => current.failed(),
+    stop: () => current.stop(),
     reset,
     // Explicit reconnects must discover changes even when the previous list is fresh.
     reconnect: Effect.gen(function* () {

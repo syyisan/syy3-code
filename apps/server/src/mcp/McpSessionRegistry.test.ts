@@ -253,6 +253,24 @@ it.effect("does not keep credentials of other threads alive", () =>
   }),
 );
 
+it.effect("reports idle sessions without a request, until a turn revives them", () =>
+  Effect.gen(function* () {
+    let timestamp = 1_000;
+    const registry = yield* makeRegistry(() => timestamp);
+    const threadId = ThreadId.make("thread-idle");
+    const { config } = yield* registry.issue({
+      threadId,
+      providerInstanceId: ProviderInstanceId.make("claude"),
+    });
+    timestamp += 100;
+    expect([...(yield* registry.expiredSessions)]).toEqual([]);
+    timestamp += 1;
+    expect([...(yield* registry.expiredSessions)]).toEqual([config.providerSessionId]);
+    yield* registry.touch(threadId);
+    expect([...(yield* registry.expiredSessions)]).toEqual([]);
+  }),
+);
+
 it.effect("only a trusted touch restores an expired token with its original scope", () =>
   Effect.gen(function* () {
     let timestamp = 1_000;

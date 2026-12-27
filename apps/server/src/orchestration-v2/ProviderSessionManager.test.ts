@@ -9803,6 +9803,7 @@ const makeGatewayScenario = Effect.fn("makeGatewayScenario")(function* (input: {
     const eventSink = yield* EventSink.EventSinkV2;
     const idAllocator = yield* IdAllocator.IdAllocatorV2;
     const registry = yield* McpSessionRegistry.McpSessionRegistry;
+    const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
     const threadId = ThreadId.make("thread-mcp-gateway");
     const providerSessionId = idAllocator.derive.providerSession({
       providerInstanceId: modelSelection.instanceId,
@@ -9844,6 +9845,7 @@ const makeGatewayScenario = Effect.fn("makeGatewayScenario")(function* (input: {
       gateway,
       latest,
       manager,
+      mcpSession: mcpSessions.read(threadId),
       nextTurn,
       notes,
       pendingWork,
@@ -9916,6 +9918,28 @@ it.effect.each([{ kind: "exclusive" }, { kind: "shared" }] as const)(
       assert.isUndefined(yield* relay);
       assert.equal(yield* nextTurn, 4, "nothing changed");
     }).pipe(Effect.scoped),
+);
+
+it.effect("an agent that reopens by itself reads today's servers, once", () =>
+  Effect.gen(function* () {
+    const { mcpSession, nextTurn, pendingWork, settings } = yield* makeGatewayScenario({
+      kind: "exclusive",
+    });
+    assert.equal(yield* nextTurn, 1);
+    const refreshTools = (yield* mcpSession)?.refreshTools;
+    assert.isDefined(refreshTools);
+    // Work the manager waits for can end between its check and the agent's own.
+    yield* Ref.set(pendingWork, true);
+    yield* settings.updateSettings({ mcpServers: { files: null } });
+    assert.equal(yield* nextTurn, 1, "background work would be lost");
+    yield* refreshTools;
+    assert.deepEqual(
+      (yield* mcpSession)?.tools?.servers.map(({ name }) => name),
+      ["notes"],
+    );
+    yield* Ref.set(pendingWork, false);
+    assert.equal(yield* nextTurn, 1, "it already has them");
+  }).pipe(Effect.scoped),
 );
 
 const link = { sessionId: "laptop", label: "laptop" };

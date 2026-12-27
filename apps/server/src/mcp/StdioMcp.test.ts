@@ -23,6 +23,7 @@ it.effect("limits cold starts to Claude's stdio probe and fallback despite HTTP 
           starts++;
           return {
             closed: exits,
+            stopped: Promise.resolve(),
             close() {},
             send() {},
             initialize: async () => ({}),
@@ -71,6 +72,7 @@ it.effect("starts a slow server again when it refuses initialize after a dropped
           let modern = false;
           return {
             closed: false,
+            stopped: Promise.resolve(),
             close() {
               closes++;
             },
@@ -122,6 +124,7 @@ it.effect("replaces empty and partial tool lists when the server finishes loadin
           notify = () => push({ method: "notifications/tools/list_changed" });
           return {
             closed: false,
+            stopped: Promise.resolve(),
             close: () => {},
             send: () => {},
             initialize: async () => ({}),
@@ -184,6 +187,7 @@ it.effect("drops cancelled and disconnected calls during a shared stdio handshak
       },
       () => ({
         closed: false,
+        stopped: Promise.resolve(),
         send: (message) => calls.push(message.method),
         close: () => {},
         initialize: async () => {
@@ -222,9 +226,10 @@ it.effect("drops cancelled and disconnected calls during a shared stdio handshak
         }),
       ),
     );
+    const response = HttpServerResponse.toWeb(yield* Fiber.join(cancelled));
+    assert.include(yield* Effect.promise(() => response.text()), "cancelled");
     yield* Fiber.interrupt(disconnected);
     handshake.resolve();
-    yield* Fiber.join(cancelled);
     yield* Fiber.join(active);
     assert.deepEqual(calls, [3]);
     yield* route.handle("DELETE", "1", undefined);
@@ -252,6 +257,7 @@ it.effect("restarts exited MCP commands but holds failed starts until reconnect"
           get closed() {
             return closed;
           },
+          stopped: Promise.resolve(),
           close() {
             closed = true;
           },
@@ -306,6 +312,7 @@ it.effect("ends the stdio startup deadline when the handshake completes", () =>
       },
       () => ({
         closed: false,
+        stopped: Promise.resolve(),
         send: () => {},
         close: () => done.reject(new Error("MCP server stopped")),
         initialize: async () => ({}),
@@ -331,6 +338,60 @@ it.effect("ends the stdio startup deadline when the handshake completes", () =>
     done.resolve();
     const response = HttpServerResponse.toWeb(yield* Fiber.join(call));
     assert.include(yield* Effect.promise(() => response.text()), "finished");
+    route.close();
+  }),
+);
+
+it.effect("starts a command again only once the one before it has stopped", () =>
+  Effect.gen(function* () {
+    const stopped = Promise.withResolvers<void>();
+    const waiting = Promise.withResolvers<void>();
+    const first = {
+      closed: false,
+      get stopped() {
+        waiting.resolve();
+        return stopped.promise;
+      },
+    };
+    let starts = 0;
+    const route = yield* makeStdioRoute(
+      { name: "files", transport: { type: "stdio", command: "files-mcp", args: [], env: [] } },
+      () => {
+        const connection = starts++ === 0 ? first : { closed: false, stopped: Promise.resolve() };
+        return {
+          get closed() {
+            return connection.closed;
+          },
+          get stopped() {
+            return connection.stopped;
+          },
+          close: () => {},
+          send: () => {},
+          initialize: async () => ({}),
+          ask: async () => ({ result: { content: [] } }),
+        };
+      },
+      { stateless: false, handshake: { capabilities: {} }, pages: {} },
+      () => "session",
+      Effect.void,
+    );
+    const post = (method: string, id = 1) =>
+      route.handle(
+        "POST",
+        method === "initialize" ? undefined : "session",
+        new TextEncoder().encode(rpc(method, id)),
+      );
+    yield* post("initialize");
+    yield* post("tools/call", 2);
+    // Its output ended, but it is still in its grace.
+    first.closed = true;
+    const next = yield* post("tools/call", 3).pipe(Effect.forkChild({ startImmediately: true }));
+    yield* Effect.promise(() => waiting.promise);
+    assert.strictEqual(starts, 1);
+    stopped.resolve();
+    const response = HttpServerResponse.toWeb(yield* Fiber.join(next));
+    assert.include(yield* Effect.promise(() => response.text()), "content");
+    assert.strictEqual(starts, 2);
     route.close();
   }),
 );

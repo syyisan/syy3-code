@@ -79,6 +79,8 @@ export interface McpSessionRegistryShape {
     harnessSessionId: string,
   ) => Effect.Effect<ThreadId | undefined>;
   readonly touch: (threadId: ThreadId) => Effect.Effect<void>;
+  /** The provider sessions whose MCP credential is refused for being idle, until a `touch`. */
+  readonly expiredSessions: Effect.Effect<ReadonlySet<string>>;
   readonly revokeProviderSession: (providerSessionId: string) => Effect.Effect<void>;
   readonly revokeThread: (threadId: ThreadId) => Effect.Effect<void>;
   readonly revokeAll: Effect.Effect<void>;
@@ -386,6 +388,22 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
     },
   );
 
+  // Marks what it reports, as a request would: clocks moving back must not revive it either.
+  const expiredSessions = SynchronizedRef.modifyEffect(state, ({ records }) =>
+    Effect.gen(function* () {
+      const alive = yield* currentAliveMark;
+      const sessions = new Set<string>();
+      const next = new Map(records);
+      for (const [tokenHash, record] of records) {
+        if (record.kind !== "mcp") continue;
+        if (!record.expired && idleMs(record.lastAlive, alive) <= livenessWindowMs) continue;
+        sessions.add(record.scope.thread.providerSessionId);
+        next.set(tokenHash, { ...record, expired: true });
+      }
+      return [sessions, { records: next }] as const;
+    }),
+  );
+
   const revokeWhere = (predicate: (record: CredentialRecord) => boolean) =>
     SynchronizedRef.update(state, ({ records }) => ({
       records: new Map(Array.from(records).filter(([, record]) => !predicate(record))),
@@ -399,6 +417,7 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
     attributeHarnessSessions,
     harnessSessionThread,
     touch,
+    expiredSessions,
     revokeProviderSession: Effect.fn("McpSessionRegistry.revokeProviderSession")(
       function* (providerSessionId) {
         yield* revokeWhere((record) => providerSessionOf(record) === providerSessionId);

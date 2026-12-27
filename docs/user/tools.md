@@ -32,13 +32,15 @@ shows the servers and says why they can't be changed.
 ### When a command server starts
 
 Claude starts a command server when it first uses one of its tools. The first session gets the list
-of tools from the server, and later sessions in the same project reuse that list for up to four
-hours, so they don't start the server just to read it. A server whose list has several pages, or
-contains one of its own secrets, isn't remembered and starts with every session.
+of tools from the server, and later sessions in the same folder reuse that list for up to four
+hours, so they don't start the server just to read it. The list is read again whenever the server
+starts, and when its program is updated. A server whose list has several pages, or contains one of
+its own secrets, isn't remembered and starts with every session. Turn off **Secret** for ordinary
+values such as `debug`, because any tool description can contain them.
 
-Each session has its own process. It stops when the session ends, and when you change, remove or
-switch off the server. If the server exits on its own, the next call starts it again. If it fails to
-start, use **Restart agent session** in the command palette once you have fixed it.
+Each session has its own process. It stops when the session ends, after a day without use, and when
+you change, remove or switch off the server. If the server exits on its own, the next call starts it
+again. If it fails to start, use **Restart agent session** in the command palette once you have fixed it.
 
 If a server must run from the beginning, such as one that watches files or opens a port, edit it and
 turn on **Start with every session**. A project's own server has its own choice; select the project

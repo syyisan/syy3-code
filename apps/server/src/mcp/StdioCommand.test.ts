@@ -18,6 +18,10 @@ import { spawnStdioCommand } from "./StdioCommand.ts";
 import { connectStdio, makeStdioRoute } from "./StdioMcp.ts";
 
 const platform = HostProcess.Platform.defaultValue();
+const scopeArgs = ["--user", "--scope", "--quiet", "--collect", "--property=Delegate=yes"];
+const canMakeScopes =
+  platform === "linux" &&
+  NodeChildProcess.spawnSync("systemd-run", [...scopeArgs, "--", "true"]).status === 0;
 const post = (method: string, id = 1) =>
   new TextEncoder().encode(JSON.stringify({ jsonrpc: "2.0", id, method, params: {} }));
 
@@ -32,12 +36,18 @@ const makeFixture = Effect.gen(function* () {
   alive.resume();
   const pids: Array<number> = [];
   yield* Effect.addFinalizer(() =>
-    Effect.sync(() => {
+    Effect.promise(async () => {
       for (const pid of pids) {
         try {
           signalProcessGroup(pid, "SIGKILL");
         } catch {}
       }
+      // The stream's open waits for a writer, and fails if the folder goes first.
+      const { O_RDWR, O_NONBLOCK } = NodeFS.constants;
+      const writer = NodeFS.openSync(fifo, O_RDWR | O_NONBLOCK);
+      await started;
+      NodeFS.closeSync(writer);
+      alive.destroy();
       NodeFS.rmSync(dir, { recursive: true, force: true });
     }),
   );
@@ -207,5 +217,95 @@ describe.skipIf(platform === "win32")("MCP command process", () => {
         assert.strictEqual(yield* Effect.promise(() => unscoped.promise), child.pid);
         connection.close();
       }).pipe(Effect.scoped),
+  );
+
+  it.live("reads a long answer in pieces, and skips what a server logs to stdout", () =>
+    Effect.gen(function* () {
+      const { start } = yield* makeFixture;
+      const text = "\u00e9".repeat(200_000);
+      const connection = connectStdio(
+        start(`read -r line
+echo 'Listening...'
+printf '%s' '{"id":1,"result":{"text":"'
+i=0; while [ $i -lt 20 ]; do printf '%s' '${text.slice(0, 10_000)}'; i=$((i+1)); done
+printf '%s\\n' '"}}'
+read -r line; echo '{"id":2,"result":"not an object"}'
+read -r line`),
+        () => {},
+      );
+      const reply = yield* Effect.promise(() => connection.ask({ method: "tools/call", id: 1 }));
+      assert.deepEqual(reply.result, { text });
+      // An answer nobody can read still ends its request.
+      const broken = yield* Effect.promise(() => connection.ask({ method: "tools/call", id: 2 }));
+      assert.include(JSON.stringify(broken.error), "invalid response");
+      connection.close();
+      yield* Effect.promise(() => connection.stopped);
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("stops a command whose answer never ends, and fails what waits on it", () =>
+    Effect.gen(function* () {
+      const { start, started, stopped } = yield* makeFixture;
+      const connection = connectStdio(
+        start(`sleep 600 > alive &
+read -r line
+while :; do printf '%s' xxxxxxxxxxxxxxxx; done`),
+        () => {},
+        1_000_000,
+      );
+      yield* Effect.promise(() => started);
+      const failed = yield* Effect.promise(() =>
+        connection.ask({ method: "tools/call", id: 1 }).then(
+          () => undefined,
+          (error: Error) => error.message,
+        ),
+      );
+      assert.strictEqual(failed, "MCP server stopped");
+      yield* Effect.promise(() => connection.stopped);
+      yield* Effect.promise(() => stopped);
+    }).pipe(Effect.scoped),
+  );
+
+  it.live.skipIf(!canMakeScopes)("stops a helper that left for its own session, in a scope", () =>
+    Effect.gen(function* () {
+      const unit = `t3code-test-${process.pid}.scope`;
+      const agent = NodeChildProcess.spawn(
+        "systemd-run",
+        [...scopeArgs, `--unit=${unit}`, "--", "sh", "-c", "echo ready; exec cat"],
+        { stdio: ["pipe", "pipe", "ignore"] },
+      );
+      yield* Effect.addFinalizer(() => Effect.sync(() => agent.kill("SIGKILL")));
+      yield* Effect.promise(() => new Promise((resolve) => agent.stdout.once("data", resolve)));
+      // T3 stops the command, or dies and leaves that to the command's own watcher.
+      for (const end of ["close", "crash"]) {
+        const { dir, started, stopped } = yield* makeFixture;
+        const child = spawnStdioCommand(
+          {
+            command: "/bin/sh",
+            args: ["-c", `setsid sh -c 'exec sleep 600 > alive' &\nread -r line; ${answer}; cat`],
+            shell: false,
+            cwd: dir,
+            env: process.env,
+          },
+          {
+            platform,
+            scope: { unit, agentPid: agent.pid },
+            onUnscoped: () => assert.fail("not in the scope"),
+          },
+        );
+        if (end === "close") {
+          const connection = connectStdio(child, () => {});
+          yield* Effect.promise(() => connection.initialize({ method: "initialize", id: 1 }));
+          yield* Effect.promise(() => started);
+          connection.close();
+          yield* Effect.promise(() => connection.stopped);
+        } else {
+          yield* Effect.promise(() => started);
+          for (const pipe of child.stdio) pipe?.destroy();
+        }
+        yield* Effect.promise(() => stopped);
+        assert.isNull(agent.exitCode, "the agent's own process keeps running");
+      }
+    }).pipe(Effect.scoped),
   );
 });

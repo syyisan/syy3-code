@@ -21,13 +21,16 @@ import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
 import * as PubSub from "effect/PubSub";
+import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
 import * as NetAddress from "effect/net/NetAddress";
+import * as TestClock from "effect/testing/TestClock";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpServer from "effect/http/HttpServer";
@@ -99,6 +102,7 @@ const registry = Layer.succeed(
     harnessSessionThread: () => Effect.undefined,
     resolve: (token) => Effect.succeed(sessions.get(token)),
     touch: () => Effect.void,
+    expiredSessions: Effect.succeed(new Set()),
     revokeProviderSession: () => Effect.void,
     revokeThread: () => Effect.void,
     revokeAll: Effect.void,
@@ -1285,6 +1289,7 @@ it.live(
           { name: "files", transport: { type: "stdio", command: "files-mcp", args: [], env: [] } },
           () => ({
             closed: false,
+            stopped: Promise.resolve(),
             close: () => void stops++,
             send: () => {},
             initialize: async () => ({}),
@@ -1312,6 +1317,15 @@ it.live(
           tools: agentTools([], []),
         }),
       ];
+      // An expired credential can come back, so its route stays.
+      const kept = yield* open;
+      yield* gateway.stopCommands(new Set(["credential-b"]));
+      assert.strictEqual(stops, 0);
+      yield* gateway.stopCommands(new Set(["credential-a"]));
+      assert.strictEqual(stops, 1);
+      assert.strictEqual(kept.size, 1);
+      yield* gateway.forgetThread(threadA);
+      stops = 0;
       for (const [index, end] of ends.entries()) {
         const routes = yield* open;
         yield* route();
@@ -1321,4 +1335,30 @@ it.live(
         assert.strictEqual(routes.size, 0);
       }
     }).pipe(Effect.scoped),
+);
+
+it.effect("stops the commands of an idle session whose credential expired", () =>
+  Effect.gen(function* () {
+    const stopped = yield* Deferred.make<ReadonlySet<string>>();
+    const expired = yield* Ref.make<ReadonlySet<string>>(new Set());
+    yield* Layer.build(
+      McpGatewayHttp.layerExpiryWatch.pipe(
+        Layer.provide(
+          Layer.mock(McpGateway.McpGateway)({
+            stopCommands: (ids) =>
+              ids.size > 0 ? Deferred.succeed(stopped, new Set(ids)) : Effect.void,
+          }),
+        ),
+        Layer.provide(
+          Layer.mock(McpSessionRegistry.McpSessionRegistry)({
+            expiredSessions: Ref.get(expired),
+          }),
+        ),
+      ),
+    );
+    yield* TestClock.adjust("5 minutes");
+    yield* Ref.set(expired, new Set(["credential-a"]));
+    yield* TestClock.adjust("5 minutes");
+    assert.deepEqual([...(yield* Deferred.await(stopped))], ["credential-a"]);
+  }).pipe(Effect.scoped),
 );

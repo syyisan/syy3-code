@@ -106,6 +106,11 @@ export class McpGateway extends Context.Service<
     readonly routable: (threadId: ThreadId) => Effect.Effect<ReadonlyArray<string>>;
     readonly forgetThread: (threadId: ThreadId) => Effect.Effect<void>;
     readonly revokeCredential: (credentialId: string) => Effect.Effect<void>;
+    /**
+     * Stops the commands of sessions whose credential expired. Their routes stay, since a turn
+     * revives the credential and the next call then starts the command again.
+     */
+    readonly stopCommands: (credentialIds: ReadonlySet<string>) => Effect.Effect<void>;
     /** Ends open relays and stops commands the thread's settings no longer allow; others keep running. */
     readonly policyChanged: (
       settings: ServerSettings,
@@ -322,6 +327,13 @@ const make = Effect.gen(function* () {
       Effect.sync(() => {
         for (const [threadId, binding] of bindings) {
           if (binding.credentialId === credentialId) remove(threadId);
+        }
+      }),
+    ),
+    stopCommands: Effect.fn("McpGateway.stopCommands")((credentialIds) =>
+      Effect.sync(() => {
+        for (const { credentialId, stdio } of bindings.values()) {
+          if (credentialIds.has(credentialId)) for (const command of stdio.values()) command.stop();
         }
       }),
     ),

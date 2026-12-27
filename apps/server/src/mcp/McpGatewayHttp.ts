@@ -386,6 +386,20 @@ const layerPolicyWatch = Layer.effectDiscard(
   }),
 );
 
+/** An expired credential only shows when a request brings it, and an idle agent sends none. */
+export const layerExpiryWatch = Layer.effectDiscard(
+  Effect.gen(function* () {
+    const registry = yield* McpSessionRegistry.McpSessionRegistry;
+    const gateway = yield* McpGateway.McpGateway;
+    yield* Effect.sleep("5 minutes").pipe(
+      Effect.andThen(registry.expiredSessions),
+      Effect.flatMap(gateway.stopCommands),
+      Effect.forever,
+      Effect.forkScoped,
+    );
+  }),
+);
+
 export const layer = Layer.mergeAll(
   Layer.unwrap(
     makeHandler.pipe(
@@ -395,6 +409,7 @@ export const layer = Layer.mergeAll(
     ),
   ),
   layerPolicyWatch,
+  layerExpiryWatch,
 ).pipe(
   // Its own fetch client: redirect handling above depends on it.
   Layer.provide(FetchHttpClient.layer),

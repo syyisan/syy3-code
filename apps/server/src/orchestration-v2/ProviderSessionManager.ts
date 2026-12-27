@@ -1112,6 +1112,46 @@ export const layerWithOptions = (
           InferenceServerRegistry.routesAlike(caller.pinned, link.config)
         );
       });
+      /** Gives the thread's live credential the servers and switches settings hold now. */
+      const refreshMcpTools = (threadId: ThreadId, providerInstanceId: ProviderInstanceId) =>
+        mcpPrepareLock.withLock(
+          threadId,
+          Effect.gen(function* () {
+            const { mcpProject, tools: configured } = yield* agentAccessSettings(threadId);
+            const tools = yield* withEnvironmentReferences(
+              threadId,
+              providerInstanceId,
+              configured,
+              "load",
+            );
+            const session = yield* mcpSessions.read(threadId);
+            if (session !== undefined) {
+              yield* mcpSessions.set({
+                ...session,
+                mcpServersWithoutVariables: mcpExpansions.get(threadId)?.missing ?? new Map(),
+                mcpProject,
+                tools: yield* routeThroughGateway(session, tools),
+              });
+            }
+          }),
+        );
+      /** The same for an exclusive runtime about to reopen its agent, which then has this setup. */
+      const refreshReopeningAgent = Effect.fn("ProviderSessionManager.refreshReopeningAgent")(
+        function* (threadId: ThreadId, providerInstanceId: ProviderInstanceId) {
+          const mcpSetup = yield* readMcpSetup(threadId, providerInstanceId);
+          yield* refreshMcpTools(threadId, providerInstanceId);
+          const openedWithMcpSetup = yield* withSignIns(threadId, mcpSetup, "routed");
+          yield* Ref.update(sessions, (current) => {
+            const updated = new Map(current);
+            for (const [key, entry] of current) {
+              if (!entry.supportsMultipleProviderThreads && entry.attachedThreadIds.has(threadId)) {
+                updated.set(key, { ...entry, openedWithMcpSetup });
+              }
+            }
+            return updated;
+          });
+        },
+      );
       /** Serialize prepares per thread so concurrent rotations cannot revoke each other's credentials. */
       const prepareMcpSession = (
         threadId: ThreadId,
@@ -1224,6 +1264,7 @@ export const layerWithOptions = (
                   ...serverContext,
                   subagent,
                   tools: yield* routeThroughGateway(credential.config, tools),
+                  refreshTools: refreshReopeningAgent(threadId, providerInstanceId),
                   ...(Option.isNone(mcpGateway)
                     ? {}
                     : {
@@ -2880,27 +2921,7 @@ export const layerWithOptions = (
           mcpSetup !== undefined &&
           runtime.providerSession.capabilities.sessions.supportsMultipleProviderThreadsPerSession
         ) {
-          yield* mcpPrepareLock.withLock(
-            threadId,
-            Effect.gen(function* () {
-              const { mcpProject, tools: configured } = yield* agentAccessSettings(threadId);
-              const tools = yield* withEnvironmentReferences(
-                threadId,
-                runtime.instanceId,
-                configured,
-                "load",
-              );
-              const session = yield* mcpSessions.read(threadId);
-              if (session !== undefined) {
-                yield* mcpSessions.set({
-                  ...session,
-                  mcpServersWithoutVariables: mcpExpansions.get(threadId)?.missing ?? new Map(),
-                  mcpProject,
-                  tools: yield* routeThroughGateway(session, tools),
-                });
-              }
-            }),
-          );
+          yield* refreshMcpTools(threadId, runtime.instanceId);
         }
         const loadedSetup = yield* withSignIns(threadId, mcpSetup, "routed");
         return { loaded: yield* load, mcpSetup: loadedSetup };

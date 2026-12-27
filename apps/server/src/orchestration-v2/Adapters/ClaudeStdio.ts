@@ -114,7 +114,7 @@ const claudeEnvironment = Effect.fn("ClaudeAdapter.claudeEnvironment")(function*
     )
       delete environment[key];
   }
-  return { local, environment };
+  return { environment };
 });
 
 export const prepareClaudeStdio = Effect.fn("ClaudeAdapter.prepareStdio")(
@@ -224,7 +224,7 @@ export const prepareClaudeStdio = Effect.fn("ClaudeAdapter.prepareStdio")(
         session,
         directory,
         environment,
-        key: [session.providerInstanceId, source.local],
+        cwd,
         connect,
         startupMs,
       });

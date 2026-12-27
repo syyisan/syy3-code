@@ -16598,6 +16598,36 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           nativeThreadId: string,
           queryPolicy: Effect.Success<ReturnType<typeof queryPolicyForTurn>>,
         ) {
+          const existing = yield* Ref.get(queryContext);
+          // Settings or a new session credential took a command server from the live process.
+          const lostStdioRoute =
+            existing !== null &&
+            existing.nativeThreadId === nativeThreadId &&
+            existing.query.lostStdioRoute?.() === true;
+          // Read first: with no pending wakeup then, none can fire before the replacement.
+          const keepsWork =
+            existing !== null &&
+            existing.nativeThreadId === nativeThreadId &&
+            ((yield* liveProcessRunsBackgroundWork(existing)) ||
+              scheduledWakeupsByNativeThread.has(nativeThreadId) ||
+              (yield* holdsBufferedWake(
+                nativeThreadId,
+                (yield* Ref.get(wakeBuffers)).get(nativeThreadId)?.messages ?? [],
+              )) ||
+              // Its session stays open for these too, and nothing else reports them as work.
+              (lostStdioRoute &&
+                (sessionCronsByNativeThread.has(nativeThreadId) ||
+                  (yield* owedWakeTasksForNativeThread(nativeThreadId)).length > 0 ||
+                  (yield* existing.query.hasListeningServer ?? Effect.succeed(false)))));
+          // The session kept the servers it opened with; a replacement gets the current ones.
+          if (
+            lostStdioRoute &&
+            !keepsWork &&
+            !hasClaudeQueryEnded(existing) &&
+            !isClaudeProviderContinuationTurn(turnInput)
+          ) {
+            yield* (yield* mcpSessions.read(turnInput.threadId))?.refreshTools ?? Effect.void;
+          }
           const mcpSession = yield* mcpSessions.read(turnInput.threadId);
           // Claude Code defers its goal Stop hook only for its own background tasks, so a goal
           // re-prompts in a loop while T3 work that will wake this thread is still running.
@@ -16636,7 +16666,6 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             mcpOverrides,
           );
           const resumeSessionAt = yield* getNativeConversationHeadId(turnInput.providerThread);
-          const existing = yield* Ref.get(queryContext);
           // Continuations keep the live process regardless of selection; one the process can
           // run live still applies, so a thread that only wakes follows its model change.
           if (
@@ -16674,8 +16703,6 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               ? existing.queryPolicyKey
               : openedQueryPolicyKey;
           let replaceStaleProcess = false;
-          // Settings or a new session credential took a command server from the live process.
-          const lostStdioRoute = existing?.query.lostStdioRoute?.() === true;
           if (
             !turnInput.resume &&
             existing !== null &&
@@ -16685,15 +16712,6 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             // A pinned head already decides where a fresh process resumes.
             (resumeSessionAt === undefined || lostStdioRoute)
           ) {
-            // Decided before the transcript read: with no pending wakeup then, none can fire during it.
-            const keepsWork =
-              (yield* liveProcessRunsBackgroundWork(existing)) ||
-              scheduledWakeupsByNativeThread.has(nativeThreadId) ||
-              (lostStdioRoute && sessionCronsByNativeThread.has(nativeThreadId)) ||
-              (yield* holdsBufferedWake(
-                nativeThreadId,
-                (yield* Ref.get(wakeBuffers)).get(nativeThreadId)?.messages ?? [],
-              ));
             if (lostStdioRoute || (yield* liveProcessMissedTranscriptMessages(existing))) {
               if (keepsWork) {
                 yield* Effect.logWarning(
