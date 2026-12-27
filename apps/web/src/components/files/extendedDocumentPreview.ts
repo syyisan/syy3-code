@@ -38,7 +38,7 @@ import {
   notebookImage,
   notebookRecord as record,
 } from "@t3tools/client-runtime/notebook-images";
-import { isSignedNumberDisplay } from "./office/sheet-cells";
+import { isSignedNumberDisplay } from "@t3tools/client-runtime/signed-number";
 
 const TABLE_PREVIEW_MAX_ROWS = 500;
 const TABLE_PREVIEW_MAX_COLUMNS = 50;
@@ -652,18 +652,10 @@ function odsColumnRunEnd(node: XmlNode, start: number): number {
   return end;
 }
 
-export type ParsedOdsWorkbook = {
-  readonly type: "ods";
-  readonly sheets: (Extract<OfficeWorkerResult, { type: "ods" }>["sheets"][number] & {
-    /** Visible row and column offsets of signed numeric values. */
-    readonly signedNumberColumns: Partial<Record<number, number[]>>;
-  })[];
-};
-
 export async function openDocument(
   archive: JSZip,
   kind: "odt" | "ods" | "odp",
-): Promise<Extract<OfficeWorkerResult, { type: "document" }> | ParsedOdsWorkbook> {
+): Promise<Extract<OfficeWorkerResult, { type: "document" | "ods" }>> {
   markupBytes = 0;
   const content = await archive.file("content.xml")?.async("uint8array");
   if (!content?.length) throw new PreviewError({ code: "odf-no-content" });
