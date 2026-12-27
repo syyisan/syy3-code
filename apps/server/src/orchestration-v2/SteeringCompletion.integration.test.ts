@@ -29,6 +29,7 @@ import {
   type OrchestrationV2DomainEvent,
   type OrchestrationV2LinkedSender,
   type OrchestrationV2Run,
+  type OrchestrationV2ServerCommand,
   type OrchestrationV2ThreadProjection,
 } from "@t3tools/contracts";
 import {
@@ -54,6 +55,7 @@ import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import * as Orchestrator from "./Orchestrator.ts";
+import { queuedRunsInDeliveryOrder } from "./QueuedRunOrder.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderRuntimeRecoveryService from "./ProviderRuntimeRecoveryService.ts";
@@ -1944,6 +1946,173 @@ it.effect.each(declinedSteerTimings)(
         assert.equal(started[1]?.runId, queued?.id);
       }).pipe(Effect.provide(layer));
     }),
+);
+
+it.effect("an agent's reworded message keeps the context a person attached to it", () =>
+  Effect.gen(function* () {
+    const { layer, startFirstTurn } = yield* nextTurnSelectionHarness("reworded-context");
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const threadId = yield* startFirstTurn;
+      const terminal = (id: string) =>
+        ({
+          version: 1,
+          kind: "terminal",
+          contextId: ComposerContextId.make(id),
+          label: id,
+          terminalId: id,
+          terminalLabel: id,
+          lineStart: 1,
+          lineEnd: 1,
+          text: `${id} failed`,
+        }) as const;
+      const build = "[build](t3-context://v1/terminal/build)";
+      const tests = "[tests](t3-context://v1/terminal/tests)";
+      const messageId = MessageId.make("waiting");
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("send:waiting"),
+        threadId,
+        messageId,
+        text: `Fix ${build} and ${tests}, then ${build} again`,
+        attachments: [],
+        // A record whose link was already gone from the text stays out.
+        context: { version: 1, records: ["build", "tests", "removed"].map(terminal) },
+        dispatchMode: { type: "queue_after_active" },
+        createdBy: "user",
+        creationSource: "web",
+      });
+      const queued = (yield* orchestrator.getThreadProjection(threadId)).runs.at(-1)!;
+      const edit = Effect.fnUntraced(function* (text: string, keepContextLinks: boolean) {
+        yield* orchestrator.dispatch({
+          type: "queued-run.edit",
+          commandId: CommandId.make(`edit:${text}:${keepContextLinks}`),
+          threadId,
+          runId: queued.id,
+          text,
+          ...(keepContextLinks ? { keepContextLinks } : {}),
+        });
+        const { messages } = yield* orchestrator.getThreadProjection(threadId);
+        return messages.find((message) => message.id === messageId)!.text;
+      });
+      assert.equal(yield* edit("Run the tests", true), `Run the tests\n\n${build} ${tests}`);
+      assert.equal(yield* edit(`Fix ${tests} first`, true), `Fix ${tests} first\n\n${build}`);
+      assert.equal(yield* edit(`${build}, then ${tests}`, true), `${build}, then ${tests}`);
+      // A person's edit removes the links it leaves out.
+      assert.equal(yield* edit(`Only ${build}`, false), `Only ${build}`);
+      // Compaction runs only when the command is the whole text.
+      assert.equal(yield* edit("/compact", true), "/compact");
+    }).pipe(Effect.provide(layer));
+  }),
+);
+
+// The user acts on the queue while the provider still holds a steer that it then declines.
+it.effect.each([
+  { name: "newer-message", expected: ["one", "two", "three"] },
+  { name: "reordered", expected: ["three", "one", "two", "four"] },
+  { name: "promoted-command", expected: ["/help", "one", "two"] },
+  { name: "ordinary-steer", expected: ["one", "steer", "three", "two"] },
+] as const)("returns a declined steer to its place in the queue: $name", ({ name, expected }) =>
+  Effect.gen(function* () {
+    let whileInFlight: Effect.Effect<unknown, Orchestrator.OrchestratorV2Error> = Effect.void;
+    const { layer, startFirstTurn } = yield* nextTurnSelectionHarness(
+      `declined-place-${name}`,
+      false,
+      true,
+      Effect.void,
+      true,
+      undefined,
+      (turn) =>
+        Effect.suspend(() => {
+          const actions = whileInFlight;
+          whileInFlight = Effect.void;
+          return actions;
+        }).pipe(
+          Effect.orDie,
+          Effect.andThen(
+            Effect.fail(
+              new ProviderAdapter.ProviderAdapterSteerDeclinedError({
+                driver,
+                providerThreadId: turn.providerThread.id,
+                providerTurnId: turn.providerTurnId,
+              }),
+            ),
+          ),
+        ),
+    );
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const threadId = yield* startFirstTurn;
+      const targetRunId = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!.id;
+      const send = (text: string, steer = false) =>
+        orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make(`send:${text}`),
+          threadId,
+          messageId: MessageId.make(text),
+          text,
+          attachments: [],
+          dispatchMode: steer
+            ? { type: "steer_active", targetRunId }
+            : { type: "queue_after_active" },
+          createdBy: "user",
+          creationSource: "web",
+        });
+      const runOf = (text: string) =>
+        orchestrator
+          .getThreadProjection(threadId)
+          .pipe(Effect.map(({ runs }) => runs.find((run) => run.userMessageId === text)!.id));
+      const promote = Effect.fnUntraced(function* (text: string) {
+        yield* orchestrator.dispatch({
+          type: "queued-message.promote-to-steer",
+          commandId: CommandId.make(`promote:${text}`),
+          threadId,
+          queuedRunId: yield* runOf(text),
+          targetRunId,
+        });
+      });
+      const moveBefore = Effect.fnUntraced(function* (text: string, before: string) {
+        yield* orchestrator.dispatch({
+          type: "queued-run.reorder",
+          commandId: CommandId.make(`move:${text}`),
+          threadId,
+          runId: yield* runOf(text),
+          beforeRunId: yield* runOf(before),
+        });
+      });
+      yield* send("one");
+      if (name === "ordinary-steer") {
+        whileInFlight = send("two").pipe(
+          Effect.andThen(send("three")),
+          Effect.andThen(moveBefore("three", "two")),
+        );
+        yield* send("steer", true);
+      } else {
+        yield* send("two");
+        if (name === "newer-message") {
+          whileInFlight = promote("one").pipe(Effect.andThen(send("three")));
+          yield* promote("two");
+        } else if (name === "reordered") {
+          yield* send("three");
+          yield* send("four");
+          whileInFlight = moveBefore("three", "one");
+          yield* promote("two");
+        } else {
+          yield* send("/help");
+          whileInFlight = promote("/help");
+          yield* promote("one");
+        }
+      }
+      yield* worker.drain();
+      assert.deepEqual(
+        queuedRunsInDeliveryOrder(yield* orchestrator.getThreadProjection(threadId)).map((run) =>
+          String(run.userMessageId),
+        ),
+        [...expected],
+      );
+    }).pipe(Effect.provide(layer));
+  }),
 );
 
 const steerNotices = (projection: OrchestrationV2ThreadProjection) =>
@@ -4178,6 +4347,56 @@ it.effect("a linked agent's queued message only holds back its own later sends",
   }),
 );
 
+it.effect("queued automatic notices do not hold back an agent's automatic sends", () =>
+  Effect.gen(function* () {
+    const { steered, layer, startFirstTurn } = yield* nextTurnSelectionHarness("notice-barrier");
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const threadId = yield* startFirstTurn;
+      const targetRunId = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!.id;
+      const send = (
+        text: string,
+        extra: Partial<Extract<OrchestrationV2ServerCommand, { type: "message.dispatch" }>>,
+      ) =>
+        orchestrator
+          .dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make(text),
+            threadId,
+            messageId: MessageId.make(`message:${text}`),
+            text,
+            attachments: [],
+            dispatchMode: { type: "steer_active", targetRunId },
+            createdBy: "agent",
+            creationSource: "mcp",
+            ...extra,
+          })
+          .pipe(Effect.andThen(worker.drain()));
+      const notice = {
+        creationSource: "server",
+        dispatchMode: { type: "queue_after_active" },
+        notification: { source: { kind: "system" }, outcome: "completed", summary: "Finished" },
+      } as const;
+      yield* send("launch completed", notice);
+      yield* send("handoff succeeded", { ...notice, senderThreadId: threadId });
+
+      yield* send("scheduled check", {
+        deliveryIntent: "auto",
+        scheduledTaskId: ScheduledTaskId.make("task:check"),
+      });
+      yield* send("same thread check", { deliveryIntent: "auto", senderThreadId: threadId });
+      assert.lengthOf(steered, 2);
+      assert.match(steered[0]!, /scheduled check$/);
+      assert.match(steered[1]!, /same thread check$/);
+      assert.deepEqual(
+        (yield* orchestrator.getThreadProjection(threadId)).runs.map((run) => run.status),
+        ["running", "queued", "queued"],
+      );
+    }).pipe(Effect.provide(layer));
+  }),
+);
+
 it.effect("agent auto sends stop overtaking a turn queued for too long", () =>
   Effect.gen(function* () {
     const { steered, layer, startFirstTurn } = yield* nextTurnSelectionHarness("queued-fairness");
@@ -5640,6 +5859,64 @@ it.effect.each([false, true])(
         );
       }).pipe(Effect.provide(layer));
     }),
+);
+
+it.effect("a user's composer steer waits its turn when Stop already reached the run", () =>
+  Effect.gen(function* () {
+    const { started, steered, layer, startFirstTurn } = yield* nextTurnSelectionHarness(
+      "composer-steer-after-stop",
+    );
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const threadId = yield* startFirstTurn;
+      yield* orchestrator.dispatch({
+        type: "run.interrupt",
+        commandId: CommandId.make("stop"),
+        threadId,
+        runId: started[0]!.runId,
+      });
+      const steer = (text: string, createdBy: "user" | "agent") =>
+        orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make(text),
+          threadId,
+          messageId: MessageId.make(`message:${text}`),
+          text,
+          attachments: [],
+          modelSelection: runSelection,
+          dispatchMode: { type: "queue_after_active" },
+          deliveryIntent: "steer",
+          createdBy,
+          creationSource: createdBy === "user" ? "web" : "mcp",
+        });
+      const refused = yield* steer("agent too late", "agent").pipe(Effect.flip);
+      assert.include(String(refused.cause), "is stopping and cannot be steered");
+      yield* steer("follow up", "user");
+      assert.deepEqual(
+        (yield* orchestrator.getThreadProjection(threadId)).runs.map((run) => run.status),
+        ["running", "queued"],
+      );
+      const followUpStarted = yield* orchestrator.streamDomainEvents.pipe(
+        Stream.filter((event) => event.type === "run.updated" && event.payload.ordinal === 2),
+        Stream.filter(
+          (event) => event.type === "run.updated" && event.payload.status === "starting",
+        ),
+        Stream.runHead,
+        Effect.forkScoped,
+      );
+      yield* Effect.yieldNow;
+      yield* worker.drain();
+      yield* Fiber.join(followUpStarted);
+      yield* worker.drain();
+
+      assert.deepEqual(steered, []);
+      assert.deepEqual(
+        started.map((turn) => turn.message.text),
+        ["first", "follow up"],
+      );
+    }).pipe(Effect.provide(layer));
+  }),
 );
 
 // regression: #32891 a restart that arrives after the turn ended is lost

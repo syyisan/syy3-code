@@ -5501,6 +5501,69 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
     }),
   );
 
+  it.effect("interrupting a run that finishes first reports its final status", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const threadManagement = yield* ThreadManagementService.ThreadManagementService;
+      const threadId = ThreadId.make("runtime-layer-interrupt-race");
+      const thread = yield* queueTestThread(threadId);
+      yield* thread.send("finish", "user", true);
+      const run = yield* thread.runFor("finish");
+      const { projectId } = (yield* orchestrator.getThreadProjection(threadId)).thread;
+      const dispatch = orchestrator.dispatch;
+      const finishFirst = vi
+        .spyOn(orchestrator, "dispatch")
+        .mockImplementation((command) =>
+          thread.end("finish", "completed").pipe(Effect.orDie, Effect.andThen(dispatch(command))),
+        );
+      yield* Effect.addFinalizer(() => Effect.sync(() => finishFirst.mockRestore()));
+
+      const result = yield* threadManagement.interruptThread({
+        projectId,
+        threadId,
+        commandId: CommandId.make(`${threadId}:interrupt`),
+        runId: run.id,
+      });
+
+      if (result.type !== "already_terminal") return assert.fail(result.type);
+      assert.include(result.run, { id: run.id, status: "completed" });
+    }),
+  );
+
+  it.effect(
+    "applies an agent's settle of its own thread after a queued message was cancelled",
+    () =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const threadManagement = yield* ThreadManagementService.ThreadManagementService;
+        const threadId = ThreadId.make("runtime-layer-settle-after-queue-cancel");
+        const thread = yield* queueTestThread(threadId);
+        yield* thread.send("finish", "user", true);
+        yield* thread.send("dropped", "user", false);
+        yield* orchestrator.dispatch({
+          type: "queued-run.cancel",
+          commandId: CommandId.make(`${threadId}:cancel`),
+          threadId,
+          runId: (yield* thread.runFor("dropped")).id,
+        });
+        const { projectId } = (yield* orchestrator.getThreadProjection(threadId)).thread;
+        // closeThread runs this in the background; joining it here ends the test on a dropped request.
+        const close = yield* threadManagement
+          .closeAfterRun({
+            action: "settle",
+            projectId,
+            threadId,
+            runId: (yield* thread.runFor("finish")).id,
+          })
+          .pipe(Effect.forkChild({ startImmediately: true }));
+        yield* thread.end("finish", "completed");
+        yield* Fiber.join(close);
+
+        const settled = (yield* orchestrator.getThreadProjection(threadId)).thread;
+        assert.equal(settled.settledOverride, "settled");
+      }),
+  );
+
   it.effect("retains multiple pull requests and dismissed stack members through rebuilds", () =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -12357,7 +12420,12 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         branch: null,
         worktreePath: process.cwd(),
       });
-      const send = (key: string, createdBy: "user" | "agent", start: boolean) =>
+      const send = (
+        key: string,
+        createdBy: "user" | "agent",
+        start: boolean,
+        selection: ModelSelection = modelSelection,
+      ) =>
         orchestrator.dispatch({
           type: "message.dispatch",
           createdBy,
@@ -12367,7 +12435,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
           messageId: MessageId.make(`${threadId}:message:${key}`),
           text: key,
           attachments: [],
-          modelSelection,
+          modelSelection: selection,
           dispatchMode: { type: start ? "start_immediately" : "queue_after_active" },
         });
       const runFor = (key: string) =>
@@ -12410,6 +12478,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         status: "completed" | "failed",
         revision = "",
         patch: Partial<OrchestrationV2Run> = {},
+        failure: { readonly class?: "usage_limit"; readonly resetAt?: string } = {},
       ) =>
         Effect.gen(function* () {
           const run = yield* runFor(key);
@@ -12448,6 +12517,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
                           message: "Provider failed.",
                           code: "provider_failed",
                           retryable: null,
+                          ...failure,
                         },
                       },
                     },
@@ -12483,6 +12553,91 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         });
       return { send, runFor, end, startedRunIds, releasedAfter, awaitHeld };
     });
+
+  it.effect.each(["compaction", "command", "ended-target", "disabled", "limited"] as const)(
+    "Send now on a held message beside an agent's turn: %s",
+    (scenario) =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const threadId = ThreadId.make(`runtime-layer-send-now-held-${scenario}`);
+        const { send, runFor, end, startedRunIds, awaitHeld } = yield* queueTestThread(threadId);
+        // Compaction is the turn in the first case, and the held command in the others.
+        const held =
+          scenario === "compaction" || scenario === "ended-target" ? "follow-up" : "/compact";
+        const agentTurn = scenario === "compaction" ? "/compact" : "agent work";
+        const promote = Effect.gen(function* () {
+          return yield* orchestrator.dispatch({
+            type: "queued-message.promote-to-steer",
+            commandId: CommandId.make(`${threadId}:send-now`),
+            threadId,
+            queuedRunId: (yield* runFor(held)).id,
+            targetRunId: (yield* runFor(agentTurn)).id,
+          });
+        });
+        const alternate = { instanceId: alternateInstanceId, model: "gpt-5.5" };
+        if (scenario === "limited") {
+          yield* send("limited", "user", true, alternate);
+          yield* end(
+            "limited",
+            "failed",
+            "",
+            {},
+            {
+              class: "usage_limit",
+              resetAt: DateTime.formatIso(DateTime.add(yield* DateTime.now, { hours: 1 })),
+            },
+          );
+        }
+        yield* send("active", "user", true);
+        yield* send("still held", "user", false);
+        yield* send(
+          held,
+          "user",
+          false,
+          scenario === "disabled" || scenario === "limited" ? alternate : modelSelection,
+        );
+        yield* end("active", "failed");
+        yield* awaitHeld(held);
+        yield* send(agentTurn, "agent", true);
+        yield* Queue.clear(startedRunIds);
+
+        if (scenario === "disabled" || scenario === "limited") {
+          if (scenario === "disabled") {
+            yield* (yield* ServerSettings.ServerSettingsService).updateSettings({
+              projectSettingsOverrides: {
+                [`${threadId}:project`]: {
+                  providerInstances: { [alternateInstanceId]: { enabled: false } },
+                },
+              },
+            });
+          }
+          const refused = yield* promote.pipe(Effect.flip);
+          assert.include(
+            String(refused.cause),
+            scenario === "disabled"
+              ? "is disabled for this project"
+              : "Continue the limited thread before resuming its queue",
+          );
+          assert.isTrue((yield* runFor(held)).queueHeld);
+          return;
+        }
+        if (scenario === "ended-target") {
+          yield* end(agentTurn, "completed");
+          yield* promote;
+        } else {
+          yield* promote;
+          assert.isFalse((yield* runFor(held)).queueHeld);
+          yield* end(
+            agentTurn,
+            "completed",
+            "",
+            scenario === "compaction" ? { status: "interrupted" } : {},
+          );
+        }
+        assert.equal(yield* Queue.take(startedRunIds), (yield* runFor(held)).id);
+        assert.isTrue((yield* runFor("still held")).queueHeld);
+      }),
+  );
 
   it.effect("releases held agent messages once a later run completes, not the user's", () =>
     Effect.gen(function* () {
@@ -12565,13 +12720,13 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       const dispatcher = yield* queueTestThread(dispatcherId);
       const witness = yield* queueTestThread(ThreadId.make("runtime-layer-held-queue-witness"));
       yield* dispatcher.send("setup", "agent", true);
-      yield* dispatcher.send("issue", "agent", false);
+      yield* dispatcher.send("/compact", "agent", false);
       yield* dispatcher.end("setup", "failed", "", {
         workspacePreparation: { type: "worktree", baseRef: "main" },
         startedAt: null,
       });
-      yield* dispatcher.awaitHeld("issue");
-      assert.isTrue((yield* dispatcher.runFor("issue")).queueHeld);
+      yield* dispatcher.awaitHeld("/compact");
+      assert.isTrue((yield* dispatcher.runFor("/compact")).queueHeld);
       yield* dispatcher.send("tick", "agent", true);
       assert.equal((yield* dispatcher.runFor("tick")).status, "starting");
       yield* witness.send("active", "agent", true);
@@ -12594,7 +12749,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       // means the tick's completion was handled too.
       yield* witness.end("active", "completed");
       assert.equal(yield* Queue.take(witness.startedRunIds), (yield* witness.runFor("queued")).id);
-      assert.isTrue((yield* dispatcher.runFor("issue")).queueHeld);
+      assert.isTrue((yield* dispatcher.runFor("/compact")).queueHeld);
       const resume = yield* orchestrator
         .dispatch({
           type: "queue.resume",
@@ -12603,7 +12758,17 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         })
         .pipe(Effect.flip);
       assert.include(String(resume.cause), "Retry worktree setup");
-      assert.isTrue((yield* dispatcher.runFor("issue")).queueHeld);
+      const sendNow = yield* orchestrator
+        .dispatch({
+          type: "queued-message.promote-to-steer",
+          commandId: CommandId.make(`${dispatcherId}:send-now`),
+          threadId: dispatcherId,
+          queuedRunId: (yield* dispatcher.runFor("/compact")).id,
+          targetRunId: (yield* dispatcher.runFor("tick")).id,
+        })
+        .pipe(Effect.flip);
+      assert.include(String(sendNow.cause), "Retry worktree setup");
+      assert.isTrue((yield* dispatcher.runFor("/compact")).queueHeld);
     }),
   );
 
