@@ -1,4 +1,9 @@
 import {
+  type ChatAttachment,
+  ChatAttachmentId,
+  type EnvironmentId,
+  isProviderSendTurnSupportedImageMimeType,
+  PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
   OrchestratorMcpFailure,
   type OrchestratorMcpThreadImportInput,
   type ProjectId,
@@ -16,16 +21,22 @@ import * as Path from "effect/Path";
 import { deletePendingAttachment } from "../../assets/AttachmentUpload.ts";
 import * as PendingUploadOwners from "../../assets/PendingUploadOwners.ts";
 import {
+  attachmentFileExtension,
+  parseAttachmentFileExtension,
   parseThreadSegmentFromAttachmentId,
+  resolveAttachmentPath,
   resolveAttachmentPathById,
 } from "../../attachmentStore.ts";
 import * as ServerConfig from "../../config.ts";
+import * as AttachmentClaims from "../../orchestration-v2/AttachmentClaims.ts";
 import * as ThreadImportService from "../../orchestration-v2/ThreadImportService.ts";
 import * as ManagedProjectFolders from "../../project/ManagedProjectFolders.ts";
 import * as RepositoryIdentityResolver from "../../project/RepositoryIdentityResolver.ts";
 import * as ServerSettings from "../../serverSettings.ts";
+import * as DocumentText from "../../provider/DocumentText.ts";
 import { resolveWorktreesDirectory } from "../../worktreesDirectory.ts";
 import * as HandoffGit from "./HandoffGit.ts";
+import * as HandoffAttachments from "./HandoffAttachments.ts";
 import * as HandoffScratch from "./HandoffScratch.ts";
 
 /** Tells a sender that no request of this move, however late, can create the thread here. */
@@ -86,6 +97,19 @@ export class HandoffImport extends Context.Service<
     }) => Effect.Effect<
       ThreadImportService.ImportedWorkspace,
       OrchestratorMcpFailure | ThreadImportService.ThreadImportUploadError
+    >;
+    readonly conversation: (
+      input: OrchestratorMcpThreadImportInput,
+      uploadOwner: string,
+      environmentId: EnvironmentId,
+      threadId: ThreadId,
+      reserve: NonNullable<
+        Parameters<typeof AttachmentClaims.claimPendingAttachments>[0]["reserve"]
+      >,
+    ) => Effect.Effect<
+      ThreadImportService.ImportedConversation,
+      OrchestratorMcpFailure | ThreadImportService.ThreadImportUploadError,
+      DocumentText.DocumentText
     >;
   }
 >()("t3/peer/handoff/HandoffImport") {}
@@ -154,6 +178,126 @@ const make = Effect.gen(function* () {
     );
     return { bundlePath, cleanupPendingUpload };
   });
+
+  const conversation: HandoffImport["Service"]["conversation"] = Effect.fn(
+    "HandoffImport.conversation",
+  )(
+    function* (input, uploadOwner, environmentId, threadId, reserve) {
+      const invalid = (message: string) =>
+        new OrchestratorMcpFailure({ code: "invalid_request", message });
+      const uploads = input.conversationAttachments ?? [];
+      const byId = new Map(uploads.map((upload) => [upload.id, upload]));
+      const referenced = new Set(input.messages.flatMap((message) => message.attachmentIds ?? []));
+      const messageIds = input.messages.flatMap((message) => message.sourceMessageId ?? []);
+      if (
+        byId.size !== uploads.length ||
+        referenced.size !== byId.size ||
+        new Set(messageIds).size !== messageIds.length ||
+        new Set(uploads.map(({ uploadId }) => uploadId)).size !== uploads.length ||
+        uploads.some(
+          ({ id, uploadId }) =>
+            !referenced.has(id) ||
+            uploadId === input.scratch ||
+            uploadId === input.bundle?.attachmentId,
+        )
+      )
+        return yield* invalid(
+          "The attachment references in this move do not match its conversation.",
+        );
+      if (
+        uploads.reduce((total, attachment) => total + attachment.sizeBytes, 0) >
+        HandoffGit.MAX_HANDOFF_BUNDLE_BYTES
+      ) {
+        return yield* invalid("The conversation attachments exceed the move limit.");
+      }
+      const checked = yield* Effect.forEach(uploads, (entry) =>
+        Effect.gen(function* () {
+          const { uploadId, name, type, sizeBytes } = entry;
+          const ext = parseAttachmentFileExtension(uploadId);
+          const mimeType = HandoffAttachments.attachmentMimeType(type, name, entry.mimeType);
+          if (
+            name !== HandoffAttachments.safeAttachmentName(name) ||
+            (type === "file"
+              ? ext !== attachmentFileExtension(name).slice(1)
+              : ext !== null ||
+                sizeBytes > PROVIDER_SEND_TURN_MAX_IMAGE_BYTES ||
+                !isProviderSendTurnSupportedImageMimeType(mimeType))
+          )
+            return yield* invalid("A moved attachment has an invalid name or type.");
+          const { bundlePath, cleanupPendingUpload } = yield* pendingUpload(
+            uploadId,
+            uploadOwner,
+          ).pipe(
+            Effect.mapError(
+              (cause) =>
+                new ThreadImportService.ThreadImportUploadError({
+                  reason: `A conversation attachment could not be opened.${UPLOAD_AGAIN}`,
+                  cause,
+                }),
+            ),
+          );
+          const attachment: ChatAttachment = {
+            id: ChatAttachmentId.make(uploadId),
+            name,
+            type,
+            mimeType,
+            sizeBytes,
+            ...(type === "file" && entry.pastedText === true
+              ? { source: { _tag: "pasted-text" as const } }
+              : {}),
+          };
+          if (!(yield* HandoffAttachments.inspectAttachment(bundlePath, attachment))) {
+            return yield* invalid("A moved attachment does not match its declared size or type.");
+          }
+          return { attachment, cleanupPendingUpload };
+        }),
+      );
+      const { attachments, claimedPaths } = yield* AttachmentClaims.claimPendingAttachments({
+        threadId,
+        attachments: checked.map(({ attachment }) => attachment),
+        reserve,
+      }).pipe(
+        Effect.mapError(
+          (cause) =>
+            new ThreadImportService.ThreadImportUploadError({
+              reason: `The conversation attachments could not be claimed.${UPLOAD_AGAIN}`,
+              cause,
+            }),
+        ),
+      );
+      const undo = AttachmentClaims.releaseClaimedAttachments(claimedPaths).pipe(
+        Effect.provideService(FileSystem.FileSystem, fileSystem),
+      );
+      for (const attachment of attachments) {
+        const finalPath = resolveAttachmentPath({
+          attachmentsDir: config.attachmentsDir,
+          attachment,
+        });
+        if (
+          finalPath === null ||
+          !(yield* HandoffAttachments.inspectAttachment(finalPath, attachment))
+        ) {
+          yield* undo;
+          return yield* invalid("A moved attachment changed during import.");
+        }
+      }
+      return {
+        messages: HandoffAttachments.remapConversation(
+          input,
+          environmentId,
+          threadId,
+          ThreadImportService.IMPORT_EVENT_PREFIX,
+          new Map(uploads.map(({ id }, index) => [id, attachments[index]!])),
+        ),
+        undo,
+        commit: Effect.forEach(checked, ({ cleanupPendingUpload }) => cleanupPendingUpload, {
+          discard: true,
+        }),
+      };
+    },
+    Effect.provideService(FileSystem.FileSystem, fileSystem),
+    Effect.provideService(ServerConfig.ServerConfig, config),
+  );
 
   const destination: HandoffImport["Service"]["destination"] = Effect.fn(
     "HandoffImport.destination",
@@ -310,7 +454,7 @@ const make = Effect.gen(function* () {
     }).pipe(Effect.tapError(() => cleanupPendingUpload));
   });
 
-  return HandoffImport.of({ applyBundle, destination });
+  return HandoffImport.of({ applyBundle, destination, conversation });
 });
 
 export const layer = Layer.effect(HandoffImport, make).pipe(

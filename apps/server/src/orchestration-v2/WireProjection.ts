@@ -392,11 +392,18 @@ export function projectThreadHandoffForWire<
 >(thread: T): T {
   if (
     thread.handoff?.state !== "departing" ||
-    (thread.handoff.sentBundle === undefined && thread.handoff.sentScratch === undefined)
+    (thread.handoff.sentBundle === undefined &&
+      thread.handoff.sentScratch === undefined &&
+      thread.handoff.sentAttachments === undefined)
   ) {
     return thread;
   }
-  const { sentBundle: _bundle, sentScratch: _scratch, ...handoff } = thread.handoff;
+  const {
+    sentBundle: _bundle,
+    sentScratch: _scratch,
+    sentAttachments: _attachments,
+    ...handoff
+  } = thread.handoff;
   return { ...thread, handoff };
 }
 

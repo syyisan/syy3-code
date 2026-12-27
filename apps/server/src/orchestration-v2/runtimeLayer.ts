@@ -339,6 +339,7 @@ const layerThreadImportProvided = ThreadImportService.layer.pipe(
   Layer.provide(
     Layer.mergeAll(
       layerEventSink,
+      EffectOutbox.layer,
       layerCommandReceiptStoreProvided,
       layerThreadManagementProvided,
       ProviderAdapterRegistry.layerFromProviderInstanceRegistry,

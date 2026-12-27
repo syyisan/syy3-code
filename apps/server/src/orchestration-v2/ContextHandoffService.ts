@@ -1,5 +1,6 @@
 import { graphemePrefix } from "@t3tools/shared/graphemes";
 import {
+  isMovedThreadId,
   type OrchestrationV2AppThread,
   OrchestrationV2ContextHandoff,
   type OrchestrationV2TurnItem,
@@ -500,7 +501,30 @@ const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffServi
         const coverage = handoffCoverage({ ...input, coveredRunOrdinals: { from: 1, to: 1 } });
         const selected = selectHistory({
           messages: input.items.flatMap((item) => {
-            const message = historicalMessage(limitCommandOutput(item));
+            let source = item;
+            if (
+              isMovedThreadId(input.threadId) &&
+              (item.type === "user_message" || item.type === "assistant_message")
+            ) {
+              const withContext = withContextSources(item, attachmentsDir);
+              const references = (item.attachments ?? []).flatMap((attachment) => {
+                const path = resolveAttachmentPath({ attachmentsDir, attachment });
+                if (
+                  path === null ||
+                  ("source" in attachment &&
+                    attachment.source &&
+                    "_tag" in attachment.source &&
+                    attachment.source._tag === "pasted-text")
+                )
+                  return [];
+                return [`\n[Attachment: ${JSON.stringify({ name: attachment.name, path })}]`];
+              });
+              source = {
+                ...item,
+                text: ("text" in withContext ? withContext.text : item.text) + references.join(""),
+              };
+            }
+            const message = historicalMessage(limitCommandOutput(source));
             return message === null ? [] : [message];
           }),
           coverage,

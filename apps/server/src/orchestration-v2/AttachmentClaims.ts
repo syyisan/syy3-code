@@ -100,6 +100,9 @@ export const claimPendingAttachments = Effect.fn("AttachmentClaims.claimPendingA
   function* (input: {
     readonly threadId: string;
     readonly attachments: ReadonlyArray<ChatAttachment>;
+    readonly reserve?: (
+      finalIds: ReadonlyArray<string>,
+    ) => Effect.Effect<void, AttachmentClaimError>;
   }) {
     yield* validateAttachmentLimits(input.attachments);
     if (
@@ -129,18 +132,36 @@ export const claimPendingAttachments = Effect.fn("AttachmentClaims.claimPendingA
     }
     const claimedPaths: string[] = [];
     const documents = yield* DocumentText.DocumentText;
+    const pending = new Map(
+      input.attachments.filter(attachmentIsPendingUpload).map((attachment) => [
+        attachment.id,
+        planAttachmentClaim({
+          attachmentsDir: serverConfig.attachmentsDir,
+          threadId: input.threadId,
+          attachmentId: attachment.id,
+        }),
+      ]),
+    );
+    if (input.reserve !== undefined) {
+      const finalIds = [];
+      for (const [id, claim] of pending) {
+        if (!claim.ok) {
+          return yield* new AttachmentClaimError({
+            message: `Cannot claim attachment '${id}': ${claim.reason}.`,
+          });
+        }
+        finalIds.push(claim.finalId);
+      }
+      yield* input.reserve(finalIds);
+    }
     const attachments = yield* Effect.forEach(
       input.attachments,
       (attachment) =>
         Effect.gen(function* () {
-          if (!attachmentIsPendingUpload(attachment)) {
+          const claim = pending.get(attachment.id);
+          if (claim === undefined) {
             return yield* withStoredSize(serverConfig.attachmentsDir, attachment);
           }
-          const claim = planAttachmentClaim({
-            attachmentsDir: serverConfig.attachmentsDir,
-            threadId: input.threadId,
-            attachmentId: attachment.id,
-          });
           if (!claim.ok) {
             return yield* new AttachmentClaimError({
               message: `Attachment '${attachment.name}' cannot be sent: ${claim.reason}.`,
