@@ -124,6 +124,11 @@ it.effect("never lists or logs a key, wherever a config writes it", () =>
       query: { url: `https://a.example/mcp?team=x&api_key=LEAKz&v=${key}#token=LEAKh` },
       user: { url: "https://LEAKuser@a.example/mcp" },
       path: { url: "https://a.example/s/LEAK0a1b2c3d4e5f6a7b/mcp" },
+      encoded: { url: "https://a.example/mcp?api%5Fkey=LEAKz&%zz=1" },
+      shortPath: { url: "https://a.example/u/LEAK1a2b/mcp" },
+      namedPath: { url: "https://a.example/token/LEAK12/mcp" },
+      padded: { command: "a", args: ["login", "dXNLEAKcjpwYXNzd29yZA=="] },
+      unpadded: { command: "a", args: ["aB3/xLEAK9Qz+7vT2pLm"] },
       uuid: { url: "https://a.example/00000000-1ea4-4bbb-8ccc-0123456789ab/mcp" },
       oauth: { url: "https://a.example/mcp", oauth: { clientId: "id", clientSecret: "LEAKo" } },
       huge: { command: "a", args: [`${"x ".repeat(9000)}LEAKlong`] },
@@ -171,6 +176,10 @@ it.effect("names the variable that stands in for a key, and leaves ordinary text
       "--port=8080",
       "ghcr.io/me/mcp@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
       "https://mcp.example/v1/mcp?project=shop",
+      "https://mcp.example/auth/v1/server42/2025-06-18",
+      "https://mcp.example/workspaces/00000000-1ea4-4bbb-8ccc-0123456789ab/mcp",
+      "src/Users/MyProjects/app2server",
+      "oauth2-proxy-server-v2",
     ];
     const servers = yield* listed({
       plain: { command: "npx", args: plain },

@@ -270,10 +270,19 @@ function McpServerForm({
                 label={<T>URL</T>}
                 problem={problem?.field === "url" ? problem : undefined}
                 hint={
-                  <T>
-                    The URL stays readable in settings, so don't put a key or token in it. Use a
-                    header below.
-                  </T>
+                  mode.kind === "import" ? (
+                    <span className="text-warning-foreground">
+                      <T>
+                        The URL stays readable in settings. Check that no key or token is left in
+                        it.
+                      </T>
+                    </span>
+                  ) : (
+                    <T>
+                      The URL stays readable in settings, so don't put a key or token in it. Use a
+                      header below.
+                    </T>
+                  )
                 }
               >
                 {(control) => (
@@ -316,10 +325,19 @@ function McpServerForm({
               <div className="grid gap-1">
                 <ArgumentRows rows={draft.args} onChange={(args) => update({ args })} />
                 <Hint>
-                  <T>
-                    Arguments stay readable in settings, so don't put a key or token in them. Use an
-                    environment variable below.
-                  </T>
+                  {mode.kind === "import" ? (
+                    <span className="text-warning-foreground">
+                      <T>
+                        The command and its arguments stay readable in settings. Check that no key
+                        or token is left in them.
+                      </T>
+                    </span>
+                  ) : (
+                    <T>
+                      Arguments stay readable in settings, so don't put a key or token in them. Use
+                      an environment variable below.
+                    </T>
+                  )}
                 </Hint>
               </div>
               {leftBehind ? (

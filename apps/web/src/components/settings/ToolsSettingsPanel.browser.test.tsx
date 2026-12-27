@@ -891,6 +891,7 @@ it("copies an agent's server without ever holding its written values", async () 
     await expect.element(dialog().getByText(text, { exact: true })).toBeVisible();
   }
   await field("Name").fill("notes");
+  await expect.element(field("URL")).toHaveAccessibleDescription(/Check that no key or token/);
   await submit("Add server");
   await expect.element(page.getByText("There is already a server with this name.")).toBeVisible();
   await field("Name").fill("notes-2");
@@ -924,6 +925,33 @@ it("copies an agent's server without ever holding its written values", async () 
   await expect.element(agentList().getByText("Added")).toBeVisible();
   // The button that opened the form is gone.
   await expect.poll(() => agentList().element().contains(document.activeElement)).toBe(true);
+});
+
+it("copies a command as it is listed, and asks for its values again for another one", async () => {
+  const local = {
+    ...files,
+    version: "v1",
+    transport: {
+      ...files.transport,
+      env: [{ name: "FILES_KEY", value: "", sensitive: true }],
+    },
+  } as AgentMcpServer;
+  await using _screen = await renderTools({ agents: { servers: [local] } });
+  await button("Add files to syy3code").click();
+  await expect.element(page.getByText(/The command and its arguments stay readable/)).toBeVisible();
+  await field("Argument 3").fill("/srv/other");
+  await expect.element(page.getByText(/stay with its own command/)).toBeVisible();
+  await submit("Add server");
+  await expect.element(secret("Value of FILES_KEY")).toHaveFocus();
+  expect(state.importServer).not.toHaveBeenCalled();
+  await field("Argument 3").fill("/srv/files");
+  await submit("Add server");
+  await expect.element(dialog()).not.toBeInTheDocument();
+  expect(state.importServer.mock.calls[0]?.[0].input.from).toEqual({
+    name: "files",
+    file: "~/.codex/config.toml",
+    version: "v1",
+  });
 });
 
 it("keeps the form open and reads the configs again when one changed", async () => {
