@@ -436,25 +436,28 @@ effectIt.effect("re-reading an fnm login shell does not pile up its multishell f
   }),
 );
 
-effectIt.effect("reads named variables from the login shell, and none when it fails", () =>
-  Effect.gen(function* () {
-    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-variables-"));
-    const read = (name: string, profile: string) => {
-      const shell = NodePath.join(dir, name);
-      NodeFS.writeFileSync(shell, `#!/bin/sh\n${profile}\neval "$2"\n`, { mode: 0o755 });
-      return readLoginShellVariables(["docs_token", "UNSET_FOR_TEST"]).pipe(
-        Effect.provideService(HostProcess.Platform, "linux"),
-        Effect.provideService(HostProcess.Environment, { SHELL: shell }),
-        Effect.provide(NodeServices.layer),
-      );
-    };
-    const found = yield* read("sh", "export docs_token='a b'");
-    const failed = yield* read("bash", "export docs_token=x; exit 3");
-    NodeFS.rmSync(dir, { recursive: true, force: true });
+// Windows can't run the stand-in shell, and has no login shell to read.
+effectIt.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+  "reads named variables from the login shell, and none when it fails",
+  () =>
+    Effect.gen(function* () {
+      const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-variables-"));
+      const read = (name: string, profile: string) => {
+        const shell = NodePath.join(dir, name);
+        NodeFS.writeFileSync(shell, `#!/bin/sh\n${profile}\neval "$2"\n`, { mode: 0o755 });
+        return readLoginShellVariables(["docs_token", "UNSET_FOR_TEST"]).pipe(
+          Effect.provideService(HostProcess.Platform, "linux"),
+          Effect.provideService(HostProcess.Environment, { SHELL: shell }),
+          Effect.provide(NodeServices.layer),
+        );
+      };
+      const found = yield* read("sh", "export docs_token='a b'");
+      const failed = yield* read("bash", "export docs_token=x; exit 3");
+      NodeFS.rmSync(dir, { recursive: true, force: true });
 
-    assert.deepEqual(found, { docs_token: "a b" });
-    assert.deepEqual(failed, {});
-  }),
+      assert.deepEqual(found, { docs_token: "a b" });
+      assert.deepEqual(failed, {});
+    }),
 );
 
 effectIt.effect("replaces a Path-spelled Windows PATH instead of adding a second key", () =>

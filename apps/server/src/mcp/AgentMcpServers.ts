@@ -522,10 +522,15 @@ interface ReadConfig {
 const readConfigs = Effect.fn("AgentMcpServers.readConfigs")(function* (
   providerInstances: ProviderInstanceConfigMap,
 ) {
-  const home = yield* HostProcess.HomeDirectory;
   const path = yield* Path.Path;
-  const tilde = (file: string) =>
-    file === home || file.startsWith(`${home}${path.sep}`) ? `~${file.slice(home.length)}` : file;
+  const home = path.normalize(yield* HostProcess.HomeDirectory);
+  // Claude writes a project's folder with forward slashes on Windows too.
+  const tilde = (file: string) => {
+    const normal = path.normalize(file);
+    return normal === home || normal.startsWith(`${home}${path.sep}`)
+      ? `~${normal.slice(home.length).replaceAll(path.sep, "/")}`
+      : file;
+  };
   const configs: Array<ReadConfig> = [];
   for (const config of yield* configFiles(providerInstances)) {
     const source = { agent: config.agent, driver: config.driver, file: tilde(config.path) };
