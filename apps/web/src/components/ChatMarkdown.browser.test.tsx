@@ -225,6 +225,7 @@ import {
   serializeTableElementToHtml,
 } from "@t3tools/shared/markdownClipboard";
 import { AudioPreview } from "./files/AudioPreview";
+import { FileLinkOpenerContext } from "./files/fileLinkOpener";
 
 it("keeps compact audio playback loaded across signed URL renewals", async () => {
   const original =
@@ -901,6 +902,28 @@ describe("ChatMarkdown workspace file opens", () => {
 
     expect(openFile).toHaveBeenCalledExactlyOnceWith(threadRef, "/elsewhere/b.md", 9);
     expect(workspaceSearch).toHaveBeenCalledOnce();
+  });
+
+  it("opens a looked-up file through the opener of the surface it is shown on", async () => {
+    setup();
+    workspaceSearch.mockResolvedValue(
+      AsyncResult.success({
+        entries: [{ path: "packages/app/notes/a.md", kind: "file" }],
+        truncated: false,
+      }),
+    );
+    const openLink = vi.fn();
+    using openFile = vi.spyOn(useRightPanelStore.getState(), "openFile");
+    await using screen = await render(
+      <FileLinkOpenerContext value={openLink}>
+        <ChatMarkdown text="[Notes](notes/a.md:9)" cwd="/repo" threadRef={threadRef} />
+      </FileLinkOpenerContext>,
+    );
+    await act(async () => screen.container.querySelector("a")!.click());
+    await vi.waitFor(() =>
+      expect(openLink).toHaveBeenCalledExactlyOnceWith(threadRef, "packages/app/notes/a.md", 9),
+    );
+    expect(openFile).not.toHaveBeenCalled();
   });
 
   it("opens a path from markdown rendered in another checkout under that checkout", async () => {
