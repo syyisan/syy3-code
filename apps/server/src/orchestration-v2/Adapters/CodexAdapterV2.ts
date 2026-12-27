@@ -2419,8 +2419,29 @@ function redactCodexProtocolValue(value: unknown): unknown {
         ? "[REDACTED]"
         : isVariableMap(key, nested)
           ? Object.fromEntries(Object.keys(nested).map((name) => [name, "[REDACTED]"]))
-          : redactCodexProtocolValue(nested),
+          : isMcpServerEntry(key, nested)
+            ? redactCodexProtocolValue(redactMcpServerAddress(nested))
+            : redactCodexProtocolValue(nested),
     ]),
+  );
+}
+
+// `${NAME}` can put a secret in any part of a server's command line or URL.
+function redactMcpServerAddress(server: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(
+    Object.entries(server).map(([key, value]) => [
+      key,
+      key === "command" || key === "args" || key === "url" ? "[REDACTED]" : value,
+    ]),
+  );
+}
+
+function isMcpServerEntry(key: string, value: unknown): value is Record<string, unknown> {
+  return (
+    key.startsWith("mcp_servers.") &&
+    typeof value === "object" &&
+    value !== null &&
+    !Array.isArray(value)
   );
 }
 

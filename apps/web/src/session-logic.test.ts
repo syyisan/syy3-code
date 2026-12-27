@@ -27,7 +27,10 @@ import { deriveMessagesTimelineRows } from "./components/chat/MessagesTimeline.l
 import * as DateTime from "effect/DateTime";
 import { CODEX_UPDATED_NOTICE } from "@t3tools/shared/codexUpdatedNotice";
 import { backgroundWorkStoppedMessage } from "@t3tools/shared/backgroundWorkStopped";
-import { mcpServersLeftOutMessage } from "@t3tools/shared/mcpServersLeftOut";
+import {
+  mcpServersLeftOutMessage,
+  mcpVariablesUnsetMessage,
+} from "@t3tools/shared/mcpServersLeftOut";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -1017,6 +1020,7 @@ describe("V2 session presentation", () => {
   it.each([
     ["a Codex update", CODEX_UPDATED_NOTICE],
     ["Claude starting without MCP servers", mcpServersLeftOutMessage(["tracker"])],
+    ["MCP servers left out over an unset variable", mcpVariablesUnsetMessage(["tracker (TOKEN)"])],
     ["background work a new conversation stopped", backgroundWorkStoppedMessage(["dev server"])],
   ])("translates the notice for %s", (_case, message) => {
     const now = DateTime.makeUnsafe("2026-06-20T00:00:00.000Z");

@@ -409,6 +409,29 @@ describe("CodexAdapterV2 native protocol logging", () => {
             payload: { id: requestId, result: { thread: { id: nativeThreadId } } },
           });
         });
+      yield* protocolLogger({
+        direction: "outgoing",
+        stage: "decoded",
+        payload: {
+          id: 0,
+          method: "thread/start",
+          params: {
+            config: {
+              "mcp_servers.docs": {
+                url: "https://docs.example.test/filled-url-key",
+                http_headers: { "X-Key": "filled-header" },
+              },
+              "mcp_servers.notes": {
+                command: "filled-command",
+                args: ["--key", "filled-argument"],
+                env: { KEY: "filled-variable" },
+              },
+            },
+          },
+        },
+      });
+      // A `${NAME}` in the address or the command line can hold a secret too.
+      assert.notInclude(JSON.stringify(writes.splice(0)), "filled-");
       yield* startThread(1, "thread-1", "native-1");
       yield* startThread(2, "thread-2", "native-2");
       yield* protocolLogger({

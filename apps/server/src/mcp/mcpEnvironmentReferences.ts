@@ -1,0 +1,71 @@
+import type { McpServerVariable, ResolvedMcpServer } from "@t3tools/contracts";
+
+// `${NAME}` and `${NAME:-default}` as in Claude Code's .mcp.json, and `${env:NAME}` as in Cursor's.
+const REFERENCE = /\$\{(?:env:)?([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}/g;
+
+const serverValues = ({ transport }: ResolvedMcpServer): ReadonlyArray<string> =>
+  transport.type === "stdio"
+    ? [transport.command, ...transport.args, ...transport.env.map((v) => v.value)]
+    : [transport.url, ...transport.headers.map((v) => v.value)];
+
+/** The environment variables the servers name, each once. */
+export function environmentReferenceNames(
+  servers: ReadonlyArray<ResolvedMcpServer>,
+): ReadonlyArray<string> {
+  const names = new Set<string>();
+  for (const server of servers) {
+    for (const value of serverValues(server)) {
+      for (const match of value.matchAll(REFERENCE)) names.add(match[1]!);
+    }
+  }
+  return [...names];
+}
+
+export interface ExpandedMcpServers {
+  readonly servers: ReadonlyArray<ResolvedMcpServer>;
+  /** Each server left out, with the variables that aren't set: `linear (LINEAR_TOKEN)`. */
+  readonly missing: ReadonlyArray<string>;
+}
+
+/**
+ * The servers with each reference replaced by its variable's value. A server naming a variable
+ * that isn't set, with no default, is left out: it would start without its credential.
+ */
+export function expandEnvironmentReferences(
+  servers: ReadonlyArray<ResolvedMcpServer>,
+  lookup: (name: string) => string | undefined,
+): ExpandedMcpServers {
+  const missing: string[] = [];
+  const expanded = servers.flatMap((server): ReadonlyArray<ResolvedMcpServer> => {
+    const unset = new Set<string>();
+    const expand = (value: string) =>
+      value.replace(REFERENCE, (_match, name: string, fallback: string | undefined) => {
+        const variable = lookup(name);
+        // As in a shell, a default also stands in for an empty variable.
+        if (fallback !== undefined) return variable || fallback;
+        if (variable === undefined) unset.add(name);
+        return variable ?? "";
+      });
+    const variables = (list: ReadonlyArray<McpServerVariable>) =>
+      list.map((variable) => ({ ...variable, value: expand(variable.value) }));
+    const transport =
+      server.transport.type === "stdio"
+        ? {
+            ...server.transport,
+            command: expand(server.transport.command),
+            args: server.transport.args.map(expand),
+            env: variables(server.transport.env),
+          }
+        : {
+            ...server.transport,
+            url: expand(server.transport.url),
+            headers: variables(server.transport.headers),
+          };
+    if (unset.size > 0) {
+      missing.push(`${server.name} (${[...unset].join(", ")})`);
+      return [];
+    }
+    return [{ ...server, transport }];
+  });
+  return { servers: expanded, missing };
+}

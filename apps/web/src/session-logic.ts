@@ -21,7 +21,8 @@ import { extractToolActivityPresentation } from "@t3tools/client-runtime/work-lo
 import { classifyToolActivity, collectToolFilePaths } from "@t3tools/shared/toolActivity";
 import { CODEX_UPDATED_NOTICE } from "@t3tools/shared/codexUpdatedNotice";
 import { backgroundWorkStoppedNames } from "@t3tools/shared/backgroundWorkStopped";
-import { mcpServersLeftOutNames } from "@t3tools/shared/mcpServersLeftOut";
+import { APP_NAME } from "@t3tools/shared/appIdentity";
+import { mcpServersLeftOutNames, mcpVariablesUnsetNames } from "@t3tools/shared/mcpServersLeftOut";
 import { worktreeSetAsideFolder } from "@t3tools/shared/worktreeSetAside";
 import { formatReadToolLabel, formatSearchToolLabel } from "@t3tools/shared/toolActivityCopy";
 import type { HtmlRenderReference } from "@t3tools/shared/htmlRender";
@@ -516,6 +517,7 @@ function projectedWorkEntry(
     case "system_notice": {
       const setAsideFolder = worktreeSetAsideFolder(item.message);
       const leftOutMcpServers = mcpServersLeftOutNames(item.message);
+      const unsetMcpVariables = mcpVariablesUnsetNames(item.message);
       const stoppedWork = backgroundWorkStoppedNames(item.message);
       return {
         ...common,
@@ -550,13 +552,20 @@ function projectedWorkEntry(
                         { servers: leftOutMcpServers },
                       ),
                     )
-                  : stoppedWork !== null
+                  : unsetMcpVariables !== null
                     ? resolve(
-                        msg("Starting a new conversation stopped this background work: {work}", {
-                          work: stoppedWork,
-                        }),
+                        msg(
+                          "The agent started without these MCP servers because an environment variable they name isn't set: {servers}. Set the variable in your shell profile, or in the environment {app} runs in and restart {app}. Then choose Restart agent session in the command palette and send a message.",
+                          { servers: unsetMcpVariables, app: APP_NAME },
+                        ),
                       )
-                    : item.message,
+                    : stoppedWork !== null
+                      ? resolve(
+                          msg("Starting a new conversation stopped this background work: {work}", {
+                            work: stoppedWork,
+                          }),
+                        )
+                      : item.message,
         ...(item.level === "info" ? {} : { sourceActivityKind: "runtime.warning" }),
       };
     }
