@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
   collectComposerModelMentions,
+  collectModelMentionsOutsideCodeBlocks,
+  composerModelMentionsToPlainText,
   formatComposerModelMention,
   rankComposerModelMentions,
 } from "./composerModelMentions.ts";
@@ -130,4 +132,15 @@ describe("collectComposerModelMentions", () => {
       expect(collectComposerModelMentions(text)).toEqual([]);
     },
   );
+
+  it("leaves mentions in code blocks out of plain text and chips", () => {
+    const text = "model:codex/a\n```\nmodel:codex/b\n```\nmodel:codex/c";
+    expect(collectModelMentionsOutsideCodeBlocks(text).map(({ model }) => model)).toEqual([
+      "a",
+      "c",
+    ]);
+    expect(composerModelMentionsToPlainText(text, (_source, { model }) => model)).toBe(
+      "a\n```\nmodel:codex/b\n```\nc",
+    );
+  });
 });
