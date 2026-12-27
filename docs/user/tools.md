@@ -28,6 +28,27 @@ works as written:
 }
 ```
 
+To keep a key out of the file, name an environment variable in the command, arguments, URL, `env`
+values or headers, as `${NAME}`, `${NAME:-default}` or `${env:NAME}`:
+
+```json
+{
+  "mcpServers": {
+    "github": {
+      "url": "https://api.githubcopilot.com/mcp/",
+      "headers": { "Authorization": "Bearer ${GITHUB_TOKEN}" }
+    }
+  }
+}
+```
+
+syy3code fills in variables when an agent session starts, from the environment syy3code runs in. On
+macOS and Linux it then looks in your login shell, so a variable set in your shell profile works for
+the desktop app too. A server that names a variable that isn't set is left out of the session, and
+the thread shows a warning with the server and the variable. Set the variable, use **Restart agent
+session** in the command palette, then send a message. If you set it outside your shell profile,
+restart syy3code first.
+
 Environment variables and headers entered this way stay in the file until any setting is saved, then
 their values move to the environment's secret store. In Settings, mark secrets with
 `"sensitive": true` to store them there. Keep `"valueRedacted": true` and the blank value to keep an
