@@ -360,6 +360,7 @@ export const AgentMcpServerImportInput = Schema.Struct({
     name: Schema.String,
     file: Schema.String,
     project: Schema.optionalKey(Schema.String),
+    /** As listed. Without it, no written value is filled in. */
     version: Schema.optionalKey(Schema.String),
   }),
   name: McpServerName,

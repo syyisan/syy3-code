@@ -653,10 +653,15 @@ function listingOf(
   };
 }
 
-/** The server to save, its kept values filled in from the agent's config. */
+/**
+ * The server to save, its kept values filled in from the agent's config. Undefined when they can't
+ * be: the config doesn't have them for this address, or the client doesn't say which reading of it
+ * the user saw.
+ */
 function filledIn(
   found: FoundMcpServer,
   { transport, enabled }: AgentMcpServerImportInput["server"],
+  seen: string | undefined,
 ) {
   const from = found.transport;
   const own = from && (from.type === "stdio" ? from.env : from.headers);
@@ -670,13 +675,14 @@ function filledIn(
         shown.args.length === transport.args.length &&
         shown.args.every((arg, index) => arg === transport.args[index])
       : shown?.type === "http" && sameMcpServerOrigin(shown.url, transport.url);
+  const key = transport.type === "stdio" ? (name: string) => name : headerKey;
   let missing = false;
   const fill = (variables: ReadonlyArray<McpServerVariable>) =>
     variables.map((variable) => {
       if (variable.valueRedacted !== true || variable.value !== "") return variable;
-      const name = variable.storedAs?.variable ?? variable.name;
-      const written = own?.find((entry) => entry.name === name && entry.sensitive);
-      if (written === undefined || !sameAddress) missing = true;
+      const name = key(variable.storedAs?.variable ?? variable.name);
+      const written = own?.find((entry) => key(entry.name) === name && entry.sensitive);
+      if (written === undefined || !sameAddress || seen === undefined) missing = true;
       return { name: variable.name, value: written?.value ?? "", sensitive: true };
     });
   const filled =
@@ -737,7 +743,7 @@ const make = Effect.gen(function* () {
       .find((entry) => entry.name === from.name && entry.project === from.project);
     const changed =
       found === undefined || (from.version !== undefined && from.version !== versionOf(found));
-    const config = changed ? undefined : filledIn(found, server);
+    const config = changed ? undefined : filledIn(found, server, from.version);
     if (config === undefined) return yield* new AgentMcpServerImportError({ reason: "changed" });
     let taken = false;
     yield* serverSettings.updateSettings(

@@ -61,8 +61,15 @@ const inHome = <A, E>(
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer));
 
 const list = Effect.flatMap(AgentMcpServers.AgentMcpServers, (service) => service.list);
-const importServer = (input: AgentMcpServerImportInput) =>
+const importUnlisted = (input: AgentMcpServerImportInput) =>
   Effect.flatMap(AgentMcpServers.AgentMcpServers, (service) => service.importServer(input));
+/** As a client does: from the list it shows, unless the input names another reading. */
+const importServer = Effect.fnUntraced(function* (input: AgentMcpServerImportInput) {
+  if (input.from.version !== undefined) return yield* importUnlisted(input);
+  const version = (yield* list).servers.find(({ name }) => name === input.from.name)?.version;
+  assert.isDefined(version);
+  return yield* importUnlisted({ ...input, from: { ...input.from, version } });
+});
 
 const claudeFile = (mcpServers: unknown) => ({ ".claude.json": JSON.stringify({ mcpServers }) });
 const fromClaude = (name: string) => ({ name, file: "~/.claude.json" });
@@ -545,9 +552,14 @@ it.effect("sends no written value to another address, nor one the config doesn't
       }
       const settings = yield* ServerSettings.ServerSettingsService;
       assert.deepStrictEqual((yield* settings.getSettings).mcpServers, {});
-      // The address as it was listed, and one typed again elsewhere, are fine.
-      yield* importServer(mailImport(shownMail));
-      yield* importServer(
+      // Nor to a client that doesn't say which reading the user saw, though typed values are its own.
+      assert.include(yield* importUnlisted(mailImport(shownMail)).pipe(Effect.flip), {
+        reason: "changed",
+      });
+      // The address as it was listed, and one typed again elsewhere, are fine. HTTP header names
+      // are the same in any case.
+      yield* importServer(mailImport(shownMail, [kept("x-key")]));
+      yield* importUnlisted(
         mailImport(
           "https://elsewhere.example/mcp",
           [{ name: "X-Key", value: "typed", sensitive: true } as never],
