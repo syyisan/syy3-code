@@ -1258,11 +1258,8 @@ it.effect.each(
           queuedRunId: maintenance.id,
           targetRunId: run.id,
         });
-        const promoted = (yield* orchestrator.getThreadProjection(threadId)).runs.find(
-          (candidate) => candidate.id === maintenance.id,
-        )!;
-        assert.equal(promoted.status, "queued");
-        assert.equal(promoted.queuePosition, 1);
+        const projection = yield* orchestrator.getThreadProjection(threadId);
+        assert.equal(queuedRunsInDeliveryOrder(projection)[0]?.id, maintenance.id);
       }
       const command = {
         type: "queued-message.promote-to-steer" as const,
@@ -8379,6 +8376,75 @@ it.effect("history a slash command deferred does not repeat the steers that run 
           [0, 1, 0],
           [0, 0, 1],
         ],
+      );
+    }).pipe(Effect.provide(harness.layer));
+  }),
+);
+
+it.effect.each([
+  { format: "legacy", positions: [1, null], expected: ["before", "steer", "after"] },
+  { format: "current", positions: [], expected: ["before", "steer", "after"] },
+  { format: "mixed", positions: [undefined, 1], expected: ["before", "steer", "after"] },
+  {
+    format: "manually reordered legacy",
+    positions: [1, 3, 2],
+    expected: ["before", "steer", "last", "after"],
+  },
+])("restores an unread steer among $format queue positions", ({ format, positions, expected }) =>
+  Effect.gen(function* () {
+    const harness = yield* droppedSteerHarness(`restore-steer-${format.replaceAll(" ", "-")}`);
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const threadId = yield* harness.startFirstTurn;
+      const queue = (text: string) =>
+        orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make(text),
+          threadId,
+          messageId: MessageId.make(`message:${text}`),
+          text,
+          attachments: [],
+          dispatchMode: { type: "queue_after_active" },
+          createdBy: "user",
+          creationSource: "web",
+        });
+      yield* queue("before");
+      yield* harness.send(threadId, "steer", "steer_active");
+      yield* queue("after");
+      if (positions.length === 3) yield* queue("last");
+      const { runs } = yield* orchestrator.getThreadProjection(threadId);
+      const now = yield* DateTime.now;
+      yield* (yield* EventSink.EventSinkV2).write({
+        events: runs
+          .filter((run) => run.status === "queued")
+          .flatMap((run, index) => {
+            const queuePosition = positions[index];
+            return queuePosition === undefined
+              ? []
+              : [
+                  {
+                    id: EventId.make(`event:old-queue-position:${run.id}`),
+                    type: "run.updated" as const,
+                    threadId,
+                    runId: run.id,
+                    occurredAt: now,
+                    payload: { ...run, queuePosition },
+                  },
+                ];
+          }),
+      });
+      yield* harness.report(harness.started[0]!, [MessageId.make("message:steer")], "pending");
+      yield* harness.end(threadId, "failed");
+      const recovered = yield* orchestrator.getThreadProjection(threadId);
+      assert.deepEqual(
+        recovered.runs
+          .filter((run) => run.status === "queued")
+          .toSorted(
+            (left, right) =>
+              (left.queuePosition ?? left.ordinal) - (right.queuePosition ?? right.ordinal),
+          )
+          .map((run) => run.userMessageId),
+        expected.map((text) => MessageId.make(`message:${text}`)),
       );
     }).pipe(Effect.provide(harness.layer));
   }),

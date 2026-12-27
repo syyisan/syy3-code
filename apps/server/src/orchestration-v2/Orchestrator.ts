@@ -275,8 +275,10 @@ import { BackgroundCompactions } from "./BackgroundCompactionService.ts";
 import { ProviderSessionManagerV2 } from "./ProviderSessionManager.ts";
 import { ProviderSwitchServiceV2 } from "./ProviderSwitchService.ts";
 import {
+  compareRunsByQueuePosition,
   isAutomaticCompletionRun,
   lastQueuePosition,
+  legacyQueuePositions,
   moveQueuedRun,
   queuedRunsInDeliveryOrder,
   steerQueuePosition,
@@ -4787,6 +4789,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const now = yield* DateTime.now;
     const threadClosed =
       projection.thread.archivedAt !== null || projection.thread.deletedAt !== null;
+    const legacyPositions = legacyQueuePositions(projection.runs);
     const placed = [];
     for (const item of unread) {
       const run = projection.runs.find((candidate) => candidate.id === item.runId);
@@ -4829,9 +4832,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const afterRunOrdinal =
         steer?.steerFollowUpAfterRunOrdinal ??
         Math.max(...projection.runs.map((candidate) => candidate.ordinal));
+      const promotedRun = projection.runs.findLast(
+        (candidate) => candidate.userMessageId === message.id,
+      );
       const queuePosition =
-        projection.runs.findLast((candidate) => candidate.userMessageId === message.id)
-          ?.queuePosition ?? steerQueuePosition(afterRunOrdinal, item.ordinal);
+        (promotedRun === undefined
+          ? undefined
+          : (legacyPositions.get(promotedRun.id) ?? promotedRun.queuePosition)) ??
+        steerQueuePosition(afterRunOrdinal, item.ordinal);
       placed.push({ run, message, steer, afterRunOrdinal, queuePosition });
     }
     // Each requeue starts the queue once it commits, so earlier places go first.
@@ -10339,18 +10347,28 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       sentByUserFromClient && startsOrQueuesRun && !worktreeSetupUnresolved
         ? projection.runs.filter((run) => run.status === "queued" && run.queueHeld === true)
         : [];
+    const releasedRunIds = new Set(heldRunsToRelease.map((run) => run.id));
+    const legacyPositions = legacyQueuePositions(shouldQueue ? projection.runs : []);
     const releasedAt = yield* DateTime.now;
-    for (const held of heldRunsToRelease) {
+    // Persist the slots together so starting one legacy run cannot move the others.
+    for (const queued of projection.runs) {
+      const release = releasedRunIds.has(queued.id);
+      const queuePosition = legacyPositions.get(queued.id);
+      if (!release && queuePosition === undefined) continue;
       yield* emit(
         events,
         command,
       )({
         type: "run.updated",
         threadId: command.threadId,
-        runId: held.id,
-        providerInstanceId: held.providerInstanceId,
+        runId: queued.id,
+        providerInstanceId: queued.providerInstanceId,
         occurredAt: releasedAt,
-        payload: { ...held, queueHeld: false },
+        payload: {
+          ...queued,
+          ...(release ? { queueHeld: false } : {}),
+          ...(queuePosition === undefined ? {} : { queuePosition }),
+        },
       });
     }
     if (shouldQueue) {
@@ -10536,7 +10554,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ? { queueHeld: true }
           : {}),
         queuePosition:
-          promotedRun?.queuePosition ??
+          (promotedRun === undefined
+            ? undefined
+            : (legacyPositions.get(promotedRun.id) ?? promotedRun.queuePosition)) ??
           (command.steerFollowUpAfterRunOrdinal === undefined
             ? lastQueuePosition(ordinal)
             : steerQueuePosition(command.steerFollowUpAfterRunOrdinal, existingItem?.ordinal ?? 0)),
@@ -21445,10 +21465,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               .filter(
                 (queued) => queued.status === "queued" && queued.steerWhenReadyRunId === run.id,
               )
-              .toSorted(
-                (left, right) =>
-                  (left.queuePosition ?? left.ordinal) - (right.queuePosition ?? right.ordinal),
-              );
+              .sort(compareRunsByQueuePosition(projection.runs));
             for (const queued of pending) {
               yield* dispatchWithReceiptEffect({
                 type: "queued-message.promote-to-steer",

@@ -3,6 +3,7 @@ import type {
   OrchestrationV2ConversationMessage,
   OrchestrationV2Run,
   OrchestrationV2ThreadProjection,
+  RunId,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 
@@ -32,6 +33,9 @@ export function isAutomaticCompletionRun(
 // and then for every steer of a turn, whose items are numbered from `run ordinal * 1_000_000`.
 const QUEUE_GAP = 2_000_000;
 
+/** The range before the first run's send slot, above legacy dense positions. */
+export const firstQueuePosition = (index = 0): number => QUEUE_GAP + index;
+
 /** The place behind everything sent so far. */
 export const lastQueuePosition = (runOrdinal: number): number => runOrdinal * QUEUE_GAP;
 
@@ -44,15 +48,40 @@ const positionOf = (run: OrchestrationV2Run): number => run.queuePosition ?? run
 const byQueuePosition = (left: OrchestrationV2Run, right: OrchestrationV2Run): number =>
   positionOf(left) - positionOf(right) || left.ordinal - right.ordinal;
 
+export function legacyQueuePositions(
+  runs: ReadonlyArray<OrchestrationV2Run>,
+): ReadonlyMap<RunId, number> {
+  const legacy = runs.filter(
+    (run) =>
+      (run.status === "queued" || run.queuePosition != null) &&
+      (run.queuePosition == null || run.queuePosition < firstQueuePosition()),
+  );
+  // Reuse the send slots occupied by legacy runs, assigning them in saved queue order.
+  // This keeps manual moves while leaving room for steers between those slots.
+  const slots = legacy.map((run) => run.ordinal).sort((left, right) => left - right);
+  return new Map(
+    legacy.sort(byQueuePosition).map((run, index) => [run.id, lastQueuePosition(slots[index]!)]),
+  );
+}
+
+export function compareRunsByQueuePosition(runs: ReadonlyArray<OrchestrationV2Run>) {
+  const legacyPositions = legacyQueuePositions(runs);
+  return (left: OrchestrationV2Run, right: OrchestrationV2Run) =>
+    (legacyPositions.get(left.id) ?? positionOf(left)) -
+      (legacyPositions.get(right.id) ?? positionOf(right)) || left.ordinal - right.ordinal;
+}
+
 /** Moves a run in front of `next` (`"first"` for the front, `undefined` for the end). Returns changed runs. */
 export function moveQueuedRun(
   runs: ReadonlyArray<OrchestrationV2Run>,
   moving: OrchestrationV2Run,
   next: OrchestrationV2Run | "first" | undefined,
 ): ReadonlyArray<OrchestrationV2Run> {
+  const legacyPositions = legacyQueuePositions(runs);
+  const position = (run: OrchestrationV2Run) => legacyPositions.get(run.id) ?? positionOf(run);
   const others = runs
     .filter((run) => run.id !== moving.id && (run.status === "queued" || run.queuePosition != null))
-    .toSorted(byQueuePosition);
+    .sort((left, right) => position(left) - position(right) || left.ordinal - right.ordinal);
   const index =
     next === "first"
       ? 0
@@ -60,10 +89,10 @@ export function moveQueuedRun(
         ? others.length
         : others.findIndex((run) => run.id === next.id);
   // Right before `next`, so a steer that is out between `next` and the run ahead of it stays ahead.
-  const target = next === "first" || next === undefined ? 0 : positionOf(next) - 1;
-  let previous = 0;
+  const target = next === "first" || next === undefined ? 0 : position(next) - 1;
+  let previous = firstQueuePosition() - 1;
   return others.toSpliced(index, 0, moving).flatMap((run) => {
-    previous = Math.max(run === moving ? target : positionOf(run), previous + 1);
+    previous = Math.max(run === moving ? target : position(run), previous + 1);
     return run.queuePosition === previous ? [] : [{ ...run, queuePosition: previous }];
   });
 }
@@ -73,13 +102,13 @@ export function queuedRunsInDeliveryOrder(
 ): ReadonlyArray<OrchestrationV2Run> {
   const queued = projection.runs.filter((run) => run.status === "queued");
   if (queued.length < 2) return queued;
+  queued.sort(compareRunsByQueuePosition(projection.runs));
 
   const queuedIds = new Set(queued.map((run) => run.userMessageId));
   const laneByMessageId = new Map<MessageId, (typeof LANES)[number]>();
   for (const message of projection.messages) {
     if (queuedIds.has(message.id)) laneByMessageId.set(message.id, queueLane(message));
   }
-  queued.sort(byQueuePosition);
   const laneOf = (run: OrchestrationV2Run) => laneByMessageId.get(run.userMessageId) ?? "message";
   if (queued.every((run) => laneOf(run) === "message")) return queued;
   const lanes = LANES.map((lane) => ({
