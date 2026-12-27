@@ -67,6 +67,10 @@
       "types": "./src/weekdayLabel.ts",
       "default": "./src/weekdayLabel.ts"
     },
+    "./thread-row-layout": {
+      "types": "./src/threadRowLayout.ts",
+      "default": "./src/threadRowLayout.ts"
+    },
     "./saved-views": {
       "types": "./src/savedViews.ts",
       "default": "./src/savedViews.ts"
