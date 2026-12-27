@@ -36,6 +36,10 @@ interface ThreadBinding {
   readonly candidates: ReadonlyMap<string, McpGatewayUpstream>;
   /** The subset the session was pointed at the gateway for. */
   readonly routed: ReadonlySet<string>;
+  /** Routed servers T3 holds no usable sign-in for, as the relay last found. */
+  readonly signInRequired: Set<string>;
+  /** Per routed server, the sign-in (`McpClientOAuth.signInCount`) the last routing found. */
+  readonly signIns: Map<string, number>;
   /** Upstream MCP session ids each routed server issued to this credential. */
   readonly sessions: Map<string, Set<string>>;
   /** Per server, what its open relays wait on; ended and removed when they must stop. */
@@ -63,6 +67,8 @@ export interface McpGatewayRoute {
   readonly ownsSession: (sessionId: string) => boolean;
   readonly claimSession: (sessionId: string) => void;
   readonly dropSession: (sessionId: string) => void;
+  /** Records whether the upstream needs T3 to sign it in again. */
+  readonly setSignInRequired: (required: boolean) => void;
 }
 
 export class McpGateway extends Context.Service<
@@ -78,9 +84,17 @@ export class McpGateway extends Context.Service<
       scope: McpThreadInvocationScope,
       name: string,
     ) => Effect.Effect<McpGatewayRoute | undefined>;
-    /** The servers the thread's session was pointed at the gateway for, sorted. */
+    /** Whether the thread's session was pointed at the gateway for this server. */
+    readonly routes: (threadId: ThreadId, name: string) => Effect.Effect<boolean>;
+    /** Whether the thread's routed server waits on a T3 sign-in. */
+    readonly signInRequired: (threadId: ThreadId, name: string) => Effect.Effect<boolean>;
+    /**
+     * The servers the thread's session was pointed at the gateway for, sorted. One signed in to
+     * while this process ran is `name#count`, so a new sign-in reads as a change: an agent that
+     * failed to connect at its start only tries again in a reopened session.
+     */
     readonly routed: (threadId: ThreadId) => Effect.Effect<ReadonlyArray<string>>;
-    /** The servers it would be pointed at the gateway for if it were prepared now, sorted. */
+    /** The servers it would be pointed at the gateway for if it were prepared now, as `routed`. */
     readonly routable: (threadId: ThreadId) => Effect.Effect<ReadonlyArray<string>>;
     readonly forgetThread: (threadId: ThreadId) => Effect.Effect<void>;
     readonly revokeCredential: (credentialId: string) => Effect.Effect<void>;
@@ -88,8 +102,16 @@ export class McpGateway extends Context.Service<
     readonly policyChanged: (
       settings: ServerSettings,
     ) => Effect.Effect<void, never, ProjectionStore.ProjectionStoreV2>;
-    /** Ends open relays to one server, such as after T3 signs out of it. */
-    readonly serverChanged: (name: string) => Effect.Effect<void>;
+    /** As `policyChanged`, for one thread whose own switches or origin may have changed. */
+    readonly threadChanged: (
+      threadId: ThreadId,
+      settings: Effect.Effect<ServerSettings | null>,
+    ) => Effect.Effect<void, never, ProjectionStore.ProjectionStoreV2>;
+    /**
+     * Ends open relays to one server, such as after T3 signs out of it. With `url`, only those to
+     * that address: a project can give the name another server.
+     */
+    readonly serverChanged: (name: string, url?: string) => Effect.Effect<void>;
   }
 >()("t3/mcp/McpGateway") {}
 
@@ -97,6 +119,8 @@ const asUpstream = (server: ResolvedMcpServer): McpGatewayUpstream | undefined =
   server.transport.type === "http" && parseCredentialDestination(server.transport.url) !== undefined
     ? { name: server.name, transport: server.transport }
     : undefined;
+
+const signInLabel = (name: string, count: number) => (count === 0 ? name : `${name}#${count}`);
 
 /**
  * With the gateway on, every server the provider keeps for itself still loses a client secret
@@ -137,6 +161,7 @@ const make = Effect.gen(function* () {
     }
     const candidates = new Map<string, McpGatewayUpstream>();
     const routed = new Set<string>();
+    const signIns = new Map<string, number>();
     const servers: Array<ResolvedMcpServer> = [];
     for (const server of input.tools.servers) {
       const upstream = asUpstream(server);
@@ -146,6 +171,7 @@ const make = Effect.gen(function* () {
         continue;
       }
       routed.add(server.name);
+      signIns.set(server.name, yield* oauth.signInCount(server));
       servers.push({
         name: server.name,
         transport: {
@@ -167,9 +193,13 @@ const make = Effect.gen(function* () {
         providerInstanceId: input.providerInstanceId,
         candidates,
         routed,
+        signInRequired: new Set(),
+        signIns,
         sessions: new Map(),
         relays: new Map(),
       });
+    } else {
+      for (const [name, count] of signIns) previous.signIns.set(name, count);
     }
     return agentTools(servers, input.tools.disabledSkills);
   });
@@ -193,36 +223,68 @@ const make = Effect.gen(function* () {
           ownsSession: (sessionId) => sessions.has(sessionId),
           claimSession: (sessionId) => void sessions.add(sessionId),
           dropSession: (sessionId) => void sessions.delete(sessionId),
+          setSignInRequired: (required) =>
+            void (required
+              ? binding.signInRequired.add(name)
+              : binding.signInRequired.delete(name)),
         };
       }),
   );
 
-  const policyChanged = Effect.fn("McpGateway.policyChanged")(function* (settings: ServerSettings) {
+  const endRefusedRelays = Effect.fn("McpGateway.endRefusedRelays")(function* (
+    threadId: ThreadId,
+    binding: ThreadBinding,
+    settings: ServerSettings | null,
+  ) {
     const projections = yield* ProjectionStore.ProjectionStoreV2;
-    for (const [threadId, binding] of bindings) {
-      if (binding.relays.size === 0) continue;
-      const thread = yield* projections
-        .getThreadShell(threadId)
-        .pipe(Effect.orElseSucceed(() => null));
-      for (const name of binding.relays.keys()) {
-        const target = binding.candidates.get(name);
-        if (target === undefined || !gatewayStillAllows(settings, thread, target)) {
-          endRelay(binding, name);
-        }
+    const thread = yield* projections
+      .getThreadShell(threadId)
+      .pipe(Effect.orElseSucceed(() => null));
+    for (const name of binding.relays.keys()) {
+      const target = binding.candidates.get(name);
+      if (
+        target === undefined ||
+        settings === null ||
+        !gatewayStillAllows(settings, thread, target)
+      ) {
+        endRelay(binding, name);
       }
     }
+  });
+
+  const policyChanged = Effect.fn("McpGateway.policyChanged")(function* (settings: ServerSettings) {
+    for (const [threadId, binding] of bindings) {
+      if (binding.relays.size > 0) yield* endRefusedRelays(threadId, binding, settings);
+    }
+  });
+
+  // Untraced: it runs on every thread change, and almost always finds no relay.
+  const threadChanged = Effect.fnUntraced(function* (
+    threadId: ThreadId,
+    settings: Effect.Effect<ServerSettings | null>,
+  ) {
+    const binding = bindings.get(threadId);
+    if (binding === undefined || binding.relays.size === 0) return;
+    yield* endRefusedRelays(threadId, binding, yield* settings);
   });
 
   return McpGateway.of({
     route,
     upstream,
     routed: Effect.fn("McpGateway.routed")((threadId) =>
-      Effect.sync(() => [...(bindings.get(threadId)?.routed ?? [])].toSorted()),
+      Effect.sync(() => {
+        const binding = bindings.get(threadId);
+        return [...(binding?.routed ?? [])]
+          .map((name) => signInLabel(name, binding?.signIns.get(name) ?? 0))
+          .toSorted();
+      }),
     ),
     routable: Effect.fn("McpGateway.routable")(function* (threadId: ThreadId) {
       const held: Array<string> = [];
       for (const candidate of bindings.get(threadId)?.candidates.values() ?? []) {
-        if (yield* oauth.holdsToken(candidate)) held.push(candidate.name);
+        if (yield* oauth.holdsToken(candidate)) {
+          held.push(signInLabel(candidate.name, yield* oauth.signInCount(candidate)));
+        }
       }
       return held.toSorted();
     }),
@@ -236,10 +298,24 @@ const make = Effect.gen(function* () {
         }
       }),
     ),
-    policyChanged,
-    serverChanged: Effect.fn("McpGateway.serverChanged")((name) =>
+    routes: Effect.fn("McpGateway.routes")((threadId, name) =>
+      Effect.sync(() => bindings.get(threadId)?.routed.has(name) === true),
+    ),
+    signInRequired: Effect.fn("McpGateway.signInRequired")((threadId, name) =>
       Effect.sync(() => {
-        for (const binding of bindings.values()) endRelay(binding, name);
+        const binding = bindings.get(threadId);
+        return binding?.routed.has(name) === true && binding.signInRequired.has(name);
+      }),
+    ),
+    policyChanged,
+    threadChanged,
+    serverChanged: Effect.fn("McpGateway.serverChanged")((name, url) =>
+      Effect.sync(() => {
+        for (const binding of bindings.values()) {
+          if (url === undefined || binding.candidates.get(name)?.transport.url === url) {
+            endRelay(binding, name);
+          }
+        }
       }),
     ),
   });

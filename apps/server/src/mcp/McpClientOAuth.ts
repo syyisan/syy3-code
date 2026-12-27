@@ -24,7 +24,7 @@ import * as KeyedLock from "@t3tools/shared/KeyedLock";
 
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import { transportErrorCode, UNTRUSTED_CERTIFICATE_CODES } from "../httpClientErrors.ts";
-import { parseCredentialDestination } from "./mcpUpstreamDestination.ts";
+import { parseCredentialDestination, pointsBackHere } from "./mcpUpstreamDestination.ts";
 
 /** Safe to show: never carries a URL with a code, a token or a secret. */
 export class McpClientOAuthError extends Schema.TaggedError<McpClientOAuthError>()(
@@ -223,7 +223,8 @@ function discoveryFrom(
   // same policy as the server itself; a discovery document can name any address.
   const endpoint = (value: unknown) => {
     const text = stringOf(value);
-    return text === undefined ? undefined : parseCredentialDestination(text)?.toString();
+    const url = text === undefined ? undefined : parseCredentialDestination(text);
+    return url === undefined || pointsBackHere(new URL(issuer), url) ? undefined : url.toString();
   };
   const authorizationEndpoint = endpoint(authServer?.authorization_endpoint);
   const tokenEndpoint = endpoint(authServer?.token_endpoint);
@@ -276,6 +277,14 @@ export class McpClientOAuth extends Context.Service<
       refused?: string,
     ) => Effect.Effect<string | undefined>;
     readonly holdsToken: (server: ResolvedMcpServer) => Effect.Effect<boolean>;
+    /**
+     * Whether T3 signed in to the server's URL and hasn't been signed out: it holds a sign-in, or
+     * one that lapsed or no longer fits the configured client. A forgotten lapsed one is
+     * remembered only while this process runs.
+     */
+    readonly ownsSignIn: (server: ResolvedMcpServer) => Effect.Effect<boolean>;
+    /** Sign-ins completed for the server since this process started. */
+    readonly signInCount: (server: ResolvedMcpServer) => Effect.Effect<number>;
     /** Forgets T3's sign-in to the server, and any sign-in still waiting for its address. */
     readonly signOut: (server: ResolvedMcpServer) => Effect.Effect<void, McpClientOAuthError>;
   }
@@ -294,6 +303,9 @@ const make = Effect.gen(function* () {
   const unsaved = new Map<string, StoredToken>();
   /** Sign-outs per server, so a start that began before one never publishes its attempt. */
   const signOuts = new Map<string, number>();
+  const signIns = new Map<string, number>();
+  /** Servers whose grant ended on its own, so asking again stays T3's until a sign-out. */
+  const lapsed = new Set<string>();
   /**
    * The grant each background refresh waits on and the latest config to refresh it with. A read
    * that finds the grant unusable under newer settings removes it, so none goes out stale.
@@ -391,7 +403,7 @@ const make = Effect.gen(function* () {
     const issuerText =
       Array.isArray(servers) && typeof servers[0] === "string" ? servers[0] : resource.origin;
     const issuer = parseCredentialDestination(issuerText);
-    if (issuer === undefined) return null;
+    if (issuer === undefined || pointsBackHere(resource, issuer)) return null;
     const issuerPath = issuer.pathname === "/" ? "" : issuer.pathname;
     const authServer =
       (yield* metadata(`${issuer.origin}/.well-known/oauth-authorization-server${issuerPath}`)) ??
@@ -428,7 +440,12 @@ const make = Effect.gen(function* () {
   });
   const forget = (server: ResolvedMcpServer) =>
     keyOf(server).pipe(
-      Effect.tap((key) => Effect.sync(() => unsaved.delete(key))),
+      Effect.tap((key) =>
+        Effect.sync(() => {
+          unsaved.delete(key);
+          lapsed.add(key);
+        }),
+      ),
       Effect.flatMap(store.remove),
       Effect.ignore,
     );
@@ -701,6 +718,8 @@ const make = Effect.gen(function* () {
           Effect.mapError(() => fail(server, `Couldn't save the sign-in to ${server.name}.`)),
         );
         unsaved.delete(key);
+        lapsed.delete(key);
+        signIns.set(key, (signIns.get(key) ?? 0) + 1);
         // A newer sign-in may have started while this one saved; leave its attempt alone.
         if (pending.get(key) === attempt) pending.delete(key);
         yield* keepFresh(key, server, grant);
@@ -877,6 +896,18 @@ const make = Effect.gen(function* () {
     );
   });
 
+  const ownsSignIn = Effect.fn("McpClientOAuth.ownsSignIn")(function* (server: ResolvedMcpServer) {
+    const key = yield* keyOf(server);
+    if (lapsed.has(key) || unsaved.has(key)) return true;
+    return Option.isSome(
+      yield* store.get(key).pipe(Effect.orElseSucceed(() => Option.none<Uint8Array>())),
+    );
+  });
+
+  const signInCount = Effect.fn("McpClientOAuth.signInCount")((server: ResolvedMcpServer) =>
+    keyOf(server).pipe(Effect.map((key) => signIns.get(key) ?? 0)),
+  );
+
   const signOut = Effect.fn("McpClientOAuth.signOut")(function* (server: ResolvedMcpServer) {
     const key = yield* keyOf(server);
     yield* refreshLock.withLock(
@@ -890,13 +921,23 @@ const make = Effect.gen(function* () {
           .pipe(Effect.mapError(() => fail(server, `Couldn't sign out of ${server.name}.`)));
         // Only now: if the removal failed, a rotated grant held here is still the current one.
         unsaved.delete(key);
+        lapsed.delete(key);
         backgroundGrants.delete(key);
         yield* FiberMap.remove(backgroundRefreshes, key);
       }).pipe(Effect.uninterruptible),
     );
   });
 
-  return McpClientOAuth.of({ start, complete, status, accessToken, holdsToken, signOut });
+  return McpClientOAuth.of({
+    start,
+    complete,
+    status,
+    accessToken,
+    holdsToken,
+    ownsSignIn,
+    signInCount,
+    signOut,
+  });
 });
 
 export const layer = Layer.effect(McpClientOAuth, make);

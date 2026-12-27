@@ -1,10 +1,15 @@
 // HTTP routes relay bytes verbatim, except Antigravity's quoted argument keys, and add the upstream
 // token on the last hop.
-import { mcpServerVariableRecord, type ThreadId } from "@t3tools/contracts";
+import {
+  mcpServerVariableRecord,
+  type ProviderInstanceId,
+  type ThreadId,
+} from "@t3tools/contracts";
 import { APP_NAME } from "@t3tools/shared/appIdentity";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpClient from "effect/http/HttpClient";
@@ -14,6 +19,7 @@ import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 
 import { parseBearerToken } from "../auth/EnvironmentAuth.ts";
+import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import { deriveProviderInstanceConfigMap } from "../provider/ProviderInstanceRegistryHydration.ts";
 import { requestUrl } from "../requestUrl.ts";
@@ -21,6 +27,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import { mayHoldQuotedKeys, unwrapQuotedArgumentKeys } from "./antigravityToolCall.ts";
 import * as McpClientOAuth from "./McpClientOAuth.ts";
 import * as McpGateway from "./McpGateway.ts";
+import * as McpSignInNotices from "./McpSignInNotices.ts";
 import * as McpSessionRegistry from "./McpSessionRegistry.ts";
 import { gatewayStillAllows } from "./mcpGatewayPolicy.ts";
 
@@ -75,13 +82,32 @@ const readBounded = (request: HttpServerRequest.HttpServerRequest) =>
     );
   });
 
+const decodeMethod = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Struct({ method: Schema.String })),
+);
+/** The messages a client opens a session with, before it calls anything. */
+const isHandshake = (body: Uint8Array) => {
+  const message = decodeMethod(new TextDecoder().decode(body));
+  return Option.isSome(message) && ["initialize", "server/discover"].includes(message.value.method);
+};
+
+/** These report a server that failed to start themselves, as a card with a sign-in. */
+const REPORTS_FAILED_STARTS: ReadonlySet<string> = new Set(["claudeAgent", "codex"]);
+
 const makeHandler = Effect.gen(function* () {
   const settings = yield* ServerSettings.ServerSettingsService;
   const registry = yield* McpSessionRegistry.McpSessionRegistry;
   const gateway = yield* McpGateway.McpGateway;
   const oauth = yield* McpClientOAuth.McpClientOAuth;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
+  const notices = yield* McpSignInNotices.McpSignInNotices;
   const client = yield* HttpClient.HttpClient;
+
+  const driverOf = (instanceId: ProviderInstanceId) =>
+    settings.getSettings.pipe(
+      Effect.map((current) => deriveProviderInstanceConfigMap(current)[instanceId]?.driver),
+      Effect.orElseSucceed(() => undefined),
+    );
 
   /**
    * Whether current settings still give the thread this server at the routed address. Routes are
@@ -160,8 +186,7 @@ const makeHandler = Effect.gen(function* () {
       if (Option.isNone(read)) return HttpServerResponse.empty({ status: 413 });
       body = read.value;
       if (mayHoldQuotedKeys(body)) {
-        const instances = deriveProviderInstanceConfigMap(yield* settings.getSettings);
-        if (instances[scope.thread.providerInstanceId]?.driver === "antigravity") {
+        if ((yield* driverOf(scope.thread.providerInstanceId)) === "antigravity") {
           body = unwrapQuotedArgumentKeys(body);
         }
       }
@@ -227,17 +252,22 @@ const makeHandler = Effect.gen(function* () {
         route.ended.pipe(Effect.as(undefined)),
       );
 
-    const signInRequired = route.active.pipe(
-      Effect.map((active) =>
-        active
-          ? refuse(
-              401,
-              "mcp_sign_in_required",
-              `Sign in to ${name} in ${APP_NAME}, then try again.`,
-            )
-          : revokedResponse,
-      ),
-    );
+    const signInRequired = whileRouted(
+      Effect.gen(function* () {
+        route.setSignInRequired(true);
+        if (body !== undefined) {
+          const announced =
+            isHandshake(body) &&
+            REPORTS_FAILED_STARTS.has((yield* driverOf(scope.thread.providerInstanceId)) ?? "");
+          if (!announced) yield* notices.announce(threadId, name);
+        }
+        return refuse(
+          401,
+          "mcp_sign_in_required",
+          `Sign in to ${name} in ${APP_NAME}, then try again.`,
+        );
+      }),
+    ).pipe(Effect.map((result) => result?.value ?? revokedResponse));
 
     const token = yield* whileRouted(oauth.accessToken(upstream));
     if (token === undefined) return revokedResponse;
@@ -268,6 +298,7 @@ const makeHandler = Effect.gen(function* () {
     }
     if (!(yield* route.active)) return revokedResponse;
     const issued = response.headers[SESSION_HEADER];
+    if (response.status < 300) route.setSignInRequired(false);
     if (issued !== undefined && response.status < 300) route.claimSession(issued);
     if (method === "DELETE" && sessionId !== undefined && response.status < 300) {
       route.dropSession(sessionId);
@@ -300,12 +331,29 @@ const makeHandler = Effect.gen(function* () {
   );
 });
 
-/** Settings changes end open relays; their next request is checked against the new settings. */
+/**
+ * Changes to settings, or to a thread's own switches or origin, end the relays they rule out; the
+ * next request is checked again anyway.
+ */
 const layerPolicyWatch = Layer.effectDiscard(
   Effect.gen(function* () {
     const settings = yield* ServerSettings.ServerSettingsService;
     const gateway = yield* McpGateway.McpGateway;
+    const eventSink = yield* EventSink.EventSinkV2;
     yield* settings.streamChanges.pipe(Stream.runForEach(gateway.policyChanged), Effect.forkScoped);
+    // Unread settings end the relay, as they refuse its next request.
+    const current = settings.getSettings.pipe(Effect.orElseSucceed(() => null));
+    yield* eventSink.latestSequence().pipe(
+      Effect.flatMap((afterSequence) =>
+        eventSink
+          .stream({ afterSequence, eventType: "thread.metadata-updated" })
+          .pipe(Stream.runForEach(({ event }) => gateway.threadChanged(event.threadId, current))),
+      ),
+      Effect.catch((cause) =>
+        Effect.logWarning("mcp-gateway.thread-watch-failed", { cause: cause._tag }),
+      ),
+      Effect.forkScoped,
+    );
   }),
 );
 

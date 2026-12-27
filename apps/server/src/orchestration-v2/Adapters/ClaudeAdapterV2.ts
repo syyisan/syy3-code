@@ -7069,6 +7069,10 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
       encodeClaudeJson([program, options.cwd, name, options.mcpServers?.[name]]),
     );
   const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+  const gatewaySignInRequired = Effect.fnUntraced(function* (threadId: ThreadId, server: string) {
+    const session = yield* mcpSessions.read(threadId);
+    return yield* session?.gatewaySignInRequired?.(server) ?? Effect.succeed(false);
+  });
   // `onElicitation` shows T3 Code's own requests and passes on the person's answer to each.
   yield* mcpSessions.showsApprovalRequests(adapterOptions.instanceId);
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
@@ -10911,7 +10915,12 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             const key = mcpSignInKey(liveQuery.nativeThreadId, status.name);
             if (status.status === "connected") announcedMcpSignIns.delete(key);
             // Every claude.ai connector the user never connected reports this too.
-            if (status.status !== "needs-auth" || status.scope === "claudeai") continue;
+            if (status.scope === "claudeai") continue;
+            const needsSignIn =
+              status.status === "needs-auth" ||
+              (status.status === "failed" &&
+                (yield* gatewaySignInRequired(context.input.threadId, status.name)));
+            if (!needsSignIn) continue;
             if (announcedMcpSignIns.has(key)) continue;
             announcedMcpSignIns.add(key);
             const nativeItemId = `mcp-sign-in:${context.providerTurnId}:${status.name}`;
@@ -16918,7 +16927,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                       (server) =>
                         (server.status === "pending" ||
                           server.status === "needs-auth" ||
-                          // A result tells a connection that timed out from other failures.
+                          // A result tells a connection that timed out from other failures, and
+                          // the gateway which ones wait on T3's sign-in.
                           server.status === "failed") &&
                         // claude.ai connectors the user never connected need a sign-in too.
                         !server.name.startsWith("claude.ai "),

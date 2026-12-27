@@ -18,3 +18,10 @@ export const parseCredentialDestination = (text: string): URL | undefined => {
   if (url.protocol === "https:") return url;
   return url.protocol === "http:" && isLoopbackHost(url.hostname) ? url : undefined;
 };
+
+/**
+ * Whether a server elsewhere points T3 back at this machine. Its OAuth metadata may name any
+ * address, and only a server that runs here has a reason to name one here.
+ */
+export const pointsBackHere = (from: URL, to: URL): boolean =>
+  isLoopbackHost(to.hostname) && !isLoopbackHost(from.hostname);

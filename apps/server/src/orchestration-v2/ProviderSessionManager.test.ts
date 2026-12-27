@@ -9647,6 +9647,7 @@ const makeGatewayScenario = Effect.fn("makeGatewayScenario")(function* (input: {
   >([]);
   const pendingWork = yield* Ref.make(false);
   const signedIn = new Set<string>();
+  const signInCounts = new Map<string, number>();
   const settings = yield* ServerSettings.ServerSettingsService.pipe(
     Effect.provide(
       ServerSettings.layerTest(
@@ -9669,6 +9670,7 @@ const makeGatewayScenario = Effect.fn("makeGatewayScenario")(function* (input: {
         Layer.provide(
           Layer.mock(McpClientOAuth.McpClientOAuth)({
             holdsToken: ({ name }) => Effect.sync(() => signedIn.has(name)),
+            signInCount: ({ name }) => Effect.sync(() => signInCounts.get(name) ?? 0),
           }),
         ),
       ),
@@ -9741,6 +9743,7 @@ const makeGatewayScenario = Effect.fn("makeGatewayScenario")(function* (input: {
       relay,
       settings,
       signedIn,
+      signInCounts,
       threadId,
     };
   }).pipe(Effect.provideContext(services));
@@ -9767,7 +9770,7 @@ it.effect.each([{ kind: "exclusive" }, { kind: "shared" }] as const)(
   "an MCP sign-in reaches an idle $kind session's next turn, once",
   ({ kind }) =>
     Effect.gen(function* () {
-      const { latest, nextTurn, notes, pendingWork, relay, settings, signedIn } =
+      const { latest, nextTurn, notes, pendingWork, relay, settings, signedIn, signInCounts } =
         yield* makeGatewayScenario({ kind });
       assert.equal(yield* nextTurn, 1);
 
@@ -9791,13 +9794,19 @@ it.effect.each([{ kind: "exclusive" }, { kind: "shared" }] as const)(
       yield* settings.updateSettings({ threadTitleInstructions: "Short." });
       assert.equal(yield* nextTurn, 2, "an unrelated setting");
       assert.isTrue(yield* open!.active);
+      open!.setSignInRequired(true);
+      assert.isTrue(yield* routed.gatewaySignInRequired!("notes"));
+
+      signInCounts.set("notes", 1);
+      assert.equal(yield* nextTurn, 3, "signed in again");
+      assert.equal(yield* nextTurn, 3, "nothing changed");
 
       signedIn.delete("notes");
-      assert.equal(yield* nextTurn, 3, "signed out");
+      assert.equal(yield* nextTurn, 4, "signed out");
       assert.deepEqual(yield* notes, NOTES_TRANSPORT);
       assert.isFalse(yield* open!.active);
       assert.isUndefined(yield* relay);
-      assert.equal(yield* nextTurn, 3, "nothing changed");
+      assert.equal(yield* nextTurn, 4, "nothing changed");
     }).pipe(Effect.scoped),
 );
 

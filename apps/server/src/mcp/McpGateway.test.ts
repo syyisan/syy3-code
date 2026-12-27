@@ -15,6 +15,7 @@ import {
   type ResolvedMcpServer,
   ThreadId,
 } from "@t3tools/contracts";
+import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -43,6 +44,7 @@ import * as McpGateway from "./McpGateway.ts";
 import * as McpGatewayHttp from "./McpGatewayHttp.ts";
 import type { McpThreadInvocationScope } from "./McpInvocationContext.ts";
 import * as McpSessionRegistry from "./McpSessionRegistry.ts";
+import * as McpSignInNotices from "./McpSignInNotices.ts";
 import { agentTools } from "./resolveAgentTools.ts";
 
 // Live clock throughout: the sign-in's expiry and the handler's refresh check must agree.
@@ -378,6 +380,7 @@ const handlerFor = (
     Effect.sync(() =>
       HttpRouter.toWebHandler(
         McpGatewayHttp.layer.pipe(
+          Layer.provide(McpSignInNotices.layer.pipe(Layer.provide(IdAllocator.layer))),
           Layer.provide(Layer.succeedContext(services)),
           Layer.provide(options.registry ?? registry),
           Layer.provide(

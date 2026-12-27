@@ -112,6 +112,8 @@ import * as TerminalManager from "./terminal/Manager.ts";
 import * as McpClientOAuth from "./mcp/McpClientOAuth.ts";
 import * as McpGateway from "./mcp/McpGateway.ts";
 import * as McpGatewayHttp from "./mcp/McpGatewayHttp.ts";
+import * as McpSignInCleanup from "./mcp/McpSignInCleanup.ts";
+import * as McpSignInNotices from "./mcp/McpSignInNotices.ts";
 import * as McpHttpServer from "./mcp/McpHttpServer.ts";
 import * as PeerForwarding from "./peer/PeerForwarding.ts";
 import * as RemoteDelegation from "./peer/RemoteDelegation.ts";
@@ -1067,7 +1069,16 @@ const layerMakeRoutes = Layer.mergeAll(
     Layer.provide(McpOAuth.layerMcpClientAuthenticator),
     Layer.provide(ProjectionStoreV2.layer),
   ),
-  McpGatewayHttp.layer.pipe(Layer.provide(ProjectionStoreV2.layer)),
+  McpGatewayHttp.layer.pipe(
+    Layer.provide(
+      McpSignInNotices.layer.pipe(
+        Layer.provideMerge(
+          Layer.mergeAll(ProjectionStoreV2.layer, RuntimeLayer.layerEventSink, IdAllocator.layer),
+        ),
+      ),
+    ),
+  ),
+  McpSignInCleanup.layer,
   InferenceGateway.routeLayer.pipe(
     Layer.provide(InferenceGateway.layer),
     Layer.provide(Layer.mergeAll(InferenceAdmission.layer, InferenceRouting.layer)),

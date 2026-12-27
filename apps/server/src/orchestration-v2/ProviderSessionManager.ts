@@ -1157,6 +1157,12 @@ export const layerWithOptions = (
                 yield* mcpSessions.set({
                   ...credential.config,
                   tools: yield* routeThroughGateway(credential.config, tools),
+                  ...(Option.isNone(mcpGateway)
+                    ? {}
+                    : {
+                        gatewaySignInRequired: (server: string) =>
+                          mcpGateway.value.signInRequired(threadId, server),
+                      }),
                   hasPendingWake: Effect.gen(function* () {
                     // Before the watches: a command gone from here has already ended its watch.
                     const agentEnds = [

@@ -62,6 +62,8 @@ export interface McpProviderSessionConfig {
   /** True while a delegated task, or a pull request watch the current goal asked for, will wake this thread. */
   readonly hasPendingWake?: Effect.Effect<boolean>;
   readonly tools?: McpProviderSessionTools;
+  /** Whether a server T3 relays failed because T3 must sign it in again. Absent without a gateway. */
+  readonly gatewaySignInRequired?: (server: string) => Effect.Effect<boolean>;
 }
 
 /** A token for T3's inference gateway only; MCP rejects it, and it never reaches argv or logs. */
