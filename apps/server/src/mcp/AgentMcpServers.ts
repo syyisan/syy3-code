@@ -576,6 +576,19 @@ function holdsWrittenValues(saved: McpServerTransport, found: FoundMcpServer): b
   );
 }
 
+/** What a client matches a saved server by: variables in any order, header names in any case. */
+function shownTransport(server: FoundMcpServer): string {
+  const { transport } = withoutKeys(server);
+  if (transport === undefined) return "";
+  const http = transport.type === "http";
+  const variables = (http ? transport.headers : transport.env)
+    .map((variable) => ({ ...variable, name: http ? headerKey(variable.name) : variable.name }))
+    .toSorted((left, right) => (left.name < right.name ? -1 : left.name > right.name ? 1 : 0));
+  return JSON.stringify(
+    http ? { ...transport, headers: variables } : { ...transport, env: variables },
+  );
+}
+
 /**
  * Two configs can differ only in a written value, which a client never sees. This says which of
  * them a saved server isn't a copy of, when it is one of the other.
@@ -585,10 +598,8 @@ function notSavedAs(
   listed: ReadonlyArray<FoundMcpServer>,
   saved: ServerSettings["mcpServers"],
 ): ReadonlyArray<string> {
-  const shown = JSON.stringify(withoutKeys(server));
-  const alike = listed.filter(
-    (other) => other !== server && JSON.stringify(withoutKeys(other)) === shown,
-  );
+  const shown = shownTransport(server);
+  const alike = listed.filter((other) => other !== server && shownTransport(other) === shown);
   if (alike.length === 0) return [];
   return Object.entries(saved).flatMap(([name, { transport }]) =>
     !holdsWrittenValues(transport, server) &&

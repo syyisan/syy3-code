@@ -6251,7 +6251,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
               frame: {
                 id: 5,
                 method: "mcpServer/oauth/login",
-                params: { name: "linear", threadId: nativeThreadId, timeoutSecs: 120 },
+                params: { name: "linear", threadId: nativeThreadId, timeoutSecs: 300 },
               },
             },
             {
@@ -6353,7 +6353,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
               frame: {
                 id: 4,
                 method: "mcpServer/oauth/login",
-                params: { name: "linear", threadId: nativeThreadId, timeoutSecs: 120 },
+                params: { name: "linear", threadId: nativeThreadId, timeoutSecs: 300 },
               },
             },
             {
@@ -6436,7 +6436,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           frame: {
             id: id + 1,
             method: "mcpServer/oauth/login",
-            params: { name: "linear", threadId: thread, timeoutSecs: 120 },
+            params: { name: "linear", threadId: thread, timeoutSecs: 300 },
           },
         },
         {
@@ -6492,7 +6492,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         detail:
           "That address isn't from this sign-in. Paste the address your browser went to after you approved.",
       });
-      yield* TestClock.adjust("2 minutes");
+      yield* TestClock.adjust("5 minutes");
       assert.deepEqual(yield* mcpSignIn.start(other), {
         authorizationUrl: authorizationUrl(second),
       });

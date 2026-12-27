@@ -1228,7 +1228,7 @@ const codexMcpStartupNeedsSignIn = (payload: {
   payload.failureReason === "reauthenticationRequired" ||
   (payload.error ?? "").includes("mcp login");
 
-const CODEX_MCP_SIGN_IN_SECONDS = 120;
+const CODEX_MCP_SIGN_IN_SECONDS = 300;
 
 interface CodexMcpSignIn {
   readonly threadId: string;
