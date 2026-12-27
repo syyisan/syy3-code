@@ -60,9 +60,10 @@ function readOpener(doc: Document): Opener {
  * focus would open the link's path tooltip over the links above it.
  */
 function refocusOpener({ element, focusVisible }: Opener): false {
+  const OwnerHTMLElement = element?.ownerDocument.defaultView?.HTMLElement ?? HTMLElement;
   // Opening the file in the panel can have moved focus there already.
   if (
-    element instanceof HTMLElement &&
+    (element instanceof OwnerHTMLElement || element instanceof HTMLElement) &&
     element.isConnected &&
     element.ownerDocument.activeElement?.matches(
       "body, [data-slot=dialog-popup], [data-slot=dialog-popup] *",

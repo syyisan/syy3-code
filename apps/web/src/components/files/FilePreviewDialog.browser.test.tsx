@@ -2,6 +2,7 @@ import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { EnvironmentId, ThreadId, type ProjectReadFileResult } from "@t3tools/contracts";
 import { RegistryContext } from "@effect/atom-react";
 import type { ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 
@@ -83,12 +84,14 @@ vi.mock(import("./projectFilesQueryState"), async (original) => ({
 }));
 
 import { getClientSettings } from "~/hooks/useSettings";
+import { OwnerWindowContext } from "~/lib/ownerWindow";
 import { isPreviewFocused } from "~/lib/previewFocus";
 import { getSyntaxHighlighterPromise } from "~/lib/syntaxHighlighting";
 import { isMacPlatform } from "~/lib/utils";
 import { hostRightPanel, useRightPanelStore } from "~/rightPanelStore";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { dismissChatOverlays } from "../chat/threadOverlayRetention";
+import { PortalContainerContext } from "../ui/portal-container";
 import { FilePreviewDialogHost, openFileLinkFromChat } from "./FilePreviewDialog";
 // Loaded with the test: the dialog loads it on first use, which a busy browser can take long over.
 import "./FilePreviewPanel";
@@ -207,6 +210,39 @@ describe("file links from the chat", () => {
     expect(document.activeElement).toBe(button("code link"));
     expect(isPreviewFocused()).toBe(false);
     expect(panel()?.surfaces).toBe(before?.surfaces);
+  });
+
+  it("gives focus back to the file link in a thread pop-out", async () => {
+    await setup();
+    const frame = document.createElement("iframe");
+    document.body.append(frame);
+    using _frame = { [Symbol.dispose]: () => frame.remove() };
+    const owner = frame.contentWindow!;
+    const doc = owner.document;
+    await using _screen = await render(
+      createPortal(
+        <OwnerWindowContext value={owner}>
+          <PortalContainerContext value={doc.body}>{chat()}</PortalContainerContext>
+        </OwnerWindowContext>,
+        doc.body,
+      ),
+    );
+    const opener = [...doc.querySelectorAll("button")].find(
+      (node) => node.textContent === "code link",
+    )!;
+    expect(opener).not.toBeInstanceOf(HTMLElement);
+    // A real pop-out creates the code viewer's elements with the main window's prototypes.
+    doc.createElement = document.createElement.bind(document);
+    await act(() => {
+      opener.focus();
+      opener.click();
+    });
+    await vi.waitFor(() =>
+      expect(doc.querySelector("[role=dialog]")?.contains(doc.activeElement)).toBe(true),
+    );
+    await userEvent.keyboard("{Escape}");
+    await vi.waitFor(() => expect(doc.querySelector("[role=dialog]")).toBeNull());
+    await vi.waitFor(() => expect(doc.activeElement).toBe(opener));
   });
 
   it("move from the dialog to the side panel with their line", async () => {
