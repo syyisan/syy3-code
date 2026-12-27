@@ -410,7 +410,7 @@ function McpServerRow({
           render={
             <span
               dir="ltr"
-              className="block truncate text-start font-mono text-xs leading-5 text-muted-foreground"
+              className="block w-fit max-w-full truncate font-mono text-xs leading-5 text-muted-foreground"
             />
           }
           label={summary}
