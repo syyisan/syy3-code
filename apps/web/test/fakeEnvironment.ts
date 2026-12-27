@@ -3,6 +3,7 @@
 // stay pending so nothing retries on timers. Everything above the wire is the app's own.
 import {
   type AssetCreateUrlResult,
+  type AuthEnvironmentScope,
   AuthStandardClientScopes,
   CheckpointId,
   CheckpointRef,
@@ -275,6 +276,8 @@ export interface FakeThread {
   /** Makes this a thread a linked environment's agent started, delegated from that thread. */
   readonly linkOrigin?: OrchestrationV2ThreadShell["linkOrigin"];
   readonly delegatedFrom?: OrchestrationV2ThreadShell["delegatedFrom"];
+  /** Shell fields the options above do not cover, such as a branch, a pin or a running status. */
+  readonly shell?: Partial<OrchestrationV2ThreadShell>;
   readonly runs: ReadonlyArray<OrchestrationV2Run>;
   readonly items: ReadonlyArray<OrchestrationV2TurnItem>;
   readonly runtimeRequests?: OrchestrationV2ThreadProjection["runtimeRequests"];
@@ -419,6 +422,7 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
     lastVisitedAt: AT,
     deletedAt: null,
     ...(thread.woke ? { snoozedAt: AT, snoozedUntil: WOKE_AT } : {}),
+    ...thread.shell,
   };
 }
 
@@ -713,6 +717,8 @@ export function installFakeEnvironment(
   fixtures: ReadonlyArray<FakeThread>,
   options?: {
     readonly acceptCommands?: boolean;
+    /** What this connection may do; everything a client may by default. */
+    readonly scopes?: ReadonlyArray<AuthEnvironmentScope>;
     readonly keybindings?: ResolvedKeybindingsConfig;
     readonly extraProjects?: ReadonlyArray<Pick<OrchestrationProjectShell, "id" | "title">>;
     /** Commands left unanswered even when accepting, until `rejectPendingCommand`. */
@@ -761,7 +767,7 @@ export function installFakeEnvironment(
       return json({
         authenticated: true,
         auth,
-        scopes: AuthStandardClientScopes,
+        scopes: options?.scopes ?? AuthStandardClientScopes,
         sessionMethod: "browser-session-cookie",
         expiresAt: "2099-01-01T00:00:00.000Z",
       });

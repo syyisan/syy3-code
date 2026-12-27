@@ -3,16 +3,24 @@ import { EnvironmentId, MessageId, ProjectId, ThreadId } from "@t3tools/contract
 import { Profiler, type DragEvent as ReactDragEvent } from "react";
 import { expect, it, vi } from "vite-plus/test";
 
+import "~/index.css";
+
 import { act, render } from "../../../test/render";
 import { formatAssistantCitationForComposer } from "../../composer-logic";
 import { DraftId, useComposerDraftStore } from "../../composerDraftStore";
 import { SidebarDraftBlock, useSidebarDrafts } from "./SidebarDraftBlock";
+import {
+  resolveSidebarRowLayout,
+  SIDEBAR_ROW_ITEMS,
+  type SidebarRowLayout,
+} from "./sidebarRowLayout";
 
 const NO_TERMINAL_LABELS: ReadonlyMap<string, string> = new Map();
 
 function DraftBlock(props: {
   routeDraftId?: string | null;
   terminalLabels?: ReadonlyMap<string, string>;
+  layout?: SidebarRowLayout;
   onFileDropDraft?: (draftId: DraftId, files: File[]) => void;
 }) {
   const routeDraftId = props.routeDraftId ?? null;
@@ -27,6 +35,7 @@ function DraftBlock(props: {
       projectByKey={new Map()}
       projectDisplayNameByKey={new Map()}
       routeDraftId={routeDraftId}
+      layout={props.layout ?? null}
       onNavigateToDraft={vi.fn()}
       onDraftContextMenu={vi.fn()}
       onFileDropDraft={props.onFileDropDraft ?? vi.fn()}
@@ -222,4 +231,36 @@ it("claims file drags so the sidebar folder drop zone leaves them alone", async 
   expect(onFileDropDraft).toHaveBeenCalledWith(draftId, [
     expect.objectContaining({ name: "shot.png" }),
   ]);
+});
+
+it("is as tall as the thread cards, and never shorter than its own two lines", async () => {
+  const initial = useComposerDraftStore.getState();
+  using _store = {
+    [Symbol.dispose]: () => useComposerDraftStore.setState(initial, true),
+  };
+  useComposerDraftStore.setState({
+    draftsByThreadKey: {},
+    draftThreadsByThreadKey: {},
+    logicalProjectDraftThreadKeyByLogicalProjectKey: {},
+  });
+  const draftId = DraftId.make("height-draft");
+  initial.setProjectDraftThreadId(
+    scopeProjectRef(EnvironmentId.make("height-environment"), ProjectId.make("height-project")),
+    draftId,
+    { threadId: ThreadId.make("height-thread") },
+  );
+  initial.setPrompt(draftId, "Unsent");
+  await using screen = await render(<DraftBlock />);
+  const allItems = SIDEBAR_ROW_ITEMS.map((item) => item.id);
+  const height = () =>
+    screen.getByTestId("sidebar-draft-row").element().getBoundingClientRect().height;
+  expect(height()).toBe(78);
+  for (const [stored, expected] of [
+    // One line of a thread's items is shorter than a draft's header and preview.
+    [{ top: ["title", "time"], hidden: allItems }, 60],
+    [{ top: ["projectName", "time"], middle: ["title:wrap"], keep: ["middle"] }, 98],
+  ] as const) {
+    await screen.rerender(<DraftBlock layout={resolveSidebarRowLayout(stored)} />);
+    expect(height()).toBe(expected);
+  }
 });

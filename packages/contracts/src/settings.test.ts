@@ -325,6 +325,14 @@ describe("resolveIdleCompaction", () => {
   });
 });
 
+it("falls back to the stock sidebar row for a layout that does not read, and keeps the rest", () => {
+  for (const sidebarRowLayout of [null, "title", { top: [42] }]) {
+    const settings = decodeClientSettings({ sidebarRowLayout, notificationMode: "off" });
+    expect(settings.sidebarRowLayout).toEqual({});
+    expect(settings.notificationMode).toBe("off");
+  }
+});
+
 describe("ClientSettings notifications", () => {
   it("requires opt-in when existing settings omit notification preferences", () => {
     expect(decodeClientSettings({}).notificationMode).toBe("off");
