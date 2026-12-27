@@ -70,6 +70,5 @@ it("fills in an OAuth client's ID and secret, and leaves its server out without 
   expect(expandEnvironmentReferences([mail("${NO_ID}", "${NO_SECRET}")], lookup)).toEqual({
     servers: [],
     missing: new Map([["mail", ["NO_ID", "NO_SECRET"]]]),
-    values: [],
   });
 });

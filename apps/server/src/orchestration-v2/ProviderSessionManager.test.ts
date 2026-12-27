@@ -5893,8 +5893,6 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("unset MCP vari
           const second = ["warning", mcpVariablesUnsetMessage(["docs (DOCS_PATH)"]), ["docs"]];
           assert.deepEqual(yield* notices, [first, second]);
           assert.deepEqual(yield* failed, [docsFailed]);
-          const secrets = (yield* Ref.get(mcpConfigs)).at(-1)?.mcpSecrets;
-          assert.includeMembers([...(secrets ?? [])], ["shell-token", "shell-key"]);
           const servers = (yield* Ref.get(mcpConfigs)).at(-1)?.tools?.servers;
           assert.deepEqual(
             servers?.map(({ transport }) => transport),

@@ -9408,7 +9408,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           mcpServerStatus: Effect.succeed([
             { name: "linear", status: "needs-auth" },
             { name: "dismissed", status: "needs-auth" },
-            { name: "broken", status: "failed", error: "GET https://broken.test/mcp?key=abc: 500" },
+            { name: "broken", status: "failed", error: "Error POSTing (HTTP 500): bad key abc" },
             { name: "t3-code", status: "failed" },
             { name: "claude.ai Gmail", status: "needs-auth", scope: "claudeai" },
             { name: "docs", status: "connected" },
@@ -9462,7 +9462,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         [
           ["linear", signIn, undefined],
           ["dismissed", signIn, undefined],
-          ["broken", undefined, "GET https://broken.test 500"],
+          ["broken", undefined, "HTTP 500"],
         ],
       );
     }).pipe(

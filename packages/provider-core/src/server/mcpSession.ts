@@ -70,8 +70,6 @@ export interface McpProviderSessionConfig {
   readonly tools?: McpProviderSessionTools;
   /** T3's servers `tools` lacks because a variable they name isn't set, with those variables. */
   readonly mcpServersWithoutVariables?: ReadonlyMap<string, ReadonlyArray<string>>;
-  /** Values that must not show in what an agent says about a server: keys, and filled in variables. */
-  readonly mcpSecrets?: ReadonlyArray<string>;
   readonly mcpProject?:
     | {
         readonly id: ProjectId;

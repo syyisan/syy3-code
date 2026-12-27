@@ -30,8 +30,6 @@ export interface ExpandedMcpServers {
   readonly servers: ReadonlyArray<ResolvedMcpServer>;
   /** Each server left out, with the variables that aren't set. */
   readonly missing: ReadonlyMap<string, ReadonlyArray<string>>;
-  /** Every value filled in, to keep out of what is shown or logged. */
-  readonly values: ReadonlyArray<string>;
 }
 
 /**
@@ -43,19 +41,14 @@ export function expandEnvironmentReferences(
   lookup: (name: string) => string | undefined,
 ): ExpandedMcpServers {
   const missing = new Map<string, ReadonlyArray<string>>();
-  const values = new Set<string>();
   const expanded = servers.flatMap((server): ReadonlyArray<ResolvedMcpServer> => {
     const unset = new Set<string>();
     const expand = (value: string) =>
       value.replace(REFERENCE, (_match, name: string, fallback: string | undefined) => {
         const variable = lookup(name);
         // As in a shell, a default also stands in for an empty variable.
-        if (fallback !== undefined) {
-          if (variable) values.add(variable);
-          return variable || fallback;
-        }
+        if (fallback !== undefined) return variable || fallback;
         if (variable === undefined) unset.add(name);
-        else values.add(variable);
         return variable ?? "";
       });
     const variables = (list: ReadonlyArray<McpServerVariable>) =>
@@ -87,5 +80,5 @@ export function expandEnvironmentReferences(
     }
     return [{ ...server, transport, configured: server.configured ?? server.transport }];
   });
-  return { servers: expanded, missing, values: [...values] };
+  return { servers: expanded, missing };
 }

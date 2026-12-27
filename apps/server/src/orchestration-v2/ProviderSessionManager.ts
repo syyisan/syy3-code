@@ -557,17 +557,6 @@ const mcpSetupKey = (linkedEnvironments: boolean, tools: McpProviderSessionTools
     tools.disabledAgentMcpServers ?? [],
   ]);
 
-/** What an agent may repeat when it says why a server failed, and nobody should read. */
-const mcpServerSecrets = (servers: McpProviderSessionTools["servers"]): ReadonlyArray<string> =>
-  servers.flatMap(({ transport }) =>
-    transport.type === "stdio"
-      ? transport.env.flatMap(({ value, sensitive }) => (sensitive ? [value] : []))
-      : [
-          ...transport.headers.flatMap(({ value }) => [value, value.replace(/^\S+\s+/, "")]),
-          transport.oauth?.clientSecret?.value ?? "",
-        ],
-  );
-
 /** Tool settings as configured, before the gateway changes any address. */
 interface McpSetup {
   readonly key: string;
@@ -814,17 +803,6 @@ export const layerWithOptions = (
         }
         return agentTools(expanded.servers, tools.disabledSkills, tools.disabledAgentMcpServers);
       });
-      /** What a session keeps about its servers beside the tools themselves. */
-      const mcpServerContext = (threadId: ThreadId, configured: McpProviderSessionTools) => {
-        const expansion = mcpExpansions.get(threadId);
-        return {
-          mcpServersWithoutVariables: expansion?.missing ?? new Map(),
-          mcpSecrets: [
-            ...mcpServerSecrets(expansion?.servers ?? configured.servers),
-            ...(expansion?.values ?? []),
-          ],
-        };
-      };
       /** The notice each thread last got, so a turn repeats it only when the servers change. */
       const unsetMcpVariableNotices = new Map<ThreadId, string>();
       const announceUnsetMcpVariables = Effect.fn(
@@ -1159,7 +1137,7 @@ export const layerWithOptions = (
                   reason,
                 );
                 const serverContext = {
-                  ...mcpServerContext(threadId, configured),
+                  mcpServersWithoutVariables: mcpExpansions.get(threadId)?.missing ?? new Map(),
                   mcpProject,
                 };
                 const capabilities = new Set<
@@ -2914,7 +2892,7 @@ export const layerWithOptions = (
               if (session !== undefined) {
                 yield* mcpSessions.set({
                   ...session,
-                  ...mcpServerContext(threadId, configured),
+                  mcpServersWithoutVariables: mcpExpansions.get(threadId)?.missing ?? new Map(),
                   mcpProject,
                   tools: yield* routeThroughGateway(session, tools),
                 });

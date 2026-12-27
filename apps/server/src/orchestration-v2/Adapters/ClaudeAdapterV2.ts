@@ -40,6 +40,7 @@ import {
   claudeAutoMemoryRestores,
   isUnchangedSinceRemovedWrite,
 } from "./claudeAutoMemoryRollback.ts";
+import { claudeMcpError } from "./claudeMcpError.ts";
 import {
   CLAUDE_COMPACTION_TITLE,
   claudeCompactionCutPoint,
@@ -282,7 +283,6 @@ import {
   STREAMED_TOOL_JSON_SCAN_LIMIT,
 } from "@t3tools/provider-core/server/mcpToolPresentation";
 import * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
-import { mcpStartupDetail } from "@t3tools/provider-core/server/mcpStartupDetail";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import {
@@ -10959,12 +10959,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             const needsSignIn =
               status.status === "needs-auth" ||
               (yield* gatewaySignInRequired(threadId, status.name));
-            const detail = needsSignIn
-              ? undefined
-              : mcpStartupDetail(
-                  status.error ?? "",
-                  (yield* mcpSessions.read(threadId))?.mcpSecrets,
-                );
+            const detail = needsSignIn ? undefined : claudeMcpError(status.error);
             yield* mcpSessions.reportStartup(
               threadId,
               adapterOptions.instanceId,

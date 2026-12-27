@@ -87,10 +87,6 @@
       "types": "./src/server/mcpSession.ts",
       "import": "./src/server/mcpSession.ts"
     },
-    "./server/mcpStartupDetail": {
-      "types": "./src/server/mcpStartupDetail.ts",
-      "import": "./src/server/mcpStartupDetail.ts"
-    },
     "./server/mcpToolPresentation": {
       "types": "./src/server/mcpToolPresentation.ts",
       "import": "./src/server/mcpToolPresentation.ts"
