@@ -7,7 +7,7 @@ import * as Effect from "effect/Effect";
 import * as McpClientOAuth from "./McpClientOAuth.ts";
 
 /** What the upstream issues, for tests that look for it where it must not be. */
-export const CODE = "authorization-code";
+const CODE = "authorization-code";
 export const UPSTREAM_SECRETS = [
   CODE,
   "first-access-token",

@@ -63,10 +63,11 @@ const gatewayOff = {
   limits: { mcpGateway: false },
 };
 
-const http = (url: string, extra: object = {}): McpServerConfigWrite => ({
-  enabled: true,
-  transport: { type: "http", url, headers: [], ...extra },
-});
+const http = (url: string, extra: object = {}) =>
+  ({
+    enabled: true,
+    transport: { type: "http", url, headers: [], ...extra },
+  }) satisfies McpServerConfigWrite;
 
 interface HarnessOptions {
   readonly linkOrigin?: OrchestrationV2LinkOrigin;

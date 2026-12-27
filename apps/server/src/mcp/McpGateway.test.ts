@@ -826,7 +826,7 @@ it.live("asks the thread to sign in when a call finds no usable sign-in", () =>
           [claude]: { driver: ProviderDriverKind.make("claudeAgent"), enabled: true },
           [antigravity]: { driver: ProviderDriverKind.make("antigravity"), enabled: true },
         },
-      }),
+      }).pipe(Layer.orDie),
     });
     const status = (body: string, bearer = "session-a") =>
       call(handler, "/mcp/up/logs", { bearer, body }).pipe(
