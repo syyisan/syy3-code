@@ -50,14 +50,14 @@ project selected, and to the environment's servers with **All projects** selecte
 
 An agent that starts without a server's sign-in says so in the thread, and you can sign in from
 there. **Don't ask again** stops that notice in new threads, on all your devices, until you sign in.
-**Ask again**, on the notice or next to the server in **Settings → Tools**, brings it back. For a server from the agent's own config, the notice has
-**Turn off** instead.
+**Ask again**, on the notice or next to the server in **Settings → Tools**, brings it back. For a
+server from the agent's own config, the notice has **Turn off** instead.
 
-If the service makes you register an app first, as Google does, edit the server and choose **Your own**
-under **OAuth client**. Register a desktop app with the service, then enter its client ID and, if it
-has one, its client secret. The secret is stored like the other secrets and never shown again. If
-an environment variable fills in the host of the server's URL, enter the **Issuer** too, so the client
-secret can be used.
+If the service makes you register an app first, as Google does, edit the server and choose **Your
+own** under **OAuth client**. Register a desktop app with the service, then enter its client ID and,
+if it has one, its client secret. The secret is stored like the other secrets and never shown again.
+If an environment variable fills in the host of the server's URL, enter the **Issuer** too, so the
+client secret can be used.
 
 - **Can't sign in** means the server's address isn't `https://`, or uses an environment variable that
   isn't set.
@@ -68,11 +68,11 @@ Signing in needs permission to manage providers, and an administrator can turn i
 
 ### When a server doesn't start
 
-Agents carry on without an MCP server that fails to start. **Settings** then shows a warning mark, and
-**Settings → Tools** lists the server under **Needs attention** with the reason. Sign in, fix the
-server or select **Turn off** there. The mark goes away once you open the list. Until then the thread shows the failure too, with a link
-to the list. The server leaves the
-list when it starts in a thread, when you turn it off or change it, or when syy3code restarts.
+Agents carry on without an MCP server that fails to start. **Settings** then shows a warning mark,
+and **Settings → Tools** lists the server under **Needs attention** with the reason. Sign in, fix
+the server or select **Turn off** there. The mark goes away once you open the list. Until then the
+thread shows the failure too, with a link to the list. The server leaves the list when it starts in
+a thread, when you turn it off or change it, or when syy3code restarts.
 
 Claude and Codex report these failures. Other agents don't, so theirs aren't listed. A failure in a
 subagent stays in its thread. Without permission to manage providers, you see the failures in the
