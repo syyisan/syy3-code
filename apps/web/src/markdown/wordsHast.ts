@@ -13,7 +13,7 @@ import { blankCodexQuestionFences } from "@t3tools/shared/codexQuestionBlocks";
 import type { ReferenceAutolink } from "@t3tools/client-runtime/source-control-clients";
 import { expandGithubEmojiAliases } from "@t3tools/client-runtime/pull-request-markdown";
 import { resolveChangeRequestMediaUrl } from "@t3tools/client-runtime/pull-request-references";
-import { markdownWithWholeDisplayMath } from "@t3tools/shared/markdownDisplayMath";
+import { markdownWithWholeDisplayMath, mayContainMath } from "@t3tools/shared/markdownDisplayMath";
 import { expandIndentedCodeTabs } from "@t3tools/shared/markdownListIndentation";
 import {
   GITHUB_ALERT_MARKER,
@@ -2081,9 +2081,36 @@ export function markdownTree(
   });
 }
 
+const SVG_POSITION = /<svg [^>]*?data-sourcepos="(\d+)-(\d+)"/g;
+// Raw HTML can hide a formula in an open quote or comment, or write its own `<svg>`.
+const RAW_HTML = /<[a-z/!?]/i;
+// `parse` turns formulas in a file link's label back into text.
+const DOLLAR_LINK = /<a [^>]*?href="[^"]*(?:\$|%24)/;
+
 /** The formulas Words reads in `text`, as source offsets, for editors that keep math as source. */
 export function markdownMathRanges(text: string): Array<{ start: number; end: number }> {
-  if (!/[$\\]|(?:(?<!`)`{3,}|(?<!~)~{3,})[ \t]*math\b/.test(text)) return [];
+  // Most drafts hold none of these, and one scan settles that.
+  if (!/[$\\`~]/.test(text)) return [];
+  // Words also reads a `$` formula across a line that ends in a backslash.
+  if (!mayContainMath(text) && !(text.includes("$") && /\\[\r\n]/.test(text))) return [];
+  const options: RenderOptions = { math: true, texDelimiters: true };
+  if (!RAW_HTML.test(text)) {
+    // The composer asks on every key press, and most of the HTML is glyph paths.
+    const html = decoder.decode(
+      renderToHtml(markdownWithWholeDisplayMath(text, false), {
+        ...options,
+        sourcePositions: true,
+      }),
+    );
+    if (!html.includes("<svg")) return [];
+    if (!DOLLAR_LINK.test(html)) {
+      const offsetOf = utf16Offsets(text);
+      return Array.from(html.matchAll(SVG_POSITION), (match) => ({
+        start: offsetOf(Number(match[1])),
+        end: offsetOf(Number(match[2])),
+      }));
+    }
+  }
   const ranges: Array<{ start: number; end: number }> = [];
   const visit = (node: Root | Element) => {
     for (const child of node.children) {
@@ -2097,7 +2124,7 @@ export function markdownMathRanges(text: string): Array<{ start: number; end: nu
       visit(child);
     }
   };
-  visit(parse(text, { math: true, texDelimiters: true }));
+  visit(parse(text, options));
   return ranges;
 }
 

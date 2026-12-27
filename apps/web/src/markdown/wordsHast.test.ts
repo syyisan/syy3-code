@@ -1179,6 +1179,18 @@ describe("wordsHast", () => {
     expect(markdownMathRanges(source)).toEqual([]);
   });
 
+  it.each([
+    ["日本語 $x$ と \\(y\\)", ["$x$", "\\(y\\)"]],
+    ["$a\\\nb$", ["$a\\\nb$"]],
+    ["echo $HOME and `$PATH`", []],
+    ["<b title='$x$'>$y$</b> <!-- $z$ -->", ["$y$"]],
+    ["[$org-$repo.ts](/r/$org-$repo.ts) $y$", ["$y$"]],
+  ])("finds the formulas of %j for the composer", (source, formulas) => {
+    expect(markdownMathRanges(source).map(({ start, end }) => source.slice(start, end))).toEqual(
+      formulas,
+    );
+  });
+
   it("still renders math after a paragraph of unclosed TeX delimiters", () => {
     const unclosed = Array.from({ length: 2000 }, (_, index) => `\\(${index}`).join(" ");
     const source = `${unclosed}\n\nLater \\(x\\) and \\[y\\] math.`;
