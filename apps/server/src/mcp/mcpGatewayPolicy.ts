@@ -4,10 +4,10 @@ import * as NodeUtil from "node:util";
 import {
   linkOriginIsFenced,
   type OrchestrationV2ThreadShell,
+  type ResolvedMcpServer,
   type ServerSettings,
 } from "@t3tools/contracts";
 
-import type { McpGatewayUpstream } from "./McpGateway.ts";
 import { resolveAgentTools } from "./resolveAgentTools.ts";
 
 /** Key order can differ between a read and a copy, and a field may be left out or undefined. */
@@ -29,7 +29,7 @@ export const gatewayServesThread = (thread: Pick<OrchestrationV2ThreadShell, "li
 export const gatewayStillAllows = (
   settings: ServerSettings,
   thread: Pick<OrchestrationV2ThreadShell, "projectId" | "toolOverrides" | "linkOrigin"> | null,
-  upstream: McpGatewayUpstream,
+  upstream: ResolvedMcpServer,
 ): boolean => {
   if (thread === null || !gatewayServesThread(thread)) return false;
   const tools = resolveAgentTools(settings, thread.projectId, thread.toolOverrides);

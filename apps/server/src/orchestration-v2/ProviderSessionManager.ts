@@ -931,7 +931,7 @@ export const layerWithOptions = (
           const { threadId } = credential;
           const enabled =
             mcpGatewayEnabled &&
-            tools.servers.some(({ transport }) => transport.type === "http") &&
+            tools.servers.length > 0 &&
             // A thread that can't be read may be a fenced link's, so it gets no sign-ins.
             (yield* projectionStore.getThread(threadId).pipe(
               Effect.map(gatewayServesThread),
