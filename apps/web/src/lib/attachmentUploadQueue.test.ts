@@ -353,6 +353,70 @@ describe("attachmentUploadQueue", () => {
     expect(TestXmlHttpRequest.requests).toHaveLength(3);
   });
 
+  const removedUploads = () =>
+    mocks.runAtomCommand.mock.calls.flatMap(([, command, target]) =>
+      command === mocks.removeUpload ? [target.input.attachmentId] : [],
+    );
+  /** What a reload or another tab starts from: the saved uploads, but nothing in memory. */
+  const uploadImageThenReload = async (id: string) => {
+    startAttachmentUpload({ environmentId: firstEnvironment, image: makeImage(id) });
+    await vi.waitFor(() => expect(TestXmlHttpRequest.requests).toHaveLength(1));
+    TestXmlHttpRequest.requests[0]!.complete();
+    await awaitAttachmentUploads([id]);
+    useAttachmentUploadStore.setState({ uploadsByImageId: {} });
+    return `pending-${firstEnvironment}-${id}.png`;
+  };
+
+  it("reuses a draft image's upload each time the draft is opened again", async () => {
+    const attachmentId = await uploadImageThenReload("reopened");
+    for (let reload = 0; reload < 2; reload += 1) {
+      startAttachmentUpload({ environmentId: firstEnvironment, image: makeImage("reopened") });
+      await awaitAttachmentUploads(["reopened"]);
+      expect(readAttachmentUpload("reopened")).toMatchObject({ status: "ready", attachmentId });
+      useAttachmentUploadStore.setState({ uploadsByImageId: {} });
+    }
+    expect(TestXmlHttpRequest.requests).toHaveLength(1);
+    expect(removedUploads()).toEqual([]);
+
+    // Discarded from the sidebar, with no composer open.
+    releaseDraftAttachments([makeImage("reopened")]);
+    expect(removedUploads()).toEqual([attachmentId]);
+  });
+
+  it.each([
+    ["is gone from the server", { _tag: "AssetAttachmentNotFoundError" }],
+    ["cannot be checked", new Error("socket closed")],
+  ])("uploads a draft image again when its earlier upload %s", async (_case, error) => {
+    await uploadImageThenReload("expired");
+    mocks.executeAtomQuery.mockResolvedValueOnce({ _tag: "Failure", error });
+    startAttachmentUpload({ environmentId: firstEnvironment, image: makeImage("expired") });
+    await vi.waitFor(() => expect(TestXmlHttpRequest.requests).toHaveLength(2));
+    TestXmlHttpRequest.requests[1]!.complete();
+    await awaitAttachmentUploads(["expired"]);
+    expect(readAttachmentUpload("expired")).toMatchObject({ status: "ready" });
+  });
+
+  it("deletes a draft image's earlier upload once when it is removed while that is checked", async () => {
+    const attachmentId = await uploadImageThenReload("checked");
+    mocks.executeAtomQuery.mockReturnValueOnce(new Promise(() => {}));
+    startAttachmentUpload({ environmentId: firstEnvironment, image: makeImage("checked") });
+    releaseAttachmentUpload("checked");
+    expect(removedUploads()).toEqual([attachmentId]);
+  });
+
+  it("leaves the uploads of other draft images alone when one is removed", async () => {
+    await uploadImageThenReload("kept");
+    startAttachmentUpload({ environmentId: firstEnvironment, image: makeImage("dropped") });
+    await vi.waitFor(() => expect(TestXmlHttpRequest.requests).toHaveLength(2));
+    TestXmlHttpRequest.requests[1]!.complete();
+    await awaitAttachmentUploads(["dropped"]);
+    releaseAttachmentUpload("dropped");
+    expect(removedUploads()).toEqual([`pending-${firstEnvironment}-dropped.png`]);
+    startAttachmentUpload({ environmentId: firstEnvironment, image: makeImage("kept") });
+    await awaitAttachmentUploads(["kept"]);
+    expect(TestXmlHttpRequest.requests).toHaveLength(2);
+  });
+
   it("reuploads local file bytes after its persisted upload is known to be missing", async () => {
     const file = {
       ...makeFile("expired-saved-file"),
