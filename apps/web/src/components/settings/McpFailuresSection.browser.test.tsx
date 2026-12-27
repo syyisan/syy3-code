@@ -93,7 +93,7 @@ vi.mock(import("../../state/use-atom-command"), async (original) => ({
 import { mcpFailureKey } from "@t3tools/shared/agentTools";
 import { appAtomRegistry, AppAtomRegistryProvider } from "../../rpc/atomRegistry";
 import { useIncrementalTimelineEntries } from "../../hooks/useIncrementalTimelineEntries";
-import { useUnseenMcpFailures } from "../../state/seenMcpFailures";
+import { useMcpFailureVisibility } from "../../state/seenMcpFailures";
 import { MessagesTimeline } from "../chat/MessagesTimeline";
 import { closeMcpSignIn } from "../mcp/mcpSignInFlow";
 import { SidebarChromeFooter } from "../sidebar/SidebarChrome";
@@ -323,12 +323,12 @@ const startupNotice = {
 const noticeRows = [startupNotice];
 
 function Chat() {
-  const unseenMcpFailures = useUnseenMcpFailures(laptop);
+  const mcpFailureVisibility = useMcpFailureVisibility(laptop);
   const [listRef] = useState(() => createRef<LegendListRef | null>());
   const timelineEntries = useIncrementalTimelineEntries("failures-chat", {
     visibleTurnItems: noticeRows,
     optimisticMessages: [],
-    unseenMcpFailures,
+    ...mcpFailureVisibility,
   });
   return (
     <div className="flex h-60 w-160 flex-col">

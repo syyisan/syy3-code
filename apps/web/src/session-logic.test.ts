@@ -1085,9 +1085,11 @@ describe("V2 session presentation", () => {
         item,
       };
     };
+    const mail = JSON.stringify(["provider", "mail", "settings", null, null]);
+    const mailSignIn = JSON.stringify(["provider", "mail", "settings", null, "sign-in"]);
     const input = {
       visibleTurnItems: [
-        row("startup", { mcpStartupFailures: ["files", "mail"] }),
+        row("startup", { mcpStartupFailures: ["files", mail] }),
         row("sign-in", { mcpSignIn: { server: "tracker" } }),
         row("subagent", {}),
       ],
@@ -1107,9 +1109,16 @@ describe("V2 session presentation", () => {
       hidden,
     );
     expect(ids(other.entries)).toEqual(["sign-in", "subagent"]);
+    const priority = {
+      ...input,
+      unseenMcpFailures: ["tracker"],
+      listedMcpFailures: ["tracker", mailSignIn],
+    };
+    const shadowed = deriveTimelineEntriesFromVisibleTurnItemsWithState(priority, other);
+    expect(ids(shadowed.entries)).toEqual(["startup", "sign-in", "subagent"]);
     const unseen = deriveTimelineEntriesFromVisibleTurnItemsWithState(
-      { ...input, unseenMcpFailures: ["tracker", "mail"] },
-      other,
+      { ...input, unseenMcpFailures: ["tracker", mail] },
+      shadowed,
     );
     expect(ids(unseen.entries)).toEqual(["startup", "sign-in", "subagent"]);
   });
