@@ -2772,6 +2772,126 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer))(
       }),
     );
 
+    it.effect.each(["before", "after"] as const)(
+      "wakes the parent for a result that arrives %s a failed steer's result is read",
+      (arrives) =>
+        Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const sink = yield* EventSink.EventSinkV2;
+          const requests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
+          const now = yield* DateTime.now;
+          const name = `failed-steer-read-${arrives}`;
+          const threadId = ThreadId.make(`thread:${name}`);
+          const projectId = ProjectId.make(`project:${name}`);
+          const runId = RunId.make(`run:${name}`);
+          const rootNodeId = NodeId.make(`node:${name}-root`);
+          const firstId = NodeId.make(`node:${name}-first`);
+          yield* seedParentWithTerminalTask({
+            threadId,
+            projectId,
+            runId,
+            rootNodeId,
+            taskId: firstId,
+            deliveryState: "claimed",
+            deliveryTaskIds: [firstId],
+            now,
+          });
+          const delivery = (yield* orchestrator.getThreadProjection(threadId)).runs.find(
+            (run) => run.id === runId,
+          )!.delegatedCompletion!.delivery!;
+          // What a steer leaves behind once every attempt failed: its message, bound to the turn.
+          yield* sink.write({
+            events: [
+              {
+                id: EventId.make(`event:${name}:steer`),
+                type: "message.updated",
+                threadId,
+                runId,
+                occurredAt: now,
+                payload: {
+                  id: delivery.messageId,
+                  threadId,
+                  runId,
+                  nodeId: rootNodeId,
+                  role: "user",
+                  text: "First result",
+                  attachments: [],
+                  streaming: false,
+                  delegatedCompletion: {
+                    parentRunId: runId,
+                    generation: delivery.generation,
+                    taskIds: [firstId],
+                  },
+                  createdBy: "agent",
+                  creationSource: "server",
+                  createdAt: now,
+                  updatedAt: now,
+                },
+              },
+            ],
+          });
+          const second = yield* delegateChild({
+            threadId,
+            projectId,
+            runId,
+            rootNodeId,
+            name: `${name}-second`,
+            now,
+          });
+          const finishSecond = Effect.gen(function* () {
+            const afterSequence = yield* sink.latestSequence();
+            yield* sink.write({
+              events: [
+                {
+                  ...runEvent({
+                    threadId: second.run.threadId,
+                    runId: second.run.id,
+                    ordinal: second.run.ordinal,
+                    status: "completed",
+                    now,
+                  }),
+                  payload: { ...second.run, status: "completed" as const, completedAt: now },
+                },
+              ],
+            });
+            yield* sink.stream({ afterSequence, eventType: "subagent.updated" }).pipe(
+              Stream.filter(
+                (stored) =>
+                  stored.event.type === "subagent.updated" &&
+                  stored.event.payload.id === second.task.id &&
+                  stored.event.payload.status === "completed",
+              ),
+              Stream.take(1),
+              Stream.runDrain,
+            );
+          });
+          if (arrives === "before") yield* finishSecond;
+          yield* orchestrator.dispatch({
+            type: "delegated_task.completion-delivery.acknowledge",
+            commandId: CommandId.make(`command:${name}:ack`),
+            parentThreadId: threadId,
+            taskId: firstId,
+            observedByRunId: runId,
+          });
+          if (arrives === "after") yield* finishSecond;
+
+          let wake = (yield* requests.take).request;
+          while (wake.threadId !== threadId) wake = (yield* requests.take).request;
+          assert.equal(wake.delegatedCompletion?.generation, delivery.generation + 1);
+          const after = yield* orchestrator.getThreadProjection(threadId);
+          assert.deepEqual(
+            after.runs.find((run) => run.id === runId)?.delegatedCompletion?.delivery?.taskIds,
+            [second.task.id],
+          );
+          assert.deepEqual(
+            [firstId, second.task.id].map(
+              (id) => after.subagents.find((task) => task.id === id)?.completionDelivery?.state,
+            ),
+            ["acknowledged", "claimed"],
+          );
+        }),
+    );
+
     it.effect("recovers a reserved delivery without loading conversation history", () =>
       Effect.gen(function* () {
         const orchestrator = yield* Orchestrator.OrchestratorV2;
