@@ -3093,45 +3093,50 @@ it.effect("finds the server behind an SSH alias from gt and sends requests only 
     assert.strictEqual(requests().length, 2);
     assert.strictEqual(configReads(), 4);
   }).pipe(
-    Effect.provide(ForgejoCli.layer),
-    Effect.provideService(
-      HttpClient.HttpClient,
-      HttpClient.make(() => Effect.die("no fj login")),
-    ),
-    Effect.provide(FileSystem.layerNoop({ exists: () => Effect.succeed(false) })),
     Effect.provide(
-      TestSourceControlHost.layer({
-        process: {
-          run: (input) => {
-            assert.strictEqual(input.command, "gt");
-            commands.push(input.args);
-            if (input.args[0] === "auth")
-              return Effect.succeed(
-                processOutput(
-                  encodeJson([
-                    { host: "https://git.example.test", user: "maria", active: true },
-                    { host: "https://elsewhere.test", user: "maria-elsewhere", active: true },
-                  ]),
-                ),
-              );
-            if (input.args[0] === "config") {
-              assert.deepStrictEqual(input.args.slice(0, 4), [
-                "config",
-                "get",
-                "ssh_host",
-                "--host",
-              ]);
-              const host = sshHosts[input.args[4]!];
-              return Effect.succeed(
-                host
-                  ? processOutput(`${host}\n`)
-                  : processOutput("", { exitCode: ChildProcessSpawner.ExitCode(1) }),
-              );
-            }
-            return Effect.succeed(processOutput("[]", { stderr: "HTTP/1.1 200 OK\n" }));
-          },
-        },
-      }),
+      ForgejoCli.layer.pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            Layer.succeed(
+              HttpClient.HttpClient,
+              HttpClient.make(() => Effect.die("no fj login")),
+            ),
+            FileSystem.layerNoop({ exists: () => Effect.succeed(false) }),
+            TestSourceControlHost.layer({
+              process: {
+                run: (input) => {
+                  assert.strictEqual(input.command, "gt");
+                  commands.push(input.args);
+                  if (input.args[0] === "auth")
+                    return Effect.succeed(
+                      processOutput(
+                        encodeJson([
+                          { host: "https://git.example.test", user: "maria", active: true },
+                          { host: "https://elsewhere.test", user: "maria-elsewhere", active: true },
+                        ]),
+                      ),
+                    );
+                  if (input.args[0] === "config") {
+                    assert.deepStrictEqual(input.args.slice(0, 4), [
+                      "config",
+                      "get",
+                      "ssh_host",
+                      "--host",
+                    ]);
+                    const host = sshHosts[input.args[4]!];
+                    return Effect.succeed(
+                      host
+                        ? processOutput(`${host}\n`)
+                        : processOutput("", { exitCode: ChildProcessSpawner.ExitCode(1) }),
+                    );
+                  }
+                  return Effect.succeed(processOutput("[]", { stderr: "HTTP/1.1 200 OK\n" }));
+                },
+              },
+            }),
+          ),
+        ),
+      ),
     ),
   );
 });
