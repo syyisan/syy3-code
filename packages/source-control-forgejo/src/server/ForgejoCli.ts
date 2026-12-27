@@ -320,6 +320,8 @@ export const make = Effect.gen(function* () {
   const httpClient = yield* HttpClient.HttpClient;
   const authLock = yield* Semaphore.make(1);
   const authenticated = new Map<string, { token: string; time: number }>();
+  const sshHostLock = yield* Semaphore.make(1);
+  const sshHosts = new Map<string, { host: string; time: number }>();
   const execute: ForgejoCli["Service"]["execute"] = (input) =>
     process
       .run({
@@ -418,6 +420,27 @@ export const make = Effect.gen(function* () {
     });
   };
 
+  /** The SSH host name gt has for each server. Every API call lists logins, so answers are kept. */
+  const readSshHosts = Effect.fn("ForgejoCli.readSshHosts")(function* (
+    cwd: string,
+    servers: ReadonlySet<string>,
+  ) {
+    const now = yield* Clock.currentTimeMillis;
+    for (const url of servers) {
+      const known = sshHosts.get(url);
+      if (known && now - known.time < 60_000) continue;
+      const answer = yield* execute({
+        cwd,
+        args: ["config", "get", "ssh_host", "--host", url],
+        allowNonZeroExit: true,
+      });
+      sshHosts.set(url, {
+        host: Number(answer.exitCode) === 0 ? answer.stdout.trim() : "",
+        time: now,
+      });
+    }
+  }, sshHostLock.withPermits(1));
+
   const listLogins: NonNullable<ForgejoCli["Service"]["listLogins"]> = Effect.fn(
     "ForgejoCli.listLogins",
   )(function* (input) {
@@ -458,7 +481,21 @@ export const make = Effect.gen(function* () {
           "The `gt` on this server's PATH is not the Gitea CLI. Install Forgejo CLI (`fj` 0.6 or later) or Gitea CLI (`gt`) and retry.",
       });
     }
-    return parseForgejoLogins(accounts.stdout);
+    const logins = parseForgejoLogins(accounts.stdout);
+    const remote = input.remoteUrl ? parseForgejoRemote(input.remoteUrl) : null;
+    if (!remote?.ssh) return logins;
+    // Only a server's `ssh_host` setting maps an SSH alias to it. One named after the
+    // remote matches without it; every other server is asked.
+    const others = new Set(
+      logins
+        .map((login) => login.url)
+        .filter((url) => parseForgejoRemote(url)?.hostname !== remote.hostname),
+    );
+    yield* readSshHosts(input.cwd, others);
+    return logins.map((login) => {
+      const ssh_host = others.has(login.url) ? sshHosts.get(login.url)?.host : undefined;
+      return ssh_host ? { ...login, ssh_host } : login;
+    });
   });
 
   const requestFj = Effect.fn("ForgejoCli.requestFj")(
@@ -755,7 +792,11 @@ export const make = Effect.gen(function* () {
     }
     if (!login) {
       command = "gt";
-      const gtLogins = yield* listLogins({ cwd: input.cwd, command: "gt" });
+      const gtLogins = yield* listLogins({
+        cwd: input.cwd,
+        command: "gt",
+        ...(remote?.ssh && remoteUrl ? { remoteUrl } : {}),
+      });
       login = selectLogin(gtLogins);
       // Publishing a new repository names no server. One server answers for itself above;
       // with several, gt's default instance decides.
