@@ -10582,6 +10582,60 @@ describe("PiAdapterV2", () => {
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
+  it.effect("reports a steer unread while it waits for a compaction, then read", () =>
+    Effect.gen(function* () {
+      const fake = yield* makeFakePi;
+      const { runtime, takeEvent } = yield* openRuntime(fake);
+      const providerThread = yield* runtime.ensureThread({
+        threadId: THREAD_ID,
+        modelSelection: modelSelection("default"),
+        runtimePolicy,
+      });
+      yield* startTurn(runtime, providerThread);
+      yield* fake.takeRequest("prompt");
+      const running = yield* takeEvent(
+        (event) =>
+          event.type === "provider_turn.updated" && event.providerTurn.status === "running",
+      );
+      const providerTurnId =
+        running.type === "provider_turn.updated" ? running.providerTurn.id : undefined;
+      assert.isDefined(providerTurnId);
+      yield* fake.emit({ type: "agent_start" });
+      yield* fake.emit({ type: "compaction_start", reason: "threshold" });
+      yield* takeEvent(
+        (event) => event.type === "turn_item.updated" && event.turnItem.type === "compaction",
+      );
+
+      const messageId = "message:thread-pi-test:steer-during-compaction" as never;
+      yield* runtime.steerTurn({
+        threadId: THREAD_ID,
+        runId: RunId.make("run:thread-pi-test:1"),
+        providerThread,
+        providerTurnId: providerTurnId!,
+        message: {
+          messageId,
+          text: "Steer during compaction",
+          attachments: [],
+          createdBy: "user",
+          creationSource: "web",
+        },
+      });
+      const held = yield* takeEvent((event) => event.type === "steer.updated");
+      assert.deepInclude(held, { messageId, status: "pending" });
+
+      yield* fake.emit({
+        type: "compaction_end",
+        result: { summary: "smaller", tokensBefore: 10_000 },
+        aborted: false,
+      });
+      assert.equal((yield* fake.takeRequest("prompt"))["message"], "Steer during compaction");
+      const read = yield* takeEvent(
+        (event) => event.type === "steer.updated" && event.status !== "pending",
+      );
+      assert.deepInclude(read, { messageId, status: "completed" });
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
   it.effect("moves a steer after the reply Pi finished before reading it", () =>
     Effect.gen(function* () {
       const fake = yield* makeFakePi;

@@ -490,7 +490,9 @@ export const layer: Layer.Layer<
                 ? {}
                 : { modelSelection: input.modelSelection }),
               ...(appContext.length === 0 ? {} : { appContext }),
-              ...(isLaunchCompletion(message) ? { requeuedIfUnread: true } : {}),
+              ...(isLaunchCompletion(message) || message.delegatedCompletion !== undefined
+                ? { requeuedIfUnread: true }
+                : {}),
               message: {
                 messageId: message.id,
                 text: withMessageSenderNote(

@@ -37,6 +37,15 @@ export function isUnreadSteer(item: OrchestrationV2TurnItem) {
   );
 }
 
+/** A question notice shares the source kind, but only it reports `updated`. */
+export function isDelegatedResultItem(item: OrchestrationV2TurnItem) {
+  return (
+    item.type === "notification" &&
+    item.source.kind === "delegated_task" &&
+    item.outcome !== "updated"
+  );
+}
+
 /**
  * Whether a message was meant for the turn it was sent into, so a rewind of that turn discards it.
  * Reports of finished work are not: they stay true after the rewind.
