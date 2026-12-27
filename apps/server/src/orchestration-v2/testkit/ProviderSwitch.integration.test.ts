@@ -5148,8 +5148,8 @@ describe("orchestration v2 provider switching", () => {
     }),
   );
 
-  // regression: #32891 a steer that Stop already reached is refused, not queued
-  it.live("refuses a provider switch steered into a Claude turn that Stop reached", () =>
+  // A stopped turn never reads a steer, so the user's message waits and starts on its own provider.
+  it.live("queues a provider switch steered into a Claude turn that Stop reached", () =>
     Effect.gen(function* () {
       const harness = yield* steerProviderSwitchHarness("after-stop");
       yield* Effect.gen(function* () {
@@ -5167,15 +5167,33 @@ describe("orchestration v2 provider switching", () => {
           threadId: harness.threadId,
           runId: claudeRun!.id,
         });
-        const error = yield* harness.steerToCodex.pipe(Effect.flip);
-        assert.instanceOf(error, Orchestrator.OrchestratorDispatchError);
+        yield* harness.steerToCodex;
         assert.deepEqual(
-          (yield* orchestrator.getThreadProjection(harness.threadId)).runs.map(
-            (run) => run.providerInstanceId,
-          ),
-          [CLAUDE_MODEL_SELECTION.instanceId],
+          (yield* orchestrator.getThreadProjection(harness.threadId)).runs.map((run) => [
+            run.status,
+            run.providerInstanceId,
+          ]),
+          [
+            ["running", CLAUDE_MODEL_SELECTION.instanceId],
+            ["queued", CODEX_MODEL_SELECTION.instanceId],
+          ],
         );
         yield* Deferred.succeed(harness.release, undefined);
+        yield* orchestrator.streamStoredEvents.pipe(
+          Stream.filter(
+            ({ event }) =>
+              event.type === "run.updated" &&
+              event.threadId === harness.threadId &&
+              event.payload.ordinal === 2 &&
+              event.payload.status === "completed",
+          ),
+          Stream.runHead,
+          Effect.andThen(worker.drain()),
+        );
+        const turns = yield* Ref.get(harness.capturedTurns);
+        assert.lengthOf(turns, 2);
+        assert.notInclude(turns[0]!.text, "Continue with Codex");
+        assert.include(turns[1]!.text, "Continue with Codex");
       }).pipe(Effect.provide(harness.layer));
     }),
   );
