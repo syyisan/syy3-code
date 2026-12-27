@@ -25,7 +25,7 @@ export function userMessageFileLabel(
 
 const LONE_IMAGE_MAX_HEIGHT_PX = 192;
 /** Keeps a sliver of an image tappable; past it the whole image still shows, letterboxed. */
-export const LONE_IMAGE_MIN_SIDE_PX = 24;
+const LONE_IMAGE_MIN_SIDE_PX = 24;
 
 /** A lone image's frame in a wide column: its own shape, at most 192px tall and never upscaled. */
 export function loneImageFrameSize(natural: { width: number; height: number }) {
