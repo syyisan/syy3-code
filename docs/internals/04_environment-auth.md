@@ -82,6 +82,15 @@ model.
   picks its own modes, so only a caller at the broadest mode a thread may run in here (full access,
   or an administrator's ceiling below it) can start or change runs, change what workflows store, or
   read webhook paths. Narrower callers can still read runs.
+- **`/mcp/up/<server>` accepts only a provider session's own credential.** It relays an agent to an
+  HTTP MCP server T3 signed in to and adds the token on the last hop, so the agent's config, T3's
+  logs and its errors must never carry the token or the server's headers
+  ([McpGatewayHttp](../../apps/server/src/mcp/McpGatewayHttp.ts)). Outside MCP clients, linked
+  environments and guests have no way in, and a thread started by a link below full access gets no
+  route, nor does what it delegates or forks. A route is a promise from when the session was
+  prepared: settings, the thread's switches and its origin are checked again before every request
+  leaves, so a change that takes a server away needs no call here, except a sign-out, which must
+  end open relays with `McpGateway.serverChanged`.
 - **A project's worktree layout commands run only as a person approved them.** The commands come
   from the project folder's `t3.json` and run as the server's OS user, so each runs only after a
   client session holding `terminal:operate` approved its exact text for that project.
