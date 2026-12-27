@@ -2185,6 +2185,7 @@ async function withSideChatComposer(
     readonly lastFork: () => Record<string, unknown>;
     readonly editor: Locator;
     readonly openTabs: () => number;
+    readonly threadRef: ScopedThreadRef;
   }) => Promise<void>,
 ) {
   await page.viewport(1400, 900);
@@ -2230,6 +2231,7 @@ async function withSideChatComposer(
     lastFork: () => forks().at(-1)!,
     editor,
     openTabs: sideChatTabs,
+    threadRef: scopeThreadRef(ENVIRONMENT_ID, thread.id),
   });
 }
 
@@ -2250,25 +2252,49 @@ it("/side takes its model from a model: mention that the @ menu inserts", async 
   );
 });
 
-it("/side takes its model from a typed @ name and leaves the text alone when the name matches nothing", async () => {
+it("/side takes its model from a typed @ name and leaves a file name alone", async () => {
   await withSideChatComposer(
     { defaultModel: { instanceId: CODEX_PROVIDER.instanceId, model: "gpt-5.5" } },
     async (side) => {
       await side.send("/side @gpt-5.4 verify this");
-      await side.send("/side @nothing-like-this verify that");
+      await side.send("/side @src/nothing.ts verify that");
       expect(side.messages()).toEqual([
         expect.objectContaining({
           text: "verify this",
           modelSelection: expect.objectContaining(PARENT_MODEL),
         }),
         expect.objectContaining({
-          text: "@nothing-like-this verify that",
+          text: "@src/nothing.ts verify that",
           modelSelection: expect.objectContaining({
             instanceId: CODEX_PROVIDER.instanceId,
             model: "gpt-5.5",
           }),
         }),
       ]);
+    },
+  );
+});
+
+it.each([
+  { mention: "@gpt", notice: '"gpt" matches more than one model.' },
+  { mention: "@gpt-9.9", notice: 'No available model matches "gpt-9.9".' },
+  { mention: "model:codex/gone", notice: 'No available model matches "model:codex/gone".' },
+])("/side $mention keeps the draft and says why no side chat started", async (typed) => {
+  await withSideChatComposer(
+    { defaultModel: { instanceId: CODEX_PROVIDER.instanceId, model: "gpt-5.5" } },
+    async (side) => {
+      using _draft = {
+        [Symbol.dispose]: () =>
+          useComposerDraftStore.getState().clearComposerContent(side.threadRef),
+      };
+      const text = `/side ${typed.mention} verify this`;
+      await userEvent.click(side.editor);
+      await insertText(text);
+      await userEvent.keyboard("{Enter}");
+      await expect.element(page.getByText(typed.notice, { exact: false })).toBeVisible();
+      expect(dispatchedCommands().map((command) => command.type)).not.toContain("thread.fork");
+      expect(side.openTabs()).toBe(0);
+      expect(readComposerDraftPrompt(side.threadRef)).toBe(text);
     },
   );
 });

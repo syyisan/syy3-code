@@ -340,17 +340,28 @@ it("keeps the window close behavior editable under all projects", async () => {
 });
 
 it.each([
-  { chosen: "the selected environment", search: { machine: labId }, model: "Lab Model" },
-  { chosen: "the first environment under all", search: {}, model: "Desk Model" },
+  {
+    chosen: "the selected environment",
+    search: { machine: labId },
+    source: "Lab",
+    model: "Lab Model",
+  },
+  { chosen: "the first environment under all", search: {}, source: "Desk", model: "Desk Model" },
   // The choice belongs to this device, so a disconnected environment does not take it away.
-  { chosen: "a connected one while offline", search: { machine: awayId }, model: "Desk Model" },
-])("offers the side chat models of $chosen", async ({ search, model }) => {
+  {
+    chosen: "a connected one while offline",
+    search: { machine: awayId },
+    source: "Desk",
+    model: "Desk Model",
+  },
+])("offers and names the side chat models of $chosen", async ({ search, source, model }) => {
   const previous = getClientSettings();
   using cleanup = new DisposableStack();
   cleanup.defer(() => __setClientSettingsForTests(previous));
   __setClientSettingsForTests({ ...previous, sideChatDefaultModelSelection: null });
   await using screen = await renderPanel(search);
 
+  await expect.element(screen.getByText(`Showing models from ${source}.`)).toBeVisible();
   await userEvent.click(screen.getByRole("button", { name: /Inherit parent model/ }));
   const options = page.getByRole("option");
   await expect.element(options.filter({ hasText: model })).toBeVisible();
@@ -459,7 +470,9 @@ it("offers no side chat model when the selected environment turned its provider 
     .not.toBeInTheDocument();
 });
 
-it("shows a desktop notice instead of controls on web", async () => {
+it("shows a desktop notice for the desktop controls on web, and keeps the side chat model", async () => {
+  using _models = setSideChatModel(null);
+  using _environments = setEnvironments(makeEnvironment(deskId, "Desk"));
   await using screen = await render(
     <SettingsScopeProvider search={{}} onChange={() => {}}>
       <Syy3codeSettingsPanel desktop={false} />
@@ -476,6 +489,15 @@ it("shows a desktop notice instead of controls on web", async () => {
   await expect
     .element(screen.getByRole("switch", { name: "Refresh usage periodically" }))
     .toBeVisible();
+  // One environment has only its own models to show.
+  await expect.element(screen.getByText(/Showing models from/)).not.toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: /Inherit parent model/ }));
+  await userEvent.click(page.getByRole("option", { name: /Desk Model/ }));
+  await vi.waitFor(() =>
+    expect(getClientSettings().sideChatDefaultModelSelection).toMatchObject({
+      model: "desk-model",
+    }),
+  );
 });
 
 it("saves how often agents may read usage again, and periodic reads", async () => {

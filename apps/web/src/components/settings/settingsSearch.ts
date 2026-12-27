@@ -1110,7 +1110,6 @@ export const SETTINGS_SEARCH_ITEMS = [
     title: msg("Default side chat model"),
     to: "/settings/syy3code",
     searchTerms: ["side chat model"],
-    desktopOnly: true,
   },
   {
     id: "window-close-behavior",
