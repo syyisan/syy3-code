@@ -55,8 +55,19 @@ export interface McpServerDraft {
   /** The address the saved secrets were entered for. */
   readonly savedUrl?: string;
   readonly variables: ReadonlyArray<McpVariableDraft>;
-  /** The saved OAuth client, which the form carries along but doesn't edit. */
+  /** A client registered with the server's sign-in, for servers that don't register one. */
+  readonly oauth: McpOAuthDraft;
   readonly savedOAuth?: McpServerOAuth;
+}
+
+export interface McpOAuthDraft {
+  /** The user's own client. Off, the environment registers one itself. */
+  readonly manual: boolean;
+  readonly clientId: string;
+  /** Typed here; empty keeps a saved one, which clients never see. */
+  readonly clientSecret: string;
+  readonly issuer: string;
+  readonly tokenEndpoint: string;
 }
 
 let nextVariableId = 0;
@@ -103,9 +114,19 @@ export function draftOf(name: string, transport?: McpServerTransport): McpServer
     ...(transport?.type === "http" && transport.oauth !== undefined
       ? { savedOAuth: transport.oauth }
       : {}),
+    oauth: oauthDraftOf(transport?.type === "http" ? transport.oauth : undefined),
     variables,
   };
 }
+
+const oauthDraftOf = (oauth: McpServerOAuth | undefined): McpOAuthDraft => ({
+  manual: oauth !== undefined,
+  clientId: oauth?.clientId ?? "",
+  // Empty when the environment holds it.
+  clientSecret: oauth?.clientSecret?.value ?? "",
+  issuer: oauth?.issuer ?? "",
+  tokenEndpoint: oauth?.tokenEndpoint ?? "",
+});
 
 /** Saved secrets belong to the address they were entered for, so another origin never gets them. */
 const keepsSavedSecrets = ({ url, savedUrl }: McpServerDraft) =>
@@ -115,9 +136,24 @@ const keepsSavedSecrets = ({ url, savedUrl }: McpServerDraft) =>
 export const keepsSavedValue = (draft: McpServerDraft, variable: McpVariableDraft) =>
   variable.savedAs !== undefined && variable.value.length === 0 && keepsSavedSecrets(draft);
 
+const hasSavedClientSecret = ({ savedOAuth }: McpServerDraft) =>
+  savedOAuth?.clientSecret?.valueRedacted === true;
+
+/** Whether the saved client secret still goes where it was entered for. */
+export const keepsSavedClientSecret = (draft: McpServerDraft) =>
+  hasSavedClientSecret(draft) &&
+  keepsSavedSecrets(draft) &&
+  draft.oauth.clientId.trim() === draft.savedOAuth?.clientId &&
+  draft.oauth.issuer.trim() === (draft.savedOAuth?.issuer ?? "") &&
+  draft.oauth.tokenEndpoint.trim() === (draft.savedOAuth?.tokenEndpoint ?? "");
+
 export type McpServerDraftProblem =
   | { readonly field: "name"; readonly reason: "invalid" | "taken" }
   | { readonly field: "command" | "url"; readonly reason: "missing" | "invalid" }
+  | {
+      readonly field: "clientId" | "clientSecret" | "issuer" | "tokenEndpoint";
+      readonly reason: "missing" | "invalid";
+    }
   | {
       readonly field: "variable";
       readonly id: number;
@@ -138,6 +174,13 @@ export function draftProblemCopy(problem: McpServerDraftProblem): string {
       return problem.reason === "missing"
         ? msg("Enter the server's URL.")
         : msg("Enter an http:// or https:// URL.");
+    case "clientId":
+      return msg("Enter the client ID you registered.");
+    case "clientSecret":
+      return msg("Enter the client secret again. The saved one stays with the old address.");
+    case "issuer":
+    case "tokenEndpoint":
+      return msg("Enter an http:// or https:// URL.");
     case "variable":
       return problem.reason === "name"
         ? msg("Give it a name without spaces.")
@@ -162,16 +205,28 @@ function isHttpUrl(url: string) {
   return isWebUrl(filled);
 }
 
-/** What a new address leaves behind, for the form to say before the save. */
-export function secretsLeftBehind(
-  draft: McpServerDraft,
-): { readonly values: boolean; readonly oauth: boolean } | null {
-  if (keepsSavedSecrets(draft) || !isHttpUrl(draft.url.trim())) return null;
-  const left = {
-    values: draft.variables.some(({ savedAs }) => savedAs !== undefined),
-    oauth: draft.savedOAuth !== undefined,
-  };
-  return left.values || left.oauth ? left : null;
+/** Whether a new address leaves saved secrets behind, for the form to say before the save. */
+export const secretsLeftBehind = (draft: McpServerDraft): boolean =>
+  !keepsSavedSecrets(draft) &&
+  isHttpUrl(draft.url.trim()) &&
+  (draft.variables.some(({ savedAs }) => savedAs !== undefined) ||
+    (draft.oauth.manual && hasSavedClientSecret(draft)));
+
+function oauthProblem(draft: McpServerDraft): McpServerDraftProblem | undefined {
+  const { oauth } = draft;
+  if (!oauth.manual) return undefined;
+  if (oauth.clientId.trim().length === 0) return { field: "clientId", reason: "missing" };
+  for (const field of ["issuer", "tokenEndpoint"] as const) {
+    const value = oauth[field].trim();
+    if (value.length > 0 && !isHttpUrl(value)) return { field, reason: "invalid" };
+  }
+  // The same client still needs its secret; another one may have none.
+  return oauth.clientSecret.length === 0 &&
+    oauth.clientId.trim() === draft.savedOAuth?.clientId &&
+    hasSavedClientSecret(draft) &&
+    !keepsSavedClientSecret(draft)
+    ? { field: "clientSecret", reason: "missing" }
+    : undefined;
 }
 
 /** The first thing stopping a save, if any. `taken` holds the other servers' names. */
@@ -189,6 +244,8 @@ export function draftProblem(
     const url = draft.url.trim();
     if (url.length === 0) return { field: "url", reason: "missing" };
     if (!isHttpUrl(url)) return { field: "url", reason: "invalid" };
+    const problem = oauthProblem(draft);
+    if (problem !== undefined) return problem;
   }
   const seen = new Set<string>();
   for (const variable of draft.variables) {
@@ -245,16 +302,37 @@ export function draftConfig(
     };
   }
   const url = draft.url.trim();
-  // Left out, the server keeps its OAuth client while the URL is the same, and drops it otherwise.
-  const moves = url !== draft.savedUrl && keepsSavedSecrets(draft);
+  const oauth = oauthOf(draft);
   return {
     enabled,
     transport: {
       type: "http",
       url,
       headers: variables,
-      ...(moves && draft.savedOAuth !== undefined ? { oauth: draft.savedOAuth } : {}),
+      // Left out, the environment would keep the saved client while the URL is the same.
+      ...(oauth !== undefined ? { oauth } : draft.savedOAuth === undefined ? {} : { oauth: null }),
     },
+  };
+}
+
+/** The registered client, or none: the environment then registers one when the server allows it. */
+function oauthOf(draft: McpServerDraft): McpServerOAuth | undefined {
+  const { oauth } = draft;
+  if (!oauth.manual) return undefined;
+  const clientId = oauth.clientId.trim();
+  const issuer = oauth.issuer.trim();
+  const tokenEndpoint = oauth.tokenEndpoint.trim();
+  const clientSecret =
+    oauth.clientSecret.length > 0
+      ? { value: oauth.clientSecret, sensitive: true }
+      : keepsSavedClientSecret(draft)
+        ? { value: "", sensitive: true, valueRedacted: true }
+        : undefined;
+  return {
+    clientId,
+    ...(issuer.length === 0 ? {} : { issuer }),
+    ...(tokenEndpoint.length === 0 ? {} : { tokenEndpoint }),
+    ...(clientSecret === undefined ? {} : { clientSecret }),
   };
 }
 

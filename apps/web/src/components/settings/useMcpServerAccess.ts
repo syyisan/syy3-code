@@ -1,11 +1,12 @@
 import { useAtomValue } from "@effect/atom-react";
+import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
 import {
   AuthProvidersManageScope,
   AuthSettingsWriteScope,
   type EnvironmentId,
   type ProjectId,
 } from "@t3tools/contracts";
-import { useGT } from "gt-react";
+import { useGT, useMessages } from "gt-react";
 
 import { APP_BASE_NAME } from "~/branding";
 import { useManagedPolicy } from "../../state/managedPolicy";
@@ -15,6 +16,7 @@ import { useEnvironmentScope } from "../../state/session";
 /** Whether this connection can change an environment's MCP servers, or a project's, and why not. */
 export function useMcpServerAccess(environmentId: EnvironmentId, projectId?: ProjectId) {
   const gt = useGT();
+  const m = useMessages();
   const supported = useAtomValue(
     serverEnvironment.configValueAtom(environmentId),
     (config) =>
@@ -38,5 +40,24 @@ export function useMcpServerAccess(environmentId: EnvironmentId, projectId?: Pro
       : allLocked
         ? managed
         : undefined;
-  return { policy, managed, allLocked, canManageProviders, disabledReason };
+  const canSignIn = useAtomValue(
+    serverEnvironment.mcpGatewaySignInStart.permissionAtom(environmentId),
+  );
+  const servesSignIns = useAtomValue(
+    serverEnvironment.configValueAtom(environmentId),
+    (config) => config?.environment.capabilities.mcpGatewaySignIn === true,
+  );
+  const signInDenied = managedCapabilityDenial(policy, "mcpGateway", m);
+  const signIn = {
+    /** The environment lists sign-ins, and can end one even where a policy allows no new one. */
+    listed: servesSignIns,
+    canManage: servesSignIns && canSignIn,
+    /** Why nobody signs in from here, or undefined when they can. */
+    unavailableReason: !servesSignIns
+      ? gt("To sign in to servers from here, update {appName} on this environment.", {
+          appName: APP_BASE_NAME,
+        })
+      : signInDenied,
+  };
+  return { signIn, policy, managed, allLocked, canManageProviders, disabledReason };
 }

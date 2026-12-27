@@ -3,6 +3,7 @@ import {
   AgentMcpServerImportError,
   type AgentMcpServerImportInput,
   type EnvironmentId,
+  type ProjectId,
   type ServerSettings,
   type ServerSettingsPatch,
 } from "@t3tools/contracts";
@@ -39,6 +40,34 @@ export function useMcpServerSave(environmentId: EnvironmentId) {
       () => {},
     );
     return failedEnvironments[0]?.message ?? null;
+  };
+}
+
+/**
+ * Ends the environment's own sign-in to a server. `removing` is for a config that goes away or moves
+ * to another address: it goes first, or the old sign-in would be out of reach, and a sign-in another
+ * config still uses stays. Resolves to why it didn't, or null.
+ */
+export function useMcpServerSignOut(environmentId: EnvironmentId) {
+  const m = useMessages();
+  const signOut = useAtomCommand(serverEnvironment.mcpGatewaySignOut, { reportFailure: false });
+  return async (
+    server: string,
+    projectId: ProjectId | undefined,
+    { removing = false }: { readonly removing?: boolean } = {},
+  ): Promise<string | null> => {
+    const result = await signOut({
+      environmentId,
+      input: {
+        server,
+        ...(removing
+          ? { removingFrom: projectId ?? null }
+          : projectId === undefined
+            ? {}
+            : { projectId }),
+      },
+    });
+    return result._tag === "Failure" ? formatEnvironmentQueryError(result.cause, m) : null;
   };
 }
 

@@ -29,8 +29,7 @@ const none: ReadonlySet<string> = new Set();
 
 describe("MCP server form", () => {
   it("leaves an untouched secret and OAuth client to the environment", () => {
-    const { oauth: _kept, ...http } = saved.transport;
-    expect(draftConfig(draft, saved)).toEqual({ enabled: false, transport: http });
+    expect(draftConfig(draft, saved)).toEqual(saved);
     expect(draftProblem(draft, none)).toBeUndefined();
   });
 
@@ -52,18 +51,20 @@ describe("MCP server form", () => {
 
   it("carries secrets and the OAuth client along on the same origin", () => {
     const moved = { ...draft, url: "https://tracker.example/v2" };
-    expect(secretsLeftBehind(moved)).toBeNull();
+    expect(secretsLeftBehind(moved)).toBe(false);
     expect(draftConfig(moved, saved).transport).toEqual({ ...saved.transport, url: moved.url });
   });
 
   it.each(["https://other.example/mcp", "http://tracker.example/mcp", "https://${HOST}/mcp"])(
-    "leaves secrets and the OAuth client behind on a new address: %s",
+    "asks for the saved secrets again on a new address: %s",
     (url) => {
       const moved = { ...draft, url };
-      expect(secretsLeftBehind(moved)).toEqual({ values: true, oauth: true });
-      expect(draftProblem(moved, none)).toMatchObject({ field: "variable", reason: "value" });
+      expect(secretsLeftBehind(moved)).toBe(true);
+      expect(draftProblem(moved, none)).toEqual({ field: "clientSecret", reason: "missing" });
+      const withClient = { ...moved, oauth: { ...moved.oauth, clientSecret: "retyped" } };
+      expect(draftProblem(withClient, none)).toMatchObject({ field: "variable", reason: "value" });
       const retyped = {
-        ...moved,
+        ...withClient,
         variables: moved.variables.map((variable) => ({ ...variable, value: "new" })),
       };
       expect(draftProblem(retyped, none)).toBeUndefined();
@@ -71,11 +72,57 @@ describe("MCP server form", () => {
         type: "http",
         url,
         headers: [{ name: "Authorization", value: "new", sensitive: true }],
+        oauth: { clientId: "mine", clientSecret: { value: "retyped", sensitive: true } },
       });
       // Back at the old address, nothing was lost.
       expect(draftProblem({ ...moved, url: saved.transport.url }, none)).toBeUndefined();
     },
   );
+
+  it("saves a registered client, and clears it when the choice goes back to automatic", () => {
+    const { oauth: _none, ...plain } = saved.transport;
+    const own = draftOf("tracker", plain);
+    expect(draftConfig(own).transport).not.toHaveProperty("oauth");
+    const manual = {
+      ...own,
+      oauth: { ...own.oauth, manual: true, clientId: " id ", issuer: "https://login.example " },
+    };
+    expect(draftConfig(manual).transport).toMatchObject({
+      oauth: { clientId: "id", issuer: "https://login.example" },
+    });
+    const automatic = { ...draft, oauth: { ...draft.oauth, manual: false } };
+    expect(draftConfig(automatic).transport).toMatchObject({ oauth: null });
+    expect(draftProblem(automatic, none)).toBeUndefined();
+  });
+
+  it.each([{ issuer: "https://other.example" }, { tokenEndpoint: "https://other.example/token" }])(
+    "asks for the client secret again before it goes to another address: %o",
+    (patch) => {
+      const moved = { ...draft, oauth: { ...draft.oauth, ...patch } };
+      expect(draftProblem(moved, none)).toEqual({ field: "clientSecret", reason: "missing" });
+      expect(draftConfig(moved).transport).not.toMatchObject({
+        oauth: { clientSecret: { valueRedacted: true } },
+      });
+      expect(
+        draftProblem({ ...moved, oauth: { ...moved.oauth, clientSecret: "new" } }, none),
+      ).toBeUndefined();
+    },
+  );
+
+  it.each([
+    [{ clientId: " " }, { field: "clientId", reason: "missing" }],
+    [{ issuer: "login.example" }, { field: "issuer", reason: "invalid" }],
+    [{ tokenEndpoint: "ftp://login.example" }, { field: "tokenEndpoint", reason: "invalid" }],
+    // Another client never takes this one's secret, and may have none.
+    [{ clientId: "other" }, undefined],
+  ])("checks a registered client: %o", (patch, problem) => {
+    const edited = { ...draft, oauth: { ...draft.oauth, ...patch } };
+    expect(draftProblem(edited, none)).toEqual(problem);
+    if (problem === undefined) {
+      expect(draftConfig(edited).transport).toMatchObject({ oauth: { clientId: "other" } });
+      expect(JSON.stringify(draftConfig(edited).transport)).not.toContain("clientSecret");
+    }
+  });
 
   it("keeps arguments exactly unless they're edited", () => {
     const args = ["--label", "", "two\nlines"];
@@ -105,7 +152,8 @@ describe("MCP server form", () => {
     ["ftp://tracker.example", { field: "url", reason: "invalid" }],
     ["", { field: "url", reason: "missing" }],
   ])("checks the URL once its variables are filled in: %s", (url, problem) => {
-    expect(draftProblem({ ...draft, url, variables: [] }, none)).toEqual(problem);
+    const oauth = { ...draft.oauth, manual: false };
+    expect(draftProblem({ ...draft, url, variables: [], oauth }, none)).toEqual(problem);
   });
 
   it("works in browsers without URL.canParse", () => {
@@ -195,7 +243,7 @@ describe("copying an agent's MCP server", () => {
   it("needs the value typed in for another address", () => {
     const moved = { ...opened, url: "https://elsewhere.example/mcp" };
     expect(draftProblem(moved, none)).toMatchObject({ field: "variable", reason: "value" });
-    expect(secretsLeftBehind(moved)).toEqual({ values: true, oauth: false });
+    expect(secretsLeftBehind(moved)).toBe(true);
   });
 
   it("stays off when every agent has it off", () => {

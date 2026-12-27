@@ -4,6 +4,8 @@ import {
   inheritedMcpServers,
   mcpServerConfigs,
   mcpServerConflict,
+  mcpServerStatus,
+  type McpServerStatus,
   removeMcpServerPatch,
   switchMcpServerPatch,
 } from "@t3tools/client-runtime/tools-settings";
@@ -14,13 +16,23 @@ import {
   type McpServerConfig,
   type ProjectId,
 } from "@t3tools/contracts";
-import { T, useGT } from "gt-react";
-import { PencilIcon, PlusIcon, Trash2Icon } from "lucide-react";
+import { T, useGT, useMessages } from "gt-react";
+import {
+  CheckIcon,
+  CircleAlertIcon,
+  KeyRoundIcon,
+  type LucideIcon,
+  PencilIcon,
+  PlusIcon,
+  Trash2Icon,
+} from "lucide-react";
 import { Fragment, type ReactNode, useRef, useState } from "react";
 
 import { APP_BASE_NAME } from "~/branding";
 import { cn } from "~/lib/utils";
+import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
+import { startMcpSignIn } from "../mcp/mcpSignInFlow";
 import {
   AlertDialog,
   AlertDialogClose,
@@ -30,8 +42,9 @@ import {
   AlertDialogPopup,
   AlertDialogTitle,
 } from "../ui/alert-dialog";
-import { Button } from "../ui/button";
+import { Button, InlineButton } from "../ui/button";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import { Spinner } from "../ui/spinner";
 import { Switch } from "../ui/switch";
 import { toastManager } from "../ui/toast";
 import { stackedThreadToast } from "../ui/toastHelpers";
@@ -46,7 +59,7 @@ import { useSettingsScope } from "./SettingsScopeContext";
 import { AgentMcpServersSection } from "./AgentMcpServersSection";
 import { useSearchableSetting } from "./settingsSearch";
 import { useMcpServerAccess } from "./useMcpServerAccess";
-import { readMcpSettings, useMcpServerSave } from "./useMcpServerSave";
+import { readMcpSettings, useMcpServerSave, useMcpServerSignOut } from "./useMcpServerSave";
 
 /** Settings → Tools: the MCP servers syy3code gives an environment's agents, or a project's. */
 export function ToolsSettingsPanel() {
@@ -109,14 +122,17 @@ function McpServersSection({
   readonly searchTarget: boolean;
 }) {
   const gt = useGT();
+  const m = useMessages();
   const section = useSearchableSetting()("mcp-servers");
   const projectId = project?.id;
   const settings = useAtomValue(serverEnvironment.settingsValueAtom(environmentId));
-  const { policy, managed, allLocked, disabledReason } = useMcpServerAccess(
+  const { signIn, policy, managed, allLocked, disabledReason } = useMcpServerAccess(
     environmentId,
     projectId,
   );
   const save = useMcpServerSave(environmentId);
+  const signOut = useMcpServerSignOut(environmentId);
+  const [signingOut, setSigningOut] = useState<ReadonlySet<string>>(new Set());
   const dialog = useMcpServerDialog({ environmentId, disabledReason });
   const addButton = useRef<HTMLButtonElement>(null);
   const [switching, setSwitching] = useState<ReadonlyMap<string, boolean>>(new Map());
@@ -128,12 +144,39 @@ function McpServersSection({
   } | null>(null);
   const closeRemoval = () => setRemoval((current) => current && { ...current, open: false });
   const [busy, setBusy] = useState(false);
+  const ownConfigs = mcpServerConfigs(settings, projectId);
+  const hasSignIns = (configs: Readonly<Record<string, McpServerConfig>>) =>
+    signIn.listed && Object.values(configs).some(({ transport }) => transport.type === "http");
+  const ownSignIns = useEnvironmentQuery(
+    hasSignIns(ownConfigs)
+      ? serverEnvironment.mcpGatewayServers({
+          environmentId,
+          input: projectId === undefined ? {} : { projectId },
+        })
+      : null,
+    m,
+  );
+  const inheritedConfigs =
+    settings === null || projectId === undefined ? {} : inheritedMcpServers(settings, projectId);
+  const inheritedSignIns = useEnvironmentQuery(
+    hasSignIns(inheritedConfigs)
+      ? serverEnvironment.mcpGatewayServers({ environmentId, input: {} })
+      : null,
+    m,
+  );
   if (settings === null) return null;
-  const own = Object.entries(mcpServerConfigs(settings, projectId)).toSorted(byName);
-  const inherited =
-    projectId === undefined
-      ? []
-      : Object.entries(inheritedMcpServers(settings, projectId)).toSorted(byName);
+  const own = Object.entries(ownConfigs).toSorted(byName);
+  const inherited = Object.entries(inheritedConfigs).toSorted(byName);
+  const listFailures = new Set(
+    [ownSignIns.error, inheritedSignIns.error].filter((error) => error !== null),
+  );
+  // An environment that doesn't know the project answers with its own servers.
+  const ownListed =
+    ownSignIns.data?.projectId === projectId ? (ownSignIns.data?.servers ?? null) : null;
+
+  const hasHttpServer = [...own, ...inherited].some(
+    ([, { transport }]) => transport.type === "http",
+  );
 
   const showFailure = (title: string, description: string) =>
     toastManager.add(stackedThreadToast({ type: "error", title, description }));
@@ -178,7 +221,9 @@ function McpServersSection({
         ? gt("This MCP server was changed elsewhere.")
         : conflict === "removed"
           ? null
-          : await save(removeMcpServerPatch(name, projectId));
+          : ((signIn.canManage && config.transport.type === "http"
+              ? await signOut(name, projectId, { removing: true })
+              : null) ?? (await save(removeMcpServerPatch(name, projectId))));
     setBusy(false);
     closeRemoval();
     if (failed !== null) {
@@ -186,6 +231,51 @@ function McpServersSection({
       return;
     }
     toastManager.add({ type: "success", title: gt("Removed {server}", { server: name }) });
+  };
+
+  const leave = async (name: string) => {
+    if (signingOut.has(name)) return;
+    setSigningOut((current) => new Set(current).add(name));
+    const failed = await signOut(name, projectId);
+    setSigningOut((current) => new Set([...current].filter((other) => other !== name)));
+    if (failed !== null) {
+      showFailure(gt("Could not sign out of {server}", { server: name }), failed);
+    } else {
+      toastManager.add({ type: "success", title: gt("Signed out of {server}", { server: name }) });
+    }
+  };
+
+  /** A server's sign-in, with what can be done about it here. */
+  const signInRow = (name: string, config: McpServerConfig, ownServer: boolean) => {
+    const query = ownServer ? ownSignIns : inheritedSignIns;
+    const servers = ownServer ? ownListed : (query.data?.servers ?? null);
+    const listed = servers?.find((server) => server.name === name);
+    const status = mcpServerStatus(config, listed);
+    if (config.transport.type === "http" && (!signIn.listed || query.error !== null)) return null;
+    const canAct = ownServer && signIn.canManage && listed !== undefined && status !== "checking";
+    return (
+      <McpServerSignIn
+        name={name}
+        status={status}
+        {...(canAct && listed.signIn === "signed-in"
+          ? { busy: signingOut.has(name), onSignOut: () => void leave(name) }
+          : {})}
+        {...(canAct && status === "needs-sign-in"
+          ? {
+              onSignIn: () =>
+                void startMcpSignIn({
+                  environmentId,
+                  server: name,
+                  address: listed.summary,
+                  projectId,
+                }),
+            }
+          : {})}
+        {...(status === "unreachable" || status === "untrusted-certificate"
+          ? { busy: query.isPending, onCheck: query.refresh }
+          : {})}
+      />
+    );
   };
 
   const row = (name: string, config: McpServerConfig, ownServer: boolean) => {
@@ -198,6 +288,7 @@ function McpServersSection({
         enabled={switching.get(name) ?? config.enabled}
         disabled={disabledReason !== undefined || locked}
         note={locked && !allLocked ? managed : undefined}
+        signIn={signInRow(name, config, ownServer)}
         onSwitch={(enabled) => void setEnabled(name, config, enabled)}
         {...(ownServer
           ? {
@@ -239,6 +330,24 @@ function McpServersSection({
       {disabledReason === undefined ? null : (
         <p className="px-3 py-2.5 text-xs text-muted-foreground sm:px-4">{disabledReason}</p>
       )}
+      {signIn.unavailableReason === undefined || !hasHttpServer ? null : (
+        <p className="px-3 py-2.5 text-xs text-muted-foreground sm:px-4">
+          {signIn.unavailableReason}
+        </p>
+      )}
+      {[...listFailures].map((failure) => (
+        <p key={failure} role="alert" className="px-3 py-2.5 text-xs text-muted-foreground sm:px-4">
+          <T>Could not check the sign-ins.</T> {failure}{" "}
+          <InlineButton
+            onClick={() => {
+              ownSignIns.refresh();
+              inheritedSignIns.refresh();
+            }}
+          >
+            <T>Try again</T>
+          </InlineButton>
+        </p>
+      ))}
       {own.length > 0 ? (
         <McpServerList
           {...(projectId === undefined ? {} : { heading: gt("Only in this project") })}
@@ -261,7 +370,7 @@ function McpServersSection({
         <McpServerList
           heading={gt("From the environment")}
           description={gt(
-            "A switch here changes only this project. Select All projects to edit these servers.",
+            "A switch here changes only this project. Select All projects to edit these servers or sign in to them.",
           )}
         >
           {inherited.map(([name, config]) => row(name, config, false))}
@@ -353,6 +462,7 @@ function McpServerRow({
   enabled,
   disabled,
   note,
+  signIn,
   onSwitch,
   onEdit,
   onRemove,
@@ -363,6 +473,7 @@ function McpServerRow({
   readonly disabled: boolean;
   /** Why only this server can't be changed. */
   readonly note: string | undefined;
+  readonly signIn: ReactNode;
   readonly onSwitch: (enabled: boolean) => void;
   /** Absent for a server the environment owns, which a project can only switch. */
   readonly onEdit?: () => void;
@@ -402,6 +513,7 @@ function McpServerRow({
           {summary}
         </SharedTooltipTrigger>
         {note === undefined ? null : <p className="text-xs text-muted-foreground">{note}</p>}
+        {signIn}
       </div>
       <div className="col-start-2 row-span-2 row-start-1 flex items-center gap-1 @min-[36rem]/tools:col-start-3 @min-[36rem]/tools:row-span-1">
         {onEdit === undefined || onRemove === undefined ? null : (
@@ -436,5 +548,104 @@ function McpServerRow({
         </span>
       </div>
     </li>
+  );
+}
+
+const STATUS_ICONS: Partial<Record<McpServerStatus, LucideIcon>> = {
+  "signed-in": CheckIcon,
+  "needs-sign-in": KeyRoundIcon,
+  unreachable: CircleAlertIcon,
+  "untrusted-certificate": CircleAlertIcon,
+  "cannot-sign-in": CircleAlertIcon,
+};
+
+function McpServerSignIn({
+  name,
+  status,
+  busy = false,
+  onSignIn,
+  onSignOut,
+  onCheck,
+}: {
+  readonly name: string;
+  readonly status: McpServerStatus | undefined;
+  readonly busy?: boolean;
+  readonly onSignIn?: () => void;
+  readonly onSignOut?: () => void;
+  readonly onCheck?: () => void;
+}) {
+  const gt = useGT();
+  const labels: Record<McpServerStatus, string> = {
+    checking: gt("Checking the sign-in…"),
+    local: gt("Runs on this environment"),
+    "signed-in": gt("Signed in"),
+    "needs-sign-in": gt("Needs a sign-in"),
+    headers: gt("Uses its headers"),
+    "no-sign-in": gt("Needs no sign-in"),
+    unreachable: gt("No answer"),
+    "untrusted-certificate": gt("Untrusted certificate"),
+    "cannot-sign-in": gt("Can't sign in"),
+  };
+  const details: Partial<Record<McpServerStatus, string>> = {
+    unreachable: gt("The environment could not reach it to ask about a sign-in."),
+    "untrusted-certificate": gt(
+      "The environment does not trust its TLS certificate. For a private certificate authority, set {variable} to its PEM file where {appName} runs, then restart {appName}.",
+      { variable: "NODE_EXTRA_CA_CERTS", appName: APP_BASE_NAME },
+    ),
+    "cannot-sign-in": gt(
+      "A sign-in needs an https:// address. If the address uses an environment variable, check that it is set.",
+    ),
+  };
+  if (status === undefined && onSignOut === undefined) return null;
+  const Icon = status && STATUS_ICONS[status];
+  const detail = status && details[status];
+  return (
+    <div className="grid gap-0.5 pt-0.5 text-xs text-muted-foreground">
+      <div className="flex min-h-6 flex-wrap items-center gap-x-2 gap-y-1">
+        {status === undefined ? null : (
+          <span className="flex items-center gap-1.5">
+            {status === "checking" ? <Spinner size="sm" tone="muted" /> : null}
+            {Icon ? (
+              <Icon
+                aria-hidden
+                className={cn(
+                  "size-3.5 shrink-0",
+                  status === "signed-in" ? "text-success-foreground" : "text-warning-foreground",
+                )}
+              />
+            ) : null}
+            {labels[status]}
+          </span>
+        )}
+        {onSignIn === undefined ? null : (
+          <Button
+            size="xs"
+            aria-label={gt("Sign in to {server}", { server: name })}
+            onClick={onSignIn}
+          >
+            <T>Sign in</T>
+          </Button>
+        )}
+        {onSignOut === undefined ? null : (
+          <InlineButton
+            disabled={busy}
+            aria-label={gt("Sign out of {server}", { server: name })}
+            onClick={onSignOut}
+          >
+            {busy ? <T>Signing out…</T> : <T>Sign out</T>}
+          </InlineButton>
+        )}
+        {onCheck === undefined ? null : (
+          <InlineButton
+            disabled={busy}
+            aria-label={gt("Check {server} again", { server: name })}
+            onClick={onCheck}
+          >
+            {busy ? <T>Checking…</T> : <T>Check again</T>}
+          </InlineButton>
+        )}
+      </div>
+      {detail === undefined ? null : <p>{detail}</p>}
+    </div>
   );
 }

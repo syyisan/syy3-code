@@ -4,12 +4,14 @@ import {
   draftProblem,
   draftProblemCopy,
   initialDraft,
+  keepsSavedClientSecret,
   keepsSavedValue,
   newVariableDraft,
   secretsLeftBehind,
   type McpServerDraft,
   type McpServerDraftProblem,
   type McpServerFormMode,
+  type McpOAuthDraft,
   type McpVariableDraft,
 } from "@t3tools/client-runtime/mcp-server-form";
 import {
@@ -43,7 +45,13 @@ import { Label } from "../ui/label";
 import { ToggleGroup, ToggleGroupItem } from "../ui/toggle-group";
 import { toastManager } from "../ui/toast";
 import { ArgumentRows } from "./ArgumentRows";
-import { readMcpSettings, useAgentMcpServerImport, useMcpServerSave } from "./useMcpServerSave";
+import { useMcpServerAccess } from "./useMcpServerAccess";
+import {
+  readMcpSettings,
+  useAgentMcpServerImport,
+  useMcpServerSave,
+  useMcpServerSignOut,
+} from "./useMcpServerSave";
 
 /** Adding and editing the MCP servers of an environment, or of one of its projects. */
 export function useMcpServerDialog(options: {
@@ -116,6 +124,8 @@ function McpServerForm({
   const formRef = useRef<HTMLFormElement>(null);
   const save = useMcpServerSave(environmentId);
   const importServer = useAgentMcpServerImport(environmentId);
+  const signOut = useMcpServerSignOut(environmentId);
+  const { signIn } = useMcpServerAccess(environmentId, mode.projectId);
   const settings = useAtomValue(serverEnvironment.settingsValueAtom(environmentId));
   const configs = mcpServerConfigs(settings, mode.projectId);
   const [draft, setDraft] = useState(() => initialDraft(mode));
@@ -147,9 +157,10 @@ function McpServerForm({
       ),
     });
 
+  const readServers = () => mcpServerConfigs(readMcpSettings(environmentId), mode.projectId);
   const submit = async () => {
     if (saving || removed || disabledReason !== undefined) return;
-    const latest = mcpServerConfigs(readMcpSettings(environmentId), mode.projectId);
+    const latest = readServers();
     if (draftProblem(draft, takenNames(latest)) !== undefined) {
       flushSync(() => setAttempted(true));
       formRef.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus();
@@ -159,6 +170,16 @@ function McpServerForm({
     setSaving(true);
     setFailure(null);
     const name = draft.name.trim();
+    const opened = mode.kind === "edit" ? mode.config.transport : undefined;
+    // A sign-in belongs to the server's address, so the old one's goes before a new one is saved.
+    if (signIn.canManage && opened?.type === "http" && opened.url !== draft.url.trim()) {
+      const failed = await signOut(name, mode.projectId, { removing: true });
+      if (failed !== null || conflictIn(readServers()) !== undefined) {
+        setSaving(false);
+        setFailure(failed);
+        return;
+      }
+    }
     const imported = mode.kind === "import" ? agentMcpServerImport(draft, mode.server) : undefined;
     const failed = await (imported === undefined
       ? save(saveMcpServerPatch(name, draftConfig(draft, configOf(latest, name)), mode.projectId))
@@ -285,22 +306,11 @@ function McpServerForm({
                   />
                 )}
               </Field>
-              {leftBehind === null ? null : (
-                <div role="status" className="grid gap-1 text-sm text-warning-foreground">
-                  {leftBehind.values ? (
-                    <p>
-                      <T>
-                        Saved secrets stay with the old address. Enter them again for the new one.
-                      </T>
-                    </p>
-                  ) : null}
-                  {leftBehind.oauth ? (
-                    <p>
-                      <T>Saving removes the OAuth client set up for the old address.</T>
-                    </p>
-                  ) : null}
-                </div>
-              )}
+              {leftBehind ? (
+                <p role="status" className="text-sm text-warning-foreground">
+                  <T>Saved secrets stay with the old address. Enter them again for the new one.</T>
+                </p>
+              ) : null}
             </>
           ) : (
             <>
@@ -342,6 +352,13 @@ function McpServerForm({
             onChange={updateVariable}
             onReplace={(variables) => update({ variables })}
           />
+          {http && (signIn.unavailableReason === undefined || draft.savedOAuth !== undefined) ? (
+            <OAuthFields
+              draft={draft}
+              problem={problem}
+              onChange={(patch) => update({ oauth: { ...draft.oauth, ...patch } })}
+            />
+          ) : null}
           {alert === null ? null : (
             <p role="alert" className="text-sm text-destructive-foreground">
               {alert}
@@ -363,6 +380,129 @@ function McpServerForm({
         </Button>
       </DialogFooter>
     </>
+  );
+}
+
+/** The client that signs in to a server with OAuth: one registered by itself, or the user's own. */
+function OAuthFields({
+  draft,
+  problem,
+  onChange,
+}: {
+  readonly draft: McpServerDraft;
+  readonly problem: McpServerDraftProblem | undefined;
+  readonly onChange: (patch: Partial<McpOAuthDraft>) => void;
+}) {
+  const gt = useGT();
+  const titleId = useId();
+  const { oauth } = draft;
+  const problemOf = (field: McpServerDraftProblem["field"]) =>
+    problem?.field === field ? problem : undefined;
+  return (
+    <div role="group" aria-labelledby={titleId} className="grid gap-3">
+      <div className="grid gap-1.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <Label id={titleId} render={<span />}>
+            <T>OAuth client</T>
+          </Label>
+          <ToggleGroup
+            aria-labelledby={titleId}
+            value={[oauth.manual ? "manual" : "automatic"]}
+            onValueChange={(values) => {
+              if (values[0] !== undefined) onChange({ manual: values[0] === "manual" });
+            }}
+          >
+            <ToggleGroupItem value="automatic">
+              <T context="how an OAuth client is registered">Automatic</T>
+            </ToggleGroupItem>
+            <ToggleGroupItem value="manual">
+              <T context="how an OAuth client is registered">Your own</T>
+            </ToggleGroupItem>
+          </ToggleGroup>
+        </div>
+        <Hint>
+          {oauth.manual
+            ? gt(
+                "For services that make you register an app first, such as Google. Register a desktop app, so it can return to {address} on any port.",
+                { address: "http://127.0.0.1" },
+              )
+            : gt(
+                "If the server signs in with OAuth, {appName} registers itself. Choose Your own only when the service gave you a client ID.",
+                { appName: APP_BASE_NAME },
+              )}
+        </Hint>
+      </div>
+      {oauth.manual ? (
+        <>
+          <Field label={<T>Client ID</T>} problem={problemOf("clientId")}>
+            {(control) => (
+              <Input
+                {...control}
+                dir="ltr"
+                value={oauth.clientId}
+                autoComplete="off"
+                spellCheck={false}
+                onChange={(event) => onChange({ clientId: event.target.value })}
+              />
+            )}
+          </Field>
+          <Field label={<T>Client secret</T>} problem={problemOf("clientSecret")}>
+            {(control) => (
+              <Input
+                {...control}
+                dir="ltr"
+                type="password"
+                value={oauth.clientSecret}
+                autoComplete="off"
+                spellCheck={false}
+                placeholder={
+                  keepsSavedClientSecret(draft)
+                    ? gt("Saved. Type to replace it.")
+                    : gt("Only if the client has one")
+                }
+                onChange={(event) => onChange({ clientSecret: event.target.value })}
+              />
+            )}
+          </Field>
+          <Field
+            label={<T>Issuer (optional)</T>}
+            problem={problemOf("issuer")}
+            hint={<T>The address of the service that signs you in, when it is not the server's.</T>}
+          >
+            {(control) => (
+              <Input
+                {...control}
+                dir="ltr"
+                value={oauth.issuer}
+                inputMode="url"
+                autoComplete="off"
+                spellCheck={false}
+                placeholder="https://"
+                onChange={(event) => onChange({ issuer: event.target.value })}
+              />
+            )}
+          </Field>
+          <Field
+            label={<T>Token endpoint (optional)</T>}
+            problem={problemOf("tokenEndpoint")}
+            hint={<T>Only when it is on another site than the issuer.</T>}
+          >
+            {(control) => (
+              <Input
+                {...control}
+                dir="ltr"
+                value={oauth.tokenEndpoint}
+                inputMode="url"
+                autoComplete="off"
+                spellCheck={false}
+                placeholder="https://"
+                onChange={(event) => onChange({ tokenEndpoint: event.target.value })}
+              />
+            )}
+          </Field>
+        </>
+      ) : null}
+    </div>
   );
 }
 

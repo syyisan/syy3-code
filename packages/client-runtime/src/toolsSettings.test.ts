@@ -16,6 +16,7 @@ import {
   isAgentMcpServerAdded,
   mcpServerConfigs,
   mcpServerConflict,
+  mcpServerStatus,
   switchMcpServerPatch,
 } from "./toolsSettings.ts";
 
@@ -154,4 +155,41 @@ it("lists the chosen agent's servers, with the ones left to add first", () => {
   expect(names("cursor")).toEqual(["other"]);
   // An agent whose servers are gone leaves the filter.
   expect(names("claudeAgent")).toEqual(["new", "other", "added", "old"]);
+});
+
+describe("mcpServerStatus", () => {
+  const listed = { name: "tracker", summary: transport.url } as const;
+  it.each([
+    [{ ...listed, signIn: "signed-in" }, "signed-in"],
+    [{ ...listed, signIn: "signed-out" }, "needs-sign-in"],
+    [{ ...listed, signIn: "no-sign-in" }, "no-sign-in"],
+    [{ ...listed, signIn: "unreachable" }, "unreachable"],
+    [
+      { ...listed, signIn: "unreachable", unreachableReason: "untrusted-certificate" },
+      "untrusted-certificate",
+    ],
+    [{ ...listed, signIn: "no-sign-in", unavailable: "insecure-address" }, "cannot-sign-in"],
+    // Off, or under a policy: a sign-in still shows, so it can be signed out of.
+    [{ ...listed, signIn: "signed-in", unavailable: "turned-off" }, "signed-in"],
+    [{ ...listed, signIn: "signed-in", unavailable: "labs-off" }, "signed-in"],
+    [{ ...listed, signIn: "no-sign-in", unavailable: "turned-off" }, undefined],
+    [{ ...listed, signIn: "no-sign-in", unavailable: "labs-off" }, undefined],
+    // Listed before the address changed.
+    [{ ...listed, summary: "https://old.example/mcp", signIn: "signed-in" }, "checking"],
+    [undefined, "checking"],
+  ] as const)("reads %o as %s", (server, status) => {
+    expect(mcpServerStatus(savedServer, server)).toBe(status);
+  });
+
+  it("needs no list for a command, and names headers as the way in", () => {
+    expect(mcpServerStatus(files, undefined)).toBe("local");
+    const transport = {
+      ...mail.transport,
+      headers: [{ name: "Authorization", value: "", sensitive: true, valueRedacted: true }],
+    } as McpServerConfig["transport"];
+    const summary = "https://mail.example/mcp";
+    expect(
+      mcpServerStatus({ enabled: true, transport }, { ...listed, summary, signIn: "no-sign-in" }),
+    ).toBe("headers");
+  });
 });

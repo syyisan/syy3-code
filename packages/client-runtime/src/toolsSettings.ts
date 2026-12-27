@@ -4,7 +4,9 @@ import {
   isSuggestedMcpServerName,
   type McpServerConfig,
   type McpServerConfigWrite,
+  type McpGatewayServer,
   type McpServerProjectOverride,
+  mcpServerTransportSummary,
   type McpServerTransport,
   type ProjectId,
   type ServerSettings,
@@ -63,6 +65,51 @@ export function inheritedMcpServers(
         : [];
     }),
   );
+}
+
+/** A server as a project's threads get it: the project's own, or the environment's. */
+export const mcpServerForProject = (
+  settings: Pick<ServerSettings, "mcpServers" | "projectSettingsOverrides"> | null,
+  projectId: ProjectId | undefined,
+  name: string,
+): McpServerConfig | undefined =>
+  (projectId === undefined ? undefined : configOf(mcpServerConfigs(settings, projectId), name)) ??
+  configOf(settings?.mcpServers ?? {}, name);
+
+/** What a server's row says about its sign-in. `checking` until the environment lists it. */
+export type McpServerStatus =
+  | "checking"
+  | "local"
+  | "signed-in"
+  | "needs-sign-in"
+  | "headers"
+  | "no-sign-in"
+  | "unreachable"
+  | "untrusted-certificate"
+  | "cannot-sign-in";
+
+/**
+ * A listed server's status, or undefined when there is nothing to say: it is off, or a policy keeps
+ * the environment from signing in at all, which is said once for the list.
+ */
+export function mcpServerStatus(
+  config: McpServerConfig,
+  listed: McpGatewayServer | undefined,
+): McpServerStatus | undefined {
+  if (config.transport.type === "stdio") return "local";
+  // The list can be older than the settings: a row never offers the sign-in of another address.
+  if (listed?.summary !== mcpServerTransportSummary(config.transport)) return "checking";
+  if (listed.unavailable === "insecure-address") return "cannot-sign-in";
+  if (listed.signIn === "signed-in") return "signed-in";
+  if (listed.unavailable !== undefined) return undefined;
+  switch (listed.signIn) {
+    case "signed-out":
+      return "needs-sign-in";
+    case "unreachable":
+      return listed.unreachableReason ?? "unreachable";
+    case "no-sign-in":
+      return config.transport.headers.length > 0 ? "headers" : "no-sign-in";
+  }
 }
 
 /** Saves one server: a project's own, or the environment's without `projectId`. */
