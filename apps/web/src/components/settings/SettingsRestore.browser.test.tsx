@@ -95,6 +95,18 @@ describe("Restore device defaults", () => {
     expect(state.settings?.threadDetailsUsageEnabled).toBe(false);
   });
 
+  it("lists and resets a changed sidebar thread row", async () => {
+    state.settings = {
+      ...DEFAULT_CLIENT_SETTINGS,
+      sidebarRowLayout: { top: ["title"], hidden: ["agents"] },
+    };
+    await using screen = await render(<RestoreProbe />);
+
+    await screen.getByRole("button", { name: "Restore: Sidebar thread rows" }).click();
+    await expect.element(screen.getByRole("button", { name: "Restore: nothing" })).toBeVisible();
+    expect(state.settings?.sidebarRowLayout).toEqual({});
+  });
+
   it("lists and resets font smoothing", async () => {
     state.settings = {
       ...DEFAULT_CLIENT_SETTINGS,
