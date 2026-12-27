@@ -11,6 +11,7 @@ import {
   type FilePreviewScroll,
   filePreviewRestoreScrollMessage,
   isFilePreviewScrollRestored,
+  isHtmlRenderSelectionScrolled,
   readFilePreviewScroll,
   type HtmlRenderShortcut,
   htmlRenderShortcutsMessage,
@@ -519,7 +520,11 @@ export function HtmlRenderDocument(props: {
     if (props.onCite || props.onAskInSideChat) {
       const selected = readHtmlRenderSelection(event.data);
       if (selected !== undefined) {
-        if (active === frame || (selected === null && !menuRef.current?.contains(active))) {
+        if (
+          active === frame ||
+          (selected === null &&
+            (!menuRef.current?.contains(active) || isHtmlRenderSelectionScrolled(event.data)))
+        ) {
           setSelection(selected);
         }
         return;
