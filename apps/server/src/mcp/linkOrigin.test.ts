@@ -57,6 +57,7 @@ import * as SourceControlRepositoryService from "../sourceControl/SourceControlR
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as McpHttpServer from "./McpHttpServer.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
+import { gatewayServesThread } from "./mcpGatewayPolicy.ts";
 import * as SpawnGroup from "./spawnGroup.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import * as ThreadSearch from "../orchestration-v2/ThreadSearch.ts";
@@ -366,6 +367,12 @@ it.layer(Layer.provideMerge(layerTools, layerOrchestration))("work a link starts
         Effect.provide(ThreadForkService.layer),
       );
       assert.deepEqual(fork.targetThread.linkOrigin, shell?.linkOrigin);
+      // So none of them reaches the MCP servers T3 signed in to.
+      assert.deepEqual([thread, child, fork.targetThread].map(gatewayServesThread), [
+        false,
+        false,
+        false,
+      ]);
 
       // An ordinary outside agent's launch is not a link's.
       const plain = yield* launch(claudeCode, "Started by Claude Code");
