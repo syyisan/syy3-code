@@ -270,7 +270,11 @@ const make = Effect.gen(function* () {
             .pipe(Effect.result);
           if (started._tag === "Success") {
             owners.set(key, { owner: "t3", session });
-            return { authorizationUrl: started.success.authorizationUrl, signedInAt: null };
+            return {
+              authorizationUrl: started.success.authorizationUrl,
+              signedInAt: null,
+              byT3: true,
+            };
           }
           // The agent may still manage a server only its configured client gave to T3, but not one
           // whose sign-in goes somewhere T3 refused.

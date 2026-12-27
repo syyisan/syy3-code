@@ -225,12 +225,19 @@ it("starts over after another window took the sign-in, without the old address",
   await expect.element(page.getByRole("alert")).not.toBeInTheDocument();
 });
 
-it("notices that the time ran out, and lets go of the addresses", async () => {
+const thread = { threadId, providerThreadId };
+
+it.each([
+  ["settings", target],
+  ["a thread", { ...target, thread }],
+])("notices that T3's sign-in from %s ran out, and lets go of the addresses", async (_, from) => {
   await using _screen = await renderDialog();
+  fake.start.mockReturnValue(Effect.succeed({ authorizationUrl: signInPage("s1"), byT3: true }));
   const started = new Date("2026-01-01T00:00:00Z");
   vi.setSystemTime(started);
   try {
-    await act(() => startMcpSignIn(target));
+    await act(() => startMcpSignIn(from));
+    await expect.element(page.getByText(/It works for/)).toBeVisible();
     vi.setSystemTime(started.getTime() + (MCP_SIGN_IN_MINUTES * 60 + 1) * 1000);
     await finish(returned("s1"));
     await expect.element(page.getByText(/took too long/)).toBeVisible();
@@ -243,6 +250,22 @@ it("notices that the time ran out, and lets go of the addresses", async () => {
     vi.useRealTimers();
   }
   expect(fake.complete).not.toHaveBeenCalled();
+});
+
+it("leaves an agent's own sign-in to the agent's time", async () => {
+  await using _screen = await renderDialog();
+  const started = new Date("2026-01-01T00:00:00Z");
+  vi.setSystemTime(started);
+  try {
+    await act(() => startMcpSignIn({ ...target, thread }));
+    await expect.element(field()).toBeVisible();
+    await expect.element(page.getByText(/It works for/)).not.toBeInTheDocument();
+    vi.setSystemTime(started.getTime() + (MCP_SIGN_IN_MINUTES * 60 + 1) * 1000);
+    await finish(returned("s1"));
+    await vi.waitFor(() => expect(fake.complete).toHaveBeenCalledOnce());
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("ends with Cancel, whatever the server answers afterwards", async () => {

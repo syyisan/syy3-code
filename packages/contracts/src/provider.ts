@@ -42,6 +42,8 @@ export const ProviderMcpSignInStartResult = Schema.Struct({
   authorizationUrl: Schema.NullOr(SignInUrl),
   /** The environment's time when it found the server already signed in. */
   signedInAt: Schema.NullOr(IsoDateTime),
+  /** T3 runs this sign-in instead of the agent, so it lasts as long as one from settings. */
+  byT3: Schema.optionalKey(Schema.Boolean),
 });
 export type ProviderMcpSignInStartResult = typeof ProviderMcpSignInStartResult.Type;
 

@@ -367,7 +367,8 @@ it.live.each<{ readonly name: string; readonly options?: HarnessOptions; readonl
     const { agent, signIn, status } = yield* makeHarness(options, (base) => ({
       logs: http(`${base}/mcp`, oauth),
     }));
-    const { authorizationUrl } = yield* signIn.start(card, mine);
+    const { authorizationUrl, byT3 } = yield* signIn.start(card, mine);
+    assert.isTrue(byT3);
     yield* signIn.complete({ ...card, callbackUrl: approve(authorizationUrl!) }, mine);
     assert.deepEqual(agent, []);
     assert.equal(yield* status(), "signed-in");

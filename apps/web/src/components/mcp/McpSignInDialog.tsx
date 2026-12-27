@@ -94,7 +94,6 @@ function McpSignInDialog({ flow }: { readonly flow: McpSignInFlow }) {
                 formId={formId}
                 page={page}
                 phase={open}
-                timed={target.thread === undefined}
                 pasted={pasted}
                 onPasted={setPasted}
               />
@@ -165,15 +164,12 @@ function SignInSteps({
   formId,
   page,
   phase,
-  timed,
   pasted,
   onPasted,
 }: {
   readonly formId: string;
   readonly page: McpSignInPage;
   readonly phase: McpSignInPhase & { readonly step: "open" };
-  /** T3 runs this sign-in, and how long it waits is known. */
-  readonly timed: boolean;
   readonly pasted: string;
   readonly onPasted: (value: string) => void;
 }) {
@@ -197,7 +193,7 @@ function SignInSteps({
           <div className="grid gap-2">
             <p>
               <T>Open the sign-in page and approve access.</T>
-              {timed ? (
+              {phase.timed ? (
                 <span className="text-muted-foreground">
                   {" "}
                   <T>

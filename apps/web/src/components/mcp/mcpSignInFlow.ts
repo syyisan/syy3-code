@@ -30,6 +30,8 @@ export type McpSignInPhase =
   | {
       readonly step: "open";
       readonly url: string;
+      /** T3 runs this sign-in, so how long it waits is known. An agent's own keeps its own time. */
+      readonly timed: boolean;
       readonly finishing: boolean;
       readonly problem?: PastedAddressProblem;
       /** Why the environment didn't take a pasted address that looked right. */
@@ -63,7 +65,7 @@ const run = <A>(result: Promise<AtomCommandResult<A, unknown>>) =>
 const quiet = { reportFailure: false };
 
 function requestStart({ environmentId, server, thread, projectId }: McpSignInTarget) {
-  return run<{ readonly authorizationUrl: string | null }>(
+  return run<{ readonly authorizationUrl: string | null; readonly byT3?: boolean }>(
     thread === undefined
       ? runAtomCommand(
           appAtomRegistry,
@@ -132,7 +134,8 @@ export async function startMcpSignIn(target: McpSignInTarget) {
       },
     });
   } else {
-    setFlow({ ...flow, phase: { step: "open", url, finishing: false } });
+    const timed = target.thread === undefined || result.value.byT3 === true;
+    setFlow({ ...flow, phase: { step: "open", url, timed, finishing: false } });
   }
 }
 
@@ -141,11 +144,11 @@ export async function finishMcpSignIn(pasted: string): Promise<void> {
   const flow = current();
   if (flow?.phase.step !== "open" || flow.phase.finishing) return;
   const { target } = flow;
-  const { url } = flow.phase;
+  const { url, timed } = flow.phase;
   const show = (phase: Partial<McpSignInPhase & { step: "open" }>) => {
     const next: McpSignInFlow = {
       ...flow,
-      phase: { step: "open", url, finishing: false, ...phase },
+      phase: { step: "open", url, timed, finishing: false, ...phase },
     };
     setFlow(next);
     return next;
@@ -155,8 +158,7 @@ export async function finishMcpSignIn(pasted: string): Promise<void> {
     show({ problem: read.problem });
     return;
   }
-  // An agent's own sign-in keeps its own time.
-  if (target.thread === undefined && Date.now() - flow.startedAt > MCP_SIGN_IN_MINUTES * 60_000) {
+  if (timed && Date.now() - flow.startedAt > MCP_SIGN_IN_MINUTES * 60_000) {
     // Without the page's address, which only a new start could use.
     setFlow({
       ...flow,
