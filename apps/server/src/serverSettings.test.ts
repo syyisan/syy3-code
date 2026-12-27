@@ -3266,6 +3266,102 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
       }).pipe(Effect.provide(layerServerSettingsWithSecrets())),
   );
 
+  it.effect.each([
+    { change: "a new issuer", after: { issuer: "https://other.example.test" }, kept: false },
+    { change: "no issuer", after: { issuer: undefined }, kept: false },
+    {
+      change: "a new token endpoint",
+      after: { tokenEndpoint: "https://other.example.test/token" },
+      kept: false,
+    },
+    { change: "no token endpoint", after: { tokenEndpoint: undefined }, kept: false },
+    {
+      change: "an issuer that was missing",
+      before: { issuer: undefined },
+      after: { issuer: "https://login.example.test" },
+      kept: false,
+    },
+    {
+      change: "a token endpoint that was missing",
+      before: { tokenEndpoint: undefined },
+      after: { tokenEndpoint: "https://login.example.test/token" },
+      kept: false,
+    },
+    {
+      change: "another variable in the token endpoint",
+      before: { tokenEndpoint: "https://${TOKEN_HOST}/token" },
+      after: { tokenEndpoint: "https://${OTHER_HOST}/token" },
+      kept: false,
+    },
+    {
+      change: "the same variable in both addresses",
+      before: { issuer: "https://${HOST}", tokenEndpoint: "https://${HOST}/token" },
+      after: { issuer: "https://${HOST}", tokenEndpoint: "https://${HOST}/token" },
+      kept: true,
+    },
+    { change: "neither address", after: {}, kept: true },
+    {
+      change: "neither address, both missing",
+      before: { issuer: undefined, tokenEndpoint: undefined },
+      after: { issuer: undefined, tokenEndpoint: undefined },
+      kept: true,
+    },
+  ])("keeps an OAuth client secret across $change: $kept", ({ before, after, kept }) =>
+    Effect.gen(function* () {
+      const serverSettings = yield* ServerSettingsModule.ServerSettingsService;
+      const projectId = ProjectId.make("project-oauth-addresses");
+      type Addresses = { issuer?: string | undefined; tokenEndpoint?: string | undefined };
+      const saved: Addresses = {
+        issuer: "https://login.example.test",
+        tokenEndpoint: "https://login.example.test/token",
+        ...before,
+      };
+      const http = (
+        { issuer, tokenEndpoint }: Addresses,
+        clientSecret: McpServerOAuth["clientSecret"],
+      ): McpServerConfig => ({
+        enabled: true,
+        transport: {
+          type: "http",
+          url: "https://mail.example.test/mcp",
+          headers: [],
+          oauth: {
+            clientId: "mine",
+            clientSecret,
+            ...(issuer && { issuer }),
+            ...(tokenEndpoint && { tokenEndpoint }),
+          },
+        },
+      });
+      const secretOf = (server: McpServerProjectOverride | undefined) =>
+        server?.transport?.type === "http"
+          ? server.transport.oauth?.clientSecret?.value
+          : undefined;
+      const typed = http(saved, { value: "stored", sensitive: true });
+      yield* serverSettings.updateSettings({
+        mcpServers: { mail: typed },
+        setProjectMcpServer: { projectId, name: "mail", server: typed },
+      });
+      const next = { ...saved, ...after };
+      const redacted = { value: "", sensitive: true, valueRedacted: true };
+      const edited = yield* serverSettings.updateSettings({
+        // A rename with the edit doesn't carry it either.
+        mcpServers: {
+          mail: http(next, redacted),
+          renamed: http(next, { ...redacted, storedAs: { server: "mail" } }),
+        },
+        setProjectMcpServer: { projectId, name: "mail", server: http(next, redacted) },
+      });
+      const expected = kept ? "stored" : "";
+      assert.equal(secretOf(edited.mcpServers.mail), expected);
+      assert.equal(secretOf(edited.mcpServers.renamed), expected);
+      assert.equal(
+        secretOf(edited.projectSettingsOverrides[projectId]?.mcpServers?.mail),
+        expected,
+      );
+    }).pipe(Effect.provide(layerServerSettingsWithSecrets())),
+  );
+
   it.effect("keeps an MCP server's stored header values only while its URL keeps its origin", () =>
     Effect.gen(function* () {
       const serverSettings = yield* ServerSettingsModule.ServerSettingsService;

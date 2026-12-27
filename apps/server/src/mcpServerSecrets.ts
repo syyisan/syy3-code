@@ -40,6 +40,8 @@ interface VariableSite {
   readonly variable: McpServerVariable;
   /** The server's address, for a secret that must not follow it to another origin. */
   readonly url?: string;
+  /** Where an OAuth client secret goes, which `url` alone does not settle. */
+  readonly oauth?: Pick<McpServerOAuth, "issuer" | "tokenEndpoint">;
 }
 
 type OAuthClientSecret = NonNullable<McpServerOAuth["clientSecret"]>;
@@ -64,7 +66,7 @@ const oauthSecretOf = (variable: McpServerVariable): OAuthClientSecret => ({
 
 function variablesOf(
   entry: ServerEntry,
-): ReadonlyArray<Pick<VariableSite, "variableKind" | "variable" | "url">> {
+): ReadonlyArray<Pick<VariableSite, "variableKind" | "variable" | "url" | "oauth">> {
   const transport = entry.transport;
   if (transport === undefined) return [];
   if (transport.type === "stdio") {
@@ -84,6 +86,7 @@ function variablesOf(
             variableKind: "oauth" as const,
             variable: oauthSecretVariable(secret),
             url: transport.url,
+            ...(transport.oauth && { oauth: transport.oauth }),
           },
         ]),
   ];
@@ -160,6 +163,7 @@ function mapVariables(
                     variableKind: "oauth",
                     variable: oauthSecretVariable(secret),
                     url: transport.url,
+                    oauth: transport.oauth,
                   }),
                 ),
               },
@@ -213,9 +217,8 @@ export type McpSecretChange =
   | { readonly kind: "remove"; readonly secretName: string };
 
 /**
- * The secret-store changes from `current` to `next`, and the redacted settings to persist.
- * A redacted variable keeps its secret (moved when `storedAs` names a rename, or taken from
- * a hand-edited inline value), but an HTTP server's only while its URL keeps its origin; a typed value replaces it; empty or non-sensitive removes it.
+ * The secret-store changes from `current` to `next`, and the redacted settings to persist. A
+ * redacted variable keeps its secret, moved when `storedAs` names a rename, unless it would go elsewhere.
  */
 export function planMcpServerSecrets(
   current: ServerSettings,
@@ -253,6 +256,13 @@ export function planMcpServerSecrets(
       source.url !== undefined &&
       site.url !== undefined &&
       !sameMcpServerOrigin(source.url, site.url)
+    ) {
+      return plain;
+    }
+    // Compared as written: a missing address means the one the server names itself.
+    if (
+      source.oauth?.issuer !== site.oauth?.issuer ||
+      source.oauth?.tokenEndpoint !== site.oauth?.tokenEndpoint
     ) {
       return plain;
     }
