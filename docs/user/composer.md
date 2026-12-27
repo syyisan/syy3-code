@@ -348,6 +348,8 @@ you had typed in the composer before starting the edit is restored afterwards. I
 message starts or is removed while you are editing, the edit ends: changed content moves into the
 composer when it is empty, and is discarded otherwise.
 
+If a restart interrupts `/compact` and [**Continue threads after restarts**](./updating.md#continue-threads-after-restarts) is on, T3 Code retries the compaction. Once it succeeds, messages that were waiting for it send in order. Messages you had already paused stay paused.
+
 ## Commands and skills
 
 Type `/` for commands or `$` to add a skill from the selected environment and

@@ -4494,7 +4494,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     if (retry === undefined) return false;
     const { run, delayMs } = retry;
     const commandId = CommandId.make(`command:restart-continuation-retry:${run.id}`);
-    // A start retry is not a crash: carry the crash budget forward unchanged.
+    // A start retry is not a crash: carry the crash budget and waiting runs forward unchanged.
     const previous =
       run.restartContinuationOfRunId === undefined
         ? undefined
@@ -4503,8 +4503,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               `effect:restart-continuation:${run.restartContinuationOfRunId}`,
             ),
           )?.request;
-    const processLossCount =
-      previous?.type === "provider-runtime.continue" ? previous.processLossCount : undefined;
+    const { processLossCount, unheldQueuedRunIds } =
+      previous?.type === "provider-runtime.continue" ? previous : {};
     yield* writeSystemEvents(
       [],
       [
@@ -4516,6 +4516,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             type: "provider-runtime.continue",
             sourceRunId: run.id,
             ...(processLossCount === undefined ? {} : { processLossCount }),
+            ...(unheldQueuedRunIds === undefined ? {} : { unheldQueuedRunIds }),
           },
           availableAt: DateTime.add(yield* DateTime.now, { milliseconds: delayMs }),
         },
@@ -4560,11 +4561,39 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     Effect.catchCause((cause) => Effect.logWarning("Failed to end a restart load", { cause })),
   );
 
+  const runsHeldByCompactionRestart = Effect.fn("Orchestrator.runsHeldByCompactionRestart")(
+    function* (threadId: ThreadId, completed: OrchestrationV2Run) {
+      const request = Option.getOrUndefined(
+        yield* effectOutbox.get(
+          `effect:restart-continuation:${completed.restartContinuationOfRunId}`,
+        ),
+      )?.request;
+      const waiting =
+        request?.type === "provider-runtime.continue" ? (request.unheldQueuedRunIds ?? []) : [];
+      if (waiting.length === 0) return [];
+      const { messages, turnItems } = yield* projectionStore.getThreadRecords(
+        threadId,
+        ["messages", "turnItems"],
+        {
+          messageIds: [completed.userMessageId],
+          turnItemTypes: ["compaction"],
+          turnItemRunIds: [completed.id],
+        },
+      );
+      // Claude can complete the turn even when the compaction failed.
+      return messages.some(isCompactionCommandMessage) &&
+        turnItems.every((item) => item.status === "completed")
+        ? waiting
+        : [];
+    },
+  );
+
   // A hold waits for a person to review what they queued. Nobody reviews messages from agents,
   // the server or scheduled tasks, so a later completed run releases those unless it was stopped.
-  const releaseUnattendedHolds = Effect.fn("Orchestrator.releaseUnattendedHolds")(function* (
+  // A retried compaction also releases the messages that only its restart held.
+  const releaseCompletedRunHolds = Effect.fn("Orchestrator.releaseCompletedRunHolds")(function* (
     threadId: ThreadId,
-    completedRunId: RunId,
+    completed: OrchestrationV2Run,
   ) {
     const held = yield* projectionStore.getHeldQueuedRuns(threadId);
     if (held.length === 0) return;
@@ -4575,13 +4604,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         messageIds: held.map((run) => run.userMessageId),
         turnItemTypes: ["run_interrupt_request"],
         turnItemStatuses: ["completed"],
-        turnItemRunIds: [completedRunId],
+        turnItemRunIds: [completed.id],
       },
     );
     // Only the newest run completing shows the thread moved past the hold; a late or
     // bookkeeping update to an older run, overtaken by a failure or Stop, does not.
     if (
-      latestExecutedRun(projection.runs)?.id !== completedRunId ||
+      latestExecutedRun(projection.runs)?.id !== completed.id ||
       projection.turnItems.length > 0 ||
       worktreeSetupPending(projection)
     )
@@ -4592,8 +4621,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         .filter((message) => message.createdBy !== "user" || message.scheduledTaskId !== undefined)
         .map((message) => message.id),
     );
+    const heldByRestart =
+      completed.restartContinuationOfRunId === undefined
+        ? []
+        : yield* runsHeldByCompactionRestart(threadId, completed);
     const now = yield* DateTime.now;
-    const released = held.filter((run) => unattended.has(run.userMessageId));
+    const released = held.filter(
+      (run) => unattended.has(run.userMessageId) || heldByRestart.includes(run.id),
+    );
     if (released.length === 0) return;
     yield* writeSystemEvents(
       released.map((run) => ({
@@ -9841,7 +9876,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     // Eligibility came from an earlier snapshot, so a Snooze, Settle, selection change, cache expiry
     // or new work since then drops the /compact. After a fresh-session schedule run it would
     // continue the thread's conversation instead: a cold session, or a handoff to an empty one.
+    // A restarted /compact has its own check in continueRestartedRun.
     if (
+      command.restartContinuationOfRunId === undefined &&
       command.idleCompaction === "beforeCacheExpires" &&
       (idleCompactionWindow(projection, DateTime.toEpochMillis(yield* DateTime.now)) === null ||
         conversationProviderThread(projection)?.id !== projection.thread.activeProviderThreadId ||
@@ -10017,6 +10054,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     // Background wakes, delegated completions and scheduled-task runs continue work the user
     // already snoozed, so only a message someone actually sent ends the snooze.
     const automaticWake =
+      command.restartContinuationOfRunId !== undefined ||
       command.notification !== undefined ||
       command.delegatedCompletion !== undefined ||
       command.scheduledTaskId !== undefined;
@@ -22118,7 +22156,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           .withLock(
             threadId,
             (run.status === "completed"
-              ? releaseUnattendedHolds(threadId, run.id)
+              ? releaseCompletedRunHolds(threadId, run)
               : Effect.void
             ).pipe(Effect.andThen(startQueueAfterRunEnd(threadId, run, afterCaptureFailure))),
           )
