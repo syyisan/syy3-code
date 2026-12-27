@@ -104,6 +104,7 @@ import * as ProviderRuntimeRecoveryService from "./ProviderRuntimeRecoveryServic
 import * as EventStore from "./EventStore.ts";
 import * as ProjectionReplay from "./testkit/ProjectionReplay.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import { firstQueuePosition } from "./QueuedRunOrder.ts";
 import * as AgentPullRequestEnds from "./AgentPullRequestEnds.ts";
 import * as PullRequestWatchReactor from "./PullRequestWatchReactor.ts";
 import { PULL_REQUEST_WATCH_WAKE_LIMIT } from "./pullRequestWatch.ts";
@@ -14590,7 +14591,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
             {
               status: "queued",
               queueHeld: true,
-              queuePosition: 1,
+              queuePosition: firstQueuePosition(),
             },
           );
         }
@@ -14608,7 +14609,11 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         for (const [index, run] of queued.entries()) {
           assert.deepEqual(
             held.runs.find((row) => row.id === run.id),
-            { ...run, queueHeld: true, ...(started ? {} : { queuePosition: index + 2 }) },
+            {
+              ...run,
+              queueHeld: true,
+              ...(started ? {} : { queuePosition: firstQueuePosition(index + 1) }),
+            },
           );
           assert.deepEqual(
             held.messages.find((row) => row.id === run.userMessageId),
