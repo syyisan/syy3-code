@@ -50,7 +50,8 @@ project selected, and to the environment's servers with **All projects** selecte
 
 An agent that starts without a server's sign-in says so in the thread, and you can sign in from
 there. **Don't ask again** stops that notice in new threads, on all your devices, until you sign in.
-**Ask again** on the notice brings it back.
+**Ask again** on the notice brings it back. For a server from the agent's own config, the notice has
+**Turn off** instead.
 
 If the service makes you register an app first, as Google does, edit the server and choose **Your own**
 under **OAuth client**. Register a desktop app with the service, then enter its client ID and, if it
@@ -62,6 +63,17 @@ has one, its client secret. The secret is stored like the other secrets and neve
   certificate authority's PEM file where syy3code runs, then restart syy3code.
 
 Signing in needs permission to manage providers, and an administrator can turn it off.
+
+### When a server doesn't start
+
+Agents carry on without an MCP server that fails to start. **Settings** then shows a warning mark, and
+**Settings → Tools** lists the server under **Needs attention** with the reason. Sign in, fix the
+server or select **Turn off** there. The mark goes away once you open the list. The server leaves the
+list when it starts in a thread, when you turn it off or change it, or when syy3code restarts.
+
+Claude and Codex report these failures. Other agents don't, so theirs aren't listed. A failure in a
+subagent stays in its thread. Without permission to manage providers, you see the failures in the
+thread instead of in **Settings**.
 
 ### Copy servers from your agents
 
@@ -79,8 +91,12 @@ server doesn't start it.
   out. The form names them.
 - A server that is off in every agent that has it is added switched off.
 
-The agent keeps its own copy, so it can end up with the server twice. Remove or turn off the one in
-the agent's config if you only want one. Servers in a repository's own files, such as `.mcp.json`,
+The agent keeps its own copy, so it can end up with the server twice. If you only want one, turn the
+agent's own off with the switch in this list. The switch works in syy3code only, for Claude and
+Codex. Other agents always start their own servers, and Codex can't leave out a server with a dot in
+its name, so those have no switch.
+
+Servers in a repository's own files, such as `.mcp.json`,
 aren't listed, and servers that use SSE can't be added.
 
 ### In the settings file
