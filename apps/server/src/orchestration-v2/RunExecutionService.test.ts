@@ -5241,7 +5241,7 @@ function runBackgroundItemScenario(
       providerThread: OrchestrationV2ProviderThread,
     ) => Effect.Effect<boolean>;
     readonly loadInheritedBackgroundTurnItems?: () => Effect.Effect<
-      ReadonlyArray<{ readonly id: TurnItemId; readonly runId: RunId }>
+      ReadonlyArray<RunExecutionService.InheritedBackgroundTurnItemRoute>
     >;
     readonly onSubscribe?: Effect.Effect<void>;
     readonly exclusiveSession?: boolean;

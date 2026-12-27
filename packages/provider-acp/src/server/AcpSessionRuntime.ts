@@ -1910,17 +1910,21 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
           Option.isSome(gate) &&
           gate.value.active &&
           notification.sessionId === gate.value.sessionId;
-        if (
-          loadingThisSession &&
-          sessionUpdateCountsAsLoadReplayActivity(notification, gate.value.sessionId)
-        ) {
-          const lastActivityAtMillis = yield* Clock.currentTimeMillis;
-          yield* Ref.set(
-            sessionLoadGateRef,
-            Option.some({
-              ...gate.value,
-              lastActivityAtMillis,
-            }),
+        if (loadingThisSession) {
+          const lastUpdateAtNanos = yield* Clock.monotonicTimeNanos;
+          const replayed = sessionUpdateCountsAsLoadReplayActivity(
+            notification,
+            gate.value.sessionId,
+          );
+          const now = yield* Clock.currentTimeMillis;
+          yield* Ref.update(sessionLoadGateRef, (current) =>
+            Option.isSome(current) && current.value.sessionId === notification.sessionId
+              ? Option.some({
+                  ...current.value,
+                  lastUpdateAtNanos,
+                  ...(replayed ? { lastActivityAtMillis: now } : {}),
+                })
+              : current,
           );
         }
         if (sessionUpdateIsReplay(notification)) {
@@ -2261,6 +2265,7 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
             active: true,
             sessionId: loadPayload.sessionId,
             lastActivityAtMillis: undefined,
+            lastUpdateAtNanos: yield* Clock.monotonicTimeNanos,
             idleGap: sessionLoadReplayIdleGap,
             initializeResult,
           }),
@@ -2274,11 +2279,29 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
             status: "started",
           });
 
-          // Forked so a replay-idle win leaves the request running; the timeout
+          // A long history can take longer than the deadline to replay, so the deadline counts
+          // from the last replayed update, not from the request.
+          const replayWentQuiet = Effect.gen(function* () {
+            let lastUpdateAtNanos = yield* Clock.monotonicTimeNanos;
+            while (true) {
+              const gate = yield* Ref.get(sessionLoadGateRef);
+              if (Option.isSome(gate) && gate.value.sessionId === loadPayload.sessionId) {
+                lastUpdateAtNanos = gate.value.lastUpdateAtNanos;
+              }
+              const quietUntil = lastUpdateAtNanos + Duration.toNanosUnsafe(sessionLoadTimeout);
+              const now = yield* Clock.monotonicTimeNanos;
+              if (now >= quietUntil) return;
+              yield* Effect.sleep(Duration.nanos(quietUntil - now));
+            }
+          });
+          // Forked so a replay-idle win leaves the request running; the deadline
           // still bounds it and the runtime scope cancels it on shutdown.
-          const responseFiber = yield* acp.agent
-            .loadSession(loadPayload)
-            .pipe(Effect.timeoutOption(sessionLoadTimeout), Effect.forkIn(runtimeScope));
+          const responseFiber = yield* Effect.raceFirst(
+            acp.agent.loadSession(loadPayload).pipe(Effect.asSome),
+            replayWentQuiet.pipe(
+              Effect.as(Option.none<EffectAcpSchema.LoadSessionResponse>()),
+            ),
+          ).pipe(Effect.forkIn(runtimeScope));
           const awaitResponse = Fiber.join(responseFiber).pipe(
             Effect.map(Option.map((response) => ({ response, provisional: false }))),
           );
@@ -2297,10 +2320,9 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
                 })
               : awaitResponse;
           const loaded = yield* loadOrReplayIdle.pipe(
-            Effect.timeoutOption(sessionLoadTimeout),
             Effect.flatMap((result) =>
               Effect.fromOption(
-                Option.flatten(result),
+                result,
                 () =>
                   new EffectAcpErrors.AcpTransportError({
                     operation: "call-rpc",
