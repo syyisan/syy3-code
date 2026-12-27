@@ -76,6 +76,7 @@ import {
 import { isWithinRoot } from "../workspace/KnownWorkspaces.ts";
 import { WINDOWS_DEVICE_PATTERNS, windowsDeviceName } from "../windowsReservedNames.ts";
 import { releaseIndexLock } from "./gitIndexLock.ts";
+import { indexRefreshCreatedAt } from "./gitIndexRefreshCopy.ts";
 import * as VcsDriver from "./VcsDriver.ts";
 import * as VcsProcess from "./VcsProcess.ts";
 import type { PreparedCheckout } from "./worktreeCheckoutCache.ts";
@@ -2272,6 +2273,41 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
           : Effect.void;
       }),
     );
+  const claimScratchSweep = (key: string, now: number) => {
+    const lastSweep = lastScratchSweepAt.get(key);
+    if (lastSweep !== undefined && now - lastSweep < STALE_CHECKPOINT_SCRATCH_MAX_AGE_MS) {
+      return false;
+    }
+    if (lastScratchSweepAt.size >= 128) lastScratchSweepAt.clear();
+    lastScratchSweepAt.set(key, now);
+    return true;
+  };
+  const isOldScratch = (now: number, entry: string, fileOnly = false) =>
+    fileSystem.stat(entry).pipe(
+      Effect.map(
+        (s) =>
+          (!fileOnly || s.type === "File") &&
+          Option.isSome(s.mtime) &&
+          now - s.mtime.value.getTime() > STALE_CHECKPOINT_SCRATCH_MAX_AGE_MS,
+      ),
+      Effect.orElseSucceed(() => false),
+    );
+  // A server that crashed during an index refresh leaves its copy and Git's lock beside the index.
+  // Untraced: runs inside captureCheckpoint's span.
+  const reclaimIndexRefreshCopies = Effect.fnUntraced(function* (indexDirectory: string) {
+    const now = yield* Clock.currentTimeMillis;
+    if (!claimScratchSweep(path.join(indexDirectory, "index"), now)) return;
+    const entries = yield* fileSystem
+      .readDirectory(indexDirectory)
+      .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<string>));
+    for (const name of entries) {
+      const createdAt = indexRefreshCreatedAt(name);
+      if (createdAt === null || now - createdAt <= STALE_CHECKPOINT_SCRATCH_MAX_AGE_MS) continue;
+      const target = path.join(indexDirectory, name);
+      if (!(yield* isOldScratch(now, target, true))) continue;
+      yield* fileSystem.remove(target, { force: true }).pipe(Effect.ignore);
+    }
+  });
   // Untraced: runs inside captureCheckpoint's span before acquiring new scratch paths.
   const reclaimCheckpointScratch = Effect.fnUntraced(function* (
     gitCommonDir: string,
@@ -2286,20 +2322,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
       if (done) abandonedScratch.delete(target);
     }
     const now = yield* Clock.currentTimeMillis;
-    const lastSweep = lastScratchSweepAt.get(gitCommonDir);
-    if (lastSweep !== undefined && now - lastSweep < STALE_CHECKPOINT_SCRATCH_MAX_AGE_MS) return;
-    if (lastScratchSweepAt.size >= 128) lastScratchSweepAt.clear();
-    lastScratchSweepAt.set(gitCommonDir, now);
-    const isOld = (entry: string, fileOnly = false) =>
-      fileSystem.stat(entry).pipe(
-        Effect.map(
-          (s) =>
-            (!fileOnly || s.type === "File") &&
-            Option.isSome(s.mtime) &&
-            now - s.mtime.value.getTime() > STALE_CHECKPOINT_SCRATCH_MAX_AGE_MS,
-        ),
-        Effect.orElseSucceed(() => false),
-      );
+    if (!claimScratchSweep(gitCommonDir, now)) return;
     for (const [dir, prefix, recursive] of [
       [sharedObjects, "tmp_objdir-t3-checkpoint-", true],
       [gitCommonDir, CHECKPOINT_INDEX_PREFIX, false],
@@ -2317,7 +2340,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
           if (createdAt === null || now - createdAt <= STALE_CHECKPOINT_SCRATCH_MAX_AGE_MS)
             continue;
         }
-        if (!(yield* isOld(target, !recursive))) continue;
+        if (!(yield* isOldScratch(now, target, !recursive))) continue;
         if (recursive) {
           const kids = yield* fileSystem
             .readDirectory(target, { recursive: true })
@@ -2326,7 +2349,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
             kids === null ||
             (prefix === CHECKPOINT_PREPARATION_PREFIX &&
               !kids.every((kid) => CHECKPOINT_PREPARATION_ENTRIES.has(kid))) ||
-            (yield* Effect.forEach(kids, (c) => isOld(path.join(target, c)), {
+            (yield* Effect.forEach(kids, (c) => isOldScratch(now, path.join(target, c)), {
               concurrency: 16,
             })).includes(false)
           )
@@ -2559,6 +2582,11 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
       const sharedObjects = path.join(gitCommonDir, "objects");
       const quotedObjects = quoteGitPatchPath(sharedObjects);
       yield* reclaimCheckpointScratch(gitCommonDir, sharedObjects);
+      // A linked worktree's index is outside the common directory. Forked so staging does not wait;
+      // uninterruptible so a started sweep finishes, as the next one is an hour away.
+      yield* reclaimIndexRefreshCopies(
+        indexPath === undefined ? gitCommonDir : path.dirname(indexPath),
+      ).pipe(Effect.uninterruptible, Effect.forkScoped({ startImmediately: true }));
       const indexId = yield* random.uuidV4();
       const indexCreatedAt = yield* Clock.currentTimeMillis;
       const tempIndexPath = path.join(
