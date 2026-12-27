@@ -2,9 +2,9 @@ import { msg } from "gt-react";
 import {
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
-  EnvironmentId,
   PROVIDER_SEND_TURN_SUPPORTED_IMAGE_MIME_TYPES,
   type ChatAttachment,
+  type EnvironmentId,
 } from "@t3tools/contracts";
 import { parseScopedThreadKey } from "@t3tools/client-runtime/environment";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
@@ -25,7 +25,6 @@ import { create } from "zustand";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
-import * as Schema from "effect/Schema";
 import { AsyncResult } from "effect/reactivity";
 
 import {
@@ -36,7 +35,6 @@ import {
   type ComposerThreadTarget,
 } from "../composerDraftStore";
 import { environmentFileUploadLimit } from "../components/chat/composerAttachmentFiles";
-import { getLocalStorageItem, setLocalStorageItem } from "../hooks/useLocalStorage";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { environmentCatalog } from "../connection/catalog";
 import { assetEnvironment } from "../state/assets";
@@ -63,50 +61,8 @@ interface UploadJob {
   /** Original owner; completion resolves the current owner because uploads can outlive draft moves. */
   readonly draftTarget?: ComposerThreadTarget;
   readonly previous?: ReadyAttachmentUpload;
-  /** Outlives this job; delete only when the attachment is released, never on queue cancel/retry. */
+  /** Draft-owned; delete only through releasePersistedAttachmentUpload, never queue cancel/retry. */
   readonly persistedAttachmentId?: string;
-}
-
-const IMAGE_UPLOADS_KEY = "t3code:composer-image-uploads:v1";
-/** The server drops a pending upload after this long. */
-const PENDING_UPLOAD_MAX_AGE_MS = 24 * 60 * 60 * 1000;
-const ImageUploads = Schema.Record(
-  Schema.String,
-  Schema.Struct({
-    environmentId: EnvironmentId,
-    attachmentId: Schema.String,
-    uploadedAt: Schema.Number,
-  }),
-);
-
-function readImageUploads(): typeof ImageUploads.Type {
-  try {
-    return getLocalStorageItem(IMAGE_UPLOADS_KEY, ImageUploads) ?? {};
-  } catch {
-    return {};
-  }
-}
-
-/**
- * Keeps where a draft image was uploaded, so that opening the draft again after a reload uses
- * that upload instead of leaving it behind for a new one. Files keep theirs in the draft.
- */
-function rememberImageUpload(
-  imageId: string,
-  upload: { readonly environmentId: EnvironmentId; readonly attachmentId: string } | null,
-): void {
-  const uploads = readImageUploads();
-  if (upload === null && uploads[imageId] === undefined) return;
-  const now = Date.now();
-  const kept = Object.entries(uploads).filter(
-    ([id, { uploadedAt }]) => id !== imageId && now - uploadedAt < PENDING_UPLOAD_MAX_AGE_MS,
-  );
-  if (upload !== null) kept.push([imageId, { ...upload, uploadedAt: now }]);
-  try {
-    setLocalStorageItem(IMAGE_UPLOADS_KEY, Object.fromEntries(kept), ImageUploads);
-  } catch {
-    // Without it, the image is only uploaded again after a reload.
-  }
 }
 
 type DraftFileOwner = Pick<UploadJob, "image" | "environmentId" | "draftTarget">;
@@ -303,8 +259,7 @@ const uploadJob = Effect.fn("WebAttachmentUploads.upload")(function* (job: Uploa
         return yield* attachmentUploadError(new Error(m(msg("Uploaded file expired."))));
       }
     }
-    // An image always has its bytes, so whatever keeps its upload from being checked, it goes up again.
-    if (job.image.type === "file" && (verification.status === "failed" || !job.image.file)) {
+    if (verification.status === "failed" || !job.image.file) {
       // Failed-state ids get deleted on retry/release; exclude persisted ids after transient verification failure.
       return yield* failUpload(
         job,
@@ -395,12 +350,6 @@ const uploadJob = Effect.fn("WebAttachmentUploads.upload")(function* (job: Uploa
       attachmentId: result.attachmentId,
     });
     stampDraftFileUpload(job, result.attachmentId);
-    if (job.image.type === "image") {
-      rememberImageUpload(job.image.id, {
-        environmentId: job.environmentId,
-        attachmentId: result.attachmentId,
-      });
-    }
     if (job.previous) {
       deletePendingUpload(job.previous.environmentId, job.previous.attachmentId);
     }
@@ -459,20 +408,6 @@ function awaitHeldUpload(imageId: string): Effect.Effect<void> {
   return fiber === undefined ? Effect.void : Effect.asVoid(Fiber.await(fiber));
 }
 
-/** The upload an earlier session left on this environment for the attachment. */
-function persistedUpload({
-  environmentId,
-  image,
-}: Pick<UploadJob, "environmentId" | "image">): string | undefined {
-  if (image.type === "file") {
-    return image.uploadEnvironmentId === environmentId ? image.uploadedAttachmentId : undefined;
-  }
-  // A connection that may not read cannot check it, and an image can go up again.
-  if (!readEnvironmentScope(environmentId, AuthOrchestrationReadScope)) return undefined;
-  const upload = readImageUploads()[image.id];
-  return upload?.environmentId === environmentId ? upload.attachmentId : undefined;
-}
-
 export function startAttachmentUpload(input: {
   readonly environmentId: EnvironmentId;
   readonly image: ComposerImageAttachment | ComposerFileAttachment;
@@ -518,13 +453,17 @@ export function startAttachmentUpload(input: {
     cancelAttachmentUpload(input.image.id);
   }
   const previous = existing?.status === "ready" ? existing : existing?.previous;
-  const persistedAttachmentId = input.force ? undefined : persistedUpload(input);
   const job: UploadJob = {
     image: input.image,
     environmentId: input.environmentId,
     ...(input.draftTarget !== undefined ? { draftTarget: input.draftTarget } : {}),
     ...(previous ? { previous } : {}),
-    ...(persistedAttachmentId ? { persistedAttachmentId } : {}),
+    ...(!input.force &&
+    input.image.type === "file" &&
+    input.image.uploadEnvironmentId === input.environmentId &&
+    input.image.uploadedAttachmentId
+      ? { persistedAttachmentId: input.image.uploadedAttachmentId }
+      : {}),
   };
 
   setUploadState(input.image.id, {
@@ -591,22 +530,7 @@ function cancelAttachmentUpload(imageId: string): void {
 
 export function releaseAttachmentUpload(imageId: string): void {
   const upload = readAttachmentUpload(imageId);
-  const remembered = readImageUploads()[imageId];
   cancelAttachmentUpload(imageId);
-  // A draft discarded before its composer opened, or while the upload is still being checked.
-  const known = [upload, upload && "previous" in upload ? upload.previous : undefined];
-  if (
-    remembered &&
-    !known.some(
-      (held) =>
-        held !== undefined &&
-        "attachmentId" in held &&
-        held.attachmentId === remembered.attachmentId,
-    )
-  ) {
-    deletePendingUpload(remembered.environmentId, remembered.attachmentId);
-  }
-  rememberImageUpload(imageId, null);
   if (upload?.status === "ready") {
     deletePendingUpload(upload.environmentId, upload.attachmentId);
   } else if (upload) {
