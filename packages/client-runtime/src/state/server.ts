@@ -1619,6 +1619,11 @@ export function createServerEnvironmentAtoms<R, E>(
       get(providersValueAtom(environmentId)),
     ]),
   );
+  const environmentMcpServers = Atom.family((environmentId: EnvironmentId) =>
+    Atom.make((get) => get(settingsValueAtom(environmentId))?.mcpServers ?? null).pipe(
+      Atom.withEquality(sameData),
+    ),
+  );
   /** A sign-in shows for servers in settings, but settings don't record it. */
   const mcpGatewayInputs = Atom.family((key: string) => {
     const [environmentId, projectId] = JSON.parse(key) as [EnvironmentId, ProjectId | null];
@@ -1889,6 +1894,8 @@ export function createServerEnvironmentAtoms<R, E>(
     agentMcpServers: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:server:agent-mcp-servers",
       tag: WS_METHODS.toolsAgentMcpServers,
+      // It says which servers are saved copies.
+      refreshTrigger: ({ environmentId }) => environmentMcpServers(environmentId),
     }),
     /** The environment's MCP servers, or a project's own, as T3's gateway sees them. */
     mcpGatewayServers: createEnvironmentRpcQueryAtomFamily(runtime, {

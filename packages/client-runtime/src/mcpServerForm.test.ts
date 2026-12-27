@@ -134,7 +134,9 @@ describe("MCP server form", () => {
     expect(
       draftConfig({ ...notes, args: [...edited, newArgumentRow("last"), newArgumentRow(" ")] })
         .transport,
-    ).toMatchObject({ args: [" x ", "two\nlines", "last"] });
+    ).toMatchObject({ args: [" x ", "", "two\nlines", "last"] });
+    const cleared = notes.args.map((row) => editArgumentRow([row], row.id, "").rows[0]!);
+    expect(draftConfig({ ...notes, args: cleared }).transport).toMatchObject({ args: [] });
   });
 
   it("makes a row of each pasted line", () => {
@@ -208,6 +210,43 @@ describe("copying an agent's MCP server", () => {
     sources: [{ ...source, project: "~/shop", disabled: true }, source] as never,
   } satisfies AgentMcpServer;
   const opened = initialDraft({ kind: "import", name: "mail", server: found });
+
+  it("asks for its values again once the command line is another one", () => {
+    const local = {
+      ...found,
+      version: "v1",
+      transport: {
+        type: "stdio",
+        command: "mail-mcp",
+        args: ["--quiet", ""],
+        env: [{ name: "MAIL_KEY", value: "", sensitive: true }],
+      },
+    } satisfies AgentMcpServer;
+    const draft = initialDraft({ kind: "import", name: "mail", server: local });
+    expect(draftProblem(draft, none)).toBeUndefined();
+    expect(secretsLeftBehind(draft)).toBe(false);
+    expect(agentMcpServerImport(draft, local)?.from).toMatchObject({ version: "v1" });
+    const variable = draft.variables[0]!;
+    const [first, ...rest] = draft.args;
+    const edited = [
+      { ...draft, command: "other-mcp" },
+      { ...draft, args: rest },
+      { ...draft, args: [{ ...first!, value: "--loud" }, ...rest] },
+    ];
+    for (const next of edited) {
+      expect(secretsLeftBehind(next)).toBe(true);
+      expect(draftProblem(next, none)).toEqual({
+        field: "variable",
+        id: variable.id,
+        reason: "value",
+      });
+      const typed = { ...next, variables: [{ ...variable, value: "typed" }] };
+      expect(draftProblem(typed, none)).toBeUndefined();
+      expect(draftConfig(typed).transport).toMatchObject({
+        env: [{ name: "MAIL_KEY", value: "typed" }],
+      });
+    }
+  });
 
   it("asks the environment for the values it can't see, under their names in the config", () => {
     expect(draftProblem(opened, none)).toBeUndefined();

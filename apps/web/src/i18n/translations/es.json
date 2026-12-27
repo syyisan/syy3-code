@@ -14619,6 +14619,7 @@
   "dc634d8a4725cea7": "URL",
   "00a5e4341000739b": "La URL queda legible en los ajustes, así que no pongas en ella una clave ni un token. Usa un encabezado más abajo.",
   "816885677a8fb12a": "Los secretos guardados se quedan con la dirección anterior. Vuelve a introducirlos para la nueva.",
+  "f100864270baad29": "Los valores de la configuración del agente se quedan con su propio comando. Vuelve a introducirlos para el nuevo.",
   "cbd3865e7123dbbf": "Los argumentos quedan legibles en los ajustes, así que no pongas en ellos una clave ni un token. Usa una variable de entorno más abajo.",
   "6447d18e36447191": "Encabezados",
   "9cdd790f59a62a8e": "Variables de entorno",

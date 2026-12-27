@@ -297,6 +297,50 @@ it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
     }),
 );
 
+it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+  "doesn't wait on a pipe that takes a config's place while it is read",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const home = yield* fs.makeTempDirectoryScoped();
+      const file = `${home}/.claude.json`;
+      yield* fs.writeFileString(file, claudeFile({ notes: { command: "x" } })[".claude.json"]);
+      const swapping = FileSystem.FileSystem.of({
+        ...fs,
+        stat: (path) =>
+          fs
+            .stat(path)
+            .pipe(
+              Effect.tap(() =>
+                path === file
+                  ? fs
+                      .remove(file)
+                      .pipe(
+                        Effect.andThen(
+                          Effect.sync(() => NodeChildProcess.execFileSync("mkfifo", [file])),
+                        ),
+                      )
+                  : Effect.void,
+              ),
+            ),
+      });
+      const { servers } = yield* list.pipe(
+        Effect.provide(
+          AgentMcpServers.layer.pipe(
+            Layer.provide(Layer.succeed(FileSystem.FileSystem, swapping)),
+            Layer.provideMerge(ServerSettings.ServerSettingsService.layerTest()),
+          ),
+        ),
+        Effect.provideService(HostProcess.HomeDirectory, home),
+        Effect.provideService(HostProcess.Environment, {}),
+      );
+      assert.deepStrictEqual(
+        servers.map(({ name }) => name),
+        ["notes"],
+      );
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
 it.effect("lists servers apart when only their written values differ", () =>
   Effect.gen(function* () {
     const file = (token: string) =>
@@ -309,6 +353,46 @@ it.effect("lists servers apart when only their written values differ", () =>
       servers.map(({ sources }) => sources.map(({ agent }) => agent)),
       [["Claude", "fx"], ["Cursor"]],
     );
+  }),
+);
+
+it.effect("says which look-alike a saved server is not a copy of", () =>
+  Effect.gen(function* () {
+    const stdio = (token: string) => ({ command: "notes", env: { TOKEN: token } });
+    const http = (token: string) => ({ url: "https://notes.example/mcp", headers: { Key: token } });
+    for (const [entry, saved] of [
+      [stdio, { type: "stdio", command: "notes", args: [], env: [["TOKEN", "LEAKtwo"]] }],
+      [http, { type: "http", url: "https://notes.example/mcp", headers: [["key", "LEAKtwo"]] }],
+    ] as const) {
+      const variables = (entries: ReadonlyArray<readonly [string, string]>) =>
+        entries.map(([name, value]) => ({ name, value, sensitive: true }));
+      const file = (token: string) => JSON.stringify({ mcpServers: { notes: entry(token) } });
+      const { servers } = yield* inHome(
+        { ".claude.json": file("LEAKone"), ".cursor/mcp.json": file("LEAKtwo") },
+        () => list,
+        () => ({
+          mcpServers: {
+            notes: {
+              enabled: true,
+              transport:
+                saved.type === "stdio"
+                  ? { ...saved, env: variables(saved.env) }
+                  : { ...saved, headers: variables(saved.headers) },
+            },
+            // Holds a value typed by the user, so it could be a copy of either.
+            typed: { enabled: true, transport: { ...saved, env: [], headers: [] } as never },
+          },
+        }),
+      );
+      assert.deepStrictEqual(
+        servers.map(({ sources, notSavedAs }) => [sources[0]?.agent, notSavedAs]),
+        [
+          ["Claude", ["notes"]],
+          ["Cursor", undefined],
+        ],
+      );
+      assert.notInclude(JSON.stringify(servers), "LEAK");
+    }
   }),
 );
 
@@ -474,6 +558,65 @@ it.effect("sends no written value to another address, nor one the config doesn't
     }),
   ),
 );
+
+it.effect("copies written values only as listed, and only for the listed command line", () => {
+  const args = ["--key", "sk-LEAK0123456789", ""];
+  const files = (token: string) =>
+    claudeFile({ notes: { command: "notes", args, env: { TOKEN: token } } });
+  return inHome(files("LEAKone"), (home) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const settings = yield* ServerSettings.ServerSettingsService;
+      const saved = settings.getSettings.pipe(Effect.map(({ mcpServers }) => mcpServers));
+      const [shown] = (yield* list).servers;
+      const transport = shown?.transport;
+      if (transport?.type !== "stdio") return assert.fail("no notes server");
+      assert.isString(shown?.version);
+      const copy = (
+        patch: Partial<typeof transport> = {},
+        version = shown?.version,
+      ): AgentMcpServerImportInput => ({
+        from: { ...fromClaude("notes"), ...(version === undefined ? {} : { version }) },
+        name: "notes",
+        server: {
+          enabled: true,
+          transport: { ...transport, env: [kept("TOKEN")], ...patch },
+        },
+      });
+      const refusedReason = (input: AgentMcpServerImportInput) =>
+        importServer(input).pipe(
+          Effect.flip,
+          Effect.map((error) => ("reason" in error ? error.reason : error._tag)),
+        );
+      for (const patch of [
+        { command: "other" },
+        { args: ["--print"] },
+        { args: transport.args.slice(0, 2) },
+      ]) {
+        assert.strictEqual(yield* refusedReason(copy(patch)), "changed");
+      }
+
+      // The same command line with another value since it was listed.
+      yield* fs.writeFileString(`${home}/.claude.json`, files("LEAKtwo")[".claude.json"]);
+      assert.strictEqual(yield* refusedReason(copy()), "changed");
+      assert.deepStrictEqual(yield* saved, {});
+      const again = (yield* list).servers[0]?.version;
+      assert.notStrictEqual(again, shown?.version);
+      yield* importServer(copy({}, again));
+      const copied = (yield* saved)["notes" as never]?.["transport"] as typeof transport;
+      assert.strictEqual(copied.env[0]?.value, "LEAKtwo");
+
+      // Values typed again go anywhere.
+      yield* importServer({
+        ...copy(
+          { command: "other", env: [{ name: "TOKEN", value: "typed", sensitive: true }] },
+          again,
+        ),
+        name: "notes-2",
+      });
+    }),
+  );
+});
 
 it.effect("never copies over a server that is already there", () =>
   inHome(
@@ -729,6 +872,35 @@ it.effect("reads each enabled provider instance's own home, not the default one"
       ),
     ),
   ),
+);
+
+it.effect("reads the profile an fx instance's own FX_HOME names, beside the default one", () =>
+  Effect.gen(function* () {
+    const file = (name: string) => JSON.stringify({ mcpServers: { [name]: { command: "x" } } });
+    const instance = (home: string, folder: string, enabled = true) => ({
+      driver: ProviderDriverKind.make("fx"),
+      enabled,
+      environment: [{ name: "FX_HOME", value: `${home}/${folder}`, sensitive: false }],
+    });
+    const { servers } = yield* inHome(
+      {
+        ".fx/mcp.json": file("default"),
+        "fx-work/mcp.json": file("work"),
+        "fx-off/mcp.json": file("off"),
+      },
+      () => list,
+      (home) => ({
+        providerInstances: {
+          [ProviderInstanceId.make("fx_work")]: instance(home, "fx-work"),
+          [ProviderInstanceId.make("fx_off")]: instance(home, "fx-off", false),
+        },
+      }),
+    );
+    assert.deepStrictEqual(
+      servers.map(({ name }) => name),
+      ["default", "work"],
+    );
+  }),
 );
 
 it.effect("reads CODEX_HOME's config for a shadow home with no home path, as Codex does", () =>

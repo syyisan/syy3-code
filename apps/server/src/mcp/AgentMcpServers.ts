@@ -2,6 +2,11 @@
  * Reads agents' own config files, which hold keys: a written value never leaves for a client, a log
  * or an error (parse errors quote the file). Read-only, and nothing here runs or connects to a server.
  */
+// @effect-diagnostics nodeBuiltinImport:off -- FileSystem can't open without waiting on a pipe.
+import * as NodeCrypto from "node:crypto";
+import * as NodeFS from "node:fs";
+import * as NodeFSP from "node:fs/promises";
+
 import {
   type AgentMcpServer,
   AgentMcpServerImportError,
@@ -16,6 +21,7 @@ import {
   type ProviderInstanceConfigMap,
   resolveProviderInstanceEnabled,
   sameMcpServerOrigin,
+  type ServerSettings,
   type ServerSettingsError,
   type UnreadAgentMcpFile,
 } from "@t3tools/contracts";
@@ -23,12 +29,10 @@ import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
-import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
-import * as Stream from "effect/Stream";
 import { parse as parseJsonc, type ParseError } from "jsonc-parser";
 import { parse as parseToml } from "smol-toml";
 
@@ -370,7 +374,7 @@ const configFiles = Effect.fn("AgentMcpServers.configFiles")(function* (
   const path = yield* Path.Path;
   const home = yield* HostProcess.HomeDirectory;
   const hostEnvironment = yield* HostProcess.Environment;
-  const enabledInstances = (driver: "claudeAgent" | "codex" | "antigravity") =>
+  const enabledInstances = (driver: "claudeAgent" | "codex" | "antigravity" | "fx") =>
     Object.values(providerInstances).filter(
       (instance) => instance.driver === driver && resolveProviderInstanceEnabled(instance),
     );
@@ -425,6 +429,17 @@ const configFiles = Effect.fn("AgentMcpServers.configFiles")(function* (
     // The Antigravity editor's.
     path.join(antigravityHome, "antigravity", "mcp_config.json"),
   );
+  const fxFiles = [
+    path.join(hostEnvironment.FX_HOME?.trim() || path.join(home, ".fx"), "mcp.json"),
+  ];
+  for (const instance of enabledInstances("fx")) {
+    const environment = yield* mergeProviderInstanceEnvironment(
+      instance.environment,
+      hostEnvironment,
+    );
+    const profile = environment.FX_HOME?.trim();
+    if (profile) fxFiles.push(path.join(profile, "mcp.json"));
+  }
   const files = (
     agent: string,
     driver: string,
@@ -454,39 +469,49 @@ const configFiles = Effect.fn("AgentMcpServers.configFiles")(function* (
       parseMcpServersJson(kiroFills),
     ),
     ...files("Antigravity", "antigravity", antigravityFiles, parseMcpServersJson(fillsNone)),
-    ...files(
-      "fx",
-      "fx",
-      [path.join(hostEnvironment.FX_HOME?.trim() || path.join(home, ".fx"), "mcp.json")],
-      parseMcpServersJson(fillsNone),
-    ),
+    ...files("fx", "fx", fxFiles, parseMcpServersJson(fillsNone)),
   ];
 });
 
-/** Its text, null when there is no such file, or why it wasn't read. */
-const readConfig = Effect.fn("AgentMcpServers.readConfig")(function* (file: string) {
-  const fs = yield* FileSystem.FileSystem;
-  // Opening a pipe would wait for a writer, so what it is comes first. Links are followed: people
-  // keep these files in a dotfiles folder.
-  const info = yield* fs.stat(file);
-  if (info.type !== "File") return { unread: "unreadable" as const };
-  const chunks: Array<Uint8Array> = [];
-  let size = 0;
-  yield* fs.stream(file, { bytesToRead: MAX_CONFIG_BYTES + 1 }).pipe(
-    Stream.runForEach((chunk) =>
-      Effect.sync(() => {
-        chunks.push(chunk);
-        size += chunk.byteLength;
-      }),
+type ReadText = { readonly text: string } | { readonly unread: UnreadAgentMcpFile["reason"] };
+
+/**
+ * A config file's text, empty when there is no such file, or why it wasn't read. What it is and how
+ * large come from the opened file, so nothing put in its place meanwhile is read instead. Links are
+ * followed: people keep these files in a dotfiles folder.
+ */
+async function readConfigFile(file: string): Promise<ReadText> {
+  // Without O_NONBLOCK, opening a pipe would wait for a writer. Windows has neither.
+  const handle = await NodeFSP.open(
+    file,
+    NodeFS.constants.O_RDONLY | (NodeFS.constants.O_NONBLOCK ?? 0),
+  );
+  try {
+    if (!(await handle.stat()).isFile()) return { unread: "unreadable" };
+    const chunks: Array<Uint8Array> = [];
+    let size = 0;
+    const stream = handle.createReadStream({ end: MAX_CONFIG_BYTES, autoClose: false });
+    for await (const chunk of stream as AsyncIterable<Uint8Array>) {
+      chunks.push(chunk);
+      size += chunk.byteLength;
+    }
+    if (size > MAX_CONFIG_BYTES) return { unread: "too-large" };
+    return {
+      text: Buffer.concat(chunks)
+        .toString("utf8")
+        .replace(/^\uFEFF/, ""),
+    };
+  } finally {
+    await handle.close();
+  }
+}
+
+const readConfig = (file: string) =>
+  Effect.promise(() =>
+    readConfigFile(file).catch((error: NodeJS.ErrnoException): ReadText =>
+      error.code === "ENOENT" ? { text: "" } : { unread: "unreadable" },
     ),
   );
-  if (size > MAX_CONFIG_BYTES) return { unread: "too-large" as const };
-  return {
-    text: Buffer.concat(chunks)
-      .toString("utf8")
-      .replace(/^\uFEFF/, ""),
-  };
-});
 
 interface ReadConfig {
   readonly source: Pick<AgentMcpServerSource, "agent" | "driver" | "file">;
@@ -504,14 +529,8 @@ const readConfigs = Effect.fn("AgentMcpServers.readConfigs")(function* (
   const configs: Array<ReadConfig> = [];
   for (const config of yield* configFiles(providerInstances)) {
     const source = { agent: config.agent, driver: config.driver, file: tilde(config.path) };
-    const read = yield* readConfig(config.path).pipe(
-      Effect.catch((error) =>
-        Effect.succeed(
-          error.reason._tag === "NotFound" ? { text: "" } : { unread: "unreadable" as const },
-        ),
-      ),
-    );
-    if (read.unread !== undefined) {
+    const read = yield* readConfig(config.path);
+    if ("unread" in read) {
       configs.push({ source, servers: [], unread: read.unread });
       continue;
     }
@@ -534,7 +553,51 @@ const readConfigs = Effect.fn("AgentMcpServers.readConfigs")(function* (
   return configs;
 });
 
-function listingOf(configs: ReadonlyArray<ReadConfig>): AgentMcpServerListing {
+type VersionOf = (server: FoundMcpServer) => string;
+
+/** Whether a saved server holds every value this one has written out. */
+function holdsWrittenValues(saved: McpServerTransport, found: FoundMcpServer): boolean {
+  const { transport } = found;
+  if (transport?.type !== saved.type) return false;
+  const [written, own] =
+    transport.type === "stdio" || saved.type === "stdio"
+      ? [transport.type === "stdio" ? transport.env : [], saved.type === "stdio" ? saved.env : []]
+      : [transport.headers, saved.headers];
+  const key = saved.type === "stdio" ? (name: string) => name : headerKey;
+  return written.every(
+    (variable) =>
+      !variable.sensitive ||
+      own.some(({ name, value }) => key(name) === key(variable.name) && value === variable.value),
+  );
+}
+
+/**
+ * Two configs can differ only in a written value, which a client never sees. This says which of
+ * them a saved server isn't a copy of, when it is one of the other.
+ */
+function notSavedAs(
+  server: FoundMcpServer,
+  listed: ReadonlyArray<FoundMcpServer>,
+  saved: ServerSettings["mcpServers"],
+): ReadonlyArray<string> {
+  const shown = JSON.stringify(withoutKeys(server));
+  const alike = listed.filter(
+    (other) => other !== server && JSON.stringify(withoutKeys(other)) === shown,
+  );
+  if (alike.length === 0) return [];
+  return Object.entries(saved).flatMap(([name, { transport }]) =>
+    !holdsWrittenValues(transport, server) &&
+    alike.some((other) => holdsWrittenValues(transport, other))
+      ? [name]
+      : [],
+  );
+}
+
+function listingOf(
+  configs: ReadonlyArray<ReadConfig>,
+  versionOf: VersionOf,
+  saved: ServerSettings["mcpServers"],
+): AgentMcpServerListing {
   const merged = new Map<
     string,
     {
@@ -569,12 +632,18 @@ function listingOf(configs: ReadonlyArray<ReadConfig>): AgentMcpServerListing {
   const unread = configs.flatMap(({ source, unread: reason }) =>
     reason === undefined ? [] : [{ ...source, reason }],
   );
+  const listed = [...merged.values()].map(({ server }) => server);
   return {
-    servers: [...merged.values()].map(({ server, sources, dropped, references }) => ({
-      ...withoutKeys({ ...server, referencesToCheck: [...references] }),
-      dropped: [...dropped],
-      sources,
-    })),
+    servers: [...merged.values()].map(({ server, sources, dropped, references }) => {
+      const others = notSavedAs(server, listed, saved);
+      return {
+        ...withoutKeys({ ...server, referencesToCheck: [...references] }),
+        dropped: [...dropped],
+        sources,
+        version: versionOf(server),
+        ...(others.length === 0 ? {} : { notSavedAs: others }),
+      };
+    }),
     ...(unread.length === 0 ? {} : { unread }),
   };
 }
@@ -586,11 +655,15 @@ function filledIn(
 ) {
   const from = found.transport;
   const own = from && (from.type === "stdio" ? from.env : from.headers);
-  // The address comes from what the client was shown, so it is compared with that.
+  // Written values go only where the config sends them: to the same command line, or the same site.
+  // Both come from what the client was shown, so they are compared with that.
   const shown = withoutKeys(found).transport;
   const sameAddress =
     transport.type === "stdio"
-      ? shown?.type === "stdio"
+      ? shown?.type === "stdio" &&
+        shown.command.trim() === transport.command.trim() &&
+        shown.args.length === transport.args.length &&
+        shown.args.every((arg, index) => arg === transport.args[index])
       : shown?.type === "http" && sameMcpServerOrigin(shown.url, transport.url);
   let missing = false;
   const fill = (variables: ReadonlyArray<McpServerVariable>) =>
@@ -624,18 +697,28 @@ export class AgentMcpServers extends Context.Service<
 >()("t3/mcp/AgentMcpServers") {}
 
 const make = Effect.gen(function* () {
-  const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const serverSettings = yield* ServerSettingsService.ServerSettingsService;
   // The instances the registry runs, project-enabled ones included. Unreadable settings name no
   // instance, so none of their files is offered.
-  const configs = serverSettings.getSettings.pipe(
-    Effect.map(deriveProviderInstanceConfigMap),
-    Effect.orElseSucceed((): ProviderInstanceConfigMap => ({})),
-    Effect.flatMap(readConfigs),
-    Effect.provideService(Path.Path, path),
-    Effect.provideService(FileSystem.FileSystem, fs),
-  );
+  const readSettings = serverSettings.getSettings.pipe(Effect.option);
+  const configsFor = (settings: Option.Option<ServerSettings>) =>
+    readConfigs(
+      Option.match(settings, { onNone: () => ({}), onSome: deriveProviderInstanceConfigMap }),
+    ).pipe(Effect.provideService(Path.Path, path));
+
+  // Keyed, so what a client gets can't be used to guess the written values it covers.
+  const versionKey = NodeCrypto.randomBytes(32);
+  const versionOf: VersionOf = ({ name, transport }) =>
+    NodeCrypto.createHmac("sha256", versionKey)
+      .update(JSON.stringify([name, transport ?? null]))
+      .digest("base64url");
+
+  const list = Effect.gen(function* () {
+    const settings = yield* readSettings;
+    const saved = Option.match(settings, { onNone: () => ({}), onSome: (all) => all.mcpServers });
+    return listingOf(yield* configsFor(settings), versionOf, saved);
+  });
 
   const importServer = Effect.fn("AgentMcpServers.importServer")(function* ({
     from,
@@ -643,11 +726,13 @@ const make = Effect.gen(function* () {
     server,
   }: AgentMcpServerImportInput) {
     // Only a file the listing reads can match, so a client can't point this at another.
-    const found = (yield* configs)
+    const found = (yield* configsFor(yield* readSettings))
       .filter(({ source }) => source.file === from.file)
       .flatMap(({ servers }) => servers)
       .find((entry) => entry.name === from.name && entry.project === from.project);
-    const config = found && filledIn(found, server);
+    const changed =
+      found === undefined || (from.version !== undefined && from.version !== versionOf(found));
+    const config = changed ? undefined : filledIn(found, server);
     if (config === undefined) return yield* new AgentMcpServerImportError({ reason: "changed" });
     let taken = false;
     yield* serverSettings.updateSettings(
@@ -657,7 +742,7 @@ const make = Effect.gen(function* () {
     if (taken) return yield* new AgentMcpServerImportError({ reason: "name-taken" });
   });
 
-  return AgentMcpServers.of({ list: configs.pipe(Effect.map(listingOf)), importServer });
+  return AgentMcpServers.of({ list, importServer });
 });
 
 export const layer = Layer.effect(AgentMcpServers, make);

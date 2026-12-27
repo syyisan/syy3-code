@@ -2,10 +2,17 @@
 export interface ArgumentRow {
   readonly id: string;
   readonly value: string;
+  /** Saved like this and not edited since, so it stays even when it is empty. */
+  readonly saved?: true;
 }
 
 let created = 0;
 export const newArgumentRow = (value = ""): ArgumentRow => ({ id: `argument:${created++}`, value });
+
+export const savedArgumentRow = (value: string): ArgumentRow => ({
+  ...newArgumentRow(value),
+  saved: true,
+});
 
 const LINE_BREAK = /\r\n|\r|\n/;
 

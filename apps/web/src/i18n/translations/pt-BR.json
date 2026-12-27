@@ -14623,6 +14623,7 @@
   "dc634d8a4725cea7": "URL",
   "00a5e4341000739b": "A URL fica legível nas configurações, então não coloque nela uma chave ou token. Use um cabeçalho abaixo.",
   "816885677a8fb12a": "Os segredos salvos ficam com o endereço antigo. Digite-os de novo para o novo.",
+  "f100864270baad29": "Os valores da configuração do agente ficam com o comando dele. Digite-os de novo para o novo.",
   "cbd3865e7123dbbf": "Os argumentos ficam legíveis nas configurações, então não coloque neles uma chave ou token. Use uma variável de ambiente abaixo.",
   "6447d18e36447191": "Cabeçalhos",
   "9cdd790f59a62a8e": "Variáveis de ambiente",

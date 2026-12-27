@@ -317,6 +317,13 @@ export const AgentMcpServer = Schema.Struct({
    * settings keep readable. The keys stay behind, so the user sets these.
    */
   keysToSet: Schema.optionalKey(Schema.Array(Schema.String)),
+  /**
+   * Names this reading of the server, written values included, without telling them. Sent back
+   * with an import, so a config that changed since is read again first. Good until a restart.
+   */
+  version: Schema.optionalKey(Schema.String),
+  /** Environment servers that look like this one but hold the written values of another listed. */
+  notSavedAs: Schema.optionalKey(Schema.Array(Schema.String)),
   /** `${…}` text the agent and T3 may not fill in alike, so a copy could mean something else. */
   referencesToCheck: Schema.optionalKey(Schema.Array(Schema.String)),
 });
@@ -348,6 +355,7 @@ export const AgentMcpServerImportInput = Schema.Struct({
     name: Schema.String,
     file: Schema.String,
     project: Schema.optionalKey(Schema.String),
+    version: Schema.optionalKey(Schema.String),
   }),
   name: McpServerName,
   server: McpServerConfigWrite,

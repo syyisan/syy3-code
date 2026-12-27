@@ -194,7 +194,7 @@ function sameAddress(found: McpServerTransport, saved: McpServerTransport): bool
 }
 
 // Variables or headers pair up one to one by name (HTTP header names ignore case), and `${NAME}`
-// references by value too; a written value is re-entered on import, so it can't be compared.
+// references by value too; written values never come here, so `notSavedAs` says when those differ.
 function sameVariables(found: McpServerTransport, saved: McpServerTransport): boolean {
   const theirs = variablesOf(found);
   const remaining = [...variablesOf(saved)];
@@ -231,6 +231,7 @@ export function isAgentMcpServerAdded(
   return Object.entries(configs).some(
     ([name, config]) =>
       isSuggestedMcpServerName(server.name, name) &&
+      server.notSavedAs?.includes(name) !== true &&
       sameAddress(transport, config.transport) &&
       sameVariables(transport, config.transport),
   );

@@ -14623,6 +14623,7 @@
   "dc634d8a4725cea7": "URL",
   "00a5e4341000739b": "L'URL reste lisible dans les paramètres : n'y mettez ni clé ni jeton. Utilisez un en-tête ci-dessous.",
   "816885677a8fb12a": "Les secrets enregistrés restent liés à l'ancienne adresse. Saisissez-les à nouveau pour la nouvelle.",
+  "f100864270baad29": "Les valeurs de la configuration de l'agent restent liées à sa propre commande. Saisissez-les à nouveau pour la nouvelle.",
   "cbd3865e7123dbbf": "Les arguments restent lisibles dans les paramètres : n'y mettez ni clé ni jeton. Utilisez une variable d'environnement ci-dessous.",
   "6447d18e36447191": "En-têtes",
   "9cdd790f59a62a8e": "Variables d'environnement",

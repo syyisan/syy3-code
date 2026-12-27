@@ -14,7 +14,7 @@ import { isWebUrl } from "@t3tools/shared/url";
 import * as Schema from "effect/Schema";
 import { msg } from "gt-i18n";
 
-import { type ArgumentRow, commandArgumentsEqual, newArgumentRow } from "./argumentRows.ts";
+import { type ArgumentRow, commandArgumentsEqual, savedArgumentRow } from "./argumentRows.ts";
 
 /** What the form was opened for. With a project, that project's own server. */
 export type McpServerFormMode =
@@ -54,6 +54,8 @@ export interface McpServerDraft {
   readonly url: string;
   /** The address the saved secrets were entered for. */
   readonly savedUrl?: string;
+  /** The command an agent's config gives its values to. An edited server keeps them either way. */
+  readonly savedCommand?: string;
   readonly variables: ReadonlyArray<McpVariableDraft>;
   /** A client registered with the server's sign-in, for servers that don't register one. */
   readonly oauth: McpOAuthDraft;
@@ -84,6 +86,7 @@ export function initialDraft(mode: McpServerFormMode): McpServerDraft {
   const draft = draftOf(mode.name, mode.server.transport);
   return {
     ...draft,
+    ...(draft.kind === "stdio" ? { savedCommand: draft.command } : {}),
     // A value written in the agent's config is listed as empty. The environment copies it itself.
     variables: draft.variables.map((variable) =>
       variable.sensitive && variable.value.length === 0
@@ -107,7 +110,7 @@ export function draftOf(name: string, transport?: McpServerTransport): McpServer
     name,
     kind: transport?.type ?? "stdio",
     command: transport?.type === "stdio" ? transport.command : "",
-    args: transport?.type === "stdio" ? transport.args.map((arg) => newArgumentRow(arg)) : [],
+    args: transport?.type === "stdio" ? transport.args.map(savedArgumentRow) : [],
     ...(transport?.type === "stdio" ? { savedArgs: transport.args } : {}),
     url: transport?.type === "http" ? transport.url : "",
     ...(transport?.type === "http" ? { savedUrl: transport.url } : {}),
@@ -129,8 +132,16 @@ const oauthDraftOf = (oauth: McpServerOAuth | undefined): McpOAuthDraft => ({
 });
 
 /** Saved secrets belong to the address they were entered for, so another origin never gets them. */
-const keepsSavedSecrets = ({ url, savedUrl }: McpServerDraft) =>
-  savedUrl === undefined || sameMcpServerOrigin(savedUrl, url.trim());
+const keepsSavedSecrets = (draft: McpServerDraft) => {
+  const { command, savedArgs, savedCommand, url, savedUrl } = draft;
+  if (savedCommand !== undefined) {
+    return (
+      command.trim() === savedCommand.trim() &&
+      commandArgumentsEqual(argumentsOf(draft), savedArgs ?? [])
+    );
+  }
+  return savedUrl === undefined || sameMcpServerOrigin(savedUrl, url.trim());
+};
 
 /** A saved secret the user hasn't replaced: the server keeps it when it comes back empty. */
 export const keepsSavedValue = (draft: McpServerDraft, variable: McpVariableDraft) =>
@@ -207,10 +218,10 @@ function isHttpUrl(url: string) {
   return isWebUrl(filled);
 }
 
-/** Whether a new address leaves saved secrets behind, for the form to say before the save. */
+/** Whether a new address or command leaves saved secrets behind, for the form to say before the save. */
 export const secretsLeftBehind = (draft: McpServerDraft): boolean =>
   !keepsSavedSecrets(draft) &&
-  isHttpUrl(draft.url.trim()) &&
+  (draft.kind === "stdio" || isHttpUrl(draft.url.trim())) &&
   (draft.variables.some(({ savedAs }) => savedAs !== undefined) ||
     (draft.oauth.manual && hasSavedClientSecret(draft)));
 
@@ -284,7 +295,7 @@ function argumentsOf({ args, savedArgs }: McpServerDraft): ReadonlyArray<string>
   const values = args.map(({ value }) => value);
   return savedArgs !== undefined && commandArgumentsEqual(values, savedArgs)
     ? savedArgs
-    : values.filter((value) => value.trim().length > 0);
+    : args.flatMap(({ value, saved }) => (saved || value.trim().length > 0 ? [value] : []));
 }
 
 /** The config to save. `previous` is the server being edited: its switch carries over. */
@@ -348,6 +359,7 @@ export function agentMcpServerImport(
       name: server.name,
       file: source.file,
       ...(source.project === undefined ? {} : { project: source.project }),
+      ...(server.version === undefined ? {} : { version: server.version }),
     },
     name: McpServerName.make(draft.name.trim()),
     // Off only when every agent that names it has it switched off.

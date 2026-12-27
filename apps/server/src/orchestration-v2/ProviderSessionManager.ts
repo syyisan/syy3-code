@@ -755,6 +755,12 @@ export const layerWithOptions = (
           );
         },
       );
+      const takesMcpServers = (providerInstanceId: ProviderInstanceId) =>
+        registry.get(providerInstanceId).pipe(
+          Effect.flatMap((adapter) => adapter.threadTools ?? Effect.succeed({ mcpServers: false })),
+          Effect.map(({ mcpServers }) => mcpServers),
+          Effect.orElseSucceed(() => false),
+        );
       /** Holds server secrets, so it is never logged. */
       const mcpExpansions = new Map<
         ThreadId,
@@ -768,11 +774,12 @@ export const layerWithOptions = (
         "ProviderSessionManagerV2.withEnvironmentReferences",
       )(function* (
         threadId: ThreadId,
+        providerInstanceId: ProviderInstanceId,
         tools: McpProviderSessionTools,
         reason: "open" | "load" | "attach",
       ) {
         const names = environmentReferenceNames(tools.servers);
-        if (names.length === 0) {
+        if (names.length === 0 || !(yield* takesMcpServers(providerInstanceId))) {
           mcpExpansions.delete(threadId);
           return tools;
         }
@@ -831,10 +838,6 @@ export const layerWithOptions = (
           const missing = mcpExpansions.get(threadId)?.missing;
           if (missing === undefined || missing.size === 0) {
             unsetMcpVariableNotices.delete(threadId);
-            return;
-          }
-          const adapter = yield* registry.get(providerInstanceId);
-          if (!(yield* adapter.threadTools ?? Effect.succeed({ mcpServers: false })).mcpServers) {
             return;
           }
           const settings = Option.isNone(serverSettings)
@@ -1149,7 +1152,12 @@ export const layerWithOptions = (
                   device: deviceToolsAvailable,
                   tools: configured,
                 } = yield* agentAccessSettings(threadId);
-                const tools = yield* withEnvironmentReferences(threadId, configured, reason);
+                const tools = yield* withEnvironmentReferences(
+                  threadId,
+                  providerInstanceId,
+                  configured,
+                  reason,
+                );
                 const serverContext = {
                   ...mcpServerContext(threadId, configured),
                   mcpProject,
@@ -2896,7 +2904,12 @@ export const layerWithOptions = (
             threadId,
             Effect.gen(function* () {
               const { mcpProject, tools: configured } = yield* agentAccessSettings(threadId);
-              const tools = yield* withEnvironmentReferences(threadId, configured, "load");
+              const tools = yield* withEnvironmentReferences(
+                threadId,
+                runtime.instanceId,
+                configured,
+                "load",
+              );
               const session = yield* mcpSessions.read(threadId);
               if (session !== undefined) {
                 yield* mcpSessions.set({

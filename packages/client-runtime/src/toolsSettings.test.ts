@@ -94,6 +94,14 @@ const agentServer = (
 const savedServer: McpServerConfig = { enabled: true, transport };
 
 describe("isAgentMcpServerAdded", () => {
+  it("takes the environment's word on a server that holds another one's values", () => {
+    const server = { ...agentServer("tracker"), notSavedAs: ["tracker"] };
+    expect(isAgentMcpServerAdded(server, { tracker: savedServer })).toBe(false);
+    expect(isAgentMcpServerAdded(server, { tracker: savedServer, "tracker-2": savedServer })).toBe(
+      true,
+    );
+  });
+
   it("recognizes the numbered name an import picks for a long or reserved name", () => {
     for (const [name, taken] of [
       ["a".repeat(60), new Set(["a".repeat(48)])],

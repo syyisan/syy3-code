@@ -339,6 +339,14 @@ function McpServerForm({
                   </T>
                 </Hint>
               </div>
+              {leftBehind ? (
+                <p role="status" className="text-sm text-warning-foreground">
+                  <T>
+                    Values from the agent's config stay with its own command. Enter them again for
+                    the new one.
+                  </T>
+                </p>
+              ) : null}
             </>
           )}
           <VariableRows

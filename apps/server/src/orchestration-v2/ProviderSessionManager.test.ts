@@ -635,6 +635,7 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
     readonly failEventStream?: boolean;
     readonly normalizeThreadLoadModelSelection?: (selection: ModelSelection) => ModelSelection;
     readonly driver?: ProviderDriverKind;
+    readonly threadTools?: ProviderAdapter.ProviderAdapterV2["Service"]["threadTools"];
     readonly capabilities?: OrchestrationV2ProviderCapabilities;
     readonly extensionStatuses?: OrchestrationV2ProviderSession["extensionStatuses"];
     readonly mcpConfigs?: Ref.Ref<
@@ -697,7 +698,7 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
     driver: options.driver ?? CODEX_DRIVER,
     ...(options.viewedIdlePolicy ? { viewedIdlePolicy: options.viewedIdlePolicy } : {}),
     getCapabilities: () => Effect.succeed(options.capabilities ?? CodexCapabilities),
-    threadTools: Effect.succeed({ mcpServers: true, skills: true }),
+    threadTools: options.threadTools ?? Effect.succeed({ mcpServers: true, skills: true }),
     planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" }),
     openSession: (input) =>
       Effect.gen(function* () {
@@ -946,6 +947,7 @@ function layerTest(input: {
   readonly hangSessionScopeClose?: boolean;
   readonly startTurn?: Effect.Effect<void, ProviderAdapter.ProviderAdapterProtocolError>;
   readonly driver?: ProviderDriverKind;
+  readonly threadTools?: ProviderAdapter.ProviderAdapterV2["Service"]["threadTools"];
   readonly prepareCompaction?: ProviderAdapter.ProviderAdapterV2SessionRuntime["prepareCompaction"];
   readonly interruptTurn?: Effect.Effect<void>;
   readonly beforeUnload?: Effect.Effect<void>;
@@ -1002,6 +1004,7 @@ function layerTest(input: {
         ? {}
         : { normalizeThreadLoadModelSelection: input.normalizeThreadLoadModelSelection }),
       ...(input.driver === undefined ? {} : { driver: input.driver }),
+      ...(input.threadTools === undefined ? {} : { threadTools: input.threadTools }),
       ...(input.capabilities === undefined ? {} : { capabilities: input.capabilities }),
       ...(input.extensionStatuses === undefined
         ? {}
@@ -1211,6 +1214,7 @@ function runBrowserAccessScenario(input: {
   readonly nextToolOverrides?: ThreadToolOverrides;
   readonly mcpServers?: ServerSettingsType["mcpServers"];
   readonly projectMcpServers?: McpServerProjectOverrides;
+  readonly takesMcpServers?: boolean;
 }) {
   return Effect.gen(function* () {
     const state = yield* Ref.make(emptyState);
@@ -1283,6 +1287,9 @@ function runBrowserAccessScenario(input: {
       Effect.provide(
         layerTest({
           state,
+          ...(input.takesMcpServers === false && {
+            threadTools: Effect.succeed({ mcpServers: false, skills: false }),
+          }),
           idleTimeoutMs: 1_000,
           mcpConfigs,
           projectServiceLayer: layerProjectService,
@@ -5700,6 +5707,36 @@ it.effect(
         },
       ]);
     }),
+);
+
+it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+  "reads no login shell for a provider that takes no MCP servers",
+  () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const home = yield* fileSystem.makeTempDirectoryScoped();
+      yield* fileSystem.writeFileString(`${home}/sh`, `#!/bin/sh\necho read >> "${home}/reads"\n`);
+      yield* fileSystem.chmod(`${home}/sh`, 0o755);
+      const open = (takesMcpServers: boolean) =>
+        runBrowserAccessScenario({
+          enableAgentBrowserAccess: true,
+          projectOverride: true,
+          takesMcpServers,
+          mcpServers: {
+            docs: {
+              enabled: true,
+              transport: { type: "http", url: "https://docs.example.test/${DOCS}", headers: [] },
+            },
+          },
+        }).pipe(
+          Effect.provideService(HostProcess.Platform, "linux"),
+          Effect.provideService(HostProcess.Environment, { SHELL: `${home}/sh` }),
+        );
+      assert.isDefined(yield* open(false));
+      assert.isFalse(yield* fileSystem.exists(`${home}/reads`));
+      yield* open(true);
+      assert.isTrue(yield* fileSystem.exists(`${home}/reads`));
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
 it.effect.each([
