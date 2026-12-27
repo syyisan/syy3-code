@@ -25,3 +25,13 @@ export const setConnectionCatalog = DesktopIpc.makeIpcMethod({
     return yield* store.set(catalog);
   }),
 });
+
+export const canStoreConnectionCatalog = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.CAN_STORE_CONNECTION_CATALOG_CHANNEL,
+  payload: Schema.Void,
+  result: Schema.Boolean,
+  handler: Effect.fn("desktop.ipc.connectionCatalog.canStore")(function* () {
+    const store = yield* DesktopConnectionCatalogStore.DesktopConnectionCatalogStore;
+    return yield* store.canSet;
+  }),
+});

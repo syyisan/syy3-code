@@ -175,6 +175,7 @@ function layerPairingOnboarding(
   calls: Array<{ readonly url: string; readonly init: RequestInit }> = [],
   provision?: ClientCapabilities.SshEnvironmentGateway["Service"]["provision"],
   savedCredential?: BearerConnectionCredential,
+  assertCanSave: Persistence.ConnectionRegistrationStore["Service"]["assertCanSave"] = Effect.void,
 ) {
   const dependencies = Layer.mergeAll(
     layerClientPresentation,
@@ -185,6 +186,7 @@ function layerPairingOnboarding(
       listPinned: Effect.succeed([]),
     }),
     Layer.mock(Persistence.ConnectionRegistrationStore)({
+      assertCanSave,
       register: () => Effect.void,
       setEnabled: () => Effect.void,
       setPinned: () => Effect.void,
@@ -292,6 +294,28 @@ describe("connection onboarding", () => {
       expect(tokenParams.get("client_label")).toBe("syy3code Test");
       expect(tokenParams.get("client_device_type")).toBe("desktop");
       expect(tokenParams.get("client_os")).toBe("Test OS");
+    }),
+  );
+
+  it.effect("keeps the one-time code unspent when the credential could not be saved", () =>
+    Effect.gen(function* () {
+      const calls: Array<{ readonly url: string; readonly init: RequestInit }> = [];
+      const unavailable = new Persistence.ConnectionPersistenceError({
+        operation: "register-connection",
+        message: "Secure storage is unavailable.",
+      });
+      const error = yield* Onboarding.ConnectionOnboarding.pipe(
+        Effect.flatMap((onboarding) => onboarding.registerPairing(PAIRING_INPUT)),
+        Effect.provide(
+          layerPairingOnboarding(undefined, calls, undefined, undefined, Effect.fail(unavailable)),
+        ),
+        Effect.flip,
+      );
+
+      expect(error).toBe(unavailable);
+      expect(calls.map((call) => call.url)).toEqual([
+        "https://remote.example.test/.well-known/t3/environment",
+      ]);
     }),
   );
 

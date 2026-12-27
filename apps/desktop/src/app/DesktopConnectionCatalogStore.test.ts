@@ -116,7 +116,14 @@ describe("DesktopConnectionCatalogStore", () => {
       Effect.gen(function* () {
         const store = yield* DesktopConnectionCatalogStore.DesktopConnectionCatalogStore;
         const catalog = '{"schemaVersion":1,"targets":[]}';
+        const fileSystem = yield* FileSystem.FileSystem;
+        const { stateDir } = yield* DesktopEnvironment.DesktopEnvironment;
 
+        assert.isTrue(yield* store.canSet);
+        assert.isFalse(
+          (yield* fileSystem.exists(stateDir)) &&
+            (yield* fileSystem.readDirectory(stateDir)).length > 0,
+        );
         assert.isTrue(yield* store.set(catalog));
         assert.deepStrictEqual(yield* store.get, Option.some(catalog));
       }),
@@ -127,6 +134,7 @@ describe("DesktopConnectionCatalogStore", () => {
     withStore(
       Effect.gen(function* () {
         const store = yield* DesktopConnectionCatalogStore.DesktopConnectionCatalogStore;
+        assert.isFalse(yield* store.canSet);
         assert.isFalse(yield* store.set("{}"));
         assert.deepStrictEqual(yield* store.get, Option.none());
       }),
