@@ -194,9 +194,10 @@ export function renderedMarkdownText(
   return blocks.join("\0");
 }
 
-// A piece's shown text for find and its fragment ids, parsed once. Splitting a file again makes
-// new chunk and footnote objects, so entries for old text are dropped with them.
-const findTextByPiece = new WeakMap<object, string>();
+// A piece's shown text for find, collected once per `findKey`, and its fragment ids, parsed once.
+// Splitting a file again makes new chunk and footnote objects, so entries for old text are dropped
+// with them.
+const findTextByPiece = new WeakMap<object, { readonly key: string; readonly text: string }>();
 const fragmentsByPiece = new WeakMap<object, readonly PieceFragment[]>();
 
 /** An id a piece renders; `slug` is set when a heading's id was derived from its text. */
@@ -480,6 +481,23 @@ export function ChunkedMarkdown(props: {
     serverEnvironment.configValueAtom(props.threadRef.environmentId),
     (config) => config?.environment.capabilities.windowsDrivePaths,
   );
+  // Mirrors what renderItem shows for the piece; links resolve as FileMarkdownPreview's do.
+  const linkBase: LinkBase = {
+    cwd: props.cwd,
+    dir: fileMarkdownBaseDir(props.cwd, props.relativePath),
+    windowsDrivePaths,
+  };
+  // The host's settings can load after the file, and change what find must count.
+  const findKey = JSON.stringify([
+    linkBase.cwd,
+    linkBase.dir,
+    linkBase.windowsDrivePaths ?? null,
+    math,
+  ]);
+  const [findContent, setFindContent] = useState(() => ({ chunks, findKey }));
+  if (findContent.chunks !== chunks || findContent.findKey !== findKey) {
+    setFindContent({ chunks, findKey });
+  }
   const positionKey = JSON.stringify([
     props.threadRef.environmentId,
     props.threadRef.threadId,
@@ -496,19 +514,14 @@ export function ChunkedMarkdown(props: {
   );
   if (awaitingSaved) return spinner;
 
-  // Mirrors what renderItem shows for the piece; links resolve as FileMarkdownPreview's do.
-  const linkBase: LinkBase = {
-    cwd: props.cwd,
-    dir: fileMarkdownBaseDir(props.cwd, props.relativePath),
-    windowsDrivePaths,
-  };
   const findText = (row: number) => {
     const item = items[row];
     const piece =
       item?.kind === "footnotes" ? (props.plainFootnotes ?? props.footnotes) : item?.chunk;
     if (!item || !piece) return "";
-    let text = findTextByPiece.get(piece);
-    if (text !== undefined) return text;
+    const cached = findTextByPiece.get(piece);
+    if (cached?.key === findKey) return cached.text;
+    let text: string;
     if (item.kind === "footnotes") {
       text = renderedMarkdownText(
         item.section.text,
@@ -532,7 +545,7 @@ export function ChunkedMarkdown(props: {
         chunkExtensions(prepared.footnotesMode),
       );
     }
-    findTextByPiece.set(piece, text);
+    findTextByPiece.set(piece, { key: findKey, text });
     return text;
   };
 
@@ -753,7 +766,7 @@ export function ChunkedMarkdown(props: {
   return (
     <RenderedMarkdownFind
       fileKey={positionKey}
-      content={chunks}
+      content={findContent}
       rowCount={items.length}
       rowText={findText}
       loading={props.loading === true}
