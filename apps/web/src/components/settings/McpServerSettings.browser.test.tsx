@@ -137,3 +137,32 @@ it("offers no editing on an environment without MCP server settings", async () =
   await expect.element(screen.getByText(/does not support this setting/)).toBeVisible();
   await expect.element(screen.getByRole("button", { name: "Add server" })).toBeDisabled();
 });
+
+it("adds no OAuth client, and clears a saved one the user deletes", async () => {
+  const mail = {
+    enabled: true,
+    transport: { type: "http" as const, url: "https://mail.example.test/mcp", headers: [] },
+  };
+  const withClient = { ...mail, transport: { ...mail.transport, oauth: { clientId: "mine" } } };
+  {
+    await using screen = await renderSettings({ servers: { mail } });
+    await screen.getByRole("button", { name: "Edit" }).click();
+    await configuration().fill(JSON.stringify(withClient));
+    await save();
+    await expect.element(screen.getByRole("alert")).toBeVisible();
+    expect(state.updateSettings).not.toHaveBeenCalled();
+  }
+  await using screen = await renderSettings({ servers: { mail: withClient }, saved: { mail } });
+  await screen.getByRole("button", { name: "Edit" }).click();
+  await configuration().fill(JSON.stringify(mail));
+  await save();
+  await expect.element(configuration()).not.toBeInTheDocument();
+  expect(state.updateSettings).toHaveBeenCalledWith({
+    environmentId,
+    input: {
+      patch: {
+        mcpServers: { mail: { ...mail, transport: { ...mail.transport, oauth: null } } },
+      },
+    },
+  });
+});
