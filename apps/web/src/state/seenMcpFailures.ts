@@ -75,10 +75,14 @@ export function useHasUnseenMcpFailures(): boolean {
   return hasUnseenMcpFailures(current, seen);
 }
 
-/** The environment's failures nobody saw in Settings → Tools here yet, by `mcpFailureKey`. */
-export function useUnseenMcpFailures(environmentId: EnvironmentId): ReadonlyArray<string> {
+/** Which failures are in Settings → Tools and which still need to be seen, by `mcpFailureKey`. */
+export function useMcpFailureVisibility(environmentId: EnvironmentId) {
   const { current, seen } = useMcpFailureKeys();
-  return (current[environmentId] ?? []).filter((key) => !seen[environmentId]?.includes(key));
+  const listedMcpFailures = current[environmentId] ?? [];
+  return {
+    listedMcpFailures,
+    unseenMcpFailures: listedMcpFailures.filter((key) => !seen[environmentId]?.includes(key)),
+  };
 }
 
 export function markMcpFailuresSeen(

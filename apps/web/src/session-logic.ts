@@ -661,9 +661,10 @@ export interface TimelineEntriesInput {
   readonly locale?: string;
   /**
    * The MCP startup failures nobody has seen in Settings → Tools on this client, by
-   * `mcpFailureKey`. Chat leaves out notices about any other. Undefined shows every notice.
+   * `mcpFailureKey`. Undefined shows every notice.
    */
   readonly unseenMcpFailures?: ReadonlyArray<string> | undefined;
+  readonly listedMcpFailures?: ReadonlyArray<string> | undefined;
 }
 
 export interface TimelineEntriesProjection {
@@ -677,6 +678,11 @@ export function deriveTimelineEntriesFromVisibleTurnItems(
 ): TimelineEntry[] {
   const committedMessageIds = new Set<string>();
   const entries: TimelineEntry[] = [];
+  // The last field of mcpFailureKey is the reason. The rest identifies the server in Settings.
+  const failureScope = (key: string) => key.slice(0, key.lastIndexOf(",") + 1) || key;
+  const listedFailures = new Set(input.listedMcpFailures);
+  const listedScopes = new Set(input.listedMcpFailures?.map(failureScope));
+  const unseenFailures = new Set(input.unseenMcpFailures);
   const attemptByRootNodeId = new Map(
     (input.attempts ?? []).map((attempt) => [attempt.rootNodeId, attempt] as const),
   );
@@ -715,7 +721,11 @@ export function deriveTimelineEntriesFromVisibleTurnItems(
     if (
       item.type === "system_notice" &&
       input.unseenMcpFailures !== undefined &&
-      item.mcpStartupFailures?.some((key) => input.unseenMcpFailures?.includes(key)) === false
+      item.mcpStartupFailures?.some(
+        (key) =>
+          unseenFailures.has(key) ||
+          (!listedFailures.has(key) && listedScopes.has(failureScope(key))),
+      ) === false
     )
       continue;
     if (turnItemIsWithdrawnReply(item)) continue;
@@ -1109,7 +1119,8 @@ function reuseTimelineEntries(
     !shallow(input.nodes, before.nodes) ||
     !samePlanStatuses(input.plans, before.plans) ||
     input.resolve !== before.resolve ||
-    !shallow(input.unseenMcpFailures, before.unseenMcpFailures)
+    !shallow(input.unseenMcpFailures, before.unseenMcpFailures) ||
+    !shallow(input.listedMcpFailures, before.listedMcpFailures)
   ) {
     return null;
   }

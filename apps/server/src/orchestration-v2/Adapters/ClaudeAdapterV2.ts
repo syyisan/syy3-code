@@ -11029,7 +11029,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                     }
                   : {
                       title: `MCP server ${status.name} failed to start`,
-                      message: `The ${status.name} MCP server failed to start${detail === undefined ? "" : `: ${detail}`}.`,
+                      message: `The ${status.name} MCP server failed to start.`,
                       level: "warning" as const,
                       ...(delegated
                         ? {}

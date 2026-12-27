@@ -165,7 +165,7 @@ export class McpProviderSessions extends Context.Service<
     /**
      * A running process keeps listing servers removed or turned off since it started. With the
      * current `settings`, a failure of one is dropped, since nothing would clear it later. Returns
-     * the failure as listed for the server now, if it is.
+     * this thread's failure with its scope, even while Settings shows another thread's report.
      */
     readonly reportStartup: (
       threadId: ThreadId,
@@ -505,7 +505,7 @@ const make = Effect.gen(function* () {
           entry.name === name &&
           entry.definedBy === definedBy &&
           entry.projectId === projectId;
-        const listed = yield* SubscriptionRef.updateSomeAndGet(failures, (current) => {
+        yield* SubscriptionRef.updateSome(failures, (current) => {
           const index = current.findIndex(isListed);
           const row = current[index];
           if (row === undefined && status === null) return Option.none();
@@ -537,7 +537,7 @@ const make = Effect.gen(function* () {
           if (next === undefined) return Option.some(current.toSpliced(index, 1));
           return Option.some(row === undefined ? [...current, next] : current.with(index, next));
         });
-        return listed.find(isListed);
+        return status === null ? undefined : { instanceId, name, definedBy, projectId, ...status };
       },
     ),
     clearStartupFailures: Effect.fn("McpProviderSessions.clearStartupFailures")((matches) =>

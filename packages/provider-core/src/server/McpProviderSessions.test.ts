@@ -73,7 +73,12 @@ it.effect("a thread's MCP sign-in stays until that thread recovers or is unloade
     yield* sessions.reportStartup(a, instance, name, signIn(a));
     yield* sessions.reportStartup(b, instance, name, null);
     assert.deepEqual(yield* signInThreads, [a]);
-    yield* sessions.reportStartup(b, instance, name, { canDisable: true });
+    const ordinary = yield* sessions.reportStartup(b, instance, name, {
+      canDisable: true,
+      reason: "left-out",
+    });
+    assert.include(ordinary, { reason: "left-out" });
+    assert.isUndefined(ordinary?.signIn);
     assert.deepEqual(yield* signInThreads, [a]);
     yield* sessions.reportStartup(b, instance, name, signIn(b));
     assert.deepEqual(yield* signInThreads, [b]);

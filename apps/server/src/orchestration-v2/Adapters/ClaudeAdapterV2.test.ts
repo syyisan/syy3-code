@@ -9672,7 +9672,9 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           environment: yield* savedClaudeHome(WAKE_NATIVE_SESSION),
           freshQueueOnReopen: true,
           mcp: {
-            mcpServerStatus: Effect.sync(() => [{ name: "linear", status: linearStatus }]),
+            mcpServerStatus: Effect.sync(() => [
+              { name: "linear", status: linearStatus, error: "connect ECONNREFUSED" },
+            ]),
             readMcpResource: () => Effect.die("unexpected MCP resource read"),
             callMcpTool: () => Effect.die("unexpected MCP tool call"),
           },
@@ -9716,7 +9718,8 @@ describe("ClaudeAdapterV2 background wake turns", () => {
                 event.type === "turn_item.updated" &&
                 event.turnItem.type === "system_notice" &&
                 (broken === "failed"
-                  ? event.turnItem.mcpStartupFailures?.length === 1 &&
+                  ? event.turnItem.message === "The linear MCP server failed to start." &&
+                    event.turnItem.mcpStartupFailures?.length === 1 &&
                     event.turnItem.mcpStartupFailures[0] === listedKeys[0]
                   : event.turnItem.mcpSignIn !== undefined),
             ).length,

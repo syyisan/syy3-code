@@ -375,16 +375,27 @@ it.effect("lists servers apart when only their written values differ", () =>
 it.effect("says which look-alike a saved server is not a copy of", () =>
   Effect.gen(function* () {
     const stdio = (token: string) => ({ command: "notes", env: { TOKEN: token } });
-    const http = (token: string) => ({ url: "https://notes.example/mcp", headers: { Key: token } });
-    for (const [entry, saved] of [
-      [stdio, { type: "stdio", command: "notes", args: [], env: [["TOKEN", "LEAKtwo"]] }],
-      [http, { type: "http", url: "https://notes.example/mcp", headers: [["key", "LEAKtwo"]] }],
+    const http = (token: string, header = "Key") => ({
+      url: "https://notes.example/mcp",
+      headers: { [header]: token },
+    });
+    const respelled = (token: string) => http(token, "KEY");
+    for (const [entry, other, saved] of [
+      [stdio, stdio, { type: "stdio", command: "notes", args: [], env: [["TOKEN", "LEAKtwo"]] }],
+      ...[http, respelled].map(
+        (other) =>
+          [
+            http,
+            other,
+            { type: "http", url: "https://notes.example/mcp", headers: [["key", "LEAKtwo"]] },
+          ] as const,
+      ),
     ] as const) {
       const variables = (entries: ReadonlyArray<readonly [string, string]>) =>
         entries.map(([name, value]) => ({ name, value, sensitive: true }));
-      const file = (token: string) => JSON.stringify({ mcpServers: { notes: entry(token) } });
+      const file = (notes: unknown) => JSON.stringify({ mcpServers: { notes } });
       const { servers } = yield* inHome(
-        { ".claude.json": file("LEAKone"), ".cursor/mcp.json": file("LEAKtwo") },
+        { ".claude.json": file(entry("LEAKone")), ".cursor/mcp.json": file(other("LEAKtwo")) },
         () => list,
         () => ({
           mcpServers: {
