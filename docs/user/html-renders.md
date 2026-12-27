@@ -6,6 +6,8 @@ Pages use your current theme, including custom themes, and follow light and dark
 
 Agents can place local images in a page by file path. syy3code embeds them when the page is published, so the page keeps working after the original files move or are deleted. Deleting the thread deletes its pages. Only threads with Full access can reference a local image by path; other threads embed it as a `data:` URI.
 
+[Find in thread](keybindings.md#find-in-the-current-thread) also searches the text syy3code saves when a page is published. It jumps to the page and outlines it. It cannot search pages published before this version, or on a server without the headless browser.
+
 Before publishing, agents check their work with screenshots from a small headless browser that syy3code keeps for itself; it never uses a browser you installed. The first preview on a machine downloads it once (about 120 MB) into syy3code's data folder, so that preview can take a minute. Browser tabs on a remote environment use the same browser, so whichever comes first downloads it. Some Linux hosts need [setup](remote-access.md#browser-host-setup) before it can start. Pages publish without it.
 
 Previews can load public resources such as CDN scripts, but nothing on your local network. The machine running the environment looks up each name, and previews block names that resolve to private or reserved addresses. Clash or Mihomo in fake-IP DNS mode can return these addresses, so external resources can fail there. The preview's console messages can identify affected hostnames. Inline the resource, add its host to `fake-ip-filter`, or switch that machine's proxy DNS to `redir-host`.

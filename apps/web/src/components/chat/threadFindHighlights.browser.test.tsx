@@ -312,6 +312,24 @@ it("tints a formula that holds a match, keeps text around it highlighted, and cl
   expect(formula.dataset.threadFindMatch).toBeUndefined();
 });
 
+it("reports a visual as the active match, since its text is inside a frame", async () => {
+  using timeline = mountTimeline(
+    `<div data-timeline-row-id="chart" style="position: relative; height: 80px"><span data-thread-find-text data-thread-find-visual style="position: absolute; inset: 0"></span></div>`,
+  );
+  const onActiveRange = vi.fn<(range: Range | null) => void>();
+  await using _screen = await render(
+    <Highlights
+      container={timeline.container}
+      query="revenue"
+      activeRowId="chart"
+      activeOccurrence={0}
+      navigationId={0}
+      onActiveRange={onActiveRange}
+    />,
+  );
+  expect(onActiveRange.mock.lastCall?.[0]?.getBoundingClientRect().height).toBe(80);
+});
+
 it("starts at occurrence 0 when the top visible row forwards to another entry", () => {
   using timeline = mountTimeline(
     `<div data-timeline-row-id="work-1" style="height: 120px">

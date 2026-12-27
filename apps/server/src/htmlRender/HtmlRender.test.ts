@@ -836,6 +836,35 @@ fs.createReadStream(null, { fd: 3 }).on("end", quit).on("data", (chunk) => {
     }),
   );
 
+  it.live("saves the text a published page shows, whatever its scripts replace", (ctx) =>
+    Effect.gen(function* () {
+      const executable = (yield* HostProcess.Environment)[TEST_BROWSER_ENV];
+      if (!executable) return ctx.skip(`Set ${TEST_BROWSER_ENV} to run this test.`);
+      yield* Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const config = yield* ServerConfig.ServerConfig;
+        const htmlRender = yield* HtmlRender.HtmlRender;
+        const reference = yield* htmlRender.publish({
+          localImages: false,
+          threadId: ThreadId.make("thread-html-find"),
+          title: "Revenue",
+          height: 200,
+          html: [
+            "<h1>Quarterly\n revenue</h1><p hidden>secret draft</p><p id=late></p>",
+            '<script>late.textContent = "North region";',
+            'String.prototype.slice = String.prototype.trim = () => "forged".repeat(1e6);</script>',
+          ].join(""),
+        });
+        expect(reference.heights?.length).toBeGreaterThan(0);
+        expect(
+          yield* fileSystem.readFileString(
+            `${config.attachmentsDir}/${reference.attachmentId}.html.txt`,
+          ),
+        ).toBe("Quarterly revenue North region");
+      }).pipe(Effect.provide(layerHtmlRender(executable)));
+    }),
+  );
+
   it.live("keeps every local file but the page itself out of the browser", (ctx) =>
     Effect.gen(function* () {
       const executable = (yield* HostProcess.Environment)[TEST_BROWSER_ENV];
