@@ -643,10 +643,8 @@ it.effect("completes a sign-in once, however often its address is pasted", () =>
     const oauth = yield* McpClientOAuth.McpClientOAuth;
     const server = httpServer("twice", mock.url);
     const callback = approve((yield* oauth.start(server)).authorizationUrl).href;
-    const attempts = yield* Effect.all(
-      [1, 2].map(() => oauth.complete(server, callback).pipe(Effect.result)),
-      { concurrency: "unbounded" },
-    );
+    const paste = oauth.complete(server, callback).pipe(Effect.result);
+    const attempts = yield* Effect.all([paste, paste], { concurrency: "unbounded" });
     assert.deepStrictEqual(attempts.map(({ _tag }) => _tag).toSorted(), ["Failure", "Success"]);
     const exchanges = mock.grants.length;
     const again = yield* Effect.flip(oauth.complete(server, callback));
