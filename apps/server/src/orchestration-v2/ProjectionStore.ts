@@ -514,6 +514,8 @@ const PROMPT_NARROWING_BLOCKING_FILTERS = [
 
 export interface ProjectionRecordFilter {
   readonly providerThreadIds?: ReadonlyArray<ProviderThreadId>;
+  /** Only provider threads visible to this thread with pending background tasks. */
+  readonly providerThreadsWithPendingBackgroundTasksOnly?: true;
   readonly providerTurnIds?: ReadonlyArray<ProviderTurnId>;
   readonly providerTurnAttemptIds?: ReadonlyArray<RunAttemptId>;
   readonly attemptIds?: ReadonlyArray<RunAttemptId>;
@@ -5778,6 +5780,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                    AND provider_thread_id IS NOT NULL
                ))`
             }
+              ${filter?.providerThreadsWithPendingBackgroundTasksOnly ? sql`AND ${providerThreadHasPendingBackgroundTasks}` : sql``}
               ${filter?.providerThreadIds === undefined ? sql`` : sql`AND provider_thread_id IN (SELECT value FROM json_each(${encodeIdList(filter.providerThreadIds)}))`}
             ORDER BY COALESCE(first_run_ordinal, 0), provider_thread_id ASC
           `
@@ -8667,6 +8670,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 delegatedTaskMessagesOnly: true,
                 turnItemTypes: ["user_message", "notification"],
                 turnItemStatuses: ["pending"],
+                omitSettledSubagents: true,
               },
             );
             // Spells migration 84's order and predicate so the window walks that index.
