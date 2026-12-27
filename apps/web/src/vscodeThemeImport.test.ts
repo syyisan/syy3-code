@@ -3,6 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   getThemeColorsForMode,
   parseThemeFile,
+  serializeThemeFile,
   themeColorToHex,
   THEME_FILE_VERSION,
   toCanonicalThemeColor,
@@ -456,6 +457,91 @@ describe("VS Code theme import", () => {
     expect(blue).toBeGreaterThan(200);
     expect(blue).toBeGreaterThan(red);
     expect(green).toBeGreaterThan(red);
+  });
+
+  it("keeps the theme's syntax colors with TextMate precedence", () => {
+    const theme = parseVsCodeThemeFile({
+      type: "dark",
+      colors: { "editor.background": "#101820", "editor.foreground": "#aabbcc" },
+      tokenColors: [
+        { scope: "keyword", settings: { foreground: "#ff00ff" } },
+        { scope: "keyword.control", settings: { foreground: "#ff0000" } },
+        { scope: ["string.quoted", "source.ts comment"], settings: { foreground: "#00ff00" } },
+        { scope: "comment", settings: { foreground: "#ffff0080", fontStyle: "italic bold" } },
+        { scope: "entity.other.attribute-name", settings: { foreground: "#d19a66" } },
+        { scope: "entity.other.attribute-name.id", settings: { foreground: "#61afef" } },
+        { scope: "markup.heading", settings: { fontStyle: "bold" } },
+        { scope: "variable", settings: { fontStyle: "italic bold" } },
+        { scope: "variable.parameter", settings: { fontStyle: "" } },
+        { scope: "markup.inserted.diff", settings: { foreground: "#a6e3a1" } },
+        { scope: "markup.deleted", settings: { foreground: "#f38ba8" } },
+      ],
+    });
+    expect(theme.syntax?.dark).toMatchObject({
+      keyword: { color: "#ff0000" },
+      operator: { color: "#ff00ff" },
+      string: { color: "#00ff00" },
+      "selector.class": { color: "#d19a66" },
+      "selector.id": { color: "#61afef" },
+      "selector.pseudo": { color: "#d19a66" },
+      "diff.plus": { color: "#a6e3a1" },
+      "diff.minus": { color: "#f38ba8" },
+      comment: { color: "#888c10", font_style: "italic", font_weight: 700 },
+      foreground: { color: "#aabbcc" },
+    });
+    expect(theme.syntax?.dark?.title).toEqual({ font_weight: 700 });
+    expect(theme.syntax?.dark?.variable).toEqual({ font_style: "italic", font_weight: 700 });
+    expect(theme.syntax?.dark?.["variable.parameter"]).toEqual({
+      font_style: "normal",
+      font_weight: 400,
+    });
+    expect(parseThemeFile(JSON.parse(serializeThemeFile(theme))).syntax).toEqual(theme.syntax);
+  });
+
+  it("bounds the work a hostile theme file can ask for", () => {
+    const colors = { "editor.background": "#101820" };
+    const keyword = (foreground: string) => ({ scope: "keyword", settings: { foreground } });
+    const syntaxOf = (tokenColors: unknown[]) =>
+      parseVsCodeThemeFile({ type: "dark", colors, tokenColors }).syntax?.dark;
+
+    // The color patterns take quadratic time, so an over-long value is refused before they run.
+    expect(syntaxOf([keyword(`#ff00ff${" ".repeat(200)}`)])).toBeUndefined();
+    expect(
+      syntaxOf([{ scope: "keyword,".repeat(30_000), settings: { foreground: "#ff00ff" } }]),
+    ).toBeUndefined();
+
+    const comment = { scope: "comment", settings: { foreground: "#222222" } };
+    const crowded = syntaxOf([
+      comment,
+      ...Array.from({ length: 5_000 }, () => keyword("#111111")),
+      keyword("#ff00ff"),
+    ]);
+    expect(crowded).toMatchObject({ keyword: { color: "#ff00ff" } });
+    expect(crowded).not.toHaveProperty("comment");
+  });
+
+  it("drops syntax colors it cannot use from a shared theme file", () => {
+    const file = (dark: unknown) => ({
+      version: THEME_FILE_VERSION,
+      name: "Shared",
+      appearance: "dark",
+      colors: { canvas: "#101820" },
+      syntax: { dark },
+    });
+    const parsed = parseThemeFile(
+      file({
+        keyword: { color: "#ff00ff", font_weight: 700 },
+        comment: { color: "url(https://example.test/x)", font_style: "oblique" },
+        "bad key": { color: "#ff00ff" },
+      }),
+    );
+    expect(parsed.syntax).toEqual({ dark: { keyword: { color: "#ff00ff", font_weight: 700 } } });
+
+    const many = Object.fromEntries(
+      Array.from({ length: 5_000 }, (_, index) => [`token${index}`, { color: "#ff00ff" }]),
+    );
+    expect(Object.keys(parseThemeFile(file(many)).syntax!.dark!)).toHaveLength(128);
+    expect(parseThemeFile({ ...file({}), syntax: "keyword" }).syntax).toBeUndefined();
   });
 
   it("pairs light and dark files from one family into dual-mode themes", () => {

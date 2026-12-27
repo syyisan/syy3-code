@@ -65,7 +65,8 @@ is saved separately on each device.
 
 On web and desktop, choose **Create theme** to adjust a palette, or import a syy3code or VS Code
 theme. The theme editor's color picker lets you select an area of the app to find the color to
-change. Export your theme as JSON to share it.
+change. Export your theme as JSON to share it. An
+imported VS Code theme also colors code and diffs with its own syntax colors.
 
 ### Custom CSS
 

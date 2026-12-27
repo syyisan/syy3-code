@@ -10,7 +10,7 @@ import { DiffWorkerPoolProvider } from "../DiffWorkerPoolProvider";
 import {
   DIFF_SURFACE_THEME_UNSAFE_CSS,
   getRenderablePatch,
-  resolveDiffThemeName,
+  useDiffThemeName,
   resolveFileDiffPath,
 } from "../../lib/diffRendering";
 import { PREFERRED_HIGHLIGHTER } from "../../lib/syntaxHighlighting";
@@ -34,6 +34,7 @@ export default function UserMessageReviewCommentCard({
 }) {
   const m = useMessages();
   const renderedAppearance = useRenderedAppearance();
+  const diffThemeName = useDiffThemeName(renderedAppearance);
   const ctx = use(TimelineRowCtx);
   const patch = buildReviewCommentRenderablePatch(comment);
   const renderablePatch = getRenderablePatch(patch, `review-comment:${comment.id}`, undefined, m);
@@ -81,7 +82,7 @@ export default function UserMessageReviewCommentCard({
               options={{
                 collapsed: false,
                 diffStyle: "unified",
-                theme: resolveDiffThemeName(renderedAppearance),
+                theme: diffThemeName,
                 themeType: renderedAppearance,
                 preferredHighlighter: PREFERRED_HIGHLIGHTER,
                 unsafeCSS: DIFF_SURFACE_THEME_UNSAFE_CSS,
