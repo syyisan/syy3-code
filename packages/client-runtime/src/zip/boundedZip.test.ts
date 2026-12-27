@@ -134,6 +134,51 @@ function summarize(files: Map<string, { bytes: Uint8Array; date: Date; directory
   );
 }
 
+describe("folders separated by backslashes", () => {
+  const text = (value: string) => new TextEncoder().encode(value);
+  const withMadeBy = (bytes: ArrayBuffer, system: number) => {
+    const view = new DataView(bytes);
+    const eocd = bytes.byteLength - 22;
+    let offset = view.getUint32(eocd + 16, true);
+    for (let index = view.getUint16(eocd + 10, true); index > 0; index -= 1) {
+      view.setUint8(offset + 5, system);
+      offset += 46 + view.getUint16(offset + 28, true);
+    }
+    return bytes;
+  };
+  const paths = async (names: readonly string[], system = 0) => {
+    const bytes = withMadeBy(
+      buildZip(names.map((name) => ({ name, data: text(name.endsWith("\\") ? "" : name) }))),
+      system,
+    );
+    return [...(await boundedZip(bytes))].map(([name, file]) => [name, file.directory]);
+  };
+
+  it("opens as folders in an archive Windows made", async () => {
+    expect(await paths(["site\\", "site\\css\\main.css", "readme.txt"])).toEqual([
+      ["site/", true],
+      ["site/css/main.css", false],
+      ["readme.txt", false],
+    ]);
+  });
+
+  it("stay part of the file name when another system made the archive or it also uses slashes", async () => {
+    expect(await paths(["a\\b.txt"], 3)).toEqual([["a\\b.txt", false]]);
+    expect(await paths(["a\\b.txt", "c/d.txt"])).toEqual([
+      ["a\\b.txt", false],
+      ["c/d.txt", false],
+    ]);
+  });
+
+  it("keeps every file when two names would become the same path, and never leaves the archive", async () => {
+    expect(await paths(["\\a.txt", "a.txt"])).toEqual([
+      ["\\a.txt", false],
+      ["a.txt", false],
+    ]);
+    expect(await paths(["..\\a.txt"])).toEqual([["..\\a.txt", false]]);
+  });
+});
+
 it("enforces xmlLimit whatever the case of the extension", async () => {
   const bytes = await new JSZip()
     .file("word/document.XML", "x".repeat(200))

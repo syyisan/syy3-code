@@ -14,6 +14,7 @@ export interface ZipDirectoryInfo {
   readonly encrypted: boolean;
   /** Null for an archive that only JSZip reads the way it always has. */
   readonly entries: readonly ZipDirectoryEntry[] | null;
+  readonly backslashPaths: boolean;
 }
 
 const UNIX_FILE_TYPE_MASK = 0o170000;
@@ -115,6 +116,9 @@ export function checkZipDirectory(bytes: ArrayBuffer, entryLimit = 2048): ZipDir
   let records = 0;
   let entries: ZipDirectoryEntry[] | null = fastPathEligible ? [] : null;
   let encrypted = false;
+  // Windows PowerShell's Compress-Archive separates folders with `\`. In other archives it can be
+  // part of a file name, or half of a Shift JIS or GBK character.
+  let backslashPaths = true;
   for (let offset = directoryEnd - directorySize; offset < directoryEnd;) {
     if (offset + 46 > directoryEnd || view.getUint32(offset, true) !== 0x02014b50)
       throw new ZipError({ code: "zip-directory-damaged" });
@@ -127,6 +131,11 @@ export function checkZipDirectory(bytes: ArrayBuffer, entryLimit = 2048): ZipDir
     const commentLength = view.getUint16(offset + 32, true);
     const nextOffset = offset + 46 + nameLength + extraLength + commentLength;
     if (nextOffset > directoryEnd) throw new ZipError({ code: "zip-directory-damaged" });
+    const name = new Uint8Array(bytes, offset + 46, nameLength);
+    backslashPaths &&=
+      view.getUint8(offset + 5) === 0 &&
+      !name.includes(0x2f) &&
+      ((flags & 0x0800) !== 0 || name.every((byte) => byte < 0x80));
 
     if (entries !== null) {
       const madeBy = view.getUint16(offset + 4, true) >>> 8;
@@ -174,5 +183,5 @@ export function checkZipDirectory(bytes: ArrayBuffer, entryLimit = 2048): ZipDir
 
     offset = nextOffset;
   }
-  return { encrypted, entries: records === expectedCount ? entries : null };
+  return { encrypted, entries: records === expectedCount ? entries : null, backslashPaths };
 }
