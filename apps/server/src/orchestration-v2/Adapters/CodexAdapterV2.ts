@@ -14,6 +14,7 @@ import {
   promptSuggestionSource,
 } from "@t3tools/provider-core/server/promptSuggestion";
 import { makeProviderTextDeltaCoalescer } from "./ProviderTextDeltaCoalescer.ts";
+import { codexMcpError } from "./codexMcpError.ts";
 import {
   mcpToolPresentation,
   type McpToolPresentation,
@@ -127,6 +128,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Function from "effect/Function";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Predicate from "effect/Predicate";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
@@ -177,7 +179,6 @@ import {
   withVendorCliInstallPath,
 } from "@t3tools/provider-core/server/instanceEnvironment";
 import * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
-import { mcpStartupDetail } from "@t3tools/provider-core/server/mcpStartupDetail";
 import { resolveT3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import {
@@ -2379,6 +2380,7 @@ export function makeCodexAppServerProtocolLogger(input: {
   }
 
   const routeThread = makeCodexProtocolThreadRouter();
+  const withoutMcpErrorText = makeCodexMcpErrorFilter();
   return (event) => {
     if (!shouldPersistProviderEvent("native", event)) return Effect.void;
     const threadId = event.stage === "decoded" ? routeThread(event.direction, event.payload) : null;
@@ -2389,11 +2391,45 @@ export function makeCodexAppServerProtocolLogger(input: {
           protocol: "codex.app-server",
           kind: "protocol",
           providerSessionId: input.providerSessionId,
-          event: redactCodexProtocolValue(boundProviderEventForLogging(event)),
+          event: redactCodexProtocolValue(
+            boundProviderEventForLogging(
+              event.stage === "decoded"
+                ? { ...event, payload: withoutMcpErrorText(event.direction, event.payload) }
+                : event,
+            ),
+          ),
         },
         threadId,
       )
       .pipe(Effect.ignore);
+  };
+}
+
+/** Replaces the free text of MCP startup and sign-in failures, wherever a frame carries it. */
+function makeCodexMcpErrorFilter() {
+  const signIns = new Map<string | number, string>();
+  return (direction: "incoming" | "outgoing", frame: unknown): unknown => {
+    if (!Predicate.isObject(frame)) return frame;
+    const { id, method, params } = frame as Record<string, unknown>;
+    const name = readCodexProtocolPath(params, "name");
+    if (method === "mcpServer/oauth/login" && direction === "outgoing") {
+      if (typeof id === "string" || typeof id === "number") signIns.set(id, String(name));
+      return frame;
+    }
+    if (method === undefined && direction === "incoming") {
+      if (typeof id !== "string" && typeof id !== "number") return frame;
+      const server = signIns.get(id);
+      signIns.delete(id);
+      return server === undefined || !("error" in frame)
+        ? frame
+        : { id, error: { message: codexMcpError(server, null) } };
+    }
+    const reportsMcpError =
+      method === "mcpServer/startupStatus/updated" || method === "mcpServer/oauthLogin/completed";
+    const error = readCodexProtocolPath(params, "error");
+    return reportsMcpError && Predicate.isObject(params) && typeof error === "string"
+      ? { ...frame, params: { ...params, error: codexMcpError(String(name), error) } }
+      : frame;
   };
 }
 
@@ -2472,6 +2508,8 @@ function isVariableMap(key: string, value: unknown): value is Record<string, unk
 function isSensitiveCodexProtocolKey(key: string): boolean {
   const normalized = key.replace(/[^a-z0-9]/gi, "").toLowerCase();
   return (
+    normalized === "authorizationurl" ||
+    normalized === "authurl" ||
     normalized.endsWith("authorization") ||
     normalized.endsWith("apikey") ||
     normalized.endsWith("token") ||
@@ -3704,7 +3742,6 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               }
               // Codex can't tell a server T3 must sign in to again from any other failure.
               const signIn = failure.signIn || (yield* gatewaySignInRequired(threadId, name));
-              const detail = mcpStartupDetail(failure.message, session?.mcpSecrets);
               if (reported) {
                 yield* mcpSessions.reportStartup(
                   threadId,
@@ -3717,9 +3754,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                         session?.tools?.servers.some((server) => server.name === name) === true),
                     ...(signIn
                       ? { signIn: { threadId, providerThreadId: context.providerThread.id } }
-                      : detail === undefined
-                        ? {}
-                        : { detail }),
+                      : { detail: failure.message }),
                   },
                   yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => undefined)),
                 );
@@ -3754,7 +3789,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   type: "system_notice",
                   status: "completed",
                   title: `MCP server ${name} failed to start`,
-                  message: detail ?? `MCP server ${name} failed to start.`,
+                  message: failure.message,
                   ...(signIn
                     ? { mcpSignIn: { server: name } }
                     : reported
@@ -6928,7 +6963,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               new Map<string, CodexMcpStartupFailure | null>();
             if (payload.status === "failed") {
               failures.set(payload.name, {
-                message: payload.error?.trim() || `MCP server ${payload.name} failed to start.`,
+                message: codexMcpError(payload.name, payload.error),
                 signIn: codexMcpStartupNeedsSignIn(payload),
               });
               mcpStartupFailures.set(payload.threadId, failures);
@@ -11990,6 +12025,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   Effect.provide(FetchHttpClient.layer),
                   Effect.provideService(FetchHttpClient.RequestInit, { redirect: "manual" }),
                   Effect.provideService(HttpClient.TracerPropagationEnabled, false),
+                  // Span attributes would record the code and state in the address.
+                  Effect.provideService(HttpClient.TracerDisabledWhen, () => true),
                   Effect.timeout("10 seconds"),
                   Effect.as(true),
                   Effect.orElseSucceed(() => false),

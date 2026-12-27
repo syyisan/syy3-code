@@ -1,3 +1,6 @@
+// @effect-diagnostics nodeBuiltinImport:off - Codex's callback listener is a plain node:http server.
+import * as NodeHttp from "node:http";
+
 import { historyResponseItems } from "@t3tools/provider-core/server/handoffBudget";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
 import {
@@ -58,6 +61,7 @@ import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
+import * as Tracer from "effect/Tracer";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import * as Sink from "effect/Sink";
@@ -432,6 +436,37 @@ describe("CodexAdapterV2 native protocol logging", () => {
       });
       // A `${NAME}` in the address or the command line can hold a secret too.
       assert.notInclude(JSON.stringify(writes.splice(0)), "filled-");
+      // What a server answered, and the sign-in pages it gave, can repeat a credential too.
+      const answered = "HTTP status 401: answered-header answered-body";
+      const frames: ReadonlyArray<["incoming" | "outgoing", unknown]> = [
+        [
+          "incoming",
+          {
+            method: "mcpServer/startupStatus/updated",
+            params: { threadId: null, name: "docs", status: "failed", error: answered },
+          },
+        ],
+        ["outgoing", { id: 10, method: "mcpServer/oauth/login", params: { name: "docs" } }],
+        [
+          "incoming",
+          { id: 10, result: { authorizationUrl: "https://docs.test/?state=answered-state" } },
+        ],
+        ["outgoing", { id: 11, method: "mcpServer/oauth/login", params: { name: "docs" } }],
+        ["incoming", { id: 11, error: { code: 1, message: answered, data: answered } }],
+        [
+          "incoming",
+          {
+            method: "mcpServer/oauthLogin/completed",
+            params: { name: "docs", success: false, error: answered },
+          },
+        ],
+      ];
+      for (const [direction, payload] of frames) {
+        yield* protocolLogger({ direction, stage: "decoded", payload });
+      }
+      const signInLog = JSON.stringify(writes.splice(0));
+      assert.notInclude(signInLog, "answered-");
+      assert.include(signInLog, "failed to start: HTTP status 401");
       yield* startThread(1, "thread-1", "native-1");
       yield* startThread(2, "thread-2", "native-2");
       yield* protocolLogger({
@@ -6235,6 +6270,120 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     ),
   );
 
+  it.effect("delivers a pasted sign-in address to Codex without recording it", () => {
+    const spans: Array<unknown> = [];
+    const tracer = Tracer.make({
+      span: (options) => {
+        const span = new Tracer.NativeSpan(options);
+        const end = span.end.bind(span);
+        span.end = (endTime, exit) => {
+          spans.push([span.name, [...span.attributes], span.events]);
+          end(endTime, exit);
+        };
+        return span;
+      },
+    });
+    return Effect.gen(function* () {
+      const nativeThreadId = "mcp-pasted-sign-in-thread";
+      const reached = yield* Deferred.make<string>();
+      const port = yield* Effect.acquireRelease(
+        Effect.callback<NodeHttp.Server>((resume) => {
+          const server = NodeHttp.createServer((request, response) => {
+            response.end();
+            Deferred.doneUnsafe(reached, Effect.succeed(request.url ?? ""));
+          });
+          server.listen(0, "127.0.0.1", () => resume(Effect.succeed(server)));
+        }),
+        (server) => Effect.sync(() => server.close()),
+      ).pipe(Effect.map((server) => (server.address() as { port: number }).port));
+      const redirectUri = `http://127.0.0.1:${port}/callback`;
+      const authorizationUrl = `https://linear.example/authorize?redirect_uri=${encodeURIComponent(redirectUri)}&state=pasted-state`;
+      const harness = yield* makeCodexReplayHarness(
+        makeCodexReplayTranscript({
+          scenario: "codex-mcp-pasted-sign-in",
+          entries: [
+            ...codexReplayPreamble({
+              nativeThreadId,
+              nativeTurnId: "unused",
+              prompt: "work",
+            }).slice(0, 5),
+            {
+              type: "expect_outbound",
+              label: "mcpServerStatus/list",
+              frame: {
+                id: 3,
+                method: "mcpServerStatus/list",
+                params: {
+                  serverName: "linear",
+                  threadId: nativeThreadId,
+                  detail: "toolsAndAuthOnly",
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              label: "mcpServerStatus/list",
+              frame: { id: 3, result: { data: [] } },
+            },
+            {
+              type: "expect_outbound",
+              label: "mcpServer/oauth/login",
+              frame: {
+                id: 4,
+                method: "mcpServer/oauth/login",
+                params: { name: "linear", threadId: nativeThreadId },
+              },
+            },
+            {
+              type: "emit_inbound",
+              label: "mcpServer/oauth/login",
+              frame: { id: 4, result: { authorizationUrl } },
+            },
+            {
+              type: "emit_inbound",
+              label: "mcpServer/oauthLogin/completed",
+              frame: {
+                method: "mcpServer/oauthLogin/completed",
+                params: { name: "linear", threadId: nativeThreadId, success: true },
+              },
+            },
+          ],
+        }),
+        undefined,
+        undefined,
+        undefined,
+        (entry) =>
+          entry.label === "mcpServer/oauthLogin/completed"
+            ? Deferred.await(reached).pipe(Effect.asVoid)
+            : Effect.void,
+      );
+      const { mcpSignIn } = harness.runtime;
+      assert.isDefined(mcpSignIn);
+      const input = { providerThread: harness.providerThread, server: "linear" };
+      yield* mcpSignIn.start(input);
+      yield* mcpSignIn.complete({
+        ...input,
+        callbackUrl: `${redirectUri}?code=pasted-code&state=pasted-state`,
+      });
+      assert.equal(yield* Deferred.await(reached), "/callback?code=pasted-code&state=pasted-state");
+      const recorded = JSON.stringify(spans, (_, value: unknown) =>
+        typeof value === "bigint" ? String(value) : value,
+      );
+      assert.include(recorded, "CodexAdapterV2.mcpSignIn.complete");
+      assert.notMatch(recorded, /pasted-(?:code|state)/);
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          layerAdapterServices,
+          NodeServices.layer,
+          NodeCrypto.layer,
+          Layer.succeed(Tracer.Tracer, tracer),
+        ),
+      ),
+    );
+  });
+
   it.effect.each(["before", "during", "before, with its notice dismissed,"] as const)(
     "surfaces a user MCP server that fails to start %s the turn, with a sign-in when it needs one",
     (timing) =>
@@ -6582,15 +6731,15 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         "mcp-startup-repeat-run-2: MCP server other failed to start",
         "mcp-startup-repeat-run-2: MCP server t3-code failed to start",
       ]);
-      assert.include(JSON.stringify(harness.events), "boom at https://other.test");
-      assert.notMatch(JSON.stringify(harness.events), /me:key|token=abc/);
+      assert.include(JSON.stringify(harness.events), "MCP server other failed to start.");
+      assert.notMatch(JSON.stringify(harness.events), /me:key|token=abc|boom/);
       const sessions = yield* McpProviderSessions.McpProviderSessions;
       const failed = (yield* sessions.startupFailures).map(({ name, detail }) => [name, detail]);
       assert.deepEqual(
         failed.map(([name]) => name),
         ["computer-use", "flaky", "other"],
       );
-      assert.equal(failed[2]?.[1], "boom at https://other.test");
+      assert.equal(failed[2]?.[1], "MCP server other failed to start.");
       yield* harness.runtime.startTurn({
         ...turn,
         runId: RunId.make("mcp-startup-repeat-run-3"),
