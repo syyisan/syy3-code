@@ -60,13 +60,13 @@ describe("MCP server form", () => {
     (url) => {
       const moved = { ...draft, url };
       expect(secretsLeftBehind(moved)).toBe(true);
-      expect(draftProblem(moved, none)).toEqual({ field: "clientSecret", reason: "missing" });
-      const withClient = { ...moved, oauth: { ...moved.oauth, clientSecret: "retyped" } };
-      expect(draftProblem(withClient, none)).toMatchObject({ field: "variable", reason: "value" });
-      const retyped = {
-        ...withClient,
+      expect(draftProblem(moved, none)).toMatchObject({ field: "variable", reason: "value" });
+      const withHeader = {
+        ...moved,
         variables: moved.variables.map((variable) => ({ ...variable, value: "new" })),
       };
+      expect(draftProblem(withHeader, none)).toEqual({ field: "clientSecret", reason: "missing" });
+      const retyped = { ...withHeader, oauth: { ...moved.oauth, clientSecret: "retyped" } };
       expect(draftProblem(retyped, none)).toBeUndefined();
       expect(draftConfig(retyped, saved).transport).toEqual({
         type: "http",

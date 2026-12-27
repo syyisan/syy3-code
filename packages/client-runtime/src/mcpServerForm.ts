@@ -177,7 +177,9 @@ export function draftProblemCopy(problem: McpServerDraftProblem): string {
     case "clientId":
       return msg("Enter the client ID you registered.");
     case "clientSecret":
-      return msg("Enter the client secret again. The saved one stays with the old address.");
+      return msg(
+        "Enter the client secret again. The saved one belongs to the address it was entered for.",
+      );
     case "issuer":
     case "tokenEndpoint":
       return msg("Enter an http:// or https:// URL.");
@@ -244,8 +246,6 @@ export function draftProblem(
     const url = draft.url.trim();
     if (url.length === 0) return { field: "url", reason: "missing" };
     if (!isHttpUrl(url)) return { field: "url", reason: "invalid" };
-    const problem = oauthProblem(draft);
-    if (problem !== undefined) return problem;
   }
   const seen = new Set<string>();
   for (const variable of draft.variables) {
@@ -260,7 +260,7 @@ export function draftProblem(
       return { field: "variable", id: variable.id, reason: "value" };
     }
   }
-  return undefined;
+  return draft.kind === "http" ? oauthProblem(draft) : undefined;
 }
 
 function variableOf(draft: McpServerDraft, variable: McpVariableDraft): McpServerVariable {

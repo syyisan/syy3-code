@@ -9,15 +9,19 @@ import {
   DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
   type ManagedPolicySummary,
+  type McpGatewayServer,
+  type McpGatewayServersInput,
+  mcpServerTransportSummary,
   type McpServerConfig,
   ProjectId,
   ProviderDriverKind,
   type ServerSettings,
   type ServerSettingsPatch,
 } from "@t3tools/contracts";
-import { configOf, mcpServerConfigs } from "@t3tools/client-runtime/tools-settings";
+import { mcpServerConfigs } from "@t3tools/client-runtime/tools-settings";
 import { applyServerSettingsPatch } from "@t3tools/shared/serverSettings";
 import * as Cause from "effect/Cause";
+import * as Effect from "effect/Effect";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
@@ -31,13 +35,20 @@ interface FakeEnvironment {
   /** Absent on an environment that can't copy the agents' servers. */
   readonly agents?: AgentMcpServers | "failed" | "reading";
   readonly policy?: ManagedPolicySummary;
+  /** What each server's sign-in is; one left out needs none. An older environment lists nothing. */
+  readonly signIns?: SignIns | "older" | "failed";
+  /** The environment ignores the project it is asked about, as one without project servers does. */
+  readonly ignoresProject?: boolean;
 }
+type SignIns = Readonly<Record<string, Partial<McpGatewayServer>>>;
 
 const state = vi.hoisted(() => ({
   scope: null as unknown,
   denied: new Set<string>(),
   updateSettings: vi.fn(),
   importServer: vi.fn(),
+  signIn: vi.fn<(value: unknown) => Effect.Effect<unknown>>(),
+  signOut: vi.fn(),
   reads: 0,
 }));
 const environmentAtom = Atom.family((_: EnvironmentId) =>
@@ -62,12 +73,13 @@ vi.mock(import("../../state/server"), async (original) => {
   );
   const configValueAtom = Atom.family((id: EnvironmentId) =>
     Atom.make((get) => {
-      const { projectEdits, policy, agents } = get(environmentAtom(id));
+      const { projectEdits, policy, agents, signIns } = get(environmentAtom(id));
       return {
         environment: {
           capabilities: {
             agentTools: true,
             projectMcpServerEdits: projectEdits,
+            ...(signIns !== "older" && { mcpGatewaySignIn: true }),
             ...(agents !== undefined && { agentMcpServerImport: true }),
           },
         },
@@ -85,6 +97,27 @@ vi.mock(import("../../state/server"), async (original) => {
         : AsyncResult.success(agents);
     }),
   );
+  const mcpGatewayServers = Atom.family((key: string) =>
+    Atom.make((get) => {
+      const [id, asked] = JSON.parse(key) as [EnvironmentId, ProjectId | null];
+      const { settings, signIns = {}, ignoresProject } = get(environmentAtom(id));
+      if (signIns === "failed") return AsyncResult.failure(Cause.fail(new Error("No answer.")));
+      const ofProject = ignoresProject ? undefined : (asked ?? undefined);
+      const servers = Object.entries(mcpServerConfigs(settings, ofProject)).map(
+        ([name, { transport }]): McpGatewayServer => ({
+          name,
+          summary: mcpServerTransportSummary(transport),
+          signIn: "no-sign-in",
+          ...(signIns === "older" ? {} : signIns[name]),
+        }),
+      );
+      return AsyncResult.success({
+        enabled: true,
+        servers,
+        ...(ofProject && { projectId: ofProject }),
+      });
+    }),
+  );
   return {
     ...actual,
     serverEnvironment: {
@@ -94,16 +127,32 @@ vi.mock(import("../../state/server"), async (original) => {
       agentMcpServers: (target: { readonly environmentId: EnvironmentId }) =>
         agentMcpServers(target.environmentId),
       importAgentMcpServer: "import",
+      mcpGatewayServers: (target: {
+        readonly environmentId: EnvironmentId;
+        readonly input: McpGatewayServersInput;
+      }) =>
+        mcpGatewayServers(JSON.stringify([target.environmentId, target.input.projectId ?? null])),
+      mcpGatewaySignInStart: {
+        label: "sign-in",
+        permissionAtom: () => Atom.make(() => !state.denied.has(AuthProvidersManageScope)),
+        run: (_: unknown, value: unknown) => Effect.suspend(() => state.signIn(value)),
+      },
+      mcpGatewaySignOut: "sign-out",
     } as never,
   };
 });
 vi.mock(import("../../state/use-atom-command"), async (original) => ({
   ...(await original()),
   useAtomCommand: ((command: unknown) =>
-    command === "import" ? state.importServer : state.updateSettings) as never,
+    command === "import"
+      ? state.importServer
+      : command === "sign-out"
+        ? state.signOut
+        : state.updateSettings) as never,
 }));
 
 import { appAtomRegistry, AppAtomRegistryProvider } from "../../rpc/atomRegistry";
+import { closeMcpSignIn } from "../mcp/mcpSignInFlow";
 import { ToolsSettingsPanel } from "./ToolsSettingsPanel";
 
 const laptop = EnvironmentId.make("tools-laptop");
@@ -129,19 +178,23 @@ const mail: McpServerConfig = {
   },
 };
 
-/** What an environment stores and sends back: secrets blanked, and an omitted OAuth client kept. */
-function stored(previous: McpServerConfig | undefined, config: McpServerConfig): McpServerConfig {
+/** What an environment sends back of what it stores: secrets blanked. */
+function redacted(config: McpServerConfig): McpServerConfig {
   const { transport } = config;
   const blank = <V extends { readonly sensitive: boolean; readonly name: string }>(value: V) =>
     value.sensitive ? { name: value.name, value: "", sensitive: true, valueRedacted: true } : value;
   if (transport.type === "stdio") {
     return { ...config, transport: { ...transport, env: transport.env.map(blank) } };
   }
-  const saved = previous?.transport.type === "http" ? previous.transport : undefined;
-  const oauth = transport.oauth ?? (saved?.url === transport.url ? saved.oauth : undefined);
+  const { oauth, ...http } = transport;
+  const clientSecret = { value: "", sensitive: true, valueRedacted: true };
   return {
     ...config,
-    transport: { ...transport, headers: transport.headers.map(blank), ...(oauth && { oauth }) },
+    transport: {
+      ...http,
+      headers: http.headers.map(blank),
+      ...(oauth && { oauth: { ...oauth, ...(oauth.clientSecret && { clientSecret }) } }),
+    },
   };
 }
 
@@ -162,10 +215,7 @@ function saveOnEnvironment({
   const after = applyServerSettingsPatch(before, patch);
   const redact = (id?: ProjectId) =>
     Object.fromEntries(
-      Object.entries(mcpServerConfigs(after, id)).map(([name, config]) => [
-        name,
-        stored(configOf(mcpServerConfigs(before, id), name), config),
-      ]),
+      Object.entries(mcpServerConfigs(after, id)).map(([name, config]) => [name, redacted(config)]),
     );
   const overrides = after.projectSettingsOverrides[projectId];
   const settings: ServerSettings = {
@@ -195,7 +245,7 @@ function importOnEnvironment({
   const { mcpServers } = environment(environmentId).settings;
   setServers(environmentId, {
     ...mcpServers,
-    [name]: stored(undefined, server as McpServerConfig),
+    [name]: redacted(server as McpServerConfig),
   });
   return Promise.resolve({ _tag: "Success", value: undefined });
 }
@@ -228,11 +278,16 @@ function renderTools(options: {
   readonly policy?: ManagedPolicySummary;
   readonly denied?: ReadonlyArray<string>;
   readonly agents?: FakeEnvironment["agents"];
+  readonly signIns?: FakeEnvironment["signIns"];
+  readonly ignoresProject?: boolean;
 }) {
   state.scope = options.scope ?? inEnvironment(laptop);
   state.denied = new Set(options.denied);
   state.updateSettings.mockReset().mockImplementation(saveOnEnvironment);
   state.importServer.mockReset().mockImplementation(importOnEnvironment);
+  state.signIn.mockReset().mockReturnValue(Effect.never);
+  state.signOut.mockReset().mockResolvedValue({ _tag: "Success", value: {} });
+  closeMcpSignIn();
   state.reads = 0;
   appAtomRegistry.set(environmentAtom(laptop), {
     settings: {
@@ -245,6 +300,8 @@ function renderTools(options: {
     projectEdits: options.projectEdits ?? true,
     ...(options.policy && { policy: options.policy }),
     ...(options.agents && { agents: options.agents }),
+    ...(options.signIns && { signIns: options.signIns }),
+    ...(options.ignoresProject && { ignoresProject: true }),
   });
   appAtomRegistry.set(environmentAtom(remote), {
     settings: DEFAULT_SERVER_SETTINGS,
@@ -327,7 +384,11 @@ it("keeps an untouched secret and the OAuth client through an edit and a switch"
   await expect
     .element(secret("Value of header X-Key"))
     .toHaveAttribute("placeholder", "Saved. Type to replace it.");
-  await expect.element(dialog().getByText(/sign in|oauth|startup/i)).not.toBeInTheDocument();
+  await expect.element(field("Client ID")).toHaveValue("mine");
+  await expect.element(secret("Client secret")).toHaveValue("");
+  await expect
+    .element(secret("Client secret"))
+    .toHaveAttribute("placeholder", "Saved. Type to replace it.");
   await button("Add header").click();
   await dialog().getByRole("textbox", { name: "Header name" }).last().fill("X-Team");
   await secret("Value of header X-Team").fill("shop");
@@ -339,7 +400,6 @@ it("keeps an untouched secret and the OAuth client through an edit and a switch"
   await vi.waitFor(() => expect(patches()).toHaveLength(2));
   for (const { input } of patches()) {
     const { transport } = input.patch.mcpServers.mail;
-    expect(transport).not.toHaveProperty("oauth");
     expect(transport.headers[0]).toEqual({
       name: "X-Key",
       value: "",
@@ -347,10 +407,17 @@ it("keeps an untouched secret and the OAuth client through an edit and a switch"
       valueRedacted: true,
     });
   }
+  expect(patches()[0].input.patch.mcpServers.mail.transport.oauth).toEqual({
+    clientId: "mine",
+    clientSecret: { value: "", sensitive: true, valueRedacted: true },
+  });
+  // A switch leaves the client out, so it never carries an old one back.
+  expect(patches()[1].input.patch.mcpServers.mail.transport).not.toHaveProperty("oauth");
   expect(environment(laptop).settings.mcpServers.mail).toMatchObject({
     enabled: false,
     transport: { oauth: { clientId: "mine" } },
   });
+  expect(state.signOut).not.toHaveBeenCalled();
 });
 
 it("asks for the secrets again when the address moves to another site", async () => {
@@ -358,7 +425,6 @@ it("asks for the secrets again when the address moves to another site", async ()
   await button("Edit mail").click();
   await field("URL").fill("https://elsewhere.example.test/mcp");
   await expect.element(page.getByText(/Saved secrets stay with the old address/)).toBeVisible();
-  await expect.element(page.getByText(/removes the OAuth client/)).toBeVisible();
   await submit("Save");
   await expect.element(page.getByText("Enter a value, or remove it.")).toBeVisible();
   await expect.element(secret("Value of header X-Key")).toHaveFocus();
@@ -366,11 +432,24 @@ it("asks for the secrets again when the address moves to another site", async ()
 
   await secret("Value of header X-Key").fill("new key");
   await submit("Save");
+  await expect.element(secret("Client secret")).toHaveFocus();
+  expect(state.signOut).not.toHaveBeenCalled();
+  await secret("Client secret").fill("new secret");
+  // The old address's sign-in goes while the environment still knows that address.
+  state.signOut.mockImplementation(async () => {
+    expect(patches()).toEqual([]);
+    return { _tag: "Success", value: {} };
+  });
+  await submit("Save");
   await expect.element(dialog()).not.toBeInTheDocument();
+  expect(state.signOut.mock.calls).toEqual([
+    [{ environmentId: laptop, input: { server: "mail", removingFrom: null } }],
+  ]);
   expect(patches()[0].input.patch.mcpServers.mail.transport).toEqual({
     type: "http",
     url: "https://elsewhere.example.test/mcp",
     headers: [{ name: "X-Key", value: "new key", sensitive: true }],
+    oauth: { clientId: "mine", clientSecret: { value: "new secret", sensitive: true } },
   });
 });
 
@@ -534,6 +613,192 @@ it("works with the keyboard alone", async () => {
     enabled: false,
     transport: { type: "http", url: "https://t.example.test", headers: [] },
   });
+});
+
+const http = (host: string, extra: Partial<McpServerConfig> = {}): McpServerConfig => ({
+  enabled: true,
+  transport: { type: "http", url: `https://${host}.example.test/mcp`, headers: [] },
+  ...extra,
+});
+const rowOf = (name: string) =>
+  page.getByRole("listitem").filter({ has: page.getByRole("switch", { name, exact: true }) });
+
+it("says in words how each server is signed in, and offers what helps", async () => {
+  await using _screen = await renderTools({
+    servers: {
+      tracker,
+      mail,
+      docs: http("docs"),
+      open: http("open"),
+      done: http("done"),
+      lost: http("lost"),
+      private: http("private"),
+      plain: http("plain"),
+      off: http("off", { enabled: false }),
+    },
+    signIns: {
+      docs: { signIn: "signed-out" },
+      done: { signIn: "signed-in" },
+      lost: { signIn: "unreachable" },
+      private: { signIn: "unreachable", unreachableReason: "untrusted-certificate" },
+      plain: { signIn: "no-sign-in", unavailable: "insecure-address" },
+      off: { signIn: "signed-in", unavailable: "turned-off" },
+    },
+  });
+  for (const [name, status, action] of [
+    ["tracker", "Runs on this environment", null],
+    ["mail", "Uses its headers", null],
+    ["docs", "Needs a sign-in", "Sign in to docs"],
+    ["open", "Needs no sign-in", null],
+    ["done", "Signed in", "Sign out of done"],
+    ["lost", "No answer", "Check lost again"],
+    ["private", "Untrusted certificate", "Check private again"],
+    ["plain", "Can't sign in", null],
+    ["off", "Signed in", "Sign out of off"],
+  ] as const) {
+    await expect.element(rowOf(name).getByText(status, { exact: true })).toBeVisible();
+    const actions = rowOf(name).getByRole("button", { name: /^(Sign|Check)/ });
+    await (action === null
+      ? expect.element(actions).not.toBeInTheDocument()
+      : expect.element(actions).toHaveAccessibleName(action));
+  }
+  await expect.element(rowOf("private").getByText(/NODE_EXTRA_CA_CERTS/)).toBeVisible();
+});
+
+it("signs in to the server's own address, and out", async () => {
+  await using _screen = await renderTools({
+    servers: { docs: http("docs"), done: http("done") },
+    signIns: { docs: { signIn: "signed-out" }, done: { signIn: "signed-in" } },
+  });
+  await button("Sign in to docs").click();
+  expect(state.signIn.mock.calls).toEqual([[{ environmentId: laptop, input: { server: "docs" } }]]);
+  await button("Sign out of done").click();
+  expect(state.signOut.mock.calls).toEqual([
+    [{ environmentId: laptop, input: { server: "done" } }],
+  ]);
+});
+
+it("signs in to a project's own server, and leaves the environment's to its own page", async () => {
+  await using _screen = await renderTools({
+    scope: inProject(laptop),
+    servers: { docs: http("docs") },
+    project: { shop: http("shop") },
+    signIns: { docs: { signIn: "signed-out" }, shop: { signIn: "signed-out" } },
+  });
+  await expect.element(rowOf("docs").getByText("Needs a sign-in")).toBeVisible();
+  await expect.element(button("Sign in to docs")).not.toBeInTheDocument();
+  await button("Sign in to shop").click();
+  expect(state.signIn.mock.calls).toEqual([
+    [{ environmentId: laptop, input: { server: "shop", projectId } }],
+  ]);
+});
+
+it("offers no sign-in from an answer about another project", async () => {
+  await using _screen = await renderTools({
+    scope: inProject(laptop),
+    servers: { shop: http("shop") },
+    project: { shop: http("shop") },
+    signIns: { shop: { signIn: "signed-out" } },
+    ignoresProject: true,
+  });
+  await expect.element(rowOf("shop").getByText(/Checking the sign-in/)).toBeVisible();
+  await expect.element(button("Sign in to shop")).not.toBeInTheDocument();
+});
+
+it.each([
+  ["an older environment", { signIns: "older" }, /To sign in to servers from here, update/, null],
+  [
+    "a policy",
+    {
+      signIns: {
+        docs: { signIn: "no-sign-in", unavailable: "labs-off" },
+        done: { signIn: "signed-in", unavailable: "labs-off" },
+      },
+      policy: { organization: "Example Org", lockedSettings: [], limits: { mcpGateway: false } },
+    },
+    /Example Org's policy does not let .* sign in to MCP servers/,
+    "Sign out of done",
+  ],
+  [
+    "a connection that can't manage providers",
+    {
+      signIns: { docs: { signIn: "signed-out" }, done: { signIn: "signed-in" } },
+      denied: [AuthProvidersManageScope],
+    },
+    /can only view these servers/,
+    null,
+  ],
+] as const)(
+  "leaves no dead sign-in button under %s, and says why",
+  async (_, options, why, out) => {
+    await using _screen = await renderTools({
+      servers: { docs: http("docs"), done: http("done") },
+      ...(options as object),
+    });
+    await expect.element(page.getByText(why)).toBeVisible();
+    await expect.element(button("Sign in to docs")).not.toBeInTheDocument();
+    await (out === null
+      ? expect.element(button("Sign out of done")).not.toBeInTheDocument()
+      : expect.element(button(out)).toBeEnabled());
+  },
+);
+
+it("checks the sign-ins again after a failure", async () => {
+  await using _screen = await renderTools({ servers: { docs: http("docs") }, signIns: "failed" });
+  await expect.element(page.getByRole("alert")).toMatchTextContent(/Could not check the sign-ins/);
+  await act(() => setEnvironment(laptop, { signIns: { docs: { signIn: "signed-out" } } }));
+  await expect.element(button("Sign in to docs")).toBeVisible();
+});
+
+it("signs out before it removes a server, and keeps the server when that fails", async () => {
+  await using _screen = await renderTools({
+    scope: inProject(laptop),
+    project: { shop: http("shop") },
+    signIns: { shop: { signIn: "signed-in" } },
+  });
+  const confirm = () =>
+    page.getByRole("alertdialog").getByRole("button", { name: "Remove", exact: true }).click();
+  state.signOut.mockResolvedValue(AsyncResult.failure(Cause.fail(new Error("Disk is full."))));
+  await button("Remove shop").click();
+  await confirm();
+  await expect.element(page.getByRole("alertdialog")).not.toBeInTheDocument();
+  expect(patches()).toEqual([]);
+
+  state.signOut.mockResolvedValue({ _tag: "Success", value: {} });
+  await button("Remove shop").click();
+  await confirm();
+  await expect.element(button("Remove shop")).not.toBeInTheDocument();
+  expect(state.signOut).toHaveBeenLastCalledWith({
+    environmentId: laptop,
+    input: { server: "shop", removingFrom: projectId },
+  });
+});
+
+it("takes the user's own OAuth client, and drops it again", async () => {
+  await using _screen = await renderTools({ servers: { docs: http("docs") } });
+  await button("Edit docs").click();
+  await expect.element(field("Client ID")).not.toBeInTheDocument();
+  await button("Your own").click();
+  await submit("Save");
+  await expect.element(field("Client ID")).toHaveFocus();
+  await field("Client ID").fill("my-app");
+  await secret("Client secret").fill("typed");
+  await expect.element(secret("Client secret")).toHaveAttribute("type", "password");
+  await field("Issuer (optional)").fill("https://login.example.test");
+  await submit("Save");
+  await expect.element(dialog()).not.toBeInTheDocument();
+  expect(patches()[0].input.patch.mcpServers.docs.transport.oauth).toEqual({
+    clientId: "my-app",
+    clientSecret: { value: "typed", sensitive: true },
+    issuer: "https://login.example.test",
+  });
+
+  await button("Edit docs").click();
+  await expect.element(secret("Client secret")).toHaveValue("");
+  await button("Automatic").click();
+  await submit("Save");
+  await expect.element(dialog()).not.toBeInTheDocument();
+  expect(patches()[1].input.patch.mcpServers.docs.transport.oauth).toBeNull();
 });
 
 const source = (driver: string, agent: string, file: string) => ({
