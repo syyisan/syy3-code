@@ -39,6 +39,7 @@ import {
   ANTIGRAVITY_SUBAGENT_BATCH_TITLE,
   antigravitySubagentLaunches,
   describeAntigravitySubagentLaunches,
+  makeAntigravitySubagentTranscriptBatch,
   readAntigravityChildrenAtWork,
   readAntigravityDetachedChildrenAtWork,
   readAntigravityExecutedModel,
@@ -444,6 +445,14 @@ export function makeAntigravityAcpAdapterFlavor(
     ),
   );
 
+  const wrapSubagentTranscriptReader =
+    (
+      profileDir: string,
+      reader: typeof readAntigravitySubagentTranscript,
+    ): NonNullable<AcpAdapterV2Flavor["readSubagentTranscript"]> =>
+    ({ sessionId, ...input }) =>
+      reader({ ...input, profileDirectory: profileDir, rootSessionId: sessionId });
+
   return {
     driver: ANTIGRAVITY_PROVIDER,
     // Not checked whether the agent reads the project's own settings, or can be told not to.
@@ -585,23 +594,15 @@ export function makeAntigravityAcpAdapterFlavor(
           toolMayChangeOutlivingSubagents: antigravityToolMayChangeOutlivingSubagents,
           outlivingSubagentsAtWork: ({ sessionId }) =>
             readAntigravityDetachedChildrenAtWork({ profileDirectory, rootSessionId: sessionId }),
-          readSubagentTranscript: ({
-            sessionId,
-            nativeTaskId,
-            childSessionId,
-            launch,
-            siblings,
-            finalize,
-          }) =>
-            readAntigravitySubagentTranscript({
+          readSubagentTranscript: wrapSubagentTranscriptReader(
+            profileDirectory,
+            readAntigravitySubagentTranscript,
+          ),
+          makeSubagentTranscriptBatch: () =>
+            wrapSubagentTranscriptReader(
               profileDirectory,
-              rootSessionId: sessionId,
-              nativeTaskId,
-              childSessionId,
-              launch,
-              siblings,
-              finalize,
-            }),
+              makeAntigravitySubagentTranscriptBatch(),
+            ),
           hasPendingReply: (sessionId: string) =>
             readAntigravityPendingReply({
               profileDirectory,
