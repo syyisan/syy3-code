@@ -9,8 +9,9 @@ import {
   type McpServerTransport,
   type McpServerVariable,
   type ProjectId,
+  type ServerSettings,
 } from "@t3tools/contracts";
-import { MCP_VARIABLE } from "@t3tools/shared/agentTools";
+import { MCP_VARIABLE, mcpServerStartsEagerly } from "@t3tools/shared/agentTools";
 import { isWebUrl } from "@t3tools/shared/url";
 import * as Schema from "effect/Schema";
 import { msg } from "gt-i18n";
@@ -61,6 +62,10 @@ export interface McpServerDraft {
   /** A client registered with the server's sign-in, for servers that don't register one. */
   readonly oauth: McpOAuthDraft;
   readonly savedOAuth?: McpServerOAuth;
+  /** Whether a command server starts with every session instead of on first use. */
+  readonly eager: boolean;
+  /** `eager` when an edit began; unset for a new server. */
+  readonly openedEager?: boolean;
 }
 
 export interface McpOAuthDraft {
@@ -81,9 +86,15 @@ export const newVariableDraft = (): McpVariableDraft => ({
   sensitive: true,
 });
 
-export function initialDraft(mode: McpServerFormMode): McpServerDraft {
+export function initialDraft(
+  mode: McpServerFormMode,
+  settings: ServerSettings | null,
+): McpServerDraft {
   if (mode.kind === "add") return draftOf("");
-  if (mode.kind === "edit") return draftOf(mode.name, mode.config.transport);
+  if (mode.kind === "edit") {
+    const eager = settings !== null && mcpServerStartsEagerly(settings, mode.projectId, mode.name);
+    return { ...draftOf(mode.name, mode.config.transport), eager, openedEager: eager };
+  }
   const draft = draftOf(mode.name, mode.server.transport);
   return {
     ...draft,
@@ -120,8 +131,13 @@ export function draftOf(name: string, transport?: McpServerTransport): McpServer
       : {}),
     oauth: oauthDraftOf(transport?.type === "http" ? transport.oauth : undefined),
     variables,
+    eager: false,
   };
 }
+
+/** The startup choice to save, or undefined to leave the environment's own. */
+export const draftStartup = (draft: McpServerDraft): boolean | undefined =>
+  draft.kind === "stdio" && draft.eager !== draft.openedEager ? draft.eager : undefined;
 
 const oauthDraftOf = (oauth: McpServerOAuth | undefined): McpOAuthDraft => ({
   manual: oauth !== undefined,

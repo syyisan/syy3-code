@@ -14708,6 +14708,8 @@
   "fa7e3e7d7949e758": "Keys written in its command, arguments or URL are not copied, because settings keep those readable. Set these environment variables where {appName} runs:",
   "e890edc0ba455a52": "{appName} may fill these in differently than the agent does. Check them:",
   "529fe4653d8015de": "{appName} has no place for these settings, so they are not copied:",
+  "2d6a035295600e4f": "Start with every session",
+  "886075e363e50229": "Claude otherwise starts it when it first uses one of its tools. Other agents always start it with the session. Turn this on for a server that watches files or opens a port.",
   "9e836ce6ddd29a60": "Every agent in this environment gets it. The agent's own config stays as it is.",
   "d52d09a9f02df486": "The agent's config has changed. Close this and add the server again.",
   "5ab75978563ce0d2": "Turn {server} back on",

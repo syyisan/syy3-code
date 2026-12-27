@@ -43,6 +43,8 @@ interface FakeEnvironment {
   readonly icons?: Readonly<Record<string, string>>;
   /** The environment ignores the project it is asked about, as one without project servers does. */
   readonly ignoresProject?: boolean;
+  /** The environment can start command servers on first use. */
+  readonly startup?: boolean;
 }
 type SignIns = Readonly<Record<string, Partial<McpGatewayServer>>>;
 
@@ -79,7 +81,7 @@ vi.mock(import("../../state/server"), async (original) => {
   );
   const configValueAtom = Atom.family((id: EnvironmentId) =>
     Atom.make((get) => {
-      const { projectEdits, policy, agents, agentSwitches, signIns, icons } = get(
+      const { projectEdits, policy, agents, agentSwitches, signIns, icons, startup } = get(
         environmentAtom(id),
       );
       return {
@@ -88,6 +90,7 @@ vi.mock(import("../../state/server"), async (original) => {
             agentTools: true,
             projectMcpServerEdits: projectEdits,
             ...(signIns !== "older" && { mcpGatewaySignIn: true }),
+            ...(startup && { mcpServerStartup: true }),
             ...(icons && { mcpServerIcons: true }),
             ...(agents !== undefined && { agentMcpServerImport: true }),
             ...(agentSwitches && { agentMcpServerUpdates: true }),
@@ -310,6 +313,7 @@ function renderTools(options: {
   readonly dismissed?: ReadonlyArray<string>;
   readonly icons?: FakeEnvironment["icons"];
   readonly ignoresProject?: boolean;
+  readonly startup?: boolean;
 }) {
   state.scope = options.scope ?? inEnvironment(laptop);
   state.denied = new Set(options.denied);
@@ -337,6 +341,7 @@ function renderTools(options: {
     ...(options.signIns && { signIns: options.signIns }),
     ...(options.icons && { icons: options.icons }),
     ...(options.ignoresProject && { ignoresProject: true }),
+    ...(options.startup && { startup: true }),
   });
   appAtomRegistry.set(environmentAtom(remote), {
     settings: DEFAULT_SERVER_SETTINGS,
@@ -504,6 +509,59 @@ it("keeps an untouched secret and the OAuth client through an edit and a switch"
     transport: { oauth: { clientId: "mine" } },
   });
   expect(state.signOut).not.toHaveBeenCalled();
+});
+
+it("chooses which command servers start with every session", async () => {
+  const startup = () => page.getByRole("switch", { name: "Start with every session" });
+  await using _screen = await renderTools({ servers: { tracker, mail }, startup: true });
+  await button("Edit mail").click();
+  await expect.element(field("URL")).toBeVisible();
+  await expect.element(startup()).not.toBeInTheDocument();
+  await button("Cancel").click();
+  for (const eager of [true, false]) {
+    await button("Edit tracker").click();
+    await expect.element(startup()).toHaveAttribute("aria-checked", String(!eager));
+    await startup().click();
+    await submit("Save");
+    await expect.element(dialog()).not.toBeInTheDocument();
+  }
+  await button("Edit tracker").click();
+  await submit("Save");
+  await expect.element(dialog()).not.toBeInTheDocument();
+  expect(patches().map(({ input }) => input.patch)).toEqual([
+    { mcpServers: { tracker }, setMcpServerEager: { name: "tracker", eager: true } },
+    { mcpServers: { tracker }, setMcpServerEager: { name: "tracker", eager: false } },
+    { mcpServers: { tracker } },
+  ]);
+});
+
+it("saves a project's own startup choice with its server", async () => {
+  await using _screen = await renderTools({ scope: inProject(laptop), startup: true });
+  await button("Add server").click();
+  await field("Name").fill("files");
+  await field("Command").fill("files-mcp");
+  await page.getByRole("switch", { name: "Start with every session" }).click();
+  await submit("Add server");
+  await expect.element(dialog()).not.toBeInTheDocument();
+  expect(patches()[0]?.input.patch).toMatchObject({
+    setProjectMcpServer: { name: "files", server: { eager: true } },
+  });
+});
+
+it("locks the startup choice a policy decides, and still saves the rest", async () => {
+  await using _screen = await renderTools({
+    servers: { tracker },
+    startup: true,
+    policy: { organization: "Example Org", lockedSettings: [], limits: { mcpGateway: false } },
+  });
+  await button("Edit tracker").click();
+  const startup = page.getByRole("switch", { name: "Start with every session" });
+  await expect.element(startup).toBeDisabled();
+  await expect.element(startup).toBeChecked();
+  await field("Command").fill("bunx");
+  await submit("Save");
+  await expect.element(dialog()).not.toBeInTheDocument();
+  expect(patches()[0]?.input.patch).not.toHaveProperty("setMcpServerEager");
 });
 
 it("asks for the secrets again when the address moves to another site", async () => {

@@ -1,4 +1,9 @@
-import type { AgentMcpServer, McpServerConfig } from "@t3tools/contracts";
+import {
+  type AgentMcpServer,
+  DEFAULT_SERVER_SETTINGS,
+  type McpServerConfig,
+  ProjectId,
+} from "@t3tools/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { editArgumentRow, newArgumentRow } from "./argumentRows.ts";
@@ -7,6 +12,7 @@ import {
   draftConfig,
   draftOf,
   draftProblem,
+  draftStartup,
   initialDraft,
   secretsLeftBehind,
   type McpServerDraft,
@@ -28,6 +34,30 @@ const draft = draftOf("tracker", saved.transport);
 const none: ReadonlySet<string> = new Set();
 
 describe("MCP server form", () => {
+  it("saves how a command server starts only when that was chosen", () => {
+    const projectId = ProjectId.make("project");
+    const config = {
+      enabled: true,
+      transport: { type: "stdio" as const, command: "files-mcp", args: [], env: [] },
+    };
+    const settings = {
+      ...DEFAULT_SERVER_SETTINGS,
+      eagerMcpServers: ["files"],
+      projectSettingsOverrides: {
+        [projectId]: { mcpServers: { files: { ...config, eager: false } } },
+      },
+    };
+    const edit = { kind: "edit", name: "files", config } as const;
+    const shared = initialDraft(edit, settings);
+    const own = initialDraft({ ...edit, projectId }, settings);
+    expect([shared.eager, own.eager]).toEqual([true, false]);
+    expect([draftStartup(shared), draftStartup(own)]).toEqual([undefined, undefined]);
+    expect(draftStartup({ ...shared, eager: false })).toBe(false);
+    // A new server says so, since a removed one's choice stays under its name.
+    expect(draftStartup(initialDraft({ kind: "add" }, settings))).toBe(false);
+    expect(draftStartup({ ...shared, kind: "http", eager: false })).toBeUndefined();
+  });
+
   it("leaves an untouched secret and OAuth client to the environment", () => {
     expect(draftConfig(draft, saved)).toEqual(saved);
     expect(draftProblem(draft, none)).toBeUndefined();
@@ -209,7 +239,7 @@ describe("copying an agent's MCP server", () => {
     dropped: [],
     sources: [{ ...source, project: "~/shop", disabled: true }, source] as never,
   } satisfies AgentMcpServer;
-  const opened = initialDraft({ kind: "import", name: "mail", server: found });
+  const opened = initialDraft({ kind: "import", name: "mail", server: found }, null);
 
   it("asks for its values again once the command line is another one", () => {
     const local = {
@@ -222,7 +252,7 @@ describe("copying an agent's MCP server", () => {
         env: [{ name: "MAIL_KEY", value: "", sensitive: true }],
       },
     } satisfies AgentMcpServer;
-    const draft = initialDraft({ kind: "import", name: "mail", server: local });
+    const draft = initialDraft({ kind: "import", name: "mail", server: local }, null);
     expect(draftProblem(draft, none)).toBeUndefined();
     expect(secretsLeftBehind(draft)).toBe(false);
     expect(agentMcpServerImport(draft, local)?.from).toMatchObject({ version: "v1" });

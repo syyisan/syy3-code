@@ -1,5 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
+import { canSetMcpStartup } from "@t3tools/client-runtime/tools-settings";
 import {
   AuthProvidersManageScope,
   AuthSettingsWriteScope,
@@ -54,6 +55,18 @@ export function useMcpServerAccess(environmentId: EnvironmentId, projectId?: Pro
       isManagedSettingPath(policy, "disabledAgentMcpServers"),
     lockedReason: isManagedSettingPath(policy, "disabledAgentMcpServers") ? managed : undefined,
   };
+  const setsStartup = useAtomValue(
+    serverEnvironment.configValueAtom(environmentId),
+    (config) => config?.environment.capabilities.mcpServerStartup === true,
+  );
+  const startup = {
+    /** The environment can start a command server on first use, and saves which ones it shouldn't. */
+    supported: setsStartup,
+    disabled: !canSetMcpStartup(policy),
+    /** Without the gateway nothing can wait for its first use. */
+    always: policy?.limits?.mcpGateway === false,
+    lockedReason: canSetMcpStartup(policy) ? undefined : managed,
+  };
   const canSignIn = useAtomValue(
     serverEnvironment.mcpGatewaySignInStart.permissionAtom(environmentId),
   );
@@ -78,6 +91,7 @@ export function useMcpServerAccess(environmentId: EnvironmentId, projectId?: Pro
     servesSignIns && canWriteSettings && !isManagedSettingPath(policy, "dismissedMcpSignIns");
   return {
     signIn,
+    startup,
     canAskAgain,
     agentSwitch,
     policy,

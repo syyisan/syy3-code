@@ -324,6 +324,7 @@ export const make = Effect.gen(function* () {
       threadGroupUpdate: true,
       agentTools: true,
       projectMcpServerEdits: true,
+      mcpServerStartup: true,
       agentMcpServerImport: true,
       agentMcpServerUpdates: true,
       mcpGatewaySignIn: true,

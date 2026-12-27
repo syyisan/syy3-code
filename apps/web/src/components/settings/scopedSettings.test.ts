@@ -509,6 +509,13 @@ describe("scoped settings writes", () => {
     expect(await failures(empty, turned(true), empty)).toEqual(dropped);
     expect(await failures(without, turned(false), empty)).toEqual([]);
     expect(await failures(without, turned(false), without)).toEqual(dropped);
+
+    const starts = (eager: boolean) => ({ setMcpServerEager: { name: "files", eager } });
+    const eager = { ...empty, eagerMcpServers: ["files"] };
+    expect(await failures(empty, starts(true), eager)).toEqual([]);
+    expect(await failures(empty, starts(true), empty)).toEqual(dropped);
+    expect(await failures(eager, starts(false), empty)).toEqual([]);
+    expect(await failures(eager, starts(false), eager)).toEqual(dropped);
   });
 
   it("treats a redacted webhook URL replacement as saved while still reporting dropped saves", async () => {

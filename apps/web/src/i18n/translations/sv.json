@@ -14702,6 +14702,8 @@
   "fa7e3e7d7949e758": "Nycklar i kommandot, argumenten eller URL:en kopieras inte, eftersom de skulle gå att läsa i inställningarna. Ange de här miljövariablerna där {appName} körs:",
   "e890edc0ba455a52": "{appName} kan fylla i de här delarna på ett annat sätt än agenten. Kontrollera dem:",
   "529fe4653d8015de": "{appName} har ingen plats för de här inställningarna, så de kopieras inte:",
+  "2d6a035295600e4f": "Starta med varje session",
+  "886075e363e50229": "Annars startar Claude servern första gången ett av dess verktyg används. Andra agenter startar den alltid med sessionen. Slå på det för en server som bevakar filer eller öppnar en port.",
   "9e836ce6ddd29a60": "Alla agenter i den här miljön får den. Agentens egen konfiguration ändras inte.",
   "d52d09a9f02df486": "Agentens konfiguration har ändrats. Stäng det här och lägg till servern igen.",
   "5ab75978563ce0d2": "Slå på {server} igen",

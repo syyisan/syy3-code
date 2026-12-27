@@ -14694,6 +14694,8 @@
   "fa7e3e7d7949e758": "As chaves escritas no comando, nos argumentos ou na URL não são copiadas, porque ficariam legíveis nas configurações. Defina estas variáveis de ambiente onde {appName} é executado:",
   "e890edc0ba455a52": "{appName} pode preencher estas partes de um jeito diferente do agente. Confira:",
   "529fe4653d8015de": "{appName} não tem onde guardar estas configurações, então elas não são copiadas:",
+  "2d6a035295600e4f": "Iniciar a cada sessão",
+  "886075e363e50229": "Caso contrário, o Claude o inicia ao usar uma das ferramentas dele pela primeira vez. Os outros agentes sempre o iniciam com a sessão. Ative para um servidor que monitora arquivos ou abre uma porta.",
   "9e836ce6ddd29a60": "Todos os agentes deste ambiente o recebem. A configuração do agente continua como está.",
   "d52d09a9f02df486": "A configuração do agente mudou. Feche isto e adicione o servidor de novo.",
   "5ab75978563ce0d2": "Reativar {server}",

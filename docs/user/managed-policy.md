@@ -271,7 +271,8 @@ so restart syy3code after that.
   threads; existing thread folders are restored as plain checkouts and removed without the
   project's `remove` command.
 - `mcpGateway: false`: syy3code does not add its own sign-ins to the [MCP servers](./tools.md)
-  agents use. Agents reach every server directly and sign in themselves.
+  agents use. Agents reach every server directly and sign in themselves, and every command server
+  starts with the session.
 
 ### Providers
 

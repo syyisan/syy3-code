@@ -14695,6 +14695,8 @@
   "fa7e3e7d7949e758": "Schlüssel im Befehl, in den Argumenten oder in der URL werden nicht kopiert, weil sie in den Einstellungen lesbar blieben. Setze diese Umgebungsvariablen dort, wo {appName} läuft:",
   "e890edc0ba455a52": "{appName} füllt diese Stellen möglicherweise anders aus als der Agent. Prüfe sie:",
   "529fe4653d8015de": "{appName} hat für diese Einstellungen keinen Platz, daher werden sie nicht kopiert:",
+  "2d6a035295600e4f": "Mit jeder Sitzung starten",
+  "886075e363e50229": "Sonst startet Claude ihn, sobald es zum ersten Mal eines seiner Tools nutzt. Andere Agenten starten ihn immer mit der Sitzung. Schalte das für Server ein, die Dateien überwachen oder einen Port öffnen.",
   "9e836ce6ddd29a60": "Jeder Agent in dieser Umgebung erhält ihn. Die eigene Konfiguration des Agenten bleibt unverändert.",
   "d52d09a9f02df486": "Die Konfiguration des Agenten hat sich geändert. Schließe dies und füge den Server erneut hinzu.",
   "5ab75978563ce0d2": "{server} wieder einschalten",

@@ -91,6 +91,13 @@ model.
   prepared: settings, the thread's switches and its origin are checked again before every request
   leaves, and a change to any of them ends the streams it no longer allows. A sign-out is not such a
   change, so whatever calls `McpClientOAuth.signOut` must also call `McpGateway.serverChanged`.
+- **`/mcp/up/~<id>` runs a command, so only the session it was made for may call it.** The route
+  ends with that session, its credential, or a change to the server's definition, and ending it must
+  end the process and what that started
+  ([ClaudeStdio](../../apps/server/src/orchestration-v2/Adapters/ClaudeStdio.ts)). The command gets
+  what Claude would have given it. Where that depends on rules only Claude knows, such as its MCP
+  allow lists or whether a project's `env` is trusted, Claude starts the server itself. The saved
+  tool list must never hold one of the server's secrets.
 - **T3's MCP sign-ins belong to the environment, not to who started them.** Starting, finishing and
   ending one takes `providers:manage`, and a thread the gateway doesn't serve can neither start one
   nor be shown one. A sign-in is stored under who
