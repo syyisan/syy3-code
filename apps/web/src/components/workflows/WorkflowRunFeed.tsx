@@ -488,10 +488,7 @@ export function WorkflowRunFeed({
 
   return (
     <AnswerDrafts.Provider value={answerDrafts}>
-      <article
-        aria-label={run.title}
-        className="mx-auto flex w-full max-w-5xl min-w-0 flex-col px-5 pt-5 pb-10"
-      >
+      <article aria-label={run.title} className="flex w-full min-w-0 flex-col px-5 pt-5 pb-10">
         <header className="space-y-1">
           {context}
           <Button
@@ -1206,7 +1203,7 @@ function WorkflowTimeline({
   }
   const live = end === null;
   return (
-    <nav aria-label={gt("Steps so far")} className="w-full shrink-0 @2xl/feed:w-96">
+    <nav aria-label={gt("Steps so far")} className="w-full shrink-0 @2xl/feed:w-[max(24rem,40%)]">
       <ol>
         {items.map((item, index) => (
           <li key={item.key} className="relative">
