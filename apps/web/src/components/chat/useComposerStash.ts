@@ -1,4 +1,5 @@
 import { msg } from "gt-react";
+import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { m } from "~/i18n/messages";
 import { pastedSecretReferenceFiles } from "@t3tools/client-runtime/secret-request";
 import type { ChatComposerProps } from "./ChatComposer";
@@ -189,25 +190,25 @@ export function useComposerStash(input: {
   const setComposerDraftEnvironmentContexts = useComposerDraftStore(
     (store) => store.setEnvironmentContexts,
   );
-  const [openMenuAnchor, setOpenMenuAnchor] = useState<{
-    readonly prompt: string;
-    readonly composerMenuOpen: boolean;
-  } | null>(null);
+  const stashQueue = usePromptStashStore((state) => state.entries);
+  const menuAnchor = { prompt, composerMenuOpen, threadKey: scopedThreadKey(routeThreadRef) };
+  const [openMenuAnchor, setOpenMenuAnchor] = useState<typeof menuAnchor | null>(null);
   const closeStashMenu = () => setOpenMenuAnchor(null);
-  const toggleOpen = () =>
-    setOpenMenuAnchor((current) => (current === null ? { prompt, composerMenuOpen } : null));
+  const toggleOpen = () => setOpenMenuAnchor((current) => (current === null ? menuAnchor : null));
   if (openMenuAnchor !== null) {
-    if (openMenuAnchor.prompt !== prompt) {
+    if (
+      openMenuAnchor.prompt !== prompt ||
+      (stashQueue.length === 0 && openMenuAnchor.threadKey !== menuAnchor.threadKey)
+    ) {
       setOpenMenuAnchor(null);
     } else if (openMenuAnchor.composerMenuOpen !== composerMenuOpen) {
-      setOpenMenuAnchor(composerMenuOpen ? null : { prompt, composerMenuOpen });
+      setOpenMenuAnchor(composerMenuOpen ? null : menuAnchor);
     }
   }
   // Each stash bumps the key; the badge replays its one-shot pulse animation per key.
   const [stashPulseKey, setStashPulseKey] = useState(0);
   const stashInFlightRef = useRef<Set<string>>(new Set());
 
-  const stashQueue = usePromptStashStore((state) => state.entries);
   const stashEntryToQueue = usePromptStashStore((state) => state.stashEntry);
   const takeStashEntry = usePromptStashStore((state) => state.takeEntry);
   const finalizeStashEntryImages = usePromptStashStore((state) => state.finalizeEntryImages);
@@ -929,7 +930,7 @@ export function useComposerStash(input: {
   const toggleStashMenu = () => {
     if (isComposerCollapsedMobile) {
       expandMobileComposer();
-      setOpenMenuAnchor({ prompt, composerMenuOpen });
+      setOpenMenuAnchor(menuAnchor);
       return;
     }
     toggleOpen();
