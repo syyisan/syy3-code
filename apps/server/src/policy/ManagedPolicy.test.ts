@@ -6,9 +6,11 @@ import * as Path from "effect/Path";
 
 import {
   DEFAULT_SERVER_SETTINGS,
+  ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
 } from "@t3tools/contracts";
+import { mcpServerStartsEagerly } from "@t3tools/shared/agentTools";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
 import { BUILT_IN_DRIVERS } from "../provider/builtInDrivers.ts";
@@ -70,6 +72,36 @@ it.layer(NodeServices.layer)("ManagedPolicy.load", (it) => {
       const managed = ManagedSettings.makeManagedSettings({ [path]: { value, locked: false } });
       assert.equal(managed._tag, "Valid", path);
     }
+  });
+
+  it("locks when command servers start, over a project's own choice, and keeps that choice", () => {
+    const managed = ManagedSettings.makeManagedSettings({
+      eagerMcpServers: { value: [], locked: true },
+    });
+    assert(managed._tag === "Valid");
+    const projectId = ProjectId.make("project");
+    const notes = {
+      enabled: true,
+      transport: { type: "stdio" as const, command: "notes", args: [], env: [] },
+    };
+    const project = (eager: boolean | undefined, enabled = true) => ({
+      ...DEFAULT_SERVER_SETTINGS,
+      projectSettingsOverrides: {
+        [projectId]: {
+          mcpServers: { notes: { ...notes, enabled, ...(eager === undefined ? {} : { eager }) } },
+        },
+      },
+    });
+    const stored = project(true);
+    const effective = managed.settings.applyLocks(stored);
+    assert.isFalse(mcpServerStartsEagerly(effective, projectId, "notes"));
+
+    const checked = managed.settings.vetWrite(stored, project(undefined, false), {});
+    assert(checked._tag === "Allowed");
+    assert.deepEqual(
+      checked.settings.projectSettingsOverrides,
+      project(true, false).projectSettingsOverrides,
+    );
   });
 
   it.effect("keeps new speech providers locked by a policy written before they existed", () =>

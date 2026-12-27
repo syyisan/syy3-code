@@ -349,23 +349,26 @@ function keptWhenOmitted(
 
 /**
  * A saved MCP server as it is stored. A client that doesn't know `oauth` leaves it out of what it
- * sends back, so it stays while the URL does; `null` clears it.
+ * sends back, so it stays while the URL does; `null` clears it. A startup choice left out stays too.
  */
-function withStoredOAuth(
+function withStoredChoices(
   stored: McpServerProjectOverride | undefined,
   next: McpServerConfigWrite,
 ): McpServerConfig;
-function withStoredOAuth(
+function withStoredChoices(
   stored: McpServerProjectOverride | undefined,
   next: McpServerProjectOverrideWrite,
 ): McpServerProjectOverride;
-function withStoredOAuth(
+function withStoredChoices(
   stored: McpServerProjectOverride | undefined,
   next: McpServerProjectOverrideWrite,
 ): McpServerProjectOverride {
   const { transport, ...entry } = next;
   if (transport === undefined) return entry;
-  if (transport.type !== "http") return { ...entry, transport };
+  if (transport.type !== "http") {
+    const eager = entry.eager ?? stored?.eager;
+    return { ...entry, transport, ...(eager === undefined ? {} : { eager }) };
+  }
   const { oauth: sent, ...http } = transport;
   const before = stored?.transport;
   const oauth =
@@ -383,7 +386,7 @@ function withoutEmptyTools(entry: ProjectSettingsOverrides): ProjectSettingsOver
   };
 }
 
-function withKeptOAuth(
+function withKeptChoices(
   stored: ProjectSettingsOverrides | undefined,
   entry: ProjectSettingsOverridesWrite,
 ): ProjectSettingsOverrides {
@@ -395,7 +398,7 @@ function withKeptOAuth(
     mcpServers: Object.fromEntries(
       Object.entries(mcpServers).map(([name, server]) => [
         name,
-        withStoredOAuth(before[name], server),
+        withStoredChoices(before[name], server),
       ]),
     ),
   };
@@ -414,7 +417,7 @@ function mergeProjectSettingsOverridesPatch(
     next.set(projectId, {
       // Preserve downgraded storage, but reject new unknown writes so clients can detect unsupported settings.
       ...pickOverrideKeys(current[projectId], false),
-      ...pickOverrideKeys(withoutEmptyTools(withKeptOAuth(current[projectId], entry)), true),
+      ...pickOverrideKeys(withoutEmptyTools(withKeptChoices(current[projectId], entry)), true),
       ...keptWhenOmitted(current[projectId], entry),
     });
   }
@@ -552,7 +555,8 @@ function setProjectMcpServer(
   const { [name]: replaced, ...others } = entry?.mcpServers ?? {};
   const next = withoutEmptyTools({
     ...entry,
-    mcpServers: server === null ? others : { ...others, [name]: withStoredOAuth(replaced, server) },
+    mcpServers:
+      server === null ? others : { ...others, [name]: withStoredChoices(replaced, server) },
   });
   return {
     ...settings,
@@ -613,6 +617,7 @@ export function applyServerSettingsPatch(
     rememberCodexMcpToolApproval,
     revokeCodexMcpToolApprovals,
     setAgentMcpServerOff,
+    setMcpServerEager,
     // Entry replacement: deepMerge would keep keys the client meant to clear.
     projectSettingsOverrides: projectSettingsOverridesPatch,
     projectAgentBrowserAccessOverrides: _legacyBrowserAccess,
@@ -730,6 +735,9 @@ export function applyServerSettingsPatch(
           setAgentMcpServerOff.off,
         )
       : next.disabledAgentMcpServers,
+    eagerMcpServers: setMcpServerEager
+      ? setMembership(next.eagerMcpServers, setMcpServerEager.name, setMcpServerEager.eager)
+      : next.eagerMcpServers,
     favorites,
     providerModelPreferences: nextModelPreferences,
     ...(worktreeCleanupPatch === undefined
@@ -893,7 +901,7 @@ export function applyServerSettingsPatch(
             Object.fromEntries(
               Object.entries(mcpServersPatch).map(([name, server]) => [
                 name,
-                server && withStoredOAuth(current.mcpServers[name], server),
+                server && withStoredChoices(current.mcpServers[name], server),
               ]),
             ),
           ),

@@ -788,6 +788,8 @@ describe("settings mutation authorization", () => {
           expect((yield* update([AuthSettingsWriteScope]))._tag).toBe("Success");
         }
         for (const patch of [
+          { eagerMcpServers: ["docs"] },
+          { setMcpServerEager: { name: "docs", eager: true } },
           { removeProjectMcpServer: projectServer },
           {
             setProjectMcpServer: {

@@ -16,6 +16,7 @@ import {
   applyThreadToolOverrides,
   isSkillDisabled,
   isT3McpServer,
+  mcpServerStartsEagerly,
 } from "@t3tools/shared/agentTools";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 
@@ -42,6 +43,9 @@ export function resolveAgentTools(
       name,
       transport: server.transport,
       ...(projectId !== null && own[name]?.transport !== undefined ? { projectId } : {}),
+      ...(server.transport.type === "stdio" && mcpServerStartsEagerly(settings, projectId, name)
+        ? { eager: true }
+        : {}),
     }))
     .toSorted((left, right) => left.name.localeCompare(right.name));
   // A server T3 itself gives the agent has its own switch; the list only reaches the agent's own.

@@ -85,6 +85,7 @@ describe("changesProjectMcpServers", () => {
       "arguments reordered",
       { ...seen.mcpServers, notes: notes([kept, level], { args: ["--fast", "--read"] }) },
     ],
+    ["a startup choice", { ...seen.mcpServers, notes: { ...notes([kept, level]), eager: true } }],
     ["another transport", { ...seen.mcpServers, notes: seen.mcpServers!.docs! }],
     [
       "another URL",
@@ -180,6 +181,21 @@ describe("changesProjectMcpServers", () => {
 
   it("lets an older client send a server back without the OAuth client it doesn't know", () => {
     expect(changesMail(mail(client), mail())).toBe(false);
+  });
+
+  it("lets an older client send a server back without the startup choice it doesn't know", () => {
+    const stored: ServerSettings = {
+      ...settings,
+      projectSettingsOverrides: {
+        [projectId]: { mcpServers: { notes: { ...notes(), eager: true } } },
+      },
+    };
+    const sends = (notes: McpServerProjectOverride) =>
+      changesProjectMcpServers(stored, {
+        projectSettingsOverrides: { [projectId]: { mcpServers: { notes } } },
+      });
+    expect(sends(notes([kept, level]))).toBe(false);
+    expect(sends({ ...notes([kept, level]), eager: false })).toBe(true);
   });
 
   it("does not tell a caller that a typed value is the stored secret", () => {
