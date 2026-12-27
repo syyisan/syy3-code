@@ -61,7 +61,8 @@ it.effect("start passes an explicit null payload through and defaults an omitted
               payloads.push(input);
               return { runId: "run-1" };
             }),
-          get: () => Effect.succeed({ run: undefined, steps: [], references: [] } as never),
+          get: () =>
+            Effect.succeed({ run: undefined, steps: [], references: [], questions: [] } as never),
         }),
       ),
     );
@@ -108,7 +109,7 @@ it.effect("signal refuses a run destination mixed with a channel destination", (
   }),
 );
 
-const emptyRun = { run: undefined, steps: [], references: [] } as never;
+const emptyRun = { run: undefined, steps: [], references: [], questions: [] } as never;
 const call = (input: Record<string, unknown>) =>
   Effect.gen(function* () {
     const toolkit = yield* WorkflowToolkit;

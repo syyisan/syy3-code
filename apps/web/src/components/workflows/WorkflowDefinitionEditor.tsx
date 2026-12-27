@@ -31,7 +31,7 @@ import {
   isSaveChord,
   staleAfterSave,
 } from "./WorkflowDefinitionEditor.logic";
-import { WorkflowsEmpty } from "./WorkflowRunsView";
+import { WorkflowsEmpty } from "./WorkflowsEmpty";
 
 type DefinitionEditor = Editor<"file", undefined, undefined>;
 const createEditor: EditorFactory<undefined, undefined> = (editorType, options, editStateKey) =>

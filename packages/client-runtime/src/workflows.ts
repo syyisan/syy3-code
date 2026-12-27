@@ -11,6 +11,7 @@ import {
   type WorkflowRunDetail,
   type WorkflowRunReference,
   type WorkflowRunsSnapshot,
+  type WorkflowRunSubject,
   type WorkflowStep,
   type WorkflowSummary,
 } from "@t3tools/contracts";
@@ -19,17 +20,21 @@ import * as Schema from "effect/Schema";
 import { markdownLinkDestinationScanner } from "@t3tools/shared/markdownLinks";
 import { formatDuration } from "@t3tools/shared/orchestrationTimingCopy";
 import { graphemeCutIndex } from "@t3tools/shared/String";
+import { parseUrl } from "@t3tools/shared/url";
+
+export interface WorkflowQuestionChoice {
+  readonly value: string;
+  /** What picking it does. */
+  readonly description: string | null;
+  /** The server refuses it without a reason. */
+  readonly requireReason: boolean;
+}
 
 export interface WorkflowQuestionView {
   readonly title: string;
-  readonly choices: ReadonlyArray<string>;
+  readonly choices: ReadonlyArray<WorkflowQuestionChoice>;
   readonly body: string | null;
-  readonly choiceDetails?: ReadonlyArray<{
-    readonly value: string;
-    readonly description: string | null;
-    readonly requireReason: boolean;
-  }>;
-  readonly links?: ReadonlyArray<{ readonly label: string; readonly url: string }>;
+  readonly links: ReadonlyArray<{ readonly label: string; readonly url: string }>;
 }
 
 function field(value: unknown, key: string): unknown {
@@ -47,47 +52,37 @@ const nonblankText = (value: unknown): string | null =>
  */
 export function readWorkflowQuestion(question: WorkflowQuestion): WorkflowQuestionView {
   const choices = field(question.request, "choices");
-  const values = Array.isArray(choices)
-    ? choices.filter((choice): choice is string => typeof choice === "string")
-    : [];
   const details = field(question.request, "choiceDetails");
-  const choiceDetails = Array.isArray(details)
-    ? values.flatMap((value) => {
-        const detail = details.find((entry) => field(entry, "value") === value);
-        if (detail === undefined) return [];
-        return [
-          {
-            value,
-            description: nonblankText(field(detail, "description")),
-            requireReason: field(detail, "requireReason") === true,
-          },
-        ];
-      })
-    : [];
   const requestedLinks = field(question.request, "links");
+  const detailOf = (value: string) =>
+    Array.isArray(details) ? details.find((detail) => field(detail, "value") === value) : undefined;
   const links = Array.isArray(requestedLinks)
     ? requestedLinks.flatMap((link) => {
         const label = nonblankText(field(link, "label"));
         const url = field(link, "url");
         if (label === null || typeof url !== "string") return [];
-        const protocol = URL.parse(url)?.protocol;
+        const protocol = parseUrl(url)?.protocol;
         return protocol === "http:" || protocol === "https:" ? [{ label, url }] : [];
       })
     : [];
   return {
     title: nonblankText(field(question.request, "title")) ?? question.name,
-    choices: values,
+    choices: Array.isArray(choices)
+      ? choices
+          .filter((choice): choice is string => typeof choice === "string")
+          .map((value) => {
+            const detail = detailOf(value);
+            return {
+              value,
+              description: nonblankText(field(detail, "description")),
+              requireReason: field(detail, "requireReason") === true,
+            };
+          })
+      : [],
     body: nonblankText(field(field(question.request, "data"), "body")),
-    ...(choiceDetails.length === 0 ? {} : { choiceDetails }),
-    ...(links.length === 0
-      ? {}
-      : {
-          links: [
-            ...new Map(
-              links.map((link) => [JSON.stringify([link.url, link.label]), link]),
-            ).values(),
-          ],
-        }),
+    links: [
+      ...new Map(links.map((link) => [JSON.stringify([link.url, link.label]), link])).values(),
+    ],
   };
 }
 
@@ -103,7 +98,10 @@ export function workflowRunRefreshKey(
   return run === undefined || run.endedAt === null ? snapshot : run.updatedAt;
 }
 
-/** The list with a run it leaves out, as read on its own, so a link to an old run still opens on it. */
+/**
+ * The list with a run it leaves out, as read on its own, so a link to an old run still opens on
+ * it and its questions can be answered.
+ */
 export function withWorkflowRun(
   snapshot: WorkflowRunsSnapshot,
   detail: WorkflowRunDetail | null,
@@ -111,7 +109,11 @@ export function withWorkflowRun(
   if (detail === null || snapshot.runs.some((run) => run.runId === detail.run.runId)) {
     return snapshot;
   }
-  return { ...snapshot, runs: [...snapshot.runs, detail.run] };
+  return {
+    ...snapshot,
+    runs: [...snapshot.runs, detail.run],
+    questions: [...snapshot.questions, ...(detail.questions ?? [])],
+  };
 }
 
 /** The runs `node` invoked: the detail reaches past the list's window, and the list's copies are live. */
@@ -255,23 +257,6 @@ export function allWorkflowRunNodes(groups: WorkflowRunGroups): ReadonlyArray<Wo
   ]);
 }
 
-/** The run to show when none was picked: the first that waits on a person, else one under way. */
-export function defaultWorkflowRunId(groups: WorkflowRunGroups): string | null {
-  const waiting = flattenWorkflowRunNodes(groups.needsYou).find(
-    (node) => node.questions.length > 0 || node.run.status === "paused",
-  );
-  const rest = groups.workflows;
-  return (
-    waiting?.run.runId ??
-    rest.find((section) => section.active.length > 0)?.active[0]?.run.runId ??
-    rest
-      .flatMap((section) => section.finished)
-      .slice()
-      .sort((left, right) => right.run.updatedAt.localeCompare(left.run.updatedAt))[0]?.run.runId ??
-    null
-  );
-}
-
 /** What starts a workflow, in words. */
 export function workflowTriggerLine(
   section: WorkflowSection,
@@ -331,26 +316,26 @@ export interface WorkflowQuestionKind {
  * The kind a question of this run is listed under: its own when the run's workflow declares it,
  * else `WORKFLOW_OTHER_KIND`. The question keeps the kind it was asked with either way.
  */
-function workflowListedKind(
+export function workflowListedKind(
   workflows: ReadonlyArray<WorkflowSummary>,
-  node: WorkflowRunNode,
+  run: Pick<WorkflowRun, "workflow"> | null,
   question: WorkflowQuestion,
 ): string {
-  const declared = workflows.find((workflow) => workflow.name === node.run.workflow)?.asks ?? [];
+  const declared = workflows.find((workflow) => workflow.name === run?.workflow)?.asks ?? [];
   return question.kind !== undefined && declared.some(({ kind }) => kind === question.kind)
     ? question.kind
     : WORKFLOW_OTHER_KIND;
 }
 
 /** The first run among these, or the runs they invoked, that itself asks a question listed under this kind. */
-export function workflowRunAskingKind(
+function workflowRunAskingKind(
   workflows: ReadonlyArray<WorkflowSummary>,
   nodes: ReadonlyArray<WorkflowRunNode>,
   kind: string,
 ): WorkflowRunNode | null {
   return (
     flattenWorkflowRunNodes(nodes).find((node) =>
-      node.questions.some((question) => workflowListedKind(workflows, node, question) === kind),
+      node.questions.some((question) => workflowListedKind(workflows, node.run, question) === kind),
     ) ?? null
   );
 }
@@ -372,7 +357,7 @@ export function workflowQuestionKinds(
   for (const { workflows, nodes } of sources) {
     for (const node of flattenWorkflowRunNodes(nodes)) {
       for (const question of node.questions) {
-        const kind = workflowListedKind(workflows, node, question);
+        const kind = workflowListedKind(workflows, node.run, question);
         counts.set(kind, (counts.get(kind) ?? 0) + 1);
       }
     }
@@ -927,31 +912,39 @@ const decodeIssueAddress = Schema.decodeUnknownOption(WorkflowIssueAddress);
 const decodePullRequestAddress = Schema.decodeUnknownOption(WorkflowPullRequestAddress);
 
 /** A reference's issue, when it is one and its address reads as one. */
-export function workflowReferenceIssue(reference: WorkflowRunReference): IssueRef | null {
+export function workflowReferenceIssue(reference: WorkflowRunSubject): IssueRef | null {
   return reference.kind === WorkflowReferenceKind.issue
     ? Option.getOrNull(decodeIssueAddress(reference.address))
     : null;
 }
 
 /** A reference's pull request, when it is one and its address reads as one. */
-export function workflowReferencePullRequest(
-  reference: WorkflowRunReference,
-): PullRequestRef | null {
+export function workflowReferencePullRequest(reference: WorkflowRunSubject): PullRequestRef | null {
   return reference.kind === WorkflowReferenceKind.pullRequest
     ? Option.getOrNull(decodePullRequestAddress(reference.address))
     : null;
 }
 
+/** A reference's thread, when it is one, in the run's own environment. */
+export function workflowReferenceThreadId(reference: WorkflowRunSubject): string | null {
+  const threadId = field(reference.address, "threadId");
+  return reference.kind === WorkflowReferenceKind.thread && typeof threadId === "string"
+    ? threadId
+    : null;
+}
+
 /**
  * What a reference is called in a chip: `#412` for an issue or pull request on a git host, a
- * tracker's own key such as `ENG-12`, and the title for a kind this client does not know.
+ * tracker's own key such as `ENG-12`, and otherwise the title, or the host of its web address.
  */
-export function workflowReferenceLabel(reference: WorkflowRunReference): string {
+export function workflowReferenceLabel(reference: WorkflowRunSubject): string {
   const pullRequest = workflowReferencePullRequest(reference);
   if (pullRequest !== null) return `#${pullRequest.number}`;
   const issue = workflowReferenceIssue(reference);
   if (issue !== null) return /^\d+$/.test(issue.key) ? `#${issue.key}` : issue.key;
-  return reference.title === "" ? reference.kind : reference.title;
+  if (reference.title !== "") return reference.title;
+  const url = reference.url === null ? null : parseUrl(reference.url);
+  return url?.host ?? reference.kind;
 }
 
 /** The references a step touched, in the order the run first touched them. */

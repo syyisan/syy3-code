@@ -189,11 +189,23 @@ export const WorkflowDefinitionChangeResult = Schema.Struct({
 });
 export type WorkflowDefinitionChangeResult = typeof WorkflowDefinitionChangeResult.Type;
 
+/**
+ * What waits on a person that the list leaves out: it holds only the newest runs paused or with a
+ * question open. `WorkflowCounts` counts them all.
+ */
+export const WorkflowRunsUnlisted = Schema.Struct({
+  runs: Schema.Number,
+  questions: Schema.Number,
+});
+export type WorkflowRunsUnlisted = typeof WorkflowRunsUnlisted.Type;
+
 export const WorkflowRunsSnapshot = Schema.Struct({
   workflows: Schema.Array(WorkflowSummary),
   runs: Schema.Array(WorkflowRun),
   questions: Schema.Array(WorkflowQuestion),
   definition: Schema.optional(WorkflowDefinitionState),
+  /** Absent when the list leaves nothing out, and from an older server. */
+  unlisted: Schema.optionalKey(WorkflowRunsUnlisted),
 });
 
 /** How much is going on, for a badge that must not cost a list of runs to keep current. */
@@ -218,6 +230,8 @@ export const WorkflowRunsChange = Schema.TaggedStruct("changed", {
   questions: Schema.Array(WorkflowQuestion),
   /** Questions no longer open, by run and question name. */
   closed: Schema.Array(Schema.Struct({ runId: Schema.String, name: Schema.String })),
+  /** What the list leaves out now. Absent when it leaves nothing out. */
+  unlisted: Schema.optionalKey(WorkflowRunsUnlisted),
 });
 export type WorkflowRunsChange = typeof WorkflowRunsChange.Type;
 
@@ -234,7 +248,7 @@ export function applyWorkflowRunsUpdate(
   update: WorkflowRunsUpdate,
 ): WorkflowRunsSnapshot {
   if (!("_tag" in update)) return update;
-  const base = snapshot ?? { workflows: [], runs: [], questions: [] };
+  const { unlisted: _, ...base } = snapshot ?? { workflows: [], runs: [], questions: [] };
   // A stable sort keeps runs of the same moment in the order they were sent.
   const runs = merged(base.runs, update.runs, update.removed, (run) => run.runId).sort(
     (left, right) =>
@@ -251,7 +265,12 @@ export function applyWorkflowRunsUpdate(
       compareText(left.runId, right.runId) ||
       compareQuestionNames(left.name, right.name),
   );
-  return { ...base, runs, questions };
+  return {
+    ...base,
+    runs,
+    questions,
+    ...(update.unlisted === undefined ? {} : { unlisted: update.unlisted }),
+  };
 }
 
 const compareText = (left: string, right: string) => (left === right ? 0 : left < right ? -1 : 1);
@@ -354,6 +373,8 @@ export const WorkflowRunDetail = Schema.Struct({
   references: Schema.Array(WorkflowRunReference),
   /** Summaries of the runs it directly invoked, including runs the list leaves out. */
   children: Schema.optional(Schema.Array(WorkflowRun)),
+  /** The questions it has open, for a run the list leaves out. Absent from an older server. */
+  questions: Schema.optionalKey(Schema.Array(WorkflowQuestion)),
 });
 export type WorkflowRunDetail = typeof WorkflowRunDetail.Type;
 

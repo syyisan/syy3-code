@@ -11,7 +11,6 @@ import {
   buildWorkflowFeed,
   buildWorkflowTimeline,
   defaultWorkflowListTab,
-  defaultWorkflowRunId,
   groupWorkflowRuns,
   listedWorkflowRuns,
   readWorkflowQuestion,
@@ -138,27 +137,6 @@ describe("groupWorkflowRuns", () => {
       "done",
       "orphan",
     ]);
-    // Opening the page lands on the first thing to act on, not on its untroubled parent.
-    expect(defaultWorkflowRunId(groups)).toBe("child");
-  });
-
-  it("opens a run that is under way when nothing waits on anyone, else the newest", () => {
-    const quiet = groupWorkflowRuns(
-      registered,
-      [run("old", { endedAt: at(2), updatedAt: at(2) }), run("live", { workflow: "report" })],
-      [],
-    );
-    expect(defaultWorkflowRunId(quiet)).toBe("live");
-    const over = groupWorkflowRuns(
-      registered,
-      [
-        run("first", { endedAt: at(2), updatedAt: at(2) }),
-        run("last", { workflow: "report", endedAt: at(5), updatedAt: at(5) }),
-      ],
-      [],
-    );
-    expect(defaultWorkflowRunId(over)).toBe("last");
-    expect(defaultWorkflowRunId(groupWorkflowRuns(registered, [], []))).toBeNull();
   });
 });
 
@@ -593,11 +571,17 @@ describe("readWorkflowQuestion", () => {
       readWorkflowQuestion(
         question("r", { title: "Ship it?", choices: ["yes", 2], data: { body: "Diff is small." } }),
       ),
-    ).toEqual({ title: "Ship it?", choices: ["yes"], body: "Diff is small." });
+    ).toEqual({
+      title: "Ship it?",
+      choices: [{ value: "yes", description: null, requireReason: false }],
+      body: "Diff is small.",
+      links: [],
+    });
     expect(readWorkflowQuestion(question("r", null))).toEqual({
       title: "approve",
       choices: [],
       body: null,
+      links: [],
     });
   });
   it("adds details while keeping the choice values, and only shows web links", () => {
@@ -615,8 +599,10 @@ describe("readWorkflowQuestion", () => {
     ).toEqual({
       title: "approve",
       body: null,
-      choices: ["yes", "no"],
-      choiceDetails: [{ value: "no", description: "Decline", requireReason: true }],
+      choices: [
+        { value: "yes", description: null, requireReason: false },
+        { value: "no", description: "Decline", requireReason: true },
+      ],
       links: [{ label: "Check", url: "https://example.com" }],
     });
   });
