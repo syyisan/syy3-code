@@ -7,6 +7,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Stream from "effect/Stream";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import packageJson from "../package.json" with { type: "json" };
 
 it.live("loads the CLI with its cache settings only when the command needs it", () =>
   Effect.gen(function* () {
@@ -60,12 +61,35 @@ it.live("loads the CLI with its cache settings only when the command needs it", 
     const upstreamCache = `${root}/cache/t3code/compile-cache/v22.0.0-x64-12345678-501`;
     yield* fs.makeDirectory(upstreamCache, { recursive: true });
     yield* fs.utimes(upstreamCache, 1, 1);
+    const cacheDir = `${root}/cache/${APP_NAME}/compile-cache`;
+    const engine = "v22.0.0-x64-12345678-501";
+    const idle = [
+      `${cacheDir}/${engine}`,
+      `${cacheDir}/cli/0.0.1/${engine}`,
+      // Another application's folders, and links that lead out of the cache.
+      `${cacheDir}/cli/not-a-version/${engine}`,
+      `${root}/outside/${engine}`,
+    ];
+    const recent = [`${cacheDir}/v24.0.0-x64-12345678`, `${cacheDir}/cli/0.0.2/${engine}`];
+    for (const directory of [...idle, ...recent]) {
+      yield* fs.makeDirectory(directory, { recursive: true });
+      yield* fs.writeFileString(`${directory}/0123abcd`, "compiled");
+    }
+    for (const directory of idle) yield* fs.utimes(directory, 1, 1);
+    yield* fs.symlink(`${root}/outside`, `${cacheDir}/cli/0.0.3`);
     const normal = yield* run({});
     expect(normal.exitCode).toBe(0);
     expect(normal.stderr).toContain("LOADED_CLI_MAIN");
     expect(normal.stderr.replaceAll("\\", "/")).toContain(
-      `CACHE=${root}/cache/${APP_NAME}/compile-cache`.replaceAll("\\", "/"),
+      `CACHE=${root}/cache/${APP_NAME}/compile-cache/cli/${packageJson.version}/v`.replaceAll(
+        "\\",
+        "/",
+      ),
     );
+    expect(yield* fs.exists(idle[0]!)).toBe(false);
+    // A version whose last cache goes leaves no empty folder.
+    expect(yield* fs.exists(`${cacheDir}/cli/0.0.1`)).toBe(false);
+    for (const kept of [...idle.slice(2), ...recent]) expect(yield* fs.exists(kept)).toBe(true);
     const launcher = yield* run({ T3CODE_HOME: "" }, ["__service-launcher"]);
     expect(launcher.exitCode).toBe(1);
     expect(launcher.stderr).toContain("[service-launcher] T3CODE_HOME is required");
@@ -82,14 +106,13 @@ it.live("loads the CLI with its cache settings only when the command needs it", 
     expect(launcherFlags.exitCode).toBe(1);
     expect(launcherFlags.stderr).toContain("LOADED_CLI_MAIN");
     expect(launcherFlags.stderr).toContain("[service-launcher] T3CODE_HOME is required");
-    const cacheDir = `${root}/cache/${APP_NAME}/compile-cache`;
     yield* fs.makeDirectory(`${cacheDir}/v24.0.0-x64-legacy-1000`, { recursive: true });
     yield* fs.writeFileString(`${cacheDir}/v24.0.0-x64-legacy-1000/0123abcd`, "stale");
     yield* fs.makeDirectory(`${cacheDir}/server`, { recursive: true });
     const appImage = yield* run({ APPIMAGE: `${root}/T3Code.AppImage` });
     expect(appImage.exitCode).toBe(0);
     expect(appImage.stderr).toContain("CACHE=disabled");
-    expect((yield* fs.readDirectory(cacheDir)).toSorted()).toEqual(["server"]);
+    expect((yield* fs.readDirectory(cacheDir)).toSorted()).toEqual(["cli", "server"]);
     const existing = yield* run({ NODE_COMPILE_CACHE: `${root}/explicit` });
     expect(existing.exitCode).toBe(0);
     expect(existing.stderr.replaceAll("\\", "/")).toContain(

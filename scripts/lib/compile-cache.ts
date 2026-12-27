@@ -5,6 +5,13 @@ import * as NodePath from "node:path";
 
 const maxIdleMs = 14 * 24 * 60 * 60 * 1_000;
 const engineDirectory = /^v\d+\.\d+\.\d+-\w+-[a-f0-9]+(?:-\d+)?$/;
+const groupEntries = {
+  // Installations, by hashed path.
+  server: /^[a-f0-9]{1,8}$/,
+  // App versions: a standalone executable's path changes with each one, and Node keys entries by path.
+  cli: /^\d+\.\d+\.\d+[\w.+-]*$/,
+};
+type CacheGroup = keyof typeof groupEntries;
 
 async function pruneEngines(directory: string, active: string, now: Date) {
   const cutoff = now.getTime() - maxIdleMs;
@@ -27,34 +34,39 @@ async function pruneEngines(directory: string, active: string, now: Date) {
   }
 }
 
-async function maintainCompileCache(root: string, active: string, server: boolean) {
+async function maintainCompileCache(root: string, active: string, group?: CacheGroup) {
   if (!(await NodeFSP.lstat(root)).isDirectory()) return;
   const now = new Date();
-  if (!server) return pruneEngines(root, active, now);
+  // Older CLIs and the desktop app keep their engines directly under the root.
+  if (group !== "server") await pruneEngines(root, active, now);
+  if (!group) return;
 
-  const installations = NodePath.join(root, "server");
-  if (!(await NodeFSP.lstat(installations)).isDirectory()) return;
-  for (const entry of await NodeFSP.readdir(installations, { withFileTypes: true })) {
-    if (entry.isDirectory() && /^[a-f0-9]{1,8}$/.test(entry.name)) {
-      await pruneEngines(NodePath.join(installations, entry.name), active, now);
+  const groupDirectory = NodePath.join(root, group);
+  if (!(await NodeFSP.lstat(groupDirectory)).isDirectory()) return;
+  for (const entry of await NodeFSP.readdir(groupDirectory, { withFileTypes: true })) {
+    if (!entry.isDirectory() || !groupEntries[group].test(entry.name)) continue;
+    const directory = NodePath.join(groupDirectory, entry.name);
+    await pruneEngines(directory, active, now);
+    if (group === "cli" && directory !== NodePath.dirname(active)) {
+      // Fails, as intended, while the version still has a cache.
+      await NodeFSP.rmdir(directory).catch(() => {});
     }
   }
 }
 
-export function enableRuntimeCompileCache(root: string, serverDirectory?: string) {
+/** Caches in `root`, or in `root/<group>/<name>` when a group is given. */
+export function enableRuntimeCompileCache(
+  root: string,
+  nested?: { readonly group: CacheGroup; readonly name: string },
+) {
+  const directory = nested ? NodePath.join(root, nested.group, nested.name) : root;
   const result = NodeModule.enableCompileCache(
-    serverDirectory ? { directory: serverDirectory, portable: true } : root,
+    nested?.group === "server" ? { directory, portable: true } : directory,
   );
   const active = NodeModule.getCompileCacheDir();
   // NODE_COMPILE_CACHE can enable this directory or an unrelated one before startup.
-  if (
-    active &&
-    !process.env.APPIMAGE &&
-    NodePath.dirname(active) === NodePath.resolve(serverDirectory ?? root)
-  ) {
-    void maintainCompileCache(NodePath.resolve(root), active, serverDirectory !== undefined).catch(
-      () => {},
-    );
+  if (active && !process.env.APPIMAGE && NodePath.dirname(active) === NodePath.resolve(directory)) {
+    void maintainCompileCache(NodePath.resolve(root), active, nested?.group).catch(() => {});
   }
   return result.status === NodeModule.constants.compileCacheStatus.ENABLED ? active : undefined;
 }
