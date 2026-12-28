@@ -21,7 +21,13 @@ if (window.parent !== window) {
     const message = {
       jsonrpc: "2.0",
       method: SELECTION_METHOD,
-      params: { text, left: rect?.left ?? 0, top: rect?.top ?? 0, bottom: rect?.bottom ?? 0 },
+      params: {
+        text,
+        left: rect?.left ?? 0,
+        right: rect?.right ?? 0,
+        top: rect?.top ?? 0,
+        bottom: rect?.bottom ?? 0,
+      },
     };
     window.parent.postMessage(message, "*");
   }
