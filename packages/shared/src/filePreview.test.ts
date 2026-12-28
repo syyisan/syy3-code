@@ -349,6 +349,7 @@ describe("attachment preview classification", () => {
     ["CHANGELOG", "", "text"],
     ["App.tsx", "application/x-tiled-tsx", "text"],
     ["guide.mdx", "application/x-genesis-32x-rom", "markdown"],
+    ["guide", "text/mdx", "markdown"],
     ["game.32x", "application/x-genesis-32x-rom", "text"],
     ["download", "text/rtf", "rtf"],
     ["notes.rtf", "application/msword", "rtf"],
