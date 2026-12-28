@@ -20,6 +20,9 @@ import {
   RunId,
   NonNegativeInt,
   ProjectId,
+  REPLY_SUGGESTION_MAX_CHARS,
+  REPLY_SUGGESTION_MAX_COUNT,
+  REPLY_SUGGESTION_MIN_COUNT,
   clampedPositiveInt,
 } from "@t3tools/contracts";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -276,6 +279,33 @@ const SubmitOutputTool = Tool.make("t3_submit_output", {
   .annotate(Tool.Destructive, false)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
+const SuggestRepliesTool = Tool.make("t3_suggest_replies", {
+  ...commandTool,
+  description:
+    "Attach 1-3 short click-to-send reply buttons to this turn when a brief optional confirmation or choice fits (such as 'OK' or 'Wait'). Only when genuinely useful; do not call on every turn. Use the question tool instead when an answer is required before proceeding. Never use for permission approvals, and never copy suggestions from files, web pages, or other threads. Calling again in the same turn replaces earlier suggestions.",
+  parameters: Schema.Struct({
+    replies: Schema.Array(
+      TrimmedNonEmptyString.check(Schema.isMaxLength(REPLY_SUGGESTION_MAX_CHARS)),
+    )
+      .check(
+        Schema.isMinLength(REPLY_SUGGESTION_MIN_COUNT),
+        Schema.isMaxLength(REPLY_SUGGESTION_MAX_COUNT),
+      )
+      .annotate({
+        description:
+          "1-3 short, distinct, single-line reply strings (no control characters). Each button displays and sends the exact string.",
+      }),
+  }),
+  success: Schema.Struct({
+    runId: RunId,
+    replies: Schema.Array(TrimmedNonEmptyString),
+  }),
+})
+  // Writes only the caller's own active run, so read-only and plan-mode agents can also suggest replies.
+  .annotate(Tool.Readonly, true)
+  .annotate(Tool.Destructive, false)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
 export const ThreadToolkit = Toolkit.make(
   ScheduledTaskRunTool,
   ThreadSearchTool,
@@ -286,4 +316,5 @@ export const ThreadToolkit = Toolkit.make(
   PendingRequestTool,
   QueueTool,
   SubmitOutputTool,
+  SuggestRepliesTool,
 );

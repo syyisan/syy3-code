@@ -30,6 +30,7 @@ export const LEAN_MCP_TOOL_NAMES: ReadonlyArray<string> = [
   "t3_thread_configure",
   "t3_thread_organize",
   "t3_pending_request",
+  "t3_suggest_replies",
   "t3_environment_links",
   "t3_environment_link",
   "t3_environment_unlink",

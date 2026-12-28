@@ -398,6 +398,29 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
         );
     }),
   ),
+  t3_suggest_replies: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const { scope, threads } = yield* readCaller();
+      if (scope.thread === undefined) return yield* unavailable();
+      return yield* threads
+        .suggestRunReplies({
+          threadId: scope.thread.threadId,
+          commandId: yield* newCommandId(),
+          providerInstanceId: scope.thread.providerInstanceId,
+          replies: input.replies,
+        })
+        .pipe(
+          Effect.mapError((error) =>
+            error._tag === "ThreadManagementReplySuggestionsRejectedError"
+              ? new OrchestratorMcpFailure({
+                  code: "invalid_request",
+                  message: error.problem,
+                })
+              : unavailable(),
+          ),
+        );
+    }),
+  ),
   t3_queue: McpToolAccess.either(
     (input) => input.action === "list" || input.action === "read",
     McpToolAccess.reads((input) =>
