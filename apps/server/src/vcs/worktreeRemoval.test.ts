@@ -628,7 +628,7 @@ it.effect("keeps both copies of a file written again after a full disk stopped i
 
 /** Fails one call of a `node:fs` function, or replaces its answer, until the test ends. */
 const spyOnFs = Effect.fn("spyOnFs")(function* (
-  name: "chmodSync" | "existsSync" | "linkSync" | "readFileSync" | "renameSync",
+  name: "chmodSync" | "existsSync" | "linkSync" | "readFileSync" | "renameSync" | "rmSync",
   answer: (target: string, ...rest: ReadonlyArray<unknown>) => unknown,
 ) {
   const fs = process.getBuiltinModule("node:fs");
@@ -759,22 +759,53 @@ it.effect.each(["EBUSY", "EACCES", "EXDEV"])(
     }).pipe(Effect.scoped),
 );
 
-it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
-  "keeps a worktree on a full disk that has something mounted in it",
-  () =>
+for (const { full, atRoot } of [
+  { full: false, atRoot: false },
+  { full: true, atRoot: false },
+  { full: true, atRoot: true },
+]) {
+  it.effect.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
+    `keeps a bind mount (disk full: ${full}, at the worktree root: ${atRoot})`,
+    () =>
+      Effect.gen(function* () {
+        const { worktreePath, assertUntouched } = yield* makeFullDisk(() => full);
+        const mounts = "/proc/self/mountinfo";
+        const mount = atRoot ? worktreePath : `${worktreePath}/my\\040data`;
+        yield* spyOnFs("existsSync", (target) => (target === mounts ? true : undefined));
+        yield* spyOnFs("readFileSync", (target) =>
+          target === mounts ? `36 35 98:0 / ${mount} rw - ext4 /dev/root rw\n` : undefined,
+        );
+
+        assert.throws(() => removeWorktreeContents(worktreePath), /is a mount point/);
+
+        assertUntouched();
+      }).pipe(Effect.scoped),
+  );
+}
+
+it.effect.each(["read-only Git object", "loaded DLL"] as const)(
+  "removes a worktree when Electron's recursive delete refuses a hard link to a %s",
+  (file) =>
     Effect.gen(function* () {
-      const { worktreePath, assertUntouched } = yield* makeFullDisk(() => true);
-      const mounts = "/proc/self/mountinfo";
-      yield* spyOnFs("existsSync", (target) => (target === mounts ? true : undefined));
-      yield* spyOnFs("readFileSync", (target) =>
-        target === mounts
-          ? `36 35 98:0 / ${worktreePath}/my\\040data rw - ext4 /dev/root rw\n`
+      const { root, worktreePath, outside } = yield* makeFullDisk(() => false);
+      const cached = NodePath.join(outside, "kept");
+      if (file === "read-only Git object") NodeFS.chmodSync(cached, 0o444);
+      yield* Effect.addFinalizer(() => Effect.sync(() => NodeFS.chmodSync(cached, 0o644)));
+      const mode = NodeFS.statSync(cached).mode;
+      const relative = NodePath.join("build", file === "loaded DLL" ? "lib.dll" : "object");
+      NodeFS.linkSync(cached, NodePath.join(worktreePath, relative));
+      yield* spyOnFs("rmSync", (target) =>
+        target.startsWith(`${worktreePath}.removing-`) &&
+        NodeFS.existsSync(NodePath.join(target, relative))
+          ? refuseWith("EPERM")
           : undefined,
       );
 
-      assert.throws(() => removeWorktreeContents(worktreePath), /my data' is a mount point/);
+      removeWorktreeContents(worktreePath);
 
-      assertUntouched();
+      assert.deepEqual(NodeFS.readdirSync(root), ["outside"]);
+      assert.equal(NodeFS.readFileSync(cached, "utf8"), "outside");
+      assert.equal(NodeFS.statSync(cached).mode, mode);
     }).pipe(Effect.scoped),
 );
 
