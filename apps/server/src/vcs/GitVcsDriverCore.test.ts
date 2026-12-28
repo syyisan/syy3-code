@@ -5067,6 +5067,7 @@ it.effect.each([
     name: "dropped SSH connection",
     stderr: "Connection closed by 192.0.2.1 port 22",
     expected: "git fetch origin failed",
+    attempts: 2,
     retryable: true,
   },
   {
