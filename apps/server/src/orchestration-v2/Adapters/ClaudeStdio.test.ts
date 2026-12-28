@@ -219,7 +219,9 @@ it.effect("uses a saved tool list only for the same folder and program", () =>
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const home = yield* fs.makeTempDirectoryScoped();
-    const bin = path.join(home, "files-mcp");
+    // Windows finds only commands with an executable extension.
+    const command = "files-mcp.exe";
+    const bin = path.join(home, command);
     let starts = 0;
     let tool = "first";
     const savedLists = yield* Queue.unbounded<string>();
@@ -240,7 +242,7 @@ it.effect("uses a saved tool list only for the same folder and program", () =>
       const route = yield* openCatalogRoute({
         server: {
           name: "files",
-          transport: { type: "stdio", command: "files-mcp", args: [], env: [] },
+          transport: { type: "stdio", command, args: [], env: [] },
         },
         session: makeMcpSession(ThreadId.make("thread-key")),
         directory: path.join(home, "lists"),
@@ -303,7 +305,7 @@ it.effect("uses a saved tool list only for the same folder and program", () =>
     assert.strictEqual(starts, 4, "an updated program");
 
     // The command is looked up from the folder it starts in, and so is the program in the key.
-    const local = path.join(one, "tools", "files-mcp");
+    const local = path.join(one, "tools", command);
     yield* fs.makeDirectory(path.dirname(local));
     yield* fs.writeFileString(local, "v1");
     yield* fs.chmod(local, 0o755);
