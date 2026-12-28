@@ -1232,22 +1232,16 @@ export function summarizeT3ToolCalls(
       const count = selected.length;
       label = done
         ? resolve(
-            msg`${plural(
+            msg(
+              "{count, plural, one {Checked MCP servers {count} time} other {Checked MCP servers {count} times}}",
               { count },
-              {
-                one: part`Checked MCP servers ${{ count }} time`,
-                other: part`Checked MCP servers ${{ count }} times`,
-              },
-            )}`,
+            ),
           )
         : resolve(
-            msg`${plural(
+            msg(
+              "{count, plural, one {Tried to check MCP servers {count} time} other {Tried to check MCP servers {count} times}}",
               { count },
-              {
-                one: part`Tried to check MCP servers ${{ count }} time`,
-                other: part`Tried to check MCP servers ${{ count }} times`,
-              },
-            )}`,
+            ),
           );
       break;
     }
@@ -1255,22 +1249,16 @@ export function summarizeT3ToolCalls(
       const count = countEntities(mcpServerIds);
       label = done
         ? resolve(
-            msg`${plural(
+            msg(
+              "{count, plural, one {Set up {count} MCP server} other {Set up {count} MCP servers}}",
               { count },
-              {
-                one: part`Set up ${{ count }} MCP server`,
-                other: part`Set up ${{ count }} MCP servers`,
-              },
-            )}`,
+            ),
           )
         : resolve(
-            msg`${plural(
+            msg(
+              "{count, plural, one {Tried to set up {count} MCP server} other {Tried to set up {count} MCP servers}}",
               { count },
-              {
-                one: part`Tried to set up ${{ count }} MCP server`,
-                other: part`Tried to set up ${{ count }} MCP servers`,
-              },
-            )}`,
+            ),
           );
       break;
     }
@@ -1278,22 +1266,16 @@ export function summarizeT3ToolCalls(
       const count = countEntities(mcpServerIds);
       label = done
         ? resolve(
-            msg`${plural(
+            msg(
+              "{count, plural, one {Removed {count} MCP server} other {Removed {count} MCP servers}}",
               { count },
-              {
-                one: part`Removed ${{ count }} MCP server`,
-                other: part`Removed ${{ count }} MCP servers`,
-              },
-            )}`,
+            ),
           )
         : resolve(
-            msg`${plural(
+            msg(
+              "{count, plural, one {Tried to remove {count} MCP server} other {Tried to remove {count} MCP servers}}",
               { count },
-              {
-                one: part`Tried to remove ${{ count }} MCP server`,
-                other: part`Tried to remove ${{ count }} MCP servers`,
-              },
-            )}`,
+            ),
           );
       break;
     }

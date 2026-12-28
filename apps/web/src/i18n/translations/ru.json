@@ -1,4 +1,10 @@
 {
+  "60d11c2dc4593469": "{count, plural, one {MCP-серверы проверены {count} раз} few {MCP-серверы проверены {count} раза} many {MCP-серверы проверены {count} раз} other {MCP-серверы проверены {count} раза}}",
+  "eec9ef4f29ad82f3": "{count, plural, one {Попытка проверить MCP-серверы: {count} раз} few {Попытка проверить MCP-серверы: {count} раза} many {Попытка проверить MCP-серверы: {count} раз} other {Попытка проверить MCP-серверы: {count} раза}}",
+  "23c9f68bbc9f9e76": "{count, plural, one {Настроен {count} MCP-сервер} few {Настроено {count} MCP-сервера} many {Настроено {count} MCP-серверов} other {Настроено {count} MCP-сервера}}",
+  "50cd78a89548d43b": "{count, plural, one {Попытка настроить {count} MCP-сервер} few {Попытка настроить {count} MCP-сервера} many {Попытка настроить {count} MCP-серверов} other {Попытка настроить {count} MCP-сервера}}",
+  "6cac9c4db577aeda": "{count, plural, one {Удалён {count} MCP-сервер} few {Удалено {count} MCP-сервера} many {Удалено {count} MCP-серверов} other {Удалено {count} MCP-сервера}}",
+  "a273108f90c684a6": "{count, plural, one {Попытка удалить {count} MCP-сервер} few {Попытка удалить {count} MCP-сервера} many {Попытка удалить {count} MCP-серверов} other {Попытка удалить {count} MCP-сервера}}",
   "d4637fcad6c19417": "{count, plural, one {Ещё {count} вопрос ждёт в этом запуске} few {Ещё {count} вопроса ждут в этом запуске} many {Ещё {count} вопросов ждут в этом запуске} other {Ещё {count} вопроса ждут в этом запуске}}",
   "5d05fdadd6a610e3": [
     "Не удалось загрузить, что сделал запуск: ",
