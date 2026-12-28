@@ -1,3 +1,4 @@
+import { nextCodeFence } from "@t3tools/shared/composerCodeFence";
 import { splitPromptIntoComposerSegments } from "./composer-editor-mentions";
 
 export interface ComposerListEdit {
@@ -407,6 +408,8 @@ function editSelectedLines(
   let endFromLineEnd = 0;
   let endAtLineStart = false;
   let lastSelected = 0;
+  let fence: string | undefined;
+  let tokenIndex = 0;
   const originalStarts: number[] = [];
   for (let lineStart = 0, index = 0; lineStart <= value.length; index += 1) {
     originalStarts.push(lineStart);
@@ -417,11 +420,17 @@ function editSelectedLines(
       endFromLineEnd = lineEnd - end;
       endAtLineStart = end === lineStart;
     }
+    // Newlines inside a chip cannot start a fence or list item.
+    while (tokens[tokenIndex] && tokens[tokenIndex]!.end <= lineStart) tokenIndex += 1;
+    const token = tokens[tokenIndex];
+    const line = token && token.start < lineStart ? "" : value.slice(lineStart, lineEnd);
+    // The selection can start inside a block whose opening fence is above it.
+    fence = nextCodeFence(line, fence);
     // A selection ending at the start of a line does not select that line.
     if (lineEnd >= start && lineStart < end) {
       lastSelected = index;
-      const parsed = parseListMarker(value.slice(lineStart, lineEnd));
-      if (!parsed || isInsideInlineToken(tokens, lineStart)) {
+      const parsed = fence ? null : parseListMarker(line);
+      if (!parsed) {
         open.length = 0;
       } else {
         const width = indentWidth(parsed.marker.indent);
