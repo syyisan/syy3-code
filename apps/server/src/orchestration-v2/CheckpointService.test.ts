@@ -1603,6 +1603,43 @@ it.effect.each<{
     }).pipe(Effect.scoped, Effect.provide(layerRealGit)),
 );
 
+it.effect.each(["staged", "untracked"] as const)(
+  "a nested rewind keeps files exposed by a changed parent .gitignore (%s)",
+  (state) =>
+    Effect.gen(function* () {
+      const folder = yield* makeRewindFixture("parent-ignore");
+      const cwd = folder.path.join(folder.cwd, "pkg");
+      yield* folder.write(".gitignore", "*.local\n");
+      yield* folder.write("pkg/file.txt", "before\n");
+      yield* folder.git(["add", "."]);
+      yield* folder.git(["commit", "-m", "ignore local settings"]);
+      yield* folder.write("pkg/overrides.local", "only copy\n");
+      const scope = { ...folder.scope, cwd };
+      const checkpoints = yield* CheckpointService.CheckpointServiceV2;
+      const snapshot = yield* checkpoints.capture({
+        scope,
+        runId: scope.runId,
+        nodeId: scope.nodeId!,
+        ordinalWithinScope: 2,
+        appRunOrdinal: null,
+        capturedAt: scope.createdAt,
+      });
+      assert.strictEqual(snapshot.status, "ready");
+
+      if (state === "untracked")
+        yield* folder.git(["update-index", "--assume-unchanged", ".gitignore"]);
+      yield* folder.write(".gitignore", "dist/\n");
+      yield* folder.write("pkg/file.txt", "turn edit\n");
+      yield* folder.write("pkg/added.txt", "turn addition\n");
+      if (state === "staged") yield* folder.git(["add", "pkg"]);
+      yield* checkpoints.restore({ targets: [{ scope, checkpoint: snapshot }], scopes: [scope] });
+
+      assert.strictEqual(yield* folder.read("pkg/overrides.local"), "only copy\n");
+      assert.strictEqual(yield* folder.read("pkg/file.txt"), "before\n");
+      assert.strictEqual(yield* folder.read("pkg/added.txt"), "gone");
+      assert.strictEqual(yield* folder.read(".gitignore"), "dist/\n");
+    }).pipe(Effect.scoped, Effect.provide(layerRealGit)),
+);
 it.effect("a rewind restores .gitignore when it hides nothing the rewind keeps", () =>
   Effect.gen(function* () {
     const folder = yield* makeRewindFixture("plain-rules");
