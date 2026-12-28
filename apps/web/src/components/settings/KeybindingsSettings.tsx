@@ -104,7 +104,7 @@ import {
 import { SettingsGroup } from "./SettingsGroup";
 import { SettingsPageContainer, SettingsRow, SettingsSection } from "./settingsLayout";
 import { keybindingSearchAnchorId, useSearchableSetting } from "./settingsSearch";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { APP_BASE_NAME } from "~/branding";
 
@@ -255,23 +255,22 @@ function WarningTooltipIcon({
   children: ReactNode;
 }) {
   return (
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <span
-            tabIndex={focusable ? 0 : undefined}
-            aria-label={label}
-            className={cn(
-              "inline-flex size-5 shrink-0 items-center justify-center rounded-sm text-warning outline-none transition-colors hover:bg-warning/10 focus-visible:ring-3 focus-visible:ring-inset focus-visible:ring-warning/25",
-              className,
-            )}
-          />
-        }
-      >
-        <TriangleAlertIcon className="size-3.5" />
-      </TooltipTrigger>
-      <TooltipPopup side="top">{children}</TooltipPopup>
-    </Tooltip>
+    <SharedTooltipTrigger
+      render={
+        <span
+          tabIndex={focusable ? 0 : undefined}
+          aria-label={label}
+          className={cn(
+            "inline-flex size-5 shrink-0 items-center justify-center rounded-sm text-warning outline-none transition-colors hover:bg-warning/10 focus-visible:ring-3 focus-visible:ring-inset focus-visible:ring-warning/25",
+            className,
+          )}
+        />
+      }
+      label={children}
+      side="top"
+    >
+      <TriangleAlertIcon className="size-3.5" />
+    </SharedTooltipTrigger>
   );
 }
 
@@ -361,24 +360,23 @@ function WhenExpressionRemoveButton({
   onRemove: () => void;
 }) {
   return (
-    <Tooltip>
-      <TooltipTrigger
-        delay={200}
-        render={
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            className={cn("size-7", className)}
-            aria-label={label}
-            onClick={onRemove}
-          />
-        }
-      >
-        <MinusIcon aria-hidden className="size-3.5" />
-      </TooltipTrigger>
-      <TooltipPopup side="top">{label}</TooltipPopup>
-    </Tooltip>
+    <SharedTooltipTrigger
+      render={
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-sm"
+          className={cn("size-7", className)}
+          aria-label={label}
+          onClick={onRemove}
+        />
+      }
+      label={label}
+      side="top"
+      delay={200}
+    >
+      <MinusIcon aria-hidden className="size-3.5" />
+    </SharedTooltipTrigger>
   );
 }
 
@@ -620,6 +618,7 @@ function WhenExpressionBuilder({
   const [expressionDraft, setExpressionDraft] = useState(expression);
   const parseResult = parseWhenExpressionDraft(expressionDraft, m);
   const parseError = parseResult.ok ? null : parseResult.message;
+  const hasParseError = parseError !== null;
   const unknownIdentifiers = parseResult.ok ? unknownWhenVariables(parseResult.value) : [];
 
   const updateExpressionDraft = (nextExpression: string) => {
@@ -663,11 +662,23 @@ function WhenExpressionBuilder({
           </div>
         </div>
         <div className="flex shrink-0 items-center gap-2">
-          <Button type="button" variant="outline" size="compact" onClick={addRootCondition}>
+          <Button
+            type="button"
+            variant="outline"
+            size="compact"
+            disabled={hasParseError}
+            onClick={addRootCondition}
+          >
             <PlusIcon className="size-3.5" />
             {gt("Condition", { $context: "button, adds a when-clause condition" })}
           </Button>
-          <Button type="button" variant="outline" size="compact" onClick={addRootGroup}>
+          <Button
+            type="button"
+            variant="outline"
+            size="compact"
+            disabled={hasParseError}
+            onClick={addRootGroup}
+          >
             <PlusIcon className="size-3.5" />
             {gt("Group", { $context: "button, adds a group of when-clause conditions" })}
           </Button>
@@ -680,7 +691,7 @@ function WhenExpressionBuilder({
             value={expressionDraft}
             onChange={(event) => updateExpressionDraft(event.currentTarget.value)}
             placeholder={gt("Always")}
-            aria-invalid={Boolean(parseError)}
+            aria-invalid={hasParseError}
             aria-label={gt("When expression")}
             size="compact"
             font="mono"
@@ -700,27 +711,29 @@ function WhenExpressionBuilder({
       </div>
 
       <div className="relative">
-        {value ? (
-          <WhenExpressionNodeEditor
-            node={value}
-            variables={variables}
-            onChange={updateExpressionValue}
-            onRemove={() => updateExpressionValue(undefined)}
-          />
-        ) : (
-          <div className="rounded-md border border-dashed border-border/80 bg-muted/15 p-3">
-            <div className="flex flex-wrap gap-2">
-              <Button type="button" size="compact" onClick={addRootCondition}>
-                <PlusIcon className="size-3.5" />
-                {gt("Condition", { $context: "button, adds a when-clause condition" })}
-              </Button>
-              <Button type="button" variant="outline" size="compact" onClick={addRootGroup}>
-                <PlusIcon className="size-3.5" />
-                {gt("Group", { $context: "button, adds a group of when-clause conditions" })}
-              </Button>
+        <div inert={hasParseError}>
+          {value ? (
+            <WhenExpressionNodeEditor
+              node={value}
+              variables={variables}
+              onChange={updateExpressionValue}
+              onRemove={() => updateExpressionValue(undefined)}
+            />
+          ) : (
+            <div className="rounded-md border border-dashed border-border/80 bg-muted/15 p-3">
+              <div className="flex flex-wrap gap-2">
+                <Button type="button" size="compact" onClick={addRootCondition}>
+                  <PlusIcon className="size-3.5" />
+                  {gt("Condition", { $context: "button, adds a when-clause condition" })}
+                </Button>
+                <Button type="button" variant="outline" size="compact" onClick={addRootGroup}>
+                  <PlusIcon className="size-3.5" />
+                  {gt("Group", { $context: "button, adds a group of when-clause conditions" })}
+                </Button>
+              </div>
             </div>
-          </div>
-        )}
+          )}
+        </div>
         {parseError ? (
           <div className="pointer-events-none absolute inset-0 flex items-center justify-center rounded-lg border border-destructive/30 bg-background/75 p-4 text-center text-xs text-destructive backdrop-blur-xs">
             <T>Fix the expression above to continue editing visually.</T>
@@ -1077,13 +1090,14 @@ function KeybindingSourceBadge({ source }: { source: KeybindingRow["source"] }) 
 function KeybindingRowTitle({ row }: { row: KeybindingRow }) {
   const m = useMessages();
   return (
-    <Tooltip>
-      <TooltipTrigger render={<span className="flex items-center gap-2" />}>
-        {commandLabel(row.command, m)}
-        <KeybindingSourceBadge source={row.source} />
-      </TooltipTrigger>
-      <TooltipPopup side="top">{row.command}</TooltipPopup>
-    </Tooltip>
+    <SharedTooltipTrigger
+      render={<span className="flex items-center gap-2" />}
+      label={row.command}
+      side="top"
+    >
+      {commandLabel(row.command, m)}
+      <KeybindingSourceBadge source={row.source} />
+    </SharedTooltipTrigger>
   );
 }
 
@@ -1390,25 +1404,22 @@ function NewKeybindingCancelIcon({
 }) {
   const gt = useGT();
   return (
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <Button
-            type="button"
-            variant="ghost-muted"
-            size="icon-sm"
-            disabled={isSaving}
-            aria-label={gt("Cancel new keybinding")}
-            onClick={onCancel}
-          />
-        }
-      >
-        <XIcon className="size-3.5" />
-      </TooltipTrigger>
-      <TooltipPopup side="top">
-        <T>Cancel</T>
-      </TooltipPopup>
-    </Tooltip>
+    <SharedTooltipTrigger
+      render={
+        <Button
+          type="button"
+          variant="ghost-muted"
+          size="icon-sm"
+          disabled={isSaving}
+          aria-label={gt("Cancel new keybinding")}
+          onClick={onCancel}
+        />
+      }
+      label={<T>Cancel</T>}
+      side="top"
+    >
+      <XIcon className="size-3.5" />
+    </SharedTooltipTrigger>
   );
 }
 
@@ -1494,19 +1505,17 @@ function BrowserKeybindingNotice() {
     "The browser may claim some shortcuts first. The desktop app receives them all.",
   );
   return (
-    <Tooltip>
-      <TooltipTrigger
-        delay={200}
-        render={
-          <Button size="icon-micro" variant="ghost-muted" aria-label={message}>
-            <TriangleAlertIcon className="size-3.5 text-warning" />
-          </Button>
-        }
-      />
-      <TooltipPopup side="top" className="max-w-72">
-        {message}
-      </TooltipPopup>
-    </Tooltip>
+    <SharedTooltipTrigger
+      render={
+        <Button size="icon-micro" variant="ghost-muted" aria-label={message}>
+          <TriangleAlertIcon className="size-3.5 text-warning" />
+        </Button>
+      }
+      label={message}
+      side="top"
+      className="max-w-72"
+      delay={200}
+    />
   );
 }
 
@@ -1614,7 +1623,8 @@ export function KeybindingsSettingsPanel() {
     })();
   };
 
-  const saveKeybinding = (input: ServerUpsertKeybindingInput) => {
+  // Only the new keybinding row's own save closes it; saving another row keeps its draft.
+  const saveKeybinding = (input: ServerUpsertKeybindingInput, closesNewRow = false) => {
     if (
       !primaryEnvironment ||
       !connectedEnvironments.every((target) =>
@@ -1638,7 +1648,7 @@ export function KeybindingsSettingsPanel() {
       setSavingCommand(null);
       const failed = results.find((result) => result._tag === "Failure");
       if (!failed) {
-        setIsAddingBinding(false);
+        if (closesNewRow) setIsAddingBinding(false);
         return;
       }
       if (!isAtomCommandInterrupted(failed)) {
@@ -1743,25 +1753,22 @@ export function KeybindingsSettingsPanel() {
             <PlusIcon aria-hidden className="size-4" />
             <T>Add keybinding</T>
           </Button>
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="icon"
-                  disabled={!keybindingsConfigPath || !canOpenKeybindingsFile}
-                  onClick={openKeybindingsFile}
-                  aria-label={gt("Open keybindings.json")}
-                >
-                  <FileJsonIcon aria-hidden className="size-4" />
-                </Button>
-              }
-            />
-            <TooltipPopup side="top">
-              <T>Open keybindings.json</T>
-            </TooltipPopup>
-          </Tooltip>
+          <SharedTooltipTrigger
+            render={
+              <Button
+                type="button"
+                variant="outline"
+                size="icon"
+                disabled={!keybindingsConfigPath || !canOpenKeybindingsFile}
+                onClick={openKeybindingsFile}
+                aria-label={gt("Open keybindings.json")}
+              >
+                <FileJsonIcon aria-hidden className="size-4" />
+              </Button>
+            }
+            label={<T>Open keybindings.json</T>}
+            side="top"
+          />
         </div>
       </SettingsSection>
 
@@ -1784,7 +1791,7 @@ export function KeybindingsSettingsPanel() {
               allRows={allRows}
               variables={whenVariables}
               isSaving={savingCommand !== null}
-              onSave={saveKeybinding}
+              onSave={(input) => saveKeybinding(input, true)}
               onCancel={cancelAdd}
             />
           </SettingsGroup>

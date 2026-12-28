@@ -871,10 +871,72 @@ const stopEarlierBackgroundWork = ({
         runningItem: { id: reviewerId, kind: "subagent" },
       });
       const latestRun = settledRun({ ordinal: 4, providerThreadId: otherProviderThreadId });
+      // A task the reviewer's turn delegated: it runs in its own thread, not on this provider.
+      const delegatedItemId = TurnItemId.make("turn-item:delegated");
+      const delegated = {
+        id: NodeId.make("subagent:delegated"),
+        threadId,
+        runId: reviewerRun.runId,
+        parentNodeId: NodeId.make("node:3"),
+        origin: "app_owned",
+        createdBy: "agent",
+        driver,
+        providerInstanceId: instanceId,
+        providerThreadId: null,
+        childThreadId: null,
+        nativeTaskRef: null,
+        prompt: "Review the diff",
+        title: null,
+        model: null,
+        status: "running",
+        result: null,
+        startedAt: now,
+        completedAt: null,
+        updatedAt: now,
+      } as const;
       yield* sink.write({
         events: [
           ...watcherRun.events,
           ...reviewerRun.events,
+          {
+            id: EventId.make("delegated"),
+            type: "subagent.updated",
+            threadId,
+            runId: reviewerRun.runId,
+            occurredAt: now,
+            payload: delegated,
+          },
+          {
+            id: EventId.make("delegated-item"),
+            type: "turn-item.updated",
+            threadId,
+            runId: reviewerRun.runId,
+            occurredAt: now,
+            payload: {
+              id: delegatedItemId,
+              threadId,
+              runId: reviewerRun.runId,
+              nodeId: delegated.id,
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 301,
+              status: "running",
+              title: null,
+              startedAt: now,
+              completedAt: null,
+              updatedAt: now,
+              type: "subagent",
+              subagentId: delegated.id,
+              origin: delegated.origin,
+              driver,
+              providerInstanceId: instanceId,
+              childThreadId: null,
+              prompt: delegated.prompt,
+              result: null,
+            },
+          },
           {
             id: EventId.make("provider-thread:other"),
             type: "provider-thread.updated",
@@ -933,23 +995,7 @@ const stopEarlierBackgroundWork = ({
             }),
           ],
         });
-        // The older turn reports an empty roster, but the refused run owns the row now.
-        const clear = yield* sink.writeIfProviderThreadOwner({
-          providerThreadId: codexProviderThread.id,
-          runId: reviewerRun.runId,
-          activeAttemptId: RunAttemptId.make("attempt:3"),
-          expectedLastRunOrdinal: 3,
-          events: [
-            {
-              id: EventId.make("dropped-roster-clear"),
-              type: "provider-thread.updated",
-              threadId,
-              occurredAt: now,
-              payload: { ...codexProviderThread, pendingBackgroundTasks: [] },
-            },
-          ],
-        });
-        assert.isFalse(clear.committed);
+        // The provider never reports the ended work, so the refused run's row keeps the stale roster.
         const beforeStop = (yield* orchestrator.getThreadProjection(threadId)).providerThreads.find(
           (thread) => thread.id === codexProviderThread.id,
         )!;
@@ -1068,6 +1114,11 @@ const stopEarlierBackgroundWork = ({
           (id) => after.turnItems.find((item) => item.id === id)?.status,
         ),
         olderStart ? ["interrupted", "interrupted"] : ["interrupted", "interrupted", "interrupted"],
+      );
+      // Stop ends the thread's work; a plain interrupt ends only the turn.
+      assert.equal(
+        after.turnItems.find((item) => item.id === delegatedItemId)?.status,
+        stopWithQueue === undefined ? "running" : "interrupted",
       );
       assert.equal(after.subagents[0]?.status, "interrupted");
       const reviewerThread = yield* orchestrator.getThreadProjection(reviewerThreadId);

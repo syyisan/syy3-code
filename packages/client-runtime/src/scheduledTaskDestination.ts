@@ -1,7 +1,7 @@
-import { isListedThreadLineage, type EnvironmentId, type ThreadId } from "@t3tools/contracts";
+import { type EnvironmentId, type ThreadId } from "@t3tools/contracts";
 
 import type { EnvironmentThreadShell } from "./state/models.ts";
-import { threadTitleMatchesQuery } from "./state/threadSearch.ts";
+import { filterSearchableThreads, threadTitleMatchesQuery } from "./state/threadSearch.ts";
 
 /** Picker rows for a task's destination: the current thread first, then the rest newest first. */
 export function scheduledTaskDestinationRows(
@@ -15,14 +15,12 @@ export function scheduledTaskDestinationRows(
     readonly untitledTitle: string;
   },
 ): ReadonlyArray<{ readonly id: ThreadId; readonly title: string }> {
-  const others = threads
+  const others = filterSearchableThreads(threads)
     .filter(
       (thread) =>
         thread.environmentId === target.environmentId &&
         thread.projectId === target.projectId &&
         thread.id !== target.current?.id &&
-        thread.archivedAt === null &&
-        isListedThreadLineage(thread.lineage) &&
         threadTitleMatchesQuery(thread.title, target.query),
     )
     .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt))

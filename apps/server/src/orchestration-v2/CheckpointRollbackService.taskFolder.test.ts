@@ -2,8 +2,11 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
+  CheckpointRef,
   CommandId,
   EventId,
+  GuestMessageId,
+  GuestShareId,
   MessageId,
   NodeId,
   type OrchestrationV2DomainEvent,
@@ -16,6 +19,7 @@ import {
   RunId,
   ThreadId,
 } from "@t3tools/contracts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -23,6 +27,8 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as TestClock from "effect/testing/TestClock";
 
+import * as CheckpointDiffQuery from "../checkpointing/CheckpointDiffQuery.ts";
+import * as CheckpointRefs from "../checkpointing/CheckpointRefs.ts";
 import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as GitWorkflow from "../git/GitWorkflowService.ts";
@@ -41,6 +47,7 @@ import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
 import * as CheckpointCaptureService from "./CheckpointCaptureService.ts";
 import * as CheckpointRollbackService from "./CheckpointRollbackService.ts";
 import * as CheckpointService from "./CheckpointService.ts";
+import * as CheckpointRefsTestkit from "./testkit/CheckpointRefsTestkit.ts";
 import * as EventSink from "./EventSink.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProjectionStore from "./ProjectionStore.ts";
@@ -48,6 +55,7 @@ import * as ProjectStore from "./ProjectStore.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import * as RuntimePolicy from "./RuntimePolicy.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
+import * as ThreadManagement from "./ThreadManagementService.ts";
 
 const threadId = ThreadId.make("thread:task-folder-rewind");
 const providerThreadId = ProviderThreadId.make("provider-thread:task-folder-rewind");
@@ -66,6 +74,7 @@ interface Options {
 /** What the test supplies before the layer is built; the last commit's events land in `committed`. */
 interface State extends TaskFoldersTestState {
   readonly committed: Array<OrchestrationV2DomainEvent>;
+  conversationRewinds: number;
 }
 
 const layerFor = (state: State, options: Options) => {
@@ -111,6 +120,7 @@ const layerFor = (state: State, options: Options) => {
     Layer.provide(
       Layer.mergeAll(
         IdAllocator.layer,
+        CheckpointRefsTestkit.layerCheckpointRefs().pipe(Layer.provide(layerProjections)),
         layerNode,
         layerCheckpointStore,
         WorkspaceFolders.layer.pipe(
@@ -146,8 +156,21 @@ const layerFor = (state: State, options: Options) => {
       });
     }),
   ).pipe(Layer.provide(layerGit));
+  const layerDiffs = CheckpointDiffQuery.layer.pipe(
+    Layer.provide(
+      Layer.effect(
+        ThreadManagement.ThreadManagementService,
+        Effect.map(
+          ProjectionStore.ProjectionStoreV2,
+          ({ getCheckpointContext }) => ({ getCheckpointContext }) as never,
+        ),
+      ),
+    ),
+    Layer.provide(Layer.mergeAll(layerProjections, layerCheckpointStore, layerNode)),
+  );
   return Layer.mergeAll(
     layerGit,
+    layerDiffs,
     layerTaskFolders,
     layerProjections,
     layerCheckpoints,
@@ -181,7 +204,10 @@ const layerFor = (state: State, options: Options) => {
             open: () =>
               Effect.succeed({
                 rollbackThread: (input: { readonly providerThread: unknown }) =>
-                  Effect.succeed({ providerThread: input.providerThread }),
+                  Effect.sync(() => {
+                    state.conversationRewinds += 1;
+                    return { providerThread: input.providerThread };
+                  }),
               } as never),
           }),
           Layer.mock(RuntimePolicy.RuntimePolicyV2)({ resolve: () => Effect.succeed({} as never) }),
@@ -481,6 +507,8 @@ const taskFolderThread = Effect.fn(function* (state: State, options: Options) {
     recorded,
     records,
     apply,
+    state,
+    conversationRewinds: () => state.conversationRewinds,
   };
 });
 
@@ -490,7 +518,13 @@ const withThread = <A, E>(
     thread: Effect.Success<ReturnType<typeof taskFolderThread>>,
   ) => Effect.Effect<A, E, Layer.Success<ReturnType<typeof layerFor>>>,
 ) => {
-  const state: State = { workspaceRoot: "/unset", trackedFolders: [], thread: null, committed: [] };
+  const state: State = {
+    workspaceRoot: "/unset",
+    trackedFolders: [],
+    thread: null,
+    committed: [],
+    conversationRewinds: 0,
+  };
   return taskFolderThread(state, options).pipe(
     Effect.flatMap(test),
     Effect.provide(layerFor(state, options)),
@@ -617,6 +651,71 @@ it.live.each([
         payload: { ...ran, status: runSnapshot },
       });
       const requestId = CommandId.make("command:rewind:unrestored");
+      // A guest's steer the discarded turn never read, so the rewind also updates the guest's link.
+      const shareId = GuestShareId.make("share:rewind");
+      const guestMessageId = GuestMessageId.make("guest-message:rewind");
+      const now = yield* DateTime.now;
+      const at = DateTime.formatIso(now);
+      yield* thread.apply({
+        type: "thread.guest-share-updated",
+        payload: {
+          ...(yield* store.getThread(threadId)),
+          guestShare: {
+            id: shareId,
+            host: "env.t3.test",
+            createdAt: at,
+            expiresAt: at,
+            guestName: "Sam",
+            messages: [{ id: guestMessageId, text: "hello", status: "sent", submittedAt: at }],
+          },
+        },
+      });
+      const steerRunId = RunId.make("run:rewind:steer");
+      const messageId = MessageId.make("message:rewind:steer");
+      yield* thread.apply({
+        type: "run.created",
+        payload: {
+          id: steerRunId,
+          threadId,
+          ordinal: 4,
+          providerInstanceId,
+          modelSelection,
+          providerThreadId,
+          userMessageId: messageId,
+          rootNodeId: null,
+          activeAttemptId: null,
+          status: "queued",
+          steerFollowUpOfRunId: RunId.make("run:rewind:3"),
+          queuePosition: 1,
+          requestedAt: now,
+          startedAt: null,
+          completedAt: null,
+          checkpointId: null,
+          contextHandoffId: null,
+        },
+      });
+      yield* thread.apply({
+        type: "message.updated",
+        payload: {
+          id: messageId,
+          createdBy: "user",
+          creationSource: "web",
+          threadId,
+          runId: steerRunId,
+          nodeId: null,
+          role: "user",
+          text: "hello",
+          context: {
+            version: 1,
+            records: [],
+            guest: { guestMessageId, name: "Sam", text: "hello", shareId },
+          },
+          attachments: [],
+          streaming: false,
+          createdAt: now,
+          updatedAt: now,
+        },
+      });
 
       yield* thread.rewind(1, requestId);
 
@@ -627,10 +726,12 @@ it.live.each([
         ]),
         ["1", "3"],
       );
-      assert.deepEqual((yield* store.getThread(threadId)).rollbackUnrestored, {
-        requestId,
-        repositories: ["web"],
-      });
+      const rewound = yield* store.getThread(threadId);
+      assert.deepEqual(rewound.rollbackUnrestored, { requestId, repositories: ["web"] });
+      assert.deepEqual(
+        rewound.guestShare?.messages.map((message) => message.status),
+        ["dismissed"],
+      );
     }),
   ),
 );
@@ -649,7 +750,7 @@ it.live("refuses to restore files when a linked project folder has no repository
   ),
 );
 
-it.live("refuses a project folder whose own snapshot is missing, before any folder changes", () =>
+it.live("refuses a project folder whose own snapshot is missing, before anything changes", () =>
   withThread({ projectIsRepository: true }, (thread) =>
     Effect.gen(function* () {
       const { path, folders, write, read } = thread;
@@ -661,6 +762,7 @@ it.live("refuses a project folder whose own snapshot is missing, before any fold
       const untouched = Effect.gen(function* () {
         assert.equal(yield* read(path.join(folders.api, "a.txt")), "2");
         assert.deepEqual((yield* thread.recorded).runs, ["completed", "completed"]);
+        assert.equal(thread.conversationRewinds(), 0);
       });
 
       // Recorded as present, but the snapshot itself is gone.
@@ -675,6 +777,93 @@ it.live("refuses a project folder whose own snapshot is missing, before any fold
       });
       assert.equal((yield* thread.rewind(1).pipe(Effect.flip)).reason, "rollback-target-invalid");
       yield* untouched;
+    }),
+  ),
+);
+
+it.live("refuses a snapshot another home replaced, before the conversation is rewound", () =>
+  withThread({ projectIsRepository: true }, (thread) =>
+    Effect.gen(function* () {
+      const { path, folders, write, read, run } = thread;
+      const names = yield* CheckpointRefs.CheckpointRefs.pipe(
+        Effect.provide(CheckpointRefsTestkit.layerCheckpointRefs()),
+      );
+      yield* thread.turn(1, write(path.join(folders.api, "a.txt"), "1"));
+      yield* thread.turn(2, write(path.join(folders.api, "a.txt"), "2"));
+      const { checkpoints, checkpointScopes } = yield* thread.records;
+      const api = checkpointScopes.find(({ cwd }) => cwd === folders.api)!;
+      const target = checkpoints.find(
+        (checkpoint) => checkpoint.scopeId === api.id && checkpoint.ordinalWithinScope === 1,
+      )!;
+      // Recorded long ago under a name both homes use, which now names a snapshot from today.
+      const ref = CheckpointRef.make(`${yield* names.legacyScopePrefix(api.id)}/ordinal/1`);
+      yield* run(folders.api, "update-ref", ref, target.ref);
+      yield* thread.apply({
+        type: "checkpoint.captured",
+        nodeId: target.nodeId,
+        payload: {
+          ...target,
+          ref,
+          capturedAt: DateTime.subtract(target.capturedAt, { days: 3 }),
+        },
+      });
+
+      const error = yield* thread.rewind(1).pipe(Effect.flip);
+      assert.include(
+        CheckpointRollbackService.rollbackFailureClientMessage(error),
+        "replaced by another T3 Code or syy3code installation",
+      );
+      assert.equal(yield* read(path.join(folders.api, "a.txt")), "2");
+      assert.deepEqual((yield* thread.recorded).runs, ["completed", "completed"]);
+      assert.equal(thread.conversationRewinds(), 0);
+    }),
+  ),
+);
+
+it.live("says what stands in a worktree's place when a rewind refuses to restore over it", () =>
+  withThread({ projectIsRepository: true }, (thread) =>
+    Effect.gen(function* () {
+      const { path, fileSystem, folders, write, run } = thread;
+      yield* thread.turn(1, write(path.join(folders.web, "a.txt"), "1"));
+      yield* thread.turn(2, write(path.join(folders.web, "a.txt"), "2"));
+      yield* fileSystem.rename(folders.web, `${folders.web}-away`);
+      yield* fileSystem.makeDirectory(folders.web);
+      yield* run(folders.web, "init", "-b", "main");
+
+      const refused = yield* thread.rewind(1).pipe(Effect.flip);
+
+      assert.include(
+        CheckpointRollbackService.rollbackFailureClientMessage(refused),
+        "Move it away to restore the thread's worktree.",
+      );
+    }),
+  ),
+);
+
+it.live("refuses to recreate a repository's worktree moved to a drive that is away", () =>
+  withThread({ projectIsRepository: true }, (thread) =>
+    Effect.gen(function* () {
+      const { path, fileSystem, folders, write, read, run, taskFolder } = thread;
+      yield* thread.turn(1, write(path.join(folders.web, "a.txt"), "1"));
+      yield* thread.turn(2, write(path.join(folders.web, "a.txt"), "2"));
+      const web = taskFolder.repositories.find(({ worktreePath }) => worktreePath === folders.web)!;
+      const drive = path.join(path.dirname(web.repositoryPath), "drive");
+      const moved = path.join(drive, "moved");
+      yield* fileSystem.makeDirectory(drive);
+      yield* run(web.repositoryPath, "worktree", "move", folders.web, moved);
+      yield* run(moved, "add", "a.txt");
+      yield* fileSystem.rename(drive, `${drive}-away`);
+
+      const refused = yield* thread.rewind(1).pipe(Effect.flip);
+
+      assert.include(
+        CheckpointRollbackService.rollbackFailureClientMessage(refused),
+        "reconnect the drive",
+      );
+      assert.equal(thread.conversationRewinds(), 0);
+      yield* fileSystem.rename(`${drive}-away`, drive);
+      assert.equal(yield* run(moved, "status", "--porcelain"), "A  a.txt");
+      assert.equal(yield* read(path.join(moved, "a.txt")), "2");
     }),
   ),
 );
@@ -805,6 +994,41 @@ it.live("a rewind marks a discarded turn's failed repository snapshot stale", ()
   ),
 );
 
+it.live("a rewind past failed captures keeps the refs another home gave the same old names", () =>
+  withThread({ projectIsRepository: true }, (thread) =>
+    Effect.gen(function* () {
+      const { path, folders, write, run } = thread;
+      const names = yield* CheckpointRefs.CheckpointRefs.pipe(
+        Effect.provide(CheckpointRefsTestkit.layerCheckpointRefs()),
+      );
+      yield* thread.turn(1, write(path.join(folders.web, "a.txt"), "1"));
+      yield* thread.turn(2, write(path.join(folders.web, "a.txt"), "2"));
+      const { checkpoints, checkpointScopes } = yield* thread.records;
+      const others: Array<readonly [cwd: string, ref: string]> = [];
+      for (const scope of checkpointScopes.filter(({ cwd }) => cwd !== folders.api)) {
+        const failed = checkpoints.find(
+          (checkpoint) => checkpoint.scopeId === scope.id && checkpoint.ordinalWithinScope === 2,
+        )!;
+        const ref = CheckpointRef.make(`${yield* names.legacyScopePrefix(scope.id)}/ordinal/2`);
+        yield* run(scope.cwd, "update-ref", ref, "HEAD");
+        yield* thread.apply({
+          type: "checkpoint.captured",
+          nodeId: failed.nodeId,
+          payload: { ...failed, ref, status: "error" },
+        });
+        others.push([scope.cwd, ref]);
+      }
+      assert.lengthOf(others, 2);
+
+      yield* thread.rewind(1);
+
+      assert.equal((yield* thread.recorded).checkpoints.web?.[2], "stale");
+      for (const [cwd, ref] of others)
+        assert.equal(yield* run(cwd, "for-each-ref", "--format=%(refname)", ref), ref);
+    }),
+  ),
+);
+
 it.live("a rewind marks a linked project folder's discarded root checkpoints stale", () =>
   withThread({ projectIsRepository: false }, (thread) =>
     Effect.gen(function* () {
@@ -823,4 +1047,166 @@ it.live("a rewind marks a linked project folder's discarded root checkpoints sta
       });
     }),
   ),
+);
+
+it.live.each(["dangling", "missing"])(
+  "keeps running turns and rewinding around a worktree whose repository was deleted, its .git file %s",
+  (gitfile) =>
+    withThread({ projectIsRepository: true }, (thread) =>
+      Effect.gen(function* () {
+        const { path, fileSystem, folders, write, read, taskFolder, state } = thread;
+        const taskFolders = yield* TaskFolders.TaskFolders;
+        const store = yield* ProjectionStore.ProjectionStoreV2;
+        const edit = (contents: string) =>
+          Effect.all([
+            write(path.join(folders.shop, "a.txt"), contents),
+            write(path.join(folders.api, "a.txt"), contents),
+            write(path.join(folders.web, "a.txt"), contents),
+          ]);
+        yield* thread.turn(1, edit("1"));
+        yield* thread.turn(2, edit("2"));
+        // A found repository, which the project no longer has.
+        state.trackedFolders = state.trackedFolders.map((folder) =>
+          folder.name === "api" ? { ...folder, discovered: true } : folder,
+        );
+        const api = taskFolder.repositories.find((entry) => entry.name === "api")!;
+        yield* fileSystem.remove(api.repositoryPath, { recursive: true });
+        if (gitfile === "missing") yield* fileSystem.remove(path.join(folders.api, ".git"));
+        yield* taskFolders.restore({
+          taskFolder,
+          branch,
+          projectCommands: "permitted",
+          recreate: () => Effect.die("nothing to recreate"),
+        });
+
+        // The folder around the orphaned worktree leaves it out; its own snapshot is only missing.
+        assert.deepEqual(yield* thread.turn(3, edit("3")), {
+          shop: ["a.txt"],
+          api: [],
+          web: ["a.txt"],
+        });
+        const diff = yield* CheckpointDiffQuery.CheckpointDiffQuery.pipe(
+          Effect.flatMap((query) =>
+            query.getTurnDiff({ threadId, fromTurnCount: 1, toTurnCount: 3 }),
+          ),
+        );
+        assert.include(diff.diff, "a.txt");
+        assert.notInclude(diff.diff, "api/");
+        assert.deepEqual(
+          diff.repositories?.map((repository) => repository.name),
+          ["web"],
+        );
+
+        const requestId = CommandId.make("command:rewind:orphaned");
+        yield* thread.rewind(1, requestId);
+
+        assert.deepEqual(
+          yield* Effect.all([
+            read(path.join(folders.shop, "a.txt")),
+            read(path.join(folders.api, "a.txt")),
+            read(path.join(folders.api, "README.md")),
+            read(path.join(folders.web, "a.txt")),
+          ]),
+          ["1", "3", "start\n", "1"],
+        );
+        assert.deepEqual((yield* store.getThread(threadId)).rollbackUnrestored, {
+          requestId,
+          repositories: ["api"],
+        });
+        assert.deepEqual(yield* thread.turn(4, edit("4")), {
+          shop: ["a.txt"],
+          api: [],
+          web: ["a.txt"],
+        });
+      }),
+    ),
+);
+
+it.live.each([
+  { away: "for the whole turn", later: "api" },
+  { away: "for the whole turn", later: "web" },
+  { away: "as the turn ends", later: "api" },
+  { away: "as the turn ends", later: "web" },
+] as const)(
+  "names a repository that was away $away and came back before a turn edited $later",
+  ({ away, later }) =>
+    withThread({ projectIsRepository: true }, (thread) =>
+      Effect.gen(function* () {
+        const { path, fileSystem, folders, write, read, taskFolder } = thread;
+        const store = yield* ProjectionStore.ProjectionStoreV2;
+        const { repositoryPath } = taskFolder.repositories.find((entry) => entry.name === "api")!;
+        const elsewhere = `${repositoryPath}-away`;
+        const hide = fileSystem.rename(repositoryPath, elsewhere).pipe(Effect.orDie);
+        const file = path.join(folders.api, "a.txt");
+        yield* thread.turn(1, write(path.join(folders.web, "a.txt"), "1"));
+        if (away === "for the whole turn") yield* hide;
+        yield* thread.turn(
+          2,
+          write(file, "2").pipe(Effect.andThen(away === "as the turn ends" ? hide : Effect.void)),
+        );
+        yield* fileSystem.rename(elsewhere, repositoryPath);
+        yield* thread.turn(3, write(path.join(folders[later], "a.txt"), "3"));
+        const requestId = CommandId.make("command:rewind:came-back");
+
+        yield* thread.rewind(1, requestId);
+
+        assert.deepEqual(yield* Effect.all([read(file), read(path.join(folders.web, "a.txt"))]), [
+          later === "api" ? "3" : "2",
+          "1",
+        ]);
+        assert.deepEqual((yield* store.getThread(threadId)).rollbackUnrestored, {
+          requestId,
+          repositories: ["api"],
+        });
+      }),
+    ),
+);
+
+it.live.each(["a link", "a gitfile"])(
+  "leaves a worktree alone when its .git is %s onto another share, without following it",
+  (kind) =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const cwd = yield* fileSystem.realPath(
+        yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-orphaned-" }),
+      );
+      const share = "//share.test/files/repository";
+      const entry = path.join(cwd, ".git");
+      if (kind === "a link") yield* fileSystem.symlink(share, entry);
+      else yield* fileSystem.writeFileString(entry, `gitdir: ${share}\n`);
+      const followed: string[] = [];
+      const track = (target: string) => {
+        if (target.includes("share.test") || (kind === "a link" && target === entry))
+          followed.push(target);
+      };
+
+      const orphaned = yield* CheckpointService.isOrphanedCheckout({
+        cwd,
+        repositoryPath: path.join(cwd, "deleted"),
+      }).pipe(
+        Effect.provideService(HostProcess.Platform, "win32"),
+        Effect.provideService(FileSystem.FileSystem, {
+          ...fileSystem,
+          exists: (target) =>
+            Effect.andThen(
+              Effect.sync(() => track(target)),
+              fileSystem.exists(target),
+            ),
+          stat: (target) =>
+            Effect.andThen(
+              Effect.sync(() => track(target)),
+              fileSystem.stat(target),
+            ),
+          readFileString: (target, encoding) =>
+            Effect.andThen(
+              Effect.sync(() => track(target)),
+              fileSystem.readFileString(target, encoding),
+            ),
+        }),
+      );
+
+      assert.isTrue(orphaned);
+      assert.deepEqual(followed, []);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );

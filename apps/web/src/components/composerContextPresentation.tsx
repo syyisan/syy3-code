@@ -1,7 +1,12 @@
 import ChatMarkdown from "./ChatMarkdown";
 import type { MarkdownExtensions } from "~/markdown/wordsHast";
 import { isSvgAttachment } from "@t3tools/shared/image";
-import { isUserAuthoredReviewComment } from "@t3tools/shared/reviewCommentFormat";
+import {
+  isFileQuoteReviewComment,
+  isFileReviewSectionId,
+  isUserAuthoredReviewComment,
+  resolveReviewCommentSectionTitle,
+} from "@t3tools/shared/reviewCommentFormat";
 import { ReadOnlySourcePreview } from "./files/AttachmentFilePreview";
 import type {
   ChatAttachment,
@@ -12,8 +17,9 @@ import type {
   ThreadContextRecord,
 } from "@t3tools/contracts";
 import { formatAttachmentSize } from "@t3tools/client-runtime/state/attachments";
+import { useFormattingLocale } from "~/i18n/I18nProvider";
 import { videoMimeType } from "@t3tools/shared/video";
-import { MessageCircleIcon, MousePointerClickIcon } from "lucide-react";
+import { MessageCircleIcon, MousePointerClickIcon, QuoteIcon } from "lucide-react";
 import { createContext, type ReactElement, type ReactNode, use } from "react";
 import { msg, T, useGT, useMessages } from "gt-react";
 import type { MessageResolver } from "../i18n/messages";
@@ -55,7 +61,7 @@ import {
   type ContextPresentationCapability,
 } from "./contextPresentationRegistry";
 import type { ContextChipKind } from "./ContextChip";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "./ui/tooltip";
+import { SharedTooltipTrigger } from "./ui/shared-tooltip";
 import {
   ContextChipPopover,
   ContextChipShell,
@@ -242,8 +248,9 @@ function attachmentTooltip(
   attachment: Pick<ComposerImageContextAttachment | ComposerFileAttachment, "name" | "sizeBytes">,
   upload: AttachmentUploadState | undefined,
   resolve: MessageResolver,
+  locale: string | undefined,
 ): string {
-  const lines = [attachment.name, formatAttachmentSize(attachment.sizeBytes, resolve)];
+  const lines = [attachment.name, formatAttachmentSize(attachment.sizeBytes, resolve, locale)];
   if (upload?.status === "failed") lines.push("", attachmentUploadFailureText(upload, resolve));
   return lines.join("\n");
 }
@@ -254,24 +261,23 @@ function ImageContextChip(props: {
 }) {
   const actions = use(ComposerContextActionsContext);
   const messages = useMessages();
+  const locale = useFormattingLocale();
   const suffix = useUploadStatusSuffix(props.record.id, props.upload);
   return (
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <ImageChipButton
-            name={props.record.name}
-            previewUrl={props.record.previewUrl}
-            size={formatAttachmentSize(props.record.sizeBytes, messages)}
-            suffix={suffix}
-            onClick={() => actions.expandImage(props.record.id)}
-          />
-        }
-      />
-      <TooltipPopup side="top" className="whitespace-pre-wrap">
-        {attachmentTooltip(props.record, props.upload, messages)}
-      </TooltipPopup>
-    </Tooltip>
+    <SharedTooltipTrigger
+      render={
+        <ImageChipButton
+          name={props.record.name}
+          previewUrl={props.record.previewUrl}
+          size={formatAttachmentSize(props.record.sizeBytes, messages, locale)}
+          suffix={suffix}
+          onClick={() => actions.expandImage(props.record.id)}
+        />
+      }
+      label={attachmentTooltip(props.record, props.upload, messages, locale)}
+      side="top"
+      className="whitespace-pre-wrap"
+    />
   );
 }
 
@@ -281,12 +287,13 @@ function FileContextChip(props: {
 }) {
   const gt = useGT();
   const messages = useMessages();
+  const locale = useFormattingLocale();
   const actions = use(ComposerContextActionsContext);
   const { resolvedTheme } = useTheme();
   const needsReattach = composerFileNeedsReattach(props.record);
   const uploadSuffix = useUploadStatusSuffix(props.record.id, props.upload);
   const suffix = needsReattach ? gt("attach again") : uploadSuffix;
-  const size = formatAttachmentSize(props.record.sizeBytes, messages);
+  const size = formatAttachmentSize(props.record.sizeBytes, messages, locale);
   const isVideo = videoMimeType(props.record) !== null;
   return (
     <FileChip
@@ -322,7 +329,7 @@ function FileContextChip(props: {
           ? gt("{name} was not saved with this draft. Attach it again to send it.", {
               name: props.record.name,
             })
-          : attachmentTooltip(props.record, props.upload, messages)
+          : attachmentTooltip(props.record, props.upload, messages, locale)
       }
     />
   );
@@ -353,14 +360,25 @@ function ReviewCommentContextChip(props: {
   kind: ContextChipKind;
 }) {
   const messages = useMessages();
+  const isFileQuote = !props.isPullRequest && isFileQuoteReviewComment(props.record);
   return (
     <ContextChip
-      icon={props.isPullRequest ? <PullRequestGlyph.pullRequest /> : <MessageCircleIcon />}
+      icon={
+        props.isPullRequest ? (
+          <PullRequestGlyph.pullRequest />
+        ) : isFileQuote ? (
+          <QuoteIcon />
+        ) : (
+          <MessageCircleIcon />
+        )
+      }
       label={reviewCommentContextLabel(props.record, messages)}
       kindLabel={
         props.isPullRequest
           ? pullRequestContextKindLabel(props.record, messages)
-          : msg("Review comment")
+          : isFileQuote
+            ? msg("File excerpt")
+            : msg("Review comment")
       }
       details={<ComposerReviewCommentDetails comment={props.record} />}
       detailsMode={props.detailsMode}
@@ -421,12 +439,19 @@ const USER_MESSAGE_MARKDOWN: MarkdownExtensions = { userMessage: true, leadingWh
 
 function ComposerReviewCommentDetails({ comment }: { comment: ReviewCommentContext }) {
   const messages = useMessages();
+  const sectionTitle = resolveReviewCommentSectionTitle(comment);
+  const previewName =
+    isFileReviewSectionId(comment.sectionId) || (comment.fenceLanguage ?? "diff") !== "diff"
+      ? comment.filePath || `review.${comment.fenceLanguage || "txt"}`
+      : "review.diff";
   return (
     <div className="space-y-2 overflow-hidden rounded-lg border border-border/70 bg-background/70 p-3">
       <div className="space-y-1">
-        <div className="truncate text-xs font-medium text-foreground">{comment.filePath}</div>
+        <div dir="ltr" className="truncate text-xs font-medium text-foreground">
+          {comment.filePath}
+        </div>
         <div className="text-secondary-label text-2xs">
-          {reviewCommentSectionText(comment.sectionTitle, messages)} ·{" "}
+          {reviewCommentSectionText(sectionTitle, messages)} ·{" "}
           {reviewCommentRangeText(comment.rangeLabel, messages)}
         </div>
       </div>
@@ -441,10 +466,7 @@ function ComposerReviewCommentDetails({ comment }: { comment: ReviewCommentConte
       ) : null}
       {comment.diff.trim() ? (
         <div className="flex h-64 min-h-0 flex-col overflow-hidden rounded-md border border-border">
-          <ReadOnlySourcePreview
-            name={`review.${comment.fenceLanguage ?? "diff"}`}
-            text={comment.diff}
-          />
+          <ReadOnlySourcePreview name={previewName} text={comment.diff} />
         </div>
       ) : null}
     </div>

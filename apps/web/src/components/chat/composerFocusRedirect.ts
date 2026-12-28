@@ -31,6 +31,7 @@ export const TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR = [
   '[data-slot="alert-dialog-popup"]:is([data-open],[data-ending-style])',
   '[data-slot="command-dialog-popup"]:is([data-open],[data-ending-style])',
   '[data-slot="dialog-popup"]:is([data-open],[data-ending-style])',
+  '[data-slot="media-dialog-popup"]:is([data-open],[data-ending-style])',
   '[data-slot="sheet-popup"]:is([data-open],[data-ending-style])',
   '[data-slot="sidebar"][data-mobile="true"]:is([data-open],[data-ending-style])',
   '[data-slot="menu-popup"]:is([data-open],[data-ending-style])',
@@ -40,6 +41,16 @@ export const TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR = [
   '[data-slot="autocomplete-popup"]:is([data-open],[data-ending-style])',
   '[data-context-menu="true"]',
 ].join(",");
+
+/** Thread find leaves Escape to a focused terminal or preview and to an open model picker. */
+export const threadFindTakesEscape = (context: {
+  terminalFocus: boolean;
+  previewFocus: boolean;
+  modelPickerOpen: boolean;
+}) => !context.terminalFocus && !context.previewFocus && !context.modelPickerOpen;
+
+/** Layers that dismiss on Escape before it reaches window-level shortcuts. */
+export const ESCAPE_LAYER_SELECTOR = `${TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR},[data-composer-stash-drawer="true"],[data-mcp-app-fullscreen]`;
 
 export function eventPathContainsSelector(event: Event, selector: string): boolean {
   const path = event.composedPath();

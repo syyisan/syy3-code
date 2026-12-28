@@ -273,6 +273,39 @@ describe("DesktopBackendConfiguration", () => {
     ),
   );
 
+  it.effect("resolvePrimary keeps the app's Windows health detector out of the backend", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "t3-desktop-backend-config-test-",
+      });
+      const hostEnv = { __COMPAT_LAYER: "DetectorsAppHealth" };
+
+      const config = yield* Effect.gen(function* () {
+        const configuration = yield* DesktopBackendConfiguration.DesktopBackendConfiguration;
+        return yield* configuration.resolvePrimary;
+      }).pipe(
+        Effect.provide(
+          layerBackendConfiguration().pipe(
+            Layer.provideMerge(layerServerExposure),
+            Layer.provideMerge(DesktopAppSettings.layerTest()),
+            Layer.provideMerge(DesktopWslEnvironment.layerTest()),
+            Layer.provideMerge(DesktopWslServerTree.layerTest()),
+            Layer.provideMerge(layerEnvironment(baseDir, { platform: "win32" })),
+          ),
+        ),
+        Effect.provideService(HostProcess.Environment, hostEnv),
+        Effect.provideService(HostProcess.Platform, "win32"),
+      );
+
+      const backendEnv: Record<string, string | undefined> = {
+        ...(config.extendEnv ? hostEnv : {}),
+        ...config.env,
+      };
+      assert.isUndefined(backendEnv.__COMPAT_LAYER);
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
   it.effect("resolvePrimary starts from server.asar without materializing the WSL tree", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
@@ -584,6 +617,41 @@ describe("DesktopBackendConfiguration", () => {
         }),
     );
   });
+
+  it.effect.each([true, false])(
+    "resolveWsl refuses T3 Code's own home without staging a runtime or retrying (probe answers: %s)",
+    (probeAnswers) =>
+      withPackagedWslHarness(
+        {
+          archiveHash: "d".repeat(64),
+          wsl: () => ({
+            prepareRuntime: () => {
+              throw new Error("a refused home must not get a runtime");
+            },
+            probeRuntime: () =>
+              probeAnswers
+                ? {
+                    ok: true,
+                    resolvedPath: "/usr/bin",
+                    t3Home: "/home/test/link",
+                    upstreamHome: "/home/test/.t3",
+                  }
+                : { ok: false, reason: "WSL login-shell PATH could not be resolved" },
+            ensureNodePty: () => ({ ok: false, upstreamHome: "/home/test/.t3" }),
+          }),
+        },
+        () =>
+          Effect.gen(function* () {
+            const configuration = yield* DesktopBackendConfiguration.DesktopBackendConfiguration;
+            const config = yield* configuration.resolveWsl({ port: 5000, distro: "Ubuntu" });
+            const failure = Option.getOrThrow(config.preflightFailure);
+
+            assert.include(failure.reason, "leads to /home/test/.t3, where T3 Code or M3 Code");
+            assert.isTrue(failure.fatal);
+            assert.equal(failure.retryLimit, 1);
+          }),
+      ),
+  );
 
   it.effect("resolveWsl keeps WSL retryable when the mounted fallback fails transiently", () => {
     const stagedAppRoot = "/home/test/.t3/wsl-runtime/cache";

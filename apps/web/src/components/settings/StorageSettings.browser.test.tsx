@@ -1,9 +1,12 @@
 import { act, fakeTimers, render, type Screen } from "../../../test/render";
 import { RegistryProvider } from "@effect/atom-react";
 import { DEFAULT_SERVER_SETTINGS, type StorageCleanupReport } from "@t3tools/contracts";
+import { getTranslationsSnapshot, GTProvider } from "gt-react";
 import { type ReactNode } from "react";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
+
+import { initializeI18n } from "~/i18n/initializeI18n";
 
 import "~/index.css";
 
@@ -49,12 +52,14 @@ vi.mock(import("./SettingsScopeContext"), async (original) => ({
             storageCleanup: true,
             storageCleanupRun: true,
             settledWorktreeCleanup: true,
+            worktreesDirectory: true,
           },
         },
       },
     }));
     return {
-      scope: { kind: "all" },
+      scope: { kind: "all", environmentIds: environments.map((entry) => entry.environmentId) },
+      environment: environments.length === 1 ? environments[0]! : null,
       environments,
       connectedEnvironments: environments,
       targets: state.targets,
@@ -66,6 +71,7 @@ vi.mock(import("./useScopedSettings"), async (original) => ({
   ...(await original()),
   useScopedSettings: (() => state.settings) as never,
   useScopedSettingsMixed: () => false,
+  useScopedSettingsWriteAllowed: () => true,
   useUpdateScopedSettings: () => state.update,
   useClearScopedSettings: () => vi.fn(),
 }));
@@ -95,9 +101,12 @@ vi.mock(import("../ui/toast"), async (original) => {
 });
 
 import { AppRouteModal } from "../AppRouteModal";
-import { StorageCleanupSections } from "./StorageSettings";
+import { BackgroundActivitySettingsRow } from "./BackgroundActivitySettings";
+import { StorageCleanupSections, WorktreesDirectoryRow } from "./StorageSettings";
 
 function setup() {
+  // GTProvider leaves its locale in a cookie; this sets it back to English.
+  initializeI18n(() => {});
   state.settings = {
     ...DEFAULT_SERVER_SETTINGS,
     storageCleanup: {
@@ -172,6 +181,50 @@ const withSavedAge = (days: number) => {
   };
 };
 
+it.each([
+  { locale: "en", one: "day", other: "days" },
+  { locale: "de", one: "Tag", other: "Tage" },
+])(
+  "labels retention ages of 1 and 8 as $one and $other in $locale",
+  async ({ locale, one, other }) => {
+    setup();
+    setRetentionValues([1], [8]);
+    const translations = await getTranslationsSnapshot(locale);
+    await using screen = await render(
+      <GTProvider locale={locale} translations={translations}>
+        {panel()}
+      </GTProvider>,
+    );
+
+    const unitBesideAge = (age: string) =>
+      Array.from(screen.container.querySelectorAll("input")).find((input) => input.value === age)
+        ?.nextElementSibling?.textContent;
+    await expect.poll(() => unitBesideAge("1")).toBe(one);
+    expect(unitBesideAge("8")).toBe(other);
+  },
+);
+
+it.each([
+  { omittedCount: 1, text: "env-a: 1 more result." },
+  { omittedCount: 2, text: "env-a: 2 more results." },
+])("reports $omittedCount omitted cleanup results", async ({ omittedCount, text }) => {
+  setup();
+  state.targets = state.targets.slice(0, 1);
+  state.report = {
+    trigger: "manual",
+    startedAt: "2026-11-25T12:00:00.000Z",
+    finishedAt: "2026-11-25T12:00:01.000Z",
+    entries: [],
+    counts: { removed: omittedCount, kept: 0, failed: 0 },
+    omittedCount,
+    bytesFreed: 0,
+  };
+  await using _screen = await render(panel());
+
+  await userEvent.click(page.getByRole("button", { name: /Last run/ }));
+  await expect.element(page.getByText(text, { exact: true })).toBeInTheDocument();
+});
+
 it("saves a newly enabled retention rule only once its age is committed", async () => {
   setup();
   await using screen = await render(panel());
@@ -183,7 +236,45 @@ it("saves a newly enabled retention rule only once its age is committed", async 
   await userEvent.fill(daysInput(screen), "30");
   await userEvent.keyboard("{Enter}");
   expect(saves()).toEqual([{ browserArtifactsAfterDays: 30 }]);
+  await expect.element(daysInput(screen)).toHaveFocus();
   await expect.element(ruleSwitch(screen)).toBeChecked();
+});
+
+it("shows the saved age again when changing it fails, but keeps a newer edit", async () => {
+  setup();
+  withSavedAge(30);
+  await using screen = await render(panel());
+  await userEvent.fill(daysInput(screen), "5");
+  await userEvent.keyboard("{Enter}");
+  expect(saves()).toEqual([{ browserArtifactsAfterDays: 5 }]);
+  await failSave(0);
+  await expect.element(daysInput(screen)).toHaveValue("30");
+
+  await userEvent.fill(daysInput(screen), "6");
+  await userEvent.keyboard("{Enter}");
+  await userEvent.fill(daysInput(screen), "7");
+  await userEvent.keyboard("{Enter}");
+  await failSave(1);
+  await expect.element(daysInput(screen)).toHaveValue("7");
+});
+
+it("shows the saved worktree location again when changing it fails", async () => {
+  setup();
+  state.settings = { ...state.settings, worktreesDirectory: "/saved" };
+  await using screen = await render(<WorktreesDirectoryRow />);
+  const input = screen.getByRole("textbox", { name: "Worktree location" });
+  await userEvent.fill(input, "/refused");
+  await userEvent.tab();
+  expect(state.update).toHaveBeenCalledExactlyOnceWith(
+    { worktreesDirectory: "/refused" },
+    expect.anything(),
+  );
+  await userEvent.fill(input, "/newer");
+  await failSave(0);
+  await expect.element(input).toHaveValue("/newer");
+  await userEvent.tab();
+  await failSave(1);
+  await expect.element(input).toHaveValue("/saved");
 });
 
 it("discards a retention draft on Escape, on leaving it untouched, or when switched back off", async () => {
@@ -483,4 +574,27 @@ it("discards a held retention draft on Escape from the switch without closing Se
   await userEvent.keyboard("{Escape}");
   await expect.element(settings).not.toBeInTheDocument();
   expect(state.update).not.toHaveBeenCalled();
+});
+
+it("returns focus to the background activity profile select when the advanced dialog closes on Escape", async () => {
+  setup();
+  state.targets = [state.targets[0]!];
+  await using screen = await render(
+    <RegistryProvider>
+      <BackgroundActivitySettingsRow />
+    </RegistryProvider>,
+  );
+
+  const trigger = screen.getByRole("combobox", { name: "Background activity profile" });
+  (trigger.element() as HTMLElement).focus();
+  await expect.element(trigger).toHaveFocus();
+  await userEvent.keyboard(" ");
+  await expect.element(page.getByRole("option", { name: "Advanced" })).toBeVisible();
+  await userEvent.keyboard("{ArrowDown}{ArrowDown}{ArrowDown}{Enter}");
+  const dialog = page.getByRole("dialog", { name: "Background Activity" });
+  await expect.element(dialog).toBeVisible();
+
+  await userEvent.keyboard("{Escape}");
+  await expect.element(dialog).not.toBeInTheDocument();
+  await expect.element(trigger).toHaveFocus();
 });

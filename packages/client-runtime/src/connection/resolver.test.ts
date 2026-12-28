@@ -222,6 +222,30 @@ describe("ConnectionResolver", () => {
     }),
   );
 
+  it.effect.each([undefined, "desktop-bearer"])(
+    "encrypts a primary environment whose key is pinned, with bearer token %s",
+    (primaryBearerToken) =>
+      Effect.gen(function* () {
+        const layerBroker = yield* makeDependencies(
+          primaryBearerToken === undefined ? {} : { primaryBearerToken },
+        );
+        const broker = yield* ConnectionResolver.ConnectionResolver.pipe(
+          Effect.provide(layerBroker),
+        );
+        const target = new PrimaryConnectionTarget({
+          environmentId: ENVIRONMENT_ID,
+          label: "Primary",
+          httpBaseUrl: "http://192.168.1.20:3777",
+          wsBaseUrl: "ws://192.168.1.20:3777",
+          serverIdentityKey: "pinned-key",
+        });
+
+        expect(yield* broker.prepare(catalogEntry(target))).toMatchObject({
+          e2eeServerIdentityKey: "pinned-key",
+        });
+      }),
+  );
+
   it.effect("offers the saved SSH token on each connect and saves the one it gets back", () =>
     Effect.gen(function* () {
       const offeredTokens = yield* Ref.make<ReadonlyArray<string | undefined>>([]);

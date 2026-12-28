@@ -2,10 +2,11 @@ import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import type { WorktreeRepositoryChoice } from "@t3tools/client-runtime/state/thread-repositories";
 import { EnvironmentId, ProjectId } from "@t3tools/contracts";
 import { expect, it, vi } from "vite-plus/test";
-import { page } from "vite-plus/test/browser";
+import { page, userEvent } from "vite-plus/test/browser";
 
 import { render } from "../../test/render";
 import { DraftId } from "../composerDraftStore";
+import { readWorktreeBaseBranch, setWorktreeBaseBranch } from "../worktreeRepositoryChoiceStore";
 import { WorktreeRepositoriesControl } from "./WorktreeRepositoriesControl";
 
 const mocks = vi.hoisted(() => ({
@@ -32,7 +33,7 @@ const project = {
   scripts: [],
 } satisfies EnvironmentProject;
 
-it("re-reads the folders while no repository has a commit", async () => {
+it("re-reads the folders when it is offered while no repository has a commit", async () => {
   mocks.choices = null;
   mocks.refresh.mockClear();
   await using screen = await render(
@@ -55,9 +56,6 @@ it("re-reads the folders while no repository has a commit", async () => {
   );
   expect(mocks.refresh).toHaveBeenCalledOnce();
   expect(screen.container.textContent).toBe("");
-
-  window.dispatchEvent(new FocusEvent("focus"));
-  expect(mocks.refresh).toHaveBeenCalledTimes(2);
 });
 
 it("finds repositories typed without their accents or in Japanese", async () => {
@@ -84,4 +82,57 @@ it("finds repositories typed without their accents or in Japanese", async () => 
   await expect.poll(shown).toEqual(["Café"]);
   await filter.fill("ガイド");
   await expect.poll(shown).toEqual(["検索ガイド"]);
+});
+
+it("focuses the repository filter when the menu opens from the keyboard", async () => {
+  mocks.choices = Array.from({ length: 9 }, (_, index) => ({
+    repositoryPath: `/work/repo-${index + 1}`,
+    name: `repo-${index + 1}`,
+  }));
+  await using screen = await render(
+    <WorktreeRepositoriesControl
+      project={project}
+      draftTarget={DraftId.make("draft")}
+      offersBaseBranch
+    />,
+  );
+
+  screen
+    .getByRole("button", { name: /Repositories in the new worktree/ })
+    .element()
+    .focus();
+  await userEvent.keyboard("{Enter}");
+  const filter = page.getByPlaceholder("Filter repositories");
+  await expect.element(filter).toHaveFocus();
+  await userEvent.keyboard("repo-9");
+  await expect.element(filter).toHaveValue("repo-9");
+  await expect.element(page.getByRole("menuitemcheckbox")).toHaveTextContent("repo-9");
+
+  // The branch field sits in the filtered list, but its typing stays its own.
+  const baseBranch = page.getByRole("textbox", { name: "Base branch" });
+  await baseBranch.click();
+  await userEvent.keyboard("dev");
+  await expect.element(baseBranch).toHaveValue("dev");
+  await expect.element(filter).toHaveValue("repo-9");
+});
+
+it("keeps Unicode whitespace in the base branch while trimming ASCII padding", async () => {
+  mocks.choices = [{ repositoryPath: "/work/api", name: "api" }];
+  setWorktreeBaseBranch(project, "");
+  await using screen = await render(
+    <WorktreeRepositoriesControl
+      project={project}
+      draftTarget={DraftId.make("draft")}
+      offersBaseBranch
+    />,
+  );
+
+  await userEvent.click(screen.getByRole("button", { name: /^Repositories in the new worktree/ }));
+  const baseBranch = page.getByRole("textbox", { name: "Base branch" });
+
+  for (const space of ["\u00a0", "\u3000"]) {
+    await userEvent.fill(baseBranch, `  release${space}  `);
+    await expect.element(baseBranch).toHaveValue(`release${space}`);
+    expect(readWorktreeBaseBranch(project)).toBe(`release${space}`);
+  }
 });

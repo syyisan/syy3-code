@@ -114,10 +114,13 @@ export function threadLinkContextReferences(
     record.contextId,
 ): { readonly text: string; readonly records: ReadonlyArray<ThreadContextRecord> } {
   const records = new Map<ComposerContextId, ThreadContextRecord>();
+  const copiedById = copied.length
+    ? new Map(copied.map((record) => [record.contextId, record]))
+    : null;
   const rewritten = replaceThreadLinks(text, (link, label) => {
     if (link.environmentId === null) return undefined;
     const candidates = threadLinkCandidates(link, link.environmentId);
-    const record =
+    const found =
       copied.find(
         (candidate): candidate is ThreadContextRecord =>
           candidate.kind === "thread" &&
@@ -132,6 +135,25 @@ export function threadLinkContextReferences(
         return known === undefined ? [] : [threadContextRecord(ref, known)];
       })[0] ??
       threadContextRecord(candidates[0]!, (label && threadLinkLabelText(label).trim()) || "Thread");
+    // A URL can precede a copied chip with the same thread ID on another machine.
+    // Reserve the copied ID even before its link appears.
+    let chipId = found.contextId;
+    for (let attempt = 0; ; attempt += 1) {
+      const taken = records.get(chipId) ?? copiedById?.get(chipId);
+      if (
+        taken === undefined ||
+        (taken.kind === "thread" &&
+          "threadId" in taken &&
+          taken.environmentId === found.environmentId &&
+          taken.threadId === found.threadId)
+      )
+        break;
+      chipId = toKindScopedComposerContextId(
+        "thread",
+        `${found.environmentId}/${found.threadId}/${attempt}`,
+      );
+    }
+    const record = chipId === found.contextId ? found : { ...found, contextId: chipId };
     const contextId = accept(record);
     if (contextId === undefined) return undefined;
     records.set(record.contextId, record);
@@ -458,7 +480,11 @@ export function appendComposerContextEntries(input: {
 }
 
 const ENVELOPE_CLOSE = `</${CONTEXT_ENVELOPE_TAG}>`;
-const PROVIDER_MARKER = /\[([A-Z][^[\]:;\n]*): ([^[\];\n]*); ref=([^[\]\s]+)\]/g;
+const PROVIDER_MARKER = /\[([A-Z][^[\]:;\n]*): ((?:&lt;|[^[\];\n])*); ref=([^[\]\s]+)\]/g;
+const ESCAPED_ENVELOPE_TAG = new RegExp(
+  String.raw`&lt;(?=/?(?:${CONTEXT_ENVELOPE_TAG}|${CONTEXT_ENTRY_TAG})\b)`,
+  "gi",
+);
 const MARKER_ENVELOPE_PREFIX = `\n\n<${CONTEXT_ENVELOPE_TAG} version="1">\n<${CONTEXT_ENTRY_TAG} kind="`;
 
 /**
@@ -469,7 +495,9 @@ export function composerContextProviderTextForDisplay(text: string): string {
   let result = "";
   let cursor = 0;
   for (const match of text.matchAll(PROVIDER_MARKER)) {
-    if (match.index < cursor) continue;
+    if (match.index < cursor || match[2]!.replace(ESCAPED_ENVELOPE_TAG, "").includes("&lt;")) {
+      continue;
+    }
     const markerEnd = match.index + match[0].length;
     if (!text.startsWith(MARKER_ENVELOPE_PREFIX, markerEnd)) continue;
     const kindEnd = text.indexOf('"', markerEnd + MARKER_ENVELOPE_PREFIX.length);
@@ -478,7 +506,7 @@ export function composerContextProviderTextForDisplay(text: string): string {
     }
     const close = text.indexOf(ENVELOPE_CLOSE, kindEnd);
     if (close === -1) continue;
-    result += `${text.slice(cursor, match.index)}[${match[1]}: ${match[2]}]`;
+    result += `${text.slice(cursor, match.index)}[${match[1]}: ${match[2]!.replace(ESCAPED_ENVELOPE_TAG, "<")}]`;
     cursor = close + ENVELOPE_CLOSE.length;
   }
   return result + text.slice(cursor);

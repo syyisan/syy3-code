@@ -2,14 +2,12 @@
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
-import * as NodeSea from "node:sea";
 import { APP_NAME } from "@t3tools/shared/appIdentity";
 import { enableRuntimeCompileCache } from "../../../scripts/lib/compile-cache.ts";
+import packageJson from "../package.json" with { type: "json" };
 
 export function enableCliCompileCache(): void {
   try {
-    // SEA has no separate modules to cache.
-    if (NodeSea.isSea()) return;
     const cacheRoot =
       process.env.XDG_CACHE_HOME ||
       // oxlint-disable-next-line t3code/no-global-process-runtime -- Runs before the CLI's Effect runtime loads.
@@ -25,6 +23,6 @@ export function enableCliCompileCache(): void {
       }
       return;
     }
-    enableRuntimeCompileCache(directory);
+    enableRuntimeCompileCache(directory, { group: "cli", name: packageJson.version });
   } catch {}
 }

@@ -11,6 +11,7 @@ import { assert, describe, expect, it } from "@effect/vitest";
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
@@ -71,6 +72,8 @@ const withFakeSystemd = <A, E>(
     readonly scope: Effect.Success<typeof make>;
     readonly units: Map<string, FakeUnit>;
     readonly calls: ReadonlyArray<ReadonlyArray<string>>;
+    /** The calls that have exited. */
+    readonly completed: ReadonlyArray<ReadonlyArray<string>>;
     readonly failingVerbs: Set<string>;
     /** Units the journal records as killed by systemd-oomd. */
     readonly oomdKills: Set<string>;
@@ -83,23 +86,33 @@ const withFakeSystemd = <A, E>(
     stopFails = false,
     leftovers = false,
     liveOwner = false,
+    noBinSh = false,
     noScopes = false,
+    slow = false,
+    relativePath = false,
   }: {
     readonly oomPolicy?: boolean;
     readonly stopFails?: boolean;
     readonly leftovers?: boolean;
     readonly liveOwner?: boolean;
+    readonly noBinSh?: boolean;
     readonly noScopes?: boolean;
+    /** Every systemd call takes a second on the test clock, which runs alongside `body`. */
+    readonly slow?: boolean;
+    readonly relativePath?: boolean;
   } = {},
 ) =>
   Effect.gen(function* () {
     const bin = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-agent-scope-"));
-    for (const name of ["systemd-run", "systemctl", "agent"]) {
+    for (const name of ["systemd-run", "systemctl", "agent", "sh"]) {
       NodeFS.writeFileSync(NodePath.join(bin, name), "", { mode: 0o755 });
     }
     const cgroupRoot = NodePath.join(bin, "cgroup");
+    const searchPath = relativePath ? NodePath.relative(process.cwd(), bin) : bin;
     const units = new Map<string, FakeUnit>();
     const calls: Array<ReadonlyArray<string>> = [];
+    const completed: Array<ReadonlyArray<string>> = [];
+    const firstCall = yield* Deferred.make<void>();
     const failingVerbs = new Set<string>();
     const oomdKills = new Set<string>();
     const output = (stdout: string, code = 0): ProcessRunner.ProcessRunOutput => ({
@@ -140,23 +153,29 @@ const withFakeSystemd = <A, E>(
               : `LoadState=loaded\nActiveState=${state.activeState}\nResult=${state.result}\n` +
                   `OOMPolicy=${state.oomPolicy ?? ""}\nControlGroup=${state.controlGroup ?? ""}\n`,
           );
-        }),
+        }).pipe(
+          Effect.tap(() => Deferred.succeed(firstCall, undefined)),
+          Effect.tap(() => (slow ? Effect.sleep("1 second") : Effect.void)),
+          Effect.tap(() => Effect.sync(() => completed.push(args))),
+        ),
     });
     const fileSystem = yield* FileSystem.FileSystem;
     const { stateDir } = yield* ServerConfig.ServerConfig;
     if (leftovers) {
       units.set(ownedAgentSlice(stateDir), { activeState: "active", result: "success" });
     }
-    const scope = yield* make.pipe(
+    const acquire = make.pipe(
       Effect.provideService(ProviderProcesses.ProviderProcesses, { hasOtherLiveOwner: liveOwner }),
       Effect.provideService(ProcessRunner.ProcessRunner, runner),
       Effect.provideService(HostProcess.Platform, "linux"),
       Effect.provideService(
         HostProcess.Environment,
-        noScopes ? { PATH: bin } : { PATH: bin, XDG_RUNTIME_DIR: "/run/user/1" },
+        noScopes ? { PATH: searchPath } : { PATH: searchPath, XDG_RUNTIME_DIR: "/run/user/1" },
       ),
       Effect.provideService(FileSystem.FileSystem, {
         ...fileSystem,
+        exists: (path) =>
+          noBinSh && path === "/bin/sh" ? Effect.succeed(false) : fileSystem.exists(path),
         // Synchronous, so TestClock.adjust runs a stop from its sleep to its next one.
         readFileString: (path) =>
           Effect.sync(() => {
@@ -172,17 +191,26 @@ const withFakeSystemd = <A, E>(
           fileSystem.writeFileString(path.replace("/sys/fs/cgroup", cgroupRoot), data, options),
       }),
     );
-    return yield* body({
-      scope,
-      units,
-      calls,
-      failingVerbs,
-      oomdKills,
-      stateDir,
-      cgroupRoot,
-    }).pipe(
+    const running = acquire.pipe(
+      Effect.flatMap((scope) =>
+        body({
+          scope,
+          units,
+          calls,
+          completed,
+          failingVerbs,
+          oomdKills,
+          stateDir,
+          cgroupRoot,
+        }),
+      ),
       Effect.ensuring(Effect.sync(() => NodeFS.rmSync(bin, { recursive: true, force: true }))),
     );
+    if (!slow) return yield* running;
+    const fiber = yield* Effect.forkChild(running);
+    yield* Deferred.await(firstCall);
+    yield* TestClock.adjust("1 minute");
+    return yield* Fiber.join(fiber);
   }).pipe(
     Effect.scoped,
     Effect.provide(
@@ -265,6 +293,29 @@ const launchCodex = (
   );
 
 describe("AgentScope service", () => {
+  it.effect.skipIf(windowsHost)("launches through sh from PATH when the host has no /bin/sh", () =>
+    Effect.gen(function* () {
+      const withScopes = yield* withFakeSystemd(({ scope }) =>
+        scope.wrap({ command: "agent", args: [], name: "t" }),
+      );
+      expect(withScopes.command).toBe("/bin/sh");
+      for (const noScopes of [false, true]) {
+        for (const relativePath of [false, true]) {
+          const launch = yield* withFakeSystemd(
+            ({ scope }) => scope.wrap({ command: "agent", args: [], name: "t" }),
+            { noBinSh: true, noScopes, relativePath },
+          );
+          expect(NodePath.basename(launch.command)).toBe("sh");
+          expect(launch.command).not.toBe("/bin/sh");
+          expect(NodePath.isAbsolute(launch.command)).toBe(true);
+          expect(launch.shell).toBe(launch.command);
+          expect(NodePath.basename(String(launch.args.at(-1)))).toBe("agent");
+          if (noScopes) expect(launch.args).not.toContain("--scope");
+        }
+      }
+    }),
+  );
+
   it.effect("labels a thread from its newest scope until its next session clears it", () =>
     withFakeSystemd(({ scope, units }) =>
       Effect.gen(function* () {
@@ -725,6 +776,44 @@ describe("AgentScope service", () => {
           expect(stopsOf(calls)).toHaveLength(1);
         }),
       { leftovers: true },
+    ),
+  );
+
+  it.effect("startup waits only for the cleanup of leftover agents", () =>
+    withFakeSystemd(
+      ({ completed }) =>
+        Effect.sync(() =>
+          // The state check and the stop. The scope probe and slice limits can finish later.
+          expect(completed.length, "systemd calls awaited before startup").toBe(2),
+        ),
+      { leftovers: true, slow: true },
+    ),
+  );
+
+  it.effect("first uses share one scope setup, even when another waiter is interrupted", () =>
+    withFakeSystemd(
+      ({ scope, calls, completed }) =>
+        Effect.gen(function* () {
+          const setupOf = (from: ReadonlyArray<ReadonlyArray<string>>) =>
+            from.filter(([, verb]) => verb === "--scope" || verb === "set-property");
+          const interrupted = yield* Effect.forkChild(scope.controlGroups, {
+            startImmediately: true,
+          });
+          const reading = yield* Effect.forkChild(
+            scope.controlGroups.pipe(Effect.map(() => setupOf(completed).length)),
+            { startImmediately: true },
+          );
+          const launching = yield* Effect.forkChild(
+            scope.wrap({ command: "agent", args: [], name: "t", threadId: "a" }),
+            { startImmediately: true },
+          );
+          yield* Fiber.interrupt(interrupted);
+
+          expect(yield* Fiber.join(reading)).toBe(3);
+          expect(unitOf(yield* Fiber.join(launching))).toMatch(/^t3code-t-/);
+          expect(setupOf(calls)).toHaveLength(3);
+        }),
+      { slow: true },
     ),
   );
 

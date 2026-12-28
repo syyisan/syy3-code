@@ -68,6 +68,8 @@ and permission claims match what the protocol can enforce.
 - **Health checks must stay passive.** Background status and model probes must never open a session
   that starts MCP servers, runs hooks, or launches a login flow. Reserve heavier probes for explicit
   refresh or setup.
+- **Usage polls only borrow a CLI's login.** They read the saved token and leave an expired one alone:
+  renewing it would rotate the refresh token under a running session and sign the user out.
 - **Updates run only through a provably owning installer.** Prove ownership from the resolved
   executable path (or use a self-updater that checks its own install); leave ambiguous, pinned, or
   read-only installs (such as Nix) manual-only.
@@ -89,7 +91,11 @@ in tests.
 
 Prove adapter behavior with replay fixtures recorded from the real provider and replayed through the
 real orchestrator, adapter, and projections. Hand-written protocol frames guess at wire behavior; use
-unit tests for pure logic and failure paths a real provider cannot trigger on demand.
+unit tests for pure logic and failure paths a real provider cannot trigger on demand. Drive new
+adapter tests through `@t3tools/provider-testing/adapterHarness`, wire every `ProviderAdapterV2`
+into `@t3tools/provider-testing/adapterContract` for shared lifecycle and fault conformance, and
+reuse `@t3tools/provider-acp/testing` (`makeAcpContractDriver`, `AcpScript`) across ACP flavors
+instead of copying runtime stubs or JSON-RPC frame builders.
 
 Traps that have broken multiple adapters:
 

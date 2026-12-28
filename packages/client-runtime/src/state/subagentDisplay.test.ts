@@ -1,6 +1,69 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { subagentCardDetail, subagentDetailPreview } from "./subagentDisplay.js";
+import { ProviderInstanceId } from "@t3tools/contracts";
+
+import {
+  remoteSubagentExecution,
+  subagentCardDetail,
+  subagentDetailPreview,
+} from "./subagentDisplay.js";
+import { formatSelectedEffort } from "./threadExecution.ts";
+
+describe("remoteSubagentExecution", () => {
+  const providerInstanceId = ProviderInstanceId.make("codex");
+  const asked = (options?: ReadonlyArray<{ id: string; value: string }>) => ({
+    providerInstanceId,
+    model: "gpt-5.4",
+    modelSelection: {
+      instanceId: providerInstanceId,
+      model: "gpt-5.4",
+      ...(options === undefined ? {} : { options }),
+    },
+  });
+  const low = [{ id: "reasoningEffort", value: "low" }];
+  const high = { id: "reasoningEffort", value: "high" };
+
+  it.each([
+    ["the effort asked for while it runs", asked(low), "gpt-5.4", "low"],
+    ["no effort nobody named", asked(), "gpt-5.4", null],
+    [
+      "the effort reported when none was asked for",
+      { ...asked(), executedEffort: high },
+      "gpt-5.4",
+      "high",
+    ],
+    [
+      "the reported effort over the one asked for",
+      { ...asked(low), executedEffort: high },
+      "gpt-5.4",
+      "high",
+    ],
+    [
+      "another model without the effort of the one asked for",
+      { ...asked(low), executedModel: "gpt-5.4-mini" },
+      "gpt-5.4-mini",
+      null,
+    ],
+    [
+      "another model with its reported effort",
+      { ...asked(low), executedModel: "gpt-5.4-mini", executedEffort: high },
+      "gpt-5.4-mini",
+      "high",
+    ],
+    [
+      "the model asked for when the report only adds its thinking level",
+      { ...asked(low), executedModel: "gpt-5.4-low" },
+      "gpt-5.4",
+      "low",
+    ],
+    ["an old record's model alone", { providerInstanceId, model: "gpt-5.4" }, "gpt-5.4", null],
+    ["nothing for a record without a model", { providerInstanceId, model: null }, null, null],
+  ])("gives %s", (_name, record, model, effort) => {
+    const execution = remoteSubagentExecution(record);
+    expect(execution.model).toBe(model);
+    expect(formatSelectedEffort(execution.modelSelection)).toBe(effort);
+  });
+});
 
 describe("subagentDetailPreview", () => {
   it("prefers progress for live work and results for settled work", () => {

@@ -113,7 +113,9 @@ const CLIENT_HISTORY_OPT_INS = { compactIds: "1", deferWork: "1" } satisfies Req
 const CLIENT_SHELL_OPT_INS = {
   omitIdleSubagents: "1",
   omitOlderSettled: "1",
-} satisfies Required<Omit<typeof EnvironmentOrchestrationShellSnapshotQuery.Type, "resumeFrom">>;
+} satisfies Required<
+  Omit<typeof EnvironmentOrchestrationShellSnapshotQuery.Type, "resumeFrom" | "eventLogId">
+>;
 const CLIENT_THREAD_SUBSCRIPTION = {
   requestCompletionMarker: true,
   acceptBoundedSnapshot: true,
@@ -121,8 +123,14 @@ const CLIENT_THREAD_SUBSCRIPTION = {
   acceptCompactTurnItems: true,
   acceptCompactIds: true,
   acceptDedupedBodies: true,
-} satisfies Required<Omit<OrchestrationV2SubscribeThreadInput, "threadId" | "afterSequence">>;
-type ShellResumeField = "afterSequence" | "httpSnapshotFallback" | "knownProjectIdentities";
+} satisfies Required<
+  Omit<OrchestrationV2SubscribeThreadInput, "threadId" | "afterSequence" | "eventLogId">
+>;
+type ShellResumeField =
+  | "afterSequence"
+  | "eventLogId"
+  | "httpSnapshotFallback"
+  | "knownProjectIdentities";
 const CLIENT_SHELL_SUBSCRIPTION = {
   requestCompletionMarker: true,
   omitIdleSubagents: true,
@@ -137,7 +145,7 @@ const clientShellResumeQuery = (resumeFrom: number) =>
   query({
     ...CLIENT_SHELL_OPT_INS,
     resumeFrom: String(resumeFrom),
-  } satisfies Required<typeof EnvironmentOrchestrationShellSnapshotQuery.Type>);
+  } satisfies Required<Omit<typeof EnvironmentOrchestrationShellSnapshotQuery.Type, "eventLogId">>);
 
 const decodeThreadSnapshot = Schema.decodeUnknownEffect(
   Schema.fromJsonString(Schema.toCodecJson(OrchestrationV2ThreadDetailSnapshot)),
@@ -441,6 +449,8 @@ it.live("reports V2 thread HTTP and WebSocket transfer budgets", () =>
           const reconnectShell = { ...resumedShell.recorder.totals(), mode: shellMode };
           const reconnectSqlStatements = counter.count() - reconnectSqlStart;
           assert.equal(threadMode, "snapshot");
+          assert.equal(shellMode, "replay");
+          assert.equal(reconnectShell.messages, 1);
 
           const get = (path: string) =>
             measureHttpGet({
@@ -575,7 +585,8 @@ it.live("reports V2 thread HTTP and WebSocket transfer budgets", () =>
           );
           yield* decodeShellResumable(decoded(fleetShellResumeHttp));
           const fleetShellResume = { http: fleetShellResumeHttp, rows: 0 };
-          // A cursor too old to replay gets the snapshot in the same answer.
+          // A cursor too old to replay, from before the fleet's 142 chats changed, gets the snapshot
+          // in the same answer: replaying that many rows is about 230 KB.
           const staleShellReload = yield* readShell(clientShellResumeQuery(sequence));
           assert.equal(staleShellReload.rows, fleetShell.rows);
           // When that request fails, the socket tells the client to reload, with no snapshot.
@@ -587,6 +598,33 @@ it.live("reports V2 thread HTTP and WebSocket transfer budgets", () =>
           assert.deepEqual(staleShellResume.kinds, ["snapshot-required"]);
 
           for (const events of staleTodoListThreadBatches(provider)) yield* sink.write({ events });
+          // The fleet's client comes back after a gap over the event replay's caps that changed one
+          // chat. It keeps its rows and replays that chat alone.
+          const applicationEvents = yield* OrchestrationEventStore.OrchestrationEventStore;
+          const longGap = yield* applicationEvents.getReplayStats({
+            afterSequence: fleetShell.snapshotSequence,
+            throughSequence: yield* applicationEvents.latestApplicationSequence,
+          });
+          assert.isAbove(longGap.eventCount, 1_000);
+          const longGapShellResumeHttp = yield* get(
+            `/api/orchestration/shell?${clientShellResumeQuery(fleetShell.snapshotSequence)}`,
+          );
+          yield* decodeShellResumable(decoded(longGapShellResumeHttp));
+          const longGapShellResume = { http: longGapShellResumeHttp, rows: 0 };
+          const longGapShellReplay = yield* open({
+            shell: true,
+            afterSequence: fleetShell.snapshotSequence,
+            httpSnapshotFallback: true,
+            knownProjectIdentities: projectIdentities,
+          });
+          assert.deepEqual(
+            longGapShellReplay.items.flatMap((item) =>
+              item.kind === "synchronized"
+                ? []
+                : [item.kind === "thread.updated" ? item.thread.id : item.kind],
+            ),
+            [STALE_TODO_THREAD_ID],
+          );
           const staleTodoHttp = yield* get(
             `/api/orchestration/threads/${STALE_TODO_THREAD_ID}/bounded?${CLIENT_BOUNDED_QUERY}`,
           );
@@ -640,6 +678,8 @@ it.live("reports V2 thread HTTP and WebSocket transfer budgets", () =>
             fleetShellResume,
             staleShellReload,
             staleShellResume,
+            longGapShellResume,
+            longGapShellReplay,
             staleTodoColdOpen,
           } satisfies TransferBudgetRun;
         }).pipe(

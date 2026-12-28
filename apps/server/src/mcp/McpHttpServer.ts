@@ -1,9 +1,11 @@
+import { graphemePrefix, graphemePrefixByCodePoints } from "@t3tools/shared/graphemes";
 import { APP_NAME } from "@t3tools/shared/appIdentity";
 import * as Cache from "effect/Cache";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
@@ -41,6 +43,7 @@ import packageJson from "../../package.json" with { type: "json" };
 import * as PendingUploadOwners from "../assets/PendingUploadOwners.ts";
 import { parseBearerToken } from "../auth/EnvironmentAuth.ts";
 import * as SessionStore from "../auth/SessionStore.ts";
+import { readBodyWithin } from "../boundedBody.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as DeviceService from "../device/DeviceService.ts";
@@ -248,6 +251,8 @@ const isUndefinedNotification = Effect.fnUntraced(function* (
   );
 });
 
+const isInputRequired = Schema.is(McpSchema.InputRequired);
+
 // Session tokens are `<payload>.<signature>`; registry tokens are a bare base64url secret.
 const looksLikeProviderToken = (token: string) => token.length > 0 && !token.includes(".");
 
@@ -308,6 +313,27 @@ const withSenderThread = (
     : { ...invocation, client: { ...invocation.client, senderThread: decoded.value } };
 };
 
+/** Same bound as a client name at registration (`McpOAuth`). */
+const LINK_LABEL_MAX_LENGTH = 100;
+
+/** Names a linked environment as it is called now; a malformed header keeps the paired name. */
+const withLinkLabel = (
+  invocation: McpInvocationContext.McpInvocationScope,
+  request: HttpServerRequest.HttpServerRequest,
+): McpInvocationContext.McpInvocationScope => {
+  const header = request.headers[McpInvocationContext.LINK_LABEL_HEADER];
+  if (header === undefined || invocation.client?.linked !== true) return invocation;
+  let label: string;
+  try {
+    label = graphemePrefixByCodePoints(decodeURIComponent(header).trim(), LINK_LABEL_MAX_LENGTH);
+  } catch {
+    return invocation;
+  }
+  return label.length === 0
+    ? invocation
+    : { ...invocation, client: { ...invocation.client, label } };
+};
+
 // The Linked environments beta is off here: links wait until it is on again.
 const linkedEnvironmentsOff = HttpServerResponse.jsonUnsafe(
   {
@@ -319,6 +345,10 @@ const linkedEnvironmentsOff = HttpServerResponse.jsonUnsafe(
 
 // Unanswered by then, the request goes on with forge tools listed, as when the lookup fails.
 const FORGE_LOOKUP_WAIT = Duration.seconds(1);
+const FORGE_LOOKUP_WAIT_NANOS = Duration.toNanosUnsafe(FORGE_LOOKUP_WAIT);
+
+/** Files go by upload URL. The largest call is a moved thread, whose sender stops at about 4 MiB. */
+export const MCP_MAX_BODY_BYTES = 32 * 1024 * 1024;
 
 const makeMcpAuthMiddleware = Effect.gen(function* () {
   const registry = yield* McpSessionRegistry.McpSessionRegistry;
@@ -380,6 +410,52 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
             Effect.orElseSucceed(() => undefined),
           ),
   });
+  interface InFlightForgeLookup {
+    readonly result: Deferred.Deferred<boolean | undefined>;
+    readonly waitUntilNanos: bigint;
+  }
+  const inFlightForgeLookups = new Map<ThreadId, InFlightForgeLookup>();
+  // Untraced: called inside `McpHttpServer.authenticateRequest`, which already owns the span.
+  // A hung forge CLI must not hold requests past the client's connect timeout, an abandoned wait
+  // must not interrupt the lookup, and one in-flight lookup only charges its wait budget once.
+  const lookupForge = Effect.fnUntraced(function* (threadId: ThreadId) {
+    if (Option.isNone(pullRequests) || Option.isNone(projections)) return undefined;
+    const cached = yield* Cache.getSuccess(forgeOfThread, threadId);
+    if (Option.isSome(cached)) return cached.value;
+
+    const clock = yield* Clock.Clock;
+    const entry = yield* Effect.uninterruptible(
+      Effect.gen(function* () {
+        const existing = inFlightForgeLookups.get(threadId);
+        if (existing !== undefined) return existing;
+        const created: InFlightForgeLookup = {
+          result: Deferred.makeUnsafe<boolean | undefined>(),
+          waitUntilNanos: clock.monotonicTimeNanosUnsafe() + FORGE_LOOKUP_WAIT_NANOS,
+        };
+        inFlightForgeLookups.set(threadId, created);
+        const fiber = yield* Cache.get(forgeOfThread, threadId).pipe(Effect.forkIn(lookupScope));
+        fiber.addObserver((exit) => {
+          if (inFlightForgeLookups.get(threadId) === created) {
+            inFlightForgeLookups.delete(threadId);
+          }
+          Deferred.doneUnsafe(
+            created.result,
+            Effect.succeed(exit._tag === "Success" ? exit.value : undefined),
+          );
+        });
+        return created;
+      }),
+    );
+
+    const completed = yield* Deferred.poll(entry.result);
+    if (Option.isSome(completed)) return yield* completed.value;
+    const remainingNanos = entry.waitUntilNanos - clock.monotonicTimeNanosUnsafe();
+    if (remainingNanos <= 0n) return undefined;
+    return yield* Deferred.await(entry.result).pipe(
+      Effect.timeoutOption(Duration.nanos(remainingNanos)),
+      Effect.map(Option.getOrUndefined),
+    );
+  });
   const authenticateRequest = Effect.fn("McpHttpServer.authenticateRequest")(function* (
     request: HttpServerRequest.HttpServerRequest,
   ) {
@@ -407,23 +483,17 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
         offerOAuth: Option.isSome(clients) && !looksLikeProviderToken(token),
       });
     }
-    const asked = withModeLimit(withSenderThread(invocation, request), request);
+    const asked = withModeLimit(
+      withLinkLabel(withSenderThread(invocation, request), request),
+      request,
+    );
     if (asked === undefined) return invalidModeLimit;
     const limited = McpInvocationContext.withRuntimeModeCeiling(asked, runtimeModeCeiling);
     const { linkedEnvironments, workflows, threadGroups } = yield* settingsFlags;
     if (limited.client?.linked === true && !linkedEnvironments) return linkedEnvironmentsOff;
     const origin = Option.getOrUndefined(Option.map(requestUrl(request), (url) => url.origin));
-    // A hung forge CLI must not hold the request past the client's connect timeout, and an
-    // abandoned wait must not interrupt the lookup, or every retry starts it over.
     const forge =
-      limited.thread === undefined
-        ? undefined
-        : yield* Cache.get(forgeOfThread, limited.thread.threadId).pipe(
-            Effect.forkIn(lookupScope),
-            Effect.flatMap(Fiber.join),
-            Effect.timeoutOption(FORGE_LOOKUP_WAIT),
-            Effect.map(Option.getOrUndefined),
-          );
+      limited.thread === undefined ? undefined : yield* lookupForge(limited.thread.threadId);
     const toolExposure = parseMcpToolExposureMode(request.headers[MCP_TOOL_EXPOSURE_HEADER]);
     return {
       ...limited,
@@ -450,6 +520,12 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
     if (request.headers.origin !== undefined) return HttpServerResponse.empty({ status: 403 });
     const admitted = yield* authenticateRequest(request);
     if (HttpServerResponse.isHttpServerResponse(admitted)) return admitted;
+    if (request.method === "POST") {
+      const body = yield* Effect.option(readBodyWithin(request, MCP_MAX_BODY_BYTES));
+      if (Option.isSome(body) && HttpServerResponse.isHttpServerResponse(body.value)) {
+        return body.value;
+      }
+    }
     if (yield* isUndefinedNotification(request)) return HttpServerResponse.empty({ status: 202 });
     const linkExpiresAt = admitted.client?.linkExpiresAt;
     return yield* httpEffect.pipe(
@@ -484,12 +560,8 @@ const MAX_SNAPSHOT_IDENTIFIER_CHARS = 2_048;
 
 const encodeJsonText = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 const utf8Length = (text: string) => Buffer.byteLength(text, "utf8");
-const cutText = (text: string, max: number) => {
-  if (text.length <= max) return text;
-  // Half an emoji serializes to a lone surrogate escape, which provider JSON parsers reject.
-  const last = text.charCodeAt(max - 1);
-  return `${text.slice(0, last >= 0xd800 && last <= 0xdbff ? max - 1 : max)}…`;
-};
+const cutText = (text: string, max: number) =>
+  text.length <= max ? text : `${graphemePrefix(text, max)}…`;
 
 const cutEntryStrings = <A>(entry: A): A =>
   typeof entry === "object" && entry !== null
@@ -662,24 +734,47 @@ const saveScreenshot = Effect.fn("McpHttpServer.saveScreenshot")(function* (
 const MAX_NAMED_ARGUMENTS = 5;
 const MAX_ARGUMENT_NAME_CHARS = 64;
 
+const unknownArgumentsMessage = (unknown: ReadonlyArray<string>, acceptedText: string) => {
+  const named = unknown
+    .slice(0, MAX_NAMED_ARGUMENTS)
+    .map((key) => JSON.stringify(cutText(key, MAX_ARGUMENT_NAME_CHARS)));
+  const more = unknown.length > named.length ? ` and ${unknown.length - named.length} more` : "";
+  return `Unknown argument${unknown.length === 1 ? "" : "s"} ${named.join(", ")}${more}. Accepted arguments: ${acceptedText}.`;
+};
+
+const decodeJsonText = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
+
 /**
- * Rejects top-level arguments the advertised schema does not list, naming them. Nested objects stay lenient:
- * the advertised schema merges tagged unions, so strict decoding would reject keys agents were shown.
+ * Rejects top-level arguments the advertised schema does not list, naming them, and the same inside
+ * `delegate_task`'s `target`, where a dropped key runs the task on another model. Other nested objects stay
+ * lenient: the advertised schema merges tagged unions, so strict decoding would reject keys agents were shown.
  */
 const advertisedArgumentsOnly = (tool: Tool.Any) => {
   const { properties } = advertisedJsonSchema(tool);
   const accepted = new Set(Predicate.isObject(properties) ? Object.keys(properties) : []);
   const acceptedText = [...accepted].join(", ") || "none";
+  const targetSchema =
+    tool.name === "delegate_task" && Predicate.isObject(properties) ? properties.target : undefined;
+  const acceptedTarget =
+    Predicate.isObject(targetSchema) && Predicate.isObject(targetSchema.properties)
+      ? new Set(Object.keys(targetSchema.properties).map((key) => `target.${key}`))
+      : undefined;
   return Schema.Record(Schema.String, Schema.Unknown).check(
     Schema.makeFilter((input) => {
       const unknown = Object.keys(input).filter((key) => !accepted.has(key));
-      if (unknown.length === 0) return undefined;
-      const named = unknown
-        .slice(0, MAX_NAMED_ARGUMENTS)
-        .map((key) => JSON.stringify(cutText(key, MAX_ARGUMENT_NAME_CHARS)));
-      const more =
-        unknown.length > named.length ? ` and ${unknown.length - named.length} more` : "";
-      return `Unknown argument${unknown.length === 1 ? "" : "s"} ${named.join(", ")}${more}. Accepted arguments: ${acceptedText}.`;
+      if (unknown.length > 0) return unknownArgumentsMessage(unknown, acceptedText);
+      if (acceptedTarget === undefined) return undefined;
+      const target =
+        typeof input.target === "string"
+          ? Option.getOrUndefined(decodeJsonText(input.target))
+          : input.target;
+      if (!Predicate.isObject(target)) return undefined;
+      const unknownTarget = Object.keys(target)
+        .map((key) => `target.${key}`)
+        .filter((key) => !acceptedTarget.has(key));
+      return unknownTarget.length === 0
+        ? undefined
+        : unknownArgumentsMessage(unknownTarget, [...acceptedTarget].join(", "));
     }),
   );
 };
@@ -1137,7 +1232,7 @@ const withToolResultCapture = Effect.fn("McpHttpServer.withToolResultCapture")(f
             Effect.onExit(
               Effect.fnUntraced(function* (exit) {
                 if (thread === undefined) return;
-                if (exit._tag === "Success" && exit.value instanceof McpSchema.InputRequired) {
+                if (exit._tag === "Success" && isInputRequired(exit.value)) {
                   return;
                 }
                 if (exit._tag === "Failure" && Cause.hasInterruptsOnly(exit.cause)) {

@@ -43,15 +43,17 @@ function ThreadNowLine({
     return observeResize(text, measure);
   });
   return (
-    <div
-      role={announce ? "alert" : undefined}
-      className={cn(lineClassName, "items-baseline")}
-      data-thread-now-line="true"
-    >
+    <div className={cn(lineClassName, "items-baseline")} data-thread-now-line="true">
       <span aria-hidden className="flex size-3.5 shrink-0 self-center items-center justify-center">
         {item.icon}
       </span>
-      <span ref={textRef} className="min-w-0 truncate">
+      {/* Actions stay outside the alert: their timer would be announced every second. */}
+      <span
+        dir="auto"
+        role={announce ? "alert" : undefined}
+        ref={textRef}
+        className="min-w-0 truncate"
+      >
         {item.title}
         {item.description ? (
           <>
@@ -69,11 +71,11 @@ function ThreadNowLine({
   );
 }
 
-function ThreadSyncLine({ phase }: { readonly phase: ThreadSyncPhase }) {
+export function ThreadSyncStatus({ phase }: { readonly phase: ThreadSyncPhase }) {
   const m = useMessages();
   return (
     <div
-      className={lineClassName}
+      className={cn(lineClassName, "pb-0")}
       role={phase === "failed" ? "alert" : "status"}
       data-composer-sync-status={phase}
     >
@@ -84,19 +86,17 @@ function ThreadSyncLine({ phase }: { readonly phase: ThreadSyncPhase }) {
 }
 
 /**
- * What the thread is doing now, at the end of the timeline: what needs you, background work,
- * the sync status while messages load, then the goal.
+ * What the thread is doing now, at the end of the timeline: what needs you, background work, then
+ * the goal.
  */
 export function ThreadNow({
   attention,
   work,
-  syncPhase,
   goal,
 }: {
   /** Everything that needs you, such as waiting work and a subagent's question. */
   readonly attention: ReadonlyArray<ThreadNowItem>;
   readonly work: ThreadNowItem | null;
-  readonly syncPhase: ThreadSyncPhase | null;
   readonly goal: ThreadNowItem | null;
 }): ReactNode {
   return (
@@ -105,7 +105,6 @@ export function ThreadNow({
         <ThreadNowLine key={item.id} item={item} announce />
       ))}
       {work ? <ThreadNowLine item={work} /> : null}
-      {syncPhase ? <ThreadSyncLine phase={syncPhase} /> : null}
       {goal ? <ThreadNowLine item={goal} /> : null}
     </>
   );

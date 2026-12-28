@@ -11,6 +11,7 @@ import {
   type PreviewStreamInput,
   type PreviewStreamMouseButton,
   type PreviewStreamPointer,
+  type PreviewStreamSelectMenu,
   type PreviewStreamViewport,
   previewStreamHostSetupMessage,
 } from "@t3tools/client-runtime/preview/server-browser-stream";
@@ -38,6 +39,7 @@ import { AgentCursorMark } from "~/components/preview/AgentBrowserCursor";
 import { CommandBlock } from "~/components/CommandBlock";
 import { Button } from "~/components/ui/button";
 import { Input } from "~/components/ui/input";
+import { Menu, MenuPopup, MenuRadioGroup, MenuRadioItem } from "~/components/ui/menu";
 import { toastManager } from "~/components/ui/toast";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { writeTextToClipboard } from "~/hooks/useCopyToClipboard";
@@ -90,6 +92,7 @@ interface TouchGesture {
   readonly startY: number;
   lastX: number;
   lastY: number;
+  readonly startedInPage: boolean;
   panning: boolean;
 }
 
@@ -157,6 +160,7 @@ export function ServerBrowserSurface(props: {
   readonly onFirstFrame?: () => void;
   readonly onNoFrames?: () => void;
   readonly onViewport?: (viewport: PreviewStreamViewport) => void;
+  readonly onControlBarHeight?: (height: number) => void;
   readonly onControl?: (control: PreviewStreamControl | null) => void;
   readonly onPopup?: (tabId: string) => void;
   readonly className?: string;
@@ -173,6 +177,7 @@ export function ServerBrowserSurface(props: {
     onFirstFrame,
     onNoFrames,
     onViewport,
+    onControlBarHeight,
     onControl,
     onPopup,
     className,
@@ -182,6 +187,7 @@ export function ServerBrowserSurface(props: {
   const gt = useGT();
   const resolve = useMessages();
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const controlBarRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const keySentRef = useRef(false);
   const clientRef = useRef<PreviewStreamClient | null>(null);
@@ -197,6 +203,7 @@ export function ServerBrowserSurface(props: {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [uploadingChooser, setUploadingChooser] = useState<PreviewStreamFileChooser | null>(null);
   const fileChooserBusy = fileChooser !== null && uploadingChooser === fileChooser;
+  const [selectMenu, setSelectMenu] = useState<PreviewStreamSelectMenu | null>(null);
   const answerFileChooser = (files: ReadonlyArray<File>) => {
     const chooser = fileChooser;
     if (!chooser || fileChooserBusy) return;
@@ -240,6 +247,7 @@ export function ServerBrowserSurface(props: {
   const viewportChanged = useEffectEvent((viewport: PreviewStreamViewport) =>
     onViewport?.(viewport),
   );
+  const controlBarResized = useEffectEvent((height: number) => onControlBarHeight?.(height));
   const controlChanged = useEffectEvent((next: PreviewStreamControl | null) => onControl?.(next));
   const popupOpened = useEffectEvent((popupTabId: string) => onPopup?.(popupTabId));
   // A ref, not state: a new cap goes to the open stream, since reconnecting drops control.
@@ -397,6 +405,15 @@ export function ServerBrowserSurface(props: {
     };
   }, [followSize]);
 
+  // The bar has no button until the stream reports control, so its height before that is not final.
+  const measuresControlBar = onControlBarHeight !== undefined && control !== null;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- observes the control bar's rendered height for an owner that sizes itself around the page
+  useEffect(() => {
+    const bar = controlBarRef.current;
+    if (!bar || !measuresControlBar) return;
+    return observeResize(bar, () => controlBarResized(bar.getBoundingClientRect().height));
+  }, [measuresControlBar]);
+
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- opens the preview stream client and paints its frames onto the canvas while visible
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -452,6 +469,7 @@ export function ServerBrowserSurface(props: {
         onDownload: offerDownload,
         onPopup: popupOpened,
         onFileChooser: setFileChooser,
+        onSelectMenu: setSelectMenu,
         onViewport: (viewport) => {
           viewportRef.current = viewport;
           viewportChanged(viewport);
@@ -471,6 +489,7 @@ export function ServerBrowserSurface(props: {
             setPassword("");
           }
           if (next.controller !== "you") {
+            setSelectMenu(null);
             clearInput();
           } else if (previous?.controller !== "you") {
             const size = sizeRef.current;
@@ -585,6 +604,7 @@ export function ServerBrowserSurface(props: {
           startY: clientY,
           lastX: clientX,
           lastY: clientY,
+          startedInPage: point !== null,
           panning: false,
         };
         const last = lastProbeRef.current;
@@ -606,12 +626,9 @@ export function ServerBrowserSurface(props: {
         return;
       }
       if (!touch || touch.pointerId !== pointerId) return;
+      const moved = Math.hypot(clientX - touch.startX, clientY - touch.startY) >= TAP_SLOP_PX;
       if (type === "pointermove") {
-        if (
-          !touch.panning &&
-          Math.hypot(clientX - touch.startX, clientY - touch.startY) < TAP_SLOP_PX
-        )
-          return;
+        if (!touch.panning && !moved) return;
         touch.panning = true;
         if (point)
           queueWheel(
@@ -626,7 +643,8 @@ export function ServerBrowserSurface(props: {
       }
       touchRef.current = null;
       const probe = probeRef.current;
-      if (touch.panning) {
+      // A release can land past the slop with no pointermove before it.
+      if (touch.panning || moved || !touch.startedInPage) {
         probeRef.current = null;
         return;
       }
@@ -814,6 +832,7 @@ export function ServerBrowserSurface(props: {
       onMouseUp={handleMouseUp}
     >
       <div
+        ref={controlBarRef}
         className={cn(
           "visible relative z-20 flex shrink-0 items-center justify-between gap-2 border-border bg-background px-2 py-1",
           controlPosition === "bottom" ? "order-last border-t" : "border-b",
@@ -889,6 +908,38 @@ export function ServerBrowserSurface(props: {
             if (text) send({ type: "text", text });
           }}
         />
+        {selectMenu && control?.controller === "you" ? (
+          <Menu open modal={false} onOpenChange={(open) => !open && setSelectMenu(null)}>
+            <MenuPopup
+              anchor={() => selectMenuAnchor(selectMenu, canvasRef.current, viewportRef.current)}
+              align="start"
+              sideOffset={0}
+              finalFocus={inputRef}
+              aria-label={gt("Page select options")}
+            >
+              <MenuRadioGroup
+                value={selectMenu.selectedIndex}
+                onValueChange={(index: number) => {
+                  setSelectMenu(null);
+                  send({ type: "selectMenu", id: selectMenu.id, index });
+                }}
+              >
+                {selectMenu.options
+                  .map((option, index) => ({ ...option, index }))
+                  .map((option) => (
+                    <MenuRadioItem
+                      key={option.index}
+                      value={option.index}
+                      disabled={option.disabled}
+                      closeOnClick
+                    >
+                      {option.label}
+                    </MenuRadioItem>
+                  ))}
+              </MenuRadioGroup>
+            </MenuPopup>
+          </Menu>
+        ) : null}
         {visible && framesStalled && !pdfUrl && control?.dialog?.type !== "auth" ? (
           <div className="absolute inset-0 flex items-center justify-center bg-background p-4 text-center">
             <p role="alert" className="max-w-sm text-sm text-muted-foreground">
@@ -1065,6 +1116,28 @@ export function ServerBrowserSurface(props: {
       ) : null}
     </div>
   );
+}
+
+function selectMenuAnchor(
+  menu: PreviewStreamSelectMenu,
+  canvas: HTMLCanvasElement | null,
+  viewport: PreviewStreamViewport | null,
+) {
+  if (!canvas || !viewport || canvas.width < 1 || canvas.height < 1) return null;
+  return {
+    getBoundingClientRect: () => {
+      const rect = canvas.getBoundingClientRect();
+      const fit = Math.min(rect.width / canvas.width, rect.height / canvas.height);
+      const scaleX = (canvas.width * fit) / viewport.width;
+      const scaleY = (canvas.height * fit) / viewport.height;
+      return DOMRect.fromRect({
+        x: rect.left + (rect.width - canvas.width * fit) / 2 + menu.x * scaleX,
+        y: rect.top + (rect.height - canvas.height * fit) / 2 + menu.y * scaleY,
+        width: menu.width * scaleX,
+        height: menu.height * scaleY,
+      });
+    },
+  };
 }
 
 interface AgentCursorPlacement {

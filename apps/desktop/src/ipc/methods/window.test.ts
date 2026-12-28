@@ -241,6 +241,7 @@ describe("pickFolder", () => {
             wslBackendEnabled: true,
             wslOnly,
           }),
+          // Debian became the Windows default after wsl:default started on Ubuntu.
           DesktopWslEnvironment.layerTest({
             isAvailable: true,
             recheckAvailability: () => wslInstalled,
@@ -259,6 +260,33 @@ describe("pickFolder", () => {
       assert.isNotNull(yield* pick("wsl:default", debian));
       // No dialog, and no wsl.exe behind it.
       assert.isNull(yield* pick("wsl:default", debian, { wslInstalled: false }));
+    }),
+  );
+
+  it.effect("converts a WSL folder only for the distro the target backend runs", () =>
+    Effect.gen(function* () {
+      const debian = "\\\\wsl$\\Debian\\tmp\\demo";
+      const spaced = "\\\\wsl$\\Debian Dev\\tmp\\demo";
+      assert.strictEqual(yield* pick("wsl:default", debian), debian);
+      assert.strictEqual(yield* pick("wsl:default", spaced), spaced);
+      assert.strictEqual(
+        yield* pick("wsl:default", "\\\\wsl.localhost\\ubuntu\\tmp\\demo"),
+        "/tmp/demo",
+      );
+      // An unpooled target has no known distro, so the renderer routes the folder.
+      assert.strictEqual(yield* pick("wsl:Arch", debian), debian);
+      // WSL-only mode runs the WSL backend as the primary instance.
+      const primaryOnly = {
+        wslOnly: true,
+        instances: [
+          { ...defaultWslInstance, id: DesktopBackendManager.BackendInstanceId("primary") },
+        ],
+      };
+      assert.strictEqual(yield* pick("wsl:Ubuntu", debian, primaryOnly), debian);
+      assert.strictEqual(
+        yield* pick("wsl:Ubuntu", "\\\\wsl$\\Ubuntu\\tmp\\demo", primaryOnly),
+        "/tmp/demo",
+      );
     }),
   );
 });
@@ -418,12 +446,14 @@ describe("pickProjectFavicon", () => {
               {
                 name: "Images",
                 extensions: [
+                  "apng",
                   "avif",
                   "bmp",
                   "gif",
                   "ico",
                   "heic",
                   "heif",
+                  "jfif",
                   "jpeg",
                   "jpg",
                   "png",

@@ -11,6 +11,7 @@ import type {
   SourceControlRepositoryCloneUrls,
   SourceControlRepositoryVisibility,
 } from "@t3tools/contracts";
+import { graphemePrefix } from "@t3tools/shared/graphemes";
 
 export interface SourceControlLinkSubject {
   readonly title: string;
@@ -73,7 +74,7 @@ export function transportSafeSourceControlErrorValue(value: string): string {
     safe = url.toString();
   } catch {}
 
-  return safe.slice(0, MAX_ERROR_TRANSPORT_VALUE_LENGTH);
+  return graphemePrefix(safe, MAX_ERROR_TRANSPORT_VALUE_LENGTH);
 }
 
 export function parseSourceControlOwnerRef(
@@ -183,6 +184,11 @@ export class SourceControlProvider extends Context.Service<
     /** True when `createChangeRequest` opens the change request as a draft when asked. */
     readonly createsDraftChangeRequests?: boolean;
     /**
+     * True when `createChangeRequest` fails and opens nothing while a change request from the same
+     * head into the same base is open, so a caller need not look for one first.
+     */
+    readonly refusesDuplicateChangeRequests?: boolean;
+    /**
      * The private companion of the checkout's repository, made when it has none. The branch of
      * a private change request is pushed to `url` and never to the repository itself, which
      * everyone can read. Absent on a host without private change requests.
@@ -212,6 +218,7 @@ export class SourceControlProvider extends Context.Service<
       readonly context?: SourceControlProviderContext;
       readonly reference: string;
     }) => Effect.Effect<ChangeRequest, SourceControlProviderError>;
+    /** Returns the change request as the host's reply describes it, or void when the reply lacks it. */
     readonly createChangeRequest: (input: {
       readonly cwd: string;
       readonly context?: SourceControlProviderContext;
@@ -225,7 +232,7 @@ export class SourceControlProvider extends Context.Service<
       readonly draft?: boolean;
       /** Asked only of a provider with `privateChangeRequestRemote`, which holds the head. */
       readonly private?: boolean;
-    }) => Effect.Effect<void, SourceControlProviderError>;
+    }) => Effect.Effect<ChangeRequest | void, SourceControlProviderError>;
     readonly getRepositoryCloneUrls: (input: {
       readonly cwd: string;
       readonly context?: SourceControlProviderContext;

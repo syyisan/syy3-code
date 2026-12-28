@@ -14,10 +14,12 @@ import { type ReactNode, useRef, useState } from "react";
 
 import { environmentCatalog } from "~/connection/catalog";
 import { cn } from "~/lib/utils";
+import { textDirection } from "~/textDirection";
 import type { EnvironmentPresentation } from "~/state/environments";
 import type { AddEnvironmentPrefill } from "~/state/linkedThreadView";
 import { peerLinkEnvironment } from "~/state/peerLinks";
 import { useAtomCommand } from "~/state/use-atom-command";
+import { useClientSettings } from "../../hooks/useSettings";
 import { accessConfig } from "../auth/ConnectAgentSurface";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
@@ -163,6 +165,13 @@ export function FleetDetails(props: FleetDetailsProps) {
       role="group"
       aria-label={gt("Details")}
       className="min-h-20 border-t border-border/60 text-xs outline-none"
+      onKeyDown={(event) => {
+        if (event.key !== "Escape" || selection === null || event.target !== panel.current) return;
+        // Base UI's dialog closes on a document Esc listener.
+        event.stopPropagation();
+        event.preventDefault();
+        onSelect(null);
+      }}
     >
       {connectProblem ? (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 border-b border-border/60 px-3 py-2 sm:px-4">
@@ -285,6 +294,7 @@ function LinkButton({
 }) {
   const gt = useGT();
   const m = useMessages();
+  const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
   const attention = linkNeedsAttention(edge.health);
   return (
     <li>
@@ -294,7 +304,9 @@ function LinkButton({
         onClick={() => onSelect({ kind: "edge", id: edge.id })}
       >
         <AccessMeter access={edge.link.access} className="text-foreground/80" />
-        <span className="truncate font-medium text-foreground">{label}</span>
+        <span className="truncate font-medium text-foreground" dir={textDirection(label)}>
+          {label}
+        </span>
         <span className="truncate text-foreground/80">
           {m(accessConfig[edge.link.access].label)}
         </span>
@@ -311,7 +323,10 @@ function LinkButton({
           {attention
             ? healthLabel(edge.health, gt)
             : gt("Expires {date}", {
-                date: formatAccessTimestamp(DateTime.formatIso(edge.link.expiresAt)),
+                date: formatAccessTimestamp(
+                  DateTime.formatIso(edge.link.expiresAt),
+                  timestampFormat,
+                ),
                 $context: "the date a link between two machines stops working",
               })}
         </span>
@@ -451,13 +466,25 @@ function StackDetails({
       {members.length > MEMBER_LIST_ROWS ? (
         <div className="mb-1.5 flex items-center gap-3">
           <div className="w-56">
+            {/* Native search inputs clear on Escape even during IME composition. */}
             <Input
               size="compact"
-              type="search"
+              type="text"
+              role="searchbox"
               value={query}
               aria-label={gt("Filter these machines by name")}
               placeholder={gt("Filter by name")}
               onChange={(event) => setQuery(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key !== "Escape" || event.defaultPrevented) return;
+                if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+                const composing = event.nativeEvent.isComposing || event.keyCode === 229;
+                if (!composing && !query && !event.repeat) return;
+                event.stopPropagation();
+                if (composing) return;
+                event.preventDefault();
+                setQuery("");
+              }}
             />
           </div>
           {filtering ? (
@@ -502,7 +529,9 @@ function MemberButton({
       className="grid w-full cursor-pointer grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] items-center gap-x-3 rounded-md px-1.5 text-left outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset lg:grid-cols-[minmax(0,12rem)_minmax(0,10rem)_minmax(0,1fr)_auto]"
       onClick={() => onSelect({ kind: "node", id: member.id })}
     >
-      <span className="truncate font-medium text-foreground">{member.label}</span>
+      <span className="truncate font-medium text-foreground" dir={textDirection(member.label)}>
+        {member.label}
+      </span>
       <span className="truncate text-foreground/80">{member.detail}</span>
       <span className="hidden truncate font-mono text-2xs text-muted-foreground lg:block">
         {member.address}
@@ -683,7 +712,9 @@ function NodeDetails({
     return (
       <div className={SECTION}>
         <div className="flex flex-wrap items-start justify-between gap-2">
-          <Heading detail={gt("Known only through a link")}>{node.label}</Heading>
+          <Heading detail={gt("Known only through a link")}>
+            <span dir={textDirection(node.label)}>{node.label}</span>
+          </Heading>
           <Button
             size="xs"
             variant="outline"
@@ -780,12 +811,14 @@ function LinkDetails({
   const gt = useGT();
   const m = useMessages();
   const { link, health } = edge;
+  const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
   const canUnlink = useAtomValue(
     peerLinkEnvironment.unlink.permissionAtom(edge.sourceEnvironmentId),
   );
   const { busy, forget } = useForgetPeerLink(edge.sourceEnvironmentId, link);
   const access = accessConfig[link.access];
-  const when = (value: DateTime.Utc) => formatAccessTimestamp(DateTime.formatIso(value));
+  const when = (value: DateTime.Utc) =>
+    formatAccessTimestamp(DateTime.formatIso(value), timestampFormat);
   const term = "text-muted-foreground";
   const endpoint =
     "cursor-pointer rounded-sm font-medium text-foreground underline-offset-2 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset";

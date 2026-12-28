@@ -1,5 +1,10 @@
 import { msg, T, useGT, useMessages } from "gt-react";
 import { contextMenuSourceOf } from "../contextMenuSource";
+import {
+  preloadPullRequestDetailPanel,
+  preloadRightPanelSurface,
+  preloadThreadPullRequestsPanel,
+} from "./chat/rightPanelSurfacePreload";
 import { m, type MessageResolver } from "../i18n/messages";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
@@ -93,7 +98,6 @@ import { useStableCallback } from "~/hooks/useStableCallback";
 import { Button } from "~/components/ui/button";
 import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
 import { AndroidIcon, AppleIcon } from "~/components/Icons";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
 import { Kbd } from "~/components/ui/kbd";
 import {
   Menu,
@@ -132,6 +136,7 @@ import { observeResize } from "~/lib/observeResize";
 import { isElementOfAnyWindow, useOwnerWindow } from "~/lib/ownerWindow";
 import { surfaceShortcutKey } from "~/lib/surfaceShortcutKey";
 import { APP_BASE_NAME } from "~/branding";
+import { textDirection } from "~/textDirection";
 
 export interface RightPanelTabsHandle {
   closeSelectedTabs: () => boolean;
@@ -233,6 +238,7 @@ const SURFACE_DISABLED_REASONS = {
 // Closed keepMounted popups must stop blocking shortcuts once their exit transition ends.
 const LAUNCHER_SHORTCUT_BLOCKING_LAYERS = [
   "dialog-popup",
+  "media-dialog-popup",
   "alert-dialog-popup",
   "command-dialog-popup",
   "menu-popup",
@@ -242,6 +248,7 @@ const LAUNCHER_SHORTCUT_BLOCKING_LAYERS = [
   "autocomplete-popup",
 ]
   .map((slot) => `[data-slot="${slot}"]:is([data-open],[data-ending-style])`)
+  .concat('[data-context-menu="true"]')
   .join(",");
 
 const SURFACE_UNAVAILABLE_HINTS = {
@@ -338,24 +345,22 @@ export function surfaceShortcutTargetsTypingContext(
 }
 
 function DisabledReasonTooltip(props: { reason: string; trigger: ReactElement }) {
-  return (
-    <Tooltip>
-      <TooltipTrigger render={props.trigger} />
-      <TooltipPopup side="top">{props.reason}</TooltipPopup>
-    </Tooltip>
-  );
+  return <SharedTooltipTrigger render={props.trigger} label={props.reason} disabled={false} />;
 }
 
 function SurfaceMenuItem(props: {
   available: boolean;
   disabledReason?: string;
   shortcut: string;
+  onPreload?: () => void;
   onClick: () => void;
   children: ReactNode;
 }) {
   const item = (
     <MenuItem
       className={!props.available ? "data-disabled:pointer-events-auto" : undefined}
+      onPointerEnter={props.available ? props.onPreload : undefined}
+      onFocus={props.available ? props.onPreload : undefined}
       onClick={props.onClick}
       disabled={!props.available}
       aria-keyshortcuts={props.shortcut}
@@ -437,6 +442,7 @@ function RightPanelEmptyState(props: {
       shortcut: "P",
       available: props.pullRequestAvailable,
       disabledReason: messages(SURFACE_UNAVAILABLE_HINTS.pullRequest),
+      onPreload: preloadPullRequestDetailPanel,
       onClick: props.onAddPullRequest,
     },
     {
@@ -445,6 +451,7 @@ function RightPanelEmptyState(props: {
       shortcut: "L",
       available: props.pullRequestsAvailable,
       disabledReason: messages(SURFACE_UNAVAILABLE_HINTS.pullRequests),
+      onPreload: preloadThreadPullRequestsPanel,
       onClick: props.onAddPullRequests,
     },
     {
@@ -583,6 +590,8 @@ function RightPanelEmptyState(props: {
               >
                 <button
                   type="button"
+                  onPointerEnter={"onPreload" in action ? action.onPreload : undefined}
+                  onFocus={"onPreload" in action ? action.onPreload : undefined}
                   onClick={action.onClick}
                   className={cn(
                     "flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-(--control-radius) px-2.5 text-left text-sm transition-colors group-hover:bg-accent/60",
@@ -621,7 +630,9 @@ function RightPanelEmptyState(props: {
                           key={profile.id}
                           onClick={() => props.onAddBrowserInProfile(profile.id)}
                         >
-                          <span className="min-w-0 truncate">{profile.name}</span>
+                          <span className="min-w-0 truncate" dir="auto">
+                            {profile.name}
+                          </span>
                         </MenuItem>
                       ))}
                     </MenuPopup>
@@ -1162,39 +1173,36 @@ function RightPanelTab(
         ) : null}
       </PanelTabCloseButton>
       {audio === "none" || !audioRuntimeTabId ? null : (
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <button
-                type="button"
-                className="cursor-pointer flex size-4 shrink-0 items-center justify-center rounded-sm hover:bg-muted"
-                aria-label={
-                  audio === "muted"
-                    ? gt("Unmute {title}", { title })
-                    : gt("Mute {title}", { title })
-                }
-                onPointerDown={(event) => event.stopPropagation()}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  void previewBridge
-                    ?.setAudioMuted(audioRuntimeTabId, audio !== "muted")
-                    .catch(() => undefined);
-                }}
-              >
-                {audio === "muted" ? (
-                  <VolumeOffIcon className="size-3" />
-                ) : (
-                  <Volume2Icon className="size-3" />
-                )}
-              </button>
-            }
-          />
-          <TooltipPopup>{audio === "muted" ? gt("Unmute tab") : gt("Mute tab")}</TooltipPopup>
-        </Tooltip>
+        <SharedTooltipTrigger
+          render={
+            <button
+              type="button"
+              className="cursor-pointer flex size-4 shrink-0 items-center justify-center rounded-sm hover:bg-muted"
+              aria-label={
+                audio === "muted" ? gt("Unmute {title}", { title }) : gt("Mute {title}", { title })
+              }
+              onPointerDown={(event) => event.stopPropagation()}
+              onClick={(event) => {
+                event.stopPropagation();
+                void previewBridge
+                  ?.setAudioMuted(audioRuntimeTabId, audio !== "muted")
+                  .catch(() => undefined);
+              }}
+            >
+              {audio === "muted" ? (
+                <VolumeOffIcon className="size-3" />
+              ) : (
+                <Volume2Icon className="size-3" />
+              )}
+            </button>
+          }
+          label={audio === "muted" ? gt("Unmute tab") : gt("Mute tab")}
+        />
       )}
       {props.renaming ? (
         <input
           aria-label={gt("Device tab name")}
+          dir="auto"
           className="w-24 min-w-0 rounded-sm bg-background px-1 outline-none ring-1 ring-inset ring-ring"
           defaultValue={title}
           ref={(element) => {
@@ -1213,49 +1221,58 @@ function RightPanelTab(
           }}
         />
       ) : (
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <button
-                type="button"
-                onDoubleClick={(event) => {
-                  if (!event.shiftKey && isPreviewFileSurface(surface)) {
-                    onKeepFile(surface.relativePath);
-                  }
-                  if (!event.shiftKey && surface.kind === "device" && props.canRename) {
-                    onStartRename(surface.id);
-                  }
-                }}
-                className="cursor-pointer flex min-w-0 items-center before:absolute before:inset-0 before:-z-10 before:rounded-md"
-                aria-pressed={props.active || props.selected}
-                aria-label={
-                  tabActivityState === null
-                    ? undefined
-                    : gt("{title}, {state}", {
-                        title,
-                        state: messages(SIDE_CHAT_STATE_LABELS[tabActivityState]),
-                      })
+        <SharedTooltipTrigger
+          render={
+            <button
+              type="button"
+              onDoubleClick={(event) => {
+                if (!event.shiftKey && isPreviewFileSurface(surface)) {
+                  onKeepFile(surface.relativePath);
                 }
-                onClick={(event) => onActivate(surface, event.shiftKey)}
+                if (!event.shiftKey && surface.kind === "device" && props.canRename) {
+                  onStartRename(surface.id);
+                }
+              }}
+              className="cursor-pointer flex min-w-0 items-center before:absolute before:inset-0 before:-z-10 before:rounded-md"
+              aria-pressed={props.active || props.selected}
+              aria-label={
+                tabActivityState === null
+                  ? undefined
+                  : gt("{title}, {state}", {
+                      title,
+                      state: messages(SIDE_CHAT_STATE_LABELS[tabActivityState]),
+                    })
+              }
+              onPointerEnter={
+                props.active ? undefined : () => preloadRightPanelSurface(surface.kind)
+              }
+              onFocus={props.active ? undefined : () => preloadRightPanelSurface(surface.kind)}
+              onClick={(event) => onActivate(surface, event.shiftKey)}
+            >
+              <span
+                className={cn("truncate", isPreviewFileSurface(surface) && "italic")}
+                dir={
+                  sideChatShell === null && surface.kind !== "device"
+                    ? "auto"
+                    : textDirection(title)
+                }
               >
-                <span className={cn("truncate", isPreviewFileSurface(surface) && "italic")}>
-                  {title}
-                </span>
-              </button>
-            }
-          />
-          <TooltipPopup>
-            {surface.kind === "device" ? (
+                {title}
+              </span>
+            </button>
+          }
+          label={
+            surface.kind === "device" ? (
               <DeviceTabTooltip
                 surface={surface}
                 environmentId={props.environmentId}
                 title={title}
               />
             ) : (
-              title
-            )}
-          </TooltipPopup>
-        </Tooltip>
+              <div dir={textDirection(title)}>{title}</div>
+            )
+          }
+        />
       )}
     </>
   );
@@ -1343,47 +1360,6 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
   }));
 
   const view = useOwnerWindow();
-  if (props.open === false && addSurfaceMenuOpen) setAddSurfaceMenuOpen(false);
-
-  // The panel is open whenever this button shows, so the label resolves the binding as open.
-  const addSurfaceShortcutLabel = shortcutLabelForCommand(props.keybindings, "rightPanel.new", {
-    context: { rightPanelOpen: true, terminalFocus: false },
-  });
-
-  const addSurfaceMenuBlocked = () =>
-    !addSurfaceMenuOpen && view.document.querySelector(LAUNCHER_SHORTCUT_BLOCKING_LAYERS) !== null;
-  const onNewSurfaceKeyDown = useEffectEvent((event: KeyboardEvent) => {
-    if (event.defaultPrevented || event.isComposing) return;
-    if (
-      resolveShortcutCommand(event, props.keybindings, {
-        context: { ...props.getShortcutContext(), rightPanelOpen: true },
-      }) !== "rightPanel.new"
-    )
-      return;
-    if (addSurfaceMenuBlocked()) return;
-    event.preventDefault();
-    event.stopPropagation();
-    if (!event.repeat) {
-      addSurfaceTriggerRef.current?.focus();
-      setAddSurfaceMenuOpen(true);
-    }
-  });
-  // Forwarded from a focused browser page. Focusing the trigger here would let ChatView's
-  // window-focus handler see a plain button and refocus the composer, closing the menu.
-  const onMenuAction = useEffectEvent((action: string) => {
-    if (action === "rightPanel.new" && !addSurfaceMenuBlocked()) setAddSurfaceMenuOpen(true);
-  });
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes document keydown and the desktop menu action (forwarded from a focused browser page) for the new surface shortcut while the panel is open
-  useEffect(() => {
-    if (props.open === false) return;
-    view.document.addEventListener("keydown", onNewSurfaceKeyDown, true);
-    const unsubscribe =
-      view === window ? window.desktopBridge?.onMenuAction(onMenuAction) : undefined;
-    return () => {
-      view.document.removeEventListener("keydown", onNewSurfaceKeyDown, true);
-      unsubscribe?.();
-    };
-  }, [props.open, view]);
 
   const updateTabScrollState = (viewport: HTMLDivElement, availableWidth: number) => {
     // The arrows take up space in the strip only while the tabs overflow.
@@ -1453,6 +1429,7 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
       shortcut: "P",
       available: props.pullRequestAvailable,
       disabledReason: messages(SURFACE_DISABLED_REASONS.pullRequest),
+      onPreload: preloadPullRequestDetailPanel,
       onClick: props.onAddPullRequest,
     },
     {
@@ -1461,6 +1438,7 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
       shortcut: "L",
       available: props.pullRequestsAvailable,
       disabledReason: messages(SURFACE_DISABLED_REASONS.pullRequests),
+      onPreload: preloadThreadPullRequestsPanel,
       onClick: props.onAddPullRequests,
     },
     {
@@ -1497,6 +1475,50 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
         ]
       : []),
   ] as const;
+
+  const canAddSurface = addSurfaceActions.some((action) => action.available);
+
+  if ((props.open === false || !canAddSurface) && addSurfaceMenuOpen) setAddSurfaceMenuOpen(false);
+
+  // The panel is open whenever this button shows, so the label resolves the binding as open.
+  const addSurfaceShortcutLabel = shortcutLabelForCommand(props.keybindings, "rightPanel.new", {
+    context: { rightPanelOpen: true, terminalFocus: false },
+  });
+
+  const addSurfaceMenuBlocked = () =>
+    !addSurfaceMenuOpen && view.document.querySelector(LAUNCHER_SHORTCUT_BLOCKING_LAYERS) !== null;
+  const onNewSurfaceKeyDown = useEffectEvent((event: KeyboardEvent) => {
+    if (event.defaultPrevented || event.isComposing) return;
+    if (
+      resolveShortcutCommand(event, props.keybindings, {
+        context: { ...props.getShortcutContext(), rightPanelOpen: true },
+      }) !== "rightPanel.new"
+    )
+      return;
+    if (addSurfaceMenuBlocked()) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (!event.repeat && !addSurfaceMenuOpen) {
+      addSurfaceTriggerRef.current?.focus();
+      setAddSurfaceMenuOpen(true);
+    }
+  });
+  // Forwarded from a focused browser page. Focusing the trigger here would let ChatView's
+  // window-focus handler see a plain button and refocus the composer, closing the menu.
+  const onMenuAction = useEffectEvent((action: string) => {
+    if (action === "rightPanel.new" && !addSurfaceMenuBlocked()) setAddSurfaceMenuOpen(true);
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes document keydown and the desktop menu action (forwarded from a focused browser page) for the new surface shortcut while the panel is open and can add a surface
+  useEffect(() => {
+    if (props.open === false || !canAddSurface) return;
+    view.document.addEventListener("keydown", onNewSurfaceKeyDown, true);
+    const unsubscribe =
+      view === window ? window.desktopBridge?.onMenuAction(onMenuAction) : undefined;
+    return () => {
+      view.document.removeEventListener("keydown", onNewSurfaceKeyDown, true);
+      unsubscribe?.();
+    };
+  }, [props.open, canAddSurface, view]);
 
   const handleAddSurfaceMenuKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     const action = surfaceShortcutActionForKey(addSurfaceActions, event.nativeEvent);
@@ -1824,7 +1846,7 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
                   );
                 })}
               </SortableTabList>
-              {props.open !== false ? (
+              {props.open !== false && canAddSurface ? (
                 <Menu open={addSurfaceMenuOpen} onOpenChange={setAddSurfaceMenuOpen}>
                   <SharedTooltipTrigger
                     render={
@@ -1888,7 +1910,9 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
                                   key={profile.id}
                                   onClick={() => props.onAddBrowserInProfile(profile.id)}
                                 >
-                                  <span className="min-w-0 truncate">{profile.name}</span>
+                                  <span className="min-w-0 truncate" dir="auto">
+                                    {profile.name}
+                                  </span>
                                 </MenuItem>
                               ))}
                             </MenuSubPopup>
@@ -1901,6 +1925,7 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
                           available={action.available}
                           disabledReason={action.disabledReason}
                           shortcut={action.shortcut}
+                          {...("onPreload" in action ? { onPreload: action.onPreload } : {})}
                           onClick={action.onClick}
                         >
                           <Icon />
@@ -1919,46 +1944,38 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
               role="group"
               aria-label={gt("Scroll panel tabs")}
             >
-              <Tooltip>
-                <TooltipTrigger
-                  render={
-                    <span className="inline-flex">
-                      <Button
-                        aria-label={gt("Scroll tabs left")}
-                        disabled={!tabScrollState.canScrollLeft}
-                        onClick={() => scrollTabs(-1)}
-                        size="icon-xs"
-                        variant="ghost"
-                      >
-                        <ChevronLeft />
-                      </Button>
-                    </span>
-                  }
-                />
-                <TooltipPopup>
-                  <T>Scroll tabs left</T>
-                </TooltipPopup>
-              </Tooltip>
-              <Tooltip>
-                <TooltipTrigger
-                  render={
-                    <span className="inline-flex">
-                      <Button
-                        aria-label={gt("Scroll tabs right")}
-                        disabled={!tabScrollState.canScrollRight}
-                        onClick={() => scrollTabs(1)}
-                        size="icon-xs"
-                        variant="ghost"
-                      >
-                        <ChevronRight />
-                      </Button>
-                    </span>
-                  }
-                />
-                <TooltipPopup>
-                  <T>Scroll tabs right</T>
-                </TooltipPopup>
-              </Tooltip>
+              <SharedTooltipTrigger
+                render={
+                  <span className="inline-flex">
+                    <Button
+                      aria-label={gt("Scroll tabs left")}
+                      disabled={!tabScrollState.canScrollLeft}
+                      onClick={() => scrollTabs(-1)}
+                      size="icon-xs"
+                      variant="ghost"
+                    >
+                      <ChevronLeft />
+                    </Button>
+                  </span>
+                }
+                label={<T>Scroll tabs left</T>}
+              />
+              <SharedTooltipTrigger
+                render={
+                  <span className="inline-flex">
+                    <Button
+                      aria-label={gt("Scroll tabs right")}
+                      disabled={!tabScrollState.canScrollRight}
+                      onClick={() => scrollTabs(1)}
+                      size="icon-xs"
+                      variant="ghost"
+                    >
+                      <ChevronRight />
+                    </Button>
+                  </span>
+                }
+                label={<T>Scroll tabs right</T>}
+              />
             </div>
           ) : null}
         </div>
@@ -2022,7 +2039,7 @@ function DeviceTabTooltip(props: {
   const host = target ? state.hosts.find((entry) => entry.id === target.hostId) : undefined;
   return (
     <div className="flex flex-col gap-0.5">
-      <span>{props.title}</span>
+      <span dir="auto">{props.title}</span>
       {target ? (
         <span className="text-muted-foreground">
           {host?.label ?? gt("Device host")} ·{" "}

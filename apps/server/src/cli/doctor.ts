@@ -13,7 +13,7 @@ import * as DatabaseMaintenance from "../persistence/DatabaseMaintenance.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as ServerOwnership from "../serverOwnership.ts";
 import { isProcessAlive, readPersistedServerRuntimeState } from "../serverRuntimeState.ts";
-import { readServerSettingsFileFailure } from "../serverSettings.ts";
+import { readServerSettingsFileReport } from "../serverSettings.ts";
 import { projectLocationFlags, resolveCliAuthConfig } from "./config.ts";
 import * as CliService from "./service.ts";
 import { APP_NAME } from "@t3tools/shared/appIdentity";
@@ -41,6 +41,7 @@ const lockServerHome = Effect.fn("runDoctor.lockServerHome")(function* (paths: {
   yield* ServerOwnership.holdServerOwnershipLock(paths.serverRuntimeStatePath).pipe(
     Effect.catchTags({
       ServerAlreadyRunningError: Effect.fn("runDoctor.nameServerHolder")(function* (cause) {
+        if (cause.upstream) return yield* cause;
         const owner = yield* readPersistedServerRuntimeState(paths.serverRuntimeStatePath).pipe(
           Effect.map(Option.filter((state) => isProcessAlive(state.pid))),
           Effect.orElseSucceed(() => Option.none()),
@@ -73,10 +74,16 @@ const interruptOnHangup = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
 
 // The server only logs this and runs on defaults, which hides every custom provider.
 const reportSettingsFile = Effect.fn("runDoctor.reportSettingsFile")(function* () {
-  const failure = yield* readServerSettingsFileFailure;
-  if (Option.isNone(failure)) return;
+  const report = yield* readServerSettingsFileReport;
+  if (Option.isNone(report)) return;
+  if (report.value._tag === "Rejected") {
+    yield* Console.log(
+      `Settings file rejected: ${report.value.settingsPath}\n  ${APP_NAME} is using default settings and cannot save changes until this file is fixed:\n  ${report.value.reason.replaceAll("\n", "\n  ")}`,
+    );
+    return;
+  }
   yield* Console.log(
-    `Settings file rejected: ${failure.value.settingsPath}\n  ${APP_NAME} is using default settings and cannot save changes until this file is fixed:\n  ${failure.value.reason.replaceAll("\n", "\n  ")}`,
+    `Settings file skipped invalid provider instance keys: ${report.value.settingsPath}\n  ${APP_NAME} loaded the other settings and skipped:\n  ${report.value.skippedProviderInstanceIds.join("\n  ")}`,
   );
 });
 
@@ -86,7 +93,15 @@ export const runDoctor = Effect.fn("runDoctor")(function* (
 ) {
   const databasePath = paths.dbPath;
   const maintenance = yield* DatabaseMaintenance.DatabaseMaintenance;
-  const status = yield* maintenance.inspect(databasePath);
+  const status = yield* maintenance.inspect(databasePath).pipe(
+    Effect.catchTags({
+      DatabaseMissingError: (error) =>
+        Console.log(
+          `No database to check: the ${APP_NAME} server has not created ${error.path} yet.`,
+        ),
+    }),
+  );
+  if (!status) return;
   const incrementalVacuumEnabled = status.autoVacuum === 2;
   yield* Console.log(
     `Database: ${formatBytes(status.databaseBytes)}, ${formatBytes(status.reclaimableBytes)} reclaimable.`,
@@ -205,7 +220,7 @@ export const runDoctor = Effect.fn("runDoctor")(function* (
             Clock.monotonicTimeNanos.pipe(
               Effect.flatMap((now) =>
                 Console.log(
-                  `Done in ${formatElapsed(now - startedAt)}: ${formatBytes(result.beforeBytes)} -> ${formatBytes(result.afterBytes)}, ${result.deletedEventCount} superseded events removed.`,
+                  `Done in ${formatElapsed(now - startedAt)}: ${formatBytes(result.beforeBytes)} -> ${formatBytes(result.afterBytes)}, ${result.deletedEventCount} superseded ${result.deletedEventCount === 1 ? "event" : "events"} removed.`,
                 ),
               ),
             ),
@@ -238,7 +253,9 @@ export const doctorCommand = Command.make("doctor", {
   Command.withHandler((flags) =>
     Effect.gen(function* () {
       const logLevel = yield* GlobalFlag.LogLevel;
-      const config = yield* resolveCliAuthConfig(flags, logLevel);
+      const config = yield* resolveCliAuthConfig(flags, logLevel, {
+        leaveDirectories: flags.dryRun,
+      });
       yield* reportSettingsFile().pipe(
         Effect.provide(ManagedPolicy.layer.pipe(Layer.provideMerge(ServerConfig.layer(config)))),
       );

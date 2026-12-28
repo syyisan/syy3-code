@@ -19,6 +19,20 @@ describe("git test setup", () => {
     expect(process.env.GIT_EDITOR).toBe("true");
   });
 
+  it("hides the developer's global and system git config from fixtures", async () => {
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
+    vi.stubEnv("GIT_CONFIG_GLOBAL", "/home/developer/.gitconfig");
+    vi.stubEnv("GIT_CONFIG_NOSYSTEM", undefined);
+
+    vi.resetModules();
+    await import("./gitEnv.ts");
+
+    expect(process.env.GIT_CONFIG_GLOBAL).toBe("/dev/null");
+    expect(process.env.GIT_CONFIG_NOSYSTEM).toBe("1");
+  });
+
   it("unsets a selector under the spelling Windows passed it in", () => {
     const inherited = { Git_Dir: "C:\\repo\\.git", GIT_EDITOR: "true", PATH: "C:\\bin" };
     expect(Object.keys(unsetInheritedGitRepositoryEnv(inherited, "win32"))).toEqual(["Git_Dir"]);

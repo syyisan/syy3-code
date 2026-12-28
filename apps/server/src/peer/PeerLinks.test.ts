@@ -8,6 +8,7 @@ import {
   type ExecutionEnvironmentDescriptor,
   OrchestratorMcpFailure,
 } from "@t3tools/contracts";
+import { REMOTE_TRANSPORT_NOT_ALLOWED_CODE } from "@t3tools/shared/remoteTransport";
 import { expect, it } from "@effect/vitest";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -237,6 +238,28 @@ it.effect("links with a pairing code, and the peer holds its agents to the limit
         removed: true,
         endedThere: false,
       });
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("the peer names a linked environment by its current name after it is renamed", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const b = yield* serveB(box);
+      const renamable: { -readonly [K in keyof typeof laptop]: (typeof laptop)[K] } = { ...laptop };
+      const a = yield* makeA(renamable);
+      yield* a.links.link({
+        url: b.url,
+        pairingCode: (yield* b.auth.issuePairingCredential({
+          access: "auto",
+          purpose: "peer-link",
+        })).credential,
+        access: "auto",
+      });
+      expect((yield* probe(a)).caller).toBe(`${PeerLinks.LINK_CLIENT_NAME_PREFIX}Laptop`);
+
+      renamable.label = "Desk";
+      expect((yield* probe(a)).caller).toBe(`${PeerLinks.LINK_CLIENT_NAME_PREFIX}Desk`);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
@@ -588,6 +611,28 @@ it.effect("never sends a link's token to an address that stops answering as that
       expect(failed.message).toContain("Box did not answer");
       expect(yield* Ref.get(b.bearers)).toEqual([]);
       expect((yield* a.links.list).map((link) => link.status)).toEqual(["unreachable"]);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("a peer that answers the listing again no longer lists the call that missed it", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const b = yield* serveB(box);
+      const a = yield* makeA(laptop);
+      const pairing = yield* b.auth.issuePairingCredential();
+      yield* a.links.link({ url: b.url, pairingCode: pairing.credential, access: "auto" });
+      yield* probe(a);
+
+      // One linked call while the peer is away, as a laptop asleep with its lid closed.
+      yield* Ref.set(b.descriptor, descriptorOf("environment-impostor", "Impostor"));
+      const missed = yield* probe(a).pipe(Effect.flip);
+      expect(missed.message).toContain("Box did not answer");
+
+      yield* Ref.set(b.descriptor, box);
+      const [listed] = yield* a.links.list;
+      expect(listed?.status).toBe("reachable");
+      expect(listed?.lastError).toBeNull();
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
@@ -1296,3 +1341,44 @@ it("strips the link prefix from a label, including the one links carried before 
   expect(PeerLinks.stripLinkClientNamePrefix("M3 Code · Desk")).toBe("Desk");
   expect(PeerLinks.stripLinkClientNamePrefix("Phone")).toBe("Phone");
 });
+
+it.live("a peer that takes only private transports says so instead of looking offline", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const refuse = yield* Ref.make(false);
+      const requests = yield* Ref.make(0);
+      const refuseAll = HttpRouter.middleware(
+        (httpEffect) =>
+          Effect.gen(function* () {
+            if (!(yield* Ref.get(refuse))) return yield* httpEffect;
+            yield* Ref.update(requests, (count) => count + 1);
+            return HttpServerResponse.jsonUnsafe(
+              { code: REMOTE_TRANSPORT_NOT_ALLOWED_CODE },
+              { status: 403 },
+            );
+          }),
+        { global: true },
+      );
+      const b = yield* servePeer(
+        box,
+        Layer.merge(McpHttpServer.toolkitRegistration(ProbeToolkit, probeHandlers), refuseAll),
+      );
+      const a = yield* makeA(laptop);
+      const pairing = yield* b.auth.issuePairingCredential();
+      const link = { url: b.url, pairingCode: pairing.credential, access: "auto" } as const;
+
+      yield* Ref.set(refuse, true);
+      expect((yield* a.links.link(link).pipe(Effect.flip)).message).toContain("Tailscale or SSH");
+      // The answer is final, so it is not asked for twice.
+      expect(yield* Ref.get(requests)).toBe(1);
+
+      yield* Ref.set(refuse, false);
+      yield* a.links.link(link);
+      yield* Ref.set(refuse, true);
+      expect(yield* a.links.list).toMatchObject([
+        { status: "unreachable", lastError: expect.stringContaining("Tailscale or SSH") },
+      ]);
+      expect((yield* probe(a).pipe(Effect.flip)).message).toContain("Tailscale or SSH");
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);

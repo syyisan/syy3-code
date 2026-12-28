@@ -206,6 +206,19 @@ export function createSidebarListMotion(parent: HTMLUListElement) {
         if (scrollTop > max && scroller.scrollTop >= max - 1)
           shift = scroller.scrollTop - scrollTop;
       }
+      const listTop =
+        scroller === null
+          ? 0
+          : parent.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+      const viewHeight = scroller?.clientHeight ?? Number.POSITIVE_INFINITY;
+      // One more view on each side covers a scroll during the slide.
+      const passesNearView = (position: RowPosition, delta: number) => {
+        const top = listTop + position.top;
+        return (
+          Math.max(top, top + delta) + position.height > -viewHeight &&
+          Math.min(top, top + delta) < 2 * viewHeight
+        );
+      };
       const movedDelta = new Map<HTMLElement, number>();
       const nextOrder = [...next.keys()];
       const oldOrder = positions === null ? [] : [...positions.keys()];
@@ -281,9 +294,15 @@ export function createSidebarListMotion(parent: HTMLUListElement) {
             continue;
           }
           const delta = movedDelta.get(node);
+          if (delta === undefined) continue;
+          // Hundreds of animations started at once drop frames, so rows that slide out of sight jump.
+          if (!passesNearView(position, delta)) {
+            cancel(node);
+            continue;
+          }
           // Computed progress includes easing; carry forward only our translation, never dnd-kit's
           // transforms.
-          if (delta !== undefined) move(node, delta);
+          move(node, delta);
         }
       }
       if (released !== null) {

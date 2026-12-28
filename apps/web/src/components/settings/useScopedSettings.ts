@@ -11,23 +11,32 @@ import { msg } from "gt-react";
 import {
   DEFAULT_SERVER_SETTINGS,
   type EnvironmentId,
+  type ProjectId,
   type ProjectScopedServerSettingKey,
+  type ProviderInstanceId,
   type ServerSettings,
+  type ServerSettingsPatch,
   type UnifiedSettings,
 } from "@t3tools/contracts";
 
 import { persistClientSettingsPatch, useMergedSettings } from "../../hooks/useSettings";
 import { m } from "../../i18n/messages";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
-import { readEnvironment } from "../../state/environments";
+import {
+  readEnvironment,
+  readEnvironmentProviders,
+  useEnvironments,
+} from "../../state/environments";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { toastManager } from "../ui/toast";
 import { useOptionalSettingsScope, useSettingsScope } from "./SettingsScopeContext";
 import {
   createScopedSettingsWriter,
+  narrowSettingsScope,
   pendingScopedWritesAtom,
   planProjectOverridesClear,
+  planProjectProviderInstanceOverride,
   planScopedSettingsClear,
   planScopedSettingsPatch,
   scopedSettingsAreMixed,
@@ -35,8 +44,10 @@ import {
   settlePendingScopedWrites,
   type ProjectOverrideEntry,
   type ScopedSettingsPatch,
+  type ScopedSettingsTarget,
   type SettingField,
 } from "./scopedSettings";
+import { targetsLackingModel } from "./useScopedModelAvailability";
 
 const readSettings = (environmentId: EnvironmentId) =>
   readEnvironment(environmentId)?.serverConfig?.settings ?? null;
@@ -59,13 +70,23 @@ export function useScopedSettingSource(keys: readonly (keyof ServerSettings)[]) 
   return scopedSettingsSource(targets, keys);
 }
 
+interface SkippedEnvironment {
+  readonly label: string;
+  readonly reason: string;
+}
+
 function useRunScopedPlan() {
   const persistServer = useAtomCommand(serverEnvironment.updateSettings, { reportFailure: false });
   return (
     environments: Parameters<typeof writeScopedSettings>[0],
     planner: Parameters<typeof writeScopedSettings>[1],
     onFailed?: () => void,
+    /** Given for a bulk apply, which reports its result even when every save succeeds. */
+    skipped?: readonly SkippedEnvironment[],
   ) => {
+    const skippedLines = (skipped ?? []).map(({ label, reason }) =>
+      m(msg("Skipped {label}: {reason}", { label, reason })),
+    );
     const plan = planner(environments);
     if (plan.unavailableReason) {
       toastManager.add({
@@ -79,12 +100,7 @@ function useRunScopedPlan() {
     const save = {};
     const settle = (environmentId: EnvironmentId, saved?: ServerSettings) =>
       appAtomRegistry.update(pendingScopedWritesAtom, (writes) =>
-        settlePendingScopedWrites(
-          writes,
-          { save, environmentId },
-          (id) => readSettings(id) ?? undefined,
-          saved,
-        ),
+        settlePendingScopedWrites(writes, { save, environmentId }, readEnvironment, saved),
       );
     appAtomRegistry.update(pendingScopedWritesAtom, (writes) => [
       ...writes,
@@ -122,7 +138,21 @@ function useRunScopedPlan() {
       },
       persistClientSettingsPatch,
     ).then(({ failedEnvironments, savedEnvironments, savedEnvironmentCount }) => {
-      if (failedEnvironments.length === 0) return;
+      const savedLine = () =>
+        m(
+          msg("Saved on {environments}.", {
+            environments: savedEnvironments.map(({ label }) => label).join(", "),
+          }),
+        );
+      if (failedEnvironments.length === 0) {
+        if (skipped === undefined) return;
+        toastManager.add({
+          type: "success",
+          title: m(msg("Setting applied")),
+          description: [savedLine(), ...skippedLines].join("\n"),
+        });
+        return;
+      }
       onFailed?.();
       toastManager.add({
         type: "error",
@@ -134,15 +164,8 @@ function useRunScopedPlan() {
           ...failedEnvironments.map(({ label, message }) =>
             m(msg("Could not save on {label}: {message}", { label, message })),
           ),
-          ...(savedEnvironmentCount > 0
-            ? [
-                m(
-                  msg("Saved on {environments}.", {
-                    environments: savedEnvironments.map(({ label }) => label).join(", "),
-                  }),
-                ),
-              ]
-            : []),
+          ...(savedEnvironmentCount > 0 ? [savedLine()] : []),
+          ...skippedLines,
         ].join("\n"),
       });
     });
@@ -150,15 +173,60 @@ function useRunScopedPlan() {
 }
 
 export function useUpdateScopedSettings() {
-  const { scope, environments, deviceOnly } = useSettingsScope();
+  const { scope, environments, deviceOnly, targets, target } = useSettingsScope();
   const run = useRunScopedPlan();
   /** `onFailed` runs when any target rejects or drops the patch, so a draft can fall back. */
-  return (patch: ScopedSettingsPatch, options?: { readonly onFailed?: () => void }) =>
+  return (patch: ScopedSettingsPatch, options?: { readonly onFailed?: () => void }) => {
+    const lacking =
+      target && targets.length > 1
+        ? targetsLackingModel(targets, target, patch, readEnvironmentProviders)
+        : [];
+    if (lacking.length > 0) {
+      toastManager.add({
+        type: "warning",
+        title: m(
+          msg("Model unavailable on {environments}. Kept the existing selection there.", {
+            environments: [...new Set(lacking.map(({ label }) => label))].join(", "),
+          }),
+        ),
+      });
+      if (lacking.length === targets.length) {
+        options?.onFailed?.();
+        return;
+      }
+    }
+    const receivingScope =
+      lacking.length === 0
+        ? scope
+        : narrowSettingsScope(
+            scope,
+            targets.filter((candidate) => !lacking.includes(candidate)),
+          );
     run(
       environments,
-      (current) => planScopedSettingsPatch(scope, current, patch, { deviceOnly }),
+      (current) => planScopedSettingsPatch(receivingScope, current, patch, { deviceOnly }),
       options?.onFailed,
     );
+  };
+}
+
+/** Writes one value to just `writes`, then reports where it was saved, failed and was skipped. */
+export function useApplyScopedSettings() {
+  const { scope, environments } = useSettingsScope();
+  const run = useRunScopedPlan();
+  return (
+    writes: readonly ScopedSettingsTarget[],
+    patch: ServerSettingsPatch,
+    skipped: readonly SkippedEnvironment[],
+  ) => {
+    const receivingScope = narrowSettingsScope(scope, writes);
+    run(
+      environments,
+      (current) => planScopedSettingsPatch(receivingScope, current, patch),
+      undefined,
+      skipped,
+    );
+  };
 }
 
 export function useClearScopedSettings() {
@@ -183,6 +251,21 @@ export function useClearProjectOverrides() {
     if (context === null) return;
     run(context.environments, (current) =>
       planProjectOverridesClear(current, entries, keys, field),
+    );
+  };
+}
+
+export function useUpdateProjectProviderOverride(environmentId: EnvironmentId) {
+  const { environments } = useEnvironments();
+  const run = useRunScopedPlan();
+  return (
+    projectIds: readonly ProjectId[],
+    instanceId: ProviderInstanceId,
+    value: boolean | undefined,
+  ) => {
+    if (projectIds.length === 0) return;
+    run(environments, (current) =>
+      planProjectProviderInstanceOverride(current, environmentId, projectIds, instanceId, value),
     );
   };
 }

@@ -27,7 +27,7 @@ import {
   SnapShotContentsButton,
   snapShotAccessibilityDetails,
 } from "./SnapShotAttachmentDetails";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { ZoomableImage, type ZoomableImageHandle } from "./ZoomableImage";
 import {
   type EditedImage,
@@ -61,27 +61,26 @@ function AttachPreviewFileButton(props: {
   const disabled = props.disabled || !canReadMedia || attaching;
   const label = gt("Add to chat");
   return (
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <Button
-            type="button"
-            aria-label={label}
-            aria-disabled={disabled}
-            onClick={() => {
-              if (disabled) return;
-              setAttaching(true);
-              void props.onAttach(readAttachmentFile).finally(() => setAttaching(false));
-            }}
-            size="icon"
-            variant="media-action"
-          />
-        }
-      >
-        <MessageSquarePlusIcon aria-hidden="true" />
-      </TooltipTrigger>
-      <TooltipPopup side="top">{label}</TooltipPopup>
-    </Tooltip>
+    <SharedTooltipTrigger
+      render={
+        <Button
+          type="button"
+          aria-label={label}
+          aria-disabled={disabled}
+          onClick={() => {
+            if (disabled) return;
+            setAttaching(true);
+            void props.onAttach(readAttachmentFile).finally(() => setAttaching(false));
+          }}
+          size="icon"
+          variant="media-action"
+        />
+      }
+      label={label}
+      side="top"
+    >
+      <MessageSquarePlusIcon aria-hidden="true" />
+    </SharedTooltipTrigger>
   );
 }
 
@@ -165,6 +164,8 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
     if (target?.isConnected) target.focus({ preventScroll: true, focusVisible });
   };
   const closeButtonRef = useRef<HTMLButtonElement>(null);
+  // Only a press that starts and ends on the empty area closes; a drag across it does not.
+  const emptyAreaPressRef = useRef(false);
   const imageCount = preview.images.length;
   const index =
     imageCount > 0 ? (((preview.index + imageOffset) % imageCount) + imageCount) % imageCount : 0;
@@ -292,8 +293,17 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
         onKeyDown={onKeyDown}
         initialFocus={closeButtonRef}
         finalFocus={() => returnFocus.target}
+        onPointerDown={(event) => {
+          emptyAreaPressRef.current = event.target === event.currentTarget;
+        }}
+        // A press released on the image still clicks the popup, their common ancestor.
+        onPointerUp={(event) => {
+          if (event.target !== event.currentTarget) emptyAreaPressRef.current = false;
+        }}
         onClick={(event) => {
-          if (event.target === event.currentTarget && !editing) close();
+          if (emptyAreaPressRef.current && event.target === event.currentTarget && !editing)
+            close();
+          emptyAreaPressRef.current = false;
         }}
       >
         <DialogTitle className="sr-only">
@@ -334,7 +344,8 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
               )}
             >
               <span
-                className="me-auto truncate text-sm font-medium text-white/90"
+                dir="auto"
+                className="mr-auto truncate text-sm font-medium text-white/90"
                 aria-live="polite"
                 aria-atomic="true"
               >
@@ -342,28 +353,27 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
                 {imageCount > 1 ? ` (${index + 1}/${imageCount})` : ""}
               </span>
               {accessibilityDetails && item.source ? (
-                <Tooltip>
-                  <TooltipTrigger
-                    render={
-                      <Button
-                        aria-label={contentsLabel}
-                        aria-pressed={showingAccessibilityDetails}
-                        onClick={() =>
-                          setAccessibilityDetailsSrc(showingAccessibilityDetails ? null : item.src)
-                        }
-                        size="icon"
-                        variant="media-action"
-                      />
-                    }
-                  >
-                    {showingAccessibilityDetails ? (
-                      <ImageIcon aria-hidden="true" />
-                    ) : (
-                      <TextIcon aria-hidden="true" />
-                    )}
-                  </TooltipTrigger>
-                  <TooltipPopup side="top">{contentsLabel}</TooltipPopup>
-                </Tooltip>
+                <SharedTooltipTrigger
+                  render={
+                    <Button
+                      aria-label={contentsLabel}
+                      aria-pressed={showingAccessibilityDetails}
+                      onClick={() =>
+                        setAccessibilityDetailsSrc(showingAccessibilityDetails ? null : item.src)
+                      }
+                      size="icon"
+                      variant="media-action"
+                    />
+                  }
+                  label={contentsLabel}
+                  side="top"
+                >
+                  {showingAccessibilityDetails ? (
+                    <ImageIcon aria-hidden="true" />
+                  ) : (
+                    <TextIcon aria-hidden="true" />
+                  )}
+                </SharedTooltipTrigger>
               ) : item.source ? (
                 <SnapShotContentsButton source={item.source} expanded />
               ) : null}
@@ -379,23 +389,22 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
                 />
               ) : null}
               {item.edit && !isVideo ? (
-                <Tooltip>
-                  <TooltipTrigger
-                    render={
-                      <Button
-                        ref={editButtonRef}
-                        aria-label={gt("Draw on image")}
-                        disabled={showingAccessibilityDetails || imageUnavailable}
-                        onClick={() => setEditing(true)}
-                        size="icon"
-                        variant="media-action"
-                      />
-                    }
-                  >
-                    <PencilIcon aria-hidden="true" />
-                  </TooltipTrigger>
-                  <TooltipPopup side="top">{gt("Draw on image")}</TooltipPopup>
-                </Tooltip>
+                <SharedTooltipTrigger
+                  render={
+                    <Button
+                      ref={editButtonRef}
+                      aria-label={gt("Draw on image")}
+                      disabled={showingAccessibilityDetails || imageUnavailable}
+                      onClick={() => setEditing(true)}
+                      size="icon"
+                      variant="media-action"
+                    />
+                  }
+                  label={gt("Draw on image")}
+                  side="top"
+                >
+                  <PencilIcon aria-hidden="true" />
+                </SharedTooltipTrigger>
               ) : null}
               <Button
                 type="button"

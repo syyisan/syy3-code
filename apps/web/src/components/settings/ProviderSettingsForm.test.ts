@@ -6,6 +6,7 @@ import {
   TrimmedString,
 } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
+import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 
 import { providerClients } from "./providerDriverMeta";
 import {
@@ -17,6 +18,43 @@ import {
 } from "./ProviderSettingsForm";
 
 describe("ProviderSettingsForm helpers", () => {
+  it("links the Bitbucket API token description to token creation with the required scopes", () => {
+    const settingsSchema = sourceControlClients.get("bitbucket").settings;
+    if (settingsSchema === undefined) throw new Error("Bitbucket has no settings schema");
+    const field = deriveProviderSettingsFields({ settingsSchema }).find(
+      (candidate) => candidate.key === "apiToken",
+    );
+    const link = field?.descriptionLink;
+    if (link === undefined) throw new Error("The API token description has no creation link");
+    const url = new URL(link.href);
+
+    expect(field).toMatchObject({
+      control: "password",
+      secret: true,
+      description: "Reaches every repository your Atlassian account can.",
+    });
+    expect(link.label).toBe("Create an API token");
+    expect(`${url.origin}${url.pathname}`).toBe(
+      "https://id.atlassian.com/manage-profile/security/api-tokens",
+    );
+    expect(Object.fromEntries(url.searchParams)).toEqual({
+      autofillToken: "",
+      appId: "bitbucket",
+      expiryDays: "30",
+      selectedScopes: JSON.stringify([
+        "read:user:bitbucket",
+        "read:workspace:bitbucket",
+        "read:repository:bitbucket",
+        "write:repository:bitbucket",
+        "admin:repository:bitbucket",
+        "read:pullrequest:bitbucket",
+        "write:pullrequest:bitbucket",
+        "read:pipeline:bitbucket",
+        "write:pipeline:bitbucket",
+      ]),
+    });
+  });
+
   it("keeps every masked field as a stored secret and offers a reference only where typed so", () => {
     const settingsSchema = makeProviderSettingsSchema({
       token: TrimmedString.pipe(
@@ -51,6 +89,41 @@ describe("ProviderSettingsForm helpers", () => {
     );
 
     expect(next).toEqual({ forkOwned: 1 });
+  });
+
+  it("shows Antigravity credential fields only for the sign-in methods that read them, or while set", () => {
+    const antigravity = providerClients.get(ProviderDriverKind.make("antigravity"));
+    expect(antigravity).toBeDefined();
+    const keysFor = (value?: unknown) =>
+      deriveProviderSettingsFields(antigravity!, value).map((field) => field.key);
+
+    expect(keysFor({})).toEqual(["authMethod", "binaryPath"]);
+    expect(
+      keysFor({
+        authMethod: "oauth-personal",
+        apiKey: { provider: "vault", reference: "antigravity" },
+        gcpLocation: "us-central1",
+      }),
+    ).toEqual(["authMethod", "apiKey", "gcpLocation", "binaryPath"]);
+    expect(keysFor({ authMethod: "oauth-business" })).toEqual([
+      "authMethod",
+      "gcpProject",
+      "gcpLocation",
+      "binaryPath",
+    ]);
+    expect(keysFor({ authMethod: "gemini-api-key" })).toEqual([
+      "authMethod",
+      "apiKey",
+      "binaryPath",
+    ]);
+    expect(keysFor({ authMethod: "agent-platform" })).toEqual([
+      "authMethod",
+      "apiKey",
+      "gcpProject",
+      "gcpLocation",
+      "binaryPath",
+    ]);
+    expect(keysFor()).toEqual(["authMethod", "apiKey", "gcpProject", "gcpLocation", "binaryPath"]);
   });
 
   it("does not store a text value its field's schema rejects", () => {

@@ -18,6 +18,8 @@ import {
   vi,
 } from "vite-plus/test";
 
+import * as NodeVM from "node:vm";
+
 import * as ServerBrowserPage from "./ServerBrowserPage.ts";
 import { SessionControl } from "./SessionControl.ts";
 
@@ -227,6 +229,27 @@ describe("server browser capture deadlines", () => {
   });
 });
 
+describe("server browser evaluation", () => {
+  it("releases an object the script throws", async () => {
+    const send = vi.fn(async (method: string, _params?: unknown) =>
+      method === "Runtime.evaluate"
+        ? {
+            result: { type: "object", objectId: "thrown" },
+            exceptionDetails: {
+              text: "Uncaught",
+              exception: { type: "object", objectId: "thrown", description: "Object" },
+            },
+          }
+        : {},
+    );
+    const cdp = { send } as unknown as CDPSession;
+    await expect(
+      ServerBrowserPage.evaluate(cdp, { expression: "throw { big: true }" }, 1_000),
+    ).rejects.toThrow();
+    expect(send.mock.calls.slice(1)).toEqual([["Runtime.releaseObject", { objectId: "thrown" }]]);
+  });
+});
+
 describe("server browser element refs", () => {
   let browser: Browser;
   let context: BrowserContext;
@@ -347,6 +370,9 @@ describe("server browser element refs", () => {
       'The click may have happened and removed its target or navigated; check the page before retrying. No element matches ".definitely-no-such-t3-target" after the timeout; take a fresh snapshot and use its locator.',
     );
     expect(absent.cause).toMatchObject({ name: "TimeoutError" });
+    const longEmoji = await failure(`text=x${"🎉".repeat(150)}`);
+    expect(longEmoji.message).toContain(`${"🎉".repeat(96)}...`);
+    expect(longEmoji.message.isWellFormed()).toBe(true);
     const hidden = await failure("button");
     expect(hidden.tag).toBe("PreviewAutomationTimeoutError");
     expect(hidden.message).toBe(
@@ -1354,5 +1380,132 @@ describe("server browser net errors", () => {
     ["net::ERR_TLS13_DOWNGRADE_DETECTED", "ERR_TLS13_DOWNGRADE_DETECTED", -2],
   ])("reads the whole error name from %j", (errorText, description, code) => {
     expect(ServerBrowserPage.parseNetError(errorText)).toEqual({ description, code });
+  });
+});
+
+describe("recording encoder cursor", () => {
+  it("glides the agent cursor to its target and rings the click on arrival", async () => {
+    let now = 0;
+    const drawn: Array<{
+      readonly at: number;
+      readonly kind: "cursor" | "ring";
+      readonly x: number;
+    }> = [];
+    const context = {
+      drawImage: () => {},
+      fillRect: () => {},
+      save: () => {},
+      restore: () => {},
+      scale: () => {},
+      fill: () => {},
+      stroke: () => {},
+      beginPath: () => {},
+      translate: (x: number) => drawn.push({ at: now, kind: "cursor", x: x + 2 }),
+      arc: (x: number) => drawn.push({ at: now, kind: "ring", x }),
+    };
+    class FakeRecorder {
+      static isTypeSupported = () => true;
+      stream = { getTracks: () => [] };
+      onstart = () => {};
+      start() {
+        this.onstart();
+      }
+    }
+    const sandbox = NodeVM.createContext({
+      Uint8Array,
+      Blob,
+      Promise,
+      Math,
+      Path2D: function Path2D() {},
+      MediaRecorder: FakeRecorder,
+      performance: { now: () => now },
+      setInterval: () => 0,
+      clearInterval: () => {},
+      createImageBitmap: async () => ({ width: 100, height: 100, close: () => {} }),
+      document: {
+        createElement: () => ({ getContext: () => context, captureStream: () => ({}) }),
+      },
+      window: {} as {
+        __t3Recorder?: {
+          frame(data: string, width: number): Promise<boolean>;
+          cursor(x: number, y: number, click: boolean): void;
+        };
+      },
+    });
+    NodeVM.runInContext(ServerBrowserPage.recordingEncoderScript(30), sandbox);
+    const recorder = sandbox.window.__t3Recorder!;
+    await recorder.frame("", 100);
+    recorder.cursor(0, 0, false);
+    now = 1000;
+    recorder.cursor(80, 0, false);
+    const glide = ServerBrowserPage.RECORDING_CURSOR_GLIDE_MS;
+    const at = (time: number, kind: "cursor" | "ring") =>
+      drawn.findLast((entry) => entry.at === time && entry.kind === kind)?.x;
+
+    now = 1000 + glide / 2;
+    recorder.cursor(80, 0, true);
+    expect(at(now, "cursor")).toBeCloseTo(70);
+    expect(at(now, "ring")).toBeUndefined();
+
+    now = 1000 + glide + 100;
+    recorder.cursor(80, 0, false);
+    expect(at(now, "cursor")).toBe(80);
+    expect(at(now, "ring")).toBe(80);
+  });
+});
+
+describe("server browser recording encoder", () => {
+  it("keeps the chunks under the attachment limit when a recording outgrows it", async () => {
+    const browser = await chromium.launch({ headless: true });
+    try {
+      const page = await browser.newPage();
+      await page.evaluate(() => {
+        type Handler = ((event: { data: { size: number } }) => void) | null;
+        class StubRecorder {
+          static isTypeSupported = () => true;
+          state = "inactive";
+          mimeType = "video/webm";
+          onstart: (() => void) | null = null;
+          onstop: (() => void) | null = null;
+          ondataavailable: Handler = null;
+          readonly stream: unknown;
+          constructor(stream: unknown) {
+            this.stream = stream;
+            (globalThis as unknown as { stub: StubRecorder }).stub = this;
+          }
+          start() {
+            this.state = "recording";
+            queueMicrotask(() => this.onstart?.());
+          }
+          stop() {
+            this.state = "inactive";
+            this.ondataavailable?.({ data: { size: 1 } });
+            queueMicrotask(() => this.onstop?.());
+          }
+        }
+        (globalThis as unknown as { MediaRecorder: unknown }).MediaRecorder = StubRecorder;
+      });
+      await page.evaluate(ServerBrowserPage.recordingEncoderScript(30));
+      await page.evaluate(`(() => {
+        const canvas = document.createElement("canvas");
+        canvas.width = 8;
+        canvas.height = 8;
+        return __t3Recorder.frame(canvas.toDataURL("image/jpeg").split(",")[1], 8);
+      })()`);
+
+      const result = await page.evaluate(async () => {
+        const MiB = 1024 * 1024;
+        const { stub, __t3Recorder } = globalThis as unknown as {
+          stub: { ondataavailable: (event: { data: { size: number } }) => void };
+          __t3Recorder: { stop: () => Promise<unknown> };
+        };
+        for (const size of [20 * MiB, 20 * MiB, 20 * MiB]) stub.ondataavailable({ data: { size } });
+        return __t3Recorder.stop();
+      });
+
+      expect(result).toEqual({ mimeType: "video/webm", count: 2, bytes: 40 * 1024 * 1024 });
+    } finally {
+      await browser.close();
+    }
   });
 });

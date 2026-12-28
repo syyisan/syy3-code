@@ -238,6 +238,9 @@ export const DEFERRED_WORK_ITEM_TYPES = [
   "dynamic_tool",
 ] as const;
 
+/** Items whose node, once finished, repeats what the item says. */
+export const STEP_NODE_ITEM_TYPES = [...DEFERRED_WORK_ITEM_TYPES, "assistant_message"] as const;
+
 function isDeferrableWorkItem(item: HistoryRow["item"]): boolean {
   return (
     item.status === "completed" &&
@@ -321,16 +324,25 @@ export function selectDeferredWorkPage<Row extends HistoryRow>(input: {
 }): SelectTimelinePageResult<Row> {
   const cursor = decodeThreadHistoryCursor(input.cursor);
   const end = findCursorEndIndex(input.items, cursor);
-  const start = input.items.findIndex((row) => row.sourceItemId === input.throughEntryId);
-  if (start < 0 || start >= end) throw new InvalidThreadHistoryCursorError();
-  const anchor = input.items[start]!;
+  const found = input.items.findIndex((row) => row.sourceItemId === input.throughEntryId);
+  if (input.throughEntryId === undefined || found >= end)
+    throw new InvalidThreadHistoryCursorError();
+  // Upstream's cleanup deletes rows without an event, so a client can still show their fold from
+  // its cache. Give it what is left of the fold's run, of any attempt, because the last row can be a
+  // notification with none; the client drops rows from before the fold.
+  const anchor =
+    found >= 0
+      ? input.items[found]
+      : input.items.slice(0, end).findLast((row) => row.sourceThreadId === cursor.st);
+  if (anchor === undefined) throw new InvalidThreadHistoryCursorError();
+  const start = Math.max(found, 0);
   const items = input.items
     .slice(start, end)
     .filter(
       (row) =>
         row.sourceThreadId === anchor.sourceThreadId &&
         row.item.runId === anchor.item.runId &&
-        row.item.attemptId === anchor.item.attemptId &&
+        (found < 0 || row.item.attemptId === anchor.item.attemptId) &&
         isDeferrableWorkItem(row.item),
     );
   return selectOlderTimelinePage({

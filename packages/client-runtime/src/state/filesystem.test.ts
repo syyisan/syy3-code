@@ -89,6 +89,17 @@ describe("filesystem browse model", () => {
     expect(getFilesystemBrowsePath("~/projects/", "", false).isBrowsing).toBe(false);
   });
 
+  it("browses up from a double-slash POSIX path but stops at a Windows share", () => {
+    expect(getFilesystemBrowsePath("//tmp/scout-first/", "Linux")).toMatchObject({
+      parentPath: "/tmp/",
+      canBrowseUp: true,
+    });
+    expect(getFilesystemBrowsePath("//server/share/", "Win32")).toMatchObject({
+      parentPath: null,
+      canBrowseUp: false,
+    });
+  });
+
   it("completes Tab like a shell", () => {
     const entry = (name: string) => ({ name, fullPath: `/Users/me/${name}` });
     expect(getFilesystemBrowseTabCompletion([entry("Creations")], "Creation")).toEqual({
@@ -126,6 +137,63 @@ describe("filesystem browse model", () => {
       ),
     ).toEqual({ name: "Open", isComplete: false });
     expect(getFilesystemBrowseTabCompletion([entry("t3code")], "tcd")).toBeNull();
+    // A decomposed and a composed name share their composed prefix.
+    expect(
+      getFilesystemBrowseTabCompletion([entry("e\u0301clair"), entry("\u00e9cole")], "\u00e9"),
+    ).toEqual({ name: "\u00e9c", isComplete: false });
+    // Names that already share a raw prefix keep their own spelling.
+    expect(getFilesystemBrowseTabCompletion([entry("e\u0301"), entry("e\u0301cole")], "e")).toEqual(
+      { name: "e\u0301", isComplete: false },
+    );
+    // Names that differ only in normalization are two folders on Linux; Tab never picks one.
+    expect(
+      getFilesystemBrowseTabCompletion([entry("e\u0301"), entry("\u00e9")], "\u00e9"),
+    ).toBeNull();
+    // The composed comparison must still extend what was typed.
+    expect(
+      getFilesystemBrowseTabCompletion([entry("e\u0301\u0323a"), entry("e\u0323\u0301b")], "e"),
+    ).toBeNull();
+    // A decomposed raw prefix that only respells the composed query is not a completion.
+    expect(
+      getFilesystemBrowseTabCompletion([entry("E\u0301"), entry("e\u0301a")], "\u00e9"),
+    ).toBeNull();
+    // The shared prefix never ends inside a flag or a joined emoji.
+    expect(
+      getFilesystemBrowseTabCompletion(
+        [entry("\u{1f1fa}\u{1f1f8} docs"), entry("\u{1f1fa}\u{1f1e6} docs")],
+        "",
+      ),
+    ).toBeNull();
+    expect(
+      getFilesystemBrowseTabCompletion(
+        [entry("\u{1f469}\u200d\u{1f4bb} work"), entry("\u{1f469}\u200d\u{1f52c} lab")],
+        "",
+      ),
+    ).toBeNull();
+    expect(
+      getFilesystemBrowseTabCompletion(
+        [entry("\u{1f1fa}\u{1f1f8} a"), entry("\u{1f1fa}\u{1f1f8} b")],
+        "",
+      ),
+    ).toEqual({
+      name: "\u{1f1fa}\u{1f1f8} ",
+      isComplete: false,
+    });
+    // Accents fold like the visible list, but a name spelled as typed wins.
+    expect(getFilesystemBrowseTabCompletion([entry("Café")], "cafe")).toEqual({
+      name: "Café",
+      isComplete: true,
+    });
+    expect(
+      getFilesystemBrowseTabCompletion([entry("Café-a"), entry("Cafe\u0301-b")], "cafe"),
+    ).toEqual({
+      name: "Café-",
+      isComplete: false,
+    });
+    expect(getFilesystemBrowseTabCompletion([entry("cafe-old"), entry("Café")], "cafe")).toEqual({
+      name: "cafe-old",
+      isComplete: true,
+    });
   });
 
   it("matches folder names stored decomposed, as macOS Finder names them", () => {
@@ -213,5 +281,14 @@ describe("browse entry filtering", () => {
       visibleEntries: [entries[4]],
       exactEntry: entries[4],
     });
+  });
+
+  it("matches across NFD and NFC spellings of a name", () => {
+    const decomposed = [{ name: "Cafe\u0301", fullPath: "~/Cafe\u0301" }];
+    const composed = [{ name: "Caf\u00e9", fullPath: "~/Caf\u00e9" }];
+    expect(filterFilesystemBrowseEntries(decomposed, "caf\u00e9").visibleEntries).toEqual(
+      decomposed,
+    );
+    expect(filterFilesystemBrowseEntries(composed, "cafe\u0301").visibleEntries).toEqual(composed);
   });
 });

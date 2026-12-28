@@ -108,6 +108,19 @@ describe("workspace file previews", () => {
     expect(filePreviewKind({ name: "download", mimeType })).toBe(kind);
     expect(filePreviewKind({ name, mimeType: "application/zip" })).toBe("archive");
   });
+  it.each([
+    ["photo.JFIF", "image/jpeg"],
+    ["spinner.apng", "image/apng"],
+  ])("previews %s as an image", (path, mimeType) => {
+    expect(isWorkspaceImagePreviewPath(path)).toBe(true);
+    expect(isWorkspacePreviewEntryPath(path)).toBe(true);
+    expect(hostPreviewMimeTypeFromExtension(path.slice(path.lastIndexOf(".")))).toBe(mimeType);
+  });
+  it.each(["docx", "xlsx", "pptx"])("recognizes an encrypted %s with an OLE MIME type", (kind) => {
+    expect(filePreviewKind({ name: `file.${kind}`, mimeType: "application/x-ole-storage" })).toBe(
+      kind,
+    );
+  });
   // regression: #10311 previews classify by the literal filename, not URL-like suffixes
   it.each([
     "image.png.ts",
@@ -237,8 +250,13 @@ describe("attachment preview classification", () => {
     ["Fastfile", "", "text"],
     ["Appfile", "application/octet-stream", "text"],
     ["go.mod", "audio/x-mod", "text"],
+    ["go.mod", "video/mpeg", "text"],
     ["go.sum", "", "text"],
     ["tracker.mod", "audio/x-mod", "audio"],
+    ["radio.pls", "audio/x-scpls", "text"],
+    ["radio.asx", "audio/x-ms-asx", "text"],
+    ["radio.asx", "video/x-ms-asf", "text"],
+    ["download.bin", "audio/x-ms-asx", "text"],
     ["Vagrantfile", "application/octet-stream", "text"],
     ["deploy.rake", "", "text"],
     ["t3code.gemspec", "application/octet-stream", "text"],

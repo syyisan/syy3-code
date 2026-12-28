@@ -12,6 +12,8 @@ import { assertClaudeBackgroundWakeBeforeQueuedPromptOutput } from "./claude_bac
 import { claudeBackgroundWakeBeforeQueuedPromptNoEchoInput } from "./claude_background_wake_before_queued_prompt_no_echo/input.ts";
 import { assertClaudeBackgroundWakeBeforeQueuedPromptNoEchoOutput } from "./claude_background_wake_before_queued_prompt_no_echo/output.ts";
 import { assertClaudeBackgroundTaskInterruptOutput } from "./claude_background_task_interrupt/output.ts";
+import { claudeBackgroundMcpTaskInput } from "./claude_background_mcp_task/input.ts";
+import { assertClaudeBackgroundMcpTaskOutput } from "./claude_background_mcp_task/output.ts";
 import { claudeBackgroundMonitorWakeInput } from "./claude_background_monitor_wake/input.ts";
 import { assertClaudeBackgroundMonitorWakeOutput } from "./claude_background_monitor_wake/output.ts";
 import { claudeBackgroundTaskWakeInput } from "./claude_background_task_wake/input.ts";
@@ -38,6 +40,8 @@ import { claudeNestedSubagentModelInput } from "./claude_nested_subagent_model/i
 import { assertClaudeNestedSubagentModelOutput } from "./claude_nested_subagent_model/output.ts";
 import { claudeMcpToolPresentationInput } from "./claude_mcp_tool_presentation/input.ts";
 import { assertClaudeMcpToolPresentationOutput } from "./claude_mcp_tool_presentation/output.ts";
+import { claudeSendUserMessageInput } from "./claude_send_user_message/input.ts";
+import { assertClaudeSendUserMessageOutput } from "./claude_send_user_message/output.ts";
 import { claudeResultIsErrorInput } from "./claude_result_is_error/input.ts";
 import { assertClaudeResultIsErrorOutput } from "./claude_result_is_error/output.ts";
 import { assertClaudeUsageLimitOutput } from "./usage_limit/claude_output.ts";
@@ -78,6 +82,7 @@ import { assertGrokSubagentLineageOutput } from "./grok_subagent_lineage/output.
 import { assertClaudeMessageSteeringOutput } from "./message_steering/claude_output.ts";
 import { assertMessageSteeringOutput } from "./message_steering/codex_output.ts";
 import { assertCursorMessageSteeringOutput } from "./message_steering/cursor_output.ts";
+import { assertFxMessageSteeringOutput } from "./message_steering/fx_output.ts";
 import { assertGrokMessageSteeringOutput } from "./message_steering/grok_output.ts";
 import { messageSteeringInput } from "./message_steering/input.ts";
 import { assertPiMessageSteeringOutput } from "./message_steering/pi_output.ts";
@@ -93,6 +98,8 @@ import { assertMuseSubagentV2Output } from "./subagent_v2/muse_output.ts";
 import { assertMuseMultiTurnOutput } from "./multi_turn/muse_output.ts";
 import { assertMuseTurnInterruptOutput } from "./turn_interrupt/muse_output.ts";
 import { piCompactionInput } from "./pi_compaction/input.ts";
+import { piLateExtensionOutputInput } from "./pi_late_extension_output/input.ts";
+import { assertPiLateExtensionOutput } from "./pi_late_extension_output/output.ts";
 import { assertPiCompactionOutput } from "./pi_compaction/output.ts";
 import { providerThreadResumeInput } from "./provider_thread_resume/input.ts";
 import { assertPiProviderThreadResumeOutput } from "./provider_thread_resume/pi_output.ts";
@@ -414,6 +421,22 @@ export const ORCHESTRATOR_REPLAY_FIXTURES: ReadonlyArray<OrchestratorReplayFixtu
     ],
   },
   {
+    name: "claude_background_mcp_task",
+    buildInput: claudeBackgroundMcpTaskInput,
+    providers: [
+      {
+        driver: ProviderDriverKind.make("claudeAgent"),
+        transcriptFile: new URL(
+          "./claude_background_mcp_task/claude_transcript.ndjson",
+          import.meta.url,
+        ),
+        modelSelection: CLAUDE_MODEL_SELECTION,
+        runContinuationWorker: true,
+        assertOutput: assertClaudeBackgroundMcpTaskOutput,
+      },
+    ],
+  },
+  {
     name: "claude_background_monitor_wake",
     buildInput: claudeBackgroundMonitorWakeInput,
     providers: [
@@ -530,6 +553,21 @@ export const ORCHESTRATOR_REPLAY_FIXTURES: ReadonlyArray<OrchestratorReplayFixtu
         ),
         modelSelection: CLAUDE_MODEL_SELECTION,
         assertOutput: assertClaudeMcpToolPresentationOutput,
+      },
+    ],
+  },
+  {
+    name: "claude_send_user_message",
+    buildInput: claudeSendUserMessageInput,
+    providers: [
+      {
+        driver: ProviderDriverKind.make("claudeAgent"),
+        transcriptFile: new URL(
+          "./claude_send_user_message/claude_transcript.ndjson",
+          import.meta.url,
+        ),
+        modelSelection: CLAUDE_MODEL_SELECTION,
+        assertOutput: assertClaudeSendUserMessageOutput,
       },
     ],
   },
@@ -1640,6 +1678,18 @@ export const ORCHESTRATOR_REPLAY_FIXTURES: ReadonlyArray<OrchestratorReplayFixtu
     ],
   },
   {
+    name: "pi_late_extension_output",
+    buildInput: piLateExtensionOutputInput,
+    providers: [
+      {
+        driver: ProviderDriverKind.make("pi"),
+        transcriptFile: new URL("./pi_late_extension_output/pi_transcript.ndjson", import.meta.url),
+        modelSelection: PI_MODEL_SELECTION,
+        assertOutput: assertPiLateExtensionOutput,
+      },
+    ],
+  },
+  {
     name: "provider_thread_resume",
     buildInput: providerThreadResumeInput,
     providers: [
@@ -1848,7 +1898,7 @@ export const ORCHESTRATOR_REPLAY_FIXTURES: ReadonlyArray<OrchestratorReplayFixtu
         driver: ProviderDriverKind.make("fx"),
         transcriptFile: new URL("./message_steering/fx_transcript.ndjson", import.meta.url),
         modelSelection: FX_MODEL_SELECTION,
-        assertOutput: assertGrokMessageSteeringOutput,
+        assertOutput: assertFxMessageSteeringOutput,
       },
       {
         driver: ProviderDriverKind.make("acpRegistry"),

@@ -2,6 +2,7 @@ import * as AcpCompat from "./compat.ts";
 import * as Rpc from "effect/rpc/Rpc";
 import * as RpcGroup from "effect/rpc/RpcGroup";
 import * as Schema from "effect/Schema";
+import * as SchemaGetter from "effect/SchemaGetter";
 
 import * as AcpSchema from "./_generated/schema.gen.ts";
 import * as AcpSchemaV1 from "./_generated/schema-v1.gen.ts";
@@ -141,6 +142,41 @@ export const AgentRpcs = RpcGroup.make(
   SetSessionConfigOptionRpc,
 );
 
+// Fallbacks for v1 agents newer than the pinned schema: one value we do not know must not fail
+// the whole session setup or approval. They come last, so readable payloads keep their own shape.
+const isV1ConfigOption = Schema.is(AcpSchemaV1.SessionConfigOption);
+const readableV1ConfigOptions = Schema.Array(Schema.Unknown).pipe(
+  Schema.decodeTo(Schema.Array(Schema.toType(AcpSchemaV1.SessionConfigOption)), {
+    decode: SchemaGetter.transform((options) => options.filter(isV1ConfigOption)),
+    encode: SchemaGetter.transform((options) => options),
+  }),
+);
+const lenientV1SessionSetupFields = {
+  configOptions: Schema.optionalKey(Schema.NullOr(readableV1ConfigOptions)),
+  models: Schema.optionalKey(Schema.NullOr(AcpCompat.SessionModelState)),
+};
+// v1 agents may answer `null` where the response has no required field.
+const V1NullResponse = Schema.Null.pipe(
+  Schema.decodeTo(Schema.Struct({}), {
+    decode: SchemaGetter.transform(() => ({})),
+    encode: SchemaGetter.transform(() => null),
+  }),
+);
+// v2 already accepts open option, tool and content kinds.
+const LenientV1RequestPermissionRequest = Schema.Struct({
+  ...AcpSchemaV1.RequestPermissionRequest.fields,
+  toolCall: Schema.Struct({
+    ...AcpSchema.ToolCallUpdate.fields,
+    content: Schema.optionalKey(
+      Schema.NullOr(
+        Schema.Array(Schema.Union([AcpSchemaV1.ToolCallContent, AcpSchema.ToolCallContent])),
+      ),
+    ),
+    locations: AcpSchemaV1.ToolCallUpdate.fields.locations,
+  }),
+  options: Schema.Array(AcpSchema.PermissionOption),
+});
+
 const CompatInitializeRpc = Rpc.make(AGENT_METHODS.initialize, {
   // The negotiation request intentionally carries both v1 and v2 capability
   // field names. A union encoder would select one branch and discard the
@@ -152,13 +188,13 @@ const CompatInitializeRpc = Rpc.make(AGENT_METHODS.initialize, {
 
 const CompatAuthenticateV1Rpc = Rpc.make(V1_AGENT_METHODS.authenticate, {
   payload: AcpSchemaV1.AuthenticateRequest,
-  success: AcpSchemaV1.AuthenticateResponse,
+  success: Schema.Union([AcpSchemaV1.AuthenticateResponse, V1NullResponse]),
   error: AcpSchemaV1.Error,
 });
 
 const CompatLogoutV1Rpc = Rpc.make(V1_AGENT_METHODS.logout, {
   payload: AcpSchemaV1.LogoutRequest,
-  success: AcpSchemaV1.LogoutResponse,
+  success: Schema.Union([AcpSchemaV1.LogoutResponse, V1NullResponse]),
   error: AcpSchemaV1.Error,
 });
 
@@ -170,16 +206,21 @@ const CompatNewSessionRpc = Rpc.make(AGENT_METHODS.session_new, {
       models: Schema.optionalKey(Schema.NullOr(AcpCompat.SessionModelState)),
     }),
     AcpSchema.NewSessionResponse,
+    Schema.Struct({ ...AcpSchemaV1.NewSessionResponse.fields, ...lenientV1SessionSetupFields }),
   ]),
   error: AcpSchema.Error,
 });
 
 const CompatLoadSessionV1Rpc = Rpc.make(V1_AGENT_METHODS.session_load, {
   payload: AcpSchemaV1.LoadSessionRequest,
-  success: Schema.Struct({
-    ...AcpSchemaV1.LoadSessionResponse.fields,
-    models: Schema.optionalKey(Schema.NullOr(AcpCompat.SessionModelState)),
-  }),
+  success: Schema.Union([
+    Schema.Struct({
+      ...AcpSchemaV1.LoadSessionResponse.fields,
+      models: Schema.optionalKey(Schema.NullOr(AcpCompat.SessionModelState)),
+    }),
+    Schema.Struct({ ...AcpSchemaV1.LoadSessionResponse.fields, ...lenientV1SessionSetupFields }),
+    V1NullResponse,
+  ]),
   error: AcpSchemaV1.Error,
 });
 
@@ -197,6 +238,7 @@ const CompatForkSessionRpc = Rpc.make(AGENT_METHODS.session_fork, {
       models: Schema.optionalKey(Schema.NullOr(AcpCompat.SessionModelState)),
     }),
     AcpSchema.ForkSessionResponse,
+    Schema.Struct({ ...AcpSchemaV1.ForkSessionResponse.fields, ...lenientV1SessionSetupFields }),
   ]),
   error: AcpSchema.Error,
 });
@@ -209,13 +251,19 @@ const CompatResumeSessionRpc = Rpc.make(AGENT_METHODS.session_resume, {
       models: Schema.optionalKey(Schema.NullOr(AcpCompat.SessionModelState)),
     }),
     AcpSchema.ResumeSessionResponse,
+    Schema.Struct({ ...AcpSchemaV1.ResumeSessionResponse.fields, ...lenientV1SessionSetupFields }),
+    V1NullResponse,
   ]),
   error: AcpSchema.Error,
 });
 
 const CompatCloseSessionRpc = Rpc.make(AGENT_METHODS.session_close, {
   payload: Schema.Union([AcpSchema.CloseSessionRequest, AcpSchemaV1.CloseSessionRequest]),
-  success: Schema.Union([AcpSchema.CloseSessionResponse, AcpSchemaV1.CloseSessionResponse]),
+  success: Schema.Union([
+    AcpSchema.CloseSessionResponse,
+    AcpSchemaV1.CloseSessionResponse,
+    V1NullResponse,
+  ]),
   error: AcpSchema.Error,
 });
 
@@ -262,19 +310,23 @@ const CompatSetSessionConfigOptionRpc = Rpc.make(AGENT_METHODS.session_set_confi
   success: Schema.Union([
     AcpSchemaV1.SetSessionConfigOptionResponse,
     AcpSchema.SetSessionConfigOptionResponse,
+    Schema.Struct({
+      ...AcpSchemaV1.SetSessionConfigOptionResponse.fields,
+      configOptions: readableV1ConfigOptions,
+    }),
   ]),
   error: AcpSchema.Error,
 });
 
 const CompatSetSessionModelRpc = Rpc.make(V1_AGENT_METHODS.session_set_model, {
   payload: AcpCompat.SetSessionModelRequest,
-  success: AcpCompat.SetSessionModelResponse,
+  success: Schema.Union([AcpCompat.SetSessionModelResponse, V1NullResponse]),
   error: AcpSchemaV1.Error,
 });
 
 const CompatSetSessionModeRpc = Rpc.make(V1_AGENT_METHODS.session_set_mode, {
   payload: AcpSchemaV1.SetSessionModeRequest,
-  success: AcpSchemaV1.SetSessionModeResponse,
+  success: Schema.Union([AcpSchemaV1.SetSessionModeResponse, V1NullResponse]),
   error: AcpSchemaV1.Error,
 });
 
@@ -301,7 +353,11 @@ export const CompatAgentRpcs = RpcGroup.make(
 );
 
 const CompatRequestPermissionRpc = Rpc.make(CLIENT_METHODS.session_request_permission, {
-  payload: Schema.Union([AcpSchema.RequestPermissionRequest, AcpSchemaV1.RequestPermissionRequest]),
+  payload: Schema.Union([
+    AcpSchema.RequestPermissionRequest,
+    AcpSchemaV1.RequestPermissionRequest,
+    LenientV1RequestPermissionRequest,
+  ]),
   success: Schema.Union([
     AcpSchema.RequestPermissionResponse,
     AcpSchemaV1.RequestPermissionResponse,

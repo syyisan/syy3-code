@@ -20,6 +20,7 @@ import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Semaphore from "effect/Semaphore";
+import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
@@ -109,7 +110,10 @@ function layerTest(input: {
       (
         ("threadId" in command ? input.beforeDispatch?.(command.threadId) : undefined) ??
         Effect.void
-      ).pipe(Effect.andThen(Queue.offer(input.dispatched, command)), Effect.as({} as never)),
+      ).pipe(
+        Effect.andThen(Queue.offer(input.dispatched, command)),
+        Effect.as({ storedEvents: [] } as never),
+      ),
   });
   const layerWorker = ProviderContinuationService.layer.pipe(
     Layer.provide(
@@ -704,7 +708,10 @@ describe("ProviderContinuationService", () => {
           const requests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
           yield* requests.offer({ ...request(), threadId: blockedChildId });
           yield* requests.offer(request());
-          yield* TestClock.adjust("10 minutes");
+          yield* TestClock.adjust("1 minute");
+          // A tool that waits for this wake's run must not be let go before the run is stored.
+          assert.isDefined(requests.settled!(blockedChildId));
+          yield* TestClock.adjust("9 minutes");
           yield* Queue.take(dispatched);
           yield* Queue.take(dispatched);
           assert.equal(dispatchedAt.get(blockedChildId), 10 * 60 * 1000);
@@ -729,5 +736,71 @@ describe("ProviderContinuationService", () => {
         );
       });
     },
+  );
+
+  it.effect(
+    "holds a waking agent's tools until a run starts, also one queued before its wake",
+    () =>
+      Effect.gen(function* () {
+        const wakeRunId = RunId.make("run-provider-continuation-wake");
+        const updates = yield* Queue.unbounded<{ id: RunId; status: string }>();
+        const layerThreads = Layer.mock(ThreadManagementService.ThreadManagementService)({
+          getThreadRecords: () => Effect.succeed(projection),
+          dispatch: (command) =>
+            Effect.succeed({
+              sequence: 1,
+              storedEvents: [
+                {
+                  event: {
+                    type: "run.created",
+                    payload: {
+                      id: wakeRunId,
+                      status: "queued",
+                      startedAt: null,
+                      userMessageId: "messageId" in command ? command.messageId : undefined,
+                    },
+                  },
+                },
+              ],
+            } as never),
+          streamStoredEventsFrom: () =>
+            Stream.fromQueue(updates).pipe(
+              Stream.map((payload) => ({ event: { type: "run.updated", payload } }) as never),
+            ),
+        });
+        yield* Effect.gen(function* () {
+          const requests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
+          yield* requests.offer(request());
+          yield* TestClock.adjust("1 second");
+          const earlierRun = requests.settled!(threadId);
+          assert.isDefined(earlierRun);
+
+          yield* Queue.offer(updates, { id: parentRunId, status: "starting" });
+          yield* earlierRun!;
+          const wakeRun = requests.settled!(threadId);
+          assert.isDefined(wakeRun);
+
+          yield* Queue.offer(updates, { id: wakeRunId, status: "starting" });
+          yield* wakeRun!;
+          assert.isUndefined(requests.settled!(threadId));
+        }).pipe(
+          Effect.provide(
+            Layer.merge(
+              ProviderContinuationRequests.layer,
+              ProviderContinuationService.layer.pipe(
+                Layer.provide(
+                  Layer.mergeAll(
+                    IdAllocator.layer,
+                    ProviderContinuationRequests.layer,
+                    layerThreads,
+                    layerNoRestartTest,
+                  ),
+                ),
+              ),
+            ),
+          ),
+          Effect.scoped,
+        );
+      }),
   );
 });

@@ -32,7 +32,9 @@ import {
   PullRequestSummary,
   type VcsStatusResult,
 } from "@t3tools/contracts";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { persistPullRequestStats } from "./pullRequestStatsPersistence.ts";
@@ -52,13 +54,16 @@ import {
   createEnvironmentQueryAtomFamily,
   queryPersistenceKey,
   type QueryAnswerHandler,
+  revalidateOnMount,
 } from "./runtime.ts";
 import { subscribeDynamicWithSession } from "../rpc/client.ts";
 import type { RpcSession } from "../rpc/session.ts";
 import { createPullRequestRouter } from "./pullRequestRouting.ts";
+import { resendAfterSocketLoss } from "../operations/commands.ts";
 import * as PullRequestDiffLoader from "./pullRequestDiffHttp.ts";
 import type { EnvironmentRegistry } from "../connection/registry.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
+import { canPerformPullRequestAction } from "../pullRequestActions.ts";
 import { isStalePullRequestReply } from "../pullRequestReply.ts";
 import { reuseUnchanged } from "./serverConfigProjection.ts";
 import { createEnvironmentSessionAtoms } from "./session.ts";
@@ -905,7 +910,13 @@ export function createPullRequestEnvironmentAtoms<R, E>(
     mode: "serial",
     key: ({ environmentId }: { readonly environmentId: string }) => environmentId,
   } as const;
-  const activity = writableQueryFamily(
+  const activityAnsweredAtAtoms = Atom.family((_key: string) =>
+    Atom.make(0).pipe(Atom.setIdleTTL(5 * 60_000)),
+  );
+  const activityAnsweredAt = normalizePullRequestQuery((target) =>
+    activityAnsweredAtAtoms(JSON.stringify(target)),
+  );
+  const heldActivity = writableQueryFamily(
     createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:pull-requests:activity",
       persistence: persistQuery(PullRequestActivity),
@@ -913,7 +924,38 @@ export function createPullRequestEnvironmentAtoms<R, E>(
       execute: (input) => routedRequest(WS_METHODS.pullRequestsActivity, input),
       staleTimeMs: 60_000,
       refreshTrigger: ({ environmentId }) => refreshes({ environmentId, input: {} }),
+      onAnswer: (target, _activity, registry) =>
+        Effect.map(Clock.currentTimeMillis, (at) => registry.set(activityAnsweredAt(target), at)),
     }),
+  );
+  // The held reader keeps the query built for its idle TTL, so the query's own check on mount
+  // does not run when a view returns. Nothing polls activity: without this layer a returning
+  // view shows the comments it left with until a refresh event arrives.
+  const activityReaders = Atom.family(
+    (held: ReturnType<typeof heldActivity>) =>
+      // `Atom.transform` forwards writes to a writable source; the layer's signature drops that.
+      held.pipe(revalidateOnMount(60_000)) as typeof held,
+  );
+  const activity = (target: Parameters<typeof heldActivity>[0]) =>
+    activityReaders(heldActivity(target));
+  const activityHostReads = Atom.family((source: ReturnType<typeof heldActivity>) =>
+    Atom.family((answeredAt: ReturnType<typeof activityAnsweredAt>) =>
+      Atom.make((get): AsyncResult.AsyncResult<null> => {
+        const result = get(source);
+        const timestamp = get(answeredAt);
+        return result._tag === "Success" && !result.waiting && timestamp > 0
+          ? AsyncResult.success(null, { timestamp })
+          : AsyncResult.initial(result.waiting);
+      }).pipe(Atom.setIdleTTL(5 * 60_000)),
+    ),
+  );
+  /**
+   * When the host last answered `activity`. The query itself dates a cached value that it repeats
+   * while disconnected as new. Reads the held query, because holding the layer above it for the
+   * idle TTL would skip that layer's check on mount.
+   */
+  const activityHostRead = normalizePullRequestQuery((target) =>
+    activityHostReads(heldActivity(target))(activityAnsweredAt(target)),
   );
   const detailAnswerAtoms = Atom.family((_key: string) =>
     Atom.make<{ readonly value: PullRequestDetail; readonly version: number } | null>(null).pipe(
@@ -1152,12 +1194,7 @@ export function createPullRequestEnvironmentAtoms<R, E>(
       const { projectId, host, repository, number } = actionInput;
       const reference = { projectId, host, repository, number, allowStale: false };
       const detail = yield* routedRequest(WS_METHODS.pullRequestsDetail, reference);
-      if (
-        detail.state !== "open" ||
-        detail.isDraft ||
-        !detail.capabilities.actions.includes("merge") ||
-        !detail.viewerPermissions.actions.includes("merge")
-      ) {
+      if (!canPerformPullRequestAction(detail, "merge")) {
         return yield* new PullRequestOperationError({
           operation: "runAction",
           detail: "This pull request cannot be merged.",
@@ -1337,6 +1374,7 @@ export function createPullRequestEnvironmentAtoms<R, E>(
     previewCard,
     checks,
     activity,
+    activityHostRead,
     threadComments: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:pull-requests:thread-comments",
       tag: WS_METHODS.pullRequestsThreadComments,
@@ -1360,10 +1398,18 @@ export function createPullRequestEnvironmentAtoms<R, E>(
         readonly cacheHeadSha?: string;
       }) => loadDiff(input),
     }),
+    artifacts: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:pull-requests:artifacts",
+      tag: WS_METHODS.pullRequestsArtifacts,
+      execute: (input) => routedRequest(WS_METHODS.pullRequestsArtifacts, input),
+      staleTimeMs: 60_000,
+    }),
     diffFileContents: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:pull-requests:diff-file-contents",
       tag: WS_METHODS.pullRequestsDiffFileContents,
-      execute: (input) => routedRequest(WS_METHODS.pullRequestsDiffFileContents, input),
+      // A read is safe to resend, and the viewer keeps a failed load, so a line link would stop.
+      execute: (input) =>
+        resendAfterSocketLoss(routedRequest(WS_METHODS.pullRequestsDiffFileContents, input)),
       scheduler: commandScheduler,
       concurrency: {
         mode: "singleFlight",
@@ -1610,6 +1656,11 @@ export function createPullRequestEnvironmentAtoms<R, E>(
         concurrency: serialPerEnvironment,
         onSuccess: (target, registry) =>
           acceptEdit(registry, target.environmentId, labelEdit(registry, target)),
+        // The host may have applied part of a change it then rejected.
+        onSettled: (target, registry, exit) =>
+          Effect.sync(() => {
+            if (Exit.isFailure(exit)) registry.refresh(labelCandidates(target));
+          }),
       }),
       labelEdit,
     ),

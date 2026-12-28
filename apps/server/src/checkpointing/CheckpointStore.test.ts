@@ -823,5 +823,104 @@ it.layer(layerTest)("CheckpointStore.layer", (it) => {
         ).toContain("later.txt");
       }),
     );
+
+    it.effect("captures and restores files without running repository hooks", () =>
+      Effect.gen(function* () {
+        const tmp = yield* makeTmpDir();
+        const checkpointStore = yield* CheckpointStore.CheckpointStore;
+        const fileSystem = yield* FileSystem.FileSystem;
+        yield* initRepoWithCommit(tmp);
+        yield* writeTextFile(NodePath.join(tmp, "tracked.txt"), "before\n");
+        yield* writeTextFile(NodePath.join(tmp, "staged.txt"), "committed\n");
+        yield* git(tmp, ["add", "."]);
+        yield* git(tmp, ["commit", "-m", "files"]);
+        const hookLog = NodePath.join(tmp, ".git", "hook.log");
+        const hooks = NodePath.join(tmp, ".git", "hooks");
+        yield* fileSystem.makeDirectory(hooks, { recursive: true });
+        yield* writeTextFile(hookLog, "");
+        for (const name of ["post-checkout", "post-index-change", "reference-transaction"]) {
+          const hook = NodePath.join(hooks, name);
+          const log = hookLog.replaceAll("\\", "/");
+          yield* writeTextFile(hook, `#!/bin/sh\necho ${name} >> '${log}'\n`);
+          yield* fileSystem.chmod(hook, 0o755);
+        }
+        yield* git(tmp, ["config", "core.hooksPath", hooks]);
+        yield* writeTextFile(NodePath.join(tmp, "staged.txt"), "staged\n");
+        yield* git(tmp, ["add", "staged.txt"]);
+        yield* writeTextFile(hookLog, "");
+
+        const checkpointRef = CheckpointRef.make("refs/t3/test/hookless/1");
+        const now = CheckpointRef.make("refs/t3/test/hookless/now");
+        yield* checkpointStore.captureCheckpoint({ cwd: tmp, checkpointRef });
+        yield* writeTextFile(NodePath.join(tmp, "tracked.txt"), "after\n");
+        yield* writeTextFile(NodePath.join(tmp, "new.txt"), "new\n");
+        yield* checkpointStore.captureCheckpoint({ cwd: tmp, checkpointRef: now });
+        expect(
+          yield* checkpointStore.restoreCheckpoint({
+            cwd: tmp,
+            checkpointRef,
+            keepIgnoreRulesOf: now,
+          }),
+        ).toBe(true);
+
+        expect(yield* fileSystem.readFileString(NodePath.join(tmp, "tracked.txt"))).toBe(
+          "before\n",
+        );
+        expect(yield* fileSystem.exists(NodePath.join(tmp, "new.txt"))).toBe(false);
+        expect(yield* fileSystem.readFileString(hookLog)).toBe("");
+        // The hooks do run for the user's own Git commands.
+        yield* git(tmp, ["checkout", "--", "tracked.txt"]);
+        expect(yield* fileSystem.readFileString(hookLog)).toContain("post-checkout");
+      }),
+    );
+
+    it.effect("writes, copies and deletes checkpoint refs without running repository hooks", () =>
+      Effect.gen(function* () {
+        const tmp = yield* makeTmpDir();
+        const checkpointStore = yield* CheckpointStore.CheckpointStore;
+        yield* initRepoWithCommit(tmp);
+        const head = yield* git(tmp, ["rev-parse", "HEAD"]);
+        const fileSystem = yield* FileSystem.FileSystem;
+        const hookLog = NodePath.join(tmp, ".git", "hook.log");
+        const hooks = NodePath.join(tmp, ".git", "hooks");
+        const hook = NodePath.join(hooks, "reference-transaction");
+        const hookLogPosix = hookLog.replaceAll("\\", "/");
+        yield* fileSystem.makeDirectory(hooks, { recursive: true });
+        yield* writeTextFile(hookLog, "");
+        yield* writeTextFile(hook, `#!/bin/sh\ncat >> '${hookLogPosix}'\n`);
+        yield* fileSystem.chmod(hook, 0o755);
+        yield* git(tmp, ["config", "core.hooksPath", hooks]);
+        const prefix = "refs/t3/test/hooks";
+        const ref = (name: string) => CheckpointRef.make(`${prefix}/${name}`);
+        const captured = ref("1");
+        const preRewind = ref("pre-rewind");
+        const copy = { cwd: tmp, fromCheckpointRef: captured };
+
+        yield* checkpointStore.captureCheckpoint({ cwd: tmp, checkpointRef: captured });
+        yield* checkpointStore.captureHeadCheckpoint({ cwd: tmp, checkpointRef: ref("2"), head });
+        expect(
+          yield* checkpointStore.copyCheckpointRef({ ...copy, toCheckpointRef: ref("3") }),
+        ).toBe(true);
+        yield* checkpointStore.captureCheckpoint({
+          cwd: tmp,
+          checkpointRef: preRewind,
+          beforeRestoring: captured,
+        });
+        yield* checkpointStore.deleteCheckpointRefs({
+          cwd: tmp,
+          checkpointRefs: [captured, ref("2"), preRewind, ref("in..valid")],
+        });
+        yield* checkpointStore.clearCheckpointRefs({
+          cwd: tmp,
+          prefixes: [`${prefix}/`],
+        });
+
+        expect(yield* git(tmp, ["for-each-ref", "refs/t3/"])).toBe("");
+        expect(yield* fileSystem.readFileString(hookLog)).toBe("");
+        // The hook does run for the user's own Git commands.
+        yield* git(tmp, ["update-ref", "refs/heads/user", "HEAD"]);
+        expect(yield* fileSystem.readFileString(hookLog)).toContain("refs/heads/user");
+      }),
+    );
   });
 });

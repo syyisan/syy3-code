@@ -12,13 +12,6 @@ const native = vi.hoisted(() => ({
 vi.mock("electron", () => ({
   net: { fetch: native.fetch },
   nativeImage: { createFromBuffer: native.createFromBuffer },
-  clipboard: { write: native.write },
-  ClipboardItem: class {
-    readonly blobs: Record<string, Blob>;
-    constructor(blobs: Record<string, Blob>) {
-      this.blobs = blobs;
-    }
-  },
 }));
 
 const mainFrame = { isDestroyed: vi.fn(() => false) };
@@ -44,6 +37,7 @@ const copyImage = (overrides: Partial<typeof params> = {}) =>
   copyContextMenuImage(
     contents as unknown as Electron.WebContents,
     { ...params, ...overrides } as unknown as Electron.ContextMenuParams,
+    native.write,
   );
 
 beforeEach(() => {
@@ -74,9 +68,7 @@ it.each(["https://example.com/image.png", `data:image/png;base64,${sourcePng.toS
     }
     expect(contents.copyImageAt).not.toHaveBeenCalled();
     expect(native.createFromBuffer).toHaveBeenCalledWith(sourcePng);
-    const blob = native.write.mock.calls[0]?.[0][0].blobs["image/png"] as Blob;
-    expect(blob.type).toBe("image/png");
-    expect(Buffer.from(await blob.arrayBuffer())).toEqual(Buffer.from("png"));
+    expect(native.write).toHaveBeenCalledWith(Buffer.from("png"));
   },
 );
 
@@ -88,8 +80,7 @@ it.each([
   native.image.isEmpty.mockReturnValue(true);
   contents.executeJavaScriptInIsolatedWorld.mockResolvedValue(Uint8Array.from(sourcePng).buffer);
   await copyImage();
-  const blob = native.write.mock.calls[0]?.[0][0].blobs["image/png"] as Blob;
-  expect(Buffer.from(await blob.arrayBuffer())).toEqual(sourcePng);
+  expect(native.write).toHaveBeenCalledWith(sourcePng);
   expect(native.image.toPNG).not.toHaveBeenCalled();
 });
 
@@ -111,8 +102,7 @@ it("copies a GIF larger than the favicon pixel limit", async () => {
   native.image.isEmpty.mockReturnValue(true);
   contents.executeJavaScriptInIsolatedWorld.mockResolvedValue(Uint8Array.from(sourcePng).buffer);
   await copyImage();
-  const blob = native.write.mock.calls[0]?.[0][0].blobs["image/png"] as Blob;
-  expect(Buffer.from(await blob.arrayBuffer())).toEqual(sourcePng);
+  expect(native.write).toHaveBeenCalledWith(sourcePng);
 });
 
 it.each([
@@ -185,4 +175,19 @@ it("does not copy after the source frame closes during the request", async () =>
   });
   await copyImage();
   expect(native.write).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["iframe", frame, 0],
+  ["main frame", mainFrame, 0],
+  ["closed frame", { isDestroyed: vi.fn(() => true) }, 1],
+])("a pending iframe copy after a later copy from the %s", async (_, laterFrame, writes) => {
+  const slowResponse = Promise.withResolvers<Response>();
+  native.fetch.mockReturnValueOnce(slowResponse.promise);
+  const pendingCopy = copyImage();
+  await copyImage({ frame: laterFrame });
+  native.write.mockClear();
+  slowResponse.resolve(new Response(Uint8Array.from(sourcePng)));
+  await pendingCopy;
+  expect(native.write).toHaveBeenCalledTimes(writes);
 });

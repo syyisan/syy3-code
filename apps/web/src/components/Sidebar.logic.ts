@@ -1,4 +1,3 @@
-import type { EnvironmentServerConfig } from "@t3tools/client-runtime/connection";
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { threadKey as threadEntityKey } from "@t3tools/client-runtime/state/entities";
 import {
@@ -17,11 +16,19 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import { defaultAnimateLayoutChanges, type AnimateLayoutChanges } from "@dnd-kit/sortable";
 import {
+  insertLead,
   threadSearchMatchKey,
   threadSearchSubject,
   type ThreadSearchShell,
+  type EnvironmentThreadSearchMatch,
 } from "@t3tools/client-runtime/state/thread-search";
-import { foldSearchQuery, rankSearchItems, scoreThreadSearch } from "@t3tools/shared/paletteSearch";
+import {
+  foldSearchQuery,
+  isMessageWordMatch,
+  rankSearchItems,
+  scoreThreadSearch,
+  type ThreadSearchSubject,
+} from "@t3tools/shared/paletteSearch";
 import {
   type ContextMenuItem,
   type EnvironmentId,
@@ -39,9 +46,9 @@ import {
   type ThreadSnoozeShell,
 } from "@t3tools/client-runtime/state/thread-settled";
 import {
+  activeOrderKeyAt,
   getThreadSortTimestamp,
   planPinnedReorder,
-  sortThreads,
   toSortableTimestamp,
   type ThreadSortInput,
 } from "@t3tools/client-runtime/state/thread-sort";
@@ -51,7 +58,12 @@ import { normalizeSearchText } from "../lib/utils";
 import { isLatestRunSettled } from "../session-logic";
 import { THREAD_STATUS_TEXT } from "@t3tools/client-runtime/state/thread-activity-announcement";
 import { observeIntersection } from "../lib/observeIntersection";
-import { deadlineAfter, deadlineStore, type ClockStore } from "@t3tools/client-runtime/clock";
+import {
+  deadlineAfter,
+  deadlineStore,
+  fromServerClock,
+  type ClockStore,
+} from "@t3tools/client-runtime/clock";
 import { useDeadlinePassed } from "../hooks/useDeadline";
 import { legacyProjectCwdPreferenceKey } from "../uiStateStore";
 import { isElectron } from "../env";
@@ -62,6 +74,10 @@ import { isModelPickerOpen, subscribeToModelPickerVisibility } from "../modelPic
 import { shortcutModifierStore } from "../shortcutModifierState";
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../terminalUiStateStore";
 import { isRightPanelOpen, selectActiveRightPanel, useRightPanelStore } from "../rightPanelStore";
+import {
+  isRecentThreadSwitcherOpen,
+  subscribeToRecentThreadSwitcherOpen,
+} from "./recentThreads/recentThreadVisitsStore";
 
 export function shouldNavigateAfterThreadPark(input: {
   readonly threadKey: string;
@@ -147,13 +163,19 @@ export function setFileDragActive(setActive: (active: boolean) => void, active: 
  * thread leaves the shelf on time without a per-second clock.
  */
 export function useSnoozeWakeClock(
-  threads: ReadonlyArray<{ readonly snoozedUntil?: string | null | undefined }>,
+  threads: ReadonlyArray<{
+    readonly environmentId: EnvironmentId;
+    readonly snoozedUntil?: string | null | undefined;
+  }>,
 ): number {
   const [clockMs, setClockMs] = React.useState(() => Date.now());
   const wakeTimes: number[] = [];
   let nextWakeAt: number | null = null;
   for (const thread of threads) {
-    const wakeAt = thread.snoozedUntil == null ? Number.NaN : Date.parse(thread.snoozedUntil);
+    const wakeAt =
+      thread.snoozedUntil == null
+        ? Number.NaN
+        : fromServerClock(thread.environmentId, Date.parse(thread.snoozedUntil));
     if (!(wakeAt > clockMs)) continue;
     wakeTimes.push(wakeAt);
     if (nextWakeAt === null || wakeAt < nextWakeAt) nextWakeAt = wakeAt;
@@ -264,6 +286,8 @@ type SidebarDropTarget = {
   readonly section: "pinned" | "active" | "settled";
   readonly pinnedOrder: readonly string[];
   readonly activeOrder: readonly string[];
+  /** Active without its groups. Groups list first whatever their keys, so they bound no drop. */
+  readonly looseActiveOrder?: readonly string[];
 };
 
 export function resolveSidebarDropTarget(
@@ -288,6 +312,7 @@ export function resolveSidebarDropTarget(
   }
   const pinnedOrder: string[] = [];
   const activeOrder: string[] = [];
+  const looseActiveOrder: string[] = [];
   let currentSection: SidebarSection = "pinned";
   for (const item of moved) {
     if (item.kind === "marker") {
@@ -299,9 +324,12 @@ export function resolveSidebarDropTarget(
       )
         break;
     } else if (currentSection === "pinned") pinnedOrder.push(item.key);
-    else activeOrder.push(item.key);
+    else {
+      activeOrder.push(item.key);
+      if (groupOf(item) === null) looseActiveOrder.push(item.key);
+    }
   }
-  return { section, pinnedOrder, activeOrder };
+  return { section, pinnedOrder, activeOrder, looseActiveOrder };
 }
 
 type SidebarThreadDropPlan =
@@ -388,7 +416,7 @@ export function sidebarThreadKeyAtY(list: HTMLElement, y: number): string | null
 
 export function resolveSidebarReorderableThreadKeys(input: {
   readonly threads: ReadonlyArray<Pick<SidebarThreadSummary, "environmentId" | "id">>;
-  readonly serverConfigs: ReadonlyMap<EnvironmentId, Pick<EnvironmentServerConfig, "environment">>;
+  readonly serverConfigs: ReadonlySet<EnvironmentId>;
   readonly connectedEnvironmentIds: readonly EnvironmentId[];
 }) {
   const connectedEnvironmentIds = new Set(input.connectedEnvironmentIds);
@@ -426,6 +454,7 @@ export function planSidebarThreadDrop(input: {
   readonly activeOrder: readonly string[];
   readonly activeKeysById: ReadonlyMap<string, string | null | undefined>;
   readonly activeReorderableKeys?: ReadonlySet<string>;
+  /** The moved row's server cannot hold a position in this order, so it lands by time. */
   readonly activeTimeOrdered?: boolean;
 }): SidebarThreadDropPlan {
   const {
@@ -459,6 +488,9 @@ export function planSidebarThreadDrop(input: {
       keysById,
       movedId: activeKey,
       blockKeysById,
+      writableIds: writable,
+      // Leave space above the first Active row for future returns.
+      topKey: target.section === "active" ? activeOrderKeyAt(Date.now()) : null,
     });
     if (assignments.some(({ id }) => !writable.has(id))) return null;
 
@@ -505,7 +537,11 @@ export function planSidebarThreadDrop(input: {
       ) {
         return { kind: "none" };
       }
-      const assignments = arrange(order, activeKeysById, activeReorderableKeys);
+      const assignments = arrange(
+        target.looseActiveOrder ?? order,
+        activeKeysById,
+        activeReorderableKeys,
+      );
       if (assignments === null) return { kind: "none" };
       return {
         kind: "move-active",
@@ -557,6 +593,7 @@ export function applySidebarThreadDrop<
     | "pinnedAt"
     | "pinOrderKey"
     | "activeOrderKey"
+    | "activeOrderAt"
     | "snoozedAt"
     | "snoozedUntil"
     | "settledAt"
@@ -572,6 +609,7 @@ export function applySidebarThreadDrop<
       pinnedAt: null,
       pinOrderKey: null,
       activeOrderKey: null,
+      activeOrderAt: null,
       settledOverride: "settled",
       settledAt: wasSettled ? (thread.settledAt ?? now) : now,
       unsettledAt: thread.activeOrderKey == null ? thread.unsettledAt : null,
@@ -584,7 +622,9 @@ export function applySidebarThreadDrop<
     ...resumed,
     pinnedAt: section === "pinned" ? (thread.pinnedAt ?? now) : null,
     pinOrderKey: section === "pinned" ? (orderKey ?? thread.pinOrderKey) : null,
-    ...(section === "active" && orderKey !== undefined ? { activeOrderKey: orderKey } : {}),
+    ...(section === "active" && orderKey !== undefined
+      ? { activeOrderKey: orderKey, activeOrderAt: now }
+      : {}),
   };
 }
 
@@ -803,6 +843,7 @@ function subscribeToThreadJumpHintInputs(listener: () => void): () => void {
   const unsubscribeTerminals = useTerminalUiStateStore.subscribe(listener);
   const unsubscribeRightPanels = useRightPanelStore.subscribe(listener);
   const unsubscribeModelPicker = subscribeToModelPickerVisibility(listener);
+  const unsubscribeSwitcher = subscribeToRecentThreadSwitcherOpen(listener);
   return () => {
     unsubscribeHold();
     unsubscribeModifiers();
@@ -810,12 +851,14 @@ function subscribeToThreadJumpHintInputs(listener: () => void): () => void {
     unsubscribeTerminals();
     unsubscribeRightPanels();
     unsubscribeModelPicker();
+    unsubscribeSwitcher();
   };
 }
 
 /**
  * Thread jump hints appear once the jump modifier has been held for a moment,
- * so a quick shortcut never flashes them, and hide as soon as it is released.
+ * so a quick shortcut never flashes them, and hide as soon as it is released or
+ * the recent threads switcher opens.
  * The snapshot is the visibility itself, so a quick shortcut never re-renders the caller.
  */
 export function useThreadJumpHintsVisible(
@@ -826,6 +869,7 @@ export function useThreadJumpHintsVisible(
     subscribeToThreadJumpHintInputs,
     () =>
       threadJumpModifierHold.getSnapshot() &&
+      !isRecentThreadSwitcherOpen() &&
       shouldShowThreadJumpHintsForModifiers(shortcutModifierStore.getSnapshot(), keybindings, {
         platform: navigator.platform,
         context: threadShortcutContext(routeThreadRef),
@@ -881,13 +925,32 @@ export function isSidebarNestedLinkClick(target: EventTarget | null): boolean {
   return nodeClosest(parent, "a[href]") !== null;
 }
 
-/** The "New thread in" picker opens unless there is one open project or none; then the current context decides. */
+/** Threads an environment filter hides that wait on the user. A snoozed one counts once it wakes. */
+export function countHiddenThreadsNeedingUser(input: {
+  readonly threads: readonly SidebarThreadSummary[];
+  readonly excludedEnvironmentIds: ReadonlySet<EnvironmentId>;
+  readonly delegatedUnderParent: ReadonlySet<string>;
+  readonly now: string;
+}): number {
+  if (input.excludedEnvironmentIds.size === 0) return 0;
+  const waiting = input.threads.filter((thread) => {
+    if (!input.excludedEnvironmentIds.has(thread.environmentId)) return false;
+    const status = resolveSidebarThreadStatus(thread);
+    return (
+      (status === "approval" || status === "input" || status === "action") &&
+      !effectiveSnoozed(thread, { now: input.now })
+    );
+  });
+  return filterSidebarV2VisibleThreads(waiting, null, input.delegatedUnderParent).length;
+}
+
+/** An environment filter restricts automatic targets to the visible groups. */
 export function shouldCreateNewThreadInCurrentProject(
-  shiftKey: boolean,
+  hasEnvironmentFilter: boolean,
   openProjectGroupCount: number,
   projectGroupCount: number,
 ): boolean {
-  return shiftKey || openProjectGroupCount === 1 || projectGroupCount === 0;
+  return !hasEnvironmentFilter && (openProjectGroupCount === 1 || projectGroupCount === 0);
 }
 
 /**
@@ -965,24 +1028,14 @@ export function resolveAdjacentThreadId<T>(input: {
 }): T | null {
   const { currentThreadId, direction, threadIds } = input;
 
-  if (threadIds.length === 0) {
-    return null;
-  }
-
-  if (currentThreadId === null) {
+  const currentIndex = currentThreadId === null ? -1 : threadIds.indexOf(currentThreadId);
+  if (currentIndex === -1) {
     return direction === "previous" ? (threadIds.at(-1) ?? null) : (threadIds[0] ?? null);
   }
 
-  const currentIndex = threadIds.indexOf(currentThreadId);
-  if (currentIndex === -1) {
-    return null;
-  }
-
-  if (direction === "previous") {
-    return currentIndex > 0 ? (threadIds[currentIndex - 1] ?? null) : null;
-  }
-
-  return currentIndex < threadIds.length - 1 ? (threadIds[currentIndex + 1] ?? null) : null;
+  if (threadIds.length === 1) return null;
+  const step = direction === "previous" ? -1 : 1;
+  return threadIds[(currentIndex + step + threadIds.length) % threadIds.length] ?? null;
 }
 
 export type SidebarThreadStatus =
@@ -1230,12 +1283,22 @@ export {
 export { pinOrderKeyBetween } from "@t3tools/client-runtime/state/thread-sort";
 export { sortPinnedThreadsByOrderKey as sortPinnedThreadsForSidebar } from "@t3tools/client-runtime/state/thread-sort";
 
-const EMPTY_CONTENT_MATCH_KEYS: ReadonlySet<string> = new Set<string>();
+const NO_MESSAGE_MATCHES: SidebarMessageMatches = new Map();
+
+/** Message matches by `threadSearchMatchKey`, best first; `leads` marks `leadFor`. */
+export type SidebarMessageMatches = ReadonlyMap<string, { readonly leads?: boolean }>;
+
+export interface SidebarSearchOptions<T> {
+  readonly projectTitleOf?: (thread: T) => string | null | undefined;
+  readonly environmentLabelOf?: (thread: T) => string | null | undefined;
+  readonly titleLimit?: number;
+}
 
 /**
- * Sidebar search results: title, branch, and pull request matches ranked as
- * the command palette ranks them, then threads listed only because their
- * messages match, in `contentMatchKeys` order.
+ * Thread list search results: title, branch, project, environment, and pull
+ * request matches ranked as the command palette ranks them, then threads listed
+ * only because their messages match (`contentMatches`), in `messageMatches` order. The one
+ * that leads goes above threads matched only by project or environment name, as in the palette.
  */
 export function searchSidebarThreads<
   T extends ThreadSearchShell & {
@@ -1245,18 +1308,33 @@ export function searchSidebarThreads<
 >(
   threads: readonly T[],
   query: string,
-  contentMatchKeys: ReadonlySet<string> = EMPTY_CONTENT_MATCH_KEYS,
+  messageMatches: SidebarMessageMatches = NO_MESSAGE_MATCHES,
   now = Date.now(),
-): { readonly titleMatches: T[]; readonly contentMatches: T[] } {
+  searchOptions?: SidebarSearchOptions<T>,
+): { readonly results: ReadonlyArray<T>; readonly contentMatches: ReadonlyArray<T> } {
   const normalizedQuery = foldSearchQuery(query);
-  if (normalizedQuery.length === 0) return { titleMatches: [], contentMatches: [] };
-  const titleMatches = rankSearchItems(threads, (thread, options) =>
-    scoreThreadSearch(normalizedQuery, threadSearchSubject(thread, null), now, {
-      ...options,
-      picks: false,
-    }),
-  ).map(({ item }) => item);
-  const listed = new Set(titleMatches);
+  if (normalizedQuery.length === 0) return { results: [], contentMatches: [] };
+  const rankedTitles = rankSearchItems(threads, (thread, options) =>
+    scoreThreadSearch(
+      normalizedQuery,
+      threadSearchSubject(
+        thread,
+        searchOptions?.projectTitleOf?.(thread) ?? null,
+        searchOptions?.environmentLabelOf?.(thread),
+      ),
+      now,
+      {
+        ...options,
+        picks: false,
+      },
+    ),
+  );
+  // Apply any title cap before excluding title matches from contentMatches so overflow message hits stay reachable.
+  const titleMatches =
+    searchOptions?.titleLimit === undefined
+      ? rankedTitles
+      : rankedTitles.slice(0, searchOptions.titleLimit);
+  const listed = new Set(titleMatches.map(({ item }) => item));
   // In the order the server ranked their messages, as the palette lists them.
   const threadByKey = new Map(
     threads.map((thread) => [
@@ -1264,11 +1342,43 @@ export function searchSidebarThreads<
       thread,
     ]),
   );
-  const contentMatches = [...contentMatchKeys].flatMap((key) => {
+  let lead: T | undefined;
+  const contentMatches = [...messageMatches].flatMap(([key, { leads }]) => {
     const thread = threadByKey.get(key);
+    if (leads) lead = thread;
     return thread && !listed.has(thread) ? [thread] : [];
   });
-  return { titleMatches, contentMatches };
+  const rows = [...titleMatches.map(({ item }) => item), ...contentMatches];
+  if (lead === undefined) return { results: rows, contentMatches };
+  const byName = new Set(
+    titleMatches.flatMap(({ item, match }) => (match.contextOnly ? [item] : [])),
+  );
+  const results = insertLead(rows, lead, (thread) => byName.has(thread));
+  // A title one typo away lists the lead too. Moved up for its messages, it shows one.
+  return results !== rows && listed.has(lead)
+    ? { results, contentMatches: [lead, ...contentMatches] }
+    : { results, contentMatches };
+}
+
+/**
+ * Whether a message match may lead a thread list (`nextShownOrder`'s `canLead`): not one for the
+ * open thread, nor for a thread the list already shows for its title, links, project or environment.
+ */
+export function canLeadSidebarSearch(input: {
+  readonly match: EnvironmentThreadSearchMatch | undefined;
+  readonly subject: ThreadSearchSubject | undefined;
+  readonly openThreadKey: string | null;
+  readonly query: string;
+  readonly now: number;
+}): boolean {
+  const { match, subject } = input;
+  return (
+    match !== undefined &&
+    subject !== undefined &&
+    isMessageWordMatch(match.quality) &&
+    scopedThreadKey(scopeThreadRef(match.environmentId, match.threadId)) !== input.openThreadKey &&
+    scoreThreadSearch(foldSearchQuery(input.query), subject, input.now, { picks: false }) === null
+  );
 }
 
 export function pullRequestMatchesSearchQuery(
@@ -1282,21 +1392,6 @@ export function pullRequestMatchesSearchQuery(
 }
 
 export const ADD_PROJECT_SCOPE_ITEM_VALUE = "add-project";
-
-export function filterSidebarProjectScopeItems<TItem extends { readonly value: string }>(input: {
-  items: readonly TItem[];
-  query: string;
-  matches: (item: TItem, query: string) => boolean;
-}): readonly TItem[] {
-  const query = input.query.trim();
-  if (query.length === 0) return input.items;
-  return input.items.filter(
-    (item) =>
-      item.value !== "all" &&
-      item.value !== ADD_PROJECT_SCOPE_ITEM_VALUE &&
-      input.matches(item, query),
-  );
-}
 
 interface SidebarProjectScopeMenuState {
   readonly open: boolean;
@@ -1471,7 +1566,7 @@ export function getFallbackThreadIdAfterDelete<
   }
 
   return (
-    sortThreads(
+    newestThread(
       threads.filter(
         (thread) =>
           thread.projectId === deletedThread.projectId &&
@@ -1486,9 +1581,26 @@ export function getFallbackThreadIdAfterDelete<
           ),
       ),
       sortOrder,
-    )[0]?.id ?? null
+    )?.id ?? null
   );
 }
+
+function newestThread<T extends ThreadSortInput & { readonly id: string }>(
+  threads: readonly T[],
+  sortOrder: SidebarThreadSortOrder,
+): T | undefined {
+  let best: T | undefined;
+  let latest = Number.NEGATIVE_INFINITY;
+  for (const thread of threads) {
+    const timestamp = getThreadSortTimestamp(thread, sortOrder);
+    if (!best || timestamp > latest || (timestamp === latest && thread.id > best.id)) {
+      best = thread;
+      latest = timestamp;
+    }
+  }
+  return best;
+}
+
 function getProjectSortTimestamp(
   project: SidebarProject,
   projectThreads: readonly ThreadSortInput[],
@@ -1509,14 +1621,10 @@ function getProjectSortTimestamp(
 
 function sortProjectsByActivity<TProject extends SidebarProject>(
   projects: readonly TProject[],
-  sortOrder: SidebarProjectSortOrder,
+  sortOrder: Exclude<SidebarProjectSortOrder, "manual">,
   getProjectThreads: (project: TProject) => readonly ThreadSortInput[],
   compareTies: (left: TProject, right: TProject) => number,
 ): TProject[] {
-  if (sortOrder === "manual") {
-    return [...projects];
-  }
-
   // Project timestamps scan all threads; compute once per project instead of per comparison.
   return projects
     .map((project) => ({
@@ -1539,6 +1647,7 @@ export function sortLogicalProjectsForSidebar<
   threads: readonly TThread[],
   sortOrder: SidebarProjectSortOrder,
 ): TProject[] {
+  if (projects.length < 2 || sortOrder === "manual") return [...projects];
   const groupKeyByProjectRef = new Map(
     projects.flatMap((project) =>
       project.memberProjectRefs.map(
@@ -1594,6 +1703,7 @@ export function sortScopedProjectsForSidebar<
   threads: readonly TThread[],
   sortOrder: SidebarProjectSortOrder,
 ): TProject[] {
+  if (projects.length < 2 || sortOrder === "manual") return [...projects];
   const scopedKey = (environmentId: string, projectId: string) =>
     `${environmentId}\u0000${projectId}`;
   const threadsByProject = new Map<string, TThread[]>();

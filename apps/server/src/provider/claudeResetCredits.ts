@@ -19,7 +19,12 @@ const REQUEST_ID = /^[A-Za-z0-9_-]{1,64}$/;
 const COMPLETE_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
 
 const Credentials = Schema.Struct({
-  claudeAiOauth: Schema.optional(Schema.Struct({ accessToken: Schema.optional(Schema.String) })),
+  claudeAiOauth: Schema.optional(
+    Schema.Struct({
+      accessToken: Schema.optional(Schema.String),
+      expiresAt: Schema.optional(Schema.Unknown),
+    }),
+  ),
 });
 const Config = Schema.Struct({
   oauthAccount: Schema.optional(
@@ -191,14 +196,21 @@ const readJson = Effect.fn("claudeResetCredits.readJson")(function* <S extends S
   );
 });
 
-const readAccessToken = Effect.fn("claudeResetCredits.readAccessToken")(function* (
+export const readClaudeLogin = Effect.fn("claudeResetCredits.readClaudeLogin")(function* (
   configDir: string,
 ) {
   if ((yield* HostProcess.Platform) === "darwin") return undefined;
   const path = yield* Path.Path;
   const credentials = yield* readJson(Credentials, path.join(configDir, ".credentials.json"));
-  return credentials.claudeAiOauth?.accessToken?.trim() || undefined;
+  const accessToken = credentials.claudeAiOauth?.accessToken?.trim();
+  const expiresAt = credentials.claudeAiOauth?.expiresAt;
+  return accessToken
+    ? { accessToken, expiresAt: typeof expiresAt === "number" ? expiresAt : undefined }
+    : undefined;
 });
+
+const readAccessToken = (configDir: string) =>
+  readClaudeLogin(configDir).pipe(Effect.map((login) => login?.accessToken));
 
 const withClaudeHeaders = (token: string, version: string) =>
   HttpClientRequest.setHeaders({
@@ -206,6 +218,12 @@ const withClaudeHeaders = (token: string, version: string) =>
     "anthropic-beta": "oauth-2025-04-20",
     "user-agent": `claude-cli/${version} (external, cli)`,
   });
+
+/** The usage read, with the account's reset credits in the same answer. */
+export const claudeUsageRequest = (token: string, version: string) =>
+  HttpClientRequest.get(`${API_BASE}/api/oauth/usage`, { urlParams: { cedar_ember: "1" } }).pipe(
+    withClaudeHeaders(token, version),
+  );
 
 export const readClaudeResetCredits = Effect.fn("readClaudeResetCredits")(
   function* (configDir: string, version: string) {

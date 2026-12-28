@@ -15,12 +15,14 @@ import { isContextMenuOpen } from "../../contextMenuFallback";
 import { createCanvas, readImageColorSpace } from "../../lib/imageCanvas";
 import { encodeCanvas } from "../../lib/imageCompression";
 import { isElementOfAnyWindow, useOwnerWindow } from "../../lib/ownerWindow";
+import { surfaceShortcutKey } from "~/lib/surfaceShortcutKey";
 import { cn, isMacPlatform } from "~/lib/utils";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { ToggleGroup, ToggleGroupItem } from "../ui/toggle-group";
 import { ZoomableImageNaturalSize } from "./ZoomableImage";
 import { isPressMove } from "~/lib/pressPointer";
+import { textDirection } from "~/textDirection";
 
 const TOOL_SHORTCUTS = { d: "draw", e: "erase", a: "arrow", t: "text" } as const;
 type AnnotationTool = (typeof TOOL_SHORTCUTS)[keyof typeof TOOL_SHORTCUTS];
@@ -103,6 +105,16 @@ function resolveColor(color: string): string {
   );
 }
 
+function labelColors(swatch: string) {
+  return {
+    color: resolveColor(swatch),
+    outline:
+      swatch === "#000000" || swatch === PRIMARY_COLOR
+        ? "rgba(255,255,255,0.85)"
+        : "rgba(0,0,0,0.6)",
+  };
+}
+
 function annotatedFileName(name: string, mimeType: string): string {
   if (mimeType !== "image/png") return name;
   const dot = name.lastIndexOf(".");
@@ -140,6 +152,11 @@ function labelFont(size: number) {
   return `${LABEL_FONT_WEIGHT} ${size}px ${LABEL_FONT_FAMILY}`;
 }
 
+// Labels stay left-aligned at `x`; only the bidi order follows the text.
+function labelDirection(text: string) {
+  return textDirection(text) ?? "ltr";
+}
+
 function labelOutlineWidth(size: number) {
   return size / 7;
 }
@@ -156,7 +173,7 @@ function positionLabel(
   if (!surface) return null;
   const { context } = surface;
   context.font = labelFont(draft.size);
-  context.direction = "ltr";
+  context.direction = labelDirection(text);
   context.textAlign = "left";
   const unscaled = context.measureText(text);
   const width = unscaled.actualBoundingBoxLeft + unscaled.actualBoundingBoxRight;
@@ -187,6 +204,7 @@ function positionLabel(
 }
 
 function ImageTextLabel({ label }: { readonly label: TextLabel }) {
+  const direction = labelDirection(label.text);
   return (
     <text
       x={label.x}
@@ -197,7 +215,8 @@ function ImageTextLabel({ label }: { readonly label: TextLabel }) {
       fontFamily={LABEL_FONT_FAMILY}
       fontWeight={LABEL_FONT_WEIGHT}
       fontSize={label.size}
-      direction="ltr"
+      direction={direction}
+      textAnchor={direction === "rtl" ? "end" : "start"}
       className="whitespace-pre [paint-order:stroke]"
     >
       {label.text}
@@ -227,7 +246,7 @@ async function flattenAnnotatedImage(
     for (const mark of marks) {
       if (mark.kind === "text") {
         context.font = labelFont(mark.size);
-        context.direction = "ltr";
+        context.direction = labelDirection(mark.text);
         context.textAlign = "left";
         context.lineWidth = labelOutlineWidth(mark.size);
         context.strokeStyle = mark.outline;
@@ -385,8 +404,8 @@ export function ImageAnnotationOverlay({
       void done();
       return;
     }
-    const key = event.key.toLowerCase();
-    if (Object.hasOwn(TOOL_SHORTCUTS, key))
+    const key = surfaceShortcutKey(event);
+    if (key !== null && Object.hasOwn(TOOL_SHORTCUTS, key))
       selectTool(TOOL_SHORTCUTS[key as keyof typeof TOOL_SHORTCUTS]);
   });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- listens for drawing keys anywhere in the preview and moves focus to Done so Enter saves
@@ -440,11 +459,7 @@ export function ImageAnnotationOverlay({
       finishLabel();
       setLabelDraft({
         anchor: { x, y },
-        color: resolveColor(color),
-        outline:
-          color === "#000000" || color === PRIMARY_COLOR
-            ? "rgba(255,255,255,0.85)"
-            : "rgba(0,0,0,0.6)",
+        ...labelColors(color),
         size: LABEL_SCREEN_SIZE * scale,
         input: "",
         mark: null,
@@ -592,6 +607,7 @@ export function ImageAnnotationOverlay({
             size="compact"
             aria-label={gt("Text label")}
             placeholder={gt("Text label")}
+            dir={textDirection(labelDraft.input)}
             value={labelDraft.input}
             onChange={(event) => {
               const input = event.target.value;
@@ -656,6 +672,15 @@ export function ImageAnnotationOverlay({
                 onClick={() => {
                   setColor(swatch);
                   if (tool === "erase") setTool("draw");
+                  setLabelDraft((current) => {
+                    if (!current) return null;
+                    const colors = labelColors(swatch);
+                    return {
+                      ...current,
+                      ...colors,
+                      mark: current.mark ? { ...current.mark, ...colors } : null,
+                    };
+                  });
                 }}
                 className={cn(
                   "flex size-7 items-center justify-center rounded-md outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",

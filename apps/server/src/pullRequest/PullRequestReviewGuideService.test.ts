@@ -7,6 +7,7 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
 import * as Ref from "effect/Ref";
 import * as Queue from "effect/Queue";
 import * as Tracer from "effect/Tracer";
@@ -29,6 +30,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
+import { reviewGuideInputFromPullRequest } from "./pullRequestReviewGuideInput.ts";
 import * as PullRequestReviewGuideService from "./PullRequestReviewGuideService.ts";
 import * as PullRequestService from "./PullRequestService.ts";
 
@@ -159,9 +161,11 @@ const makeLayer = (input: {
   readonly generate: TextGeneration.TextGeneration["Service"]["generateReviewGuide"];
   readonly stored: Deferred.Deferred<void>;
   readonly enabled?: boolean;
+  readonly detail?: Partial<PullRequestDetail>;
   readonly currentHead?: Ref.Ref<string>;
   readonly identity?: typeof ACME_APP & { readonly origin?: RepositoryOrigin };
   readonly locator?: typeof ACME_APP.locator;
+  readonly worktreesDirectory?: string;
 }) =>
   PullRequestReviewGuideService.layer.pipe(
     Layer.provide(
@@ -185,7 +189,7 @@ const makeLayer = (input: {
           (input.currentHead === undefined
             ? Effect.succeed(input.headSha)
             : Ref.get(input.currentHead)
-          ).pipe(Effect.map((head) => detail(input.workspace, head))),
+          ).pipe(Effect.map((head) => ({ ...detail(input.workspace, head), ...input.detail }))),
         activity: () => Effect.succeed(activity),
         invalidate: () => Effect.void,
         stack: () => Effect.succeed(stack(input)),
@@ -214,7 +218,14 @@ const makeLayer = (input: {
         generateReviewGuide: input.generate,
       } as unknown as TextGeneration.TextGeneration["Service"]),
     ),
-    Layer.provide(ServerSettings.layerTest({ reviewGuidesEnabled: input.enabled ?? true })),
+    Layer.provide(
+      ServerSettings.layerTest({
+        reviewGuidesEnabled: input.enabled ?? true,
+        ...(input.worktreesDirectory === undefined
+          ? {}
+          : { worktreesDirectory: input.worktreesDirectory }),
+      }),
+    ),
     Layer.provide(ServerConfig.layerTest(input.root, { prefix: "t3-review-guide-config-" })),
   );
 
@@ -364,6 +375,60 @@ const startSingleBranchRun = (input: {
     };
   });
 
+const writeGuide = Effect.fn("writeGuide")(function* (
+  repositories: Repositories,
+  options: Partial<Pick<Parameters<typeof makeLayer>[0], "detail" | "generate">> = {},
+) {
+  const stored = yield* Deferred.make<void>();
+  const context = yield* Layer.build(
+    makeLayer({
+      ...repositories,
+      stored,
+      generate: () => Effect.succeed({ stops: [] }),
+      ...options,
+    }),
+  );
+  const service = Context.get(context, PullRequestReviewGuideService.PullRequestReviewGuideService);
+  const runs = yield* watchRuns;
+  yield* runs.generate(service, reference);
+  const result = yield* runs.settled(service, reference);
+  assert.notStrictEqual(result.run?._tag, "Failed", JSON.stringify(result.run));
+  return result.guide;
+});
+
+it.each([
+  { prefixLength: 198, ending: "🚀…" },
+  { prefixLength: 199, ending: "…" },
+])(
+  "truncates a resolved remark with an emoji after $prefixLength characters",
+  ({ prefixLength, ending }) => {
+    const prefix = "a".repeat(prefixLength);
+    const thread: PullRequestActivity["reviewThreads"][number] = {
+      id: "thread-1",
+      path: "file.ts",
+      line: 1,
+      side: "right",
+      isResolved: true,
+      isOutdated: false,
+      comments: [
+        {
+          id: "comment-1",
+          author: null,
+          body: `${prefix}🚀 more`,
+          createdAt: "2026-01-01T00:00:00Z",
+          url: null,
+        },
+      ],
+    };
+    const input = reviewGuideInputFromPullRequest(
+      detail("/work/app", "abc123"),
+      { ...activity, reviewThreads: [thread] },
+      "abc123",
+    );
+    assert.strictEqual(input.settledReview, `- file.ts (resolved, ghost): ${prefix}${ending}`);
+  },
+);
+
 it.layer(layerBase, { excludeTestServices: true })("PullRequestReviewGuideService", (it) => {
   it.effect.each([
     {
@@ -470,6 +535,38 @@ it.layer(layerBase, { excludeTestServices: true })("PullRequestReviewGuideServic
       }),
   );
 
+  it.effect("checks the head out under the configured worktree location", () =>
+    Effect.gen(function* () {
+      const repositories = yield* makeRepositories;
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      // Not created yet: the run makes it, as a thread worktree would.
+      const worktreesDirectory = path.join(repositories.root, "external-drive", "worktrees");
+      const checkout = yield* Deferred.make<string>();
+      const stored = yield* Deferred.make<void>();
+      const context = yield* Layer.build(
+        makeLayer({
+          ...repositories,
+          stored,
+          worktreesDirectory,
+          generate: (input) => Deferred.succeed(checkout, input.cwd).pipe(Effect.as({ stops: [] })),
+        }),
+      );
+      const service = Context.get(
+        context,
+        PullRequestReviewGuideService.PullRequestReviewGuideService,
+      );
+      yield* service.generate(reference);
+      const cwd = yield* Deferred.await(checkout);
+      yield* Deferred.await(stored);
+      assert.isTrue(
+        cwd.startsWith(path.join(worktreesDirectory, "review-guide-")),
+        `checkout ${cwd} is outside ${worktreesDirectory}`,
+      );
+      assert.deepStrictEqual(yield* fs.readDirectory(worktreesDirectory), []);
+    }),
+  );
+
   it.effect("keeps excerpts despite the checkout's diff driver and a failing hook", () =>
     Effect.gen(function* () {
       const repositories = yield* makeRepositories;
@@ -514,6 +611,55 @@ it.layer(layerBase, { excludeTestServices: true })("PullRequestReviewGuideServic
       assert.deepStrictEqual(result.guide?.stops[0]?.excerpts, [
         { path: "feature.txt", side: "new", start: 1, end: 3, caption: "" },
       ]);
+    }),
+  );
+
+  it.effect("removes the temporary base ref when shutdown interrupts the fetch", () =>
+    Effect.gen(function* () {
+      const repositories = yield* makeRepositories;
+      const driver = yield* GitVcsDriver.GitVcsDriver;
+      const fetched = yield* Deferred.make<void>();
+      const stored = yield* Deferred.make<void>();
+
+      yield* Effect.gen(function* () {
+        const context = yield* Layer.build(
+          makeLayer({
+            ...repositories,
+            stored,
+            generate: () => Effect.die("The base fetch has not returned yet."),
+          }).pipe(
+            Layer.provide(
+              Layer.succeed(GitVcsDriver.GitVcsDriver, {
+                ...driver,
+                execute: (call) => {
+                  const execute = driver.execute(call);
+                  if (call.operation !== "PullRequestReviewGuideService.fetch") return execute;
+                  // Git has written the ref while the server is still awaiting the fetch.
+                  return execute.pipe(
+                    Effect.andThen(Deferred.succeed(fetched, undefined)),
+                    Effect.andThen(Effect.never),
+                  );
+                },
+              }),
+            ),
+          ),
+        );
+        const service = Context.get(
+          context,
+          PullRequestReviewGuideService.PullRequestReviewGuideService,
+        );
+        yield* service.generate(reference);
+        yield* Deferred.await(fetched);
+      }).pipe(Effect.scoped);
+
+      assert.strictEqual(
+        yield* git(repositories.workspace, [
+          "for-each-ref",
+          "refs/t3/review-guide/",
+          "--format=%(refname)",
+        ]),
+        "",
+      );
     }),
   );
 
@@ -623,6 +769,88 @@ it.layer(layerBase, { excludeTestServices: true })("PullRequestReviewGuideServic
       );
       const result = yield* Effect.flip(service.generate(reference));
       assert.include(result.message, "in another repository");
+    }),
+  );
+
+  it.effect.each(["feature", "upper"] as const)(
+    "measures a pull request landed by merging %s from before the merge",
+    (branch) =>
+      Effect.gen(function* () {
+        const repositories = yield* makeRepositories;
+        const { remote } = repositories;
+        yield* git(remote, ["checkout", "--quiet", "stack-base"]);
+        yield* git(remote, ["merge", "--quiet", "--no-ff", "-m", "Land it", branch]);
+        const guide = yield* writeGuide(repositories, {
+          detail: { state: "merged", mergedAt: "2026-07-03T00:00:00Z" },
+        });
+        assert.deepStrictEqual(guide?.stops[0]?.files, [{ path: "feature.txt" }]);
+      }),
+  );
+
+  it.effect("lists a submodule update that Git settings hide", () =>
+    Effect.gen(function* () {
+      const repositories = yield* makeRepositories;
+      const { remote, workspace } = repositories;
+      yield* git(workspace, ["config", "diff.ignoreSubmodules", "all"]);
+      yield* git(remote, ["checkout", "--quiet", "feature"]);
+      yield* git(remote, ["update-index", "--add", "--cacheinfo", `160000,${"1".repeat(40)},sub`]);
+      yield* git(remote, ["commit", "--quiet", "-m", "bump the submodule"]);
+      const headSha = yield* git(remote, ["rev-parse", "HEAD"]);
+      const guide = yield* writeGuide({ ...repositories, headSha });
+      assert.sameDeepMembers(guide?.stops[0]?.files.slice() ?? [], [
+        { path: "feature.txt" },
+        { path: "sub" },
+      ]);
+    }),
+  );
+
+  it.effect("leaves unchanged lines out of excerpts when Git joins nearby edits", () =>
+    Effect.gen(function* () {
+      const repositories = yield* makeRepositories;
+      const { remote, workspace } = repositories;
+      const fs = yield* FileSystem.FileSystem;
+      const lines = Array.from({ length: 20 }, (_, index) => `line ${index + 1}`);
+      const save = (message: string) =>
+        fs
+          .writeFileString(`${remote}/feature.txt`, `${lines.join("\n")}\n`)
+          .pipe(
+            Effect.andThen(git(remote, ["add", "feature.txt"])),
+            Effect.andThen(git(remote, ["commit", "--quiet", "-m", message])),
+          );
+      yield* git(workspace, ["config", "diff.interHunkContext", "50"]);
+      yield* git(remote, ["checkout", "--quiet", "stack-base"]);
+      yield* save("the file");
+      yield* git(remote, ["checkout", "--quiet", "-B", "feature"]);
+      lines[1] = "edited";
+      lines[17] = "edited";
+      yield* save("two edits");
+      const headSha = yield* git(remote, ["rev-parse", "HEAD"]);
+      const guide = yield* writeGuide(
+        { ...repositories, headSha },
+        {
+          generate: () =>
+            Effect.succeed({
+              stops: [
+                {
+                  title: "The feature",
+                  summary: "The change.",
+                  attention: null,
+                  excerpts: [{ path: "feature.txt", side: "new", start: 1, end: 20, caption: "" }],
+                  files: [],
+                  notes: [],
+                  questions: [],
+                },
+              ],
+            }),
+        },
+      );
+      assert.deepStrictEqual(
+        guide?.stops[0]?.excerpts.map(({ start, end }) => [start, end]),
+        [
+          [2, 2],
+          [18, 18],
+        ],
+      );
     }),
   );
 });

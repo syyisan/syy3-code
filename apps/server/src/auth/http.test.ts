@@ -5,7 +5,9 @@ import {
   AuthTokenExchangeGrantType,
   AuthEnvironmentBootstrapTokenType,
   AuthAccessTokenType,
+  EnvironmentAuthenticatedAuth,
   EnvironmentHttpApi,
+  AuthSessionId,
 } from "@t3tools/contracts";
 import { expect, it } from "@effect/vitest";
 import * as Context from "effect/Context";
@@ -22,6 +24,9 @@ import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as HttpPlatform from "effect/http/HttpPlatform";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 import * as HttpApi from "effect/http-api/HttpApi";
+import * as HttpServerRequest from "effect/http/HttpServerRequest";
+import * as HttpServerResponse from "effect/http/HttpServerResponse";
+import * as Option from "effect/Option";
 import * as HttpRouter from "effect/http/HttpRouter";
 
 import * as ServerConfig from "../config.ts";
@@ -31,6 +36,7 @@ import * as EnvironmentAuth from "./EnvironmentAuth.ts";
 import { makeDpopKey } from "./dpop.testkit.ts";
 import * as ServerSecretStore from "./ServerSecretStore.ts";
 import * as AuthHttp from "./http.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 
 const DEV_TOKEN = "reusable-dev-auth-token-that-is-long-enough";
@@ -324,4 +330,79 @@ it.effect("reports expired and revoked sessions on 401 without revealing unverif
     });
     expect(forgedReply.body).not.toHaveProperty("credentialFailureReason");
   }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect.each([
+  { mode: "require", from: "127.0.0.1", headers: {}, refused: false },
+  { mode: "require", from: "100.72.10.4", headers: {}, refused: true },
+  { mode: "require", from: "192.168.1.20", headers: {}, refused: true },
+  { mode: "require", from: "127.0.0.1", headers: { "cf-ray": "8f1b" }, refused: true },
+  {
+    mode: "require",
+    from: "127.0.0.1",
+    headers: { "x-forwarded-for": "127.0.0.1, 203.0.113.9" },
+    refused: true,
+  },
+  { mode: "require", from: "127.0.0.1", headers: { forwarded: "for=203.0.113.9" }, refused: true },
+  { mode: "prefer", from: "192.168.1.20", headers: {}, refused: false },
+  { mode: "off", from: "192.168.1.20", headers: {}, refused: false },
+] as const)("conversation routes with E2EE $mode from $from $headers: refused $refused", (input) =>
+  Effect.gen(function* () {
+    const middleware = yield* EnvironmentAuthenticatedAuth;
+    const answer = (
+      group: { readonly identifier: string },
+      endpoint: { readonly identifier: string },
+    ) =>
+      middleware(Effect.succeed(HttpServerResponse.text("served")), {
+        group,
+        endpoint,
+      } as Parameters<typeof middleware>[1]).pipe(
+        Effect.provideService(HttpServerRequest.ParsedSearchParams, {}),
+        Effect.provideService(HttpRouter.RouteContext, {} as HttpRouter.RouteContext["Service"]),
+
+        Effect.provideService(
+          HttpServerRequest.HttpServerRequest,
+          HttpServerRequest.fromWeb(
+            new Request("http://host.example.test/api", { headers: input.headers }),
+          ).modify({ remoteAddress: Option.some(input.from) }),
+        ),
+        Effect.scoped,
+        Effect.map((response) => response.status),
+      );
+    const { auth, orchestration } = EnvironmentHttpApi.groups;
+    const statuses: Record<string, number> = {};
+    for (const endpoint of Object.values(orchestration.endpoints)) {
+      statuses[endpoint.identifier] = yield* answer(orchestration, endpoint);
+    }
+    const conversation = input.refused ? 403 : 200;
+    expect(statuses).toEqual({
+      activeWork: 200,
+      shellSnapshot: conversation,
+      threadSnapshot: conversation,
+      threadTranscript: conversation,
+      threadBoundedSnapshot: conversation,
+      threadHistoryPage: conversation,
+    });
+    // A client signs in and gets its socket ticket before it can encrypt anything.
+    expect(yield* answer(auth, auth.endpoints.webSocketTicket)).toBe(200);
+  }).pipe(
+    Effect.provide(
+      AuthHttp.layerAuthenticatedAuth.pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            ServerSettings.layerTest({ e2eeMode: input.mode }),
+            Layer.mock(EnvironmentAuth.EnvironmentAuth)({
+              authenticateHttpRequest: () =>
+                Effect.succeed({
+                  sessionId: AuthSessionId.make("test-session"),
+                  subject: "test",
+                  method: "bearer-access-token",
+                  scopes: ["orchestration:read"],
+                }),
+            }),
+          ),
+        ),
+      ),
+    ),
+  ),
 );

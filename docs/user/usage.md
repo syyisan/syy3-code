@@ -1,7 +1,7 @@
 # Usage and limits
 
 Open **Usage** from the sidebar or the command palette, or press `mod+u` on web and
-desktop when the terminal is not focused. Customize `usage.open` in
+desktop when the terminal is not focused. Press it again to close Usage. Customize **Usage: Toggle** in
 **Settings → Keybindings**.
 
 On mobile, choose **Usage** in the workspace navigation.
@@ -47,7 +47,7 @@ variable to the same directory. Pi includes recorded tool and summary costs unde
 Muse Code reads native session history, including child sessions, from the home reported by the
 configured Muse CLI. Its environment settings, including `XDG_DATA_HOME`, apply. Models without
 known prices still contribute tokens and appear as unpriced; set custom prices to estimate their cost.
-[Local models](./local-models.md) are never priced from the public list and stay out of the
+[Local models](./local-models.md) are never priced automatically and stay out of the
 cost total; a custom price shows only as an estimate on their row.
 Use absolute paths or `~/` paths in the account's environment settings; relative environment paths
 depend on each project's working directory and cannot be reliably discovered by Usage. Accounts
@@ -65,8 +65,9 @@ environments are selected by default. The dropdown shows which environments are 
 results appear as each one responds, and figures still updating are dimmed. Cursor shows its last
 saved totals first, then updates them when Cursor's API responds.
 
-If recent work is missing or a new model shows no cost, refresh to rescan session history and
-update model pricing.
+If recent work is missing, refresh to rescan session history. syy3code does not download model
+prices, so a refresh does not add a missing one. A new install shows a cost only where the provider
+reports it or you [set a price](#set-custom-model-prices).
 
 ## Read usage from the CLI
 
@@ -182,8 +183,9 @@ context use against the model's limit. A tick on the bar marks where the provide
 automatically, when it reports that point.
 
 OpenCode Go reports its session, weekly, and monthly allowance when OpenCode runs locally in
-the environment. T3 cannot report limits for external OpenCode servers because their credentials
-belong to the remote server. Limits need an OpenCode Go API key, or an OpenCode Console connected
+the environment. An external OpenCode 2 server reports the Go allowance and Console budgets of its
+connected workspace. T3 cannot report limits for an external OpenCode 1.x server because its
+credentials belong to that server. Locally, limits need an OpenCode Go API key, or an OpenCode Console connected
 in OpenCode with an API key. A Console browser sign-in alone does not report them. You can also add
 your Go API key as `OPENCODE_API_KEY` in the OpenCode instance's **Environment variables**, then
 refresh provider status. Cursor reports
@@ -207,15 +209,17 @@ using a proxy through `ANTHROPIC_AUTH_TOKEN`.
 To see pooled accounts, open **Settings → Providers → Usage providers → Add hub**. Choose the
 environment that will connect to the hub and enter its URL and management key.
 
-The hub's Codex, Claude, xAI (shown as Grok) and Antigravity accounts appear under **Usage → Limits**;
-accounts for other providers are not read. Codex accounts show banked reset credits; select an
-account and choose **Use reset** to redeem one. No hub plugin is required.
+The hub's Codex, Claude, and xAI (shown as Grok) accounts appear under **Usage → Limits**; accounts
+for other providers, such as Antigravity, are not read. Codex accounts show banked reset credits;
+select an account and choose **Use reset** to redeem one. No hub plugin is required.
 
 This connection supplies usage information; configure
 the provider separately to send agent requests through the hub. A thread uses the hub's limits and
 reset times only when its provider's endpoint has the same address as the hub, for example
 `http://127.0.0.1:8317` for both. Remove the hub from the same settings section when you no longer
 need it.
+
+If Claude threads run through the hub, also [set it up to keep Claude's prompt cache](./providers-claude.md#cliproxyapi).
 
 ## Connect an HTTP quota source
 
@@ -266,7 +270,8 @@ Session, Weekly, or both for each provider. Reopen T3 to refresh expired reading
 
 On web and desktop, open Usage from the command palette. While on Usage,
 press `C`, `T`, or `L` for Cost, Tokens, or Limits while not typing in a field.
-Use `Ctrl+Shift+1/2/3/4` (`Cmd+Shift+1/2/3/4` on macOS) for the past
-24 hours, 7 days, 30 days, or 90 days. Period shortcuts do nothing on Limits.
+Use `Ctrl+Shift+1/2/3/4` for the past 24 hours, 7 days, 30 days, or 90 days.
+On macOS these are `Cmd+Shift+1`, `Cmd+Shift+2`, `Cmd+Option+3`, and `Cmd+Option+4`,
+because macOS takes screenshots with `Cmd+Shift+3` and `Cmd+Shift+4`. Period shortcuts do nothing on Limits.
 Press `Escape` to return to the previous page. Customize these shortcuts in
 **Settings → Keybindings**.

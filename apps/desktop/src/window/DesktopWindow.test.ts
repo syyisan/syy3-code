@@ -63,6 +63,7 @@ import {
   QUIT_SHORTCUT_CHANNEL,
   SNAP_SHOT_EVENT_CHANNEL,
   SYSTEM_RESUME_CHANNEL,
+  WINDOW_HIDDEN_STATE_CHANNEL,
 } from "../ipc/channels.ts";
 import * as DesktopServerExposure from "../backend/DesktopServerExposure.ts";
 import * as DesktopActiveWork from "./DesktopActiveWork.ts";
@@ -344,6 +345,7 @@ function layerTest(input: {
     setWslBackendEnabled: () => Effect.die("unexpected WSL backend toggle"),
     setWslDistro: () => Effect.die("unexpected WSL distro change"),
     setWslOnly: () => Effect.die("unexpected WSL-only toggle"),
+    setCustomFrontend: () => Effect.die("unexpected custom frontend change"),
     setLocalEnvironmentEnabled: () => Effect.die("unexpected local environment toggle"),
     applyWslWindowsFallback: Effect.die("unexpected WSL Windows fallback"),
     applyWslWindowsFallbackInMemory: Effect.die("unexpected WSL Windows fallback"),
@@ -990,6 +992,22 @@ describe("DesktopWindow", () => {
         assert.equal(popup.reload.mock.calls.length, 0);
         assert.equal(popup.reloadIgnoringCache.mock.calls.length, 0);
         assert.equal(popup.toggleDevTools.mock.calls.length, 0);
+
+        const openSettingsWhileLoading = Effect.gen(function* () {
+          fakeWindow.window.webContents.isLoadingMainFrame = () => true;
+          yield* desktopWindow.dispatchMenuAction("open-settings");
+          fakeWindow.webContentsOnce.mock.calls.findLast(
+            ([name]) => name === "did-finish-load",
+          )?.[1]();
+        });
+        // A reload keeps its page and gets the message; a new window opens at Settings.
+        yield* openSettingsWhileLoading;
+        assert.equal(fakeWindow.send.mock.calls.length, 2);
+        assert.equal(fakeWindow.loadURL.mock.lastCall?.[0], "syy3code-dev://app/");
+        yield* Ref.set(mainWindow, Option.none());
+        yield* openSettingsWhileLoading;
+        assert.equal(fakeWindow.send.mock.calls.length, 2);
+        assert.equal(fakeWindow.loadURL.mock.lastCall?.[0], "syy3code-dev://app/#/settings");
       }).pipe(Effect.provide(layer));
     }),
   );
@@ -1079,7 +1097,8 @@ describe("DesktopWindow", () => {
       yield* Effect.gen(function* () {
         const windows = yield* DesktopWindow.DesktopWindow;
         yield* windows.dispatchMenuAction("open-settings");
-        assert.deepEqual(main.send.mock.calls, [["desktop:menu-action", "open-settings"]]);
+        assert.equal(main.send.mock.calls.length, 0);
+        assert.equal(main.loadURL.mock.lastCall?.[0], "syy3code-dev://app/#/settings");
         assert.equal(auxiliary.send.mock.calls.length, 0);
         assert.equal(yield* Ref.get(createCount), 1);
         assert.strictEqual(yield* windows.ensureMain, main.window);
@@ -1374,6 +1393,33 @@ describe("DesktopWindow", () => {
         assert.deepEqual(mainWindowBoundsUpdates, [{ x: 80, y: 60, width: 1280, height: 840 }]);
       }).pipe(Effect.provide(layer));
     }),
+  );
+
+  it.effect.each(["enter-full-screen", "focus"])(
+    "tells the page its window is visible again when only %s reports the return",
+    (event) =>
+      Effect.gen(function* () {
+        const fakeWindow = makeFakeBrowserWindow();
+        const layer = layerTest({
+          window: fakeWindow.window,
+          createCount: yield* Ref.make(0),
+          mainWindow: yield* Ref.make<Option.Option<Electron.BrowserWindow>>(Option.none()),
+        });
+        yield* Effect.gen(function* () {
+          const desktopWindow = yield* DesktopWindow.DesktopWindow;
+          yield* desktopWindow.handleBackendReady(new URL("http://127.0.0.1:3773"));
+          const sent = () =>
+            fakeWindow.send.mock.calls.filter(
+              ([channel]) => channel === WINDOW_HIDDEN_STATE_CHANNEL,
+            );
+          fakeWindow.isMinimized.mockReturnValue(true);
+          fakeWindow.windowListeners.get("minimize")?.();
+          assert.deepEqual(sent().at(-1), [WINDOW_HIDDEN_STATE_CHANNEL, true]);
+          fakeWindow.isMinimized.mockReturnValue(false);
+          fakeWindow.windowListeners.get(event)?.();
+          assert.deepEqual(sent().at(-1), [WINDOW_HIDDEN_STATE_CHANNEL, false]);
+        }).pipe(Effect.provide(layer));
+      }),
   );
 
   it.effect("flushes normal bounds when minimized before the debounce completes", () =>
@@ -1798,6 +1844,46 @@ describe("DesktopWindow", () => {
           return callback.mock.lastCall?.[0];
         });
         assert.deepEqual(answers, [false, true]);
+      }).pipe(Effect.provide(layer));
+    }),
+  );
+
+  it.effect("opens the edit context menu as a keyboard menu when the keyboard opened it", () =>
+    Effect.gen(function* () {
+      const fakeWindow = makeFakeBrowserWindow();
+      const createCount = yield* Ref.make(0);
+      const mainWindow = yield* Ref.make<Option.Option<Electron.BrowserWindow>>(Option.none());
+      const popup = yield* Deferred.make<ElectronMenu.ElectronMenuTemplateInput>();
+      const layer = layerTest({
+        window: fakeWindow.window,
+        createCount,
+        mainWindow,
+        onPopupTemplate: (input) => Deferred.succeed(popup, input),
+      });
+
+      yield* Effect.gen(function* () {
+        const desktopWindow = yield* DesktopWindow.DesktopWindow;
+        yield* desktopWindow.handleBackendReady(new URL("http://127.0.0.1:3773"));
+
+        const contextMenu = fakeWindow.webContentsListeners.get("context-menu");
+        if (!contextMenu) {
+          return yield* Effect.die("context-menu listener was not registered");
+        }
+        contextMenu(
+          { preventDefault: vi.fn() },
+          {
+            linkURL: "",
+            misspelledWord: "",
+            dictionarySuggestions: [],
+            mediaType: "none",
+            menuSourceType: "keyboard",
+            editFlags: { canCut: true, canCopy: true, canPaste: true, canSelectAll: true },
+          },
+        );
+
+        const input = yield* Deferred.await(popup);
+        // Electron's popup() selects the first item only when sourceType says the keyboard opened it.
+        assert.deepEqual(Reflect.get(input, "source"), Option.some("keyboard"));
       }).pipe(Effect.provide(layer));
     }),
   );

@@ -10,6 +10,7 @@ import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 
 import * as ServerConfig from "../../config.ts";
+import * as ServerSettings from "../../serverSettings.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { ProviderAdapterDriverCreateError } from "@t3tools/provider-core/server/adapterDriver";
@@ -144,6 +145,7 @@ export function layer(input: {
         NodeCrypto.layer,
         IdAllocator.layer,
         PortScanner.layerTest,
+        ServerSettings.layerTest().pipe(Layer.orDie),
       ),
     ),
   );

@@ -7,6 +7,7 @@ import {
   getProviderStatusMessage,
   isProviderStatusBannerDismissedForSession,
   shouldShowProviderStatusBanner,
+  welcomeSetupFor,
 } from "./ProviderStatusBanner";
 
 const provider: ServerProvider = {
@@ -109,6 +110,36 @@ describe("compatibility banners", () => {
   });
 });
 
+it("leaves a CLI that an update is still replacing to the update's own status", () => {
+  const { compatibilityAdvisory: _advisory, ...healthy } = provider;
+  const missing: ServerProvider = {
+    ...healthy,
+    installed: false,
+    version: null,
+    status: "error",
+    auth: { status: "unknown" },
+    message: "Could not start Codex CLI.",
+  };
+  const updateState = {
+    status: "running",
+    startedAt: provider.checkedAt,
+    finishedAt: null,
+    message: "An update is already running.",
+    output: null,
+  } as const;
+  expect(shouldShowProviderStatusBanner(missing, false)).toBe(true);
+  const updating = { ...missing, updateState };
+  expect(shouldShowProviderStatusBanner(updating, false)).toBe(false);
+  expect(getProviderStatusMessage(updating)).toBe("An update is already running.");
+  // Signing in is still up to the user while an update runs.
+  expect(
+    shouldShowProviderStatusBanner(
+      { ...updating, installed: true, auth: { status: "unauthenticated" } },
+      false,
+    ),
+  ).toBe(true);
+});
+
 describe("banner dismissal", () => {
   const { compatibilityAdvisory: _advisory, ...healthy } = provider;
   const failing: ServerProvider = {
@@ -144,5 +175,59 @@ describe("banner dismissal", () => {
         getProviderStatusDismissalKey("environment-d", failing),
       ),
     ).toBe(false);
+  });
+});
+
+describe("welcomeSetupFor", () => {
+  it("sends a CLI that was never installed, or a signed-out one, to Welcome when the server can set it up", () => {
+    const canSetUp = { canInstall: true, canAuthenticate: true };
+    const missing = { installed: false, status: "error", auth: { status: "unknown" } } as const;
+    const signedOut = { status: "error", auth: { status: "unauthenticated" } } as const;
+    expect(welcomeSetupFor({ ...provider, ...missing, setup: canSetUp })).toBe("install");
+    expect(welcomeSetupFor({ ...provider, ...signedOut, setup: canSetUp })).toBe("signIn");
+    // An older server keeps the usual banner with its PATH advice.
+    expect(welcomeSetupFor({ ...provider, ...missing })).toBe(null);
+    expect(welcomeSetupFor({ ...provider, ...signedOut })).toBe(null);
+    expect(welcomeSetupFor({ ...provider, setup: canSetUp })).toBe(null);
+  });
+
+  it("sends a CLI that lost its files to Settings, which can put them back", () => {
+    const { compatibilityAdvisory: _advisory, ...healthy } = provider;
+    const broken: ServerProvider = {
+      ...healthy,
+      installed: false,
+      version: null,
+      status: "error",
+      auth: { status: "unknown" },
+      message: "Could not start Codex CLI (`codex`). Check Settings.",
+      setup: { canInstall: true, canAuthenticate: true },
+      versionAdvisory: {
+        status: "unknown",
+        currentVersion: null,
+        latestVersion: null,
+        updateCommand: "npm install -g @openai/codex@latest",
+        canUpdate: true,
+        needsReinstall: true,
+        checkedAt: provider.checkedAt,
+        message: null,
+      },
+    };
+    expect(shouldShowProviderStatusBanner(broken, false)).toBe(true);
+    expect(welcomeSetupFor(broken)).toBe(null);
+    expect(getProviderStatusMessage(broken)).toBe(
+      "Codex does not start. An update that was cut off can cause this.",
+    );
+  });
+
+  it("does not offer setup before the provider's first check has finished", () => {
+    const notCheckedYet = {
+      installed: false,
+      version: null,
+      status: "warning",
+      auth: { status: "unknown" },
+      message: "Claude provider status has not been checked in this session yet.",
+      setup: { canInstall: true, canAuthenticate: true },
+    } as const;
+    expect(welcomeSetupFor({ ...provider, ...notCheckedYet })).toBe(null);
   });
 });

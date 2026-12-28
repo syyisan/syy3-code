@@ -84,7 +84,7 @@ export function effectiveGitHubAccount(
   accounts: ReadonlyArray<GitHubAuthStatusAccount>,
   settings: GitHubSettings,
 ): GitHubAuthStatusAccount | undefined {
-  const choice = settings.hosts[host];
+  const choice = Object.hasOwn(settings.hosts, host) ? settings.hosts[host] : undefined;
   if (choice?.enabled === false) return undefined;
   const usable = accounts.filter((account) => account.host === host && account.authenticated);
   return (

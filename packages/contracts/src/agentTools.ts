@@ -7,7 +7,7 @@ import {
   ThreadId,
   TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
-import { ProviderInstanceId } from "./providerInstance.ts";
+import { ProviderDriverKind, ProviderInstanceId } from "./providerInstance.ts";
 
 /**
  * MCP servers and skill switches that T3 applies to every provider session.
@@ -65,10 +65,39 @@ export const McpStdioTransport = Schema.Struct({
 });
 export type McpStdioTransport = typeof McpStdioTransport.Type;
 
+/**
+ * A client the user registered with the server's OAuth provider, for servers such as Google's
+ * that don't let a client register itself. Its secret is kept like a variable's value.
+ */
+export const McpServerOAuth = Schema.Struct({
+  clientId: TrimmedNonEmptyString,
+  /**
+   * The authorization server this client belongs to. Without it, a client with a secret signs in
+   * only at the MCP server's own origin, so a discovery document can't send the secret elsewhere.
+   */
+  issuer: Schema.optionalKey(TrimmedNonEmptyString),
+  /**
+   * The token endpoint, when it isn't on the issuer's origin. A client secret set here goes only
+   * to the issuer's origin or to this exact address.
+   */
+  tokenEndpoint: Schema.optionalKey(TrimmedNonEmptyString),
+  clientSecret: Schema.optionalKey(
+    Schema.Struct({
+      value: Schema.String.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
+      sensitive: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+      valueRedacted: Schema.optionalKey(Schema.Boolean),
+      /** The server it was saved under, after a rename. */
+      storedAs: Schema.optionalKey(Schema.Struct({ server: TrimmedNonEmptyString })),
+    }),
+  ),
+});
+export type McpServerOAuth = typeof McpServerOAuth.Type;
+
 export const McpHttpTransport = Schema.Struct({
   type: Schema.Literal("http"),
   url: TrimmedNonEmptyString,
   headers: Schema.Array(McpServerVariable).pipe(Schema.withDecodingDefault(Effect.succeed([]))),
+  oauth: Schema.optionalKey(McpServerOAuth),
 });
 export type McpHttpTransport = typeof McpHttpTransport.Type;
 
@@ -89,14 +118,45 @@ export type McpServerConfig = typeof McpServerConfig.Type;
 export const McpServerProjectOverride = Schema.Struct({
   enabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   transport: Schema.optionalKey(McpServerTransport),
+  /** Whether the project's own command server starts with every session. Unset follows `eagerMcpServers`. */
+  eager: Schema.optionalKey(Schema.Boolean),
 });
 export type McpServerProjectOverride = typeof McpServerProjectOverride.Type;
+
+/**
+ * A transport as a client saves it. Leaving `oauth` out keeps what the server holds for the same
+ * URL, since older clients don't know the key; `null` clears it.
+ */
+const McpServerTransportWrite = Schema.Union([
+  McpStdioTransport,
+  Schema.Struct({
+    ...McpHttpTransport.fields,
+    oauth: Schema.optionalKey(Schema.NullOr(McpServerOAuth)),
+  }),
+]);
+
+export const McpServerConfigWrite = Schema.Struct({
+  ...McpServerConfig.fields,
+  transport: McpServerTransportWrite,
+});
+export type McpServerConfigWrite = typeof McpServerConfigWrite.Type;
+
+export const McpServerProjectOverrideWrite = Schema.Struct({
+  ...McpServerProjectOverride.fields,
+  transport: Schema.optionalKey(McpServerTransportWrite),
+});
+export type McpServerProjectOverrideWrite = typeof McpServerProjectOverrideWrite.Type;
 
 export const McpServers = Schema.Record(McpServerName, McpServerConfig);
 export type McpServers = typeof McpServers.Type;
 
 export const McpServerProjectOverrides = Schema.Record(McpServerName, McpServerProjectOverride);
 export type McpServerProjectOverrides = typeof McpServerProjectOverrides.Type;
+
+export const McpServerProjectOverridesWrite = Schema.Record(
+  McpServerName,
+  McpServerProjectOverrideWrite,
+);
 
 /**
  * Skills switched off on the environment, by the name agents invoke them
@@ -131,6 +191,12 @@ export type ThreadToolOverrides = typeof ThreadToolOverrides.Type;
 export interface ResolvedMcpServer {
   readonly name: McpServerName;
   readonly transport: McpServerTransport;
+  /** The project that defines it; absent or null for the environment's own. */
+  readonly projectId?: ProjectId | null;
+  /** The transport as settings hold it, once `transport` has its `${NAME}` references filled in. */
+  readonly configured?: McpServerTransport;
+  /** A command server that starts with every session, not on first use. */
+  readonly eager?: boolean;
 }
 
 /** Variables as a provider needs them; a redacted value that never materialized is dropped. */
@@ -150,6 +216,20 @@ export function mcpServerTransportSummary(transport: McpServerTransport): string
   return transport.type === "stdio"
     ? [transport.command, ...transport.args].join(" ")
     : transport.url;
+}
+
+/** Whether a secret saved for `saved` may stay when the server moves to `next`. */
+export function sameMcpServerOrigin(saved: string, next: string): boolean {
+  if (saved === next) return true;
+  // `${NAME}` can stand for any part of the address, and parsing would fold its case.
+  if (saved.includes("${") || next.includes("${")) return false;
+  try {
+    // Not `URL.canParse`: clients ask too, and Safari before 17 lacks it.
+    const { origin } = new URL(saved);
+    return origin !== "null" && origin === new URL(next).origin;
+  } catch {
+    return false;
+  }
 }
 
 // ── Listing ──────────────────────────────────────────────────────────
@@ -207,3 +287,132 @@ export class AgentToolsListError extends Schema.TaggedError<AgentToolsListError>
     cause: Schema.optional(Schema.Defect()),
   },
 ) {}
+
+// ── Servers agents configure themselves ─────────────────────────────
+
+/** Where an agent's own config names a server. */
+export const AgentMcpServerSource = Schema.Struct({
+  /** The agent, as the user knows it: "Claude", "Codex", "Cursor". */
+  agent: Schema.String,
+  /** The provider driver that runs that agent, for its icon. */
+  driver: ProviderDriverKind,
+  /** The config file, with the home folder written as `~`. */
+  file: Schema.String,
+  /** The folder of the one project the agent loads it in. */
+  project: Schema.optionalKey(Schema.String),
+  /** Switched off in that agent's config. */
+  disabled: Schema.optionalKey(Schema.Boolean),
+});
+export type AgentMcpServerSource = typeof AgentMcpServerSource.Type;
+
+/**
+ * A server an agent loads from its own config, as T3 would save it. Written environment and
+ * header values stay behind: they are left empty and sensitive for the user to enter, while
+ * `${NAME}` references come along as they are.
+ */
+export const AgentMcpServer = Schema.Struct({
+  /** The agent's name for it, which T3 may not accept as is. */
+  name: Schema.String,
+  /** Absent when T3 can't run it: `sse` servers predate the HTTP transport T3 speaks. */
+  transport: Schema.optionalKey(McpServerTransport),
+  unsupported: Schema.optionalKey(Schema.Literal("sse")),
+  /** Variables and headers whose written values the user enters again. */
+  valuesToEnter: Schema.Array(Schema.String),
+  /** Settings T3 keeps no place for, such as a working folder or timeouts. */
+  dropped: Schema.Array(Schema.String),
+  sources: Schema.Array(AgentMcpServerSource),
+  /**
+   * Environment variables standing in for keys written into the command, arguments or URL, which
+   * settings keep readable. The keys stay behind, so the user sets these.
+   */
+  keysToSet: Schema.optionalKey(Schema.Array(Schema.String)),
+  /**
+   * Names this reading of the server, written values included, without telling them. Sent back
+   * with an import, so a config that changed since is read again first. Good until a restart.
+   */
+  version: Schema.optionalKey(Schema.String),
+  /** Environment servers that look like this one but hold the written values of another listed. */
+  notSavedAs: Schema.optionalKey(Schema.Array(Schema.String)),
+  /** `${…}` text the agent and T3 may not fill in alike, so a copy could mean something else. */
+  referencesToCheck: Schema.optionalKey(Schema.Array(Schema.String)),
+});
+export type AgentMcpServer = typeof AgentMcpServer.Type;
+
+/** An agent's config that couldn't be read, so its servers aren't listed. Never says what it holds. */
+export const UnreadAgentMcpFile = Schema.Struct({
+  agent: Schema.String,
+  driver: ProviderDriverKind,
+  file: Schema.String,
+  reason: Schema.Literals(["unreadable", "too-large", "invalid"]),
+});
+export type UnreadAgentMcpFile = typeof UnreadAgentMcpFile.Type;
+
+export const AgentMcpServers = Schema.Struct({
+  servers: Schema.Array(AgentMcpServer),
+  unread: Schema.optionalKey(Schema.Array(UnreadAgentMcpFile)),
+});
+export type AgentMcpServers = typeof AgentMcpServers.Type;
+
+/**
+ * Adds an agent's server to the environment's. A variable sent back empty with `valueRedacted` is
+ * filled in on the server from the agent's config, so its value never reaches a client; after a
+ * rename, `storedAs.variable` is its name in that config.
+ */
+export const AgentMcpServerImportInput = Schema.Struct({
+  /** Where the agent's config names it, as listed. */
+  from: Schema.Struct({
+    name: Schema.String,
+    file: Schema.String,
+    project: Schema.optionalKey(Schema.String),
+    /** As listed. Without it, no written value is filled in. */
+    version: Schema.optionalKey(Schema.String),
+  }),
+  name: McpServerName,
+  server: McpServerConfigWrite,
+});
+export type AgentMcpServerImportInput = typeof AgentMcpServerImportInput.Type;
+
+export class AgentMcpServerImportError extends Schema.TaggedError<AgentMcpServerImportError>()(
+  "AgentMcpServerImportError",
+  {
+    /** `changed`: the agent's config no longer has the server at this address with these values. */
+    reason: Schema.Literals(["changed", "name-taken"]),
+  },
+) {
+  override get message(): string {
+    return this.reason === "changed"
+      ? "The agent's config changed since it was read."
+      : "There is already a server with this name.";
+  }
+}
+
+const mcpServerNameBase = (name: string) =>
+  name
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, "-")
+    .replace(/^[^a-z]+/, "")
+    .replace(/-+$/, "")
+    .slice(0, MCP_SERVER_NAME_MAX_CHARS) || "server";
+
+const numberedMcpServerName = (base: string, suffix: number) =>
+  `${base.slice(0, MCP_SERVER_NAME_MAX_CHARS - String(suffix).length - 1)}-${suffix}`;
+
+/** A name T3 accepts for a server an agent named `name`, unused among `taken`. */
+export function suggestMcpServerName(name: string, taken: ReadonlySet<string>): string {
+  const base = mcpServerNameBase(name);
+  const free = (candidate: string) =>
+    !taken.has(candidate) && !RESERVED_MCP_SERVER_NAMES.has(candidate);
+  if (free(base)) return base;
+  for (let suffix = 2; ; suffix += 1) {
+    const candidate = numberedMcpServerName(base, suffix);
+    if (free(candidate)) return candidate;
+  }
+}
+
+/** Whether `suggestMcpServerName` can pick `candidate` for a server an agent named `name`. */
+export function isSuggestedMcpServerName(name: string, candidate: string): boolean {
+  if (RESERVED_MCP_SERVER_NAMES.has(candidate)) return false;
+  const base = mcpServerNameBase(name);
+  const suffix = Number(/-(\d+)$/.exec(candidate)?.[1]);
+  return candidate === base || (suffix >= 2 && candidate === numberedMcpServerName(base, suffix));
+}

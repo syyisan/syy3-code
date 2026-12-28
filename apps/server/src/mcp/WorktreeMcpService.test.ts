@@ -7,6 +7,7 @@ import {
   type OrchestrationV2ThreadProjection,
   type Project,
   ProjectId,
+  RunId,
   ProviderInstanceId,
   ThreadId,
   WorktreeMcpHandoffInput,
@@ -38,6 +39,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as VcsStatusBroadcaster from "../vcs/VcsStatusBroadcaster.ts";
 import type * as McpInvocationContext from "./McpInvocationContext.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
+import { withWorkspaceLease } from "../workspace/workspaceLease.ts";
 import * as WorktreeMcpService from "./WorktreeMcpService.ts";
 
 const environmentId = EnvironmentId.make("environment-worktree-test");
@@ -254,16 +256,6 @@ const makeHarness = (options: HarnessOptions = {}) => {
       totalCount: options.existingBranchWorktreePath === undefined ? 0 : 1,
     }),
   );
-  const localStatus = vi.fn((_: unknown) =>
-    Effect.succeed({
-      isRepo: options.notARepo !== true,
-      hasPrimaryRemote: true,
-      isDefaultRef: false,
-      refName: options.currentBranch === undefined ? "dev" : options.currentBranch,
-      hasWorkingTreeChanges: false,
-      workingTree: { files: [], insertions: 0, deletions: 0 },
-    }),
-  );
   const refreshStatus = vi.fn((_: string) => Effect.die("refreshStatus stub"));
   const refreshAfterCheckout = vi.fn((_: string) => Effect.void);
   const runForThread = vi.fn((input: { readonly worktreePath: string }) => {
@@ -317,7 +309,10 @@ const makeHarness = (options: HarnessOptions = {}) => {
         Layer.mock(GitWorkflowService.GitWorkflowService)({
           listRefs,
           listLocalBranchNames,
-          localStatus,
+          repositoryRoot: (cwd) => Effect.succeed(options.notARepo === true ? null : cwd),
+          currentBranch: () =>
+            Effect.succeed(options.currentBranch === undefined ? "dev" : options.currentBranch),
+          prepareWorktreeCheckout: () => Effect.succeed(Effect.succeed(null)),
           fetchWorktreeBaseCommit,
           createWorktree,
           removeWorktree,
@@ -365,7 +360,6 @@ const makeHarness = (options: HarnessOptions = {}) => {
     createWorktree,
     removeWorktree,
     deleteLocalBranch,
-    localStatus,
     runForThread,
   };
 };
@@ -391,7 +385,7 @@ const runHandoff = (
 ) =>
   Effect.gen(function* () {
     const service = yield* WorktreeMcpService.WorktreeMcpService;
-    return yield* service.handoff(harness.scope, input);
+    return yield* service.handoff(harness.scope, input, null);
   }).pipe(Effect.provide(harness.layer));
 
 const runStatus = (harness: ReturnType<typeof makeHarness>) =>
@@ -421,6 +415,26 @@ describe("t3_worktree_handoff", () => {
         }),
       );
     });
+  });
+
+  it.effect("reports a skipped prompt when Stop reached the calling run before binding", () => {
+    // The orchestrator leaves the run out of such a commit.
+    const harness = makeHarness();
+    const callerRunId = RunId.make("run:worktree-caller");
+    return Effect.gen(function* () {
+      const service = yield* WorktreeMcpService.WorktreeMcpService;
+      const result = yield* service.handoff(
+        harness.scope,
+        { branch: "feature/stopped", continuationPrompt: "Keep going." },
+        callerRunId,
+      );
+      expect(harness.dispatch).toHaveBeenCalledWith(
+        expect.objectContaining({
+          continuation: expect.objectContaining({ resumeRunId: callerRunId }),
+        }),
+      );
+      expect(result.continuation).toEqual({ status: "skipped" });
+    }).pipe(Effect.provide(harness.layer));
   });
 
   it.effect("uses the fetched commit and remote PR base for an explicit local alias", () =>
@@ -542,6 +556,7 @@ describe("t3_worktree_handoff", () => {
       });
       expect(harness.createWorktree).toHaveBeenCalledWith(
         expect.objectContaining({ refName: "dev", baseRefName: "dev" }),
+        expect.anything(),
       );
       expect(result.startedFromOrigin).toBe(false);
     });
@@ -594,58 +609,96 @@ describe("t3_worktree_handoff", () => {
     });
   });
 
-  it.effect("keeps a branch the layout command reused when it backs out", () =>
-    Effect.gen(function* () {
-      const api = { name: "api", path: `${workspaceRoot}/api` };
-      const web = { name: "web", path: `${workspaceRoot}/web` };
-      const root = "/worktrees/project/feature";
-      const remove = vi.fn((_: Parameters<TaskFolders.TaskFolders["Service"]["remove"]>[0]) =>
-        Effect.succeed({ removed: [], kept: [] }),
-      );
-      const harness = makeHarness({
-        threadAttachedOnRecheck: true,
-        taskFolders: {
-          plan: () =>
-            Effect.succeed({
-              projectId,
-              projectRoot: workspaceRoot,
-              projectIsRepository: false,
-              anchor: workspaceRoot,
-              repositories: [api, web],
-              trackedRepositories: [api.path, web.path],
-              laysOutFolder: true,
-            }),
-          create: ({ branch }) =>
-            Effect.succeed({
-              taskFolder: {
-                root,
+  it.effect("holds the worktree's lease while it backs out", () => {
+    let held: boolean | undefined;
+    const harness = makeHarness({
+      threadAttachedOnRecheck: true,
+      git: {
+        removeWorktree: ({ path }) =>
+          Effect.gen(function* () {
+            let joined = false;
+            yield* withWorkspaceLease(
+              path,
+              Effect.sync(() => {
+                joined = true;
+              }),
+            ).pipe(Effect.forkDetach({ startImmediately: true }));
+            held = !joined;
+          }),
+      },
+    });
+    return Effect.gen(function* () {
+      yield* Effect.exit(runHandoff(harness, { branch: "feature/leased" }));
+      expect(held).toBe(true);
+    });
+  });
+
+  it.effect(
+    "keeps a branch the layout command reused, and holds the lease, when it backs out",
+    () =>
+      Effect.gen(function* () {
+        let held: boolean | undefined;
+        const api = { name: "api", path: `${workspaceRoot}/api` };
+        const web = { name: "web", path: `${workspaceRoot}/web` };
+        const root = "/worktrees/project/feature";
+        const remove = vi.fn((_: Parameters<TaskFolders.TaskFolders["Service"]["remove"]>[0]) =>
+          Effect.gen(function* () {
+            let joined = false;
+            yield* withWorkspaceLease(
+              root,
+              Effect.sync(() => {
+                joined = true;
+              }),
+            ).pipe(Effect.forkDetach({ startImmediately: true }));
+            held = !joined;
+            return { removed: [], kept: [] };
+          }),
+        );
+        const harness = makeHarness({
+          threadAttachedOnRecheck: true,
+          taskFolders: {
+            plan: () =>
+              Effect.succeed({
                 projectId,
                 projectRoot: workspaceRoot,
+                projectIsRepository: false,
                 anchor: workspaceRoot,
-                projectPath: root,
-                projectIsWorktree: false,
-                repositories: [api, web].map(({ name, path }) => ({
-                  name,
-                  repositoryPath: path,
-                  worktreePath: `${root}/${name}`,
-                })),
-              },
-              branch,
-              laidOutByProject: true,
-              existingBranchIn: new Set([web.path]),
-              repositoriesStartedFromOrigin: false,
-              skippedRepositories: [],
-            }),
-          remove,
-        },
-      });
-      const exit = yield* Effect.exit(runHandoff(harness, { branch: "feature/reused" }));
-      expectTypedFailure(exit, { _tag: "WorktreeMcpFailure", code: "already_in_worktree" });
-      const removal = remove.mock.calls[0]?.[0];
-      expect(removal?.deleteBranch).toBe("feature/reused");
-      expect(removal?.deleteBranchIn?.has(api.path)).toBe(true);
-      expect(removal?.deleteBranchIn?.has(web.path)).toBe(false);
-    }),
+                repositories: [api, web],
+                trackedRepositories: [api.path, web.path],
+                laysOutFolder: true,
+              }),
+            create: ({ branch }) =>
+              Effect.succeed({
+                taskFolder: {
+                  root,
+                  projectId,
+                  projectRoot: workspaceRoot,
+                  anchor: workspaceRoot,
+                  projectPath: root,
+                  projectIsWorktree: false,
+                  repositories: [api, web].map(({ name, path }) => ({
+                    name,
+                    repositoryPath: path,
+                    worktreePath: `${root}/${name}`,
+                  })),
+                },
+                branch,
+                laidOutByProject: true,
+                existingBranchIn: new Set([web.path]),
+                repositoriesStartedFromOrigin: false,
+                skippedRepositories: [],
+              }),
+            remove,
+          },
+        });
+        const exit = yield* Effect.exit(runHandoff(harness, { branch: "feature/reused" }));
+        expectTypedFailure(exit, { _tag: "WorktreeMcpFailure", code: "already_in_worktree" });
+        const removal = remove.mock.calls[0]?.[0];
+        expect(removal?.deleteBranch).toBe("feature/reused");
+        expect(removal?.deleteBranchIn?.has(api.path)).toBe(true);
+        expect(removal?.deleteBranchIn?.has(web.path)).toBe(false);
+        expect(held).toBe(true);
+      }),
   );
 
   it.effect("removes the created worktree when the recheck read fails", () => {
@@ -673,6 +726,27 @@ describe("t3_worktree_handoff", () => {
         path: "/worktrees/project/feature/archived-race",
         force: true,
       });
+    });
+  });
+
+  it.effect("says where the folder is when backing out could not remove it", () => {
+    const heldFolder = import.meta.dirname;
+    const harness = makeHarness({
+      threadArchivedOnRecheck: true,
+      removeWorktreeFails: true,
+      git: {
+        createWorktree: () =>
+          Effect.succeed({ worktree: { path: heldFolder, refName: "feature/held" } }),
+      },
+    });
+    return Effect.gen(function* () {
+      const exit = yield* Effect.exit(runHandoff(harness, { branch: "feature/held" }));
+      expectTypedFailure(exit, {
+        _tag: "WorktreeMcpFailure",
+        code: "invalid_request",
+        message: `Thread '${threadId}' was archived while the worktree was being created; the handoff was rolled back. The folder made for it could not be removed and is still at ${heldFolder}.`,
+      });
+      expect(harness.removeWorktree).toHaveBeenCalledTimes(1);
     });
   });
 
@@ -745,7 +819,10 @@ describe("t3_worktree_handoff", () => {
         path: "/home/user/.ssh/checkout",
       });
       const result = yield* runHandoff(harness, input);
-      expect(harness.createWorktree).toHaveBeenCalledWith(expect.objectContaining({ path: null }));
+      expect(harness.createWorktree).toHaveBeenCalledWith(
+        expect.objectContaining({ path: null }),
+        expect.anything(),
+      );
       expect(result.worktreePath).toBe("/worktrees/project/feature/elsewhere");
     });
   });
@@ -758,11 +835,11 @@ describe("t3_worktree_handoff", () => {
       const service = yield* resolveService(harness);
 
       const first = yield* Effect.exit(
-        service.handoff(harness.scope, { branch: "feature/guard-1" }),
+        service.handoff(harness.scope, { branch: "feature/guard-1" }, null),
       );
       expectTypedFailure(first, { _tag: "WorktreeMcpFailure", code: "already_in_worktree" });
       const second = yield* Effect.exit(
-        service.handoff(harness.scope, { branch: "feature/guard-2" }),
+        service.handoff(harness.scope, { branch: "feature/guard-2" }, null),
       );
       expectTypedFailure(second, { _tag: "WorktreeMcpFailure", code: "already_in_worktree" });
     });
@@ -776,12 +853,12 @@ describe("t3_worktree_handoff", () => {
       const service = yield* resolveService(harness);
 
       const first = yield* Effect.forkChild(
-        Effect.exit(service.handoff(harness.scope, { branch: "feature/race-1" })),
+        Effect.exit(service.handoff(harness.scope, { branch: "feature/race-1" }, null)),
       );
       yield* Effect.yieldNow;
 
       const second = yield* Effect.exit(
-        service.handoff(harness.scope, { branch: "feature/race-2" }),
+        service.handoff(harness.scope, { branch: "feature/race-2" }, null),
       );
       expectTypedFailure(second, { _tag: "WorktreeMcpFailure", code: "handoff_in_progress" });
 

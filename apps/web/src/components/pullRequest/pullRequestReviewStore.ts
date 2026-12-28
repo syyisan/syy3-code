@@ -6,7 +6,11 @@ import { persist, type PersistStorage } from "zustand/middleware";
 import { subscribeLocalStorageKey } from "../../hooks/useLocalStorage";
 import { randomUUID } from "../../lib/utils";
 
-export type PendingReviewComment = PullRequestReviewCommentDraft & { readonly id: string };
+export type PendingReviewComment = PullRequestReviewCommentDraft & {
+  readonly id: string;
+  /** The head its lines were read on. Drafts saved by older builds have none. */
+  readonly headSha?: string | undefined;
+};
 
 // Content-derived ids can collide across comments, and a counter restarts below persisted ids.
 export function nextPendingReviewCommentId(): string {
@@ -29,6 +33,7 @@ interface PullRequestReviewStoreState {
   readonly addComment: (key: string, comment: PendingReviewComment) => void;
   readonly removeComment: (key: string, commentId: string) => void;
   readonly removeComments: (key: string, commentIds: ReadonlyArray<string>) => void;
+  readonly moveComments: (key: string, commentIds: ReadonlyArray<string>, headSha: string) => void;
   readonly clear: (key: string) => void;
   readonly setCommentBody: (key: string, body: string) => void;
   readonly clearCommentBody: (key: string, submittedBody: string) => void;
@@ -278,6 +283,17 @@ export const usePullRequestReviewStore = create<PullRequestReviewStoreState>()(
           if (remaining.length > 0) return { drafts: { ...state.drafts, [key]: remaining } };
           const { [key]: _removed, ...rest } = state.drafts;
           return { drafts: rest };
+        }),
+      moveComments: (key, commentIds, headSha) =>
+        set((state) => {
+          const comments = state.drafts[key];
+          if (comments === undefined) return state;
+          const moved = new Set(commentIds);
+          // Another tab merges by id, so a changed comment needs a new one.
+          const next = comments.map((entry) =>
+            moved.has(entry.id) ? { ...entry, id: nextPendingReviewCommentId(), headSha } : entry,
+          );
+          return { drafts: { ...state.drafts, [key]: next } };
         }),
       clear: (key) =>
         set((state) => {

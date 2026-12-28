@@ -17,6 +17,8 @@ import {
   searchSettings,
   settingsForThisPlatform,
   settingsNavGroups,
+  SETTINGS_NAV_LABELS,
+  SETTINGS_SECTION_LABELS,
   SETTINGS_SEARCH_ITEMS,
   sourceControlHostSearchItems,
   sourceControlHostSettingsSearchId,
@@ -63,6 +65,26 @@ describe("searchSettings", () => {
     expect(searchSettings("long lines", ITEMS).map((item) => item.id)).toEqual(["word-wrap"]);
     const spanish = (message: string) => (message === "Word wrap" ? "Ajuste de línea" : message);
     expect(searchSettings("ajuste", ITEMS, spanish).map((item) => item.id)).toEqual(["word-wrap"]);
+    const sourceControlItems: ReadonlyArray<SettingsSearchItem> = [
+      { id: "commit-style", title: "Commit style", to: "/settings/source-control" },
+    ];
+    for (const [section, nav] of [
+      ["Versionshantering och ärenden", "Versioner och ärenden"],
+      ["Page title", "Navigation: localized suffix"],
+    ] as const) {
+      const translate = (message: string) =>
+        message === SETTINGS_NAV_LABELS["/settings/source-control"]
+          ? nav
+          : message === SETTINGS_SECTION_LABELS["/settings/source-control"]
+            ? section
+            : message;
+      for (const query of [section, nav]) {
+        expect(
+          searchSettings(query, sourceControlItems, translate).map((item) => item.id),
+          query,
+        ).toEqual(["commit-style"]);
+      }
+    }
     for (const query of ["fallback", "fallback agent", "fallback model"]) {
       expect(searchSettings(query)[0]).toMatchObject({
         id: "fallback-model",
@@ -144,6 +166,13 @@ describe("searchSettings", () => {
       localeLowerCase.mockRestore();
     }
     expect(searchSettings("xyzzy")).toEqual([]);
+    const contextualItems: ReadonlyArray<SettingsSearchItem> = [
+      { id: "source", title: "Example", to: "/settings/source-control" },
+      { id: "access", title: "Example", to: "/settings/access" },
+    ];
+    for (const query of ["ci", "md", "min", "io", "eyik"]) {
+      expect(searchSettings(query, contextualItems), query).toEqual([]);
+    }
   });
 
   it("matches query words across fields and ranks the strongest result first", () => {
@@ -256,7 +285,7 @@ describe("searchSettings", () => {
         filterAvailableSettingsSearchItems({ ...availability, hasAgentToolsEnvironment }),
       );
     expect(results(false).map((item) => item.id)).not.toContain("mcp-servers");
-    expect(results(true)[0]).toMatchObject({ id: "mcp-servers", to: "/settings/providers" });
+    expect(results(true)[0]).toMatchObject({ id: "mcp-servers", to: "/settings/tools" });
   });
 
   it("finds keybinding commands by label, command id, and default key", () => {
@@ -283,7 +312,13 @@ describe("searchSettings", () => {
       ["Custom search URL", "browser-search-engine"],
       ["Native sessions", "providers"],
       ["CODEX_HOME path", "providers"],
+      ["12-hour", "time-format"],
+      ["24-hour", "time-format"],
+      ["Source control providers", "source-control"],
       ["Shadow home path", "providers"],
+      ["Third-party notices", "open-source-licenses"],
+      ["ChatGPT account", "providers"],
+      ["Your dictionary", "speech-dictionary"],
     ] as const) {
       expect(searchSettings(title)[0]?.id, title).toBe(id);
     }
@@ -308,6 +343,15 @@ describe("searchSettings", () => {
       .map((item) => item.id);
 
     expect(blockedInAllScope).toEqual(["worktree-fast-checkout"]);
+  });
+
+  it("finds the project page for its Pin switch", () => {
+    for (const query of ["pin", "pin project", "pinned projects"]) {
+      expect(
+        searchSettings(query).map((item) => item.id),
+        query,
+      ).toContain("project-overview");
+    }
   });
 
   it("keeps catalog result ids unique", () => {
@@ -469,6 +513,7 @@ describe("movedSettingsPath", () => {
     expect(movedSettingsPath("/settings/appearance", "diff-color-scheme")).toBe("/settings/diffs");
     expect(movedSettingsPath("/settings/connections", "network-access")).toBe("/settings/access");
     expect(movedSettingsPath("/settings/storage", "storage-worktrees")).toBe("/settings/worktrees");
+    expect(movedSettingsPath("/settings/providers", "mcp-servers")).toBe("/settings/tools");
     expect(movedSettingsPath("/settings/storage", "")).toBe("/settings/maintenance");
     expect(movedSettingsPath("/settings/integrations", "devices")).toBe("/settings/devices");
     expect(movedSettingsPath("/settings/beta", "")).toBe("/settings/labs");
@@ -481,6 +526,9 @@ describe("movedSettingsPath", () => {
     expect(movedSettingsPath("/settings/general", "constructor")).toBeNull();
     expect(movedSettingsPath("/settings/general", "__proto__")).toBeNull();
     expect(movedSettingsPath("/settings/projects", "project-defaults")).toBeNull();
+    expect(movedSettingsPath("/settings/providers", "")).toBeNull();
+    expect(movedSettingsPath("/settings/providers", "usage-providers")).toBeNull();
+    expect(movedSettingsPath("/settings/providers", "codex-auth=%7B%7D")).toBeNull();
     expect(movedSettingsPath("/settings/connections", "remote-environments")).toBeNull();
     expect(movedSettingsPath("/settings/appearance", "theme")).toBeNull();
   });
@@ -505,6 +553,26 @@ describe("syy3code settings tab and desktopOnly search", () => {
     expect(settingsForThisPlatform(SETTINGS_SEARCH_ITEMS).map((entry) => entry.id)).not.toContain(
       "window-close-behavior",
     );
+  });
+
+  it("offers the default side chat model on web too", () => {
+    expect(settingsForThisPlatform(SETTINGS_SEARCH_ITEMS).map((entry) => entry.id)).toContain(
+      "side-chat-default-model",
+    );
+  });
+
+  it("offers the update track only in the desktop app, even in a hosted build", async () => {
+    vi.stubEnv("VITE_HOSTED_APP_CHANNEL", "latest");
+    vi.resetModules();
+    try {
+      const hosted = await import("./settingsSearch");
+      expect(
+        hosted.settingsForThisPlatform(hosted.SETTINGS_SEARCH_ITEMS).map((entry) => entry.id),
+      ).not.toContain("update-track");
+    } finally {
+      vi.unstubAllEnvs();
+      vi.resetModules();
+    }
   });
 
   it("opens commit and pull request writing targets from project and checkout scopes", () => {

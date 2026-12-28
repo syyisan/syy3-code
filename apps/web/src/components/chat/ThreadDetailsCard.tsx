@@ -21,6 +21,22 @@ import { observeResize } from "../../lib/observeResize";
 import { requestWorkspaceFocus } from "../../lib/workspaceFocus";
 import { useOwnerWindow } from "../../lib/ownerWindow";
 
+// The environment and workspace rows stay at compact density but do not count towards it, so
+// keeping them never pushes a card into essential density. The card scrolls to what is left.
+function retainedRunContextHeight(element: HTMLElement) {
+  const rows = Array.from(
+    element.querySelectorAll<HTMLElement>(
+      "[data-thread-panel-run-context='machine'], [data-thread-panel-run-context='workspace']",
+    ),
+  );
+  const parent = rows[0]?.parentElement;
+  if (!parent) return 0;
+  const height = rows.reduce((sum, row) => sum + row.offsetHeight, 0);
+  // Alone in their section, its padding is there only for these rows.
+  const section = parent.closest("section");
+  return section && parent.offsetHeight === height ? section.offsetHeight : height;
+}
+
 export function ThreadDetailsCard({
   threadRef,
   anchor,
@@ -61,7 +77,7 @@ export function ThreadDetailsCard({
   const height = placement?.height ?? Math.max(0, (canvas?.container.height ?? 0) - 52);
   const density = resolveThreadDetailsCardDensity(height, contentHeights);
   const measureDetailsCard = canvas?.measureDetailsCard;
-  const cardWidth = preferredPlacement?.width;
+  const cardWidth = preferredPlacement?.width ?? canvas?.detailsCardWidth;
   // The mode derives from canvas measurements, the preview frame and the
   // inline flag, which live in three stores, so no single write site sees the
   // card leave popover mode. A flag left set would reopen the popover unasked
@@ -73,7 +89,11 @@ export function ThreadDetailsCard({
     const panels = useRightPanelStore.getState();
     panels.setThreadPanelOpen(threadRef, "popover", false);
     panels.setThreadPanelOpen(threadRef, "inline", true);
-  }, [mode, popoverOpen, threadRef]);
+    // The popover took focus when it opened, and its content has just left the page.
+    const active = ownerDocument.activeElement;
+    if (!active || active === ownerDocument.body || active.closest('[data-slot="popover-popup"]'))
+      requestWorkspaceFocus({ area: "details" }, ownerDocument);
+  }, [mode, popoverOpen, threadRef, ownerDocument]);
   const [contentElement, setContentElement] = useState<HTMLDivElement | null>(null);
   const { environmentId, threadId } = threadRef;
   // Re-measures when the density or measurement key changes, so each density's
@@ -85,13 +105,16 @@ export function ThreadDetailsCard({
     const measure = () => {
       const frame = element.closest<HTMLElement>("[data-thread-details-card]");
       const next = element.offsetHeight + (frame ? frame.offsetHeight - frame.clientHeight : 0);
-      // PR and issue lists, servers, tasks, lineage, side chats and automations scroll as they grow. Counting them
-      // toward density would hide the section and workspace controls when the user asks to see more.
+      // Scrollable lists and expanded repository rows stay reachable when the card fills up.
       const lists = element.querySelectorAll<HTMLElement>(
-        "[data-thread-relationships-panel], [data-thread-side-chats-panel], [data-thread-details-pr-list], [data-thread-details-issue-list], [data-thread-automations-panel], [data-thread-details-server-overflow], [data-thread-details-task-list]",
+        "[data-thread-relationships-panel], [data-thread-side-chats-panel], [data-thread-details-pr-list], [data-thread-details-issue-list], [data-thread-automations-panel], [data-thread-details-server-overflow], [data-thread-details-task-list], [data-thread-details-repository-overflow]",
       );
-      const fittingHeight =
-        next - Array.from(lists).reduce((sum, list) => sum + list.offsetHeight, 0);
+      const fittingHeight = Math.max(
+        0,
+        next -
+          Array.from(lists).reduce((sum, list) => sum + list.offsetHeight, 0) -
+          (density === "compact" ? retainedRunContextHeight(element) : 0),
+      );
       setMeasurements((current) => {
         const heights = current.key === measurementKey ? current.heights : { full: 0, compact: 0 };
         return current.key === measurementKey && heights[density] === fittingHeight
@@ -146,7 +169,13 @@ export function ThreadDetailsCard({
             : details.reason === "outside-press"
               ? details.event.target
               : null;
-        if (!open && target instanceof Element && target.closest("[data-thread-find-bar]")) {
+        // Closing moves the floating preview back, which would pull it from under this press.
+        const keepsOpen =
+          target instanceof Element &&
+          (target.closest("[data-thread-find-bar], [data-preview-mini-player]") !== null ||
+            (target.closest("[data-preview-viewport]") !== null &&
+              ownerDocument.querySelector("[data-preview-mini-player]") !== null));
+        if (!open && keepsOpen) {
           details.cancel();
           return;
         }
@@ -185,6 +214,8 @@ export function ThreadDetailsCard({
           requestWorkspaceFocus({ area: "details" }, ownerDocument);
           return false;
         }}
+        // The card stays on screen when it turns inline, so focus stays in it.
+        finalFocus={mode === "popover" ? undefined : false}
         anchor={anchor}
         align="end"
         // Account for the find panel's 8px card padding.
@@ -196,7 +227,14 @@ export function ThreadDetailsCard({
         padding="none"
       >
         {mode === "popover" ? (
-          <div data-density={density} data-thread-details-panel="popover">
+          // Base UI measures the popup with --available-height unset, which voids the card's own limit.
+          // Without this one it takes the card for taller than the window and moves it over the title bar.
+          <div
+            className="grid grid-rows-[minmax(0,1fr)]"
+            style={{ maxHeight: `calc(100dvh - 6.5rem - ${topInset}px)` }}
+            data-density={density}
+            data-thread-details-panel="popover"
+          >
             {card}
           </div>
         ) : null}

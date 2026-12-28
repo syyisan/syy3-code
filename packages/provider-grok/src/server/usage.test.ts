@@ -87,6 +87,7 @@ describe("parseGrokLine", () => {
             cachedReadTokens: 400,
             reasoningTokens: 20,
             costUsdTicks: 50_000_000,
+            modelCalls: 8,
           },
           "grok-composer-2.5-fast": {
             inputTokens: 200,
@@ -108,6 +109,10 @@ describe("parseGrokLine", () => {
       0.005,
       12,
     );
+    expect(records.find((record) => record.model === "grok-4.5")?.modelCalls).toBe(8);
+    expect(
+      records.find((record) => record.model === "grok-composer-2.5-fast")?.modelCalls,
+    ).toBeUndefined();
   });
 
   it("inherits top-level cost ticks for a single model without its own ticks", () => {
@@ -121,12 +126,13 @@ describe("parseGrokLine", () => {
             reasoningTokens: 0,
           },
         },
-        usage: { costUsdTicks: GROK_COST_USD_TICKS_PER_DOLLAR },
+        usage: { costUsdTicks: GROK_COST_USD_TICKS_PER_DOLLAR, modelCalls: 10 },
       }),
     );
 
     expect(records).toHaveLength(1);
     expect(records[0]?.reportedCostUsd).toBe(1);
+    expect(records[0]?.modelCalls).toBe(10);
   });
 
   it("keeps turn usage when per-model entries contain only zero counters", () => {
@@ -239,6 +245,26 @@ describe("parseGrokLine", () => {
     });
 
     expect(parseGrokLine(line)[0]?.dedupeKey).toBeNull();
+  });
+
+  it("splits a turn's cost once when a model reports a negative cost", () => {
+    const tokens = (outputTokens: number) => ({ inputTokens: 0, outputTokens });
+    const records = parseGrokLine(
+      turnCompleted({
+        usage: { costUsdTicks: GROK_COST_USD_TICKS_PER_DOLLAR },
+        modelUsage: {
+          negative: { ...tokens(100), costUsdTicks: -1 },
+          missing: tokens(300),
+          free: { ...tokens(50), costUsdTicks: 0 },
+        },
+      }),
+    );
+
+    expect(records.map((record) => [record.model, record.reportedCostUsd])).toEqual([
+      ["negative", 0.25],
+      ["missing", 0.75],
+      ["free", 0],
+    ]);
   });
 
   it("keeps later turns that reuse a prompt id after the session resumes in a new process", () => {

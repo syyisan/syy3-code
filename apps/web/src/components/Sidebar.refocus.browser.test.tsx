@@ -29,6 +29,9 @@ vi.mock("../../../../packages/client-runtime/src/connection/driver.ts", async (i
   return { ...actual, layer: Layer.succeed(actual.ConnectionDriver, fakeDriver) };
 });
 
+// The whole app answers here; the one-second default runs out on a loaded machine.
+const APP_WAIT = { timeout: 10_000 };
+
 // regression: upstream issue `57058`, clicking the open thread's sidebar row again left focus on the row
 it("clicking the open thread's sidebar row again focuses the composer, and F2 still renames", async () => {
   await page.viewport(1400, 900);
@@ -55,12 +58,12 @@ it("clicking the open thread's sidebar row again focuses the composer, and F2 st
       );
       expect(row).not.toBeNull();
       return row!;
-    }),
+    }, APP_WAIT),
   );
   await expect.element(betaRow).toBeVisible();
 
   await userEvent.click(betaRow);
-  await vi.waitFor(() => expect(router.state.location.pathname).toContain(beta.id));
+  await vi.waitFor(() => expect(router.state.location.pathname).toContain(beta.id), APP_WAIT);
   const editor = page.getByTestId("composer-editor");
   await expect.element(editor).toHaveFocus();
 
@@ -74,8 +77,9 @@ it("clicking the open thread's sidebar row again focuses the composer, and F2 st
   editor.element().addEventListener("keydown", recordKey);
   await userEvent.keyboard("{F2}");
   editor.element().removeEventListener("keydown", recordKey);
-  await vi.waitFor(() =>
-    expect(document.querySelector(`[data-sidebar-row="${betaKey}"] input`)).toHaveFocus(),
+  await vi.waitFor(
+    () => expect(document.querySelector(`[data-sidebar-row="${betaKey}"] input`)).toHaveFocus(),
+    APP_WAIT,
   );
   // The focused surface (a terminal, when one has focus) must not also receive the F2.
   expect(focusedKeys).toEqual([]);

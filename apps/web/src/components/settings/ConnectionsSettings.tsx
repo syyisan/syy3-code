@@ -3,9 +3,9 @@ import { m as resolveMessage } from "~/i18n/messages";
 import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
 import { SessionPermissions } from "./SessionPermissions";
 import { useSearch } from "@tanstack/react-router";
-import { ChevronRightIcon, EllipsisIcon } from "lucide-react";
+import { ChevronRightIcon, EllipsisIcon, PencilIcon, PinIcon, PinOffIcon } from "lucide-react";
 import { useAtom, useAtomValue } from "@effect/atom-react";
-import { type ReactNode, useState } from "react";
+import { Fragment, type ReactNode, useState } from "react";
 import { T, useGT, useMessages, Var } from "gt-react";
 import {
   AuthAccessReadScope,
@@ -24,6 +24,7 @@ import {
   EnvironmentId,
   resolveEnvironmentMachineKind,
 } from "@t3tools/contracts";
+import { orderPinnedEnvironmentsFirst } from "@t3tools/client-runtime/state/presentation";
 import {
   isAtomCommandInterrupted,
   settlePromise,
@@ -31,12 +32,13 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import * as Cause from "effect/Cause";
 
+import { isPinnedSectionBoundary } from "../../hooks/useEnvironmentPin";
 import { isLocalEnvironmentDisabled } from "../../localEnvironment";
 import {
   applyWslEnableSelection,
   connectDeviceName,
   isWslSettingsRowVisible,
-  missingTailscaleEndpointDescription,
+  isTailscaleDetectionSkipped,
   resolveLocalVersionStatusLabel,
   resolveTailscaleServeBaseUrl,
 } from "./ConnectionsSettings.logic";
@@ -48,6 +50,7 @@ import { LocalEnvironmentSetting } from "./LocalEnvironmentSetting";
 import { useSearchableSetting } from "./settingsSearch";
 import { ConnectDeviceApprovalSettings } from "./ConnectDeviceApprovalSettings";
 import { EnvironmentIconMenu } from "./EnvironmentIconPicker";
+import { RenameEnvironmentDialog } from "./RenameEnvironmentDialog";
 import { FoldedSettingsSection } from "./FoldedSettingsSection";
 import { EnvironmentsMap } from "./EnvironmentsMap";
 import { LinkedEnvironmentsSettings } from "./LinkedEnvironmentsSettings";
@@ -80,10 +83,10 @@ import {
 } from "../ui/alert-dialog";
 import { Spinner } from "../ui/spinner";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
-import { Menu, MenuPopup, MenuTrigger } from "../ui/menu";
+import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { Switch } from "../ui/switch";
 import { stackedThreadToast, toastManager } from "../ui/toast";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { Button } from "../ui/button";
 import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
 import { type ServerClientSessionRecord } from "~/environments/primary";
@@ -117,6 +120,7 @@ import {
   usePrimaryEnvironment,
 } from "~/state/environments";
 import { requestConfirmDialog } from "~/confirmDialog";
+import { useSetEnvironmentPinned } from "~/hooks/useEnvironmentPin";
 import { useUpdateEnvironmentSettings } from "~/hooks/useSettings";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { environmentIdsKey } from "~/state/environmentAtomList";
@@ -149,6 +153,7 @@ import {
   CloudLinkRow,
   TransportSecurityRows,
   CloudRemoteEnvironmentRows,
+  LocalEnvironmentMcpUrlRow,
   SavedBackendListRow,
 } from "./SavedEnvironmentRows";
 import { AddEnvironmentDialog } from "./AddEnvironmentDialog";
@@ -213,7 +218,7 @@ function AccessSettings() {
           }}
         >
           <SelectTrigger size="sm" className="w-auto max-w-72" aria-label={gt("Environment")}>
-            <SelectValue>
+            <SelectValue dir="auto">
               {(value: EnvironmentId) => {
                 const environment = candidates.find(
                   (candidate) => candidate.environmentId === value,
@@ -235,7 +240,7 @@ function AccessSettings() {
                     kind={resolveEnvironmentMachineKind(environment.serverConfig)}
                     className="size-3.5 shrink-0"
                   />
-                  <span className="min-w-0 truncate">
+                  <span className="min-w-0 truncate" dir="auto">
                     {settingsScopeEnvironmentLabel(environment, candidates)}
                   </span>
                   {environment.connection.phase !== "connected" ? (
@@ -281,8 +286,12 @@ function ConnectionsSettingsContent({
   const setEnvironmentEnabled = useAtomCommand(environmentCatalog.setEnabled, {
     reportFailure: false,
   });
+  const handleSetEnvironmentPinned = useSetEnvironmentPinned();
   const primaryEnvironmentId = primaryEnvironment?.environmentId ?? null;
   const accessEnvironment = useEnvironment(accessEnvironmentId);
+  // Pinned when the dialog opens, so a change of selection never renames another server.
+  const [renameEnvironmentId, setRenameEnvironmentId] = useState<EnvironmentId | null>(null);
+  const renameEnvironment = useEnvironment(renameEnvironmentId);
   // Desktop network, Tailscale, and WSL controls change the backend this app spawned.
   const isPrimaryAccess =
     accessEnvironmentId !== null && accessEnvironmentId === primaryEnvironmentId;
@@ -297,6 +306,7 @@ function ConnectionsSettingsContent({
   const listedEnvironments = savedEnvironments.filter(
     (environment) => !isDesktopLocalConnectionTarget(environment.entry.target),
   );
+  const hasPinnedListedEnvironments = listedEnvironments.some((environment) => environment.pinned);
   const savedUpdateStates = useAtomValue(
     environmentUpdateStatesAtom(
       environmentIdsKey(savedEnvironments.map(({ environmentId }) => environmentId)),
@@ -334,10 +344,13 @@ function ConnectionsSettingsContent({
       ];
     },
   );
-  const loadBalancingEnvironments = [
-    ...(primaryEnvironment ? [primaryEnvironment] : []),
-    ...savedEnvironments.filter((environment) => environment.entry.enabled),
-  ].filter((environment) => environment.connection.phase !== "unsupported");
+  const loadBalancingEnvironments = orderPinnedEnvironmentsFirst(
+    [
+      ...(primaryEnvironment ? [primaryEnvironment] : []),
+      ...savedEnvironments.filter((environment) => environment.entry.enabled),
+    ].filter((environment) => environment.connection.phase !== "unsupported"),
+    (environment) => environment.pinned,
+  );
   const [desktopServerExposureMutationError, setDesktopServerExposureMutationError] = useState<
     string | null
   >(null);
@@ -401,8 +414,10 @@ function ConnectionsSettingsContent({
     | { readonly kind: "wsl-only"; readonly nextValue: boolean };
   const [pendingWslChange, setPendingWslChange] = useState<PendingWslChange | null>(null);
   const isWslConfirmDialogOpen = pendingWslChange !== null;
-  const [pendingTailscaleServeEndpoint, setPendingTailscaleServeEndpoint] =
-    useState<AdvertisedEndpoint | null>(null);
+  // A null endpoint means Tailscale is not detected yet; enabling Serve starts detection.
+  const [pendingTailscaleServeSetup, setPendingTailscaleServeSetup] = useState<{
+    readonly endpoint: AdvertisedEndpoint | null;
+  } | null>(null);
   const [disableTailscaleServeDialogOpen, setDisableTailscaleServeDialogOpen] = useState(false);
   const [tailscaleServePortInput, setTailscaleServePortInput] = useState(
     String(DEFAULT_TAILSCALE_SERVE_PORT),
@@ -504,7 +519,7 @@ function ConnectionsSettingsContent({
     parsedTailscaleServePort <= 65_535;
 
   const pendingTailscaleServeBaseUrl = resolveTailscaleServeBaseUrl(
-    pendingTailscaleServeEndpoint,
+    pendingTailscaleServeSetup?.endpoint ?? null,
     parsedTailscaleServePort,
     isTailscaleServePortValid,
   );
@@ -563,7 +578,7 @@ function ConnectionsSettingsContent({
         port: parsedTailscaleServePort,
       });
       refreshDesktopNetworkAccessState();
-      setPendingTailscaleServeEndpoint(null);
+      setPendingTailscaleServeSetup(null);
     });
     if (settled._tag === "Failure") {
       const error = Cause.squash(settled.cause);
@@ -583,11 +598,11 @@ function ConnectionsSettingsContent({
     setIsUpdatingTailscaleServe(false);
   };
 
-  const handleStartTailscaleServeSetup = (endpoint: AdvertisedEndpoint) => {
+  const handleStartTailscaleServeSetup = (endpoint: AdvertisedEndpoint | null) => {
     setTailscaleServePortInput(
       String(desktopServerExposureState?.tailscaleServePort ?? DEFAULT_TAILSCALE_SERVE_PORT),
     );
-    setPendingTailscaleServeEndpoint(endpoint);
+    setPendingTailscaleServeSetup({ endpoint });
   };
 
   const handleConfirmTailscaleServeDisable = async () => {
@@ -1142,6 +1157,8 @@ function ConnectionsSettingsContent({
   };
 
   const tailscaleEnabled = desktopServerExposureState?.tailscaleServeEnabled === true;
+  const canSetUpTailscaleServe =
+    tailscaleHttpsEndpoint !== null || isTailscaleDetectionSkipped(desktopServerExposureState);
   const renderTailscaleRow = () => (
     <SettingsRow
       title={searchableSetting("tailscale-https").title}
@@ -1150,17 +1167,17 @@ function ConnectionsSettingsContent({
           ? tailscaleHttpsEndpoint.httpBaseUrl
           : tailscaleEnabled
             ? gt("Not connected")
-            : tailscaleHttpsEndpoint
+            : canSetUpTailscaleServe
               ? gt("Use Tailscale Serve to expose this backend through a MagicDNS HTTPS URL.")
-              : missingTailscaleEndpointDescription(desktopServerExposureState, m)
+              : gt("Start Tailscale to set up HTTPS access through MagicDNS.")
       }
       control={
         <Switch
           checked={tailscaleEnabled}
-          disabled={isUpdatingTailscaleServe || (!tailscaleEnabled && !tailscaleHttpsEndpoint)}
+          disabled={isUpdatingTailscaleServe || (!tailscaleEnabled && !canSetUpTailscaleServe)}
           onCheckedChange={(checked) => {
-            if (!checked) handleStartTailscaleServeDisable();
-            else if (tailscaleHttpsEndpoint) handleStartTailscaleServeSetup(tailscaleHttpsEndpoint);
+            if (checked) handleStartTailscaleServeSetup(tailscaleHttpsEndpoint);
+            else handleStartTailscaleServeDisable();
           }}
           aria-label={gt("Enable Tailscale HTTPS")}
         />
@@ -1262,31 +1279,46 @@ function ConnectionsSettingsContent({
       control={
         !desktopBridge &&
         (currentAuthPolicy === "remote-reachable" || currentAuthPolicy === "loopback-browser") ? (
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <span className="inline-flex">
-                  <Switch
-                    checked={isLocalBackendNetworkAccessible}
-                    disabled
-                    aria-label={gt("Enable network access")}
-                  />
-                </span>
-              }
-            />
-            <TooltipPopup side="top">
+          <SharedTooltipTrigger
+            render={
+              <span className="inline-flex">
+                <Switch
+                  checked={isLocalBackendNetworkAccessible}
+                  disabled
+                  aria-label={gt("Enable network access")}
+                />
+              </span>
+            }
+            label={
               <T>
                 Network exposure changes restart the backend and must be controlled where the server
                 process is launched.
               </T>
-            </TooltipPopup>
-          </Tooltip>
+            }
+            side="top"
+          />
         ) : undefined
       }
     />
   );
 
   const accessServerConfig = accessEnvironment?.serverConfig ?? null;
+  const renameDialog = renameEnvironment ? (
+    <RenameEnvironmentDialog
+      open
+      onOpenChange={(open) => {
+        if (!open) setRenameEnvironmentId(null);
+      }}
+      target={{
+        environmentId: renameEnvironment.environmentId,
+        label: renameEnvironment.label,
+        serverConfig:
+          renameEnvironment.connection.phase === "connected"
+            ? renameEnvironment.serverConfig
+            : null,
+      }}
+    />
+  ) : null;
   const accessPolicy = accessServerConfig?.managedPolicy;
   const previewTunnelDenial =
     managedCapabilityDenial(accessPolicy, "previewTunnel", m) ??
@@ -1296,6 +1328,7 @@ function ConnectionsSettingsContent({
   const primarySettings = (
     <>
       {accessEnvironmentPicker}
+      {renameDialog}
       {accessEnvironmentId !== null ? (
         <>
           <SettingsSection
@@ -1329,10 +1362,29 @@ function ConnectionsSettingsContent({
                     <EllipsisIcon className="size-3.5" />
                   </MenuTrigger>
                   <MenuPopup align="end">
+                    {accessEnvironment ? (
+                      <MenuItem
+                        onClick={() =>
+                          handleSetEnvironmentPinned(
+                            accessEnvironment.environmentId,
+                            !accessEnvironment.pinned,
+                          )
+                        }
+                      >
+                        {accessEnvironment.pinned ? <PinOffIcon /> : <PinIcon />}
+                        {accessEnvironment.pinned
+                          ? gt("Unpin", { $context: "verb, unpin an environment" })
+                          : gt("Pin", { $context: "verb, pin an environment" })}
+                      </MenuItem>
+                    ) : null}
                     <EnvironmentIconMenu
                       environmentId={accessEnvironmentId}
                       serverConfig={accessServerConfig}
                     />
+                    <MenuItem onClick={() => setRenameEnvironmentId(accessEnvironmentId)}>
+                      <PencilIcon />
+                      <T>Rename…</T>
+                    </MenuItem>
                   </MenuPopup>
                 </Menu>
               ) : null
@@ -1389,6 +1441,9 @@ function ConnectionsSettingsContent({
                   ) : undefined
                 }
               />
+            ) : null}
+            {isPrimaryAccess && accessEnvironment ? (
+              <LocalEnvironmentMcpUrlRow entry={accessEnvironment.entry} />
             ) : null}
             {canManageLocalBackend && desktopBridge ? (
               <>
@@ -1759,10 +1814,10 @@ function ConnectionsSettingsContent({
             </AlertDialogPopup>
           </AlertDialog>
           <Dialog
-            open={pendingTailscaleServeEndpoint !== null}
+            open={pendingTailscaleServeSetup !== null}
             onOpenChange={(open) => {
               if (isUpdatingTailscaleServe) return;
-              if (!open) setPendingTailscaleServeEndpoint(null);
+              if (!open) setPendingTailscaleServeSetup(null);
             }}
           >
             <DialogPopup className="max-w-md">
@@ -1803,18 +1858,16 @@ function ConnectionsSettingsContent({
                   <p className="text-xs font-medium text-muted-foreground">
                     <T>HTTPS endpoint</T>
                   </p>
-                  <Tooltip>
-                    <TooltipTrigger
-                      render={
-                        <p className="mt-1 truncate text-sm text-foreground">
-                          {pendingTailscaleServeBaseUrl ?? gt("Pending MagicDNS endpoint")}
-                        </p>
-                      }
-                    />
-                    {pendingTailscaleServeBaseUrl ? (
-                      <TooltipPopup side="top">{pendingTailscaleServeBaseUrl}</TooltipPopup>
-                    ) : null}
-                  </Tooltip>
+                  <SharedTooltipTrigger
+                    disabled={!pendingTailscaleServeBaseUrl}
+                    render={
+                      <p className="mt-1 truncate text-sm text-foreground">
+                        {pendingTailscaleServeBaseUrl ?? gt("Pending MagicDNS endpoint")}
+                      </p>
+                    }
+                    label={pendingTailscaleServeBaseUrl}
+                    side="top"
+                  />
                 </div>
               </DialogPanel>
               <DialogFooter>
@@ -1916,6 +1969,7 @@ function ConnectionsSettingsContent({
                   initialRoutesOpen
                   removingEnvironmentId={removingSavedEnvironmentId}
                   onSetEnabled={handleSetSavedBackendEnabled}
+                  onSetPinned={handleSetEnvironmentPinned}
                   onRemove={handleRemoveSavedBackend}
                   onAddRoute={openAddRoute}
                 />
@@ -1931,16 +1985,34 @@ function ConnectionsSettingsContent({
           />
         ) : (
           <>
-            {listedEnvironments.map((environment) => (
-              <SavedBackendListRow
-                key={environment.environmentId}
-                environment={environment}
-                removingEnvironmentId={removingSavedEnvironmentId}
-                onSetEnabled={handleSetSavedBackendEnabled}
-                onRemove={handleRemoveSavedBackend}
-                onAddRoute={openAddRoute}
-              />
-            ))}
+            {listedEnvironments.map((environment, index) => {
+              const showPinnedHeading = hasPinnedListedEnvironments && index === 0;
+              const showOtherHeading =
+                hasPinnedListedEnvironments &&
+                isPinnedSectionBoundary(listedEnvironments, index, (candidate) => candidate.pinned);
+              return (
+                <Fragment key={environment.environmentId}>
+                  {showPinnedHeading ? (
+                    <div className="bg-muted/20 px-3 py-1.5 text-xs font-medium text-muted-foreground sm:px-4">
+                      <T context="section heading for pinned environments">Pinned</T>
+                    </div>
+                  ) : null}
+                  {showOtherHeading ? (
+                    <div className="bg-muted/20 px-3 py-1.5 text-xs font-medium text-muted-foreground sm:px-4">
+                      <T context="section heading for unpinned environments">Other environments</T>
+                    </div>
+                  ) : null}
+                  <SavedBackendListRow
+                    environment={environment}
+                    removingEnvironmentId={removingSavedEnvironmentId}
+                    onSetEnabled={handleSetSavedBackendEnabled}
+                    onSetPinned={handleSetEnvironmentPinned}
+                    onRemove={handleRemoveSavedBackend}
+                    onAddRoute={openAddRoute}
+                  />
+                </Fragment>
+              );
+            })}
             <CloudRemoteEnvironmentRows
               primaryEnvironmentId={primaryEnvironmentId}
               savedEnvironments={savedEnvironments}

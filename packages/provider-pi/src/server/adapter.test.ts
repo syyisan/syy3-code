@@ -1,10 +1,12 @@
 import { assert, describe, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
+  PROVIDER_SEND_TURN_MAX_FILE_BYTES,
   CheckpointId,
   ChatAttachmentId,
   EnvironmentId,
   NodeId,
+  ProviderDriverKind,
   ProviderInstanceId,
   ProviderSessionId,
   ProviderThreadId,
@@ -32,6 +34,7 @@ import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
+import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Sink from "effect/Sink";
@@ -58,7 +61,12 @@ import {
 } from "./adapter.ts";
 import { makePiRpcConnection, PiRpcTimeoutError, type PiRpcRecord } from "./rpc.ts";
 import { loadMcpBridge } from "./mcpBridge.testkit.ts";
-import { PI_T3_SERVICE_TIER_COMMAND } from "./mcpExtensionSource.ts";
+import {
+  PI_T3_COMPACTION_POINT_COMMAND,
+  PI_T3_COMPACTION_POINT_STATUS,
+  PI_T3_PREPARED_COMPACTION_COMMAND,
+  PI_T3_SERVICE_TIER_COMMAND,
+} from "./mcpExtensionSource.ts";
 import { turnItemOutputText } from "../../../client-runtime/src/work-log/itemDetail.ts";
 
 const layerTest = Layer.mergeAll(
@@ -164,6 +172,10 @@ interface FakePi {
   readonly emit: (record: PiRpcRecord, chunkBytes?: number) => Effect.Effect<void>;
   readonly takeRequest: (type: string) => Effect.Effect<PiRpcRecord>;
   readonly queueEntries: (data: unknown) => void;
+  readonly setSessionEntries: (
+    entries: ReadonlyArray<ReturnType<typeof sessionMessage>>,
+    forkFile: string,
+  ) => void;
   readonly queueMessages: (data: unknown) => void;
   readonly vetoNextSwitch: () => void;
   readonly failNextFork: () => void;
@@ -203,6 +215,7 @@ interface FakePi {
   ) => void;
   readonly closeStdout: Effect.Effect<void>;
   readonly lastSpawn: () => {
+    readonly command: string;
     readonly args: ReadonlyArray<string>;
     readonly env: NonNullable<ChildProcess.CommandOptions["env"]>;
   };
@@ -226,10 +239,14 @@ const recordedIdleState = (sessionFile: string) => ({
 const PI_COMPACTING_PROMPT_ERROR =
   "Cannot submit a prompt while compaction is in progress. Wait for compaction to finish and retry.";
 
-const makeFakePi: Effect.Effect<FakePi> = Effect.gen(function* () {
+const makeFakePiWithResponses = Effect.fnUntraced(function* (
+  override?: (request: PiRpcRecord, response: PiRpcRecord) => Effect.Effect<PiRpcRecord>,
+) {
   const stdout = yield* Queue.unbounded<Uint8Array, Cause.Done>();
   const requests = yield* Queue.unbounded<PiRpcRecord>();
   const entriesQueue: Array<unknown> = [];
+  let sessionEntries: ReadonlyArray<ReturnType<typeof sessionMessage>> | undefined;
+  let forkFile: string | undefined;
   const messagesQueue: Array<unknown> = [];
   const stateQueue: Array<Record<string, unknown>> = [];
   const statsQueue: Array<unknown> = [];
@@ -258,6 +275,12 @@ const makeFakePi: Effect.Effect<FakePi> = Effect.gen(function* () {
   let promptDisposition = true;
   let currentModel = "default";
   const serviceTierCommand = `/${PI_T3_SERVICE_TIER_COMMAND}`;
+  const extensionCommand = (message: unknown) =>
+    [
+      serviceTierCommand,
+      `/${PI_T3_PREPARED_COMPACTION_COMMAND}`,
+      `/${PI_T3_COMPACTION_POINT_COMMAND}`,
+    ].some((command) => String(message).startsWith(command));
 
   const emit = (record: PiRpcRecord, chunkBytes?: number) =>
     Effect.gen(function* () {
@@ -320,6 +343,9 @@ const makeFakePi: Effect.Effect<FakePi> = Effect.gen(function* () {
           serviceTier = String(record["message"]).slice(serviceTierCommand.length).trim() || null;
           return promptDisposition ? { ...base, data: { disposition: "handled" } } : base;
         }
+        if (extensionCommand(record["message"])) {
+          return { ...base, data: { disposition: "handled" } };
+        }
         if (isCompacting) {
           return { ...base, success: false, error: PI_COMPACTING_PROMPT_ERROR };
         }
@@ -352,7 +378,13 @@ const makeFakePi: Effect.Effect<FakePi> = Effect.gen(function* () {
         return { ...base, data: { cancelled } };
       }
       case "get_entries":
-        return { ...base, data: entriesQueue.shift() ?? { entries: [], leafId: null } };
+        return {
+          ...base,
+          data: entriesQueue.shift() ?? {
+            entries: sessionEntries ?? [],
+            leafId: sessionEntries?.at(-1)?.id ?? null,
+          },
+        };
       case "get_messages":
         return { ...base, data: messagesQueue.shift() ?? { messages: [] } };
       case "get_session_stats":
@@ -361,6 +393,13 @@ const makeFakePi: Effect.Effect<FakePi> = Effect.gen(function* () {
         if (failFork) {
           failFork = false;
           return { ...base, success: false, error: "Invalid entry ID for forking" };
+        }
+        if (sessionEntries !== undefined && forkFile !== undefined) {
+          const index = sessionEntries.findIndex((entry) => entry.id === record["entryId"]);
+          if (index === -1)
+            return { ...base, success: false, error: "Invalid entry ID for forking" };
+          sessionEntries = sessionEntries.slice(0, index);
+          sessionFile = forkFile;
         }
         serviceTier = null;
         return { ...base, data: { text: "Hello pi", cancelled: false } };
@@ -383,10 +422,7 @@ const makeFakePi: Effect.Effect<FakePi> = Effect.gen(function* () {
         stdinBuffer = stdinBuffer.slice(newline + 1);
         if (line.length === 0) continue;
         const record = decodeJsonLine(line) as PiRpcRecord;
-        if (
-          record["type"] === "prompt" &&
-          !String(record["message"]).startsWith(serviceTierCommand)
-        ) {
+        if (record["type"] === "prompt" && !extensionCommand(record["message"])) {
           promptThinkingLevels.push(thinkingLevel);
           promptModels.push(currentModel);
           promptServiceTiers.push(serviceTier);
@@ -407,11 +443,13 @@ const makeFakePi: Effect.Effect<FakePi> = Effect.gen(function* () {
           continue;
         }
         const response = respondTo(record);
-        if (response !== null) yield* emit(response);
+        if (response !== null)
+          yield* emit(override === undefined ? response : yield* override(record, response));
       }
     });
 
   let lastSpawn: ReturnType<FakePi["lastSpawn"]> = {
+    command: "",
     args: [],
     env: {},
   };
@@ -419,6 +457,7 @@ const makeFakePi: Effect.Effect<FakePi> = Effect.gen(function* () {
     Effect.sync(() => {
       if (ChildProcess.isStandardCommand(command)) {
         lastSpawn = {
+          command: command.command,
           args: command.args.map(String),
           env: command.options.env ?? {},
         };
@@ -426,6 +465,7 @@ const makeFakePi: Effect.Effect<FakePi> = Effect.gen(function* () {
       return ChildProcessSpawner.makeHandle({
         pid: ChildProcessSpawner.ProcessId(FAKE_PID),
         exitCode: Effect.never,
+        exitStatus: Effect.never,
         isRunning: Effect.succeed(true),
         kill: () => Effect.void,
         unref: Effect.succeed(Effect.void),
@@ -469,6 +509,10 @@ const makeFakePi: Effect.Effect<FakePi> = Effect.gen(function* () {
     emit,
     takeRequest,
     queueEntries: (data) => entriesQueue.push(data),
+    setSessionEntries: (entries, file) => {
+      sessionEntries = entries;
+      forkFile = file;
+    },
     queueMessages: (data) => messagesQueue.push(data),
     deferNextState: (started) => {
       deferState = true;
@@ -525,11 +569,17 @@ const makeFakePi: Effect.Effect<FakePi> = Effect.gen(function* () {
   } satisfies FakePi;
 });
 
+const makeFakePi: Effect.Effect<FakePi> = makeFakePiWithResponses();
+
 const makeAdapter = Effect.fnUntraced(function* (
   fake: FakePi,
   launchArgs = "",
   forkFake?: FakePi,
   continuationRequests?: PiAdapterV2Options["continuationRequests"],
+  driverKind?: ProviderDriverKind,
+  subagentToolName?: string,
+  displayName?: string,
+  defaultBinary?: string,
 ) {
   const spawner =
     forkFake === undefined
@@ -539,7 +589,7 @@ const makeAdapter = Effect.fnUntraced(function* (
             ? forkFake.spawner.spawn(command)
             : fake.spawner.spawn(command),
         );
-  if (continuationRequests !== undefined) {
+  if (continuationRequests !== undefined && driverKind === undefined) {
     return yield* PiAdapterV2Driver.create({
       instanceId: PI_INSTANCE_ID,
       displayName: undefined,
@@ -563,14 +613,19 @@ const makeAdapter = Effect.fnUntraced(function* (
   }
   return yield* makePiAdapterV2({
     instanceId: PI_INSTANCE_ID,
+    ...(defaultBinary === undefined ? {} : { defaultBinary }),
     settings: {
       enabled: true,
-      binaryPath: "pi",
+      binaryPath: defaultBinary === undefined ? "pi" : "",
       launchArgs,
       toolProfile: "auto",
       customModels: [],
     },
     environment: {},
+    ...(driverKind === undefined ? {} : { driverKind }),
+    ...(subagentToolName === undefined ? {} : { subagentToolName }),
+    ...(continuationRequests === undefined ? {} : { continuationRequests }),
+    ...(displayName === undefined ? {} : { displayName }),
   }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner));
 });
 
@@ -582,13 +637,29 @@ const openRuntime = Effect.fnUntraced(function* (
   forkFake?: FakePi,
   continuationRequests?: PiAdapterV2Options["continuationRequests"],
   initialNativeThreadId?: string,
+  backgroundCompaction: Effect.Effect<boolean> = Effect.succeed(false),
+  flavorOverride?: {
+    readonly driverKind: ProviderDriverKind;
+    readonly subagentToolName?: string;
+    readonly defaultBinary?: string;
+  },
 ) {
-  const adapter = yield* makeAdapter(fake, "", forkFake, continuationRequests);
+  const adapter = yield* makeAdapter(
+    fake,
+    "",
+    forkFake,
+    continuationRequests,
+    flavorOverride?.driverKind,
+    flavorOverride?.subagentToolName,
+    undefined,
+    flavorOverride?.defaultBinary,
+  );
   const runtime = yield* adapter.openSession({
     threadId,
     providerSessionId,
     modelSelection: modelSelection(model),
     runtimePolicy,
+    backgroundCompaction,
     ...(initialNativeThreadId === undefined ? {} : { initialNativeThreadId }),
   });
   const emitted = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
@@ -1064,12 +1135,9 @@ describe("PiAdapterV2", () => {
         const exit = yield* Fiber.join(switching);
         assert.equal(Exit.isFailure(exit), outcome !== "success");
         if (outcome === "error") {
+          // A new Pi replaced the one that failed the switch.
           const reuse = yield* runtime.resumeThread({ providerThread }).pipe(Effect.exit);
-          assert.isTrue(Exit.isFailure(reuse));
-          yield* takeEvent(
-            (event) =>
-              event.type === "provider_session.updated" && event.providerSession.status === "error",
-          );
+          assert.isTrue(Exit.isSuccess(reuse));
           assert.deepEqual(runtime.providerSession.extensionStatuses, []);
           return;
         }
@@ -1132,6 +1200,32 @@ describe("PiAdapterV2", () => {
     Effect.gen(function* () {
       const { runtime } = yield* openRuntime(yield* makeFakePi);
       assert.isTrue(runtime.backgroundTasksEndWithProcess);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("sends an image file past the usual cap by its path only", () =>
+    Effect.gen(function* () {
+      const host = yield* ProviderHost.ProviderHost;
+      const attachment: ChatAttachment = {
+        id: ChatAttachmentId.make("scan-tiff"),
+        type: "file",
+        name: "scan.tiff",
+        mimeType: "image/tiff",
+        sizeBytes: PROVIDER_SEND_TURN_MAX_FILE_BYTES + 1,
+      };
+      // Nothing is stored at the path, so reading the file fails the turn.
+      const path = host.resolveAttachmentPath(attachment)!;
+      const fake = yield* makeFakePi;
+      const { runtime } = yield* openRuntime(fake);
+      const providerThread = yield* runtime.ensureThread({
+        threadId: THREAD_ID,
+        modelSelection: modelSelection("default"),
+        runtimePolicy,
+      });
+      yield* startTurn(runtime, providerThread, "default", [attachment]);
+      const prompt = yield* fake.takeRequest("prompt");
+      assert.include(String(prompt["message"]), path);
+      assert.isUndefined(prompt["images"]);
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
@@ -2446,6 +2540,10 @@ describe("PiAdapterV2", () => {
                 ChildProcessSpawner.makeHandle({
                   ...child,
                   exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(1)),
+                  exitStatus: Effect.succeed({
+                    _tag: "Exited",
+                    code: ChildProcessSpawner.ExitCode(1),
+                  }),
                   stdin: child.stdin.pipe(
                     Sink.ensuring(Deferred.succeed(transportDown, undefined)),
                   ),
@@ -2512,13 +2610,20 @@ describe("PiAdapterV2", () => {
       const fileSystem = yield* FileSystem.FileSystem;
       const fake = yield* makeFakePi;
       const forkFake = yield* makeFakePi;
-      const forkFile = "/fake/forked-into-worktree.jsonl";
+      // An absolute path stays exactly as Pi reported it, so it still matches after a restart.
+      const forkFile = "/fake/./forked-into-worktree.jsonl";
       const { runtime } = yield* openRuntime(fake, "default", THREAD_ID, SESSION_ID, forkFake);
+      // A relative --session-dir makes Pi report a cwd-relative file; another cwd must not reread it.
+      fake.queueState({ sessionFile: ".pi-sessions/source.jsonl" });
       const providerThread = yield* runtime.ensureThread({
         threadId: THREAD_ID,
         modelSelection: modelSelection("default"),
         runtimePolicy,
       });
+      assert.equal(
+        providerThread.nativeThreadRef?.nativeId,
+        (yield* Path.Path).resolve(host.paths.cwd, ".pi-sessions/source.jsonl"),
+      );
       const dir = yield* fileSystem.makeTempDirectoryScoped();
       const sessionAt = (sessionCwd: string) =>
         Effect.gen(function* () {
@@ -2635,6 +2740,99 @@ describe("PiAdapterV2", () => {
       }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
+  it.effect("creates a fresh native session after a resume Pi rejects", () =>
+    Effect.gen(function* () {
+      // Pi rejects an unreadable session file; the adapter then terminates that Pi process.
+      const failing = yield* makeFakePiWithResponses((request, response) =>
+        Effect.succeed(
+          request.type === "switch_session"
+            ? {
+                ...response,
+                success: false,
+                error: "Session file is not a valid pi session",
+              }
+            : response,
+        ),
+      );
+      const replacement = yield* makeFakePi;
+      let spawnCount = 0;
+      const fake = {
+        ...failing,
+        spawner: ChildProcessSpawner.make((command) =>
+          ++spawnCount === 1 ? failing.spawner.spawn(command) : replacement.spawner.spawn(command),
+        ),
+      };
+      const { runtime } = yield* openRuntime(fake);
+      const providerThread = yield* runtime.ensureThread({
+        threadId: THREAD_ID,
+        modelSelection: modelSelection("default"),
+        runtimePolicy,
+      });
+      failing.queueState({ sessionFile: "/fake/other-session.jsonl" });
+      yield* runtime.resumeThread({ providerThread }).pipe(Effect.flip);
+
+      // The turn's recovery path starts the thread over in a new native session.
+      const fresh = yield* runtime
+        .ensureThread({
+          threadId: THREAD_ID,
+          modelSelection: modelSelection("default"),
+          runtimePolicy,
+          existingProviderThread: { ...providerThread, nativeThreadRef: null },
+        })
+        .pipe(Effect.result);
+      assert.equal(
+        fresh._tag === "Failure" ? String(fresh.failure.cause) : "succeeded",
+        "succeeded",
+      );
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("does not hold prompts for a replaced Pi's unfinished compaction", () =>
+    Effect.gen(function* () {
+      const failing = yield* makeFakePiWithResponses((request, response) =>
+        Effect.succeed(
+          request.type === "switch_session"
+            ? { ...response, success: false, error: "Session file is not a valid pi session" }
+            : response,
+        ),
+      );
+      const replacement = yield* makeFakePi;
+      let spawnCount = 0;
+      const fake = {
+        ...failing,
+        spawner: ChildProcessSpawner.make((command) =>
+          ++spawnCount === 1 ? failing.spawner.spawn(command) : replacement.spawner.spawn(command),
+        ),
+      };
+      const { runtime, takeEvent } = yield* openRuntime(fake);
+      const providerThread = yield* runtime.ensureThread({
+        threadId: THREAD_ID,
+        modelSelection: modelSelection("default"),
+        runtimePolicy,
+      });
+      yield* failing.emit({ type: "compaction_start", reason: "manual" });
+      // The dialog proves the pump observed compaction_start.
+      yield* failing.emit({
+        type: "extension_ui_request",
+        id: "detached-compaction-dialog",
+        method: "confirm",
+        title: "Continue?",
+      });
+      yield* takeEvent((event) => event.type === "runtime_request.updated");
+      failing.queueState({ sessionFile: "/fake/other-session.jsonl" });
+      yield* runtime.resumeThread({ providerThread }).pipe(Effect.flip);
+
+      const fresh = yield* runtime.ensureThread({
+        threadId: THREAD_ID,
+        modelSelection: modelSelection("default"),
+        runtimePolicy,
+        existingProviderThread: { ...providerThread, nativeThreadRef: null },
+      });
+      yield* startTurn(runtime, fresh);
+      yield* replacement.takeRequest("prompt");
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
   it.effect("reports resuming while Pi switches to the thread's session", () =>
     Effect.gen(function* () {
       const fake = yield* makeFakePi;
@@ -2738,7 +2936,7 @@ describe("PiAdapterV2", () => {
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
-  it.effect("adopts the run's provider thread identity instead of minting a second row", () =>
+  it.effect("adopts the run's provider thread identity even when Pi starts slowly", () =>
     Effect.gen(function* () {
       const fake = yield* makeFakePi;
       const { runtime, takeEvent } = yield* openRuntime(fake);
@@ -2760,12 +2958,21 @@ describe("PiAdapterV2", () => {
         createdAt: now,
         updatedAt: now,
       };
-      const providerThread = yield* runtime.ensureThread({
-        threadId: THREAD_ID,
-        modelSelection: modelSelection("default"),
-        runtimePolicy,
-        existingProviderThread: placeholder,
-      });
+      // Startup extensions can hold Pi's first reply past the ordinary request deadline.
+      const reading = yield* Deferred.make<void>();
+      fake.deferNextState(reading);
+      const registering = yield* runtime
+        .ensureThread({
+          threadId: THREAD_ID,
+          modelSelection: modelSelection("default"),
+          runtimePolicy,
+          existingProviderThread: placeholder,
+        })
+        .pipe(Effect.forkChild);
+      yield* Deferred.await(reading);
+      yield* TestClock.adjust(Duration.seconds(20));
+      yield* fake.resolveDeferredState(recordedIdleState(FAKE_SESSION_FILE));
+      const providerThread = yield* Fiber.join(registering);
       assert.equal(providerThread.id, placeholder.id);
       assert.equal(providerThread.nativeThreadRef?.nativeId, FAKE_SESSION_FILE);
       assert.isFalse(fake.allRequests().some((request) => request.type === "new_session"));
@@ -2988,6 +3195,42 @@ describe("PiAdapterV2", () => {
           : undefined,
         childFile,
       );
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  // Extensions such as pi-claude-code run `claude auth status` (allowed 20 s) inside set_model.
+  it.effect("starts the turn when Pi answers set_model after a slow extension hook", () =>
+    Effect.gen(function* () {
+      const fake = yield* makeFakePi;
+      const { runtime } = yield* openRuntime(fake);
+      const providerThread = yield* runtime.ensureThread({
+        threadId: THREAD_ID,
+        modelSelection: modelSelection("default"),
+        runtimePolicy,
+      });
+
+      fake.deferNextModelSelection();
+      const starting = yield* startTurn(
+        runtime,
+        providerThread,
+        "default",
+        [],
+        "Hello pi",
+        modelSelection("anthropic/claude-sonnet"),
+      ).pipe(Effect.exit, Effect.forkChild);
+      const modelRequest = yield* fake.takeRequest("set_model");
+      yield* TestClock.adjust(Duration.seconds(20));
+      yield* fake.emit({
+        type: "response",
+        id: modelRequest["id"],
+        command: "set_model",
+        success: true,
+        data: { provider: "anthropic", id: "claude-sonnet" },
+      });
+
+      const started = yield* Fiber.join(starting);
+      assert.equal(started._tag, "Success");
+      assert.equal((yield* fake.takeRequest("prompt"))["message"], "Hello pi");
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
@@ -3443,6 +3686,67 @@ describe("PiAdapterV2", () => {
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
+  it.effect("shows a tool call while it is written, and ends one that never ran", () =>
+    Effect.gen(function* () {
+      const fake = yield* makeFakePi;
+      const { runtime, takeEvent } = yield* openRuntime(fake);
+      const providerThread = yield* runtime.ensureThread({
+        threadId: THREAD_ID,
+        modelSelection: modelSelection("default"),
+        runtimePolicy,
+      });
+      yield* startTurn(runtime, providerThread);
+      yield* fake.takeRequest("prompt");
+      yield* fake.emit({ type: "agent_start" });
+      const stream = (assistantMessageEvent: Record<string, unknown>) =>
+        fake.emit({ type: "message_update", assistantMessageEvent });
+      const takeTool = takeEvent(
+        (event) => event.type === "turn_item.updated" && event.turnItem.nativeItemRef !== null,
+      ).pipe(
+        Effect.map((event) => {
+          if (event.type !== "turn_item.updated") return null;
+          const item = event.turnItem;
+          return [
+            item.nativeItemRef?.nativeId,
+            item.status,
+            item.type === "command_execution"
+              ? item.input
+              : item.type === "file_change"
+                ? item.fileName
+                : item.type,
+          ];
+        }),
+      );
+
+      yield* stream({
+        type: "toolcall_start",
+        contentIndex: 0,
+        id: "streamed-bash",
+        toolName: "bash",
+      });
+      assert.deepEqual(yield* takeTool, ["streamed-bash", "running", ""]);
+      yield* stream({ type: "toolcall_delta", contentIndex: 0, delta: '{"command": "l' });
+      yield* stream({ type: "toolcall_delta", contentIndex: 0, delta: 's"' });
+      assert.deepEqual(yield* takeTool, ["streamed-bash", "running", "ls"]);
+      yield* stream({ type: "toolcall_delta", contentIndex: 0, delta: ', "timeout": "5"}' });
+
+      yield* stream({
+        type: "toolcall_start",
+        contentIndex: 1,
+        id: "streamed-write",
+        toolName: "write",
+      });
+      assert.deepEqual(yield* takeTool, ["streamed-write", "running", "file"]);
+
+      yield* fake.emit({
+        type: "message_end",
+        message: { role: "assistant", content: [], stopReason: "aborted" },
+      });
+      assert.deepEqual(yield* takeTool, ["streamed-bash", "interrupted", "ls"]);
+      assert.deepEqual(yield* takeTool, ["streamed-write", "interrupted", "file"]);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
   it.effect("nests tools called through another tool under their caller", () =>
     Effect.gen(function* () {
       const fake = yield* makeFakePi;
@@ -3880,6 +4184,1536 @@ describe("PiAdapterV2", () => {
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
+  const OMP_FLAVOR_OVERRIDE = {
+    driverKind: ProviderDriverKind.make("omp"),
+    subagentToolName: "task",
+  };
+
+  it.effect("projects OMP task tool progress and results as subagent cards", () =>
+    Effect.gen(function* () {
+      const fake = yield* makeFakePi;
+      const { runtime, takeEvent } = yield* openRuntime(
+        fake,
+        "default",
+        THREAD_ID,
+        SESSION_ID,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        OMP_FLAVOR_OVERRIDE,
+      );
+      const providerThread = yield* runtime.ensureThread({
+        threadId: THREAD_ID,
+        modelSelection: modelSelection("default"),
+        runtimePolicy,
+      });
+      yield* startTurn(runtime, providerThread);
+      yield* fake.takeRequest("prompt");
+      yield* fake.emit({ type: "agent_start" });
+      // Frames as omp 19.2.0 sends them for a blocking `task` call (async disabled).
+      yield* fake.emit({
+        type: "tool_execution_update",
+        toolCallId: "call_omp_fg",
+        toolName: "task",
+        partialResult: {
+          content: [{ type: "text", text: "Running agent WriteGamma..." }],
+          details: {
+            projectAgentsDir: null,
+            results: [],
+            totalDurationMs: 89,
+            progress: [
+              {
+                index: 0,
+                id: "WriteGamma",
+                agent: "sonic",
+                agentSource: "bundled",
+                status: "running",
+                task: "Complete assignment thoroughly:\n\n# Target\nCreate gamma.txt",
+                assignment: "# Target\nCreate gamma.txt",
+              },
+            ],
+          },
+        },
+      });
+      const running = yield* takeEvent(
+        (event) => event.type === "subagent.updated" && event.subagent.status === "running",
+      );
+      assert.isTrue(
+        running.type === "subagent.updated" &&
+          running.subagent.title === "sonic" &&
+          running.subagent.prompt === "# Target\nCreate gamma.txt" &&
+          running.subagent.childThreadId === null,
+      );
+      yield* fake.emit({
+        type: "tool_execution_end",
+        toolCallId: "call_omp_fg",
+        toolName: "task",
+        isError: false,
+        result: {
+          content: [{ type: "text", text: "<task-result>...</task-result>" }],
+          details: {
+            projectAgentsDir: null,
+            results: [
+              {
+                index: 0,
+                id: "WriteGamma",
+                agent: "sonic",
+                agentSource: "bundled",
+                description: "Create gamma.txt with GAMMA content",
+                task: "Complete assignment thoroughly:\n\n# Target\nCreate gamma.txt",
+                assignment: "# Target\nCreate gamma.txt",
+                exitCode: 0,
+                output: "Created gamma.txt.",
+              },
+            ],
+            totalDurationMs: 2700,
+          },
+        },
+      });
+      const doneCard = yield* takeEvent(
+        (event) => event.type === "subagent.updated" && event.subagent.status === "completed",
+      );
+      const runningId = running.type === "subagent.updated" ? running.subagent.id : null;
+      assert.isTrue(
+        doneCard.type === "subagent.updated" &&
+          doneCard.subagent.title === "sonic" &&
+          doneCard.subagent.result === "Created gamma.txt." &&
+          runningId !== null &&
+          doneCard.subagent.id === runningId,
+      );
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("projects each OMP parallel task result as its own completed subagent", () =>
+    Effect.gen(function* () {
+      const fake = yield* makeFakePi;
+      const { runtime, takeEvent } = yield* openRuntime(
+        fake,
+        "default",
+        THREAD_ID,
+        SESSION_ID,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        OMP_FLAVOR_OVERRIDE,
+      );
+      const providerThread = yield* runtime.ensureThread({
+        threadId: THREAD_ID,
+        modelSelection: modelSelection("default"),
+        runtimePolicy,
+      });
+      yield* startTurn(runtime, providerThread);
+      yield* fake.takeRequest("prompt");
+      yield* fake.emit({ type: "agent_start" });
+      yield* fake.emit({
+        type: "tool_execution_end",
+        toolCallId: "call_omp_par",
+        toolName: "task",
+        isError: false,
+        result: {
+          content: [{ type: "text", text: "two task results" }],
+          details: {
+            projectAgentsDir: null,
+            results: [
+              {
+                index: 0,
+                id: "AlphaWriter",
+                agent: "sonic",
+                agentSource: "bundled",
+                description: "Write alpha",
+                task: "Complete assignment thoroughly:\n\n# Target\nalpha.txt",
+                assignment: "# Target\nalpha.txt",
+                exitCode: 0,
+                output: "ALPHA written",
+              },
+              {
+                index: 1,
+                id: "BetaWriter",
+                agent: "sonic",
+                agentSource: "bundled",
+                description: "Write beta",
+                task: "Complete assignment thoroughly:\n\n# Target\nbeta.txt",
+                assignment: "# Target\nbeta.txt",
+                exitCode: 0,
+                output: "BETA written",
+              },
+            ],
+            totalDurationMs: 7100,
+          },
+        },
+      });
+      const results: Array<string> = [];
+      while (results.length < 2) {
+        const event = yield* takeEvent(
+          (event) => event.type === "subagent.updated" && event.subagent.status === "completed",
+        );
+        if (event.type === "subagent.updated") results.push(event.subagent.result ?? "");
+      }
+      assert.deepEqual(results.sort(), ["ALPHA written", "BETA written"]);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("tracks OMP background task runs until wait delivers their results", () =>
+    Effect.gen(function* () {
+      const fake = yield* makeFakePi;
+      const { runtime, takeEvent } = yield* openRuntime(
+        fake,
+        "default",
+        THREAD_ID,
+        SESSION_ID,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        OMP_FLAVOR_OVERRIDE,
+      );
+      const providerThread = yield* runtime.ensureThread({
+        threadId: THREAD_ID,
+        modelSelection: modelSelection("default"),
+        runtimePolicy,
+      });
+      yield* startTurn(runtime, providerThread);
+      yield* fake.takeRequest("prompt");
+      yield* fake.emit({ type: "agent_start" });
+      // Spawn end frame as omp 19.2.0 sends it over RPC: background job, no results yet.
+      yield* fake.emit({
+        type: "tool_execution_end",
+        toolCallId: "call_omp_bg",
+        toolName: "task",
+        isError: false,
+        result: {
+          content: [{ type: "text", text: "Spawned agent `GammaWriter` (job `GammaWriter`)." }],
+          details: {
+            projectAgentsDir: null,
+            results: [],
+            totalDurationMs: 2,
+            progress: [
+              {
+                index: 0,
+                id: "GammaWriter",
+                agent: "sonic",
+                agentSource: "bundled",
+                status: "pending",
+                task: "Complete assignment thoroughly",
+                assignment: "# Target\nWrite GAMMA",
+              },
+            ],
+            async: { state: "running", jobId: "GammaWriter", type: "task" },
+          },
+        },
+      });
+      const pendingSignal = yield* takeEvent((event) => event.type === "background_work.updated");
+      assert.isTrue(pendingSignal.type === "background_work.updated" && pendingSignal.pending);
+      yield* fake.emit({ type: "turn_end", message: { role: "assistant", content: [] } });
+      // The coordinator settles the job later via the wait tool; omp delivers the
+      // subagent's result as a task-result block inside the wait result's text.
+      yield* fake.emit({
+        type: "tool_execution_end",
+        toolCallId: "call_wait",
+        toolName: "wait",
+        isError: false,
+        result: {
+          content: [
+            {
+              type: "text",
+              text: '## Completed (1)\n\n### GammaWriter [task] — completed\n```\n<task-result id="GammaWriter" agent="sonic" status="completed" duration="2.7s">\n\n<output>\nCreated gamma.txt with GAMMA.\n</output>\n</task-result>\n```',
+            },
+          ],
+          details: {},
+        },
+      });
+      const doneCard = yield* takeEvent(
+        (event) => event.type === "subagent.updated" && event.subagent.status === "completed",
+      );
+      assert.isTrue(
+        doneCard.type === "subagent.updated" &&
+          doneCard.subagent.title === "sonic" &&
+          doneCard.subagent.result === "Created gamma.txt with GAMMA.",
+      );
+      const settledSignal = yield* takeEvent(
+        (event) => event.type === "background_work.updated" && !event.pending,
+      );
+      assert.isTrue(settledSignal.type === "background_work.updated");
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("ends OMP progress cards as failed when an errored task leaves no results", () =>
+    Effect.gen(function* () {
+      const fake = yield* makeFakePi;
+      const { runtime, takeEvent } = yield* openRuntime(
+        fake,
+        "default",
+        THREAD_ID,
+        SESSION_ID,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        OMP_FLAVOR_OVERRIDE,
+      );
+      const providerThread = yield* runtime.ensureThread({
+        threadId: THREAD_ID,
+        modelSelection: modelSelection("default"),
+        runtimePolicy,
+      });
+      yield* startTurn(runtime, providerThread);
+      yield* fake.takeRequest("prompt");
+      yield* fake.emit({ type: "agent_start" });
+      const progressDetails = {
+        projectAgentsDir: null,
+        results: [],
+        totalDurationMs: 89,
+        progress: [
+          {
+            index: 0,
+            id: "WriteGamma",
+            agent: "sonic",
+            agentSource: "bundled",
+            status: "running",
+            task: "Complete assignment thoroughly",
+            assignment: "# Target\nCreate gamma.txt",
+          },
+        ],
+      };
+      yield* fake.emit({
+        type: "tool_execution_update",
+        toolCallId: "call_omp_abort",
+        toolName: "task",
+        partialResult: {
+          content: [{ type: "text", text: "Running agent WriteGamma..." }],
+          details: progressDetails,
+        },
+      });
+      yield* takeEvent(
+        (event) => event.type === "subagent.updated" && event.subagent.status === "running",
+      );
+      yield* fake.emit({
+        type: "tool_execution_end",
+        toolCallId: "call_omp_abort",
+        toolName: "task",
+        isError: true,
+        result: {
+          content: [{ type: "text", text: "task failed" }],
+          details: progressDetails,
+        },
+      });
+      const endedCard = yield* takeEvent(
+        (event) => event.type === "subagent.updated" && event.subagent.status === "failed",
+      );
+      assert.isTrue(endedCard.type === "subagent.updated" && endedCard.subagent.title === "sonic");
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("settles an OMP background run that spawned without progress ids", () =>
+    Effect.gen(function* () {
+      const fake = yield* makeFakePi;
+      const { runtime, takeEvent } = yield* openRuntime(
+        fake,
+        "default",
+        THREAD_ID,
+        SESSION_ID,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        OMP_FLAVOR_OVERRIDE,
+      );
+      const providerThread = yield* runtime.ensureThread({
+        threadId: THREAD_ID,
+        modelSelection: modelSelection("default"),
+        runtimePolicy,
+      });
+      yield* startTurn(runtime, providerThread);
+      yield* fake.takeRequest("prompt");
+      yield* fake.emit({ type: "agent_start" });
+      yield* fake.emit({
+        type: "tool_execution_end",
+        toolCallId: "call_omp_solo",
+        toolName: "task",
+        isError: false,
+        result: {
+          content: [{ type: "text", text: "Spawned agent `SoloJob` (job `SoloJob`)." }],
+          details: {
+            projectAgentsDir: null,
+            results: [],
+            totalDurationMs: 2,
+            progress: [
+              {
+                index: 0,
+                agent: "sonic",
+                agentSource: "bundled",
+                status: "pending",
+                task: "Complete assignment thoroughly",
+                assignment: "# Target\nWrite GAMMA",
+              },
+            ],
+            async: { state: "running", jobId: "SoloJob", type: "task" },
+          },
+        },
+      });
+      yield* takeEvent((event) => event.type === "background_work.updated");
+      yield* fake.emit({
+        type: "tool_execution_end",
+        toolCallId: "call_wait",
+        toolName: "wait",
+        isError: false,
+        result: {
+          content: [
+            {
+              type: "text",
+              text: '<task-result id="SoloJob" agent="sonic" status="completed" duration="2.7s">\n\n<output>\nDone.\n</output>\n</task-result>',
+            },
+          ],
+          details: {},
+        },
+      });
+      const doneCard = yield* takeEvent(
+        (event) => event.type === "subagent.updated" && event.subagent.status === "completed",
+      );
+      assert.isTrue(doneCard.type === "subagent.updated" && doneCard.subagent.result === "Done.");
+      const settledSignal = yield* takeEvent(
+        (event) => event.type === "background_work.updated" && !event.pending,
+      );
+      assert.isTrue(settledSignal.type === "background_work.updated");
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("settles OMP runs reported with non-terminal task-result statuses", () =>
+    Effect.gen(function* () {
+      const fake = yield* makeFakePi;
+      const { runtime, takeEvent } = yield* openRuntime(
+        fake,
+        "default",
+        THREAD_ID,
+        SESSION_ID,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        OMP_FLAVOR_OVERRIDE,
+      );
+      const providerThread = yield* runtime.ensureThread({
+        threadId: THREAD_ID,
+        modelSelection: modelSelection("default"),
+        runtimePolicy,
+      });
+      yield* startTurn(runtime, providerThread);
+      yield* fake.takeRequest("prompt");
+      yield* fake.emit({ type: "agent_start" });
+      yield* fake.emit({
+        type: "tool_execution_end",
+        toolCallId: "call_omp_cancel",
+        toolName: "task",
+        isError: false,
+        result: {
+          content: [{ type: "text", text: "Spawned agent `GammaWriter` (job `GammaWriter`)." }],
+          details: {
+            projectAgentsDir: null,
+            results: [],
+            totalDurationMs: 2,
+            progress: [
+              {
+                index: 0,
+                id: "GammaWriter",
+                agent: "sonic",
+                agentSource: "bundled",
+                status: "pending",
+                task: "Complete assignment thoroughly",
+                assignment: "# Target\nWrite GAMMA",
+              },
+            ],
+            async: { state: "running", jobId: "GammaWriter", type: "task" },
+          },
+        },
+      });
+      yield* takeEvent((event) => event.type === "background_work.updated");
+      yield* fake.emit({
+        type: "tool_execution_end",
+        toolCallId: "call_wait",
+        toolName: "wait",
+        isError: false,
+        result: {
+          content: [
+            {
+              type: "text",
+              text: '<task-result id="GammaWriter" agent="sonic" status="cancelled" duration="1.0s"></task-result>',
+            },
+          ],
+          details: {},
+        },
+      });
+      const interruptedCard = yield* takeEvent(
+        (event) => event.type === "subagent.updated" && event.subagent.status === "interrupted",
+      );
+      assert.isTrue(interruptedCard.type === "subagent.updated");
+      const settledSignal = yield* takeEvent(
+        (event) => event.type === "background_work.updated" && !event.pending,
+      );
+      assert.isTrue(settledSignal.type === "background_work.updated");
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("marks OMP runs reported as failed (exit N) failed", () =>
+    Effect.gen(function* () {
+      const fake = yield* makeFakePi;
+      const { runtime, takeEvent } = yield* openRuntime(
+        fake,
+        "default",
+        THREAD_ID,
+        SESSION_ID,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        OMP_FLAVOR_OVERRIDE,
+      );
+      const providerThread = yield* runtime.ensureThread({
+        threadId: THREAD_ID,
+        modelSelection: modelSelection("default"),
+        runtimePolicy,
+      });
+      yield* startTurn(runtime, providerThread);
+      yield* fake.takeRequest("prompt");
+      yield* fake.emit({ type: "agent_start" });
+      yield* fake.emit({
+        type: "tool_execution_end",
+        toolCallId: "call_omp_fail",
+        toolName: "task",
+        isError: false,
+        result: {
+          content: [{ type: "text", text: "Spawned agent `GammaWriter`." }],
+          details: {
+            results: [],
+            progress: [{ index: 0, id: "GammaWriter", agent: "sonic", status: "pending" }],
+            async: { state: "running", jobId: "GammaWriter", type: "task" },
+          },
+        },
+      });
+      yield* takeEvent((event) => event.type === "background_work.updated");
+      yield* fake.emit({
+        type: "tool_execution_end",
+        toolCallId: "call_wait",
+        toolName: "wait",
+        isError: false,
+        result: {
+          content: [
+            {
+              type: "text",
+              text: '<task-result id="GammaWriter" agent="sonic" status="failed (exit 1)" duration="1.0s">\n<output>\nboom\n</output>\n</task-result>',
+            },
+          ],
+          details: {},
+        },
+      });
+      const settledCard = yield* takeEvent(
+        (event) => event.type === "subagent.updated" && event.subagent.status !== "running",
+      );
+      assert.isTrue(
+        settledCard.type === "subagent.updated" && settledCard.subagent.status === "failed",
+      );
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("releases a mixed OMP task call once its background spawn reports", () =>
+    Effect.gen(function* () {
+      const fake = yield* makeFakePi;
+      const { runtime, takeEvent } = yield* openRuntime(
+        fake,
+        "default",
+        THREAD_ID,
+        SESSION_ID,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        OMP_FLAVOR_OVERRIDE,
+      );
+      const providerThread = yield* runtime.ensureThread({
+        threadId: THREAD_ID,
+        modelSelection: modelSelection("default"),
+        runtimePolicy,
+      });
+      yield* startTurn(runtime, providerThread);
+      yield* fake.takeRequest("prompt");
+      yield* fake.emit({ type: "agent_start" });
+      // The blocking spawn settled inline in `results`; only the background one will report.
+      yield* fake.emit({
+        type: "tool_execution_end",
+        toolCallId: "call_omp_mixed",
+        toolName: "task",
+        isError: false,
+        result: {
+          content: [{ type: "text", text: "Inline done; 1 background agent spawned." }],
+          details: {
+            results: [
+              {
+                id: "Inline",
+                agent: "sonic",
+                assignment: "Inline work",
+                exitCode: 0,
+                output: "ok",
+              },
+            ],
+            progress: [
+              { index: 0, id: "Inline", agent: "sonic", status: "completed" },
+              { index: 1, id: "Background", agent: "sonic", status: "running" },
+            ],
+            async: { state: "running", jobId: "Background", type: "task" },
+          },
+        },
+      });
+      yield* takeEvent((event) => event.type === "background_work.updated" && event.pending);
+      yield* fake.emit({
+        type: "tool_execution_end",
+        toolCallId: "call_wait",
+        toolName: "wait",
+        isError: false,
+        result: {
+          content: [
+            {
+              type: "text",
+              text: '<task-result id="Background" agent="sonic" status="completed" duration="1.0s">\n<output>\ndone\n</output>\n</task-result>',
+            },
+          ],
+          details: {},
+        },
+      });
+      const settledSignal = yield* takeEvent(
+        (event) => event.type === "background_work.updated" && !event.pending,
+      );
+      assert.isTrue(settledSignal.type === "background_work.updated");
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("parses OMP task-result blocks regardless of attribute order", () =>
+    Effect.gen(function* () {
+      const fake = yield* makeFakePi;
+      const { runtime, takeEvent } = yield* openRuntime(
+        fake,
+        "default",
+        THREAD_ID,
+        SESSION_ID,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        OMP_FLAVOR_OVERRIDE,
+      );
+      const providerThread = yield* runtime.ensureThread({
+        threadId: THREAD_ID,
+        modelSelection: modelSelection("default"),
+        runtimePolicy,
+      });
+      yield* startTurn(runtime, providerThread);
+      yield* fake.takeRequest("prompt");
+      yield* fake.emit({ type: "agent_start" });
+      yield* fake.emit({
+        type: "tool_execution_end",
+        toolCallId: "call_omp_order",
+        toolName: "task",
+        isError: false,
+        result: {
+          content: [{ type: "text", text: "Spawned agent `GammaWriter` (job `GammaWriter`)." }],
+          details: {
+            projectAgentsDir: null,
+            results: [],
+            totalDurationMs: 2,
+            progress: [
+              {
+                index: 0,
+                id: "GammaWriter",
+                agent: "sonic",
+                agentSource: "bundled",
+                status: "pending",
+                task: "Complete assignment thoroughly",
+                assignment: "# Target\nWrite GAMMA",
+              },
+            ],
+            async: { state: "running", jobId: "GammaWriter", type: "task" },
+          },
+        },
+      });
+      yield* takeEvent((event) => event.type === "background_work.updated");
+      yield* fake.emit({
+        type: "tool_execution_end",
+        toolCallId: "call_wait",
+        toolName: "wait",
+        isError: false,
+        result: {
+          content: [
+            {
+              type: "text",
+              text: '<task-result status="completed" duration="2.0s" agent="sonic" id="GammaWriter">\n\n<output>\nOK.\n</output>\n</task-result>',
+            },
+          ],
+          details: {},
+        },
+      });
+      const doneCard = yield* takeEvent(
+        (event) => event.type === "subagent.updated" && event.subagent.status === "completed",
+      );
+      assert.isTrue(doneCard.type === "subagent.updated" && doneCard.subagent.result === "OK.");
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("settles an OMP background run from its async-result delivery", () =>
+    Effect.gen(function* () {
+      const fake = yield* makeFakePi;
+      const { runtime, takeEvent } = yield* openRuntime(
+        fake,
+        "default",
+        THREAD_ID,
+        SESSION_ID,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        OMP_FLAVOR_OVERRIDE,
+      );
+      const providerThread = yield* runtime.ensureThread({
+        threadId: THREAD_ID,
+        modelSelection: modelSelection("default"),
+        runtimePolicy,
+      });
+      yield* startTurn(runtime, providerThread);
+      yield* fake.takeRequest("prompt");
+      yield* fake.emit({ type: "agent_start" });
+      yield* fake.emit({
+        type: "tool_execution_end",
+        toolCallId: "call_omp_never",
+        toolName: "task",
+        isError: false,
+        result: {
+          content: [{ type: "text", text: "Spawned agent `GammaWriter` (job `GammaWriter`)." }],
+          details: {
+            projectAgentsDir: null,
+            results: [],
+            totalDurationMs: 2,
+            progress: [
+              {
+                index: 0,
+                id: "GammaWriter",
+                agent: "sonic",
+                agentSource: "bundled",
+                status: "pending",
+                task: "Complete assignment thoroughly",
+                assignment: "# Target\nWrite GAMMA",
+              },
+            ],
+            async: { state: "running", jobId: "GammaWriter", type: "task" },
+          },
+        },
+      });
+      const spawnedCard = yield* takeEvent((event) => event.type === "subagent.updated");
+      const pendingSignal = yield* takeEvent(
+        (event) => event.type === "background_work.updated" && event.pending,
+      );
+      assert.isTrue(pendingSignal.type === "background_work.updated");
+      // omp ends a stretch of agent activity with `agent_end` + `session_settled`
+      // while a background job can still finish: the run must survive it.
+      yield* fake.emit({ type: "agent_end", messages: [], willRetry: false });
+      yield* fake.emit({ type: "session_settled" });
+      // omp then delivers the finished job as an async-result custom message
+      // carrying the same <task-result> envelope a `wait` result returns.
+      yield* fake.emit({
+        type: "message_end",
+        message: {
+          role: "custom",
+          customType: "async-result",
+          content:
+            '<system-notice>\nBackground job GammaWriter has completed.\nResume your work using the result below.\n\n<task-result id="GammaWriter" agent="sonic" status="completed" duration="2.7s">\n\n<output>\nCreated gamma.txt with GAMMA.\n</output>\n</task-result>\n</system-notice>',
+        },
+      });
+      const settledCard = yield* takeEvent(
+        (event) =>
+          event.type === "subagent.updated" &&
+          (event.subagent.status === "completed" || event.subagent.status === "interrupted"),
+      );
+      const spawnedId = spawnedCard.type === "subagent.updated" ? spawnedCard.subagent.id : null;
+      assert.isTrue(
+        settledCard.type === "subagent.updated" &&
+          settledCard.subagent.status === "completed" &&
+          settledCard.subagent.result === "Created gamma.txt with GAMMA." &&
+          spawnedId !== null &&
+          settledCard.subagent.id === spawnedId,
+      );
+      const settledSignal = yield* takeEvent(
+        (event) => event.type === "background_work.updated" && !event.pending,
+      );
+      assert.isTrue(settledSignal.type === "background_work.updated");
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect.each([
+    { name: "omp cancels", cancelled: true },
+    { name: "omp cannot cancel", cancelled: false },
+  ])("on Stop, follows an OMP background member $name", ({ cancelled }) =>
+    Effect.gen(function* () {
+      const fake = yield* makeFakePiWithResponses((request, response) =>
+        Effect.succeed(
+          request["type"] === "cancel_subagent" ? { ...response, data: { cancelled } } : response,
+        ),
+      );
+      const { runtime, takeEvent, interrupt, task, takeCard, deliver } = yield* openOmpTurn(fake);
+      yield* task("end", ompSpawn("Alpha"));
+      assert.equal((yield* takeCard).status, "running");
+      yield* takeEvent((event) => event.type === "background_work.updated" && event.pending);
+      yield* interrupt;
+      assert.equal((yield* fake.takeRequest("cancel_subagent"))["subagentId"], "Alpha");
+      if (cancelled) {
+        assert.equal((yield* takeCard).status, "interrupted");
+        const released = yield* takeEvent((event) => event.type === "background_work.updated");
+        assert.isTrue(released.type === "background_work.updated" && !released.pending);
+        return;
+      }
+      yield* fake.emit({ type: "agent_end", messages: [], willRetry: false });
+      yield* fake.emit({ type: "session_settled" });
+      yield* takeEvent((event) => event.type === "turn.terminal");
+      assert.isTrue(yield* runtime.hasPendingBackgroundWork!);
+      // The job outlives the stopped turn, so its result is the first thing to end the card.
+      yield* deliver(ompResult("Alpha", "completed", "<output>Late result</output>"));
+      const card = yield* takeCard;
+      assert.deepInclude(card, { status: "completed", result: "Late result" });
+      assert.isFalse(yield* runtime.hasPendingBackgroundWork!);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("settles an OMP background run from a wait in a later turn", () =>
+    Effect.gen(function* () {
+      const fake = yield* makeFakePi;
+      const { runtime, takeEvent } = yield* openRuntime(
+        fake,
+        "default",
+        THREAD_ID,
+        SESSION_ID,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        OMP_FLAVOR_OVERRIDE,
+      );
+      const providerThread = yield* runtime.ensureThread({
+        threadId: THREAD_ID,
+        modelSelection: modelSelection("default"),
+        runtimePolicy,
+      });
+      yield* startTurn(runtime, providerThread);
+      yield* fake.takeRequest("prompt");
+      yield* fake.emit({ type: "agent_start" });
+      yield* fake.emit({
+        type: "tool_execution_end",
+        toolCallId: "call_omp_later",
+        toolName: "task",
+        isError: false,
+        result: {
+          content: [{ type: "text", text: "Spawned agent `GammaWriter` (job `GammaWriter`)." }],
+          details: {
+            projectAgentsDir: null,
+            results: [],
+            totalDurationMs: 2,
+            progress: [
+              {
+                index: 0,
+                id: "GammaWriter",
+                agent: "sonic",
+                agentSource: "bundled",
+                status: "running",
+                task: "Complete assignment thoroughly",
+                assignment: "# Target\nWrite GAMMA",
+              },
+            ],
+            async: { state: "running", jobId: "GammaWriter", type: "task" },
+          },
+        },
+      });
+      const runningCard = yield* takeEvent(
+        (event) => event.type === "subagent.updated" && event.subagent.status === "running",
+      );
+      yield* takeEvent((event) => event.type === "background_work.updated" && event.pending);
+      yield* fake.emit({ type: "agent_end", messages: [], willRetry: false });
+      yield* fake.emit({ type: "session_settled" });
+      const firstTurn = yield* takeEvent((event) => event.type === "turn.terminal");
+      assert.isTrue(firstTurn.type === "turn.terminal");
+      // The next turn waits for the job the first turn spawned; the run it needs to
+      // settle has to have survived omp's per-turn `session_settled`.
+      yield* startTurn(
+        runtime,
+        providerThread,
+        "default",
+        [],
+        "Wait for the subagent",
+        undefined,
+        2,
+      );
+      yield* fake.takeRequest("prompt");
+      yield* fake.emit({ type: "agent_start" });
+      yield* fake.emit({
+        type: "tool_execution_end",
+        toolCallId: "call_wait_later",
+        toolName: "wait",
+        isError: false,
+        result: {
+          content: [
+            {
+              type: "text",
+              text: '## Completed (1)\n\n### GammaWriter [task] — completed\n```\n<task-result id="GammaWriter" agent="sonic" status="completed" duration="2.7s">\n\n<output>\nWrote GAMMA.\n</output>\n</task-result>\n```',
+            },
+          ],
+          details: {},
+        },
+      });
+      const settledCard = yield* takeEvent(
+        (event) =>
+          event.type === "subagent.updated" &&
+          (event.subagent.status === "completed" || event.subagent.status === "interrupted"),
+      );
+      const runningId = runningCard.type === "subagent.updated" ? runningCard.subagent.id : null;
+      assert.isTrue(
+        settledCard.type === "subagent.updated" &&
+          settledCard.subagent.status === "completed" &&
+          settledCard.subagent.result === "Wrote GAMMA." &&
+          runningId !== null &&
+          settledCard.subagent.id === runningId,
+      );
+      const settledSignal = yield* takeEvent(
+        (event) => event.type === "background_work.updated" && !event.pending,
+      );
+      assert.isTrue(settledSignal.type === "background_work.updated");
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("settles the OMP turn when omp's session settles", () =>
+    Effect.gen(function* () {
+      const fake = yield* makeFakePi;
+      const { runtime, takeEvent } = yield* openRuntime(
+        fake,
+        "default",
+        THREAD_ID,
+        SESSION_ID,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        OMP_FLAVOR_OVERRIDE,
+      );
+      const providerThread = yield* runtime.ensureThread({
+        threadId: THREAD_ID,
+        modelSelection: modelSelection("default"),
+        runtimePolicy,
+      });
+      yield* startTurn(runtime, providerThread);
+      yield* fake.takeRequest("prompt");
+      yield* fake.emit({ type: "agent_start" });
+      yield* fake.emit({ type: "agent_end", messages: [], willRetry: false });
+      yield* fake.emit({ type: "session_settled" });
+      const terminal = yield* takeEvent((event) => event.type === "turn.terminal");
+      assert.isTrue(terminal.type === "turn.terminal" && terminal.status === "completed");
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("interrupts OMP runs when the stopped session closes", () =>
+    Effect.gen(function* () {
+      const fake = yield* makeFakePi;
+      const { runtime, takeEvent } = yield* openRuntime(
+        fake,
+        "default",
+        THREAD_ID,
+        SESSION_ID,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        OMP_FLAVOR_OVERRIDE,
+      );
+      const providerThread = yield* runtime.ensureThread({
+        threadId: THREAD_ID,
+        modelSelection: modelSelection("default"),
+        runtimePolicy,
+      });
+      yield* startTurn(runtime, providerThread);
+      yield* fake.takeRequest("prompt");
+      const started = yield* takeEvent((event) => event.type === "provider_turn.updated");
+      if (started.type !== "provider_turn.updated") return yield* Effect.die("Missing turn");
+      yield* fake.emit({ type: "agent_start" });
+      yield* fake.emit({
+        type: "tool_execution_update",
+        toolCallId: "call_omp_closed",
+        toolName: "task",
+        partialResult: {
+          content: [{ type: "text", text: "Running agent GammaWriter..." }],
+          details: {
+            projectAgentsDir: null,
+            results: [],
+            totalDurationMs: 89,
+            progress: [
+              {
+                index: 0,
+                id: "GammaWriter",
+                agent: "sonic",
+                agentSource: "bundled",
+                status: "running",
+                task: "Complete assignment thoroughly",
+                assignment: "# Target\nWrite GAMMA",
+              },
+            ],
+          },
+        },
+      });
+      yield* takeEvent(
+        (event) => event.type === "subagent.updated" && event.subagent.status === "running",
+      );
+      yield* fake.emit({
+        type: "tool_execution_end",
+        toolCallId: "call_omp_closed",
+        toolName: "task",
+        isError: false,
+        result: {
+          content: [{ type: "text", text: "Spawned agent `GammaWriter` (job `GammaWriter`)." }],
+          details: {
+            projectAgentsDir: null,
+            results: [],
+            totalDurationMs: 2,
+            progress: [
+              {
+                index: 0,
+                id: "GammaWriter",
+                agent: "sonic",
+                agentSource: "bundled",
+                status: "running",
+                task: "Complete assignment thoroughly",
+                assignment: "# Target\nWrite GAMMA",
+              },
+            ],
+            async: { state: "running", jobId: "GammaWriter", type: "task" },
+          },
+        },
+      });
+      yield* takeEvent((event) => event.type === "background_work.updated" && event.pending);
+      // Stop on a paused/compaction turn terminates the session instead of aborting it;
+      // the tracked run goes with the process and must not stay pending.
+      yield* runtime.interruptTurn({
+        providerThread,
+        providerTurnId: started.providerTurn.id,
+        requestRuntimeRestart: true,
+      });
+      const interruptedCard = yield* takeEvent(
+        (event) => event.type === "subagent.updated" && event.subagent.status === "interrupted",
+      );
+      assert.isTrue(interruptedCard.type === "subagent.updated");
+      const settledSignal = yield* takeEvent(
+        (event) => event.type === "background_work.updated" && !event.pending,
+      );
+      assert.isTrue(settledSignal.type === "background_work.updated");
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  const openOmpTurn = Effect.fnUntraced(function* (custom?: FakePi) {
+    const fake = custom ?? (yield* makeFakePi);
+    const { runtime, takeEvent } = yield* openRuntime(
+      fake,
+      "default",
+      THREAD_ID,
+      SESSION_ID,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      OMP_FLAVOR_OVERRIDE,
+    );
+    const providerThread = yield* runtime.ensureThread({
+      threadId: THREAD_ID,
+      modelSelection: modelSelection("default"),
+      runtimePolicy,
+    });
+    yield* startTurn(runtime, providerThread);
+    yield* fake.takeRequest("prompt");
+    const started = yield* takeEvent((event) => event.type === "provider_turn.updated");
+    if (started.type !== "provider_turn.updated") return yield* Effect.die("Missing turn");
+    const stop = { providerThread, providerTurnId: started.providerTurn.id };
+    const interrupt = runtime.interruptTurn(stop);
+    const stopWithRestart = runtime.interruptTurn({ ...stop, requestRuntimeRestart: true });
+    yield* fake.emit({ type: "agent_start" });
+    const task = (phase: "update" | "end", details: Record<string, unknown>, isError = false) =>
+      fake.emit({
+        type: `tool_execution_${phase}`,
+        toolCallId: "call_omp",
+        toolName: "task",
+        ...(phase === "end" ? { isError } : {}),
+        [phase === "end" ? "result" : "partialResult"]: {
+          content: [{ type: "text", text: "task" }],
+          details,
+        },
+      });
+    const takeCard = Effect.gen(function* () {
+      const event = yield* takeEvent((candidate) => candidate.type === "subagent.updated");
+      return event.type === "subagent.updated"
+        ? event.subagent
+        : yield* Effect.die("Missing subagent card");
+    });
+    const deliver = (content: string, jobs?: ReadonlyArray<Record<string, unknown>>) =>
+      fake.emit({
+        type: "message_end",
+        message: {
+          role: "custom",
+          customType: "async-result",
+          display: true,
+          content,
+          ...(jobs === undefined ? {} : { details: { jobs } }),
+        },
+      });
+    return { fake, runtime, interrupt, stopWithRestart, takeEvent, task, takeCard, deliver };
+  });
+  const ompMember = (id: string, status: string) => ({
+    id,
+    agent: "sonic",
+    status,
+    task: "Complete assignment thoroughly",
+    assignment: `Write ${id}`,
+    resolvedModel: "openai/mini",
+  });
+  const ompResult = (id: string, status: string, body: string) =>
+    `<task-result id="${id}" agent="sonic" status="${status}" duration="1s">${body}</task-result>`;
+  const ompSpawn = (...ids: ReadonlyArray<string>) => ({
+    results: [],
+    progress: ids.map((id) => ompMember(id, "pending")),
+    async: { state: "running", jobId: ids[0], type: "task" },
+  });
+
+  it.effect.each([
+    { displayName: undefined, provider: "Pi", article: "a Pi" },
+    { displayName: "OMP", provider: "OMP", article: "an OMP" },
+  ])("names $provider in session errors", ({ displayName, provider, article }) =>
+    Effect.gen(function* () {
+      const fake = yield* makeFakePi;
+      const adapter = yield* makeAdapter(
+        fake,
+        "",
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        displayName,
+      );
+      const open = (interactionMode: "default" | "plan") =>
+        adapter.openSession({
+          threadId: THREAD_ID,
+          providerSessionId: SESSION_ID,
+          modelSelection: modelSelection("default"),
+          runtimePolicy: { ...runtimePolicy, interactionMode },
+          backgroundCompaction: Effect.succeed(false),
+        });
+      const planError = yield* open("plan").pipe(Effect.flip);
+      assert.include(planError.message, `${provider} does not support dedicated Plan mode`);
+
+      const runtime = yield* open("default");
+      const providerThread = yield* runtime.ensureThread({
+        threadId: THREAD_ID,
+        modelSelection: modelSelection("default"),
+        runtimePolicy,
+      });
+      yield* startTurn(runtime, providerThread);
+      yield* fake.takeRequest("prompt");
+      const registerError = yield* runtime
+        .ensureThread({
+          threadId: ThreadId.make("thread:other"),
+          modelSelection: modelSelection("default"),
+          runtimePolicy,
+        })
+        .pipe(Effect.flip);
+      assert.include(
+        JSON.stringify(registerError),
+        `Cannot register ${article} thread while a turn is active`,
+      );
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("settles a wake OMP ran on its own from session_settled", () =>
+    Effect.gen(function* () {
+      const fake = yield* makeFakePi;
+      const offers =
+        yield* Queue.unbounded<ProviderContinuationRequests.ProviderContinuationRequest>();
+      const { runtime, takeEvent } = yield* openRuntime(
+        fake,
+        "default",
+        THREAD_ID,
+        SESSION_ID,
+        undefined,
+        { offer: (request) => Queue.offer(offers, request).pipe(Effect.asVoid) },
+        undefined,
+        undefined,
+        OMP_FLAVOR_OVERRIDE,
+      );
+      const providerThread = yield* runtime.ensureThread({
+        threadId: THREAD_ID,
+        modelSelection: modelSelection("default"),
+        runtimePolicy,
+      });
+      yield* fake.emit({ type: "agent_start" });
+      yield* Queue.take(offers);
+      yield* fake.emit({ type: "agent_end", messages: [], willRetry: false });
+      yield* fake.emit({ type: "session_settled" });
+      yield* takeEvent(
+        (event) =>
+          event.type === "provider_session.updated" && event.providerSession.status === "ready",
+      );
+      yield* startTurn(
+        runtime,
+        providerThread,
+        "default",
+        [],
+        "Synthetic wake",
+        undefined,
+        1,
+        THREAD_ID,
+        true,
+      );
+      const terminal = yield* takeEvent((event) => event.type === "turn.terminal");
+      assert.isTrue(terminal.type === "turn.terminal" && terminal.status === "completed");
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("ignores OMP task updates that arrive after the call ended", () =>
+    Effect.gen(function* () {
+      const { task, takeCard, deliver } = yield* openOmpTurn();
+      yield* task("end", ompSpawn("Alpha"));
+      assert.equal((yield* takeCard).status, "running");
+      yield* task("update", {
+        results: [],
+        progress: [{ ...ompMember("Alpha", "running"), assignment: "late update" }],
+      });
+      yield* deliver(
+        '<task-result id="Alpha" agent="sonic" status="completed"><output>Done</output></task-result>',
+      );
+      const settled = yield* takeCard;
+      assert.equal(settled.status, "completed");
+      assert.equal(settled.prompt, "Write Alpha");
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("closes running OMP cards when the call fails without details", () =>
+    Effect.gen(function* () {
+      const { task, takeCard } = yield* openOmpTurn();
+      yield* task("update", { results: [], progress: [ompMember("Alpha", "running")] });
+      const running = yield* takeCard;
+      yield* task("end", {}, true);
+      const ended = yield* takeCard;
+      assert.equal(ended.id, running.id);
+      assert.equal(ended.status, "failed");
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("keeps the final status OMP progress reported when the call ends", () =>
+    Effect.gen(function* () {
+      const { task, takeCard } = yield* openOmpTurn();
+      yield* task("end", {
+        results: [],
+        progress: [ompMember("Alpha", "completed"), ompMember("Beta", "failed")],
+        async: { state: "completed", jobId: "Alpha", type: "task" },
+      });
+      assert.equal((yield* takeCard).status, "completed");
+      assert.equal((yield* takeCard).status, "failed");
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("shows the background member of a mixed OMP task call", () =>
+    Effect.gen(function* () {
+      const { task, takeCard } = yield* openOmpTurn();
+      yield* task("end", {
+        results: [
+          { id: "Alpha", agent: "sonic", task: "Write Alpha", exitCode: 0, output: "Done" },
+        ],
+        progress: [ompMember("Alpha", "completed"), ompMember("Beta", "running")],
+        async: { state: "running", jobId: "Beta", type: "task" },
+      });
+      assert.equal((yield* takeCard).status, "completed");
+      const background = yield* takeCard;
+      assert.equal(background.status, "running");
+      assert.equal(background.prompt, "Write Beta");
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect.each([
+    {
+      status: "completed",
+      body: '<preview full-output="agent://Alpha">Long output</preview>',
+      expected: { status: "completed", result: "Long output" },
+    },
+    {
+      status: "merge failed",
+      body: "<output>Done</output><error>Merge conflict</error>",
+      expected: { status: "failed", result: "Merge conflict" },
+    },
+    {
+      status: "cancelled",
+      body: "<abort-reason>Stopped by the parent</abort-reason>",
+      expected: { status: "interrupted", result: "Stopped by the parent" },
+    },
+  ])("settles an OMP background card from a $status result", ({ status, body, expected }) =>
+    Effect.gen(function* () {
+      const { task, takeCard, deliver } = yield* openOmpTurn();
+      yield* task("end", ompSpawn("Alpha"));
+      yield* takeCard;
+      yield* deliver(
+        `<task-result id="Alpha" agent="sonic" status="${status}">${body}</task-result>`,
+      );
+      const settled = yield* takeCard;
+      assert.equal(settled.status, expected.status);
+      assert.equal(settled.result, expected.result);
+      assert.equal(settled.prompt, "Write Alpha");
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect.each([
+    {
+      name: "aborted",
+      result: { exitCode: 1, aborted: true, abortReason: "Stopped", stderr: "noise" },
+      expected: { status: "interrupted", result: "Stopped" },
+    },
+    {
+      name: "unmerged",
+      result: { exitCode: 0, output: "Done", error: "Merge conflict" },
+      expected: { status: "failed", result: "Merge conflict" },
+    },
+  ])("reports an $name inline OMP result", ({ result, expected }) =>
+    Effect.gen(function* () {
+      const { task, takeCard } = yield* openOmpTurn();
+      yield* task("end", {
+        results: [{ id: "Alpha", agent: "sonic", task: "Write Alpha", ...result }],
+      });
+      const card = yield* takeCard;
+      assert.equal(card.status, expected.status);
+      assert.equal(card.result, expected.result);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("stops tracking a mixed OMP call's inline member once the call ends", () =>
+    Effect.gen(function* () {
+      const { runtime, task, takeCard, takeEvent, deliver } = yield* openOmpTurn();
+      yield* task("update", {
+        results: [],
+        progress: [ompMember("Alpha", "running"), ompMember("Beta", "running")],
+        async: { state: "running", jobId: "Beta", type: "task" },
+      });
+      yield* takeCard;
+      yield* takeCard;
+      yield* task("end", {
+        results: [
+          { id: "Alpha", agent: "sonic", task: "Write Alpha", exitCode: 0, output: "Done" },
+        ],
+        progress: [ompMember("Alpha", "completed"), ompMember("Beta", "running")],
+        async: { state: "running", jobId: "Beta", type: "task" },
+      });
+      assert.equal((yield* takeCard).status, "completed");
+      yield* takeCard;
+      yield* deliver(ompResult("Beta", "completed", "<output>Beta done</output>"));
+      assert.deepInclude(yield* takeCard, { status: "completed", result: "Beta done" });
+      yield* takeEvent((event) => event.type === "background_work.updated" && !event.pending);
+      assert.isFalse(yield* runtime.hasPendingBackgroundWork!);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("keeps the inline result of an OMP member that progress ended first", () =>
+    Effect.gen(function* () {
+      const { task, takeCard, deliver } = yield* openOmpTurn();
+      yield* task("update", {
+        results: [],
+        progress: [ompMember("Alpha", "completed"), ompMember("Beta", "running")],
+        async: { state: "running", jobId: "Beta", type: "task" },
+      });
+      yield* takeCard;
+      yield* takeCard;
+      yield* task("end", {
+        results: [
+          { id: "Alpha", agent: "sonic", task: "Write Alpha", exitCode: 0, output: "Done" },
+        ],
+        progress: [ompMember("Alpha", "completed"), ompMember("Beta", "running")],
+        async: { state: "running", jobId: "Beta", type: "task" },
+      });
+      assert.deepInclude(yield* takeCard, { prompt: "Write Alpha", result: "Done" });
+      yield* takeCard;
+      yield* deliver(ompResult("Alpha", "failed (exit 1)", "<error>A later turn</error>"));
+      yield* deliver(ompResult("Beta", "completed", "<output>Beta done</output>"));
+      assert.deepInclude(yield* takeCard, { prompt: "Write Beta", result: "Beta done" });
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect.each([{ when: "during" }, { when: "after" }])(
+    "ends OMP with its background jobs when Stop restarts it $when the turn",
+    ({ when }) =>
+      Effect.gen(function* () {
+        const { fake, runtime, stopWithRestart, task, takeCard, takeEvent } = yield* openOmpTurn();
+        yield* task("end", ompSpawn("Alpha"));
+        yield* takeCard;
+        yield* takeEvent((event) => event.type === "background_work.updated" && event.pending);
+        if (when === "after") {
+          yield* fake.emit({ type: "agent_end", messages: [], willRetry: false });
+          yield* fake.emit({ type: "session_settled" });
+          yield* takeEvent((event) => event.type === "turn.terminal");
+        }
+        yield* stopWithRestart;
+        assert.equal((yield* takeCard).status, "interrupted");
+        yield* takeEvent((event) => event.type === "background_work.updated" && !event.pending);
+        yield* takeEvent(
+          (event) =>
+            event.type === "provider_session.updated" && event.providerSession.status === "stopped",
+        );
+        assert.isFalse(yield* runtime.hasPendingBackgroundWork!);
+        assert.isFalse(fake.allRequests().some(({ type }) => type === "cancel_subagent"));
+      }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("releases an OMP call whose members all finished before it ended", () =>
+    Effect.gen(function* () {
+      const { runtime, task, takeCard, takeEvent } = yield* openOmpTurn();
+      yield* task("update", ompSpawn("Alpha"));
+      yield* takeCard;
+      yield* task("end", {
+        results: [],
+        progress: [ompMember("Alpha", "completed")],
+        async: { state: "completed", jobId: "Alpha", type: "task" },
+      });
+      assert.equal((yield* takeCard).status, "completed");
+      yield* takeEvent((event) => event.type === "background_work.updated" && !event.pending);
+      assert.isFalse(yield* runtime.hasPendingBackgroundWork!);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect.each([
+    { reported: "aborted", card: "interrupted" as const },
+    { reported: "failed", card: "failed" as const },
+  ])("settles OMP jobs that end as $reported without a result", ({ reported, card }) =>
+    Effect.gen(function* () {
+      const { runtime, task, takeCard, takeEvent, deliver } = yield* openOmpTurn();
+      yield* task("end", ompSpawn("Alpha"));
+      yield* takeCard;
+      yield* task("update", {
+        results: [],
+        progress: [ompMember("Alpha", reported)],
+        async: { state: "failed", jobId: "Alpha", type: "task" },
+      });
+      assert.deepInclude(yield* takeCard, { status: card, prompt: "Write Alpha" });
+      yield* takeEvent((event) => event.type === "background_work.updated" && !event.pending);
+      assert.isFalse(yield* runtime.hasPendingBackgroundWork!);
+      // A result that does arrive later still fills the card in.
+      yield* deliver(ompResult("Alpha", "failed (exit 1)", "<error>Out of disk</error>"));
+      assert.deepInclude(yield* takeCard, {
+        status: "failed",
+        prompt: "Write Alpha",
+        result: "Out of disk",
+      });
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("settles an OMP job from its delivery when the text has no result block", () =>
+    Effect.gen(function* () {
+      const { task, takeCard, takeEvent, deliver } = yield* openOmpTurn();
+      yield* task("end", ompSpawn("Alpha", "Beta"));
+      yield* takeCard;
+      yield* takeCard;
+      yield* deliver(
+        `${ompResult("Alpha", "completed", "<output>Alpha done</output>")}\nNo model is available`,
+        [
+          { jobId: "Alpha", type: "task", status: "completed", agentId: "Alpha" },
+          { jobId: "Beta-2", type: "task", status: "failed", agentId: "Beta" },
+        ],
+      );
+      assert.deepInclude(yield* takeCard, { status: "completed", result: "Alpha done" });
+      assert.deepInclude(yield* takeCard, { status: "failed", prompt: "Write Beta" });
+      yield* takeEvent((event) => event.type === "background_work.updated" && !event.pending);
+      // The error has no card, so the delivery itself shows it.
+      const notice = yield* takeEvent(
+        (event) => event.type === "turn_item.updated" && event.turnItem.type === "system_notice",
+      );
+      assert.isTrue(
+        notice.type === "turn_item.updated" &&
+          notice.turnItem.type === "system_notice" &&
+          notice.turnItem.message.includes("No model is available"),
+      );
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  // A backtracking pattern needs minutes for each of these, so it fails by timing out.
+  it.effect.each([
+    { name: "an unclosed tag", text: `<task-result${" ".repeat(400_000)}` },
+    {
+      name: "unclosed sections",
+      text: ompResult("Alpha", "completed", "<output ".repeat(100_000)),
+    },
+  ])("reads OMP results with $name without stalling", ({ text }) =>
+    Effect.gen(function* () {
+      const { task, takeCard, deliver } = yield* openOmpTurn();
+      yield* task("end", ompSpawn("Alpha", "Beta"));
+      yield* takeCard;
+      yield* takeCard;
+      yield* deliver(text);
+      yield* deliver(ompResult("Beta", "completed", "<output>Beta done</output>"));
+      let card = yield* takeCard;
+      if (card.prompt === "Write Alpha") card = yield* takeCard;
+      assert.deepInclude(card, { prompt: "Write Beta", result: "Beta done" });
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("compacts a copy of the session with the provider's own binary", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const sessionFile = `${yield* fileSystem.makeTempDirectoryScoped()}/session.jsonl`;
+      yield* fileSystem.writeFileString(
+        sessionFile,
+        `${JSON.stringify({ type: "message", id: "a1", parentId: null, message: { role: "user", content: "Hi" } })}\n`,
+      );
+      const fake = yield* makeFakePi;
+      const forkFake = yield* makeFakePiWithResponses((request, response) =>
+        Effect.succeed(
+          request["type"] === "set_model"
+            ? { ...response, success: false, error: "no model" }
+            : response,
+        ),
+      );
+      const { runtime } = yield* openRuntime(
+        fake,
+        "default",
+        THREAD_ID,
+        SESSION_ID,
+        forkFake,
+        undefined,
+        undefined,
+        Effect.succeed(true),
+        { ...OMP_FLAVOR_OVERRIDE, defaultBinary: "omp" },
+      );
+      const model = { provider: "openai", id: "model-a", contextWindow: 200_000 };
+      fake.queueState({ sessionFile, model });
+      const providerThread = yield* runtime.ensureThread({
+        threadId: THREAD_ID,
+        modelSelection: modelSelection("default"),
+        runtimePolicy,
+      });
+      fake.queueState({ sessionFile, model });
+      yield* runtime.prepareCompaction!({
+        providerThread,
+        modelSelection: modelSelection("default"),
+      }).pipe(Effect.flip);
+      assert.equal(fake.lastSpawn().command, "omp");
+      assert.equal(forkFake.lastSpawn().command, "omp");
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("shows an OMP background command's result as a notice", () =>
+    Effect.gen(function* () {
+      const { takeEvent, deliver } = yield* openOmpTurn();
+      yield* deliver("Background job build has completed.");
+      const notice = yield* takeEvent(
+        (event) => event.type === "turn_item.updated" && event.turnItem.type === "system_notice",
+      );
+      assert.isTrue(
+        notice.type === "turn_item.updated" &&
+          notice.turnItem.type === "system_notice" &&
+          notice.turnItem.message.includes("Background job build has completed."),
+      );
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
   it.effect("fails a subagent whose launch the provider refuses", () =>
     Effect.gen(function* () {
       const fake = yield* makeFakePi;
@@ -4158,12 +5992,13 @@ describe("PiAdapterV2", () => {
       },
     });
     const started = yield* takeEvent((event) => event.type === "background_work.updated");
-    assert.isTrue(started.type === "background_work.updated" && started.pending);
+    if (started.type !== "background_work.updated") return yield* Effect.die("Missing async run");
+    assert.isTrue(started.pending);
     yield* fake.emit({ type: "agent_end", messages: [], willRetry: false });
     yield* fake.emit({ type: "agent_settled" });
     yield* takeEvent((event) => event.type === "turn.terminal");
     yield* emitSnapshot("complete");
-    return { runtime, takeEvent };
+    return { runtime, takeEvent, providerThread, providerTurnId: started.providerTurnId };
   });
 
   it.effect("keeps an idle session's settled async run pending until Pi's completion wake", () =>
@@ -4217,6 +6052,37 @@ describe("PiAdapterV2", () => {
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
+  it.effect("ends Pi when Stop arrives before the wake of a settled async run", () =>
+    Effect.gen(function* () {
+      const fake = yield* makeFakePi;
+      const { runtime, takeEvent, providerThread, providerTurnId } =
+        yield* settleAsyncRunAfterTurn(fake);
+      yield* fake.emit({
+        type: "extension_ui_request",
+        id: "status-barrier",
+        method: "setStatus",
+        statusKey: "barrier",
+        statusText: "done",
+      });
+      yield* takeEvent(
+        (event) =>
+          event.type === "provider_session.updated" &&
+          (event.providerSession.extensionStatuses ?? []).some(
+            (status) => status.key === "barrier",
+          ),
+      );
+      yield* runtime.interruptTurn({
+        providerThread,
+        providerTurnId,
+        requestRuntimeRestart: true,
+      });
+      yield* takeEvent(
+        (event) =>
+          event.type === "provider_session.updated" && event.providerSession.status === "stopped",
+      );
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
   it.effect("persists edit patches and write content on file change items", () =>
     Effect.gen(function* () {
       const fake = yield* makeFakePi;
@@ -4229,12 +6095,13 @@ describe("PiAdapterV2", () => {
       yield* startTurn(runtime, providerThread);
       yield* fake.takeRequest("prompt");
       yield* fake.emit({ type: "agent_start" });
-      const patch = "--- a.ts\n+++ a.ts\n@@ -1 +1 @@\n-old\n+new\n";
+      // Pi strips one leading @ before opening a file but names it as the model wrote it.
+      const patch = "--- @a.ts\n+++ @a.ts\n@@ -1 +1 @@\n-old\n+new\n";
       yield* fake.emit({
         type: "tool_execution_start",
         toolCallId: "call_edit",
         toolName: "edit",
-        args: { path: "a.ts", edits: [{ oldText: "old", newText: "new" }] },
+        args: { path: "@a.ts", edits: [{ oldText: "old", newText: "new" }] },
       });
       yield* fake.emit({
         type: "tool_execution_end",
@@ -4242,7 +6109,7 @@ describe("PiAdapterV2", () => {
         toolName: "edit",
         isError: false,
         result: {
-          content: [{ type: "text", text: "Successfully replaced 1 block(s) in a.ts." }],
+          content: [{ type: "text", text: "Successfully replaced 1 block(s) in @a.ts." }],
           details: { diff: "-1 old\n+1 new", patch, firstChangedLine: 1 },
         },
       });
@@ -4256,21 +6123,21 @@ describe("PiAdapterV2", () => {
         edit.type === "turn_item.updated" &&
           edit.turnItem.type === "file_change" &&
           edit.turnItem.fileName === "a.ts" &&
-          edit.turnItem.diffStr === patch,
+          edit.turnItem.diffStr === patch.replaceAll("@a.ts", "a.ts"),
       );
 
       yield* fake.emit({
         type: "tool_execution_start",
         toolCallId: "call_write",
         toolName: "write",
-        args: { path: "b.ts", content: "export {};\n" },
+        args: { path: "@@b.ts", content: "export {};\n" },
       });
       yield* fake.emit({
         type: "tool_execution_end",
         toolCallId: "call_write",
         toolName: "write",
         isError: false,
-        result: { content: [{ type: "text", text: "Successfully wrote to b.ts" }] },
+        result: { content: [{ type: "text", text: "Successfully wrote to @@b.ts" }] },
       });
       const write = yield* takeEvent(
         (event) =>
@@ -4281,7 +6148,7 @@ describe("PiAdapterV2", () => {
       assert.isTrue(
         write.type === "turn_item.updated" &&
           write.turnItem.type === "file_change" &&
-          write.turnItem.fileName === "b.ts" &&
+          write.turnItem.fileName === "@b.ts" &&
           write.turnItem.newStr === "export {};\n",
       );
 
@@ -4558,6 +6425,93 @@ describe("PiAdapterV2", () => {
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
+  it.effect("reports context usage after each finished message while the turn is running", () =>
+    Effect.gen(function* () {
+      const fake = yield* makeFakePi;
+      fake.queueState({
+        sessionFile: "/pi/sessions/session-1.jsonl",
+        model: { provider: "openai", id: "large", contextWindow: 400_000 },
+      });
+      const { runtime, takeEvent } = yield* openRuntime(fake);
+      const providerThread = yield* runtime.ensureThread({
+        threadId: THREAD_ID,
+        modelSelection: modelSelection("default"),
+        runtimePolicy,
+      });
+      yield* startTurn(runtime, providerThread);
+      yield* fake.takeRequest("prompt");
+      yield* fake.emit({ type: "response", command: "prompt", success: true });
+      yield* fake.emit({ type: "agent_start" });
+      yield* fake.emit({ type: "message_start", message: { role: "assistant" } });
+      yield* fake.emit({
+        type: "message_end",
+        message: {
+          role: "assistant",
+          content: [],
+          stopReason: "toolUse",
+          usage: { input: 1_800, cacheRead: 0, cacheWrite: 0, output: 8, totalTokens: 1_808 },
+        },
+      });
+      yield* fake.emit({ type: "agent_settled" });
+      const first = yield* takeEvent(
+        (event) =>
+          event.type === "provider_turn.updated" &&
+          (event.providerTurn.tokenUsage !== undefined ||
+            event.providerTurn.status === "completed"),
+      );
+      assert.equal(first.type === "provider_turn.updated" && first.providerTurn.status, "running");
+      assert.deepInclude(
+        first.type === "provider_turn.updated" ? first.providerTurn.tokenUsage : undefined,
+        { usedTokens: 1_808, maxTokens: 400_000 },
+      );
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("records turnTokenUsage summed over every assistant message of the turn", () =>
+    Effect.gen(function* () {
+      const fake = yield* makeFakePi;
+      const { runtime, takeEvent } = yield* openRuntime(fake);
+      const providerThread = yield* runtime.ensureThread({
+        threadId: THREAD_ID,
+        modelSelection: modelSelection("default"),
+        runtimePolicy,
+      });
+      yield* startTurn(runtime, providerThread);
+      yield* fake.takeRequest("prompt");
+      yield* fake.emit({ type: "response", command: "prompt", success: true });
+      yield* fake.emit({ type: "agent_start" });
+      // A tool call then the answer: two model requests in one turn.
+      for (const usage of [
+        { input: 10, cacheRead: 0, cacheWrite: 41_825, output: 130 },
+        { input: 8, cacheRead: 41_825, cacheWrite: 173, output: 46 },
+      ]) {
+        yield* fake.emit({ type: "message_start", message: { role: "assistant" } });
+        yield* fake.emit({
+          type: "message_end",
+          message: { role: "assistant", content: [], usage },
+        });
+      }
+      yield* fake.emit({ type: "agent_settled" });
+      const completed = yield* takeEvent(
+        (event) =>
+          event.type === "provider_turn.updated" && event.providerTurn.status === "completed",
+      );
+      assert.deepInclude(
+        completed.type === "provider_turn.updated"
+          ? completed.providerTurn.turnTokenUsage
+          : undefined,
+        {
+          usageScope: "main_agent",
+          usageStatus: "complete",
+          inputTokens: 83_841,
+          cachedInputTokens: 41_825,
+          cacheCreationTokens: 41_998,
+          outputTokens: 176,
+        },
+      );
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
   it.effect.each(["turn window", "full tree"] as const)(
     "finishes a turn whose %s has a parentId cycle",
     (cycleIn) =>
@@ -4650,6 +6604,48 @@ describe("PiAdapterV2", () => {
       }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
+  it.effect.each([false, true])(
+    "does not publish a whitespace-only text block (completes after a stream flush: %s)",
+    (outlivesFlush) =>
+      Effect.gen(function* () {
+        const fake = yield* makeFakePi;
+        const { runtime, takeEvent } = yield* openRuntime(fake);
+        const providerThread = yield* runtime.ensureThread({
+          threadId: THREAD_ID,
+          modelSelection: modelSelection("default"),
+          runtimePolicy,
+        });
+        yield* startTurn(runtime, providerThread);
+        yield* fake.takeRequest("prompt");
+        yield* fake.emit({ type: "response", command: "prompt", success: true });
+        yield* fake.emit({ type: "agent_start" });
+        yield* fake.emit({ type: "message_start", message: { role: "assistant" } });
+        yield* fake.emit({
+          type: "message_update",
+          assistantMessageEvent: { type: "text_start", contentIndex: 0 },
+        });
+        yield* fake.emit({
+          type: "message_update",
+          assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "\n\n" },
+        });
+        if (outlivesFlush) yield* TestClock.adjust(Duration.millis(120));
+        yield* fake.emit({
+          type: "message_update",
+          assistantMessageEvent: { type: "text_end", contentIndex: 0, content: "\n\n" },
+        });
+        yield* fake.emit({ type: "message_end", message: { role: "assistant" } });
+        yield* fake.emit({ type: "message_start", message: { role: "assistant" } });
+        yield* fake.emit({
+          type: "message_update",
+          assistantMessageEvent: { type: "text_end", contentIndex: 0, content: "Answer" },
+        });
+        yield* fake.emit({ type: "message_end", message: { role: "assistant" } });
+        yield* fake.emit({ type: "agent_settled" });
+        const message = yield* takeEvent((event) => event.type === "message.updated");
+        assert.equal(message.type === "message.updated" && message.message.text, "Answer");
+      }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
   it.effect("does not reconcile a replacement session tree as a native rewind", () =>
     Effect.gen(function* () {
       const fake = yield* makeFakePi;
@@ -4737,6 +6733,260 @@ describe("PiAdapterV2", () => {
       assert.deepEqual(forkedEntries(), []);
       yield* rollBackToFirst([turn(1, "u1"), turn(2, null), turn(3, "u3")]);
       assert.deepEqual(forkedEntries(), ["u3"]);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect.each(["rollback", "fork"] as const)(
+    "reads a session too long for one listing from its file before a %s",
+    (action) =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const dir = yield* fileSystem.makeTempDirectoryScoped();
+        const file = `${dir}/long.jsonl`;
+        const [saved, tail] = [
+          UNCAPTURED_TURN_TREE.entries.slice(0, 6),
+          UNCAPTURED_TURN_TREE.entries.slice(6),
+        ];
+        yield* fileSystem.writeFileString(
+          file,
+          `${[{ type: "session", version: 3, id: "s", cwd: dir }, ...saved]
+            .map((entry) => JSON.stringify(entry))
+            .join("\n")}\n`,
+        );
+        const longSession = makeFakePiWithResponses((request, response) =>
+          Effect.succeed(
+            request.type !== "get_entries"
+              ? response
+              : request.since === "a2"
+                ? { ...response, data: { entries: tail, leafId: UNCAPTURED_TURN_TREE.leafId } }
+                : { ...response, success: false, error: "response is too large" },
+          ),
+        );
+        const fake = yield* longSession;
+        const forkFake = yield* longSession;
+        fake.queueState({ sessionFile: file });
+        const { runtime } = yield* openRuntime(fake, "default", THREAD_ID, SESSION_ID, forkFake);
+        const providerThread = yield* runtime.ensureThread({
+          threadId: THREAD_ID,
+          modelSelection: modelSelection("default"),
+          runtimePolicy,
+        });
+        const turns = uncapturedTurns(providerThread.id);
+        forkFake.queueState({ sessionFile: "/fake/forked.jsonl" });
+        fake.queueState({ sessionFile: "/fake/forked.jsonl" });
+        if (action === "fork") {
+          yield* runtime.forkThread({
+            sourceProviderThread: providerThread,
+            sourceProviderTurns: turns,
+            providerTurnId: turns[0]!.id,
+            targetThreadId: ThreadId.make("fork-target"),
+          });
+        } else {
+          yield* runtime.rollbackThread({
+            providerThread,
+            target: {
+              type: "provider_turn",
+              checkpointId: CheckpointId.make("checkpoint-1"),
+              appRunOrdinal: 1,
+              providerTurn: turns[0]!,
+            },
+            providerThreadTurns: turns,
+          });
+        }
+        assert.deepEqual(
+          (action === "fork" ? forkFake : fake)
+            .allRequests()
+            .filter((request) => request.type === "fork")
+            .map((request) => request.entryId),
+          ["u2"],
+        );
+      }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect.each([
+    "captured handoff",
+    "command-only handoff",
+    "legacy uncaptured boundary",
+    "adopted prompt",
+    "retry after creating a recovery fork",
+    "label before the discarded prompt",
+    "conflicting prior fork",
+    "captured boundary on a sibling branch",
+    "dangling checkpoint parent",
+    "different branch attached after recovery",
+  ] as const)("restores a legacy checkpoint after a %s", (scenario) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const { join } = yield* Path.Path;
+      const dir = yield* fs.makeTempDirectoryScoped();
+      const original = join(dir, "z-original.jsonl");
+      const switched = join(dir, "current.jsonl");
+      const priorFork = join(dir, "fork.jsonl");
+      const retained = TURN_ONE_ENTRIES;
+      const labelled = scenario === "label before the discarded prompt";
+      const retry = labelled || scenario === "retry after creating a recovery fork";
+      const conflicting = scenario === "conflicting prior fork";
+      const sibling = scenario === "captured boundary on a sibling branch";
+      const changedBranch = scenario === "different branch attached after recovery";
+      const handoff = sessionMessage(
+        "u3",
+        sibling || scenario === "dangling checkpoint parent" ? "a1b" : null,
+        "user",
+        180,
+      );
+      type Entry = { readonly id: string; readonly parentId: string | null; readonly type: string };
+      const sessions = new Map<string, ReadonlyArray<Entry>>();
+      const write = (file: string, entries: ReadonlyArray<Entry>) =>
+        fs
+          .writeFileString(
+            file,
+            [{ type: "session", version: 3 }, ...entries]
+              .map((entry) => encodeJsonLine(entry))
+              .join("\n") + "\n",
+          )
+          .pipe(Effect.tap(() => Effect.sync(() => sessions.set(file, entries))));
+      const extra = sessionMessage("other", "a1b", "assistant", 45);
+      const discarded = sessionMessage("discarded", labelled ? "label" : "a1b", "user", 160);
+      const label = { type: "label", id: "label", parentId: "a1b", targetId: "a1", label: "keep" };
+      yield* write(
+        original,
+        changedBranch
+          ? [...retained, extra, discarded]
+          : retry
+            ? [...retained, ...(labelled ? [label] : []), discarded]
+            : retained,
+      );
+      yield* write(
+        switched,
+        sibling
+          ? [...retained, handoff, sessionMessage("sibling", null, "assistant", 28)]
+          : scenario === "dangling checkpoint parent"
+            ? [...retained.slice(1), handoff]
+            : [handoff],
+      );
+      if (conflicting) yield* write(priorFork, [...retained, extra]);
+
+      let liveFile = switched;
+      const fake = yield* makeFakePiWithResponses((request, response) =>
+        Effect.gen(function* () {
+          const entries = sessions.get(liveFile) ?? [];
+          switch (request.type) {
+            case "get_state":
+              return { ...response, data: recordedIdleState(liveFile) };
+            case "get_entries":
+              return {
+                ...response,
+                data: {
+                  entries,
+                  leafId:
+                    changedBranch && liveFile === original ? "other" : (entries.at(-1)?.id ?? null),
+                },
+              };
+            case "switch_session": {
+              const file = request.sessionPath;
+              if (typeof file !== "string" || !sessions.has(file))
+                throw new Error("Pi switch requested an unknown fixture session");
+              liveFile = file;
+              return response;
+            }
+            case "fork": {
+              let parentId = entries.find(({ id }) => id === request.entryId)?.parentId;
+              assert.isDefined(parentId);
+              const path: Array<Entry> = [];
+              while (parentId !== null) {
+                const entry = entries.find(({ id }) => id === parentId);
+                assert.isDefined(entry);
+                path.unshift(entry);
+                parentId = entry.parentId;
+              }
+              // Like Pi, drop labels from the path and re-add them with new ids at the leaf.
+              const branch: Array<Entry> = [];
+              for (const entry of path.filter(({ type }) => type !== "label"))
+                branch.push({ ...entry, parentId: branch.at(-1)?.id ?? null });
+              for (const entry of path.filter(({ type }) => type === "label"))
+                branch.push({
+                  ...entry,
+                  id: `${entry.id}-copy`,
+                  parentId: branch.at(-1)?.id ?? null,
+                });
+              yield* write(priorFork, branch).pipe(Effect.orDie);
+              liveFile = priorFork;
+              return response;
+            }
+            default:
+              return response;
+          }
+        }),
+      );
+      const { runtime } = yield* openRuntime(fake);
+      const providerThread = yield* runtime.ensureThread({
+        threadId: THREAD_ID,
+        modelSelection: modelSelection("default"),
+        runtimePolicy,
+      });
+      const [first, next] = uncapturedTurns(providerThread.id);
+      assert.isDefined(first);
+      assert.isDefined(next);
+      const target = { ...first, startedAt: at(scenario === "adopted prompt" ? 20 : 0) };
+      const boundary: OrchestrationV2ProviderTurn = {
+        ...next,
+        nativeTurnRef:
+          scenario === "command-only handoff"
+            ? null
+            : scenario === "legacy uncaptured boundary"
+              ? next.nativeTurnRef
+              : { driver: PI_PROVIDER, strength: "strong", nativeId: "u3" },
+        ...(scenario === "legacy uncaptured boundary"
+          ? {}
+          : {
+              nativeThreadRef: { driver: PI_PROVIDER, strength: "strong", nativeId: switched },
+            }),
+      };
+      const rewind = runtime.rollbackThread({
+        providerThread: { ...providerThread, createdAt: at(0) },
+        target: {
+          type: "provider_turn",
+          checkpointId: CheckpointId.make("legacy-checkpoint"),
+          appRunOrdinal: target.ordinal,
+          providerTurn: target,
+        },
+        providerThreadTurns: [target, boundary],
+      });
+      const requests = () =>
+        fake.allRequests().flatMap((request) => {
+          if (request.type === "switch_session")
+            return [{ type: request.type, value: request.sessionPath }];
+          if (request.type === "fork") return [{ type: request.type, value: request.entryId }];
+          return [];
+        });
+      if (conflicting || changedBranch) {
+        assert.equal((yield* rewind.pipe(Effect.result))._tag, "Failure");
+        assert.deepEqual(
+          requests(),
+          changedBranch ? [{ type: "switch_session", value: original }] : [],
+        );
+        return;
+      }
+      const expected = retry || sibling ? priorFork : original;
+      const assertRestored = ({ providerThread: restored }: Effect.Success<typeof rewind>) => {
+        assert.equal(restored.nativeThreadRef?.nativeId, expected);
+        assert.equal(restored.nativeConversationHeadRef?.nativeId, labelled ? "label-copy" : "a1b");
+        assert.equal(liveFile, expected);
+        assert.deepEqual(
+          sessions.get(liveFile)?.filter(({ type }) => type !== "label"),
+          retained,
+        );
+      };
+      const expectedRequests = [
+        ...(sibling ? [] : [{ type: "switch_session", value: original }]),
+        ...(retry || sibling ? [{ type: "fork", value: sibling ? "u3" : "discarded" }] : []),
+      ];
+      assertRestored(yield* rewind);
+      assert.deepEqual(requests(), expectedRequests);
+      if (retry) {
+        assertRestored(yield* rewind);
+        assert.deepEqual(requests(), expectedRequests);
+      }
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
@@ -4837,6 +7087,126 @@ describe("PiAdapterV2", () => {
       fake.queueEntries(entries);
       yield* rollBackToStart(100);
       assert.deepEqual(forkedEntries(), ["u2", "u2"]);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect.each([
+    {
+      checkpoint: "strong",
+      ordinal: 2,
+      handoff: "command",
+      returnedPrompt: false,
+      discarded: true,
+    },
+    { checkpoint: "strong", ordinal: 2, handoff: "prompt", returnedPrompt: true, discarded: true },
+    {
+      checkpoint: "command",
+      ordinal: 2,
+      handoff: "prompt",
+      returnedPrompt: false,
+      discarded: false,
+    },
+    { checkpoint: "weak", ordinal: 2, handoff: "prompt", returnedPrompt: false, discarded: false },
+    {
+      checkpoint: "command",
+      ordinal: 1,
+      handoff: "prompt",
+      returnedPrompt: false,
+      discarded: false,
+    },
+    { checkpoint: "weak", ordinal: 1, handoff: "prompt", returnedPrompt: true, discarded: true },
+  ] as const)("restores the Pi checkpoint after a session round trip %j", (scenario) =>
+    Effect.gen(function* () {
+      const fake = yield* makeFakePi;
+      const { runtime } = yield* openRuntime(fake);
+      const providerThread = yield* runtime.ensureThread({
+        threadId: THREAD_ID,
+        modelSelection: modelSelection("default"),
+        runtimePolicy,
+      });
+      const ref = (nativeId: string, strength: "strong" | "weak" = "strong") => ({
+        driver: PI_PROVIDER,
+        nativeId,
+        strength,
+      });
+      const sessionFile = providerThread.nativeThreadRef!.nativeId!;
+      const forkFile = "/fake/rewound.jsonl";
+      const turn = (
+        ordinal: number,
+        nativeTurnRef: OrchestrationV2ProviderTurn["nativeTurnRef"],
+        file = sessionFile,
+      ): OrchestrationV2ProviderTurn => ({
+        id: ProviderTurnId.make(`turn-${ordinal}`),
+        providerThreadId: providerThread.id,
+        nodeId: NodeId.make(`node-${ordinal}`),
+        runAttemptId: null,
+        nativeTurnRef,
+        nativeThreadRef: ref(file),
+        ordinal,
+        status: "completed",
+        startedAt: at(ordinal * 50 - 50),
+        completedAt: at(ordinal * 50),
+      });
+      const target = turn(
+        scenario.ordinal,
+        scenario.checkpoint === "strong"
+          ? ref("u2")
+          : scenario.checkpoint === "weak"
+            ? ref("uncaptured", "weak")
+            : null,
+      );
+      const retained =
+        scenario.ordinal === 1 || scenario.checkpoint === "command"
+          ? TURN_ONE_ENTRIES
+          : [
+              ...TURN_ONE_ENTRIES,
+              sessionMessage("u2", "a1b", "user", 60),
+              sessionMessage("a2", "u2", "assistant", 80),
+            ];
+      const retainedHead = retained.at(-1)!.id;
+      const entries = [
+        ...retained,
+        ...(scenario.discarded
+          ? [
+              sessionMessage("discarded", retainedHead, "user", 110),
+              sessionMessage("discarded-answer", "discarded", "assistant", 120),
+            ]
+          : []),
+        ...(scenario.returnedPrompt ? [sessionMessage("u5", "discarded-answer", "user", 210)] : []),
+      ];
+      fake.setSessionEntries(entries, forkFile);
+      const restored = yield* runtime.rollbackThread({
+        providerThread,
+        target: {
+          type: "provider_turn",
+          checkpointId: CheckpointId.make("checkpoint-1"),
+          appRunOrdinal: target.ordinal,
+          providerTurn: target,
+        },
+        providerThreadTurns: [
+          ...(target.ordinal === 2 ? [turn(1, ref("u1"))] : []),
+          target,
+          turn(
+            target.ordinal + 1,
+            scenario.handoff === "prompt" ? ref("away") : null,
+            "/fake/other.jsonl",
+          ),
+          turn(target.ordinal + 2, null, "/fake/clone.jsonl"),
+          turn(target.ordinal + 3, null),
+          ...(scenario.returnedPrompt ? [turn(target.ordinal + 4, ref("u5"))] : []),
+        ],
+      });
+      const requests = fake.allRequests();
+      assert.isFalse(requests.some((request) => request.type === "switch_session"));
+      assert.deepEqual(
+        requests.filter((request) => request.type === "fork").map((request) => request.entryId),
+        scenario.discarded ? ["discarded"] : [],
+      );
+      assert.equal(
+        restored.providerThread.nativeThreadRef?.nativeId,
+        scenario.discarded ? forkFile : sessionFile,
+      );
+      assert.equal(restored.providerThread.nativeConversationHeadRef?.nativeId, retainedHead);
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
@@ -5040,6 +7410,104 @@ describe("PiAdapterV2", () => {
       yield* fake.emit({ type: "response", command: "prompt", success: true, data });
       const terminal = yield* takeEvent((event) => event.type === "turn.terminal");
       assert.isTrue(terminal.type === "turn.terminal" && terminal.status === "completed");
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("shows a displayable extension custom message sent during a turn", () =>
+    Effect.gen(function* () {
+      const fake = yield* makeFakePi;
+      const { runtime, takeEvent } = yield* openRuntime(fake);
+      const providerThread = yield* runtime.ensureThread({
+        threadId: THREAD_ID,
+        modelSelection: modelSelection("default"),
+        runtimePolicy,
+      });
+      yield* startTurn(runtime, providerThread, "default", [], "Run");
+      yield* fake.takeRequest("prompt");
+      yield* fake.emit({ type: "agent_start" });
+      // Pi's live record for pi.sendMessage({ display: true }) carries no id.
+      yield* fake.emit({
+        type: "message_end",
+        message: {
+          role: "custom",
+          customType: "probe-in-turn",
+          content: "Turn summary",
+          display: true,
+          timestamp: 1796974417674,
+        },
+      });
+      yield* fake.emit({ type: "agent_end", messages: [], willRetry: false });
+      yield* fake.emit({ type: "agent_settled" });
+      const next = yield* takeEvent(
+        (event) =>
+          (event.type === "turn_item.updated" && event.turnItem.type === "system_notice") ||
+          event.type === "turn.terminal",
+      );
+      assert.isTrue(
+        next.type === "turn_item.updated" &&
+          next.turnItem.type === "system_notice" &&
+          next.turnItem.message.includes("Turn summary") &&
+          next.turnItem.level === "info",
+      );
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("shows an extension notify that resolves after the turn settles", () =>
+    Effect.gen(function* () {
+      const fake = yield* makeFakePi;
+      const { runtime, takeEvent } = yield* openRuntime(fake);
+      const providerThread = yield* runtime.ensureThread({
+        threadId: THREAD_ID,
+        modelSelection: modelSelection("default"),
+        runtimePolicy,
+      });
+      yield* startTurn(runtime, providerThread, "default", [], "First");
+      yield* fake.takeRequest("prompt");
+      const running = yield* takeEvent(
+        (event) =>
+          event.type === "provider_turn.updated" && event.providerTurn.status === "running",
+      );
+      const firstTurnId =
+        running.type === "provider_turn.updated" ? running.providerTurn.id : undefined;
+      yield* fake.emit({ type: "agent_start" });
+      yield* fake.emit({ type: "agent_end", messages: [], willRetry: false });
+      yield* fake.emit({ type: "agent_settled" });
+      yield* takeEvent((event) => event.type === "turn.terminal");
+
+      // An agent_end handler that awaited IO before notifying.
+      yield* fake.emit({
+        type: "extension_ui_request",
+        id: "ui-late",
+        method: "notify",
+        message: "Late notice",
+        notifyType: "warning",
+      });
+
+      // Pi events are handled in order, so the notice must arrive before this status.
+      yield* fake.emit({
+        type: "extension_ui_request",
+        id: "status-barrier",
+        method: "setStatus",
+        statusKey: "barrier",
+        statusText: "done",
+      });
+      const next = yield* takeEvent(
+        (event) =>
+          (event.type === "turn_item.updated" && event.turnItem.type === "system_notice") ||
+          (event.type === "provider_session.updated" &&
+            (event.providerSession.extensionStatuses ?? []).some(
+              (status) => status.key === "barrier",
+            )),
+      );
+      assert.isTrue(
+        next.type === "turn_item.updated" &&
+          next.turnItem.type === "system_notice" &&
+          next.turnItem.message === "Late notice",
+      );
+      // It belongs to the turn that emitted it.
+      assert.isTrue(
+        next.type === "turn_item.updated" && next.turnItem.providerTurnId === firstTurnId,
+      );
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
@@ -5699,7 +8167,7 @@ describe("PiAdapterV2", () => {
       });
       // The extension reads a bare number sent as the select's value as that option.
       yield* answerWithCustomText("ui-ask", "2");
-      yield* answerWithCustomText("ui-ask-parallel", "5");
+      yield* answerWithCustomText("ui-ask-parallel", "3. Type something.");
       // Parallel dialogs can arrive before the follow-up input, including a multi-select of the
       // same question, which the extension asks as an input with a non-empty placeholder.
       const multiSelectTitle = `How many replicas?\n\n${lines.join("\n")}\n\nEnter the numbers of all that apply.`;
@@ -5730,7 +8198,7 @@ describe("PiAdapterV2", () => {
       assert.equal((yield* takeWaitingRequest()).title, "Anything else?");
       for (const [id, value] of [
         ["ui-custom", "2"],
-        ["ui-custom-parallel", "5"],
+        ["ui-custom-parallel", "3. Type something."],
       ]) {
         yield* fake.emit({
           type: "extension_ui_request",
@@ -5739,6 +8207,14 @@ describe("PiAdapterV2", () => {
           title: followUpTitle,
           placeholder: "",
         });
+        const nextTitle = `Next question after ${id}?`;
+        yield* fake.emit({
+          type: "extension_ui_request",
+          id: `next-${id}`,
+          method: "input",
+          title: nextTitle,
+        });
+        assert.equal((yield* takeWaitingRequest()).questions[0]?.id, `next-${id}`);
         const inputResponse = yield* fake.takeRequest("extension_ui_response");
         assert.deepEqual({ id: inputResponse["id"], value: inputResponse["value"] }, { id, value });
       }
@@ -6435,6 +8911,307 @@ describe("PiAdapterV2", () => {
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
+  it.effect(
+    "compacts a copy of the live session in another Pi and hands the result to the live one",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const dir = yield* fileSystem.makeTempDirectoryScoped();
+        const sessionFile = `${dir}/live.jsonl`;
+        // Pi is mid-append: the torn last line must stay out of the copy and the live file.
+        const live = [
+          JSON.stringify({ type: "session", version: 3, id: "s", cwd: dir }),
+          JSON.stringify(sessionMessage("u1", null, "user", 1)),
+          JSON.stringify(sessionMessage("a1", "u1", "assistant", 2)),
+          '{"type":"message","id":"a2","parentId":"a1","mess',
+        ].join("\n");
+        yield* fileSystem.writeFileString(sessionFile, live);
+        let rejectHandOff = false;
+        const fake = yield* makeFakePiWithResponses((request, response) =>
+          Effect.succeed(
+            rejectHandOff &&
+              String(request["message"]).startsWith(`/${PI_T3_PREPARED_COMPACTION_COMMAND} `)
+              ? { ...response, data: { disposition: "ignored" } }
+              : // Reporting is best effort: a failure must not fail the turn.
+                request["message"] === `/${PI_T3_COMPACTION_POINT_COMMAND}`
+                ? { ...response, success: false, error: "busy" }
+                : response,
+          ),
+        );
+        const compactionUsage = { input: 90_000, output: 2_000, cost: { total: 0.4 } };
+        let compactGate: Deferred.Deferred<void> | undefined;
+        const forkFake = yield* makeFakePiWithResponses((request, response) =>
+          (request["type"] === "compact" && compactGate !== undefined
+            ? Deferred.await(compactGate)
+            : Effect.void
+          ).pipe(
+            Effect.as(
+              request["type"] === "compact"
+                ? {
+                    ...response,
+                    data: {
+                      summary: "Earlier work",
+                      firstKeptEntryId: "a1",
+                      tokensBefore: 120_000,
+                      estimatedTokensAfter: 30_000,
+                      usage: compactionUsage,
+                      details: { readFiles: ["a.ts"], modifiedFiles: [] },
+                    },
+                  }
+                : request["type"] === "set_model" && request["provider"] === "extension"
+                  ? { ...response, success: false, error: "Model not found: extension/model-x" }
+                  : response,
+            ),
+          ),
+        );
+        const { runtime: plain } = yield* openRuntime(yield* makeFakePi);
+        const enabled = yield* Ref.make(true);
+        const { runtime, takeEvent } = yield* openRuntime(
+          fake,
+          "default",
+          THREAD_ID,
+          SESSION_ID,
+          forkFake,
+          undefined,
+          undefined,
+          Ref.get(enabled),
+        );
+        const model = { provider: "openai", id: "model-a", contextWindow: 200_000 };
+        fake.queueState({ sessionFile, model });
+        const providerThread = yield* runtime.ensureThread({
+          threadId: THREAD_ID,
+          modelSelection: modelSelection("default"),
+          runtimePolicy,
+        });
+        fake.queueState({ sessionFile, model, thinkingLevel: "medium" });
+        fake.queueState({ sessionFile, model });
+        const off = yield* plain.prepareCompaction!({
+          providerThread,
+          modelSelection: modelSelection("default"),
+        }).pipe(Effect.flip);
+        assert.deepInclude(off, { detail: "Background compaction is off" });
+
+        const prepared = yield* runtime.prepareCompaction!({
+          providerThread,
+          modelSelection: modelSelection("default"),
+        });
+        assert.isNotNull(prepared);
+        assert.isTrue(prepared.isInstalled?.());
+        assert.deepInclude(prepared, {
+          nativeThreadId: sessionFile,
+          sourceNativeThreadId: sessionFile,
+          cutPoint: "a1",
+          afterTokenCount: 30_000,
+        });
+        const copyArgs = forkFake.lastSpawn().args;
+        assert.notEqual(copyArgs[copyArgs.indexOf("--fork") + 1], sessionFile);
+        assert.isTrue(copyArgs.includes("--session-dir") && copyArgs.includes("--no-extensions"));
+        assert.deepEqual(
+          forkFake.allRequests().map((request) => request["type"]),
+          ["set_model", "set_thinking_level", "compact"],
+        );
+        assert.equal(forkFake.allRequests()[1]?.["level"], "medium");
+        assert.equal(yield* fileSystem.readFileString(sessionFile), live);
+        const handed = fake
+          .allRequests()
+          .map((request) => String(request["message"]))
+          .filter((message) => message.startsWith(`/${PI_T3_PREPARED_COMPACTION_COMMAND}`));
+        assert.deepEqual(
+          JSON.parse(Buffer.from(handed[0]!.split(" ")[1]!, "base64").toString("utf8")),
+          {
+            sessionFile,
+            model: "openai/model-a",
+            leafId: "a1",
+            summary: "Earlier work",
+            firstKeptEntryId: "a1",
+            tokensBefore: 120_000,
+            estimatedTokensAfter: 30_000,
+            usage: compactionUsage,
+            details: { readFiles: ["a.ts"], modifiedFiles: [] },
+          },
+        );
+
+        yield* runtime.discardPreparedCompaction!(prepared);
+        assert.equal(
+          fake.allRequests().at(-1)?.["message"],
+          `/${PI_T3_PREPARED_COMPACTION_COMMAND}`,
+        );
+
+        // Pi's compaction point reaches the scheduler only, never stored usage.
+        assert.isUndefined(yield* runtime.compactionThreshold!(sessionFile));
+        yield* startTurn(runtime, providerThread);
+        yield* fake.takeRequest("prompt");
+        yield* fake.emit({ type: "agent_start" });
+        const reportPoint = (point: { model: string; tokens: number; cleared?: boolean }) =>
+          fake.emit({
+            type: "extension_ui_request",
+            method: "setStatus",
+            statusKey: PI_T3_COMPACTION_POINT_STATUS,
+            statusText: JSON.stringify(point),
+          });
+        const reportUsage = (totalTokens: number) =>
+          Effect.gen(function* () {
+            yield* fake.emit({
+              type: "message_end",
+              message: { role: "assistant", content: [], usage: { input: 1, totalTokens } },
+            });
+            return yield* takeEvent(
+              (event) =>
+                event.type === "provider_turn.updated" &&
+                event.providerTurn.tokenUsage?.usedTokens === totalTokens,
+            );
+          });
+        yield* reportPoint({ model: "openai/model-a", tokens: 200_000 - 16_384 });
+        // Providers behind some proxies stream zero usage and report it on the finished message.
+        yield* fake.emit({ type: "message_update", usage: { totalTokens: 0 } });
+        const usage = yield* reportUsage(150_000);
+        assert.isTrue(
+          usage.type === "provider_turn.updated" &&
+            usage.providerTurn.status === "running" &&
+            usage.providerTurn.tokenUsage?.autoCompactThreshold === undefined,
+        );
+        assert.equal(yield* runtime.compactionThreshold!(sessionFile), 200_000 - 16_384);
+        assert.isUndefined(yield* runtime.compactionThreshold!(`${dir}/other.jsonl`));
+        // The extension reports its compaction point only once T3 asks, before each turn.
+        assert.isTrue(
+          fake
+            .allRequests()
+            .some((request) => request["message"] === `/${PI_T3_COMPACTION_POINT_COMMAND}`),
+        );
+
+        // A model an extension registers: the copy runs without extensions, so it is tried once.
+        fake.queueState({ sessionFile, model });
+        fake.queueState({ sessionFile, model });
+        const installed = yield* runtime.prepareCompaction!({
+          providerThread,
+          modelSelection: modelSelection("default"),
+        });
+        assert.isNotNull(installed);
+        yield* reportPoint({ model: "extension/model-x", tokens: 32_000 - 16_384, cleared: true });
+        yield* reportUsage(12_000);
+        assert.isFalse(installed.isInstalled?.());
+        assert.equal(yield* runtime.compactionThreshold!(sessionFile), 32_000 - 16_384);
+        const extensionModel = { provider: "extension", id: "model-x", contextWindow: 32_000 };
+        fake.queueState({ sessionFile, model: extensionModel });
+        yield* runtime.prepareCompaction!({
+          providerThread,
+          modelSelection: modelSelection("default"),
+        }).pipe(Effect.flip);
+        assert.isUndefined(yield* runtime.compactionThreshold!(sessionFile));
+        fake.queueState({ sessionFile, model: extensionModel });
+        yield* runtime.prepareCompaction!({
+          providerThread,
+          modelSelection: modelSelection("default"),
+        }).pipe(Effect.flip);
+        assert.equal(
+          forkFake
+            .allRequests()
+            .filter(
+              (request) => request["provider"] === "extension" && request["type"] === "set_model",
+            ).length,
+          1,
+        );
+        yield* reportPoint({ model: "openai/model-a", tokens: 200_000 - 16_384 });
+        yield* reportUsage(13_000);
+        assert.equal(yield* runtime.compactionThreshold!(sessionFile), 200_000 - 16_384);
+
+        // A native /model while the copy compacted: its summary never reaches the live Pi.
+        const handOffs = () =>
+          fake
+            .allRequests()
+            .filter((request) =>
+              String(request["message"]).startsWith(`/${PI_T3_PREPARED_COMPACTION_COMMAND} `),
+            ).length;
+        const handedBefore = handOffs();
+        fake.queueState({ sessionFile, model });
+        fake.queueState({ sessionFile, model: { ...model, id: "model-b" } });
+        const moved = yield* runtime.prepareCompaction!({
+          providerThread,
+          modelSelection: modelSelection("default"),
+        }).pipe(Effect.flip);
+        assert.deepInclude(moved, {
+          detail: "Pi changed session or model while the copy compacted",
+        });
+        assert.equal(handOffs(), handedBefore);
+
+        // A hand-off that does not finish clears whatever the live Pi may already hold.
+        rejectHandOff = true;
+        fake.queueState({ sessionFile, model });
+        fake.queueState({ sessionFile, model });
+        yield* runtime.prepareCompaction!({
+          providerThread,
+          modelSelection: modelSelection("default"),
+        }).pipe(Effect.flip);
+        assert.equal(
+          fake.allRequests().at(-1)?.["message"],
+          `/${PI_T3_PREPARED_COMPACTION_COMMAND}`,
+        );
+
+        // Mid-compaction the summary may still be unread, so a clear waits for compaction_end,
+        // which clears even a failed compaction's summary the scheduler no longer tracks.
+        rejectHandOff = false;
+        fake.queueState({ sessionFile, model });
+        fake.queueState({ sessionFile, model });
+        yield* runtime.prepareCompaction!({
+          providerThread,
+          modelSelection: modelSelection("default"),
+        });
+        yield* fake.emit({ type: "compaction_start", reason: "threshold" });
+        yield* takeEvent(
+          (event) => event.type === "turn_item.updated" && event.turnItem.type === "compaction",
+        );
+        const sentBefore = fake.allRequests().length;
+        yield* runtime.discardPreparedCompaction!(prepared);
+        assert.equal(fake.allRequests().length, sentBefore);
+        yield* fake.emit({ type: "compaction_end", reason: "threshold", aborted: true });
+        while (true) {
+          const sent = yield* fake.takeRequest("prompt");
+          if (
+            sent["message"] === `/${PI_T3_PREPARED_COMPACTION_COMMAND}` &&
+            fake.allRequests().indexOf(sent) >= sentBefore
+          )
+            break;
+        }
+
+        // Pi compacting by itself while the copy compacts makes the copy stale; it is not handed over.
+        compactGate = yield* Deferred.make<void>();
+        fake.queueState({ sessionFile, model });
+        fake.queueState({ sessionFile, model });
+        const handedBeforeStale = handOffs();
+        const compactsBefore = forkFake.allRequests().length;
+        const stale = yield* runtime.prepareCompaction!({
+          providerThread,
+          modelSelection: modelSelection("default"),
+        }).pipe(Effect.flip, Effect.forkChild);
+        while (true) {
+          const sent = yield* forkFake.takeRequest("compact");
+          if (forkFake.allRequests().indexOf(sent) >= compactsBefore) break;
+        }
+        yield* fake.emit({ type: "compaction_start", reason: "threshold" });
+        yield* takeEvent(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.type === "compaction" &&
+            event.turnItem.status === "running",
+        );
+        yield* fake.emit({ type: "compaction_end", reason: "threshold", aborted: true });
+        yield* takeEvent(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.type === "compaction" &&
+            event.turnItem.status === "cancelled",
+        );
+        yield* Deferred.succeed(compactGate, undefined);
+        assert.deepInclude(yield* Fiber.join(stale), {
+          detail: "Pi compacted by itself since the copy was taken",
+        });
+        assert.equal(handOffs(), handedBeforeStale);
+
+        yield* Ref.set(enabled, false);
+        assert.isUndefined(yield* runtime.compactionThreshold!(sessionFile));
+      }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
   it.effect("keeps the turn open and updates one retry row through final failure", () =>
     Effect.gen(function* () {
       const fake = yield* makeFakePi;
@@ -6650,6 +9427,92 @@ describe("PiAdapterV2", () => {
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
+  it.effect("publishes a block's running node once and each message before its turn item", () =>
+    Effect.gen(function* () {
+      const fake = yield* makeFakePi;
+      const { runtime, takeEvent } = yield* openRuntime(fake);
+      const providerThread = yield* runtime.ensureThread({
+        threadId: THREAD_ID,
+        modelSelection: modelSelection("default"),
+        runtimePolicy,
+      });
+      yield* startTurn(runtime, providerThread);
+      yield* fake.takeRequest("prompt");
+      const seen: Array<string> = [];
+      const recordUntil = (done: (event: ProviderAdapter.ProviderAdapterV2Event) => boolean) =>
+        takeEvent((event) => {
+          if (event.type === "message.updated") {
+            seen.push(`message: ${event.message.text}`);
+          } else if (
+            event.type === "node.updated" &&
+            (event.node.kind === "reasoning" || event.node.kind === "assistant_message")
+          ) {
+            seen.push(`${event.node.kind} node ${event.node.status}`);
+          } else if (
+            event.type === "turn_item.updated" &&
+            (event.turnItem.type === "reasoning" || event.turnItem.type === "assistant_message")
+          ) {
+            seen.push(`${event.turnItem.type} item: ${event.turnItem.text}`);
+          }
+          return done(event);
+        });
+      const update = (type: string, contentIndex: number, extra: Record<string, string>) =>
+        fake.emit({
+          type: "message_update",
+          assistantMessageEvent: { type, contentIndex, ...extra },
+        });
+      // The status shows that Pi's chunk was read before the clock passes the flush.
+      const flushDelta = Effect.fnUntraced(function* (
+        type: string,
+        contentIndex: number,
+        delta: string,
+      ) {
+        yield* update(type, contentIndex, { delta });
+        yield* fake.emit({
+          type: "extension_ui_request",
+          method: "setStatus",
+          id: delta,
+          statusKey: "read",
+          statusText: delta.trim(),
+        });
+        yield* recordUntil(
+          (event) =>
+            event.type === "provider_session.updated" &&
+            (event.providerSession.extensionStatuses ?? []).some(
+              ({ text }) => text === delta.trim(),
+            ),
+        );
+        yield* TestClock.adjust(Duration.millis(60));
+      });
+      yield* fake.emit({ type: "agent_start" });
+      yield* fake.emit({ type: "message_start", message: { role: "assistant" } });
+      yield* flushDelta("thinking_delta", 0, "Let me");
+      yield* flushDelta("thinking_delta", 0, " think");
+      yield* update("thinking_end", 0, { thinking: "Let me think" });
+      yield* flushDelta("text_delta", 1, "Hel");
+      yield* flushDelta("text_delta", 1, "lo");
+      yield* update("text_end", 1, { content: "Hello" });
+      yield* fake.emit({ type: "message_end", message: { role: "assistant" } });
+      yield* fake.emit({ type: "agent_settled" });
+      yield* recordUntil((event) => event.type === "turn.terminal");
+      assert.deepEqual(seen, [
+        "reasoning node running",
+        "reasoning item: Let me",
+        "reasoning item: Let me think",
+        "reasoning node completed",
+        "reasoning item: Let me think",
+        "assistant_message node running",
+        "message: Hel",
+        "assistant_message item: Hel",
+        "message: Hello",
+        "assistant_message item: Hello",
+        "assistant_message node completed",
+        "message: Hello",
+        "assistant_message item: Hello",
+      ]);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
   // Streamed text is published on a real timer, so this runs on the live clock.
   it.live("shows only the new reasoning when Pi starts a streaming block again", () =>
     Effect.gen(function* () {
@@ -6701,6 +9564,45 @@ describe("PiAdapterV2", () => {
         status: "completed",
         text: "",
       });
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("does not show an empty text block that outlives the stream flush", () =>
+    Effect.gen(function* () {
+      const fake = yield* makeFakePi;
+      const { runtime, takeEvent } = yield* openRuntime(fake);
+      const providerThread = yield* runtime.ensureThread({
+        threadId: THREAD_ID,
+        modelSelection: modelSelection("default"),
+        runtimePolicy,
+      });
+      yield* startTurn(runtime, providerThread);
+      yield* fake.takeRequest("prompt");
+      yield* fake.emit({ type: "agent_start" });
+      const text = (event: Record<string, unknown>) =>
+        fake.emit({ type: "message_update", assistantMessageEvent: event });
+      // Gemini sends an empty text part on tool-use steps; it stays open past one flush.
+      yield* fake.emit({ type: "message_start", message: { role: "assistant" } });
+      yield* text({ type: "text_start", contentIndex: 0 });
+      yield* text({ type: "text_delta", contentIndex: 0, delta: "" });
+      yield* fake.emit({ type: "tool_execution_start", toolCallId: "read-call", toolName: "read" });
+      yield* takeEvent((event) => event.type === "turn_item.updated");
+      yield* TestClock.adjust(Duration.millis(120));
+      yield* text({ type: "text_end", contentIndex: 0, content: "" });
+      yield* fake.emit({ type: "message_end", message: { role: "assistant" } });
+      yield* fake.emit({ type: "message_start", message: { role: "assistant" } });
+      yield* text({ type: "text_end", contentIndex: 0, content: "Answer" });
+      yield* fake.emit({ type: "message_end", message: { role: "assistant" } });
+      yield* fake.emit({ type: "agent_settled" });
+      const texts: Array<string> = [];
+      while (true) {
+        const event = yield* takeEvent(
+          (event) => event.type === "message.updated" || event.type === "turn.terminal",
+        );
+        if (event.type !== "message.updated") break;
+        texts.push(event.message.text);
+      }
+      assert.deepEqual(texts, ["Answer"]);
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
@@ -7239,10 +10141,341 @@ describe("PiAdapterV2", () => {
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
+  it.effect("settles nested tool calls that finish after their turn settles", () =>
+    Effect.gen(function* () {
+      const fake = yield* makeFakePi;
+      const { runtime, takeEvent } = yield* openRuntime(fake);
+      const providerThread = yield* runtime.ensureThread({
+        threadId: THREAD_ID,
+        modelSelection: modelSelection("default"),
+        runtimePolicy,
+      });
+      yield* startTurn(runtime, providerThread);
+      yield* fake.takeRequest("prompt");
+      yield* fake.emit({ type: "agent_start" });
+      const takeToolEvents = Effect.fnUntraced(function* (toolCallId: string) {
+        const node = yield* takeEvent(
+          (event) =>
+            event.type === "node.updated" && event.node.nativeItemRef?.nativeId === toolCallId,
+        );
+        const item = yield* takeEvent(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.nativeItemRef?.nativeId === toolCallId,
+        );
+        if (node.type !== "node.updated" || item.type !== "turn_item.updated")
+          return yield* Effect.die("Expected tool node and item events");
+        return { node: node.node, item: item.turnItem };
+      });
+
+      yield* fake.emit({
+        type: "tool_execution_start",
+        toolCallId: "call_code",
+        toolName: "codemode",
+        args: { code: 'background("audit", () => tools.subagent({ prompt: "check" }))' },
+      });
+      const caller = yield* takeToolEvents("call_code");
+
+      yield* fake.emit({
+        type: "tool_execution_start",
+        toolCallId: "call_code/1",
+        toolName: "subagent",
+        parentToolCallId: "call_code",
+        args: { prompt: "check" },
+      });
+      const started = yield* takeToolEvents("call_code/1");
+      assert.equal(started.item.status, "running");
+      // While turn 1 is still active, an in-turn tool is not yet outlived background work.
+      assert.isFalse(yield* runtime.hasPendingBackgroundWork!);
+
+      yield* fake.emit({
+        type: "tool_execution_end",
+        toolCallId: "call_code",
+        toolName: "codemode",
+        isError: false,
+        result: { content: [{ type: "text", text: "Script completed" }] },
+      });
+      yield* takeToolEvents("call_code");
+
+      yield* fake.emit({ type: "agent_settled" });
+      const terminal = yield* takeEvent((event) => event.type === "turn.terminal");
+      assert.isTrue(terminal.type === "turn.terminal" && terminal.status === "completed");
+
+      const otherThread = { ...providerThread, id: ProviderThreadId.make("other-provider-thread") };
+      assert.isTrue(yield* runtime.hasPendingBackgroundWork!);
+      assert.isTrue(yield* runtime.hasPendingBackgroundWorkForThread!(providerThread));
+      assert.isFalse(yield* runtime.hasPendingBackgroundWorkForThread!(otherThread));
+
+      yield* fake.emit({
+        type: "tool_execution_update",
+        toolCallId: "call_code/1",
+        toolName: "subagent",
+        parentToolCallId: "call_code",
+        partialResult: { content: [{ type: "text", text: "halfway" }] },
+      });
+      const updated = yield* takeToolEvents("call_code/1");
+      assert.equal(updated.item.status, "running");
+      assert.equal(updated.item.runId, started.item.runId);
+      assert.equal(updated.item.providerTurnId, started.item.providerTurnId);
+
+      yield* fake.emit({
+        type: "tool_execution_end",
+        toolCallId: "call_code/1",
+        toolName: "subagent",
+        parentToolCallId: "call_code",
+        isError: false,
+        result: { content: [{ type: "text", text: "all good" }] },
+      });
+      const finished = yield* takeToolEvents("call_code/1");
+      assert.equal(finished.node.status, "completed");
+      assert.equal(finished.item.status, "completed");
+      assert.equal(finished.item.id, started.item.id);
+      assert.equal(finished.item.runId, started.item.runId);
+      assert.equal(finished.item.providerTurnId, started.item.providerTurnId);
+      assert.equal(finished.item.parentItemId, caller.item.id);
+      assert.isFalse(yield* runtime.hasPendingBackgroundWork!);
+      assert.isFalse(yield* runtime.hasPendingBackgroundWorkForThread!(providerThread));
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect(
+    "routes late tool_execution_end to its originating turn during a buffered wake or newer turn",
+    () =>
+      Effect.gen(function* () {
+        const fake = yield* makeFakePi;
+        const offers =
+          yield* Queue.unbounded<ProviderContinuationRequests.ProviderContinuationRequest>();
+        const { runtime, takeEvent } = yield* openRuntime(
+          fake,
+          "default",
+          THREAD_ID,
+          SESSION_ID,
+          undefined,
+          {
+            offer: (request) => Queue.offer(offers, request).pipe(Effect.asVoid),
+          },
+        );
+        const providerThread = yield* runtime.ensureThread({
+          threadId: THREAD_ID,
+          modelSelection: modelSelection("default"),
+          runtimePolicy,
+        });
+        const takeToolItem = (toolCallId: string) =>
+          takeEvent(
+            (event) =>
+              event.type === "turn_item.updated" &&
+              event.turnItem.nativeItemRef?.nativeId === toolCallId,
+          ).pipe(
+            Effect.flatMap((event) =>
+              event.type === "turn_item.updated"
+                ? Effect.succeed(event.turnItem)
+                : Effect.die("Expected turn_item.updated"),
+            ),
+          );
+
+        yield* startTurn(runtime, providerThread, "default", [], "first", undefined, 1);
+        yield* fake.takeRequest("prompt");
+        yield* fake.emit({ type: "agent_start" });
+        yield* fake.emit({
+          type: "tool_execution_start",
+          toolCallId: "call_code",
+          toolName: "codemode",
+          args: { code: "background()" },
+        });
+        yield* takeToolItem("call_code");
+        yield* fake.emit({
+          type: "tool_execution_start",
+          toolCallId: "call_code/1",
+          toolName: "subagent",
+          parentToolCallId: "call_code",
+          args: { prompt: "one" },
+        });
+        const firstStarted = yield* takeToolItem("call_code/1");
+        yield* fake.emit({
+          type: "tool_execution_start",
+          toolCallId: "call_code/2",
+          toolName: "subagent",
+          parentToolCallId: "call_code",
+          args: { prompt: "two" },
+        });
+        const secondStarted = yield* takeToolItem("call_code/2");
+        yield* fake.emit({
+          type: "tool_execution_end",
+          toolCallId: "call_code",
+          toolName: "codemode",
+          isError: false,
+          result: { content: [{ type: "text", text: "ok" }] },
+        });
+        yield* takeToolItem("call_code");
+        yield* fake.emit({ type: "agent_settled" });
+        yield* takeEvent((event) => event.type === "turn.terminal");
+
+        // A native wake begins buffering before the second turn adopts it.
+        yield* fake.emit({ type: "agent_start" });
+        const offer = yield* Queue.take(offers);
+        assert.equal(offer.delivery, "adapter_buffered");
+
+        // call_code/1 finishes while pendingWake is buffered: it must settle immediately on turn 1.
+        yield* fake.emit({
+          type: "tool_execution_end",
+          toolCallId: "call_code/1",
+          toolName: "subagent",
+          parentToolCallId: "call_code",
+          isError: false,
+          result: { content: [{ type: "text", text: "done 1" }] },
+        });
+        const firstFinished = yield* takeToolItem("call_code/1");
+        assert.equal(firstFinished.status, "completed");
+        assert.equal(firstFinished.runId, firstStarted.runId);
+        assert.equal(firstFinished.providerTurnId, firstStarted.providerTurnId);
+
+        // Now turn 2 adopts the wake; call_code/2 finishing during turn 2 must still settle on turn 1.
+        yield* offer.dispatchIfCurrent!(Effect.void);
+        yield* startTurn(
+          runtime,
+          providerThread,
+          "default",
+          [],
+          "wake",
+          undefined,
+          2,
+          THREAD_ID,
+          true,
+        );
+        yield* fake.emit({
+          type: "tool_execution_end",
+          toolCallId: "call_code/2",
+          toolName: "subagent",
+          parentToolCallId: "call_code",
+          isError: false,
+          result: { content: [{ type: "text", text: "done 2" }] },
+        });
+        const secondFinished = yield* takeToolItem("call_code/2");
+        assert.equal(secondFinished.status, "completed");
+        assert.equal(secondFinished.runId, secondStarted.runId);
+        assert.equal(secondFinished.providerTurnId, secondStarted.providerTurnId);
+
+        yield* fake.emit({ type: "agent_settled" });
+        yield* takeEvent((event) => event.type === "turn.terminal");
+        assert.isFalse(yield* runtime.hasPendingBackgroundWork!);
+      }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect.each([{ work: "an open tool" }, { work: "an async run" }])(
+    "ends Pi when Stop follows a settled turn that left $work",
+    ({ work }) =>
+      Effect.gen(function* () {
+        const fake = yield* makeFakePi;
+        const { runtime, takeEvent } = yield* openRuntime(fake);
+        const providerThread = yield* runtime.ensureThread({
+          threadId: THREAD_ID,
+          modelSelection: modelSelection("default"),
+          runtimePolicy,
+        });
+        yield* startTurn(runtime, providerThread);
+        yield* fake.takeRequest("prompt");
+        const started = yield* takeEvent((event) => event.type === "provider_turn.updated");
+        if (started.type !== "provider_turn.updated") return yield* Effect.die("Missing turn");
+        yield* fake.emit({ type: "agent_start" });
+        yield* fake.emit(
+          work === "an open tool"
+            ? {
+                type: "tool_execution_start",
+                toolCallId: "call_code/1",
+                toolName: "subagent",
+                parentToolCallId: "call_code",
+                args: { prompt: "check" },
+              }
+            : {
+                type: "tool_execution_end",
+                toolCallId: "call_async",
+                toolName: "subagent",
+                isError: false,
+                result: {
+                  content: [{ type: "text", text: "Async run started: run-1" }],
+                  details: { asyncId: "run-1", results: [] },
+                },
+              },
+        );
+        yield* fake.emit({ type: "agent_settled" });
+        yield* takeEvent((event) => event.type === "turn.terminal");
+        assert.isTrue(yield* runtime.hasPendingBackgroundWork!);
+
+        yield* runtime.interruptTurn({
+          providerThread,
+          providerTurnId: started.providerTurn.id,
+          requestRuntimeRestart: true,
+        });
+        yield* takeEvent(
+          (event) =>
+            event.type === "provider_session.updated" && event.providerSession.status === "stopped",
+        );
+      }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("reports that a Pi workflow continues after its coordinator fails", () =>
+    Effect.gen(function* () {
+      const fake = yield* makeFakePi;
+      const { runtime, takeEvent } = yield* openRuntime(fake);
+      const providerThread = yield* runtime.ensureThread({
+        threadId: THREAD_ID,
+        modelSelection: modelSelection("default"),
+        runtimePolicy,
+      });
+      yield* startTurn(runtime, providerThread);
+      yield* fake.takeRequest("prompt");
+      yield* fake.emit({ type: "agent_start" });
+      yield* fake.emit({
+        type: "extension_ui_request",
+        method: "setWidget",
+        widgetKey: "subagent-async",
+        widgetLines: [
+          `PI_SUBAGENT_ASYNC_JSON:${JSON.stringify({
+            kind: "pi-subagents.async-status-snapshot",
+            version: 1,
+            runs: [
+              {
+                id: "wf-1",
+                kind: "workflow",
+                state: "running",
+                children: [{ id: "alpha", kind: "step", agent: "scout", state: "running" }],
+              },
+            ],
+          })}`,
+        ],
+      });
+      yield* fake.emit({
+        type: "tool_execution_end",
+        toolCallId: "call_wf",
+        toolName: "subagent",
+        isError: false,
+        result: {
+          content: [{ type: "text", text: "Async workflow started: wf-1" }],
+          details: { mode: "workflow", runId: "wf-1", asyncId: "wf-1", results: [] },
+        },
+      });
+      const running = yield* takeEvent((event) => event.type === "subagent.updated");
+      assert.isTrue(running.type === "subagent.updated" && running.subagent.status === "running");
+
+      yield* fake.emit({
+        type: "message_end",
+        message: { role: "assistant", stopReason: "error", errorMessage: "Rate limited" },
+      });
+      yield* fake.emit({ type: "agent_settled" });
+      const terminal = yield* takeEvent((event) => event.type === "turn.terminal");
+      assert.isTrue(
+        terminal.type === "turn.terminal" &&
+          terminal.status === "failed" &&
+          terminal.childTurnsContinue === true,
+      );
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
   it.effect.each([
     { outcome: "Pi reads it", status: "completed" },
     { outcome: "Stop clears it unread", status: "cancelled" },
-  ] as const)("reports a queued steer unread until $outcome", ({ status }) =>
+    { outcome: "Pi exits", status: "cancelled" },
+  ] as const)("reports a queued steer unread until $outcome", ({ outcome, status }) =>
     Effect.gen(function* () {
       const fake = yield* makeFakePi;
       fake.setClearQueue({ steering: ["Steer behind a command"], followUp: [] });
@@ -7284,6 +10517,8 @@ describe("PiAdapterV2", () => {
 
       if (status === "completed") {
         yield* fake.emit({ type: "message_start", message: { role: "user" } });
+      } else if (outcome === "Pi exits") {
+        yield* fake.closeStdout;
       } else {
         yield* runtime.interruptTurn({ providerThread, providerTurnId: providerTurnId! });
         yield* fake.takeRequest("abort");
@@ -7292,6 +10527,51 @@ describe("PiAdapterV2", () => {
       }
       const settled = yield* takeEvent((event) => event.type === "steer.updated");
       assert.deepInclude(settled, { messageId, status });
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("moves a steer after the reply Pi finished before reading it", () =>
+    Effect.gen(function* () {
+      const fake = yield* makeFakePi;
+      fake.setClearQueue({ steering: ["Add a table"], followUp: [] });
+      fake.setStreaming(false);
+      const { runtime, takeEvent } = yield* openRuntime(fake);
+      const providerThread = yield* runtime.ensureThread({
+        threadId: THREAD_ID,
+        modelSelection: modelSelection("default"),
+        runtimePolicy,
+      });
+      yield* startTurn(runtime, providerThread);
+      yield* fake.takeRequest("prompt");
+      const running = yield* takeEvent(
+        (event) =>
+          event.type === "provider_turn.updated" && event.providerTurn.status === "running",
+      );
+      const providerTurnId =
+        running.type === "provider_turn.updated" ? running.providerTurn.id : undefined;
+      assert.isDefined(providerTurnId);
+      fake.setStreaming(true);
+      yield* fake.emit({ type: "agent_start" });
+
+      const messageId = "message:thread-pi-test:steer-while-thinking" as never;
+      yield* runtime.steerTurn({
+        threadId: THREAD_ID,
+        runId: RunId.make("run:thread-pi-test:1"),
+        providerThread,
+        providerTurnId: providerTurnId!,
+        message: {
+          messageId,
+          text: "Add a table",
+          attachments: [],
+          createdBy: "user",
+          creationSource: "web",
+        },
+      });
+      yield* takeEvent((event) => event.type === "steer.updated");
+
+      yield* fake.emit({ type: "message_start", message: { role: "user" } });
+      const read = yield* takeEvent((event) => event.type === "steer.updated");
+      assert.deepInclude(read, { messageId, status: "completed", atPromptStart: true });
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
@@ -7475,6 +10755,7 @@ describe("PiRpc framing", () => {
           ChildProcessSpawner.makeHandle({
             pid: ChildProcessSpawner.ProcessId(FAKE_PID),
             exitCode: Effect.never,
+            exitStatus: Effect.never,
             isRunning: Effect.succeed(true),
             kill: () => Effect.void,
             unref: Effect.succeed(Effect.void),
@@ -7537,6 +10818,7 @@ describe("PiRpc framing", () => {
           ChildProcessSpawner.makeHandle({
             pid: ChildProcessSpawner.ProcessId(FAKE_PID),
             exitCode: Effect.never,
+            exitStatus: Effect.never,
             isRunning: Effect.succeed(true),
             kill: () => Effect.void,
             unref: Effect.succeed(Effect.void),
@@ -7587,6 +10869,7 @@ describe("PiRpc early process exit", () => {
     ChildProcessSpawner.makeHandle({
       pid: ChildProcessSpawner.ProcessId(FAKE_PID),
       exitCode: options.exitCode,
+      exitStatus: Effect.map(options.exitCode, (code) => ({ _tag: "Exited", code })),
       isRunning: Effect.succeed(true),
       kill: () => Effect.void,
       unref: Effect.succeed(Effect.void),

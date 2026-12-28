@@ -5,6 +5,7 @@ import {
   type ProviderApprovalPushHooks,
   type PullRequestActivity,
   PullRequestListCursors,
+  type PullRequestMergeMethod,
   type PullRequestRef,
   type PullRequestReviewCommentDraft,
   type PullRequestCheck,
@@ -30,11 +31,12 @@ import * as GitManager from "../../../git/GitManager.ts";
 import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
 import * as PullRequestSyncReactor from "../../../orchestration-v2/PullRequestSyncReactor.ts";
 import * as ProjectService from "../../../project/ProjectService.ts";
+import { agentPullRequestActivity } from "../../../pullRequest/agentPullRequestActivity.ts";
 import * as PullRequestWatchService from "../../../pullRequest/PullRequestWatchService.ts";
 import { resolveTarget, type ResolvedTarget } from "../../../pullRequest/pullRequestTarget.ts";
 import * as PullRequestReviewGuideService from "../../../pullRequest/PullRequestReviewGuideService.ts";
 import * as PullRequestService from "../../../pullRequest/PullRequestService.ts";
-import { reviewPositionInPatch } from "../../../pullRequest/pullRequestReviewPosition.ts";
+import { reviewPositionsInPatch } from "../../../pullRequest/pullRequestReviewPosition.ts";
 import {
   ownPullRequestRepositories,
   pullRequestSyncKey,
@@ -99,6 +101,7 @@ const decodeListCursorsJson = Schema.decodeUnknownEffect(ListCursorsJson);
 
 const decodeCursorText = (cursor: string) =>
   Effect.fromResult(Base64Url.decodeString(cursor)).pipe(
+    // oxlint-disable-next-line t3code/require-error-cause -- tool failure is encoded to the agent; a malformed cursor's decode detail adds nothing
     Effect.mapError(() => new PullRequestCursorInvalidError({})),
   );
 
@@ -107,6 +110,7 @@ const readCursors = {
   decode: (cursor: string) =>
     decodeCursorText(cursor).pipe(
       Effect.flatMap(decodeReadCursorJson),
+      // oxlint-disable-next-line t3code/require-error-cause -- tool failure is encoded to the agent; a malformed cursor's decode detail adds nothing
       Effect.mapError(() => new PullRequestCursorInvalidError({})),
     ),
 };
@@ -116,6 +120,7 @@ const listCursors = {
   decode: (cursor: string) =>
     decodeCursorText(cursor).pipe(
       Effect.flatMap(decodeListCursorsJson),
+      // oxlint-disable-next-line t3code/require-error-cause -- tool failure is encoded to the agent; a malformed cursor's decode detail adds nothing
       Effect.mapError(() => new PullRequestCursorInvalidError({})),
     ),
 };
@@ -230,7 +235,13 @@ export function listThreadPullRequests(
 ): ListThreadPullRequestsResult {
   const chains = resolveThreadPullRequestChains(thread.pullRequests ?? []);
   const after = visibleThreadPullRequests(thread.pullRequests ?? [])
-    .filter((link) => states === undefined || states.includes(link.snapshot?.state ?? "open"))
+    // An empty list is no filter: clients that fill every optional field send `[]`.
+    .filter(
+      (link) =>
+        states === undefined ||
+        states.length === 0 ||
+        states.includes(link.snapshot?.state ?? "open"),
+    )
     .map((link) => ({ link, position: pullRequestListPosition(link) }))
     .filter(({ position }) => cursor === undefined || position > cursor)
     .toSorted((left, right) => (left.position < right.position ? -1 : 1));
@@ -533,11 +544,29 @@ const make = Effect.gen(function* () {
   // Layers below the target are pinned to the heads read here; the host refuses if any moved.
   const stackMergeScope = Effect.fnUntraced(function* (
     ref: PullRequestRef,
-    input: { readonly expectedHeadSha: string },
+    input: {
+      readonly expectedHeadSha: string;
+      readonly action: "merge" | "enable-auto-merge";
+      readonly mergeMethod?: PullRequestMergeMethod | undefined;
+    },
+    thread: Pick<OrchestrationV2ThreadShell, "pullRequests">,
   ) {
-    const stack = yield* pullRequests
-      .stack(ref, { bypassCache: true })
-      .pipe(Effect.mapError(forgeFailure));
+    const stack =
+      (yield* pullRequests.stack(ref, { bypassCache: true }).pipe(Effect.mapError(forgeFailure))) ??
+      // A new stack lands every layer in it, so it takes only PRs this thread is linked to.
+      (yield* pullRequests
+        .linkStack({
+          ...ref,
+          ...input,
+          allowed: visibleThreadPullRequests(thread.pullRequests ?? [])
+            .filter(
+              (link) =>
+                link.host.toLowerCase() === ref.host?.toLowerCase() &&
+                link.repository.toLowerCase() === ref.repository.toLowerCase(),
+            )
+            .map((link) => link.number),
+        })
+        .pipe(Effect.mapError(forgeFailure)));
     const end = stack?.layers.findIndex((layer) => layer.number === ref.number) ?? -1;
     if (stack === null || end === -1)
       return yield* new PullRequestForgeError({
@@ -596,19 +625,22 @@ const make = Effect.gen(function* () {
       const diff = yield* pullRequests
         .diff({ ...ref, ...(cursor === undefined ? {} : { cursor }) })
         .pipe(Effect.mapError(forgeFailure));
-      for (const comment of unplaced()) {
+      const pending = unplaced();
+      const locate = reviewPositionsInPatch(diff.patch, pending);
+      for (const comment of pending) {
         const side = comment.side ?? "new";
-        const position = reviewPositionInPatch(diff.patch, comment.path, comment.line, side);
+        const end = locate(comment.path, comment.line, side);
         const start =
           comment.startLine === undefined
             ? undefined
-            : reviewPositionInPatch(diff.patch, comment.path, comment.startLine, side);
-        if (position !== null) lineShown.add(comment);
-        if (position === null || start === null) continue;
+            : locate(comment.path, comment.startLine, side);
+        if (end !== null) lineShown.add(comment);
+        if (end === null || start === null) continue;
         placed.set(comment, {
           path: comment.path,
-          position,
-          ...(start === undefined ? {} : { startPosition: start }),
+          ...(end.oldPath === undefined ? {} : { oldPath: end.oldPath }),
+          position: end.position,
+          ...(start === undefined ? {} : { startPosition: start.position }),
           body: comment.body,
         });
       }
@@ -714,7 +746,7 @@ const make = Effect.gen(function* () {
     let cursor = thread.nextCommentsCursor;
     for (let page = 0; cursor !== undefined && page < THREAD_COMMENT_PAGES; page += 1) {
       const read = yield* pullRequests
-        .threadComments({ ...ref, threadId: thread.id, cursor })
+        .threadComments({ ...ref, threadId: thread.id, cursor }, "conversation")
         .pipe(Effect.option);
       if (Option.isNone(read)) break;
       comments.push(...read.value.comments);
@@ -732,22 +764,18 @@ const make = Effect.gen(function* () {
   ) {
     const wants = (section: PullRequestReadSection) => sections.includes(section);
     const diffCursor = cursor !== undefined && "diff" in cursor ? cursor.diff : undefined;
-    // Detail first: when the checkout's own push left its cached head behind, the read that
-    // refreshes it also clears the activity and diff read after it.
-    const detail = yield* git
-      .pullRequestDetail({ cwd, reference: ref })
+    const {
+      detail,
+      activity: hostActivity,
+      diff,
+    } = yield* git
+      .pullRequestRead({
+        cwd,
+        reference: ref,
+        diff: wants("diff") ? { cursor: diffCursor } : undefined,
+      })
       .pipe(Effect.mapError(forgeFailure));
-    const [activity, diff] = yield* Effect.all(
-      [
-        pullRequests.activity(ref),
-        wants("diff")
-          ? pullRequests
-              .diff({ ...ref, ...(diffCursor === undefined ? {} : { cursor: diffCursor }) })
-              .pipe(Effect.asSome)
-          : Effect.succeedNone,
-      ],
-      { concurrency: "unbounded" },
-    ).pipe(Effect.mapError(forgeFailure));
+    const activity = agentPullRequestActivity(hostActivity, detail.provider);
     const wantsThreads = wants("threads");
     const wantsComments = wants("comments");
     const page =
@@ -1159,7 +1187,7 @@ const make = Effect.gen(function* () {
             cursor,
           )),
         };
-      }),
+      }).pipe(pullRequests.withSharedProjectReads),
     ),
     pull_request_list: McpToolAccess.reads((input) =>
       Effect.gen(function* () {
@@ -1170,6 +1198,7 @@ const make = Effect.gen(function* () {
             state: input.state ?? "open",
             involvement: input.involvement ?? "all",
             limit: input.limit ?? 30,
+            brief: true,
             ...(input.query === undefined ? {} : { query: input.query }),
             ...(input.cursor === undefined
               ? {}
@@ -1401,33 +1430,30 @@ const make = Effect.gen(function* () {
           });
         }
         const { target, ref } = yield* locate(input);
-        const reviewThreadId = input.reviewThreadId;
-        if (input.body !== undefined) {
-          yield* (
-            reviewThreadId === undefined
-              ? pullRequests.comment({ ...ref, body: input.body })
-              : pullRequests.replyToThread({ ...ref, threadId: reviewThreadId, body: input.body })
-          ).pipe(Effect.mapError(forgeFailure));
-        }
-        if (reviewThreadId !== undefined && input.resolved !== undefined) {
-          yield* pullRequests
-            .setThreadResolution({ ...ref, threadId: reviewThreadId, resolved: input.resolved })
-            .pipe(
-              Effect.mapError((error) =>
-                input.body === undefined
-                  ? forgeFailure(error)
-                  : new PullRequestForgeError({
-                      // A retry with the body would post the reply twice.
-                      detail: `The reply was posted, but setting resolved failed: ${error.message} Retry without body.`,
-                      cause: error,
-                    }),
-              ),
-            );
+        const { body, resolved, reviewThreadId } = input;
+        if (reviewThreadId !== undefined) {
+          const { resolutionError } = yield* pullRequests
+            .respondToThread({
+              ...ref,
+              threadId: reviewThreadId,
+              ...(body === undefined ? {} : { body }),
+              ...(resolved === undefined ? {} : { resolved }),
+            })
+            .pipe(Effect.mapError(forgeFailure));
+          if (resolutionError !== undefined) {
+            return yield* new PullRequestForgeError({
+              // A retry with the body would post the reply twice.
+              detail: `The reply was posted, but setting resolved failed: ${resolutionError.message} Retry without body.`,
+              cause: resolutionError,
+            });
+          }
+        } else if (body !== undefined) {
+          yield* pullRequests.comment({ ...ref, body }).pipe(Effect.mapError(forgeFailure));
         }
         return {
           ...identityOf(target),
-          replied: input.body !== undefined,
-          resolved: input.resolved ?? null,
+          replied: body !== undefined,
+          resolved: resolved ?? null,
         };
       }),
     ),
@@ -1457,17 +1483,26 @@ const make = Effect.gen(function* () {
     ),
     pull_request_merge: McpToolAccess.writesWithCapability((input) =>
       Effect.gen(function* () {
-        const { target, ref } = yield* locate(input);
-        const stack = input.stack === true ? yield* stackMergeScope(ref, input) : {};
-        yield* pullRequests
+        const { thread, target, ref } = yield* locate(input);
+        const merge = {
+          action: input.auto === true ? ("enable-auto-merge" as const) : ("merge" as const),
+          expectedHeadSha: input.expectedHeadSha,
+          ...(input.method === undefined ? {} : { mergeMethod: input.method }),
+        };
+        // A host whose plain merge lands the layers below takes no stack scope.
+        const stack =
+          input.stack === true && !(yield* pullRequests.mergeLandsStack(ref))
+            ? yield* stackMergeScope(ref, merge, thread)
+            : {};
+        const summary = yield* pullRequests
           .runAction({
+            replyWithSummary: true,
             ...ref,
-            action: input.auto === true ? "enable-auto-merge" : "merge",
-            expectedHeadSha: input.expectedHeadSha,
-            ...(input.method === undefined ? {} : { mergeMethod: input.method }),
+            ...merge,
             ...stack,
           })
           .pipe(Effect.mapError(forgeFailure));
+        if (summary?.state === "merged") return { ...identityOf(target), state: summary.state };
         // The host has acted by now, so a failed read is not a failed merge: an error here
         // would invite a second merge.
         return yield* pullRequests.summary({ ...ref, allowStale: false }).pipe(

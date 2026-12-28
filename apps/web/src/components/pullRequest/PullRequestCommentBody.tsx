@@ -5,13 +5,16 @@ import { cn } from "~/lib/utils";
 import { Button } from "../ui/button";
 import { PullRequestMarkdown } from "./PullRequestMarkdown";
 import { observeResize } from "~/lib/observeResize";
+import { useSavedDisclosure } from "./savedDisclosures";
 
 export function PullRequestCommentBody({
   className,
+  viewKey,
+  commentId,
   ...props
-}: ComponentProps<typeof PullRequestMarkdown>) {
+}: ComponentProps<typeof PullRequestMarkdown> & { viewKey: string; commentId: string }) {
   const gt = useGT();
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useSavedDisclosure(viewKey, `comment:${commentId}`);
   const [overflowing, setOverflowing] = useState(false);
   const clip = useRef<HTMLDivElement>(null);
   const id = useId();

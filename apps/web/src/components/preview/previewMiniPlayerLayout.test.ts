@@ -70,6 +70,27 @@ describe("resolvePreviewMiniPlayerFrame", () => {
     ).toMatchObject(expected);
   });
 
+  it("adds the control bar below the picture, so the page fills its width", () => {
+    const withBar = { ...source, barHeight: 34 };
+    const frame = { width: 320, position: null, container };
+    expect(resolvePreviewMiniPlayerFrame({ ...frame, source })).toMatchObject({
+      width: 320,
+      height: 200,
+    });
+    expect(resolvePreviewMiniPlayerFrame({ ...frame, source: withBar })).toMatchObject({
+      width: 320,
+      height: 234,
+    });
+    // Short of height, the picture narrows and still fills the width left above the bar.
+    const short = resolvePreviewMiniPlayerFrame({
+      ...frame,
+      width: 900,
+      source: withBar,
+      container: { width: 1_000, height: 434 + gap * 2 },
+    });
+    expect(short).toMatchObject({ width: 640, height: 434 });
+  });
+
   it("shrinks to the space above the composer without losing the stored width", () => {
     const frame = resolvePreviewMiniPlayerFrame({
       width: 800,
@@ -79,6 +100,17 @@ describe("resolvePreviewMiniPlayerFrame", () => {
       obstacles: tallComposer,
     });
     expect(frame).toEqual({ x: 100, y: PREVIEW_MINI_PLAYER_EDGE_GAP, width: 602, height: 376 });
+  });
+
+  it("fits above the composer when a narrower container pulls a stored frame over it", () => {
+    const frame = resolvePreviewMiniPlayerFrame({
+      width: 300,
+      position: { x: 948, y: gap },
+      source: { width: 390, height: 844 },
+      container: { width: 600, height: 700 },
+      obstacles: { composer: { left: 0, right: 600, height: 300 }, detailsCard: null },
+    });
+    expect(frame.y + frame.height).toBeLessThanOrEqual(700 - 300 - gap);
   });
 
   it("keeps a tall frame parked beside the composer across layout passes", () => {

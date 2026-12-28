@@ -1,5 +1,6 @@
 import { act, render, type Screen } from "../../../test/render";
 import { AuthSourceControlWriteScope, EnvironmentId, ProjectId } from "@t3tools/contracts";
+import { useState } from "react";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
@@ -49,6 +50,7 @@ vi.mock(import("~/state/pullRequests"), async (original) => ({
   }),
 }));
 
+import { RightPanelSheet } from "../RightPanelSheet";
 import { PullRequestMarkdownEditor } from "./PullRequestMarkdownEditor";
 
 const secondary = EnvironmentId.make("secondary");
@@ -151,4 +153,138 @@ it("completes @mentions, also in parentheses, and !references on Enter, and Esca
   await expect.element(page.getByRole("listbox")).not.toBeInTheDocument();
   expect(onCancel).not.toHaveBeenCalled();
   expect(onSave).not.toHaveBeenCalled();
+});
+
+const editorAt = (value: string, current?: string, saving = false) => (
+  <PullRequestMarkdownEditor
+    value={value}
+    {...(current === undefined ? {} : { current })}
+    cwd="/repo"
+    environmentId={secondary}
+    completionScope={null}
+    label="Description"
+    saving={saving}
+    onSave={onSave}
+    onCancel={onCancel}
+  />
+);
+
+it("follows the host's text until the draft is edited", async () => {
+  setup();
+  permissions.allowed.add(secondary);
+  await using screen = await render(editorAt("First"));
+  await screen.rerender(editorAt("Second"));
+  await expect.element(screen.getByRole("textbox")).toHaveValue("Second");
+  await expect.element(screen.getByRole("alert")).not.toBeInTheDocument();
+});
+
+it.each([
+  ["the live text", (host: string) => editorAt(host)],
+  ["the text it opened with", (host: string) => editorAt("First", host)],
+])(
+  "keeps an edited draft when the host's text changes under %s, and saves over it only once told to",
+  async (_, editor) => {
+    setup();
+    permissions.allowed.add(secondary);
+    await using screen = await render(editor("First"));
+    const field = screen.getByRole("textbox");
+    await field.fill("My draft");
+    await screen.rerender(editor("Changed by someone else"));
+    await expect.element(field).toHaveValue("My draft");
+    await expect.element(screen.getByText("Changed by someone else")).toBeVisible();
+    await expect.element(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+    await field.click();
+    await userEvent.keyboard("{Control>}{Enter}{/Control}");
+    expect(onSave).not.toHaveBeenCalled();
+
+    await screen.getByRole("button", { name: "Keep my draft" }).click();
+    await expect.element(screen.getByRole("alert")).not.toBeInTheDocument();
+    await screen.getByRole("button", { name: "Save" }).click();
+    expect(onSave).toHaveBeenCalledExactlyOnceWith("My draft");
+
+    await screen.rerender(editor("Changed again"));
+    await screen.getByRole("button", { name: "Discard my draft and use the new text" }).click();
+    await expect.element(field).toHaveValue("Changed again");
+  },
+);
+
+it("does not take its own save for someone else's change", async () => {
+  setup();
+  permissions.allowed.add(secondary);
+  await using screen = await render(editorAt("First"));
+  const field = screen.getByRole("textbox");
+  await field.fill("My draft");
+  // The shown text is the one being saved, then goes back when the save fails.
+  await screen.rerender(editorAt("My draft", undefined, true));
+  await screen.rerender(editorAt("First"));
+  await expect.element(field).toHaveValue("My draft");
+  await expect.element(screen.getByRole("alert")).not.toBeInTheDocument();
+});
+
+it.each(["ArrowUp", "ArrowDown"])(
+  "keeps Shift+%s available for native selection while completing mentions",
+  async (key) => {
+    setup();
+    permissions.allowed.add(secondary);
+    await using screen = await openEditor({ value: "previous line\n\nnext line" });
+    const textarea = screen.container.querySelector("textarea")!;
+    await userEvent.click(textarea);
+    const middle = "previous line\n".length;
+    textarea.setSelectionRange(middle, middle);
+    await userEvent.keyboard("@");
+    const first = page.getByRole("option", { name: /julius/ });
+    const second = page.getByRole("option", { name: /theo/ });
+    await expect.element(first).toHaveAttribute("aria-selected", "true");
+    await userEvent.keyboard("{ArrowDown}");
+    await expect.element(second).toHaveAttribute("aria-selected", "true");
+    await userEvent.keyboard("{ArrowUp}");
+    await expect.element(first).toHaveAttribute("aria-selected", "true");
+
+    await userEvent.keyboard(`{Shift>}{${key}}{/Shift}`);
+
+    expect(textarea.selectionStart).toBeLessThan(textarea.selectionEnd);
+    expect(textarea.value).toBe("previous line\n@\nnext line");
+    expect(onSave).not.toHaveBeenCalled();
+    expect(onCancel).not.toHaveBeenCalled();
+  },
+);
+
+it("Escape cancels the edit without closing the right panel sheet", async () => {
+  setup();
+  permissions.allowed.add(secondary);
+  const onCloseSheet = vi.fn();
+  function EditableComment() {
+    const [editing, setEditing] = useState(true);
+    if (!editing) return <p>Original description</p>;
+    return (
+      <PullRequestMarkdownEditor
+        value="Original description"
+        cwd="/repo"
+        environmentId={secondary}
+        completionScope={null}
+        label="Pull request description"
+        saving={false}
+        onSave={onSave}
+        onCancel={() => {
+          onCancel();
+          setEditing(false);
+        }}
+      />
+    );
+  }
+  await using _screen = await render(
+    <RightPanelSheet animationDurationMs={0} open onClose={onCloseSheet}>
+      <EditableComment />
+    </RightPanelSheet>,
+  );
+  const textarea = page.getByRole("textbox", { name: "Pull request description" });
+  await expect.element(textarea).toHaveFocus();
+
+  await userEvent.keyboard("{Escape}");
+  await expect.element(textarea).not.toBeInTheDocument();
+  expect(onCancel).toHaveBeenCalledTimes(1);
+  expect(onCloseSheet).not.toHaveBeenCalled();
+
+  await userEvent.keyboard("{Escape}");
+  expect(onCloseSheet).toHaveBeenCalledTimes(1);
 });

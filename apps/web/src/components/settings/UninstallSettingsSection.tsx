@@ -128,8 +128,20 @@ export function UninstallSettingsSection() {
                   <T>
                     This permanently deletes <Var>{APP_BASE_NAME}</Var> from this computer,
                     including all local threads, databases, settings, caches, preferences,
-                    background services, and the CLI command. Your project repositories on disk are
-                    not touched.
+                    background services, and the CLI command.
+                  </T>
+                </p>
+                <p>
+                  <T>
+                    It also deletes projects you created by name in <Var>{APP_BASE_NAME}</Var>, the
+                    folders of threads without a project, and worktrees with their uncommitted
+                    changes. Project folders you added from elsewhere are not touched.
+                  </T>
+                </p>
+                <p className="font-medium text-foreground">
+                  <T>
+                    This cannot be undone. First commit and push the work you want to keep, or copy
+                    its folder somewhere else.
                   </T>
                 </p>
 
@@ -154,6 +166,29 @@ export function UninstallSettingsSection() {
                           {targetPath}
                         </li>
                       ))}
+                      {plan.homeWork?.projects ? (
+                        <li className="break-all">
+                          {gt(
+                            "{count, plural, one {{count} project folder} other {{count} project folders}} in {path}",
+                            plan.homeWork.projects,
+                          )}
+                        </li>
+                      ) : null}
+                      {plan.homeWork?.scratch ? (
+                        <li className="break-all">
+                          {gt(
+                            "{count, plural, one {{count} folder of a thread without a project} other {{count} folders of threads without a project}} in {path}",
+                            plan.homeWork.scratch,
+                          )}
+                        </li>
+                      ) : null}
+                      {plan.homeWork?.worktreesPath ? (
+                        <li className="break-all">
+                          {gt("Worktrees and their uncommitted changes in {path}", {
+                            path: plan.homeWork.worktreesPath,
+                          })}
+                        </li>
+                      ) : null}
                     </ul>
                     {!plan.isPackaged ? (
                       <p className="text-xs text-muted-foreground">

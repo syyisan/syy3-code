@@ -7,6 +7,10 @@ import { msg } from "gt-react";
 
 import { m, type MessageResolver } from "../../i18n/messages";
 import { APP_BASE_NAME } from "~/branding";
+import {
+  isProviderDownForUpdate,
+  isProviderReinstallCandidate,
+} from "../ProviderUpdateLaunchNotification.logic";
 import { welcomeAgentState } from "../../onboarding/welcomePage.logic";
 
 export const PROVIDER_STATUS_STYLES = {
@@ -88,6 +92,12 @@ export function getProviderSummary(
       detail: provider.message ?? null,
     };
   }
+  if (isProviderDownForUpdate(provider)) {
+    return {
+      headline: resolve(msg("Updating")),
+      detail: provider.updateState?.message ?? null,
+    };
+  }
   if (!provider.installed) {
     return {
       headline: resolve(msg("Not found", { $context: "provider status, CLI is missing" })),
@@ -165,6 +175,7 @@ export function getProviderVersionAdvisoryPresentation(
   readonly updateCommand: string | null;
   readonly emphasis: "normal" | "strong";
   readonly targetVersion: string | null;
+  readonly reinstalls?: true;
 } | null {
   const latestIsIncompatible =
     compatibility?.latestVersionStatus === "broken" ||
@@ -217,5 +228,23 @@ export function getProviderVersionAdvisoryPresentation(
     updateCommand: advisory.updateCommand,
     emphasis: "normal" as const,
     targetVersion: null,
+  };
+}
+
+export function getProviderReinstallPresentation(
+  provider: ServerProvider,
+  name: string,
+  resolve: MessageResolver = m,
+): ReturnType<typeof getProviderVersionAdvisoryPresentation> {
+  if (!isProviderReinstallCandidate(provider)) return null;
+  return {
+    title: resolve(msg("Reinstall {name}", { name })),
+    detail: resolve(
+      msg("{name} does not start. An update that was cut off can cause this.", { name }),
+    ),
+    updateCommand: provider.versionAdvisory.updateCommand,
+    emphasis: "strong",
+    targetVersion: null,
+    reinstalls: true,
   };
 }

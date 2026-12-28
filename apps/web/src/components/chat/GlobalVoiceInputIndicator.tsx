@@ -1,8 +1,8 @@
 import { useGT } from "gt-react";
+import { textDirection } from "~/textDirection";
 import { useVoiceTranscriptionDestination } from "../../speech/useEnvironmentSpeechInput";
 import {
   useRetainedVoiceInputSession,
-  useVoiceInputSessionActivity,
   useVoiceInputSessionSnapshot,
   useVoiceOwnerPresented,
 } from "../../speech/voiceInputSession";
@@ -16,13 +16,11 @@ import { ComposerSpeechRecordingPill } from "./ComposerSpeechButton";
 export function GlobalVoiceInputIndicator({ hidden = false }: { hidden?: boolean }) {
   const gt = useGT();
   const session = useRetainedVoiceInputSession(useVoiceTranscriptionDestination());
-  const { state, target, recordingStartedAt } = useVoiceInputSessionSnapshot(session);
+  const { state, target, recordingStartedAt, recordingLimitSeconds } =
+    useVoiceInputSessionSnapshot(session);
   const presented = useVoiceOwnerPresented(target?.ownerKey ?? null);
-  const { level } = useVoiceInputSessionActivity(
-    hidden || presented ? null : session,
-    target?.ownerKey ?? null,
-  );
   if (hidden || !session || !target || state.phase === "idle" || presented) return null;
+  const threadLabel = target.label ?? gt("Untitled thread");
 
   return (
     <div className="pointer-events-none fixed inset-x-0 top-3 z-100 flex justify-center px-4">
@@ -35,13 +33,16 @@ export function GlobalVoiceInputIndicator({ hidden = false }: { hidden?: boolean
           onClick={() => target.open?.()}
           className="min-w-0 shrink"
         >
-          <span className="truncate">{target.label ?? gt("Untitled thread")}</span>
+          <span className="truncate" dir={textDirection(threadLabel)}>
+            {threadLabel}
+          </span>
         </Button>
         <ComposerSpeechRecordingPill
           state={state}
           progress={null}
-          level={level}
+          levelSource={session}
           recordingStartedAt={recordingStartedAt}
+          recordingLimitSeconds={recordingLimitSeconds}
           onStart={() => void session.start(target)}
           onStop={() => void session.stop()}
           onCancel={() => session.cancel()}

@@ -7,7 +7,6 @@ import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
-import * as References from "effect/References";
 import * as Runtime from "effect/Runtime";
 import { Argument, Command } from "effect/cli";
 import * as CliError from "effect/cli/CliError";
@@ -19,6 +18,7 @@ import { authCommand } from "./cli/auth.ts";
 import { environmentCommand } from "./cli/environment.ts";
 import { appCommand } from "./cli/app.ts";
 import { browserCommand } from "./cli/browser.ts";
+import { mcpCommand } from "./cli/mcp.ts";
 import { pairCommand } from "./cli/pair.ts";
 import { hasCloudPublicConfig } from "./cloud/publicConfig.ts";
 import {
@@ -27,6 +27,7 @@ import {
   trustSystemCertificates,
 } from "./outboundHttp.ts";
 import { sharedServerCommandFlags } from "./cli/config.ts";
+import { reportCliFailure } from "./cli/plainError.ts";
 import { projectCommand } from "./cli/project.ts";
 import { threadCommand } from "./cli/thread.ts";
 import { workflowCommand } from "./cli/workflow.ts";
@@ -100,6 +101,7 @@ export const makeCli = ({ cloudEnabled = hasCloudPublicConfig } = {}) =>
       pairCommand,
       authCommand,
       environmentCommand,
+      mcpCommand,
       browserCommand,
       projectCommand,
       threadCommand,
@@ -164,11 +166,7 @@ export function runCli() {
     Effect.scoped,
     Effect.provide(layerCliRuntime),
     // runMain reports a fatal error with console.log, which corrupts `--json` output on stdout.
-    Effect.tapCause((cause) =>
-      Cause.hasInterruptsOnly(cause) || !Runtime.getErrorReported(Cause.squash(cause))
-        ? Effect.void
-        : Effect.logError(cause).pipe(Effect.provideService(References.LogToStderr, true)),
-    ),
+    Effect.tapCause(reportCliFailure),
     NodeRuntime.runMain({
       disableErrorReporting: true,
       teardown: (exit, onExit) => {

@@ -1047,6 +1047,217 @@ it.effect("offers a continuation for a later wake after a queued continuation is
   ),
 );
 
+it.effect.each(["the wake's own run", "a queued message"] as const)(
+  "keeps Claude open for a finished subagent's report when settings changed during the turn and %s opens next",
+  (next) =>
+    Effect.gen(function* () {
+      const cwd = yield* checkpointWorkspace("claude-settings-owed-wake");
+      const processes: Array<Queue.Queue<SDKMessage>> = [];
+      let closed = 0;
+      const processed = new WeakMap<SDKMessage, Deferred.Deferred<void>>();
+      const offerAndWait = Effect.fnUntraced(function* (message: SDKMessage) {
+        const done = yield* Deferred.make<void>();
+        processed.set(message, done);
+        yield* Queue.offer(processes[0]!, message);
+        yield* Deferred.await(done);
+      });
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const random = yield* SecureRandom.SecureRandom;
+      const idAllocator = yield* IdAllocator.IdAllocatorV2;
+      const services =
+        yield* Effect.context<
+          Effect.Services<ReturnType<typeof ClaudeAdapterV2.makeClaudeAdapterV2>>
+        >();
+      let rebuilt = false;
+      const registry = Layer.effect(
+        ProviderAdapterRegistry.ProviderAdapterRegistryV2,
+        Effect.gen(function* () {
+          const adapter = yield* ClaudeAdapterV2.makeClaudeAdapterV2({
+            instanceId: modelSelection.instanceId,
+            settings,
+            environment: {},
+            attachmentsDir: cwd,
+            fileSystem,
+            path,
+            random,
+            idAllocator,
+            continuationRequests: yield* ProviderContinuationRequests.ProviderContinuationRequests,
+            queryRunner: {
+              allocateSessionId: Effect.sync(() =>
+                processes.length === 0 ? sessionId : `${sessionId}-${processes.length}`,
+              ),
+              open: () =>
+                Effect.gen(function* () {
+                  const sdkMessages = yield* Queue.unbounded<SDKMessage>();
+                  processes.push(sdkMessages);
+                  return {
+                    // Resolve each frame's Deferred once the adapter pulls the next one.
+                    messages: Stream.fromQueue(sdkMessages).pipe(
+                      Stream.flatMap((message) =>
+                        Stream.make(message).pipe(
+                          Stream.concat(
+                            Stream.fromEffect(
+                              Effect.suspend(() => {
+                                const done = processed.get(message);
+                                return done === undefined
+                                  ? Effect.void
+                                  : Deferred.succeed(done, undefined);
+                              }),
+                            ).pipe(Stream.drain),
+                          ),
+                        ),
+                      ),
+                    ),
+                    offer: () => Effect.void,
+                    setModel: () => Effect.void,
+                    applyFlagSettings: () => Effect.void,
+                    setPermissionMode: () => Effect.void,
+                    renameSession: () => Effect.void,
+                    backgroundTasks: () => Effect.succeed(false),
+                    mcpServerStatus: Effect.succeed([]),
+                    readMcpResource: () => Effect.die("unexpected MCP resource read"),
+                    callMcpTool: () => Effect.die("unexpected MCP tool call"),
+                    mcpAuthenticate: () => Effect.die("unexpected MCP sign-in"),
+                    mcpSubmitOAuthCallbackUrl: () => Effect.die("unexpected MCP sign-in"),
+                    reconnectMcpServer: () => Effect.die("unexpected MCP reconnect"),
+                    listPermissionRules: Effect.die("unexpected permission rules read"),
+                    stopTask: () => Effect.void,
+                    interrupt: Effect.void,
+                    close: Effect.sync(() => void (closed += 1)),
+                  };
+                }),
+              forkSession: () => Effect.die("unused"),
+              subagentLaunchToolUseId: () => Effect.succeed(null),
+              subagentModel: () => Effect.succeed(null),
+              assertComplete: Effect.void,
+            },
+          }).pipe(Effect.provideContext(services));
+          const rebuiltAdapter = { ...adapter };
+          return ProviderAdapterRegistry.ProviderAdapterRegistryV2.of({
+            get: () => Effect.sync(() => (rebuilt ? rebuiltAdapter : adapter)),
+            list: () => Effect.succeed([modelSelection.instanceId]),
+          });
+        }),
+      );
+      yield* Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const threadId = ThreadId.make("thread:settings-owed-wake");
+        const watch = (predicate: (event: OrchestrationV2DomainEvent) => boolean) =>
+          orchestrator.streamDomainEvents.pipe(
+            Stream.filter(predicate),
+            Stream.take(1),
+            Stream.runDrain,
+            Effect.forkScoped,
+          );
+        const send = (id: string, type: "start_immediately" | "queue_after_active") =>
+          orchestrator.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make(id),
+            threadId,
+            messageId: MessageId.make(id),
+            text: "Run an agent in the background.",
+            attachments: [],
+            dispatchMode: { type },
+            createdBy: "user",
+            creationSource: "web",
+          });
+        const runIs = (status: string, matches: (messageId: string) => boolean) =>
+          watch(
+            (event) =>
+              event.type === "run.updated" &&
+              event.payload.status === status &&
+              matches(event.payload.userMessageId),
+          );
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make("create"),
+          threadId,
+          projectId: ProjectId.make("project:settings-owed-wake"),
+          title: "Settings during a turn",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: cwd,
+          createdBy: "user",
+          creationSource: "web",
+        });
+        const running = yield* runIs("running", (id) => id === "first");
+        yield* send("first", "start_immediately");
+        yield* worker.drain();
+        yield* Fiber.join(running);
+        yield* offerAndWait(
+          frame({ ...(backgroundTaskStarted("agent-1") as object), task_type: "local_agent" }),
+        );
+        rebuilt = true;
+        // The agent ends during the turn's last model request, so no request carried its report.
+        yield* offerAndWait(backgroundTaskNotification("agent-1"));
+        if (next === "a queued message") yield* send("second", "queue_after_active");
+        const completed = yield* runIs("completed", (id) => id === "first");
+        const nextStarting = yield* watch(
+          (event) =>
+            (event.type === "run.created" || event.type === "run.updated") &&
+            event.payload.status === "starting" &&
+            event.payload.userMessageId !== "first",
+        );
+        const nextRunning = yield* runIs("running", (id) => id !== "first");
+        yield* offerAndWait(result("result-first", false));
+        yield* Fiber.join(completed);
+        if (next === "the wake's own run") {
+          yield* offerAndWait(
+            frame({ type: "system", subtype: "init", uuid: "wake-init", session_id: sessionId }),
+          );
+        }
+        yield* worker.drain();
+        yield* Fiber.join(nextStarting);
+        yield* worker.drain();
+        assert.equal(closed, 0, "closing Claude here loses the subagent's report");
+        yield* Fiber.join(nextRunning);
+        assert.lengthOf(processes, 1);
+        if (next === "a queued message") return;
+
+        const wakeCompleted = yield* runIs("completed", (id) => id !== "first");
+        yield* offerAndWait(wakeAssistant("wake-1"));
+        yield* offerAndWait(result("wake-1-result", false));
+        yield* Fiber.join(wakeCompleted);
+        yield* worker.drain();
+        const { runs, turnItems } = yield* orchestrator.getThreadProjection(threadId);
+        assert.deepEqual(
+          turnItems.flatMap((item) =>
+            item.type === "assistant_message" ? [[item.runId, item.text]] : [],
+          ),
+          [[runs[1]!.id, "Background build finished (wake-1)."]],
+        );
+
+        // With the report delivered, the next turn gets the new settings.
+        const afterRunning = yield* runIs("running", (id) => id === "after");
+        yield* send("after", "start_immediately");
+        yield* worker.drain();
+        yield* Fiber.join(afterRunning);
+        assert.equal(closed, 1);
+        assert.lengthOf(processes, 2);
+      }).pipe(
+        Effect.provide(
+          ProviderReplayHarness.layerWithRegistry({ name: "claude-settings-owed-wake" }, registry, {
+            runEffectWorker: false,
+            runContinuationWorker: true,
+          }),
+        ),
+      );
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+);
+
 // A steer Claude never read runs as the next turn, between the messages sent before and after
 // it, even when they share a millisecond and the later one picks another model.
 it.effect.each([

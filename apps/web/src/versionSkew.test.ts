@@ -102,6 +102,31 @@ describe("versionSkew", () => {
     },
   );
 
+  it.each([
+    ["1.2.2-rc.1", "1.2.2-rc.2"],
+    ["1.2.2-rc.9", "1.2.2-rc.10"],
+    ["1.2.2-rc.2", "1.2.2"],
+    ["1.2.2-rc.1+build.9", "1.2.2-rc.2+build.1"],
+    ["1.2.2-rc.2", "1.2.2+build.1"],
+    ["1.2.1", "1.2.2-rc.1"],
+  ])("treats server %s as behind client %s", (serverVersion, clientVersion) => {
+    expect(resolveVersionMismatch(serverVersion, clientVersion)).toMatchObject({
+      serverVersion,
+      clientVersion,
+    });
+    expect(resolveVersionMismatch(clientVersion, serverVersion)).toBeNull();
+  });
+
+  it.each([
+    ["1.2.2", "1.2.2+build.1"],
+    ["1.2.2-rc.1+build.1", "1.2.2-rc.1+build.2"],
+    ["1.2.2-nightly.20261225.1", "1.2.2-rc.1"],
+    ["1.2.2-preview.20261225.1", "1.2.2"],
+  ])("does not order %s and %s, which share a release", (left, right) => {
+    expect(resolveVersionMismatch(left, right)).toBeNull();
+    expect(resolveVersionMismatch(right, left)).toBeNull();
+  });
+
   // regression: #7579 versions were compared as strings, not semver
   it("treats a nightly server built past the client as ahead, not skew", () => {
     expect(resolveVersionMismatch("0.0.35-nightly.20260818.1124")).toBeNull();

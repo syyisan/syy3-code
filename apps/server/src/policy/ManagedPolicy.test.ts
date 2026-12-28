@@ -6,9 +6,11 @@ import * as Path from "effect/Path";
 
 import {
   DEFAULT_SERVER_SETTINGS,
+  ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
 } from "@t3tools/contracts";
+import { mcpServerStartsEagerly } from "@t3tools/shared/agentTools";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
 import { BUILT_IN_DRIVERS } from "../provider/builtInDrivers.ts";
@@ -72,6 +74,36 @@ it.layer(NodeServices.layer)("ManagedPolicy.load", (it) => {
     }
   });
 
+  it("locks when command servers start, over a project's own choice, and keeps that choice", () => {
+    const managed = ManagedSettings.makeManagedSettings({
+      eagerMcpServers: { value: [], locked: true },
+    });
+    assert(managed._tag === "Valid");
+    const projectId = ProjectId.make("project");
+    const notes = {
+      enabled: true,
+      transport: { type: "stdio" as const, command: "notes", args: [], env: [] },
+    };
+    const project = (eager: boolean | undefined, enabled = true) => ({
+      ...DEFAULT_SERVER_SETTINGS,
+      projectSettingsOverrides: {
+        [projectId]: {
+          mcpServers: { notes: { ...notes, enabled, ...(eager === undefined ? {} : { eager }) } },
+        },
+      },
+    });
+    const stored = project(true);
+    const effective = managed.settings.applyLocks(stored);
+    assert.isFalse(mcpServerStartsEagerly(effective, projectId, "notes"));
+
+    const checked = managed.settings.vetWrite(stored, project(undefined, false), {});
+    assert(checked._tag === "Allowed");
+    assert.deepEqual(
+      checked.settings.projectSettingsOverrides,
+      project(true, false).projectSettingsOverrides,
+    );
+  });
+
   it.effect("keeps new speech providers locked by a policy written before they existed", () =>
     Effect.gen(function* () {
       const policy = yield* loadFrom(
@@ -133,12 +165,13 @@ it.layer(NodeServices.layer)("ManagedPolicy.load", (it) => {
         JSON.stringify({
           schemaVersion: 1,
           organization: "Example Corp",
-          limits: { webhookTasks: false, previewTunnel: false },
+          limits: { webhookTasks: false, previewTunnel: false, mcpGateway: false },
         }),
       );
       assert.deepEqual(policy.summary?.limits, {
         webhookTasks: false,
         previewTunnel: false,
+        mcpGateway: false,
       });
       assert.equal(ManagedPolicy.deniedBy(policy, "webhookTasks"), "Example Corp");
       assert.equal(ManagedPolicy.deniedBy(policy, "previewTunnel"), "Example Corp");
@@ -476,6 +509,23 @@ it.layer(NodeServices.layer)("ManagedPolicy.load", (it) => {
         "Example Corp's policy does not allow the Cursor provider.",
       );
       assert.isUndefined(disallowedDriverReason(policy.summary, ProviderDriverKind.make("codex")));
+    }),
+  );
+
+  it.effect("keeps a trailing escaped space in locked Codex launch arguments", () =>
+    Effect.gen(function* () {
+      const launchArgs = "--cloud-skills-snapshot /tmp/skills.json\\ ";
+      const policy = yield* loadFrom(
+        JSON.stringify({
+          schemaVersion: 1,
+          organization: "Acme",
+          limits: { providers: { instances: { codex: { locked: true, launchArgs } } } },
+        }),
+      );
+      const effective = policy.providers.applyLimits(DEFAULT_SERVER_SETTINGS);
+      assert.deepEqual(effective.providerInstances[ProviderInstanceId.make("codex")]?.config, {
+        launchArgs,
+      });
     }),
   );
 

@@ -36,6 +36,9 @@ describe("scheduledTaskDestinationRows", () => {
       }),
       shell("thread-newer", { title: "   ", updatedAt: "2026-12-10T12:00:00.000Z" }),
       shell("thread-archived", { archivedAt: "2026-12-10T00:00:00.000Z" }),
+      shell("thread-delegated", {
+        delegatedFrom: { environmentId: envB, threadId: ThreadId.make("parent"), title: "Parent" },
+      }),
       shell("thread-other-project", { projectId: projectB }),
       shell("thread-other-env", { environmentId: envB }),
     ];

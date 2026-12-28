@@ -11,6 +11,7 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderLatestVersions";
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import { makePiUsageReader, piUsageReader, type PiUsageReaderEnv } from "./usage.ts";
+import { makePiMaintenanceResolver } from "./maintenance.ts";
 import { makePiTextGeneration } from "./textGeneration.ts";
 import { makePiGatewaySource } from "./gateway.ts";
 import { createPiAdapterV2Driver, type PiAdapterV2DriverEnv } from "./adapter.ts";
@@ -30,9 +31,10 @@ import {
 } from "@t3tools/provider-core/server/driver";
 import type { ServerProviderDraft } from "@t3tools/provider-core/server/snapshotProbe";
 import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
+import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import {
   makeCachedProviderMaintenanceResolution,
-  makePackageManagedProviderMaintenanceResolver,
   resolveProviderMaintenanceCapabilitiesEffect,
 } from "@t3tools/provider-core/server/maintenanceResolver";
 import {
@@ -75,12 +77,7 @@ export function createPiDriver(options: {
   readonly defaultConfig: () => PiSettings;
 }): ProviderDriver<PiSettings, PiDriverEnv, PiUsageReaderEnv> {
   const { flavor, configSchema, defaultConfig } = options;
-  const updateResolver = makePackageManagedProviderMaintenanceResolver({
-    provider: flavor.driverKind,
-    npmPackageName: flavor.npmPackageName,
-    ...(flavor.miseTool ? { mise: { tool: flavor.miseTool } } : {}),
-    nativeUpdate: { args: ["update", "--self"] },
-  });
+  const updateResolver = makePiMaintenanceResolver(flavor);
   const adapterDriver = createPiAdapterV2Driver({
     flavor,
     configSchema,
@@ -135,11 +132,16 @@ export function createPiDriver(options: {
         accentColor,
         continuationGroupKey: continuationIdentity.continuationKey,
       });
-      const effectiveConfig = { ...config, enabled } satisfies PiSettings;
+      const effectiveConfig = {
+        ...config,
+        enabled,
+        binaryPath: expandHomePath(config.binaryPath, yield* HostProcess.HomeDirectory),
+      } satisfies PiSettings;
       const resolveMaintenance = yield* makeCachedProviderMaintenanceResolution(
         resolveProviderMaintenanceCapabilitiesEffect(updateResolver, {
           binaryPath: effectiveConfig.binaryPath,
           env: processEnv,
+          npmCacheDir: pathService.join(host.paths.providerStatusCacheDir, "npm"),
         }).pipe(
           Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
           Effect.provideService(FileSystem.FileSystem, fileSystem),
@@ -154,7 +156,7 @@ export function createPiDriver(options: {
           accentColor,
           environment,
           enabled,
-          config,
+          config: effectiveConfig,
           inferenceServerId,
         })
         .pipe(
@@ -207,6 +209,7 @@ export function createPiDriver(options: {
         initialSnapshot: (settings) =>
           buildInitialPiProviderSnapshot(settings.provider, flavor).pipe(Effect.map(stampIdentity)),
         checkProvider,
+        awaitEnrichmentOnRefresh: true,
         enrichSnapshot: ({ settings, snapshot: currentSnapshot, publishSnapshot }) =>
           resolveMaintenance().pipe(
             Effect.flatMap((maintenanceCapabilities) =>

@@ -121,4 +121,40 @@ describe("prove-scenario", () => {
     ]);
     expect(JSON.stringify(proof)).not.toContain("secret");
   });
+
+  const withScreenshots = (...paths: ReadonlyArray<string>) => ({
+    run: {
+      results: [
+        {
+          titlePath: ["Captures"],
+          attempts: [
+            {
+              status: "passed",
+              steps: [],
+              artifacts: paths.map((path) => ({ kind: "screenshot", path })),
+            },
+          ],
+        },
+      ],
+    },
+  });
+
+  it("keeps an image link whole when its path has spaces and parentheses", () => {
+    const side = readSide("aaaaaaaaaaaa", "/out", withScreenshots("a b (1)/001-menu.png"));
+    expect(buildProof(side, side, (path) => path).markdown).toContain(
+      "![Base aaaaaaaaaa: menu](</out/a b (1)/001-menu.png>)",
+    );
+  });
+
+  it("pairs repeated captures of one step in the order they were taken", () => {
+    const proof = buildProof(
+      readSide("aaaaaaaaaaaa", "/base", withScreenshots("001-menu.png", "002-menu.png")),
+      readSide("bbbbbbbbbbbb", "/head", withScreenshots("001-menu.png")),
+      (path) => path,
+    );
+    expect(proof.markdown.split("\n").filter((line) => line.startsWith("| menu |"))).toEqual([
+      "| menu | ![Base aaaaaaaaaa: menu](/base/001-menu.png) | ![Head bbbbbbbbbb: menu](/head/001-menu.png) |",
+      "| menu | ![Base aaaaaaaaaa: menu](/base/002-menu.png) |  |",
+    ]);
+  });
 });

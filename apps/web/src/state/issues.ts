@@ -7,7 +7,6 @@ import {
   type MergedIssueList,
 } from "@t3tools/client-runtime/state/issues";
 import { useAtomValue } from "@effect/atom-react";
-import { selectEnvironmentQueryData } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId, IssueState, ThreadIssueLink } from "@t3tools/contracts";
 import { Atom } from "effect/reactivity";
 
@@ -20,28 +19,23 @@ export type { IssueListTarget };
 
 export const issueEnvironment = createIssueEnvironmentAtoms(connectionAtomRuntime);
 
-const linkedIssueRef = ({ projectId, tracker, host, scope, key }: ThreadIssueLink) => ({
-  projectId,
-  tracker,
-  host,
-  scope,
-  key,
-});
+function useLinkedIssueReadMode(environmentId: EnvironmentId, enabled: boolean) {
+  return useAtomValue(environmentPresentations.serverConfigsAtom, (configs) => {
+    if (!enabled) return null;
+    const capabilities = configs.get(environmentId)?.environment.capabilities;
+    if (capabilities?.issues !== true) return null;
+    return capabilities.gitLabIssueSummaries === true ? "summary" : "detail";
+  });
+}
 
 export function useLinkedIssueDetail(
   environmentId: EnvironmentId,
   link: ThreadIssueLink | undefined,
   mountScope?: "sidebar" | "thread-details" | "linked-items" | "sidebar-tooltip",
 ) {
-  const issuesSupported = useAtomValue(
-    environmentPresentations.serverConfigsAtom,
-    (configs) =>
-      link !== undefined && configs.get(environmentId)?.environment.capabilities.issues === true,
-  );
+  const mode = useLinkedIssueReadMode(environmentId, link !== undefined);
   return useEnvironmentQuery(
-    link && issuesSupported
-      ? issueEnvironment.detail({ environmentId, input: linkedIssueRef(link) }, mountScope)
-      : null,
+    link && mode ? issueEnvironment.linked(environmentId, link, mode, mountScope) : null,
   ).data;
 }
 
@@ -51,35 +45,10 @@ export function useSidebarLinkedIssueState(
   environmentId: EnvironmentId,
   links: ReadonlyArray<ThreadIssueLink> | undefined,
 ) {
-  const issuesSupported = useAtomValue(
-    environmentPresentations.serverConfigsAtom,
-    (configs) =>
-      Boolean(links?.length) &&
-      configs.get(environmentId)?.environment.capabilities.issues === true,
-  );
+  const mode = useLinkedIssueReadMode(environmentId, Boolean(links?.length));
   const aggregate =
-    links?.length && issuesSupported
-      ? Atom.make((get): IssueState | null => {
-          const states = links.map(
-            (link) =>
-              selectEnvironmentQueryData(
-                get(
-                  issueEnvironment.detail(
-                    { environmentId, input: linkedIssueRef(link) },
-                    "sidebar",
-                  ),
-                ),
-              )?.state,
-          );
-          const open = states.find((state) => state?.category === "open");
-          if (open !== undefined) return open;
-          if (states.includes(undefined)) return null;
-          return (
-            states.find((state) => state?.closeReason && state.closeReason !== "completed") ??
-            states[0] ??
-            null
-          );
-        })
+    links?.length && mode
+      ? issueEnvironment.sidebarState(environmentId, links, mode)
       : emptySidebarIssueState;
   return useAtomValue(aggregate);
 }
@@ -87,14 +56,20 @@ export function useSidebarLinkedIssueState(
 const mergedIssueLists = createMergedIssueListAtoms(issueEnvironment, formatEnvironmentQueryError);
 
 /** The same listing read across every connected environment, as the pull-request page does. */
-export function useIssueList(targets: ReadonlyArray<IssueListTarget>): MergedIssueList & {
+export function useIssueList(
+  targets: ReadonlyArray<IssueListTarget>,
+  leftOut: ReadonlySet<EnvironmentId>,
+): MergedIssueList & {
+  readonly readAnswers: () => MergedIssueList["answers"];
   readonly refresh: () => void;
   readonly reload: () => void;
   readonly retry: () => void;
 } {
-  const view = useAtomValue(mergedIssueLists.atom(targets));
+  const list = mergedIssueLists.atom(targets, leftOut);
+  const view = useAtomValue(list);
   return {
     ...view,
+    readAnswers: () => appAtomRegistry.get(list).answers,
     refresh: () => mergedIssueLists.refresh(appAtomRegistry, targets, "manual"),
     reload: () => mergedIssueLists.refresh(appAtomRegistry, targets, "background"),
     retry: () => mergedIssueLists.retry(appAtomRegistry, targets),

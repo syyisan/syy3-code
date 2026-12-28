@@ -1,3 +1,4 @@
+import { graphemePrefix } from "@t3tools/shared/graphemes";
 import { APP_NAME } from "@t3tools/shared/appIdentity";
 import {
   GoogleAccountVerificationUrl,
@@ -76,17 +77,22 @@ const PERMISSION_DENIED_OUTPUT = /\bEPERM\b|Operation not permitted/u;
 
 /**
  * What to do after a provider CLI exits on its own. Only recognises the
- * output; the output itself stays out of the message.
+ * output; the output itself stays out of the message. `reason` is what the CLI
+ * said through its protocol, if anything.
  */
-export function providerProcessExitGuidance(output: unknown): string {
+export function providerProcessExitGuidance(output: unknown, reason?: string): string {
   return typeof output === "string" && PERMISSION_DENIED_OUTPUT.test(output)
     ? `It was denied access to a file or folder (EPERM). On macOS, allow ${APP_NAME} under System Settings > Privacy & Security > Files and Folders, or move the project out of Desktop, Documents, or Downloads, then retry the turn.`
-    : "Check the server logs for the provider's output, then retry the turn.";
+    : (reason ?? "Check the server logs for the provider's output, then retry the turn.");
 }
 
 // codex_protocol::protocol::validate_thread_goal_objective
 const CODEX_GOAL_VALIDATION_MESSAGE =
   /^goal objective must (?:not be empty|be at most \d{1,6} characters)$/u;
+
+// OpenCode's /goal command rejecting an objective longer than it accepts.
+const OPENCODE_GOAL_LENGTH_REJECTION =
+  /^A goal objective is limited to \d{1,6} characters \(got \d{1,9}\)\.$/u;
 
 // codex_config::ConstraintError::InvalidValue for a managed requirements.toml or cloud policy.
 const CODEX_ACCESS_REQUIREMENT_REJECTION =
@@ -146,6 +152,7 @@ function curatedCauseMessages(cause: unknown): {
         case "ClaudeCodeStartupExitError":
         case "ClaudeConversationNotFoundError":
         case "CursorModelUnavailableError":
+        case "CursorSandboxUnavailableError":
         case "CodexGoalObjectiveTooLongError":
         case "CodexAppServerUnresponsiveError":
         case "CodexAppServerRetiredError":
@@ -182,6 +189,23 @@ function curatedCauseMessages(cause: unknown): {
           }
           break;
         }
+        case "CommandExecutionError": {
+          // Only OpenCode's fixed-shape goal text is shown; other command output stays hidden.
+          const rejection = stringField(cause, "message");
+          if ((cause as Record<string, unknown>).command !== "goal" || rejection === undefined) {
+            break;
+          }
+          if (OPENCODE_GOAL_LENGTH_REJECTION.test(rejection)) {
+            return {
+              known: `OpenCode rejected the goal: ${rejection} Shorten it and send /goal again.`,
+              category: categoryMessage(),
+            };
+          }
+          if (rejection === "No paused goal to resume.") {
+            return { known: "OpenCode has no paused goal to resume.", category: categoryMessage() };
+          }
+          break;
+        }
         case "AcpProcessExitedError":
         case "CodexAppServerProcessExitedError": {
           const exit = `provider process exited${processExitStatus(cause)}`;
@@ -193,13 +217,33 @@ function curatedCauseMessages(cause: unknown): {
           };
         }
         // ACP reserves -32000 for auth_required; the agent's own text is not shown.
-        case "AcpRequestError":
-          if ((cause as Record<string, unknown>).code !== -32000) break;
+        case "AcpRequestError": {
+          const request = cause as Record<string, unknown>;
+          if (
+            request.code === -32603 &&
+            (request.method === "session/new" ||
+              request.method === "session/load" ||
+              request.method === "session/resume" ||
+              request.method === "session/fork")
+          ) {
+            // The server name and diagnostic can contain private configuration.
+            // Recognize the failure without echoing either into the thread.
+            const details = stringField(request.data, "details");
+            if (details && /^MCP .+ initialize failed:/u.test(details)) {
+              return {
+                known:
+                  "The agent could not initialize an MCP server. Check the agent's MCP server settings and reconnect.",
+                category: categoryMessage(),
+              };
+            }
+          }
+          if (request.code !== -32000) break;
           return {
             known:
               "The provider needs you to sign in. Sign in from its provider settings or with its own CLI or app, then retry the turn.",
             category: categoryMessage(),
           };
+        }
         case "ContextHandoffDeliveryUncertainError":
           return {
             known:
@@ -248,7 +292,7 @@ export function knownProviderFailureMessage(cause: unknown): string | undefined 
   return curatedCauseMessages(cause).known;
 }
 
-function stringField(value: unknown, key: "message" | "code"): string | undefined {
+function stringField(value: unknown, key: "message" | "code" | "details"): string | undefined {
   if (typeof value !== "object" || value === null) return undefined;
   try {
     const candidate = (value as Record<string, unknown>)[key];
@@ -289,7 +333,7 @@ function replaceUnsafeControlCharacters(value: string): string {
   return sanitized.join("");
 }
 
-function redactProviderFailureText(value: string): string {
+export function redactProviderFailureText(value: string): string {
   return replaceUnsafeControlCharacters(value)
     .replace(/\bhttps?:\/\/[^\s<>"']+/giu, redactUrl)
     .replace(/\b(Bearer|Basic)\s+[^\s,;]+/giu, "$1 [REDACTED]")
@@ -308,12 +352,7 @@ function redactProviderFailureText(value: string): string {
 function boundedText(value: string, maxLength: number): string {
   const redacted = redactProviderFailureText(value);
   if (redacted.length <= maxLength) return redacted;
-  let end = Math.max(0, maxLength - 1);
-  const finalCodeUnit = redacted.charCodeAt(end - 1);
-  if (finalCodeUnit >= 0xd800 && finalCodeUnit <= 0xdbff) {
-    end -= 1;
-  }
-  return `${redacted.slice(0, end)}…`;
+  return `${graphemePrefix(redacted, maxLength - 1)}…`;
 }
 
 const decodeVerificationUrl = Schema.decodeUnknownOption(GoogleAccountVerificationUrl);
@@ -321,6 +360,8 @@ const decodeVerificationUrl = Schema.decodeUnknownOption(GoogleAccountVerificati
 export function makeProviderFailure(input: {
   readonly cause?: unknown;
   readonly message?: string | undefined;
+  /** Names the CLI that wrote `message`, so its words don't read as T3's. */
+  readonly quotedFrom?: string | undefined;
   readonly code?: string | null | undefined;
   readonly class?: OrchestrationV2ProviderFailureClass;
   readonly retryable?: boolean | null;
@@ -332,9 +373,13 @@ export function makeProviderFailure(input: {
   const requestTooLarge =
     input.message !== undefined &&
     (REQUEST_TOO_LARGE_STATUS.test(input.message) || REQUEST_TOO_LARGE_REASON.test(input.message));
+  const quoted =
+    input.quotedFrom !== undefined && input.message?.trim()
+      ? `${input.quotedFrom}: ${input.message.trim()}`
+      : input.message;
   const rawMessage = requestTooLarge
     ? REQUEST_TOO_LARGE_MESSAGE
-    : (input.message ?? curated.known ?? curated.category ?? DEFAULT_PROVIDER_FAILURE_MESSAGE);
+    : (quoted ?? curated.known ?? curated.category ?? DEFAULT_PROVIDER_FAILURE_MESSAGE);
   const message = boundedText(rawMessage, MAX_PROVIDER_FAILURE_MESSAGE_LENGTH);
   const rawCode = input.code ?? stringField(input.cause, "code") ?? null;
   const code =

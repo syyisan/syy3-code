@@ -1,7 +1,6 @@
 import type {
   EnvironmentId,
   ProviderInstanceId,
-  ServerProvider,
   ServerProviderUsageLimits,
   ServerProviderUsageWindow,
   ThreadId,
@@ -24,6 +23,7 @@ import type { ReactNode } from "react";
 import { usePrimarySettings } from "../../hooks/useSettings";
 import { useNowMinute } from "../../hooks/useNowMinute";
 import type { ContextWindowSnapshot } from "@t3tools/client-runtime/state/context-window";
+import { resolveProvidersForCwd } from "@t3tools/client-runtime/providerSkills";
 import { useFormattingLocale } from "../../i18n/I18nProvider";
 import { formatContextWindowTokens } from "../../lib/contextWindow";
 import {
@@ -34,7 +34,7 @@ import {
   lastRequestObservations,
 } from "@t3tools/client-runtime/state/inference-presentation";
 import { hasInferenceServersAtom, threadInferenceRequestAtom } from "../../state/inference";
-import { serverEnvironment } from "../../state/server";
+import { EMPTY_SERVER_PROVIDERS, serverEnvironment } from "../../state/server";
 import { cn } from "../../lib/utils";
 import { formatUpcomingTimestamp } from "../../timestampFormat";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
@@ -62,7 +62,6 @@ const PACE_LABEL: Record<LimitPace, string> = {
 export interface ThreadDetailsUsageInput {
   readonly providerInstanceId: ProviderInstanceId | null;
   readonly model: string | null;
-  readonly providers: readonly ServerProvider[];
   readonly sources: UsageLimitSourceSnapshots;
   readonly contextWindow: ContextWindowSnapshot | null;
 }
@@ -77,12 +76,20 @@ function limitTone(left: number): UsageTone {
 
 /** The selected provider's limit windows. Each row reads as room left and opens the usage page. */
 export function ThreadDetailsUsage({
+  environmentId,
   providerInstanceId,
   model,
-  providers,
   sources,
-}: Omit<ThreadDetailsUsageInput, "contextWindow">) {
+  cwd,
+}: Omit<ThreadDetailsUsageInput, "contextWindow"> & {
+  readonly environmentId: EnvironmentId;
+  readonly cwd: string | null;
+}) {
   const gt = useGT();
+  const providers = resolveProvidersForCwd(
+    useAtomValue(serverEnvironment.providersValueAtom(environmentId)) ?? EMPTY_SERVER_PROVIDERS,
+    cwd,
+  );
   const nowMinute = useNowMinute();
   const now = Date.parse(`${nowMinute}:00Z`);
   const resolved = resolveThreadDetailsLimits(providerInstanceId, model, providers, sources, now);
@@ -127,6 +134,7 @@ function InstanceRows({
         fill={null}
         tone={null}
         value={gt("Unavailable")}
+        description={[notice]}
         tooltip={<span className="text-foreground">{notice}</span>}
         opensUsage
       />
@@ -152,6 +160,16 @@ export function ThreadDetailsContext({ usage }: { readonly usage: ContextWindowS
   const locale = useLocale();
   const formattingLocale = useFormattingLocale();
   const usedTokens = formatContextWindowTokens(usage.usedTokens, formattingLocale);
+  // NVDA splits browse mode lines at 100 characters, so the spoken numbers are shorter than the tooltip's.
+  const description = [
+    maxTokens !== null
+      ? gt("{used} of {max} tokens", {
+          used: usedTokens,
+          max: formatContextWindowTokens(maxTokens, formattingLocale),
+        })
+      : null,
+    threshold !== null && threshold > 0 ? formatContextWindowCompactionMessage(threshold, m) : null,
+  ].filter((detail) => detail !== null);
   return (
     <ThreadDetailsSection
       headingId="thread-details-context-heading"
@@ -175,6 +193,7 @@ export function ThreadDetailsContext({ usage }: { readonly usage: ContextWindowS
               ? gt("{used}% used", { used })
               : gt("{usedTokens} tokens used", { usedTokens })
           }
+          description={description}
           tooltip={
             <>
               <span className="text-foreground">
@@ -276,6 +295,18 @@ function LimitRow({
   const pace = paceOf(window, now);
   const timeLeft = paceRemainingPercent(window, now);
   const resetsAt = window.resetsAt ? Date.parse(window.resetsAt) : Number.NaN;
+  const timing = [
+    pace && timeLeft !== null
+      ? `${m(PACE_LABEL[pace])} · ${gt("{timeLeft}% of the window left", { timeLeft })}`
+      : null,
+    window.resetsAt && resetsAt > now
+      ? gt("Resets in {duration} · {time}", {
+          duration: formatDuration(resetsAt - now, m),
+          time: formatUpcomingTimestamp(window.resetsAt, timestampFormat, now, undefined, m),
+        })
+      : null,
+  ].filter((detail) => detail !== null);
+  const details = accountLabel ? [accountLabel, ...timing] : timing;
   return (
     <UsageRow
       label={window.label}
@@ -284,26 +315,18 @@ function LimitRow({
       tick={timeLeft}
       value={`${left}%`}
       ariaValue={gt("{left}% left", { left })}
+      description={accountLabel ? [...timing, accountLabel] : timing}
       opensUsage
       tooltip={
         <>
           <span className="text-foreground">
             {gt("{label}: {left}% left", { label: window.label, left })}
           </span>
-          {accountLabel ? <span className="text-muted-foreground">{accountLabel}</span> : null}
-          {pace && timeLeft !== null ? (
-            <span className="text-muted-foreground">
-              {m(PACE_LABEL[pace])} · {gt("{timeLeft}% of the window left", { timeLeft })}
+          {details.map((detail) => (
+            <span key={detail} className="text-muted-foreground">
+              {detail}
             </span>
-          ) : null}
-          {window.resetsAt && resetsAt > now ? (
-            <span className="text-muted-foreground">
-              {gt("Resets in {duration} · {time}", {
-                duration: formatDuration(resetsAt - now, m),
-                time: formatUpcomingTimestamp(window.resetsAt, timestampFormat, now, undefined, m),
-              })}
-            </span>
-          ) : null}
+          ))}
         </>
       }
     />
@@ -327,13 +350,24 @@ function PoolRow({ window, now }: { readonly window: LimitPoolWindow; readonly n
           time: formatUpcomingTimestamp(resetsAt, timestampFormat, now, undefined, m),
         }
       : null;
+  const details = [
+    window.pace ? m(PACE_LABEL[window.pace]) : null,
+    next && reset
+      ? accounts > 1
+        ? gt("+{percent}% in {duration} · {time}", { percent: next.restoresPercent, ...reset })
+        : gt("Resets in {duration} · {time}", reset)
+      : null,
+    sourceLabels.length > 0 ? gt("From {sources}", { sources: sourceLabels.join(", ") }) : null,
+  ].filter((detail) => detail !== null);
   return (
     <UsageRow
       label={window.label}
       fill={left}
       tone={limitTone(left)}
+      tick={window.paceRemainingPercent}
       value={`${left}%`}
       ariaValue={gt("{left}% left", { left })}
+      description={details}
       opensUsage
       tooltip={
         <>
@@ -346,24 +380,11 @@ function PoolRow({ window, now }: { readonly window: LimitPoolWindow; readonly n
                 })
               : gt("{label}: {left}% left", { label: window.label, left })}
           </span>
-          {window.pace ? (
-            <span className="text-muted-foreground">{m(PACE_LABEL[window.pace])}</span>
-          ) : null}
-          {next && reset ? (
-            <span className="text-muted-foreground">
-              {accounts > 1
-                ? gt("+{percent}% in {duration} · {time}", {
-                    percent: next.restoresPercent,
-                    ...reset,
-                  })
-                : gt("Resets in {duration} · {time}", reset)}
+          {details.map((detail) => (
+            <span key={detail} className="text-muted-foreground">
+              {detail}
             </span>
-          ) : null}
-          {sourceLabels.length > 0 ? (
-            <span className="text-muted-foreground">
-              {gt("From {sources}", { sources: sourceLabels.join(", ") })}
-            </span>
-          ) : null}
+          ))}
         </>
       }
     />
@@ -378,6 +399,7 @@ export function UsageRow({
   tick = null,
   value,
   ariaValue = value,
+  description = [],
   tooltip,
   muted = false,
   opensUsage = false,
@@ -390,13 +412,16 @@ export function UsageRow({
   readonly tick?: number | null;
   readonly value: string;
   readonly ariaValue?: string;
+  /** Tooltip details a screen reader reads after the value, as part of the row's name. */
+  readonly description?: readonly string[];
   readonly tooltip: ReactNode;
   readonly muted?: boolean;
   readonly opensUsage?: boolean;
 }) {
   const gt = useGT();
+  // A description is only read on focus, so NVDA browse mode would skip these details.
   const rowProps = {
-    "aria-label": gt("{label}: {value}", { label, value: ariaValue }),
+    "aria-label": [gt("{label}: {value}", { label, value: ariaValue }), ...description].join(". "),
     className: cn(
       "col-span-3 grid h-6 grid-cols-subgrid items-center rounded-lg px-2.5 outline-none hover:bg-black/[0.035] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring data-popup-open:bg-black/[0.035] dark:hover:bg-white/[0.08] dark:data-popup-open:bg-white/[0.08]",
       opensUsage
@@ -420,7 +445,8 @@ export function UsageRow({
               {...rowProps}
             />
           ) : (
-            <div tabIndex={0} {...rowProps} />
+            // Without a role, NVDA browse mode ignores the label and reads the visible text.
+            <div role="img" tabIndex={0} {...rowProps} />
           )
         }
       >
@@ -472,7 +498,7 @@ export function UsageRow({
         </span>
       </TooltipTrigger>
       {/* Rows sit 8px inside the card; clear its edge instead of overlapping it. */}
-      <TooltipPopup side="left" sideOffset={16}>
+      <TooltipPopup side="left" sideOffset={16} describesTrigger={description.length === 0}>
         <div className="flex flex-col gap-0.5">
           {tooltip}
           {opensUsage ? <span className="text-muted-foreground">{gt("Open usage")}</span> : null}

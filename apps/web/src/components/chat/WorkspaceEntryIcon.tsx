@@ -1,5 +1,6 @@
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId, ScopedThreadRef } from "@t3tools/contracts";
 import { formatAttachmentSize } from "@t3tools/client-runtime/state/attachments";
+import { useFormattingLocale } from "~/i18n/I18nProvider";
 import { useMessages } from "gt-react";
 
 import { useFileMetadata } from "../../hooks/useFileMetadata";
@@ -28,15 +29,17 @@ export function WorkspaceEntryTooltip(props: {
   label?: string;
   environmentId?: EnvironmentId | null | undefined;
   cwd?: string | undefined;
+  threadRef: ScopedThreadRef | null;
 }) {
-  const metadata = useFileMetadata(props.environmentId, props.path, props.cwd);
+  const metadata = useFileMetadata(props.environmentId, props.path, props.cwd, props.threadRef);
   const messages = useMessages();
+  const locale = useFormattingLocale();
   return (
     <>
       <TooltipPath>{props.label ?? props.path}</TooltipPath>
       {metadata?.byteLength === undefined
         ? null
-        : ` · ${formatAttachmentSize(metadata.byteLength, messages)}`}
+        : ` · ${formatAttachmentSize(metadata.byteLength, messages, locale)}`}
     </>
   );
 }

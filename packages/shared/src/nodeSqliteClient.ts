@@ -1,3 +1,5 @@
+// @effect-diagnostics-next-line nodeBuiltinImport:off - FileSystem has no statfs, and its layer is not a dependency of this client.
+import * as NodeFSP from "node:fs/promises";
 import * as NodeSqlite from "node:sqlite";
 import * as NodeUtil from "node:util";
 import * as NodeWorkerThreads from "node:worker_threads";
@@ -10,6 +12,7 @@ import * as Result from "effect/Result";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import { identity } from "effect/Function";
+import * as Latch from "effect/Latch";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
@@ -26,6 +29,8 @@ import * as Client from "effect/sql/SqlClient";
 import type { Borrower, Connection } from "effect/sql/SqlConnection";
 import { SqlError, classifySqliteError } from "effect/sql/SqlError";
 import * as Statement from "effect/sql/Statement";
+
+import * as HostProcess from "./HostProcess.ts";
 
 const ATTR_DB_SYSTEM_NAME = "db.system.name";
 
@@ -196,6 +201,10 @@ const hasLargeBinding = (params: ReadonlyArray<unknown>): boolean => {
 // A reader refuses a database outside WAL mode with this code; retrying cannot change that.
 const NOT_WAL = "ERR_SQLITE_NOT_WAL";
 
+// incremental_vacuum yields one zero-column row per freed page. run() stops at the first.
+// Only drain small batches: zero and overflowing counts can vacuum the entire free list.
+const incrementalVacuum = /^\s*PRAGMA\s+incremental_vacuum\s*\(\s*[1-9]\d{0,3}\s*\)/i;
+
 // Inline worker source also runs in bundles and single-executable builds without module files.
 const workerSource = `
 const { parentPort, workerData } = require("node:worker_threads");
@@ -227,16 +236,12 @@ try {
 }
 const statements = new Map();
 const prepare = (sql, cached) => {
-  if (!cached) return db.prepare(sql);
-  let statement = statements.get(sql);
-  if (statement === undefined) {
-    statement = db.prepare(sql);
-    if (statements.size >= workerData.prepareCacheSize) statements.delete(statements.keys().next().value);
-  } else {
-    statements.delete(sql);
-  }
-  statements.set(sql, statement);
-  return statement;
+  if (!cached) return { statement: db.prepare(sql) };
+  const entry = statements.get(sql) ?? { statement: db.prepare(sql) };
+  statements.delete(sql);
+  if (statements.size >= workerData.prepareCacheSize) statements.delete(statements.keys().next().value);
+  statements.set(sql, entry);
+  return entry;
 };
 parentPort.on("message", (request) => {
   if (request.type === "close") {
@@ -255,10 +260,18 @@ parentPort.on("message", (request) => {
     operation = "execute";
     for (const savepoint of savepoints) db.exec(savepoint);
     operation = "prepare";
-    const statement = prepare(sql, cached);
+    const entry = prepare(sql, cached);
+    const { statement } = entry;
     operation = "execute";
     statement.setReadBigInts(safeIntegers);
-    if (statement.columns().length > 0) {
+    entry.hasRows ??= statement.columns().length > 0 || ${incrementalVacuum}.test(sql);
+    if (entry.hasRows) {
+      const canceled = () => workerData.readOnly && Atomics.load(received, 1);
+      // A sort or aggregate can scan the entire table before yielding its first row.
+      if (canceled()) {
+        parentPort.postMessage({ id, rows: [] });
+        return;
+      }
       statement.setReturnArrays(values);
       let rows = [];
       let bytes = 0;
@@ -274,6 +287,7 @@ parentPort.on("message", (request) => {
         if (rows.length > 0 && (rows.length >= 16384 || bytes + rowBytes > 8 * 1024 * 1024)) {
           // Build the next batch during receipt, but allow only one unacknowledged message.
           if (pendingBatch) Atomics.wait(received, 0, 0);
+          if (canceled()) break;
           Atomics.store(received, 0, 0);
           parentPort.postMessage({ id, rows, more: true });
           rows = [];
@@ -284,7 +298,7 @@ parentPort.on("message", (request) => {
         bytes += rowBytes;
       }
       if (pendingBatch) Atomics.wait(received, 0, 0);
-      parentPort.postMessage({ id, rows });
+      parentPort.postMessage({ id, rows: canceled() ? [] : rows });
     } else {
       // A discarded result is read as BigInt: see the same line in the in-process client.
       if (!raw) statement.setReadBigInts(true);
@@ -378,11 +392,94 @@ const READER_STARTUP_TIMEOUT = Duration.seconds(10);
 const READER_RETRY_DELAY = Duration.seconds(1);
 const READER_RETRY_MAX_DELAY = Duration.minutes(1);
 
+type WhileWaiting = <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
+
+const NFS_SUPER_MAGIC = 0x6969;
+const NFS_FLUSH_INTERVAL = Duration.millis(10);
+
+// On Linux NFS, releasing a file lock waits until the process's writes to that file reach the server.
+// A page another connection dirties meanwhile, often in the mmapped -shm, stays until the kernel's 5 s
+// writeback, and the lock with it. Flush the files while a worker request waits.
+const makeNfsFlusher = Effect.fnUntraced(function* (filename: string) {
+  const passThrough: WhileWaiting = (effect) => effect;
+  if ((yield* HostProcess.Platform) !== "linux") return passThrough;
+
+  const requested = yield* Latch.make(false);
+  const files = new Map<string, NodeFSP.FileHandle>();
+  let onNfs = true;
+  let waiting = 0;
+
+  // Closing any descriptor of a file drops all of the process's locks on it, so these stay open
+  // until every connection has closed. Create the flusher before the connections.
+  yield* Effect.addFinalizer(() =>
+    Effect.forEach(
+      files.values(),
+      (file) => Effect.promise(() => file.close().catch(() => undefined)),
+      { discard: true },
+    ),
+  );
+
+  const flush = async (path: string) => {
+    try {
+      let file = files.get(path);
+      if (file === undefined) {
+        file = await NodeFSP.open(path, "r");
+        files.set(path, file);
+      }
+      await file.sync();
+    } catch {
+      // The -wal and -shm files appear with the first WAL access; the next pass retries.
+    }
+  };
+
+  yield* Effect.gen(function* () {
+    yield* requested.await;
+    const type = yield* Effect.promise(() =>
+      NodeFSP.statfs(filename).then(
+        (stats) => stats.type,
+        () => undefined,
+      ),
+    );
+    if (type !== NFS_SUPER_MAGIC) {
+      onNfs = false;
+      return;
+    }
+    while (true) {
+      yield* requested.await;
+      yield* Effect.sleep(NFS_FLUSH_INTERVAL);
+      if (waiting === 0) {
+        requested.closeUnsafe();
+        continue;
+      }
+      for (const suffix of ["-shm", "-wal", ""]) {
+        yield* Effect.uninterruptible(Effect.promise(() => flush(filename + suffix)));
+      }
+    }
+  }).pipe(Effect.forkScoped);
+
+  const whileWaiting: WhileWaiting = (effect) =>
+    onNfs
+      ? Effect.acquireUseRelease(
+          Effect.sync(() => {
+            waiting++;
+            requested.openUnsafe();
+          }),
+          () => effect,
+          () =>
+            Effect.sync(() => {
+              waiting--;
+            }),
+        )
+      : effect;
+  return whileWaiting;
+});
+
 // Bind transactions to one worker; fail after its exit instead of resuming outside the transaction on a replacement.
 const makeWorkerConnection = Effect.fnUntraced(function* (options: {
   readonly filename: string;
   readonly role: "reader" | "writer";
   readonly readOnly: boolean;
+  readonly whileWaiting: WhileWaiting;
   readonly onReply?: () => void;
 }) {
   const label = options.role === "reader" ? "Database reader" : "Database writer";
@@ -480,7 +577,8 @@ const makeWorkerConnection = Effect.fnUntraced(function* (options: {
         const safeIntegers = Boolean(Context.get(fiber.context, Client.SafeIntegers));
         const reply = Effect.callback<ReadonlyArray<any>, SqlError>((resume) => {
           const id = nextRequestId++;
-          const received = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
+          // A late batch acknowledgment in slot 0 must not clear the cancellation flag in slot 1.
+          const received = new Int32Array(new SharedArrayBuffer(2 * Int32Array.BYTES_PER_ELEMENT));
           pending.set(id, {
             endsTransaction,
             received,
@@ -512,10 +610,16 @@ const makeWorkerConnection = Effect.fnUntraced(function* (options: {
           }
           // An unsent savepoint must stay queued, or its rollback would target an older sibling's.
           pendingSavepoints.length = 0;
+          if (options.role === "writer") return;
+          return Effect.sync(() => {
+            Atomics.store(received, 1, 1);
+          });
         });
         // A posted write runs to the end, as it did on the event loop; the caller and its lock
         // must not move on while the worker is still applying it. Reads stay cancellable.
-        return options.role === "writer" ? Effect.uninterruptible(reply) : reply;
+        return options.whileWaiting(
+          options.role === "writer" ? Effect.uninterruptible(reply) : reply,
+        );
       });
 
     const connection = identity<Connection>({
@@ -650,8 +754,17 @@ const startFailure = (error: SqlError) => {
 
 // A reader that cannot start turns off the whole pool, so routing never picks a dead slot, until
 // one background retry starts it again.
-const makeReader = Effect.fnUntraced(function* (filename: string, pool: { unavailable: boolean }) {
-  const acquire = yield* makeWorkerConnection({ filename, role: "reader", readOnly: true });
+const makeReader = Effect.fnUntraced(function* (
+  filename: string,
+  pool: { unavailable: boolean },
+  whileWaiting: WhileWaiting,
+) {
+  const acquire = yield* makeWorkerConnection({
+    filename,
+    role: "reader",
+    readOnly: true,
+    whileWaiting,
+  });
   const scope = yield* Effect.scope;
   const context = yield* Effect.context<never>();
 
@@ -862,7 +975,7 @@ const make = Effect.fn("makeWithDatabase")(function* (
       if (cached !== undefined) {
         return cached;
       }
-      const value = statement.columns().length > 0;
+      const value = statement.columns().length > 0 || incrementalVacuum.test(statement.sourceSQL);
       statementReaderCache.set(statement, value);
       return value;
     };
@@ -973,12 +1086,17 @@ const make = Effect.fn("makeWithDatabase")(function* (
 
   const semaphore = yield* Semaphore.make(1);
   const writerWorker = options.writerWorker === true && isFileDatabase;
+  const whileWaiting: WhileWaiting =
+    isFileDatabase && options.readonly !== true && (writerWorker || options.readerWorker === true)
+      ? yield* makeNfsFlusher(options.filename)
+      : (effect) => effect;
   let checkpointAfterWrite: (() => void) | undefined;
   const writerConnection: Effect.Effect<Connection, SqlError> = writerWorker
     ? yield* makeWorkerConnection({
         filename: options.filename,
         role: "writer",
         readOnly: options.readonly ?? false,
+        whileWaiting,
         onReply: () => checkpointAfterWrite?.(),
       })
     : Effect.succeed(yield* makeConnection);
@@ -1000,7 +1118,7 @@ const make = Effect.fn("makeWithDatabase")(function* (
     options.readerWorker && isFileDatabase
       ? yield* Effect.forEach(Array.from({ length: READER_POOL_SIZE }), () =>
           Effect.map(
-            Effect.all([makeReader(options.filename, readerPool), Semaphore.make(1)]),
+            Effect.all([makeReader(options.filename, readerPool, whileWaiting), Semaphore.make(1)]),
             ([acquire, lock]) => ({
               acquire,
               lock,

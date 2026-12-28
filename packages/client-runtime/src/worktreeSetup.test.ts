@@ -1,4 +1,4 @@
-import { ThreadId, type WorktreeSetupSnapshot } from "@t3tools/contracts";
+import { MessageId, ThreadId, type WorktreeSetupSnapshot } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -19,28 +19,90 @@ const running: WorktreeSetupSnapshot = {
   error: null,
 };
 
+const setupRun = (id: string, status: "completed" | "queued", at: string) => ({
+  status,
+  userMessageId: MessageId.make(id),
+  requestedAt: DateTime.makeUnsafe(at),
+  startedAt: status === "queued" ? null : DateTime.makeUnsafe(at),
+});
+const firstMessage = { id: "first", createdAt: running.startedAt };
+const followUp = { id: "follow-up", createdAt: "2026-09-17T00:01:00.000Z" };
+
+describe("resolveVisibleWorktreeSetup", () => {
+  const failedScript = (endedAt: string): WorktreeSetupSnapshot => ({
+    ...running,
+    phase: "done",
+    endedAt,
+    stages: [
+      {
+        id: "setup-script",
+        status: "failed",
+        startedAt: running.startedAt,
+        endedAt,
+        percent: null,
+        detail: null,
+        tail: [],
+      },
+    ],
+  });
+  const visible = (
+    live: WorktreeSetupSnapshot,
+    userMessages: ReadonlyArray<{ id: string; createdAt: string }>,
+    runs = [setupRun("first", "completed", running.startedAt)],
+  ) => resolveVisibleWorktreeSetup({ live, recorded: null, runs, userMessages });
+
+  it("shows a setup script that fails after a follow-up was sent", () => {
+    const late = failedScript("2026-09-17T00:02:00.000Z");
+    expect(visible(late, [firstMessage, followUp])).toBe(late);
+  });
+
+  it("retires a failure once a later follow-up is sent or queued", () => {
+    const early = failedScript("2026-09-17T00:00:30.000Z");
+    expect(visible(early, [firstMessage])).toBe(early);
+    expect(visible(early, [firstMessage, followUp])).toBeNull();
+    expect(
+      visible(
+        early,
+        [firstMessage],
+        [
+          setupRun("first", "completed", running.startedAt),
+          setupRun("follow-up", "queued", followUp.createdAt),
+        ],
+      ),
+    ).toBeNull();
+  });
+});
+
 describe("resolveWorktreeSetupSnapshot", () => {
   it("keeps the setup identity after its card retires so the working header can take over", () => {
     const done = { ...running, phase: "done" as const, sequence: 2 };
     const held = resolveWorktreeSetupSnapshot(threadId, done, running);
     expect(held).toBe(done);
     expect(
-      resolveVisibleWorktreeSetup({ live: held, recorded: null, runs: [], followUpSent: false }),
+      resolveVisibleWorktreeSetup({
+        live: held,
+        recorded: null,
+        runs: [],
+        userMessages: [firstMessage],
+      }),
     ).toBe(done);
     expect(
       resolveVisibleWorktreeSetup({
         live: held,
         recorded: null,
-        runs: [{ startedAt: DateTime.makeUnsafe(running.startedAt) }],
-        followUpSent: false,
+        runs: [setupRun("first", "completed", running.startedAt)],
+        userMessages: [firstMessage],
       }),
     ).toBeNull();
     expect(
       resolveVisibleWorktreeSetup({
         live: held,
         recorded: null,
-        followUpSent: false,
-        runs: [{ startedAt: DateTime.makeUnsafe(running.startedAt) }, { startedAt: null }],
+        userMessages: [firstMessage],
+        runs: [
+          setupRun("first", "completed", running.startedAt),
+          { ...setupRun("first", "completed", running.startedAt), startedAt: null },
+        ],
       }),
     ).toBeNull();
     expect(resolveWorktreeSetupSnapshot(threadId, undefined, held)).toBe(done);
@@ -54,10 +116,20 @@ describe("resolveWorktreeSetupSnapshot", () => {
       expect(resolveWorktreeSetupSnapshot(threadId, null, held)).toBe(settled);
       expect(resolveWorktreeSetupSnapshot(threadId, running, held)).toBe(settled);
       expect(
-        resolveVisibleWorktreeSetup({ live: held, recorded: null, runs: [], followUpSent: false }),
+        resolveVisibleWorktreeSetup({
+          live: held,
+          recorded: null,
+          runs: [],
+          userMessages: [firstMessage],
+        }),
       ).toBe(settled);
       expect(
-        resolveVisibleWorktreeSetup({ live: held, recorded: null, runs: [], followUpSent: true }),
+        resolveVisibleWorktreeSetup({
+          live: held,
+          recorded: null,
+          runs: [],
+          userMessages: [firstMessage, followUp],
+        }),
       ).toBeNull();
     },
   );

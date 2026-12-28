@@ -6,6 +6,7 @@ import {
   localUsageModelCost,
   type LocalUsageModels,
 } from "@t3tools/client-runtime/state/provider-instance-display";
+import type { Dialog as DialogPrimitive } from "@base-ui/react/dialog";
 import { Atom } from "effect/reactivity";
 import {
   USAGE_CONTRACT_VERSION,
@@ -15,7 +16,7 @@ import {
 } from "@t3tools/contracts";
 import { CircleAlertIcon, ChevronDownIcon, InfoIcon, SlidersHorizontalIcon } from "lucide-react";
 import { T, useGT, useLocale, useMessages, Var } from "gt-react";
-import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { Fragment, useEffect, useEffectEvent, useRef, useState } from "react";
 import { settlePromise } from "@t3tools/client-runtime/state/runtime";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Cause from "effect/Cause";
@@ -35,6 +36,12 @@ import {
 } from "@t3tools/shared/usageMerge";
 
 import { cn } from "../../lib/utils";
+import {
+  handleHighlightedPinKeyDown,
+  isPinnedSectionBoundary,
+  useSetEnvironmentPinned,
+} from "../../hooks/useEnvironmentPin";
+import { useOrderWhileOpen } from "../../hooks/useOrderWhileOpen";
 import { usePrimarySettings } from "../../hooks/useSettings";
 import { resolveHour12 } from "../../timestampFormat";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
@@ -52,7 +59,6 @@ import {
   formatCount,
   formatDateTimeShort,
   formatDayShort,
-  formatHourShort,
   formatPercent,
   formatTokens,
   formatUsd,
@@ -64,6 +70,7 @@ import {
   usageSourceMessages,
 } from "@t3tools/shared/usageFormatCopy";
 import { Button, InlineButton } from "../ui/button";
+import { ProjectPinButton } from "../ProjectPinButton";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
 import {
   Menu,
@@ -77,7 +84,7 @@ import { ScrollArea } from "../ui/scroll-area";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { AppRouteModal, AppRouteModalClose } from "../AppRouteModal";
 import { Skeleton } from "../ui/skeleton";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import {
@@ -94,6 +101,7 @@ import { UsageProviderChart } from "./UsageProviderChart";
 import { SpeedPremium, UsageModelDialog } from "./UsageModelDialog";
 import { UsageShareBar } from "./UsageShareBar";
 import {
+  breakdownHourLabel,
   costTypeSegments,
   modelShare,
   sortModelsByTokens,
@@ -210,6 +218,9 @@ export function UsagePage() {
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [limitsNow, setLimitsNow] = useState(() => Date.now());
   const refreshingRef = useRef(false);
+  /** Environments whose limits were read since they came into view; a reconnect is no new view. */
+  const autoReadLimitsRef = useRef(new Set<EnvironmentId>());
+  const modalActionsRef = useRef<DialogPrimitive.Root.Actions | null>(null);
   const [priceDialog, setPriceDialog] = useState<{ readonly model?: string } | null>(null);
   const [selectedEnvironmentIds, setSelectedEnvironmentIds] =
     useState<ReadonlySet<EnvironmentId> | null>(null);
@@ -273,6 +284,13 @@ export function UsagePage() {
         Array.from(presentations, ([environmentId, presentation]) => {
           if (selectedEnvironmentIds !== null && !selectedEnvironmentIds.has(environmentId)) return;
           if (presentation.connection.phase === "connected" && presentation.serverConfig !== null) {
+            if (
+              automatic &&
+              autoReadLimitsRef.current.has(environmentId) &&
+              !presentation.serverConfig.settings.refreshUsagePeriodically
+            )
+              return;
+            autoReadLimitsRef.current.add(environmentId);
             return refreshUsageLimits(
               environmentId,
               () =>
@@ -281,7 +299,10 @@ export function UsagePage() {
                   input: { limitsOnly: true, fresh: !automatic },
                 }),
               automatic,
-            );
+            ).then((read) => {
+              // The next reconnect reads again.
+              if (read?._tag === "Failure") autoReadLimitsRef.current.delete(environmentId);
+            });
           }
         }),
       ),
@@ -300,6 +321,12 @@ export function UsagePage() {
       return;
 
     const command = resolveUsageShortcut(event, keybindings);
+    if (command === "usage.open") {
+      event.preventDefault();
+      event.stopPropagation();
+      modalActionsRef.current?.close();
+      return;
+    }
     const metricOption = METRIC_OPTIONS.find((option) => option.command === command);
     const periodOption = WINDOW_OPTIONS.find((option) => option.command === command);
     if (!metricOption && !periodOption) return;
@@ -310,7 +337,7 @@ export function UsagePage() {
     if (periodOption && !showingLimits) selectWindow(periodOption.days);
   });
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- window capture keydown listener for usage metric and period shortcuts
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- window capture keydown listener for usage metric, period, and close shortcuts
   useEffect(() => {
     globalThis.window.addEventListener("keydown", onUsageKeyDown, true);
     return () => globalThis.window.removeEventListener("keydown", onUsageKeyDown, true);
@@ -359,7 +386,8 @@ export function UsagePage() {
   });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- refreshes provider limits from the server when the connected environment set changes
   useEffect(() => {
-    if (showingLimits && connectedLimitsEnvironments) autoRefreshLimits();
+    if (!showingLimits) autoReadLimitsRef.current.clear();
+    else if (connectedLimitsEnvironments) autoRefreshLimits();
   }, [showingLimits, connectedLimitsEnvironments]);
 
   const days = enumerateDays(shownWindow.sinceDay, shownWindow.untilDay);
@@ -530,7 +558,7 @@ export function UsagePage() {
   );
 
   return (
-    <AppRouteModal label={gt("Usage")}>
+    <AppRouteModal label={gt("Usage")} actionsRef={modalActionsRef}>
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         <header className="@container/usage-header flex min-h-12 shrink-0 items-center gap-1 border-b ps-5 pe-2">
           {topbarContent}
@@ -601,7 +629,7 @@ export function UsagePage() {
       {showingLimits ? null : (
         <UsageModelDialogHost
           models={merged.models}
-          environments={selectedEnvironments}
+          environments={shown?.environments ?? selectedEnvironments}
           metric={metric === "tokens" ? "tokens" : "cost"}
           chartWindow={{
             days,
@@ -1015,15 +1043,12 @@ function UsageOverview({
                       </td>
                       <td className={cn("py-2.5 pl-6 text-foreground", rowFigures)}>
                         {localCost === "estimate" ? (
-                          <Tooltip>
-                            {/* Above the row button's full-row hit area, so it can be hovered. */}
-                            <TooltipTrigger render={<span className="relative" />}>
-                              ~{formatUsd(model.estimatedCostUsd, locale)}
-                            </TooltipTrigger>
-                            <TooltipPopup>
-                              <T>Estimated equivalent API spend</T>
-                            </TooltipPopup>
-                          </Tooltip>
+                          <SharedTooltipTrigger
+                            render={<span className="relative" />}
+                            label={<T>Estimated equivalent API spend</T>}
+                          >
+                            ~{formatUsd(model.estimatedCostUsd, locale)}
+                          </SharedTooltipTrigger>
                         ) : localCost === "local" ? (
                           <span className="text-muted-foreground">
                             <T>Local</T>
@@ -1093,7 +1118,13 @@ function UsageOverview({
                     >
                       <td className="py-2 pl-2 text-foreground">
                         {"hourStart" in period
-                          ? formatHourShort(period.hourStart, shownWindow.timeZone, hour12, locale)
+                          ? breakdownHourLabel(
+                              period.hourStart,
+                              hours,
+                              shownWindow.timeZone,
+                              hour12,
+                              locale,
+                            )
                           : formatDayShort(period.day, locale)}
                       </td>
                       {activeProviders.map((provider) => (
@@ -1251,6 +1282,15 @@ function UsageEnvironmentFilter({
 }) {
   const gt = useGT();
   const m = useMessages();
+  const [menuOpen, setMenuOpen] = useState(false);
+  const setEnvironmentPinned = useSetEnvironmentPinned();
+  const keybindings = useAtomValue(primaryServerKeybindingsAtom);
+  const pinShortcutLabel = shortcutLabelForCommand(keybindings, "thread.pin");
+  const orderedEnvironments = useOrderWhileOpen(
+    environments,
+    (environment) => environment.environmentId,
+    menuOpen,
+  );
   const allSelected = selectedEnvironmentIds === null;
   const label = allSelected
     ? gt("All environments")
@@ -1264,7 +1304,7 @@ function UsageEnvironmentFilter({
     contractMismatches.length > 0;
 
   return (
-    <Menu>
+    <Menu open={menuOpen} onOpenChange={setMenuOpen}>
       <MenuTrigger render={<InlineButton />} className="group/usage-environment min-w-0 max-w-full">
         <WorkspaceBreadcrumbText>{label}</WorkspaceBreadcrumbText>
         <span className="flex size-3.5 shrink-0 items-center justify-center text-muted-foreground">
@@ -1281,7 +1321,18 @@ function UsageEnvironmentFilter({
           )}
         </span>
       </MenuTrigger>
-      <MenuPopup align="start">
+      <MenuPopup
+        align="start"
+        onKeyDown={(event) =>
+          handleHighlightedPinKeyDown(
+            event,
+            keybindings,
+            orderedEnvironments,
+            (environment) => environment.environmentId,
+            (environment) => setEnvironmentPinned(environment.environmentId, !environment.pinned),
+          )
+        }
+      >
         <MenuCheckboxItem
           checked={allSelected}
           closeOnClick={false}
@@ -1290,7 +1341,7 @@ function UsageEnvironmentFilter({
           <T>All environments</T>
         </MenuCheckboxItem>
         <MenuSeparator />
-        {environments.map((environment) => {
+        {orderedEnvironments.map((environment, index) => {
           const checked =
             selectedEnvironmentIds === null ||
             selectedEnvironmentIds.has(environment.environmentId);
@@ -1313,32 +1364,50 @@ function UsageEnvironmentFilter({
                       : progress.phase === "partway"
                         ? updatingProvidersLabel(progress.providers, providerLabel, m)
                         : gt("Ready", { $context: "environment usage status" });
+          const showPinnedBreak = isPinnedSectionBoundary(
+            orderedEnvironments,
+            index,
+            (candidate) => candidate.pinned,
+          );
           return (
-            <MenuCheckboxItem
-              key={environment.environmentId}
-              checked={checked}
-              closeOnClick={false}
-              onCheckedChange={(nextChecked) => {
-                const next = new Set(selectedEnvironments.map((entry) => entry.environmentId));
-                if (nextChecked) next.add(environment.environmentId);
-                else next.delete(environment.environmentId);
-                onSelectionChange(next.size === environments.length ? null : next);
-              }}
-            >
-              <span className="flex min-w-0 items-center gap-3">
-                <span className="min-w-0 flex-1 truncate">{environment.label}</span>
-                {showUsageStatus ? (
-                  <span
-                    className={cn(
-                      "shrink-0 text-xs text-muted-foreground",
-                      environment.error !== null && "text-destructive",
-                    )}
-                  >
-                    {status}
+            <Fragment key={environment.environmentId}>
+              {showPinnedBreak ? <MenuSeparator /> : null}
+              <MenuCheckboxItem
+                data-pin-item-id={environment.environmentId}
+                checked={checked}
+                closeOnClick={false}
+                onCheckedChange={(nextChecked) => {
+                  const next = new Set(selectedEnvironments.map((entry) => entry.environmentId));
+                  if (nextChecked) next.add(environment.environmentId);
+                  else next.delete(environment.environmentId);
+                  onSelectionChange(next.size === environments.length ? null : next);
+                }}
+              >
+                <span className="flex min-w-0 items-center gap-2">
+                  <span dir="auto" className="min-w-0 flex-1 truncate">
+                    {environment.label}
                   </span>
-                ) : null}
-              </span>
-            </MenuCheckboxItem>
+                  {showUsageStatus ? (
+                    <span
+                      className={cn(
+                        "shrink-0 text-xs text-muted-foreground",
+                        environment.error !== null && "text-destructive",
+                      )}
+                    >
+                      {status}
+                    </span>
+                  ) : null}
+                  <ProjectPinButton
+                    name={environment.label}
+                    pinned={environment.pinned}
+                    shortcutLabel={pinShortcutLabel}
+                    onToggle={() =>
+                      setEnvironmentPinned(environment.environmentId, !environment.pinned)
+                    }
+                  />
+                </span>
+              </MenuCheckboxItem>
+            </Fragment>
           );
         })}
         {environments.length === 0 ? (

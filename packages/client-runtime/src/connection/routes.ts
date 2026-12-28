@@ -16,6 +16,7 @@ import {
 import {
   BearerConnectionTarget,
   type ConnectionTarget,
+  type PreparedConnection,
   PrimaryConnectionTarget,
   RelayConnectionTarget,
   SshConnectionTarget,
@@ -50,11 +51,56 @@ export function connectionRoutes(entry: ConnectionCatalogEntry): ReadonlyArray<C
   return [{ target: entry.target, profile: entry.profile }, ...(entry.alternateRoutes ?? [])];
 }
 
+/** Whether this route only connects encrypted, because a key is saved for it. */
+export function isPinnedRoute({ target, profile }: ConnectionRoute): boolean {
+  return (
+    (target._tag === "PrimaryConnectionTarget" && target.serverIdentityKey !== undefined) ||
+    (Option.isSome(profile) &&
+      profile.value._tag === "BearerConnectionProfile" &&
+      profile.value.serverIdentityKey !== undefined)
+  );
+}
+
+/**
+ * A learned route borrows its paired route's credential, so it pins that route's server key too:
+ * re-pairing changes both at once. A route whose paired route is not listed keeps its own key.
+ */
+function withBorrowedServerKeys(
+  routes: ReadonlyArray<ConnectionRoute>,
+): ReadonlyArray<ConnectionRoute> {
+  const pairedKeys = new Map(
+    routes.flatMap((route) => {
+      const profile = Option.getOrNull(route.profile);
+      return profile?._tag === "BearerConnectionProfile" && profile.learned !== true
+        ? [[profile.connectionId, profile.serverIdentityKey] as const]
+        : [];
+    }),
+  );
+  return routes.map((route) => {
+    const profile = Option.getOrNull(route.profile);
+    if (profile?._tag !== "BearerConnectionProfile" || profile.learned !== true) return route;
+    const pairedId = credentialConnectionId(profile.connectionId);
+    if (!pairedKeys.has(pairedId)) return route;
+    const pairedKey = pairedKeys.get(pairedId);
+    if (profile.serverIdentityKey === pairedKey) return route;
+    const { serverIdentityKey: _previous, ...rest } = profile;
+    return {
+      target: route.target,
+      profile: Option.some(
+        new BearerConnectionProfile({
+          ...rest,
+          ...(pairedKey === undefined ? {} : { serverIdentityKey: pairedKey }),
+        }),
+      ),
+    };
+  });
+}
+
 export function entryWithRoutes(
   entry: ConnectionCatalogEntry,
   routes: ReadonlyArray<ConnectionRoute>,
 ): ConnectionCatalogEntry {
-  const [first, ...rest] = routes;
+  const [first, ...rest] = withBorrowedServerKeys(routes);
   if (first === undefined) {
     throw new Error("A saved environment needs at least one route.");
   }
@@ -74,7 +120,7 @@ export function routeEntry(
   return entryWithRoutes(entry, [route]);
 }
 
-export function targetWithLabel(target: ConnectionTarget, label: string): ConnectionTarget {
+function targetWithLabel(target: ConnectionTarget, label: string): ConnectionTarget {
   switch (target._tag) {
     case "PrimaryConnectionTarget":
       return new PrimaryConnectionTarget({ ...target, label });
@@ -85,6 +131,23 @@ export function targetWithLabel(target: ConnectionTarget, label: string): Connec
     case "SshConnectionTarget":
       return new SshConnectionTarget({ ...target, label });
   }
+}
+
+/** Every route of an environment shows the name its server reports; null when all already do. */
+export function routesWithLabel(
+  routes: ReadonlyArray<ConnectionRoute>,
+  label: string,
+): ReadonlyArray<ConnectionRoute> | null {
+  if (routes.every(({ target }) => target.label === label)) return null;
+  return routes.map((route) => ({ ...route, target: targetWithLabel(route.target, label) }));
+}
+
+export function entryWithLabel(
+  entry: ConnectionCatalogEntry,
+  label: string,
+): ConnectionCatalogEntry {
+  const routes = routesWithLabel(connectionRoutes(entry), label);
+  return routes === null ? entry : entryWithRoutes(entry, routes);
 }
 
 export function routeHttpBaseUrl(route: ConnectionRoute): string | null {
@@ -153,6 +216,26 @@ export function isNearbyAddress(httpBaseUrl: string): boolean {
   }
 }
 
+/**
+ * Whether uploads reach the server with no relay, tunnel, or forward between. Only then may a
+ * file pass the usual size cap, and the server checks the same from its side.
+ *
+ * The server can confirm a Tailscale peer even when the client dials a custom domain.
+ */
+export function isDirectUploadConnection(
+  connection: Pick<PreparedConnection, "target" | "httpBaseUrl"> | null,
+  tailscalePeer = false,
+): boolean {
+  const tag = connection?.target._tag;
+  if (tag !== "PrimaryConnectionTarget" && tag !== "BearerConnectionTarget") return false;
+  try {
+    const kind = directAddressKind(new URL(connection!.httpBaseUrl).hostname, tailscalePeer);
+    return kind === "loopback" || kind === "lan" || kind === "tailnet" || kind === "vpn";
+  } catch {
+    return false;
+  }
+}
+
 const ROUTE_KIND_RANK: Record<ConnectionRouteKind, number> = {
   loopback: 0,
   lan: 1,
@@ -213,20 +296,28 @@ function routeAddressKey(route: ConnectionRoute): string | null {
 
 const T3_CONNECT_NAME = "Remote Connect";
 
-/** The route's label in English. Display sites use `connectionRouteLabelText`. */
+/** @public The route's label in English, for clients that do not translate it. */
 export function connectionRouteLabel(route: ConnectionRoute): string {
+  return connectionRouteLabelText(route);
+}
+
+/** @public */
+export function connectionRouteLabelText(
+  route: ConnectionRoute,
+  resolve: MFunctionType = mFallback,
+): string {
   switch (connectionRouteKind(route)) {
     case "relay":
       return T3_CONNECT_NAME;
     case "loopback":
-      return msg("This device");
+      return resolve(msg("This device"));
     case "lan":
       return "LAN";
     case "tailnet":
       // Tailscale Serve answers over HTTPS on the machine's name; the same machine's
       // plain address is another route, so the two are told apart.
       return routeHttpBaseUrl(route)?.startsWith("https:") === true
-        ? msg("Tailscale HTTPS")
+        ? resolve(msg("Tailscale HTTPS"))
         : "Tailscale";
     case "vpn":
       return "VPN";
@@ -237,22 +328,7 @@ export function connectionRouteLabel(route: ConnectionRoute): string {
         : "SSH";
     }
     case "public":
-      return routeHostname(route) ?? msg("Remote link");
-  }
-}
-
-/** @public */
-export function connectionRouteLabelText(
-  route: ConnectionRoute,
-  resolve: MFunctionType = mFallback,
-): string {
-  switch (connectionRouteKind(route)) {
-    case "loopback":
-      return resolve(msg("This device"));
-    case "public":
       return routeHostname(route) ?? resolve(msg("Remote link"));
-    default:
-      return connectionRouteLabel(route);
   }
 }
 
@@ -370,6 +446,10 @@ export function mergeLearnedRoutes(input: {
           learned: true,
           ...(authorization === undefined ? {} : { authorization }),
           ...(tailscaleOrigins.has(url.origin) ? { network: "tailscale" as const } : {}),
+          ...(activeProfile?._tag === "BearerConnectionProfile" &&
+          activeProfile.serverIdentityKey !== undefined
+            ? { serverIdentityKey: activeProfile.serverIdentityKey }
+            : {}),
         }),
       ),
     });
@@ -381,7 +461,7 @@ export function mergeLearnedRoutes(input: {
           `${connectionRouteId(route.target)} ${routeHttpBaseUrl(route) ?? ""} ${connectionRouteKind(route)}`,
       )
       .join("\n");
-  return signature(saved) === signature(next) ? null : next;
+  return signature(saved) === signature(next) ? null : withBorrowedServerKeys(next);
 }
 
 // A paired token goes to a plain HTTP address outside the tailnet only when
@@ -438,17 +518,12 @@ function withNetwork(route: ConnectionRoute, tailscale: boolean): ConnectionRout
   const profile = Option.getOrNull(route.profile);
   if (profile?._tag !== "BearerConnectionProfile") return route;
   if ((profile.network === "tailscale") === tailscale) return route;
+  const { network: _previous, ...rest } = profile;
   return {
     target: route.target,
     profile: Option.some(
       new BearerConnectionProfile({
-        connectionId: profile.connectionId,
-        environmentId: profile.environmentId,
-        label: profile.label,
-        httpBaseUrl: profile.httpBaseUrl,
-        wsBaseUrl: profile.wsBaseUrl,
-        ...(profile.learned === undefined ? {} : { learned: profile.learned }),
-        ...(profile.authorization === undefined ? {} : { authorization: profile.authorization }),
+        ...rest,
         ...(tailscale ? { network: "tailscale" as const } : {}),
       }),
     ),

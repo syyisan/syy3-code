@@ -102,7 +102,37 @@ describe("compileClaudeModelSelection", () => {
       compileClaudeModelSelection(
         selection("claude-sonnet-4-6", [{ id: "effort", value: "ultrathink" }]),
       ),
-    ).toMatchObject({ effort: "high", promptEffort: "ultrathink" });
+    ).toMatchObject({ effort: "high", promptEffort: "ultrathink", effortChoice: "ultrathink" });
+  });
+
+  it("names the effort in use only when Claude Code does not decide it", () => {
+    const choice = (model: string, options: NonNullable<ModelSelection["options"]>) =>
+      compileClaudeModelSelection(selection(model, options)).effortChoice;
+    expect(choice("claude-sonnet-4-6", [])).toBe("high");
+    expect(choice("claude-sonnet-4-6", [{ id: "effort", value: "low" }])).toBe("low");
+    expect(choice("claude-not-in-catalog", [])).toBeUndefined();
+    const gateway = scopeClaudeModelCatalog(BUNDLED_CLAUDE_MODEL_CATALOG, [
+      {
+        slug: "claude-gateway",
+        name: "Gateway",
+        capabilities: {
+          optionDescriptors: [
+            {
+              id: "effort",
+              label: "Reasoning",
+              type: "select",
+              options: [
+                { id: "default", label: "Default", isDefault: true },
+                { id: "high", label: "High" },
+              ],
+            },
+          ],
+        },
+      },
+    ]);
+    expect(
+      compileClaudeModelSelection(selection("claude-gateway", []), gateway).effortChoice,
+    ).toBeUndefined();
   });
 
   it("ignores thinking for catalog models without a thinking option", () => {

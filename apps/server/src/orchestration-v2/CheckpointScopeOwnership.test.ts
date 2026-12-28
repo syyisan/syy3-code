@@ -6,6 +6,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import {
   CheckpointId,
+  CheckpointRef,
   EventId,
   MessageId,
   NodeId,
@@ -18,7 +19,6 @@ import {
 import * as CheckpointDiffQuery from "../checkpointing/CheckpointDiffQuery.ts";
 import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
-import { checkpointRefForScopeOrdinal } from "./CheckpointService.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
@@ -46,9 +46,9 @@ it.effect("resolves the thread baseline after a second root run replaces scope o
     const providerInstanceId = ProviderInstanceId.make("codex");
     const scopeId = yield* ids.allocate.checkpointScope({ threadId, name: "root" });
     const checkpointRefs = [
-      yield* checkpointRefForScopeOrdinal({ scopeId, ordinalWithinScope: 0 }),
-      yield* checkpointRefForScopeOrdinal({ scopeId, ordinalWithinScope: 1 }),
-      yield* checkpointRefForScopeOrdinal({ scopeId, ordinalWithinScope: 2 }),
+      CheckpointRef.make("refs/t3/test/ordinal/0"),
+      CheckpointRef.make("refs/t3/test/ordinal/1"),
+      CheckpointRef.make("refs/t3/test/ordinal/2"),
     ];
     const baselineId = CheckpointId.make("checkpoint:audit-root-scope:0");
     const firstCheckpointId = CheckpointId.make("checkpoint:audit-root-scope:1");

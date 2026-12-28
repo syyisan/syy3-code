@@ -1,3 +1,4 @@
+import { FilePasswordPrompt } from "./FilePasswordPrompt";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import {
   useEffect,
@@ -9,7 +10,7 @@ import {
   type MouseEvent,
   type ReactNode,
 } from "react";
-import { TextLayer, type PDFDocumentProxy } from "pdfjs-dist";
+import { PasswordResponses, TextLayer, type PDFDocumentProxy } from "pdfjs-dist";
 import { msg, useGT } from "gt-react";
 import { m } from "~/i18n/messages";
 import { ChevronDownIcon, ChevronUpIcon, MinusIcon, PlusIcon, ScanIcon } from "lucide-react";
@@ -78,7 +79,6 @@ function PdfPage(props: {
   width: number;
   query: string;
   onSize: (index: number, ratio: number) => void;
-  onError: (error: string) => void;
   onPageLink: (index: number) => void;
   onOpenLink: ((url: string, event: MouseEvent) => void) | undefined;
 }) {
@@ -87,7 +87,9 @@ function PdfPage(props: {
   const canvas = useRef<HTMLCanvasElement>(null);
   const text = useRef<HTMLDivElement>(null);
   const painted = useRef<PDFDocumentProxy>(null);
-  const { document: pdf, index, width, onSize, onError } = props;
+  // A broken page fails alone; the pages around it stay readable.
+  const [failed, setFailed] = useState(false);
+  const { document: pdf, index, width, onSize } = props;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Render the PDF page canvas and text layer, cancelling tasks and releasing pdf.js page resources on cleanup.
   useEffect(() => {
     let cancelled = false;
@@ -163,9 +165,9 @@ function PdfPage(props: {
       // A page whose annotations cannot be read still renders, without links.
       const linkedOrNone = linked.catch(() => undefined);
       await Promise.all([shown, layer.render(), linkedOrNone]);
-    })().catch((cause: unknown) => {
-      if (!cancelled)
-        onError(thrownErrorMessage(cause, m) ?? m(msg("This PDF page could not render.")));
+      if (!cancelled) setFailed(false);
+    })().catch(() => {
+      if (!cancelled) setFailed(true);
     });
     return () => {
       cancelled = true;
@@ -175,7 +177,7 @@ function PdfPage(props: {
       // Release operator lists when virtual pages leave the viewport.
       void Promise.allSettled([paint?.promise]).then(() => loadedPage?.cleanup());
     };
-  }, [pdf, index, width, onSize, onError]);
+  }, [pdf, index, width, onSize]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Highlight pdf.js-owned text nodes and observe asynchronous text layer mutations for the current search query.
   useEffect(() => {
     const node = text.current;
@@ -206,6 +208,11 @@ function PdfPage(props: {
         className="block h-full w-full"
       />
       <div ref={text} data-pdf-text-layer />
+      {failed ? (
+        <div className="absolute inset-0 flex bg-background">
+          <FileSurfaceFailure message={gt("This PDF page could not render.")} />
+        </div>
+      ) : null}
       {links.length ? (
         <div className="pointer-events-none absolute inset-0">
           {links.map((link) => {
@@ -276,8 +283,13 @@ export default function PdfViewer(props: {
   );
   const [pdf, setPdf] = useState<PDFDocumentProxy | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [incorrectPassword, setIncorrectPassword] = useState<boolean | null>(null);
+  const submitPassword = useRef<((password: string) => void) | null>(null);
+  // Sent while the document was loading again; the reload uses it when it asks.
+  const earlyPassword = useRef<string | null>(null);
   const [revision, setRevision] = useState(0);
-  // Signed URL renewals do not reload the document; one that had not loaded follows a reconnect.
+  // Signed URL renewals do not reload the document; one that had not loaded follows a reconnect,
+  // and a retry follows them until its fetch succeeds.
   const [src, setSrc] = useState(props.src);
   const [reconnects, setReconnects] = useState(props.reconnects);
   if (reconnects !== props.reconnects) {
@@ -287,6 +299,12 @@ export default function PdfViewer(props: {
       setError(null);
       setRevision(revision + 1);
     }
+  }
+  const [retrying, setRetrying] = useState(false);
+  if (retrying && src !== props.src) {
+    setSrc(props.src);
+    setError(null);
+    setPdf(null);
   }
   const [ratios, setRatios] = useState<readonly number[]>([]);
   const [zoom, setZoom] = useState(initialView.zoom);
@@ -327,11 +345,13 @@ export default function PdfViewer(props: {
     const controller = new AbortController();
     let disposed = false;
     let task: ReturnType<typeof openPdf> | undefined;
-    const timeout = setTimeout(() => {
-      setError(m(msg("This PDF took too long to load. Try again.")));
-      controller.abort();
-      void task?.destroy();
-    }, 30_000);
+    const startTimeout = () =>
+      setTimeout(() => {
+        setError(m(msg("This PDF took too long to load. Try again.")));
+        controller.abort();
+        void task?.destroy();
+      }, 30_000);
+    let timeout = startTimeout();
     void readBoundedDocument(
       src,
       controller.signal,
@@ -340,29 +360,49 @@ export default function PdfViewer(props: {
     )
       .then(async (bytes) => {
         controller.signal.throwIfAborted();
+        setRetrying(false);
         task = openPdf(bytes);
+        task.onPassword = (updatePassword: (password: string) => void, reason: number) => {
+          if (controller.signal.aborted) return;
+          clearTimeout(timeout);
+          submitPassword.current = (password) => {
+            submitPassword.current = null;
+            timeout = startTimeout();
+            updatePassword(password);
+          };
+          const early = earlyPassword.current;
+          earlyPassword.current = null;
+          if (early !== null) return submitPassword.current(early);
+          setIncorrectPassword(reason === PasswordResponses.INCORRECT_PASSWORD);
+        };
         const document = await task.promise;
         if (document.numPages > MAX_PAGES)
           throw new Error(
             m(msg("Preview limited to 2,000 pages. Save this PDF to read it in full.")),
           );
-        const first = (await document.getPage(1)).getViewport({ scale: 1 });
         const sizes = await Promise.all(
-          Array.from({ length: Math.min(initialPage + 1, document.numPages) }, async (_, index) => {
-            const size = (await document.getPage(index + 1)).getViewport({ scale: 1 });
-            return size.height / size.width;
-          }),
+          Array.from({ length: Math.min(initialPage + 1, document.numPages) }, (_, index) =>
+            document.getPage(index + 1).then(
+              (page) => page.getViewport({ scale: 1 }),
+              () => undefined,
+            ),
+          ),
         );
         if (controller.signal.aborted) return;
+        // A broken first page takes the size of one that opened, or of US Letter.
+        const first = sizes.find((size) => size !== undefined) ?? { width: 612, height: 792 };
         setPageWidth(first.width);
         setRatios(
           savedPosition?.ratios.length === document.numPages
             ? savedPosition.ratios
-            : Array.from(
-                { length: document.numPages },
-                (_, index) => sizes[index] ?? first.height / first.width,
-              ),
+            : Array.from({ length: document.numPages }, (_, index) => {
+                const { width, height } = sizes[index] ?? first;
+                return height / width;
+              }),
         );
+        earlyPassword.current = null;
+        // The reload can bring a file without a password while the form for the old one is open.
+        setIncorrectPassword(null);
         setPdf(document);
       })
       .catch((cause: unknown) => {
@@ -372,6 +412,7 @@ export default function PdfViewer(props: {
       .finally(() => clearTimeout(timeout));
     return () => {
       disposed = true;
+      submitPassword.current = null;
       controller.abort();
       clearTimeout(timeout);
       void task?.destroy();
@@ -583,16 +624,20 @@ export default function PdfViewer(props: {
         if (findText.current?.pdf !== pdf) findText.current = { pdf, pages: [] };
         const { pages } = findText.current;
         const found: number[] = [];
-        const sizes: number[] = [];
+        const sizes: (number | undefined)[] = [];
+        const measured = (old: readonly number[]) =>
+          old.map((ratio, index) => sizes[index] ?? ratio);
         let size = 0;
         for (let index = 0; index < pdf.numPages; index++) {
-          const page = await pdf.getPage(index + 1);
-          const pageSize = page.getViewport({ scale: 1 });
-          sizes.push(pageSize.height / pageSize.width);
+          // A page that cannot be read has nothing to find and keeps its place.
+          const page = await pdf.getPage(index + 1).catch(() => undefined);
+          const pageSize = page?.getViewport({ scale: 1 });
+          sizes.push(pageSize && pageSize.height / pageSize.width);
           if (cancelled) return;
           let text = pages[index];
           if (!text) {
-            const extracted = pdfPageText((await page.getTextContent()).items);
+            const content = await page?.getTextContent().catch(() => undefined);
+            const extracted = content ? pdfPageText(content.items) : "";
             if (cancelled) return;
             text = { extractedLength: extracted.length, folded: foldPdfPageText(extracted) };
           }
@@ -606,11 +651,11 @@ export default function PdfViewer(props: {
           found.push(index);
           if (found.length > 1) continue;
           // Pages up to the first hit are measured, so its jump lands before the scan finishes.
-          setRatios((old) => [...sizes, ...old.slice(sizes.length)]);
+          setRatios(measured);
           setMatches([index]);
         }
         if (cancelled) return;
-        setRatios(sizes);
+        setRatios(measured);
         setMatches(found);
       })()
         .catch((cause: unknown) => {
@@ -739,6 +784,7 @@ export default function PdfViewer(props: {
         role="region"
         aria-label={props.title}
         tabIndex={0}
+        aria-keyshortcuts="Space Shift+Space"
         className="relative min-h-0 min-w-0 w-full flex-1 overflow-auto scrollbar-gutter-stable bg-muted/40"
         onScroll={(event) => {
           setScrolled({ top: event.currentTarget.scrollTop, width, pdf });
@@ -761,7 +807,17 @@ export default function PdfViewer(props: {
               scroll.current?.focus({ preventScroll: true });
               setError(null);
               setPdf(null);
+              setRetrying(true);
               setRevision((value) => value + 1);
+            }}
+          />
+        ) : incorrectPassword !== null ? (
+          <FilePasswordPrompt
+            incorrect={incorrectPassword}
+            onSubmit={(password) => {
+              setIncorrectPassword(null);
+              if (submitPassword.current) submitPassword.current(password);
+              else earlyPassword.current = password;
             }}
           />
         ) : !pdf ? (
@@ -794,7 +850,6 @@ export default function PdfViewer(props: {
                   width={width}
                   query={query}
                   onSize={onSize}
-                  onError={setError}
                   onPageLink={showPage}
                   onOpenLink={props.onOpenLink}
                 />

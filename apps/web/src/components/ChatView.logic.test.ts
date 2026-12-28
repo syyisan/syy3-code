@@ -6,6 +6,8 @@ import * as session from "../state/session";
 import {
   environmentContextRecord,
   environmentContextReference,
+  responseContextRecord,
+  responseContextReference,
   reviewCommentContextRecord,
   terminalContextRecord,
   threadContextReference,
@@ -36,6 +38,8 @@ import {
   recallCheckoutIsRepo,
   rememberCheckoutIsRepo,
   resolveThreadErrorBanner,
+  missingWorkspaceFailure,
+  showsWorkspaceRecovery,
   threadErrorForBanner,
 } from "./ChatView.logic";
 import {
@@ -45,12 +49,11 @@ import {
 import { NodeId } from "@t3tools/contracts";
 import { ProviderDriverKind, type ServerProvider } from "@t3tools/contracts";
 import { deriveProviderInstanceEntries } from "../providerInstances";
-import { ensureInlineContextReferences } from "../lib/composerContextReferences";
 import {
-  responseContextRecord,
-  responseContextReference,
-  terminalContextReference,
-} from "../lib/composerContextRecords";
+  ensureInlineContextReferences,
+  formatInlineContextReference,
+} from "../lib/composerContextReferences";
+import { terminalContextReference } from "../lib/composerContextRecords";
 import {
   CheckpointId,
   CheckpointScopeId,
@@ -68,6 +71,8 @@ import {
   TurnItemId,
   type OrchestrationV2ProjectedTurnItem,
   type WorktreeSetupSnapshot,
+  missingWorkspaceMessage,
+  WORKSPACE_MISSING_ERROR_CODE,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
@@ -739,6 +744,47 @@ describe("resolveComposerProviderSelection", () => {
       ).toBeUndefined();
     },
   );
+
+  it("names a broken CLI that a thread with no chosen provider passes over", () => {
+    const broken = entry("codex", "codex", {
+      installed: false,
+      status: "error",
+      auth: { status: "unknown" },
+      versionAdvisory: {
+        status: "unknown",
+        currentVersion: null,
+        latestVersion: null,
+        updateCommand: "npm install -g @openai/codex@latest",
+        canUpdate: true,
+        needsReinstall: true,
+        checkedAt: now,
+        message: null,
+      },
+    });
+    const claude = entry("claudeAgent");
+    const select = (
+      entries: ReadonlyArray<ReturnType<typeof entry>>,
+      chosen: ProviderInstanceId | null = null,
+    ) =>
+      resolveComposerProviderSelection({
+        entries,
+        candidateInstanceIds: [chosen],
+        lockedProvider: null,
+        lockedInstanceId: null,
+      });
+
+    const automatic = select([broken, claude]);
+    expect(automatic.selectedProviderEntry).toBe(claude);
+    expect(automatic.passedOverBrokenEntry).toBe(broken);
+    expect(select([broken]).passedOverBrokenEntry).toBe(broken);
+
+    // Someone who chose Claude, or would have got it anyway, is not told about Codex.
+    expect(select([broken, claude], claude.instanceId).passedOverBrokenEntry).toBeUndefined();
+    expect(select([claude, broken]).passedOverBrokenEntry).toBeUndefined();
+    // Neither is anyone about a CLI that was never installed.
+    const missing = entry("codex", "codex", { installed: false, status: "error" });
+    expect(select([missing, claude]).passedOverBrokenEntry).toBeUndefined();
+  });
 
   it("keeps a signed-out selection instead of silently switching providers", () => {
     const signedOutEntry = entry("antigravity", "google_work", {
@@ -1863,7 +1909,27 @@ describe("deriveThreadPendingBackgroundTasks", () => {
   const projection = (overrides: object) =>
     ({ ...base, ...overrides }) as unknown as ReturnType<typeof makeThreadProjectionFixture>;
 
-  it.each(["queued", "preparing", "running"])(
+  it("uses the server's full background roster when older subagent rows are outside loaded history", () => {
+    const pendingBackgroundTasks = [
+      { taskId: "older-child-1", kind: "subagent" },
+      { taskId: "older-child-2", kind: "subagent" },
+      { taskId: "recent-child", kind: "subagent" },
+      { taskId: "shell-1", kind: "command", awaited: true },
+    ] as const;
+    const detail = projection({
+      runs: [run(3, "completed")],
+      turnItems: [item(3, "subagent", "recent-child", "")],
+    });
+
+    expect(
+      deriveThreadPendingBackgroundTasks(detail, { pendingBackgroundTasks, runtime: null }),
+    ).toEqual(pendingBackgroundTasks);
+    expect(
+      deriveThreadPendingBackgroundTasks(detail, { pendingBackgroundTasks: [], runtime: null }),
+    ).toEqual([]);
+  });
+
+  it.each(["queued", "preparing", "running"] as const)(
     "keeps an earlier run's background shell while a %s follow-up run has a foreground command",
     (followUpStatus) => {
       expect(
@@ -1875,6 +1941,17 @@ describe("deriveThreadPendingBackgroundTasks", () => {
               item(2, "command_execution", "shell-2", "sleep 15"),
             ],
           }),
+          {
+            pendingBackgroundTasks: [],
+            runtime: {
+              status: followUpStatus,
+              activeRunId: followUpStatus === "queued" ? null : RunId.make("run-2"),
+              providerInstanceId: base.thread.providerInstanceId,
+              providerName: null,
+              lastError: null,
+              updatedAt: now,
+            },
+          },
         ),
       ).toEqual([{ taskId: "shell-1", description: "sleep 600", kind: "command" }]);
     },
@@ -2004,6 +2081,45 @@ describe("prepareRevertedMessageAttachments", () => {
     expect(store.addImages(target, repeat)).toEqual([]);
     expect(store.getComposerDraft(target)?.images.map(({ id }) => id)).toEqual(["restored"]);
   });
+
+  it("ends the other downloads when one attachment cannot be restored", async () => {
+    const signals = new Map<string, AbortSignal>();
+    using _fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const name = String(input).split("/").pop()!;
+      signals.set(name, init!.signal!);
+      return name === "gone.mp4"
+        ? new Response(null, { status: 404 })
+        : new Response(new ReadableStream());
+    });
+    const file = (id: string) => ({
+      type: "file" as const,
+      id,
+      name: `${id}.mp4`,
+      mimeType: "video/mp4",
+      sizeBytes: 3,
+    });
+    const restoring = prepareRevertedMessageAttachments({
+      message: {
+        id: MessageId.make("rewound"),
+        role: "user",
+        text: "",
+        runId: null,
+        streaming: false,
+        createdAt: now,
+        updatedAt: now,
+        attachments: [file("large"), file("gone")],
+      },
+      environmentId: EnvironmentId.make("rewind-files"),
+      httpBaseUrl: "http://localhost",
+      createAssetUrl: async ({ input }) =>
+        AsyncResult.success({
+          relativeUrl: `/attachment/${(input.resource as { attachmentId: string }).attachmentId}.mp4`,
+          expiresAt: 0,
+        }),
+    });
+    await expect(restoring).rejects.toThrow("Could not restore attachment: gone.mp4");
+    expect(signals.get("large.mp4")!.aborted).toBe(true);
+  });
 });
 
 describe("resolveThreadErrorBanner", () => {
@@ -2062,6 +2178,54 @@ describe("resolveThreadErrorBanner", () => {
   });
 });
 
+describe("missingWorkspaceFailure", () => {
+  const worktree = "/worktrees/app/feature";
+  const refusal = `Could not recreate the worktree for branch 'feature' at ${worktree}. Branch 'feature' is checked out in the worktree at "/other".`;
+  const base = {
+    workspacePath: worktree,
+    worktreePath: worktree,
+    lastError: refusal,
+    lastErrorCode: WORKSPACE_MISSING_ERROR_CODE,
+  };
+
+  it("keeps why a worktree could not be recreated", () => {
+    expect(missingWorkspaceFailure(base)).toEqual({ path: worktree, reason: refusal });
+  });
+
+  it("has no reason for a folder the provider found missing", () => {
+    expect(
+      missingWorkspaceFailure({ ...base, lastError: missingWorkspaceMessage(worktree) }),
+    ).toEqual({ path: worktree, reason: null });
+  });
+
+  it.each([
+    { name: "another error", input: { ...base, lastErrorCode: null } },
+    {
+      name: "a folder the thread left",
+      input: { ...base, lastError: missingWorkspaceMessage("/worktrees/app/old") },
+    },
+    {
+      name: "a worktree the thread left for its project's folder",
+      input: { ...base, workspacePath: "/project", worktreePath: null },
+    },
+  ])("ignores $name", ({ input }) => {
+    expect(missingWorkspaceFailure(input)).toBeNull();
+  });
+
+  it("shows the card of a failed worktree only once the folder is known to be missing", () => {
+    const failed = { reason: refusal };
+    expect(showsWorkspaceRecovery(failed, { error: null, entries: undefined })).toBe(false);
+    expect(showsWorkspaceRecovery(failed, { error: null, entries: [] })).toBe(true);
+    expect(showsWorkspaceRecovery(failed, { error: null, entries: [{ kind: "directory" }] })).toBe(
+      false,
+    );
+    expect(showsWorkspaceRecovery(failed, { error: "No access", entries: undefined })).toBe(false);
+    expect(showsWorkspaceRecovery({ reason: null }, { error: null, entries: undefined })).toBe(
+      true,
+    );
+  });
+});
+
 describe("threadErrorForBanner", () => {
   const base = {
     threadError: "Workspace folder is missing",
@@ -2110,10 +2274,30 @@ describe("snapshotComposerSend", () => {
     replyTo: null,
   });
 
-  it("keeps the first line's indentation of a multi-line message", () => {
+  it("keeps the first line's indentation when sending a multi-line message or restoring a reply", () => {
     const fragment = '    if ready:\n        print("go")';
     expect(snapshotComposerSend(contents(`\n  \n${fragment}\n\n`)).messageText).toBe(fragment);
     expect(snapshotComposerSend(contents("  one line  ")).messageText).toBe("one line");
+
+    const responseText = "Show me the body of the function.";
+    const replyTo = responseContextRecord({
+      citation: {
+        version: 1,
+        environmentId: EnvironmentId.make("local"),
+        threadId: ThreadId.make("thread:reply"),
+        messageId: MessageId.make("message:response"),
+        text: responseText,
+        start: 0,
+        end: responseText.length,
+        prefix: "",
+        suffix: "",
+      },
+      itemId: TurnItemId.make("item:response"),
+      subagents: [],
+    });
+    const reference = formatInlineContextReference(responseContextReference(replyTo));
+    const snapshot = snapshotComposerSend({ ...contents(`${reference} ${fragment}`), replyTo });
+    expect(snapshot.draftText).toBe(fragment);
   });
 });
 

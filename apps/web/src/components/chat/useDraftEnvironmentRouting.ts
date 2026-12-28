@@ -1,4 +1,5 @@
 import { msg, useGT } from "gt-react";
+import { pastedSecretReferenceFiles } from "@t3tools/client-runtime/secret-request";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { m } from "~/i18n/messages";
 import { useLoadBalancedEnvironment } from "../../hooks/useLoadBalancedEnvironment";
@@ -171,6 +172,10 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
                   provider.availability !== "unavailable",
               )
           );
+        })
+        .toSorted((a, b) => {
+          if (a.isPrimary !== b.isPrimary) return a.isPrimary ? -1 : 1;
+          return a.label.localeCompare(b.label) || a.environmentId.localeCompare(b.environmentId);
         })
         .map((candidate) => candidate.environmentId)
     : [];
@@ -523,6 +528,7 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
       const currentDraft = getDraftSession(draftId);
       if (
         environmentChangeRef.current !== request ||
+        pastedSecretReferenceFiles(getComposerDraft(draftId)?.prompt ?? "").length > 0 ||
         environmentChangeScopeRef.current !== request.scope ||
         sendInFlightRef.current ||
         !currentDraft ||

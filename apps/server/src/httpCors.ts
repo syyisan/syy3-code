@@ -8,8 +8,12 @@ export const browserApiCorsAllowedHeaders = [
   "traceparent",
   "content-type",
   "dpop",
+  "if-none-match",
+  "if-modified-since",
+  "range",
   ORCHESTRATION_PROTOCOL_HEADER,
 ] as const;
+export const browserApiCorsExposedHeaders = ["etag", "content-encoding"] as const;
 
 // This build's desktop, plus T3 Code and M3 Code desktops connecting to this server.
 export const DESKTOP_RENDERER_ORIGINS = [

@@ -12,7 +12,7 @@ import * as RemoteEnvironmentAuthorization from "../authorization/service.ts";
 import type { PreparedConnection } from "../connection/model.ts";
 import * as ManagedRelay from "../relay/managedRelay.ts";
 import {
-  executeAuthenticatedEnvironmentHttpRequest,
+  executeConversationHttpRequest,
   withOrchestrationProtocolHeader,
 } from "./environmentHttpAuth.ts";
 import {
@@ -25,6 +25,8 @@ export interface ShellSnapshotOptions {
   readonly omitOlderSettled?: boolean;
   /** The cursor of held rows loaded with these omissions; the server may answer `resumable`. */
   readonly resumeFrom?: number;
+  /** The `eventLogId` that came with that cursor. */
+  readonly eventLogId?: string;
 }
 
 /** `projectIdentities` names the repository identities the snapshot carried. */
@@ -56,9 +58,10 @@ export const fetchEnvironmentShellSnapshot = Effect.fn(
       ...(input.omitIdleSubagents === true ? { omitIdleSubagents: "1" } : {}),
       ...(input.omitOlderSettled === true ? { omitOlderSettled: "1" } : {}),
       ...(input.resumeFrom === undefined ? {} : { resumeFrom: String(input.resumeFrom) }),
+      ...(input.eventLogId === undefined ? {} : { eventLogId: input.eventLogId }),
     },
   };
-  return yield* executeAuthenticatedEnvironmentHttpRequest({
+  return yield* executeConversationHttpRequest({
     ...input,
     group: "orchestration",
     method: "GET",

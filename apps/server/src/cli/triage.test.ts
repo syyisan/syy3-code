@@ -22,6 +22,7 @@ import { expect, vi } from "vite-plus/test";
 
 import { cli } from "../binCli.ts";
 import { buildTriageLaunchPrompt } from "../triage/triagePrompt.ts";
+import { hostShellWord } from "./invocation.ts";
 import { matchAgentAnswer, pickAgent } from "./triage.ts";
 
 const cliPath = NodeURL.fileURLToPath(new URL("../bin.ts", import.meta.url));
@@ -125,6 +126,8 @@ it.each([
 it.effect.each([
   { label: "Ctrl+C", key: "\x03" },
   { label: "Ctrl+D", key: "\x04" },
+  { label: "an invalid choice and Ctrl+C", key: "9\r\x03" },
+  { label: "an invalid choice and Ctrl+D", key: "9\r\x04" },
 ])("returns undefined when the agent picker is cancelled with $label", ({ key }) =>
   Effect.gen(function* () {
     const input = new NodeStream.PassThrough();
@@ -144,6 +147,27 @@ it.effect.each([
   }),
 );
 
+it.effect.each([
+  { label: "no answer", lines: [], picked: undefined },
+  { label: "an invalid answer", lines: ["99\n"], picked: undefined },
+  { label: "an invalid answer and then a valid one", lines: ["9\n", "2\n"], picked: "codex" },
+])("the agent picker returns $picked when input ends after $label", ({ lines, picked }) =>
+  Effect.gen(function* () {
+    const input = NodeStream.Readable.from(lines.map((line) => Promise.resolve(line)));
+
+    const agent = yield* pickAgent(
+      [
+        { id: "claude", label: "Claude Code" },
+        { id: "codex", label: "Codex" },
+      ],
+      input,
+      new NodeStream.PassThrough(),
+    );
+
+    assert.strictEqual(agent?.id, picked);
+  }),
+);
+
 it.live(
   "requires an explicit choice when Codex and Antigravity are installed without a terminal",
   () =>
@@ -151,8 +175,10 @@ it.live(
       await using setup = await fixture(["agy", "codex"]);
       const result = await setup.run([]);
       expect(result.code).toBe(1);
-      expect(result.stdout + result.stderr).toContain("--agent antigravity");
-      expect(result.stdout + result.stderr).toContain("--agent codex");
+      // Windows quotes every argument of the suggested command.
+      const commands = (result.stdout + result.stderr).replaceAll('"', "");
+      expect(commands).toContain("--agent antigravity");
+      expect(commands).toContain("--agent codex");
       expect(result.stdout + result.stderr).not.toContain("Starting");
       await expect(NodeFSP.stat(setup.record)).rejects.toMatchObject({ code: "ENOENT" });
     }),
@@ -273,4 +299,36 @@ it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
         Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, NetService.layer, TestConsole.layer),
       ),
     ),
+);
+
+it.live(
+  "requires an explicit choice when Codex and Antigravity are installed without a terminal",
+  () =>
+    Effect.promise(async () => {
+      await using setup = await fixture(["agy", "codex"]);
+      const result = await setup.run(["--model", "test model"]);
+      const output = result.stdout + result.stderr;
+      expect(result.code).toBe(1);
+      const rerun = (agent: string) =>
+        [
+          "triage",
+          "--base-dir",
+          NodePath.join(setup.root, "home with spaces"),
+          "--agent",
+          agent,
+          "--model",
+          "test model",
+        ]
+          .map((word, index) =>
+            index === 0 ? word : hostShellWord(HostProcess.Platform.defaultValue(), word),
+          )
+          .join(" ");
+      expect(output).toContain(rerun("antigravity"));
+      expect(output).toContain(rerun("codex"));
+      expect(output).not.toContain("--agent claude");
+      expect(output).toContain(TRIAGE_PROMPT_FILE_NAME);
+      expect(output).not.toContain("Starting");
+      expect(output).not.toContain("ERROR (");
+      await expect(NodeFSP.stat(setup.record)).rejects.toMatchObject({ code: "ENOENT" });
+    }),
 );

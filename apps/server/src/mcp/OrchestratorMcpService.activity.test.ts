@@ -491,6 +491,19 @@ it("readThread preserves emoji and pages the user reply before quoted excerpts",
         );
       }
     }
+    for (const [maxCharsPerItem, expected] of [
+      [1, { text: "😀", textTruncated: true, nextTextOffset: 3 }],
+      [5, { text: "😀bc", textTruncated: false }],
+    ] as const) {
+      const midPair = yield* service.readThread(makeScope(), {
+        threadId: parentThreadId,
+        view: "activity",
+        itemId,
+        textOffset: 2,
+        maxCharsPerItem,
+      });
+      expect(midPair.items[0]).toMatchObject(expected);
+    }
     const first = yield* service.readThread(makeScope(), {
       threadId: parentThreadId,
       view: "activity",
@@ -558,6 +571,164 @@ it("readThread preserves emoji and pages the user reply before quoted excerpts",
     expect(webhookToolText).not.toContain('\n  "');
     expect(webhookTool.recentRuns).toEqual([]);
     expect(webhookTool.earlierPosition).toBeUndefined();
+  }).pipe(Effect.provide(layer), Effect.runPromise);
+});
+
+it("readThread includes completed user input answers in activity text", async () => {
+  const requestId = "request-mcp-user-input";
+  const questions = [
+    {
+      id: "choice",
+      header: "Choice",
+      question: "Choose a color",
+      options: [{ label: "Blue", description: "Use blue" }],
+    },
+  ];
+  const attachment = {
+    type: "file",
+    id: "attachment-mcp-user-input",
+    name: "notes.txt",
+    mimeType: "text/plain",
+    sizeBytes: 12,
+    source: { _tag: "pasted-text" },
+  };
+  const projection = {
+    thread: baseThread({
+      threadId: parentThreadId,
+      title: "Parent",
+      instanceId: parentInstanceId,
+      model: "gpt-5.4",
+    }),
+    runs: [makeRun({ id: activeRunId, ordinal: 1, status: "completed" })],
+    visibleTurnItems: [],
+    providerTurns: [],
+    runtimeRequests: [],
+    messages: [],
+    contextTransfers: [],
+    subagents: [],
+    updatedAt: now,
+  } as unknown as OrchestrationV2ThreadProjection;
+  const pendingItemId = TurnItemId.make("turn-item-mcp-user-input-pending");
+  const completedItemId = TurnItemId.make("turn-item-mcp-user-input-completed");
+  const emptyAttachmentsItemId = TurnItemId.make("turn-item-mcp-user-input-empty-attachments");
+  const item = (itemId: TurnItemId, questionAnswer?: unknown) => ({
+    position: itemId === pendingItemId ? 0 : itemId === completedItemId ? 1 : 2,
+    visibility: "visible",
+    sourceThreadId: parentThreadId,
+    sourceItemId: itemId,
+    item: {
+      type: "user_input_request",
+      runId: activeRunId,
+      status: questionAnswer === undefined ? "waiting" : "completed",
+      title: "User input",
+      requestId,
+      questions,
+      ...(questionAnswer === undefined ? {} : { questionAnswer }),
+      updatedAt: now,
+    },
+  });
+  const rows = [
+    item(pendingItemId),
+    item(completedItemId, {
+      requestId,
+      answers: { choice: "blue" },
+      attachmentsByQuestionId: { choice: [attachment] },
+      questionTextById: { choice: "Choose a color" },
+    }),
+    item(emptyAttachmentsItemId, {
+      requestId,
+      answers: { choice: "red" },
+      attachmentsByQuestionId: {},
+    }),
+  ];
+  const layer = layerOrchestratorService.pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        Layer.mock(ThreadManagementService.ThreadManagementService)({
+          getTimelinePage: (_threadId, options) => {
+            const filtered = rows.filter(
+              (row) =>
+                (options.itemId === undefined || row.sourceItemId === options.itemId) &&
+                row.position > (options.afterPosition ?? -1) &&
+                row.position < (options.beforePosition ?? Number.POSITIVE_INFINITY),
+            );
+            return Effect.succeed({
+              items: filtered.slice(
+                0,
+                options.limit,
+              ) as unknown as OrchestrationV2ThreadProjection["visibleTurnItems"],
+              totalItems: rows.length,
+              hasMore: false,
+              hasEarlier: false,
+            });
+          },
+          getThreadRecords: () => Effect.succeed(projection),
+          getProjectThreadRecords: () => Effect.succeed(projection),
+          getRunCount: () => Effect.succeed(projection.runs.length),
+          getThreadShell: () =>
+            Effect.succeed(projection.thread as unknown as OrchestrationV2ThreadShell),
+        } satisfies Partial<ThreadManagementService.ThreadManagementService["Service"]>),
+        ServerSettings.layerTest(),
+        Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([]) }),
+        Layer.mock(ProjectService.ProjectService)({}),
+        Layer.mock(SecretRequests.SecretRequests)({}),
+        Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+        Layer.mock(ScheduledTaskService.ScheduledTaskService)({
+          list: () => Effect.succeed({ tasks: [] }),
+        } satisfies Partial<ScheduledTaskService.ScheduledTaskService["Service"]>),
+        Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({
+          list: () => Effect.succeed([]),
+        } satisfies Partial<ProviderAdapterRegistry.ProviderAdapterRegistryV2["Service"]>),
+        NodeCrypto.layer,
+      ),
+    ),
+  );
+
+  await Effect.gen(function* () {
+    const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+    const pending = yield* service.readThread(makeScope(), {
+      threadId: parentThreadId,
+      view: "activity",
+      itemId: pendingItemId,
+      maxCharsPerItem: 5_000,
+    });
+    expect(pending.items[0]?.text).toBe(JSON.stringify(questions));
+
+    const completed = yield* service.readThread(makeScope(), {
+      threadId: parentThreadId,
+      view: "activity",
+      itemId: completedItemId,
+      maxCharsPerItem: 5_000,
+    });
+    const answer = JSON.parse(completed.items[0]?.text ?? "{}");
+    // Answers lead so a truncated first page still shows them.
+    expect(Object.keys(answer)[0]).toBe("answers");
+    expect(answer).toEqual({
+      answers: { choice: "blue" },
+      attachmentsByQuestionId: {
+        choice: [
+          {
+            type: "file",
+            id: attachment.id,
+            name: attachment.name,
+            mimeType: attachment.mimeType,
+            sizeBytes: attachment.sizeBytes,
+          },
+        ],
+      },
+      questions,
+    });
+
+    const emptyAttachments = yield* service.readThread(makeScope(), {
+      threadId: parentThreadId,
+      view: "activity",
+      itemId: emptyAttachmentsItemId,
+      maxCharsPerItem: 5_000,
+    });
+    expect(JSON.parse(emptyAttachments.items[0]?.text ?? "{}")).toEqual({
+      answers: { choice: "red" },
+      questions,
+    });
   }).pipe(Effect.provide(layer), Effect.runPromise);
 });
 
@@ -1364,7 +1535,7 @@ it("requestSecret saves a pasted value to a file without opening a card", async 
               saved.push({
                 requestNamespace: input.requestNamespace,
                 requestKey: input.requestKey,
-                value: input.value,
+                value: "value" in input ? input.value : "",
               });
               return file;
             }),
@@ -1444,11 +1615,21 @@ it("requestSecret returns the unsaved note for a declined, cancelled or timed-ou
       } as unknown as OrchestrationV2ThreadProjection;
     };
     let steerWaits = 0;
+    const waitReads: Array<ReadonlyArray<RunId> | undefined> = [];
     const layer = layerOrchestratorService.pipe(
       Layer.provide(
         Layer.mergeAll(
           Layer.mock(ThreadManagementService.ThreadManagementService)({
-            getThreadRecords: () => Effect.sync(projection),
+            getThreadRecords: (_threadId, fields, filter) =>
+              Effect.sync(() => {
+                if (
+                  fields.some((field) => field === "runs") &&
+                  filter?.turnItemTypes?.includes("secret_request")
+                ) {
+                  waitReads.push(filter.runIds);
+                }
+                return projection();
+              }),
             getThreadShell: () =>
               Effect.sync(() => projection().thread as unknown as OrchestrationV2ThreadShell),
             dispatch: (command) => Effect.sync(() => void dispatched.push(command) as never),
@@ -1482,6 +1663,11 @@ it("requestSecret returns the unsaved note for a declined, cancelled or timed-ou
         .pipe(Effect.forkChild({ startImmediately: true }));
       yield* TestClock.adjust("2 seconds");
       const result = yield* Fiber.join(request);
+      // The wait must not read the thread's other runs.
+      expect(waitReads.length).toBeGreaterThan(0);
+      expect(waitReads.every((runIds) => runIds?.length === 1 && runIds[0] === activeRunId)).toBe(
+        true,
+      );
       return { result, recorded: dispatched.map((command) => command.secretStatus), steerWaits };
     }).pipe(Effect.provide(Layer.merge(layer, TestClock.layer())));
   }).pipe(Effect.runPromise);

@@ -2,6 +2,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it, vi } from "@effect/vitest";
 import {
   CheckpointId,
+  CommandId,
   CheckpointRef,
   EventId,
   MessageId,
@@ -19,6 +20,7 @@ import {
   ProviderThreadId,
   ThreadId,
 } from "@t3tools/contracts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as DateTime from "effect/DateTime";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -34,6 +36,7 @@ import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as GitWorkflow from "../git/GitWorkflowService.ts";
+import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { withTurnStartReservation, withWorkspaceLease } from "../workspace/workspaceLease.ts";
 import { ProviderWorkspaceMissingError } from "../provider/Errors.ts";
 import { resolveCodexRollbackTurnCount } from "./Adapters/CodexAdapterV2.ts";
@@ -48,6 +51,7 @@ import * as ProjectStore from "./ProjectStore.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import * as RuntimePolicy from "./RuntimePolicy.ts";
+import { withShareNames } from "../workspace/foreignShareLinks.testkit.ts";
 import { layerNoTaskFolders } from "./ProviderTurnStartService.testkit.ts";
 
 const unrelatedProject = Option.some({
@@ -106,6 +110,7 @@ it.effect.each(["initial", "waiting"])(
           ThreadCommandExecutor.layer,
           Layer.mock(CheckpointService.CheckpointServiceV2)({
             restore,
+            checkRestorable: () => Effect.void,
             discardRepositorySnapshots: () => Effect.void,
           }),
           Layer.mock(EventSink.EventSinkV2)({}),
@@ -113,6 +118,7 @@ it.effect.each(["initial", "waiting"])(
           Layer.mock(ProjectionStore.ProjectionStoreV2)({
             getThread,
             getCheckpointRollbackContext,
+            getThreadRecords: () => Effect.succeed({ runs: [] } as never),
             ...isolationReads([]),
           }),
           Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({ open }),
@@ -173,6 +179,11 @@ it.effect.each(["initial", "waiting"])(
   },
 );
 
+const layerRollbackGit = GitVcsDriver.layer.pipe(
+  Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-rollback-git-" })),
+  Layer.provideMerge(Layer.merge(NodeServices.layer, NodeCrypto.layer)),
+);
+
 it.effect.each([
   { order: "cleanup-first", restoreFiles: true },
   { order: "rollback-first", restoreFiles: true },
@@ -182,9 +193,30 @@ it.effect.each([
   { order: "cleanup-first", restoreFiles: true, leavesFolder: true, shared: true },
   { order: "cleanup-first", restoreFiles: true, leavesFolder: true, createFails: true },
   { order: "cleanup-first", restoreFiles: true, leavesFolder: true, openFails: true },
+  { order: "cleanup-first", restoreFiles: true, leavesFolder: true, movedAway: true },
+  ...(HostProcess.Platform.defaultValue() === "win32"
+    ? []
+    : [
+        { order: "cleanup-first", restoreFiles: true, driveAway: true },
+        { order: "cleanup-first", restoreFiles: true, linkedTo: "another share" },
+        { order: "cleanup-first", restoreFiles: true, linkedTo: "another share", linked: ".git" },
+        { order: "cleanup-first", restoreFiles: false, linkedTo: "the project's share" },
+      ]),
 ])("locks rollback with %s", (row) =>
   Effect.gen(function* () {
-    const { order, restoreFiles, unmanaged, leavesFolder, shared, createFails, openFails } = row;
+    const {
+      order,
+      restoreFiles,
+      unmanaged,
+      leavesFolder,
+      shared,
+      createFails,
+      openFails,
+      movedAway,
+      driveAway,
+      linkedTo,
+      linked,
+    } = row;
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const workspaceRoot = yield* fileSystem.realPath(
@@ -229,26 +261,50 @@ it.effect.each([
       rootNodes: [],
       providerTurns: [],
     } as unknown as ProjectionStore.ProjectionCheckpointRollbackContext;
+    const git = yield* GitVcsDriver.GitVcsDriver;
+    const run = (cwd: string, ...args: ReadonlyArray<string>) =>
+      git
+        .execute({ operation: "rollback-test", cwd, args })
+        .pipe(Effect.map(({ stdout }) => stdout.trim()));
+    const drive = path.join(workspaceRoot, "drive");
+    const moved = path.join(drive, "moved");
+    if (movedAway) {
+      yield* fileSystem.remove(worktreePath, { recursive: true });
+      yield* run(workspaceRoot, "init", "-b", "main");
+      yield* run(workspaceRoot, "config", "user.name", "Test");
+      yield* run(workspaceRoot, "config", "user.email", "test@example.com");
+      yield* run(workspaceRoot, "commit", "--allow-empty", "-m", "base");
+      yield* run(workspaceRoot, "worktree", "add", "-b", branch, worktreePath);
+      yield* fileSystem.makeDirectory(drive);
+      yield* run(workspaceRoot, "worktree", "move", worktreePath, moved);
+      yield* fileSystem.writeFileString(path.join(moved, "staged.txt"), "staged");
+      yield* run(moved, "add", "staged.txt");
+      yield* fileSystem.rename(drive, `${drive}-away`);
+    }
     const testLayer = CheckpointRollbackService.layer.pipe(
       Layer.provide(
         Layer.mergeAll(
           ThreadCommandExecutor.layer,
           NodeServices.layer,
+          linkedTo === undefined ? Layer.empty : Layer.succeed(Path.Path, withShareNames(path)),
           layerNoTaskFolders,
           Layer.mock(ServerConfig.ServerConfig)({ worktreesDir } as never),
           ServerSettings.layerTest(),
           Layer.mock(ProjectStore.ProjectStoreV2)({
             get: (id) => {
               assert.equal(id, projectId);
-              return Effect.succeedSome({ workspaceRoot } as never);
+              return Effect.succeedSome({
+                workspaceRoot:
+                  linkedTo === "the project's share" ? `/${workspaceRoot}` : workspaceRoot,
+              } as never);
             },
           }),
           Layer.mock(GitWorkflow.GitWorkflowService)({
             pruneWorktrees: (input) =>
               Effect.sync(() => {
-                assert.deepEqual(input, { cwd: workspaceRoot });
+                assert.deepEqual(input, { cwd: workspaceRoot, path: worktreePath, branch });
                 calls.push("prune");
-              }),
+              }).pipe(Effect.andThen(movedAway ? git.pruneWorktrees(input) : Effect.void)),
             createWorktree: (input) =>
               Effect.gen(function* () {
                 assert.deepEqual(input, {
@@ -265,6 +321,7 @@ it.effect.each([
               }),
           }),
           Layer.mock(CheckpointService.CheckpointServiceV2)({
+            checkRestorable: () => Effect.void,
             discardRepositorySnapshots: () => Effect.void,
             listCheckpointPaths: () => Effect.succeed(new Set<string>()),
             restore: () =>
@@ -286,6 +343,7 @@ it.effect.each([
           Layer.mock(ProjectionStore.ProjectionStoreV2)({
             getThread: () => Effect.succeed(projection.thread),
             getCheckpointRollbackContext: () => Effect.succeed(projection),
+            getThreadRecords: () => Effect.succeed({ runs: [] } as never),
             ...isolationReads(
               shared
                 ? [
@@ -339,6 +397,18 @@ it.effect.each([
             yield* fileSystem.makeDirectory(worktreePath);
             yield* fileSystem.writeFileString(path.join(worktreePath, "unsaved.txt"), "keep");
           }
+          if (driveAway) {
+            yield* fileSystem.remove(path.dirname(worktreePath));
+            yield* fileSystem.symlink(drive, path.dirname(worktreePath));
+          }
+          if (linkedTo !== undefined) {
+            yield* fileSystem.makeDirectory(path.join(workspaceRoot, "share"));
+            if (linked !== undefined) yield* fileSystem.makeDirectory(worktreePath);
+            yield* fileSystem.symlink(
+              `/${workspaceRoot}/share`,
+              path.join(worktreePath, linked ?? ""),
+            );
+          }
           calls.push("cleanup");
         }),
       );
@@ -368,6 +438,36 @@ it.effect.each([
         }
         return;
       }
+      if (linkedTo === "another share") {
+        const error = yield* Fiber.join(rollback).pipe(Effect.flip);
+        assert.include(
+          CheckpointRollbackService.rollbackFailureClientMessage(error),
+          "may lead onto another network share",
+        );
+        assert.deepEqual(calls, ["cleanup"]);
+        return;
+      }
+      if (movedAway) {
+        const error = yield* Fiber.join(rollback).pipe(Effect.flip);
+        assert.include(
+          CheckpointRollbackService.rollbackFailureClientMessage(error),
+          "reconnect the drive",
+        );
+        assert.deepEqual(calls, ["cleanup", "prune"]);
+        assert.deepEqual(yield* fileSystem.readDirectory(worktreePath), ["unsaved.txt"]);
+        yield* fileSystem.rename(`${drive}-away`, drive);
+        assert.equal(yield* run(moved, "status", "--porcelain"), "A  staged.txt");
+        return;
+      }
+      if (driveAway) {
+        const error = yield* Fiber.join(rollback).pipe(Effect.flip);
+        assert.include(
+          CheckpointRollbackService.rollbackFailureClientMessage(error),
+          "Check that its drive is connected",
+        );
+        assert.deepEqual(calls, ["cleanup"]);
+        return;
+      }
       if (createFails || openFails) {
         yield* Fiber.join(rollback).pipe(Effect.exit);
         assert.deepEqual(calls, ["cleanup", "prune", "create"]);
@@ -387,14 +487,24 @@ it.effect.each([
       assert.deepEqual(
         calls,
         order === "cleanup-first"
-          ? ["cleanup", ...(recreates ? ["prune", "create"] : []), ...rollbackCalls]
+          ? [
+              "cleanup",
+              ...(recreates && linkedTo === undefined ? ["prune", "create"] : []),
+              ...rollbackCalls,
+            ]
           : [...rollbackCalls, "cleanup"],
       );
-      if (!recreates) {
+      if (!recreates && linkedTo === undefined) {
         assert.isTrue(yield* fileSystem.exists(path.join(worktreePath, "unsaved.txt")));
       }
-    }).pipe(Effect.provide(testLayer));
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    }).pipe(
+      Effect.provide(testLayer),
+      Effect.provideService(
+        HostProcess.Platform,
+        linkedTo === undefined ? yield* HostProcess.Platform : "win32",
+      ),
+    );
+  }).pipe(Effect.scoped, Effect.provide(layerRollbackGit)),
 );
 
 it.effect.each([
@@ -462,6 +572,7 @@ it.effect.each([
             layerNoTaskFolders,
             Layer.mock(GitWorkflow.GitWorkflowService)({}),
             Layer.mock(CheckpointService.CheckpointServiceV2)({
+              checkRestorable: () => Effect.void,
               discardRepositorySnapshots: () => Effect.void,
               restore: () =>
                 Deferred.succeed(restoreEntered, undefined).pipe(
@@ -474,6 +585,7 @@ it.effect.each([
             Layer.mock(ProjectionStore.ProjectionStoreV2)({
               getThread: () => Effect.succeed(projection.thread),
               getCheckpointRollbackContext: () => Effect.succeed(projection),
+              getThreadRecords: () => Effect.succeed({ runs: [] } as never),
               ...isolationReads([]),
             }),
             Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({
@@ -788,6 +900,7 @@ const seedRollbackHistory = Effect.gen(function* () {
   const provider = {
     duringRollback: Effect.void as Effect.Effect<void, ProjectionStore.ProjectionStoreV2Error>,
     replacementThreadId: undefined as ProviderThreadId | undefined,
+    submodulesLeft: [] as ReadonlyArray<string>,
   };
   const serviceLayer = layerCheckpointRollbackService.pipe(
     Layer.provide(
@@ -795,8 +908,9 @@ const seedRollbackHistory = Effect.gen(function* () {
         ThreadCommandExecutor.layer,
         IdAllocator.layer,
         Layer.mock(CheckpointService.CheckpointServiceV2)({
-          restore: ({ targets }) =>
+          restore: ({ targets, onSubmoduleLeft }) =>
             Effect.sync(() => {
+              provider.submodulesLeft.forEach((cwd) => onSubmoduleLeft?.(cwd));
               restored.push(
                 ...targets.map((target) => checkpointId(target.checkpoint.ordinalWithinScope)),
               );
@@ -805,6 +919,7 @@ const seedRollbackHistory = Effect.gen(function* () {
             Effect.sync(() => {
               deletedRefs.push(...checkpoints.map((checkpoint) => checkpoint.id));
             }),
+          checkRestorable: () => Effect.void,
           discardRepositorySnapshots: ({ ordinals }) =>
             Effect.sync(() => {
               discardedRepositoryOrdinals.push(...ordinals);
@@ -846,7 +961,7 @@ const seedRollbackHistory = Effect.gen(function* () {
       ),
     ),
   );
-  const rollback = (ordinal: number, restoreFiles?: boolean) =>
+  const rollback = (ordinal: number, restoreFiles?: boolean, requestId?: CommandId) =>
     Effect.gen(function* () {
       const service = yield* CheckpointRollbackService.CheckpointRollbackServiceV2;
       yield* service.execute({
@@ -855,6 +970,7 @@ const seedRollbackHistory = Effect.gen(function* () {
         scopeId,
         checkpointId: checkpointId(ordinal),
         ...(restoreFiles === undefined ? {} : { restoreFiles }),
+        ...(requestId === undefined ? {} : { requestId }),
       });
     }).pipe(Effect.provide(serviceLayer));
 
@@ -885,6 +1001,19 @@ const layerProjections = ProjectionStore.layer.pipe(
 );
 
 it.layer(layerProjections)("rollback history reads", (it) => {
+  it.effect("names the submodules a rewind could not restore", () =>
+    Effect.gen(function* () {
+      const history = yield* seedRollbackHistory;
+      const requestId = CommandId.make("command:submodule-left");
+      history.provider.submodulesLeft = [`${process.cwd()}/libs/sub`, "/elsewhere/private/linked"];
+      yield* history.rollback(2, true, requestId);
+      assert.deepEqual((yield* history.store.getThread(history.threadId)).rollbackUnrestored, {
+        requestId,
+        repositories: ["libs/sub", "linked"],
+      });
+    }),
+  );
+
   it.effect("rolls back later terminal runs despite obsolete unrelated SQLite payloads", () =>
     Effect.gen(function* () {
       const history = yield* seedRollbackHistory;

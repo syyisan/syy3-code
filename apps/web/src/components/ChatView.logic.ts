@@ -1,15 +1,17 @@
+import { isProviderCheckPending } from "@t3tools/client-runtime/state/provider-instance-display";
 import { toServerClock } from "@t3tools/client-runtime/clock";
+import { deriveThreadTitleSeed } from "@t3tools/client-runtime/operations";
+import { replaceComposerContextReferences } from "@t3tools/shared/composerContextReferences";
 import { msg } from "gt-react";
+import { isProviderReinstallCandidate } from "./ProviderUpdateLaunchNotification.logic";
 import { m, type MessageResolver } from "../i18n/messages";
 import {
   findProviderHandoffAtRewindBoundary,
   type OrchestrationV2ProviderTurn,
   type RunAttemptId,
+  missingWorkspacePath,
+  WORKSPACE_MISSING_ERROR_CODE,
 } from "@t3tools/contracts";
-import {
-  deriveLatestThreadRun,
-  deriveThreadRuntime,
-} from "@t3tools/client-runtime/state/thread-execution";
 import { findRevertCheckpoint } from "@t3tools/client-runtime/state/thread-checkpoints";
 import { turnChanges } from "@t3tools/client-runtime/state/thread-repositories";
 import { COMPACT_COMMAND_PATTERN } from "@t3tools/client-runtime/state/context-window";
@@ -27,7 +29,14 @@ import {
 } from "@t3tools/shared/model";
 import { getProviderModelCapabilities } from "../providerModels";
 import { sanitizeThreadErrorMessage, thrownErrorMessage } from "@t3tools/client-runtime/errors";
-import type { EnvironmentThread, ThreadStructure } from "@t3tools/client-runtime/state/shell";
+import type {
+  EnvironmentThread,
+  EnvironmentThreadShell,
+  ThreadOutline,
+  ThreadRunSummary,
+  ThreadStructure,
+  ThreadStructureRuntime,
+} from "@t3tools/client-runtime/state/shell";
 import {
   ANTIGRAVITY_DEFAULT_MODEL,
   PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
@@ -90,15 +99,17 @@ import {
   type DraftThreadState,
 } from "../composerDraftStore";
 import * as Schema from "effect/Schema";
+import { downloadAttachment } from "../lib/attachmentDownload";
 import { threadHasStarted } from "../lib/chatThreadActions";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { environmentThreadDetails } from "../state/threads";
 import {
   filterTerminalContextsWithText,
-  formatTerminalContextLabel,
+  terminalContextDisplayLabels,
   type TerminalContextDraft,
 } from "../lib/terminalContext";
 import {
+  formatInlineContextReference,
   removeInlineContextReference,
   stripInlineContextReferences,
 } from "~/lib/composerContextReferences";
@@ -613,6 +624,16 @@ export function resolveComposerProviderSelection(input: {
       undefined,
     ) ??
     resolveSelectableProviderInstanceEntry(compatibleEntries, undefined);
+  // Nobody chose a provider here, so without a word the thread would start with another one.
+  const passedOverBrokenEntry =
+    requestedInstanceId == null
+      ? compatibleEntries
+          .slice(0, selectedProviderEntry && compatibleEntries.indexOf(selectedProviderEntry))
+          .find(
+            (entry) =>
+              entry.enabled && entry.isAvailable && isProviderReinstallCandidate(entry.snapshot),
+          )
+      : undefined;
   const unavailableProviderInstanceId = selectedProviderEntry
     ? undefined
     : input.lockedProvider
@@ -620,6 +641,7 @@ export function resolveComposerProviderSelection(input: {
       : requestedInstanceId;
   return {
     selectedProviderEntry,
+    passedOverBrokenEntry,
     requestedInstanceId,
     requestedDriverKind,
     lockedContinuationGroupKey,
@@ -636,6 +658,9 @@ export function getAntigravitySendBlockReason(
   resolve: MessageResolver = m,
 ): string | null {
   if (provider?.driver !== "antigravity") return null;
+  if (isProviderCheckPending(provider)) {
+    return resolve(msg("Checking {name}.", { name: "Antigravity" }));
+  }
   if (!provider.installed) {
     return resolve(msg("Install Antigravity in provider settings before sending."));
   }
@@ -733,6 +758,8 @@ export async function prepareRevertedMessageAttachments(input: {
   httpBaseUrl: string;
   createAssetUrl: Parameters<typeof resolveFileAttachmentUrl>[0]["createAssetUrl"];
 }): Promise<File[]> {
+  // One attachment that fails ends the downloads of the others.
+  const downloads = new AbortController();
   return Promise.all(
     (input.message.attachments ?? []).map(async (attachment) => {
       if (attachment.type !== "image" && attachment.type !== "file") {
@@ -753,16 +780,16 @@ export async function prepareRevertedMessageAttachments(input: {
       const url = resolveAssetUrl(input.httpBaseUrl, result.value.relativeUrl);
       if (url === null)
         throw new Error(m(msg("The environment returned an invalid attachment URL.")));
-      const response = await fetch(url, { signal: AbortSignal.timeout(30_000) });
-      if (!response.ok)
+      const blob = await downloadAttachment(url, downloads.signal);
+      if (blob === null)
         throw new Error(m(msg("Could not restore attachment: {name}", { name: attachment.name })));
-      const file = new File([await response.blob()], attachment.name, {
+      const file = new File([blob], attachment.name, {
         type: attachment.mimeType,
       });
       if (attachment.type === "image") await readComposerImageBytes(file);
       return file;
     }),
-  );
+  ).finally(() => downloads.abort());
 }
 
 export function timelineHasEphemeralPreviewUrls(
@@ -1500,7 +1527,9 @@ export function snapshotComposerSend(contents: ComposerSendContents) {
     messageText,
     /** What a failed send puts back in the composer: the reply returns above it, not in the text. */
     draftText: contents.replyTo
-      ? removeInlineContextReference(messageText, contents.replyTo.contextId).prompt.trimStart()
+      ? trimMessageText(
+          removeInlineContextReference(messageText, contents.replyTo.contextId).prompt,
+        )
       : messageText,
   };
 }
@@ -1640,16 +1669,21 @@ export function optimisticMessageAttachments(
   );
 }
 
-/** Fallback title sources for a message with no text of its own. */
-export function sendTitleFallbackLabels(
+export function deriveComposerSendTitle(
   snapshot: ComposerSendSnapshot,
   resolve: MessageResolver = m,
 ) {
-  const terminalContext = snapshot.terminalContexts[0];
+  const terminalLabels = terminalContextDisplayLabels(snapshot.terminalContexts, resolve);
+  const text = replaceComposerContextReferences(snapshot.messageText, (reference) => {
+    const label = terminalLabels.get(reference.contextId);
+    return reference.kind === "terminal" && label !== undefined
+      ? formatInlineContextReference({ ...reference, label })
+      : reference.source;
+  });
   const reviewComment = snapshot.reviewComments[0];
   const previewAnnotation = snapshot.previewAnnotations[0];
-  return [
-    terminalContext ? formatTerminalContextLabel(terminalContext) : undefined,
+  const fallbackLabels = [
+    terminalLabels.values().next().value,
     reviewComment
       ? resolve(
           msg("Review: {label}", {
@@ -1660,6 +1694,10 @@ export function sendTitleFallbackLabels(
       : undefined,
     previewAnnotation ? previewAnnotationContextLabel(previewAnnotation, resolve) : undefined,
   ];
+  return deriveThreadTitleSeed(
+    { text, attachments: snapshot.attachments, fallbackLabels },
+    resolve,
+  );
 }
 
 /**
@@ -1669,15 +1707,19 @@ export function sendTitleFallbackLabels(
 export function presentThreadShellFromProjection(
   environmentId: EnvironmentId,
   threadId: ThreadId,
-  projection: ThreadStructure,
+  projection: ThreadOutline,
   live: {
     readonly updatedAt: ThreadProjection["updatedAt"];
     readonly lastVisitedAt: ThreadProjection["thread"]["lastVisitedAt"];
+    readonly latestRun: ThreadRunSummary | null;
+    readonly runtime: ThreadStructureRuntime | null;
+    readonly itemCount: number;
+    readonly visibleItemCount: number;
   },
 ) {
-  const { updatedAt, lastVisitedAt } = live;
-  const latestRun = deriveLatestThreadRun(projection);
-  const runtime = deriveThreadRuntime({ ...projection, updatedAt });
+  const { updatedAt, lastVisitedAt, latestRun } = live;
+  const runtime =
+    live.runtime === null ? null : { ...live.runtime, updatedAt: DateTime.formatIso(updatedAt) };
   const pendingRuntimeRequest =
     projection.runtimeRequests.findLast((request) => request.status === "pending") ?? null;
   // Direct links can hydrate detail before the thread enters the shell index.
@@ -1706,8 +1748,8 @@ export function presentThreadShellFromProjection(
         projection.providerThreads.find(
           (thread) => thread.id === projection.thread.activeProviderThreadId,
         )?.goal ?? null,
-      itemCount: projection.turnItems.length,
-      visibleItemCount: projection.visibleTurnItems.length,
+      itemCount: live.itemCount,
+      visibleItemCount: live.visibleItemCount,
       updatedAt,
     }),
     latestRun,
@@ -1719,12 +1761,29 @@ export function presentThreadShellFromProjection(
 const LIVE_RUN_STATUSES = new Set(["queued", "preparing", "starting", "running"]);
 
 /**
+ * The shell's roster, or null when the detail has to tell. The shell tracks work outside the
+ * loaded history but suppresses the roster during a live run.
+ */
+export function shellPendingBackgroundTasks(
+  shell: Pick<EnvironmentThreadShell, "pendingBackgroundTasks" | "runtime"> | null,
+) {
+  return shell !== null && shell.runtime?.activeRunId == null && shell.runtime?.status !== "queued"
+    ? shell.pendingBackgroundTasks
+    : null;
+}
+
+/**
  * Background work the provider still runs after an earlier run ended. It
  * stays listed while a later run is live; that live run's own items are its
  * foreground work, so they never count as background. The provider roster is
  * not run-tied, so it drops entries naming a live run's item by native id.
  */
-export function deriveThreadPendingBackgroundTasks(projection: ThreadStructure | null) {
+export function deriveThreadPendingBackgroundTasks(
+  projection: ThreadStructure | null,
+  shell: Pick<EnvironmentThreadShell, "pendingBackgroundTasks" | "runtime"> | null = null,
+) {
+  const tracked = shellPendingBackgroundTasks(shell);
+  if (tracked !== null) return tracked;
   if (projection === null) return [];
   const sessionError =
     projection.providerSessions.findLast(
@@ -1741,24 +1800,22 @@ export function deriveThreadPendingBackgroundTasks(projection: ThreadStructure |
   const latestRun =
     usageLimitRunPresentedAsLatest(projection.runs, projection.turnItems, sessionError) ??
     latestUnheldRun(projection.runs.filter((run) => !liveRunIds.has(run.id)));
-  return [
-    ...derivePendingBackgroundWork({
-      latestRun,
-      providerThreads: projection.providerThreads.map((thread) => ({
-        ...thread,
-        pendingBackgroundTasks: thread.pendingBackgroundTasks?.filter(
-          (task) => !foregroundTaskIds.has(task.taskId),
-        ),
-      })),
-      turnItems: projection.turnItems.filter(
-        (item) => item.runId === null || !liveRunIds.has(item.runId),
+  return derivePendingBackgroundWork({
+    latestRun,
+    providerThreads: projection.providerThreads.map((thread) => ({
+      ...thread,
+      pendingBackgroundTasks: thread.pendingBackgroundTasks?.filter(
+        (task) => !foregroundTaskIds.has(task.taskId),
       ),
-      activeProviderThreadId: projection.thread.activeProviderThreadId,
-      hasActiveRun: false,
-      runs: projection.runs,
-      pullRequests: projection.thread.pullRequests,
-    }),
-  ];
+    })),
+    turnItems: projection.turnItems.filter(
+      (item) => item.runId === null || !liveRunIds.has(item.runId),
+    ),
+    activeProviderThreadId: projection.thread.activeProviderThreadId,
+    hasActiveRun: false,
+    runs: projection.runs,
+    pullRequests: projection.thread.pullRequests,
+  });
 }
 
 export function hasThreadStartCheckpoint(
@@ -1779,7 +1836,7 @@ export function hasThreadStartCheckpoint(
 }
 
 /** A visible predecessor pins a rewind through its provider turn or the first destination handoff. */
-export function deriveAvailableRevertTurnCounts(projection: ThreadStructure | null) {
+export function deriveAvailableRevertTurnCounts(projection: ThreadOutline | null) {
   const available = new Map<RunId | null, number>();
   const providerThread = projection?.providerThreads.find(
     (candidate) => candidate.id === projection.thread.activeProviderThreadId,
@@ -1840,6 +1897,41 @@ export function isThreadEnvironmentLocked(input: {
   readonly activeProviderThreadId: ProviderThreadId | null;
 }): boolean {
   return input.messageCount > 0 || input.hasRuntime || input.activeProviderThreadId !== null;
+}
+
+/**
+ * The folder the last error says is missing, when it is still this thread's. `reason` is why the
+ * server could not recreate the thread's worktree, and null for a folder nothing recreates.
+ */
+export function missingWorkspaceFailure(input: {
+  readonly workspacePath: string | undefined;
+  readonly worktreePath: string | null;
+  readonly lastError: string | null;
+  readonly lastErrorCode: string | null;
+}): { readonly path: string; readonly reason: string | null } | null {
+  const { workspacePath, worktreePath, lastError, lastErrorCode } = input;
+  if (workspacePath === undefined || lastError === null) return null;
+  const missingPath = missingWorkspacePath(lastError);
+  if (missingPath !== undefined) {
+    return missingPath === workspacePath ? { path: workspacePath, reason: null } : null;
+  }
+  return worktreePath !== null && lastErrorCode === WORKSPACE_MISSING_ERROR_CODE
+    ? { path: worktreePath, reason: lastError }
+    : null;
+}
+
+/** Whether the check of the folder leaves it missing, so its repair card shows. */
+export function showsWorkspaceRecovery(
+  failure: { readonly reason: string | null },
+  check: {
+    readonly error: string | null;
+    readonly entries: ReadonlyArray<{ readonly kind: string } | null> | undefined;
+  },
+): boolean {
+  // A failed check, such as on a connection without filesystem read, must not block sending.
+  if (check.error !== null || check.entries?.[0]?.kind === "directory") return false;
+  // A failed worktree's error can be about a folder this thread has since left.
+  return failure.reason === null || check.entries !== undefined;
 }
 
 // The repair card replaces the missing-folder banner only when it is actually rendered. A failed

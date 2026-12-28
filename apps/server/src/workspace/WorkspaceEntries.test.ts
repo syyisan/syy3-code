@@ -10,7 +10,9 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
+import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
+import { ProjectListEntriesInput, ProjectListEntriesResult } from "@t3tools/contracts";
 import { vi } from "vite-plus/test";
 
 import * as ServerConfig from "../config.ts";
@@ -37,6 +39,9 @@ const layerTest = Layer.empty.pipe(
   ),
   Layer.provideMerge(NodeServices.layer),
 );
+
+const decodeProjectListEntriesInput = Schema.decodeUnknownEffect(ProjectListEntriesInput);
+const encodeProjectListEntriesResult = Schema.encodeEffect(ProjectListEntriesResult);
 
 const makeTempDir = Effect.fn(function* (opts?: { prefix?: string; git?: boolean }) {
   const fileSystem = yield* FileSystem.FileSystem;
@@ -246,6 +251,62 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceEntries", (it) => {
             expect(error._tag).toBe("WorkspaceEntriesReadDirectoryError");
           }
           expect(followed).toEqual([]);
+        }),
+    );
+
+    // Elsewhere `//tmp/x` opens `/tmp/x` while reading as a share, so a real link stands in for one.
+    it.effect.skipIf(!symlinksSupported || HostProcess.Platform.defaultValue() === "win32")(
+      "follows a relative link from where a linked workspace really is",
+      () =>
+        Effect.gen(function* () {
+          const fileSystem = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const repository = yield* makeTempDir();
+          const share = yield* makeTempDir();
+          const cwd = path.join(yield* makeTempDir(), "linked");
+          const app = path.join(repository, "packages", "app");
+          yield* writeTextFile(share, "docs/notes.md");
+          yield* writeTextFile(app, "src/index.ts");
+          yield* writeTextFile(repository, "packages/shared/a.md");
+          yield* fileSystem.symlink(app, cwd);
+          yield* fileSystem.symlink(`/${share}`, path.join(repository, "packages", "brand"));
+          yield* fileSystem.symlink("../brand/docs", path.join(app, "docs"));
+          yield* fileSystem.symlink("../shared", path.join(app, "shared"));
+          yield* fileSystem.symlink(path.join(cwd, "src"), path.join(app, "named"));
+
+          const workspaceEntries = yield* WorkspaceEntries.WorkspaceEntries;
+          const list = (directoryPath: string) =>
+            workspaceEntries.list({ cwd, directoryPath }).pipe(
+              Effect.provideService(HostProcess.Platform, "win32"),
+              Effect.map(({ entries }) => entries.map((entry) => entry.path).toSorted()),
+            );
+
+          expect(yield* list("")).toEqual(["named", "shared", "src"]);
+          expect(yield* list("shared")).toEqual(["shared/a.md"]);
+          expect(yield* list("named")).toEqual(["named/index.ts"]);
+          const error = yield* list("docs").pipe(Effect.flip);
+          expect(error._tag).toBe("WorkspaceEntriesReadDirectoryError");
+        }),
+    );
+
+    it.effect.skipIf(!symlinksSupported || HostProcess.Platform.defaultValue() === "win32")(
+      "follows a link that names a workspace on a share by the path it was opened under",
+      () =>
+        Effect.gen(function* () {
+          const fileSystem = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const share = yield* makeTempDir();
+          const mount = path.join(yield* makeTempDir(), "mount");
+          yield* writeTextFile(share, "app/src/index.ts");
+          yield* fileSystem.symlink(`/${share}`, mount);
+          const cwd = path.join(mount, "app");
+          yield* fileSystem.symlink(path.join(cwd, "src"), path.join(share, "app", "named"));
+
+          const workspaceEntries = yield* WorkspaceEntries.WorkspaceEntries;
+          const { entries } = yield* workspaceEntries
+            .list({ cwd, directoryPath: "named" })
+            .pipe(Effect.provideService(HostProcess.Platform, "win32"));
+          expect(entries).toEqual([{ path: "named/index.ts", kind: "file" }]);
         }),
     );
 
@@ -611,6 +672,9 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceEntries", (it) => {
         yield* writeTextFile(cwd, "src/foo{bar}.ts");
         yield* writeTextFile(cwd, "src/main.ts");
         yield* writeTextFile(cwd, "src/notes.md");
+        // Windows does not allow "?" in a file name.
+        const platform = yield* HostProcess.Platform;
+        if (platform !== "win32") yield* writeTextFile(cwd, "docs/What is new?.md");
 
         const search = (query: string) =>
           searchWorkspaceEntries({ cwd, query, limit: 10 }).pipe(
@@ -621,6 +685,11 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceEntries", (it) => {
           expect(yield* search(query)).toContain("src/app/game/[id]/index.tsx");
         }
         expect(yield* search("foo{bar}.ts")).toContain("src/foo{bar}.ts");
+        if (platform !== "win32") {
+          expect(yield* search("what is new?")).toEqual(["docs/What is new?.md"]);
+        }
+        expect(yield* search("src/ma?n.ts")).toEqual(["src/main.ts"]);
+        expect(yield* search("src/main.ts?")).toEqual([]);
         expect((yield* search("*.{ts,tsx}")).toSorted()).toEqual([
           "src/app/game/[id]/index.tsx",
           "src/foo{bar}.ts",
@@ -695,6 +764,34 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceEntries", (it) => {
         expect(paths).not.toContain(".git");
         expect(paths).not.toContain("vendor/sub/.git");
       }),
+    );
+
+    it.effect.skipIf(!symlinksSupported || HostProcess.Platform.defaultValue() === "win32")(
+      "finds no pasted path that links onto another share from a nested worktree",
+      () =>
+        Effect.gen(function* () {
+          const fileSystem = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const cwd = yield* makeTempDir({ git: true });
+          const share = yield* makeTempDir();
+          yield* writeTextFile(share, "only.ts");
+          yield* writeTextFile(cwd, ".gitignore", ".worktrees/\n");
+          yield* git(cwd, ["add", "."]);
+          yield* git(cwd, ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-m", "init"]);
+          yield* git(cwd, ["worktree", "add", ".worktrees/x"]);
+          yield* writeTextFile(cwd, ".worktrees/x/src/own.ts");
+          yield* fileSystem.symlink(`/${share}`, path.join(cwd, ".worktrees/x/linked"));
+          const search = (query: string, platform: NodeJS.Platform) =>
+            searchWorkspaceEntries({ cwd, query, limit: 10, kind: "file" }).pipe(
+              Effect.provideService(HostProcess.Platform, platform),
+              Effect.map((result) => result.entries.map((entry) => entry.path)),
+            );
+          for (const query of ["linked/only.ts", ".worktrees/x/linked/only.ts"]) {
+            expect(yield* search(query, "linux")).toEqual([".worktrees/x/linked/only.ts"]);
+            expect(yield* search(query, "win32")).toEqual([]);
+          }
+          expect(yield* search("src/own.ts", "win32")).toEqual([".worktrees/x/src/own.ts"]);
+        }),
     );
 
     it.effect("finds pasted paths that already name a nested worktree", () =>
@@ -1713,6 +1810,21 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceEntries", (it) => {
       }),
     );
 
+    it.effect("keeps trailing spaces in listed paths on the wire", () =>
+      Effect.gen(function* () {
+        if ((yield* HostProcess.Platform) === "win32") return;
+        const workspaceEntries = yield* WorkspaceEntries.WorkspaceEntries;
+        const cwd = yield* makeTempDir({ prefix: "t3code-workspace-list-padded-" });
+        yield* writeTextFile(cwd, "dir /notes ", "x");
+
+        const input = yield* decodeProjectListEntriesInput({ cwd, directoryPath: "dir " });
+        const listed = yield* workspaceEntries.list(input);
+        const encoded = yield* encodeProjectListEntriesResult(listed);
+
+        expect(encoded.entries.map((entry) => entry.path)).toEqual(["dir /notes "]);
+      }),
+    );
+
     it.effect("lists symlinks to directories under their link path", () =>
       Effect.gen(function* () {
         if ((yield* HostProcess.Platform) === "win32") return;
@@ -1739,6 +1851,35 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceEntries", (it) => {
           { name: "real-dir", fullPath: path.join(cwd, "real-dir") },
         ]);
       }),
+    );
+
+    it.effect.skipIf(!symlinksSupported)(
+      "leaves out a link onto a network share on Windows without following it",
+      () =>
+        Effect.gen(function* () {
+          const workspaceEntries = yield* WorkspaceEntries.WorkspaceEntries;
+          const fileSystem = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const cwd = yield* makeTempDir({ prefix: "t3code-workspace-browse-share-" });
+          const outside = yield* makeTempDir({ prefix: "t3code-workspace-browse-share-target-" });
+          const link = path.join(cwd, "share-link");
+          yield* Effect.promise(() => NodeFSP.symlink("\\\\attacker.test\\share", link, "dir"));
+          yield* Effect.addFinalizer(() => Effect.promise(() => NodeFSP.unlink(link)));
+          yield* fileSystem.symlink(outside, path.join(cwd, "local-link"));
+
+          const stat = NodeFSP.stat;
+          const followed: Array<string> = [];
+          vi.spyOn(NodeFSP, "stat").mockImplementation((async (target: string) => {
+            followed.push(path.basename(target));
+            return stat(path.basename(target) === "share-link" ? cwd : target);
+          }) as typeof NodeFSP.stat);
+
+          const { entries } = yield* workspaceEntries
+            .browse({ partialPath: yield* appendSeparator(cwd) })
+            .pipe(Effect.provideService(HostProcess.Platform, "win32"));
+          expect(entries.map((entry) => entry.name)).toEqual(["local-link"]);
+          expect(followed).toEqual(["local-link"]);
+        }),
     );
 
     it.effect("orders directories with numeric-aware names", () =>

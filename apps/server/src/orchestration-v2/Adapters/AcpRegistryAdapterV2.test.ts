@@ -668,6 +668,26 @@ describe("AcpRegistryAdapterV2", () => {
       acpRegistryPromptFailure("mistral-vibe", new Error("private defect")).message,
       "Provider turn failed.",
     );
+    const quota = (resetsAt: string) =>
+      acpRegistryPromptFailure(
+        "other-agent",
+        new EffectAcpErrors.AcpRequestError({
+          code: -32003,
+          errorMessage: "Weekly limit reached",
+          data: { resetsAt },
+        }),
+      );
+    assert.deepEqual(quota("2026-10-09T09:00:00Z"), {
+      class: "usage_limit",
+      code: "-32003",
+      message: "Weekly limit reached",
+      retryable: null,
+      resetAt: "2026-10-09T09:00:00.000Z",
+    });
+    for (const unusable of ["2026-10-09T09:00:00", "2026-02-30T09:00:00Z"]) {
+      assert.equal(quota(unusable).class, "usage_limit");
+      assert.isUndefined(quota(unusable).resetAt);
+    }
     const rejected = acpRegistryPromptFailure(
       "any-agent",
       new EffectAcpErrors.AcpRequestError({
@@ -910,6 +930,90 @@ describe("AcpRegistryAdapterV2", () => {
         storedModePick: "auto",
       }).pipe(Effect.provide(layerTest)),
     );
+
+    // Cline 3.0.76: the model catalog follows the provider option, so a ClinePass
+    // model is offered only after provider=cline-pass is applied.
+    it.effect("applies the selected provider before checking the model it offers", () => {
+      const providerOption = (currentValue: string) => ({
+        id: "provider",
+        name: "Provider",
+        category: "_provider",
+        type: "select",
+        currentValue,
+        options: ["cline", "cline-pass"].map((value) => ({ value, name: value })),
+      });
+      const clineModelOption = (currentValue: string, values: ReadonlyArray<string>) => ({
+        id: "model",
+        name: "Model",
+        category: "model",
+        type: "select",
+        currentValue,
+        options: values.map((value) => ({ value, name: value })),
+      });
+      const passModel = "cline-pass/deepseek-v4.1-flash-1017";
+      const freeModel = "cline-free/nemotron-3.5-super-vl";
+      const passCatalog = [passModel, freeModel];
+      return openWithStoredPicks({
+        setup: {
+          configOptions: [providerOption("cline"), clineModelOption(freeModel, [freeModel])],
+        },
+        storedModel: passModel,
+        storedOptions: [{ id: "provider", value: "cline-pass" }],
+        pickFrames: [
+          outbound("session/set_config_option", {
+            sessionId: "agent-session",
+            configId: "provider",
+            value: "cline-pass",
+          }),
+          answer("session/set_config_option", {
+            configOptions: [providerOption("cline-pass"), clineModelOption(freeModel, passCatalog)],
+          }),
+          outbound("session/set_config_option", {
+            sessionId: "agent-session",
+            configId: "model",
+            value: passModel,
+          }),
+          answer("session/set_config_option", {
+            configOptions: [providerOption("cline-pass"), clineModelOption(passModel, passCatalog)],
+          }),
+        ],
+      }).pipe(Effect.provide(layerTest));
+    });
+
+    it.effect("rejects a model the selected provider still does not offer", () => {
+      const providerOption = (currentValue: string) => ({
+        id: "provider",
+        name: "Provider",
+        category: "_provider",
+        type: "select",
+        currentValue,
+        options: ["cline", "cline-pass"].map((value) => ({ value, name: value })),
+      });
+      const freeModelOption = {
+        id: "model",
+        name: "Model",
+        category: "model",
+        type: "select",
+        currentValue: "free",
+        options: [{ value: "free", name: "free" }],
+      };
+      return openWithStoredPicks({
+        setup: { configOptions: [providerOption("cline"), freeModelOption] },
+        storedModel: "bogus",
+        storedOptions: [{ id: "provider", value: "cline-pass" }],
+        rejectedModel: "bogus",
+        pickFrames: [
+          outbound("session/set_config_option", {
+            sessionId: "agent-session",
+            configId: "provider",
+            value: "cline-pass",
+          }),
+          answer("session/set_config_option", {
+            configOptions: [providerOption("cline-pass"), freeModelOption],
+          }),
+        ],
+      }).pipe(Effect.provide(layerTest));
+    });
 
     const modelOption = (id: string, currentValue: string, grouped = false) => ({
       id,
@@ -1441,8 +1545,8 @@ describe("AcpRegistryAdapterV2", () => {
         undefined,
         false,
       );
-      assert.isUndefined(
-        fallback.runtime.hasPendingBackgroundWork,
+      assert.isFalse(
+        yield* fallback.runtime.hasPendingBackgroundWork!,
         "an adapter without a continuation dispatcher must use ordinary prompt completion",
       );
       yield* fallback.runtime.startTurn(fallback.turnInput(1));
@@ -2141,6 +2245,15 @@ describe("AcpRegistryAdapterV2", () => {
       const terminal = foreground.find((event) => event.type === "turn.terminal");
       assert.isDefined(terminal, "the run settles once Copilot's foreground work is idle");
       assert.equal(terminal?.type === "turn.terminal" ? terminal.status : null, "completed");
+      const settledThread = foreground.findLast(
+        (event) => event.type === "provider_thread.updated",
+      );
+      assert.isDefined(
+        settledThread?.type === "provider_thread.updated"
+          ? settledThread.providerThread.nativeMetadata?.deliveredInstructions?.instructions
+          : undefined,
+        "a completed turn read T3's instructions although its prompt was never answered",
+      );
       yield* session.runtime.startTurn(session.turnInput(2));
       const second = yield* session.throughMarker("after second idle");
       const secondTerminal = second.find((event) => event.type === "turn.terminal");
@@ -2577,6 +2690,195 @@ describe("AcpRegistryAdapterV2", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
+  // regression: #54448 ACP v2 lists background work in the state_update `background` snapshot
+  it.effect("keeps a terminal the agent lists as background work pending after idle", () =>
+    Effect.gen(function* () {
+      const { update } = claudeFrames;
+      const gate = makeProviderReplayGate(["terminal-exit"]);
+      const listed = [{ type: "terminal", terminalId: "term-1" }];
+      const session = yield* openClaudeReplaySession(
+        [
+          ...claudeFrames.open,
+          ...claudeFrames.prompt(1),
+          update(CLAUDE_ROOT_SESSION, {
+            sessionUpdate: "state_update",
+            state: "running",
+            background: [],
+          }),
+          update(CLAUDE_ROOT_SESSION, {
+            sessionUpdate: "tool_call_update",
+            toolCallId: "call-1",
+            name: "Bash",
+            kind: "execute",
+            title: "Run sleep 60",
+            status: "in_progress",
+            rawInput: { command: "sleep 60", run_in_background: true },
+          }),
+          update(CLAUDE_ROOT_SESSION, {
+            sessionUpdate: "terminal_update",
+            terminalId: "term-1",
+            command: "sleep 60",
+          }),
+          update(CLAUDE_ROOT_SESSION, {
+            sessionUpdate: "tool_call_update",
+            toolCallId: "call-1",
+            status: "completed",
+            content: [{ type: "terminal", terminalId: "term-1" }],
+          }),
+          update(CLAUDE_ROOT_SESSION, {
+            sessionUpdate: "state_update",
+            state: "running",
+            background: listed,
+          }),
+          update(CLAUDE_ROOT_SESSION, {
+            sessionUpdate: "agent_message_chunk",
+            messageId: "reply-1",
+            content: { type: "text", text: "Launched." },
+          }),
+          update(CLAUDE_ROOT_SESSION, {
+            sessionUpdate: "state_update",
+            state: "idle",
+            stopReason: "end_turn",
+            background: listed,
+          }),
+          {
+            ...update(CLAUDE_ROOT_SESSION, {
+              sessionUpdate: "terminal_update",
+              terminalId: "term-1",
+              exitStatus: { exitCode: 0 },
+            }),
+            label: "terminal-exit",
+          },
+          update(CLAUDE_ROOT_SESSION, {
+            sessionUpdate: "state_update",
+            state: "idle",
+            stopReason: "end_turn",
+            background: [],
+          }),
+        ],
+        gate,
+        true,
+        { source: "local", commandPath: "/opt/bin/local-acp" },
+      );
+      yield* session.runtime.startTurn(session.turnInput(1));
+      const events = yield* session.until((event) => event.type === "turn.terminal");
+      const terminal = events.at(-1);
+      if (terminal?.type !== "turn.terminal") throw new Error("Missing root terminal");
+      assert.equal(terminal.status, "completed");
+      const pending = events.flatMap((event) =>
+        event.type === "provider_thread.updated"
+          ? [event.providerThread.pendingBackgroundTasks ?? []]
+          : [],
+      );
+      assert.isTrue(
+        (pending.at(-1)?.length ?? 0) > 0,
+        "the listed terminal is still running, so the thread has a pending background task",
+      );
+      assert.isTrue(yield* session.runtime.hasPendingBackgroundWork!);
+
+      gate.release("terminal-exit");
+      const cleared = (yield* session.until(
+        (event) =>
+          event.type === "provider_thread.updated" &&
+          event.providerThread.pendingBackgroundTasks?.length === 0,
+      )).at(-1);
+      if (cleared?.type !== "provider_thread.updated") throw new Error("Missing cleared roster");
+      // The settled run stores the turn's closing roster, so the clear has to reach that run.
+      assert.isUndefined(cleared.sessionScoped);
+      assert.equal(cleared.providerThread.status, "idle");
+      assert.isFalse(yield* session.runtime.hasPendingBackgroundWork!);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("clears a listed terminal the agent drops right after the turn ends", () =>
+    Effect.gen(function* () {
+      const { update } = claudeFrames;
+      const idle = (background: ReadonlyArray<unknown>) =>
+        update(CLAUDE_ROOT_SESSION, {
+          sessionUpdate: "state_update",
+          state: "idle",
+          stopReason: "end_turn",
+          background,
+        });
+      const session = yield* openClaudeReplaySession(
+        [
+          ...claudeFrames.open,
+          ...claudeFrames.prompt(1),
+          update(CLAUDE_ROOT_SESSION, {
+            sessionUpdate: "terminal_update",
+            terminalId: "term-1",
+            command: "sleep 60",
+          }),
+          idle([{ type: "terminal", terminalId: "term-1" }]),
+          idle([]),
+        ],
+        undefined,
+        true,
+        { source: "local", commandPath: "/opt/bin/local-acp" },
+      );
+      yield* session.runtime.startTurn(session.turnInput(1));
+      const events = yield* session.until(
+        (event) =>
+          event.type === "provider_thread.updated" &&
+          event.providerThread.pendingBackgroundTasks?.length === 0,
+      );
+      const rosters = events.flatMap((event) =>
+        event.type === "provider_thread.updated" || event.type === "turn.terminal" ? [event] : [],
+      );
+      const [closing, terminal, cleared] = rosters.slice(-3);
+      if (closing?.type !== "provider_thread.updated") throw new Error("Missing closing roster");
+      assert.deepEqual(closing.providerThread.pendingBackgroundTasks, [
+        { taskId: "term-1", kind: "command", description: "sleep 60" },
+      ]);
+      assert.equal(terminal?.type, "turn.terminal");
+      if (cleared?.type !== "provider_thread.updated") throw new Error("Missing cleared roster");
+      assert.isUndefined(cleared.sessionScoped);
+      assert.equal(cleared.providerThread.status, "idle");
+      assert.isFalse(yield* session.runtime.hasPendingBackgroundWork!);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("clears a listed terminal when the agent exits after the turn ends", () =>
+    Effect.gen(function* () {
+      const { update } = claudeFrames;
+      const session = yield* openClaudeReplaySession(
+        [
+          ...claudeFrames.open,
+          ...claudeFrames.prompt(1),
+          update(CLAUDE_ROOT_SESSION, {
+            sessionUpdate: "terminal_update",
+            terminalId: "term-1",
+            command: "sleep 60",
+          }),
+          update(CLAUDE_ROOT_SESSION, {
+            sessionUpdate: "state_update",
+            state: "idle",
+            stopReason: "end_turn",
+            background: [{ type: "terminal", terminalId: "term-1" }],
+          }),
+        ],
+        undefined,
+        true,
+        { source: "local", commandPath: "/opt/bin/local-acp" },
+      );
+      yield* session.runtime.startTurn(session.turnInput(1));
+      const settled = yield* session.until((event) => event.type === "turn.terminal");
+      const closing = settled.findLast((event) => event.type === "provider_thread.updated");
+      if (closing?.type !== "provider_thread.updated") throw new Error("Missing closing roster");
+      assert.lengthOf(closing.providerThread.pendingBackgroundTasks ?? [], 1);
+
+      yield* session.terminate();
+      const cleared = (yield* session.until(
+        (event) => event.type === "provider_thread.updated",
+      )).at(-1);
+      if (cleared?.type !== "provider_thread.updated") throw new Error("Missing cleared roster");
+      assert.deepEqual(cleared.providerThread.pendingBackgroundTasks, []);
+      assert.isUndefined(cleared.sessionScoped);
+      assert.equal(cleared.providerThread.status, "idle");
+      assert.isFalse(yield* session.runtime.hasPendingBackgroundWork!);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect("does not take a nested child's reply on its parent as new work for the parent", () =>
     Effect.gen(function* () {
       const { update, childState } = claudeFrames;
@@ -2741,9 +3043,10 @@ describe("AcpRegistryAdapterV2", () => {
           },
         ],
       );
-      const { threadId, modelSelection, runtimePolicy } = session.turnInput(1);
+      const { modelSelection, runtimePolicy } = session.turnInput(1);
       const replaceThread = {
-        threadId,
+        // The same thread would keep this process and only open a new session on it.
+        threadId: ThreadId.make("thread-hermes-replacement"),
         modelSelection,
         runtimePolicy,
         forceNewNativeThread: true,

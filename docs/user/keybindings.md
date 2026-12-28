@@ -10,7 +10,7 @@ actions menu. **Reset to default** brings it back.
 
 `mod+shift+d` starts dictation in the focused editor, or the composer, and finishes it on the next press;
 `Esc` discards the recording. Change the chord under **Composer: Start or Finish
-Dictation**, and the hold or toggle behavior in **Settings → Voice**. See
+Dictation**, and the hold or toggle behavior in **Settings → Voice → Advanced**. See
 [Voice input](./voice-input.md).
 
 In **Settings → Chat → Send shortcut**, choose whether Enter sends, requires
@@ -25,13 +25,16 @@ does the same. Change these shortcuts in **Settings → Keybindings** under
 **Composer: Opposite Queue or Steer Action**, **Composer: Start in Background**,
 or **Composer: Send and Start New Thread**. In an idle thread, `mod+Enter` instead
 sends and goes to the next thread in the list (**Composer: Send and Go to Next
-Thread**); add `Shift` if your send shortcut already requires `mod+Enter`. These
+Thread**); add `Shift` if your send shortcut already requires `mod+Enter`. It
+stays in the thread for a draft you began while a turn was running, and while
+messages are queued or background work is still going. These
 bindings take priority over the send shortcut. Click the send button to use the configured follow-up behavior.
 
 When a thread has queued messages, `mod+Shift+Enter` sends the first one as a steer
 while a turn is running, or as a new turn when the thread is stopped. `Ctrl+Enter`
 does the same outside the terminal and other text fields: while typing in the
-composer on macOS, or when the composer is empty on Windows and Linux. Change them
+composer on macOS, or when the composer is empty on Windows and Linux. There it also
+sends the first queued message, and keeps your draft, once the thread is stopped. Change them
 under **Queue: Send First Queued Message** in Keybindings.
 
 Use `mod+shift+m` to choose a model and `mod+shift+h` to choose a host.
@@ -79,6 +82,13 @@ hidden between changes. Enter and `Shift+Enter` move between matches, and a
 match in a folded file opens it. Escape closes the search. This shortcut is not
 configurable. A very large uncommitted diff loads its files as you scroll, and
 find only searches the files loaded so far.
+
+## Find in a rendered Markdown file
+
+With focus in the right panel or the file dialog that shows the file, press the `preview.find`
+shortcut (`mod+f` by default). Find searches the text as it is shown, including parts you have not
+scrolled to. Enter and `Shift+Enter` move between matches, and Escape closes the search. The
+composer, the file tree and other previews keep the shortcut for themselves.
 
 ## iPad
 
@@ -160,9 +170,11 @@ Combine keys with `!` for not, `&&` for and, `||` for or, and parentheses:
 
 ## Find in the current thread
 
-`chat.find` searches conversation messages and proposed plans in the active thread. Entering a
+`chat.find` searches conversation messages, including formulas, proposed plans and the text of
+[visual replies](html-renders.md) in the active thread. Entering a
 query searches the entire thread, including older messages. Thread search requires server support;
-update an older server to enable it. Select **Retry** if a search fails. It defaults to
+update an older server to enable it. Plain letters also find accented ones, so `resume` finds
+`résumé`; type the accent to find only that letter. Select **Retry** if a search fails. It defaults to
 `mod+f` outside terminals and previews. Press **Enter** or **Shift+Enter** (or `mod+g` and
 `mod+shift+g`) in the find box to move between matches, and **Escape** to close find.
 
@@ -171,7 +183,8 @@ update an older server to enable it. Select **Retry** if a search fails. It defa
 `preview.find` (`mod+f` while a browser has focus) searches the open page in the desktop app. It
 is also in the browser's **⋮** menu and the command palette. A page that handles `mod+f` itself,
 such as a code editor, keeps its own find. Use the **⋮** menu to reach the browser's find there.
-Streamed browser tabs and syy3code in a web browser do not support it.
+Streamed browser tabs and syy3code in a web browser do not support it. The same command also
+searches [a rendered Markdown file](#find-in-a-rendered-markdown-file), on every client.
 
 ## Precedence
 
@@ -184,12 +197,27 @@ a shortcut.
 `thread.stop` interrupts the running turn in the focused thread. It has no default
 shortcut; assign one in **Settings → Keybindings**.
 
+- `broadcastMode.toggle` turns [broadcast mode](./broadcast-mode.md) on or off. It has no default shortcut, and works while the terminal is focused.
 - `thread.popout` (desktop only) opens the thread in its own window or returns it to the main window. Enable **Settings → Labs → Thread pop-out windows** and assign a shortcut to use it.
 
 `thread.previousTurn` and `thread.nextTurn` jump between prompts in the open
 thread. Run them from the command palette or assign shortcuts in **Settings →
 Keybindings**. If a jump reaches unloaded history, the command loads a page.
 Use it again after the page loads to continue.
+
+In the desktop app, `Ctrl+Tab` and `Ctrl+Shift+Tab` go to the next and previous thread in
+the sidebar, wrapping around at the ends. In a browser these keys belong to the
+browser's own tabs; assign other shortcuts to **Thread: Next** and **Thread: Previous** there.
+
+`thread.recent.next` and `thread.recent.previous` switch between threads in the order you
+last opened them. They have no default shortcut. With a `Ctrl` shortcut such as `ctrl+tab`, a quick
+press switches at once. Keep `Ctrl` held to see the list, press the key again to move through it, and
+release `Ctrl` to open the selected thread. **Escape** cancels. Shortcuts without `Ctrl` switch at once.
+From the command palette, **Recent Threads: Next**
+goes straight to the thread you had open before this one.
+
+`thread.toggleRead` marks the open thread read or unread, like **Mark read** and
+**Mark unread** in the thread menu. It has no default shortcut.
 
 `thread.regenerateTitle` generates a new title for the focused thread, like
 **Regenerate title** in the thread menu. It has no default shortcut.
@@ -232,9 +260,9 @@ prefix reaches it. On macOS, `Cmd+B` still toggles the sidebar there.
 ## Desktop quit shortcut
 
 Use `Cmd+Q` on macOS or `Ctrl+Q` on Windows and Linux. In the default **Hold** mode,
-hold for 1.2 seconds or press twice within 500 milliseconds. Holding requires
-keyboard repeat; if repeat is disabled, use two presses or the application menu.
+hold for 1.2 seconds. On Windows and Linux, holding requires keyboard repeat; if repeat is
+disabled, choose another mode or use the application menu.
 
 Change **Settings → General → Confirmations → Quit shortcut** to **Direct** for a
-single press or **Double press** for two presses only. Choosing **Quit** from the
+single press or **Double press** for two presses within 500 milliseconds. Choosing **Quit** from the
 application menu always quits immediately.

@@ -139,3 +139,21 @@ describe("DesktopHomeOwner.homeOwnedMessage", () => {
     assert.notInclude(DesktopHomeOwner.unknownHomeOwnerMessage(null), '--base-dir "');
   });
 });
+
+describe("DesktopHomeOwner.describeHeldHome", () => {
+  it.effect("does not offer this app's commands for a home T3 Code runs on", () =>
+    withTempHome((userdata) =>
+      Effect.gen(function* () {
+        assert.include(yield* DesktopHomeOwner.describeHeldHome(), "service uninstall");
+
+        using database = new NodeSqlite.DatabaseSync(`${userdata}/statev2.sqlite`);
+        database.exec(
+          "CREATE TABLE effect_sql_migrations (migration_id INTEGER PRIMARY KEY, name TEXT); INSERT INTO effect_sql_migrations VALUES (81, 'ProjectionMessageSearchText');",
+        );
+        const message = yield* DesktopHomeOwner.describeHeldHome();
+        assert.include(message, "T3 Code or M3 Code is running");
+        assert.notInclude(message, "service uninstall");
+      }),
+    ),
+  );
+});

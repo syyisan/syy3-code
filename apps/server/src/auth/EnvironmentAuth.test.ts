@@ -840,6 +840,48 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
       ),
     );
 
+    it.effect("signs the desktop app in again without reviving its revoked session", () =>
+      Effect.gen(function* () {
+        const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
+        const pairing = yield* serverAuth.issuePairingCredential();
+        const paired = yield* serverAuth.exchangeBootstrapCredentialForAccessToken(
+          pairing.credential,
+          undefined,
+          requestMetadata,
+        );
+        const authenticate = (token: string) =>
+          serverAuth.authenticateHttpRequest(makeBearerRequest(token));
+        const otherDevice = yield* authenticate(paired.access_token);
+        const signIn = serverAuth.exchangeBootstrapCredentialForAccessToken(
+          "desktop-bootstrap-token",
+          undefined,
+          requestMetadata,
+        );
+        const revoked = yield* signIn;
+        const revokedSession = yield* authenticate(revoked.access_token);
+        yield* serverAuth.revokeClientSession(otherDevice.sessionId, revokedSession.sessionId);
+
+        // The refused token itself buys nothing, and neither does a spent pairing link.
+        for (const credential of [revoked.access_token, pairing.credential]) {
+          const refused = yield* serverAuth
+            .exchangeBootstrapCredentialForAccessToken(credential, undefined, requestMetadata)
+            .pipe(Effect.flip);
+          expect(refused._tag).toBe("ServerAuthInvalidCredentialError");
+        }
+
+        const session = yield* authenticate((yield* signIn).access_token);
+        expect(session.sessionId).not.toBe(revokedSession.sessionId);
+        expect(session.scopes).toEqual(revokedSession.scopes);
+        const error = yield* authenticate(revoked.access_token).pipe(Effect.flip);
+        expect(error._tag).toBe("ServerAuthInvalidCredentialError");
+        const active = (yield* serverAuth.listSessions()).map((entry) => entry.sessionId);
+        expect(active).toHaveLength(2);
+        expect(active).toEqual(expect.arrayContaining([otherDevice.sessionId, session.sessionId]));
+      }).pipe(
+        Effect.provide(layerEnvironmentAuth({ desktopBootstrapToken: "desktop-bootstrap-token" })),
+      ),
+    );
+
     it.effect("issues startup pairing URLs that bootstrap administrative sessions", () =>
       Effect.gen(function* () {
         const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;

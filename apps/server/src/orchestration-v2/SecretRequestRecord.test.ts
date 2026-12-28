@@ -1,6 +1,7 @@
 import { assert, it } from "@effect/vitest";
 import {
   CommandId,
+  EnvironmentId,
   EventId,
   MessageId,
   NodeId,
@@ -87,6 +88,7 @@ const now = DateTime.makeUnsafe("2026-11-11T20:00:00.000Z");
 const seedRunningTurn = Effect.fn("seedRunningTurn")(function* (
   scope: string,
   openSession = false,
+  capabilities = CodexProviderCapabilitiesV2,
 ) {
   const orchestrator = yield* Orchestrator.OrchestratorV2;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
@@ -136,7 +138,7 @@ const seedRunningTurn = Effect.fn("seedRunningTurn")(function* (
       status: "ready",
       cwd: "/repo",
       model: modelSelection.model,
-      capabilities: CodexProviderCapabilitiesV2,
+      capabilities,
       createdAt: now,
       updatedAt: now,
       lastError: null,
@@ -499,4 +501,45 @@ it.effect(
       );
       yield* orchestrator.awaitActiveSteerDelivery(interrupted.threadId);
     }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("a restart that stops the running turn names the thread whose agent sent it", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const linkedSender = {
+      environmentId: EnvironmentId.make("environment:laptop"),
+      threadId: ThreadId.make("thread:laptop-sender"),
+      title: "Laptop sender",
+    };
+    const senderThreadId = ThreadId.make("thread:sender");
+    for (const [name, sender, stoppedBy] of [
+      ["user", {}, undefined],
+      ["agent", { senderThreadId }, { threadId: senderThreadId }],
+      ["linked", { linkedSender }, linkedSender],
+    ] as const) {
+      const seeded = yield* seedRunningTurn(`restart-stopped-by-${name}`, false, {
+        ...CodexProviderCapabilitiesV2,
+        turns: { ...CodexProviderCapabilitiesV2.turns, supportsSteeringByInterruptRestart: false },
+      });
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make(`restart:${name}`),
+        threadId: seeded.threadId,
+        messageId: MessageId.make(`message:restart:${name}`),
+        text: "Start over",
+        attachments: [],
+        dispatchMode: { type: "restart_active", targetRunId: seeded.runId },
+        createdBy: name === "user" ? "user" : "agent",
+        creationSource: name === "user" ? "web" : "mcp",
+        ...sender,
+      });
+      const { turnItems } = yield* orchestrator.getThreadProjection(seeded.threadId);
+      assert.deepEqual(
+        turnItems.flatMap((item) =>
+          item.type === "run_interrupt_request" ? [item.stoppedBy] : [],
+        ),
+        [stoppedBy],
+      );
+    }
+  }).pipe(Effect.provide(layerTest)),
 );

@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { parseDesktopSnapShotShortcut, snapShotShortcutKeyLabels } from "./snapShotShortcut";
+import {
+  parseDesktopSnapShotShortcut,
+  snapShotKeybindingConflict,
+  snapShotShortcutKeyLabels,
+} from "./snapShotShortcut";
+import { compileResolvedKeybindingsConfig } from "@t3tools/shared/keybindings";
 
 describe("desktop-approved window capture shortcut labels", () => {
   it.each([
@@ -31,4 +36,23 @@ describe("desktop-approved window capture shortcut labels", () => {
   ])("does not guess keys from an unrecognized description: %s", (label) => {
     expect(parseDesktopSnapShotShortcut(label)).toBeNull();
   });
+});
+
+describe("snapShotKeybindingConflict", () => {
+  const conflict = (when: string) =>
+    snapShotKeybindingConflict(
+      parseDesktopSnapShotShortcut("ctrl+alt+9")!,
+      compileResolvedKeybindingsConfig([{ key: "ctrl+alt+9", command: "terminal.toggle", when }]),
+      "Linux x86_64",
+    );
+
+  it.each(["false", "isMac", "isWeb && terminalFocus", "!isDesktop || isMac"])(
+    "ignores a binding that can never match here: %s",
+    (when) => expect(conflict(when)).toBeNull(),
+  );
+
+  it.each(["!isMac", "terminalFocus", "isDesktop && !terminalFocus"])(
+    "still reports a binding that can match here: %s",
+    (when) => expect(conflict(when)).toBe("terminal.toggle"),
+  );
 });

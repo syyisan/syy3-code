@@ -1,4 +1,5 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import { formatConjunctionList } from "@t3tools/client-runtime/list-format";
 import {
   defaultInstanceIdForDriver,
   PROVIDER_DISPLAY_NAMES,
@@ -14,7 +15,8 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import { msg } from "gt-react";
 
-import { m, type MessageResolver } from "../i18n/messages";
+import { getActiveLocale, m, type MessageResolver } from "../i18n/messages";
+import { reuseProvidersIgnoringCheckedAt } from "../state/serverProviders.logic";
 
 export type ProviderUpdateCandidate = ServerProvider & {
   readonly versionAdvisory: NonNullable<ServerProvider["versionAdvisory"]> & {
@@ -148,7 +150,18 @@ export function isProviderUpdateActive(provider: Pick<ServerProvider, "updateSta
   return provider.updateState?.status === "queued" || provider.updateState?.status === "running";
 }
 
-export function collectProviderUpdateCandidates(
+/** Whether a CLI cannot start only because an update is replacing it, as after a restart mid-update. */
+export function isProviderDownForUpdate(
+  provider: Pick<ServerProvider, "status" | "auth" | "updateState">,
+): boolean {
+  return (
+    provider.status === "error" &&
+    provider.auth.status !== "unauthenticated" &&
+    isProviderUpdateActive(provider)
+  );
+}
+
+function collectProviderUpdateCandidates(
   providers: ReadonlyArray<ServerProvider>,
 ): ProviderUpdateCandidate[] {
   return dedupeProvidersByDriver(providers.filter(isProviderUpdateCandidate));
@@ -163,6 +176,23 @@ export function isProviderSettingsUpdateCandidate(
     provider.compatibilityAdvisory?.latestVersionStatus !== "unsupported" &&
     provider.versionAdvisory?.status === "behind_latest" &&
     provider.versionAdvisory.canUpdate === true
+  );
+}
+
+/**
+ * A CLI whose files are gone, as after an update that was cut off. A failed check alone is no proof,
+ * so this waits for the server to say so; older servers never do.
+ */
+export function isProviderReinstallCandidate(
+  provider: ServerProvider,
+): provider is ProviderSettingsUpdateCandidate {
+  return (
+    provider.enabled &&
+    provider.status === "error" &&
+    provider.compatibilityAdvisory?.latestVersionStatus !== "broken" &&
+    provider.compatibilityAdvisory?.latestVersionStatus !== "unsupported" &&
+    provider.versionAdvisory?.canUpdate === true &&
+    provider.versionAdvisory.needsReinstall === true
   );
 }
 
@@ -204,6 +234,17 @@ export function canOneClickUpdateProviderCandidate(
   );
 }
 
+/** Picks targets from fresh check times, then keeps `previous` while only check times change. */
+export function reuseProviderUpdateCandidates(
+  previous: ReadonlyArray<ProviderUpdateCandidate> | null,
+  providers: ReadonlyArray<ServerProvider>,
+): ReadonlyArray<ProviderUpdateCandidate> {
+  const candidates = collectProviderUpdateCandidates(providers).filter((candidate) =>
+    canOneClickUpdateProviderCandidate(candidate, providers),
+  );
+  return reuseProvidersIgnoringCheckedAt(previous, candidates);
+}
+
 function formatProviderList(
   providers: ReadonlyArray<Pick<ServerProvider, "driver">>,
   resolve: MessageResolver,
@@ -211,16 +252,7 @@ function formatProviderList(
   const names = providers.map(
     (provider) => PROVIDER_DISPLAY_NAMES[provider.driver] ?? provider.driver,
   );
-  if (names.length <= 1) return names.join("");
-  if (names.length === 2) {
-    return resolve(msg("{first} and {second}", { first: names[0], second: names[1] }));
-  }
-  return resolve(
-    msg("{items}, and {last}", {
-      items: names.slice(0, -1).join(", "),
-      last: names[names.length - 1],
-    }),
-  );
+  return formatConjunctionList(names, getActiveLocale(), resolve);
 }
 
 export interface ProviderUpdateRun {
@@ -236,7 +268,11 @@ export interface ProviderUpdateRun {
 
 export type ProviderUpdateRunOutcome =
   | { readonly status: "interrupted" }
-  | { readonly status: "updated"; readonly message: string | null }
+  | {
+      readonly status: "updated";
+      readonly driver: ProviderDriverKind;
+      readonly message: string | null;
+    }
   | { readonly status: "failed"; readonly line: string };
 
 export function getProviderUpdateRunOutcome(
@@ -258,11 +294,21 @@ export function getProviderUpdateRunOutcome(
   const updateState = provider?.updateState;
   const restartNotice = provider ? getProviderRestartNotice(provider) : null;
   return updateState?.status === "succeeded"
-    ? { status: "updated", message: restartNotice ? `${label}: ${restartNotice}` : null }
+    ? {
+        status: "updated",
+        driver: run.driver,
+        message: restartNotice ? `${label}: ${restartNotice}` : null,
+      }
     : {
         status: "failed",
         line: `${label}: ${updateState?.message ?? resolve(msg("Provider update did not finish."))}`,
       };
+}
+
+export function countUpdatedProviders(outcomes: ReadonlyArray<ProviderUpdateRunOutcome>) {
+  return new Set(
+    outcomes.flatMap((outcome) => (outcome.status === "updated" ? [outcome.driver] : [])),
+  ).size;
 }
 
 export function getProviderUpdateRunToastView(
@@ -290,19 +336,19 @@ export function getProviderUpdateRunToastView(
     ),
   ];
   if (failureLines.length === 0) {
+    const count = countUpdatedProviders(settled);
     return {
       type: "success",
       title:
-        settled.length === 1
+        count === 1
           ? resolve(msg("Provider updated"))
           : resolve(
               msg(
                 "{count, plural, one {{count} providers updated} other {{count} providers updated}}",
-                { count: settled.length },
+                { count },
               ),
             ),
-      description:
-        successMessages.join("\n") || getProviderUpdatedDescription(settled.length, resolve),
+      description: successMessages.join("\n") || getProviderUpdatedDescription(count, resolve),
     };
   }
   return {

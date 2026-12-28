@@ -103,16 +103,27 @@ describe("pending reactions", () => {
       new Map([
         ["heart", { reacted: true }],
         ["rocket", { reacted: true }],
-        ["eyes", { reacted: true, saved: true }],
+        ["eyes", { reacted: true, savedAt: 10 }],
         ["laugh", { reacted: false }],
-        ["thumbs-up", { reacted: false, saved: true }],
+        ["thumbs-up", { reacted: false, savedAt: 10 }],
       ]),
     );
     expect([...retained]).toEqual([
       ["heart", { reacted: true }],
       ["rocket", { reacted: true }],
-      ["eyes", { reacted: true, saved: true }],
+      ["eyes", { reacted: true, savedAt: 10 }],
       ["laugh", { reacted: false }],
+    ]);
+  });
+
+  it("follows a host read that settled after the save, but not one from before it", () => {
+    const saved = new Map([
+      ["heart", { reacted: true, savedAt: 10 }],
+      ["eyes", { reacted: true }],
+    ] as const);
+    expect([...retainPendingPullRequestReactions([], saved, 10)]).toEqual([...saved]);
+    expect([...retainPendingPullRequestReactions([], saved, 11)]).toEqual([
+      ["eyes", { reacted: true }],
     ]);
   });
 

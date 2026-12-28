@@ -19,7 +19,10 @@ Custom Cursor MCP servers and plugins are not configured in syy3code. They load 
 machine's Cursor config when the agent opens: project `.cursor/mcp.json`, user `~/.cursor/mcp.json`,
 and installed plugins under `~/.cursor/plugins`. A project's own Cursor config, including its
 `.cursor/mcp.json`, loads only in **Full access**; in the other
-[permission modes](./permission-modes.md) a checkout cannot start MCP servers. Plugin tools
+[permission modes](./permission-modes.md) a checkout cannot start MCP servers. **Full access** also
+reads the rules in every folder above the workspace, including your home folder when the workspace is
+inside it: `AGENTS.md`, `CLAUDE.md`, `CLAUDE.local.md`, and `.cursor/rules`. A rule file that is a
+link to somewhere else is skipped. Plugin tools
 can appear without a login; OAuth MCP servers still need credentials. Run `agent mcp login <server>`
 with the cwd set to the T3 project root (tokens land in
 `~/.cursor/projects/<folder-slug>/mcp-auth.json`). Cursor desktop Connections auth does not write
@@ -86,8 +89,31 @@ request the sandbox and cannot start on Windows. Explicit sandbox policies remai
 including restrictive policies that the Windows SDK rejects. Explicit approval policy overrides
 control Auto-review, which is not represented as an interactive syy3code approval flow.
 
+Even in the modes that ask for approval, Cursor writes to the system's temporary folder (`%TEMP%` on
+Windows, `/tmp` elsewhere) without asking.
+
 The existing Cursor binary path and API endpoint settings belong to the CLI/ACP integration. Cursor
 V2 execution does not launch that binary, and the SDK does not expose an API endpoint override.
+
+## Sandbox blocked on Ubuntu
+
+Ubuntu 23.10 and later use AppArmor to block the sandbox that restricted modes need, so turns fail with "Cursor could not start its command sandbox on this host". Allow it once on the machine that runs syy3code:
+
+1. Save this as `/etc/apparmor.d/syy3code-cursor-sandbox`:
+
+   ```text
+   abi <abi/4.0>,
+   include <tunables/global>
+
+   profile syy3code-cursor-sandbox /**/node_modules/@cursor/sdk-linux-*/bin/cursorsandbox flags=(unconfined) {
+     userns,
+   }
+   ```
+
+2. Load it: `sudo apparmor_parser -r /etc/apparmor.d/syy3code-cursor-sandbox`
+3. Restart syy3code. Until then, turns keep failing.
+
+The profile keeps working after syy3code updates and leaves Ubuntu's restriction on for other programs. It matches by path, so any program saved at a matching path is allowed too. To avoid the setup, use **Full access**, which runs without the sandbox.
 
 ## Replay And Live Testing
 

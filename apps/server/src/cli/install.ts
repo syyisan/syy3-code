@@ -26,11 +26,13 @@ import {
   resolveCliCommand,
   resolveEntryPath,
 } from "./invocation.ts";
+import { plainError } from "./plainError.ts";
 
 export class CliInstallError extends Schema.TaggedError<CliInstallError>()("CliInstallError", {
   reason: Schema.String,
   cause: Schema.optional(Schema.Defect()),
 }) {
+  readonly [plainError] = this.cause === undefined;
   override get message(): string {
     return this.reason;
   }

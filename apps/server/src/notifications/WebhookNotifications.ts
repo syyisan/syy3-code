@@ -162,15 +162,17 @@ const make = Effect.gen(function* () {
   ) {
     if (isSecretReference(source)) yield* resolver.invalidate([source]);
     const raw = yield* requireSettingsSecret(resolver, source).pipe(
+      // oxlint-disable-next-line t3code/require-error-cause -- the cause could carry the webhook URL
       Effect.mapError(() => new WebhookNotificationError({ reason: "unreadable-url" })),
     );
     const url = URL.canParse(raw.trim()) ? new URL(raw.trim()) : null;
     if (url?.protocol !== "https:") {
       return yield* new WebhookNotificationError({ reason: "invalid-url" });
     }
-    yield* transport
-      .check(url)
-      .pipe(Effect.mapError(() => new WebhookNotificationError({ reason: "private-address" })));
+    yield* transport.check(url).pipe(
+      // oxlint-disable-next-line t3code/require-error-cause -- the cause could carry the webhook URL
+      Effect.mapError(() => new WebhookNotificationError({ reason: "private-address" })),
+    );
     return url;
   });
 
@@ -208,6 +210,7 @@ const make = Effect.gen(function* () {
         Effect.timeout(REQUEST_TIMEOUT),
         Effect.provideService(HttpClient.TracerDisabledWhen, () => true),
         Effect.provideService(HttpClient.TracerPropagationEnabled, false),
+        // oxlint-disable-next-line t3code/require-error-cause -- the cause could carry the webhook URL
         Effect.mapError(() => new WebhookNotificationError({ reason: "unreachable" })),
       );
     if (status < 200 || status >= 300) {

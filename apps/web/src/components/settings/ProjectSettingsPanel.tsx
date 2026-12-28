@@ -1,28 +1,17 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { useComposerMenuState } from "../chat/useComposerMenuState";
 import { m as resolveMessage } from "../../i18n/messages";
-import { useOrchestrationCommand } from "../../state/use-orchestration-command";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts";
 import { useEnvironmentsWithScope } from "../../state/session";
-import { mapAtomCommandResult, settlePromise } from "@t3tools/client-runtime/state/runtime";
-import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { planProjectRemoval } from "@t3tools/client-runtime/state/projects";
 import { type EnvironmentId, type SidebarProjectGroupingMode } from "@t3tools/contracts";
-import {
-  checkProjectAccess,
-  reportProjectFailure,
-  useProjectGroupUpdate,
-  type ProjectGroupUpdate,
-} from "../../hooks/useProjectGroupUpdate";
-import { Navigate, useLocation, useNavigate } from "@tanstack/react-router";
+import { useProjectGroupUpdate, type ProjectGroupUpdate } from "../../hooks/useProjectGroupUpdate";
+import { useRemoveProjectMembers } from "../../hooks/useRemoveProjectMembers";
+import { Navigate, useLocation, useNavigate, useRouter } from "@tanstack/react-router";
 import { InfoIcon, Trash2Icon } from "lucide-react";
 import { lazy, Suspense, useRef, useState, type ReactNode } from "react";
 import { T, useGT, useMessages } from "gt-react";
 
-import { DraftId, useComposerDraftStore } from "../../composerDraftStore";
-import { releaseProjectDraftUploads } from "../../lib/composerDraftUploads";
 import { persistClientSettingsUpdate, useClientSettings } from "../../hooks/useSettings";
-import { readLocalApi } from "../../localApi";
 import { derivePhysicalProjectKey } from "@t3tools/client-runtime/state/project-grouping";
 import { SCRATCH_PROJECT_TITLE } from "@t3tools/client-runtime/state/scratch-project-title";
 import {
@@ -32,9 +21,7 @@ import {
   type SidebarProjectSnapshot,
 } from "../../sidebarProjectGrouping";
 import { useEnvironments, usePrimaryEnvironmentId } from "../../state/environments";
-import { useThreadShells, waitForProjectRemoval } from "../../state/entities";
 import { refreshProjectFaviconUrl } from "../../state/assets";
-import { projectEnvironment } from "../../state/projects";
 import { ProjectFavicon } from "../ProjectFavicon";
 import { Alert, AlertDescription } from "../ui/alert";
 import { Button } from "../ui/button";
@@ -42,7 +29,8 @@ import { Input } from "../ui/input";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Switch } from "../ui/switch";
 import { stackedThreadToast, toastManager } from "../ui/toast";
-import { Tooltip, TooltipPath, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import { TooltipPath } from "../ui/tooltip";
 import {
   SettingResetButton,
   SettingsPageContainer,
@@ -64,10 +52,6 @@ import {
   scopeProjectSettingsGroup,
 } from "./ProjectSettingsPanel.logic";
 import { useSettingsProjectGroups } from "./useSettingsProjectGroups";
-import { readUnloadedThreadCount } from "../../state/olderSettledShelf";
-import { appAtomRegistry } from "../../rpc/atomRegistry";
-import { environmentShell } from "../../state/shell";
-import { shellSnapshotSequence } from "@t3tools/client-runtime/state/shell";
 import { settingsScopeEnvironmentLabels } from "./settingsScopeAxis";
 
 const ProjectIconPickerDialog = lazy(() =>
@@ -275,6 +259,10 @@ function ProjectDetail({
 }) {
   const gt = useGT();
   const navigate = useNavigate({ from: "/settings" });
+  const router = useRouter();
+  const isViewingGroup = () =>
+    router.state.location.pathname === "/settings/projects" &&
+    router.state.location.search.project === group.projectKey;
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const { environments } = useEnvironments();
   const environmentById = new Map(
@@ -288,10 +276,7 @@ function ProjectDetail({
     group.memberProjects.find(
       (member) => environmentById.get(member.environmentId)?.serverConfig != null,
     ) ?? group.memberProjects[0]!;
-  const threads = useThreadShells();
-  const deleteProject = useOrchestrationCommand(projectEnvironment.delete, {
-    reportFailure: false,
-  });
+  const removeProjectMembers = useRemoveProjectMembers();
   const projectNameEditedRef = useRef(false);
 
   const faviconPath = group.faviconPath ?? null;
@@ -321,9 +306,10 @@ function ProjectDetail({
     setIsOrganizing(false);
   };
 
-  const renameGroup = async (nextTitle: string, wasEdited: boolean) => {
-    const title = nextTitle.trim();
+  const renameGroup = async (input: HTMLInputElement, wasEdited: boolean) => {
+    const title = input.value.trim();
     if (!title) {
+      input.value = group.displayName;
       toastManager.add({ type: "warning", title: gt("Project title cannot be empty") });
       return;
     }
@@ -359,91 +345,12 @@ function ProjectDetail({
     group.memberProjects.some((member) => member.title !== SCRATCH_PROJECT_TITLE);
 
   const removeMembers = async (members: ReadonlyArray<SidebarProjectGroupMember>) => {
-    if (checkProjectAccess(members, gt("Failed to remove project"))) return;
-    const api = readLocalApi();
-    if (!api) return;
-
-    const { projectThreads, isWholeGroup, confirmationMessage, confirmedThreads } =
-      planProjectRemoval(
-        {
-          members,
-          groupMemberCount: group.memberProjects.length,
-          hasOtherMembers,
-          displayName: group.displayName,
-          threads,
-          unloadedThreadCount: readUnloadedThreadCount(members, threads),
-          snapshotSequence: (environmentId) =>
-            shellSnapshotSequence(
-              appAtomRegistry.get(environmentShell.stateValueAtom(environmentId)),
-            ),
-        },
-        resolveMessage,
-      );
-    const confirmed = await settlePromise(() =>
-      api.dialogs.confirm(confirmationMessage, { variant: "destructive" }),
-    );
-    if (confirmed._tag === "Failure" || !confirmed.value) return;
-    if (checkProjectAccess(members, gt("Failed to remove project"))) return;
-
-    const draftStore = useComposerDraftStore.getState();
-    const remainingMember = allMembers.find(
-      (candidate) =>
-        !members.some(
-          (member) =>
-            member.environmentId === candidate.environmentId && member.id === candidate.id,
-        ),
-    );
-    for (const member of members) {
-      if (checkProjectAccess([member], gt("Failed to remove project"))) return;
-      const memberThreads = projectThreads.filter(
-        (thread) => thread.environmentId === member.environmentId && thread.projectId === member.id,
-      );
-      const result = mapAtomCommandResult(
-        await deleteProject({
-          environmentId: member.environmentId,
-          input: {
-            projectId: member.id,
-            force: true,
-            ...confirmedThreads(member),
-          },
-        }),
-        () => undefined,
-      );
-      if (result._tag === "Failure") {
-        reportProjectFailure(gt('Failed to remove "{title}"', { title: member.title }), result);
-        return;
-      }
-      const projectRef = scopeProjectRef(member.environmentId, member.id);
-      await waitForProjectRemoval(projectRef);
-      releaseProjectDraftUploads(
-        projectRef,
-        memberThreads.map((thread) => scopeThreadRef(thread.environmentId, thread.id)),
-      );
-      // A checkout holds its ordinary draft plus one draft per thread group; move them all.
-      if (remainingMember) {
-        const drafts = Object.entries(useComposerDraftStore.getState().draftThreadsByThreadKey);
-        for (const [draftId, draft] of drafts) {
-          if (draft.environmentId !== member.environmentId || draft.projectId !== member.id) {
-            continue;
-          }
-          if (draft.promotedTo) continue;
-          draftStore.setDraftThreadContext(DraftId.make(draftId), {
-            projectRef: scopeProjectRef(remainingMember.environmentId, remainingMember.id),
-            environmentSelection: "manual",
-            loadBalancedEnvironmentId: null,
-          });
-        }
-      }
-      draftStore.clearProjectDraftThreadId(projectRef);
-    }
-
-    if (isWholeGroup && !hasOtherMembers) {
-      void navigate({
-        to: "/settings/projects",
-        search: ({ machine }) => ({ project: undefined, machine, checkout: undefined }),
-        replace: true,
-      });
-    }
+    if (!(await removeProjectMembers(members, group, allMembers)) || !isViewingGroup()) return;
+    void navigate({
+      to: "/settings/projects",
+      search: ({ machine }) => ({ project: undefined, machine, checkout: undefined }),
+      replace: true,
+    });
   };
 
   const checkoutsByEnvironment = new Map<EnvironmentId, SidebarProjectGroupMember[]>();
@@ -510,14 +417,12 @@ function ProjectDetail({
                   <span className="block truncate">{labels.secondary}</span>
                 ) : null}
                 {!hasMultiple ? (
-                  <Tooltip>
-                    <TooltipTrigger render={<span className="block truncate" />}>
-                      {firstMember.workspaceRoot}
-                    </TooltipTrigger>
-                    <TooltipPopup>
-                      <TooltipPath>{firstMember.workspaceRoot}</TooltipPath>
-                    </TooltipPopup>
-                  </Tooltip>
+                  <SharedTooltipTrigger
+                    render={<span dir="ltr" className="block truncate" />}
+                    label={<TooltipPath>{firstMember.workspaceRoot}</TooltipPath>}
+                  >
+                    {firstMember.workspaceRoot}
+                  </SharedTooltipTrigger>
                 ) : null}
               </>
             }
@@ -530,18 +435,17 @@ function ProjectDetail({
                     key={member.physicalProjectKey}
                     className="flex min-w-0 flex-col gap-1.5 @min-[36rem]/settings-row:flex-row @min-[36rem]/settings-row:items-center @min-[36rem]/settings-row:justify-between @min-[36rem]/settings-row:gap-3"
                   >
-                    <Tooltip>
-                      <TooltipTrigger
-                        render={
-                          <span className="min-w-0 max-w-full truncate text-xs text-muted-foreground/80" />
-                        }
-                      >
-                        {member.workspaceRoot}
-                      </TooltipTrigger>
-                      <TooltipPopup>
-                        <TooltipPath>{member.workspaceRoot}</TooltipPath>
-                      </TooltipPopup>
-                    </Tooltip>
+                    <SharedTooltipTrigger
+                      render={
+                        <span
+                          dir="ltr"
+                          className="min-w-0 max-w-full truncate text-xs text-muted-foreground/80"
+                        />
+                      }
+                      label={<TooltipPath>{member.workspaceRoot}</TooltipPath>}
+                    >
+                      {member.workspaceRoot}
+                    </SharedTooltipTrigger>
                     <div className="shrink-0">{checkoutControls(member)}</div>
                   </div>
                 ))}
@@ -606,7 +510,7 @@ function ProjectDetail({
                 onBlur={(event) => {
                   const wasEdited = projectNameEditedRef.current;
                   projectNameEditedRef.current = false;
-                  void renameGroup(event.currentTarget.value, wasEdited);
+                  void renameGroup(event.currentTarget, wasEdited);
                 }}
                 onKeyDown={(event) => {
                   if (event.nativeEvent.isComposing || event.keyCode === 229) return;

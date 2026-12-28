@@ -382,12 +382,13 @@ it.effect("returns an HTML render reference that Codex and Claude tool rows both
       htmlRenderFromToolItem({ toolName: "mcp__t3-code__html_render", output: result.content }),
     ).toEqual(reference);
     // Only a full-access thread may have the server read a file for it.
-    const byPath = (name: string, caller: McpInvocationContext.McpInvocationScope) =>
+    const byPath = (name: string, caller: McpInvocationContext.McpInvocationScope, html?: string) =>
       server
         .callTool({
           name,
           arguments: {
             path: "/t3-missing-dir/revenue.html",
+            ...(html === undefined ? {} : { html }),
             ...(name === "html_render" ? { title: "Revenue", height: 240 } : {}),
           },
         })
@@ -401,6 +402,9 @@ it.effect("returns an HTML render reference that Codex and Claude tool rows both
     for (const name of ["html_preview", "html_render"]) {
       expect(yield* byPath(name, scope), name).toContain("only full-access threads");
       expect(yield* byPath(name, fullAccess), name).toContain("not a readable HTML document");
+      // A blank html beside a path is not a second page.
+      expect(yield* byPath(name, fullAccess, " "), name).toContain("not a readable HTML document");
+      expect(yield* byPath(name, fullAccess, "<p>Hi</p>"), name).toContain("exactly one of");
     }
     // Inlining a local image is a read the server does for the caller as well, however the
     // reference is spelled.
@@ -576,6 +580,33 @@ it.effect("t3_queue list and read load only the queued runs and their messages",
         Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
         Layer.provide(NodeCrypto.layer),
         Layer.provide(historyReads(reads)),
+      ),
+    ),
+  );
+});
+
+it.effect("t3_queue edit keeps the context links an agent's new text leaves out", () => {
+  const dispatched: Array<unknown> = [];
+  return Effect.gen(function* () {
+    const server = yield* McpServer.McpServer;
+    yield* server
+      .callTool({
+        name: "t3_queue",
+        arguments: { action: "edit", queuedRunId: "run:queued", text: "Reworded" },
+      })
+      .pipe(
+        Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+        Effect.provideService(McpSchema.McpServerClient, client),
+      );
+    expect(dispatched).toMatchObject([
+      { type: "queued-run.edit", runId: "run:queued", text: "Reworded", keepContextLinks: true },
+    ]);
+  }).pipe(
+    Effect.provide(
+      layerThreadToolkit.pipe(
+        Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+        Layer.provide(NodeCrypto.layer),
+        Layer.provide(historyReads([], { attachments: [], dispatched })),
       ),
     ),
   );

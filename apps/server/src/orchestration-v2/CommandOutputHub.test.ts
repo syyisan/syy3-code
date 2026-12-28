@@ -111,7 +111,7 @@ const writeCommandItem = (
   threadId: ThreadId,
   fields: Pick<
     Extract<OrchestrationV2TurnItem, { type: "command_execution" }>,
-    "status" | "output" | "exitCode"
+    "status" | "output" | "exitCode" | "savedOutputPath"
   > & {
     readonly driver?: ProviderDriverKind;
     readonly startedAt?: DateTime.Utc;
@@ -153,6 +153,7 @@ const writeCommandItem = (
         },
       ],
     });
+    return item;
   });
 
 const subscribeFrames = (threadId: ThreadId) =>
@@ -197,7 +198,7 @@ layer("CommandOutputHub", (it) => {
         assert.equal(first.kind, "replace");
         assert.isTrue(first.running);
         let client = applyFrame(EMPTY_TERMINAL_OUTPUT, first);
-        assert.equal(client.text, "\u001b[0;32mbuilding\u001b[0m\n55%");
+        assert.equal(client.text, "\u001b[32mbuilding\u001b[0m\n55%");
 
         yield* TestClock.adjust("1 second");
         yield* hub.append({ threadId, itemId: ITEM_ID, chunk: "1m" });
@@ -217,16 +218,39 @@ layer("CommandOutputHub", (it) => {
           status: "completed",
           exitCode: 0,
           output: "building\n100%\ndone\n",
+          savedOutputPath: "/logs/output.txt",
         });
         const final = yield* takeFrame(frames);
         assert.deepEqual(final, {
           kind: "replace",
           text: "building\n100%\ndone\n",
+          savedOutputPath: "/logs/output.txt",
           truncated: false,
           running: false,
         });
         assert.equal(yield* Queue.take(frames), "ended");
       }),
+  );
+
+  it.effect("a finished command shown from its live tail keeps the path of its full log", () =>
+    Effect.gen(function* () {
+      const hub = yield* CommandOutputHub.CommandOutputHub;
+      const threadId = yield* seedThread;
+      yield* writeCommandItem(threadId, { status: "running" });
+      yield* hub.append({ threadId, itemId: ITEM_ID, chunk: "building\n" });
+      const frames = yield* subscribeFrames(threadId);
+      yield* takeFrame(frames);
+
+      yield* TestClock.adjust("1 second");
+      yield* writeCommandItem(threadId, {
+        status: "completed",
+        exitCode: 0,
+        savedOutputPath: "/logs/output.txt",
+      });
+      const final = yield* takeFrame(frames);
+      assert.isFalse(final.running);
+      assert.include(final, { text: "building\n", savedOutputPath: "/logs/output.txt" });
+    }),
   );
 
   it.effect("a row that is not a known command fails instead of waiting forever", () =>
@@ -282,21 +306,20 @@ layer("CommandOutputHub", (it) => {
     }),
   );
 
-  it.effect("a finished command whose output is one huge line still shows its tail", () =>
+  it.effect("a finished command keeps the tail of a huge line before a short footer", () =>
     Effect.gen(function* () {
       const threadId = yield* seedThread;
-      const line = "x".repeat(TERMINAL_OUTPUT_TAIL_CHARS * 8);
-      yield* writeCommandItem(threadId, {
-        status: "completed",
-        exitCode: 0,
-        output: `${line}\n`,
-      });
+      const output = `${"x".repeat(TERMINAL_OUTPUT_TAIL_CHARS * 8)}\nOK`;
+      yield* writeCommandItem(threadId, { status: "completed", exitCode: 0, output });
       const frames = yield* subscribeFrames(threadId);
       const final = yield* takeFrame(frames);
-      assert.equal(final.kind, "replace");
-      assert.isTrue(final.truncated);
-      assert.isTrue(final.text.includes("xxxx"));
-      assert.isAtMost(final.text.length, TERMINAL_OUTPUT_TAIL_CHARS);
+      const normalized = normalizeTerminalOutput(output);
+      assert.deepEqual(final, {
+        kind: "replace",
+        text: normalized.text,
+        truncated: normalized.truncated,
+        running: false,
+      });
     }),
   );
 
@@ -354,6 +377,47 @@ layer("CommandOutputHub", (it) => {
         running: false,
       });
       assert.equal(yield* Queue.take(frames), "ended");
+    }),
+  );
+
+  it.effect("a replacing delta resets a stale live tail without duplicating output", () =>
+    Effect.gen(function* () {
+      const hub = yield* CommandOutputHub.CommandOutputHub;
+      const threadId = yield* seedThread;
+      yield* writeCommandItem(threadId, { status: "running" });
+      yield* hub.append({ threadId, itemId: ITEM_ID, chunk: "retained\n" });
+      const existing = yield* subscribeFrames(threadId);
+      assert.equal((yield* takeFrame(existing)).text, "retained\n");
+      // A throttled append is still queued when the replacement arrives.
+      yield* hub.append({ threadId, itemId: ITEM_ID, chunk: "stale\n" });
+      yield* hub.append({ threadId, itemId: ITEM_ID, chunk: "retained\nmore\n", replace: true });
+      yield* TestClock.adjust("1 second");
+      assert.deepEqual(yield* takeFrame(existing), {
+        kind: "replace",
+        text: "retained\nmore\n",
+        truncated: false,
+        running: true,
+      });
+      const late = yield* subscribeFrames(threadId);
+      assert.equal((yield* takeFrame(late)).text, "retained\nmore\n");
+    }),
+  );
+
+  it.effect("only a running row that stores its output reads the live tail", () =>
+    Effect.gen(function* () {
+      const hub = yield* CommandOutputHub.CommandOutputHub;
+      const threadId = yield* seedThread;
+      const running = yield* writeCommandItem(threadId, { status: "running", output: "first\n" });
+      assert.equal(yield* hub.withLiveOutput(running), running);
+      yield* hub.append({ threadId, itemId: ITEM_ID, chunk: "first\nready\n" });
+      assert.deepInclude(yield* hub.withLiveOutput(running), { output: "first\nready\n" });
+      yield* hub.finish({ threadId, itemId: ITEM_ID });
+      assert.deepInclude(yield* hub.withLiveOutput(running), { output: "first\nready\n" });
+
+      const settled = { ...running, status: "completed" as const, output: "done\n" };
+      assert.equal(yield* hub.withLiveOutput(settled), settled);
+      const withoutOutput = yield* writeCommandItem(threadId, { status: "running" });
+      assert.equal(yield* hub.withLiveOutput(withoutOutput), withoutOutput);
     }),
   );
 });

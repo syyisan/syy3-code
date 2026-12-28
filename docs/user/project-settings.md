@@ -21,6 +21,17 @@ while a project is selected.
 When the selected environments disagree, the control shows **Mixed** in place of a value and the
 layers icon turns amber. Picking a value applies it to every selected environment.
 
+To copy a value one environment already has, open the layers icon and choose **Apply to all** under
+that value. Before anything is saved you see the new value, each environment that will change with
+its current value, and each one that will be skipped with the reason: it is not connected, you may
+not change its settings, an administrator manages the setting, it lacks the model, or its version is
+too old. Choose **Apply** to save; the result then names where it was saved, failed and was skipped.
+An environment too old to know the setting shows up there as a failure. Folders, commands, secrets,
+disk cleanup, and settings about one machine's hardware, power or who can reach it have no
+**Apply to all**.
+
+A model is saved only on the environments that have it; the others keep their selection.
+
 Changing an environment value never touches a project's own override. When projects override the
 setting you are editing, the layers icon counts them and the chain lists each one with its value:
 click a project to jump to it, or **Reset all** to make those projects follow the environment
@@ -73,10 +84,12 @@ A project on several machines must have every machine connected to pin or archiv
 
 In **Settings → Worktrees → Worktree branch naming**, choose a static prefix,
 a model-selected semantic prefix such as `feat/` or `fix/`, or custom instructions
-for the complete name. The static prefix defaults to `t3/`; a trailing slash is
+for the complete name. The static prefix defaults to `syy3/`; a trailing slash is
 optional, and an empty prefix adds nothing. Invalid characters in a static prefix
-are replaced with hyphens. Custom instructions are appended to
-the naming prompt and can specify issue IDs, namespaces, and casing.
+are replaced with hyphens. With a static prefix, a thread or task that already has a
+title gets its branch name from that title, unless the title only repeats the start of
+the request or contains letters outside the Latin alphabet, such as Japanese. Custom
+instructions are appended to the naming prompt and can specify issue IDs, namespaces, and casing.
 
 These settings apply to automatically named new worktree branches. Select a project
 to override its environment defaults. Worktree directories keep their original names.
@@ -106,6 +119,12 @@ without the agent's context growing. To move a one-thread task, pick another
 thread in its project under **Destination**. Moving such a task to another
 project starts a new thread there on its next run.
 
+When runs continue one conversation, choose how they reach a busy agent under **Delivery** in the
+web or desktop app. **Queue**, the default, waits for the current turn to finish. **Steer or start**
+reaches an agent that stays in one long turn: the prompt joins that turn if the agent can take it
+without interrupting its work. It still waits during approvals, questions, compaction, or a queue
+pause. Both start a turn when the thread is idle. The task shows **Queued** while its prompt waits.
+
 Deleting a thread also deletes tasks that post into that thread. Tasks that start
 a new thread on each run survive deletion of their previous threads.
 An archived thread refuses messages, so a task that posts into one stays on and fails
@@ -116,6 +135,19 @@ A run that succeeds without a reply, such as a check that found nothing, moves i
 Settled without a completion alert. The thread stays if, for example, it is pinned, snoozed, has
 auto-settle turned off, or waits on you or on other work. If that changes later, the
 earlier check does not settle it. A reply, a failure, or a question works as usual.
+
+To start the agent only when there is something to do, enter a shell command under **Gate script**
+when you edit the task in the web or desktop app. The command runs on the task's environment with
+the same access as the syy3code server, in the thread's worktree or else the project folder, before
+each scheduled run. The agent starts only if it exits 0 within 60 seconds. Any other exit code skips
+that run, or marks a one-time task failed. A command that can't start or takes too long also marks
+the run failed. On Windows, the command runs in `cmd.exe`, where a line that combines commands, such
+as with `|` or `&&`, can count as skipped when one of them doesn't exist. **Run now** and webhook requests don't check it.
+
+A gate script works only in [Full access](permission-modes.md), because an agent in a narrower mode
+could change a file the script runs. The mode is the thread's when the task continues one, or else
+the task's. In any other mode the run fails and the agent doesn't start. Adding or changing a script
+needs a device paired with permission to run terminal commands.
 
 You can edit, pause, resume, run immediately, or delete a task from the list.
 Webhook tasks only run when their URL is called, so they can't be run

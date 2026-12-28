@@ -28,7 +28,11 @@ import { cn } from "~/lib/utils";
 import { useQuietThreadShell } from "~/state/entities";
 import { ContextChip, ContextChipAction, ContextChipLabel } from "../ContextChip";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
-import { AssistantCitationCommentEditor } from "./AssistantCitationCommentEditor";
+import {
+  AssistantCitationCommentEditor,
+  type AssistantCitationCommentEditorHandle,
+  type AssistantCitationSpeechTarget,
+} from "./AssistantCitationCommentEditor";
 import { resolveAssistantCitationCommentDismissal } from "./assistantCitationCommentDismissal";
 import { observeAssistantCitationCommentSource } from "./AssistantCitationSource";
 import { composerFloatingLayerProps } from "./composerEventScope";
@@ -82,6 +86,17 @@ function resolveCommentAnchorRect({ source, range, clickedAt }: AssistantCitatio
 
 const flat = (text: string) => text.replace(/\s+/g, " ");
 
+export const citationCardClassName =
+  "block min-w-0 rounded-lg bg-black/10 px-2.5 py-1.5 text-start text-sm text-muted-foreground! no-underline! wrap-break-word hover:bg-black/14 focus-visible:outline-2 focus-visible:outline-ring dark:bg-black/35 dark:hover:bg-black/50";
+
+export function CitationCardTitle({ children }: { children: ReactNode }) {
+  return (
+    <span className="block truncate text-xs font-medium text-foreground/80" dir="auto">
+      {children}
+    </span>
+  );
+}
+
 /**
  * The card a response shows as inside a message. Clicking it goes to the source; a comment follows
  * as text. `leading` and `trailing` say it starts or ends its block, which already has spacing.
@@ -122,13 +137,9 @@ function ResponseCard({
         data-thread-find-ignore
         aria-label={label}
         // The message's markdown styles colour and underline links; a card is neither.
-        className="block min-w-0 rounded-lg bg-black/10 px-2.5 py-1.5 text-start text-sm text-muted-foreground! no-underline! wrap-break-word hover:bg-black/14 focus-visible:outline-2 focus-visible:outline-ring dark:bg-black/35 dark:hover:bg-black/50"
+        className={citationCardClassName}
       >
-        {title ? (
-          <span className="block truncate text-xs font-medium text-foreground/80" dir="auto">
-            {title}
-          </span>
-        ) : null}
+        {title ? <CitationCardTitle>{title}</CitationCardTitle> : null}
         <span className="line-clamp-2" dir={textDirection(citation.text)}>
           {preview}
         </span>
@@ -216,6 +227,7 @@ export function AssistantCitationChip({
   commentEditor?: {
     open: boolean;
     sourceAnchor?: AssistantCitationSourceAnchor | undefined;
+    speechTarget?: AssistantCitationSpeechTarget | undefined;
     onOpenChange: (open: boolean) => void;
     onCancel?: () => void;
     onSave: (comment: string) => boolean;
@@ -230,6 +242,7 @@ export function AssistantCitationChip({
   const commentInputRef = useRef<HTMLTextAreaElement>(null);
   const commentPopupRef = useRef<HTMLDivElement>(null);
   const draftCommentRef = useRef<string | null>(null);
+  const editorRef = useRef<AssistantCitationCommentEditorHandle>(null);
   const [voiceSetupOpen, setVoiceSetupOpen] = useState(false);
   const [unavailableSourceAnchor, setUnavailableSourceAnchor] =
     useState<AssistantCitationSourceAnchor | null>(null);
@@ -240,7 +253,7 @@ export function AssistantCitationChip({
   useEffect(() => {
     if (!commentOpen) draftCommentRef.current = null;
   }, [commentOpen]);
-  const settleDraftOnClose = (reason: string): boolean => {
+  const settleDraft = (reason: string): boolean => {
     const dismissal = resolveAssistantCitationCommentDismissal({
       reason,
       draft: draftCommentRef.current,
@@ -249,13 +262,22 @@ export function AssistantCitationChip({
     if (dismissal.kind === "commit") return commentEditor?.onSave(dismissal.comment) ?? true;
     return dismissal.kind !== "keep-open";
   };
-  const onSourceUnavailable = useEffectEvent(() => {
-    if (!sourceAnchor) return;
-    if (settleDraftOnClose("none")) {
-      commentEditor?.onOpenChange(false);
-    } else {
-      setUnavailableSourceAnchor(sourceAnchor);
+  // Closing unmounts the editor, which would discard its dictation, so it stays open until that lands.
+  const settleDraftOnClose = (reason: string): boolean => {
+    if (reason === "escape-key") {
+      if (editorRef.current?.confirmDiscard()) return false;
+      editorRef.current?.cancelDictation();
+      return settleDraft(reason);
     }
+    const finishing = editorRef.current?.finish((comment) => {
+      draftCommentRef.current = comment;
+      if (settleDraft(reason)) commentEditor?.onOpenChange(false);
+    });
+    return !finishing && settleDraft(reason);
+  };
+  // The timeline virtualizes rows, so a vanished source is routine; the user may still be typing.
+  const onSourceUnavailable = useEffectEvent(() => {
+    if (sourceAnchor) setUnavailableSourceAnchor(sourceAnchor);
   });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- observes the cited DOM source while the comment editor is open and reacts when it disappears
   useEffect(() => {
@@ -375,6 +397,8 @@ export function AssistantCitationChip({
                 key={serializeAssistantCitation(citation)}
                 citation={citation}
                 inputRef={commentInputRef}
+                editorRef={editorRef}
+                speechTarget={commentEditor.speechTarget}
                 onVoiceSetupOpenChange={setVoiceSetupOpen}
                 onDraftChange={(comment) => {
                   draftCommentRef.current = comment;

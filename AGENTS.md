@@ -8,7 +8,7 @@ You can think of T3 Code as an open source "bring-your-own-subscription" alterna
 
 This repository is the syy3code fork. Apart from "Names and mentions", the rest of this file is upstream text, left as is to keep merges conflict-free; where it differs, this section wins.
 
-- **Safety first: both `~/.syy3code/userdata` and `~/.t3/userdata` are real user databases.** "The three ways to hurt yourself" #2 applies to both: never write to them, never start a server against them, never clean them up. Reading or copying from them is fine.
+- **Safety first: both `~/.syy3code/userdata` and `~/.t3/userdata` are real user databases.** "The four ways to hurt yourself" #2 applies to both: never write to them, never start a server against them, never clean them up. Reading or copying from them is fine.
 - The CLI command is `syy3code`. T3 Connect is disabled in this fork, so the T3 Connect parts of "Remote ready" do not apply.
 - Upstream product background (user counts, the note from Theo, maintainer names) is context only.
 - Fork operations follow `docs/operations/syy3code-*` and [CONTRIBUTING.md](CONTRIBUTING.md), including its PR flow. Record upstream imports in the [upstream ledger](docs/operations/syy3code-upstream-ledger.md). Renumber new upstream migrations to the next free number (144 or higher), keeping the upstream name.
@@ -55,11 +55,12 @@ Of note: Most T3 Code contributions will come from T3 Code itself, often control
 - **you** = the agent reading this file. **we / us / maintainers** = Theo, Julius, and the people building T3 Code. **user** = person driving coding agents in T3 Code. **agent** = coding agent running inside T3 Code.
 - Domain terms (environment, project, thread, turn, provider, checkpoint, etc.): [00_glossary.md](docs/internals/00_glossary.md).
 
-## The three ways to hurt yourself
+## The four ways to hurt yourself
 
 1. **Killing by pattern.** Never `pkill -f`, `pgrep | kill`, or `kill` a PID you found by matching a name, path, or worktree string. Your own agent process has this worktree's path in its argv, and this machine runs several other dev servers at once. Kill only a PID you captured at spawn, or the owner of your port from `ss -H -ltnp` after confirming `/proc/<pid>/cwd` is your worktree.
 2. **Writing to the live install.** `~/.t3/userdata` is the developer's real T3 Code database, in use while you work. Reading or copying from it is fine. Never start a server against it, never open it read-write, never clean it up.
 3. **Baking in origins.** Never set `VITE_HTTP_URL` or `VITE_WS_URL` for dev. Dev is single-origin and Vite proxies `/api`, `/ws`, `/oauth`, and `/.well-known`. Setting them bakes localhost into the bundle and silently breaks every remote browser.
+4. **Unbounded loop scripts.** Cap ad hoc scripts that build, bundle, or replay data in a loop. Filling RAM gets other agents' sessions killed too. On Linux, wrap the command: `systemd-run --user --scope --quiet --collect --slice-inherit -p MemoryMax=4G -p MemorySwapMax=0 -- timeout -k 10 300 <command>` (`--scope` keeps it in your shell rather than detaching; `-k 10` kills it if it ignores SIGTERM). Where unavailable, cap item count and run time. After an unexpected kill (exit 137), make the job smaller before you run it again.
 
 ## Hit every surface
 

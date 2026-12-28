@@ -14,7 +14,7 @@ import {
   PROJECT_CLONE_ERROR_MAX_LENGTH,
   SourceControlRepositoryError,
 } from "@t3tools/contracts";
-import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
+import { graphemePrefix } from "@t3tools/shared/graphemes";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -78,8 +78,7 @@ const STALL_AFTER = "20 seconds";
 
 function clampText(text: string, maxLength: number): string {
   if (text.length <= maxLength) return text;
-  const end = splitsSurrogatePair(text, maxLength - 1) ? maxLength - 2 : maxLength - 1;
-  return `${text.slice(0, end)}…`;
+  return `${graphemePrefix(text, maxLength - 1)}…`;
 }
 
 const nowIso = Effect.map(DateTime.now, DateTime.formatIso);

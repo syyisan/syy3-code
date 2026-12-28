@@ -10,6 +10,7 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   ProviderThreadId,
+  RunAttemptId,
   RunId,
   ThreadId,
 } from "@t3tools/contracts";
@@ -19,6 +20,7 @@ import * as Effect from "effect/Effect";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
@@ -198,9 +200,10 @@ const remoteChild = {
 
 /**
  * Two remote tasks that the same run there answers. The owner's wake is queued behind a busy run,
- * and the sibling shares the answer without a delivery of its own.
+ * and the sibling shares the answer without a delivery of its own. `ownerRuns` keeps the owner's own
+ * run as the busy one.
  */
-const queueSharedAnswerWake = (name: string, siblingRun: "same" | "other") =>
+const queueSharedAnswerWake = (name: string, siblingRun: "same" | "other", ownerRuns = false) =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
     const sink = yield* EventSink.EventSinkV2;
@@ -220,7 +223,8 @@ const queueSharedAnswerWake = (name: string, siblingRun: "same" | "other") =>
     const siblingRunId = siblingRun === "same" ? parent.runId : RunId.make(`run:${name}:sibling`);
     const ownerId = NodeId.make(`task:${name}:owner`);
     const siblingId = NodeId.make(`task:${name}:sibling`);
-    const runEvent = (run: ReturnType<typeof runOf>) => ({
+    const attemptId = RunAttemptId.make(`attempt:${name}`);
+    const runEvent = (run: typeof seeded) => ({
       id: EventId.make(`event:run:${run.id}:${run.status}`),
       type: "run.updated" as const,
       threadId: parent.threadId,
@@ -268,8 +272,35 @@ const queueSharedAnswerWake = (name: string, siblingRun: "same" | "other") =>
           },
         })),
         // The parent's run ended and another run keeps it busy, so a wake queues.
-        runEvent(runOf(parent.runId, 1, "completed")),
-        runEvent(runOf(RunId.make(`run:${name}:busy`), 3, "running")),
+        ...(ownerRuns
+          ? [
+              {
+                id: EventId.make(`event:attempt:${name}`),
+                type: "run-attempt.created" as const,
+                threadId: parent.threadId,
+                runId: parent.runId,
+                providerInstanceId: instanceId,
+                occurredAt: now,
+                payload: {
+                  id: attemptId,
+                  runId: parent.runId,
+                  attemptOrdinal: 1,
+                  rootNodeId: parent.rootNodeId,
+                  providerInstanceId: instanceId,
+                  providerThreadId: seeded.providerThreadId!,
+                  providerTurnId: null,
+                  reason: "initial" as const,
+                  status: "running" as const,
+                  startedAt: now,
+                  completedAt: null,
+                },
+              },
+              runEvent({ ...runOf(parent.runId, 3, "running"), activeAttemptId: attemptId }),
+            ]
+          : [
+              runEvent(runOf(parent.runId, 1, "completed")),
+              runEvent(runOf(RunId.make(`run:${name}:busy`), 3, "running")),
+            ]),
       ],
     });
     const remoteResultRunId = RunId.make(`run:${name}:answer-there`);
@@ -363,7 +394,10 @@ it.layer(layerTest)("a delegated task in a linked environment", (it) => {
         commandId: CommandId.make("command:archive:records"),
         threadId: parent.threadId,
       });
-      assert.isNotNull((yield* orchestrator.getThreadShell(parent.threadId))?.archivedAt);
+      const archived = yield* orchestrator.getThreadProjection(parent.threadId);
+      assert.isNotNull(archived.thread.archivedAt);
+      assert.equal(archived.runs[0]?.delegatedCompletion?.disposition, "disposed");
+      assert.equal(archived.subagents[0]?.completionDelivery?.state, "disposed");
     }),
   );
 
@@ -484,6 +518,56 @@ it.layer(layerTest)("a delegated task in a linked environment", (it) => {
     }),
   );
 
+  // It already runs there, so an old run that no longer decodes must not leave it untracked.
+  it.effect("is recorded when a finished run of its parent cannot be read", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const sink = yield* EventSink.EventSinkV2;
+      const sql = yield* SqlClient.SqlClient;
+      const parent = yield* seedLiveThread("broken-history");
+      const now = yield* DateTime.now;
+      const { runs } = yield* orchestrator.getThreadProjection(parent.threadId);
+      const finishedRunId = RunId.make("run:broken-history:finished");
+      yield* sink.write({
+        commandId: CommandId.make("command:seed:broken-history:finished"),
+        events: [
+          {
+            id: EventId.make("event:seed-run:broken-history:finished"),
+            type: "run.updated",
+            threadId: parent.threadId,
+            runId: finishedRunId,
+            providerInstanceId: instanceId,
+            occurredAt: now,
+            payload: {
+              ...runs[0]!,
+              id: finishedRunId,
+              ordinal: 2,
+              rootNodeId: null,
+              status: "completed",
+              completedAt: now,
+            },
+          },
+        ],
+      });
+      yield* sql`UPDATE orchestration_v2_projection_runs SET payload_json = '{}'
+        WHERE run_id = ${finishedRunId}`;
+
+      const recorded = yield* orchestrator.dispatch({
+        type: "delegated_task.remote.request",
+        commandId: CommandId.make("command:remote-delegate:broken-history"),
+        parentThreadId: parent.threadId,
+        parentRunId: parent.runId,
+        parentNodeId: parent.rootNodeId,
+        task: "Run the suite there.",
+        driver: ProviderDriverKind.make("remote"),
+        modelSelection,
+        remoteChild,
+        completionWake: "always",
+      });
+      assert.isTrue(recorded.storedEvents.some(({ event }) => event.type === "subagent.updated"));
+    }),
+  );
+
   it.effect("wakes its parent with the result when it completes there", () =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -548,6 +632,17 @@ it.layer(layerTest)("a delegated task in a linked environment", (it) => {
       const offered = yield* Ref.get(offers);
       assert.equal(offered.length, 1);
       assert.equal(offered[0]?.threadId, parent.threadId);
+
+      // The task has finished, but the parent has not acknowledged its result yet.
+      yield* orchestrator.dispatch({
+        type: "thread.archive",
+        commandId: CommandId.make("command:archive:completes"),
+        threadId: parent.threadId,
+      });
+      const archived = yield* orchestrator.getThreadProjection(parent.threadId);
+      assert.equal(archived.subagents[0]?.result, task?.result);
+      assert.equal(archived.subagents[0]?.completionDelivery?.state, "disposed");
+      assert.isNull(archived.runs[0]?.delegatedCompletion?.delivery);
     }),
   );
 
@@ -614,6 +709,34 @@ it.layer(layerTest)("a delegated task in a linked environment", (it) => {
               null,
           );
         }
+      }),
+  );
+
+  it.effect.each([{ holdQueue: false }, { holdQueue: true }])(
+    "a shared answer survives an interrupt of the run that claimed it, but not Stop: %o",
+    ({ holdQueue }) =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const { parent, ownerId, siblingId, siblingRunId } = yield* queueSharedAnswerWake(
+          `shared-answer-interrupt-${holdQueue}`,
+          "other",
+          true,
+        );
+        yield* orchestrator.dispatch({
+          type: "run.interrupt",
+          commandId: CommandId.make(`command:interrupt-owner:${holdQueue}`),
+          threadId: parent.threadId,
+          runId: parent.runId,
+          ...(holdQueue ? { holdQueue } : {}),
+        });
+        const after = yield* orchestrator.getThreadProjection(parent.threadId);
+        const stateOf = (id: NodeId) =>
+          after.subagents.find((task) => task.id === id)?.completionDelivery?.state;
+        const delivery =
+          after.runs.find((run) => run.id === siblingRunId)?.delegatedCompletion?.delivery ?? null;
+        assert.equal(stateOf(ownerId), "disposed");
+        assert.equal(stateOf(siblingId), holdQueue ? "disposed" : "claimed");
+        assert.deepEqual(delivery?.taskIds, holdQueue ? undefined : [siblingId]);
       }),
   );
 });

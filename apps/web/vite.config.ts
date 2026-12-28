@@ -18,12 +18,22 @@ import { DEV_PROXIED_PATH_PREFIXES } from "@t3tools/shared/devProxy";
 
 import { loadRepoEnv } from "../../scripts/lib/public-config";
 import { resolveTaggedSourceVersion } from "../../scripts/lib/tagged-source-version";
+import { deleteLiveServerEnv } from "../../packages/shared/src/testing/liveServerEnv";
+import { testWorkerLimit } from "../../packages/shared/src/testing/workerLimit";
 import { thirdPartyLicensesPlugin } from "../../scripts/lib/third-party-licenses";
+import { desktopFrontendPlugin } from "./vite/desktopFrontend";
 import { tailwindPlugins } from "./vite/tailwind";
 import { warmBundledDevPlugin } from "./vite/warmBundledDev";
 import { formatAppDisplayName, resolveWebAppStageLabel } from "./src/branding.logic";
 
 const repoEnv = loadRepoEnv();
+if (process.env.VITEST) {
+  // Tests bring their own fake environment. HOST would aim the page's HMR socket at a dev server.
+  for (const env of [repoEnv, process.env]) {
+    deleteLiveServerEnv(env);
+    delete env.HOST;
+  }
+}
 Object.assign(process.env, repoEnv);
 
 // Signal single-origin dev explicitly; loadRepoEnv can restore deleted URL keys from .env.
@@ -112,13 +122,33 @@ const browserTestArgs = [
   "--enable-features=CDPScreenshotNewSurface,TcpPortRandomizationWin:TcpPortRandomizationWinVersionMinimum/100000",
 ];
 
-// Requests under this path never answer, so a test can hold a download open without CDP Fetch
-// interception (Fetch.enable can reply before the test frame's requests pass through it).
+// Requests under this path stay open until a test POSTs an image to the same URL, so a test can hold
+// a download without CDP Fetch interception (Fetch.enable can reply before the test frame's requests
+// pass through it).
 function pendingResponsePlugin(): Plugin {
   return {
     name: "t3code:test-pending-response",
     configureServer(server) {
-      server.middlewares.use("/__test-pending/", () => {});
+      const answered = new Set<string>();
+      const held = new Map<string, Array<() => void>>();
+      server.middlewares.use("/__test-pending/", (request, response) => {
+        const url = request.url ?? "";
+        const answer = () => {
+          response.setHeader("Content-Type", "image/png");
+          response.setHeader("Cache-Control", "no-store");
+          response.end("image");
+        };
+        if (request.method === "POST") {
+          answered.add(url);
+          for (const release of held.get(url) ?? []) release();
+          held.delete(url);
+          response.end();
+        } else if (answered.has(url)) {
+          answer();
+        } else {
+          held.set(url, [...(held.get(url) ?? []), answer]);
+        }
+      });
     },
   };
 }
@@ -133,8 +163,15 @@ const browserTestProject = {
       "@base-ui/react/autocomplete",
       "@effect/vitest",
       "@pierre/diffs/ssr",
+      "effect/SchemaParser",
       "effect/testing",
       "saxes",
+      "@noble/ciphers/aes.js",
+      "@noble/hashes/hmac.js",
+      "@noble/hashes/legacy.js",
+      "@noble/hashes/pbkdf2.js",
+      "@noble/hashes/sha2.js",
+      "@noble/hashes/utils.js",
       "@betteroffice/docx/editor",
       "@betteroffice/docx/layout",
       "@betteroffice/docx/layout/render",
@@ -185,6 +222,13 @@ const browserTestProject = {
         pointerUp: async ({ page }) => {
           await page.mouse.up();
         },
+        // Reads and drives a sandboxed frame, whose opaque origin hides it from the page.
+        evaluateInFrame: async ({ iframe }, title: string, expression: string) => {
+          const element = await iframe
+            .locator(`iframe[title=${JSON.stringify(title)}]`)
+            .elementHandle({ timeout: 5_000 });
+          return (await element?.contentFrame())?.evaluate(expression);
+        },
         // A test that sets a media feature through its own CDP session and then clears it also drops
         // the override above, which leaves the host's setting for the rest of the run. This sends
         // the context's values again; test/browserSetup.ts calls it before each test.
@@ -196,8 +240,8 @@ const browserTestProject = {
   },
 } satisfies TestProjectInlineConfiguration;
 
-// Render scenarios count React commits; they run only through scripts/render-metrics.ts,
-// which reads the per-scenario reports this command writes.
+// Render scenarios count React commits. CI runs them for their own assertions;
+// scripts/render-metrics.ts also reads the per-scenario reports this command writes.
 const renderScenariosProject = {
   ...browserTestProject,
   test: {
@@ -216,7 +260,7 @@ const renderScenariosProject = {
         ...browserTestProject.test.browser.commands,
         writeRenderReport: async (_context, scenario: string, json: string) => {
           const directory = process.env.T3CODE_RENDER_REPORT_DIR;
-          if (!directory) throw new Error("T3CODE_RENDER_REPORT_DIR is not set");
+          if (!directory) return;
           await NodeFSP.writeFile(`${directory}/${scenario}.json`, json);
         },
       },
@@ -460,6 +504,7 @@ export default defineConfig(({ command }) => {
     plugins: [
       bootstrapTitlePlugin(),
       devCompressionPlugin(),
+      desktopFrontendPlugin(),
       chunkCycleGuardPlugin(),
       dropUnreferencedAssetsPlugin(),
       wholeCjkFontsOnlyPlugin(),
@@ -487,6 +532,7 @@ export default defineConfig(({ command }) => {
         "@pierre/diffs/edit",
         "@pierre/diffs/react",
         "@pierre/diffs/worker/worker.js",
+        "@t3tools/client-runtime > @zip.js/zip.js/index-native.cjs",
         "effect/Array",
         "effect/Order",
         "react-dom/client",
@@ -513,6 +559,12 @@ export default defineConfig(({ command }) => {
     resolve: {
       tsconfigPaths: true,
       dedupe: ["react", "react-dom"],
+    },
+    // Dev transforms default to esnext, so Safari gets `using` it cannot parse.
+    // Mirror the build's baseline-widely-available list; Oxc lowers `using` for
+    // chrome111 (its compat data has no Safari entry, so safari16.4 alone won't).
+    oxc: {
+      target: ["chrome111", "edge111", "firefox114", "safari16.4", "ios16.4"],
     },
     experimental: {
       bundledDev,
@@ -578,6 +630,7 @@ export default defineConfig(({ command }) => {
     },
     worker: { format: "es", plugins: () => [wholeCjkFontsOnlyPlugin()] },
     test: {
+      ...testWorkerLimit(),
       projects: [
         defineProject(unitTestProject),
         defineProject(browserTestProject),

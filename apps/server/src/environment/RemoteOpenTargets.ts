@@ -3,22 +3,32 @@ import {
   type RemoteOpenTarget,
   type RemoteOpenUnavailableReason,
 } from "@t3tools/contracts";
+import { isLocalLoopbackHost, isTailnetHost } from "@t3tools/shared/hostClassification";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NetService from "@t3tools/shared/Net";
 import { readTailscaleSshEnabled, readTailscaleStatus } from "@t3tools/tailscale";
+import * as Arr from "effect/Array";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as ProcessRunner from "../processRunner.ts";
-import { makeRefreshableStaleWhileRevalidate } from "./staleWhileRevalidate.ts";
+import { makeStaleWhileRevalidate } from "./staleWhileRevalidate.ts";
 
 const SSH_PORT = 22;
+// Host addresses carry no zone, so dialing one leaves through an arbitrary interface.
+const IPV6_LINK_LOCAL = /^fe[89ab][0-9a-f]:/i;
 const TARGETS_CACHE_TTL = "60 seconds";
+/** Any client may ask for a probe, which dials sshd and spawns `tailscale`. */
+const REFRESH_COOLDOWN = "3 seconds";
+// sshd's default MaxStartups 10:30:100 drops connections past 10 unauthenticated
+// ones; Docker hosts list a gateway address per running bridge network.
+const SSH_PROBE_BATCH = 4;
 
 export class RemoteOpenTargets extends Context.Service<
   RemoteOpenTargets,
@@ -65,48 +75,44 @@ export const make = Effect.gen(function* () {
     return hostname.split(".")[0]?.trim() ?? "";
   });
 
+  const sshdListensOnAny = (addresses: Iterable<string>) =>
+    Effect.findFirst(Arr.chunksOf(Arr.fromIterable(addresses), SSH_PROBE_BATCH), (batch) =>
+      Effect.forEach(batch, (address) => net.hasListenerOnHost(SSH_PORT, address), {
+        concurrency: "unbounded",
+      }).pipe(Effect.map((listening) => listening.includes(true))),
+    ).pipe(Effect.map(Option.isSome));
+
   const discover = Effect.gen(function* () {
-    // Check both loopback families: sshd can be bound IPv6-only.
-    const sshdListening = yield* Effect.zipWith(
-      net.hasListenerOnHost(SSH_PORT, "127.0.0.1"),
-      net.hasListenerOnHost(SSH_PORT, "::1"),
-      (ipv4, ipv6) => ipv4 || ipv6,
-    );
     const username = yield* HostProcess.Username;
+    const isWindows = yield* HostProcess.isWindows;
 
     const tailscaleStatus = yield* readTailscaleStatus.pipe(
       Effect.orElseSucceed(() => null),
       Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
     );
+    // Tailscale reports the node's name even when MagicDNS is off and no peer can resolve it.
     const magicDnsName =
-      tailscaleStatus?.running === false ? null : (tailscaleStatus?.magicDnsName ?? null);
+      tailscaleStatus?.running === false || tailscaleStatus?.magicDnsEnabled === false
+        ? null
+        : (tailscaleStatus?.magicDnsName ?? null);
+    // Interfaces only: the hostname can resolve to a stale record that is another machine's address.
+    const interfaces = Object.values((yield* HostProcess.NetworkInterfaces)()).flatMap(
+      (entries) => entries ?? [],
+    );
+    const hostAddresses = interfaces.map((entry) => entry.address);
+    // Status lists only IPv4; take the tailnet IPv6 address from the interfaces.
+    const tailnetAddresses = new Set([
+      ...(tailscaleStatus?.tailnetIpv4Addresses ?? []),
+      ...hostAddresses.filter(isTailnetHost),
+    ]);
 
     const targets: Array<RemoteOpenTarget> = [];
-    const unavailable = (...reasons: ReadonlyArray<RemoteOpenUnavailableReason>) => ({
-      targets,
-      unavailableReasons: [
-        "sshd-not-listening",
-        ...reasons,
-      ] satisfies ReadonlyArray<RemoteOpenUnavailableReason>,
-    });
 
-    if (!sshdListening) {
-      const isWindows = yield* HostProcess.isWindows;
-      // sshd may listen only on the tailnet address (ListenAddress), and Tailscale SSH
-      // needs no local sshd; tailscaled alone does not prove an SSH route.
-      if (magicDnsName === null) {
-        // A running tailscaled without MagicDNS is up, just nameless, so say nothing about it.
-        return unavailable(
-          ...(tailscaleStatus?.running === true ? [] : (["tailscale-not-running"] as const)),
-          ...(isWindows ? (["tailscale-ssh-unsupported-on-windows"] as const) : []),
-        );
-      }
-      const tailnetSshdListening = yield* Effect.forEach(
-        tailscaleStatus?.tailnetIpv4Addresses ?? [],
-        (address) => net.hasListenerOnHost(SSH_PORT, address),
-      ).pipe(Effect.map((listening) => listening.includes(true)));
+    // Probe the addresses each peer dials: sshd may be bound (ListenAddress) to
+    // loopback, the LAN or the tailnet alone, and Tailscale SSH needs no sshd.
+    if (magicDnsName !== null) {
       const sshRoute =
-        tailnetSshdListening ||
+        (yield* sshdListensOnAny(tailnetAddresses)) ||
         (!isWindows &&
           (yield* readTailscaleSshEnabled.pipe(
             Effect.orElseSucceed(() => false),
@@ -118,31 +124,46 @@ export const make = Effect.gen(function* () {
           host: magicDnsName,
           ...(username === null ? {} : { username }),
         });
-        return { targets, unavailableReasons: [] };
       }
-      return unavailable(
-        isWindows ? "tailscale-ssh-unsupported-on-windows" : "tailscale-ssh-disabled",
-      );
     }
 
-    if (magicDnsName !== null) {
-      targets.push({
-        kind: "tailscale",
-        host: magicDnsName,
-        ...(username === null ? {} : { username }),
-      });
+    // Interfaces without a link-layer address are VPN and other tunnels, which no LAN peer
+    // reaches. Dialing one can loop inside the VPN client (Zscaler on macOS).
+    const tunnelAddresses = new Set(
+      interfaces.filter((entry) => entry.mac === "00:00:00:00:00:00").map((entry) => entry.address),
+    );
+    const lanAddresses = hostAddresses.filter(
+      (address) =>
+        !isLocalLoopbackHost(address) &&
+        !IPV6_LINK_LOCAL.test(address) &&
+        !tailnetAddresses.has(address) &&
+        !tunnelAddresses.has(address),
+    );
+    if (yield* sshdListensOnAny(lanAddresses)) {
+      const mdnsHostLabel = yield* readMdnsHostLabel;
+      if (mdnsHostLabel.length > 0) {
+        targets.push({
+          kind: "mdns",
+          host: `${mdnsHostLabel}.local`,
+          ...(username === null ? {} : { username }),
+        });
+      }
+      return { targets, unavailableReasons: [] };
     }
+    if (targets.length > 0) return { targets, unavailableReasons: [] };
 
-    const mdnsHostLabel = yield* readMdnsHostLabel;
-    if (mdnsHostLabel.length > 0) {
-      targets.push({
-        kind: "mdns",
-        host: `${mdnsHostLabel}.local`,
-        ...(username === null ? {} : { username }),
-      });
+    const unavailableReasons: Array<RemoteOpenUnavailableReason> = [];
+    if (magicDnsName === null && tailscaleStatus?.running === true) {
+      unavailableReasons.push("tailscale-magicdns-off");
+      // Peers reach this sshd already; only the name to dial is missing.
+      if (yield* sshdListensOnAny(tailnetAddresses)) return { targets, unavailableReasons };
+    } else if (magicDnsName === null) {
+      unavailableReasons.push("tailscale-not-running");
     }
-
-    return { targets, unavailableReasons: [] };
+    unavailableReasons.unshift("sshd-not-listening");
+    if (isWindows) unavailableReasons.push("tailscale-ssh-unsupported-on-windows");
+    else if (magicDnsName !== null) unavailableReasons.push("tailscale-ssh-disabled");
+    return { targets, unavailableReasons };
   });
 
   const changes = yield* PubSub.unbounded<RemoteOpenDiscovery>();
@@ -154,7 +175,11 @@ export const make = Effect.gen(function* () {
 
   // Advertised on every client connect; probing sshd and tailscaled is slow
   // on a loaded host, so serve the last result while it refreshes.
-  const cached = yield* makeRefreshableStaleWhileRevalidate(discoverAndPublish, TARGETS_CACHE_TTL);
+  const cached = yield* makeStaleWhileRevalidate(
+    discoverAndPublish,
+    TARGETS_CACHE_TTL,
+    REFRESH_COOLDOWN,
+  );
 
   return RemoteOpenTargets.of({
     resolve: Effect.fn("RemoteOpenTargets.resolve")(function () {

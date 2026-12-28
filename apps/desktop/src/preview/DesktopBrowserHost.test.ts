@@ -256,6 +256,20 @@ const watchPainting = (host: DesktopBrowserHost.DesktopBrowserHost["Service"]) =
     return painting;
   });
 
+/** The viewer sizes the host hands the renderer, each time one changes. */
+const watchViewerSizes = (host: DesktopBrowserHost.DesktopBrowserHost["Service"]) =>
+  Effect.gen(function* () {
+    const sizes: Array<string | null> = [];
+    yield* host.viewerSizes.pipe(
+      Stream.runForEach(({ size }) =>
+        Effect.sync(() => sizes.push(size && `${size.width}x${size.height}`)),
+      ),
+      Effect.forkScoped,
+    );
+    yield* Effect.yieldNow;
+    return sizes;
+  });
+
 describe("DesktopBrowserHost", () => {
   it.effect("announces tabs already attached to a backend that starts later", () =>
     Effect.gen(function* () {
@@ -332,25 +346,32 @@ describe("DesktopBrowserHost", () => {
       }),
   );
 
-  it.effect("re-sends shown to a backend that starts later and when a tab attaches again", () =>
-    Effect.gen(function* () {
-      const host = yield* makeDrawnHost;
-      host.attach(key, makeDebuggee().tab);
-      host.setShown(key, true);
-      const reader = yield* takeEvents(host, 5).pipe(Effect.forkScoped);
+  it.effect(
+    "re-sends shown and recording to a backend that starts later and when a tab attaches again",
+    () =>
+      Effect.gen(function* () {
+        const host = yield* makeDrawnHost;
+        host.attach(key, makeDebuggee().tab);
+        host.setShown(key, false);
+        host.setRecording(key, true);
+        const reader = yield* takeEvents(host, 8).pipe(Effect.forkScoped);
 
-      yield* Effect.yieldNow;
-      host.detach(key);
-      host.attach(key, makeDebuggee().tab);
+        yield* Effect.yieldNow;
+        host.detach(key);
+        host.attach(key, makeDebuggee().tab);
+        host.setRecording(key, false);
 
-      expect(yield* Fiber.join(reader)).toEqual([
-        { type: "attached", ...key },
-        { type: "shown", ...key, shown: true },
-        { type: "detached", ...key },
-        { type: "attached", ...key },
-        { type: "shown", ...key, shown: true },
-      ]);
-    }),
+        expect(yield* Fiber.join(reader)).toEqual([
+          { type: "attached", ...key },
+          { type: "shown", ...key, shown: false },
+          { type: "recording", ...key, recording: true },
+          { type: "detached", ...key },
+          { type: "attached", ...key },
+          { type: "shown", ...key, shown: false },
+          { type: "recording", ...key, recording: true },
+          { type: "recording", ...key, recording: false },
+        ]);
+      }),
   );
 
   it.effect("replays an explicit hidden report before announcing another tab", () =>
@@ -368,6 +389,32 @@ describe("DesktopBrowserHost", () => {
         { type: "attached", ...other },
       ]);
     }),
+  );
+
+  it.effect(
+    "hands the renderer the viewer size until the server lets go, exits, or the guest goes",
+    () =>
+      Effect.gen(function* () {
+        const host = yield* DesktopBrowserHost.make;
+        const sizes = yield* watchViewerSizes(host);
+        const backend = yield* host.events.pipe(Stream.runDrain, Effect.forkScoped);
+        yield* Effect.yieldNow;
+        host.attach(key, makeDebuggee().tab);
+        const viewerSize = (size: { width: number; height: number } | null) =>
+          host.handleCommandLine(encodeJson({ type: "viewerSize", ...key, size }));
+
+        yield* viewerSize({ width: 1200, height: 900 });
+        yield* viewerSize({ width: 1200, height: 900 });
+        yield* viewerSize({ width: 1000, height: 700 });
+        yield* host.handleCommandLine(encodeJson({ type: "release", ...key }));
+        yield* viewerSize({ width: 800, height: 600 });
+        yield* Fiber.interrupt(backend);
+        yield* viewerSize({ width: 700, height: 500 });
+        host.detach(key);
+        yield* Effect.yieldNow;
+
+        expect(sizes).toEqual(["1200x900", "1000x700", null, "800x600", null, "700x500", null]);
+      }),
   );
 
   it.effect("drops replies from a relay the server released", () =>
@@ -1351,8 +1398,8 @@ describe("DesktopBrowserHost", () => {
         answer: (method, sessionId) => {
           if (method === "Runtime.evaluate") {
             return sessionId === undefined
-              ? { result: { type: "object", value: false, objectId: "FOCUSED-IFRAME" } }
-              : { result: { type: "undefined" } };
+              ? { result: { type: "object", objectId: "FOCUSED-IFRAME" } }
+              : { result: { type: "object", subtype: "null", value: null } };
           }
           if (method === "DOM.describeNode") return { node: { frameId: "FRAME" } };
           if (method === "Runtime.releaseObject") return {};
@@ -1988,6 +2035,81 @@ describe("DesktopBrowserHost", () => {
         expect(led()).toBe(false);
       }
     }).pipe(Effect.scoped),
+  );
+
+  // regression: a page script the agent still awaits lost its download to the user
+  it.effect("keeps a download with the agent while its slow page script is still running", () =>
+    Effect.gen(function* () {
+      using now = vi.spyOn(performance, "now").mockReturnValue(10_000);
+      const host = yield* makeDrawnHost;
+      const debuggee = makeDebuggee();
+      host.attach(key, debuggee.tab);
+      const replies = yield* watchReplies(host);
+
+      const sent = debuggee.nextSend();
+      yield* command(host, 1, "Runtime.evaluate");
+      yield* Effect.promise(() => sent);
+      now.mockReturnValue(16_000);
+      expect(host.humanStartedDownload(debuggee.tab.webContents)).toBe(false);
+
+      debuggee.release();
+      expect(yield* Queue.take(replies)).toBe(1);
+      expect(host.humanStartedDownload(debuggee.tab.webContents)).toBe(false);
+    }),
+  );
+
+  it.effect("keeps downloads with the agent after its script returned, until a person acts", () =>
+    Effect.gen(function* () {
+      let time = 10_000;
+      using _now = vi.spyOn(performance, "now").mockImplementation(() => time);
+      const host = yield* makeDrawnHost;
+      const { webContents } = makeDebuggee().tab;
+      const press = (type: string) => webContents.emit("before-mouse-event" as never, {}, { type });
+      const debuggee = makeDebuggee({
+        answer: (method) => (method === "Input.dispatchMouseEvent" ? undefined : {}),
+      });
+      const tab = { ...debuggee.tab, webContents };
+      host.attach(key, tab);
+      const replies = yield* watchReplies(host);
+      const run = (method: string, params: Record<string, unknown>) =>
+        Effect.gen(function* () {
+          const sent = method === "Input.dispatchMouseEvent" ? debuggee.nextSend() : null;
+          yield* host.handleCommandLine(
+            encodeJson({
+              type: "cdp",
+              ...key,
+              message: encodeJson({ id: 1, method, params, sessionId: "t3-preview-page" }),
+            }),
+          );
+          if (sent) {
+            yield* Effect.promise(() => sent);
+            // Over a rounded cross-site frame Electron reports the press only after the send returns.
+            press("mouseDown");
+            debuggee.release();
+          }
+          yield* Queue.take(replies);
+          time += 60_000;
+          return host.humanStartedDownload(webContents);
+        });
+      const script = { expression: "0", awaitPromise: true, returnByValue: true };
+      const read = { expression: "0", returnByValue: true };
+
+      expect(yield* run("Runtime.evaluate", read), "the server's own read").toBe(true);
+      expect(yield* run("Runtime.evaluate", { ...read, contextId: 7 })).toBe(true);
+      expect(yield* run("Runtime.evaluate", script)).toBe(false);
+      press("mouseMove");
+      expect(host.humanStartedDownload(webContents), "a pointer passing over").toBe(false);
+      press("mouseDown");
+      expect(host.humanStartedDownload(webContents), "a person's press").toBe(true);
+
+      const agentPress = { type: "mousePressed", x: 1, y: 1 };
+      expect(yield* run("Input.dispatchMouseEvent", agentPress)).toBe(false);
+      press("mouseDown");
+      expect(host.humanStartedDownload(webContents), "a press after the agent's").toBe(true);
+      expect(yield* run("Input.dispatchMouseEvent", agentPress)).toBe(false);
+      host.personTookPage(webContents);
+      expect(host.humanStartedDownload(webContents), "the window's own toolbar").toBe(true);
+    }),
   );
 
   const startNavigation =

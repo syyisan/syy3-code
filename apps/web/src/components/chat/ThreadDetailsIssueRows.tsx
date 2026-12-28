@@ -1,8 +1,10 @@
 import { threadIssueKeyOf, type ScopedThreadRef, type ThreadIssueLink } from "@t3tools/contracts";
+import { formatCount } from "@t3tools/shared/usageFormat";
 import { useGT, useLocale } from "gt-react";
 import { MessageSquareIcon } from "lucide-react";
 import type { MouseEvent } from "react";
 
+import { useFormattingLocale } from "~/i18n/I18nProvider";
 import { cn } from "~/lib/utils";
 import { useRightPanelStore } from "~/rightPanelStore";
 import { useQuietThreadShell, useServerConfigs } from "~/state/entities";
@@ -24,8 +26,9 @@ import {
   PullRequestActorLabel,
 } from "../pullRequest/pullRequestPresentation";
 import { ThreadDetailsControl, ThreadDetailsMoreButton } from "./ThreadDetailsControl";
+import { preloadIssueDetailPanel } from "./rightPanelSurfacePreload";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { textDirection } from "~/textDirection";
 
 function LinkedIssueRow({
   link,
@@ -42,6 +45,7 @@ function LinkedIssueRow({
 }) {
   const gt = useGT();
   const locale = useLocale();
+  const formattingLocale = useFormattingLocale();
   const configs = useServerConfigs();
   const detail = useLinkedIssueDetail(threadRef.environmentId, link, mountScope);
   const trackerPresentation = issueTrackerPresentation(link.tracker);
@@ -52,6 +56,8 @@ function LinkedIssueRow({
     href: link.url,
     target: "_blank",
     rel: "noopener noreferrer",
+    onPointerEnter: preloadIssueDetailPanel,
+    onFocus: preloadIssueDetailPanel,
     "aria-label": gt("Issue {key}: {title}", { key: link.displayKey, title }),
     onClick: (event: MouseEvent<HTMLElement>) => {
       event.stopPropagation();
@@ -80,7 +86,7 @@ function LinkedIssueRow({
         className="inline-flex shrink-0 items-center gap-0.5 tabular-nums"
       >
         <MessageSquareIcon aria-hidden className="size-3" />
-        <span aria-hidden>{detail.commentCount}</span>
+        <span aria-hidden>{formatCount(detail.commentCount, formattingLocale)}</span>
       </span>
     ) : null;
   const assignedActors = detail?.assignees ?? [];
@@ -111,21 +117,21 @@ function LinkedIssueRow({
       {assignedActors.length > 3 ? <span aria-hidden>+{assignedActors.length - 3}</span> : null}
     </>
   );
-  // The sidebar badge already shows these rows inside a tooltip, so the stack adds none there.
-  const assignees = !firstAssignee ? null : mountScope === "sidebar-tooltip" ? (
-    <span {...assigneeStackProps}>{assigneeAvatars}</span>
-  ) : (
-    <SharedTooltipTrigger render={<span {...assigneeStackProps} />} label={assigneeLabel}>
-      {assigneeAvatars}
-    </SharedTooltipTrigger>
-  );
-  const status =
-    assignees || comments ? (
+  const renderStatus = (inTooltip: boolean) => {
+    if (!firstAssignee && !comments) return null;
+    return (
       <>
-        {assignees}
+        {!firstAssignee ? null : inTooltip ? (
+          <span {...assigneeStackProps}>{assigneeAvatars}</span>
+        ) : (
+          <SharedTooltipTrigger render={<span {...assigneeStackProps} />} label={assigneeLabel}>
+            {assigneeAvatars}
+          </SharedTooltipTrigger>
+        )}
         {comments}
       </>
-    ) : null;
+    );
+  };
   const trackerIcon = (
     <trackerPresentation.Icon
       role="img"
@@ -139,7 +145,8 @@ function LinkedIssueRow({
       <PullRequestRowLines
         number={<span className={PULL_REQUEST_ROW_NUMBER_CLASS}>{link.displayKey}</span>}
         title={title}
-        status={status}
+        // A trigger inside a tooltip would replace that tooltip with its own.
+        status={renderStatus(compact || mountScope === "sidebar-tooltip")}
         meta={
           <>
             {detail?.author ? (
@@ -155,28 +162,28 @@ function LinkedIssueRow({
   );
   return compact ? (
     <div className="pb-1.5">
-      <Tooltip>
-        <TooltipTrigger
-          render={<ThreadDetailsControl part="title" render={<a {...anchorProps} />} />}
+      <SharedTooltipTrigger
+        render={<ThreadDetailsControl part="title" render={<a {...anchorProps} />} />}
+        label={<div className="flex min-w-0 items-center gap-2">{lines}</div>}
+        side="top"
+        align="start"
+        variant="glass"
+        className="w-80 max-w-[calc(100vw-2rem)]"
+      >
+        {glyph}
+        <span
+          className="min-w-0 flex-1 line-clamp-2 whitespace-normal leading-4.5"
+          dir={textDirection(title)}
         >
-          {glyph}
-          <span className="min-w-0 flex-1 line-clamp-2 whitespace-normal leading-4.5">{title}</span>
-        </TooltipTrigger>
-        <TooltipPopup
-          side="top"
-          align="start"
-          variant="glass"
-          className="w-80 max-w-[calc(100vw-2rem)]"
-        >
-          <div className="flex min-w-0 items-center gap-2">{lines}</div>
-        </TooltipPopup>
-      </Tooltip>
+          {title}
+        </span>
+      </SharedTooltipTrigger>
       <div className="flex h-5 min-w-0 items-center gap-1.5 ps-9 pe-2.5 text-xs text-muted-foreground">
         <span aria-hidden className="shrink-0 tabular-nums">
           {link.displayKey}
         </span>
         {trackerIcon}
-        {status}
+        {renderStatus(false)}
       </div>
     </div>
   ) : (
@@ -209,7 +216,8 @@ export function ThreadDetailsIssueRows({
   const hasMore = compact && links.length > 1;
   const row = (link: ThreadIssueLink) => (
     <LinkedIssueRow
-      key={threadIssueKeyOf(link)}
+      // Legacy threads can hold one issue under two key spellings until it is unlinked.
+      key={`${threadIssueKeyOf(link)}\u0000${link.key}`}
       link={link}
       threadRef={threadRef}
       compact={compact}

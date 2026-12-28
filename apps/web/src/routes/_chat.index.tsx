@@ -28,7 +28,8 @@ import {
   useEnvironments,
   usePrimaryEnvironment,
 } from "../state/environments";
-import { expectsPrimaryEnvironment, useEnvironmentShellHasSnapshot } from "../state/shell";
+import { expectsPrimaryEnvironment } from "../expectedPrimaryEnvironment";
+import { useEnvironmentShellHasSnapshot } from "../state/shell";
 
 const PRIMARY_STARTUP_TIMEOUT_MS = 5_000;
 

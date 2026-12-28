@@ -5,6 +5,7 @@ import {
   type TaskFolderError,
   MessageId,
   type ProjectId,
+  type RunId,
   WorktreeMcpFailure,
   type WorktreeMcpContinuationStatus,
   type WorktreeMcpHandoffInput,
@@ -31,7 +32,9 @@ import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.t
 import * as ServerSettings from "../serverSettings.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsStatusBroadcaster from "../vcs/VcsStatusBroadcaster.ts";
+import { keptWorktreeNote } from "../vcs/worktreeRemoval.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
+import { withWorkspaceLease } from "../workspace/workspaceLease.ts";
 import type { McpInvocationScope, McpThreadInvocationScope } from "./McpInvocationContext.ts";
 import { dispatchFailure, unavailable } from "./threadAccess.ts";
 
@@ -41,6 +44,7 @@ export class WorktreeMcpService extends Context.Service<
     readonly handoff: (
       scope: McpInvocationScope,
       input: WorktreeMcpHandoffInput,
+      resumeRunId: RunId | null,
     ) => Effect.Effect<WorktreeMcpHandoffResult, WorktreeMcpFailure>;
     readonly status: (
       scope: McpInvocationScope,
@@ -164,6 +168,7 @@ const make = Effect.gen(function* () {
   const performHandoff = Effect.fn("WorktreeMcpService.performHandoff")(function* (
     scope: McpThreadInvocationScope,
     input: WorktreeMcpHandoffInput,
+    resumeRunId: RunId | null,
   ) {
     const alreadyInWorktree = (worktreePath: string) =>
       failure(
@@ -212,10 +217,13 @@ const make = Effect.gen(function* () {
       Effect.mapError((error) => failure("invalid_request", error.detail)),
     );
     const projectIsRepository = taskPlan === null || taskPlan.projectIsRepository;
-    const localStatus = yield* gitWorkflow
-      .localStatus({ cwd: projectCwd })
-      .pipe(asOperationFailed("Unable to read git status"));
-    if (projectIsRepository && !localStatus.isRepo) {
+    // Not the full status, which scans the whole checkout.
+    if (
+      projectIsRepository &&
+      (yield* gitWorkflow
+        .repositoryRoot(projectCwd)
+        .pipe(asOperationFailed("Unable to read git status"))) === null
+    ) {
       return yield* failure(
         "invalid_request",
         `Project workspace '${projectCwd}' is not a git repository.`,
@@ -252,13 +260,16 @@ const make = Effect.gen(function* () {
       // Each repository starts from its own default branch.
       baseRef = "HEAD";
     } else if (baseRef === undefined) {
-      if (localStatus.refName === null) {
+      const currentBranch = yield* gitWorkflow
+        .currentBranch(projectCwd)
+        .pipe(asOperationFailed("Unable to read git status"));
+      if (currentBranch === null) {
         return yield* failure(
           "invalid_request",
           "Could not determine the current branch of the project workspace (detached HEAD?). Pass baseRef explicitly.",
         );
       }
-      baseRef = localStatus.refName;
+      baseRef = currentBranch;
     }
 
     const startFromOrigin =
@@ -269,7 +280,13 @@ const make = Effect.gen(function* () {
     let startedFromOrigin = false;
     // Set when a repository the project only contains could not get its worktree.
     let leftOutDetail: string | undefined;
+    let preparedCheckout: GitVcsDriver.CreateWorktreeOptions["preparedCheckout"];
     if (startFromOrigin && projectIsRepository) {
+      if (taskPlan === null) {
+        preparedCheckout = yield* gitWorkflow
+          .prepareWorktreeCheckout(projectCwd, baseRef)
+          .pipe(withRepositoryHooksNow);
+      }
       const resolvedRemoteBase = yield* gitWorkflow
         .fetchWorktreeBaseCommit({ cwd: projectCwd, refName: baseRef })
         .pipe(
@@ -301,13 +318,16 @@ const make = Effect.gen(function* () {
             > =>
               taskPlan === null
                 ? gitWorkflow
-                    .createWorktree({
-                      cwd: projectCwd,
-                      refName: worktreeBaseRef,
-                      newRefName: input.branch,
-                      baseRefName,
-                      path: null,
-                    })
+                    .createWorktree(
+                      {
+                        cwd: projectCwd,
+                        refName: worktreeBaseRef,
+                        newRefName: input.branch,
+                        baseRefName,
+                        path: null,
+                      },
+                      { preparedCheckout },
+                    )
                     .pipe(Effect.map((created) => ({ ...created.worktree, taskFolder: null })))
                 : taskFolders
                     .create({
@@ -354,6 +374,8 @@ const make = Effect.gen(function* () {
           });
 
         const createdTaskFolder = worktree.taskFolder;
+        const createdFolder = createdTaskFolder ?? worktreePath;
+        let keptFolder: string | null = null;
         const removeCreatedWorktree = Effect.suspend(
           (): Effect.Effect<unknown, GitCommandError | TaskFolderError> =>
             createdTaskFolder === null
@@ -378,7 +400,16 @@ const make = Effect.gen(function* () {
                   deleteBranch: worktree.refName,
                   deleteBranchIn: worktree.deleteBranchIn,
                 }),
-        ).pipe(withRepositoryHooksNow, Effect.ignoreCause({ log: true }));
+        ).pipe(
+          // The checkout can already be open somewhere, and neither removal takes this lease itself.
+          (removal) => withWorkspaceLease(worktreePath, removal),
+          withRepositoryHooksNow,
+          Effect.ignoreCause({ log: true }),
+          Effect.andThen(fileSystem.exists(createdFolder).pipe(Effect.orElseSucceed(() => true))),
+          Effect.map((exists) => {
+            keptFolder = exists ? createdFolder : null;
+          }),
+        );
 
         const recheckAndBind = Effect.gen(function* () {
           // A concurrent UI binding may have landed during git work; do not orphan a second worktree.
@@ -407,6 +438,7 @@ const make = Effect.gen(function* () {
                     continuation: {
                       messageId: ids.continuationMessageId,
                       text: input.continuationPrompt,
+                      ...(resumeRunId === null ? {} : { resumeRunId }),
                     },
                   }),
             })
@@ -432,19 +464,30 @@ const make = Effect.gen(function* () {
           Effect.onError((cause) =>
             Cause.hasInterruptsOnly(cause) ? Effect.void : removeCreatedWorktree,
           ),
+          // Another program can hold the folder open, which on Windows blocks its removal.
+          Effect.mapError((error) =>
+            keptFolder === null
+              ? error
+              : failure(error.code, `${error.message} ${keptWorktreeNote(keptFolder)}`),
+          ),
         );
 
         const bound = yield* recheckAndBind;
+        const continuationRun = bound.storedEvents.find(
+          ({ event }) => event.type === "run.created",
+        );
         const continuation: WorktreeMcpContinuationStatus =
-          input.continuationPrompt === undefined
+          input.continuationPrompt === undefined ||
+          // A Stop reached the caller first, so the prompt was left out.
+          (resumeRunId !== null && continuationRun === undefined)
             ? { status: "skipped" }
             : {
                 status: "scheduled",
-                delivery: bound.storedEvents.some(
-                  ({ event }) => event.type === "run.created" && event.payload.status !== "queued",
-                )
-                  ? "started"
-                  : "queued",
+                delivery:
+                  continuationRun?.event.type === "run.created" &&
+                  continuationRun.event.payload.status !== "queued"
+                    ? "started"
+                    : "queued",
               };
 
         yield* vcsStatusBroadcaster
@@ -505,10 +548,10 @@ const make = Effect.gen(function* () {
         return result;
       }),
     );
-  });
+  }, Effect.scoped);
 
   const handoff: WorktreeMcpService["Service"]["handoff"] = Effect.fn("WorktreeMcpService.handoff")(
-    function* (callerScope, input) {
+    function* (callerScope, input, resumeRunId) {
       yield* requireCapability(callerScope);
       const scope = yield* requireThreadScope(callerScope);
       // Acquire and register cleanup atomically so cancellation cannot strand the guard until restart.
@@ -523,7 +566,7 @@ const make = Effect.gen(function* () {
             );
           }
           handoffThreadsInFlight.add(scope.thread.threadId);
-          return restore(performHandoff(scope, input)).pipe(
+          return restore(performHandoff(scope, input, resumeRunId)).pipe(
             Effect.ensuring(
               Effect.sync(() => handoffThreadsInFlight.delete(scope.thread.threadId)),
             ),

@@ -355,13 +355,35 @@ export const make = Effect.gen(function* () {
         }
       }
       if (symlinkCandidates.length > 0) {
+        const platform = yield* HostProcess.Platform;
+        const parent = yield* Effect.promise(() =>
+          platform === "win32"
+            ? NodeFSP.realpath(parentPath).catch(() => null)
+            : Promise.resolve(parentPath),
+        );
+        // Windows signs in to a share as soon as something follows a link onto it.
+        const leadsToShare = (name: string) =>
+          parent === null
+            ? Promise.resolve(true)
+            : findForeignShareLink({
+                path,
+                platform,
+                from: parent,
+                target: path.join(parent, name),
+                trustedRoots: isNetworkPath(parent) ? [path.parse(parent).root] : [],
+              }).then(
+                (link) => link !== null,
+                () => true,
+              );
         const resolvedSymlinks = yield* Effect.forEach(
           symlinkCandidates,
-          (candidate) =>
-            Effect.promise(() => statSymlinkTarget(candidate)).pipe(
+          Effect.fnUntraced(function* (candidate) {
+            if (yield* Effect.promise(() => leadsToShare(candidate.name))) return null;
+            return yield* Effect.promise(() => statSymlinkTarget(candidate)).pipe(
               Effect.timeoutOption(SYMLINK_TARGET_STAT_TIMEOUT),
               Effect.map(Option.getOrNull),
-            ),
+            );
+          }),
           { concurrency: MAX_PENDING_SYMLINK_TARGET_STATS },
         );
         for (const candidate of resolvedSymlinks) {
@@ -465,9 +487,23 @@ export const make = Effect.gen(function* () {
         ? []
         : [relativeRoot.split(path.sep).join("/")];
     });
+    const platform = yield* HostProcess.Platform;
     const isFile = (candidate: string) =>
       Effect.promise(async () => {
-        const stat = await NodeFSP.stat(path.join(realCwd, candidate)).catch(() => null);
+        const target = path.join(realCwd, candidate);
+        const leadsToShare = await findForeignShareLink({
+          path,
+          platform,
+          from: realCwd,
+          target,
+          trustedRoots: [realCwd],
+          linkedRoot: { written: cwd, real: realCwd },
+        }).then(
+          (link) => link !== null,
+          () => true,
+        );
+        if (leadsToShare) return null;
+        const stat = await NodeFSP.stat(target).catch(() => null);
         return stat?.isFile() ? candidate : null;
       });
     // A pasted workspace-relative path may already name the worktree. A checkout can also
@@ -530,14 +566,16 @@ export const make = Effect.gen(function* () {
         const { entries, throughSymlink, nestedGitRoots } = yield* Effect.tryPromise({
           try: async () => {
             const root = await NodeFSP.realpath(normalizedCwd);
-            // Realpath would already sign in to a share, so links are read first.
+            // Realpath would already sign in to a share, so links are read first. Windows
+            // resolves a relative one from where the workspace really is.
             const leadsToShare = async (from: string, linked: string) =>
               (await findForeignShareLink({
                 path,
                 platform,
                 from,
                 target: linked,
-                trustedRoots: [normalizedCwd, root],
+                trustedRoots: [root],
+                linkedRoot: { written: normalizedCwd, real: root },
               })) !== null;
             const isSameOrInside = (parent: string, child: string) => {
               const relativeChild = path.relative(parent, child);
@@ -556,7 +594,11 @@ export const make = Effect.gen(function* () {
                 ? !hasGitMetadata(path.relative(root, resolved).split(path.sep))
                 : !isNetworkPath(resolved) && !hasGitMetadata(resolved.split(path.sep));
             const refusal = "Directory must not be a network share or inside .git.";
-            if (await leadsToShare(normalizedCwd, target.absolutePath)) throw new Error(refusal);
+            const targetFromRoot = path.join(
+              root,
+              path.relative(normalizedCwd, target.absolutePath),
+            );
+            if (await leadsToShare(root, targetFromRoot)) throw new Error(refusal);
             const directory = await NodeFSP.realpath(target.absolutePath);
             const relative = path.relative(root, directory);
             if (!isListable(directory) || hasGitMetadata(target.relativePath.split("/"))) {

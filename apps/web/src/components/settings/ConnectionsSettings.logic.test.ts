@@ -1,17 +1,24 @@
 import { type DesktopUpdateState, type DesktopWslState, EnvironmentId } from "@t3tools/contracts";
+import { createAdvertisedEndpoint } from "@t3tools/shared/advertisedEndpoint";
 import { describe, expect, it, vi } from "vite-plus/test";
+import type { ServerClientSessionRecord } from "~/environments/primary";
 import {
   applyWslEnableSelection,
+  endpointDefaultPreferenceKey,
+  formatAccessTimestamp,
   isServerNetworkAccessible,
   parseManualDesktopSshTarget,
   resolveAccessEnvironmentId,
   resolveCurrentOriginPairingUrl,
   resolveLocalVersionStatusLabel,
+  isTailscaleDetectionSkipped,
   resolveTailscaleServeBaseUrl,
   selectQrEndpointOption,
   summarizeAuthorizedClients,
+  sortDesktopClientSessions,
   togglePairingScopeSelection,
 } from "./ConnectionsSettings.logic";
+import { formatDesktopSshTarget } from "./EnvironmentRow";
 
 describe("togglePairingScopeSelection", () => {
   it.each([
@@ -48,11 +55,40 @@ describe("togglePairingScopeSelection", () => {
   });
 });
 
+describe("formatAccessTimestamp", () => {
+  const afternoon = new Date(2026, 0, 2, 13, 5).toISOString();
+
+  it("follows the Time format setting", () => {
+    expect(formatAccessTimestamp(afternoon, "24-hour")).toContain("13:05");
+    expect(formatAccessTimestamp(afternoon, "12-hour")).toMatch(/1:05\s?PM/);
+  });
+
+  it("keeps a value it cannot parse", () => {
+    expect(formatAccessTimestamp("soon", "24-hour")).toBe("soon");
+  });
+});
+
 describe("parseManualDesktopSshTarget", () => {
   it.each(["22.5", "1e3", "2222garbage"])("rejects explicit port %j", (port) => {
     expect(() => parseManualDesktopSshTarget({ host: "devbox", username: "", port })).toThrow(
       "SSH port must be between 1 and 65535.",
     );
+  });
+});
+
+describe("formatDesktopSshTarget", () => {
+  const target = { alias: "devbox", username: "root", hostname: "::1", port: 2222 };
+
+  it("brackets an IPv6 host when a port is shown", () => {
+    expect(formatDesktopSshTarget(target)).toBe("root@[::1]:2222");
+    expect(
+      parseManualDesktopSshTarget({ host: formatDesktopSshTarget(target), username: "", port: "" }),
+    ).toMatchObject({ username: "root", hostname: "::1", port: 2222 });
+  });
+
+  it("leaves IPv6 without a port and named hosts unchanged", () => {
+    expect(formatDesktopSshTarget({ ...target, username: null, port: null })).toBe("::1");
+    expect(formatDesktopSshTarget({ ...target, hostname: "devbox" })).toBe("root@devbox:2222");
   });
 });
 
@@ -72,6 +108,17 @@ describe("resolveCurrentOriginPairingUrl", () => {
     ["http://192.168.1.20:3773/", "http://192.168.1.20:3773/pair#token=abc"],
   ])("from %s", (href, expected) => {
     expect(resolveCurrentOriginPairingUrl("abc", href)).toBe(expected);
+  });
+});
+
+describe("isTailscaleDetectionSkipped", () => {
+  it.each([
+    [null, false],
+    [{ mode: "local-only", tailscaleServeEnabled: false }, true],
+    [{ mode: "local-only", tailscaleServeEnabled: true }, false],
+    [{ mode: "network-accessible", tailscaleServeEnabled: false }, false],
+  ] as const)("lets HTTPS be set up before Tailscale was ever checked: %o", (state, skipped) => {
+    expect(isTailscaleDetectionSkipped(state)).toBe(skipped);
   });
 });
 
@@ -174,6 +221,24 @@ describe("selectQrEndpointOption", () => {
   it("skips non-QR-shareable options in the fallback so the panel never opens on loopback", () => {
     expect(selectQrEndpointOption(options, "tailscale-ip:gone", "nope")?.id).toBe(
       "tailscale-ip:http://100.84.12.7:4780",
+    );
+  });
+});
+
+describe("endpointDefaultPreferenceKey", () => {
+  it("keeps two VPN addresses apart so setting one default does not mark the other", () => {
+    const vpnEndpoint = (address: string) =>
+      createAdvertisedEndpoint({
+        id: `vpn-ip:http://${address}:3773`,
+        label: "VPN IP",
+        provider: { id: "vpn", label: "VPN", kind: "private-network", isAddon: true },
+        httpBaseUrl: `http://${address}:3773`,
+        reachability: "private-network",
+        source: "desktop-addon",
+      });
+
+    expect(endpointDefaultPreferenceKey(vpnEndpoint("100.81.22.33"))).not.toBe(
+      endpointDefaultPreferenceKey(vpnEndpoint("100.82.22.33")),
     );
   });
 });
@@ -289,5 +354,19 @@ describe("summarizeAuthorizedClients", () => {
     expect(summarizeAuthorizedClients(null, true)).toBe("Loading…");
     expect(summarizeAuthorizedClients(null, false)).toBeNull();
     expect(summarizeAuthorizedClients({ sessions: [], links: [] }, false)).toBe("0 clients");
+  });
+});
+
+describe("sortDesktopClientSessions", () => {
+  it("puts the current session first, then connected ones, then newest issued", () => {
+    const session = (sessionId: string, issuedAt: string, current = false, connected = false) =>
+      ({ sessionId, issuedAt, current, connected }) as unknown as ServerClientSessionRecord;
+    const sorted = sortDesktopClientSessions([
+      session("old", "2026-01-01T00:00:00.000Z"),
+      session("connected", "2026-01-02T00:00:00.000Z", false, true),
+      session("new", "2026-01-03T00:00:00.000Z"),
+      session("current", "2025-12-01T00:00:00.000Z", true),
+    ]);
+    expect(sorted.map((entry) => entry.sessionId)).toEqual(["current", "connected", "new", "old"]);
   });
 });

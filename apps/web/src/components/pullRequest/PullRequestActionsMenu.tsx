@@ -50,7 +50,7 @@ import {
 } from "../ui/menu";
 import { RefreshIcon } from "../ui/refresh-icon";
 import { toastManager } from "../ui/toast";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { ActOnEnvironmentPicker, type PerformPullRequestAction } from "./PullRequestDetailActions";
 import {
   PULL_REQUEST_MERGE_METHOD_LABELS,
@@ -213,38 +213,36 @@ export function PullRequestActionsMenu({
   };
   return (
     <Menu>
-      <Tooltip>
-        <TooltipTrigger
-          render={
-            <MenuTrigger
-              render={
-                <Button
-                  aria-label={
-                    refreshing
-                      ? gt(
-                          "Refreshing {term, select, mr {merge request} cr {change request} other {pull request}}",
-                          { term: changeRequestTermKind(terminology) },
-                        )
-                      : gt(
-                          "More {term, select, mr {merge request} cr {change request} other {pull request}} actions",
-                          { term: changeRequestTermKind(terminology) },
-                        )
-                  }
-                  size="icon-xs"
-                  variant="ghost-muted"
-                />
-              }
-            >
-              {refreshing ? (
-                <RefreshIcon refreshing size="md" />
-              ) : (
-                <MoreHorizontalIcon className="size-4" />
-              )}
-            </MenuTrigger>
-          }
-        />
-        <TooltipPopup>
-          {refreshing
+      <SharedTooltipTrigger
+        render={
+          <MenuTrigger
+            render={
+              <Button
+                aria-label={
+                  refreshing
+                    ? gt(
+                        "Refreshing {term, select, mr {merge request} cr {change request} other {pull request}}",
+                        { term: changeRequestTermKind(terminology) },
+                      )
+                    : gt(
+                        "More {term, select, mr {merge request} cr {change request} other {pull request}} actions",
+                        { term: changeRequestTermKind(terminology) },
+                      )
+                }
+                size="icon-xs"
+                variant="ghost-muted"
+              />
+            }
+          >
+            {refreshing ? (
+              <RefreshIcon refreshing size="md" />
+            ) : (
+              <MoreHorizontalIcon className="size-4" />
+            )}
+          </MenuTrigger>
+        }
+        label={
+          refreshing
             ? gt(
                 "Refreshing {term, select, mr {merge request} cr {change request} other {pull request}}",
                 { term: changeRequestTermKind(terminology) },
@@ -252,9 +250,9 @@ export function PullRequestActionsMenu({
             : gt(
                 "More {term, select, mr {merge request} cr {change request} other {pull request}} actions",
                 { term: changeRequestTermKind(terminology) },
-              )}
-        </TooltipPopup>
-      </Tooltip>
+              )
+        }
+      />
       <MenuPopup align="end" side="bottom">
         <PullRequestThreadLinks
           display="menu-item"
@@ -486,7 +484,7 @@ export function PullRequestActionsMenu({
             {shortcutLabelForCommand(keybindings, "pullRequest.copyNumber")}
           </MenuShortcut>
         </MenuItem>
-        {detail.state === "open" && can("close") ? (
+        {can("close") ? (
           <>
             <MenuSeparator />
             <MenuItem
@@ -512,7 +510,7 @@ export function PullRequestActionsMenu({
                   )}
             </MenuItem>
           </>
-        ) : detail.state === "closed" && can("reopen") ? (
+        ) : can("reopen") ? (
           <>
             <MenuSeparator />
             <MenuItem disabled={actionPending} onClick={() => void perform("reopen")}>
@@ -529,7 +527,7 @@ export function PullRequestActionsMenu({
               </T>
             </MenuItem>
           </>
-        ) : detail.state === "merged" && can("revert") ? (
+        ) : can("revert") ? (
           <>
             <MenuSeparator />
             <MenuItem
@@ -561,7 +559,7 @@ export function PullRequestActionsMenu({
                     ? gt("Deleting branch...")
                     : gt("Delete branch")}
                 </span>
-                <span className="truncate text-xs text-muted-foreground">
+                <span dir="ltr" className="truncate text-xs text-muted-foreground">
                   {environmentConnected ? detail.headBranch : gt("Reconnect to delete this branch")}
                 </span>
               </span>

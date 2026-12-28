@@ -10,10 +10,13 @@ import {
   type IssueListResult,
   ORCHESTRATION_V2_WS_METHODS,
   type OrchestrationV2ArchivedShellSnapshot,
+  AuthPreviewOperateScope,
   ThreadId,
   ProjectId,
+  REVIEW_FILE_GROUP_LIMIT,
   type ReviewDiffPreviewInput,
   type PreviewEvent,
+  type ServerConfig,
   type TerminalAttachInput,
   type TerminalAttachStreamEvent,
   type TerminalMetadataStreamEvent,
@@ -54,6 +57,7 @@ import type * as RpcSession from "../rpc/session.ts";
 import { createOrchestrationEnvironmentAtoms } from "./orchestration.ts";
 import { createReviewEnvironmentAtoms } from "./review.ts";
 import { createPreviewEnvironmentAtoms } from "./preview.ts";
+import { createEnvironmentSessionAtoms } from "./session.ts";
 import { createFilesystemEnvironmentAtoms } from "./filesystem.ts";
 import { createIssueEnvironmentAtoms, createMergedIssueListAtoms } from "./issues.ts";
 import type { QueryPersistence } from "./queryPersistence.ts";
@@ -113,6 +117,11 @@ function queryConnectionState(
   };
 }
 
+const configWithReviewGroups = (reviewFileGroups: boolean) =>
+  Effect.succeed({
+    environment: { capabilities: reviewFileGroups ? { reviewFileGroups } : {} },
+  } as unknown as ServerConfig);
+
 const makeEnvironmentQueryHarness = Effect.fn("TestEnvironmentQuery.makeHarness")(function* <A, E>(
   execute: Effect.Effect<A, E>,
   {
@@ -122,6 +131,7 @@ const makeEnvironmentQueryHarness = Effect.fn("TestEnvironmentQuery.makeHarness"
     persistence,
     initialState,
     rpcSession,
+    prepared,
     isFinal,
     onAnswer,
   }: {
@@ -133,6 +143,7 @@ const makeEnvironmentQueryHarness = Effect.fn("TestEnvironmentQuery.makeHarness"
     readonly persistence?: QueryPersistence<A>;
     readonly initialState?: SupervisorConnectionState;
     readonly rpcSession?: RpcSession.RpcSession;
+    readonly prepared?: PreparedConnection;
   } = {},
 ) {
   const supervisorState = yield* SubscriptionRef.make(initialState ?? queryConnectionState());
@@ -144,7 +155,7 @@ const makeEnvironmentQueryHarness = Effect.fn("TestEnvironmentQuery.makeHarness"
     target: QUERY_ENVIRONMENT,
     state: supervisorState,
     session: supervisorSession,
-    prepared: yield* SubscriptionRef.make<Option.Option<PreparedConnection>>(Option.none()),
+    prepared: yield* SubscriptionRef.make(Option.fromUndefinedOr(prepared)),
     connect: Effect.void,
     disconnect: Effect.void,
     retryNow: Effect.void,
@@ -356,6 +367,318 @@ it.effect("does not re-read a file patch read while its preview was revalidating
   }),
 );
 
+it.effect.each(["still on its way", "answered"] as const)(
+  "re-reads a file patch sent before its preview's read and %s when that ends",
+  (patchState) =>
+    Effect.gen(function* () {
+      const previewStarted = yield* Deferred.make<void>();
+      const patchStarted = yield* Deferred.make<void>();
+      const releasePreview = yield* Deferred.make<void>();
+      const releasePatch = yield* Deferred.make<void>();
+      let content = "before the edit";
+      let previewReads = 0;
+      let patchReads = 0;
+      const rpcSession = {
+        client: {
+          [WS_METHODS.reviewGetDiffPreview]: (input: ReviewDiffPreviewInput) =>
+            Effect.gen(function* () {
+              const diff = content;
+              if (input.file && ++patchReads === 1) {
+                yield* Deferred.succeed(patchStarted, undefined);
+                yield* Deferred.await(releasePatch);
+              } else if (!input.file && ++previewReads === 2) {
+                yield* Deferred.succeed(previewStarted, undefined);
+                yield* Deferred.await(releasePreview);
+              }
+              return {
+                cwd: input.cwd,
+                generatedAt: DateTime.makeUnsafe(previewReads),
+                sources: [
+                  {
+                    id: "working-tree",
+                    kind: "working-tree" as const,
+                    title: "Uncommitted",
+                    baseRef: "HEAD",
+                    headRef: null,
+                    diff,
+                    diffHash: diff,
+                    truncated: false,
+                    files: [{ path: "a.ts", previousPath: null, additions: 1, deletions: 0 }],
+                  },
+                ],
+              };
+            }),
+        },
+      } as unknown as RpcSession.RpcSession;
+      const harness = yield* makeEnvironmentQueryHarness(Effect.void, { rpcSession });
+      const review = createReviewEnvironmentAtoms(harness.runtime);
+      const { environmentId } = QUERY_ENVIRONMENT;
+      const previewInput = { cwd: "/project", metadataOnly: true } as const;
+      const preview = review.diffPreview({ environmentId, input: previewInput });
+      const registry = yield* mountEnvironmentQuery(preview);
+      yield* readEnvironmentQuery(registry, preview);
+      const patch = review.diffFilePatch({
+        environmentId,
+        input: {
+          request: {
+            cwd: "/project",
+            file: { sourceKind: "working-tree", path: "a.ts", previousPath: null },
+          },
+          cacheKey: "a.ts",
+          preview: previewInput,
+        },
+      });
+      registry.mount(patch);
+      yield* Deferred.await(patchStarted);
+
+      content = "after the edit";
+      registry.refresh(preview);
+      yield* Deferred.await(previewStarted);
+      if (patchState === "answered") {
+        yield* Deferred.succeed(releasePatch, undefined);
+        yield* readEnvironmentQuery(registry, patch);
+      }
+      yield* Deferred.succeed(releasePreview, undefined);
+      yield* readEnvironmentQuery(registry, preview);
+      yield* Deferred.succeed(releasePatch, undefined);
+      expect((yield* readEnvironmentQuery(registry, patch)).diff).toBe("after the edit");
+      expect(patchReads).toBe(2);
+    }),
+);
+
+const REVIEW_GROUP_PREVIEW = { cwd: "/project", metadataOnly: true };
+
+/** A server of `files`, whose reads `onRead` sees and can hold, fail or answer in part. */
+const makeReviewGroupHarness = Effect.fn("TestReviewGroups.makeHarness")(function* (
+  files: ReadonlyArray<{ path: string; previousPath?: string; lines?: number }>,
+  {
+    groups = true,
+    onRead = (paths) => Effect.succeed(paths),
+  }: {
+    readonly groups?: boolean;
+    readonly onRead?: (
+      paths: ReadonlyArray<string>,
+    ) => Effect.Effect<ReadonlyArray<string>, TestQueryError>;
+  } = {},
+) {
+  const reads: Array<string> = [];
+  const source = (paths: ReadonlyArray<string>) => ({
+    id: "working-tree",
+    kind: "working-tree" as const,
+    title: "Uncommitted",
+    baseRef: "HEAD",
+    headRef: null,
+    diff: `diff-${paths[0]}`,
+    diffHash: paths.join(),
+    truncated: false,
+    files: files
+      .filter(({ path }) => paths.includes(path))
+      .map(({ path, previousPath = null, lines = 1 }) => ({
+        path,
+        previousPath,
+        additions: lines,
+        deletions: 0,
+      })),
+  });
+  const rpcSession = {
+    initialConfig: configWithReviewGroups(groups),
+    client: {
+      [WS_METHODS.reviewGetDiffPreview]: ({ cwd, file, files: group }: ReviewDiffPreviewInput) =>
+        Effect.gen(function* () {
+          const answer = { cwd, generatedAt: DateTime.makeUnsafe(0) };
+          if (!file && !group) return { ...answer, sources: [source(files.map((f) => f.path))] };
+          const paths = group ? group.map(({ path }) => path) : [file!.path];
+          reads.push(group ? `[${paths.join()}]` : paths[0]!);
+          const answered = yield* onRead(paths);
+          return { ...answer, sources: answered.map((path) => source([path])) };
+        }),
+    },
+  } as unknown as RpcSession.RpcSession;
+  const harness = yield* makeEnvironmentQueryHarness(Effect.void, { rpcSession });
+  const review = createReviewEnvironmentAtoms(harness.runtime);
+  const { environmentId } = QUERY_ENVIRONMENT;
+  const listed = review.diffPreview({ environmentId, input: REVIEW_GROUP_PREVIEW });
+  const registry = yield* mountEnvironmentQuery(listed);
+  yield* readEnvironmentQuery(registry, listed);
+  const patches = files.map(({ path, previousPath = null }) =>
+    review.diffFilePatch({
+      environmentId,
+      input: {
+        request: { cwd: "/project", file: { sourceKind: "working-tree", path, previousPath } },
+        cacheKey: "scope",
+        preview: REVIEW_GROUP_PREVIEW,
+      },
+    }),
+  );
+  return { registry, patches, reads };
+});
+
+it.effect(
+  "reads files asked for together in one request, except long ones, renames and those it leaves out",
+  () =>
+    Effect.gen(function* () {
+      const files = [
+        { path: "a.ts" },
+        { path: "huge.ts" },
+        { path: "long.ts", lines: 9_000 },
+        { path: "moved.ts", previousPath: "old.ts" },
+        { path: "y.ts" },
+        { path: "z.ts" },
+      ];
+      const { registry, patches, reads } = yield* makeReviewGroupHarness(files, {
+        // The server leaves out a file that passes the group's output limit.
+        onRead: (paths) =>
+          Effect.succeed(paths.filter((path) => paths.length === 1 || path !== "huge.ts")),
+      });
+      for (const patch of patches) registry.mount(patch);
+      const settled = yield* Effect.forEach(patches, (patch) =>
+        readEnvironmentQuery(registry, patch),
+      );
+      expect(settled.map(({ diff }) => diff)).toEqual(files.map(({ path }) => `diff-${path}`));
+      expect(reads.toSorted()).toEqual([
+        "[a.ts,huge.ts]",
+        "[y.ts,z.ts]",
+        "huge.ts",
+        "long.ts",
+        "moved.ts",
+      ]);
+    }),
+);
+
+it.effect("asks a server without file groups for each file alone", () =>
+  Effect.gen(function* () {
+    const { registry, patches, reads } = yield* makeReviewGroupHarness(
+      [{ path: "a.ts" }, { path: "b.ts" }, { path: "c.ts" }],
+      { groups: false },
+    );
+    for (const patch of patches) registry.mount(patch);
+    yield* Effect.forEach(patches, (patch) => readEnvironmentQuery(registry, patch));
+    expect(reads.toSorted()).toEqual(["a.ts", "b.ts", "c.ts"]);
+  }),
+);
+
+it.effect("sends no more files in one request than a server takes", () =>
+  Effect.gen(function* () {
+    const { registry, patches, reads } = yield* makeReviewGroupHarness(
+      Array.from({ length: REVIEW_FILE_GROUP_LIMIT + 2 }, (_, index) => ({ path: `${index}.ts` })),
+    );
+    for (const patch of patches) registry.mount(patch);
+    yield* Effect.forEach(patches, (patch) => readEnvironmentQuery(registry, patch));
+    expect(reads.map((read) => read.split(",").length)).toEqual([REVIEW_FILE_GROUP_LIMIT, 2]);
+  }),
+);
+
+it.effect("reads each file alone after its group fails, so only the broken one fails", () =>
+  Effect.gen(function* () {
+    const { registry, patches, reads } = yield* makeReviewGroupHarness(
+      [{ path: "a.ts" }, { path: "broken.ts" }, { path: "c.ts" }],
+      {
+        onRead: (paths) =>
+          paths.includes("broken.ts")
+            ? Effect.fail(new TestQueryError({ message: "broken" }))
+            : Effect.succeed(paths),
+      },
+    );
+    for (const patch of patches) registry.mount(patch);
+    const settled = yield* Effect.forEach(patches, (patch) =>
+      Effect.exit(readEnvironmentQuery(registry, patch)),
+    );
+    expect(settled.map(Exit.isSuccess)).toEqual([true, false, true]);
+    expect(reads.toSorted()).toEqual(["[a.ts,broken.ts,c.ts]", "a.ts", "broken.ts", "c.ts"]);
+  }),
+);
+
+it.effect.each([
+  { end: "a defect", group: Effect.die(new Error("broken")) },
+  { end: "an interrupt", group: Effect.interrupt },
+])("reads each file alone after its group ends with $end", ({ group }) =>
+  Effect.gen(function* () {
+    const { registry, patches, reads } = yield* makeReviewGroupHarness(
+      [{ path: "a.ts" }, { path: "b.ts" }, { path: "long.ts", lines: 9_000 }],
+      { onRead: (paths) => (paths.length > 1 ? group : Effect.succeed(paths)) },
+    );
+    for (const patch of patches) registry.mount(patch);
+    const settled = yield* Effect.forEach(patches, (patch) =>
+      Effect.exit(readEnvironmentQuery(registry, patch)),
+    );
+    expect(settled.map(Exit.isSuccess)).toEqual([true, true, true]);
+    expect(reads.toSorted()).toEqual(["[a.ts,b.ts]", "a.ts", "b.ts", "long.ts"]);
+  }),
+);
+
+it.effect("starts no reads of single files for a group that nobody waits for any more", () =>
+  Effect.gen(function* () {
+    const started = yield* Deferred.make<void>();
+    const stopped = yield* Deferred.make<void>();
+    let held = false;
+    const { registry, patches, reads } = yield* makeReviewGroupHarness(
+      [{ path: "a.ts" }, { path: "b.ts" }],
+      {
+        onRead: (paths) => {
+          if (held) return Effect.succeed(paths);
+          held = true;
+          return Deferred.succeed(started, undefined).pipe(
+            Effect.andThen(Effect.never),
+            Effect.onInterrupt(() => Deferred.succeed(stopped, undefined)),
+          );
+        },
+      },
+    );
+    for (const patch of patches) registry.mount(patch);
+    yield* Deferred.await(started);
+    for (const patch of patches) registry.refresh(patch);
+    yield* Deferred.await(stopped);
+    yield* Effect.forEach(patches, (patch) => readEnvironmentQuery(registry, patch));
+    expect(reads).toEqual(["[a.ts,b.ts]", "[a.ts,b.ts]"]);
+  }),
+);
+
+it.effect.each([
+  { answers: 2, groupReads: 1, singleReads: 30 },
+  { answers: 16, groupReads: 2, singleReads: 0 },
+])(
+  "reads the rest of 32 files with $groupReads group reads when one answers $answers",
+  ({ answers, groupReads, singleReads }) =>
+    Effect.gen(function* () {
+      const { registry, patches, reads } = yield* makeReviewGroupHarness(
+        Array.from({ length: 32 }, (_, index) => ({ path: `${index}.ts` })),
+        { onRead: (paths) => Effect.succeed(paths.slice(0, answers)) },
+      );
+      for (const patch of patches) registry.mount(patch);
+      yield* Effect.forEach(patches, (patch) => readEnvironmentQuery(registry, patch));
+      const groups = reads.filter((read) => read.startsWith("["));
+      expect([groups.length, reads.length - groups.length]).toEqual([groupReads, singleReads]);
+    }),
+);
+
+it.effect("stops a group once every file in it is asked for anew, and not before", () =>
+  Effect.gen(function* () {
+    const events = yield* Queue.unbounded<string>();
+    let held = 0;
+    const { registry, patches } = yield* makeReviewGroupHarness(
+      [{ path: "a.ts" }, { path: "b.ts" }],
+      {
+        onRead: (paths) =>
+          Queue.offer(events, `read ${paths.join()}`).pipe(
+            Effect.andThen(
+              held++ === 0
+                ? Effect.never.pipe(Effect.onInterrupt(() => Queue.offer(events, "stopped")))
+                : Effect.succeed(paths),
+            ),
+          ),
+      },
+    );
+    for (const patch of patches) registry.mount(patch);
+    expect(yield* Queue.take(events)).toBe("read a.ts,b.ts");
+    registry.refresh(patches[0]!);
+    yield* readEnvironmentQuery(registry, patches[0]!);
+    expect(yield* Queue.takeAll(events)).toEqual(["read a.ts"]);
+    registry.refresh(patches[1]!);
+    yield* readEnvironmentQuery(registry, patches[1]!);
+    expect((yield* Queue.takeAll(events)).toSorted()).toEqual(["read b.ts", "stopped"]);
+  }),
+);
+
 it.effect("keeps manual Issues refresh intent through an overlapping write", () =>
   Effect.gen(function* () {
     const requests = yield* Queue.unbounded<IssueListInput>();
@@ -470,6 +793,63 @@ describe("preview event subscriptions", () => {
       yield* Deferred.succeed(releaseEvents, undefined);
       yield* Deferred.await(sawLast);
       expect(observed).toEqual([...opened, ...closed]);
+    }),
+  );
+
+  it.effect("opens a tab while an earlier one is still closing, and closes in order", () =>
+    Effect.gen(function* () {
+      const calls: string[] = [];
+      const closeStarted = yield* Deferred.make<void>();
+      const pageUnloaded = yield* Deferred.make<void>();
+      const harness = yield* makeEnvironmentQueryHarness(Effect.void, {
+        rpcSession: {
+          client: {
+            [WS_METHODS.previewClose]: ({ tabId }: { tabId: string }) =>
+              Effect.sync(() => calls.push(`close ${tabId}`)).pipe(
+                Effect.andThen(Deferred.succeed(closeStarted, undefined)),
+                Effect.andThen(tabId === "first" ? Deferred.await(pageUnloaded) : Effect.void),
+              ),
+            [WS_METHODS.previewOpen]: () => Effect.sync(() => calls.push("open")),
+          },
+        } as unknown as RpcSession.RpcSession,
+      });
+      const { environmentId } = QUERY_ENVIRONMENT;
+      const session = createEnvironmentSessionAtoms(harness.runtime).sessionStateAtom(
+        environmentId,
+      );
+      const registry = AtomRegistry.make({
+        initialValues: [
+          Atom.initialValue(
+            session,
+            AsyncResult.success({
+              authenticated: true,
+              auth: {
+                policy: "remote-reachable",
+                bootstrapMethods: [],
+                sessionMethods: [],
+                sessionCookieName: "test",
+              },
+              scopes: [AuthPreviewOperateScope],
+              permissions: [AuthPreviewOperateScope],
+            }),
+          ),
+        ],
+      });
+      yield* Effect.addFinalizer(() => Effect.sync(() => registry.dispose()));
+      const preview = createPreviewEnvironmentAtoms(harness.runtime);
+      const threadId = ThreadId.make("thread");
+      const closing = yield* Effect.forEach(["first", "second"], (tabId) =>
+        preview.close
+          .run(registry, { environmentId, input: { threadId, tabId } })
+          .pipe(Effect.forkChild({ startImmediately: true })),
+      );
+      yield* Deferred.await(closeStarted);
+      yield* preview.open.run(registry, { environmentId, input: { threadId } });
+      expect(calls).toEqual(["close first", "open"]);
+
+      yield* Deferred.succeed(pageUnloaded, undefined);
+      yield* Effect.forEach(closing, Fiber.join);
+      expect(calls).toEqual(["close first", "open", "close second"]);
     }),
   );
 });
@@ -1453,6 +1833,43 @@ describe("environment query lifecycle", () => {
     }),
   );
 
+  it.effect("stops interval polling while only an idle reader above it keeps the query built", () =>
+    Effect.gen(function* () {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      yield* Effect.addFinalizer(() => Effect.sync(() => vi.useRealTimers()));
+      let executions = 0;
+      const trigger = Atom.make(0).pipe(Atom.keepAlive);
+      const harness = yield* makeEnvironmentQueryHarness(
+        Effect.sync(() => (executions += 1)),
+        { refreshTrigger: trigger, refreshIntervalMs: 1_000 },
+      );
+      // Pull request readers wrap their query like this to keep local patches across a remount.
+      const reader = Atom.make((get) => get(harness.atom)).pipe(Atom.setIdleTTL(5 * 60_000));
+      const registry = AtomRegistry.make();
+      yield* Effect.addFinalizer(() => Effect.sync(() => registry.dispose()));
+      const read = readEnvironmentQuery(registry, reader);
+
+      const first = registry.mount(reader);
+      const second = registry.mount(reader);
+      expect(yield* read).toBe(1);
+
+      first();
+      vi.advanceTimersByTime(1_000);
+      expect(yield* read).toBe(2);
+
+      second();
+      vi.advanceTimersByTime(4_000);
+      registry.set(trigger, 1);
+      expect(executions).toBe(2);
+
+      const remount = registry.mount(reader);
+      yield* Effect.addFinalizer(() => Effect.sync(remount));
+      expect(yield* read).toBe(3);
+      vi.advanceTimersByTime(1_000);
+      expect(yield* read).toBe(4);
+    }),
+  );
+
   it.effect("refetches a stale query on remount while another view keeps the cache live", () =>
     Effect.gen(function* () {
       let now = 0;
@@ -1565,11 +1982,106 @@ describe("environment query lifecycle", () => {
     }),
   );
 
+  it.effect("shares one request between the thread lookups made together", () =>
+    Effect.gen(function* () {
+      const requested: Array<ReadonlyArray<ThreadId>> = [];
+      const projectId = ProjectId.make("project");
+      const harness = yield* makeEnvironmentQueryHarness(Effect.void, {
+        rpcSession: {
+          initialConfig: Effect.succeed({ threadLinkMetadata: true }),
+          client: {
+            [ORCHESTRATION_V2_WS_METHODS.getThreadLinkMetadata]: ({
+              threadIds,
+            }: {
+              readonly threadIds: ReadonlyArray<ThreadId>;
+            }) =>
+              Effect.sync(() => {
+                requested.push(threadIds);
+                return Object.fromEntries(
+                  threadIds
+                    .filter((id) => id !== "deleted")
+                    .map((id) => [id, { title: `Title of ${id}`, projectId }]),
+                );
+              }),
+          },
+        } as unknown as RpcSession.RpcSession,
+      });
+      const runtime = harness.runtime as unknown as Atom.AtomRuntime<
+        EnvironmentRegistry.EnvironmentRegistry | HttpClient.HttpClient
+      >;
+      const { threadLinkMetadata, threadTitles } = createOrchestrationEnvironmentAtoms(runtime);
+      const target = (id: string) => ({
+        environmentId: QUERY_ENVIRONMENT.environmentId,
+        input: { threadIds: [ThreadId.make(id)] },
+      });
+      const registry = AtomRegistry.make();
+      yield* Effect.addFinalizer(() => Effect.sync(() => registry.dispose()));
+      const links = ["one", "two", "deleted"].map((id) => threadLinkMetadata(target(id)));
+      const row = threadTitles(target("one"));
+      for (const link of links) registry.mount(link);
+      registry.mount(row);
+
+      expect(
+        yield* Effect.forEach(links, (atom) => readEnvironmentQuery(registry, atom), {
+          concurrency: "unbounded",
+        }),
+      ).toEqual([
+        { one: { title: "Title of one", projectId } },
+        { two: { title: "Title of two", projectId } },
+        {},
+      ]);
+      expect(yield* readEnvironmentQuery(registry, row)).toEqual({ one: "Title of one" });
+      expect(requested).toEqual([["one", "two", "deleted"]]);
+    }),
+  );
+
+  it.effect.each([
+    { server: "current", config: { threadReadsOverSocket: true }, expected: "transcript" },
+    { server: "older", config: {}, expected: "EncryptedConnectionHttpReadError" },
+  ])("an encrypted connection to a $server server reads a transcript: $expected", (input) =>
+    Effect.gen(function* () {
+      const source = { threadId: ThreadId.make("source"), title: "Source" };
+      const harness = yield* makeEnvironmentQueryHarness(Effect.void, {
+        prepared: {
+          environmentId: QUERY_ENVIRONMENT.environmentId,
+          label: QUERY_ENVIRONMENT.label,
+          httpBaseUrl: "https://environment.example.test",
+          socketUrl: "wss://environment.example.test",
+          httpAuthorization: null,
+          target: QUERY_ENVIRONMENT,
+          e2eeServerIdentityKey: "pinned-key",
+        },
+        rpcSession: {
+          initialConfig: Effect.succeed(input.config),
+          client: {
+            [ORCHESTRATION_V2_WS_METHODS.getThreadTranscript]: () =>
+              Stream.make({ ...source, items: ["a", "b"] }, { ...source, items: ["c"] }),
+          },
+        } as unknown as RpcSession.RpcSession,
+      });
+      // The runtime has no HTTP client, so a request over HTTP dies instead of failing.
+      const runtime = harness.runtime as unknown as Atom.AtomRuntime<
+        EnvironmentRegistry.EnvironmentRegistry | HttpClient.HttpClient
+      >;
+      const read = createOrchestrationEnvironmentAtoms(runtime).threadTranscript.run(
+        AtomRegistry.make(),
+        {
+          environmentId: QUERY_ENVIRONMENT.environmentId,
+          input: { threadId: source.threadId },
+        },
+      );
+      if (input.expected === "transcript")
+        expect(yield* read).toEqual({ ...source, items: ["a", "b", "c"] });
+      else expect(yield* Effect.flip(read)).toMatchObject({ _tag: input.expected });
+    }),
+  );
+
   it.effect("re-checks thread titles when one of their threads leaves the shell", () =>
     Effect.gen(function* () {
       const requests = yield* Queue.unbounded<Deferred.Deferred<Record<string, string>>>();
       const harness = yield* makeEnvironmentQueryHarness(Effect.void, {
         rpcSession: {
+          initialConfig: Effect.succeed({}),
           client: {
             [ORCHESTRATION_V2_WS_METHODS.getThreadTitles]: () =>
               Effect.gen(function* () {

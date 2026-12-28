@@ -5,6 +5,8 @@ import {
   ChevronsLeftRightEllipsisIcon,
   EllipsisIcon,
   PencilIcon,
+  PinIcon,
+  PinOffIcon,
   RouteIcon,
 } from "lucide-react";
 import { useAtomValue } from "@effect/atom-react";
@@ -22,6 +24,7 @@ import {
   connectionErrorText,
   connectionStatusText,
   environmentMcpUrl,
+  type ConnectionCatalogEntry,
 } from "@t3tools/client-runtime/connection";
 import * as Option from "effect/Option";
 import { msg, T, useGT, useMessages } from "gt-react";
@@ -48,6 +51,7 @@ import { EnvironmentRow, environmentTransportLabel } from "./EnvironmentRow";
 import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu";
 import { Switch } from "../ui/switch";
 import { stackedThreadToast, toastManager } from "../ui/toast";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { Button, InlineButton } from "../ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "../ui/empty";
@@ -82,6 +86,7 @@ type SavedBackendListRowProps = {
   environment: EnvironmentPresentation;
   removingEnvironmentId: EnvironmentId | null;
   onSetEnabled: (environmentId: EnvironmentId, enabled: boolean) => void;
+  onSetPinned: (environmentId: EnvironmentId, pinned: boolean) => void;
   onRemove: (environment: EnvironmentPresentation) => void;
   onAddRoute: (environment: EnvironmentPresentation) => void;
   /** The map's details open on a machine's routes; the list keeps them folded. */
@@ -130,10 +135,58 @@ export function savedBackendStatus(
   }
 }
 
+function useCopyMcpUrl() {
+  const gt = useGT();
+  return useCopyToClipboard<{ url: string }>({
+    target: {
+      target: "MCP URL",
+      unavailableMessage: msg("Clipboard API is unavailable while copying MCP URL."),
+      failureMessage: msg("Failed to copy MCP URL to the clipboard."),
+    },
+    onCopy: ({ url }) => {
+      toastManager.add({
+        type: "success",
+        title: gt("MCP URL copied"),
+        description: gt("Add it to an agent, e.g. claude mcp add --transport http t3 {url}", {
+          url,
+        }),
+      });
+    },
+    onError: (error) => {
+      toastManager.add(
+        stackedThreadToast({
+          type: "error",
+          title: gt("Could not copy MCP URL"),
+          description: error.message,
+        }),
+      );
+    },
+  });
+}
+
+export function LocalEnvironmentMcpUrlRow({ entry }: { readonly entry: ConnectionCatalogEntry }) {
+  const gt = useGT();
+  const { copyToClipboard } = useCopyMcpUrl();
+  const url = environmentMcpUrl({ entry, requireAgentSignIn: true });
+  if (url === null) return null;
+  return (
+    <SettingsRow
+      title={gt("Copy MCP URL")}
+      description={url}
+      control={
+        <Button size="sm" variant="outline" onClick={() => copyToClipboard(url, { url })}>
+          <T>Copy</T>
+        </Button>
+      }
+    />
+  );
+}
+
 export function SavedBackendListRow({
   environment,
   removingEnvironmentId,
   onSetEnabled,
+  onSetPinned,
   onRemove,
   onAddRoute,
   initialRoutesOpen = false,
@@ -170,31 +223,7 @@ export function SavedBackendListRow({
   const copyTraceId = (traceId: string) => {
     copyTraceIdToClipboard(traceId, { traceId });
   };
-  const { copyToClipboard: copyMcpUrl } = useCopyToClipboard<{ url: string }>({
-    target: {
-      target: "MCP URL",
-      unavailableMessage: msg("Clipboard API is unavailable while copying MCP URL."),
-      failureMessage: msg("Failed to copy MCP URL to the clipboard."),
-    },
-    onCopy: ({ url }) => {
-      toastManager.add({
-        type: "success",
-        title: gt("MCP URL copied"),
-        description: gt("Add it to an agent, e.g. claude mcp add --transport http t3 {url}", {
-          url,
-        }),
-      });
-    },
-    onError: (error) => {
-      toastManager.add(
-        stackedThreadToast({
-          type: "error",
-          title: gt("Could not copy MCP URL"),
-          description: error.message,
-        }),
-      );
-    },
-  });
+  const { copyToClipboard: copyMcpUrl } = useCopyMcpUrl();
   const versionMismatch = resolveServerConfigVersionMismatch(environment.serverConfig, messages);
   const serverUpdateState = useAtomValue(serverEnvironment.updateStateAtom(environmentId));
   const resumingServerUpdate =
@@ -315,7 +344,11 @@ export function SavedBackendListRow({
             onClick={() => setRoutesOpen((open) => !open)}
             className="inline-flex shrink-0 items-center gap-0.5 rounded-sm text-muted-foreground outline-none hover:text-foreground focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
           >
-            {routeCount === 1 ? gt("Routes") : `${routeCount} routes`}
+            {routeCount === 1
+              ? gt("Routes")
+              : gt("{count, plural, one {{count} route} other {{count} routes}}", {
+                  count: routeCount,
+                })}
             <ChevronRightIcon
               aria-hidden
               className={cn(
@@ -424,26 +457,58 @@ export function SavedBackendListRow({
           appearance="icon"
         />
       ) : null}
-      <Tooltip>
-        <TooltipTrigger
+      <span className="group/pin inline-flex">
+        <SharedTooltipTrigger
           render={
-            <Switch
-              size="sm"
-              checked={enabled}
-              disabled={isRemoving || blocked}
+            <Button
+              type="button"
+              variant="ghost-muted"
+              size="icon-xs"
+              disabled={isRemoving}
+              aria-pressed={environment.pinned}
               aria-label={
-                enabled
-                  ? gt("Switch off {label}", { label: environment.label })
-                  : gt("Switch on {label}", { label: environment.label })
+                environment.pinned
+                  ? gt("Unpin {label}", { label: environment.label })
+                  : gt("Pin {label}", { label: environment.label })
               }
-              onCheckedChange={(checked) => onSetEnabled(environmentId, checked)}
+              onClick={() => onSetPinned(environmentId, !environment.pinned)}
             />
           }
-        />
-        <TooltipPopup side="top">
-          {blocked ? gt("Client not supported") : enabled ? gt("Switch off") : gt("Switch on")}
-        </TooltipPopup>
-      </Tooltip>
+          label={
+            environment.pinned
+              ? gt("Unpin", { $context: "verb, unpin an environment" })
+              : gt("Pin", { $context: "verb, pin an environment" })
+          }
+          side="top"
+        >
+          {environment.pinned ? (
+            <>
+              <PinIcon className="size-3.5 fill-current text-foreground group-hover/pin:hidden" />
+              <PinOffIcon className="hidden size-3.5 group-hover/pin:block" />
+            </>
+          ) : (
+            <PinIcon className="size-3.5 text-muted-foreground/55 group-hover/env-row:text-muted-foreground group-hover/pin:text-foreground" />
+          )}
+        </SharedTooltipTrigger>
+      </span>
+      <SharedTooltipTrigger
+        render={
+          <Switch
+            size="sm"
+            checked={enabled}
+            disabled={isRemoving || blocked}
+            aria-label={
+              enabled
+                ? gt("Switch off {label}", { label: environment.label })
+                : gt("Switch on {label}", { label: environment.label })
+            }
+            onCheckedChange={(checked) => onSetEnabled(environmentId, checked)}
+          />
+        }
+        label={blocked ? gt("Client not supported") : enabled ? gt("Switch off") : gt("Switch on")}
+        disabled={false}
+        side="top"
+      />
       <Menu>
         <MenuTrigger
           render={
@@ -459,16 +524,20 @@ export function SavedBackendListRow({
           <EllipsisIcon className="size-3.5" />
         </MenuTrigger>
         <MenuPopup align="end">
+          <MenuItem onClick={() => onSetPinned(environmentId, !environment.pinned)}>
+            {environment.pinned ? <PinOffIcon /> : <PinIcon />}
+            {environment.pinned
+              ? gt("Unpin", { $context: "verb, unpin an environment" })
+              : gt("Pin", { $context: "verb, pin an environment" })}
+          </MenuItem>
           <EnvironmentIconMenu
             environmentId={environmentId}
             serverConfig={environment.serverConfig}
           />
-          {environment.relayManaged ? null : (
-            <MenuItem onClick={() => setRenameOpen(true)}>
-              <PencilIcon />
-              <T>Rename…</T>
-            </MenuItem>
-          )}
+          <MenuItem onClick={() => setRenameOpen(true)}>
+            <PencilIcon />
+            <T>Rename…</T>
+          </MenuItem>
           <MenuItem onClick={() => setRoutesOpen((open) => !open)}>
             <RouteIcon />
             {routesOpen ? gt("Hide routes") : gt("Routes")}
@@ -492,8 +561,11 @@ export function SavedBackendListRow({
       <RenameEnvironmentDialog
         open={renameOpen}
         onOpenChange={setRenameOpen}
-        environmentId={environmentId}
-        label={environment.label}
+        target={{
+          environmentId,
+          label: environment.label,
+          serverConfig: isConnected ? environment.serverConfig : null,
+        }}
       />
     </EnvironmentRow>
   );
@@ -522,10 +594,11 @@ function CloudLinkSwitch({
     />
   );
   return disabledReason ? (
-    <Tooltip>
-      <TooltipTrigger render={<span className="inline-flex">{control}</span>} />
-      <TooltipPopup side="top">{disabledReason}</TooltipPopup>
-    </Tooltip>
+    <SharedTooltipTrigger
+      render={<span className="inline-flex">{control}</span>}
+      label={disabledReason}
+      side="top"
+    />
   ) : (
     control
   );
@@ -968,7 +1041,7 @@ export function TransportSecurityRows({
                     type: "warning",
                     title: gt("End-to-end encryption is off"),
                     description: gt(
-                      "Devices paired while it was on will not connect until you pair them again.",
+                      "Devices and browsers paired while it was on, including this one if it was, will not connect again until you pair them again. Create a new link now and open it on each of them.",
                     ),
                   });
                 }

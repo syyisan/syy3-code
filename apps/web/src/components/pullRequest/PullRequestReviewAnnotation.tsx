@@ -16,16 +16,18 @@ import {
   CircleCheckIcon,
   CircleIcon,
 } from "lucide-react";
-import { T, useGT } from "gt-react";
+import { msg, T, useGT } from "gt-react";
 import { type ReactNode, useRef, useState, useSyncExternalStore } from "react";
 import { settlePromise, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 
 import { RelativeTime } from "~/components/RelativeTime";
+import { m } from "~/i18n/messages";
 import { cn } from "~/lib/utils";
 import { SpeechTextField, TextFieldSpeechControls } from "~/speech/useTextFieldSpeech";
 
 import { Button } from "../ui/button";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { toastManager } from "../ui/toast";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { PullRequestEditButton } from "./PullRequestEditButton";
 import { isCommentSubmitShortcut } from "../diffs/commentSubmitShortcut";
 import {
@@ -43,13 +45,21 @@ import {
   PullRequestMarkdownTextarea,
   type PullRequestCompletionScope,
 } from "./PullRequestMarkdownTextarea";
+import { markdownProseDirection } from "~/textDirection";
 
+interface UnsentEdit {
+  readonly id: string;
+  readonly text: string;
+  /** The comment as it was when the edit began, or as the reader last accepted it. */
+  readonly base: string;
+}
 interface UnsentReply {
   readonly text: string;
   readonly open: boolean;
+  readonly edit?: UnsentEdit | null;
 }
 const NO_REPLY: UnsentReply = { text: "", open: false };
-// The diff viewer remounts a file's conversations when a push re-keys it, so replies live outside.
+// The diff viewer remounts a file's conversations when a push re-keys it, so drafts live outside.
 // A send that finishes after such a remount clears the reply the new card shows.
 const unsentReplies = new Map<string, UnsentReply>();
 const unsentReplyListeners = new Set<() => void>();
@@ -61,7 +71,7 @@ const subscribeUnsentReplies = (listener: () => void) => {
 };
 const keepUnsentReply = (key: string, change: Partial<UnsentReply>) => {
   const next = { ...(unsentReplies.get(key) ?? NO_REPLY), ...change };
-  if (next.text === "" && !next.open) unsentReplies.delete(key);
+  if (next.text === "" && !next.open && !next.edit) unsentReplies.delete(key);
   else unsentReplies.set(key, next);
   for (const listener of unsentReplyListeners) listener();
 };
@@ -84,6 +94,7 @@ function submitKeys(input: {
     }
     if (event.key === "Escape" && input.onCancel) {
       event.preventDefault();
+      event.stopPropagation();
       input.onCancel();
     }
     if (isCommentSubmitShortcut(event, input.value, input.pending, input.allowEmpty)) {
@@ -91,6 +102,13 @@ function submitKeys(input: {
       input.onSubmit();
     }
   };
+}
+
+export function explainUnanchoredReviewSelection() {
+  toastManager.add({
+    type: "info",
+    title: m(msg("Comments must be anchored to a line within the diff.")),
+  });
 }
 
 export function toViewerSide(side: PullRequestDiffSide) {
@@ -143,7 +161,12 @@ export function PendingReviewCommentCard({
           <Trash2Icon className="size-3.5" />
         </Button>
       </div>
-      <p className="mt-2 whitespace-pre-wrap leading-relaxed">{comment.body}</p>
+      <p
+        className="mt-2 whitespace-pre-wrap leading-relaxed"
+        dir={markdownProseDirection(comment.body)}
+      >
+        {comment.body}
+      </p>
     </div>
   );
 }
@@ -177,34 +200,29 @@ export function InlineReviewThreads({
   return (
     <>
       {resolved.length > 0 ? (
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <button
-                type="button"
-                data-resolved-threads
-                aria-label={label}
-                aria-expanded={expanded}
-                // Sits on the commented line, which is the row above this annotation.
-                className="absolute right-3 bottom-full flex h-[var(--diffs-line-height,20px)] cursor-pointer items-center -space-x-1 rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
-                contentEditable={false}
-                onPointerDown={(event) => event.stopPropagation()}
-                onClick={() =>
-                  setShown(new Set((expanded ? open : threads).map((thread) => thread.id)))
-                }
-              />
-            }
-          >
-            {[...authors].slice(0, 3).map(([login, author]) => (
-              <PullRequestActorAvatar
-                key={login}
-                actor={author}
-                className="ring-1 ring-background"
-              />
-            ))}
-          </TooltipTrigger>
-          <TooltipPopup side="left">{label}</TooltipPopup>
-        </Tooltip>
+        <SharedTooltipTrigger
+          render={
+            <button
+              type="button"
+              data-resolved-threads
+              aria-label={label}
+              aria-expanded={expanded}
+              // Sits on the commented line, which is the row above this annotation.
+              className="absolute right-3 bottom-full flex h-[var(--diffs-line-height,20px)] cursor-pointer items-center -space-x-1 rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+              contentEditable={false}
+              onPointerDown={(event) => event.stopPropagation()}
+              onClick={() =>
+                setShown(new Set((expanded ? open : threads).map((thread) => thread.id)))
+              }
+            />
+          }
+          label={label}
+          side="left"
+        >
+          {[...authors].slice(0, 3).map(([login, author]) => (
+            <PullRequestActorAvatar key={login} actor={author} className="ring-1 ring-background" />
+          ))}
+        </SharedTooltipTrigger>
       ) : null}
       {threads.map((thread) => renderThread(thread, thread.isResolved && !shown.has(thread.id)))}
     </>
@@ -269,25 +287,41 @@ export function ReviewThreadCard({
     reference.number,
     thread.id,
   ]);
-  const { text: reply, open: replying } = useSyncExternalStore(
-    subscribeUnsentReplies,
-    () => unsentReplies.get(replyKey) ?? NO_REPLY,
-  );
+  const {
+    text: reply,
+    open: replying,
+    edit,
+  } = useSyncExternalStore(subscribeUnsentReplies, () => unsentReplies.get(replyKey) ?? NO_REPLY);
   const setReply = (text: string) => keepUnsentReply(replyKey, { text });
   const setReplying = (open: boolean) => keepUnsentReply(replyKey, { open });
-  const [editingId, setEditingId] = useState<string | null>(null);
+  const editingId = edit?.id ?? null;
+  const setEdit = (next: UnsentEdit | null) => keepUnsentReply(replyKey, { edit: next });
   const [savingEdit, setSavingEdit] = useState(false);
   const sendingRef = useRef(false);
   const replyRef = useRef<HTMLTextAreaElement>(null);
+  // A kept draft reopens its field on remount, while the reader may be typing somewhere else.
+  const [justOpened, setJustOpened] = useState<"edit" | "reply" | null>(null);
   const [loadedPage, setLoadedPage] = useState<
-    (PullRequestThreadCommentsResult & { readonly threadId: string }) | null
+    | (PullRequestThreadCommentsResult & {
+        readonly threadId: string;
+        readonly countWhenRead: number;
+      })
+    | null
   >(null);
   const [loadingMore, setLoadingMore] = useState(false);
   const currentPage = loadedPage?.threadId === thread.id ? loadedPage : null;
   const comments = mergePullRequestThreadComments(thread.comments, currentPage?.comments ?? []);
-  const nextCommentsCursor =
-    currentPage === null ? (thread.nextCommentsCursor ?? null) : currentPage.nextCursor;
   const commentCount = thread.commentCount ?? comments.length;
+  // The count can include comments the host hides, so being short of it is not enough on its own.
+  const grewSinceLastPage =
+    currentPage !== null &&
+    currentPage.nextCursor === null &&
+    commentCount > currentPage.countWhenRead &&
+    commentCount > comments.length;
+  const nextCommentsCursor =
+    currentPage === null || grewSinceLastPage
+      ? (thread.nextCommentsCursor ?? null)
+      : currentPage.nextCursor;
 
   const saveEdit = async (commentId: string, body: string) => {
     if (savingEdit) return;
@@ -303,7 +337,9 @@ export function ReviewThreadCard({
             }
           : previous,
       );
-      setEditingId(null);
+      // A remounted card may hold a newer draft than the one this save sent.
+      const current = unsentReplies.get(replyKey)?.edit;
+      if (current?.id === commentId && current.text === body) setEdit(null);
     }
   };
 
@@ -344,6 +380,7 @@ export function ReviewThreadCard({
         page.comments,
       ),
       nextCursor: page.nextCursor,
+      countWhenRead: commentCount,
     }));
   };
 
@@ -353,6 +390,7 @@ export function ReviewThreadCard({
     <div
       className={cn(CARD_CLASS, !expanded && "py-1")}
       contentEditable={false}
+      onFocus={() => setJustOpened(null)}
       onPointerDown={(event) => event.stopPropagation()}
     >
       <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
@@ -375,7 +413,11 @@ export function ReviewThreadCard({
             count: commentCount,
           })}
         </button>
-        {thread.isOutdated ? <span>outdated</span> : null}
+        {thread.isOutdated ? (
+          <span>
+            <T context="review thread state">Outdated</T>
+          </span>
+        ) : null}
         {onFix ? (
           <Button
             size="compact"
@@ -427,6 +469,7 @@ export function ReviewThreadCard({
                     reactions={comment.reactions ?? []}
                     canReact={canReact}
                     subjectId={comment.id}
+                    inActivity={thread.comments.some(({ id }) => id === comment.id)}
                     environmentId={environmentId}
                     reference={reference}
                     onRefresh={onReacted}
@@ -435,14 +478,22 @@ export function ReviewThreadCard({
                 {editingId === comment.id ? (
                   <PullRequestMarkdownEditor
                     className="mt-1"
-                    value={comment.body}
+                    autoFocus={justOpened === "edit"}
+                    value={edit?.text ?? comment.body}
+                    base={edit?.base ?? comment.body}
+                    current={comment.body}
+                    onDraftChange={(text, base) => setEdit({ id: comment.id, text, base })}
                     cwd={workspaceRoot}
                     environmentId={environmentId}
                     completionScope={completionScope}
                     label={gt("Edit comment")}
                     saving={savingEdit}
-                    onSave={(body) => void saveEdit(comment.id, body)}
-                    onCancel={() => setEditingId(null)}
+                    onSave={(body) => {
+                      // An untouched draft follows the host without reporting it here.
+                      setEdit({ id: comment.id, text: body, base: edit?.base ?? comment.body });
+                      void saveEdit(comment.id, body);
+                    }}
+                    onCancel={() => setEdit(null)}
                   />
                 ) : (
                   <div className="mt-1 flex items-start gap-1">
@@ -455,7 +506,10 @@ export function ReviewThreadCard({
                     {canEditComment(comment) ? (
                       <PullRequestEditButton
                         aria-label={gt("Edit comment")}
-                        onClick={() => setEditingId(comment.id)}
+                        onClick={() => {
+                          setJustOpened("edit");
+                          setEdit({ id: comment.id, text: comment.body, base: comment.body });
+                        }}
                       />
                     ) : null}
                   </div>
@@ -492,7 +546,7 @@ export function ReviewThreadCard({
                     <PullRequestMarkdownTextarea
                       ref={replyRef}
                       readOnly={speech.freezesEditor}
-                      autoFocus
+                      autoFocus={justOpened === "reply"}
                       size="sm"
                       completionScope={completionScope}
                       value={reply}
@@ -529,7 +583,15 @@ export function ReviewThreadCard({
                 )}
               </SpeechTextField>
             ) : (
-              <Button size="xs" variant="ghost" className="mt-2" onClick={() => setReplying(true)}>
+              <Button
+                size="xs"
+                variant="ghost"
+                className="mt-2"
+                onClick={() => {
+                  setJustOpened("reply");
+                  setReplying(true);
+                }}
+              >
                 <T context="verb, button">Reply</T>
               </Button>
             )

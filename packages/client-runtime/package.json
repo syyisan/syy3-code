@@ -7,6 +7,18 @@
       "types": "./src/iconSearch.ts",
       "default": "./src/iconSearch.ts"
     },
+    "./argument-rows": {
+      "types": "./src/argumentRows.ts",
+      "default": "./src/argumentRows.ts"
+    },
+    "./mcp-server-form": {
+      "types": "./src/mcpServerForm.ts",
+      "default": "./src/mcpServerForm.ts"
+    },
+    "./tools-settings": {
+      "types": "./src/toolsSettings.ts",
+      "default": "./src/toolsSettings.ts"
+    },
     "./list-format": {
       "types": "./src/listFormat.ts",
       "default": "./src/listFormat.ts"
@@ -23,9 +35,9 @@
       "types": "./src/pullRequestDiffFold.ts",
       "default": "./src/pullRequestDiffFold.ts"
     },
-    "./assembly-highlighting": {
-      "types": "./src/assemblyHighlighting.ts",
-      "default": "./src/assemblyHighlighting.ts"
+    "./highlighting-extensions": {
+      "types": "./src/highlightingExtensions.ts",
+      "default": "./src/highlightingExtensions.ts"
     },
     "./zip/bounded-zip": {
       "types": "./src/zip/boundedZip.ts",
@@ -51,6 +63,14 @@
       "types": "./src/workspaceBasenameLookup.ts",
       "default": "./src/workspaceBasenameLookup.ts"
     },
+    "./weekday-label": {
+      "types": "./src/weekdayLabel.ts",
+      "default": "./src/weekdayLabel.ts"
+    },
+    "./thread-row-layout": {
+      "types": "./src/threadRowLayout.ts",
+      "default": "./src/threadRowLayout.ts"
+    },
     "./saved-views": {
       "types": "./src/savedViews.ts",
       "default": "./src/savedViews.ts"
@@ -58,6 +78,14 @@
     "./composerThreadItems": {
       "types": "./src/composerThreadItems.ts",
       "default": "./src/composerThreadItems.ts"
+    },
+    "./keybinding-when": {
+      "types": "./src/keybindingWhen.ts",
+      "default": "./src/keybindingWhen.ts"
+    },
+    "./composer-editor/trigger-continuation": {
+      "types": "./src/composerEditor/triggerContinuation.ts",
+      "default": "./src/composerEditor/triggerContinuation.ts"
     },
     "./composer-model-mentions": {
       "types": "./src/composerModelMentions.ts",
@@ -102,6 +130,10 @@
     "./device/hub-access": {
       "types": "./src/device/hubAccess.ts",
       "default": "./src/device/hubAccess.ts"
+    },
+    "./preview/epub-location": {
+      "types": "./src/preview/epubLocation.ts",
+      "default": "./src/preview/epubLocation.ts"
     },
     "./preview/server-browser-stream": {
       "types": "./src/preview/serverBrowserStream.ts",
@@ -155,6 +187,10 @@
       "types": "./src/sideThread.ts",
       "default": "./src/sideThread.ts"
     },
+    "./thread-origin": {
+      "types": "./src/threadOrigin.ts",
+      "default": "./src/threadOrigin.ts"
+    },
     "./unconfirmed-side-chat-fork": {
       "types": "./src/unconfirmedSideChatFork.ts",
       "default": "./src/unconfirmedSideChatFork.ts"
@@ -162,6 +198,10 @@
     "./scheduled-task-webhook": {
       "types": "./src/scheduledTaskWebhook.ts",
       "default": "./src/scheduledTaskWebhook.ts"
+    },
+    "./scheduled-task-send-mode": {
+      "types": "./src/scheduledTaskSendMode.ts",
+      "default": "./src/scheduledTaskSendMode.ts"
     },
     "./scheduled-task-time-zone": {
       "types": "./src/scheduledTaskTimeZone.ts",
@@ -287,6 +327,10 @@
       "types": "./src/clock.ts",
       "default": "./src/clock.ts"
     },
+    "./time-order": {
+      "types": "./src/timeOrder.ts",
+      "default": "./src/timeOrder.ts"
+    },
     "./delayed-status": {
       "types": "./src/delayedStatus.ts",
       "default": "./src/delayedStatus.ts"
@@ -338,6 +382,10 @@
     "./state/orchestration-v2-projection": {
       "types": "./src/state/orchestrationV2Projection.ts",
       "default": "./src/state/orchestrationV2Projection.ts"
+    },
+    "./state/plugins": {
+      "types": "./src/state/plugins.ts",
+      "default": "./src/state/plugins.ts"
     },
     "./state/presentation": {
       "types": "./src/state/presentation.ts",
@@ -551,6 +599,10 @@
       "types": "./src/state/threadSearch.ts",
       "default": "./src/state/threadSearch.ts"
     },
+    "./state/thread-alert-kinds": {
+      "types": "./src/state/threadAlertKinds.ts",
+      "default": "./src/state/threadAlertKinds.ts"
+    },
     "./state/thread-visits": {
       "types": "./src/state/threadVisits.ts",
       "default": "./src/state/threadVisits.ts"
@@ -687,9 +739,17 @@
       "types": "./src/pullRequestChecks.ts",
       "default": "./src/pullRequestChecks.ts"
     },
+    "./pull-request-actions": {
+      "types": "./src/pullRequestActions.ts",
+      "default": "./src/pullRequestActions.ts"
+    },
     "./pull-request-editing": {
       "types": "./src/pullRequestEditing.ts",
       "default": "./src/pullRequestEditing.ts"
+    },
+    "./pull-request-activity-filter": {
+      "types": "./src/pullRequestActivityFilter.ts",
+      "default": "./src/pullRequestActivityFilter.ts"
     },
     "./pull-request-reactions": {
       "types": "./src/pullRequestReactions.ts",
@@ -739,6 +799,10 @@
       "types": "./src/providerClients.ts",
       "default": "./src/providerClients.ts"
     },
+    "./provider-install": {
+      "types": "./src/providerInstall.ts",
+      "default": "./src/providerInstall.ts"
+    },
     "./provider-instance-ids": {
       "types": "./src/providerInstanceIds.ts",
       "default": "./src/providerInstanceIds.ts"
@@ -773,6 +837,7 @@
     "@t3tools/shared": "workspace:*",
     "@t3tools/source-control-core": "workspace:*",
     "@t3tools/source-control-definitions": "workspace:*",
+    "@zip.js/zip.js": "2.25.0",
     "effect": "catalog:",
     "gt-i18n": "1.0.40",
     "jszip": "3.10.1",

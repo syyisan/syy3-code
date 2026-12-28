@@ -20,8 +20,11 @@ import {
   enrichGrokSnapshot,
 } from "./status.ts";
 import { grokUsageReader } from "./usage.ts";
-import { readGrokAccount } from "./usageLimits.ts";
-import { makeManagedServerProvider } from "@t3tools/provider-core/server/managedProvider";
+import { readGrokAccount, readGrokLogin } from "./usageLimits.ts";
+import {
+  makeManagedServerProvider,
+  SkipUsageRead,
+} from "@t3tools/provider-core/server/managedProvider";
 import {
   defaultProviderContinuationIdentity,
   type ProviderDriver,
@@ -39,6 +42,7 @@ import {
   type ProviderMaintenanceCapabilitiesResolver,
   resolveHomebrewProviderMaintenance,
   resolveMiseProviderMaintenance,
+  readInstallFingerprint,
   resolveProviderMaintenanceCapabilitiesEffect,
 } from "@t3tools/provider-core/server/maintenanceResolver";
 import {
@@ -181,6 +185,7 @@ export const GrokDriver: ProviderDriver<GrokSettings, GrokDriverEnv, Path.Path> 
       resolveProviderMaintenanceCapabilitiesEffect(UPDATE, {
         binaryPath: effectiveConfig.binaryPath,
         env: processEnv,
+        npmCacheDir: path.join(host.paths.providerStatusCacheDir, "npm"),
       }).pipe(
         Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
         Effect.provideService(FileSystem.FileSystem, fileSystem),
@@ -215,14 +220,17 @@ export const GrokDriver: ProviderDriver<GrokSettings, GrokDriverEnv, Path.Path> 
             snapshot.installed &&
             snapshot.auth.status === "authenticated"
           ),
-        (snapshot) =>
-          readGrokAccount(processEnv).pipe(
-            Effect.map(({ email, usageLimits }) => ({
-              ...snapshot,
-              auth: email ? { ...snapshot.auth, email } : snapshot.auth,
-              usageLimits,
-            })),
-          ),
+        Effect.fnUntraced(function* (snapshot) {
+          // Only the saved login names the account, so a check without usage still reads that file.
+          const { email, usageLimits } = yield* (yield* SkipUsageRead)
+            ? readGrokLogin(processEnv)
+            : readGrokAccount(processEnv);
+          return {
+            ...snapshot,
+            auth: email ? { ...snapshot.auth, email } : snapshot.auth,
+            ...(usageLimits ? { usageLimits } : {}),
+          };
+        }),
       ),
       Effect.map(stampIdentity),
       Effect.provideService(HttpClient.HttpClient, httpClient),
@@ -251,12 +259,23 @@ export const GrokDriver: ProviderDriver<GrokSettings, GrokDriverEnv, Path.Path> 
       // Each check starts the Grok CLI four times. A ready instance is rechecked on refresh or a
       // settings change; only an unhealthy one keeps polling until it recovers.
       refreshOnInterval: (snapshot) => snapshot.status !== "ready",
+      installFingerprint: readInstallFingerprint(effectiveConfig.binaryPath, processEnv).pipe(
+        Effect.provideService(FileSystem.FileSystem, fileSystem),
+        Effect.provideService(Path.Path, path),
+      ),
+      // Grok reads usage over HTTP with the login it finds, so a poll is the same read.
+      pollUsage: () => checkUsageLimits,
       initialSnapshot: (settings) =>
         buildInitialGrokProviderSnapshot(settings.provider).pipe(Effect.map(stampIdentity)),
       checkProvider,
       checkUsageLimits,
-      enrichSnapshot: ({ settings, snapshot: currentSnapshot, publishSnapshot }) =>
-        resolveMaintenance().pipe(
+      enrichSnapshot: ({
+        settings,
+        snapshot: currentSnapshot,
+        publishSnapshot,
+        reuseMaintenance,
+      }) =>
+        resolveMaintenance({ reuse: reuseMaintenance }).pipe(
           Effect.flatMap((maintenanceCapabilities) =>
             enrichGrokSnapshot({
               snapshot: currentSnapshot,

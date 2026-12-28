@@ -2,6 +2,7 @@
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
+import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import type {
@@ -23,17 +24,26 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as PlatformError from "effect/PlatformError";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 
+import { isNoSpaceCause, isNoSpaceError } from "../assets/AttachmentUpload.ts";
 import { makeIsServerInternalPath } from "../auth/serverInternalPaths.ts";
+import { windowsDeviceName } from "../windowsReservedNames.ts";
 import * as KnownWorkspaces from "./KnownWorkspaces.ts";
 import * as WorkspaceEntries from "./WorkspaceEntries.ts";
 import * as WorkspacePaths from "./WorkspacePaths.ts";
+import { FileAccessRights, type RestoreAccessRights } from "./fileAccessRights.ts";
 import { fileHeaderMimeType } from "./fileHeaderMimeType.ts";
-import { absolutePathLeadsToForeignShare, findForeignShareLink } from "./foreignShareLinks.ts";
+import {
+  absolutePathLeadsToForeignShare,
+  findForeignShareLink,
+  workspacePathLeadsToForeignShare,
+} from "./foreignShareLinks.ts";
 import { toHostDrivePath } from "./hostDrivePath.ts";
 
 const PROJECT_READ_FILE_MAX_BYTES = 1024 * 1024;
@@ -71,13 +81,31 @@ export class WorkspaceFileSystemOperationError extends Schema.TaggedError<Worksp
       "make-directory",
       "write-file",
     ]),
+    /** Holds what the file held before a save that failed and could not be undone. */
+    keptPath: Schema.optionalKey(Schema.String),
     cause: Schema.Defect(),
   },
 ) {
+  get noSpace(): boolean {
+    return this.cause instanceof PlatformError.PlatformError
+      ? isNoSpaceError(this.cause)
+      : isNoSpaceCause(this.cause);
+  }
+
   override get message(): string {
+    if (this.keptPath !== undefined) {
+      return `Saving '${this.relativePath}' stopped partway and the file could not be put back. Its previous contents are in '${this.keptPath}'.`;
+    }
+    if (this.noSpace) return `Not enough disk space to save '${this.relativePath}'.`;
     return `Workspace file operation '${this.operation}' failed at '${this.operationPath}' for resolved path '${this.resolvedPath}' (requested as '${this.relativePath}' in '${this.workspaceRoot}').`;
   }
 }
+
+class WorkspaceFileNotRestoredError extends Schema.TaggedError<WorkspaceFileNotRestoredError>()(
+  "WorkspaceFileNotRestoredError",
+  { keptPath: Schema.String, cause: Schema.Defect() },
+) {}
+const isWorkspaceFileNotRestoredError = Schema.is(WorkspaceFileNotRestoredError);
 
 export class WorkspaceFilePathEscapeError extends Schema.TaggedError<WorkspaceFilePathEscapeError>()(
   "WorkspaceFilePathEscapeError",
@@ -132,6 +160,20 @@ export class WorkspaceFileChangedError extends Schema.TaggedError<WorkspaceFileC
   }
 }
 
+export class WorkspaceReservedNameError extends Schema.TaggedError<WorkspaceReservedNameError>()(
+  "WorkspaceReservedNameError",
+  {
+    workspaceRoot: Schema.String,
+    relativePath: Schema.String,
+    resolvedPath: Schema.String,
+    reservedName: Schema.String,
+  },
+) {
+  override get message(): string {
+    return `Cannot create '${this.relativePath}': Windows reserves the name '${this.reservedName}' for a device. Choose another name.`;
+  }
+}
+
 export const WorkspaceFileSystemError = Schema.Union([
   WorkspaceFileSystemOperationError,
   WorkspaceFilePathEscapeError,
@@ -160,6 +202,7 @@ export class WorkspaceFileSystem extends Context.Service<
       ProjectWriteFileResult,
       | WorkspaceFileSystemError
       | WorkspaceFileChangedError
+      | WorkspaceReservedNameError
       | WorkspacePaths.WorkspacePathOutsideRootError
       | KnownWorkspaces.UnknownWorkspaceError
     >;
@@ -202,6 +245,35 @@ const REPLACE_REFUSED = new Set([
   "UNKNOWN",
 ]);
 
+const STAGED_NAME = /^\.t3-save-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.tmp$/;
+// Far longer than any save takes, also one made by another server on the same drive.
+const STAGED_LEFTOVER_AGE_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Removes staged text that a crash kept from its rename. A `.bak` may be the only copy, so it stays.
+ * Ages count from the file just saved, since a drive's clock can differ from this computer's. False
+ * when some are too new to remove.
+ */
+async function removeStagedLeftovers(savedPath: string): Promise<boolean> {
+  const folder = NodePath.dirname(savedPath);
+  const saved = await NodeFSP.lstat(savedPath).catch(() => null);
+  if (saved === null) return false;
+  const names = await NodeFSP.readdir(folder).catch(() => []);
+  let done = true;
+  for (const name of names) {
+    if (!STAGED_NAME.test(name)) continue;
+    const leftover = NodePath.join(folder, name);
+    const stat = await NodeFSP.lstat(leftover).catch(() => null);
+    if (!stat?.isFile()) continue;
+    if (saved.mtimeMs - stat.mtimeMs > STAGED_LEFTOVER_AGE_MS) {
+      await NodeFSP.rm(leftover, { force: true }).catch(() => undefined);
+    } else {
+      done = false;
+    }
+  }
+  return done;
+}
+
 /** Changes with every write to the file and with every file put in its place. */
 async function fileVersion(filePath: string, platform: NodeJS.Platform): Promise<string | null> {
   const stat = await NodeFSP.lstat(filePath, { bigint: true }).catch(() => null);
@@ -211,11 +283,31 @@ async function fileVersion(filePath: string, platform: NodeJS.Platform): Promise
   return platform === "win32" ? version : `${version}:${stat.ctimeNs}`;
 }
 
+interface StagedReplacement {
+  readonly path: string;
+  readonly restoreRights: RestoreAccessRights;
+}
+
+async function discardStaged({ path, restoreRights }: StagedReplacement): Promise<void> {
+  const remove = () => NodeFSP.rm(path, { force: true });
+  // On Windows the copied rights can forbid deleting even the copy.
+  // Emptied first, since the folder's own rights may let more people read it.
+  await remove()
+    .catch(() => NodeFSP.truncate(path).then(restoreRights).then(remove))
+    .catch(() => undefined);
+}
+
 /**
  * Writes the new text beside the file, to be renamed over it. Null when there is no file yet, or
- * when a rename would cut a hard link or change the owner, or the drive or folder does not allow it.
+ * when a rename would cut a hard link or change the owner or the access rights, or the drive or
+ * folder does not allow it. The save then writes into the file itself, which changes none of them.
  */
-async function stageReplacement(filePath: string, contents: string): Promise<string | null> {
+async function stageReplacement(
+  filePath: string,
+  contents: string,
+  platform: NodeJS.Platform,
+  rights: FileAccessRights,
+): Promise<StagedReplacement | null> {
   let stat: NodeFS.Stats;
   try {
     // A rename also replaces a file that this process may not write, so opening it asks first.
@@ -231,23 +323,193 @@ async function stageReplacement(filePath: string, contents: string): Promise<str
     throw error;
   }
   if (!stat.isFile() || stat.nlink > 1) return null;
-  const staged = NodePath.join(
-    NodePath.dirname(filePath),
-    `.t3-save-${NodeCrypto.randomUUID()}.tmp`,
-  );
+  const path = NodePath.join(NodePath.dirname(filePath), `.t3-save-${NodeCrypto.randomUUID()}.tmp`);
+  let staged: StagedReplacement = { path, restoreRights: async () => undefined };
   try {
-    await NodeFSP.writeFile(staged, contents, { flag: "wx", mode: 0o600, flush: true });
-    const { uid, gid } = await NodeFSP.lstat(staged);
-    if (uid === stat.uid && gid === stat.gid) {
-      await NodeFSP.chmod(staged, stat.mode & 0o777);
+    if (platform === "win32") {
+      // Empty until it has the rights, since the folder's own may let more people read it.
+      await (await NodeFSP.open(path, "wx")).close();
+      const restoreRights = await rights.copy(filePath, path);
+      if (restoreRights === null) {
+        await discardStaged(staged);
+        return null;
+      }
+      staged = { path, restoreRights };
+      // Windows copies the alternate streams and attributes such as hidden along, and keeps the
+      // rights. Compression and sparseness stay as the folder gives them to a new file.
+      await NodeFSP.copyFile(filePath, path);
+      // Only "r+" keeps them: creating the file anew drops the streams, and fails on a hidden one.
+      await NodeFSP.truncate(path);
+      await NodeFSP.writeFile(path, contents, { flag: "r+", flush: true });
       return staged;
     }
-    await NodeFSP.rm(staged, { force: true });
+    await NodeFSP.writeFile(path, contents, { flag: "wx", mode: 0o600, flush: true });
+    const { uid, gid } = await NodeFSP.lstat(path);
+    if (uid === stat.uid && gid === stat.gid && (await rights.copy(filePath, path)) !== null) {
+      await NodeFSP.chmod(path, stat.mode & 0o777);
+      return staged;
+    }
+    await discardStaged(staged);
     return null;
   } catch (error) {
-    await NodeFSP.rm(staged, { force: true }).catch(() => undefined);
-    if (REPLACE_REFUSED.has(errorCode(error))) return null;
+    await discardStaged(staged);
+    const code = errorCode(error);
+    // Another program can keep the file from being read while it still lets it be written.
+    if (REPLACE_REFUSED.has(code) || (platform === "win32" && code === "EBUSY")) return null;
     throw error;
+  }
+}
+
+/** Overwrites blocks in place and cuts the length last, so putting a file back needs no new space. */
+async function copyContents(from: NodeFSP.FileHandle, to: NodeFSP.FileHandle): Promise<void> {
+  const buffer = Buffer.allocUnsafe(64 * 1024);
+  let position = 0;
+  for (;;) {
+    const { bytesRead } = await from.read(buffer, 0, buffer.length, position);
+    if (bytesRead === 0) break;
+    for (let done = 0; done < bytesRead;) {
+      done += (await to.write(buffer, done, bytesRead - done, position + done)).bytesWritten;
+    }
+    position += bytesRead;
+  }
+  await to.truncate(position);
+  await flush(to);
+}
+
+/** Some drives report a full disk only here, and some have no flush at all. */
+async function flush(handle: NodeFSP.FileHandle): Promise<void> {
+  await handle.sync().catch((error) => {
+    if (!REPLACE_REFUSED.has(errorCode(error))) throw error;
+  });
+}
+
+interface KeptContents {
+  readonly path: string;
+  readonly handle: NodeFSP.FileHandle;
+  readonly restoreRights: RestoreAccessRights;
+}
+
+// Nobody may read the copy, which can outlive a crash, who cannot read the file. Windows has no mode
+// for that, so rights come first and text second. Where none can be set, the copy goes to the
+// temporary folder in the user's own profile: refusing would end all saving on such a drive.
+/** Copies what the file holds beside it, or to the temporary folder when its own takes no files. */
+async function keepContents(
+  filePath: string,
+  file: NodeFSP.FileHandle,
+  platform: NodeJS.Platform,
+  rights: FileAccessRights,
+): Promise<KeptContents> {
+  const unchanged: RestoreAccessRights = async () => undefined;
+  // A new file each time: a call that was given up on may still change the rights of the last one.
+  const keepIn = async (
+    folder: string,
+    protect: (path: string) => Promise<RestoreAccessRights | null>,
+  ): Promise<KeptContents | null> => {
+    const path = NodePath.join(folder, `.t3-save-${NodeCrypto.randomUUID()}.bak`);
+    const handle = await NodeFSP.open(path, "wx+", 0o600);
+    let kept: KeptContents = { path, handle, restoreRights: unchanged };
+    try {
+      const restoreRights = await protect(path);
+      if (restoreRights === null) {
+        await discardContents(kept);
+        return null;
+      }
+      kept = { path, handle, restoreRights };
+      await copyContents(file, handle);
+      return kept;
+    } catch (error) {
+      await discardContents(kept);
+      throw error;
+    }
+  };
+  const restrict = async (path: string) =>
+    (await rights.restrictToOwner(path)) ? unchanged : null;
+  const folder = NodePath.dirname(filePath);
+  try {
+    const kept =
+      platform === "win32"
+        ? ((await keepIn(folder, (path) => rights.copy(filePath, path))) ??
+          (await keepIn(folder, restrict)))
+        : await keepIn(folder, async () => unchanged);
+    if (kept !== null) return kept;
+  } catch (error) {
+    const code = errorCode(error);
+    if (!REPLACE_REFUSED.has(code) && code !== "EROFS") throw error;
+  }
+  const kept = await keepIn(NodeOS.tmpdir(), async (path) => {
+    if (platform === "win32") await restrict(path);
+    return unchanged;
+  });
+  return kept!;
+}
+
+async function discardContents({ path, handle, restoreRights }: KeptContents): Promise<void> {
+  // Emptied first, as the rights may have to be widened to delete it.
+  await handle.truncate().catch(() => undefined);
+  await handle.close().catch(() => undefined);
+  const remove = () => NodeFSP.rm(path, { force: true });
+  await remove()
+    .catch(() => restoreRights().then(remove))
+    .catch(() => undefined);
+}
+
+/** Writes into the file itself, which keeps its links and owner, and puts it back on a failure. */
+async function overwrite(
+  file: NodeFSP.FileHandle,
+  contents: string,
+  kept: KeptContents | null,
+): Promise<void> {
+  try {
+    await file.writeFile(contents);
+    await file.truncate(Buffer.byteLength(contents));
+    await flush(file);
+  } catch (error) {
+    if (kept === null) throw error;
+    try {
+      await copyContents(kept.handle, file);
+    } catch (restoreError) {
+      await kept.handle.close().catch(() => undefined);
+      throw new WorkspaceFileNotRestoredError({
+        keptPath: kept.path,
+        cause: new AggregateError([error, restoreError]),
+      });
+    }
+    await discardContents(kept);
+    throw error;
+  }
+  if (kept !== null) await discardContents(kept);
+}
+
+/** Tells whether this call made the file, since only then may a failed save remove it. */
+async function openForSave(filePath: string, mayCreate: boolean) {
+  // A symlink swapped in after the check is not followed. Windows lacks O_NOFOLLOW.
+  const flags = NodeFS.constants.O_RDWR | (NodeFS.constants.O_NOFOLLOW ?? 0);
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return { handle: await NodeFSP.open(filePath, flags), created: false };
+    } catch (error) {
+      if (!mayCreate || errorCode(error) !== "ENOENT") throw error;
+    }
+    try {
+      const create = flags | NodeFS.constants.O_CREAT | NodeFS.constants.O_EXCL;
+      return { handle: await NodeFSP.open(filePath, create), created: true };
+    } catch (error) {
+      // Another program placed a file in between.
+      if (errorCode(error) !== "EEXIST" || attempt > 0) throw error;
+    }
+  }
+}
+
+/** Removes the file `handle` made, unless another one has taken its place. */
+async function removeCreated(filePath: string, handle: NodeFSP.FileHandle): Promise<void> {
+  try {
+    const own = await handle.stat({ bigint: true });
+    const found = await NodeFSP.lstat(filePath, { bigint: true });
+    // Some drives give no file numbers.
+    if (own.ino === 0n) return;
+    if (found.ino === own.ino && found.dev === own.dev) await NodeFSP.rm(filePath);
+  } catch {
+    // The save already failed, and that is the error to report.
   }
 }
 
@@ -257,15 +519,16 @@ async function saveFile(
   contents: string,
   expectedVersion: string | null,
   platform: NodeJS.Platform,
+  rights: FileAccessRights,
 ): Promise<boolean> {
   const isExpected = async () =>
     expectedVersion === null || (await fileVersion(filePath, platform)) === expectedVersion;
-  const staged = await stageReplacement(filePath, contents);
+  const staged = await stageReplacement(filePath, contents, platform, rights);
   try {
     if (!(await isExpected())) return false;
     if (staged !== null) {
       try {
-        await NodeFSP.rename(staged, filePath);
+        await NodeFSP.rename(staged.path, filePath);
         return true;
       } catch (error) {
         // Windows refuses while another program has the file open, Linux when it is a mount point.
@@ -274,29 +537,34 @@ async function saveFile(
       }
       if (!(await isExpected())) return false;
     }
-    let handle: NodeFSP.FileHandle;
+    let opened: Awaited<ReturnType<typeof openForSave>>;
     try {
-      // A symlink swapped in after the check is not followed. Windows lacks O_NOFOLLOW.
-      handle = await NodeFSP.open(
-        filePath,
-        NodeFS.constants.O_WRONLY |
-          (expectedVersion === null ? NodeFS.constants.O_CREAT : 0) |
-          (NodeFS.constants.O_NOFOLLOW ?? 0),
-      );
+      opened = await openForSave(filePath, expectedVersion === null);
     } catch (error) {
       if (expectedVersion !== null && errorCode(error) === "ENOENT") return false;
       throw error;
     }
+    const { handle, created } = opened;
     try {
-      // Windows rejects O_TRUNC without O_CREAT, so the open file is emptied instead.
-      await handle.truncate();
-      await handle.writeFile(contents);
+      const stat = await handle.stat();
+      const kept =
+        stat.isFile() && stat.size > 0
+          ? await keepContents(filePath, handle, platform, rights)
+          : null;
+      if (!(await isExpected())) {
+        if (kept !== null) await discardContents(kept);
+        return false;
+      }
+      await overwrite(handle, contents, kept);
+    } catch (error) {
+      if (created) await removeCreated(filePath, handle);
+      throw error;
     } finally {
       await handle.close();
     }
     return true;
   } finally {
-    if (staged !== null) await NodeFSP.rm(staged, { force: true }).catch(() => undefined);
+    if (staged !== null) await discardStaged(staged);
   }
 }
 
@@ -523,9 +791,14 @@ export const make = Effect.gen(function* () {
         findForeignShareLink({
           path,
           platform,
-          from: path.resolve(input.cwd),
-          target: target.absolutePath,
-          trustedRoots: [path.resolve(input.cwd), realWorkspaceRoot],
+          // Windows resolves a relative link from where the workspace really is.
+          from: realWorkspaceRoot,
+          target: path.join(
+            realWorkspaceRoot,
+            path.relative(path.resolve(input.cwd), target.absolutePath),
+          ),
+          trustedRoots: [realWorkspaceRoot],
+          linkedRoot: { written: path.resolve(input.cwd), real: realWorkspaceRoot },
         }),
       catch: toTargetError,
     });
@@ -734,18 +1007,8 @@ export const make = Effect.gen(function* () {
       relativePath: input.relativePath,
     });
     const workspaceRoot = path.resolve(input.cwd);
-    const workspaceIsOnShare = isNetworkPath(workspaceRoot);
-    // Check lexical registration before resolving a UNC workspace or walking its links.
-    if (workspaceIsOnShare) yield* knownWorkspaces.assertContains(input.cwd);
-    if (yield* absolutePathTouchesForeignShare(target.absolutePath, workspaceRoot)) {
-      return yield* new WorkspaceFilePathEscapeError({
-        workspaceRoot: input.cwd,
-        relativePath: input.relativePath,
-        resolvedWorkspaceRoot: workspaceRoot,
-        resolvedPath: target.absolutePath,
-      });
-    }
-    if (!workspaceIsOnShare) yield* knownWorkspaces.assertContains(input.cwd);
+    // Registration comes before resolving the workspace or walking its links.
+    yield* knownWorkspaces.assertContains(input.cwd);
 
     const realWorkspaceRoot = yield* Effect.tryPromise({
       // Resolve `..` in cwd the way the relative path was resolved, before following links.
@@ -761,14 +1024,35 @@ export const make = Effect.gen(function* () {
         }),
     });
 
+    // The links down to the workspace are the user's own; one below it may not lead onto a share.
+    const leadsToShare = yield* workspacePathLeadsToForeignShare({
+      target: target.absolutePath,
+      workspaceRoot,
+      canonicalRoot: realWorkspaceRoot,
+    }).pipe(Effect.provideService(Path.Path, path));
+    if (leadsToShare) {
+      return yield* new WorkspaceFilePathEscapeError({
+        workspaceRoot: input.cwd,
+        relativePath: input.relativePath,
+        resolvedWorkspaceRoot: realWorkspaceRoot,
+        resolvedPath: target.absolutePath,
+      });
+    }
+
     // Split the host path, not the display relativePath: on POSIX `\` is a file name character.
     const segments = path.relative(input.cwd, target.absolutePath).split(path.sep);
-    const realTargetPath = yield* Effect.tryPromise({
+    const { realTargetPath, exists } = yield* Effect.tryPromise({
       try: async () => {
         for (let depth = segments.length; depth > 0; depth--) {
           const candidate = path.join(realWorkspaceRoot, ...segments.slice(0, depth));
           try {
-            return path.join(await NodeFSP.realpath(candidate), ...segments.slice(depth));
+            return {
+              realTargetPath: path.join(
+                await NodeFSP.realpath(candidate),
+                ...segments.slice(depth),
+              ),
+              exists: depth === segments.length,
+            };
           } catch (error) {
             // Only a missing entry is skipped; one that exists but cannot resolve is a dangling link.
             const exists = await NodeFSP.lstat(candidate).then(
@@ -778,7 +1062,7 @@ export const make = Effect.gen(function* () {
             if ((error as NodeJS.ErrnoException).code !== "ENOENT" || exists) throw error;
           }
         }
-        return path.join(realWorkspaceRoot, ...segments);
+        return { realTargetPath: path.join(realWorkspaceRoot, ...segments), exists: false };
       },
       catch: (cause) =>
         new WorkspaceFileSystemOperationError({
@@ -818,18 +1102,33 @@ export const make = Effect.gen(function* () {
         resolvedPath: realTargetPath,
       });
     }
+    // A file that is already there stays editable, and a save with revisions never makes one.
+    if (!exists && input.ifRevisions === undefined && (yield* HostProcess.Platform) === "win32") {
+      const reservedName = [
+        ...segments,
+        ...path.relative(realWorkspaceRoot, realTargetPath).split(path.sep),
+      ].find((segment) => windowsDeviceName(segment) !== null);
+      if (reservedName !== undefined) {
+        return yield* new WorkspaceReservedNameError({
+          workspaceRoot: input.cwd,
+          relativePath: input.relativePath,
+          resolvedPath: realTargetPath,
+          reservedName,
+        });
+      }
+    }
     return { relativePath: target.relativePath, realTargetPath };
   });
 
+  const accessRights = yield* FileAccessRights;
+  const sweptFolders = new Set<string>();
   const writeTarget = Effect.fn("WorkspaceFileSystem.writeTarget")(function* (
     input: ProjectWriteFileInput,
     target: { readonly relativePath: string; readonly realTargetPath: string },
+    replacesFile: boolean,
   ) {
     const realTargetPath = target.realTargetPath;
     const platform = yield* HostProcess.Platform;
-    const replacesFile = yield* fileSystem
-      .exists(realTargetPath)
-      .pipe(Effect.orElseSucceed(() => false));
     // Taken before anything is read, so a later change shows up as another version.
     const expectedVersion =
       input.ifRevisions === undefined
@@ -883,7 +1182,7 @@ export const make = Effect.gen(function* () {
       ),
     );
     const saved = yield* Effect.tryPromise({
-      try: () => saveFile(realTargetPath, contents, expectedVersion, platform),
+      try: () => saveFile(realTargetPath, contents, expectedVersion, platform, accessRights),
       catch: (cause) =>
         new WorkspaceFileSystemOperationError({
           workspaceRoot: input.cwd,
@@ -891,11 +1190,19 @@ export const make = Effect.gen(function* () {
           resolvedPath: realTargetPath,
           operationPath: realTargetPath,
           operation: "write-file",
+          ...(isWorkspaceFileNotRestoredError(cause) ? { keptPath: cause.keptPath } : {}),
           cause,
         }),
       // An interrupted write goes on in the OS, so the lock is kept until it is done.
     }).pipe(Effect.uninterruptible);
     if (!saved) return yield* changedError;
+    const folder = path.dirname(realTargetPath);
+    // Once per folder and run, since autosave comes here every few keystrokes.
+    if (!sweptFolders.has(folder)) {
+      if (yield* Effect.promise(() => removeStagedLeftovers(realTargetPath))) {
+        sweptFolders.add(folder);
+      }
+    }
     // Editor autosave overwrites existing files, which leaves the indexed paths unchanged, and
     // fff's watcher applies the new contents on its own. A forced rescan re-walks the whole
     // workspace, and the save would wait for it.
@@ -905,13 +1212,27 @@ export const make = Effect.gen(function* () {
     return { relativePath: target.relativePath };
   });
 
-  // One at a time per file: two saves made from the same text must not both replace it.
+  // One at a time per file: two saves made from the same text must not both replace it. Hard links
+  // are one file under several paths, so those saves also take turns on the inode. The path lock
+  // always comes first, so the two cannot deadlock.
   const writeLocks = yield* KeyedLock.make<string>();
+  const inodeLocks = yield* KeyedLock.make<string>();
+  const saveTarget = Effect.fn("WorkspaceFileSystem.saveTarget")(function* (
+    input: ProjectWriteFileInput,
+    target: { readonly relativePath: string; readonly realTargetPath: string },
+  ) {
+    const info = yield* fileSystem.stat(target.realTargetPath).pipe(Effect.option);
+    const write = writeTarget(input, target, Option.isSome(info));
+    if (Option.isNone(info)) return yield* write;
+    const { dev, ino, nlink } = info.value;
+    if (Option.isNone(ino) || Option.getOrElse(nlink, () => 1n) <= 1n) return yield* write;
+    return yield* inodeLocks.withLock(`${dev}:${ino.value}`, write);
+  });
   const writeFile: WorkspaceFileSystem["Service"]["writeFile"] = Effect.fn(
     "WorkspaceFileSystem.writeFile",
   )(function* (input) {
     const target = yield* resolveWriteTarget(input);
-    const save = writeLocks.withLock(target.realTargetPath, writeTarget(input, target));
+    const save = writeLocks.withLock(target.realTargetPath, saveTarget(input, target));
     // Runs detached, so a client that disconnects does not wait for a disk that hangs. Until the
     // write starts, its interrupt still stops the save.
     return yield* Effect.uninterruptibleMask((restore) =>

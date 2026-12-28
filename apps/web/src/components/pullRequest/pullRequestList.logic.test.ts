@@ -1,12 +1,15 @@
 import { SourceControlProviderKind } from "@t3tools/contracts";
+import { toSortableTimestamp } from "@t3tools/client-runtime/state/thread-sort";
 import type {
   EnvironmentId,
   ProjectId,
   PullRequestAction,
   PullRequestListEntry,
   PullRequestSummary,
+  ThreadPullRequestSnapshot,
 } from "@t3tools/contracts";
-import { describe, expect, it } from "vite-plus/test";
+import { matchesPullRequestQuery } from "@t3tools/shared/pullRequestComposerTrigger";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
   pullRequestHostActions,
@@ -15,11 +18,14 @@ import {
   filterPullRequestsByInvolvement,
   findProjectForRepository,
   findScopedProject,
+  linkedPullRequestRowDetails,
   matchesPullRequestFilters,
-  matchesPullRequestQuery,
   mergePullRequestLists,
+  samePullRequestListCursors,
   pullRequestEntryKey,
   pullRequestListAnsweredEmpty,
+  pullRequestProjectKey,
+  unavailablePullRequestProjects,
   groupPullRequestsByInvolvement,
   pullRequestStatsBatches,
   pullRequestStatsKeysToRequest,
@@ -111,8 +117,32 @@ describe("visible pull request line-count targets", () => {
     );
     expect([...keys]).toEqual([secondKey]);
     expect(pullRequestStatsBatches(entriesByKey, keys)[0]?.input.refs).toEqual([
-      { projectId: "project-1", repository: "pingdotgg/t3code", number: 2 },
+      { projectId: "project-1", host: "github.com", repository: "pingdotgg/t3code", number: 2 },
     ]);
+  });
+
+  it("keeps diff stats apart by host, and lets an older server's host-less stat stand in", () => {
+    const own = entry({ additions: 0, deletions: 0, number: 42 });
+    const stat = {
+      environmentId: ENV_1,
+      projectId: "project-1",
+      repository: "pingdotgg/t3code",
+      number: 42,
+      deletions: 0,
+    };
+    const mirrored = mergePullRequestDiffStats(new Map(), [
+      { ...stat, host: "gitlab.com", additions: 20 },
+    ]);
+    expect(withDiffStat(own, mirrored)).toEqual(own);
+    expect(
+      withDiffStat(
+        own,
+        mergePullRequestDiffStats(mirrored, [{ ...stat, host: "github.com", additions: 10 }]),
+      ),
+    ).toMatchObject({ additions: 10 });
+    expect(
+      withDiffStat(own, mergePullRequestDiffStats(new Map(), [{ ...stat, additions: 5 }])),
+    ).toMatchObject({ additions: 5 });
   });
 
   it("matches diff stats by repository, ignoring case", () => {
@@ -211,6 +241,8 @@ describe("ranking what a search found", () => {
   it.each([
     ["welcome wizard", "Add the welcome wizard"],
     ["24", "Upgrade Node to 24"],
+    ["cafe\u0301", "Fix caf\u00e9"],
+    ["έλεγχοσ", "Έλεγχος σύνδεσης"],
   ])(
     "puts the pull request whose title says %j above one that merely mentions it",
     (query, title) => {
@@ -409,6 +441,98 @@ describe("blocked-on-me ranking", () => {
   });
 });
 
+describe("sorting a large list", () => {
+  const rows = Array.from({ length: 240 }, (_, index) =>
+    entry({
+      number: index + 1,
+      mergeability: index % 11 === 0 ? "conflicting" : "mergeable",
+      state: index % 13 === 0 ? "merged" : "open",
+      isDraft: index % 7 === 0,
+      checksState: index % 3 === 0 ? "passing" : "pending",
+      reviewDecision: index % 2 === 0 ? "approved" : "review-required",
+      additions: index % 5 === 0 ? 0 : index % 17,
+      deletions: index % 4,
+      createdAt: index % 9 === 0 ? "" : `2026-0${1 + (index % 6)}-0${1 + (index % 3)}T00:00:00Z`,
+      updatedAt: index % 10 === 0 ? "" : `2026-07-0${1 + (index % 4)}T00:00:00Z`,
+    }),
+  );
+  // Rows with no counts yet are measured when their number is a multiple of three: measured zero
+  // beats unknown.
+  const measured = (row: EnvironmentPullRequestEntry) =>
+    row.additions + row.deletions > 0 || row.number % 3 === 0;
+  const timestamp = (row: EnvironmentPullRequestEntry) =>
+    toSortableTimestamp(row.updatedAt) ?? toSortableTimestamp(row.createdAt) ?? 0;
+  const size = (row: EnvironmentPullRequestEntry) => row.additions + row.deletions;
+  const created = (row: EnvironmentPullRequestEntry) => toSortableTimestamp(row.createdAt);
+  const updated = (row: EnvironmentPullRequestEntry) => toSortableTimestamp(row.updatedAt);
+  const tier = (row: EnvironmentPullRequestEntry) => {
+    if (row.mergeability === "conflicting") return 4;
+    if (row.state !== "open") return 3;
+    if (row.isDraft || row.checksState !== "passing") return 2;
+    return row.reviewDecision === "approved" ? 0 : 1;
+  };
+  const expected = {
+    ready: rows.toSorted(
+      (left, right) =>
+        tier(left) - tier(right) ||
+        Number(measured(right)) - Number(measured(left)) ||
+        size(left) - size(right) ||
+        Number(updated(left) === null) - Number(updated(right) === null) ||
+        (updated(right) ?? 0) - (updated(left) ?? 0),
+    ),
+    largest: rows.toSorted(
+      (left, right) =>
+        Number(measured(right)) - Number(measured(left)) ||
+        size(right) - size(left) ||
+        timestamp(right) - timestamp(left),
+    ),
+    smallest: rows.toSorted(
+      (left, right) =>
+        Number(measured(right)) - Number(measured(left)) ||
+        size(left) - size(right) ||
+        timestamp(right) - timestamp(left),
+    ),
+    newest: rows.toSorted(
+      (left, right) =>
+        Number(created(right) !== null) - Number(created(left) !== null) ||
+        (created(right) ?? 0) - (created(left) ?? 0) ||
+        timestamp(right) - timestamp(left),
+    ),
+    oldest: rows.toSorted(
+      (left, right) =>
+        Number(created(right) !== null) - Number(created(left) !== null) ||
+        (created(left) ?? 0) - (created(right) ?? 0) ||
+        timestamp(right) - timestamp(left),
+    ),
+  };
+
+  it("orders each sort like a pairwise comparison, reading each row's keys once", () => {
+    const parse = vi.spyOn(Date, "parse");
+    for (const sort of ["ready", "largest", "smallest", "newest", "oldest"] as const) {
+      let reads = 0;
+      parse.mockClear();
+      const [group] = sortPullRequestGroups(
+        [{ key: "others", label: "Others", entries: rows }],
+        sort,
+        "",
+        (row) => {
+          reads += 1;
+          return measured(row);
+        },
+      );
+      const parses = parse.mock.calls.length;
+      expect(group!.entries, sort).toHaveLength(rows.length);
+      expect(
+        group!.entries.every((row, index) => row === expected[sort][index]),
+        sort,
+      ).toBe(true);
+      expect(reads, sort).toBe(sort === "newest" || sort === "oldest" ? 0 : rows.length);
+      expect(parses, sort).toBeLessThanOrEqual(rows.length * 2);
+    }
+    parse.mockRestore();
+  });
+});
+
 describe("partitioning with the hosts' own priority reads", () => {
   const authoredRow = (number: number, updatedAt: string) =>
     entry({ number, updatedAt, author: { login: "Bilal", name: null, avatarUrl: null } });
@@ -473,7 +597,7 @@ describe("remembered pull request list controls", () => {
   // regression: a pasted search over 200 characters reset every remembered control
   it("keeps every control when long text is remembered", () => {
     const storage = makeStorage();
-    const [long, kept] = [`${"a".repeat(199)}${"😀".repeat(30)}`, "a".repeat(199)];
+    const [long, kept] = [`${"a".repeat(198)}🇺🇸 rest`, "a".repeat(198)];
     const labels = Array.from({ length: 11 }, (_, index) => `label-${index}`);
     const text = (value: string) => ({ host: value, q: value, author: value });
     const controls = { involvement: "authored", state: "merged" } as const;
@@ -652,6 +776,21 @@ describe("merging the environments' own listings", () => {
     expect(pullRequestListAnsweredEmpty({ data, isPending: true, error: null })).toBe(false);
   });
 
+  // regression: #854 a failed refill disabled a project whose rows were listed
+  it("keeps a project available when only a later slice failed", () => {
+    const failed = {
+      environmentId: ENV_1,
+      projectId: "project-1" as ProjectId,
+      projectTitle: "Web",
+      message: "acme/web could not be read.",
+    };
+    const partial = { ...failed, projectId: "project-2" as ProjectId, partial: true };
+
+    expect([...unavailablePullRequestProjects([failed, partial])]).toEqual([
+      [pullRequestProjectKey({ id: failed.projectId, environmentId: ENV_1 }), failed.message],
+    ]);
+  });
+
   it("folds a host reached from two environments into one switcher row", () => {
     const merged = mergePullRequestLists([
       [ENV_1, answer()],
@@ -681,6 +820,27 @@ describe("merging the environments' own listings", () => {
         detail: null,
       },
     ]);
+  });
+
+  it("tells a continuation answered with the cursors it asked with from one that moved on", () => {
+    const asked = { [ENV_1]: { "github.com acme/docs": "a", "github.com acme/web": "b" } };
+
+    expect(
+      samePullRequestListCursors(
+        { [ENV_1]: { "github.com acme/web": "b", "github.com acme/docs": "a" } },
+        asked,
+      ),
+    ).toBe(true);
+    expect(samePullRequestListCursors({ [ENV_1]: { "github.com acme/docs": "a" } }, asked)).toBe(
+      false,
+    );
+    expect(
+      samePullRequestListCursors(
+        { [ENV_1]: { "github.com acme/docs": "a", "github.com acme/web": "c" } },
+        asked,
+      ),
+    ).toBe(false);
+    expect(samePullRequestListCursors(asked, null)).toBe(false);
   });
 
   it("keeps continuations from every project batch on the same environment", () => {
@@ -910,6 +1070,88 @@ describe("pull request list override settlement", () => {
     const swapped = reusePullRequestEntries(previous, [entry(2, "open"), entry(1, "open")], key);
     expect(swapped).not.toBe(previous);
     expect(swapped.map((row) => row.number)).toEqual([2, 1]);
+  });
+});
+
+describe("linked pull request row details", () => {
+  const alice = { login: "alice", name: null, avatarUrl: null };
+  const bob = { login: "bob", name: null, avatarUrl: null };
+  const snapshot: ThreadPullRequestSnapshot = {
+    state: "open",
+    title: "Saved",
+    headBranch: "feat",
+    baseBranch: "main",
+    isDraft: false,
+    updatedAt: "2026-07-01T00:00:00Z",
+    syncedAt: "2026-07-01T00:00:00Z",
+    author: alice,
+    additions: 1,
+    deletions: 2,
+    checksState: "pending",
+    reviewDecision: "review-required",
+  };
+  const live = (overrides: Partial<PullRequestSummary>): PullRequestSummary => ({
+    provider: SourceControlProviderKind.make("github"),
+    projectId: "project-1" as ProjectId,
+    repository: "pingdotgg/t3code",
+    number: 1,
+    url: "https://github.com/pingdotgg/t3code/pull/1",
+    title: "Live",
+    headBranch: "feat",
+    baseBranch: "main",
+    state: "open",
+    updatedAt: "2026-07-02T00:00:00Z",
+    ...overrides,
+  });
+
+  it("prefers the live summary, honours its explicit clears, and falls back to the snapshot", () => {
+    expect(
+      linkedPullRequestRowDetails(
+        live({
+          author: bob,
+          additions: 10,
+          deletions: 20,
+          checksState: "passing",
+          reviewDecision: "approved",
+        }),
+        snapshot,
+      ),
+    ).toEqual({
+      checksState: "passing",
+      reviewDecision: "approved",
+      author: bob,
+      additions: 10,
+      deletions: 20,
+      updatedAt: "2026-07-02T00:00:00Z",
+    });
+    expect(
+      linkedPullRequestRowDetails(
+        live({ author: null, additions: 0, deletions: 0, checksState: null, reviewDecision: null }),
+        snapshot,
+      ),
+    ).toEqual({
+      checksState: null,
+      reviewDecision: null,
+      author: null,
+      additions: 0,
+      deletions: 0,
+      updatedAt: "2026-07-02T00:00:00Z",
+    });
+    expect(linkedPullRequestRowDetails(live({}), snapshot)).toMatchObject({
+      checksState: "pending",
+      reviewDecision: "review-required",
+      author: alice,
+      additions: 1,
+      deletions: 2,
+    });
+    expect(linkedPullRequestRowDetails(null, { ...snapshot, updatedAt: null })).toEqual({
+      checksState: "pending",
+      reviewDecision: "review-required",
+      author: alice,
+      additions: 1,
+      deletions: 2,
+      updatedAt: null,
+    });
   });
 });
 

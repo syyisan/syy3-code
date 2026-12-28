@@ -70,6 +70,14 @@ The host's tunnel is up, but it cannot reach syy3code on the host. Common causes
 Fix: restart syy3code on the host. For the background service, run
 `t3 service restart`. Then run `t3 connect status` on the host.
 
+## syy3code on the host returned an error
+
+The host answered but couldn't complete the request. A full disk on the host is one cause.
+
+1. Check that the host has free disk space.
+2. Restart syy3code on the host (`syy3code service restart` for a background service).
+3. If it keeps failing, copy the diagnostics from **Details** and look for the trace ID in syy3code's log on the host.
+
 ## The T3 Connect address does not resolve or answer
 
 The host's T3 Connect address did not resolve, refused the connection, failed a
@@ -127,10 +135,9 @@ an active link between your account and the host.
 - **The host is waiting for you to approve this device.** The host requires
   approval for new devices. Approve the code this device shows from a device
   that is already connected, or run `t3 auth connect-device approve <code>` on
-  the host. See [Approve new devices](./remote-access.md#approve-new-devices).
+  the host.
 - **Your account reached its tunnel limit.** Remove an environment you do not
-  use from your T3 account's T3 Connect page, or
-  [link a paid T3 Chat account](./remote-access.md#more-machines-with-t3-chat)
+  use from your T3 account's T3 Connect page, or link a paid T3 Chat account
   for a higher limit. Then restart syy3code on the host.
 
 ## The clock is off

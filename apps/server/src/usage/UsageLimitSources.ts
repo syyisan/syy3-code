@@ -216,7 +216,12 @@ export const make = Effect.gen(function* () {
       yield* Effect.logDebug("usage limit source read failed", { id, cause: accounts.failure });
       return { ...base, accounts: [], error: accounts.failure.detail };
     }
-    return { ...base, accounts: accounts.success };
+    const { unreadProviders } = accounts.success;
+    return {
+      ...base,
+      accounts: accounts.success.accounts,
+      ...(unreadProviders.length > 0 ? { unreadProviders } : {}),
+    };
   });
 
   const publish = Effect.fn("UsageLimitSources.publish")(function* (
@@ -266,6 +271,7 @@ export const make = Effect.gen(function* () {
     input: UsageLimitSourceConsumeResetCreditInput,
   ) {
     const settings = yield* settingsService.getSettings.pipe(
+      // oxlint-disable-next-line t3code/require-error-cause -- RPC wire error with no cause field; clients show only this detail
       Effect.mapError(() => new UsageLimitSourceError({ detail: "Could not read hub settings." })),
     );
     const config = settings.usageLimitSources[input.sourceId];
@@ -337,7 +343,15 @@ export const make = Effect.gen(function* () {
       ),
       Effect.flatMap((current) =>
         Duration.isPositive(current)
-          ? backgroundPolicy.shouldRunScopeWork({ type: "provider-status" })
+          ? settingsService.getSettings.pipe(
+              Effect.map((settings) => settings.refreshUsagePeriodically),
+              Effect.orElseSucceed(() => false),
+              Effect.flatMap((periodic) =>
+                periodic
+                  ? backgroundPolicy.shouldRunScopeWork({ type: "provider-status" })
+                  : Effect.succeed(false),
+              ),
+            )
           : Effect.succeed(false),
       ),
       Effect.flatMap((shouldRun) => (shouldRun ? automaticRefresh : Effect.void)),

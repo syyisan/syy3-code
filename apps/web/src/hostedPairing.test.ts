@@ -18,6 +18,7 @@ describe("hostedPairing", () => {
       host: "100.64.1.2:3773",
       token: "ABCD1234",
       label: "",
+      serverIdentityKey: null,
     });
     expect(hasHostedPairingRequest(url)).toBe(true);
   });
@@ -39,5 +40,18 @@ describe("hostedPairing", () => {
     expect(url.searchParams.get("label")).toBe("Workstation");
     expect(url.searchParams.has("token")).toBe(false);
     expect(url.hash).toBe("#token=pairing-token");
+  });
+
+  it("carries the server key from the link it builds to the request it reads", () => {
+    const url = buildHostedPairingUrl({
+      host: "https://backend.example.com:3773",
+      token: "pairing-token",
+      serverIdentityKey: "server-key",
+    });
+
+    expect(readHostedPairingRequest(new URL(url))).toMatchObject({
+      token: "pairing-token",
+      serverIdentityKey: "server-key",
+    });
   });
 });

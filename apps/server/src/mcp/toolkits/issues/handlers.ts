@@ -1,4 +1,5 @@
 import {
+  IssueOperationError,
   threadIssueKeysEqual,
   type IssueDetail,
   type IssueRef,
@@ -118,10 +119,16 @@ const make = Effect.gen(function* () {
       return { ...resolved, url: input.url } satisfies ResolvedTarget;
     }
     if (input.key === undefined) return yield* new IssueTargetIncompleteError();
-    const scope = yield* requireProjectScope(input.projectId, { key: input.key });
+    // Every tracker's keys are numbers, shown as #7, or case-insensitive like ENG-7; links store them
+    // canonical.
+    const key = input.key
+      .trim()
+      .replace(/^#(?=\d+$)/, "")
+      .toUpperCase();
+    const scope = yield* requireProjectScope(input.projectId, { key });
     return {
       ...scope,
-      key: input.key,
+      key,
       url: null,
       writable: true,
     } satisfies ResolvedTarget;
@@ -146,7 +153,9 @@ const make = Effect.gen(function* () {
   });
 
   const readIssue = (target: ResolvedTarget) =>
-    target.issue === undefined ? issues.detail(refOf(target)) : Effect.succeed(target.issue);
+    target.issue === undefined
+      ? issues.detail({ ...refOf(target), brief: true })
+      : Effect.succeed(target.issue);
 
   /** A link needs the issue's URL, which a key-only reference does not carry; one read fills it. */
   const linkFailure = <E>(cause: Cause.Cause<E>) =>
@@ -221,7 +230,7 @@ const make = Effect.gen(function* () {
             body: comment.body,
             createdAt: comment.createdAt,
           })),
-          commentsTruncated: detail.commentsCursor !== null,
+          commentsTruncated: detail.commentsCursor !== null || detail.commentsUnavailable === true,
           linkedPullRequests: detail.linkedPullRequests.map((pullRequest) => ({
             url: pullRequest.url,
             title: pullRequest.title,
@@ -241,6 +250,12 @@ const make = Effect.gen(function* () {
           labels: input.labels ?? [],
           assignees: input.assignees ?? [],
         });
+        if (created.warning !== undefined) {
+          return yield* new IssueOperationError({
+            operation: "create",
+            detail: `${created.warning} (${created.url})`,
+          });
+        }
         return {
           ...scope,
           key: created.key,
@@ -269,10 +284,16 @@ const make = Effect.gen(function* () {
     link_issue: writesThread((input) =>
       Effect.gen(function* () {
         const thread = yield* requireThread(input.threadId);
-        const target: ResolvedTarget = yield* resolveTarget({
-          ...input,
-          projectId: input.projectId ?? thread.projectId,
-        });
+        const projectId = input.projectId ?? thread.projectId;
+        const target: ResolvedTarget = yield* resolveTarget({ ...input, projectId });
+        // A project that only lent its tracker to read the issue does not own the link: the
+        // asked-for project's issues would never show it.
+        if (!target.writable && target.projectId !== projectId) {
+          return yield* new IssueOperationError({
+            operation: "link",
+            detail: `Project ${projectId} has no ${target.host} issue tracker for ${target.scope}.`,
+          });
+        }
         // Reading the issue proves it exists and names it for the thread's row.
         const issue = target.issue ?? (yield* issues.linkMetadata(refOf(target)));
         const url = target.url ?? issue.url;

@@ -171,6 +171,8 @@ export interface AcpSessionRuntimeOptions {
   ) => Effect.Effect<void, never>;
   readonly acpMcpServers?: ReadonlyArray<EffectAcpSchema.McpServer>;
   readonly httpMcpServers?: ReadonlyArray<EffectAcpSchema.McpServer>;
+  /** Only for dedicated first-party flavors whose agent takes HTTP MCP servers without advertising them. */
+  readonly acceptsUnadvertisedHttpMcp?: boolean;
   readonly requestLogger?: (event: AcpSessionRequestLogEvent) => Effect.Effect<void, never>;
   readonly protocolLogging?: {
     readonly logIncoming?: boolean;
@@ -661,6 +663,14 @@ function makeLinuxProcessTreeController(): AcpPosixProcessTreeController {
   };
 }
 
+/** Every process on the machine descends from PID 1, so its tree is never an agent's to stop. */
+function assertAgentRootPid(rootPid: number): void {
+  if (Number.isSafeInteger(rootPid) && rootPid > 1) return;
+  throw new AcpProcessGroupTerminationError({
+    detail: `ACP process ${rootPid} is not a spawned agent process`,
+  });
+}
+
 export function observePosixOwnershipLedger(input: {
   readonly childQueues: Map<number, Array<number>>;
   readonly controller: AcpPosixProcessTreeController;
@@ -670,6 +680,7 @@ export function observePosixOwnershipLedger(input: {
   readonly root: AcpPosixOwnershipRoot;
   readonly rootPid: number;
 }): void {
+  assertAgentRootPid(input.rootPid);
   let rootIdentity: AcpPosixProcessIdentity | undefined = input.root.value;
   if (rootIdentity === undefined) {
     if (input.root.captureAttempted === true) {
@@ -826,6 +837,7 @@ export function capturePosixOwnershipLedger(input: {
   readonly rootPid: number;
   readonly table?: ReadonlyArray<AcpPosixProcessIdentity>;
 }): ReadonlyArray<AcpPosixProcessIdentity> {
+  assertAgentRootPid(input.rootPid);
   let table: ReadonlyArray<AcpPosixProcessIdentity>;
   if (input.table === undefined) {
     try {
@@ -1180,6 +1192,10 @@ export class AcpSessionRuntime extends Context.Service<
     readonly getConfigOptions: Effect.Effect<ReadonlyArray<EffectAcpSchema.SessionConfigOption>>;
     /** The current configuration options, then each later change. */
     readonly configOptionChanges: Stream.Stream<ReadonlyArray<EffectAcpSchema.SessionConfigOption>>;
+    /** Opens another session on the running connection; the agent process stays up. */
+    readonly newSession: (
+      options?: AcpSessionActivationOptions,
+    ) => Effect.Effect<AcpSessionRuntimeStartResult, EffectAcpErrors.AcpError>;
     readonly loadSession: (
       sessionId: string,
       options?: AcpSessionActivationOptions,
@@ -1970,6 +1986,7 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
     // ACP v1 agents send session notices and compaction updates only to clients that advertise
     // them; v2 needs no capability.
     session: { ...options.clientCapabilities?.session, notices: {}, compaction: {} },
+    ...(options.clientCapabilities?.plan ? { plan: options.clientCapabilities.plan } : {}),
     ...(options.clientCapabilities?.auth ? { auth: options.clientCapabilities.auth } : {}),
     ...(options.clientCapabilities?.elicitation
       ? { elicitation: options.clientCapabilities.elicitation }
@@ -2462,7 +2479,7 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
           : (activationOptions?.mcpServers ?? options.mcpServers ?? []);
     // Stdio is the only transport every agent must accept; an agent that
     // does not advertise http rejects the whole session over one entry.
-    return mcpCapabilities?.http === true
+    return mcpCapabilities?.http === true || options.acceptsUnadvertisedHttpMcp === true
       ? selected
       : selected.filter((server) => !("type" in server) || server.type !== "http");
   };
@@ -2569,6 +2586,7 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
         } else {
           return yield* new EffectAcpErrors.AcpRequestError({
             code: -32601,
+            method: options.resumeMethod === "resume" ? "session/resume" : "session/load",
             errorMessage: "ACP agent does not advertise session/load or session/resume support",
           });
         }
@@ -2842,6 +2860,23 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
     getModeState: Ref.get(modeStateRef),
     getConfigOptions: SubscriptionRef.get(configOptionsRef),
     configOptionChanges: SubscriptionRef.changes(configOptionsRef),
+    newSession: (activationOptions) =>
+      start.pipe(
+        Effect.tap(() => cancelLateSessionLoad),
+        Effect.flatMap((started) => {
+          const requestPayload = {
+            cwd: options.cwd,
+            ...sessionSetupFields(started.initializeResult),
+            mcpServers: sessionMcpServers(started.initializeResult, activationOptions),
+          } satisfies EffectAcpSchema.NewSessionRequest;
+          return runLoggedRequest(
+            "session/new",
+            requestPayload,
+            acp.agent.createSession(requestPayload),
+          );
+        }),
+        Effect.flatMap((response) => adoptSession(response.sessionId, response)),
+      ),
     loadSession: (sessionId, activationOptions) =>
       start.pipe(
         Effect.flatMap((started) => {
@@ -3246,19 +3281,22 @@ const handleSessionUpdate =
     }
     const parsed = parseSessionUpdateEvent(params);
     const modeId = parsed.modeId;
-    if (modeId) {
+    if (modeId !== undefined) {
       yield* Ref.update(modeStateRef, (current) =>
         current === undefined ? current : updateModeState(current, modeId),
       );
       // A mode-only update would otherwise leave the mode option showing the old mode.
       const configOptions = yield* SubscriptionRef.get(configOptionsRef);
       const isStaleMode = (option: (typeof configOptions)[number]) =>
-        option.category === "mode" && option.type === "select" && option.currentValue !== modeId;
+        option.category === "mode" &&
+        option.type === "select" &&
+        option.currentValue !== modeId &&
+        (modeId !== "" || collectSessionConfigOptionValues(option).includes(""));
       if (configOptions.some(isStaleMode)) {
         yield* SubscriptionRef.set(
           configOptionsRef,
           configOptions.map((option) =>
-            option.category === "mode" && option.type === "select"
+            option.type === "select" && isStaleMode(option)
               ? { ...option, currentValue: modeId }
               : option,
           ),

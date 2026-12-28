@@ -13,7 +13,9 @@ import {
   APP_SERVICE_NAME,
   FORBIDDEN_SHARED_HOME_DIR_NAMES,
 } from "@t3tools/shared/appIdentity";
+import { findAppHomeWork } from "@t3tools/shared/appHomeWork";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { findLinkHandlerFiles, withEmptiedFolder } from "@t3tools/shared/linuxDesktopFiles";
 import { isSafeAppRemovalPath, normalizePathForGuard } from "@t3tools/shared/path";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -31,6 +33,7 @@ import * as ElectronApp from "../electron/ElectronApp.ts";
 import * as DesktopAppIdentity from "./DesktopAppIdentity.ts";
 import * as DesktopCliCommand from "./DesktopCliCommand.ts";
 import * as DesktopEnvironment from "./DesktopEnvironment.ts";
+import * as DesktopLinuxLauncherEntry from "./DesktopLinuxLauncherEntry.ts";
 import { makeComponentLogger } from "./DesktopObservability.ts";
 import * as DesktopShutdown from "./DesktopShutdown.ts";
 
@@ -320,6 +323,7 @@ export const make = Effect.gen(function* () {
   const environment = yield* DesktopEnvironment.DesktopEnvironment;
   const appIdentity = yield* DesktopAppIdentity.DesktopAppIdentity;
   const cliCommand = yield* DesktopCliCommand.DesktopCliCommand;
+  const launcherEntry = yield* DesktopLinuxLauncherEntry.DesktopLinuxLauncherEntry;
   const backendPool = yield* DesktopBackendPool.DesktopBackendPool;
   const shutdown = yield* DesktopShutdown.DesktopShutdown;
   const electronApp = yield* ElectronApp.ElectronApp;
@@ -393,6 +397,37 @@ export const make = Effect.gen(function* () {
       }
     }
 
+    const launcher = yield* launcherEntry.state;
+    if (launcher.entryPath !== null && launcher.opensOtherApp === null) {
+      existingPaths.push(launcher.entryPath);
+    }
+
+    if (environment.platform === "linux") {
+      const realPath = (target: string) =>
+        fs.realPath(target).pipe(Effect.orElseSucceed(() => target));
+      const ownApp = yield* realPath(
+        Option.getOrElse(environment.appImagePath, () => executablePath),
+      );
+      const handlers = yield* findLinkHandlerFiles(
+        environment.linuxApplicationsDir,
+        environment.linuxDesktopEntryName,
+      ).pipe(
+        // Another copy of the app keeps its own, also when it cannot be told whether it is there.
+        Effect.flatMap(
+          Effect.filter(({ app }) =>
+            Effect.gen(function* () {
+              const isThere = yield* fs.exists(app).pipe(Effect.orElseSucceed(() => true));
+              return !isThere || (yield* realPath(app)) === ownApp;
+            }),
+          ),
+        ),
+        Effect.flatMap((files) => withEmptiedFolder(files.map((file) => file.path))),
+        Effect.provideService(FileSystem.FileSystem, fs),
+        Effect.provideService(Path.Path, environment.path),
+      );
+      existingPaths.push(...handlers);
+    }
+
     let hasBackgroundService = false;
     for (const unitPath of candidates.serviceUnitPaths) {
       if (yield* exists(unitPath)) {
@@ -414,6 +449,14 @@ export const make = Effect.gen(function* () {
       paths: existingPaths,
       hasBackgroundService,
       cliCommandPath: cliState.installedPath,
+      ...(existingPaths.includes(environment.path.resolve(environment.baseDir))
+        ? {
+            homeWork: yield* findAppHomeWork(environment.baseDir).pipe(
+              Effect.provideService(FileSystem.FileSystem, fs),
+              Effect.provideService(Path.Path, environment.path),
+            ),
+          }
+        : {}),
     };
     return plan;
   });

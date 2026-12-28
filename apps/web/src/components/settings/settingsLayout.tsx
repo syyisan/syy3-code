@@ -13,6 +13,7 @@ import {
   type ReactNode,
   useContext,
   useId,
+  useState,
 } from "react";
 
 import {
@@ -25,6 +26,7 @@ import { Button } from "../ui/button";
 import { Spinner } from "../ui/spinner";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { canApplySettingToAll } from "./ApplySettingToAll.logic";
 import { useOptionalSettingsScope } from "./SettingsScopeContext";
 import { SettingsScopeSentence } from "./SettingsScopeSentence";
 import {
@@ -199,21 +201,20 @@ export const SETTINGS_PICKER_TRIGGER_CLASSNAME =
 export function PolicyTooltip({ children }: { readonly children: string }) {
   const gt = useGT();
   return (
-    <Tooltip>
-      <TooltipTrigger
-        delay={200}
-        render={
-          <Button
-            size="icon-micro"
-            variant="ghost-muted"
-            aria-label={gt("Background policy details")}
-          >
-            <InfoIcon className="size-3.5" />
-          </Button>
-        }
-      />
-      <TooltipPopup side="top">{children}</TooltipPopup>
-    </Tooltip>
+    <SharedTooltipTrigger
+      render={
+        <Button
+          size="icon-micro"
+          variant="ghost-muted"
+          aria-label={gt("Background policy details")}
+        >
+          <InfoIcon className="size-3.5" />
+        </Button>
+      }
+      label={children}
+      side="top"
+      delay={200}
+    />
   );
 }
 
@@ -258,7 +259,7 @@ export function SettingsSection({
           <div className="flex min-w-0 items-center gap-1">
             <h2 className="flex min-h-7 items-center gap-2 text-base font-semibold text-foreground">
               {icon}
-              {title}
+              <span dir="auto">{title}</span>
             </h2>
             {titleAction}
           </div>
@@ -487,6 +488,12 @@ export function SettingsRow({
         environments={context.connectedEnvironments}
         keys={settingKeys}
         field={settingField}
+        canApplyToAll={
+          managed === undefined &&
+          canApplySettingToAll(settingKeys) &&
+          (!isProjectScope || scopedKeys.length === settingKeys.length)
+        }
+        managedPaths={managedPaths}
         overridingProjects={overridingProjects}
         {...(canWriteSettings
           ? {
@@ -516,6 +523,11 @@ export function SettingsRow({
             <h3 id={titleId} className="min-w-0 text-sm font-medium text-foreground">
               {title}
             </h3>
+            {renderedReset ? (
+              <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center">
+                {renderedReset}
+              </span>
+            ) : null}
             {renderedInheritance ? (
               <span
                 className={cn(
@@ -529,9 +541,6 @@ export function SettingsRow({
                 {renderedInheritance}
               </span>
             ) : null}
-            <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center">
-              {renderedReset}
-            </span>
           </div>
           {description ? (
             <p className="max-w-2xl text-pretty text-xs leading-normal text-muted-foreground">
@@ -660,7 +669,7 @@ export function useSettingsControlLock({
   };
 }
 
-/** Makes a locked settings control inert and shows why on hover and keyboard focus. */
+/** Makes a locked settings control inert and shows why on hover, keyboard focus, click and tap. */
 export function SettingsInertControl({
   reason,
   labelledBy,
@@ -672,27 +681,50 @@ export function SettingsInertControl({
   className?: string;
   children: ReactNode;
 }) {
+  const [open, setOpen] = useState(false);
   return (
-    <SharedTooltipTrigger
-      render={
-        <span
-          tabIndex={0}
-          role="group"
-          aria-disabled="true"
-          aria-labelledby={labelledBy}
-          aria-description={reason}
-          className={cn(
-            "flex cursor-not-allowed items-center rounded-md outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-            className,
-          )}
-        />
-      }
-      label={reason}
-    >
-      <div inert className={cn("flex items-center gap-2 opacity-50", className)}>
-        {children}
-      </div>
-    </SharedTooltipTrigger>
+    <Tooltip open={open} onOpenChange={setOpen}>
+      <TooltipTrigger
+        closeOnClick={false}
+        // Touch has no hover, so trying the locked control is what asks why.
+        onClick={() => setOpen(true)}
+        render={
+          <span
+            tabIndex={0}
+            role="group"
+            aria-disabled="true"
+            aria-labelledby={labelledBy}
+            aria-description={reason}
+            className={cn(
+              "flex cursor-not-allowed items-center rounded-md outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+              className,
+            )}
+          />
+        }
+      >
+        <div inert className={cn("flex items-center gap-2 opacity-50", className)}>
+          {children}
+        </div>
+      </TooltipTrigger>
+      <TooltipPopup side="top">{reason}</TooltipPopup>
+    </Tooltip>
+  );
+}
+
+/** Device-saved editor content, locked with the reason its row shows while a project is selected. */
+export function DeviceEditorLock({
+  className = "block w-full",
+  children,
+}: {
+  className?: string;
+  children: ReactNode;
+}) {
+  const { reason } = useSettingsControlLock({ devicePreference: true });
+  if (reason === undefined) return children;
+  return (
+    <SettingsInertControl reason={reason} className={className}>
+      {children}
+    </SettingsInertControl>
   );
 }
 
@@ -709,30 +741,29 @@ export function SettingResetButton({
 }) {
   const gt = useGT();
   return (
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <Button
-            size="icon-micro"
-            variant="ghost-muted"
-            aria-label={ariaLabel}
-            disabled={disabled}
-            onClick={(event) => {
-              event.stopPropagation();
-              // A reset usually unmounts this button. Keep focus beside the setting, or focus
-              // recovery sends it to the area's default control and scrolls that into view.
-              event.currentTarget.parentElement
-                ?.closest<HTMLElement>("[tabindex]")
-                ?.focus({ preventScroll: true });
-              onClick();
-            }}
-          >
-            <Undo2Icon className="size-3" />
-          </Button>
-        }
-      />
-      <TooltipPopup side="top">{tooltip ?? gt("Reset to default")}</TooltipPopup>
-    </Tooltip>
+    <SharedTooltipTrigger
+      render={
+        <Button
+          size="icon-micro"
+          variant="ghost-muted"
+          aria-label={ariaLabel}
+          disabled={disabled}
+          onClick={(event) => {
+            event.stopPropagation();
+            // A reset usually unmounts this button. Keep focus beside the setting, or focus
+            // recovery sends it to the area's default control and scrolls that into view.
+            event.currentTarget.parentElement
+              ?.closest<HTMLElement>("[tabindex]")
+              ?.focus({ preventScroll: true });
+            onClick();
+          }}
+        >
+          <Undo2Icon className="size-3" />
+        </Button>
+      }
+      label={tooltip ?? gt("Reset to default")}
+      side="top"
+    />
   );
 }
 

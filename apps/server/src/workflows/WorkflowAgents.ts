@@ -1,3 +1,6 @@
+// @effect-diagnostics nodeBuiltinImport:off -- Effect's Digest is effectful; a sync hash keeps agentMessageId a plain function.
+import * as NodeCrypto from "node:crypto";
+
 import type {
   ModelSelection,
   OrchestrationV2ThreadLaunchWorkspaceStrategy,
@@ -14,7 +17,12 @@ import type { IssueAddress } from "./WorkflowForge.ts";
 
 export class WorkflowAgentError extends Schema.TaggedError<WorkflowAgentError>()(
   "WorkflowAgentError",
-  { reason: Schema.String, final: Schema.optional(Schema.Boolean) },
+  {
+    reason: Schema.String,
+    final: Schema.optional(Schema.Boolean),
+    /** The thread it was asked about no longer exists. */
+    threadGone: Schema.optional(Schema.Boolean),
+  },
 ) {
   override get message(): string {
     return this.reason;
@@ -51,15 +59,28 @@ export type AgentTurn = typeof AgentTurn.Type;
 export const AgentResult = Schema.Struct({
   /**
    * How the turn ended. `stopped` is someone ending it on purpose, which is not a reason to try
-   * again; `failed` is the turn dying underneath the agent.
+   * again; `failed` is the turn dying underneath the agent. `unreadable` means the turn failed
+   * but its cause could not be read.
    */
-  ending: Schema.Literals(["completed", "failed", "stopped"]),
+  ending: Schema.Literals(["completed", "failed", "stopped", "unreadable"]),
   detail: Schema.String,
   reply: Schema.String,
   /** What the agent submitted against the output schema, when it did. */
   output: Schema.optional(Schema.Json),
+  /** The turn failed on a provider usage limit, which a try at once only meets again. */
+  usageLimited: Schema.optional(Schema.Boolean),
 });
 export type AgentResult = typeof AgentResult.Type;
+
+/**
+ * A turn whose thread was deleted. Someone did that, so the step has stopped: a thread of its own
+ * would start the job over behind their back, and watching the turn again never ends.
+ */
+export const threadGone = (reason: string): AgentResult => ({
+  ending: "stopped",
+  detail: reason,
+  reply: "",
+});
 
 /** What a continued thread says to options that only shape a new one. */
 export const launchOnContinue = new WorkflowAgentError({
@@ -70,6 +91,13 @@ export const launchOnContinue = new WorkflowAgentError({
 /** A project named by its folder instead of its id. */
 export const isProjectPath = (project: string) =>
   project.startsWith("/") || isWindowsDrivePath(project);
+
+/**
+ * Thread, message and command ids all derive from the step's key, so a start that is asked for
+ * again after a crash finds the turn it already started.
+ */
+export const agentMessageId = (key: string) =>
+  `workflow:${NodeCrypto.createHash("sha256").update(key).digest("hex")}`;
 
 /** Where agent steps run. The server implements it with threads; tests stand in for it. */
 export class WorkflowAgents extends Context.Service<

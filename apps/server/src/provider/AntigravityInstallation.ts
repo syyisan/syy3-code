@@ -133,6 +133,10 @@ interface AntigravityInstallationService {
   readonly compatibility: (
     version: string,
   ) => Effect.Effect<ServerProviderCompatibilityAdvisory | undefined>;
+  /** The `agy` on PATH when this release can run it, else null. Never uses the managed runtime. */
+  readonly resolveCompatiblePath: (
+    environment?: NodeJS.ProcessEnv,
+  ) => Effect.Effect<AntigravityExecutable | null, AntigravityInstallationError>;
   readonly start: Effect.Effect<ProviderInstallState, AntigravityInstallationError>;
   readonly cancel: (
     operationId: string,
@@ -530,16 +534,10 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
     if (Option.isNone(info) || info.value.type !== "Directory") return;
     yield* ensureLockHeld;
     yield* fs.chmod(directory, 0o700).pipe(Effect.ignore);
-    const entries = yield* fs
-      .readDirectory(directory)
-      .pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []));
-    for (const entry of entries) {
-      const entryPath = path.join(directory, entry);
-      if (yield* isSymlink(entryPath)) continue;
-      const entryInfo = yield* fs.stat(entryPath).pipe(Effect.option);
-      if (Option.isSome(entryInfo) && entryInfo.value.type === "Directory") {
-        yield* unlockDirectoryTree(entryPath, ensureLockHeld);
-      }
+    const entries = yield* fs.readDirectoryEntries(directory).pipe(Effect.orElseSucceed(() => []));
+    for (const { name, type } of entries) {
+      if (type === "Directory" || type === "Unknown")
+        yield* unlockDirectoryTree(path.join(directory, name), ensureLockHeld);
     }
   });
 
@@ -1207,6 +1205,16 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
     ),
   );
 
+  const resolveCompatiblePath: AntigravityInstallationService["resolveCompatiblePath"] = Effect.fn(
+    "AntigravityInstallation.resolveCompatiblePath",
+  )(
+    function* (processEnvironment = environment) {
+      const fromPath = yield* resolvePath(processEnvironment);
+      return fromPath?._tag === "compatible" ? fromPath.executable : null;
+    },
+    Effect.mapError(wrapFailure("resolve", "Could not check the Antigravity CLI on PATH.")),
+  );
+
   const acquire = (binaryPath?: string, processEnvironment?: NodeJS.ProcessEnv) =>
     Effect.acquireRelease(
       gate.withPermit(
@@ -1272,7 +1280,7 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
                     // Stop PyInstaller's tree before ACP closes pipes; after launcher exit, taskkill cannot reach children holding DLLs open.
                     yield* Scope.addFinalizer(
                       validationScope,
-                      child.kill({ forceKillAfter: "1 second" }).pipe(Effect.orDie),
+                      child.kill({ forceKillAfter: "1 second" }).pipe(Effect.ignore),
                     );
                     return child;
                   }),
@@ -2006,7 +2014,7 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
         );
         const fiber = yield* Effect.forkIn(Effect.interruptible(work), serviceScope);
         running = { operationId, fiber };
-        return next;
+        return { ...next, newlyStarted: true };
       }).pipe(Effect.uninterruptible),
     );
   }).pipe(Effect.mapError(wrapFailure("start", "Could not start the Antigravity installation.")));
@@ -2187,6 +2195,7 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
     resolve,
     acquire,
     compatibility,
+    resolveCompatiblePath,
     start,
     cancel,
     state: SubscriptionRef.get(state),

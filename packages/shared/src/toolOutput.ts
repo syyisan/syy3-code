@@ -47,6 +47,8 @@ interface ResultEnvelope {
 interface CompactToolOutput {
   isError?: true;
   threadId?: string;
+  /** The link a call that wrote to or launched `threadId` returned, which names its environment. */
+  link?: string;
   messageId?: string;
   taskId?: string;
   scheduledTaskId?: string;
@@ -125,6 +127,29 @@ function readResult(value: unknown, budget: ResultReadBudget, depth = 0): Result
   return { data: value, failed };
 }
 
+/** A tool's input or result without `keys`, in every wrapper `compactDynamicToolOutput` reads through. */
+export function withoutToolValueKeys(value: unknown, keys: ReadonlySet<string>): unknown {
+  if (Array.isArray(value)) return value.map((entry) => withoutToolValueKeys(entry, keys));
+  if (Predicate.isObject(value)) {
+    return Object.fromEntries(
+      Object.entries(value).flatMap(([key, entry]) =>
+        keys.has(key) ? [] : [[key, withoutToolValueKeys(entry, keys)]],
+      ),
+    );
+  }
+  if (typeof value !== "string") return value;
+  const marker = value.indexOf(TERMINAL_OUTPUT_MARKER);
+  const start = marker === -1 ? 0 : marker + TERMINAL_OUTPUT_MARKER.length;
+  try {
+    const parsed: unknown = JSON.parse(value.slice(start));
+    return typeof parsed === "object" && parsed !== null
+      ? value.slice(0, start) + JSON.stringify(withoutToolValueKeys(parsed, keys))
+      : value;
+  } catch {
+    return value;
+  }
+}
+
 function boundedId(value: unknown): string | undefined {
   if (typeof value !== "string" || value.length > MAX_ID_LENGTH || value.trim() === "") {
     return undefined;
@@ -147,7 +172,19 @@ function readEntries<T>(
   return entries;
 }
 
-export function compactDynamicToolOutput(value: unknown): CompactToolOutput | undefined {
+/** T3 tools whose call writes to, launches or stops one other thread. */
+export const THREAD_ACTION_TOOLS: ReadonlySet<string> = new Set([
+  "t3_thread_send",
+  "t3_thread_send_attachments",
+  "t3_thread_launch",
+  "t3_thread_interrupt",
+]);
+
+/** `toolName` keeps the link of a thread action, for clients. Stored results, which agents read, omit it. */
+export function compactDynamicToolOutput(
+  value: unknown,
+  toolName?: string | null,
+): CompactToolOutput | undefined {
   const budget: ResultReadBudget = {
     remainingBytes: MAX_PARSED_BYTES,
     remainingNodes: MAX_ENVELOPE_NODES,
@@ -160,6 +197,13 @@ export function compactDynamicToolOutput(value: unknown): CompactToolOutput | un
     for (const key of ["threadId", "messageId", "taskId", "scheduledTaskId"] as const) {
       const id = boundedId(data[key]);
       if (id !== undefined) output[key] = id;
+    }
+    if (
+      THREAD_ACTION_TOOLS.has(resolveT3McpToolId(toolName) ?? "") &&
+      typeof data.link === "string" &&
+      data.link.length <= 2048
+    ) {
+      output.link = data.link;
     }
     if (data.status === "rolled_back") output.status = "rolled_back";
     for (const key of ["linkedCount", "unlinkedCount"] as const) {
@@ -226,13 +270,15 @@ export function compactDynamicToolOutput(value: unknown): CompactToolOutput | un
     }
   }
   const oversized = () => encoder.encode(JSON.stringify(output)).byteLength > MAX_METADATA_BYTES;
-  if (oversized()) {
-    delete output.threads;
-    delete output.threadId;
-    delete output.status;
-    delete output.guides;
-    delete output.checks;
+  if (!oversized()) {
+    return Object.keys(output).length === 0 ? undefined : output;
   }
+  delete output.threads;
+  delete output.threadId;
+  delete output.link;
+  delete output.status;
+  delete output.guides;
+  delete output.checks;
   const app = output[MCP_APP_OUTPUT_KEY];
   if (app?.csp !== undefined && oversized()) {
     const { csp: _csp, ...rest } = app;
@@ -243,7 +289,7 @@ export function compactDynamicToolOutput(value: unknown): CompactToolOutput | un
 }
 
 // OpenCode 2 Code Mode reports a script's nested T3 tool calls as one item with the script's result.
-const OPENCODE_CODE_MODE_TOOL_NAME = "execute";
+export const OPENCODE_CODE_MODE_TOOL_NAME = "execute";
 
 export function htmlRenderFromToolItem(item: {
   readonly toolName: string | null | undefined;
@@ -345,6 +391,9 @@ export function toolOutputIndicatesFailure(text: string): boolean {
       (/cannot find path/i.test(text) && /because it does not exist/i.test(text)) ||
       (/is not recognized/i.test(text) && /the term '/i.test(text)) ||
       /exit(?:ed)? with exit code\s+[1-9]\d*/i.test(text) ||
+      /^[ \t]*(?:(?:command|process)[ \t]+)?exit(?:ed)? with code[ \t]+[1-9]\d*\.?[ \t]*\r?$/im.test(
+        text,
+      ) ||
       /exit code\s*[:\s]\s*[1-9]\d*\b/i.test(text))
   );
 }
@@ -356,9 +405,12 @@ export function commandIndicatesFailure(command: {
   readonly output?: string | undefined;
 }): boolean {
   if (command.exitCode !== undefined) return command.exitCode !== 0;
+  const output = command.output ?? "";
+  // Exit markers print last, so check the tail as well as the head.
   return (
     command.outputIndicatesFailure === true ||
-    (command.output !== undefined && toolOutputIndicatesFailure(command.output.slice(0, 32_768)))
+    toolOutputIndicatesFailure(output.slice(0, 32_768)) ||
+    (output.length > 32_768 && toolOutputIndicatesFailure(output.slice(-32_768)))
   );
 }
 

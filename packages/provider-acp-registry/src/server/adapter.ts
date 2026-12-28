@@ -4,6 +4,7 @@ import {
   normalizeDevinToolCall,
   extractDevinSubagentUpdate,
   devinAnswerablePermissionOptions,
+  rewriteDevinSkillMentions,
 } from "./devinAcp.ts";
 import { extractDroidElicitationForm } from "./droidAcp.ts";
 import { makeKimiPromptOutcomeWatch } from "./kimiAcp.ts";
@@ -23,6 +24,7 @@ import { AcpRegistrySettings } from "../settings.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { resolveSelfInvocation, type SelfInvocation } from "@t3tools/shared/nodeRuntime";
 import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
@@ -87,6 +89,21 @@ export interface AcpRegistryAdapterV2Options {
   readonly assertComplete?: Effect.Effect<void, EffectAcpErrors.AcpError>;
 }
 
+// ACP added this error in schema-v1.36.0 (unstable), after the pinned schema.
+const ACP_QUOTA_EXCEEDED = -32003;
+// Without an offset the time would be read in the server's zone, and Date rolls February 30 into March.
+const hasQuotaReset = Schema.is(
+  Schema.Struct({
+    resetsAt: Schema.String.check(
+      Schema.isPattern(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/i),
+      Schema.makeFilter((value) => {
+        const day = value.slice(0, 10);
+        return Option.exists(DateTime.make(day), (date) => DateTime.formatIsoDateUtc(date) === day);
+      }),
+    ),
+  }),
+);
+
 // Mistral Vibe's application rate-limit code, outside ACP.
 const MISTRAL_VIBE_RATE_LIMITED = -31001;
 
@@ -119,18 +136,18 @@ export function registerMistralVibeAcpExtensions(context: AcpAdapterV2ExtensionC
 }
 
 export function acpRegistryPromptFailure(agentId: string, cause: unknown) {
+  if (!isAcpRequestError(cause)) return makeProviderFailure({ cause, class: "provider_error" });
+
+  const quotaExceeded = cause.code === ACP_QUOTA_EXCEEDED;
   return makeProviderFailure({
     cause,
-    ...(isAcpRequestError(cause)
-      ? {
-          message: cause.errorMessage,
-          code: String(cause.code),
-          class:
-            agentId === "mistral-vibe" && cause.code === MISTRAL_VIBE_RATE_LIMITED
-              ? ("usage_limit" as const)
-              : ("provider_error" as const),
-        }
-      : { class: "provider_error" as const }),
+    message: cause.errorMessage,
+    code: String(cause.code),
+    class:
+      quotaExceeded || (agentId === "mistral-vibe" && cause.code === MISTRAL_VIBE_RATE_LIMITED)
+        ? "usage_limit"
+        : "provider_error",
+    resetAt: quotaExceeded && hasQuotaReset(cause.data) ? cause.data.resetsAt : null,
   });
 }
 
@@ -161,6 +178,7 @@ function makeAcpRegistryRuntime(
       const context = yield* Layer.build(
         AcpSessionRuntime.layer({
           ...runtimeInput,
+          clientCapabilities: { ...runtimeInput.clientCapabilities, plan: {} },
           spawn:
             processEnvironment === undefined
               ? resolved.spawn
@@ -347,6 +365,23 @@ export const makeAcpRegistryAdapterV2 = Effect.fn("makeAcpRegistryAdapterV2")(fu
               options.instanceId,
               normalizeAcpRegistryCommands(commands),
             ),
+          ...(isDevin
+            ? {
+                rewriteUserText: (text) =>
+                  runtimeCoordinator.getAvailableCommands(options.instanceId).pipe(
+                    Effect.map(
+                      Option.match({
+                        onNone: () => text,
+                        onSome: ({ skills }) =>
+                          rewriteDevinSkillMentions(
+                            text,
+                            new Set(skills.map((skill) => skill.name)),
+                          ),
+                      }),
+                    ),
+                  ),
+              }
+            : {}),
           // A new Copilot session starts at its own effort, not the one the composer shows.
           ...(isCopilot
             ? {
@@ -378,13 +413,11 @@ export const makeAcpRegistryAdapterV2 = Effect.fn("makeAcpRegistryAdapterV2")(fu
             const catalogKey = acpRegistryLiveCatalogKey(normalized);
             const includeCatalog =
               catalogKey.length > 0 && catalogKey !== updateOptions?.lastCatalogKey;
-            const published = includeCatalog
-              ? normalized
-              : normalizeAcpRegistryLiveConfiguration(configOptions, modeState, modelState, {
-                  includeCatalog: false,
-                });
             return runtimeCoordinator
-              .publishLiveConfiguration(options.instanceId, published)
+              .publishLiveConfiguration(options.instanceId, {
+                ...normalized,
+                ...(includeCatalog ? {} : { models: [], modelsFromModelSelect: false }),
+              })
               .pipe(Effect.as(catalogKey.length > 0 ? catalogKey : null));
           },
           onUrlElicitation: ({ elicitationId, url, message }) => {

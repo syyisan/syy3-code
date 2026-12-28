@@ -1,36 +1,36 @@
-import type {
-  BranchNamingOptions,
-  VcsRef,
-  VcsStatusLocalResult,
-  VcsStatusRemoteResult,
-  VcsStatusResult,
-  VcsStatusStreamEvent,
+import {
+  trimAsciiWhitespace,
+  type BranchNamingOptions,
+  type VcsRef,
+  type VcsStatusLocalResult,
+  type VcsStatusRemoteResult,
+  type VcsStatusResult,
+  type VcsStatusStreamEvent,
 } from "@t3tools/contracts";
 import * as Arr from "effect/Array";
 import * as Result from "effect/Result";
 
-import { foldLatinDiacritics } from "./path.ts";
+import { foldLatinDiacritics, foldSearchText } from "./path.ts";
 
-export const WORKTREE_BRANCH_PREFIX = "t3";
+export const WORKTREE_BRANCH_PREFIX = "syy3";
+// T3 Code's own prefix, which branches made before this default changed still have.
+export const APP_WORKTREE_BRANCH_PREFIXES = `(?:${WORKTREE_BRANCH_PREFIX}|t3)`;
 const TEMP_WORKTREE_HEX_TOKEN = "[0-9a-f]{8}";
 const TEMP_WORKTREE_UUID_V4_TOKEN =
   "[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}";
 const TEMP_WORKTREE_BRANCH_PATTERN = new RegExp(
-  `^(?:${WORKTREE_BRANCH_PREFIX}[-/]${TEMP_WORKTREE_HEX_TOKEN}|t3code(?:[-/]${TEMP_WORKTREE_HEX_TOKEN}|\\/${TEMP_WORKTREE_UUID_V4_TOKEN}))$`,
+  `^(?:${APP_WORKTREE_BRANCH_PREFIXES}[-/]${TEMP_WORKTREE_HEX_TOKEN}|t3code(?:[-/]${TEMP_WORKTREE_HEX_TOKEN}|\\/${TEMP_WORKTREE_UUID_V4_TOKEN}))$`,
 );
 
 export function sanitizeBranchFragment(raw: string): string {
-  const normalized = foldLatinDiacritics(raw)
-    .trim()
-    .toLowerCase()
-    .replace(/['"`]/g, "")
-    .replace(/^[./\s_-]+|[./\s_-]+$/g, "");
+  const normalized = foldLatinDiacritics(raw).trim().toLowerCase().replace(/['"`]/g, "");
 
   const branchFragment = normalized
     .replace(/[^a-z0-9/_-]+/g, "-")
     .replace(/\/+/g, "/")
     .replace(/-+/g, "-")
-    .replace(/^[./_-]+|[./_-]+$/g, "")
+    // Anchoring on the preceding character keeps long inner separator runs linear.
+    .replace(/^[/_-]+|([^/_-])[/_-]+$/g, "$1")
     .slice(0, 64)
     .replace(/[./_-]+$/g, "");
 
@@ -44,7 +44,7 @@ export function formatGeneratedBranchName(raw: string, naming?: BranchNamingOpti
   const prefix = naming.prefix
     .split("/")
     .map((part) =>
-      part
+      foldLatinDiacritics(part)
         .replace(/[^a-zA-Z0-9_-]+/g, "-")
         .replace(/-+/g, "-")
         .replace(/^-+|-+$/g, ""),
@@ -52,6 +52,20 @@ export function formatGeneratedBranchName(raw: string, naming?: BranchNamingOpti
     .filter(Boolean)
     .join("/");
   return prefix ? `${prefix}/${branch}` : branch;
+}
+
+const BRANCH_FROM_TITLE_MAX_LENGTH = 40;
+
+/** Names a branch after a title, cut after a whole word. Null when the title has letters that the name would lose. */
+export function branchNameFromTitle(title: string): string | null {
+  const letters = foldLatinDiacritics(title).toLowerCase().match(/\p{L}/gu);
+  if (!letters?.every((letter) => /[a-z]/.test(letter))) return null;
+  const name = sanitizeBranchFragment(title).replaceAll("/", "-");
+  if (name.length <= BRANCH_FROM_TITLE_MAX_LENGTH) return name;
+  return name
+    .slice(0, BRANCH_FROM_TITLE_MAX_LENGTH + 1)
+    .replace(/-[^-]*$/, "")
+    .slice(0, BRANCH_FROM_TITLE_MAX_LENGTH);
 }
 
 export function sanitizeFeatureBranchName(raw: string): string {
@@ -130,7 +144,7 @@ export function buildTemporaryWorktreeBranchName(
   return `${WORKTREE_BRANCH_PREFIX}/${token}`;
 }
 
-/** Flatten temporary t3/<hex> refs because an existing t3 branch blocks nested refs. */
+/** Flatten temporary syy3/<hex> refs because an existing syy3 branch blocks nested refs. */
 export function flattenTemporaryWorktreeBranchName(refName: string): string {
   const normalized = refName.trim().toLowerCase();
   const tokenStart = normalized.search(/[-/]/) + 1;
@@ -391,18 +405,33 @@ function foldRefSearchText(value: string): string {
   return value.toLowerCase().replace(/ς/g, "σ");
 }
 
-// NFD makes composed and decomposed accents equal, but its mark reordering can split a
-// literal match (`café` in `café` + U+0327), so both comparisons count.
 export function refSearchMatches(name: string, query: string): boolean {
-  return (
-    foldRefSearchText(name).includes(foldRefSearchText(query)) ||
-    foldRefSearchText(name.normalize("NFD")).includes(foldRefSearchText(query.normalize("NFD")))
-  );
+  return refSearchMatcher(query)(name);
+}
+
+const ASCII_TEXT = /^[\x00-\x7f]*$/;
+
+// NFD makes composed and decomposed accents equal, but its mark reordering can split a
+// literal match (`café` in `café` + U+0327), so both comparisons count. `foldSearchText` finds
+// names typed without accents, but alone it would lose partial letters (`하` in `한`, `и` in `й`).
+export function refSearchMatcher(query: string): (name: string) => boolean {
+  const literal = foldRefSearchText(query);
+  const decomposed = foldRefSearchText(query.normalize("NFD"));
+  const unaccented = foldSearchText(query);
+  return (name) => {
+    // `literal` and `decomposed` can match an ASCII name only when they equal `unaccented`.
+    if (ASCII_TEXT.test(name)) return name.toLowerCase().includes(unaccented);
+    return (
+      foldRefSearchText(name).includes(literal) ||
+      foldRefSearchText(name.normalize("NFD")).includes(decomposed) ||
+      foldSearchText(name).includes(unaccented)
+    );
+  };
 }
 
 // Replace only Git-rejected whitespace; nonbreaking spaces are valid ref characters.
 export function sanitizeNewRefName(rawName: string): string {
-  return rawName.trim().replace(/[ \t\n\r\f\v]+/g, "-");
+  return trimAsciiWhitespace(rawName).replace(/[ \t\n\r\f\v]+/g, "-");
 }
 
 export function dedupeRemoteBranchesWithLocalMatches(
@@ -414,14 +443,17 @@ export function dedupeRemoteBranchesWithLocalMatches(
     ),
   );
 
-  return refs.filter((refName) => {
-    if (!refName.isRemote || refName.remoteName !== "origin") {
-      return true;
-    }
+  return refs.filter((refName) => !isOriginRefShadowedByLocal(refName, localBranchNames));
+}
 
-    const localBranchName = deriveLocalBranchNameFromRemoteRef(refName.name);
-    return localBranchName.length === 0 || !localBranchNames.has(localBranchName);
-  });
+// A checkout of origin's short name resolves to the local branch, so the remote ref is hidden.
+export function isOriginRefShadowedByLocal(
+  refName: VcsRef,
+  localBranchNames: ReadonlySet<string>,
+): boolean {
+  if (!refName.isRemote || refName.remoteName !== "origin") return false;
+  const localBranchName = deriveLocalBranchNameFromRemoteRef(refName.name);
+  return localBranchName.length > 0 && localBranchNames.has(localBranchName);
 }
 
 const EMPTY_GIT_STATUS_REMOTE: VcsStatusRemoteResult = {

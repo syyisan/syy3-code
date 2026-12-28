@@ -1,4 +1,5 @@
 import { parseGoalCommand } from "@t3tools/contracts";
+import { graphemePrefix } from "@t3tools/shared/graphemes";
 import * as Effect from "effect/Effect";
 import * as JsonSchema from "effect/JsonSchema";
 import * as Result from "effect/Result";
@@ -91,10 +92,14 @@ const outputSchemaProblem = (schema: OutputSchema): string | null =>
 export const isProviderCommand = (message: {
   readonly text: string;
   readonly attachments?: ReadonlyArray<unknown> | undefined;
-}): boolean =>
-  (message.attachments?.length ?? 0) === 0 &&
-  (["/compact", "/logout"].includes(message.text.trim().toLowerCase()) ||
-    parseGoalCommand(message) !== null);
+}): boolean => {
+  if ((message.attachments?.length ?? 0) !== 0) return false;
+  const text = message.text.trim();
+  return (
+    text.startsWith("/") &&
+    (["/compact", "/logout"].includes(text.toLowerCase()) || parseGoalCommand(message) !== null)
+  );
+};
 
 /** Why a message cannot be asked for a result under this schema, or null when it can. */
 export const outputRequestProblem = (
@@ -123,7 +128,7 @@ export interface OutputRejection {
 /** The rejection as told to whoever wrote the value: the problem, then what in it did not fit. */
 export const rejectionText = (rejection: OutputRejection): string =>
   rejection.cause instanceof Error
-    ? `${rejection.problem}\n${rejection.cause.message.slice(0, 2000)}`
+    ? `${rejection.problem}\n${graphemePrefix(rejection.cause.message, 2000)}`
     : rejection.problem;
 
 /**

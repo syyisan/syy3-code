@@ -11,19 +11,30 @@ import {
   type WorkflowRunDetail,
   type WorkflowRunReference,
   type WorkflowRunsSnapshot,
+  type WorkflowRunSubject,
   type WorkflowStep,
   type WorkflowSummary,
 } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { markdownLinkDestinationScanner } from "@t3tools/shared/markdownLinks";
-import { formatDuration } from "@t3tools/shared/orchestrationTiming";
+import { formatDuration } from "@t3tools/shared/orchestrationTimingCopy";
 import { graphemeCutIndex } from "@t3tools/shared/String";
+import { parseUrl } from "@t3tools/shared/url";
+
+export interface WorkflowQuestionChoice {
+  readonly value: string;
+  /** What picking it does. */
+  readonly description: string | null;
+  /** The server refuses it without a reason. */
+  readonly requireReason: boolean;
+}
 
 export interface WorkflowQuestionView {
   readonly title: string;
-  readonly choices: ReadonlyArray<string>;
+  readonly choices: ReadonlyArray<WorkflowQuestionChoice>;
   readonly body: string | null;
+  readonly links: ReadonlyArray<{ readonly label: string; readonly url: string }>;
 }
 
 function field(value: unknown, key: string): unknown {
@@ -32,20 +43,46 @@ function field(value: unknown, key: string): unknown {
     : undefined;
 }
 
+const nonblankText = (value: unknown): string | null =>
+  typeof value === "string" && value.trim() !== "" ? value : null;
+
 /**
  * What a question shows. `request` is whatever the workflow handed `ask`, so a part that is
  * missing or of another shape is left out instead of failing the whole list.
  */
 export function readWorkflowQuestion(question: WorkflowQuestion): WorkflowQuestionView {
-  const title = field(question.request, "title");
   const choices = field(question.request, "choices");
-  const body = field(field(question.request, "data"), "body");
+  const details = field(question.request, "choiceDetails");
+  const requestedLinks = field(question.request, "links");
+  const detailOf = (value: string) =>
+    Array.isArray(details) ? details.find((detail) => field(detail, "value") === value) : undefined;
+  const links = Array.isArray(requestedLinks)
+    ? requestedLinks.flatMap((link) => {
+        const label = nonblankText(field(link, "label"));
+        const url = field(link, "url");
+        if (label === null || typeof url !== "string") return [];
+        const protocol = parseUrl(url)?.protocol;
+        return protocol === "http:" || protocol === "https:" ? [{ label, url }] : [];
+      })
+    : [];
   return {
-    title: typeof title === "string" && title.trim() !== "" ? title : question.name,
+    title: nonblankText(field(question.request, "title")) ?? question.name,
     choices: Array.isArray(choices)
-      ? choices.filter((choice): choice is string => typeof choice === "string")
+      ? choices
+          .filter((choice): choice is string => typeof choice === "string")
+          .map((value) => {
+            const detail = detailOf(value);
+            return {
+              value,
+              description: nonblankText(field(detail, "description")),
+              requireReason: field(detail, "requireReason") === true,
+            };
+          })
       : [],
-    body: typeof body === "string" && body.trim() !== "" ? body : null,
+    body: nonblankText(field(field(question.request, "data"), "body")),
+    links: [
+      ...new Map(links.map((link) => [JSON.stringify([link.url, link.label]), link])).values(),
+    ],
   };
 }
 
@@ -61,7 +98,10 @@ export function workflowRunRefreshKey(
   return run === undefined || run.endedAt === null ? snapshot : run.updatedAt;
 }
 
-/** The list with a run it leaves out, as read on its own, so a link to an old run still opens on it. */
+/**
+ * The list with a run it leaves out, as read on its own, so a link to an old run still opens on
+ * it and its questions can be answered.
+ */
 export function withWorkflowRun(
   snapshot: WorkflowRunsSnapshot,
   detail: WorkflowRunDetail | null,
@@ -69,7 +109,11 @@ export function withWorkflowRun(
   if (detail === null || snapshot.runs.some((run) => run.runId === detail.run.runId)) {
     return snapshot;
   }
-  return { ...snapshot, runs: [...snapshot.runs, detail.run] };
+  return {
+    ...snapshot,
+    runs: [...snapshot.runs, detail.run],
+    questions: [...snapshot.questions, ...(detail.questions ?? [])],
+  };
 }
 
 /** The runs `node` invoked: the detail reaches past the list's window, and the list's copies are live. */
@@ -213,23 +257,6 @@ export function allWorkflowRunNodes(groups: WorkflowRunGroups): ReadonlyArray<Wo
   ]);
 }
 
-/** The run to show when none was picked: the first that waits on a person, else one under way. */
-export function defaultWorkflowRunId(groups: WorkflowRunGroups): string | null {
-  const waiting = flattenWorkflowRunNodes(groups.needsYou).find(
-    (node) => node.questions.length > 0 || node.run.status === "paused",
-  );
-  const rest = groups.workflows;
-  return (
-    waiting?.run.runId ??
-    rest.find((section) => section.active.length > 0)?.active[0]?.run.runId ??
-    rest
-      .flatMap((section) => section.finished)
-      .slice()
-      .sort((left, right) => right.run.updatedAt.localeCompare(left.run.updatedAt))[0]?.run.runId ??
-    null
-  );
-}
-
 /** What starts a workflow, in words. */
 export function workflowTriggerLine(
   section: WorkflowSection,
@@ -289,26 +316,26 @@ export interface WorkflowQuestionKind {
  * The kind a question of this run is listed under: its own when the run's workflow declares it,
  * else `WORKFLOW_OTHER_KIND`. The question keeps the kind it was asked with either way.
  */
-function workflowListedKind(
+export function workflowListedKind(
   workflows: ReadonlyArray<WorkflowSummary>,
-  node: WorkflowRunNode,
+  run: Pick<WorkflowRun, "workflow"> | null,
   question: WorkflowQuestion,
 ): string {
-  const declared = workflows.find((workflow) => workflow.name === node.run.workflow)?.asks ?? [];
+  const declared = workflows.find((workflow) => workflow.name === run?.workflow)?.asks ?? [];
   return question.kind !== undefined && declared.some(({ kind }) => kind === question.kind)
     ? question.kind
     : WORKFLOW_OTHER_KIND;
 }
 
 /** The first run among these, or the runs they invoked, that itself asks a question listed under this kind. */
-export function workflowRunAskingKind(
+function workflowRunAskingKind(
   workflows: ReadonlyArray<WorkflowSummary>,
   nodes: ReadonlyArray<WorkflowRunNode>,
   kind: string,
 ): WorkflowRunNode | null {
   return (
     flattenWorkflowRunNodes(nodes).find((node) =>
-      node.questions.some((question) => workflowListedKind(workflows, node, question) === kind),
+      node.questions.some((question) => workflowListedKind(workflows, node.run, question) === kind),
     ) ?? null
   );
 }
@@ -330,7 +357,7 @@ export function workflowQuestionKinds(
   for (const { workflows, nodes } of sources) {
     for (const node of flattenWorkflowRunNodes(nodes)) {
       for (const question of node.questions) {
-        const kind = workflowListedKind(workflows, node, question);
+        const kind = workflowListedKind(workflows, node.run, question);
         counts.set(kind, (counts.get(kind) ?? 0) + 1);
       }
     }
@@ -370,14 +397,31 @@ export function defaultWorkflowListTab(groups: WorkflowRunGroups): WorkflowListT
 }
 
 const CHIP_TONES = 5;
+const CHIP_WORDS = /[\p{L}\p{N}][\p{L}\p{M}\p{N}]*/gu;
+
+// graphemeCutIndex walks back over a cluster on every call, so scan a bounded prefix: a chip shows at
+// most two graphemes, and real ones (ZWJ families with skin tones) stay well under this many code points.
+const CHIP_SCAN_CODE_POINTS = 32;
+
+function firstGraphemes(value: string, count: number): string {
+  const characters = [...value].slice(0, CHIP_SCAN_CODE_POINTS);
+  let end = 0;
+  for (let taken = 0; taken < count && end < characters.length; taken += 1) {
+    end += 1;
+    while (end < characters.length && graphemeCutIndex(characters, end) !== end) {
+      end += 1;
+    }
+  }
+  return characters.slice(0, end).join("");
+}
 
 /** A workflow's mark in the list: two letters and one of a few colours, the same every time. */
 export function workflowChip(name: string): { readonly letters: string; readonly tone: number } {
-  const parts = name.split(/[^\p{L}\p{N}]+/u).filter((part) => part !== "");
+  const parts = name.match(CHIP_WORDS) ?? [];
   const letters =
     parts.length > 1
-      ? `${[...parts[0]!][0]}${[...parts[1]!][0]}`
-      : [...(parts[0] ?? name)].slice(0, 2).join("");
+      ? `${firstGraphemes(parts[0]!, 1)}${firstGraphemes(parts[1]!, 1)}`
+      : firstGraphemes(parts[0] ?? name, 2);
   let hash = 0;
   for (const char of name) hash = (hash * 31 + char.codePointAt(0)!) % 9973;
   return { letters: letters.toUpperCase(), tone: hash % CHIP_TONES };
@@ -521,6 +565,8 @@ export interface WorkflowBeat {
   readonly result: WorkflowStep["result"];
   /** What an agent said in closing, when its result is data. */
   readonly said: string | null;
+  readonly pool?: string;
+  readonly ahead?: number;
   readonly startMs: number;
   /** When it ended, or `nowMs` while it is under way. */
   readonly endMs: number;
@@ -609,6 +655,8 @@ export function buildWorkflowTimeline(input: {
       detail: step.detail,
       result: step.result,
       said: step.said,
+      ...(step.pool === undefined ? {} : { pool: step.pool }),
+      ...(step.ahead === undefined ? {} : { ahead: step.ahead }),
       startMs: stepStart,
       endMs: Math.max(stepStart, stepEnd),
       thread:
@@ -640,14 +688,19 @@ const openEnd = (beat: WorkflowBeat) =>
   beat.status === "running" ? Number.POSITIVE_INFINITY : beat.endMs;
 
 /** What a person answered a question with, when a step's result is such an answer. */
-export function workflowAnswer(
-  result: WorkflowStep["result"],
-): { readonly choice: string; readonly reason: string | null } | null {
+export function workflowAnswer(result: WorkflowStep["result"]): {
+  readonly choice: string;
+  readonly reason: string | null;
+  readonly answeredBy?: string;
+} | null {
   const choice = field(result, "choice");
-  const reason = field(result, "reason");
-  return typeof choice === "string"
-    ? { choice, reason: typeof reason === "string" && reason.trim() !== "" ? reason : null }
-    : null;
+  if (typeof choice !== "string") return null;
+  const answeredBy = nonblankText(field(result, "answeredBy"));
+  return {
+    choice,
+    reason: nonblankText(field(result, "reason")),
+    ...(answeredBy === null ? {} : { answeredBy }),
+  };
 }
 
 /** Steps that were under way at the same time, shown side by side. */
@@ -859,31 +912,39 @@ const decodeIssueAddress = Schema.decodeUnknownOption(WorkflowIssueAddress);
 const decodePullRequestAddress = Schema.decodeUnknownOption(WorkflowPullRequestAddress);
 
 /** A reference's issue, when it is one and its address reads as one. */
-export function workflowReferenceIssue(reference: WorkflowRunReference): IssueRef | null {
+export function workflowReferenceIssue(reference: WorkflowRunSubject): IssueRef | null {
   return reference.kind === WorkflowReferenceKind.issue
     ? Option.getOrNull(decodeIssueAddress(reference.address))
     : null;
 }
 
 /** A reference's pull request, when it is one and its address reads as one. */
-export function workflowReferencePullRequest(
-  reference: WorkflowRunReference,
-): PullRequestRef | null {
+export function workflowReferencePullRequest(reference: WorkflowRunSubject): PullRequestRef | null {
   return reference.kind === WorkflowReferenceKind.pullRequest
     ? Option.getOrNull(decodePullRequestAddress(reference.address))
     : null;
 }
 
+/** A reference's thread, when it is one, in the run's own environment. */
+export function workflowReferenceThreadId(reference: WorkflowRunSubject): string | null {
+  const threadId = field(reference.address, "threadId");
+  return reference.kind === WorkflowReferenceKind.thread && typeof threadId === "string"
+    ? threadId
+    : null;
+}
+
 /**
  * What a reference is called in a chip: `#412` for an issue or pull request on a git host, a
- * tracker's own key such as `ENG-12`, and the title for a kind this client does not know.
+ * tracker's own key such as `ENG-12`, and otherwise the title, or the host of its web address.
  */
-export function workflowReferenceLabel(reference: WorkflowRunReference): string {
+export function workflowReferenceLabel(reference: WorkflowRunSubject): string {
   const pullRequest = workflowReferencePullRequest(reference);
   if (pullRequest !== null) return `#${pullRequest.number}`;
   const issue = workflowReferenceIssue(reference);
   if (issue !== null) return /^\d+$/.test(issue.key) ? `#${issue.key}` : issue.key;
-  return reference.title === "" ? reference.kind : reference.title;
+  if (reference.title !== "") return reference.title;
+  const url = reference.url === null ? null : parseUrl(reference.url);
+  return url?.host ?? reference.kind;
 }
 
 /** The references a step touched, in the order the run first touched them. */
@@ -894,12 +955,33 @@ export function workflowStepReferences(
   return references.filter((reference) => reference.steps.includes(step));
 }
 
-/** A step's time in one shape down a column: 0.3s, 9.7s, 12s, then minutes. */
-export function workflowStepTime(ms: number): string {
-  if (ms < 10_000 && ms % 1000 !== 0) return `${(Math.max(ms, 100) / 1000).toFixed(1)}s`;
+const tenthFormats = new Map<string, Intl.NumberFormat>();
+
+/**
+ * A step's time in one shape down a column: 0.3s, 9.7s, 12s, then minutes. `locale` is the app's
+ * formatting locale.
+ */
+export function workflowStepTime(
+  ms: number,
+  resolve: MFunctionType = mFallback,
+  locale = "en-US",
+): string {
+  if (ms < 9_950 && ms % 1000 !== 0) {
+    let format = tenthFormats.get(locale);
+    if (!format) {
+      format = new Intl.NumberFormat(locale, {
+        minimumFractionDigits: 1,
+        maximumFractionDigits: 1,
+      });
+      tenthFormats.set(locale, format);
+    }
+    // Round with toFixed first: Intl rounds 1.45 up to 1.5, where the column has always read 1.4.
+    const seconds = format.format(Number((Math.max(ms, 100) / 1000).toFixed(1)));
+    return resolve(msg("{seconds}s", { seconds }));
+  }
   const seconds = Math.round(ms / 1000);
-  if (seconds < 60) return `${seconds}s`;
-  return formatDuration(ms);
+  if (seconds < 60) return resolve(msg("{seconds}s", { seconds }));
+  return formatDuration(ms, resolve);
 }
 
 function stripMarkdownLinks(text: string): string {

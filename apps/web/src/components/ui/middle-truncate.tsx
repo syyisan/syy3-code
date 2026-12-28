@@ -1,9 +1,13 @@
+import { graphemeBounds } from "@t3tools/shared/graphemes";
 import { type ClipboardEvent, type ComponentProps, useLayoutEffect, useRef } from "react";
 
 import { observeResize } from "~/lib/observeResize";
 import { cn } from "~/lib/utils";
+import { textDirection } from "~/textDirection";
 
+/** Values read as code, left to right. A name people write passes `dir="auto"`. */
 export function MiddleTruncate({
+  dir = "ltr",
   value,
   tail,
   showTitle = true,
@@ -16,7 +20,9 @@ export function MiddleTruncate({
   showTitle?: boolean;
   variant?: "default" | "cap-aligned";
 }) {
-  const raw = splitForMiddleTruncate(value, tail);
+  const direction = dir === "auto" ? textDirection(value) : dir;
+  // A head/tail split lays out left to right, so right-to-left text keeps one end-cut span.
+  const raw = direction === "rtl" ? null : splitForMiddleTruncate(value, tail);
   const split = raw && collapseSegments(raw);
   const headRef = useRef<HTMLSpanElement>(null);
   const head = split?.head;
@@ -30,6 +36,7 @@ export function MiddleTruncate({
   }, [head]);
   return (
     <span
+      dir={direction}
       onCopy={copyWithoutSegmentBreak}
       {...(showTitle ? { title: value } : {})}
       className={cn(
@@ -90,6 +97,8 @@ function scheduleFit(head: HTMLElement) {
 function fitPendingHeads() {
   const heads = [...pendingFits].filter((head) => head.isConnected);
   pendingFits.clear();
+  // Measure without the tail's ellipsis, which would keep a head that now fits overflowing.
+  heads.forEach((head) => head.removeAttribute("data-overflow"));
   const overflowing = heads.map(
     (head) => head.scrollWidth > head.clientWidth && head.firstChild instanceof Text,
   );
@@ -106,8 +115,11 @@ function fitPendingHeads() {
 function measureSlack(head: HTMLElement) {
   const text = head.firstChild as Text;
   const range = document.createRange();
-  const left = head.getBoundingClientRect().left;
-  const width = head.clientWidth;
+  // Range rects are visual, so an opening popup's scale shrinks them; measure in that
+  // space and convert the slack back to layout pixels, since the scale ends without a resize.
+  const { left, width } = head.getBoundingClientRect();
+  const scale = width / head.clientWidth;
+  if (!(scale > 0)) return 0;
   const widthTo = (end: number) => {
     range.setStart(text, 0);
     range.setEnd(text, end);
@@ -120,8 +132,8 @@ function measureSlack(head: HTMLElement) {
     if (widthTo(mid) <= width) fits = mid;
     else over = mid;
   }
-  if (/[\uD800-\uDBFF]/.test(text.data[fits - 1] ?? "")) fits -= 1;
-  return Math.max(0, width - widthTo(fits));
+  fits = snapToGraphemeStart(text.data, fits);
+  return Math.max(0, width - widthTo(fits)) / scale;
 }
 
 // The segments render pre so the space at the cut survives, so collapse here what CSS
@@ -175,5 +187,13 @@ export function splitForMiddleTruncate(
     }
     if (snapped > 0) cut = snapped;
   }
-  return { head: chars.slice(0, cut).join(""), tail: chars.slice(cut).join("") };
+  const boundary = snapToGraphemeStart(value, chars.slice(0, cut).join("").length);
+  if (boundary === 0) return null;
+  return { head: value.slice(0, boundary), tail: value.slice(boundary) };
+}
+
+function snapToGraphemeStart(text: string, index: number) {
+  // Printable ASCII has no multi-character clusters, so skip the segmenter for it.
+  if (!/[^\x20-\x7E]/.test(text)) return index;
+  return graphemeBounds(text, index).start;
 }

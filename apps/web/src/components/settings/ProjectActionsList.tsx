@@ -34,7 +34,9 @@ export function ProjectActionsList({
         title={
           <span className="flex min-w-0 items-center gap-2">
             <ScriptIcon icon={script.icon} className="size-4 shrink-0 text-muted-foreground" />
-            <span className="min-w-0 truncate">{script.name}</span>
+            <span className="min-w-0 truncate" dir="auto">
+              {script.name}
+            </span>
             <ProjectScriptFlags script={script} />
             {script.previewUrl ? (
               <span className="shrink-0 rounded-sm border border-border/60 px-1.5 py-px text-2xs font-normal text-muted-foreground max-sm:hidden">

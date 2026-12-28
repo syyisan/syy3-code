@@ -63,7 +63,8 @@ export type VoiceInputTarget = {
   readonly open: (() => void) | null;
   readonly waitForDraft?: VoiceInputControllerDependencies["waitForDraft"];
   readonly readDraft: () => DraftInput | null;
-  readonly commitDraft: (text: string, selection: DraftInput["selection"]) => void;
+  /** Returns false when the draft could not take the text. */
+  readonly commitDraft: (text: string, selection: DraftInput["selection"]) => boolean | void;
   readonly readContext: () => VoiceRecordingContext;
 };
 
@@ -72,6 +73,8 @@ export type VoiceInputSessionSnapshot = {
   readonly target: VoiceInputTarget | null;
   /** Wall-clock start of the current recording, so every view shows the same elapsed time. */
   readonly recordingStartedAt: number | null;
+  /** When the recording finishes by itself; null when nothing limits it. */
+  readonly recordingLimitSeconds: number | null;
   readonly sendPending: boolean;
 };
 
@@ -81,12 +84,20 @@ export type VoiceInputSessionActivity = {
 };
 
 type SessionKey = {
-  /** Null is Apple Speech, which transcribes on this Mac without an environment. */
-  readonly prepared: PreparedConnection | null;
+  /** Apple Speech, which transcribes on this Mac without an environment. */
+  readonly onDevice: boolean;
+  /** Names one consent to one destination, so it identifies the environment across reconnects. */
   readonly grantId: string;
   readonly cloudProvider: CloudSpeechProvider | undefined;
   readonly cloudModel: CloudSpeechModelId | undefined;
 };
+
+// OpenAI refuses files over 25 MB, about 13.6 minutes of the WAV the environment uploads, and a
+// refused recording is lost. Finishing sooner keeps the transcript.
+const CLOUD_RECORDING_LIMIT_SECONDS = 13 * 60;
+// Servers without `longVoiceRecordings` refuse audio over five minutes; the margin covers the
+// audio captured between the timer and the stop.
+const LEGACY_SERVER_RECORDING_LIMIT_SECONDS = 5 * 60 - 5;
 
 const SILENT_ACTIVITY: VoiceInputSessionActivity = { level: 0, preview: null };
 
@@ -119,12 +130,16 @@ export class VoiceInputSession {
     state: IDLE_VOICE_STATE,
     target: null,
     recordingStartedAt: null,
+    recordingLimitSeconds: null,
     sendPending: false,
   };
   private activity = SILENT_ACTIVITY;
   private readonly listeners = new Set<() => void>();
   private readonly activityListeners = new Set<() => void>();
   private disposed = false;
+  private prepared: PreparedConnection | null = null;
+  private acceptsLongRecordings = false;
+  private limitTimer: ReturnType<typeof setTimeout> | undefined;
   private onSpeechStatus: ((status: EnvironmentSpeechStatus) => void) | undefined;
 
   constructor(key: SessionKey) {
@@ -178,22 +193,24 @@ export class VoiceInputSession {
       },
       getMicrophoneId: chooseRecordingMicrophone,
       onLevel: (level: number) => this.publishActivity({ ...this.activity, level }),
-      onDurationLimit: () => void this.controller.stop(),
       onError: (message: string, code?: VoiceInputErrorCode) => {
         if (!this.disposed) void this.controller.interruptRecording(message, null, code);
       },
     };
-    const platform = key.prepared
-      ? createBrowserVoiceInputPlatform({
+    const currentConnection = () => this.prepared;
+    const platform = key.onDevice
+      ? createAppleSpeechVoiceInputPlatform(platformInput)
+      : createBrowserVoiceInputPlatform({
           ...platformInput,
-          prepared: key.prepared,
+          get prepared() {
+            return currentConnection();
+          },
           cloudProvider: key.cloudProvider,
           cloudModel: key.cloudModel,
           onText: (preview) => {
             if (!this.disposed) this.publishActivity({ ...this.activity, preview });
           },
-        })
-      : createAppleSpeechVoiceInputPlatform(platformInput);
+        });
     const postProcess: NonNullable<VoiceInputControllerDependencies["postProcess"]> = (
       transcript,
       options,
@@ -248,13 +265,20 @@ export class VoiceInputSession {
       },
       commitDraft: (text, selection) => {
         const ownerKey = this.target?.ownerKey ?? null;
-        this.target?.commitDraft(text, selection);
+        if (this.target?.commitDraft(text, selection) === false) return false;
         if (ownerKey !== null && this.pendingSubmission?.ownerKey === ownerKey) {
           this.pendingSubmission.text = text;
         }
+        return true;
       },
       onStateChange: (state) => {
+        clearTimeout(this.limitTimer);
         if (this.disposed) return;
+        if (state.phase === "recording" && this.snapshot.recordingLimitSeconds !== null)
+          this.limitTimer = setTimeout(
+            () => void this.controller.stop(),
+            this.snapshot.recordingLimitSeconds * 1_000,
+          );
         const recordingStartedAt =
           state.phase !== "recording" ? null : (this.snapshot.recordingStartedAt ?? Date.now());
         this.publish({
@@ -280,6 +304,18 @@ export class VoiceInputSession {
 
   get state(): VoiceInputState {
     return this.controller.currentState;
+  }
+
+  /** A dropped connection is null; the recording goes on and is sent over the next one. */
+  connect(prepared: PreparedConnection | null, acceptsLongRecordings: boolean): void {
+    this.prepared = prepared;
+    this.acceptsLongRecordings = acceptsLongRecordings;
+  }
+
+  private readRecordingLimitSeconds(): number | null {
+    if (this.key.onDevice) return null;
+    if (!this.acceptsLongRecordings) return LEGACY_SERVER_RECORDING_LIMIT_SECONDS;
+    return this.key.cloudProvider ? CLOUD_RECORDING_LIMIT_SECONDS : null;
   }
 
   get ownerKey(): string | null {
@@ -314,7 +350,11 @@ export class VoiceInputSession {
     this.target = target;
     this.onSpeechStatus = onSpeechStatus;
     this.publishActivity(SILENT_ACTIVITY);
-    this.publish({ ...this.snapshot, target });
+    this.publish({
+      ...this.snapshot,
+      target,
+      recordingLimitSeconds: this.readRecordingLimitSeconds(),
+    });
     return this.controller.start();
   }
 
@@ -330,8 +370,7 @@ export class VoiceInputSession {
     if (
       this.disposed ||
       this.target?.ownerKey !== ownerKey ||
-      !voiceInputBlocksSubmission(this.controller.currentState) ||
-      this.pendingSubmission !== null
+      !voiceInputBlocksSubmission(this.controller.currentState)
     ) {
       return false;
     }
@@ -356,11 +395,28 @@ export class VoiceInputSession {
     this.controller.skipPostProcessing();
   }
 
-  /** The editor for `ownerKey` now shows another draft; only a persistent target keeps going. */
+  /** The editor for `ownerKey` now shows another draft; only a persistent target whose stored draft still exists keeps going. */
   ownerChanged(ownerKey: string): void {
-    if (this.target?.ownerKey !== ownerKey || this.target.persistent) return;
-    this.pendingSubmission = null;
-    this.controller.ownerChanged();
+    if (this.target?.ownerKey !== ownerKey) return;
+    if (this.target.persistent && this.target.readDraft() !== null) return;
+    this.abandon();
+  }
+
+  /** Stops because the editor went away, not because the person cancelled, so it says so. */
+  abandon(): void {
+    const { phase } = this.controller.currentState;
+    this.cancel();
+    if (phase === "recording" || phase === "transcribing" || phase === "post-processing") {
+      toastManager.add({
+        type: "warning",
+        title: m(msg("Voice input stopped")),
+        description: m(
+          msg(
+            "The recording was discarded because its text field was closed or became unavailable.",
+          ),
+        ),
+      });
+    }
   }
 
   dispose(): void {
@@ -387,9 +443,22 @@ export class VoiceInputSession {
 const sessions = new Map<VoiceInputSession, number>();
 const registryListeners = new Set<() => void>();
 
+export function hasActiveVoiceInputMatching(predicate: (ownerKey: string) => boolean): boolean {
+  for (const session of sessions.keys()) {
+    if (
+      session.ownerKey !== null &&
+      voiceInputBlocksSubmission(session.state) &&
+      predicate(session.ownerKey)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function sameKey(session: VoiceInputSession, key: SessionKey): boolean {
   return (
-    session.key.prepared === key.prepared &&
+    session.key.onDevice === key.onDevice &&
     session.key.grantId === key.grantId &&
     session.key.cloudProvider === key.cloudProvider &&
     session.key.cloudModel === key.cloudModel
@@ -433,24 +502,35 @@ export function useRetainedVoiceInputSession(input: {
   readonly onDevice?: boolean | undefined;
   readonly cloudProvider?: CloudSpeechProvider | undefined;
   readonly cloudModel?: CloudSpeechModelId | undefined;
+  readonly acceptsLongRecordings?: boolean | undefined;
+  /** The environment refused this client or was removed, unlike a connection that may return. */
+  readonly accessLost?: boolean | undefined;
 }): VoiceInputSession | null {
-  const { grantId, cloudProvider, cloudModel } = input;
-  const prepared = input.onDevice ? null : input.prepared;
-  const ready = (input.onDevice === true || prepared !== null) && grantId !== null;
+  const { prepared, grantId, cloudProvider, cloudModel, acceptsLongRecordings = false } = input;
+  const onDevice = input.onDevice === true;
+  // `onDevice` is false, not absent, when the person chose Apple Speech and this Mac lacks it.
+  const ready = grantId !== null && input.onDevice !== false && input.accessLost !== true;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- retains the shared recording session for this destination while mounted
   useEffect(() => {
     if (!ready || !grantId || typeof navigator === "undefined") return;
-    return retainVoiceInputSession({ prepared, grantId, cloudProvider, cloudModel });
-  }, [ready, prepared, grantId, cloudProvider, cloudModel]);
-  return useSyncExternalStore(subscribeRegistry, () =>
-    ready && grantId ? findSession({ prepared, grantId, cloudProvider, cloudModel }) : null,
+    return retainVoiceInputSession({ onDevice, grantId, cloudProvider, cloudModel });
+  }, [ready, onDevice, grantId, cloudProvider, cloudModel]);
+  const session = useSyncExternalStore(subscribeRegistry, () =>
+    ready && grantId ? findSession({ onDevice, grantId, cloudProvider, cloudModel }) : null,
   );
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- hands the shared session the environment's latest connection, so a reconnect does not end its recording
+  useEffect(
+    () => session?.connect(prepared, acceptsLongRecordings),
+    [session, prepared, acceptsLongRecordings],
+  );
+  return session;
 }
 
 const IDLE_SNAPSHOT: VoiceInputSessionSnapshot = {
   state: IDLE_VOICE_STATE,
   target: null,
   recordingStartedAt: null,
+  recordingLimitSeconds: null,
   sendPending: false,
 };
 const noSubscription = () => () => {};
@@ -464,17 +544,26 @@ export function useVoiceInputSessionSnapshot(
   );
 }
 
-export function useVoiceInputSessionActivity(
+/** The live text of the recording `ownerKey` holds; microphone levels do not re-render its reader. */
+export function useVoiceInputSessionPreview(
   session: VoiceInputSession | null,
-  ownerKey: string | null,
-): VoiceInputSessionActivity {
-  // Activity changes many times a second, so only the owning editor reads it.
+  ownerKey: string,
+): SpeechStreamText | null {
   const owns = useSyncExternalStore(
     session?.subscribe ?? noSubscription,
-    () => session !== null && ownerKey !== null && session.ownerKey === ownerKey,
+    () => session !== null && session.ownerKey === ownerKey,
   );
   return useSyncExternalStore(owns && session ? session.subscribeActivity : noSubscription, () =>
-    owns && session ? session.getActivity() : SILENT_ACTIVITY,
+    owns && session ? session.getActivity().preview : null,
+  );
+}
+
+export type VoiceLevelSource = Pick<VoiceInputSession, "subscribeActivity" | "getActivity">;
+
+/** Re-renders its component about 20 times a second, so only the part that draws the level reads it. */
+export function useVoiceLevel(source: VoiceLevelSource | null): number {
+  return useSyncExternalStore(source?.subscribeActivity ?? noSubscription, () =>
+    source ? source.getActivity().level : 0,
   );
 }
 

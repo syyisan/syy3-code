@@ -36,6 +36,22 @@ describe("collectThreadFindRanges", () => {
     ).toEqual(["first\r\nneedle"]);
   });
 
+  it("skips text only screen readers get, such as the footnotes label", () => {
+    const container = row(
+      '<p>Release notes</p><section class="footnotes"><h2 class="sr-only">Footnotes</h2><ol><li><p>More notes</p></li></ol></section>',
+    );
+    expect(
+      collectThreadFindRanges(container, "notes").map((match) => [
+        match.occurrence,
+        match.range.toString(),
+        match.range.startContainer.parentElement?.tagName,
+      ]),
+    ).toEqual([
+      [0, "notes", "P"],
+      [1, "notes", "P"],
+    ]);
+  });
+
   it("finds a search snippet's phrase across the message's repeated spaces", () => {
     const container = row('<span class="whitespace-pre-wrap">Please deploy  Café today</span>');
     expect(
@@ -50,6 +66,14 @@ describe("collectThreadFindRanges", () => {
       collectThreadFindRanges(container, query).map((match) => match.range.toString());
     expect(matched("バグ")).toEqual(["バグ".normalize("NFD")]);
     expect(matched("café")).toEqual(["café".normalize("NFD")]);
+  });
+
+  it("covers exactly the accented words a query without accents finds", () => {
+    const apart = "résumé".normalize("NFD");
+    const container = row(`<p>Mon résumé, ${apart}, <em>résu</em>mé et resume.</p>`);
+    expect(
+      collectThreadFindRanges(container, "resume").map((match) => match.range.toString()),
+    ).toEqual(["résumé", apart, "résumé", "resume"]);
   });
 });
 
@@ -254,6 +278,56 @@ it("opens a folded match when find navigates to it, and leaves a fold the user c
   await screen.rerender(highlights(3, 0));
   await shown();
   expect(reveals).toBe(3);
+});
+
+it("tints a formula that holds a match, keeps text around it highlighted, and clears both", async () => {
+  using timeline = mountTimeline(
+    `<div data-timeline-row-id="row"><div data-thread-find-text><p>x and <span data-markdown-math="inline" data-thread-find-math="$x + x$"><svg width="20" height="10" aria-label="x + x"></svg></span> end</p></div></div>`,
+  );
+  const formula = timeline.container.querySelector<HTMLElement>("[data-markdown-math]")!;
+  const onActiveRange = vi.fn<(range: Range | null) => void>();
+  const at = (query: string, activeOccurrence: number) => (
+    <Highlights
+      container={timeline.container}
+      query={query}
+      activeRowId="row"
+      activeOccurrence={activeOccurrence}
+      navigationId={activeOccurrence}
+      onActiveRange={onActiveRange}
+    />
+  );
+  await using screen = await render(at("x", 0));
+  expect(formula.dataset.threadFindMatch).toBe("match");
+
+  await screen.rerender(at("x", 2));
+  expect(formula.dataset.threadFindMatch).toBe("active");
+  expect(onActiveRange.mock.lastCall?.[0]?.getBoundingClientRect().width).toBeGreaterThan(0);
+
+  await screen.rerender(at("x$ end", 0));
+  expect(formula.dataset.threadFindMatch).toBe("active");
+  const active = [...CSS.highlights.get("t3-thread-find-active")!] as Range[];
+  expect(active.map(String)).toEqual([" end"]);
+
+  await screen.rerender(at("missing", 0));
+  expect(formula.dataset.threadFindMatch).toBeUndefined();
+});
+
+it("reports a visual as the active match, since its text is inside a frame", async () => {
+  using timeline = mountTimeline(
+    `<div data-timeline-row-id="chart" style="position: relative; height: 80px"><span data-thread-find-text data-thread-find-visual style="position: absolute; inset: 0"></span></div>`,
+  );
+  const onActiveRange = vi.fn<(range: Range | null) => void>();
+  await using _screen = await render(
+    <Highlights
+      container={timeline.container}
+      query="revenue"
+      activeRowId="chart"
+      activeOccurrence={0}
+      navigationId={0}
+      onActiveRange={onActiveRange}
+    />,
+  );
+  expect(onActiveRange.mock.lastCall?.[0]?.getBoundingClientRect().height).toBe(80);
 });
 
 it("starts at occurrence 0 when the top visible row forwards to another entry", () => {

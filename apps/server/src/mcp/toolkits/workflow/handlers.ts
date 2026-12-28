@@ -3,6 +3,7 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 
 import * as Workflows from "../../../workflows/Workflows.ts";
+import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import { WORKFLOW_READ_ACTIONS, WorkflowToolkit } from "./tools.ts";
 
@@ -15,6 +16,13 @@ const required = <A>(value: A | undefined, name: string) =>
 const refused = (error: Workflows.WorkflowError) => invalid(error.message);
 const isRead = (action: string): action is (typeof WORKFLOW_READ_ACTIONS)[number] =>
   (WORKFLOW_READ_ACTIONS as ReadonlyArray<string>).includes(action);
+
+// A run's open questions go to clients only: agents' tool results stay as they were.
+const runDetail = (workflows: Workflows.Workflows["Service"], runId: string) =>
+  workflows.get(runId).pipe(
+    Effect.map(({ questions: _, ...detail }) => detail),
+    Effect.mapError(refused),
+  );
 
 export const layer = McpToolAccess.toLayer(WorkflowToolkit, {
   t3_workflow: McpToolAccess.either(
@@ -47,7 +55,7 @@ export const layer = McpToolAccess.toLayer(WorkflowToolkit, {
           };
         }
         const runId = yield* required(input.runId, "runId");
-        return yield* workflows.get(runId).pipe(Effect.mapError(refused));
+        return yield* runDetail(workflows, runId);
       }),
     ),
     McpToolAccess.writesOwnerWork("start or change workflow runs, or read hook paths", (input) =>
@@ -63,7 +71,7 @@ export const layer = McpToolAccess.toLayer(WorkflowToolkit, {
           const { runId } = yield* workflows
             .start(name, input.input === undefined ? {} : input.input, { idempotencyKey })
             .pipe(Effect.mapError(refused));
-          return yield* workflows.get(runId).pipe(Effect.mapError(refused));
+          return yield* runDetail(workflows, runId);
         }
         if (input.action === "signal") {
           const value = yield* required(input.value, "value");
@@ -87,8 +95,11 @@ export const layer = McpToolAccess.toLayer(WorkflowToolkit, {
           }
           const random = yield* SecureRandom.SecureRandom;
           const id = input.signalId ?? (yield* random.uuidV4());
+          // The server refuses a thread's call to this tool, so the caller is a client. An agent
+          // answers through the CLI, a client it names after its thread.
+          const answeredBy = (yield* McpInvocationContext.McpInvocationContext).client?.label;
           const delivery = yield* workflows
-            .signal(address, value, { id })
+            .signal(address, value, { id, ...(answeredBy === undefined ? {} : { answeredBy }) })
             .pipe(Effect.mapError(refused));
           return { delivery };
         }
@@ -107,7 +118,7 @@ export const layer = McpToolAccess.toLayer(WorkflowToolkit, {
             ? workflows.resume(runId)
             : workflows.cancel(runId, input.reason)
         ).pipe(Effect.mapError(refused));
-        return yield* workflows.get(runId).pipe(Effect.mapError(refused));
+        return yield* runDetail(workflows, runId);
       }),
     ),
   ),

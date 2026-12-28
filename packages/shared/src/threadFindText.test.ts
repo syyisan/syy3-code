@@ -4,6 +4,22 @@ import { serializeAssistantCitation } from "./assistantCitations.ts";
 import { ATTACHMENT_ONLY_BOOTSTRAP_PROMPT } from "./composerContextReferences.ts";
 import { searchableMessageSegments, searchablePlanSegments } from "./threadFindText.ts";
 
+it("skips the footnotes label that only screen readers get", () => {
+  const text = "Release notes are out.[^1]\n\n[^1]: Footnotes live here.";
+  expect(searchableMessageSegments({ role: "assistant", text, streaming: false })).toEqual([
+    "Release notes are out.1",
+    "Footnotes live here. ↩",
+  ]);
+});
+
+it("searches an alert marker that an insight callout shows as text", () => {
+  const text = "★ Insight ─────\n[!NOTE]\nCache keys include the theme.\n─────";
+  expect(searchableMessageSegments({ role: "assistant", text, streaming: false })).toEqual([
+    "[!NOTE]",
+    " Cache keys include the theme.",
+  ]);
+});
+
 it("excludes review attachments rendered as context chips", () => {
   const text = [
     "Before **review**",
@@ -96,6 +112,28 @@ it("excludes repeated legacy attachments containing literal context tags", () =>
 const assistantSegments = (text: string, cwd?: string) =>
   searchableMessageSegments({ role: "assistant", text, streaming: false }, cwd);
 
+it("tells apart same-named files cited in a footnote's continuation paragraph", () => {
+  const cite = (path: string) => `:codex-file-citation{path="${path}" line_range_start="3"}`;
+  const text = `Edited ${cite("src/app.ts")}.[^1]\n\n[^1]: Summary\n\n    Also ${cite("lib/app.ts")}.`;
+  expect(assistantSegments(text, "/work")).toEqual([
+    "Edited app.ts · work/src · L3.1",
+    "Summary",
+    "Also app.ts · work/lib · L3. ↩",
+  ]);
+});
+
+it("tells apart same-named files cited right after a bare URL's script punctuation", () => {
+  const cite = (path: string) => `:codex-file-citation{path="${path}" line_range_start="3"}`;
+  const text = `参考 https://example.com。${cite("src/app.ts")} ${cite("lib/app.ts")}`;
+  expect(assistantSegments(text, "/work")).toEqual([
+    "参考 https://example.com。app.ts · work/src · L3 app.ts · work/lib · L3",
+  ]);
+  // `[^` turns on footnote parsing, which must end the URL at the same place.
+  expect(assistantSegments(`${text} 正規表現 \`[^a]\``, "/work")).toEqual([
+    "参考 https://example.com。app.ts · work/src · L3 app.ts · work/lib · L3 正規表現 [^a]",
+  ]);
+});
+
 it("searches displayed prose and file-chip labels without hidden paths", () => {
   expect(
     assistantSegments("[important description](/tmp/actual.ts). `/tmp/inline-example.ts:42`"),
@@ -121,6 +159,12 @@ it("searches displayed prose and file-chip labels without hidden paths", () => {
     "main.ts · L3:C2",
   ]);
   expect(assistantSegments("[label](src/main.ts#L3C2)")).toEqual(["label"]);
+  expect(
+    assistantSegments(
+      "[![a](https://example.com/a.png)](src/index.ts) [![b](https://example.com/b.png)](lib/index.ts)",
+      "/workspace/repo",
+    ),
+  ).toEqual(["index.ts · repo/src index.ts · repo/lib"]);
   for (const text of [
     "[page.tsx](/repo/app/(a)/page.tsx) and [page.tsx](/repo/app/(b)/page.tsx)",
     String.raw`[page.tsx](/repo/app/\(a\)/page.tsx) and [page.tsx](/repo/app/\(b\)/page.tsx)`,
@@ -163,6 +207,23 @@ it("searches displayed prose and file-chip labels without hidden paths", () => {
       "/repo",
     ),
   ).toEqual(["page.tsx · repo/a<b &c and page.tsx · repo/d<e &f"]);
+});
+
+// A descriptive label shows alone, so an image label brings out the chip text.
+it("indexes the folders of angle-bracket file links that end in a literal space", () => {
+  const image = "![a](https://example.com/a.png)";
+  const encoded = assistantSegments(
+    `[${image}](/tmp/one/a.ts%20) and [${image}](/tmp/two/a.ts%20) here`,
+  );
+  expect(encoded).toEqual(["a.ts  · tmp/one and a.ts  · tmp/two here"]);
+  expect(
+    assistantSegments(`[${image}](</tmp/one/a.ts >) and [${image}](</tmp/two/a.ts >) here`),
+  ).toEqual(encoded);
+  expect(
+    assistantSegments(
+      `[${image}](</tmp/one/a&percnt;.ts >) and [${image}](/tmp/two/a%25.ts%2520) here`,
+    ),
+  ).toEqual(["a%.ts  and a%.ts%20 here"]);
 });
 
 it("keeps fence paths literal and indexes file-chip labels in user messages", () => {
@@ -260,6 +321,23 @@ it("indexes insight bodies without hidden fences and keeps user and plan text li
   expect(assistantSegments(`\`\`\`text\n${text}\n\`\`\``)?.join("\n")).toContain("★ Insight");
 });
 
+it("does not index the hidden marker of an alert written with CR-only line endings", () => {
+  expect(assistantSegments("> [!NOTE]\r> hi")).toEqual(["hi"]);
+});
+
+it("keeps insight line breaks for backticked openers on their own line, not in prose", () => {
+  expect(assistantSegments("`★ Insight ─────`\nfirst line\nsecond line\n`─────`")).toEqual([
+    "first line",
+    " second line",
+  ]);
+  expect(assistantSegments("`★ Insight ─────` opens a callout.\nfirst line\nsecond line")).toEqual([
+    "★ Insight ───── opens a callout. first line second line",
+  ]);
+  expect(
+    assistantSegments("`★ Insight ─────`\u2028opens a callout.\nfirst line\nsecond line"),
+  ).toEqual(["★ Insight ─────\u2028opens a callout. first line second line"]);
+});
+
 it("indexes image destinations rendered as file chips", () => {
   expect(
     assistantSegments(
@@ -268,6 +346,14 @@ it("indexes image destinations rendered as file chips", () => {
     ),
   ).toEqual(["notes.ts · L42–64 "]);
 });
+
+it.each(["\n", "\r\n", "\r"])(
+  "does not search across a standalone image with %j line endings",
+  (ending) => {
+    const text = ["Caption", "![pic](https://x.test/pic.png)", "After"].join(ending);
+    expect(assistantSegments(text)).toEqual(["Caption", " After"]);
+  },
+);
 
 it("projects carriage-return soft line breaks to a space outside code blocks", () => {
   expect(assistantSegments("First\rsecond")).toEqual(["First second"]);
@@ -368,3 +454,119 @@ it("skips the hidden delimiter row of a one-column table without pipes", () => {
     searchableMessageSegments({ role: "assistant", text: "Name\n:-\nAda", streaming: false }),
   ).toEqual(["Name", "Ada"]);
 });
+
+it("joins soft line breaks when an insight appears only inside a code block", () => {
+  const text = "```text\n`★ Insight ─────`\n```\n\nWrapped\nprose.";
+  expect(searchableMessageSegments({ role: "assistant", text, streaming: false })).toEqual([
+    "`★ Insight ─────`\n",
+    "Wrapped prose.",
+  ]);
+});
+
+it("matches plain-text paragraph and line-break splitting across user and assistant messages", () => {
+  expect(searchableMessageSegments({ role: "user", text: "", streaming: false })).toEqual([]);
+  expect(
+    searchableMessageSegments({
+      role: "user",
+      text: "\nFirst line\nSecond line\n\n\nNext paragraph: 10:30\n",
+      streaming: false,
+    }),
+  ).toEqual(["First line", " Second line", "Next paragraph: 10:30"]);
+  expect(
+    searchableMessageSegments({
+      role: "user",
+      text: "\r\nFirst line\r\nSecond line\r\n\r\n\r\nNext paragraph: 10:30\r\n",
+      streaming: false,
+    }),
+  ).toEqual(["First line", " Second line", "Next paragraph: 10:30"]);
+  expect(
+    searchableMessageSegments({
+      role: "assistant",
+      text: "First line\nSecond line\n\nNext paragraph.",
+      streaming: false,
+    }),
+  ).toEqual(["First line Second line", "Next paragraph."]);
+  expect(
+    searchableMessageSegments(
+      {
+        role: "assistant",
+        text: "Use $design now",
+        streaming: false,
+      },
+      undefined,
+      [{ name: "design", displayName: "Design" }],
+    ),
+  ).toEqual(["Use Design now"]);
+  expect(
+    searchableMessageSegments({
+      role: "assistant",
+      text: "First\n\t\nSecond\n\n1.\tItem",
+      streaming: false,
+    }),
+  ).toEqual(["First", "Second", "Item"]);
+});
+
+it.each([
+  ["Read `x` then\n`y_z` too", ["Read x then", " y_z too"], ["Read x then y_z too"]],
+  ["Use `a``b` here", ["Use a``b here"], ["Use a``b here"]],
+  ["`a`_b_`c`", ["abc"], ["abc"]],
+])("renders identifiers and code spans in %j as chat shows them", (text, user, assistant) => {
+  expect(searchableMessageSegments({ role: "user", text, streaming: false })).toEqual(user);
+  expect(searchableMessageSegments({ role: "assistant", text, streaming: false })).toEqual(
+    assistant,
+  );
+});
+
+it.each([
+  [
+    "[info] build [ok]\n[warn] slow",
+    ["[info] build [ok]", " [warn] slow"],
+    ["[info] build [ok] [warn] slow"],
+  ],
+  ["See [docs](x) now", ["See docs now"], ["See docs now"]],
+  ["See [docs] now\n\n[docs]: x", ["See docs now"], ["See docs now"]],
+  ['Try :codex-followup[Run]{prompt="retry"}', ["Try Run"], ["Try Run"]],
+])(
+  "keeps literal brackets in %j and still parses links and directives",
+  (text, user, assistant) => {
+    expect(searchableMessageSegments({ role: "user", text, streaming: false })).toEqual(user);
+    expect(searchableMessageSegments({ role: "assistant", text, streaming: false })).toEqual(
+      assistant,
+    );
+  },
+);
+
+it.each([
+  ["+12 ms\n-3 ms", ["+12 ms", " -3 ms"], ["+12 ms -3 ms"]],
+  ["- 1 item\n+ 2 item", ["1 item", "2 item"], ["1 item", "2 item"]],
+  ["-1\n---", ["-1"], ["-1"]],
+  ["Total\n-\n5", ["Total", "5"], ["Total", "5"]],
+])(
+  "keeps signed numbers in %j as text and still parses list and heading markers",
+  (text, user, assistant) => {
+    expect(searchableMessageSegments({ role: "user", text, streaming: false })).toEqual(user);
+    expect(searchableMessageSegments({ role: "assistant", text, streaming: false })).toEqual(
+      assistant,
+    );
+  },
+);
+
+it.each([
+  [
+    "err: a -> b\nwarn: c | d && e",
+    ["err: a -> b", " warn: c | d && e"],
+    ["err: a -> b warn: c | d && e"],
+  ],
+  ["a|b\n-|-\n1|2", ["a", "b", "1", "2"], ["a", "b", "1", "2"]],
+  ["a | b\n| --- | --- |\n| 1 | 2 |", ["a", "b", "1", "2"], ["a", "b", "1", "2"]],
+  ["a\n> quote", ["a", "quote"], ["a", "quote"]],
+  ["a &amp; b", ["a & b"], ["a & b"]],
+])(
+  "keeps shell operators in %j as text and still parses tables, quotes and entities",
+  (text, user, assistant) => {
+    expect(searchableMessageSegments({ role: "user", text, streaming: false })).toEqual(user);
+    expect(searchableMessageSegments({ role: "assistant", text, streaming: false })).toEqual(
+      assistant,
+    );
+  },
+);

@@ -32,6 +32,7 @@ import {
   releaseClaimedRoles,
 } from "../../projectScripts";
 import { useProjects } from "../../state/entities";
+import { type LatestSettings, useProjectScriptChange } from "../../state/projectScriptChanges";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import type { NewProjectScriptInput } from "../projectScriptEditor";
@@ -53,15 +54,22 @@ function reportScriptFailure(result: AtomCommandResult<unknown, unknown>) {
   return mapAtomCommandResult(result, () => undefined);
 }
 
+interface ProjectScriptChange {
+  readonly transform: (current: readonly ProjectScript[]) => readonly ProjectScript[] | null;
+  readonly scriptId?: string | undefined;
+  readonly keybinding?: string | null | undefined;
+  readonly onSettingsSaved?: (() => void) | undefined;
+}
+
 export function useProjectScriptSettings(
   targets: readonly {
     environmentId: EnvironmentId;
-    settings: ServerSettings;
     keybindings: ResolvedKeybindingsConfig;
     project?: { id: ProjectId; scripts: readonly ProjectScript[] };
   }[],
 ) {
   const projects = useProjects();
+  const changeScripts = useProjectScriptChange();
   const [saving, setSaving] = useState(false);
   const savingRef = useRef(false);
   const updateSettings = useAtomCommand(serverEnvironment.updateSettings, "project actions update");
@@ -74,10 +82,9 @@ export function useProjectScriptSettings(
     "action shortcut removal",
   );
 
-  async function persist(
-    transform: (current: readonly ProjectScript[]) => readonly ProjectScript[] | null,
-    scriptId?: string,
-    keybinding?: string | null,
+  /** `prepare` returns null when the action to change no longer exists. */
+  async function change(
+    prepare: (latest: LatestSettings) => ProjectScriptChange | null,
   ): Promise<AtomCommandResult<void, unknown>> {
     if (savingRef.current || targets.length === 0) {
       const message = m(msg("No available machine, or another action change is saving."));
@@ -106,20 +113,34 @@ export function useProjectScriptSettings(
     }
     savingRef.current = true;
     setSaving(true);
-    return writeTargets(transform, scriptId, keybinding).finally(() => {
+    const result = await changeScripts(
+      targets.map(({ environmentId }) => environmentId),
+      async (latest) => {
+        const prepared = prepare(latest);
+        return prepared
+          ? writeTargets(latest, prepared)
+          : AsyncResult.failure(Cause.fail(new Error(m(msg("Script not found.")))));
+      },
+    ).finally(() => {
       savingRef.current = false;
       setSaving(false);
     });
+    return reportScriptFailure(result);
   }
 
+  const persist = (
+    transform: ProjectScriptChange["transform"],
+    scriptId?: string,
+    keybinding?: string | null,
+  ) => change(() => ({ transform, scriptId, keybinding }));
+
   async function writeTargets(
-    transform: (current: readonly ProjectScript[]) => readonly ProjectScript[] | null,
-    scriptId: string | undefined,
-    keybinding: string | null | undefined,
+    latest: LatestSettings,
+    { transform, scriptId, keybinding, onSettingsSaved }: ProjectScriptChange,
   ): Promise<AtomCommandResult<void, unknown>> {
     const savedSettings = new Map<EnvironmentId, ServerSettings>();
-    for (const { environmentId, keybindings, project, settings: snapshot } of targets) {
-      let settings = savedSettings.get(environmentId) ?? snapshot;
+    for (const { environmentId, keybindings, project } of targets) {
+      let settings = savedSettings.get(environmentId) ?? latest(environmentId);
       const current = project
         ? resolveProjectScripts(settings, project)
         : settings.defaultProjectScripts;
@@ -145,9 +166,10 @@ export function useProjectScriptSettings(
             : { defaultProjectScripts: nextScripts ?? [] },
         },
       });
-      if (result._tag === "Failure") return reportScriptFailure(result);
+      if (result._tag === "Failure") return mapAtomCommandResult(result, () => undefined);
       settings = result.value;
       savedSettings.set(environmentId, settings);
+      onSettingsSaved?.();
       const changedIds = scriptId
         ? [scriptId]
         : current
@@ -185,37 +207,63 @@ export function useProjectScriptSettings(
           : previous && !retainedElsewhere
             ? await removeKeybinding({ environmentId, input: previous })
             : null;
-        if (bindingResult?._tag === "Failure") return reportScriptFailure(bindingResult);
+        if (bindingResult?._tag === "Failure") {
+          return mapAtomCommandResult(bindingResult, () => undefined);
+        }
       }
     }
     return AsyncResult.success(undefined);
   }
 
-  function submit(scriptId: string | null, input: NewProjectScriptInput) {
-    const existingIds = [
-      ...projects.flatMap((project) => project.scripts.map((script) => script.id)),
-      ...targets.flatMap(({ settings, project }) =>
-        [
-          ...settings.defaultProjectScripts,
-          ...Object.values(settings.projectSettingsOverrides).flatMap(
-            (entry) => entry.defaultProjectScripts ?? [],
-          ),
-          ...(project?.scripts ?? []),
-        ].map((script) => script.id),
-      ),
-    ];
-    const id = scriptId ?? nextProjectScriptId(input.name, existingIds);
-    const next = buildProjectScript(id, input);
-    return persist(
-      (current) => {
-        const updated = current.map((script) =>
-          script.id === id ? next : releaseClaimedRoles(script, input),
-        );
-        return scriptId === null ? [...updated, next] : updated;
-      },
-      id,
-      input.keybinding,
-    );
+  function submit(
+    scriptId: string | null,
+    input: NewProjectScriptInput,
+    onActionCreated?: (scriptId: string) => void,
+    retryingCreation = false,
+  ) {
+    return change((latest) => {
+      const existingIds = [
+        ...projects.flatMap((project) => project.scripts.map((script) => script.id)),
+        ...targets.flatMap(({ environmentId, project }) => {
+          const settings = latest(environmentId);
+          return [
+            ...settings.defaultProjectScripts,
+            ...Object.values(settings.projectSettingsOverrides).flatMap(
+              (entry) => entry.defaultProjectScripts ?? [],
+            ),
+            ...(project?.scripts ?? []),
+          ].map((script) => script.id);
+        }),
+      ];
+      const id = scriptId ?? nextProjectScriptId(input.name, existingIds);
+      const next = buildProjectScript(id, input);
+      const creating = scriptId === null || retryingCreation;
+      // Another window may have deleted the action since the editor opened.
+      const missing =
+        !creating &&
+        targets.some(({ environmentId, project }) => {
+          const settings = latest(environmentId);
+          const current = project
+            ? resolveProjectScripts(settings, project)
+            : settings.defaultProjectScripts;
+          return !current.some((script) => script.id === id);
+        });
+      if (missing) return null;
+      return {
+        transform: (current) => {
+          const updated = current.map((script) =>
+            script.id === id ? next : releaseClaimedRoles(script, input),
+          );
+          // A retried creation may have reached only some targets before failing.
+          return creating && !current.some((script) => script.id === id)
+            ? [...updated, next]
+            : updated;
+        },
+        scriptId: id,
+        keybinding: input.keybinding,
+        onSettingsSaved: creating ? () => onActionCreated?.(id) : undefined,
+      };
+    });
   }
 
   return { saving, persist, submit };

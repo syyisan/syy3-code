@@ -60,7 +60,19 @@ installing one.
 `syy3code uninstall` removes the background service, the `syy3code` launcher, and the
 downloaded versions after showing you the list and asking once. Your projects,
 threads, and settings under `~/.syy3code/userdata` are kept, along with `service.env`
-under syy3code home. Pass `--yes` from a script.
+under syy3code home. Pass `--yes` from a script. `syy3code uninstall --all` deletes
+those too; read [Remove syy3code and all its data](./install.md#remove-syy3code-and-all-its-data)
+first.
+
+## Use the desktop app on the same computer
+
+Only one server can use a syy3code home at a time. If the service is already
+running when you open the desktop app, choose **Turn off and open**. This turns off
+**Settings → Environments → Local environment** and leaves the service running.
+
+If your projects don't appear, run `syy3code pair` and add the link in
+**Settings → Environments**. To go back to the app's own server, run
+`syy3code service uninstall`, then turn **Local environment** back on.
 
 ## Local network access
 
@@ -147,11 +159,13 @@ the protection is in place, and `syy3code service protect --undo` removes it.
 When the host is in trouble, the sidebar (or a pill at the bottom of the thread
 list on mobile) says so: **Low on memory** (this can happen before
 memory runs out), **Almost out of disk space** (where syy3code keeps its data and
-worktrees), or **Machine overloaded** (work waiting for a CPU or for the disk).
+worktrees), **Machine overloaded** (work waiting for a CPU), or **Disk I/O waits**
+(some tasks are waiting for disk reads or writes).
 A machine that is merely busy shows nothing. With several machines in trouble,
 one notice covers them all. On Linux the warning names the agents using the most
 memory or CPU, and you can force stop one there to free the machine for the
-rest. Their threads also show a warning icon in the thread list.
+rest. If the machine is linked to another one and the thread is idle, **Move**
+lets you pick a machine to continue it on. Nothing moves until you confirm. Their threads also show a warning icon in the thread list.
 
 You can hide the notice until the problem clears, for an hour, or until tomorrow
 (on mobile, swipe the pill away to hide it until the problem clears). Hiding
@@ -225,7 +239,8 @@ the repair refuses to touch a database that is in use, and names the server
 process that holds it when it can tell. While the repair runs, a server started
 for the same data directory, for example by a desktop app connecting over SSH,
 is refused until the repair ends. Use `--base-dir` for a different data
-directory.
+directory. If no server has run with that data directory yet, there is no database: `syy3code doctor`
+says so and checks only the settings file.
 
 The repair's time grows with the size of the whole database, not only the
 space it reclaims, and can exceed an hour on a large database or a slow disk;

@@ -44,7 +44,7 @@ import {
   withLegacyUltracodeEffort,
 } from "@t3tools/shared/model";
 import { unsentManualContinuationSource } from "@t3tools/shared/orchestrationV2ManualContinuation";
-import { formatDuration } from "@t3tools/shared/orchestrationTiming";
+import { formatDuration } from "@t3tools/shared/orchestrationTimingCopy";
 import * as DateTime from "effect/DateTime";
 
 import {
@@ -173,7 +173,7 @@ export function presentProviderStarting(input: {
 
 // A session shared by several threads names the one thread its phase describes.
 function startupPhaseFor(
-  projection: ThreadStructure,
+  projection: Pick<ThreadStructure, "thread">,
   session: OrchestrationV2ProviderSession | undefined,
 ) {
   return session?.startupPhaseThreadId === undefined ||
@@ -306,7 +306,9 @@ export function deriveProviderSubagentStatus(
   };
 }
 
-export function deriveReportedModelSelection(projection: ThreadStructure): ModelSelection | null {
+export function deriveReportedModelSelection(
+  projection: Pick<ThreadStructure, "thread" | "providerThreads">,
+): ModelSelection | null {
   const providerThread = projection.providerThreads.find(
     (candidate) =>
       candidate.id === projection.thread.activeProviderThreadId &&
@@ -430,7 +432,10 @@ export function formatProviderSubagentStatus(
       ? Number.NaN
       : Date.parse(status.completedAt);
   if (!Number.isFinite(start) || !Number.isFinite(end)) return label;
-  const elapsed = formatDuration(Math.max(1_000, Math.floor((end - start) / 1_000) * 1_000));
+  const elapsed = formatDuration(
+    Math.max(1_000, Math.floor((end - start) / 1_000) * 1_000),
+    resolve,
+  );
   return live
     ? resolve(msg("{label} {elapsed}", { label, elapsed }))
     : resolve(msg("{label} in {elapsed}", { label, elapsed }));
@@ -773,11 +778,19 @@ export function presentRunStop(
   let request:
     | Extract<ThreadStructure["turnItems"][number], { type: "run_interrupt_request" }>
     | undefined;
+  let endedAt: DateTime.Utc | undefined;
   for (const item of projection.turnItems) {
     if (item.runId !== run.id || item.status === "cancelled") continue;
-    if (item.type === "run_interrupt_result") return null;
+    if (item.type === "run_interrupt_result") endedAt = item.updatedAt;
     if (item.type === "run_interrupt_request") request = item;
   }
+  // The turn can end while work it left behind ignores the Stop, which is flagged afterwards.
+  if (
+    endedAt !== undefined &&
+    (request?.unresponsiveAt === undefined ||
+      !DateTime.isGreaterThan(request.unresponsiveAt, endedAt))
+  )
+    return null;
   if (request === undefined || (active === null && request.unresponsiveAt === undefined))
     return null;
   return {
@@ -805,9 +818,16 @@ export interface PendingBackgroundWorkPresentation {
 
 function joinWithAnd(parts: ReadonlyArray<string>, resolve: MFunctionType): string {
   if (parts.length <= 1) return parts.join("");
-  return resolve(
-    msg("{items} and {last}", { items: parts.slice(0, -1).join(", "), last: parts.at(-1)! }),
+  const items = parts.slice(0, -1).reduceRight((rest, first) =>
+    resolve(
+      msg("{first}, {rest}", {
+        first,
+        rest,
+        $context: "an item followed by the rest of a list",
+      }),
+    ),
   );
+  return resolve(msg("{items} and {last}", { items, last: parts.at(-1)! }));
 }
 
 export function compactBackgroundWorkLabels<Label>(
@@ -979,33 +999,42 @@ const PROVIDER_GOAL_TITLES: Record<OrchestrationV2ProviderGoal["status"], string
   complete: msg("Goal complete"),
 };
 
-function formatGoalTokens(tokens: number): string {
+const goalMillionFormats = new Map<string | undefined, Intl.NumberFormat>();
+
+function formatGoalTokens(tokens: number, locale: string | undefined): string {
   if (tokens < 1_000) return `${tokens}`;
   const thousands = Math.round(tokens / 1_000);
   if (thousands < 1_000) return `${thousands}k`;
-  return `${(tokens / 1_000_000).toFixed(1).replace(/\.0$/, "")}m`;
+  let format = goalMillionFormats.get(locale);
+  if (!format) {
+    format = new Intl.NumberFormat(locale, { maximumFractionDigits: 1, useGrouping: false });
+    goalMillionFormats.set(locale, format);
+  }
+  return `${format.format(tokens / 1_000_000)}m`;
 }
 
+/** `locale` is the app's formatting locale; `undefined` follows the host's, like `Intl`. */
 export function presentProviderGoal(
   goal: OrchestrationV2ProviderGoal,
   working: boolean,
   resolve: MFunctionType = mFallback,
+  locale?: string,
 ): ProviderGoalPresentation {
   const usage: Array<string> = [];
   if (goal.tokensUsed !== undefined && goal.tokensUsed > 0) {
     usage.push(
       goal.tokenBudget == null
-        ? resolve(msg("{used} tokens", { used: formatGoalTokens(goal.tokensUsed) }))
+        ? resolve(msg("{used} tokens", { used: formatGoalTokens(goal.tokensUsed, locale) }))
         : resolve(
             msg("{used} / {budget} tokens", {
-              used: formatGoalTokens(goal.tokensUsed),
-              budget: formatGoalTokens(goal.tokenBudget),
+              used: formatGoalTokens(goal.tokensUsed, locale),
+              budget: formatGoalTokens(goal.tokenBudget, locale),
             }),
           ),
     );
   }
   if (goal.timeUsedSeconds !== undefined && goal.timeUsedSeconds >= 60) {
-    usage.push(formatDuration(goal.timeUsedSeconds * 1_000));
+    usage.push(formatDuration(goal.timeUsedSeconds * 1_000, resolve));
   }
   if (goal.checks !== undefined && goal.checks > 0) {
     usage.push(

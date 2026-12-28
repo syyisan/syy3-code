@@ -2,6 +2,8 @@ import { speechLanguageLabel } from "@t3tools/client-runtime/speech-model-search
 import type { EnvironmentSpeechModel, SpeechBenchmarkTier } from "@t3tools/contracts";
 import { T, useLocale, Var } from "gt-react";
 
+import { compareLanguageLabels } from "./SpeechLanguageSelect";
+
 const commonLanguages = [
   "en",
   "zh",
@@ -43,7 +45,7 @@ export function orderSpeechLanguages(
   return languages.toSorted(
     (left, right) =>
       (rank.get(left) ?? order.length) - (rank.get(right) ?? order.length) ||
-      speechLanguageLabel(left, locale).localeCompare(speechLanguageLabel(right, locale)),
+      compareLanguageLabels(left, right, locale),
   );
 }
 

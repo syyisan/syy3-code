@@ -1,6 +1,8 @@
 import { VcsStatusResult } from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { Atom, AtomRegistry } from "effect/reactivity";
+import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { expect, it } from "vite-plus/test";
 
 import {
@@ -102,4 +104,49 @@ it("rereads the branch diff when the first status it sees is for a branch checke
   await Promise.resolve();
   expect(reads).toBe(2);
   pending();
+});
+
+it("hides an older revision's value until a refetch succeeds, even past a failed one", async () => {
+  type Result = AsyncResult.AsyncResult<string, string>;
+  let current: Result = AsyncResult.success("dev commits");
+  const source = Atom.make(() => current).pipe(Atom.keepAlive);
+  // A refetch keeps the last value while it waits, as an environment query does.
+  const query = Atom.readable(
+    (get) => get(source),
+    (refresh) => {
+      current = AsyncResult.waiting(current);
+      refresh(source);
+    },
+  );
+  const registry = AtomRegistry.make();
+  const settle = (next: Result) => {
+    current = next;
+    registry.refresh(source);
+  };
+  const list = (detail: string) => revisionedQuery(query, null, { detail, hideStale: true });
+  registry.mount(list("dev"));
+  await Promise.resolve();
+  settle(AsyncResult.success("dev commits"));
+
+  const topic = list("topic");
+  registry.mount(topic);
+  const shown = () => Option.getOrNull(AsyncResult.value(registry.get(topic)));
+  expect(shown()).toBeNull();
+  await Promise.resolve();
+  expect(registry.get(topic).waiting).toBe(true);
+  expect(shown()).toBeNull();
+
+  settle(
+    AsyncResult.failure(Cause.fail("offline"), {
+      previousSuccess: Option.some(AsyncResult.success("dev commits")),
+    }),
+  );
+  expect(registry.get(topic)._tag).toBe("Failure");
+  expect(shown()).toBeNull();
+
+  settle(AsyncResult.success("topic commits"));
+  expect(shown()).toBe("topic commits");
+  // A reread under the same revision keeps showing the list.
+  registry.refresh(topic);
+  expect(shown()).toBe("topic commits");
 });

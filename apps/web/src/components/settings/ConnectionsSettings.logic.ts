@@ -1,16 +1,19 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import * as DateTime from "effect/DateTime";
+import type { TimestampFormat } from "@t3tools/contracts/settings";
 import { msg } from "gt-react";
 
 import { resolveDesktopPairingUrl, resolveHostedPairingUrl } from "./pairingUrls";
 import { isLocalLoopbackHost, isWildcardHost } from "@t3tools/shared/hostClassification";
 import {
+  getPairingServerKeyFromUrl,
   getPairingTokenFromUrl,
   setPairingServerKeyOnUrl,
   setPairingTokenOnUrl,
 } from "@t3tools/shared/remote";
 import { readHostedPairingRequest } from "../../hostedPairing";
 import { m, type MessageResolver } from "../../i18n/messages";
+import { formatDateTimeTimestamp } from "../../timestampFormat";
 import type { ServerClientSessionRecord, ServerPairingLinkRecord } from "~/environments/primary";
 import {
   type AdvertisedEndpoint,
@@ -66,15 +69,12 @@ export function isQrShareableEndpoint(endpoint: AdvertisedEndpoint): boolean {
   return endpoint.status !== "unavailable" && endpoint.reachability !== "loopback";
 }
 
-/** Desktop skips Tailscale probing until network/Serve is enabled to avoid macOS prompts; absence then
- * means unchecked. */
-export function missingTailscaleEndpointDescription(
+/** Desktop skips Tailscale probing until network/Serve is enabled to avoid macOS prompts; a missing
+ * endpoint then means unchecked, not unavailable. */
+export function isTailscaleDetectionSkipped(
   state: Pick<DesktopServerExposureState, "mode" | "tailscaleServeEnabled"> | null,
-  resolve: MessageResolver = m,
-): string {
-  return state && state.mode !== "network-accessible" && !state.tailscaleServeEnabled
-    ? resolve(msg("Turn on Network access to detect Tailscale."))
-    : resolve(msg("Start Tailscale to set up HTTPS access through MagicDNS."));
+): boolean {
+  return state !== null && state.mode !== "network-accessible" && !state.tailscaleServeEnabled;
 }
 
 export function resolveTailscaleServeBaseUrl(
@@ -141,7 +141,7 @@ export function resolveLocalVersionStatusLabel(
 
 export type QrEndpointOption = {
   readonly id: string;
-  /** Stable per endpoint type, not unique; used only to match the saved default. */
+  /** Unique for VPN addresses, shared by type otherwise; used only to match the saved default. */
   readonly preferenceKey: string;
   readonly qrShareable: boolean;
 };
@@ -178,17 +178,8 @@ export async function applyWslEnableSelection(input: {
   return await bridge.setWslBackendEnabled(true);
 }
 
-const accessTimestampFormatter = new Intl.DateTimeFormat(undefined, {
-  dateStyle: "medium",
-  timeStyle: "short",
-});
-
-export function formatAccessTimestamp(value: string): string {
-  const parsed = new Date(value);
-  if (Number.isNaN(parsed.getTime())) {
-    return value;
-  }
-  return accessTimestampFormatter.format(parsed);
+export function formatAccessTimestamp(value: string, timestampFormat: TimestampFormat): string {
+  return formatDateTimeTimestamp(value, timestampFormat) || value;
 }
 
 function decodeSshUriUsername(value: string): string {
@@ -262,9 +253,11 @@ export function parseManualDesktopSshTarget(
   };
 }
 
-export function parsePairingUrlFields(
-  input: string,
-): { readonly host: string; readonly pairingCode: string } | null {
+export function parsePairingUrlFields(input: string): {
+  readonly host: string;
+  readonly pairingCode: string;
+  readonly serverIdentityKey: string | null;
+} | null {
   const trimmed = input.trim();
   if (!trimmed) return null;
 
@@ -279,6 +272,7 @@ export function parsePairingUrlFields(
       return {
         host: hostedPairingRequest.host,
         pairingCode: hostedPairingRequest.token,
+        serverIdentityKey: hostedPairingRequest.serverIdentityKey,
       };
     }
 
@@ -287,6 +281,7 @@ export function parsePairingUrlFields(
     return {
       host: url.origin,
       pairingCode,
+      serverIdentityKey: getPairingServerKeyFromUrl(url),
     };
   } catch {
     return null;
@@ -302,6 +297,7 @@ export function parseRemotePairingFields(
 ): {
   readonly host: string;
   readonly pairingCode: string;
+  readonly serverIdentityKey?: string | null;
 } {
   const parsedPairingUrl = parsePairingUrlFields(input.host);
   if (parsedPairingUrl) return parsedPairingUrl;
@@ -333,9 +329,11 @@ export function formatDesktopSshConnectionError(
 }
 
 export function sortDesktopPairingLinks(links: ReadonlyArray<ServerPairingLinkRecord>) {
-  return [...links].toSorted(
-    (left, right) => new Date(right.createdAt).getTime() - new Date(left.createdAt).getTime(),
-  );
+  if (links.length < 2) return [...links];
+  return links
+    .map((link) => ({ link, time: Date.parse(link.createdAt) }))
+    .sort((left, right) => right.time - left.time)
+    .map(({ link }) => link);
 }
 
 export function summarizeAuthorizedClients(
@@ -366,15 +364,16 @@ export function summarizeAuthorizedClients(
 }
 
 export function sortDesktopClientSessions(sessions: ReadonlyArray<ServerClientSessionRecord>) {
-  return [...sessions].toSorted((left, right) => {
-    if (left.current !== right.current) {
-      return left.current ? -1 : 1;
-    }
-    if (left.connected !== right.connected) {
-      return left.connected ? -1 : 1;
-    }
-    return new Date(right.issuedAt).getTime() - new Date(left.issuedAt).getTime();
-  });
+  if (sessions.length < 2) return [...sessions];
+  return sessions
+    .map((session) => ({ session, time: Date.parse(session.issuedAt) }))
+    .sort(
+      (left, right) =>
+        Number(right.session.current) - Number(left.session.current) ||
+        Number(right.session.connected) - Number(left.session.connected) ||
+        right.time - left.time,
+    )
+    .map(({ session }) => session);
 }
 
 export function toDesktopPairingLinkRecord(pairingLink: AuthPairingLink): ServerPairingLinkRecord {
@@ -445,6 +444,9 @@ export function endpointDefaultPreferenceKey(endpoint: AdvertisedEndpoint): stri
   if (endpoint.id.startsWith("tailscale-ip:")) {
     return "tailscale:ip:http";
   }
+  if (endpoint.id.startsWith("vpn-ip:")) {
+    return endpoint.id;
+  }
   if (isTailscaleHttpsEndpoint(endpoint)) {
     return "tailscale:magicdns:https";
   }
@@ -464,7 +466,7 @@ export function resolveAdvertisedEndpointPairingUrl(
 ): string {
   if (endpoint.compatibility.hostedHttpsApp === "compatible") {
     return (
-      resolveHostedPairingUrl(endpoint.httpBaseUrl, credential) ??
+      resolveHostedPairingUrl(endpoint.httpBaseUrl, credential, serverIdentityKey) ??
       resolveDesktopPairingUrl(endpoint.httpBaseUrl, credential, serverIdentityKey)
     );
   }

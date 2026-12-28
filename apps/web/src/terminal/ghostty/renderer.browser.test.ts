@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import type { GhosttyCell, GhosttySnapshot } from "./core";
-import { renderGhosttySnapshot } from "./renderer";
+import type { GhosttyCell, GhosttySnapshot } from "@t3tools/terminal-ghostty/core";
+import { renderGhosttySnapshot } from "@t3tools/terminal-ghostty/renderer";
 
 const background = { r: 255, g: 255, b: 255 };
 
@@ -153,6 +153,43 @@ describe.each([1.25, 2.2])("renderGhosttySnapshot at a %sx device pixel ratio", 
 
     renderGhosttySnapshot({ ...options, snapshot: snapshot(true), cursorOn: true });
     expect(isDarkAt(context, 15.7, 12.5)).toBe(true);
+  });
+
+  it("keeps a hovered link's underline visible under a block cursor", () => {
+    const context = scaledContext(scale);
+    const snapshot: GhosttySnapshot = {
+      cols: 3,
+      rows: 1,
+      foreground: { r: 0, g: 0, b: 0 },
+      background,
+      cursor: { r: 0, g: 0, b: 0 },
+      cursorX: 1,
+      cursorY: 0,
+      cursorVisible: true,
+      cursorBlinking: false,
+      cursorStyle: 1,
+      dirtyRows: new Set([0]),
+      rowData: [
+        { cells: [blank, blank, blank], text: "", isWrapContinuation: false, wrapsToNext: false },
+      ],
+    };
+    const lightPixels = (hovered: boolean) => {
+      renderGhosttySnapshot({
+        ...layout,
+        context,
+        snapshot,
+        forceFull: true,
+        cursorOn: true,
+        hoveredLinkRange: hovered ? { start: { x: 0, y: 0 }, end: { x: 2, y: 0 } } : null,
+      });
+      // Down the middle of the cursor's cell.
+      return Array.from({ length: 64 }, (_, step) => 4.5 + step / 4).filter(
+        (y) => !isDarkAt(context, 15.7, y),
+      ).length;
+    };
+
+    expect(lightPixels(false)).toBe(0);
+    expect(lightPixels(true)).toBeGreaterThan(0);
   });
 
   // Cell 1 spans x 11.8 to 19.6 and row 0 spans y 4 to 21 in CSS pixels.

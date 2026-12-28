@@ -1,4 +1,5 @@
 import {
+  type ModelSelection,
   type ChatAttachment,
   CommandId,
   type OrchestrationV2Command,
@@ -8,14 +9,21 @@ import {
   type OrchestrationV2Run,
   OrchestrationV2ThreadProjection,
   ProviderInstanceId,
+  type RunId,
   ThreadId,
 } from "@t3tools/contracts";
 import { isSlashCommand } from "@t3tools/shared/composerTrigger";
+import { modelSelectionsEqual } from "@t3tools/shared/model";
 import { latestExecutedRun } from "@t3tools/shared/orchestrationV2ThreadError";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
+
+export const CanRememberProjectApproval = Context.Reference<boolean>(
+  "t3/orchestration-v2/CanRememberProjectApproval",
+  { defaultValue: () => false },
+);
 
 export const SteeringExecutionPolicyV2 = Schema.Literals(["active_steering", "interrupt_restart"]);
 export type SteeringExecutionPolicyV2 = typeof SteeringExecutionPolicyV2.Type;
@@ -188,7 +196,7 @@ export function providerSwitchWaitsForTurn(
 }
 
 export function providerTurnCapabilities(
-  projection: OrchestrationV2ThreadProjection,
+  projection: Pick<OrchestrationV2ThreadProjection, "providerThreads" | "providerSessions">,
   run: OrchestrationV2Run,
 ) {
   const providerThread = projection.providerThreads.find(
@@ -201,6 +209,44 @@ export function providerTurnCapabilities(
           (candidate) => candidate.id === providerThread.providerSessionId,
         );
   return providerSession?.capabilities.turns;
+}
+
+/**
+ * Whether a message nobody typed may join the target turn right now. Never one that waits on a
+ * request, compacts, would interrupt tools for it, or runs while the user holds the queue. A send
+ * with its own model or attachments also needs a turn that takes both without a restart.
+ */
+export function unattendedSteerAllowed(
+  projection: Pick<
+    OrchestrationV2ThreadProjection,
+    | "runs"
+    | "messages"
+    | "providerTurns"
+    | "providerThreads"
+    | "providerSessions"
+    | "runtimeRequests"
+  >,
+  targetRunId: RunId,
+  send?: { readonly modelSelection: ModelSelection; readonly hasAttachments: boolean },
+): boolean {
+  const target = projection.runs.find((run) => run.id === targetRunId);
+  if (target?.status !== "running") return false;
+  const targetMessage = projection.messages.find((message) => message.id === target.userMessageId);
+  const turns = providerTurnCapabilities(projection, target);
+  return (
+    targetMessage !== undefined &&
+    !isNativeMaintenanceCommand(targetMessage) &&
+    projection.providerTurns.some(
+      (turn) => turn.runAttemptId === target.activeAttemptId && turn.status === "running",
+    ) &&
+    !projection.runtimeRequests.some((request) => request.status === "pending") &&
+    !projection.runs.some((run) => run.status === "queued" && run.queueHeld === true) &&
+    turns?.supportsActiveSteering === true &&
+    turns.activeSteeringInterruptsTools !== true &&
+    (send === undefined ||
+      (!(send.hasAttachments && turns.activeSteeringAcceptsAttachments === false) &&
+        modelSelectionsEqual(target.modelSelection, send.modelSelection)))
+  );
 }
 
 function resolveDeliveryIntent(

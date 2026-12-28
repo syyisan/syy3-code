@@ -10,7 +10,6 @@ import {
   type ThreadTurnRepositoryDiff,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
-import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -18,10 +17,7 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
 import { CHECKPOINT_DIFF_MAX_OUTPUT_BYTES } from "../vcs/VcsDriver.ts";
-import {
-  checkpointRefForScopeOrdinal,
-  nestedScopePaths,
-} from "../orchestration-v2/CheckpointService.ts";
+import { nestedScopePaths } from "../orchestration-v2/CheckpointService.ts";
 import type { ProjectionCheckpointContext } from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import {
@@ -121,7 +117,6 @@ function repositoryDiffRange(
 export const make = Effect.gen(function* () {
   const threads = yield* ThreadManagement.ThreadManagementService;
   const checkpointStore = yield* CheckpointStore.CheckpointStore;
-  const digest = yield* Digest.Digest;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
 
@@ -304,10 +299,11 @@ export const make = Effect.gen(function* () {
 
       const projection = yield* threads.getCheckpointContext(input.threadId).pipe(
         Effect.mapError(
-          () =>
+          (cause) =>
             new CheckpointThreadNotFoundError({
               operation,
               threadId: input.threadId,
+              cause,
             }),
         ),
         Effect.withSpan("checkpoint.turnDiff.lookupContext"),
@@ -451,12 +447,10 @@ export const make = Effect.gen(function* () {
           : undefined;
       let fromCheckpointRef =
         input.fromTurnCount === 0
-          ? firstScope === undefined
-            ? undefined
-            : yield* checkpointRefForScopeOrdinal({
-                scopeId: firstScope.id,
-                ordinalWithinScope: 0,
-              }).pipe(Effect.provideService(Digest.Digest, digest))
+          ? projection.checkpoints.find(
+              (checkpoint) =>
+                checkpoint.scopeId === firstScope?.id && checkpoint.ordinalWithinScope === 0,
+            )?.ref
           : (parentCheckpointRef ??
             readyCheckpoints.find((checkpoint) => checkpoint.appRunOrdinal === input.fromTurnCount)
               ?.ref);

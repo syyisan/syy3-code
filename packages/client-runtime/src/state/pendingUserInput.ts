@@ -3,6 +3,7 @@ export interface PendingUserInputQuestion {
   readonly id: string;
   readonly options: ReadonlyArray<{ readonly label: string; readonly value?: string | undefined }>;
   readonly multiSelect?: boolean | undefined;
+  readonly minSelections?: number | undefined;
   readonly allowCustomAnswer?: boolean | undefined;
   readonly initialAnswer?: string | undefined;
   readonly required?: boolean | undefined;
@@ -76,6 +77,17 @@ export function resolvePendingUserInputAnswer(
   if (draft?.attachmentsBlocked) return null;
   const customAnswer = draftCustomAnswer(question, draft);
   const selectedOptionValues = normalizeSelectedOptionValues(question, draft?.selectedOptionValues);
+  // Text or attachments cannot stand in for a required minimum of checked options.
+  const selectionsRequired =
+    question.multiSelect === true &&
+    question.required === true &&
+    question.minSelections !== undefined;
+  const tooFewSelected =
+    question.multiSelect === true &&
+    (selectedOptionValues.length === 0
+      ? selectionsRequired
+      : selectedOptionValues.length < (question.minSelections ?? 1));
+  if (tooFewSelected) return null;
   if (customAnswer !== null && customAnswer.length > 0) {
     // A multi-select sends typed text as one more entry beside the checked options, even when
     // it spells one of them: `freeformAnswers` says which entry was typed.

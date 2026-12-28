@@ -5,7 +5,6 @@ import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { settlePromise } from "@t3tools/client-runtime/state/runtime";
 import type {
   DesktopPreviewAnnotationVoiceConfig,
-  DesktopPreviewRecordingArtifact,
   DesktopPreviewScreenshotArtifact,
 } from "@t3tools/contracts";
 import { previewStreamDownloadUrl } from "@t3tools/client-runtime/preview/server-browser-stream";
@@ -22,6 +21,7 @@ import {
   type ScopedThreadRef,
   DEFAULT_PREVIEW_ZOOM_FACTOR,
   PREVIEW_ZOOM_LEVELS,
+  PROVIDER_SEND_TURN_MAX_FILE_BYTES,
   type PreviewAdjustInput,
 } from "@t3tools/contracts";
 import {
@@ -57,18 +57,19 @@ import {
   resolveExternalServerUrl,
 } from "~/browser/browserTargetResolver";
 import { environmentCatalog } from "~/connection/catalog";
+import { isElectron } from "~/env";
 import { useEnvironmentSupportsServerBrowser } from "~/state/entities";
-import { useEnvironmentHttpBaseUrl, usePrimaryEnvironmentId } from "~/state/environments";
+import {
+  useEnvironmentHttpBaseUrl,
+  useEnvironmentMachine,
+  usePrimaryEnvironmentId,
+} from "~/state/environments";
 import { previewEnvironment } from "~/state/preview";
 import { usePreviewStreamAccess } from "~/state/previewStream";
 import { useAtomCommand } from "~/state/use-atom-command";
-import {
-  browserMiniPlayerSource,
-  selectThreadPreviewMiniPlayerTabId,
-  usePreviewMiniPlayerStore,
-} from "~/previewMiniPlayerStore";
+import { browserMiniPlayerSource, usePreviewMiniPlayerStore } from "~/previewMiniPlayerStore";
 import { readEnvironmentScope, useEnvironmentScope } from "~/state/session";
-import { useRightPanelStore } from "~/rightPanelStore";
+import { startPanelOpen, useRightPanelStore } from "~/rightPanelStore";
 
 import { effectiveShortcutsForCommand, shortcutLabelForCommand } from "~/keybindings";
 import { randomUUID } from "~/lib/utils";
@@ -76,6 +77,7 @@ import { primaryServerKeybindingsAtom } from "~/state/server";
 import { PreviewAnnotationSpeech } from "./PreviewAnnotationSpeech";
 import { previewBridge } from "./previewBridge";
 import { subscribePreviewAction } from "./previewActionBus";
+import { isHiddenFromPanel } from "./agentOpenedPreviews";
 import { closePreviewSession } from "./closePreviewSession";
 import { openPreviewSession } from "./openPreviewSession";
 import { showPreviewPopup } from "./showPreviewPopup";
@@ -93,10 +95,13 @@ import { isBrowserSettingsReadError } from "~/browser/openFileInPreview";
 import { PreviewFileNotShown, PreviewUnreachable } from "./PreviewUnreachable";
 import type { MessageResolver } from "~/i18n/messages";
 import { revealInFileExplorerLabel } from "./fileExplorerLabel";
+import { EnvironmentMachineIcon } from "~/components/EnvironmentMachineIcon";
 import { Badge } from "~/components/ui/badge";
 import { BrowserSurfaceSlot } from "~/browser/BrowserSurfaceSlot";
+import { toggleDesktopTabDevTools } from "~/browser/desktopTabLifetime";
 import {
   alternatePreviewRuntime,
+  rendersServerTabNatively,
   useDesktopLoadsLoopback,
   useRendersServerTabNatively,
 } from "~/browser/previewRuntime";
@@ -112,20 +117,22 @@ import {
   isBrowserRecordingStartCancelledError,
   startBrowserRecording,
   stopBrowserRecording,
+  type SavedBrowserRecording,
   useActiveBrowserRecordingTabIds,
 } from "~/browser/browserRecording";
 import { stackedThreadToast, toastManager } from "~/components/ui/toast";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
+import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
 import { useComposerHandleContext } from "~/composerHandleContext";
-import { fileAttachmentTooLargeMessage } from "@t3tools/client-runtime/state/attachments";
+import { uploadTooLargeMessage } from "@t3tools/client-runtime/state/attachments";
 import { observeResize } from "~/lib/observeResize";
 import { APP_BASE_NAME } from "~/branding";
 import { useOwnerWindow } from "~/lib/ownerWindow";
 
 type SavedCaptureArtifact = Pick<
-  DesktopPreviewScreenshotArtifact | DesktopPreviewRecordingArtifact,
+  DesktopPreviewScreenshotArtifact | SavedBrowserRecording,
   "id" | "path" | "mimeType" | "sizeBytes"
->;
+> &
+  Pick<SavedBrowserRecording, "blob">;
 
 interface Props {
   threadRef: ScopedThreadRef;
@@ -217,9 +224,6 @@ export function PreviewView({
     threadRef,
     BROWSER_HISTORY_MAX_ENTRIES_PER_PROJECT,
   );
-  const miniPlayerTabId = usePreviewMiniPlayerStore((state) =>
-    selectThreadPreviewMiniPlayerTabId(state.byThreadKey, threadRef),
-  );
   const addPreviewAnnotation = useComposerDraftStore((store) => store.addPreviewAnnotation);
   const addImage = useComposerDraftStore((store) => store.addImage);
   const composerRef = useComposerHandleContext();
@@ -294,6 +298,39 @@ export function PreviewView({
   // IPC interprets undefined profile ids as all profiles.
   const activeProfileId = snapshot?.profileId ?? DEFAULT_BROWSER_PROFILE_ID;
   const activeProfileName = previewProfileName(browserDefaults.profiles, activeProfileId, messages);
+  // Desktop and server browsers keep separate cookies under the same profile name.
+  // Only the desktop app can show both.
+  const hasTabInOtherBrowser =
+    isElectron &&
+    snapshot !== null &&
+    Object.values(previewState.sessions).some(
+      (session) =>
+        !isHiddenFromPanel(session, previewState.closingTabIds) &&
+        isServerTab !==
+          (session.runtime === "server" &&
+            !rendersServerTabNatively(threadRef.environmentId, primaryEnvironmentId, session)),
+    );
+  const environmentMachine = useEnvironmentMachine(threadRef.environmentId);
+  const serverBrowserName =
+    (threadRef.environmentId === primaryEnvironmentId ? null : environmentLabel) ??
+    messages(msg("Server"));
+  const profileLocation =
+    !isElectron || snapshot === null
+      ? null
+      : isServerTab
+        ? serverBrowserName
+        : messages(msg("Desktop app"));
+  const profileLabel = (
+    <>
+      <bdi>{activeProfileName}</bdi>
+      {profileLocation === null ? null : (
+        <>
+          {" · "}
+          <bdi>{profileLocation}</bdi>
+        </>
+      )}
+    </>
+  );
   const panelRect = useBrowserSurfaceStore((state) =>
     runtimeTabId ? (state.byTabId[runtimeTabId]?.rect ?? null) : null,
   );
@@ -312,9 +349,10 @@ export function PreviewView({
       focusPreviewPage(runtimeTabId);
       return activeProfileId;
     }
+    const openPanel = startPanelOpen();
     const result = await openPreviewSession({ openPreview: open, threadRef, url: resolvedUrl });
     if (result._tag === "Success") {
-      useRightPanelStore.getState().openBrowser(threadRef, result.value.tabId);
+      openPanel(() => useRightPanelStore.getState().openBrowser(threadRef, result.value.tabId));
     } else if (!isAtomCommandInterrupted(result)) {
       const error = squashAtomCommandFailure(result);
       if (isBrowserSettingsReadError(error)) {
@@ -503,6 +541,7 @@ export function PreviewView({
       : gt("Open on this computer");
   const handleMoveTab = async () => {
     if (!moveTarget || !tabId || !snapshot) return;
+    const openPanel = startPanelOpen();
     const result = await openPreviewSession({
       openPreview: open,
       threadRef,
@@ -528,16 +567,12 @@ export function PreviewView({
       });
       return;
     }
-    useRightPanelStore.getState().openBrowser(threadRef, result.value.tabId);
+    openPanel(() => useRightPanelStore.getState().openBrowser(threadRef, result.value.tabId));
     await closePreviewSession({ closePreview, snapshot, tabId, threadRef });
   };
 
   const handlePictureInPicture = () => {
     if (!tabId) return;
-    if (miniPlayerTabId === tabId) {
-      usePreviewMiniPlayerStore.getState().close(threadRef);
-      return;
-    }
     usePreviewMiniPlayerStore.getState().open(threadRef, browserMiniPlayerSource(tabId));
     useRightPanelStore.getState().close(threadRef);
   };
@@ -560,7 +595,7 @@ export function PreviewView({
         clearCache: () => void adjustServerTab({ clear: "cache" }),
         ...(nativeServerTab && previewBridge
           ? {
-              openDevTools: desktopCall(previewBridge.openDevTools),
+              openDevTools: desktopCall((id) => toggleDesktopTabDevTools(threadRef, id)),
               toggleNativePictureInPicture: () => handleNativePictureInPicture(),
               ...(canFindInPage ? { find: handleFind } : {}),
             }
@@ -584,7 +619,7 @@ export function PreviewView({
             void previewBridge
               ?.clearCache(threadRef.environmentId, activeProfileId)
               .catch(() => undefined),
-          openDevTools: desktopCall(previewBridge.openDevTools),
+          openDevTools: desktopCall((id) => toggleDesktopTabDevTools(threadRef, id)),
           toggleNativePictureInPicture: () => handleNativePictureInPicture(),
           ...(canFindInPage ? { find: handleFind } : {}),
         }
@@ -617,13 +652,35 @@ export function PreviewView({
       type: artifact.mimeType,
     });
     if (!limit) return wrongChat;
-    if ("error" in limit) return limit.error;
-    // Checked before reading so an oversized recording never crosses IPC.
-    if (artifact.sizeBytes > limit.maxBytes) {
-      return fileAttachmentTooLargeMessage(name, limit.maxBytes, m);
+    const maxBytes = "error" in limit ? 0 : limit.maxBytes;
+    // Checked before reading so an oversized recording never crosses IPC, whatever the chat takes.
+    const readableBytes = Math.min(maxBytes, PROVIDER_SEND_TURN_MAX_FILE_BYTES);
+    let file: File;
+    if (artifact.sizeBytes <= readableBytes) {
+      const bytes = await bridge.readArtifact(artifact.id, readableBytes);
+      file = new File([bytes as Uint8Array<ArrayBuffer>], name, { type: artifact.mimeType });
+    } else {
+      const draftKey = composerRef?.current?.getAttachmentTargetKey();
+      // The capture is already a file on this machine, so an agent that may read it gets its path.
+      const byPath = composerRef?.current?.attachLocalFilePathToThread(
+        captureThreadRef,
+        artifact.path,
+      );
+      if (!byPath) return wrongChat;
+      if (await byPath) return null;
+      if ("error" in limit) return limit.error;
+      // Any other agent gets an upload of the recorder's bytes, where the route takes the size.
+      if (artifact.blob === undefined || artifact.sizeBytes > maxBytes) {
+        return uploadTooLargeMessage(
+          { name, sizeBytes: artifact.sizeBytes },
+          artifact.blob ? maxBytes : readableBytes,
+          artifact.blob !== undefined && limit.indirectUploadRoute,
+          m,
+        );
+      }
+      if (composerRef?.current?.getAttachmentTargetKey() !== draftKey) return wrongChat;
+      file = new File([artifact.blob], name, { type: artifact.mimeType });
     }
-    const bytes = await bridge.readArtifact(artifact.id, limit.maxBytes);
-    const file = new File([bytes as Uint8Array<ArrayBuffer>], name, { type: artifact.mimeType });
     const staging = composerRef?.current?.attachFilesToThread(captureThreadRef, [file]);
     if (!staging) return wrongChat;
     // The composer reports why its intake declined the file; this only keeps the toast honest.
@@ -1016,7 +1073,6 @@ export function PreviewView({
         onPictureInPicture={
           tabId && (isServerTab || previewBridge) ? handlePictureInPicture : undefined
         }
-        pictureInPicture={miniPlayerTabId === tabId}
         pictureInPictureDisabled={
           showEmptyState || isUnreachable || (!isServerTab && !desktopOverlay?.hasWebContents)
         }
@@ -1029,13 +1085,22 @@ export function PreviewView({
             : undefined
         }
         leadingActions={
-          activeProfileId !== browserDefaults.profileId ? (
-            <Tooltip>
-              <TooltipTrigger render={<Badge variant="outline" className="max-w-28 shrink-0" />}>
-                <span className="truncate">{activeProfileName}</span>
-              </TooltipTrigger>
-              <TooltipPopup side="top">{activeProfileName}</TooltipPopup>
-            </Tooltip>
+          activeProfileId !== browserDefaults.profileId || hasTabInOtherBrowser ? (
+            <SharedTooltipTrigger
+              render={<Badge variant="outline" className="max-w-28 shrink-0" />}
+              label={profileLabel}
+              side="top"
+            >
+              <span className="truncate" dir="auto">
+                {activeProfileName}
+              </span>
+              {isElectron && isServerTab ? (
+                <EnvironmentMachineIcon aria-hidden kind={environmentMachine} />
+              ) : null}
+              {profileLocation === null ? null : (
+                <span className="sr-only">, {profileLocation}</span>
+              )}
+            </SharedTooltipTrigger>
           ) : null
         }
         trailingActions={
@@ -1049,7 +1114,7 @@ export function PreviewView({
               {...(moveTarget
                 ? { move: { label: moveLabel, onMove: () => void handleMoveTab() } }
                 : {})}
-              profileName={activeProfileName}
+              profileLabel={profileLabel}
               findShortcutLabel={shortcutLabelForCommand(keybindings, "preview.find", {
                 context: { previewFocus: true },
               })}

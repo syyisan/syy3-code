@@ -1,7 +1,7 @@
 import { useAtomCommand } from "~/state/use-atom-command";
 import type { EnvironmentId, PullRequestRef, PullRequestReviewVerdict } from "@t3tools/contracts";
-import { CheckIcon, MessageSquareIcon, XCircleIcon } from "lucide-react";
-import { msg, useGT, useMessages } from "gt-react";
+import { CheckIcon, MessageSquareIcon, XCircleIcon, XIcon } from "lucide-react";
+import { msg, T, useGT, useMessages } from "gt-react";
 import { useEffect, useState, type ReactNode, type RefObject } from "react";
 
 import { m } from "~/i18n/messages";
@@ -11,11 +11,13 @@ import { pullRequestEnvironment } from "~/state/pullRequests";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 
 import { isCommentSubmitShortcut } from "../diffs/commentSubmitShortcut";
+import { Alert, AlertDescription, AlertTitle } from "../ui/alert";
 import { Button } from "../ui/button";
 import { Select, SelectItem, SelectPopup, SelectTrigger } from "../ui/select";
 import { toastManager } from "../ui/toast";
-import { readableFailure } from "./pullRequestDetail.logic";
+import { postedReviewParts, readableFailure } from "./pullRequestDetail.logic";
 import {
+  type PendingReviewComment,
   pullRequestReviewKey,
   usePendingReviewComments,
   usePullRequestReviewStore,
@@ -59,6 +61,18 @@ const VERDICTS: ReadonlyArray<{
   },
 ];
 
+const commentsFromOtherHeads = (
+  comments: ReadonlyArray<PendingReviewComment>,
+  headSha: string | undefined,
+) => (headSha === undefined ? [] : comments.filter((comment) => comment.headSha !== headSha));
+
+const commentLocation = ({ path, position }: PendingReviewComment) =>
+  `${path}:${
+    position.kind === "deleted" || (position.kind === "context" && position.side === "left")
+      ? position.oldLine
+      : position.newLine
+  }`;
+
 export function PullRequestReviewForm({
   environmentId,
   active,
@@ -97,6 +111,8 @@ export function PullRequestReviewForm({
   const reviewKey = pullRequestReviewKey(reference);
   const body = usePullRequestReviewStore((store) => store.summaries[reviewKey] ?? "");
   const removeComments = usePullRequestReviewStore((store) => store.removeComments);
+  const moveComments = usePullRequestReviewStore((store) => store.moveComments);
+  const movedComments = commentsFromOtherHeads(comments, headSha);
   const setSummary = usePullRequestReviewStore((store) => store.setSummary);
   const speech = useTextFieldSpeech({
     environmentId,
@@ -124,6 +140,8 @@ export function PullRequestReviewForm({
   const submit = async (verdict: (typeof VERDICTS)[number], text: string) => {
     const submittedComments = usePullRequestReviewStore.getState().drafts[reviewKey] ?? [];
     if (pending || !canSubmit(verdict.value, text, submittedComments.length)) return;
+    // Dictation can finish after the draft or the head changed.
+    if (commentsFromOtherHeads(submittedComments, headSha).length > 0) return;
     const submittedBody = text;
     onPendingChange(true);
     const result = await submitReview({
@@ -138,12 +156,27 @@ export function PullRequestReviewForm({
     });
     onPendingChange(false);
     if (result._tag === "Failure") {
+      const failure = squashAtomCommandFailure(result);
+      const posted = postedReviewParts(failure);
+      if (posted !== null) {
+        // Sending these again would post them twice.
+        removeComments(
+          reviewKey,
+          submittedComments.slice(0, posted.comments).map((comment) => comment.id),
+        );
+        if (posted.body) clearSummary(reviewKey, submittedBody);
+      }
       toastManager.add({
         type: "error",
-        title: m(msg("The review could not be submitted")),
+        title:
+          posted === null
+            ? m(msg("The review could not be submitted"))
+            : m(msg("Only part of the review was submitted")),
         description: readableFailure(
-          squashAtomCommandFailure(result),
-          m(msg("The host refused the review. Your draft is still here to try again.")),
+          failure,
+          posted === null
+            ? m(msg("The host refused the review. Your draft is still here to try again."))
+            : m(msg("What was already posted has been removed from your draft.")),
         ),
       });
       onRefused();
@@ -194,6 +227,55 @@ export function PullRequestReviewForm({
           }
         }}
       />
+      {headSha !== undefined && movedComments.length > 0 ? (
+        <Alert variant="warning" size="compact" className="mt-2">
+          <AlertTitle>
+            <T>These line comments may be from earlier commits</T>
+          </AlertTitle>
+          <AlertDescription>
+            <T>Check that their lines still match before you submit the review.</T>
+            <ul className="flex max-h-40 flex-col gap-1.5 overflow-y-auto">
+              {movedComments.map((comment) => (
+                <li key={comment.id} className="flex items-start gap-2">
+                  <div className="min-w-0 flex-1">
+                    <div className="font-mono text-2xs wrap-anywhere">
+                      {commentLocation(comment)}
+                    </div>
+                    <div className="line-clamp-2 wrap-anywhere">{comment.body}</div>
+                  </div>
+                  <Button
+                    size="icon-xs"
+                    variant="ghost"
+                    disabled={pending}
+                    aria-label={gt("Remove the comment on {location}", {
+                      location: commentLocation(comment),
+                    })}
+                    onClick={() => removeComments(reviewKey, [comment.id])}
+                  >
+                    <XIcon className="size-3.5" />
+                  </Button>
+                </li>
+              ))}
+            </ul>
+            <div>
+              <Button
+                size="xs"
+                variant="outline"
+                disabled={pending}
+                onClick={() =>
+                  moveComments(
+                    reviewKey,
+                    movedComments.map((comment) => comment.id),
+                    headSha,
+                  )
+                }
+              >
+                <T>Keep them on the shown commits</T>
+              </Button>
+            </div>
+          </AlertDescription>
+        </Alert>
+      ) : null}
       <div className="mt-2 flex flex-wrap items-center justify-end gap-2">
         <TextFieldSpeechControls speech={speech} disabled={pending} />
         {offered.length > 1 ? (
@@ -227,6 +309,7 @@ export function PullRequestReviewForm({
           disabled={
             speech.preparing ||
             pending ||
+            movedComments.length > 0 ||
             selectedVerdict === undefined ||
             (!canSubmit(selectedVerdict.value, body, comments.length) && !speech.blocksSubmission)
           }

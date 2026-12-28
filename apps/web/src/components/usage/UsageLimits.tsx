@@ -10,6 +10,7 @@ import {
 } from "@t3tools/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import { normalizeProviderAccentColor } from "@t3tools/client-runtime/state/provider-instance-display";
+import { resetCreditFailureText } from "@t3tools/client-runtime/state/usage";
 import {
   type LimitPace,
   paceOf,
@@ -38,7 +39,7 @@ import {
   AlertDialogTitle,
 } from "../ui/alert-dialog";
 import { Button } from "../ui/button";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { UsageLimitsPooled } from "./UsageLimitsPooled";
 import { formatResetsIn, resetCreditChoices } from "@t3tools/shared/usageLimitsCopy";
 import { PROVIDER_PRESENTATION } from "./usageProviders";
@@ -66,20 +67,19 @@ export function PaceIcon({ pace }: { readonly pace: LimitPace }) {
   const Icon = PACE[pace].icon;
   const m = useMessages();
   return (
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <span
-            role="img"
-            aria-label={m(PACE[pace].label)}
-            className="inline-flex text-muted-foreground"
-          />
-        }
-      >
-        <Icon className="size-3.5" aria-hidden />
-      </TooltipTrigger>
-      <TooltipPopup side="top">{m(PACE[pace].label)}</TooltipPopup>
-    </Tooltip>
+    <SharedTooltipTrigger
+      render={
+        <span
+          role="img"
+          aria-label={m(PACE[pace].label)}
+          className="inline-flex text-muted-foreground"
+        />
+      }
+      label={m(PACE[pace].label)}
+      side="top"
+    >
+      <Icon className="size-3.5" aria-hidden />
+    </SharedTooltipTrigger>
   );
 }
 
@@ -95,11 +95,6 @@ function paceMarkStyles(timeLeft: number | null) {
     tick: { left: at },
     gap: {
       clipPath: `polygon(${near} ${near}, ${left} ${near}, ${left} ${far}, ${right} ${far}, ${right} ${near}, ${far} ${near}, ${far} ${far}, ${near} ${far})`,
-    },
-    // For a track painted on an element that also draws focus rings, which a clip would cut.
-    gappedTrack: {
-      backgroundColor: "transparent",
-      backgroundImage: `linear-gradient(to right, var(--color-muted) ${left}, transparent ${left}, transparent ${right}, var(--color-muted) ${right})`,
     },
   };
 }
@@ -160,37 +155,17 @@ function WindowBar({
           });
 
   return (
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <div
-            ref={barRef}
-            role="img"
-            aria-label={summary}
-            tabIndex={0}
-            className="relative h-6 cursor-default rounded-full outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background forced-colors:border"
-          />
-        }
-      >
-        {/* Clip both layers so the gap exposes even a translucent composer surface. */}
-        <div className="absolute inset-0" style={paceMark?.gap}>
-          <div className="absolute inset-x-0 inset-y-1.5 rounded-full bg-muted" />
-          {remaining > 0 ? (
-            <div
-              className="absolute inset-y-1.5 left-0 rounded-full forced-colors:bg-[Highlight]!"
-              style={{ width: `${remaining}%`, backgroundColor: color }}
-            />
-          ) : null}
-        </div>
-        {paceMark ? (
-          <span
-            aria-hidden
-            className="absolute inset-y-1 w-0.5 -translate-x-1/2 rounded-full bg-foreground forced-colors:outline"
-            style={paceMark.tick}
-          />
-        ) : null}
-      </TooltipTrigger>
-      <TooltipPopup side="top">
+    <SharedTooltipTrigger
+      render={
+        <div
+          ref={barRef}
+          role="img"
+          aria-label={summary}
+          tabIndex={0}
+          className="relative h-6 cursor-default rounded-full outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background forced-colors:border"
+        />
+      }
+      label={
         <div className="flex flex-col gap-0.5">
           <span className="text-foreground">
             {timeLeft !== null
@@ -210,8 +185,27 @@ function WindowBar({
             </span>
           ) : null}
         </div>
-      </TooltipPopup>
-    </Tooltip>
+      }
+      side="top"
+    >
+      {/* Clip both layers so the gap exposes even a translucent composer surface. */}
+      <div className="absolute inset-0" style={paceMark?.gap}>
+        <div className="absolute inset-x-0 inset-y-1.5 rounded-full bg-muted" />
+        {remaining > 0 ? (
+          <div
+            className="absolute inset-y-1.5 left-0 rounded-full forced-colors:bg-[Highlight]!"
+            style={{ width: `${remaining}%`, backgroundColor: color }}
+          />
+        ) : null}
+      </div>
+      {paceMark ? (
+        <span
+          aria-hidden
+          className="absolute inset-y-1 w-0.5 -translate-x-1/2 rounded-full bg-foreground forced-colors:outline"
+          style={paceMark.tick}
+        />
+      ) : null}
+    </SharedTooltipTrigger>
   );
 }
 
@@ -276,25 +270,21 @@ export function useResetCredit(environmentId: EnvironmentId) {
   // Kept after close so the dialog's text survives its exit animation.
   const [choice, setChoice] = useState<ResetCreditChoice | null>(null);
   const [confirming, setConfirming] = useState(false);
-  const [busy, setBusy] = useState(false);
+  const [busyKey, setBusyKey] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
 
   const redeem = async () => {
     setConfirming(false);
     if (!choice || !readEnvironmentScope(environmentId, AuthProvidersManageScope)) return;
-    setBusy(true);
+    setBusyKey(choice.key);
     setStatus(null);
     const result = await consume({ environmentId, input: choice.input });
-    setBusy(false);
+    setBusyKey(null);
     if (result._tag === "Success") {
       setStatus(result.value.warning ?? m(OUTCOME_TEXT[result.value.outcome]));
       return;
     }
-    setStatus(
-      "error" in result.cause && result.cause.error instanceof Error
-        ? result.cause.error.message
-        : m(msg("Could not use the reset credit.")),
-    );
+    setStatus(resetCreditFailureText(result, m));
   };
 
   const confirm = (next: ResetCreditChoice) => {
@@ -303,7 +293,16 @@ export function useResetCredit(environmentId: EnvironmentId) {
     setConfirming(true);
   };
 
-  return { canManageProviders, choice, confirming, setConfirming, confirm, busy, status, redeem };
+  return {
+    canManageProviders,
+    choice,
+    confirming,
+    setConfirming,
+    confirm,
+    busyKey,
+    status,
+    redeem,
+  };
 }
 
 /** Require confirmation because redemption spends credits. Mount outside popovers, which stack above
@@ -354,8 +353,16 @@ export function ResetCredits({
   readonly credits: ServerProviderResetCredits;
   readonly now: number;
 }) {
-  const { canManageProviders, choice, confirming, setConfirming, confirm, busy, status, redeem } =
-    useResetCredit(environmentId);
+  const {
+    canManageProviders,
+    choice,
+    confirming,
+    setConfirming,
+    confirm,
+    busyKey,
+    status,
+    redeem,
+  } = useResetCredit(environmentId);
   const gt = useGT();
   const m = useMessages();
   if (credits.availableCount === 0 && status === null) return null;
@@ -368,10 +375,10 @@ export function ResetCredits({
             <Button
               size="xs"
               variant="outline"
-              disabled={busy || !canManageProviders}
+              disabled={busyKey !== null || !canManageProviders}
               onClick={() => confirm(choice)}
             >
-              {busy ? gt("Using…") : choice.actionLabel}
+              {busyKey === choice.key ? gt("Using…") : choice.actionLabel}
             </Button>
           ) : null}
         </div>

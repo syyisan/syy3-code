@@ -1,4 +1,8 @@
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
+import { it as effectIt } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import * as ElectronApp from "../electron/ElectronApp.ts";
+import { applyLanguage } from "../i18n/messages.ts";
 import { MacPermissionHelper } from "./MacPermissionHelper.ts";
 import type { SettingsWindow } from "./MacSettingsWindow.ts";
 
@@ -122,4 +126,20 @@ it("does not reopen a superseded helper when its initial probe completes", async
   await first;
   expect(windows).toHaveLength(1);
   expect(windows[0]!.destroyed).toBe(false);
+});
+
+effectIt.effect("declares the language its text is in", () => {
+  const setLanguage = (language: string) =>
+    applyLanguage(language).pipe(
+      Effect.provideService(ElectronApp.ElectronApp, {
+        preferredSystemLanguages: Effect.succeed([]),
+      } as unknown as ElectronApp.ElectronApp["Service"]),
+    );
+  return Effect.gen(function* () {
+    yield* setLanguage("ja");
+    yield* Effect.promise(open);
+    const html = decodeURIComponent(String(mocks.loadURL.mock.calls[0]![0]));
+    expect(html).toContain('<html lang="ja">');
+    expect(html).toContain("ドラッグ");
+  }).pipe(Effect.ensuring(setLanguage("en")));
 });

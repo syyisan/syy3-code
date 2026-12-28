@@ -2,6 +2,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
+  ChatAttachmentId,
   CommandId,
   EnvironmentId,
   OrchestratorMcpFailure,
@@ -19,14 +20,24 @@ import * as Hex from "effect/encoding/Hex";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Ref from "effect/Ref";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as Option from "effect/Option";
+import * as TestClock from "effect/testing/TestClock";
 
+import * as ServerConfig from "../config.ts";
+import * as DeviceService from "../device/DeviceService.ts";
+import * as PreviewManager from "../preview/Manager.ts";
+import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
+import * as TerminalManager from "../terminal/Manager.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import * as EventSink from "./EventSink.ts";
+import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventStore from "./EventStore.ts";
 import { OrchestratorDispatchError, OrchestratorProjectionError } from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
+import * as ResourceCleanup from "./ResourceCleanupService.ts";
 import * as ThreadImportService from "./ThreadImportService.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
 
@@ -102,6 +113,7 @@ const layerService = (
               beforeLookup.pipe(
                 Effect.andThen(projections.getThreadShell(threadId).pipe(Effect.orDie)),
               ),
+            getShellSnapshot: () => projections.getShellSnapshot().pipe(Effect.orDie),
             dispatch: (command) =>
               Ref.update(dispatched, (seen) => [...seen, command.commandId]).pipe(
                 Effect.andThen(
@@ -128,6 +140,7 @@ const layerService = (
       ),
     ),
     Layer.provide(EventSink.layer),
+    Layer.provide(EffectOutbox.layer),
     Layer.provide(CommandReceiptStore.layer),
     Layer.provide(NodeCrypto.layer),
   );
@@ -190,6 +203,40 @@ it.effect("an import writes the conversation as imported history, once", () =>
   }),
 );
 
+it.effect("a failed import says where the checkout it could not remove is", () =>
+  Effect.gen(function* () {
+    const dispatched = yield* Ref.make<ReadonlyArray<CommandId>>([]);
+    yield* Effect.gen(function* () {
+      const imports = yield* ThreadImportService.ThreadImportService;
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`
+        CREATE TRIGGER refuse_events BEFORE INSERT ON orchestration_events
+        BEGIN SELECT RAISE(ABORT, 'disk full'); END
+      `;
+      const failWith = (kept: string | null) =>
+        imports
+          .importThread({
+            ...request,
+            workspace: () =>
+              Effect.succeed({
+                worktreePath: "/tree",
+                branch: null,
+                undo: Effect.succeed(kept),
+              }),
+          })
+          .pipe(
+            Effect.flip,
+            Effect.map((error) => error.message),
+          );
+      assert.equal(yield* failWith(null), "The thread could not be imported.");
+      assert.equal(
+        yield* failWith("/tree"),
+        "The thread could not be imported. The folder made for it could not be removed and is still at /tree.",
+      );
+    }).pipe(Effect.provide(layerFor(dispatched)));
+  }),
+);
+
 it.effect("a continuation failure still confirms the imported thread", () =>
   Effect.gen(function* () {
     const dispatched = yield* Ref.make<ReadonlyArray<CommandId>>([]);
@@ -209,9 +256,10 @@ it.effect("a handoff refused for a missing provider stays refused; a new one lan
     const dispatched = yield* Ref.make<ReadonlyArray<CommandId>>([]);
     const installed = yield* Ref.make<ReadonlyArray<ProviderInstanceId>>([]);
     const prepared = yield* Ref.make(0);
-    const workspace = Ref.update(prepared, (count) => count + 1).pipe(
-      Effect.as({ worktreePath: "/worktree", branch: null, undo: Effect.void }),
-    );
+    const workspace = () =>
+      Ref.update(prepared, (count) => count + 1).pipe(
+        Effect.as({ worktreePath: "/worktree", branch: null, undo: Effect.succeed(null) }),
+      );
     yield* Effect.gen(function* () {
       const imports = yield* ThreadImportService.ThreadImportService;
       const projections = yield* ProjectionStore.ProjectionStoreV2;
@@ -248,15 +296,21 @@ it.effect("a handoff refused for a missing provider stays refused; a new one lan
 it.effect("an unusable upload refuses only its own request, a failed checkout the handoff", () =>
   Effect.gen(function* () {
     const dispatched = yield* Ref.make<ReadonlyArray<CommandId>>([]);
-    const workspace = Effect.succeed({ worktreePath: "/tree", branch: null, undo: Effect.void });
+    const workspace = () =>
+      Effect.succeed({
+        worktreePath: "/tree",
+        branch: null,
+        undo: Effect.succeed(null),
+      });
     yield* Effect.gen(function* () {
       const imports = yield* ThreadImportService.ThreadImportService;
       const lost = yield* imports
         .importThread({
           ...request,
-          workspace: Effect.fail(
-            new ThreadImportService.ThreadImportUploadError({ reason: "Upload it again." }),
-          ),
+          workspace: () =>
+            Effect.fail(
+              new ThreadImportService.ThreadImportUploadError({ reason: "Upload it again." }),
+            ),
         })
         .pipe(Effect.flip);
       assert.equal(lost._tag, "ThreadImportUploadError");
@@ -266,12 +320,13 @@ it.effect("an unusable upload refuses only its own request, a failed checkout th
       const diverged = yield* imports
         .importThread({
           ...other,
-          workspace: Effect.fail(
-            new OrchestratorMcpFailure({
-              code: "invalid_request",
-              message: "The branch diverged.",
-            }),
-          ),
+          workspace: () =>
+            Effect.fail(
+              new OrchestratorMcpFailure({
+                code: "invalid_request",
+                message: "The branch diverged.",
+              }),
+            ),
         })
         .pipe(Effect.flip);
       assert.equal(diverged._tag, "ThreadImportRefusedError");
@@ -281,14 +336,35 @@ it.effect("an unusable upload refuses only its own request, a failed checkout th
   }),
 );
 
+it.effect("a move with no place to land is refused for good unless it landed before", () =>
+  Effect.gen(function* () {
+    const dispatched = yield* Ref.make<ReadonlyArray<CommandId>>([]);
+    yield* Effect.gen(function* () {
+      const imports = yield* ThreadImportService.ThreadImportService;
+      const refused = yield* imports.refuseImport(source, "No folder.").pipe(Effect.flip);
+      assert.equal(refused._tag, "ThreadImportRefusedError");
+      const late = yield* imports.importThread(request).pipe(Effect.flip);
+      assert.equal(late.message, "No folder.");
+
+      const landed = { ...request, source: { ...source, handoffId: "handoff-2" } };
+      const first = yield* imports.importThread(landed);
+      // Its source must not take turns again while the thread lives here too.
+      const undecided = yield* imports.refuseImport(landed.source, "No folder.").pipe(Effect.flip);
+      assert.equal(undecided._tag, "ThreadImportWriteError");
+      assert.deepEqual(yield* imports.importThread(landed), { ...first, created: false });
+    }).pipe(Effect.provide(layerFor(dispatched)));
+  }),
+);
+
 it.effect("a retry that cannot look up the thread makes no second checkout for it", () =>
   Effect.gen(function* () {
     const dispatched = yield* Ref.make<ReadonlyArray<CommandId>>([]);
     const readable = yield* Ref.make(true);
     const prepared = yield* Ref.make(0);
-    const workspace = Ref.update(prepared, (count) => count + 1).pipe(
-      Effect.as({ worktreePath: "/worktree", branch: null, undo: Effect.void }),
-    );
+    const workspace = () =>
+      Ref.update(prepared, (count) => count + 1).pipe(
+        Effect.as({ worktreePath: "/worktree", branch: null, undo: Effect.succeed(null) }),
+      );
     const beforeLookup = Ref.get(readable).pipe(
       Effect.flatMap((ok) =>
         ok
@@ -327,9 +403,10 @@ const refusalOfSource = Digest.Digest.pipe(
     return { threadId, commandId: CommandId.make(`command:thread-import:${threadId}:refused`) };
   }),
 );
-const diverged = Effect.fail(
-  new OrchestratorMcpFailure({ code: "invalid_request", message: "The branch diverged." }),
-);
+const diverged = () =>
+  Effect.fail(
+    new OrchestratorMcpFailure({ code: "invalid_request", message: "The branch diverged." }),
+  );
 
 it.effect.each([
   [
@@ -354,7 +431,12 @@ it.effect.each([
 ] as const)("a refusal whose id %s holds is not kept, so it refuses nothing for good", ([, held]) =>
   Effect.gen(function* () {
     const dispatched = yield* Ref.make<ReadonlyArray<CommandId>>([]);
-    const workspace = Effect.succeed({ worktreePath: "/tree", branch: null, undo: Effect.void });
+    const workspace = () =>
+      Effect.succeed({
+        worktreePath: "/tree",
+        branch: null,
+        undo: Effect.succeed(null),
+      });
     yield* Effect.gen(function* () {
       const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
       const { threadId, commandId } = yield* refusalOfSource;
@@ -393,7 +475,12 @@ it.effect("a refusal still holds for a late import after a restart", () =>
       Layer.fresh,
     );
     const dispatched = yield* Ref.make<ReadonlyArray<CommandId>>([]);
-    const workspace = Effect.succeed({ worktreePath: "/tree", branch: null, undo: Effect.void });
+    const workspace = () =>
+      Effect.succeed({
+        worktreePath: "/tree",
+        branch: null,
+        undo: Effect.succeed(null),
+      });
     const importWith = (
       input: Parameters<ThreadImportService.ThreadImportService["Service"]["importThread"]>[0],
     ) =>
@@ -413,4 +500,113 @@ it.effect("a refusal still holds for a late import after a restart", () =>
     );
     assert.deepEqual(threads.threads, []);
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect.each([false, true])(
+  "attachment claims survive reopening the database (commit: %s)",
+  (committed) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-import-attachments-" });
+      const config = ServerConfig.layerTest(process.cwd(), dir);
+      const storage = Layer.mergeAll(
+        EventStore.layer,
+        ProjectionStore.layer,
+        EffectOutbox.layer,
+      ).pipe(
+        Layer.provideMerge(SqlitePersistence.layerFromPath(path.join(dir, "import.sqlite"))),
+        Layer.provide(NodeCrypto.layer),
+        Layer.fresh,
+      );
+      const dispatched = yield* Ref.make<ReadonlyArray<CommandId>>([]);
+      const id = ChatAttachmentId.make("thread-import-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee-txt");
+      const attachmentsDir = yield* ServerConfig.ServerConfig.pipe(
+        Effect.map((config) => config.attachmentsDir),
+        Effect.provide(config),
+      );
+      const file = path.join(attachmentsDir, `${id}.txt`);
+      const attempt = yield* ThreadImportService.ThreadImportService.pipe(
+        Effect.flatMap((service) =>
+          service.importThread({
+            ...request,
+            conversation: (_threadId, reserve) =>
+              reserve([id]).pipe(
+                Effect.andThen(fs.writeFileString(file, "attached text").pipe(Effect.orDie)),
+                Effect.andThen(
+                  committed
+                    ? Effect.succeed({
+                        messages: [
+                          {
+                            ...history[0]!,
+                            attachments: [
+                              {
+                                id,
+                                name: "notes.txt",
+                                type: "file" as const,
+                                mimeType: "text/plain",
+                                sizeBytes: 13,
+                              },
+                            ],
+                          },
+                        ],
+                        undo: Effect.die("the process stopped before cleanup"),
+                        commit: Effect.die("the process stopped after commit"),
+                      })
+                    : Effect.die("the process stopped before commit"),
+                ),
+                Effect.orDie,
+              ),
+          }),
+        ),
+        Effect.provide(layerService(dispatched).pipe(Layer.provide(storage))),
+        Effect.exit,
+      );
+      assert.equal(attempt._tag, "Failure");
+      assert.isTrue(yield* fs.exists(file));
+      yield* TestClock.adjust("24 hours");
+      yield* Effect.gen(function* () {
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        const outbox = yield* EffectOutbox.EffectOutboxV2;
+        const threads = (yield* projections.getShellSnapshot()).threads;
+        assert.lengthOf(threads, committed ? 1 : 0);
+        const cleanup = yield* outbox.claimNext({ workerId: "test-cleanup", lane: "housekeeping" });
+        if (committed) {
+          assert.isTrue(Option.isNone(cleanup));
+          const service = yield* ThreadImportService.ThreadImportService;
+          const retried = yield* service.importThread({
+            ...request,
+            conversation: () => Effect.die("a committed import must not claim again"),
+          });
+          assert.isFalse(retried.created);
+          const { messages } = yield* projections.getThreadRecords(retried.threadId, ["messages"]);
+          assert.equal(messages[0]?.attachments[0]?.id, id);
+          assert.equal(yield* fs.readFileString(file), "attached text");
+        } else {
+          const job = yield* Effect.fromOption(cleanup);
+          assert.equal(job.request.type, "attachment.cleanup");
+          if (job.request.type !== "attachment.cleanup") return;
+          const resources = yield* ResourceCleanup.ResourceCleanupService;
+          yield* resources.cleanupAttachments(job.request.attachmentIds);
+          assert.isFalse(yield* fs.exists(file));
+        }
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            layerService(dispatched).pipe(Layer.provideMerge(storage)),
+            ResourceCleanup.layer.pipe(
+              Layer.provide(
+                Layer.mergeAll(
+                  config,
+                  Layer.mock(DeviceService.DeviceService)({}),
+                  Layer.mock(PreviewManager.PreviewManager)({}),
+                  Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
+                  Layer.mock(TerminalManager.TerminalManager)({}),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );

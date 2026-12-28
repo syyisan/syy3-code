@@ -8,6 +8,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import { TestClock } from "effect/testing";
 
+import { makeThreadProjectionFixture } from "../test-fixtures";
 import * as ConnectionStorage from "./storage";
 
 describe("IndexedDB query cache", () => {
@@ -70,3 +71,68 @@ describe("IndexedDB query cache", () => {
     }).pipe(Effect.provide(ConnectionStorage.layer)),
   );
 });
+
+it.effect("opens a saved thread whose text is gzipped", () =>
+  Effect.gen(function* () {
+    const cache = yield* Persistence.EnvironmentCacheStore;
+    const environmentId = EnvironmentId.make("packed-thread");
+    const projection = makeThreadProjectionFixture();
+    yield* cache.saveThread(environmentId, { snapshotSequence: 7, projection });
+    yield* Effect.promise(async () => {
+      const settled = <A>(request: IDBRequest<A>) =>
+        new Promise<A>((resolve, reject) => {
+          request.addEventListener("success", () => resolve(request.result));
+          request.addEventListener("error", () => reject(request.error));
+        });
+      const database = await settled(indexedDB.open("t3code:connection-runtime"));
+      const key = `${environmentId}:${projection.thread.id}`;
+      const text: string = await settled(
+        database.transaction("thread").objectStore("thread").get(key),
+      );
+      const gzip = await new Response(
+        new Blob([text]).stream().pipeThrough(new CompressionStream("gzip")),
+      ).arrayBuffer();
+      const store = database.transaction("thread", "readwrite").objectStore("thread");
+      await settled(
+        store.put(
+          { head: text.slice(0, text.indexOf('"projection":')), gzip: new Uint8Array(gzip) },
+          key,
+        ),
+      );
+      database.close();
+    });
+
+    const loaded = Option.getOrThrow(yield* cache.loadThread(environmentId, projection.thread.id));
+    expect(loaded.snapshotSequence).toBe(7);
+    expect(loaded.projection.thread.id).toBe(projection.thread.id);
+  }).pipe(Effect.provide(ConnectionStorage.layer)),
+);
+
+it.effect("checks that a connection can be saved without leaving anything in the catalog", () =>
+  Effect.gen(function* () {
+    const registrations = yield* Persistence.ConnectionRegistrationStore;
+    const catalogRows = Effect.promise(
+      () =>
+        new Promise<ReadonlyArray<IDBValidKey>>((resolve, reject) => {
+          const opened = indexedDB.open("t3code:connection-runtime");
+          opened.addEventListener("error", () => reject(opened.error));
+          opened.addEventListener("success", () => {
+            const database = opened.result;
+            const keys = database.transaction("catalog").objectStore("catalog").getAllKeys();
+            keys.addEventListener("error", () => reject(keys.error));
+            keys.addEventListener("success", () => {
+              database.close();
+              resolve(keys.result);
+            });
+          });
+        }),
+    );
+    yield* registrations.setPinned(EnvironmentId.make("pinned"), true);
+    const before = yield* catalogRows;
+
+    yield* registrations.assertCanSave;
+
+    expect(before).not.toEqual([]);
+    expect(yield* catalogRows).toEqual(before);
+  }).pipe(Effect.provide(ConnectionStorage.layer)),
+);

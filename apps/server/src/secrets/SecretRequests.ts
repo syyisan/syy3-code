@@ -4,6 +4,7 @@
 // A secret the user pasted in chat goes straight to such a file, with no card.
 import {
   CommandId,
+  SECRET_TTL_MS,
   SecretRef,
   SecretRequestError,
   type OrchestrationV2TurnItem,
@@ -33,7 +34,6 @@ import * as ThreadManagementService from "../orchestration-v2/ThreadManagementSe
 const SECRET_REF_PREFIX = "secret-ref:";
 const storeName = (ref: SecretRef) => `secret-request-${ref.slice(SECRET_REF_PREFIX.length)}`;
 const REF_PATTERN = /^secret-ref:[0-9a-f]{32}$/;
-const SECRET_REF_TTL_MS = 24 * 60 * 60 * 1000;
 const STORE_NAME_PATTERN = /^(secret-request-[0-9a-f]{32})\.bin$/;
 const FILE_NAME_PATTERN = /^[0-9a-f]{32}(\.partial)?$/;
 
@@ -49,7 +49,10 @@ type FieldName = string | undefined;
 const fieldNames = (item: SecretRequestItem): ReadonlyArray<FieldName> =>
   item.fields?.map((field) => field.name) ?? [undefined];
 
-/** The answer's value per field, or undefined when it does not answer exactly those fields. */
+/**
+ * The answer's value per answered field, or undefined unless it answers every required field,
+ * no unknown ones, and at least one.
+ */
 function answerValues(
   item: SecretRequestItem,
   answer: Exclude<SecretRequestAnswerInput["answer"], { readonly type: "decline" }>,
@@ -58,14 +61,13 @@ function answerValues(
     return "secret" in answer ? [[undefined, answer.secret]] : undefined;
   if (!("values" in answer)) return undefined;
   const { values } = answer;
-  if (Object.keys(values).length !== item.fields.length) return undefined;
   const entries: Array<readonly [string, string]> = [];
   for (const field of item.fields) {
     const value = Object.hasOwn(values, field.name) ? values[field.name] : undefined;
-    if (value === undefined) return undefined;
-    entries.push([field.name, value]);
+    if (value !== undefined) entries.push([field.name, value]);
+    else if (field.optional !== true) return undefined;
   }
-  return entries;
+  return entries.length > 0 && entries.length === Object.keys(values).length ? entries : undefined;
 }
 
 export class SecretRequests extends Context.Service<
@@ -88,14 +90,18 @@ export class SecretRequests extends Context.Service<
       { readonly file: string } | { readonly files: { readonly [name: string]: string } },
       SecretRequestError
     >;
-    /** Writes a secret the user pasted in chat to an owner-only file and returns its path. */
-    readonly savePasted: (input: {
-      readonly threadId: ThreadId;
-      /** The provider session's namespace, so two sessions' keys never share a file. */
-      readonly requestNamespace: string;
-      readonly requestKey: string;
-      readonly value: string;
-    }) => Effect.Effect<string, SecretRequestError>;
+    /**
+     * Writes a secret the user pasted, or one read through `reference`, to an owner-only file and
+     * returns its path.
+     */
+    readonly savePasted: (
+      input: {
+        readonly threadId: ThreadId;
+        /** The provider session's namespace, so two sessions' keys never share a file. */
+        readonly requestNamespace: string;
+        readonly requestKey: string;
+      } & ({ readonly value: string } | { readonly reference: SecretReference }),
+    ) => Effect.Effect<string, SecretRequestError>;
   }
 >()("t3/secrets/SecretRequests") {}
 
@@ -295,7 +301,7 @@ const make = Effect.gen(function* () {
     if (Option.isNone(decoded) || decoded.value.projectId !== input.projectId) {
       return yield* new SecretRequestError({ reason: "ref_unavailable" });
     }
-    if ((yield* Clock.currentTimeMillis) - decoded.value.savedAt > SECRET_REF_TTL_MS) {
+    if ((yield* Clock.currentTimeMillis) - decoded.value.savedAt > SECRET_TTL_MS) {
       yield* removeLogged(storeName(input.ref));
       return yield* new SecretRequestError({ reason: "ref_expired" });
     }
@@ -374,7 +380,16 @@ const make = Effect.gen(function* () {
     return yield* Effect.gen(function* () {
       if (fields === undefined) return { file: yield* deliver(undefined) };
       const files: Record<string, string> = {};
-      for (const field of fields) files[field.name] = yield* deliver(field.name);
+      for (const field of fields) {
+        const file = yield* deliver(field.name).pipe(
+          // An optional field the user left empty was never stored.
+          Effect.catchIf(
+            (error) => field.optional === true && error.reason === "ref_unavailable",
+            () => Effect.undefined,
+          ),
+        );
+        if (file !== undefined) files[field.name] = file;
+      }
       return { files };
     }).pipe(consumeLock.withPermits(1));
   });
@@ -388,11 +403,13 @@ const make = Effect.gen(function* () {
       `pasted\u0000${input.requestNamespace}\u0000${input.requestKey}`,
     );
     const file = path.join(filesDir, ref.slice(SECRET_REF_PREFIX.length));
+    // Read outside the lock: a locked provider can wait on an unlock prompt.
+    const value = "reference" in input ? yield* readReference(input.reference) : input.value;
     // A retry with the same clientRequestId gets the file the first call wrote, unchanged, so a
     // command already holding that path never reads another value.
     return yield* Effect.gen(function* () {
       if (yield* fileSystem.exists(file).pipe(Effect.orElseSucceed(() => false))) return file;
-      yield* writeSecretFile(filesDir, file, input.value);
+      yield* writeSecretFile(filesDir, file, value);
       return file;
     }).pipe(consumeLock.withPermits(1));
   });
@@ -410,7 +427,7 @@ const make = Effect.gen(function* () {
       const decoded = Option.flatMap(stored, (bytes) =>
         decodeStored(new TextDecoder().decode(bytes)),
       );
-      if (Option.isSome(decoded) && now - decoded.value.savedAt <= SECRET_REF_TTL_MS) continue;
+      if (Option.isSome(decoded) && now - decoded.value.savedAt <= SECRET_TTL_MS) continue;
       if (yield* removeLogged(name)) removed += 1;
     }
     yield* Effect.annotateCurrentSpan({ "secret_request.expired_removed": removed });
@@ -426,7 +443,7 @@ const make = Effect.gen(function* () {
       if (!FILE_NAME_PATTERN.test(name)) continue;
       const file = path.join(filesDir, name);
       const { mtime } = yield* fileSystem.stat(file);
-      if (Option.exists(mtime, (time) => now - time.getTime() <= SECRET_REF_TTL_MS)) continue;
+      if (Option.exists(mtime, (time) => now - time.getTime() <= SECRET_TTL_MS)) continue;
       yield* fileSystem.remove(file);
       removed += 1;
     }

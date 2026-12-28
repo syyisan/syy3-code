@@ -1,8 +1,10 @@
+import * as Cause from "effect/Cause";
 import * as Config from "effect/Config";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import * as Result from "effect/Result";
 import * as Clock from "effect/Clock";
@@ -10,8 +12,9 @@ import * as FileSystem from "effect/FileSystem";
 import * as Semaphore from "effect/Semaphore";
 // @effect-diagnostics-next-line nodeBuiltinImport:off - fj storage paths use explicit Windows and POSIX layouts, independently of this process's platform.
 import * as NodePath from "node:path";
-import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
+import { FetchHttpClient, HttpClient, HttpClientError, HttpClientRequest } from "effect/http";
 import { ChildProcessSpawner } from "effect/process";
+import { VcsProcessExitError } from "@t3tools/contracts";
 import { decodeJsonResult } from "@t3tools/shared/schemaJson";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as SourceControlHost from "@t3tools/source-control-core/server/SourceControlHost";
@@ -21,7 +24,45 @@ import type { SourceControlProviderContext } from "@t3tools/source-control-core/
 // A Gitea list page can hold 50 pull request bodies; CLI output is otherwise capped at 1 MB.
 const API_MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
 
+const UNTRUSTED_CERTIFICATE_CODES = new Set([
+  "DEPTH_ZERO_SELF_SIGNED_CERT",
+  "SELF_SIGNED_CERT_IN_CHAIN",
+  "UNABLE_TO_GET_ISSUER_CERT",
+  "UNABLE_TO_GET_ISSUER_CERT_LOCALLY",
+  "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+]);
+
+// Node's fetch wraps TLS and socket error codes inside generic TypeErrors.
+function nodeErrorCode(cause: unknown): string | undefined {
+  let current = cause;
+  for (let depth = 0; depth < 4 && current !== undefined && current !== null; depth += 1) {
+    if (
+      Predicate.hasProperty(current, "code") &&
+      typeof current.code === "string" &&
+      /^[A-Z0-9_]{1,64}$/.test(current.code)
+    ) {
+      return current.code;
+    }
+    current = Predicate.hasProperty(current, "cause") ? current.cause : undefined;
+  }
+  return undefined;
+}
+
+// Keep fj transport details bounded to failure kind or Node code so tokens never leak.
+function describeFjRequestFailure(error: unknown): string {
+  if (Cause.isTimeoutError(error)) return "Forgejo API request timed out.";
+  if (HttpClientError.isHttpClientError(error) && error.reason._tag === "TransportError") {
+    const code = nodeErrorCode(error.reason.cause);
+    if (code !== undefined && UNTRUSTED_CERTIFICATE_CODES.has(code)) {
+      return `Forgejo TLS certificate is not trusted (${code}). If this server uses a private CA, add that CA to NODE_EXTRA_CA_CERTS.`;
+    }
+    if (code !== undefined) return `Forgejo API request failed (${code}).`;
+  }
+  return "Forgejo API request failed.";
+}
+
 const encodeApiBody = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
+const isVcsProcessExitError = Schema.is(VcsProcessExitError);
 
 export class ForgejoCliError extends Schema.TaggedError<ForgejoCliError>()("ForgejoCliError", {
   command: Schema.Literals(["fj", "gt"]),
@@ -31,6 +72,8 @@ export class ForgejoCliError extends Schema.TaggedError<ForgejoCliError>()("Forg
   reason: Schema.optional(
     Schema.Literals([
       "missing-cli",
+      // The executable on PATH is another program of the CLI's name.
+      "wrong-cli",
       "authentication",
       "forbidden",
       "not-found",
@@ -182,6 +225,22 @@ export class ForgejoCli extends Context.Service<
   }
 >()("@t3tools/source-control-forgejo/server/ForgejoCli") {}
 
+export const NO_DEFAULT_GT_SERVER =
+  "Several gt servers are signed in and gt's default server has no account. Choose one with `gt config set default_host <server-url>`.";
+
+/**
+ * The gt login a repository named without its server goes to: an account on gt's default
+ * instance, else on the only instance signed in.
+ */
+export function defaultGtLogin(logins: ReadonlyArray<ForgejoLogin>, defaultHost: string) {
+  const server = (url: string) => url.replace(/\/+$/, "").toLowerCase();
+  const onDefault = logins.filter((login) => server(login.url) === server(defaultHost));
+  const candidates = onDefault.length > 0 ? onDefault : logins;
+  return new Set(candidates.map((login) => server(login.url))).size === 1
+    ? (candidates.find((login) => login.default) ?? candidates[0])
+    : undefined;
+}
+
 export function parseForgejoRemote(value: string) {
   if (/^(?:https?|ssh):\/\//i.test(value)) {
     try {
@@ -214,26 +273,24 @@ export function matchForgejoLogin(
   requestedHost?: string,
   hostOnly = false,
 ) {
-  let matches = [
-    ...new Map(
-      logins
-        .filter((login) => {
-          const url = parseForgejoRemote(login.url);
-          if (!url) return false;
-          if (requestedHost !== undefined && url.host !== requestedHost.toLowerCase()) return false;
-          return remote.ssh
-            ? login.ssh_host?.toLowerCase() === remote.host ||
-                login.ssh_host?.toLowerCase() === remote.hostname ||
-                url.hostname === remote.hostname
-            : url.host === remote.host &&
-                ((hostOnly && !remote.path) ||
-                  !url.path ||
-                  remote.path === url.path ||
-                  remote.path.startsWith(`${url.path}/`));
-        })
-        .map((login) => [login.name, login]),
-    ).values(),
-  ];
+  let matches = logins.filter((login) => {
+    const url = parseForgejoRemote(login.url);
+    if (!url) return false;
+    if (requestedHost !== undefined && url.host !== requestedHost.toLowerCase()) return false;
+    const sshHost = login.ssh_host?.toLowerCase();
+    return remote.ssh
+      ? sshHost === remote.host || sshHost === remote.hostname || url.hostname === remote.hostname
+      : url.host === remote.host &&
+          ((hostOnly && !remote.path) ||
+            !url.path ||
+            remote.path === url.path ||
+            remote.path.startsWith(`${url.path}/`));
+  });
+  if (remote.ssh && remote.host !== remote.hostname) {
+    const exact = matches.filter((login) => login.ssh_host?.toLowerCase() === remote.host);
+    if (exact.length > 0) matches = exact;
+  }
+  matches = [...new Map(matches.map((login) => [login.name, login])).values()];
   if (!remote.ssh && remote.path) {
     // A root login matches every path on its host; the instance mounted deepest owns the remote.
     const depth = (login: (typeof matches)[number]) =>
@@ -261,6 +318,8 @@ export const make = Effect.gen(function* () {
   const httpClient = yield* HttpClient.HttpClient;
   const authLock = yield* Semaphore.make(1);
   const authenticated = new Map<string, { token: string; time: number }>();
+  const sshHostLock = yield* Semaphore.make(1);
+  const sshHosts = new Map<string, { host: string; time: number }>();
   const execute: ForgejoCli["Service"]["execute"] = (input) =>
     process
       .run({
@@ -300,24 +359,26 @@ export const make = Effect.gen(function* () {
     })) {
       const exists = yield* fileSystem.exists(path).pipe(
         Effect.mapError(
-          () =>
+          (cause) =>
             new ForgejoCliError({
               command: "fj",
               cwd,
               reason: "authentication",
               detail: "Could not read fj authentication storage.",
+              cause,
             }),
         ),
       );
       if (!exists) continue;
       const raw = yield* fileSystem.readFileString(path).pipe(
         Effect.mapError(
-          () =>
+          (cause) =>
             new ForgejoCliError({
               command: "fj",
               cwd,
               reason: "authentication",
               detail: "Could not read fj authentication storage.",
+              cause,
             }),
         ),
       );
@@ -357,6 +418,27 @@ export const make = Effect.gen(function* () {
     });
   };
 
+  /** The SSH host name gt has for each server. Every API call lists logins, so answers are kept. */
+  const readSshHosts = Effect.fn("ForgejoCli.readSshHosts")(function* (
+    cwd: string,
+    servers: ReadonlySet<string>,
+  ) {
+    const now = yield* Clock.currentTimeMillis;
+    for (const url of servers) {
+      const known = sshHosts.get(url);
+      if (known && now - known.time < 60_000) continue;
+      const answer = yield* execute({
+        cwd,
+        args: ["config", "get", "ssh_host", "--host", url],
+        allowNonZeroExit: true,
+      });
+      sshHosts.set(url, {
+        host: Number(answer.exitCode) === 0 ? answer.stdout.trim() : "",
+        time: now,
+      });
+    }
+  }, sshHostLock.withPermits(1));
+
   const listLogins: NonNullable<ForgejoCli["Service"]["listLogins"]> = Effect.fn(
     "ForgejoCli.listLogins",
   )(function* (input) {
@@ -372,12 +454,49 @@ export const make = Effect.gen(function* () {
       }
       return publicLogins(keys.success, input.remoteUrl);
     }
-    return parseForgejoLogins(
-      (yield* execute({
+    const accounts = yield* execute({
+      cwd: input.cwd,
+      args: ["auth", "status", "--json", "host,user,active,credential_available"],
+      allowNonZeroExit: true,
+    });
+    if (Number(accounts.exitCode) !== 0) {
+      // With --json gt exits 0 even signed out. One that also rejects `version` is another
+      // program of that name, such as Graphite's CLI; a Gitea CLI that answers it is broken.
+      const version = yield* execute({ cwd: input.cwd, args: ["version"] }).pipe(Effect.result);
+      if (Result.isSuccess(version))
+        return yield* new ForgejoCliError({
+          command: "gt",
+          cwd: input.cwd,
+          detail: "`gt auth status` failed. Run it on the syy3code server to see what gt reports.",
+        });
+      // Only a rejected command says so; a gt that could not be asked fails as it did.
+      if (!isVcsProcessExitError(version.failure.cause)) return yield* version.failure;
+      return yield* new ForgejoCliError({
+        command: "gt",
         cwd: input.cwd,
-        args: ["auth", "status", "--json", "host,user,active,credential_available"],
-      })).stdout,
+        reason: "wrong-cli",
+        detail:
+          "The `gt` on this server's PATH is not the Gitea CLI. Install Forgejo CLI (`fj` 0.6 or later) or Gitea CLI (`gt`) and retry.",
+      });
+    }
+    const logins = parseForgejoLogins(accounts.stdout);
+    const remote = input.remoteUrl ? parseForgejoRemote(input.remoteUrl) : null;
+    if (!remote?.ssh) return logins;
+    // A same-host server can claim a specific port, so check its setting for ported remotes too.
+    const servers = new Set(
+      logins
+        .map((login) => login.url)
+        .filter(
+          (url) =>
+            remote.host !== remote.hostname ||
+            parseForgejoRemote(url)?.hostname !== remote.hostname,
+        ),
     );
+    yield* readSshHosts(input.cwd, servers);
+    return logins.map((login) => {
+      const ssh_host = servers.has(login.url) ? sshHosts.get(login.url)?.host : undefined;
+      return ssh_host ? { ...login, ssh_host } : login;
+    });
   });
 
   const requestFj = Effect.fn("ForgejoCli.requestFj")(
@@ -486,7 +605,7 @@ export const make = Effect.gen(function* () {
             : new ForgejoCliError({
                 command: "fj",
                 cwd: input.cwd,
-                detail: "Forgejo API request failed or timed out.",
+                detail: describeFjRequestFailure(error),
               }),
         ),
       ),
@@ -674,7 +793,29 @@ export const make = Effect.gen(function* () {
     }
     if (!login) {
       command = "gt";
-      login = selectLogin(yield* listLogins({ cwd: input.cwd, command: "gt" }));
+      const gtLogins = yield* listLogins({
+        cwd: input.cwd,
+        command: "gt",
+        ...(remote?.ssh && remoteUrl ? { remoteUrl } : {}),
+      });
+      login = selectLogin(gtLogins);
+      // Publishing a new repository names no server. One server answers for itself above;
+      // with several, gt's default instance decides.
+      if (!login && !remote && gtLogins.length > 0) {
+        const answer = yield* execute({
+          cwd: input.cwd,
+          args: ["config", "get", "default_host"],
+          allowNonZeroExit: true,
+        });
+        login = defaultGtLogin(gtLogins, Number(answer.exitCode) === 0 ? answer.stdout.trim() : "");
+        if (!login)
+          return yield* new ForgejoCliError({
+            command: "gt",
+            cwd: input.cwd,
+            reason: "authentication",
+            detail: NO_DEFAULT_GT_SERVER,
+          });
+      }
     }
     if (!login)
       return yield* new ForgejoCliError({

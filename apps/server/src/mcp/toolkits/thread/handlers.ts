@@ -25,12 +25,14 @@ import {
   unavailable,
 } from "../../threadAccess.ts";
 import { providerOptionDescriptors, refuseAgentModePick } from "../../delegatedTaskModes.ts";
+import { firstLineTitle } from "../../firstLineTitle.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import type * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadMessageIntake from "../../../orchestration-v2/ThreadMessageIntake.ts";
 import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
 import * as ScheduledTasks from "../../../scheduledTasks/ScheduledTaskService.ts";
 import { queuedRunsInDeliveryOrder } from "../../../orchestration-v2/QueuedRunOrder.ts";
+import { rejectionText } from "../../../orchestration-v2/runOutput.ts";
 import { ThreadToolkit } from "./tools.ts";
 
 function queueEntry(
@@ -211,7 +213,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
       };
     }),
   ),
-  t3_thread_search: McpToolAccess.reads((input) =>
+  t3_thread_search: McpToolAccess.readsHistory((input) =>
     Effect.gen(function* () {
       const { caller } = yield* readCaller();
       const scope = yield* McpInvocationContext.McpInvocationContext;
@@ -269,6 +271,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
             return { sequence: result.sequence, targetThreadId };
           }
           const targetThreadId = ThreadId.make(`${commandId}:fork`);
+          const title = firstLineTitle(input.title);
           const result = yield* threads
             .dispatch({
               type: "thread.fork",
@@ -276,7 +279,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
               sourceThreadId: projection.thread.id,
               targetThreadId,
               sourcePoint,
-              ...(input.title === undefined ? {} : { title: input.title }),
+              ...(title === undefined ? {} : { title }),
               createdBy: "agent",
               creationSource: "mcp",
             })
@@ -348,6 +351,9 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
       Effect.gen(function* () {
         const requestId = yield* required(input.requestId, "requestId");
         const answers = yield* required(input.answers, "answers");
+        const answeredBy = McpInvocationContext.callerThread(
+          yield* McpInvocationContext.McpInvocationContext,
+        );
         const { threads, projection, item } = yield* readQuestion({
           threadId: input.threadId,
           requestId,
@@ -362,6 +368,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
             answers: normalizeAnswerKeys(answers, questionIds),
             createdBy: "agent",
             creationSource: "mcp",
+            ...(answeredBy === undefined ? {} : { answeredBy }),
           })
           .pipe(Effect.mapError(dispatchFailure));
         return { sequence: result.sequence };
@@ -384,10 +391,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
               ? new OrchestratorMcpFailure({
                   code: "invalid_request",
                   // The agent wrote the value, so it is told what in it did not fit.
-                  message:
-                    error.cause instanceof Error
-                      ? `${error.message}\n${error.cause.message.slice(0, 2000)}`
-                      : error.message,
+                  message: rejectionText(error),
                 })
               : unavailable(),
           ),
@@ -454,7 +458,9 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
                   : dispatchFailure(error),
               ),
             );
-            const result = yield* threads.dispatch(command).pipe(Effect.mapError(dispatchFailure));
+            const result = yield* threads
+              .dispatch({ ...command, keepContextLinks: true })
+              .pipe(Effect.mapError(dispatchFailure));
             return { sequence: result.sequence };
           }
           case "reorder": {
@@ -492,9 +498,10 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
       if (input.action === "promote") {
         return yield* threads.promoteSideChat(common).pipe(Effect.mapError(dispatchFailure));
       }
-      if (input.action === "settle") {
+      const byOwnAgent = caller?.id === projection.thread.id;
+      if (input.action === "settle" || (input.action === "archive" && byOwnAgent)) {
         return yield* threads
-          .settleThread({ ...common, byOwnAgent: caller?.id === projection.thread.id })
+          .closeThread({ ...common, action: input.action, byOwnAgent })
           .pipe(Effect.mapError(dispatchFailure));
       }
       let command: OrchestrationV2Command;

@@ -14,7 +14,15 @@ import {
   APP_PROFILE_NAMES,
   FORBIDDEN_SHARED_HOME_DIR_NAMES,
 } from "@t3tools/shared/appIdentity";
+import { findAppHomeWork } from "@t3tools/shared/appHomeWork";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import {
+  findLinkHandlerFiles,
+  LAUNCHER_ENTRY_FILE,
+  readOwnLauncherEntry,
+  readScriptApp,
+  withEmptiedFolder,
+} from "@t3tools/shared/linuxDesktopFiles";
 import {
   isSafeAppHomeDirectory,
   isSafeAppRemovalPath,
@@ -46,7 +54,7 @@ import { findWindowsShim } from "./update.ts";
 
 export class CliUninstallError extends Schema.TaggedError<CliUninstallError>()(
   "CliUninstallError",
-  { reason: Schema.String },
+  { reason: Schema.String, cause: Schema.optional(Schema.Defect()) },
 ) {
   override get message(): string {
     return this.reason;
@@ -56,6 +64,8 @@ export class CliUninstallError extends Schema.TaggedError<CliUninstallError>()(
 export interface UninstallPlan {
   readonly service: boolean;
   readonly otherHomeService: string | undefined;
+  /** The unit of an installed service whose T3 home could not be read. */
+  readonly unknownHomeService: string | undefined;
   readonly versionsDir: string;
   readonly launchers: ReadonlyArray<string>;
   readonly desktopShims: ReadonlyArray<string>;
@@ -63,6 +73,8 @@ export interface UninstallPlan {
   readonly userdataDir: string;
   readonly baseDir: string | undefined;
   readonly completePaths: ReadonlyArray<string>;
+  /** An app launcher entry left alone, because it opens an AppImage this uninstall does not know. */
+  readonly otherLauncherEntry: { readonly path: string; readonly target: string } | undefined;
 }
 
 const DESKTOP_CLI_SHIM_MARKERS = [APP_CLI_SHIM_MARKER] as const;
@@ -238,6 +250,43 @@ export const findDesktopShimLaunchers = Effect.fn("cli.uninstall.find_desktop_sh
   return found;
 });
 
+/**
+ * The app launcher entry and link handlers that the desktop app wrote on Linux. The entry goes only
+ * when its AppImage is gone, or is one that the removed shims or link handlers start.
+ */
+const findLinuxDesktopFiles = Effect.fn("cli.uninstall.find_linux_desktop_files")(function* (
+  desktopShims: ReadonlyArray<string>,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const homeDir = yield* HostProcess.HomeDirectory;
+  const env = yield* HostProcess.Environment;
+  const applicationsDir = path.join(
+    env.XDG_DATA_HOME?.trim() || path.join(homeDir, ".local", "share"),
+    "applications",
+  );
+  const realPath = (target: string) => fs.realPath(target).pipe(Effect.orElseSucceed(() => target));
+  const paths: Array<string> = [];
+  const apps = new Set<string>();
+  for (const shim of desktopShims) {
+    const app = readScriptApp(yield* fs.readFileString(shim).pipe(Effect.orElseSucceed(() => "")));
+    if (app !== undefined) apps.add(yield* realPath(app));
+  }
+  for (const name of [`${APP_ID}.desktop`, `${APP_ID}.dev.desktop`]) {
+    const files = yield* findLinkHandlerFiles(applicationsDir, name);
+    for (const { app } of files) apps.add(yield* realPath(app));
+    paths.push(...(yield* withEmptiedFolder(files.map((file) => file.path))));
+  }
+  const entryPath = path.join(applicationsDir, LAUNCHER_ENTRY_FILE);
+  const entry = Option.getOrUndefined(yield* readOwnLauncherEntry(entryPath));
+  if (entry === undefined) return { paths, otherEntry: undefined };
+  const targetExists = yield* fs.exists(entry.target).pipe(Effect.orElseSucceed(() => true));
+  if (targetExists && !apps.has(yield* realPath(entry.target))) {
+    return { paths, otherEntry: { path: entryPath, target: entry.target } };
+  }
+  return { paths: [...paths, entryPath], otherEntry: undefined };
+});
+
 /** Delete only launchers targeting this home's runtime/versions. */
 export const findOwnedLauncher = Effect.fn("cli.uninstall.find_launcher")(function* (input: {
   readonly launchedAs: string | undefined;
@@ -251,6 +300,25 @@ export const findOwnedLauncher = Effect.fn("cli.uninstall.find_launcher")(functi
     return (yield* ownsLauncher(shimPath, input.versionsDir)) ? shimPath : undefined;
   }
   return yield* findPosixLauncher({ launchedAs: input.launchedAs, versionsDir: input.versionsDir });
+});
+
+/** Where `launcher`'s links lead, one at a time, so a missing last target still shows its path. */
+const followLinks = Effect.fn("cli.uninstall.follow_links")(function* (launcher: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const targets: Array<string> = [];
+  let current = launcher;
+  // Linux follows at most 40 links.
+  while (targets.length < 40) {
+    const link = yield* fs.readLink(current).pipe(Effect.orElseSucceed(() => undefined));
+    if (link === undefined) break;
+    const directory = path.dirname(current);
+    // A relative link starts from the real directory, which a linked parent hides.
+    const realDirectory = yield* fs.realPath(directory).pipe(Effect.orElseSucceed(() => directory));
+    current = path.resolve(realDirectory, link);
+    targets.push(current);
+  }
+  return targets;
 });
 
 /** Whether `launcher` is a link, unedited `t3` script, or unedited `t3.cmd` into this home's runtime/versions. */
@@ -277,10 +345,7 @@ const ownsLauncher = Effect.fn("cli.uninstall.owns_launcher")(function* (
     ...(platform === "win32"
       ? []
       : [
-          yield* fs.readLink(launcher).pipe(
-            Effect.map((link) => path.resolve(path.dirname(launcher), link)),
-            Effect.orElseSucceed(() => undefined),
-          ),
+          ...(yield* followLinks(launcher)),
           yield* fs.realPath(launcher).pipe(Effect.orElseSucceed(() => undefined)),
         ]),
     scriptTarget,
@@ -347,10 +412,13 @@ const findUnrecordedLaunchers = Effect.fn("cli.uninstall.find_unrecorded_launche
   return owned;
 });
 
-// cmd.exe needs verbatim quoting and literal paths, with delayed expansion disabled. The shell
-// starts in System32 and runs ping from there, whatever directory `t3 uninstall` was run in.
-// Detached, it has no console, so ping would open a window of its own without headless conhost.
-export function spawnWindowsRemoval(environment: NodeJS.ProcessEnv, dir: string) {
+// Verbatim quoting and literal paths, without delayed expansion, starting in System32. ping would
+// open a window of its own without headless conhost. Launchers wait for this shell too: cmd.exe
+// reopens a .cmd once the CLI exits, and fails the command when the file is gone.
+export function spawnWindowsRemoval(
+  environment: NodeJS.ProcessEnv,
+  targets: { readonly dir?: string | undefined; readonly launchers: ReadonlyArray<string> },
+) {
   const ping = windowsSystem32Path(environment, "ping.exe");
   const conhost = windowsSystem32Path(environment, "conhost.exe");
   return NodeChildProcess.spawn(
@@ -360,7 +428,11 @@ export function spawnWindowsRemoval(environment: NodeJS.ProcessEnv, dir: string)
       "/v:off",
       "/s",
       "/c",
-      '"start "" /wait "%T3_UNINSTALL_CONHOST%" --headless "%T3_UNINSTALL_PING%" -n 3 127.0.0.1 >nul & rmdir /s /q "%T3_UNINSTALL_RUNTIME%""',
+      `"${[
+        'start "" /wait "%T3_UNINSTALL_CONHOST%" --headless "%T3_UNINSTALL_PING%" -n 3 127.0.0.1 >nul',
+        ...(targets.dir === undefined ? [] : ['rmdir /s /q "%T3_UNINSTALL_RUNTIME%"']),
+        ...targets.launchers.map((_, index) => `del /f /q "%T3_UNINSTALL_LAUNCHER_${index}%"`),
+      ].join(" & ")}"`,
     ],
     {
       cwd: NodePath.win32.dirname(ping),
@@ -368,7 +440,10 @@ export function spawnWindowsRemoval(environment: NodeJS.ProcessEnv, dir: string)
         ...process.env,
         T3_UNINSTALL_CONHOST: conhost,
         T3_UNINSTALL_PING: ping,
-        T3_UNINSTALL_RUNTIME: dir,
+        ...(targets.dir === undefined ? {} : { T3_UNINSTALL_RUNTIME: targets.dir }),
+        ...Object.fromEntries(
+          targets.launchers.map((launcher, index) => [`T3_UNINSTALL_LAUNCHER_${index}`, launcher]),
+        ),
       },
       windowsVerbatimArguments: true,
       detached: true,
@@ -423,6 +498,7 @@ const planUninstall = Effect.fn("cli.uninstall.plan")(function* (input: {
   const baseDirExists = yield* fs.exists(input.baseDir).pipe(Effect.orElseSucceed(() => false));
   const completePaths: Array<string> = [];
   let desktopShims: ReadonlyArray<string> = [];
+  let otherLauncherEntry: UninstallPlan["otherLauncherEntry"];
   if (input.complete) {
     desktopShims = yield* findDesktopShimLaunchers();
     const candidates = collectCompleteRemovalCandidates({ path, platform, homeDir, env });
@@ -431,10 +507,19 @@ const planUninstall = Effect.fn("cli.uninstall.plan")(function* (input: {
         completePaths.push(candidate);
       }
     }
+    if (platform === "linux") {
+      const desktopFiles = yield* findLinuxDesktopFiles(desktopShims);
+      completePaths.push(...desktopFiles.paths);
+      otherLauncherEntry = desktopFiles.otherEntry;
+    }
   }
   const plan: UninstallPlan = {
     service: servesThisHome,
     otherHomeService: servesThisHome ? undefined : installedBaseDir,
+    unknownHomeService:
+      status.supported && status.installed && installedBaseDir === undefined
+        ? status.unitPath
+        : undefined,
     versionsDir,
     launchers: [
       ...new Set([
@@ -450,6 +535,7 @@ const planUninstall = Effect.fn("cli.uninstall.plan")(function* (input: {
     userdataDir: path.join(input.baseDir, "userdata"),
     baseDir: input.complete && baseDirExists ? input.baseDir : undefined,
     completePaths,
+    otherLauncherEntry,
   };
   return plan;
 });
@@ -459,7 +545,7 @@ export const uninstallCommand = Command.make("uninstall", {
   all: Flag.Boolean("all").pipe(
     Flag.withAlias("a"),
     Flag.withDescription(
-      `Completely remove ${APP_NAME}: also delete all user data, databases, settings, caches, preferences, and the desktop app.`,
+      `Completely remove ${APP_NAME}: also delete all user data, including projects created in ${APP_NAME} and worktrees with uncommitted changes, databases, settings, caches, preferences, and the desktop app.`,
     ),
     Flag.withDefault(false),
   ),
@@ -477,7 +563,10 @@ export const uninstallCommand = Command.make("uninstall", {
   Command.withHandler((flags) =>
     Effect.gen(function* () {
       const logLevel = yield* GlobalFlag.LogLevel;
-      const config = yield* resolveCliAuthConfig(flags, logLevel, { leaveDirectories: true });
+      const config = yield* resolveCliAuthConfig(flags, logLevel, {
+        leaveDirectories: true,
+        allowUpstreamHome: true,
+      });
       return yield* runUninstall({
         baseDir: config.baseDir,
         complete: flags.all,
@@ -487,12 +576,24 @@ export const uninstallCommand = Command.make("uninstall", {
   ),
 );
 
-const logOtherHomeService = (plan: UninstallPlan) =>
-  plan.otherHomeService === undefined
-    ? Effect.void
-    : Console.log(
-        `The ${APP_NAME} service serves ${plan.otherHomeService}, so it was not removed. Pass \`${BootService.formatBootServiceBaseDirOption(plan.otherHomeService)}\` to remove it.`,
-      );
+const logLeftForOthers = Effect.fn("cli.uninstall.log_left_for_others")(function* (
+  plan: UninstallPlan,
+) {
+  if (plan.otherLauncherEntry !== undefined) {
+    yield* Console.log(
+      `Left ${plan.otherLauncherEntry.path}: it opens ${plan.otherLauncherEntry.target}. Delete it yourself if you no longer need it.`,
+    );
+  }
+  if (plan.unknownHomeService !== undefined) {
+    yield* Console.log(
+      `A ${APP_NAME} service definition was found, but its data folder could not be determined, so it was not removed. Check ${plan.unknownHomeService}.`,
+    );
+  } else if (plan.otherHomeService !== undefined) {
+    yield* Console.log(
+      `The ${APP_NAME} service serves ${plan.otherHomeService}, so it was not removed. Pass \`${BootService.formatBootServiceBaseDirOption(plan.otherHomeService)}\` to remove it.`,
+    );
+  }
+});
 
 const runUninstall = Effect.fn("cli.uninstall.run")(function* (input: {
   readonly baseDir: string;
@@ -520,7 +621,7 @@ const runUninstall = Effect.fn("cli.uninstall.run")(function* (input: {
         "  This CLI runs from a Node script, so it came with the desktop app or was built from source. Uninstall the desktop app, or delete the checkout.",
       );
     }
-    yield* logOtherHomeService(plan);
+    yield* logLeftForOthers(plan);
     return;
   }
 
@@ -530,11 +631,32 @@ const runUninstall = Effect.fn("cli.uninstall.run")(function* (input: {
   for (const shim of plan.desktopShims) yield* Console.log(`  the desktop CLI launcher at ${shim}`);
   if (plan.baseDir !== undefined) {
     yield* Console.log(`  all ${APP_NAME} data, settings, and versions under ${plan.baseDir}`);
+    const work = yield* findAppHomeWork(plan.baseDir);
+    if (work.projects !== null) {
+      yield* Console.log(
+        `    including ${work.projects.count} project folder(s) created in ${APP_NAME}, under ${work.projects.path}`,
+      );
+    }
+    if (work.scratch !== null) {
+      yield* Console.log(
+        `    including ${work.scratch.count} folder(s) of threads without a project, under ${work.scratch.path}`,
+      );
+    }
+    if (work.worktreesPath !== null) {
+      yield* Console.log(
+        `    including worktrees and their uncommitted changes, under ${work.worktreesPath}`,
+      );
+    }
   } else if (plan.runtimeDir !== undefined) {
     yield* Console.log(`  every downloaded version under ${plan.runtimeDir}`);
   }
   for (const target of plan.completePaths) {
     yield* Console.log(`  ${target}`);
+  }
+  if (plan.baseDir !== undefined) {
+    yield* Console.log(
+      "This cannot be undone. First commit and push the work you want to keep, or copy its folder somewhere else.",
+    );
   }
   if (!input.complete) {
     yield* Console.log(
@@ -570,26 +692,42 @@ const runUninstall = Effect.fn("cli.uninstall.run")(function* (input: {
     yield* service.uninstall;
     yield* Console.log("Removed the background service.");
   }
+  // Check them all before removing any, since an alias stops resolving once its launcher is gone.
+  const owned = yield* Effect.filter(plan.launchers, (launcher) =>
+    ownsLauncher(launcher, plan.versionsDir),
+  );
+  const removedAfterExit: Array<string> = [];
   for (const launcher of plan.launchers) {
-    if (!(yield* ownsLauncher(launcher, plan.versionsDir))) {
+    if (!owned.includes(launcher)) {
       yield* Console.log(`Left ${launcher}: it no longer runs this installation.`);
       continue;
     }
-    yield* fs
-      .remove(launcher, { force: true })
-      .pipe(
-        Effect.mapError(
-          () => new CliUninstallError({ reason: `Could not remove the launcher at ${launcher}.` }),
-        ),
-      );
+    if (platform === "win32") {
+      removedAfterExit.push(launcher);
+      continue;
+    }
+    yield* fs.remove(launcher, { force: true }).pipe(
+      Effect.mapError(
+        (cause) =>
+          new CliUninstallError({
+            reason: `Could not remove the launcher at ${launcher}.`,
+            cause,
+          }),
+      ),
+    );
     yield* Console.log(`Removed ${launcher}.`);
   }
   for (const shim of plan.desktopShims) {
+    if (platform === "win32") {
+      removedAfterExit.push(shim);
+      continue;
+    }
     yield* fs.remove(shim, { force: true }).pipe(
       Effect.mapError(
-        () =>
+        (cause) =>
           new CliUninstallError({
             reason: `Could not remove the desktop CLI launcher at ${shim}.`,
+            cause,
           }),
       ),
     );
@@ -599,32 +737,41 @@ const runUninstall = Effect.fn("cli.uninstall.run")(function* (input: {
     yield* fs
       .remove(target, { recursive: true, force: true })
       .pipe(
-        Effect.mapError(() => new CliUninstallError({ reason: `Could not remove ${target}.` })),
+        Effect.mapError(
+          (cause) => new CliUninstallError({ reason: `Could not remove ${target}.`, cause }),
+        ),
       );
     yield* Console.log(`Removed ${target}.`);
   }
   const dirToRemove = plan.baseDir ?? plan.runtimeDir;
-  if (dirToRemove !== undefined) {
-    // Windows refuses to unlink this running executable; a detached shell removes it after exit.
-    if (platform === "win32") {
-      const notScheduled = () =>
-        new CliUninstallError({
-          reason: `Could not schedule removal of ${dirToRemove}. Delete it yourself once this window is closed.`,
-        });
-      yield* awaitDetachedSpawn(() => spawnWindowsRemoval(environment, dirToRemove)).pipe(
-        Effect.mapError(notScheduled),
+  // Windows refuses to unlink this running executable; a detached shell removes it after exit.
+  if (platform === "win32") {
+    const removals = [...removedAfterExit, ...(dirToRemove === undefined ? [] : [dirToRemove])];
+    if (removals.length > 0) {
+      yield* awaitDetachedSpawn(() =>
+        spawnWindowsRemoval(environment, { dir: dirToRemove, launchers: removedAfterExit }),
+      ).pipe(
+        Effect.mapError(
+          (cause) =>
+            new CliUninstallError({
+              reason: `Could not schedule removal of ${removals.join(", ")}. Delete it yourself once this window is closed.`,
+              cause,
+            }),
+        ),
       );
-      yield* Console.log(`${dirToRemove} will be removed once the CLI exits.`);
-    } else {
-      yield* fs
-        .remove(dirToRemove, { recursive: true, force: true })
-        .pipe(
-          Effect.mapError(
-            () => new CliUninstallError({ reason: `Could not remove ${dirToRemove}.` }),
-          ),
-        );
-      yield* Console.log(`Removed ${dirToRemove}.`);
     }
+    for (const target of removals) {
+      yield* Console.log(`${target} will be removed once the CLI exits.`);
+    }
+  } else if (dirToRemove !== undefined) {
+    yield* fs
+      .remove(dirToRemove, { recursive: true, force: true })
+      .pipe(
+        Effect.mapError(
+          (cause) => new CliUninstallError({ reason: `Could not remove ${dirToRemove}.`, cause }),
+        ),
+      );
+    yield* Console.log(`Removed ${dirToRemove}.`);
   }
   yield* Console.log("");
   yield* Console.log(
@@ -632,5 +779,5 @@ const runUninstall = Effect.fn("cli.uninstall.run")(function* (input: {
       ? `${APP_NAME} has been completely uninstalled.`
       : `${APP_NAME} is uninstalled. Thanks for trying ${APP_NAME}.`,
   );
-  yield* logOtherHomeService(plan);
+  yield* logLeftForOthers(plan);
 });

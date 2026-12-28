@@ -44,10 +44,28 @@ Approve or reject requests in the conversation to let the agent continue. Permis
 not prevent the agent from asking questions about the task. Subagent approval requests appear in
 the parent conversation with the subagent's name, so you can respond without switching threads.
 
+## Remembering approvals for syy3code's own tools
+
+When Codex asks to run one of syy3code's own tools, such as starting a delegate, choose **Always
+allow in this project** to stop being asked. It covers that tool, that Codex instance and every
+thread in the project, delegated threads included, on that environment. It allows every call to the
+tool, whatever its arguments, including calls that act on another project. Subagents that Codex
+runs inside a thread still ask. You need permission to change the environment's settings; without
+it the choice is not shown.
+
+A remembered tool also runs without asking in Plan mode, and where an administrator caps the
+permission modes.
+
+To take an approval back, open **Settings → Providers** and revoke it under **syy3code tools**. The
+next call asks again, in threads that are already open too. The exception is a thread where you
+also chose **Always allow this session** for that tool: Codex keeps that choice itself, and it
+lasts until Codex's session for the thread ends. **Reset all** clears the approvals shown. Deleting
+the project, or a Codex instance you added, removes its approvals.
+
 ## Provider differences
 
 Providers enforce permissions differently. Some read-only actions can proceed in **Supervised**.
-**Auto** uses automatic review on Codex, Claude, Cursor, Grok, Antigravity, and fx; providers without
+**Auto** uses automatic review on Codex, Claude, Cursor, Grok, Antigravity, Muse Code, and fx; providers without
 an equivalent, including OpenCode, fall back to asking. On Grok and Antigravity, actions their review
 does not approve come to you for approval. On fx, prompts it still sends also come to you.
 
@@ -55,8 +73,7 @@ Antigravity offers **Auto** only when your Antigravity sign-in provides its Auto
 including some personal Google accounts, do not. Without it, an Antigravity thread already set to
 **Auto** runs in **Supervised**.
 
-Muse Code offers only **Supervised** and **Full access**. A Muse thread already set to another mode
-runs in **Supervised**.
+Muse Code offers no **Auto-accept edits**. A Muse thread already set to it runs in **Supervised**.
 
 syy3code offers no **Auto-accept edits** for fx, and **Full access** only with fx 0.0.14 or later. An fx
 thread set to a mode its fx lacks runs in **Supervised**.

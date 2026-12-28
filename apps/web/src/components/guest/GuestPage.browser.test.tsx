@@ -1,4 +1,5 @@
 import {
+  EnvironmentId,
   EventId,
   GUEST_COMMAND_OUTPUT_ROUTE,
   GUEST_HISTORY_ROUTE,
@@ -10,6 +11,8 @@ import {
   OrchestrationV2ThreadHistoryPage,
   ProviderDriverKind,
   RunId,
+  RuntimeRequestId,
+  ThreadId,
   TurnItemId,
   type GuestShareView,
   type OrchestrationV2Run,
@@ -248,7 +251,7 @@ describe("GuestPage", () => {
     container.style.cssText = "height: 900px; width: 900px; display: flex; flex-direction: column;";
     await using screen = await render(<GuestPage />, { container });
 
-    await expect.element(screen.getByText("All checks pass.")).toBeVisible();
+    await expect.element(screen.getByRole("main").getByText("All checks pass.")).toBeVisible();
     // Screen readers name who wrote each message: the owner, the agent, then the app itself.
     await expect.element(screen.getByText("Continue where you left off.")).toBeInTheDocument();
     expect(
@@ -274,6 +277,72 @@ describe("GuestPage", () => {
     expect(socket).not.toHaveBeenCalled();
     // The composer names the thread's model, as the owner's does, with nothing to pick.
     await expect.element(screen.getByLabelText("Model: GPT-5.4")).toBeVisible();
+  });
+
+  it("offers no way to other threads by name", async () => {
+    using _page = visit(`/guest?share=${SHARE_ID}`);
+    using _session = vi
+      .spyOn(window, "fetch")
+      .mockImplementation(async () => new Response(null, { status: 204 }));
+    const other = {
+      environmentId: EnvironmentId.make("elsewhere"),
+      threadId: ThreadId.make("other"),
+    };
+    const shared: ReadonlyArray<OrchestrationV2TurnItem> = [
+      {
+        ...items[0]!,
+        createdBy: "agent",
+        creationSource: "mcp",
+        linkedSender: { ...other, title: "Release lead" },
+      } as OrchestrationV2TurnItem,
+      {
+        ...itemBase("question", 1),
+        type: "user_input_request",
+        requestId: RuntimeRequestId.make("question"),
+        questions: [{ id: "target", header: "Target", question: "Which target?", options: [] }],
+        questionAnswer: {
+          requestId: RuntimeRequestId.make("question"),
+          answers: { target: "staging" },
+          attachmentsByQuestionId: {},
+          questionTextById: { target: "Which target?" },
+        },
+        answeredBy: { ...other, title: "Answerer" },
+      },
+      {
+        ...itemBase("stop", 2),
+        type: "run_interrupt_request",
+        message: "Stopping",
+        stoppedBy: { ...other, title: "Stopper" },
+      },
+      {
+        ...itemBase("notice", 3),
+        type: "notification",
+        source: { kind: "system" },
+        outcome: "completed",
+        summary: "Night watch finished",
+        threads: [{ ...other, title: "Night watch" }],
+      },
+      { ...itemBase("stopped", 4), type: "run_interrupt_result", message: "Stopped by request" },
+    ];
+    using _stream = vi
+      .spyOn(window, "EventSource")
+      .mockImplementation(
+        fakeEventSource(opening([run("run-1", 1, "interrupted")], shared)) as never,
+      );
+    const container = document.createElement("div");
+    container.style.cssText = "height: 900px; width: 900px; display: flex; flex-direction: column;";
+    await using screen = await render(<GuestPage />, { container });
+    await expect.element(screen.getByText("Stopped by request")).toBeVisible();
+    await expect.element(screen.getByText("Release lead").first()).toBeVisible();
+    const fold = screen.getByRole("button", { name: /Worked for|Stopped after/ });
+    if (fold.query()) await userEvent.click(fold);
+    await expect.element(screen.getByText(/Which target\?/).first()).toBeVisible();
+    // The text keeps a name it cannot link.
+    await expect.element(screen.getByText("Night watch finished").first()).toBeVisible();
+    expect(screen.getByRole("button", { name: "Release lead", exact: true }).query()).toBeNull();
+    for (const title of ["answered by", "Answerer", "Stopper"]) {
+      expect(screen.container.textContent).not.toContain(title);
+    }
   });
 
   it("sends attached files with the message, as form data", async () => {
@@ -307,6 +376,33 @@ describe("GuestPage", () => {
     expect((form.get("file") as File).name).toBe("notes.txt");
     // Sent files leave the composer.
     await expect.element(screen.getByText("notes.txt")).not.toBeInTheDocument();
+  });
+
+  it("does not send when Shift is released while Enter is held, but a fresh Enter does", async () => {
+    using _page = visit(`/guest?share=${SHARE_ID}`);
+    using fetchSpy = vi
+      .spyOn(window, "fetch")
+      .mockImplementation(async () => new Response(null, { status: 204 }));
+    using _stream = vi
+      .spyOn(window, "EventSource")
+      .mockImplementation(fakeEventSource(opening([run("run-1", 1, "completed")], items)) as never);
+    await using screen = await render(<GuestPage />);
+
+    const composer = screen.getByRole("textbox");
+    await userEvent.fill(composer, "first line");
+    const textarea = composer.element();
+    const press = (init: KeyboardEventInit) =>
+      textarea.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, ...init }),
+      );
+    const posts = () =>
+      fetchSpy.mock.calls.filter(([url]) => url === `/api/guest/messages?share=${SHARE_ID}`);
+
+    press({ shiftKey: true });
+    press({ repeat: true });
+    expect(posts()).toHaveLength(0);
+    press({});
+    await vi.waitFor(() => expect(posts()).toHaveLength(1));
   });
 
   it("follows the end as replies stream, and shows the guest's own message even after they scrolled up", async () => {
@@ -707,10 +803,16 @@ describe("GuestPage", () => {
     );
     const loadButton = screen.getByRole("button", { name: "Load earlier turns" });
     await userEvent.click(loadButton);
-    await vi.waitFor(() => expect(cursors).toEqual(expectedFirst));
-    await expect.element(loadButton).toBeEnabled();
-
-    await userEvent.click(loadButton);
+    // Clicks as soon as it can: a click that waits for a stable button loses to the automatic load.
+    await vi.waitFor(
+      () => {
+        expect(cursors).toEqual(expectedFirst);
+        const button = loadButton.element() as HTMLButtonElement;
+        expect(button.disabled).toBe(false);
+        button.click();
+      },
+      { interval: 1, timeout: 5_000 },
+    );
     await expect.element(screen.getByText("Deep earlier prompt")).toBeInTheDocument();
     expect(cursors).toEqual([...expectedFirst, "cursor-2", "cursor-1"]);
   });

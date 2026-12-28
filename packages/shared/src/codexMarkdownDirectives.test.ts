@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
+import remarkGfm from "remark-gfm";
 import remarkParse from "remark-parse";
 import { unified } from "unified";
 
@@ -127,6 +128,18 @@ describe.each([
   { name: "renderCodexDirectivesForCopy", render: renderCodexDirectivesForCopy },
   { name: "renderCodexInlineDirectivesAsMarkdown", render: renderCodexInlineDirectivesAsMarkdown },
 ])("$name file citation round trips", ({ render }) => {
+  it("keeps literal tildes in the visible filename", () => {
+    const markdown = render(':codex-file-citation{path="reports/~~final~~.txt"}');
+    const parsed = unified().use(remarkParse).use(remarkGfm).parse(markdown) as TestNode;
+    const link = parsed.children?.[0]?.children?.[0];
+
+    expect(link).toMatchObject({
+      type: "link",
+      url: "./reports/~~final~~.txt",
+      children: [{ type: "text", value: "~~final~~.txt" }],
+    });
+  });
+
   // regression: #12243 copied Codex citations keep their backslashes
   it.each([
     ["C:\\Users\\test\\[draft]\\report.md", "C:\\Users\\test\\[draft]\\report.md"],
@@ -152,6 +165,24 @@ describe.each([
     expect(link?.type).toBe("link");
     expect(parseMarkdownFileLink(link?.url ?? "")).toEqual({ path: "/tmp/a&copy;.txt", line: 7 });
   });
+
+  it("preserves a table row when the cited path contains a pipe", () => {
+    const markdown = render(
+      '| File | Note |\n| --- | --- |\n| :codex-file-citation{path="reports/a&#124;b.txt"} | ok |',
+    );
+    const table = unified().use(remarkParse).use(remarkGfm).parse(markdown).children[0] as TestNode;
+    const cells = table.children?.[1]?.children;
+    const link = cells?.[0]?.children?.[0];
+
+    expect(cells).toHaveLength(2);
+    expect(link).toMatchObject({
+      type: "link",
+      url: "./reports/a%7Cb.txt",
+      children: [{ type: "text", value: "a|b.txt" }],
+    });
+    expect(parseMarkdownFileLink(link?.url ?? "")).toEqual({ path: "./reports/a|b.txt" });
+    expect(cells?.[1]?.children).toMatchObject([{ type: "text", value: "ok" }]);
+  });
 });
 
 describe("native Markdown adapters", () => {
@@ -163,12 +194,44 @@ describe("native Markdown adapters", () => {
     ).toBe("- Prepare print version\n- Review **document**");
   });
 
+  it("keeps a leading byte order mark from shifting directive source offsets", () => {
+    const bom = "\uFEFF";
+    expect(
+      renderCodexInlineDirectivesAsMarkdown(`${bom}:codex-file-citation{path="/tmp/x.md"}`),
+    ).toBe(`${bom}[x.md](</tmp/x.md>)`);
+    expect(renderCodexInlineDirectivesAsMarkdown(`${bom}${FOLLOW_UP} next`)).toBe(
+      `${bom}Prepare print version next`,
+    );
+    expect(splitCodexArtifactTemplateMarkdown(`${bom}${ARTIFACT_TEMPLATE}\n\nAfter`)).toEqual([
+      { kind: "markdown", markdown: bom, sourceOffset: 0 },
+      expect.objectContaining({ kind: "artifact-template", sourceOffset: 1 }),
+      { kind: "markdown", markdown: "\n\nAfter", sourceOffset: 1 + ARTIFACT_TEMPLATE.length },
+    ]);
+    const rejected = ":codex-followup[Next]{prompt=''}";
+    expect(parse(`${bom}${rejected}`).children?.[0]?.children?.[0]).toMatchObject({
+      type: "text",
+      value: rejected,
+    });
+  });
+
   it.each([
     `\\${FILE_CITATION}`,
     `\`${FILE_CITATION}\``,
     `[See ${FILE_CITATION}](https://example.com)`,
   ])("does not render excluded citation syntax: %s", (markdown) => {
     expect(renderCodexInlineDirectivesAsMarkdown(markdown)).toBe(markdown);
+  });
+
+  it("renders citations in footnote paragraphs with gfm, and as written in footnote code", () => {
+    const citation = ':codex-file-citation{path="src/app.ts" line_range_start="12"}';
+    const link = "[app.ts](<src/app.ts#L12>)";
+    const gfm = (markdown: string) =>
+      renderCodexInlineDirectivesAsMarkdown(markdown, { gfm: true });
+    const footnote = `[^1]: Summary\n\n    Updated ${citation}.`;
+    expect(gfm(footnote)).toBe(`[^1]: Summary\n\n    Updated ${link}.`);
+    expect(renderCodexInlineDirectivesAsMarkdown(footnote)).toBe(footnote);
+    const code = `[^1]: Summary\n\n        code ${citation}`;
+    expect(gfm(code)).toBe(code);
   });
 
   it("splits artifact cards from surrounding native Markdown", () => {

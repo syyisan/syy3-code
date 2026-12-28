@@ -1,5 +1,4 @@
 import type {
-  DeviceServiceState,
   EnvironmentId,
   MessageId,
   OrchestrationV2ThreadProjection,
@@ -28,6 +27,7 @@ import { Button } from "../ui/button";
 import { Dialog } from "../ui/dialog";
 import { WizardPopup } from "../ui/wizard";
 import { findRevertCheckpoint } from "@t3tools/client-runtime/state/thread-checkpoints";
+import { useDeviceState } from "../../state/device";
 import { filesystemEnvironment } from "../../state/filesystem";
 import { useEnvironmentQuery } from "../../state/query";
 import { registerChatOverlay } from "./threadOverlayRetention";
@@ -40,7 +40,7 @@ import { registerChatOverlay } from "./threadOverlayRetention";
  */
 type ThreadOverlayAtom<T> = Atom.Writable<{ readonly threadKey: string; readonly value: T } | null>;
 
-function makeThreadOverlayAtom<T>(label: string): ThreadOverlayAtom<T> {
+export function makeThreadOverlayAtom<T>(label: string): ThreadOverlayAtom<T> {
   const atom = Atom.make<{ readonly threadKey: string; readonly value: T } | null>(null).pipe(
     Atom.keepAlive,
     Atom.withLabel(`chat:${label}`),
@@ -52,11 +52,14 @@ function makeThreadOverlayAtom<T>(label: string): ThreadOverlayAtom<T> {
   return atom;
 }
 
-function closeThreadOverlay<T>(atom: ThreadOverlayAtom<T>): void {
+export function closeThreadOverlay<T>(atom: ThreadOverlayAtom<T>): void {
   appAtomRegistry.set(atom, null);
 }
 
-function useThreadOverlay<T>(atom: ThreadOverlayAtom<T>, threadKey: string | null): T | null {
+export function useThreadOverlay<T>(
+  atom: ThreadOverlayAtom<T>,
+  threadKey: string | null,
+): T | null {
   const entry = useAtomValue(atom);
   return threadKey !== null && entry?.threadKey === threadKey ? entry.value : null;
 }
@@ -86,6 +89,8 @@ export function PullRequestThreadDialogHost(props: {
 }) {
   const state = useThreadOverlay(pullRequestThreadDialogAtom, props.threadKey);
   if (state === null) return null;
+  // A checkout can finish after its dialog was replaced or its route left; ignore it then.
+  const isCurrent = () => appAtomRegistry.get(pullRequestThreadDialogAtom)?.value === state;
   return (
     <PullRequestThreadDialog
       key={state.key}
@@ -95,9 +100,9 @@ export function PullRequestThreadDialogHost(props: {
       cwd={props.cwd}
       initialReference={state.initialReference}
       onOpenChange={(open) => {
-        if (!open) closeThreadOverlay(pullRequestThreadDialogAtom);
+        if (!open && isCurrent()) closeThreadOverlay(pullRequestThreadDialogAtom);
       }}
-      onPrepared={props.onPrepared}
+      onPrepared={(input) => (isCurrent() ? props.onPrepared(input) : undefined)}
     />
   );
 }
@@ -108,10 +113,23 @@ export function openDeviceSetupDialog(threadKey: string): void {
   appAtomRegistry.set(deviceSetupDialogAtom, { threadKey, value: true });
 }
 
+function DeviceSetupDialogContent(props: { readonly threadRef: ScopedThreadRef }) {
+  const { state } = useDeviceState(props.threadRef.environmentId);
+  return (
+    <DeviceSetup
+      environmentId={props.threadRef.environmentId}
+      state={state}
+      onComplete={() => {
+        useRightPanelStore.getState().open(props.threadRef, "device");
+        closeThreadOverlay(deviceSetupDialogAtom);
+      }}
+    />
+  );
+}
+
 export function DeviceSetupDialogHost(props: {
   readonly threadKey: string | null;
   readonly threadRef: ScopedThreadRef | null;
-  readonly state: DeviceServiceState;
 }) {
   const open = useThreadOverlay(deviceSetupDialogAtom, props.threadKey) !== null;
   const { threadRef } = props;
@@ -123,16 +141,7 @@ export function DeviceSetupDialogHost(props: {
       }}
     >
       <WizardPopup>
-        {threadRef ? (
-          <DeviceSetup
-            environmentId={threadRef.environmentId}
-            state={props.state}
-            onComplete={() => {
-              useRightPanelStore.getState().open(threadRef, "device");
-              closeThreadOverlay(deviceSetupDialogAtom);
-            }}
-          />
-        ) : null}
+        {threadRef ? <DeviceSetupDialogContent threadRef={threadRef} /> : null}
       </WizardPopup>
     </Dialog>
   );

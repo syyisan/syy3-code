@@ -12,13 +12,18 @@ import {
   preventRepeatedTerminalCloseShortcut,
   preventTerminalCloseShortcut,
 } from "../../lib/terminalCloseShortcut";
-import { getTerminalFocusOwner, type TerminalFocusOwner } from "../../lib/terminalFocus";
+import {
+  getTerminalFocusOwner,
+  isTerminalAwaitingMount,
+  type TerminalFocusOwner,
+} from "../../lib/terminalFocus";
 import type { ComposerHandleRef } from "../../composerHandleContext";
 import { isRightPanelShortcutBlockedByContextMenu } from "../../shortcuts/rightPanelShortcuts";
 import type { BranchToolbarHandle } from "../BranchToolbar";
 import { isInsideComposerFloatingLayer } from "./composerEventScope";
 import {
   shouldTypeToFocusComposer,
+  threadFindTakesEscape,
   TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR,
 } from "./composerFocusRedirect";
 import { COMPOSER_SHORTCUT_COMMANDS, composerShortcutCommands } from "./composerShortcuts";
@@ -37,10 +42,11 @@ const SIDE_CHAT_PANE_COMMANDS: ReadonlySet<KeybindingCommand> = new Set([
   "rightPanel.close",
   "rightPanel.toggleMaximized",
 ]);
-/** A side chat's own commands, run from anywhere in its pane: its find, copy, and queue. */
+/** A side chat's own commands, run from anywhere in its pane. */
 const SIDE_CHAT_OWN_COMMANDS: ReadonlySet<KeybindingCommand> = new Set([
   "chat.find",
   "thread.copyReference",
+  "thread.toggleRead",
   "thread.steerQueuedMessage",
   "thread.editQueuedMessage",
   "thread.previousTurn",
@@ -48,6 +54,7 @@ const SIDE_CHAT_OWN_COMMANDS: ReadonlySet<KeybindingCommand> = new Set([
 ]);
 // The narrow right panel renders as a sheet-popup, so it must not block closing itself.
 const OPEN_LAYER = `:is(${TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR}):not([data-slot="sheet-popup"])`;
+const OPEN_LAYER_EXCEPT_THREAD_DETAILS = `${OPEN_LAYER}:not([data-slot="popover-popup"][data-workspace-area="details"])`;
 
 // The mobile sidebar is a layer of the app, not a popup a chat opened.
 const PORTALLED_POPUP = `${OPEN_LAYER}:not([data-slot="sidebar"])`;
@@ -167,7 +174,7 @@ export function useChatShortcuts(input: ChatShortcutsInput) {
       return cachedShortcutContext;
     };
 
-    if (!inSideChatPane && shouldTypeToFocusComposer(event)) {
+    if (!inSideChatPane && !isTerminalAwaitingMount(doc) && shouldTypeToFocusComposer(event)) {
       const shortcutContext = getShortcutContext();
       if (
         !shortcutContext.terminalFocus &&
@@ -196,8 +203,14 @@ export function useChatShortcuts(input: ChatShortcutsInput) {
       command === "rightPanel.close" ||
       command === "rightPanel.toggle" ||
       command === "rightPanel.toggleMaximized" ||
-      command === "terminal.toggle";
-    if (isBlockedByOpenLayer && doc.querySelector(OPEN_LAYER) !== null) return;
+      command === "terminal.toggle" ||
+      command === "diff.toggle" ||
+      command === "threadPanel.toggle";
+    if (isBlockedByOpenLayer) {
+      const selector =
+        command === "threadPanel.toggle" ? OPEN_LAYER_EXCEPT_THREAD_DETAILS : OPEN_LAYER;
+      if (doc.querySelector(selector)) return;
+    }
     // Escape dismisses any open layer, the narrow right panel sheet included, before it stops.
     if (
       command === "thread.stop" &&
@@ -232,8 +245,7 @@ export function useChatShortcuts(input: ChatShortcutsInput) {
       (sideChatOwnerFor(event.target) !== null) !== embedded
     )
       return;
-    const context = input.getShortcutContext(event.target);
-    if (context.terminalFocus || context.previewFocus || context.modelPickerOpen) return;
+    if (!threadFindTakesEscape(input.getShortcutContext(event.target))) return;
     // The narrow right panel sheet closes on Escape and ignores defaultPrevented.
     event.preventDefault();
     event.stopPropagation();

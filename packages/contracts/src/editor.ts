@@ -146,6 +146,7 @@ export const EDITORS = [
     jetbrainsProductCode: "WS",
   },
   { id: "file-manager", label: "File Manager", commands: null, launchStyle: "direct-path" },
+  { id: "devin", label: "Devin", commands: ["devin-desktop"], launchStyle: "goto" },
 ] as const satisfies ReadonlyArray<EditorDefinition>;
 
 export const EditorId = Schema.Literals(EDITORS.map((e) => e.id));
@@ -269,6 +270,7 @@ export const RemoteOpenUnavailableReason = Schema.Literals([
   "tailscale-ssh-disabled",
   // Tailscale's SSH server only runs on Linux and macOS.
   "tailscale-ssh-unsupported-on-windows",
+  "tailscale-magicdns-off",
 ]);
 export type RemoteOpenUnavailableReason = typeof RemoteOpenUnavailableReason.Type;
 

@@ -8,6 +8,7 @@ import {
 import { request } from "../rpc/client.ts";
 import { foldSearchText } from "@t3tools/shared/path";
 import { scoreQueryMatch } from "@t3tools/shared/searchRanking";
+import { graphemeCutIndex } from "@t3tools/shared/String";
 import { Atom } from "effect/reactivity";
 
 import { mFallback, msg } from "gt-i18n";
@@ -21,6 +22,7 @@ import {
 import type { EnvironmentRegistry } from "../connection/registry.ts";
 import {
   canNavigateUp,
+  collapsePosixRoot,
   getBrowseDirectoryPath,
   getBrowseLeafPathSegment,
   getBrowseParentPath,
@@ -77,7 +79,7 @@ export function resolveFilesystemReadAccess(
 export function getFilesystemBrowsePath(query: string, platform = "", enabled = true) {
   const isBrowsing = enabled && isFilesystemBrowseQuery(query, platform);
   // A bare drive has no separator, so it would otherwise filter its own listing by "D:".
-  const browseQuery = /^[a-zA-Z]:$/.test(query) ? `${query}\\` : query;
+  const browseQuery = /^[a-zA-Z]:$/.test(query) ? `${query}\\` : collapsePosixRoot(query, platform);
   const directoryPath = isBrowsing ? getBrowseDirectoryPath(browseQuery) : "";
   const filterQuery =
     isBrowsing && !hasTrailingPathSeparator(browseQuery)
@@ -94,6 +96,8 @@ export function getFilesystemBrowsePath(query: string, platform = "", enabled = 
   };
 }
 
+const BROWSE_BOUNDARY_MARKERS = [" ", "-", "_", "."];
+
 export function filterFilesystemBrowseEntries(
   entries: ReadonlyArray<FilesystemBrowseEntry>,
   query: string,
@@ -104,43 +108,42 @@ export function filterFilesystemBrowseEntries(
   const foldedQuery = foldSearchText(query);
   const showHidden = query.startsWith(".");
   const candidates = entries.filter((entry) => showHidden || !entry.name.startsWith("."));
+  // A literal object per call: spreading shared options here dominated filtering large folders.
+  const score = (value: string, scoreQuery: string) =>
+    scoreQueryMatch({
+      value,
+      query: scoreQuery,
+      // Position penalties stay under 1000 for 255-character names, so tiers never overlap.
+      exactBase: 0,
+      prefixBase: 1000,
+      boundaryBase: 2000,
+      includesBase: 3000,
+      fuzzyBase: 4000,
+      boundaryMarkers: BROWSE_BOUNDARY_MARKERS,
+    });
+  const matches: Array<{ entry: FilesystemBrowseEntry; score: number }> = [];
+  if (lowerQuery.length > 0) {
+    for (const entry of candidates) {
+      const lowerName = entry.name.toLowerCase();
+      const rawScore = score(lowerName, lowerQuery);
+      const foldedName = foldSearchText(entry.name);
+      const foldedScore =
+        foldedName === lowerName && foldedQuery === lowerQuery
+          ? rawScore
+          : score(foldedName, foldedQuery);
+      const best =
+        rawScore === null
+          ? foldedScore
+          : foldedScore === null
+            ? rawScore
+            : Math.min(rawScore, foldedScore);
+      if (best !== null) matches.push({ entry, score: best });
+    }
+  }
   const visibleEntries =
     lowerQuery.length === 0
       ? candidates
-      : candidates
-          .map((entry) => {
-            const options = {
-              // Position penalties stay under 1000 for 255-character names, so tiers never overlap.
-              query: foldedQuery,
-              exactBase: 0,
-              prefixBase: 1000,
-              boundaryBase: 2000,
-              includesBase: 3000,
-              fuzzyBase: 4000,
-              boundaryMarkers: [" ", "-", "_", "."],
-            };
-            const rawScore = scoreQueryMatch({
-              ...options,
-              value: entry.name.toLowerCase(),
-              query: lowerQuery,
-            });
-            const foldedScore = scoreQueryMatch({
-              ...options,
-              value: foldSearchText(entry.name),
-            });
-            const score =
-              rawScore === null
-                ? foldedScore
-                : foldedScore === null
-                  ? rawScore
-                  : Math.min(rawScore, foldedScore);
-            return { entry, score };
-          })
-          .filter((match): match is { entry: FilesystemBrowseEntry; score: number } => {
-            return match.score !== null;
-          })
-          .sort((left, right) => left.score - right.score)
-          .map((match) => match.entry);
+      : matches.sort((left, right) => left.score - right.score).map((match) => match.entry);
   const normalizedMatches = visibleEntries.filter(
     (entry) => entry.name.normalize("NFC") === normalizedQuery,
   );
@@ -160,30 +163,87 @@ export function getFilesystemBrowseTabCompletion(
 ): { readonly name: string; readonly isComplete: boolean } | null {
   const lowerQuery = filterQuery.toLowerCase();
   const lowerNormalizedQuery = filterQuery.normalize("NFC").toLowerCase();
+  const foldedQuery = foldSearchText(filterQuery);
+  const startsAsTyped = (entry: FilesystemBrowseEntry) =>
+    entry.name.normalize("NFC").toLowerCase().startsWith(lowerNormalizedQuery);
+  // Names spelled as typed win. Compared in NFC, so a decomposed "é" does not count as a typed "e".
+  const foldAccents = !visibleEntries.some(startsAsTyped);
   const prefixEntries = visibleEntries.filter(
     (entry) =>
+      startsAsTyped(entry) ||
       entry.name.toLowerCase().startsWith(lowerQuery) ||
-      entry.name.normalize("NFC").toLowerCase().startsWith(lowerNormalizedQuery),
+      (foldAccents && foldSearchText(entry.name).startsWith(foldedQuery)),
   );
   const [first, ...rest] = prefixEntries;
   if (first === undefined) return null;
   if (rest.length === 0) return { name: first.name, isComplete: true };
-  let prefix = Array.from(first.name);
-  for (const entry of rest) {
-    const characters = Array.from(entry.name);
-    let length = 0;
-    while (
-      length < prefix.length &&
-      prefix[length]?.toLowerCase() === characters[length]?.toLowerCase()
+  const extendsFolded = (name: string) => {
+    const foldedName = foldSearchText(name);
+    return (
+      foldAccents && foldedName.length > foldedQuery.length && foldedName.startsWith(foldedQuery)
+    );
+  };
+  const rawName = sharedNamePrefix(prefixEntries, lowerQuery, (entryName) => entryName);
+  if (rawName !== null) {
+    const lowerNormalizedRawName = rawName.normalize("NFC").toLowerCase();
+    if (
+      rawName.toLowerCase().startsWith(lowerQuery) ||
+      (lowerNormalizedRawName.length > lowerNormalizedQuery.length &&
+        lowerNormalizedRawName.startsWith(lowerNormalizedQuery)) ||
+      extendsFolded(rawName)
     )
-      length += 1;
-    prefix = prefix.slice(0, length);
+      return { name: rawName, isComplete: false };
   }
-  const name = prefix.join("");
+  // A shared accented prefix spelled decomposed (macOS) and composed has no raw match;
+  // compare composed forms, which must still extend the composed query.
+  const composedName = sharedNamePrefix(prefixEntries, lowerNormalizedQuery, (entryName) =>
+    entryName.normalize("NFC"),
+  );
+  return composedName !== null &&
+    (composedName.toLowerCase().startsWith(lowerNormalizedQuery) || extendsFolded(composedName))
+    ? { name: composedName, isComplete: false }
+    : null;
+}
+
+function sharedNamePrefix(
+  entries: ReadonlyArray<FilesystemBrowseEntry>,
+  lowerQuery: string,
+  spell: (name: string) => string,
+): string | null {
+  const [first, ...rest] = entries;
+  if (first === undefined) return null;
+  const firstCharacters = Array.from(spell(first.name));
+  const allCharacters = [firstCharacters];
+  let length = firstCharacters.length;
+  for (const entry of rest) {
+    const characters = Array.from(spell(entry.name));
+    allCharacters.push(characters);
+    let common = 0;
+    while (
+      common < length &&
+      firstCharacters[common]?.toLowerCase() === characters[common]?.toLowerCase()
+    )
+      common += 1;
+    length = common;
+    if (length === 0) return null;
+  }
+  let settled = false;
+  while (!settled && length > 0) {
+    settled = true;
+    for (const characters of allCharacters) {
+      const cut = graphemeCutIndex(characters, length);
+      if (cut < length) {
+        length = cut;
+        if (length === 0) return null;
+        settled = false;
+      }
+    }
+  }
+  const name = firstCharacters.slice(0, length).join("");
   const lowerName = name.toLowerCase();
   return lowerName.length > lowerQuery.length &&
-    prefixEntries.every((entry) => entry.name.toLowerCase().startsWith(lowerName))
-    ? { name, isComplete: false }
+    entries.every((entry) => spell(entry.name).toLowerCase().startsWith(lowerName))
+    ? name
     : null;
 }
 

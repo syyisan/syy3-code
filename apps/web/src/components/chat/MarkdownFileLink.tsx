@@ -8,7 +8,7 @@ import {
   type AtomCommandResult,
 } from "@t3tools/client-runtime/state/runtime";
 import type { ContextMenuSource, EnvironmentId, ScopedThreadRef } from "@t3tools/contracts";
-import { memo, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
+import { memo, use, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { useGT } from "gt-react";
 import { FolderIcon } from "lucide-react";
 
@@ -20,8 +20,7 @@ import type { markdownFileCopyPaths } from "../../markdownFileHostPath";
 import { documentChipKindForFileName } from "../../pierre-icons";
 import { ContextChip } from "../ContextChip";
 import { stackedThreadToast, toastManager } from "../ui/toast";
-import { useSharedTooltip, withSharedTooltip } from "../ui/shared-tooltip";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { useSharedTooltip, withSharedTooltip, SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { MarkdownLinkContext } from "./ChatMarkdownMedia";
 import { FileTagChipContent } from "./FileTagChip";
 import {
@@ -30,6 +29,7 @@ import {
   shouldUseMarkdownFileBrowserPrimaryAction,
 } from "./MarkdownFileLink.logic";
 import { reportMarkdownActionFailure } from "./markdownActionFailure";
+import { FileMetadataThreadContext } from "../../hooks/FileMetadataThreadProvider";
 import { WorkspaceEntryTooltip } from "./WorkspaceEntryIcon";
 import { focusedClipboard } from "../../threadPopoutStore";
 import { writeTextToClipboard } from "../../hooks/useCopyToClipboard";
@@ -42,13 +42,12 @@ interface MarkdownFileLinkProps {
   isAppBundle?: boolean;
   workspaceRelativePath: string | null;
   panelPath: string | null;
-  line?: number | undefined;
   label: string;
   copyMarkdown: string;
   theme: "light" | "dark";
   threadRef?: ScopedThreadRef | undefined;
   onOpen?: (() => Promise<AtomCommandResult<unknown, unknown>>) | undefined;
-  onOpenInPanel: (panelPath: string, line: number | undefined) => void;
+  onOpenInPanel: (panelPath: string, isDirectory: boolean) => void;
   /** Opens the file in the thread's diff, or null when no turn changed it. */
   resolveOpenInDiff?: (() => (() => void) | null) | undefined;
   resolveDragPath: () => Promise<string>;
@@ -59,6 +58,7 @@ interface MarkdownFileLinkProps {
   onReveal?: (() => Promise<AtomCommandResult<unknown, unknown>>) | undefined;
   revealLabel?: string | undefined;
   onDownload?: (() => void) | undefined;
+  onCopyFile?: (() => void) | undefined;
   /** A link's own label. When set, it renders as an ordinary text link instead of a chip. */
   children?: ReactNode;
 }
@@ -73,7 +73,6 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
   isAppBundle = false,
   workspaceRelativePath,
   panelPath,
-  line,
   label,
   copyMarkdown,
   theme,
@@ -87,6 +86,7 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
   onReveal,
   revealLabel,
   onDownload,
+  onCopyFile,
   resolveCopyPaths,
   resolveDragPath,
   children,
@@ -134,7 +134,7 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
 
   const handleOpenInFilePreview = () => {
     if (threadRef && panelPath) {
-      onOpenInPanel(panelPath, line);
+      onOpenInPanel(panelPath, isDirectory);
       return;
     }
     if (onOpenMedia) {
@@ -276,6 +276,9 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
                 { id: "download", label: gt("Download", { $context: "verb, saves a file" }) },
               ] as const)
             : []),
+          ...(onCopyFile && !isDirectory
+            ? ([{ id: "copy-file", label: gt("Copy file") }] as const)
+            : []),
           ...copyItems.map(({ id, label }) => ({ id, label })),
         ] as const,
         position,
@@ -304,6 +307,10 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
       }
       if (clicked === "download") {
         onDownload?.();
+        return;
+      }
+      if (clicked === "copy-file") {
+        onCopyFile?.();
         return;
       }
       if (clicked === "copy-relative" || clicked === "copy-full") {
@@ -369,12 +376,19 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
     if (event.button === 1) event.preventDefault();
   };
 
+  // The shared tooltip draws this outside the thread, so the thread is read here.
+  const metadataThreadRef = use(FileMetadataThreadContext);
   const tooltipContent = (
-    <WorkspaceEntryTooltip path={iconPath} label={targetPath} environmentId={environmentId} />
+    <WorkspaceEntryTooltip
+      path={iconPath}
+      label={targetPath}
+      environmentId={environmentId}
+      threadRef={metadataThreadRef}
+    />
   );
   const sharedTooltip = useSharedTooltip({
     render: () => tooltipContent,
-    contentKey: `${iconPath}\u0000${targetPath}`,
+    contentKey: `${iconPath}\u0000${targetPath}\u0000${metadataThreadRef?.threadId}`,
     variant: "path",
   });
   const chip = hasPrimaryAction ? (
@@ -445,14 +459,7 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
       </a>
     );
   if (sharedTooltip) return withSharedTooltip(trigger, sharedTooltip);
-  return (
-    <Tooltip>
-      <TooltipTrigger render={trigger} />
-      <TooltipPopup side="top" variant="path" className="pointer-events-auto">
-        {tooltipContent}
-      </TooltipPopup>
-    </Tooltip>
-  );
+  return <SharedTooltipTrigger render={trigger} label={tooltipContent} side="top" variant="path" />;
 }, areMarkdownFileLinkPropsEqual);
 
 function areMarkdownFileLinkPropsEqual(
@@ -466,7 +473,6 @@ function areMarkdownFileLinkPropsEqual(
     previous.environmentId === next.environmentId &&
     previous.workspaceRelativePath === next.workspaceRelativePath &&
     previous.panelPath === next.panelPath &&
-    previous.line === next.line &&
     previous.label === next.label &&
     previous.copyMarkdown === next.copyMarkdown &&
     previous.theme === next.theme &&
@@ -483,6 +489,7 @@ function areMarkdownFileLinkPropsEqual(
     previous.resolveDragPath === next.resolveDragPath &&
     previous.revealLabel === next.revealLabel &&
     previous.onDownload === next.onDownload &&
+    previous.onCopyFile === next.onCopyFile &&
     previous.children === next.children
   );
 }

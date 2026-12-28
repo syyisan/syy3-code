@@ -50,6 +50,8 @@ export function SubagentTooltipContent(props: {
   status: OrchestrationV2TurnItemStatus;
   result?: string | null | undefined;
   progress?: string | null | undefined;
+  /** What a click does, where that is not plain. */
+  hint?: string | undefined;
 }) {
   const gt = useGT();
   const messages = useMessages();
@@ -60,7 +62,13 @@ export function SubagentTooltipContent(props: {
     modelLabel,
     modelSlug,
     workspace: metadata,
-  } = resolveSubagentMetadata({ ...props, modelSelection: childSelection }, messages);
+  } = resolveSubagentMetadata(
+    {
+      ...props,
+      modelSelection: props.model?.trim() ? props.modelSelection : childSelection,
+    },
+    messages,
+  );
   const hasProjectRow =
     props.parentThread !== undefined &&
     props.childProject !== undefined &&
@@ -214,6 +222,7 @@ export function SubagentTooltipContent(props: {
           <MiddleTruncate value={preview} className="flex" showTitle={false} />
         </div>
       ) : null}
+      {props.hint ? <div className="min-w-0">{props.hint}</div> : null}
     </ThreadHoverCard>
   );
 }

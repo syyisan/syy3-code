@@ -20,7 +20,7 @@ import {
   type WorktreeCleanupRules,
 } from "@t3tools/contracts";
 import { readCustomModelEntries } from "./model.ts";
-import { normalizeProjectPathForComparison } from "./path.ts";
+import { isWindowsAbsolutePath, normalizeProjectPathForComparison } from "./path.ts";
 import { fallbackTextGenerationModelSelection } from "./serverSettings.ts";
 
 export type ProjectSettingSource = "environment" | "project" | "t3.json";
@@ -182,7 +182,7 @@ function resolveProjectOverrides(
         | { customModels?: unknown }
         | undefined;
       if (
-        settings.providerModelPreferences?.[instanceId]?.hiddenModels.includes(model) &&
+        settings.providerModelPreferences?.[instanceId]?.hiddenModels?.includes(model) &&
         !readCustomModelEntries(config?.customModels).some((entry) => entry.slug === model)
       ) {
         continue;
@@ -267,7 +267,7 @@ export function resolveNewThreadEnvMode(input: {
   }
   const root = normalizeProjectPathForComparison(input.newProjectsRoot);
   const folder = normalizeProjectPathForComparison(input.workspaceRoot);
-  const separator = root.includes("\\") ? "\\" : "/";
+  const separator = isWindowsAbsolutePath(root) ? "\\" : "/";
   const prefix = root.endsWith(separator) ? root : `${root}${separator}`;
   const isNewProjectFolder =
     folder.startsWith(prefix) &&
@@ -294,6 +294,7 @@ export function clearProjectSettingsOverrides(
   if (current === undefined) return null;
   const next = { ...current };
   for (const key of keys) delete next[key];
+  if (next.sourceControlWritingStyle === undefined) delete next.sourceControlWritingStyleInherited;
   if (Object.keys(next).length === 0) return null;
   // An omitted key reads as one an older client doesn't know and is kept, so clear it by value.
   for (const key of ["mcpServers", "disabledSkills"] as const) {

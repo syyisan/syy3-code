@@ -40,6 +40,7 @@ import { Alert, AlertDescription, AlertTitle } from "../ui/alert";
 export function MissingWorkspaceWarning({
   thread,
   path,
+  reason,
   changeProject,
   canMove,
   canLeaveProject,
@@ -48,6 +49,8 @@ export function MissingWorkspaceWarning({
 }: {
   readonly thread: ScopedThreadRef;
   readonly path: string;
+  /** Why the server could not recreate the worktree, or null when it does not try to. */
+  readonly reason: string | null;
   readonly changeProject: boolean;
   readonly canMove: boolean;
   readonly canLeaveProject: boolean;
@@ -64,6 +67,17 @@ export function MissingWorkspaceWarning({
         </AlertTitle>
         <AlertDescription>
           <code className="break-all">{path}</code>
+          {reason === null ? null : (
+            <>
+              <p>
+                <T>
+                  This worktree could not be recreated. After you fix the cause below, send a
+                  message to try again.
+                </T>
+              </p>
+              <p className="whitespace-pre-wrap wrap-anywhere">{reason}</p>
+            </>
+          )}
           <div className="flex flex-wrap gap-1.5">
             {canMove ? (
               <>

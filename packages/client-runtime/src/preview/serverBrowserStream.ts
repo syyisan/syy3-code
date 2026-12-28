@@ -109,7 +109,8 @@ export type PreviewStreamInput =
   | { readonly type: "history"; readonly delta: -1 | 1 }
   | { readonly type: "reload"; readonly ignoreCache?: boolean }
   | { readonly type: "stopLoading" }
-  | { readonly type: "probe"; readonly x: number; readonly y: number };
+  | { readonly type: "probe"; readonly x: number; readonly y: number }
+  | { readonly type: "selectMenu"; readonly id: string; readonly index: number };
 
 export interface PreviewStreamDownload {
   readonly fileName: string;
@@ -166,6 +167,27 @@ export const previewStreamDownloadUrl = (
     target.access,
   );
 
+/** A native select the controller pressed; answer with a `selectMenu` input. Box in page CSS px. */
+export interface PreviewStreamSelectMenu {
+  readonly id: string;
+  readonly options: ReadonlyArray<{ readonly label: string; readonly disabled: boolean }>;
+  readonly selectedIndex: number;
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+const isSelectMenuOptions = (value: unknown): value is PreviewStreamSelectMenu["options"] =>
+  Array.isArray(value) &&
+  value.every(
+    (option) =>
+      typeof option === "object" &&
+      option !== null &&
+      typeof option.label === "string" &&
+      typeof option.disabled === "boolean",
+  );
+
 export interface PreviewStreamProbe {
   readonly x: number;
   readonly y: number;
@@ -211,6 +233,8 @@ export interface PreviewStreamEvents {
   readonly onDownload?: (download: PreviewStreamDownload) => void;
   readonly onPopup?: (tabId: string) => void;
   readonly onFileChooser?: (chooser: PreviewStreamFileChooser | null) => void;
+  /** `null` when the page withdraws the menu or the connection that offered it ends. */
+  readonly onSelectMenu?: (menu: PreviewStreamSelectMenu | null) => void;
   readonly onConnectedChange: (connected: boolean) => void;
   /** The upgrade was refused; refresh access and start a new client. */
   readonly onUnauthorized: () => void;
@@ -254,12 +278,19 @@ export function createPreviewStreamClient(
   let failures = 0;
   let control: PreviewStreamControl | null = null;
   let fileChooser: string | null = null;
+  let selectMenu: string | null = null;
 
   // The server re-offers a picker still open, under a new id, when this viewer reattaches.
   const withdrawFileChooser = () => {
     if (fileChooser === null) return;
     fileChooser = null;
     events.onFileChooser?.(null);
+  };
+  // A menu's answer only reaches the server session that offered it.
+  const withdrawSelectMenu = () => {
+    if (selectMenu === null) return;
+    selectMenu = null;
+    events.onSelectMenu?.(null);
   };
 
   const connect = () => {
@@ -270,6 +301,7 @@ export function createPreviewStreamClient(
     socket = ws;
     let opened = false;
     let unavailable: string | null = null;
+    let hostSetup: PreviewStreamHostSetup | null = null;
     ws.addEventListener("open", () => {
       if (socket !== ws) return;
       opened = true;
@@ -313,11 +345,15 @@ export function createPreviewStreamClient(
         sequence,
         tabId,
         message: reason,
+        options,
+        selectedIndex,
       } = message as Record<string, unknown>;
       if (type === "frameCapSupported") {
         frameCapSupported = true;
       } else if (type === "unavailable" && typeof reason === "string") {
         unavailable = reason;
+      } else if (type === "hostSetup") {
+        hostSetup = decodeHostSetup(event.data);
       } else if (
         type === "fileChooser" &&
         typeof id === "string" &&
@@ -331,6 +367,20 @@ export function createPreviewStreamClient(
           uploadUrl: previewStreamUploadUrl(target, id),
           credentials: target.access.credentials,
         });
+      } else if (
+        type === "selectMenu" &&
+        typeof id === "string" &&
+        isSelectMenuOptions(options) &&
+        typeof selectedIndex === "number" &&
+        typeof x === "number" &&
+        typeof y === "number" &&
+        typeof width === "number" &&
+        typeof height === "number"
+      ) {
+        selectMenu = id;
+        events.onSelectMenu?.({ id, options, selectedIndex, x, y, width, height });
+      } else if (type === "selectMenuClosed" && typeof id === "string") {
+        if (selectMenu === id) withdrawSelectMenu();
       } else if (type === "fileChooserClosed" && typeof id === "string") {
         if (fileChooser !== id) return;
         fileChooser = null;
@@ -393,6 +443,7 @@ export function createPreviewStreamClient(
       socket = null;
       control = null;
       withdrawFileChooser();
+      withdrawSelectMenu();
       if (opened) events.onConnectedChange(false);
       if (stopped) return;
       if (event.code === 4404) {
@@ -402,7 +453,7 @@ export function createPreviewStreamClient(
       }
       if (event.code === PREVIEW_STREAM_HOST_SETUP_CLOSE_CODE) {
         stopped = true;
-        events.onHostSetup?.(decodeHostSetup(event.reason));
+        events.onHostSetup?.(hostSetup ?? decodeHostSetup(event.reason));
         return;
       }
       if (event.code === PREVIEW_STREAM_UNAVAILABLE_CLOSE_CODE) {
@@ -448,6 +499,7 @@ export function createPreviewStreamClient(
       socket = null;
       control = null;
       withdrawFileChooser();
+      withdrawSelectMenu();
       ws?.close();
     },
   };

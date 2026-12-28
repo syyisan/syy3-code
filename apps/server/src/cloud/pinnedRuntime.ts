@@ -34,6 +34,7 @@ import {
   compareExactServiceVersions,
   isExactServiceVersion,
   parseServiceState,
+  SERVICE_LAUNCHER_CONTEXT_ENV,
   SERVICE_STATE_FILE,
 } from "./serviceProtocol.ts";
 
@@ -150,6 +151,8 @@ const isTransientDownloadFailure = (
   if (error._tag === "TimeoutError") return true;
   // Body bytes are read raw, so a DecodeError is a body that failed after the host answered.
   if (error.reason._tag === "DecodeError") return true;
+  // DNS and connection failures carry no response, and often clear within seconds.
+  if (error.reason._tag === "TransportError") return true;
   const status = error.response?.status;
   return status !== undefined && (status >= 500 || status === 429 || status === 408);
 };
@@ -304,6 +307,7 @@ const fetchReleaseAsset = Effect.fn("cloud.pinned_runtime.fetch_release_asset")(
         return concatChunks(chunks, received);
       }),
     ),
+    // oxlint-disable-next-line t3code/no-unbounded-retry -- the while predicate counts trickle reconnects and stops at the maximum
     Effect.retry({
       while: (error) =>
         isTrickle(error) && trickleReconnects++ < PINNED_RUNTIME_DOWNLOAD_MAX_TRICKLE_RECONNECTS,
@@ -610,6 +614,32 @@ export function launcherOwnsVersionsDir(
   const relative = path.relative(versionsDir, path.resolve(candidate));
   return relative.length > 0 && !relative.startsWith("..") && !path.isAbsolute(relative);
 }
+
+/**
+ * A launch agent's PATH names the runtime it was installed with, and a launcher started before an
+ * update keeps passing that on. Point it at this runtime so agent shells run this `t3`.
+ */
+export const pointServicePathAtRuntime = Effect.fn("pinnedRuntime.pointServicePathAtRuntime")(
+  function* (baseDir: string, version: string) {
+    const path = yield* Path.Path;
+    const platform = yield* HostProcess.Platform;
+    const environment = yield* HostProcess.Environment;
+    const servicePath = environment.PATH;
+    if (environment[SERVICE_LAUNCHER_CONTEXT_ENV] === undefined || servicePath === undefined)
+      return;
+    const versionsDir = pinnedRuntimeVersionsDir(path, baseDir);
+    const { versionDir } = pinnedRuntimePaths(path, baseDir, version, platform);
+    const delimiter = platform === "win32" ? ";" : ":";
+    environment.PATH = servicePath
+      .split(delimiter)
+      .map((directory) =>
+        directory !== "" && launcherOwnsVersionsDir(path, versionsDir, directory)
+          ? versionDir
+          : directory,
+      )
+      .join(delimiter);
+  },
+);
 
 /** Node preserves argv0's spelling; resolve bare names on PATH to find the launcher symlink. */
 export const resolveLauncherPath = Effect.gen(function* () {

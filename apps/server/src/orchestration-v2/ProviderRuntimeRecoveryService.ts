@@ -1,6 +1,7 @@
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import {
   CommandId,
+  isDelegatedAppThread,
   isProviderNativeSubagentThread,
   type OrchestrationV2DomainEvent,
   type ProviderThreadId,
@@ -12,6 +13,7 @@ import {
   isOrchestrationV2WorkActive,
   ThreadId,
 } from "@t3tools/contracts";
+import { providerGoalEndsWithProcess } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -19,6 +21,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import * as EffectOutbox from "./EffectOutbox.ts";
 import { MAX_RESENDS, userResendAllowed } from "./RestartResend.ts";
@@ -26,13 +29,14 @@ import * as EventSink from "./EventSink.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { adoptStepTurn } from "../workflows/WorkflowStore.ts";
 import {
   restartContinuationBlocked,
   restartContinuationRun,
   restartStopRequested,
 } from "./RestartContinuation.ts";
-import { isBufferedProviderNotification } from "./NotificationMailbox.ts";
-import { queuedRunsInDeliveryOrder } from "./QueuedRunOrder.ts";
+import { isBufferedProviderNotification, isUnreadSteer } from "./NotificationMailbox.ts";
+import { firstQueuePosition, queuedRunsInDeliveryOrder } from "./QueuedRunOrder.ts";
 import {
   endOrphanedNativeSubagent,
   endRunlessRootTurns,
@@ -100,6 +104,15 @@ function nonterminalRuns(projection: ProjectionStore.ProjectionRuntimeRecoverySt
       run.status === "waiting"
     );
   });
+}
+
+/** A new worktree is left out: its message must wait for the worktree, so its setup is retried. */
+function preparesExistingWorkspace(run: OrchestrationV2ThreadProjection["runs"][number]): boolean {
+  return (
+    run.status === "preparing" &&
+    (run.workspacePreparation?.type === "root" ||
+      run.workspacePreparation?.type === "existing_worktree")
+  );
 }
 
 function isBackgroundCapableTurnItemType(type: string): boolean {
@@ -181,6 +194,7 @@ export const make = Effect.gen(function* () {
   const eventSink = yield* EventSink.EventSinkV2;
   const ids = yield* IdAllocator.IdAllocatorV2;
   const outbox = yield* EffectOutbox.EffectOutboxV2;
+  const sql = yield* SqlClient.SqlClient;
   type RecoverySession = ProjectionStore.ProjectionRuntimeRecoveryState["providerSessions"][number];
   /** Shared sessions stop on their first recovered thread; later threads still decide wakes from pre-recovery liveness. */
   const sessionsLiveAtStart = (
@@ -292,35 +306,36 @@ export const make = Effect.gen(function* () {
       const pendingRequests = projection.runtimeRequests.filter(
         (request) => request.status === "pending",
       );
+      const questionItems = new Map(
+        (projection.turnItems ?? []).flatMap((item) =>
+          item.type === "user_input_request" ? [[item.requestId, item] as const] : [],
+        ),
+      );
       // The lost provider callback cannot resume; persisted questions can be
       // answered by a new user message in threads that accept messages.
-      const questions = pendingRequests.filter(
-        (request) =>
+      const questions = pendingRequests.filter((request) => {
+        const item = questionItems.get(request.id);
+        return (
           request.kind === "user_input" &&
           request.responseCapability.type === "live" &&
-          projection.turnItems.some(
-            (item) =>
-              item.type === "user_input_request" &&
-              item.requestId === request.id &&
-              item.nodeId === request.nodeId &&
-              item.questions.length > 0 &&
-              item.questions.every((question) => question.question.trim().length > 0),
-          ) &&
-          !isProviderNativeSubagentThread(projection.thread),
-      );
+          item?.nodeId === request.nodeId &&
+          item.questions.length > 0 &&
+          item.questions.every((question) => question.question.trim().length > 0) &&
+          !isProviderNativeSubagentThread(projection.thread)
+        );
+      });
       const recoveredRequestIds = new Set(questions.map((request) => request.id));
-      const messageRequestNodeIds = new Set(
-        pendingRequests
-          .filter(
-            (request) =>
-              request.responseCapability.type === "message" || recoveredRequestIds.has(request.id),
-          )
-          .map((request) => request.nodeId),
-      );
-      const requests = pendingRequests.filter(
+      // An orphaned message-mode question has no card to answer or dismiss.
+      const messageRequests = pendingRequests.filter(
         (request) =>
-          request.responseCapability.type !== "message" && !recoveredRequestIds.has(request.id),
+          recoveredRequestIds.has(request.id) ||
+          (request.responseCapability.type === "message" &&
+            (request.kind !== "user_input" ||
+              questionItems.get(request.id)?.nodeId === request.nodeId)),
       );
+      const messageRequestIds = new Set(messageRequests.map((request) => request.id));
+      const messageRequestNodeIds = new Set(messageRequests.map((request) => request.nodeId));
+      const requests = pendingRequests.filter((request) => !messageRequestIds.has(request.id));
       // Delegated task rows, items and nodes stay open: the child settles them.
       const delegatedTaskNodeIds = new Set<string>([
         ...(projection.subagents ?? []).filter(isAppOwnedDelegation).map((subagent) => subagent.id),
@@ -397,7 +412,7 @@ export const make = Effect.gen(function* () {
       };
       const unstartedRuns = runs.filter(
         (run) =>
-          run.status === "starting" &&
+          (run.status === "starting" || preparesExistingWorkspace(run)) &&
           neverStarted(run) &&
           !projection.providerTurns.some((turn) => turn.runAttemptId === run.activeAttemptId) &&
           !projection.runtimeRequests.some(
@@ -431,19 +446,40 @@ export const make = Effect.gen(function* () {
       const bufferedMessageIds = new Set(
         queuedMessages.filter(isBufferedProviderNotification).map((message) => message.id),
       );
+      // The CLI and agents launch threads for the user too. A delegated task or a workflow step
+      // reports its cancelled run to whoever waits for it instead.
+      const launchedForUser =
+        !isDelegatedAppThread(projection.thread) && projection.thread.workflowRun == null;
+      const preparingMessageIds = new Set(
+        unstartedRuns.flatMap((run) => (run.status === "preparing" ? [run.userMessageId] : [])),
+      );
       const retryableMessageIds = new Set(
         queuedMessages
           .filter(
             (message) =>
-              message.createdBy === "user" &&
+              (message.createdBy === "user" ||
+                (launchedForUser &&
+                  message.createdBy === "agent" &&
+                  preparingMessageIds.has(message.id))) &&
               message.scheduledTaskId === undefined &&
               message.notification === undefined &&
               message.delegatedCompletion === undefined,
           )
           .map((message) => message.id),
       );
+      const systemMessageIds = new Set(
+        queuedMessages
+          .filter(
+            (message) =>
+              message.createdBy === "system" &&
+              message.creationSource === "server" &&
+              message.scheduledTaskId === undefined,
+          )
+          .map((message) => message.id),
+      );
       const resendCandidates = continueAfterRestart
         ? unstartedRuns.filter((run) => {
+            if (run.status === "preparing") return false;
             if (retryableMessageIds.has(run.userMessageId)) {
               // Only the first send, before even a speculative start that recovery rewound.
               return (
@@ -455,13 +491,16 @@ export const make = Effect.gen(function* () {
                 pendingRequests.length === 0
               );
             }
-            // Nobody reviews a delegated, agent-sent or scheduled prompt.
+            // Nobody reviews a delegated, agent-sent, scheduled or workflow prompt. Of the system's,
+            // only one a workflow step claims below is sent again.
             return queuedMessages.some(
               (message) =>
                 message.id === run.userMessageId &&
                 message.notification === undefined &&
                 message.delegatedCompletion === undefined &&
-                (message.scheduledTaskId !== undefined || message.creationSource === "mcp"),
+                (message.scheduledTaskId !== undefined ||
+                  message.creationSource === "mcp" ||
+                  systemMessageIds.has(message.id)),
             );
           })
         : [];
@@ -517,6 +556,25 @@ export const make = Effect.gen(function* () {
           });
           continue;
         }
+        if (
+          systemMessageIds.has(run.userMessageId) &&
+          !(yield* adoptStepTurn({
+            messageId: run.userMessageId,
+            threadId: projection.thread.id,
+            turnId: run.id,
+          }).pipe(
+            Effect.provideService(SqlClient.SqlClient, sql),
+            Effect.mapError(
+              (cause) =>
+                new ProviderRuntimeRecoveryError({
+                  operation: "reconcile",
+                  threadId: projection.thread.id,
+                  cause,
+                }),
+            ),
+          ))
+        )
+          continue;
         resentRuns.push(run);
         resends.push({
           id: `effect:restart-resend:${run.id}:${commandId}`,
@@ -574,6 +632,25 @@ export const make = Effect.gen(function* () {
             payload: { ...node, status: "pending", startedAt: null },
           });
         }
+      }
+      for (const run of retryableRuns) {
+        const workspace = run.workspacePreparation;
+        if (run.status !== "preparing" || workspace === undefined) continue;
+        const worktreePath = workspace.type === "existing_worktree" ? workspace.worktreePath : null;
+        if (projection.thread.worktreePath === worktreePath) continue;
+        // A launch into an existing empty thread binds its workspace only while preparing.
+        events.push({
+          id: yield* allocateEventId(),
+          type: "thread.metadata-updated",
+          threadId: projection.thread.id,
+          occurredAt: now,
+          payload: {
+            ...projection.thread,
+            worktreePath,
+            branch: workspace.branch ?? null,
+            updatedAt: now,
+          },
+        });
       }
       const retryableItems =
         retryableRuns.length === 0
@@ -633,7 +710,7 @@ export const make = Effect.gen(function* () {
             ...run,
             status: "queued",
             queueHeld: true,
-            ...(retryableRuns.length === 0 ? {} : { queuePosition: index + 1 }),
+            ...(retryableRuns.length === 0 ? {} : { queuePosition: firstQueuePosition(index) }),
           },
         });
       }
@@ -850,12 +927,7 @@ export const make = Effect.gen(function* () {
             candidate.type !== "link_request" &&
             candidate.type !== "handoff_request" &&
             // The orchestrator queues a steer the provider never reported reading.
-            !(
-              candidate.type === "user_message" &&
-              candidate.status === "pending" &&
-              (candidate.inputIntent === "steer" ||
-                candidate.inputIntent === "promoted_queued_to_steer")
-            ) &&
+            !isUnreadSteer(candidate) &&
             (candidate.status === "pending" ||
               candidate.status === "running" ||
               candidate.status === "waiting"),
@@ -965,7 +1037,11 @@ export const make = Effect.gen(function* () {
           continue;
         }
         const providerInstanceId = resolveStaleBackgroundItemProviderInstanceId(item, projection);
-        recordCancelledBackgroundItem(item);
+        // The step of a held message's preparation: not agent work, and its node starts later.
+        const heldPreparation = retryableRuns.some(
+          (run) => run.id === item.runId && run.status === "preparing",
+        );
+        if (!heldPreparation) recordCancelledBackgroundItem(item);
         events.push({
           id: yield* allocateEventId(),
           type: "turn-item.updated",
@@ -976,7 +1052,7 @@ export const make = Effect.gen(function* () {
           occurredAt: now,
           payload: cancelledItem(item, now),
         });
-        if (item.nodeId !== null && item.nodeId !== undefined) {
+        if (!heldPreparation && item.nodeId !== null && item.nodeId !== undefined) {
           const staleItemNode = projection.nodes.find(
             (candidate) =>
               candidate.id === item.nodeId && isNonterminalTurnItemStatus(candidate.status),
@@ -1021,10 +1097,44 @@ export const make = Effect.gen(function* () {
           allocateEventId,
         })),
       );
+      const continuationRun =
+        continueAfterRestart && trigger === "startup"
+          ? restartContinuationRun(
+              { ...projection, providerSessions: sessionsLiveAtStart(projection, stoppedThisPass) },
+              now,
+            )
+          : undefined;
+      // Shutdown stores the continuation before this pass, and only its effect says it will come.
+      const goalContinues = Effect.fnUntraced(function* (providerThreadId: ProviderThreadId) {
+        if (continuationRun?.providerThreadId === providerThreadId) return true;
+        for (const run of projection.runs) {
+          if (run.status === "queued" && run.restartContinuationOfRunId !== undefined) return true;
+          if (run.providerThreadId !== providerThreadId) continue;
+          const prepared = yield* outbox.get(`effect:restart-continuation:${run.id}`);
+          if (
+            Option.isSome(prepared) &&
+            (prepared.value.status === "pending" || prepared.value.status === "running")
+          )
+            return true;
+        }
+        return false;
+      });
       for (const providerThread of projection.providerThreads ?? []) {
         const needsIdle = providerThread.status === "active";
         const needsRosterClear = providerThreadHasPendingBackgroundTasks(providerThread);
-        if (!needsIdle && !needsRosterClear) {
+        const goalEnded =
+          providerGoalEndsWithProcess(providerThread) &&
+          !(yield* goalContinues(providerThread.id).pipe(
+            Effect.mapError(
+              (cause) =>
+                new ProviderRuntimeRecoveryError({
+                  operation: "reconcile",
+                  threadId: projection.thread.id,
+                  cause,
+                }),
+            ),
+          ));
+        if (!needsIdle && !needsRosterClear && !goalEnded) {
           continue;
         }
         if (providerThread.ownerNodeId === null) {
@@ -1051,6 +1161,7 @@ export const make = Effect.gen(function* () {
             ...providerThread,
             status: needsIdle ? "idle" : providerThread.status,
             pendingBackgroundTasks: [],
+            ...(goalEnded ? { goal: null } : {}),
             updatedAt: now,
           },
         });
@@ -1096,13 +1207,6 @@ export const make = Effect.gen(function* () {
           },
         });
       }
-      const continuationRun =
-        continueAfterRestart && trigger === "startup"
-          ? restartContinuationRun(
-              { ...projection, providerSessions: sessionsLiveAtStart(projection, stoppedThisPass) },
-              now,
-            )
-          : undefined;
       let processLossCount = 1;
       // Normal upgrades must not exhaust an unfinished turn's crash allowance.
       if (
@@ -1270,6 +1374,14 @@ export const make = Effect.gen(function* () {
       );
       // Eventless outbox cancellations also wait for the group's durable commit.
       if (cancelledEffectIds.length > 0) yield* outbox.signalCancellations(cancelledEffectIds);
+    }
+    // After the loop: a live thread sharing a session reads whether it was open.
+    if (trigger === "startup") {
+      yield* projections.endDeletedThreadProviderWork.pipe(
+        Effect.catch((cause) =>
+          Effect.logWarning("Failed to end the provider work of deleted threads", { cause }),
+        ),
+      );
     }
     const outboxReconciliation = yield* outbox.reconcileAfterProcessLoss.pipe(
       Effect.mapError(

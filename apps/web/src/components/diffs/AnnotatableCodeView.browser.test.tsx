@@ -19,10 +19,13 @@ type ViewerProps = Omit<ComponentProps<typeof StyledDiffCodeView<unknown>>, "opt
   };
 };
 
+const viewerRendered = vi.hoisted(() => vi.fn());
+
 // Replace only the virtualized viewer; comment editing and submission use the real components.
 vi.mock("./StyledDiffCodeView", () => ({
-  StyledDiffCodeView: (props: ViewerProps) =>
-    props.items
+  StyledDiffCodeView: (props: ViewerProps) => {
+    viewerRendered();
+    return props.items
       ?.filter((item) => item.type === "diff")
       .map((item) => (
         <section key={item.id}>
@@ -50,7 +53,8 @@ vi.mock("./StyledDiffCodeView", () => ({
             </div>
           ))}
         </section>
-      )),
+      ));
+  },
 }));
 
 import { AnnotatableCodeView } from "./AnnotatableCodeView";
@@ -179,6 +183,17 @@ describe("diff comment drafts", () => {
       }),
     ]);
     expect(container.querySelector("p")?.textContent).toBe("Keep this draft");
+  });
+
+  it("types a comment without rendering the diff again", async () => {
+    using _drafts = setup();
+    await using _screen = await render(view([file("typed.ts")]), { container });
+    await click("Comment on typed.ts");
+    viewerRendered.mockClear();
+    await typeComment("One");
+    await typeComment("One more");
+    expect(editor().value).toBe("One more");
+    expect(viewerRendered).not.toHaveBeenCalled();
   });
 
   it("anchors upward-dragged drafts and submitted comments below the bottom line", async () => {

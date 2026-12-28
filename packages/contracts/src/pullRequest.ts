@@ -163,6 +163,8 @@ export const PullRequestComment = Schema.Struct({
   url: Schema.NullOr(Schema.String),
   path: Schema.NullOr(Schema.String),
   reviewState: Schema.NullOr(Schema.String),
+  /** Whether this approval is confirmed as current. Unconfirmed notes are history only. */
+  approvalConfirmed: Schema.optional(Schema.Boolean),
   reactions: Schema.optional(Schema.Array(PullRequestReaction)),
   canEdit: Schema.optional(Schema.Boolean),
 });
@@ -190,7 +192,7 @@ export type PullRequestThreadComment = typeof PullRequestThreadComment.Type;
 
 export const PullRequestReviewThread = Schema.Struct({
   id: TrimmedNonEmptyString,
-  path: TrimmedNonEmptyString,
+  path: Schema.NonEmptyString,
   line: Schema.NullOr(PositiveInt),
   side: PullRequestDiffSide,
   isResolved: Schema.Boolean,
@@ -249,6 +251,7 @@ export const PullRequestCommit = Schema.Struct({
   committedDate: IsoDateTime,
   additions: Schema.optional(NonNegativeInt),
   deletions: Schema.optional(NonNegativeInt),
+  changedFiles: Schema.optional(NonNegativeInt),
   authors: Schema.optional(Schema.Array(PullRequestActor)),
 });
 export type PullRequestCommit = typeof PullRequestCommit.Type;
@@ -308,6 +311,7 @@ export const PullRequestCapabilities = Schema.Struct({
   review: PullRequestReviewCapabilities,
   reviewers: PullRequestReviewerCapabilities,
   edit: Schema.optional(PullRequestEditCapabilities),
+  artifacts: Schema.optional(Schema.Boolean),
   stacks: Schema.optional(Schema.Boolean),
   stackActions: Schema.optional(Schema.Boolean),
   /** Stack actions also arm and cancel auto-merge for a layer and the open layers below it. */
@@ -435,6 +439,8 @@ export const PullRequestListProjectError = Schema.Struct({
   projectId: ProjectId,
   projectTitle: TrimmedNonEmptyString,
   message: TrimmedNonEmptyString,
+  /** The project was read, but a later slice of the same answer was not. */
+  partial: Schema.optional(Schema.Boolean),
 });
 export type PullRequestListProjectError = typeof PullRequestListProjectError.Type;
 
@@ -459,6 +465,30 @@ export const PullRequestRef = Schema.Struct({
   number: PositiveInt,
 });
 export type PullRequestRef = typeof PullRequestRef.Type;
+
+export const PullRequestArtifactsInput = Schema.Struct({
+  ...PullRequestRef.fields,
+  page: PositiveInt,
+  headSha: Schema.optional(TrimmedNonEmptyString),
+  html: Schema.optional(Schema.Struct({ number: PositiveInt, updatedAt: Schema.String })),
+});
+export type PullRequestArtifactsInput = typeof PullRequestArtifactsInput.Type;
+
+export const PullRequestArtifacts = Schema.Struct({
+  items: Schema.Array(
+    Schema.Struct({
+      number: PositiveInt,
+      name: Schema.String,
+      author: Schema.NullOr(Schema.String),
+      commitSha: Schema.NullOr(Schema.String),
+      markdown: Schema.NullOr(Schema.String),
+      htmlUpdatedAt: Schema.optional(Schema.String),
+    }),
+  ),
+  hasNextPage: Schema.Boolean,
+  html: Schema.optional(Schema.String),
+});
+export type PullRequestArtifacts = typeof PullRequestArtifacts.Type;
 
 /** `query` asks the host for matches past the first page of candidates. */
 export const PullRequestReviewerCandidatesInput = Schema.Struct({
@@ -570,6 +600,8 @@ export type PullRequestStack = typeof PullRequestStack.Type;
 
 export const PullRequestDiffStat = Schema.Struct({
   projectId: ProjectId,
+  /** Tells apart same-named repositories one project tracks on several hosts. Absent from older servers. */
+  host: Schema.optional(TrimmedNonEmptyString),
   repository: TrimmedNonEmptyString,
   number: PositiveInt,
   additions: NonNegativeInt,
@@ -707,6 +739,8 @@ export const PullRequestChecks = Schema.Struct({
 export type PullRequestChecks = typeof PullRequestChecks.Type;
 
 export const PullRequestActivity = Schema.Struct({
+  /** Current approvers when the host confirms them independently of incomplete review history. */
+  currentApprovers: Schema.optional(Schema.Array(PullRequestActor)),
   author: Schema.optional(Schema.NullOr(PullRequestActor)),
   reviewers: Schema.optional(Schema.Array(PullRequestActor)),
   comments: Schema.Array(PullRequestComment),
@@ -742,12 +776,12 @@ export const PullRequestDiffInput = Schema.Struct({
   cursor: Schema.optional(TrimmedNonEmptyString),
   commit: Schema.optional(TrimmedNonEmptyString),
   /** Reads one file the paged diff withheld as too large; ignores `cursor`. */
-  path: Schema.optional(TrimmedNonEmptyString),
+  path: Schema.optional(Schema.NonEmptyString),
 });
 export type PullRequestDiffInput = typeof PullRequestDiffInput.Type;
 
 export const PullRequestOmittedFileStat = Schema.Struct({
-  path: TrimmedNonEmptyString,
+  path: Schema.NonEmptyString,
   additions: Schema.Number,
   deletions: Schema.Number,
 });
@@ -1056,6 +1090,14 @@ export class PullRequestUnavailableError extends Schema.TaggedError<PullRequestU
   }
 }
 
+/** What a review that failed partway had already put on the host, so a retry leaves it out. */
+export const PostedReviewParts = Schema.Struct({
+  /** How many of the review's line comments were posted, counted from the first. */
+  comments: NonNegativeInt,
+  body: Schema.Boolean,
+});
+export type PostedReviewParts = typeof PostedReviewParts.Type;
+
 export class PullRequestOperationError extends Schema.TaggedError<PullRequestOperationError>()(
   "PullRequestOperationError",
   {
@@ -1063,12 +1105,14 @@ export class PullRequestOperationError extends Schema.TaggedError<PullRequestOpe
     detail: TrimmedNonEmptyString,
     reason: Schema.optional(Schema.Literal("not-found")),
     listResult: Schema.optional(PullRequestListResult),
+    postedReview: Schema.optional(PostedReviewParts),
     cause: Schema.optional(Schema.Defect()),
   },
-  { httpApiStatus: 502 },
+  // Not 502: Cloudflare, in front of T3 Connect, swaps an origin 502 for its own page.
+  { httpApiStatus: 503 },
 ) {
   [HttpServerRespondable.symbol]() {
-    return HttpServerResponse.schemaJson(PullRequestOperationError)(this, { status: 502 });
+    return HttpServerResponse.schemaJson(PullRequestOperationError)(this, { status: 503 });
   }
 
   override get message(): string {

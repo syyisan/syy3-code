@@ -4,6 +4,7 @@ import {
   EventId,
   type OrchestrationV2StoredEvent,
   OrchestrationV2ThreadStreamItem,
+  OrchestrationV2TurnItem,
   type PeerLinkThreadReadError,
   PEER_LINK_THREAD_HISTORY_ROUTE,
   PEER_LINK_THREAD_ITEM_ROUTE,
@@ -20,20 +21,25 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
-import { HttpRouter, HttpServerResponse } from "effect/http";
+import { boundedSnapshotProjection } from "@t3tools/shared/orchestrationV2BoundedSnapshot";
+import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import { TestClock } from "effect/testing";
 
+import * as ServerHttp from "../http.ts";
 import { idleThreadProjection, liveThreadShell } from "../mcp/McpToolAccess.testkit.ts";
 import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
+import * as ThreadViewers from "../orchestration-v2/ThreadViewers.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { linkedSnapshotHash } from "./linkedSnapshotHash.ts";
 import * as LinkThreadHttp from "./linkThreadHttp.ts";
 import * as PeerLinks from "./PeerLinks.ts";
 import { descriptorOf, layerLinkingEnvironment, linkTo, servePeer } from "./PeerLinks.testkit.ts";
@@ -62,11 +68,12 @@ const archived = (sequence: number): OrchestrationV2StoredEvent => ({
 
 /**
  * B, serving one thread to its links: `live` feeds the thread's live events, and `closed`
- * completes when B's stream of them is torn down.
+ * completes when B's stream of them is torn down. `viewers` hears each viewer come and go.
  */
 const serveBox = Effect.gen(function* () {
   const live = yield* Queue.unbounded<OrchestrationV2StoredEvent, Cause.Done>();
   const closed = yield* Deferred.make<void>();
+  const viewers = yield* Queue.unbounded<readonly ["came" | "left", string]>();
   const threads = Layer.mock(ThreadManagement.ThreadManagementService)({
     getThreadShell: (threadId) => Effect.succeed(threadId === boxThread ? boxShell : null),
     ensureLegacyTranscript: () => Effect.void,
@@ -80,10 +87,23 @@ const serveBox = Effect.gen(function* () {
   });
   const peer = yield* servePeer(box, Layer.empty, LinkThreadHttp.layer).pipe(
     Effect.provide(
-      Layer.merge(threads, Layer.mock(OrchestrationEventStore.OrchestrationEventStore)({})),
+      Layer.mergeAll(
+        threads,
+        Layer.succeed(ThreadViewers.ThreadViewers, {
+          view: (threadId) =>
+            Effect.acquireRelease(Queue.offer(viewers, ["came", threadId]), () =>
+              Queue.offer(viewers, ["left", threadId]),
+            ).pipe(Effect.asVoid),
+          isViewed: () => false,
+        }),
+        Layer.mock(OrchestrationEventStore.OrchestrationEventStore)({
+          eventLogId: "test-log",
+          holdsCursor: () => true,
+        }),
+      ),
     ),
   );
-  return { ...peer, live, closed };
+  return { ...peer, live, closed, viewers };
 });
 
 /** A, holding the link and relaying B's threads to its own clients. */
@@ -133,6 +153,7 @@ it.effect("relays a linked thread's snapshot and live items, and stops when the 
         snapshotSequence: 7,
         projection: { thread: { id: boxThread, title: "On the box" } },
       });
+      expect(yield* Queue.take(b.viewers)).toEqual(["came", boxThread]);
       yield* Queue.offer(b.live, archived(8));
       expect(yield* Queue.take(received)).toMatchObject({
         kind: "event",
@@ -143,6 +164,7 @@ it.effect("relays a linked thread's snapshot and live items, and stops when the 
       // The client unsubscribing ends B's stream, not only A's relay of it.
       yield* Fiber.interrupt(subscription);
       yield* Deferred.await(b.closed);
+      expect(yield* Queue.take(b.viewers)).toEqual(["left", boxThread]);
 
       expect(yield* a.relay.historyPage({ ...input, cursor: "cursor-1" })).toMatchObject({
         hasMoreHistory: false,
@@ -166,6 +188,42 @@ it.effect("tells the client when the linked environment closes the stream", () =
       expect(yield* Fiber.join(ended)).toMatchObject({ reason: "unreachable", label: "Box" });
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("sends no snapshot to a link that already holds the same one", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const b = yield* serveBox;
+      const a = yield* makeLaptop;
+      yield* linkTo(a.links, b);
+      const authorization = `Bearer ${(yield* a.links.resolve(box.environmentId)).token}`;
+      const http = yield* HttpClient.HttpClient;
+      // Reads the owner's own answer: the relay also compares hashes, which would hide a full resend.
+      const firstItem = Effect.fnUntraced(function* (ifSnapshotMatches?: string) {
+        const params = new URLSearchParams({
+          thread: boxThread,
+          ...(ifSnapshotMatches === undefined ? {} : { ifSnapshotMatches }),
+        });
+        const response = yield* http.execute(
+          HttpClientRequest.get(`${b.url}${PEER_LINK_THREAD_STREAM_ROUTE}?${params}`).pipe(
+            HttpClientRequest.setHeaders({ authorization }),
+          ),
+        );
+        const line = yield* response.stream.pipe(
+          Stream.decodeText,
+          Stream.splitLines,
+          Stream.filter((text) => text.startsWith("data: ")),
+          Stream.runHead,
+        );
+        return Option.getOrThrow(line).slice("data: ".length);
+      });
+
+      const snapshot = yield* firstItem();
+      expect(snapshot).toContain('"kind":"snapshot"');
+      expect(yield* firstItem(linkedSnapshotHash(snapshot))).toBe('{"kind":"synchronized"}');
+      expect(yield* firstItem(linkedSnapshotHash("another snapshot"))).toBe(snapshot);
+    }),
+  ).pipe(Effect.provide(Layer.merge(NodeHttpServer.layerTest, FetchHttpClient.layer))),
 );
 
 it.effect("serves a thread only to a link's own session", () =>
@@ -286,6 +344,24 @@ it.effect("leaves out what a newer linked environment sends that this one cannot
       );
       // Each one goes on to this environment's client in the same encoding.
       expect(relayed.map((item) => encodeStreamItem(item))).toHaveLength(2);
+
+      // This peer ignores every opt-in, as one from before them does. It still answers in full,
+      // and an unchanged snapshot is confirmed on the way to the client.
+      const next = (ifSnapshotMatches: string | null) =>
+        a.relay
+          .subscribe({
+            ...input,
+            acceptCompactTurnItems: true,
+            acceptDedupedBodies: true,
+            ifSnapshotMatches,
+          })
+          .pipe(Stream.take(1), Stream.runCollect);
+      const [full] = yield* next(null);
+      expect(full).toMatchObject({ kind: "snapshot", snapshotSequence: 7 });
+      const hash = full?.kind === "snapshot" ? full.snapshotHash : undefined;
+      expect(hash).toMatch(/^[a-f0-9]{64}$/);
+      expect(yield* next(hash!)).toEqual([{ kind: "synchronized" }]);
+      expect(yield* next("0".repeat(64))).toMatchObject([{ kind: "snapshot" }]);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
@@ -327,4 +403,207 @@ it.effect("gives up on an answer whose body never arrives", () =>
       expect(yield* Fiber.join(page)).toMatchObject({ reason: "rejected", label: "Box" });
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("keeps a server error of a linked environment out of the link's last error", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const b = yield* servePeer(
+        box,
+        Layer.empty,
+        Layer.mergeAll(
+          HttpRouter.add(
+            "GET",
+            PEER_LINK_THREAD_ITEM_ROUTE,
+            Effect.succeed(HttpServerResponse.empty({ status: 502 })),
+          ),
+          HttpRouter.add(
+            "GET",
+            PEER_LINK_THREAD_HISTORY_ROUTE,
+            Effect.succeed(HttpServerResponse.empty({ status: 403 })),
+          ),
+        ),
+      );
+      const a = yield* makeLaptop;
+      yield* linkTo(a.links, b);
+      const lastError = a.links
+        .get(box.environmentId)
+        .pipe(Effect.map((link) => Option.getOrThrow(link).lastError));
+      const readItem = a.relay.item({ ...input, itemId: boxItem }).pipe(Effect.flip);
+
+      expect(yield* readItem).toMatchObject({ reason: "unreachable", label: "Box" });
+      expect(yield* lastError).toBeNull();
+
+      // Nor does it clear why the environment last refused.
+      yield* a.relay.historyPage({ ...input, cursor: "cursor-1" }).pipe(Effect.flip);
+      const refusal = yield* lastError;
+      expect(refusal).toContain("refused the read");
+      yield* readItem;
+      expect(yield* lastError).toBe(refusal);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+const decodeTurnItem = Schema.decodeUnknownEffect(OrchestrationV2TurnItem);
+
+it.effect(
+  "negotiates compact wire opt-ins and streams live events cleanly behind HTTP compression",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const now = DateTime.makeUnsafe("2026-10-05T00:00:00.000Z");
+        const turnItem = yield* decodeTurnItem({
+          id: "item:peer-compact-1",
+          threadId: boxThread,
+          runId: null,
+          nodeId: null,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 1,
+          type: "assistant_message",
+          status: "completed",
+          title: null,
+          messageId: "msg:peer-compact-1",
+          text: "Peer link compacted payload ".repeat(32),
+          streaming: false,
+          startedAt: now,
+          completedAt: now,
+          updatedAt: now,
+        });
+        const richProjection = {
+          ...boxProjection,
+          turnItems: [turnItem],
+          visibleTurnItems: [
+            {
+              sourceThreadId: boxThread,
+              sourceItemId: turnItem.id,
+              visibility: "local" as const,
+              position: 0,
+              item: turnItem,
+            },
+          ],
+        };
+        const live = yield* Queue.unbounded<OrchestrationV2StoredEvent, Cause.Done>();
+        const seenUrls = yield* Ref.make<ReadonlyArray<string>>([]);
+        const recordUrls = HttpRouter.middleware(
+          (httpEffect) =>
+            Effect.flatMap(HttpServerRequest.HttpServerRequest, (request) =>
+              Ref.update(seenUrls, (urls) => [...urls, request.url]).pipe(
+                Effect.andThen(httpEffect),
+              ),
+            ),
+          { global: true },
+        );
+        const threads = Layer.mock(ThreadManagement.ThreadManagementService)({
+          getThreadShell: (threadId) => Effect.succeed(threadId === boxThread ? boxShell : null),
+          ensureLegacyTranscript: () => Effect.void,
+          getThreadSnapshotWindow: () =>
+            Effect.succeed({ snapshotSequence: 12, projection: richProjection } as never),
+          streamStoredEventsFrom: () => Stream.fromQueue(live),
+          getThreadHistoryPage: (_threadId, cursor) =>
+            Effect.succeed({
+              snapshotSequence: 12,
+              items: richProjection.visibleTurnItems,
+              hasMoreHistory: false,
+              nextCursor: cursor,
+            }),
+          getTurnItem: () => Effect.succeed({ item: turnItem }),
+        });
+        const b = yield* servePeer(
+          box,
+          Layer.empty,
+          Layer.mergeAll(LinkThreadHttp.layer, ServerHttp.layerHttpCompression, recordUrls),
+        ).pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              threads,
+              ThreadViewers.layer,
+              Layer.mock(OrchestrationEventStore.OrchestrationEventStore)({
+                eventLogId: "test-log",
+                holdsCursor: () => true,
+              }),
+            ),
+          ),
+        );
+        const a = yield* makeLaptop;
+        yield* linkTo(a.links, b, "read-only");
+
+        // Default subscription without client opt-ins keeps turnItems/bodies expanded while
+        // still using peer-to-peer compactIds (expanded transparently by PeerThreadRelay).
+        const defaultReceived = yield* Queue.unbounded<OrchestrationV2ThreadStreamItem>();
+        const defaultSub = yield* a.relay.subscribe(input).pipe(
+          Stream.runForEach((item) => Queue.offer(defaultReceived, item)),
+          Effect.forkScoped,
+        );
+        const defaultFirst = yield* Queue.take(defaultReceived);
+        expect(defaultFirst.kind).toBe("snapshot");
+        if (defaultFirst.kind === "snapshot") {
+          expect(defaultFirst.snapshotHash).toBeUndefined();
+          expect(defaultFirst.turnItemsOmitLocalVisible).toBeUndefined();
+          expect(defaultFirst.projection.turnItems).toHaveLength(1);
+        }
+        yield* Fiber.interrupt(defaultSub);
+
+        const received = yield* Queue.unbounded<OrchestrationV2ThreadStreamItem>();
+        const compact = { ...input, acceptCompactTurnItems: true, acceptDedupedBodies: true };
+        const subscription = yield* a.relay.subscribe({ ...compact, ifSnapshotMatches: null }).pipe(
+          Stream.runForEach((item) => Queue.offer(received, item)),
+          Effect.forkScoped,
+        );
+
+        const first = yield* Queue.take(received);
+        expect(first.kind).toBe("snapshot");
+        if (first.kind === "snapshot") {
+          expect(first.turnItemsOmitLocalVisible).toBe(true);
+          expect(first.projection.turnItems).toEqual([]);
+          const restored = boundedSnapshotProjection(first);
+          expect(restored.turnItems).toHaveLength(1);
+          expect(restored.turnItems[0]?.id).toBe(turnItem.id);
+          const ifSnapshotMatches = first.snapshotHash;
+          if (!ifSnapshotMatches) throw new Error("Missing linked snapshot hash");
+          const next = (acceptCompactTurnItems: boolean) =>
+            a.relay
+              .subscribe({ ...compact, acceptCompactTurnItems, ifSnapshotMatches })
+              .pipe(Stream.take(1), Stream.runCollect);
+          expect(yield* next(true)).toEqual([{ kind: "synchronized" }]);
+          expect((yield* Ref.get(seenUrls)).at(-1)).toContain(
+            `ifSnapshotMatches=${ifSnapshotMatches}`,
+          );
+          // A different wire representation at the same sequence must replace the snapshot.
+          expect(yield* next(false)).toMatchObject([
+            { kind: "snapshot", snapshotSequence: first.snapshotSequence },
+          ]);
+        }
+
+        // Live event must flush immediately through HTTP compression while the SSE stream stays open.
+        yield* Queue.offer(live, archived(13));
+        const liveItem = yield* Queue.take(received);
+        expect(liveItem).toMatchObject({
+          kind: "event",
+          sequence: 13,
+          event: { type: "thread.archived", threadId: boxThread },
+        });
+        yield* Fiber.interrupt(subscription);
+
+        const page = yield* a.relay.historyPage({ ...input, cursor: "cursor-compact" });
+        expect(page.items).toHaveLength(1);
+        expect(page.items[0]?.item.id).toBe(turnItem.id);
+
+        const urls = yield* Ref.get(seenUrls);
+        const streamUrls = urls.filter((url) => url.startsWith(PEER_LINK_THREAD_STREAM_ROUTE));
+        const defaultStreamUrl = streamUrls[0];
+        const compactStreamUrl = streamUrls[1];
+        const historyUrl = urls.find((url) => url.startsWith(PEER_LINK_THREAD_HISTORY_ROUTE));
+        expect(defaultStreamUrl).not.toContain("compactTurnItems=1");
+        expect(defaultStreamUrl).not.toContain("dedupeBodies=1");
+        expect(defaultStreamUrl).toContain("compactIds=1");
+        expect(compactStreamUrl).toContain("compactTurnItems=1");
+        expect(compactStreamUrl).toContain("dedupeBodies=1");
+        expect(compactStreamUrl).toContain("compactIds=1");
+        expect(compactStreamUrl).not.toContain("ifSnapshotMatches");
+        expect(historyUrl).toContain("compactIds=1");
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

@@ -1,6 +1,9 @@
 import { requireSettingsSecretLiteral, SourceControlProviderKind } from "@t3tools/contracts";
+import * as Cache from "effect/Cache";
 import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import {
   GraphQL,
@@ -21,7 +24,7 @@ import {
   type SourceControlProviderDiscoveryItem,
   type SourceControlRepositoryCloneUrls,
 } from "@t3tools/contracts";
-import { normalizeGitRemoteUrl } from "@t3tools/shared/git";
+import { normalizeGitRemoteUrl, parseGitRemoteRepository } from "@t3tools/shared/git";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { decodeJsonResult } from "@t3tools/shared/schemaJson";
 import { isSshRemoteUrl } from "@t3tools/shared/sourceControl";
@@ -433,6 +436,7 @@ const RawRepositorySchema = Schema.Struct({
   default_branch: Schema.optional(Schema.NullOr(Schema.String)),
 });
 const decodeRawRepository = decodeJsonResult(RawRepositorySchema);
+const decodeRepositoryId = decodeJsonResult(Schema.Struct({ id: Schema.Number }));
 
 function repositoryCloneUrls(
   raw: Schema.Schema.Type<typeof RawRepositorySchema>,
@@ -442,6 +446,7 @@ function repositoryCloneUrls(
 
 const decodeViewerLogin = decodeJsonResult(Schema.Struct({ login: TrimmedNonEmptyString }));
 
+const decodeJsonBody = decodeJsonResult(Schema.Unknown);
 const decodeRestPullRequests = decodeJsonResult(Schema.Array(Schema.Unknown));
 const decodeRestPullRequest = Schema.decodeUnknownOption(
   Schema.Struct({
@@ -507,6 +512,9 @@ const GRAPHQL_STATES: Record<
   merged: ["MERGED"],
   all: ["OPEN", "CLOSED", "MERGED"],
 };
+const REPOSITORY_ID_TTL = Duration.minutes(10);
+const REPOSITORY_ID_FAILURE_TTL = Duration.seconds(30);
+
 /** 50 lookups keeps responses near 0.5s at the same one-point cost as 100. */
 const HEAD_LOOKUPS_PER_DOCUMENT = 50;
 /** Git reads stagger background lookups by ~300ms; gather batches before spending quota. */
@@ -539,6 +547,11 @@ function toPullRequestRecord(node: PullRequestNode): NormalizedGitHubPullRequest
     headRefName,
     updatedAt: Option.some(DateTime.toUtc(updatedAt.value)),
   });
+}
+
+function restPullRequestRecord(entry: unknown): NormalizedGitHubPullRequestRecord | null {
+  const node = Option.getOrNull(decodePullRequestNode(restPullRequestNode(entry)));
+  return node === null ? null : toPullRequestRecord(node);
 }
 
 export function pullRequestCheckoutBranchName(input: {
@@ -695,11 +708,7 @@ export const make = Effect.gen(function* () {
         return yield* failure("GitHub returned an invalid change request list.", decoded.failure);
       }
       return decoded.success
-        .flatMap((entry) => {
-          const node = Option.getOrNull(decodePullRequestNode(restPullRequestNode(entry)));
-          const record = node === null ? null : toPullRequestRecord(node);
-          return record === null ? [] : [record];
-        })
+        .flatMap((entry) => restPullRequestRecord(entry) ?? [])
         .filter((row) => input.state === "all" || row.state === input.state)
         .slice(0, limit);
     }
@@ -795,6 +804,38 @@ export const make = Effect.gen(function* () {
     return decoded.success;
   });
 
+  // GitHub serves a renamed repository under its old name too, with the same id.
+  const repositoryIds = yield* Cache.makeWith(
+    (key: string) => {
+      const [host = "", owner = "", name = ""] = key.split("/");
+      return rest({
+        host,
+        operation: "getRepository",
+        path: `repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}`,
+        allowReserve: true,
+      }).pipe(
+        Effect.flatMap((response) => {
+          const decoded = decodeRepositoryId(response.body);
+          return Result.isSuccess(decoded)
+            ? Effect.succeed(decoded.success.id)
+            : Effect.fail(failure("GitHub returned an invalid repository.", decoded.failure));
+        }),
+      );
+    },
+    {
+      capacity: 64,
+      timeToLive: (exit) => (Exit.isSuccess(exit) ? REPOSITORY_ID_TTL : REPOSITORY_ID_FAILURE_TTL),
+    },
+  );
+  const sameRepository = (host: string, left: string, right: string) =>
+    Effect.all([
+      Cache.get(repositoryIds, `${host}/${left}`),
+      Cache.get(repositoryIds, `${host}/${right}`),
+    ]).pipe(
+      Effect.map(([a, b]) => a === b),
+      Effect.orElseSucceed(() => false),
+    );
+
   const readViewerLogin = Effect.fn("GitHubSourceControlProvider.readViewerLogin")(function* (
     host: string,
   ) {
@@ -852,9 +893,46 @@ export const make = Effect.gen(function* () {
             normalizeGitRemoteUrl(remote.url).split("/").slice(1).join("/") ===
               nameWithOwner.toLowerCase(),
         )?.name ?? null;
-      const baseRemote = Effect.suspend(() => {
+      const originUrl = runGit(input.cwd, "readOriginUrl", [
+        "config",
+        "--get-all",
+        "remote.origin.url",
+      ]).pipe(
+        // Git fetches from a remote's first URL; `config --get` returns the last of several, and
+        // `git remote -v` applies `insteadOf` rewrites.
+        Effect.map((result) => result.stdout.split("\n", 1)[0]?.trim() || null),
+        Effect.orElseSucceed(() => null),
+      );
+      const cloneUrl = (repository: { readonly ssh_url: string; readonly html_url: string }) =>
+        originUrl.pipe(
+          Effect.map((url) =>
+            url !== null && isSshRemoteUrl(url) ? repository.ssh_url : repository.html_url,
+          ),
+        );
+      // The primary remote stands in for the base only while it can be the base: a local path names
+      // no repository, and a renamed or aliased one leads to the same. Any other holds unrelated
+      // branches and pull requests under the same names and numbers.
+      const baseRemote = Effect.gen(function* () {
         const known = remoteFor(baseNameWithOwner);
-        return known === null ? git.resolvePrimaryRemoteName(input.cwd) : Effect.succeed(known);
+        if (known !== null) return known;
+        const primary = yield* git.resolvePrimaryRemoteName(input.cwd);
+        const primaryUrl = parseFetchRemotes(remotes).find(({ name }) => name === primary)?.url;
+        const named = primaryUrl === undefined ? null : parseGitRemoteRepository(primaryUrl);
+        if (named === null) return primary;
+        const repository = yield* readRepository(base);
+        const [owner, name, ...rest] = named.path.split("/");
+        const current =
+          owner && name && rest.length === 0
+            ? yield* readRepository({ host: base.host, owner, name }).pipe(
+                Effect.orElseSucceed(() => null),
+              )
+            : null;
+        if (current?.html_url.toLowerCase() === repository.html_url.toLowerCase()) return primary;
+        return yield* git.ensureRemote({
+          cwd: input.cwd,
+          preferredName: base.owner,
+          url: yield* cloneUrl(repository),
+        });
       });
       // Avoid resetting the default branch; prefix colliding forks and fail if it is unknown.
       const defaultBranch = isCrossRepository
@@ -876,20 +954,10 @@ export const make = Effect.gen(function* () {
         if (known !== null) return known;
         const [owner, name] = headNameWithOwner.split("/");
         const fork = yield* readRepository({ host: base.host, owner: owner!, name: name! });
-        // Git fetches from a remote's first URL; `config --get` returns the last of several, and
-        // `git remote -v` applies `insteadOf` rewrites.
-        const originUrl = yield* runGit(input.cwd, "readOriginUrl", [
-          "config",
-          "--get-all",
-          "remote.origin.url",
-        ]).pipe(
-          Effect.map((result) => result.stdout.split("\n", 1)[0]?.trim() || null),
-          Effect.orElseSucceed(() => null),
-        );
         return yield* git.ensureRemote({
           cwd: input.cwd,
           preferredName: headOwner ?? "fork",
-          url: originUrl !== null && isSshRemoteUrl(originUrl) ? fork.ssh_url : fork.html_url,
+          url: yield* cloneUrl(fork),
         });
       });
 
@@ -1055,12 +1123,16 @@ export const make = Effect.gen(function* () {
         );
         if (fromEnvironment !== null) {
           const { host: targetHost, owner, name } = fromEnvironment;
-          return (
-            host !== null &&
-            URL.canParse(`https://${targetHost}`) &&
-            new URL(`https://${targetHost}`).host === host &&
-            `${owner}/${name}`.toLowerCase() === target
-          );
+          if (
+            host === null ||
+            target === undefined ||
+            !URL.canParse(`https://${targetHost}`) ||
+            new URL(`https://${targetHost}`).host !== host
+          ) {
+            return false;
+          }
+          const selected = `${owner}/${name}`.toLowerCase();
+          return selected === target || (yield* sameRepository(host, selected, target));
         }
         const { locator } = resolveGitHubRepository({
           ...(yield* readRemotes(cwd)),
@@ -1096,9 +1168,8 @@ export const make = Effect.gen(function* () {
     },
     listChangeRequests: Effect.fn("GitHubSourceControlProvider.listChangeRequests")(
       function (input) {
-        return (
-          input.state === "open" ? Effect.succeed(true) : SourceControlRateLimit.Interactive
-        ).pipe(
+        // Background branch refreshes also look up open PRs. Only user actions may use the reserve.
+        return SourceControlRateLimit.Interactive.pipe(
           Effect.flatMap((allowReserve) =>
             listByHead({
               cwd: input.cwd,
@@ -1127,6 +1198,7 @@ export const make = Effect.gen(function* () {
       );
     }),
     createsDraftChangeRequests: true,
+    refusesDuplicateChangeRequests: true,
     createChangeRequest: Effect.fn("GitHubSourceControlProvider.createChangeRequest")(
       function* (input) {
         const locator = yield* resolveRepository(input);
@@ -1137,7 +1209,7 @@ export const make = Effect.gen(function* () {
               failure("The pull request description could not be read.", cause),
             ),
           );
-        yield* rest({
+        const response = yield* rest({
           host: locator.host,
           operation: "createPullRequest",
           method: "POST",
@@ -1153,6 +1225,10 @@ export const make = Effect.gen(function* () {
             ...(input.draft === true ? { draft: true } : {}),
           },
         });
+        // The pull request is open now, so a reply that cannot be read must not fail this.
+        const decoded = decodeJsonBody(response.body);
+        const record = Result.isSuccess(decoded) ? restPullRequestRecord(decoded.success) : null;
+        return record === null ? undefined : toChangeRequest(record);
       },
       (effect, input) =>
         effect.pipe(

@@ -28,6 +28,7 @@ import {
   type PreviewAutomationResponse,
   type PreviewAutomationStreamEvent,
 } from "@t3tools/contracts";
+import { graphemePrefix } from "@t3tools/shared/graphemes";
 import * as Context from "effect/Context";
 import type * as Cause from "effect/Cause";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -43,6 +44,9 @@ import * as SynchronizedRef from "effect/SynchronizedRef";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 
 const HOST_RESPONSE_GRACE_MS = 1_000;
+
+// Carry an explicit preview_open reveal through navigation only on the in-process host.
+export const explicitReveal = Symbol("explicitReveal");
 
 export interface PreviewAutomationInvokeInput {
   readonly scope: McpInvocationContext.McpThreadInvocationScope;
@@ -271,7 +275,7 @@ const classifyResponseError = (
         ...context,
         ...remoteDiagnostics,
         ...(context.clientId === SERVER_BROWSER_AUTOMATION_CLIENT_ID && remoteReason !== undefined
-          ? { reason: remoteReason.slice(0, MAX_REASON_CHARS) }
+          ? { reason: graphemePrefix(remoteReason, MAX_REASON_CHARS) }
           : {}),
         ...(remoteTimeoutMs === undefined
           ? {}
@@ -356,7 +360,7 @@ const classifyResponseError = (
         ...context,
         ...remoteDiagnostics,
         ...(context.clientId === SERVER_BROWSER_AUTOMATION_CLIENT_ID
-          ? { reason: error.message.slice(0, MAX_REASON_CHARS) }
+          ? { reason: graphemePrefix(error.message, MAX_REASON_CHARS) }
           : {}),
       });
   }

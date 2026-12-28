@@ -21,8 +21,14 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import WorkflowsMigration from "../persistence/Migrations/133_Workflows.ts";
 import WorkflowSkippedRunsMigration from "../persistence/Migrations/136_WorkflowSkippedRuns.ts";
 import WorkflowRunTagsMigration from "../persistence/Migrations/138_WorkflowRunTags.ts";
+import WorkflowMailSenderMigration from "../persistence/Migrations/141_WorkflowMailSender.ts";
+import WorkflowPoolsMigration from "../persistence/Migrations/142_WorkflowPools.ts";
+import WorkflowRunSubjectMigration from "../persistence/Migrations/143_WorkflowRunSubject.ts";
+import WorkflowRunReferenceLookupMigration from "../persistence/Migrations/198_WorkflowRunReferenceLookup.ts";
 import WorkflowRunTagIndexMigration from "../persistence/Migrations/145_WorkflowRunTagIndex.ts";
 import WorkflowRunResultPreviewsMigration from "../persistence/Migrations/172_WorkflowRunResultPreviews.ts";
+import WorkflowStepMessageMigration from "../persistence/Migrations/191_WorkflowStepMessage.ts";
+import WorkflowOpenedRunReceiptsMigration from "../persistence/Migrations/196_WorkflowOpenedRunReceipts.ts";
 import { type AgentResult, WorkflowAgentError, WorkflowAgents } from "./WorkflowAgents.ts";
 import * as WorkflowEngine from "./WorkflowEngine.ts";
 import * as WorkflowRuntime from "./WorkflowRuntime.ts";
@@ -62,8 +68,14 @@ const setup = Effect.fn("setup")(function* (
   yield* Effect.provide(
     Effect.andThen(WorkflowsMigration, WorkflowSkippedRunsMigration).pipe(
       Effect.andThen(WorkflowRunTagsMigration),
+      Effect.andThen(WorkflowMailSenderMigration),
+      Effect.andThen(WorkflowPoolsMigration),
+      Effect.andThen(WorkflowRunSubjectMigration),
+      Effect.andThen(WorkflowRunReferenceLookupMigration),
       Effect.andThen(WorkflowRunTagIndexMigration),
       Effect.andThen(WorkflowRunResultPreviewsMigration),
+      Effect.andThen(WorkflowStepMessageMigration),
+      Effect.andThen(WorkflowOpenedRunReceiptsMigration),
     ),
     database,
   );
@@ -87,6 +99,16 @@ const setup = Effect.fn("setup")(function* (
   return { fileSystem, at, directory, made, runtime: Layer.effectContext(made) };
 });
 
+/**
+ * A folder watch that reports what `changed` holds. It says when it is ready, as the real one does:
+ * Windows can drop the names of a busy parent folder's changes, and the runtime then opens the watch
+ * again and relies on that to rescan for an event the closed one took.
+ */
+const watchOf =
+  (changed: Queue.Dequeue<FileSystem.WatchEvent>): FileSystem.FileSystem["watch"] =>
+  (_, options) =>
+    Stream.fromQueue(changed).pipe(Stream.onStart(Effect.sync(() => options?.onReady?.())));
+
 it.effect(
   "every file in the folder defines workflows, and a saved file is verified before it runs",
   () =>
@@ -94,7 +116,7 @@ it.effect(
       const changed = yield* Queue.unbounded<FileSystem.WatchEvent>();
       const { fileSystem, at, runtime } = yield* setup((fileSystem) => ({
         ...fileSystem,
-        watch: () => Stream.fromQueue(changed),
+        watch: watchOf(changed),
       }));
       const writeOutside = (name: string, contents: string) =>
         fileSystem
@@ -201,6 +223,15 @@ it.effect(
           changed: true,
           problems: [],
         });
+        yield* writeOutside("hold.ts", hold);
+        yield* told(false);
+        // A change outside the app that defines a version twice in one file is held back too.
+        yield* writeOutside("hold.ts", hold + hold);
+        yield* told(true);
+        assert.deepStrictEqual(
+          (yield* definitions.read).files.map((file) => file.workflows),
+          [["hold@1"]],
+        );
         yield* writeOutside("hold.ts", hold);
         yield* told(false);
 
@@ -683,7 +714,7 @@ it.effect("a change held back by a run goes in once that run ends, with no furth
     const changed = yield* Queue.unbounded<FileSystem.WatchEvent>();
     const { fileSystem, at, runtime } = yield* setup((fileSystem) => ({
       ...fileSystem,
-      watch: () => Stream.fromQueue(changed),
+      watch: watchOf(changed),
     }));
     yield* Effect.gen(function* () {
       const workflows = yield* Workflows.Workflows;
@@ -784,7 +815,7 @@ it.effect("with no engine up, a change still keeps a version a waiting run needs
       ),
     );
     const { fileSystem, at, runtime } = yield* setup(
-      (fileSystem) => ({ ...fileSystem, watch: () => Stream.fromQueue(changed) }),
+      (fileSystem) => ({ ...fileSystem, watch: watchOf(changed) }),
       undefined,
       undefined,
       store,
@@ -1108,4 +1139,52 @@ it.effect(
         assert.equal(freed.result, "go on");
       }).pipe(Effect.scoped, Effect.raceFirst(Effect.forever(TestClock.adjust("1 second"))));
     }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("loads a workflow edited on disk after the folder watch recovers", () =>
+  Effect.gen(function* () {
+    const lost = yield* Deferred.make<void>();
+    let attempts = 0;
+    const { fileSystem, at, runtime } = yield* setup(
+      (real) => ({
+        ...real,
+        watch: (directory, options) =>
+          Stream.unwrap(
+            Effect.suspend(() => {
+              if (++attempts > 1)
+                return Effect.succeed(
+                  Stream.never.pipe(Stream.onStart(Effect.sync(() => options?.onReady?.()))),
+                );
+              return Effect.as(
+                Deferred.succeed(lost, undefined),
+                Stream.fail(
+                  PlatformError.systemError({
+                    _tag: "NotFound",
+                    module: "FileSystem",
+                    method: "watch",
+                    pathOrDescriptor: directory,
+                  }),
+                ),
+              );
+            }),
+          ),
+      }),
+      () => Layer.succeed(Workflows.Workflows, Workflows.disabled),
+    );
+    yield* Effect.gen(function* () {
+      const definitions = yield* WorkflowRuntime.WorkflowDefinitions;
+      const workflows = yield* Workflows.Workflows;
+      const before = (yield* definitions.read).revision;
+      yield* Deferred.await(lost);
+      yield* fileSystem.writeFileString(at("greet.ts"), greet("hello"));
+      yield* workflows.watch.pipe(
+        Stream.filter((snapshot) => (snapshot.definition?.revision ?? 0) > before),
+        Stream.runHead,
+        // The watch looks at the real folder between seconds, so one long step can pass it by.
+        Effect.raceFirst(Effect.forever(TestClock.adjust("1 second"))),
+      );
+      const loaded = (yield* definitions.read).files.find((file) => file.name === "greet.ts");
+      assert.deepStrictEqual(loaded?.workflows, ["greet@1"]);
+    }).pipe(Effect.provide(runtime), Effect.scoped);
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );

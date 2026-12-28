@@ -8,11 +8,30 @@ import { usePortalContainer } from "./portal-container";
 
 const PopoverCreateHandle = PopoverPrimitive.createHandle;
 
+// The shared tooltip of a trigger inside the popover is drawn outside it, so a press there to select
+// a path reads as leaving the popover. Not `instanceof`: a pop-out window has its own classes.
+function movesIntoTooltip({ reason, event }: PopoverPrimitive.Root.ChangeEventDetails) {
+  const target =
+    reason === "outside-press"
+      ? event.target
+      : reason === "focus-out" && "relatedTarget" in event
+        ? event.relatedTarget
+        : null;
+  return (target as Element | null)?.closest?.('[data-slot="tooltip-popup"]') != null;
+}
+
 function Popover<Payload = unknown>(props: PopoverPrimitive.Root.Props<Payload>) {
   const actionsRef = usePopupActionsRef(props.actionsRef);
   return (
     <PopupActionsProvider value={actionsRef}>
-      <PopoverPrimitive.Root {...props} actionsRef={actionsRef} />
+      <PopoverPrimitive.Root
+        {...props}
+        actionsRef={actionsRef}
+        onOpenChange={(open, details) => {
+          if (movesIntoTooltip(details)) details.cancel();
+          else props.onOpenChange?.(open, details);
+        }}
+      />
     </PopupActionsProvider>
   );
 }
@@ -89,11 +108,11 @@ function PopoverPopup({
         collisionAvoidance={collisionAvoidance}
         collisionPadding={variant === "panel" ? 0 : undefined}
         className={cn(
-          "h-(--positioner-height) max-h-(--available-height) w-(--positioner-width) max-w-(--available-width)",
+          "h-(--positioner-height) max-h-(--available-height) w-(--positioner-width) max-w-(--available-width) data-anchor-hidden:pointer-events-none data-anchor-hidden:opacity-0",
           // Kept-mounted positioners first paint at the window origin, so a transform transition slides them in from there.
           !keepMounted && "transition-transform data-instant:transition-none",
           variant === "panel"
-            ? "z-(--z-sheet) w-[min(calc(var(--thread-details-panel-width)+--spacing(4)),calc(var(--anchor-width)---spacing(2)))] transition-[top] duration-150 ease-out data-instant:transition-[top] motion-reduce:transition-none motion-reduce:data-instant:transition-none"
+            ? "z-49 w-[min(calc(var(--thread-details-panel-width)+--spacing(4)),calc(var(--anchor-width)---spacing(2)))] transition-[top] duration-150 ease-out data-instant:transition-[top] motion-reduce:transition-none motion-reduce:data-instant:transition-none"
             : "z-[130]",
         )}
         data-slot="popover-positioner"

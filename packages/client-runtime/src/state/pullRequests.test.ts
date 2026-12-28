@@ -26,6 +26,8 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
+import * as Result from "effect/Result";
+import { RpcClientError } from "effect/rpc";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
@@ -59,6 +61,7 @@ import {
 import * as PullRequestDiffLoader from "./pullRequestDiffHttp.ts";
 import { executeAtomQuery, queryPersistenceKey } from "./runtime.ts";
 import { EnvironmentQueryStore } from "./queryPersistence.ts";
+import { retainPendingPullRequestReactions, settledReadAt } from "../pullRequestReactions.ts";
 import { createPullRequestRouter } from "./pullRequestRouting.ts";
 import { PullRequestRoutingPermissions } from "../connection/pullRequestRoutingPermissions.ts";
 
@@ -1015,6 +1018,43 @@ it.effect("keeps concurrent diff file reads on different hosts separate", () =>
   }),
 );
 
+it.effect("resends a diff file read after its connection was lost", () =>
+  Effect.gen(function* () {
+    let calls = 0;
+    const client = {
+      [WS_METHODS.pullRequestsDiffFileContents]: () =>
+        Effect.gen(function* () {
+          calls += 1;
+          if (calls > 1) return { oldContents: "", newContents: "file" };
+          // The replacement session can arrive before the read fails, while still connected.
+          yield* SubscriptionRef.set(supervisor.session, Option.some(session(client)));
+          return yield* new RpcClientError.RpcClientError({
+            reason: new RpcClientError.RpcClientDefect({
+              message: "socket closed",
+              cause: new Error("socket closed"),
+            }),
+          });
+        }),
+    } as unknown as WsRpcProtocolClient;
+    const { atoms, registry, supervisor } = yield* makeTestRuntime(client);
+
+    const result = yield* atoms.diffFileContents.run(registry, {
+      environmentId: TARGET.environmentId,
+      input: {
+        projectId: ProjectId.make("project-1"),
+        repository: "acme/web",
+        number: 1,
+        changeType: "change",
+        oldPath: "src/app.ts",
+        newPath: "src/app.ts",
+      },
+    });
+
+    expect(result).toEqual({ oldContents: "", newContents: "file" });
+    expect(calls).toBe(2);
+  }),
+);
+
 it.effect.each(["closed", "draft", "permission", "stack", "method"] as const)(
   "rejects an unsafe quick merge with %s and keeps later actions running",
   (reason) =>
@@ -1077,8 +1117,9 @@ it.effect("pins a quick merge to the head it judged mergeable unless the caller 
           state: "open",
           isDraft: false,
           headSha: "checked-head",
-          capabilities: { actions: ["merge"] },
+          capabilities: { actions: ["merge"], mergeMethods: ["squash"] },
           viewerPermissions: { actions: ["merge"] },
+          mergeCapabilities: { merge: false, squash: true, rebase: false },
         }),
       [WS_METHODS.pullRequestsRunAction]: (input: { expectedHeadSha?: string }) =>
         Effect.sync(() => void pinned.push(input.expectedHeadSha)),
@@ -2179,12 +2220,139 @@ it.effect("keeps live detail reads separate from reads that allow stale data", (
   }),
 );
 
+it.effect.each([
+  { host: "pull request", reacted: true },
+  { host: "pull request", reacted: false },
+  { host: "issue", reacted: true },
+  { host: "issue", reacted: false },
+] as const)(
+  "keeps a saved $host reaction (reacted: $reacted) when the connection drops during its read",
+  ({ host, reacted }) =>
+    Effect.gen(function* () {
+      // Query runtimes read the real clock, not the test clock.
+      yield* Effect.addFinalizer(() => Effect.sync(() => vi.useRealTimers()));
+      vi.setSystemTime(1_000);
+      const reactions = [
+        { content: "heart" as const, count: 2, viewerHasReacted: !reacted, actors: ["other"] },
+      ];
+      let hold = false;
+      const readStarted = yield* Latch.make();
+      const read = () =>
+        Effect.gen(function* () {
+          yield* readStarted.open;
+          if (hold) return yield* Effect.never;
+          return { reactions, comments: [] };
+        });
+      const client = {
+        [WS_METHODS.pullRequestsSubscribeRefreshes]: () => Stream.never,
+        [WS_METHODS.pullRequestsActivity]: read,
+        [WS_METHODS.issuesDetail]: read,
+      } as unknown as WsRpcProtocolClient;
+      const { atoms, registry, runtime, supervisor } = yield* makeTestRuntime(client);
+      const { environmentId } = TARGET;
+      const projectId = ProjectId.make("project-1");
+      const reference = { projectId, repository: "acme/web", number: 1 };
+      const query: Atom.Atom<AsyncResult.AsyncResult<unknown, Error>> =
+        host === "issue"
+          ? createIssueEnvironmentAtoms(runtime).detail({
+              environmentId,
+              input: {
+                projectId,
+                tracker: IssueTrackerKind.make("github"),
+                scope: "acme/web",
+                key: "1",
+              },
+            })
+          : atoms.activity({ environmentId, input: reference });
+      const hostRead =
+        host === "issue" ? query : atoms.activityHostRead({ environmentId, input: reference });
+      registry.mount(query);
+      registry.mount(hostRead);
+      yield* AtomRegistry.getResult(registry, query, { suspendOnWaiting: true });
+
+      const pending = new Map([["heart" as const, { reacted, savedAt: 2_000 }]]);
+      const retained = () =>
+        retainPendingPullRequestReactions(
+          reactions,
+          pending,
+          settledReadAt(registry.get(hostRead)),
+        );
+      hold = true;
+      vi.setSystemTime(3_000);
+      yield* readStarted.close;
+      registry.refresh(query);
+      yield* readStarted.await;
+      expect(retained().size).toBe(1);
+
+      yield* SubscriptionRef.update(supervisor.state, (state) => ({
+        ...state,
+        phase: "offline" as const,
+      }));
+      yield* AtomRegistry.getResult(registry, query, { suspendOnWaiting: true }).pipe(Effect.exit);
+      expect(registry.get(query)).toMatchObject({
+        _tag: host === "issue" ? "Failure" : "Success",
+        waiting: false,
+      });
+      expect(retained().size).toBe(1);
+
+      if (host === "issue") return;
+      hold = false;
+      yield* readStarted.close;
+      yield* SubscriptionRef.update(supervisor.state, (state) => ({
+        ...state,
+        phase: "connected" as const,
+      }));
+      yield* readStarted.await;
+      yield* AtomRegistry.getResult(registry, query, { suspendOnWaiting: true });
+      expect(retained().size).toBe(0);
+    }),
+);
+
+it.effect("reads comments again when a view returns after the stale time", () =>
+  Effect.gen(function* () {
+    // Query runtimes read the real clock, not the test clock.
+    yield* Effect.addFinalizer(() => Effect.sync(() => vi.useRealTimers()));
+    vi.setSystemTime(1_000);
+    const comments = ["first"];
+    const client = {
+      [WS_METHODS.pullRequestsSubscribeRefreshes]: () => Stream.never,
+      [WS_METHODS.pullRequestsActivity]: () => Effect.sync(() => ({ comments: [...comments] })),
+    } as unknown as WsRpcProtocolClient;
+    const { atoms, registry } = yield* makeTestRuntime(client);
+    const target = {
+      environmentId: TARGET.environmentId,
+      input: { projectId: ProjectId.make("project-1"), repository: "acme/web", number: 1 },
+    };
+    const query = atoms.activity(target);
+    // A saved reaction reads this, and it outlives the view.
+    registry.mount(atoms.activityHostRead(target));
+    const close = registry.mount(query);
+    expect((yield* AtomRegistry.getResult(registry, query)).comments).toEqual(["first"]);
+    close();
+    // The registry drops the closed reader in its next task.
+    yield* Effect.yieldNow;
+
+    comments.push("second");
+    vi.setSystemTime(72_000);
+    const shown = yield* AtomRegistry.toStream(registry, query).pipe(
+      Stream.filterMap((result) =>
+        AsyncResult.isSuccess(result) ? Result.succeed(result.value.comments) : Result.fail(null),
+      ),
+      Stream.changesWith((left, right) => left.length === right.length),
+      Stream.take(2),
+      Stream.runCollect,
+    );
+    expect(shown).toEqual([["first"], ["first", "second"]]);
+  }),
+);
+
 it.effect("updates cached labels after successful edits without rereading the host", () =>
   Effect.gen(function* () {
     let detailReads = 0;
     let candidateReads = 0;
     let refuse = false;
     let failDetail = false;
+    const applied = new Set(["existing"]);
     const existing = { name: "existing", color: "111111" };
     const addedLabel = { name: "new", color: "abcdef" };
     const detailRefreshStarted = yield* Latch.make();
@@ -2206,14 +2374,24 @@ it.effect("updates cached labels after successful edits without rereading the ho
           candidateReads++;
           return {
             candidates: [
-              { ...existing, description: null, isApplied: true },
-              { ...addedLabel, description: "description", isApplied: false },
+              { ...existing, description: null, isApplied: applied.has("existing") },
+              { ...addedLabel, description: "description", isApplied: applied.has("new") },
             ],
             truncated: false,
           };
         }),
-      [WS_METHODS.pullRequestsSetLabels]: () =>
-        refuse ? Effect.fail(new MutationRefused()) : Effect.void,
+      [WS_METHODS.pullRequestsSetLabels]: (input: {
+        readonly labels: ReadonlyArray<string>;
+        readonly applied: boolean;
+      }) =>
+        Effect.suspend(() => {
+          if (refuse) return Effect.fail(new MutationRefused());
+          for (const name of input.labels) {
+            if (input.applied) applied.add(name);
+            else applied.delete(name);
+          }
+          return Effect.void;
+        }),
     } as unknown as WsRpcProtocolClient;
     const { atoms, registry } = yield* makeTestRuntime(client);
     const target = {
@@ -2274,7 +2452,8 @@ it.effect("updates cached labels after successful edits without rereading the ho
       ]);
     }
     expect(detailReads).toBe(1);
-    expect(candidateReads).toBe(1);
+    // A refused change may have been applied partway, so only it rereads the candidates.
+    expect(candidateReads).toBe(2);
 
     failDetail = true;
     registry.refresh(detail);

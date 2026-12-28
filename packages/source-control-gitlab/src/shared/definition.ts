@@ -30,6 +30,10 @@ const ISSUE_PATH =
 // Every GitLab page inside a project sits below its first `/-/`.
 const REPOSITORY_PAGE_PATH = /^\/(?!groups\/)([^/]+(?:\/[^/]+)+?)\/-\//u;
 
+// `+` after the number shows the title, and `+s` the title with assignees and milestone.
+const REFERENCE_FORMAT =
+  /^((?:https?:)?\/\/[^?#]+\/-\/(?:issues(?:\/incident)?|work_items|epics|merge_requests)\/\d+)\+s?(?=$|[/?#])/u;
+
 const KIND = SourceControlProviderKind.make("gitlab");
 
 // GitLab.com also serves SSH on port 443 from this host but names every project on `gitlab.com`.
@@ -103,9 +107,11 @@ export const definition = defineSourceControl({
   // `new` is glab's alias for `create`.
   changeRequestCreateCommand: /\bglab\s+mr\s+(?:create|new)\b/u,
   // Bot users, unlike GitHub's, have real profile pages.
-  authorProfileUrl: (login, repositoryUrl) =>
+  authorProfileUrl: ({ login }, repositoryUrl) =>
     new URL(`/${encodeURIComponent(login)}`, repositoryUrl).toString(),
   referenceAutolinks: gitLabReferenceAutolinks,
+  githubEmoji: true,
+  referenceFormat: REFERENCE_FORMAT,
   reviewSummaryRequired: () => false,
   checkoutCommandArgument: (input) => CHECKOUT_COMMAND.exec(input)?.[1]?.trim() ?? null,
   isChangeRequestReference: (url) => CHANGE_REQUEST_REFERENCE.test(url),

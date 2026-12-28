@@ -1,5 +1,7 @@
-import { act, render } from "../../../test/render";
+import { act, render, stubGlobal } from "../../../test/render";
 import { expect, it, vi } from "vite-plus/test";
+import { inFrame } from "../../../test/inFrame";
+import { createRef } from "react";
 import "~/index.css";
 
 const { refresh, assetUrlState } = vi.hoisted(() => ({
@@ -117,6 +119,24 @@ it("rejects oversized embedded images before decoding pixels and retains ordinar
   } finally {
     decode.mockRestore();
   }
+});
+
+it("decodes embedded JPEGs whose metadata pushes the frame header past the first 256 KiB", async () => {
+  const { officeImageBitmap } = await import("./office/image-bitmap");
+  const canvas = new OffscreenCanvas(120, 80);
+  canvas.getContext("2d");
+  const jpeg = new Uint8Array(
+    await (await canvas.convertToBlob({ type: "image/jpeg" })).arrayBuffer(),
+  );
+  const comment = new Uint8Array(60_004).fill(0x20);
+  new DataView(comment.buffer).setUint16(0, 0xfffe);
+  new DataView(comment.buffer).setUint16(2, comment.length - 2);
+  const blob = new Blob([jpeg.subarray(0, 2), ...Array(5).fill(comment), jpeg.subarray(2)], {
+    type: "image/jpeg",
+  });
+  const bitmap = await officeImageBitmap(blob).catch(() => undefined);
+  expect([bitmap?.width, bitmap?.height]).toEqual([120, 80]);
+  bitmap?.close();
 });
 
 it.each(["utf-16le", "utf-16be", "windows-1252"])(
@@ -276,6 +296,258 @@ it("reports the final slide at maximum scroll after page visibility changes", as
     scroller.scrollTop = 10;
   });
   await vi.waitFor(() => expect(changed).toHaveBeenLastCalledWith(0));
+});
+
+it("does not overwrite the selected slide when a programmatic jump clamps at maximum scroll", async () => {
+  const { OfficePages } = await import("./office/OfficePages");
+  const scroll = createRef<(index: number, y?: number) => void>();
+  const changed = vi.fn();
+  const container = document.createElement("div");
+  container.style.cssText = "display:flex;flex-direction:column;width:400px;height:500px";
+  await using screen = await render(
+    <OfficePages
+      pages={Array.from({ length: 6 }, () => ({ width: 400, height: 240 }))}
+      kind="slide"
+      paint={async () => undefined}
+      scrollRef={scroll}
+      onPageChange={changed}
+      onError={(error) => {
+        throw error;
+      }}
+    />,
+    { container },
+  );
+  const scroller = screen.container.querySelector<HTMLElement>("[data-office-pages]")!;
+  await vi.waitFor(() => expect(scroller.scrollHeight).toBeGreaterThan(scroller.clientHeight));
+
+  const scrollToAndWait = async (index: number) => {
+    const scrolled = new Promise<void>((resolve) =>
+      scroller.addEventListener("scroll", () => resolve(), { once: true }),
+    );
+    await act(() => scroll.current?.(index));
+    await act(async () => {
+      await scrolled;
+    });
+  };
+
+  await scrollToAndWait(3);
+  expect(scroller.scrollTop + scroller.clientHeight).toBeLessThan(scroller.scrollHeight - 1);
+  await scrollToAndWait(4);
+  expect(scroller.scrollTop + scroller.clientHeight).toBeGreaterThanOrEqual(
+    scroller.scrollHeight - 1,
+  );
+  expect(changed).not.toHaveBeenCalled();
+
+  // Clamped jumps that do not move scrollTop emit no scroll event and must not swallow later user scrolls.
+  await act(() => scroll.current?.(5));
+  await act(() => scroll.current?.(4));
+  await act(() => {
+    scroller.scrollTop = 10;
+  });
+  await vi.waitFor(() => expect(changed).toHaveBeenLastCalledWith(0));
+  await act(() => {
+    scroller.scrollTop = scroller.scrollHeight;
+  });
+  await vi.waitFor(() => expect(changed).toHaveBeenLastCalledWith(5));
+});
+
+it("scrolls to a page requested before layout adds it once its row mounts", async () => {
+  const { OfficePages } = await import("./office/OfficePages");
+  const scroll = createRef<(index: number, y?: number) => void>();
+  const container = document.createElement("div");
+  container.style.cssText = "display:flex;flex-direction:column;width:400px;height:400px";
+  const pages = (count: number) => (
+    <OfficePages
+      pages={Array.from({ length: count }, () => ({ width: 400, height: 240 }))}
+      kind="page"
+      paint={async () => undefined}
+      scrollRef={scroll}
+      onError={(error) => {
+        throw error;
+      }}
+    />
+  );
+  await using screen = await render(pages(6), { container });
+  const scroller = screen.container.querySelector<HTMLElement>("[data-office-pages]")!;
+  await act(() => scroll.current?.(58));
+  expect(scroller.scrollTop).toBe(0);
+  await screen.rerender(pages(60));
+  await vi.waitFor(() => {
+    const row = screen.container.querySelector<HTMLElement>('[aria-label="Page 59"]');
+    expect(row).not.toBeNull();
+    expect(scroller.scrollTop).toBe(row!.offsetTop - 24);
+  });
+});
+
+it("gives office pages their height before the first resize callback", async () => {
+  const { OfficePages } = await import("./office/OfficePages");
+  const { createRoot } = await import("react-dom/client");
+  const { flushSync } = await import("react-dom");
+  const container = document.createElement("div");
+  container.style.cssText = "display:flex;flex-direction:column;width:400px;height:400px";
+  document.body.append(container);
+  const root = createRoot(container);
+  try {
+    flushSync(() =>
+      root.render(
+        <OfficePages
+          pages={[{ width: 400, height: 240 }]}
+          kind="page"
+          paint={async () => undefined}
+          onError={(error) => {
+            throw error;
+          }}
+        />,
+      ),
+    );
+    const row = container.querySelector<HTMLElement>('[aria-label="Page 1"]')!;
+    expect(row.offsetHeight).toBeGreaterThan(0);
+  } finally {
+    root.unmount();
+    container.remove();
+  }
+});
+
+it("drops a page jump still waiting for its row once the reader has scrolled", async () => {
+  const { OfficePages } = await import("./office/OfficePages");
+  const scroll = createRef<(index: number, y?: number) => void>();
+  const container = document.createElement("div");
+  container.style.cssText = "display:flex;flex-direction:column;width:400px;height:400px";
+  const pages = (count: number) => (
+    <OfficePages
+      pages={Array.from({ length: count }, () => ({ width: 400, height: 240 }))}
+      kind="page"
+      paint={async () => undefined}
+      scrollRef={scroll}
+      onError={(error) => {
+        throw error;
+      }}
+    />
+  );
+  await using screen = await render(pages(6), { container });
+  const scroller = screen.container.querySelector<HTMLElement>("[data-office-pages]")!;
+  await vi.waitFor(() => expect(scroller.scrollHeight).toBeGreaterThan(600));
+  await act(() => scroll.current?.(58));
+  // Dragging the native scrollbar moves the pages without a wheel, pointer or key event here.
+  await act(() => {
+    scroller.scrollTop = 100;
+  });
+  await screen.rerender(pages(60));
+  await vi.waitFor(() =>
+    expect(screen.container.querySelector('[aria-label="Page 59"]')).not.toBeNull(),
+  );
+  expect(scroller.scrollTop).toBe(100);
+});
+
+/** A Word document whose contents link names a page that only the finished layout has. */
+async function renderWordLayout() {
+  const { default: WordDocument } =
+    await vi.importActual<typeof import("./office/WordDocument")>("./office/WordDocument");
+  const pages = (count: number) =>
+    Array.from({ length: count }, () => ({ width: 400, height: 240, background: undefined }));
+  const link = {
+    text: "Appendix",
+    left: 0.1,
+    top: 0.1,
+    size: 0.05,
+    transform: "none",
+    dir: "ltr",
+    link: { kind: "internal", bookmark: "appendix" },
+    title: undefined,
+    after: undefined,
+  };
+  let laidOut = false;
+  let finishLayout = () => {};
+  const layout = new Promise<void>((resolve) => {
+    finishLayout = () => {
+      laidOut = true;
+      resolve();
+    };
+  });
+  const lookups = vi.fn();
+  const answer = async (method: string, input: { index?: number }) => {
+    if (method === "open") return { pages: pages(6), loading: true };
+    if (method === "text") return input.index === 0 ? [link] : [];
+    if (method === "bookmark") {
+      lookups();
+      return laidOut ? { index: 40, y: 0 } : undefined;
+    }
+    if (method === "layout") {
+      await layout;
+      return { done: true, pages: pages(60), kept: [] };
+    }
+    return undefined;
+  };
+  class StubWorker extends EventTarget {
+    postMessage(message: { id?: number; method?: string; input?: object }) {
+      const { id, method } = message;
+      if (id === undefined || method === undefined) return;
+      void answer(method, message.input ?? {}).then((value) =>
+        this.dispatchEvent(
+          new MessageEvent("message", { data: { id, ok: true, value, transferred: [] } }),
+        ),
+      );
+    }
+    terminate() {}
+  }
+  const worker = stubGlobal("Worker", StubWorker);
+  const container = document.createElement("div");
+  container.style.cssText = "display:flex;flex-direction:column;width:400px;height:400px";
+  const screen = await render(
+    <WordDocument
+      bytes={new ArrayBuffer(0)}
+      onDetails={() => {}}
+      onError={(error) => {
+        throw error;
+      }}
+    />,
+    { container },
+  );
+  await expect.element(screen.getByRole("link", { name: "Appendix" })).toBeVisible();
+  const scroller = screen.container.querySelector<HTMLElement>("[data-office-pages]")!;
+  await vi.waitFor(() => expect(scroller.scrollHeight).toBeGreaterThan(600));
+  return {
+    scroller,
+    lookups,
+    page: (number: number) =>
+      screen.container.querySelector<HTMLElement>(`[aria-label="Page ${number}"]`),
+    follow: () => act(() => screen.container.querySelector<HTMLElement>('[role="link"]')!.click()),
+    finishLayout: () => act(finishLayout),
+    async [Symbol.asyncDispose]() {
+      await screen[Symbol.asyncDispose]();
+      worker[Symbol.dispose]();
+    },
+  };
+}
+
+it("follows a Word contents link pressed during layout once its page is laid out", async () => {
+  await using word = await renderWordLayout();
+  await word.follow();
+  await vi.waitFor(() => expect(word.lookups).toHaveBeenCalledOnce());
+  await word.finishLayout();
+  await vi.waitFor(() => {
+    expect(word.page(41)).not.toBeNull();
+    expect(word.scroller.scrollTop).toBe(word.page(41)!.offsetTop - 24);
+  });
+});
+
+it.each([
+  ["scrolled away", [100]],
+  ["scrolled away and back", [100, 0]],
+])("drops a waiting Word contents link after the reader has %s", async (_, moves) => {
+  await using word = await renderWordLayout();
+  await word.follow();
+  await vi.waitFor(() => expect(word.lookups).toHaveBeenCalledOnce());
+  for (const top of moves) {
+    const scrolled = new Promise((resolve) =>
+      word.scroller.addEventListener("scroll", resolve, { once: true }),
+    );
+    word.scroller.scrollTop = top;
+    await scrolled;
+  }
+  await word.finishLayout();
+  await vi.waitFor(() => expect(word.page(60)).not.toBeNull());
+  expect(word.scroller.scrollTop).toBe(moves.at(-1));
 });
 
 it("preserves merged text across tile clears", async () => {
@@ -1086,4 +1358,65 @@ it.each([60, 100])("prepares all %i pages of a table-heavy Word report", async (
   });
   expect(screen.container.textContent).not.toContain("Preview limited");
   expect(screen.container.querySelector('[role="alert"]')).toBeNull();
+});
+
+it.each([
+  [
+    new URL("../../../test/fixtures/file-passwords/locked.docx", import.meta.url),
+    "docx",
+    "Unlocked Word",
+  ],
+  [
+    new URL("../../../test/fixtures/file-passwords/standard.docx", import.meta.url),
+    "docx",
+    "Unlocked Word",
+  ],
+  [
+    new URL("../../../test/fixtures/file-passwords/locked.odt", import.meta.url),
+    "odt",
+    "Unlocked Writer",
+  ],
+  [
+    new URL("../../../test/fixtures/file-passwords/locked.epub", import.meta.url),
+    "epub",
+    "Unlocked EPUB",
+  ],
+] as const)("opens the password-protected document at %s", async (src, kind, content) => {
+  const blob = await fetch(src).then((response) => response.blob());
+  const file = new File([blob], `locked.${kind}`, { type: "application/octet-stream" });
+  await using screen = await render(
+    <div style={{ display: "flex", height: 400, width: 600 }}>
+      <AttachmentFilePreview
+        name={file.name}
+        mimeType={file.type}
+        file={file}
+        sizeBytes={file.size}
+      />
+    </div>,
+  );
+  const password = screen.getByLabelText("File password");
+  await password.fill("wrong");
+  await screen.getByRole("button", { name: "Unlock" }).click();
+  await expect.element(screen.getByText("Incorrect password. Try again.")).toBeVisible();
+  await expect.element(password).toHaveFocus();
+  await password.fill("open me");
+  await screen.getByRole("button", { name: "Unlock" }).click();
+  if (kind === "docx") await expect.element(screen.getByText(content)).toBeVisible();
+  else if (kind === "epub")
+    await vi.waitFor(
+      async () =>
+        expect(await inFrame("locked.epub: Chapter 1", () => document.body.textContent)).toContain(
+          content,
+        ),
+      { timeout: 10_000 },
+    );
+  else {
+    await vi.waitFor(
+      () => {
+        const frame = screen.container.querySelector("iframe");
+        expect(frame?.getAttribute("srcdoc")).toContain(content);
+      },
+      { timeout: 10_000 },
+    );
+  }
 });

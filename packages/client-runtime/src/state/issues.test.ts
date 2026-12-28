@@ -11,21 +11,37 @@ import {
   type IssueDetail,
   type IssueListEntry,
   type IssueListResult,
+  WS_METHODS,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Stream from "effect/Stream";
+import * as SubscriptionRef from "effect/SubscriptionRef";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it } from "@effect/vitest";
 
 import {
+  AVAILABLE_CONNECTION_STATE,
+  PrimaryConnectionTarget,
+  type PreparedConnection,
+  type SupervisorConnectionState,
+} from "../connection/model.ts";
+import { EnvironmentRegistry } from "../connection/registry.ts";
+import { EnvironmentSupervisor } from "../connection/supervisor.ts";
+import type { RpcSession } from "../rpc/session.ts";
+import {
   createIssueCommentPager,
+  createIssueEnvironmentAtoms,
   createMergedIssueCandidatesAtoms,
   createMergedIssueListAtoms,
   issueEntryKey,
+  issueListPersistence,
   mergeIssueListPage,
   type IssueListTarget,
 } from "./issues.ts";
+import { EnvironmentQueryStore } from "./queryPersistence.ts";
 
 function entry(overrides: Partial<IssueListEntry> & { key: string }): IssueListEntry {
   return {
@@ -290,6 +306,40 @@ describe("createMergedIssueListAtoms", () => {
     }
   });
 
+  it("lists the others without a left-out machine, and waits for it again once it is back", () => {
+    const registry = AtomRegistry.make();
+    const LAPTOP = EnvironmentId.make("laptop");
+    const SERVER = EnvironmentId.make("server");
+    const lists = Atom.family((_: string) =>
+      Atom.make<AsyncResult.AsyncResult<IssueListResult, string>>(AsyncResult.initial(true)),
+    );
+    const listings = createMergedIssueListAtoms(
+      { list: (target) => lists(target.environmentId), refreshList: () => {} },
+      String,
+    );
+    const targets = [LAPTOP, SERVER].map((environmentId) => ({
+      environmentId,
+      input: { state: "open" as const },
+    }));
+    const read = (leftOut: ReadonlyArray<EnvironmentId>) => {
+      const { answers, error, isPending } = registry.get(listings.atom(targets, new Set(leftOut)));
+      return { from: answers.map(([environmentId]) => environmentId), error, isPending };
+    };
+    try {
+      registry.set(lists(SERVER), AsyncResult.success(answer));
+      expect(read([])).toEqual({ from: [SERVER], error: null, isPending: true });
+      expect(read([LAPTOP])).toEqual({ from: [SERVER], error: null, isPending: false });
+      registry.set(lists(LAPTOP), AsyncResult.fail("Connection lost"));
+      expect(read([LAPTOP])).toEqual({ from: [SERVER], error: null, isPending: false });
+      registry.set(lists(LAPTOP), AsyncResult.initial(true));
+      expect(read([]).isPending).toBe(true);
+      registry.set(lists(LAPTOP), AsyncResult.success(answer));
+      expect(read([])).toEqual({ from: [LAPTOP, SERVER], error: null, isPending: false });
+    } finally {
+      registry.dispose();
+    }
+  });
+
   it("retries only failed environments, leaving one still loading to finish", () => {
     const registry = AtomRegistry.make();
     const targets = ["slow", "flaky"].map((environmentId) => ({
@@ -355,4 +405,162 @@ describe("createMergedIssueListAtoms", () => {
       registry.dispose();
     }
   });
+
+  it("does not count a retry after a failure as a first load, unless another list is on its first", () => {
+    const initial = (): AsyncResult.AsyncResult<IssueListResult, string> =>
+      AsyncResult.initial(true);
+    const results = { retried: Atom.make(initial()), other: Atom.make(initial()) };
+    const listings = createMergedIssueListAtoms(
+      {
+        list: (target) => (target.environmentId === "retried" ? results.retried : results.other),
+        refreshList: () => {},
+      },
+      String,
+    );
+    const registry = AtomRegistry.make();
+    try {
+      const listing = listings.atom(
+        ["retried", "other"].map((id) => ({
+          environmentId: EnvironmentId.make(id),
+          input: { state: "open" },
+        })),
+      );
+      registry.mount(listing);
+      const retrying = AsyncResult.failure<IssueListResult, string>(Cause.fail("offline"), {
+        waiting: true,
+      });
+      registry.set(results.retried, retrying);
+      expect(registry.get(listing)).toMatchObject({ isPending: true, awaitingFirstAnswer: true });
+
+      registry.set(results.other, retrying);
+      expect(registry.get(listing)).toMatchObject({ isPending: true, awaitingFirstAnswer: false });
+    } finally {
+      registry.dispose();
+    }
+  });
+});
+
+describe("issueListPersistence", () => {
+  it.effect("keeps the rows, marked as saved, but no cursor to continue from", () => {
+    const records = new Map<string, string>();
+    const environmentId = EnvironmentId.make("one");
+    const list: IssueListResult = {
+      viewers: {},
+      trackers: [],
+      entries: [entry({ key: "1" })],
+      errors: [{ projectId: ProjectId.make("p"), projectTitle: "App", message: "Rate limited" }],
+      nextCursors: { "github.com acme/app": "cursor" },
+    };
+    return Effect.gen(function* () {
+      yield* issueListPersistence.save(environmentId, "list", list);
+      expect(yield* issueListPersistence.load(environmentId, "list")).toEqual(
+        Option.some({ ...list, errors: [], nextCursors: {}, saved: true }),
+      );
+    }).pipe(
+      Effect.provideService(EnvironmentQueryStore, {
+        load: (_, key) => Effect.sync(() => Option.fromUndefinedOr(records.get(key))),
+        save: (_, key, payload) => Effect.sync(() => void records.set(key, payload)),
+      }),
+    );
+  });
+});
+
+describe("sidebarState", () => {
+  it("asks for only a few linked issues while none has answered", () => {
+    const environment = createIssueEnvironmentAtoms(
+      Atom.runtime(Layer.effect(EnvironmentRegistry, Effect.never)),
+    );
+    const registry = AtomRegistry.make();
+    const environmentId = EnvironmentId.make("environment-1");
+    const links = Array.from({ length: 20 }, (_, index) => ({
+      projectId: ProjectId.make("project-1"),
+      tracker: "github" as const,
+      host: "github.com",
+      scope: "acme/app",
+      key: `${index + 1}`,
+    })) as unknown as Parameters<typeof environment.sidebarState>[1];
+    const unmount = registry.mount(environment.sidebarState(environmentId, links, "detail"));
+    try {
+      expect(registry.get(environment.sidebarState(environmentId, links, "detail"))).toBeNull();
+      const read = links.filter((link) =>
+        registry.getNodes().has(environment.linked(environmentId, link, "detail", "sidebar")),
+      );
+      expect(read.map(({ key }) => key)).toEqual(["1", "2", "3", "4"]);
+    } finally {
+      unmount();
+      registry.dispose();
+    }
+  });
+});
+
+describe("createIssueEnvironmentAtoms", () => {
+  it.effect("reuses a fresh listing for the same labels selected in a different order", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const environmentId = EnvironmentId.make("env");
+        const target = new PrimaryConnectionTarget({
+          environmentId,
+          label: "Test environment",
+          httpBaseUrl: "https://issues.example.test",
+          wsBaseUrl: "wss://issues.example.test",
+        });
+        const answer: IssueListResult = {
+          viewers: { "github.com": "octocat" },
+          entries: [entry({ key: "1" })],
+          trackers: [],
+          nextCursors: {},
+          errors: [],
+        };
+        let reads = 0;
+        const client = {
+          [WS_METHODS.issuesList]: () =>
+            Effect.sync(() => {
+              reads += 1;
+              return answer;
+            }),
+        };
+        const supervisor = EnvironmentSupervisor.of({
+          target,
+          state: yield* SubscriptionRef.make<SupervisorConnectionState>({
+            ...AVAILABLE_CONNECTION_STATE,
+            phase: "connected",
+            network: "online",
+            desired: true,
+            generation: 1,
+          }),
+          session: yield* SubscriptionRef.make(Option.some({ client } as unknown as RpcSession)),
+          prepared: yield* SubscriptionRef.make<Option.Option<PreparedConnection>>(Option.none()),
+          connect: Effect.void,
+          disconnect: Effect.void,
+          retryNow: Effect.void,
+        });
+        const environment = EnvironmentRegistry.of({
+          run: (_id, effect) => Effect.provideService(effect, EnvironmentSupervisor, supervisor),
+          followStream: (_id, stream) =>
+            Stream.provideService(stream, EnvironmentSupervisor, supervisor),
+        } as Pick<
+          EnvironmentRegistry["Service"],
+          "run" | "followStream"
+        > as EnvironmentRegistry["Service"]);
+        const runtime = Atom.runtime(Layer.succeed(EnvironmentRegistry, environment));
+        const { list } = createIssueEnvironmentAtoms(runtime);
+        const registry = AtomRegistry.make();
+        yield* Effect.addFinalizer(() => Effect.sync(() => registry.dispose()));
+        for (const labels of [
+          ["bug", "p1"],
+          ["p1", "bug"],
+        ]) {
+          const atom = list({ environmentId, input: { state: "open", labels } });
+          yield* Effect.acquireRelease(
+            Effect.sync(() => registry.mount(atom)),
+            (unmount) => Effect.sync(unmount),
+          ).pipe(
+            Effect.andThen(AtomRegistry.getResult(registry, atom, { suspendOnWaiting: true })),
+            Effect.scoped,
+          );
+        }
+        expect(reads, "issue searches for the same selected labels").toBe(1);
+      }),
+    ),
+  );
 });

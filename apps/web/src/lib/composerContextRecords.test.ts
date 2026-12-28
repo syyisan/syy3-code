@@ -5,9 +5,11 @@ import {
   OrchestrationMessageContext,
   ThreadId,
   TurnItemId,
+  type PreviewAnnotationContextRecord,
   type PreviewAnnotationPayload,
 } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
+import { decodeComposerContextFragment } from "@t3tools/shared/composerContextClipboard";
 import { upgradeLegacyContextMessage } from "@t3tools/shared/composerContextLegacy";
 
 import {
@@ -24,6 +26,7 @@ import {
   previewAnnotationContextRecord,
   previewAnnotationFromRecord,
   pullRequestContextKindLabel,
+  previewAnnotationTargetText,
   resolveUserMessageContext,
   responseContextRecord,
   reviewCommentContextLabel,
@@ -34,6 +37,7 @@ import {
   terminalContextDraftFromRecord,
   uploadedAttachmentContextRecord,
 } from "./composerContextRecords";
+import { m } from "~/i18n/messages";
 
 const decodeMessageContext = Schema.decodeUnknownSync(OrchestrationMessageContext);
 
@@ -305,6 +309,18 @@ describe("composerContextRecords", () => {
     expect(record.elements?.[0]?.pageTitle).toBe(`${pageTitle.slice(0, 2_047)}…`);
   });
 
+  it.each([
+    ["a joined emoji", "\u{1F469}\u200D\u{1F4BB}"],
+    ["combining marks", "e\u0301\u0302"],
+  ])("drops %s that would cross the annotation label limit whole", (_name, cluster) => {
+    const prefix = "a".repeat(45);
+    const record = previewAnnotationContextRecord({
+      ...annotation,
+      comment: `${prefix}${cluster} and make the button bigger`,
+    });
+    expect(record.label).toBe(`${prefix}…`);
+  });
+
   it("keeps an annotation whose element metadata exceeds the contract limits", () => {
     const longSelector = `body > ${"div:nth-child(1) > ".repeat(120)}button`;
     const longTagName = `custom-${"x".repeat(260)}`;
@@ -474,6 +490,25 @@ describe("composerContextRecords", () => {
     expect(isSameComposerContextPayload(canonical, { ...canonical, text: "B" })).toBe(false);
   });
 
+  it("keeps marked regions and drawings that older messages list only in their summary", () => {
+    const targetText = (targetSummary: string) => previewAnnotationTargetText({ targetSummary }, m);
+    expect(targetText("1 selected element, 2 marked regions, 3 drawings.")).toBe(
+      "1 selected element, 2 marked regions, 3 drawings",
+    );
+    expect(targetText("1 marked region, 1 drawing.")).toBe("1 marked region, 1 drawing");
+
+    const { elements: _e, elementIds: _ids, ...older } = previewAnnotationContextRecord(annotation);
+    const pasted = (fields: Partial<PreviewAnnotationContextRecord>) =>
+      previewAnnotationContextRecord(previewAnnotationFromRecord({ ...older, ...fields }))
+        .targetSummary;
+    expect(pasted({ targetSummary: "1 selected element, 2 marked regions, 3 drawings." })).toBe(
+      "2 marked regions, 3 drawings",
+    );
+    expect(
+      pasted({ targetSummary: `${"9".repeat(400)} marked regions`, strokeCount: 2 ** 31 }),
+    ).toBe("500 marked regions, 500 drawings");
+  });
+
   it("resolves structured context directly and upgrades legacy text otherwise", () => {
     const structured = resolveUserMessageContext({
       text: "hi [b.ts L4](t3-context://v1/review-comment/rc-1)",
@@ -614,5 +649,48 @@ describe("selectedMessageContextFragment", () => {
 
     expect(fragment).toContain(review.contextId);
     expect(fragment).not.toContain(terminal.contextId);
+  });
+
+  it("keeps a selected preview annotation's screenshot without pulling in unselected images", () => {
+    const unselected = { ...annotation, id: "ann_2" };
+    const image = (id: string, attachmentId: string) => ({
+      attachment: {
+        type: "image" as const,
+        id,
+        name: `${id}.png`,
+        mimeType: "image/png",
+        sizeBytes: 1,
+        file: null,
+        previewUrl: `blob:${id}`,
+      },
+      attachmentId,
+    });
+    const context = buildMessageContext({
+      terminalContexts: [],
+      reviewComments: [],
+      previewAnnotations: [annotation, unselected],
+      attachments: [
+        image(annotation.id, "uploaded-shot"),
+        image(unselected.id, "uploaded-unselected-shot"),
+        image("standalone", "uploaded-standalone"),
+      ],
+    })!;
+    const selected = context.records.find((record) => {
+      const known = asKnownContextRecord(record);
+      return known?.kind === "preview-annotation" && known.annotationId === annotation.id;
+    })!;
+    const screenshot = context.records.find((record) => {
+      const known = asKnownContextRecord(record);
+      return known?.kind === "image" && known.attachmentId === "uploaded-shot";
+    })!;
+    const fragment = selectedMessageContextFragment({
+      ...input,
+      records: context.records,
+      markdown: `Check ${formatInlineContextReference(selected)}`,
+    });
+
+    expect(
+      decodeComposerContextFragment(fragment ?? "")?.records.map((record) => record.contextId),
+    ).toEqual([selected.contextId, screenshot.contextId]);
   });
 });

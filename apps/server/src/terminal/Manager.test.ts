@@ -11,6 +11,7 @@ import {
   ProjectId,
   ThreadId,
   TerminalCwdNotFoundError,
+  TerminalCwdStatError,
   TerminalAttachStreamEvent,
   type TerminalEvent,
   type TerminalOpenInput,
@@ -285,6 +286,7 @@ interface CreateManagerOptions {
   >[0]["resolveProviderInstanceEnvironment"];
   managedBinaryCacheDir?: string;
   managedBinaryToolsDir?: string;
+  browserCommand?: string;
 }
 
 interface ManagerFixture {
@@ -347,6 +349,7 @@ const createManager = (
               managedBinaryCacheDir: options.managedBinaryCacheDir,
               managedBinaryToolsDir: options.managedBinaryToolsDir,
             }),
+        ...(options.browserCommand === undefined ? {} : { browserCommand: options.browserCommand }),
       }).pipe(Effect.provideService(SpawnExecutableResolution, (command) => command));
       const eventsRef = yield* Ref.make<ReadonlyArray<TerminalEvent>>([]);
       const unsubscribe = yield* manager.subscribe((event) =>
@@ -663,6 +666,8 @@ it.layer(
                 ServerSettings.layerTest(),
                 Layer.mock(ProjectService.ProjectService)({
                   getById: () => Effect.succeedSome({ workspaceRoot: baseDir } as never),
+                  // Read on Windows only.
+                  chosenFolders: Effect.succeed([]),
                 }),
                 layerNoTaskFolders,
                 Layer.mock(GitWorkflowService.GitWorkflowService)({
@@ -714,6 +719,72 @@ it.layer(
         assert.equal(ptyAdapter.spawnInputs.length, 1);
         assert.isTrue(yield* fs.exists(cwd));
       }),
+  );
+
+  it.effect("opens no terminal in a worktree nothing may run in", () =>
+    Effect.gen(function* () {
+      const path = yield* Path.Path;
+      const cwd = path.resolve("/worktrees/feature");
+      const elsewhere = path.resolve("/elsewhere");
+      const refusal = { entry: path.join(cwd, ".git"), unresolved: false };
+      const prepareLaunch = yield* makePrepareTerminalLaunch(() =>
+        Effect.succeed({
+          id: ThreadId.make("thread-1"),
+          projectId: ProjectId.make("project-1"),
+          worktreePath: cwd,
+          branch: "feature",
+        }),
+      ).pipe(
+        Effect.provide(
+          Layer.mock(ThreadWorktreeRestore)({
+            refusal: (_thread, folder) =>
+              Effect.succeed(folder === elsewhere ? undefined : refusal),
+          }),
+        ),
+      );
+      const refused = yield* prepareLaunch(openInput({ cwd })).pipe(Effect.flip);
+      assert.instanceOf(refused, TerminalCwdStatError);
+      // The message is what the terminal shows.
+      for (const said of [cwd, `${refusal.entry} may lead onto another network share`]) {
+        assert.include(refused.message, said);
+      }
+      yield* prepareLaunch(openInput({ cwd: path.resolve("/worktrees/beside") })).pipe(Effect.flip);
+      yield* prepareLaunch(openInput({ cwd: elsewhere }));
+    }),
+  );
+
+  it.effect("asks about the folder of a terminal without a worktree or a thread", () =>
+    Effect.gen(function* () {
+      const cwd = "/project/away";
+      const thread = {
+        id: ThreadId.make("thread-1"),
+        projectId: ProjectId.make("project-1"),
+        worktreePath: null,
+        branch: null,
+      };
+      for (const [owner, unresolved] of [
+        [thread, false],
+        [null, false],
+        [thread, true],
+        [null, true],
+      ] as const) {
+        const prepareLaunch = yield* makePrepareTerminalLaunch(() => Effect.succeed(owner)).pipe(
+          Effect.provide(
+            Layer.mock(ThreadWorktreeRestore)({
+              refusal: (_thread, folder) =>
+                Effect.succeed(folder?.endsWith("away") ? { entry: cwd, unresolved } : undefined),
+            }),
+          ),
+        );
+        const refused = yield* prepareLaunch(openInput({ cwd })).pipe(Effect.flip);
+        assert.equal(
+          refused._tag,
+          unresolved ? "TerminalCwdNotFoundError" : "TerminalCwdStatError",
+        );
+        const input = openInput({ cwd: "/project" });
+        assert.deepEqual((yield* prepareLaunch(input)).input, input);
+      }
+    }),
   );
 
   it.effect("opens while a Git action runs in the same checkout", () =>
@@ -2301,7 +2372,11 @@ it.layer(
           return yield* Effect.die("setup did not start an observed run");
         }
         const shell = ptyAdapter.processes[0]!;
-        shell.onKill = () => shell.emitExit({ exitCode: 0, signal: 0 });
+        const killed = yield* Deferred.make<void>();
+        shell.onKill = () => {
+          shell.emitExit({ exitCode: 0, signal: 0 });
+          Deferred.doneUnsafe(killed, Effect.void);
+        };
         shell.emitData(`${firstWrite}${lastWrite}`);
         yield* Deferred.await(written);
         const sentinel = String(shell.writes[0]).match(/__T3_SETUP_DONE___[a-f0-9]+:/)?.[0];
@@ -2318,11 +2393,9 @@ it.layer(
         const done = yield* result.completion.pipe(Effect.forkChild({ startImmediately: true }));
         yield* TestClock.adjust("500 millis");
         yield* endRedraw;
-        // Closing flushes history, which waits out its debounce; this stays inside the 1 s prompt wait.
-        yield* TestClock.adjust("250 millis");
 
         expect(yield* Fiber.join(done)).toMatchObject({ exitCode: 0 });
-        expect(shell.killed).toBe(true);
+        yield* Deferred.await(killed);
       }).pipe(Effect.provide(TestClock.layer())),
   );
 
@@ -3453,6 +3526,22 @@ it.layer(
     }),
   );
 
+  it.effect.each([
+    { configured: "bash", expected: "bash.exe" },
+    { configured: "bash.exe", expected: "bash.exe" },
+    { configured: "launch.cmd", expected: "launch.cmd" },
+  ])("opens the Windows shell named $configured as $expected", ({ configured, expected }) =>
+    Effect.gen(function* () {
+      const { manager, ptyAdapter } = yield* createManager(5, {
+        env: { T3CODE_TERMINAL_SHELL: configured },
+      }).pipe(Effect.provide(layerWithHostPlatform("win32")));
+
+      yield* manager.open(openInput());
+
+      expect(ptyAdapter.spawnInputs[0]?.shell).toBe(expected);
+    }),
+  );
+
   it.effect("lets script terminals keep the default shell without changing other terminals", () =>
     Effect.gen(function* () {
       const gitBash = String.raw`C:\Program Files\Git\bin\bash.exe`;
@@ -3746,6 +3835,45 @@ it.layer(
     }),
   );
 
+  it.effect("opens pages in T3's browser unless BROWSER is already set", () =>
+    Effect.gen(function* () {
+      const browserCommand = "/home/me/.t3/userdata/bin/t3-browser";
+      const parentEnv = { BROWSER: "firefox" };
+      for (const [env, terminalEnv, providerUnset, expected] of [
+        [{}, undefined, undefined, browserCommand],
+        [parentEnv, undefined, undefined, "firefox"],
+        [{ BROWSER: "/srv/outer/dev/bin/t3-browser" }, undefined, undefined, browserCommand],
+        [{}, { BROWSER: "" }, undefined, ""],
+        [parentEnv, undefined, ["BROWSER"], undefined],
+      ] as const) {
+        const { manager, ptyAdapter } = yield* createManager(5, {
+          env,
+          browserCommand,
+          ...(providerUnset === undefined
+            ? {}
+            : {
+                resolveProviderInstanceEnvironment: () =>
+                  Effect.succeed({ env: {}, unset: providerUnset }),
+              }),
+        }).pipe(Effect.provide(layerWithHostPlatform("linux")));
+        yield* manager.open(
+          openInput({
+            ...(terminalEnv === undefined ? {} : { env: terminalEnv }),
+            ...(providerUnset === undefined
+              ? {}
+              : { providerInstanceId: ProviderInstanceId.make("codex_work") }),
+          }),
+        );
+        expect
+          .soft(
+            ptyAdapter.spawnInputs[0]!.env.BROWSER,
+            JSON.stringify({ env, terminalEnv, providerUnset }),
+          )
+          .toBe(expected);
+      }
+    }),
+  );
+
   it.effect.each([
     {
       platform: "linux",
@@ -3829,6 +3957,22 @@ it.layer(
       expect(spawnInput.env.ZELLIJ_CONFIG_DIR).toBe("/home/user/.config/zellij");
       expect(ptyAdapter.spawnInputs[1]?.env.TMUX_PANE).toBe("%9");
     }),
+  );
+
+  it.effect("gives terminal shells a UTF-8 character locale when the server has none", () =>
+    Effect.gen(function* () {
+      // launchd and systemd start the background service with no LANG or LC_*.
+      const { manager, ptyAdapter } = yield* createManager(5, {
+        env: { PATH: "/usr/bin:/bin", TEST_TERMINAL_KEEP: "keep-me" },
+      });
+      yield* manager.open(openInput());
+      const env = ptyAdapter.spawnInputs[0]?.env;
+      expect(env).toBeDefined();
+      if (!env) return;
+
+      const characterLocale = env.LC_ALL || env.LC_CTYPE || env.LANG;
+      expect(characterLocale).toMatch(/UTF-?8/i);
+    }).pipe(Effect.provide(layerWithHostPlatform("darwin"))),
   );
 
   it.effect("strips AppImage runtime env from terminal sessions", () =>
@@ -4940,6 +5084,30 @@ it.layer(
     }),
   );
 
+  it.effect("reopening an evicted terminal whose shell exited does not wait for more output", () =>
+    Effect.gen(function* () {
+      const { manager, ptyAdapter } = yield* createManager(5, { maxRetainedInactiveSessions: 0 });
+      yield* manager.open(openInput());
+      const exited = yield* Deferred.make<void>();
+      const unsubscribe = yield* manager.subscribe((event) =>
+        event.type === "exited"
+          ? Deferred.succeed(exited, undefined).pipe(Effect.asVoid)
+          : Effect.void,
+      );
+      const shell = ptyAdapter.processes[0]!;
+      shell.emitData("last words");
+      shell.emitExit({ exitCode: 0, signal: 0 });
+      yield* Deferred.await(exited);
+      unsubscribe();
+
+      // The test clock never moves, so waiting out the save debounce would hang here.
+      const reopened = yield* manager.open(openInput());
+      const reopenedShell = ptyAdapter.processes[1]!;
+      reopenedShell.onKill = () => reopenedShell.emitExit({ exitCode: 0, signal: 0 });
+      expect(reopened.history).toContain("last words");
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+
   it.effect("drains pending saves of evicted terminals before thread-wide history erase", () =>
     Effect.gen(function* () {
       const { manager, ptyAdapter } = yield* createManager(5, { maxRetainedInactiveSessions: 0 });
@@ -4965,7 +5133,7 @@ it.layer(
       yield* Deferred.await(exited);
       unsubExit();
 
-      // Opening another thread's terminal evicts the exited session while its debounced save is pending.
+      // The exited session was evicted. Its last save may still be in flight.
       yield* manager.open(openInput({ threadId: "thread-other", terminalId: "term-other" }));
 
       // Close thread-1 with deleteHistory; the evicted terminal's pending save must drain before erase.

@@ -1,6 +1,7 @@
 import {
   MessageId,
   NodeId,
+  RunAttemptId,
   RunId,
   RuntimeRequestId,
   ThreadId,
@@ -643,6 +644,56 @@ describe("threadHistoryPaging", () => {
       work.slice(0, 75).map((row) => row.sourceItemId),
     );
     expect(deferred.nextCursor).toBeNull();
+  });
+
+  it("opens what is left of a fold whose first row is gone, without the run before it", () => {
+    const row = (index: number, runId: RunId) => {
+      const made = makeRow(index);
+      return { ...made, item: { ...made.item, runId } };
+    };
+    const left = [row(2, RUN), row(3, RUN)];
+    const open = (throughEntryId: string | undefined) =>
+      selectDeferredWorkPage({
+        items: [row(0, RunId.make("run-before")), ...left],
+        cursor: encodeThreadHistoryCursor({
+          snapshotSequence: 3,
+          sourceThreadId: THREAD,
+          sourceItemId: left[1]!.sourceItemId,
+          position: 3,
+          inclusive: true,
+        }),
+        throughEntryId,
+        snapshotSequence: 3,
+      }).items.map(({ item }) => item);
+    expect(open("item-1")).toEqual(left.map(({ item }) => item));
+    expect(() => open(undefined)).toThrow("Invalid thread history cursor.");
+  });
+
+  it("opens the steps left of a fold whose first row is gone when the last row has another attempt", () => {
+    const row = (index: number, attemptId?: RunAttemptId) => {
+      const made = makeRow(index);
+      return { ...made, item: { ...made.item, runId: RUN, ...(attemptId && { attemptId }) } };
+    };
+    const attempt = RunAttemptId.make("attempt-1");
+    const steps = [row(1, attempt), row(2, attempt)];
+    const last = row(3);
+    const notification = {
+      ...last,
+      item: { ...last.item, type: "notification" },
+    } as unknown as OrchestrationV2ProjectedTurnItem;
+    const page = selectDeferredWorkPage({
+      items: [...steps, notification],
+      cursor: encodeThreadHistoryCursor({
+        snapshotSequence: 3,
+        sourceThreadId: THREAD,
+        sourceItemId: notification.sourceItemId,
+        position: 3,
+        inclusive: true,
+      }),
+      throughEntryId: "item-0",
+      snapshotSequence: 3,
+    });
+    expect(page.items.map(({ sourceItemId }) => sourceItemId)).toEqual(["item-1", "item-2"]);
   });
 
   it("reaches a jump target far back in one page that stops at its turn", () => {

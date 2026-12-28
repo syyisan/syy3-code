@@ -81,6 +81,7 @@ const retryAcrossWindow = <A, E, R>(
   Effect.suspend(() => {
     let pastWindow = false;
     return effect.pipe(
+      // oxlint-disable-next-line t3code/no-unbounded-retry -- past the window only `whilePastWindow` keeps it going, on the capped relay schedule; it ends with the caller's scope
       Effect.retry({
         while: (error) => (pastWindow ? options.whilePastWindow(error) : options.while(error)),
         schedule: relayRetrySchedule.pipe(
@@ -203,6 +204,7 @@ export const makeManagedTunnelRecovery = Effect.fn("ManagedTunnelRecovery.make")
       waitForCooldown.pipe(
         Effect.andThen(
           options.recover(config).pipe(
+            // oxlint-disable-next-line t3code/no-unbounded-retry -- waits out a relay outage at least a cooldown apart; a non-retryable error or interruption ends it
             Effect.retry({
               while: options.isRetryable,
               schedule: managedTunnelRecoveryRetrySchedule,

@@ -1,3 +1,5 @@
+import { notingCurrentDirectoryLookup } from "../process/currentDirectoryLookup.ts";
+
 export function retryableImport<A>(load: () => Promise<A>): () => Promise<A> {
   let pending: Promise<A> | undefined;
   return () =>
@@ -7,7 +9,9 @@ export function retryableImport<A>(load: () => Promise<A>): () => Promise<A> {
     }));
 }
 
-export const loadClaudeAgentSdk = retryableImport(() => import("@anthropic-ai/claude-agent-sdk"));
+export const loadClaudeAgentSdk = retryableImport(() =>
+  notingCurrentDirectoryLookup(() => import("@anthropic-ai/claude-agent-sdk")),
+);
 export const loadCodexAppServerClient = retryableImport(
   () => import("effect-codex-app-server/client"),
 );

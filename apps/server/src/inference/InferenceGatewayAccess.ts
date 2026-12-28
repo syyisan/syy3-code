@@ -6,6 +6,7 @@ import type {
   ServerSettings,
 } from "@t3tools/contracts";
 import * as InferenceGateway from "@t3tools/provider-core/server/inferenceGateway";
+import { AutomaticCheck } from "@t3tools/provider-core/server/managedProvider";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
@@ -182,6 +183,7 @@ export const layerRefreshLinkedInstances = Layer.effectDiscard(
               Effect.flatMap((instance) =>
                 instance === undefined ? Effect.void : instance.snapshot.refresh,
               ),
+              Effect.provideService(AutomaticCheck, true),
               Effect.ignoreCause({ log: true }),
             ),
           { discard: true },

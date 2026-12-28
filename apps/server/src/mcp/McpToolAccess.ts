@@ -4,6 +4,7 @@ import {
   OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
   type ProviderInteractionMode,
+  type RunId,
   type RuntimeMode,
   type ThreadId,
 } from "@t3tools/contracts";
@@ -12,6 +13,7 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 import * as Ref from "effect/Ref";
+import * as Semaphore from "effect/Semaphore";
 import * as Struct from "effect/Struct";
 import type * as Layer from "effect/Layer";
 import type * as Scope from "effect/Scope";
@@ -22,6 +24,7 @@ import {
   DispatchModeLimit,
   type DispatchModeRefusal,
 } from "../orchestration-v2/DispatchModeLimit.ts";
+import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import {
   assertFullAccessNamingLink,
@@ -133,15 +136,35 @@ const refuseReadOnlyClient = McpInvocationContext.McpInvocationContext.pipe(
   ),
 );
 
-const writingCaller = refuseReadOnlyClient.pipe(
-  Effect.andThen(loadCaller()),
-  Effect.tap(assertLiveCaller),
-);
+/**
+ * An agent can start a turn on its own and call a tool before the run that shows the turn is
+ * active, so wait for that run. It needs the thread's lock to start: never wait under one.
+ */
+const liveCaller = Effect.fn("McpToolAccess.liveCaller")(function* <E, R>(
+  load: Effect.Effect<Caller, E, R>,
+) {
+  const wakes = yield* ProviderContinuationRequests.ProviderContinuationRequests;
+  const { thread } = yield* McpInvocationContext.McpInvocationContext;
+  const loadActive = Effect.gen(function* () {
+    while (true) {
+      // Taken before the read, so a run that starts during it is not missed.
+      const nextRun = thread === undefined ? undefined : wakes.settled?.(thread.threadId);
+      const current = yield* load;
+      if (nextRun === undefined || current.caller?.activeRunId !== null) return current;
+      yield* nextRun;
+    }
+  });
+  const current = yield* loadActive.pipe(
+    Effect.timeoutOption("60 seconds"),
+    Effect.flatMap(Option.match({ onNone: () => load, onSome: Effect.succeed })),
+  );
+  yield* assertLiveCaller(current);
+  return current;
+});
 
-const orchestratingCaller = refuseReadOnlyClient.pipe(
-  Effect.andThen(readCaller()),
-  Effect.tap(assertLiveCaller),
-);
+const writingCaller = refuseReadOnlyClient.pipe(Effect.andThen(liveCaller(loadCaller())));
+
+const orchestratingCaller = refuseReadOnlyClient.pipe(Effect.andThen(liveCaller(readCaller())));
 
 const requireThreadCaller = McpInvocationContext.McpInvocationContext.pipe(
   Effect.flatMap((scope) => McpInvocationContext.requireThreadScope(scope, "This tool")),
@@ -153,15 +176,28 @@ export const reads = <P, A, E, R>(handle: (params: P) => Effect.Effect<A, E, R>)
     () => Effect.void,
   );
 
+// Each of these reads holds one of the server's SQLite readers for seconds on a large database.
+// A burst of agents reading history took every reader, and UI reads waited behind them.
+const historyReads = Semaphore.makeUnsafe(2);
+
+/**
+ * A read over many threads or a whole timeline. Only two run at once; the rest wait their turn, so
+ * `handle` must not wait for other work. A call a linked environment answers takes no turn here.
+ */
+export const readsHistory = <P, A, E, R>(handle: (params: P) => Effect.Effect<A, E, R>) =>
+  reads((params: P) => historyReads.withPermits(1)(handle(params)));
+
 export const readsAsCaller = <P, A, E, R>(handle: (params: P) => Effect.Effect<A, E, R>) =>
   declare((params: P) => requireThreadCaller.pipe(Effect.flatMap(() => handle(params))), undefined);
 
-export const actsAsCaller = <P, A, E, R>(handle: (params: P) => Effect.Effect<A, E, R>) =>
+export const actsAsCaller = <P, A, E, R>(
+  handle: (params: P, activeRunId: RunId | null) => Effect.Effect<A, E, R>,
+) =>
   declare(
     (params: P) =>
       requireThreadCaller.pipe(
         Effect.andThen(writingCaller),
-        Effect.flatMap(() => handle(params)),
+        Effect.flatMap(({ caller }) => handle(params, caller?.activeRunId ?? null)),
       ),
     undefined,
   );
@@ -384,18 +420,21 @@ export const writesEnvironment = <P, A, E, R>(
     readonly linkedCallers?: "allowed";
   },
 ) => {
-  const check = orchestratingCaller.pipe(
-    Effect.tap((caller) =>
-      options?.linkedCallers === "allowed"
-        ? Effect.void
-        : assertNotLinked(caller, changesEnvironment),
-    ),
-    Effect.tap((caller) =>
-      assertFullAccessNamingLink(caller, fullAccessRequired, changesEnvironment),
-    ),
-  );
+  const allow = (caller: Caller) =>
+    (options?.linkedCallers === "allowed"
+      ? Effect.void
+      : assertNotLinked(caller, changesEnvironment)
+    ).pipe(
+      Effect.andThen(assertFullAccessNamingLink(caller, fullAccessRequired, changesEnvironment)),
+    );
+  // Handlers check again under a thread lock, where nothing may wait for a wake's run.
+  const recheck = readCaller().pipe(Effect.tap(assertLiveCaller), Effect.tap(allow));
   return declare(
-    (params: P) => check.pipe(Effect.flatMap(() => handle(params, check))),
+    (params: P) =>
+      orchestratingCaller.pipe(
+        Effect.tap(allow),
+        Effect.flatMap(() => handle(params, recheck)),
+      ),
     // Linked work never reaches a link at all; that is checked as the call goes.
     () =>
       orchestratingCaller.pipe(

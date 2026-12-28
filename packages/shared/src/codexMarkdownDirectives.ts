@@ -6,6 +6,7 @@ import {
   unicodeWhitespace,
 } from "micromark-util-character";
 import type { Construct, Extension, Tokenizer } from "micromark-util-types";
+import remarkGfm from "remark-gfm";
 import remarkParse from "remark-parse";
 import { unified, type Processor } from "unified";
 
@@ -15,6 +16,7 @@ import {
   type CodexArtifactTemplate,
 } from "./codexArtifactTemplates.ts";
 import { codexFileCitationMarkdown, resolveCodexFileCitationLink } from "./codexFileCitations.ts";
+import { remarkEndAutolinksAtScriptPunctuation } from "./markdownScriptPunctuationAutolinks.ts";
 
 const COLON = 58;
 const DASH = 45;
@@ -257,10 +259,14 @@ function transformCodexDirectives(node: MarkdownAstNode, source: string, insideL
   }
 }
 
-const hasCodexDirectiveMarker = (markdown: string) =>
+export const hasCodexDirectiveMarker = (markdown: string) =>
   markdown.includes(`:${CODEX_FILE_CITATION_NAME}`) ||
   markdown.includes(`:${CODEX_FOLLOW_UP_NAME}`) ||
   markdown.includes(`::${CODEX_ARTIFACT_TEMPLATE_NAME}`);
+
+// Remark consumes one leading BOM and excludes it from AST offsets, so the
+// transform slices a once-stripped source and matches shift back past the BOM.
+const bomLength = (markdown: string) => (markdown.startsWith("\uFEFF") ? 1 : 0);
 
 function attachCodexDirectives(this: Processor) {
   const data = this.data();
@@ -271,16 +277,24 @@ function attachCodexDirectives(this: Processor) {
 
   return (tree: unknown, file: MarkdownFile) => {
     if (typeof file.value === "string" && !hasCodexDirectiveMarker(file.value)) return;
-    transformCodexDirectives(tree as MarkdownAstNode, String(file.value));
+    const source = String(file.value);
+    transformCodexDirectives(tree as MarkdownAstNode, source.slice(bomLength(source)));
   };
 }
 
 export const remarkCodexDirectives = attachCodexDirectives;
 
 const directiveParser = unified().use(remarkParse).use(remarkCodexDirectives).freeze();
+const gfmDirectiveParser = unified()
+  .use(remarkParse)
+  .use(remarkGfm)
+  .use(remarkEndAutolinksAtScriptPunctuation)
+  .use(remarkCodexDirectives)
+  .freeze();
 
-function parseCodexMarkdown(markdown: string): MarkdownAstNode {
-  return directiveParser.runSync(directiveParser.parse(markdown), {
+function parseCodexMarkdown(markdown: string, gfm = false): MarkdownAstNode {
+  const parser = gfm ? gfmDirectiveParser : directiveParser;
+  return parser.runSync(parser.parse(markdown), {
     value: markdown,
   }) as MarkdownAstNode;
 }
@@ -293,9 +307,10 @@ interface DirectiveMatch {
   readonly labelRange?: readonly [start: number, end: number];
 }
 
-function collectDirectiveMatches(node: MarkdownAstNode, matches: DirectiveMatch[]): void {
-  const start = node.position?.start.offset;
-  const end = node.position?.end.offset;
+function collectDirectiveMatches(node: MarkdownAstNode, matches: DirectiveMatch[], shift: number) {
+  const at = (offset?: number) => (offset === undefined ? undefined : offset + shift);
+  const start = at(node.position?.start.offset);
+  const end = at(node.position?.end.offset);
   if (start !== undefined && end !== undefined) {
     if (node.data?.codexFileCitationMarkdown !== undefined) {
       matches.push({ start, end, markdown: node.data.codexFileCitationMarkdown });
@@ -305,22 +320,23 @@ function collectDirectiveMatches(node: MarkdownAstNode, matches: DirectiveMatch[
       matches.push({ start, end, template: node.data.codexArtifactTemplate });
       return;
     }
-    const labelStart = node.children?.[0]?.position?.start.offset;
-    const labelEnd = node.children?.at(-1)?.position?.end.offset;
+    const labelStart = at(node.children?.[0]?.position?.start.offset);
+    const labelEnd = at(node.children?.at(-1)?.position?.end.offset);
     if (node.data?.codexFollowUp && labelStart !== undefined && labelEnd !== undefined) {
       matches.push({ start, end, labelRange: [labelStart, labelEnd] });
       return;
     }
   }
-  for (const child of node.children ?? []) collectDirectiveMatches(child, matches);
+  for (const child of node.children ?? []) collectDirectiveMatches(child, matches, shift);
 }
 
 function renderDirectiveMatches(
   markdown: string,
   replacementFor: (match: DirectiveMatch) => string | undefined,
+  gfm = false,
 ): string {
   const matches: DirectiveMatch[] = [];
-  collectDirectiveMatches(parseCodexMarkdown(markdown), matches);
+  collectDirectiveMatches(parseCodexMarkdown(markdown, gfm), matches, bomLength(markdown));
   const chunks: string[] = [];
   let cursor = 0;
   for (const match of matches.sort((left, right) => left.start - right.start)) {
@@ -336,7 +352,14 @@ function renderDirectiveMatches(
   return chunks.join("");
 }
 
-export function renderCodexInlineDirectivesAsMarkdown(markdown: string): string {
+/**
+ * `gfm` reads a footnote's indented continuation as prose, as chat does. A bare URL then takes in
+ * a directive right after it, so pass it only for text with footnotes.
+ */
+export function renderCodexInlineDirectivesAsMarkdown(
+  markdown: string,
+  { gfm = false }: { gfm?: boolean } = {},
+): string {
   if (
     !markdown.includes(`:${CODEX_FILE_CITATION_NAME}`) &&
     !markdown.includes(`:${CODEX_FOLLOW_UP_NAME}`)
@@ -344,7 +367,7 @@ export function renderCodexInlineDirectivesAsMarkdown(markdown: string): string 
     return markdown;
   }
 
-  return renderDirectiveMatches(markdown, (match) => match.markdown);
+  return renderDirectiveMatches(markdown, (match) => match.markdown, gfm);
 }
 
 export function renderCodexDirectivesForCopy(markdown: string): string {
@@ -365,7 +388,7 @@ export function splitCodexArtifactTemplateMarkdown(
   }
 
   const matches: DirectiveMatch[] = [];
-  collectDirectiveMatches(parseCodexMarkdown(markdown), matches);
+  collectDirectiveMatches(parseCodexMarkdown(markdown), matches, bomLength(markdown));
   const templates = matches
     .filter(
       (match): match is DirectiveMatch & { readonly template: CodexArtifactTemplate } =>

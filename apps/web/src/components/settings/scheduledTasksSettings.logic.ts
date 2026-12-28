@@ -1,11 +1,15 @@
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 import { isWebhookDedupeTemplate } from "@t3tools/contracts";
 import {
   EnvironmentId,
   MAX_WEBHOOK_DELIVERY_AGE_MINUTES,
   type ProjectId,
+  type ProviderInstanceId,
   ScheduledTaskId,
   type ScheduledTask,
   type ScheduledTaskSchedule,
+  type ScheduledTaskSendMode,
   type ScheduledTaskThreadMode,
   type ScheduledTaskUpsertSchedule,
   scheduledTaskThreadMode,
@@ -25,6 +29,7 @@ import {
   type WebhookFilterDraft,
 } from "@t3tools/client-runtime/scheduled-task-webhook";
 import { scheduleTimeZoneLabel } from "@t3tools/client-runtime/scheduled-task-time-zone";
+import { weekdayShortLabel as sharedWeekdayShortLabel } from "@t3tools/client-runtime/weekday-label";
 import type { TimestampFormat } from "@t3tools/contracts/settings";
 import { msg } from "gt-react";
 
@@ -45,10 +50,7 @@ import type { ResolvedSettingsScope } from "./settingsScope";
 
 /** Abbreviated weekday name, 0 = Sunday. */
 export function weekdayShortLabel(day: number, locale: string = getActiveLocale()): string {
-  // 2024-01-07 was a Sunday.
-  return new Intl.DateTimeFormat(locale, { weekday: "short", timeZone: "UTC" }).format(
-    new Date(Date.UTC(2024, 0, 7 + day)),
-  );
+  return sharedWeekdayShortLabel(day, locale);
 }
 
 export function scheduleLabel(
@@ -71,10 +73,12 @@ export function scheduleLabel(
       ? resolve(msg("Every {minutes} min", { minutes }))
       : resolve(msg("Every {seconds} sec", { seconds: Math.round(schedule.everyMs / 1000) }));
   }
-  const weekdays = schedule.weekdays ?? [];
+  const weekdays = [...new Set(schedule.weekdays ?? [])]
+    .filter((day) => day >= 0 && day <= 6)
+    .toSorted((a, b) => a - b);
   const time = formatTimeOfDay(schedule.timeOfDay, timestampFormat);
   const zone = scheduleTimeZoneLabel(timeZone, runAt);
-  if (weekdays.length === 0) {
+  if (weekdays.length === 0 || weekdays.length === 7) {
     return zone === undefined
       ? resolve(msg("Daily at {time}", { time }))
       : resolve(msg("Daily at {time} {zone}", { time, zone }));
@@ -84,9 +88,7 @@ export function scheduleLabel(
       ? resolve(msg("Weekdays at {time}", { time }))
       : resolve(msg("Weekdays at {time} {zone}", { time, zone }));
   }
-  const days = weekdays
-    .map((day) => (day >= 0 && day <= 6 ? weekdayShortLabel(day, locale) : ""))
-    .join(", ");
+  const days = weekdays.map((day) => weekdayShortLabel(day, locale)).join(", ");
   return zone === undefined
     ? resolve(msg("{days} at {time}", { days, time }))
     : resolve(msg("{days} at {time} {zone}", { days, time, zone }));
@@ -123,13 +125,21 @@ export function matchesScheduledTaskScope(
   return true;
 }
 
-export function validateScheduledTasksSearch(raw: Record<string, unknown>) {
+const decodeEnvironmentId = Schema.decodeUnknownOption(EnvironmentId);
+const decodeScheduledTaskId = Schema.decodeUnknownOption(ScheduledTaskId);
+
+export function validateScheduledTasksSearch(raw: Record<string, unknown>): {
+  environmentId?: EnvironmentId | undefined;
+  taskId?: ScheduledTaskId | undefined;
+} {
+  // A present but invalid key decodes to explicit undefined so the router's search merge cannot
+  // keep the raw value; an absent key stays absent so retainSettingsScope still carries the scope.
   return {
-    ...(typeof raw.environmentId === "string" && raw.environmentId.trim()
-      ? { environmentId: EnvironmentId.make(raw.environmentId) }
+    ...(Object.hasOwn(raw, "environmentId")
+      ? { environmentId: Option.getOrUndefined(decodeEnvironmentId(raw.environmentId)) }
       : {}),
-    ...(typeof raw.taskId === "string" && raw.taskId.trim()
-      ? { taskId: ScheduledTaskId.make(raw.taskId) }
+    ...(Object.hasOwn(raw, "taskId")
+      ? { taskId: Option.getOrUndefined(decodeScheduledTaskId(raw.taskId)) }
       : {}),
   };
 }
@@ -155,6 +165,7 @@ export interface DraftState extends WebhookDedupeDraft {
   /** The thread the form opened with, so a save can tell a cleared destination from an unbound one. */
   readonly savedThreadId: string;
   readonly threadMode: ScheduledTaskThreadMode;
+  readonly sendMode: ScheduledTaskSendMode;
   readonly workspaceMode: WorkspaceMode;
   readonly baseRef: string;
   readonly startFromOrigin: boolean;
@@ -162,6 +173,7 @@ export interface DraftState extends WebhookDedupeDraft {
   readonly modelSelection: ModelSelection | null;
   readonly runtimeMode: RuntimeMode;
   readonly interactionMode: ProviderInteractionMode;
+  readonly gateScript: string;
   readonly signatureEnabled: boolean;
   readonly signatureHeader: string;
   readonly signatureEncoding: "hex" | "base64";
@@ -364,10 +376,12 @@ export function taskToDraft(task: ScheduledTask): DraftState {
     threadId: task.threadId ?? "",
     savedThreadId: task.threadId ?? "",
     threadMode: scheduledTaskThreadMode(task),
+    sendMode: task.sendMode,
     ...workspaceDraft(task.workspaceStrategy),
     modelSelection: task.modelSelection,
     runtimeMode: task.runtimeMode,
     interactionMode: task.interactionMode,
+    gateScript: task.gateScript ?? "",
     ...(schedule.type === "webhook" && schedule.signature !== null
       ? {
           signatureEnabled: true,
@@ -430,25 +444,32 @@ export function scheduledTaskDefaultModel(
       entry.isAvailable &&
       entry.snapshot.auth.status !== "unauthenticated",
   );
+  const isHidden = (instanceId: ProviderInstanceId, model: string, isCustom = false) =>
+    !isCustom &&
+    settings.providerModelPreferences?.[instanceId]?.hiddenModels?.includes(model) === true;
   const configured = resolveProjectSettings(settings, project?.id ?? null, project).settings
     .defaultModelSelection;
+  let hiddenDefaultInstanceId: ProviderInstanceId | null = null;
   for (const selection of [configured, settings.defaultModelSelection]) {
-    if (
-      selection &&
-      available.some(
-        (entry) =>
-          entry.instanceId === selection.instanceId &&
-          entry.models.find((model) => model.slug === selection.model)?.isLegacy !== true,
-      )
-    )
-      return selection;
+    const entry = available.find((candidate) => candidate.instanceId === selection?.instanceId);
+    if (!selection || !entry) continue;
+    const model = entry.models.find((candidate) => candidate.slug === selection.model);
+    if (model?.isLegacy) continue;
+    if (isHidden(entry.instanceId, selection.model, model?.isCustom)) {
+      hiddenDefaultInstanceId ??= entry.instanceId;
+      continue;
+    }
+    return selection;
   }
-  const models = available.flatMap((entry) =>
+  const listed = available.flatMap((entry) =>
     entry.models
-      .filter((model) => !model.isLegacy)
+      .filter((model) => !model.isLegacy && !isHidden(entry.instanceId, model.slug, model.isCustom))
       .map((model) => ({ instanceId: entry.instanceId, model })),
   );
-  const fallback = models.find(({ model }) => model.isDefault) ?? models[0];
+  // A hidden default falls back within its own provider first.
+  const sameProvider = listed.filter(({ instanceId }) => instanceId === hiddenDefaultInstanceId);
+  const candidates = sameProvider.length > 0 ? sameProvider : listed;
+  const fallback = candidates.find(({ model }) => model.isDefault) ?? candidates[0];
   return fallback ? { instanceId: fallback.instanceId, model: fallback.model.slug } : null;
 }
 

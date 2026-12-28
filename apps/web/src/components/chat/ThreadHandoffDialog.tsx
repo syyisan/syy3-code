@@ -29,6 +29,8 @@ import {
 import { Radio, RadioGroup } from "../ui/radio-group";
 import { Spinner } from "../ui/spinner";
 import { useHandoffProject } from "./useHandoffProject";
+import { HandoffAttachmentWarning } from "./HandoffAttachmentWarning";
+import { environmentPresentations } from "~/state/presentation";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 
 export function ThreadHandoffDialogHost() {
@@ -62,6 +64,11 @@ function ThreadHandoffDialog({
   const [picked, setPicked] = useState<EnvironmentId | null>(null);
   const options = targets.data?.options ?? [];
   const chosen = defaultHandoffTarget(options, picked);
+  const config = useAtomValue(environmentPresentations.serverConfigsAtom).get(
+    threadRef.environmentId,
+  );
+  const notices = targets.data?.attachments;
+  const notice = chosen?.attachmentReceiving === true ? notices?.supported : notices?.legacy;
   const needsProject = chosen?.projectSelectionRequired === true;
   const project = useHandoffProject(
     threadRef,
@@ -81,9 +88,11 @@ function ThreadHandoffDialog({
         threadId: threadRef.threadId,
         environmentId: chosen.environmentId,
         ...(projectId === undefined ? {} : { projectId }),
+        attachmentNoticeKey: notice?.key ?? null,
       },
     }).then((result) => {
       if (result._tag !== "Failure" || isAtomCommandInterrupted(result)) return;
+      targets.refresh();
       const error = squashAtomCommandFailure(result);
       toastManager.add(
         stackedThreadToast({
@@ -173,6 +182,15 @@ function ThreadHandoffDialog({
             </RadioGroup>
           )}
           {project.picker}
+          {chosen !== undefined && (
+            <HandoffAttachmentWarning
+              notice={notice}
+              legacySource={
+                config !== undefined &&
+                config.environment.capabilities.threadHandoffAttachments !== true
+              }
+            />
+          )}
         </DialogPanel>
         <DialogFooter>
           <Button variant="outline" size="sm" onClick={onClose}>

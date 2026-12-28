@@ -9,7 +9,7 @@ import {
 import { decodeOptions } from "gt-react";
 
 import { m, type MessageResolver } from "../../i18n/messages";
-import { trackKeyboardLayout } from "../../keyboardLayout";
+import { trackKeyboardLayout } from "@t3tools/shared/keyboardLayout";
 import { resolveShortcutCommand } from "../../keybindings";
 
 import {
@@ -609,6 +609,21 @@ describe("KeybindingsSettings.logic", () => {
     expect(
       keybindingConflictLabels(rows, { rowId: "new", key: "ctrl+k", when: "" }, expected.platform),
     ).toEqual(["Chat: New Local", ...expected.ctrl].toSorted());
+  });
+
+  it("treats a true condition like no condition when reporting conflicts", () => {
+    const rows = buildKeybindingRows(
+      compileResolvedKeybindingsConfig([
+        { command: "chat.new", key: "mod+k", when: "true" },
+        { command: "chat.newLocal", key: "mod+k", when: "terminalFocus" },
+      ]),
+      "Linux x86_64",
+    );
+
+    expect(rows.filter((row) => row.key !== "").map((row) => row.conflicts)).toEqual([
+      ["Chat: New Local"],
+      ["Chat: New"],
+    ]);
   });
 
   it("keeps mod and ctrl shortcuts apart when their when contexts differ", () => {

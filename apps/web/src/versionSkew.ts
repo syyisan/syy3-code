@@ -44,6 +44,11 @@ function normalizeVersion(version: string | null | undefined): string | null {
   return trimmed && trimmed.length > 0 ? trimmed : null;
 }
 
+function isDatedBuild(version: string): boolean {
+  const track = parseSemver(version)?.prerelease[0];
+  return track === "nightly" || track === "preview";
+}
+
 function versionCore(version: string): string {
   return version.replace(/[-+].*$/, "");
 }
@@ -61,14 +66,18 @@ export function resolveVersionMismatch(
 
   const clientCore = versionCore(normalizedClientVersion);
   const serverCore = versionCore(normalizedServerVersion);
-  const compareNightlyBuilds =
+  const bothNightly =
     parseSemver(normalizedClientVersion)?.prerelease[0] === "nightly" &&
     parseSemver(normalizedServerVersion)?.prerelease[0] === "nightly";
+  // A dated build has no order against a release candidate or final release of the same core.
+  const comparePrerelease =
+    bothNightly ||
+    !(isDatedBuild(normalizedClientVersion) || isDatedBuild(normalizedServerVersion));
   const serverIsBehind =
     parseSemver(clientCore) && parseSemver(serverCore)
       ? compareSemverVersions(
-          compareNightlyBuilds ? normalizedServerVersion : serverCore,
-          compareNightlyBuilds ? normalizedClientVersion : clientCore,
+          comparePrerelease ? normalizedServerVersion : serverCore,
+          comparePrerelease ? normalizedClientVersion : clientCore,
         ) < 0
       : normalizedServerVersion !== normalizedClientVersion;
   if (!serverIsBehind) {

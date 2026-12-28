@@ -45,9 +45,7 @@ function formatCompactElapsedSeconds(totalSeconds: number, resolve: MessageResol
       msg("{hours}h", { hours: Math.floor(minutes / 60), $context: "elapsed time, hours" }),
     );
   }
-  return resolve(
-    msg("{hours}h", { hours: Math.floor(minutes / 6) / 10, $context: "elapsed time, hours" }),
-  );
+  return formatElapsedSeconds(seconds, resolve);
 }
 
 export function AgentElapsed({

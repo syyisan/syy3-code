@@ -41,7 +41,7 @@ import { m, type MessageResolver } from "../../i18n/messages";
 
 import { useResourceMonitor, useResourceMonitorHistory } from "../../lib/resourceMonitorState";
 import { cn } from "../../lib/utils";
-import { formatBytes } from "../../lib/formatBytes";
+import { formatBytes, formatFixed } from "../../lib/formatBytes";
 import { ensureLocalApi } from "../../localApi";
 import { serverEnvironment } from "../../state/server";
 import { readEnvironmentScope, useEnvironmentScope } from "../../state/session";
@@ -50,10 +50,13 @@ import { useRelativeTimeState } from "../../hooks/useRelativeTimeState";
 import { Button } from "../ui/button";
 import { ScrollArea } from "../ui/scroll-area";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { toastManager } from "../ui/toast";
 import {
+  formatCpuPercent,
   formatCpuTime,
+  formatDurationMicros,
+  formatDurationSeconds,
   formatSamplingStatus,
   processIdentityKey,
   resourceHistoryBarHeight,
@@ -73,12 +76,6 @@ const HISTORY_WINDOWS = [
 
 function formatRate(value: number): string {
   return `${formatBytes(value)}/s`;
-}
-
-function formatDurationMicros(value: number): string {
-  if (value < 1_000) return `${Math.round(value)} µs`;
-  if (value < 1_000_000) return `${(value / 1_000).toFixed(2).replace(/\.0+$/, "")} ms`;
-  return `${(value / 1_000_000).toFixed(2).replace(/\.0+$/, "")} s`;
 }
 
 function formatProcessName(process: Pick<ResourceMonitorProcess, "command" | "name">): string {
@@ -280,11 +277,13 @@ function AggregateCard({
           {label}
         </div>
         <div className="rounded-md bg-muted/55 px-1.5 py-0.5 font-mono text-3xs tabular-nums text-muted-foreground/70">
-          {aggregate.processCount} {aggregate.processCount === 1 ? "process" : "processes"}
+          {gt("{count, plural, one {{count} process} other {{count} processes}}", {
+            count: aggregate.processCount,
+          })}
         </div>
       </div>
       <div className="mt-3.5 grid grid-cols-2 gap-x-4 gap-y-2.5">
-        <MetricPair label={gt("CPU")} value={`${aggregate.currentCpuPercent.toFixed(1)}%`} />
+        <MetricPair label={gt("CPU")} value={`${formatCpuPercent(aggregate.currentCpuPercent)}%`} />
         <MetricPair label={gt("Memory")} value={formatBytes(aggregate.currentRssBytes)} />
         <MetricPair label={gt("Read")} value={formatRate(aggregate.ioReadBytesPerSecond)} />
         <MetricPair label={gt("Write")} value={formatRate(aggregate.ioWriteBytesPerSecond)} />
@@ -431,38 +430,39 @@ function ResourceHistoryChart({
             minimumVisiblePercent: 1,
           });
           return (
-            <Tooltip key={DateTime.formatIso(bucket.startedAt)}>
-              <TooltipTrigger
-                render={
-                  <div className="grid h-full min-w-1 flex-1 grid-cols-3 items-end gap-px">
-                    <span
-                      className="block rounded-t-sm bg-foreground/65"
-                      style={{ height: `${cpuHeight}%` }}
-                    />
-                    <span
-                      className="block rounded-t-sm bg-info/70"
-                      style={{ height: `${readHeight}%` }}
-                    />
-                    <span
-                      className="block rounded-t-sm bg-warning/80"
-                      style={{ height: `${writeHeight}%` }}
-                    />
-                  </div>
-                }
-              />
-              <TooltipPopup side="top" className="text-left">
+            <SharedTooltipTrigger
+              key={DateTime.formatIso(bucket.startedAt)}
+              render={
+                <div className="grid h-full min-w-1 flex-1 grid-cols-3 items-end gap-px">
+                  <span
+                    className="block rounded-t-sm bg-foreground/65"
+                    style={{ height: `${cpuHeight}%` }}
+                  />
+                  <span
+                    className="block rounded-t-sm bg-info/70"
+                    style={{ height: `${readHeight}%` }}
+                  />
+                  <span
+                    className="block rounded-t-sm bg-warning/80"
+                    style={{ height: `${writeHeight}%` }}
+                  />
+                </div>
+              }
+              label={
                 <div className="space-y-0.5">
                   <div>
-                    {gt("CPU avg {percent}%", { percent: bucket.avgCpuPercent.toFixed(1) })}
+                    {gt("CPU avg {percent}%", { percent: formatCpuPercent(bucket.avgCpuPercent) })}
                   </div>
                   <div>
-                    {gt("CPU peak {percent}%", { percent: bucket.maxCpuPercent.toFixed(1) })}
+                    {gt("CPU peak {percent}%", { percent: formatCpuPercent(bucket.maxCpuPercent) })}
                   </div>
                   <div>{gt("Read {bytes}", { bytes: formatBytes(bucket.ioReadBytes) })}</div>
                   <div>{gt("Write {bytes}", { bytes: formatBytes(bucket.ioWriteBytes) })}</div>
                 </div>
-              </TooltipPopup>
-            </Tooltip>
+              }
+              side="top"
+              className="text-left"
+            />
           );
         })}
       </div>
@@ -504,14 +504,16 @@ function ProcessTreeName({
         <span className="size-5" aria-hidden />
       )}
       <span className={cn("size-1.5 rounded-full", categoryDotClass(process.category))} />
-      <Tooltip>
-        <TooltipTrigger
-          render={<span className="min-w-0 truncate font-medium text-foreground">{name}</span>}
-        />
-        <TooltipPopup side="top" variant="code">
-          {process.command || process.name}
-        </TooltipPopup>
-      </Tooltip>
+      <SharedTooltipTrigger
+        render={
+          <span dir="ltr" className="min-w-0 truncate font-medium text-foreground">
+            {name}
+          </span>
+        }
+        label={process.command || process.name}
+        side="top"
+        variant="code"
+      />
     </div>
   );
 }
@@ -654,7 +656,7 @@ function ProcessTable({
                   {categoryLabel(process.category, messages)}
                 </td>
                 <td className="px-3 py-2 text-right font-mono tabular-nums">
-                  {process.cpuPercent.toFixed(1)}%
+                  {formatCpuPercent(process.cpuPercent)}%
                 </td>
                 <td className="px-3 py-2 text-right font-mono tabular-nums">
                   {formatCpuTime(process.cpuTimeMs / 1_000, messages)}
@@ -672,12 +674,11 @@ function ProcessTable({
                   {formatBytes(process.ioReadBytes)}
                 </td>
                 <td className="px-3 py-2 text-right font-mono tabular-nums text-muted-foreground">
-                  <Tooltip>
-                    <TooltipTrigger render={<span>{formatBytes(process.ioWriteBytes)}</span>} />
-                    <TooltipPopup side="top">
-                      {ioSemanticsLabel(process.ioSemantics, messages)}
-                    </TooltipPopup>
-                  </Tooltip>
+                  <SharedTooltipTrigger
+                    render={<span>{formatBytes(process.ioWriteBytes)}</span>}
+                    label={ioSemanticsLabel(process.ioSemantics, messages)}
+                    side="top"
+                  />
                 </td>
                 <td className="px-3 py-2 text-right font-mono tabular-nums text-muted-foreground">
                   {process.identity.pid}
@@ -767,18 +768,16 @@ function HistoryProcessTable({
             {processes?.map((process) => (
               <tr key={processIdentityKey(process)} className="hover:bg-muted/20">
                 <td className="px-4 py-2 sm:pl-5">
-                  <Tooltip>
-                    <TooltipTrigger
-                      render={
-                        <span className="block truncate font-medium text-foreground">
-                          {process.name || process.command}
-                        </span>
-                      }
-                    />
-                    <TooltipPopup side="top" variant="code">
-                      {process.command || process.name}
-                    </TooltipPopup>
-                  </Tooltip>
+                  <SharedTooltipTrigger
+                    render={
+                      <span dir="ltr" className="block truncate font-medium text-foreground">
+                        {process.name || process.command}
+                      </span>
+                    }
+                    label={process.command || process.name}
+                    side="top"
+                    variant="code"
+                  />
                 </td>
                 <td className="truncate px-3 py-2 text-2xs text-muted-foreground">
                   {categoryLabel(process.category, messages)}
@@ -787,7 +786,7 @@ function HistoryProcessTable({
                   {formatCpuTime(process.cpuTimeMs / 1_000, messages)}
                 </td>
                 <td className="px-3 py-2 text-right font-mono tabular-nums">
-                  {process.maxCpuPercent.toFixed(1)}%
+                  {formatCpuPercent(process.maxCpuPercent)}%
                 </td>
                 <td className="px-3 py-2 text-right font-mono tabular-nums">
                   {formatBytes(process.peakRssBytes)}
@@ -873,7 +872,7 @@ function AttributionTable({
               </td>
               <td className="px-3 py-2 text-right font-mono tabular-nums">{entry.count}</td>
               <td className="px-3 py-2 text-right font-mono tabular-nums text-muted-foreground sm:pr-5">
-                {(entry.durationMs / 1_000).toFixed(2).replace(/\.0+$/, "")}s
+                {formatDurationSeconds(entry.durationMs / 1_000)}s
               </td>
             </tr>
           ))}
@@ -1070,24 +1069,21 @@ function ResourceMonitorDiagnosticsBody({
               <SourceStatusBadge label={gt("Native")} status={snapshot.health.native.status} />
             ) : null}
             <LastSampleLabel sampledAt={snapshot?.readAt ?? null} />
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <Button
-                    size="icon-micro"
-                    variant="ghost"
-                    disabled={monitor.isPending}
-                    onClick={monitor.refresh}
-                    aria-label={gt("Refresh resource monitoring")}
-                  >
-                    <RefreshIcon size="xs" refreshing={monitor.isPending} />
-                  </Button>
-                }
-              />
-              <TooltipPopup side="top">
-                <T>Refresh monitor snapshot</T>
-              </TooltipPopup>
-            </Tooltip>
+            <SharedTooltipTrigger
+              render={
+                <Button
+                  size="icon-micro"
+                  variant="ghost"
+                  disabled={monitor.isPending}
+                  onClick={monitor.refresh}
+                  aria-label={gt("Refresh resource monitoring")}
+                >
+                  <RefreshIcon size="xs" refreshing={monitor.isPending} />
+                </Button>
+              }
+              label={<T>Refresh monitor snapshot</T>}
+              side="top"
+            />
           </div>
         }
       >
@@ -1120,11 +1116,11 @@ function ResourceMonitorDiagnosticsBody({
                 : gt("Sampling every ...")}
             </div>
           </div>
-          <div className="grid grid-cols-1 divide-x divide-y divide-border/55 sm:grid-cols-2 lg:grid-cols-3">
+          <div className="grid grid-cols-1 *:border-border/55 *:not-first:border-t sm:grid-cols-2 sm:*:nth-[-n+2]:border-t-0 sm:*:even:border-s lg:grid-cols-3 lg:*:nth-[-n+3]:border-t-0 lg:*:border-s lg:*:nth-[3n+1]:border-s-0">
             <IconStat
               icon={<CpuIcon className="size-3.5" />}
               label={gt("Current CPU")}
-              value={allT3 ? `${allT3.currentCpuPercent.toFixed(1)}%` : "..."}
+              value={allT3 ? `${formatCpuPercent(allT3.currentCpuPercent)}%` : "..."}
               detail={
                 allT3
                   ? gt("{time} observed CPU time", {
@@ -1149,10 +1145,13 @@ function ResourceMonitorDiagnosticsBody({
               value={allT3 ? String(allT3.processCount) : "..."}
               detail={
                 allT3
-                  ? gt("{processStarts} starts · {processExits} exits", {
-                      processStarts: allT3.processStarts,
-                      processExits: allT3.processExits,
-                    })
+                  ? gt(
+                      "{processStarts, plural, one {{processStarts} start} other {{processStarts} starts}} · {processExits, plural, one {{processExits} exit} other {{processExits} exits}}",
+                      {
+                        processStarts: allT3.processStarts,
+                        processExits: allT3.processExits,
+                      },
+                    )
                   : undefined
               }
             />
@@ -1160,13 +1159,21 @@ function ResourceMonitorDiagnosticsBody({
               icon={<HardDriveIcon className="size-3.5" />}
               label={gt("Read throughput")}
               value={allT3 ? formatRate(allT3.ioReadBytesPerSecond) : "..."}
-              detail={allT3 ? `${formatBytes(allT3.ioReadBytes)} observed` : undefined}
+              detail={
+                allT3
+                  ? gt("{bytes} observed", { bytes: formatBytes(allT3.ioReadBytes) })
+                  : undefined
+              }
             />
             <IconStat
               icon={<DatabaseIcon className="size-3.5" />}
               label={gt("Write throughput")}
               value={allT3 ? formatRate(allT3.ioWriteBytesPerSecond) : "..."}
-              detail={allT3 ? `${formatBytes(allT3.ioWriteBytes)} observed` : undefined}
+              detail={
+                allT3
+                  ? gt("{bytes} observed", { bytes: formatBytes(allT3.ioWriteBytes) })
+                  : undefined
+              }
               tone={
                 allT3 && allT3.ioWriteBytesPerSecond >= 10 * 1_024 * 1_024
                   ? "danger"
@@ -1182,7 +1189,7 @@ function ResourceMonitorDiagnosticsBody({
                 snapshot
                   ? speedLimit === null
                     ? gt("Unknown")
-                    : `${speedLimit.toFixed(0)}%`
+                    : `${formatFixed(speedLimit, 0)}%`
                   : "..."
               }
               detail={
@@ -1336,7 +1343,10 @@ function ResourceMonitorDiagnosticsBody({
                 />
                 <DetailRow
                   label={gt("Process scan")}
-                  value={`${snapshot.health.retainedProcessCount}/${snapshot.health.scannedProcessCount} retained`}
+                  value={gt("{retained}/{scanned} retained", {
+                    retained: snapshot.health.retainedProcessCount,
+                    scanned: snapshot.health.scannedProcessCount,
+                  })}
                 />
                 <DetailRow
                   label={gt("Inaccessible")}

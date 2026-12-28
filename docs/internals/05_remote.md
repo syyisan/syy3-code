@@ -39,6 +39,15 @@ side lists and revokes it in Sharing & access like any other session, and owns i
   layout command still runs only with a person's approval of its text, and for an agent only from
   a thread in Full access, both checked in
   [`TaskFolders`](../../apps/server/src/workspace/TaskFolders.ts) at every run.
+- **A delegated worktree starts from the caller's commit or not at all.** The tool's contract is "from
+  the parent commit", so the receiving side fetches a commit it lacks and otherwise refuses before it
+  creates a thread. Falling back to its default branch, or to the shared checkout for a project
+  without its own repository, would run the task on other code without saying so. A project that
+  holds nested repositories is refused too: the one commit cannot name where they start. The same
+  holds when the worktree is made after the check, or retried. It fetches only the
+  branches of the project's remotes: a host may serve any commit id, including one from a stranger's
+  fork, and a link must not be able to bring that in. The checks run with `GIT_NO_LAZY_FETCH`, since a
+  partial clone would otherwise fetch the id just by being asked whether it has it.
 - **Namespace idempotency keys.** All callers on the linking side share one session on the receiving
   side, so idempotency keys must be hashed with the caller's namespace before forwarding.
 - **Clients read linked threads as standard thread streams.**

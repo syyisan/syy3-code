@@ -124,6 +124,17 @@ export const IssueSummary = Schema.Struct({
 });
 export type IssueSummary = typeof IssueSummary.Type;
 
+/** One bounded read for links in the same tracker project. A missing key stays unknown. */
+export const ISSUE_SUMMARY_BATCH_LIMIT = 64;
+export const IssueSummariesInput = Schema.Struct({
+  ...IssueScopeRef.fields,
+  keys: Schema.Array(TrimmedNonEmptyString.check(Schema.isMaxLength(128))).check(
+    Schema.isMinLength(1),
+    Schema.isMaxLength(ISSUE_SUMMARY_BATCH_LIMIT),
+  ),
+});
+export type IssueSummariesInput = typeof IssueSummariesInput.Type;
+
 export const IssueListEntry = Schema.Struct({
   ...IssueSummary.fields,
   projectId: ProjectId,
@@ -251,10 +262,19 @@ export const IssueDetail = Schema.Struct({
   comments: Schema.Array(IssueComment),
   /** Where older comments carry on; null once the conversation is whole. */
   commentsCursor: Schema.NullOr(TrimmedNonEmptyString),
+  /** The issue was read but its comments were not, so `comments` is not the conversation. */
+  commentsUnavailable: Schema.optionalKey(Schema.Boolean),
   events: Schema.Array(IssueEvent),
   linkedPullRequests: Schema.Array(IssueLinkedPullRequest),
 });
 export type IssueDetail = typeof IssueDetail.Type;
+
+export const IssueDetailInput = Schema.Struct({
+  ...IssueRef.fields,
+  /** An explicit refresh reads the tracker instead of a recently shared read. */
+  refresh: Schema.optional(Schema.Boolean),
+});
+export type IssueDetailInput = typeof IssueDetailInput.Type;
 
 /** Older comments, one page past a cursor the detail or a previous page handed over. */
 export const IssueCommentsPageInput = Schema.Struct({
@@ -365,6 +385,8 @@ export const IssueCreateResult = Schema.Struct({
   key: TrimmedNonEmptyString,
   displayKey: TrimmedNonEmptyString,
   url: TrimmedNonEmptyString,
+  /** What could not be set on the issue once it was filed. Filing it again would duplicate it. */
+  warning: Schema.optional(TrimmedNonEmptyString),
 });
 export type IssueCreateResult = typeof IssueCreateResult.Type;
 
@@ -503,10 +525,11 @@ export class IssueOperationError extends Schema.TaggedError<IssueOperationError>
     retryAt: Schema.optional(Schema.Number),
     cause: Schema.optional(Schema.Defect()),
   },
-  { httpApiStatus: 502 },
+  // Not 502: Cloudflare, in front of T3 Connect, swaps an origin 502 for its own page.
+  { httpApiStatus: 503 },
 ) {
   [HttpServerRespondable.symbol]() {
-    return HttpServerResponse.schemaJson(IssueOperationError)(this, { status: 502 });
+    return HttpServerResponse.schemaJson(IssueOperationError)(this, { status: 503 });
   }
 
   override get message(): string {
@@ -549,8 +572,9 @@ export const ThreadIssueLink = Schema.Struct({
 });
 export type ThreadIssueLink = typeof ThreadIssueLink.Type;
 
+/** Issue keys are numbers or case-insensitive like ENG-7, and older links may store either case. */
 export function threadIssueKeyOf(key: ThreadIssueKey): string {
-  return `${key.tracker}\u0000${key.host.trim().toLowerCase()}\u0000${key.scope.trim().toLowerCase()}\u0000${key.key.trim()}`;
+  return `${key.tracker}\u0000${key.host.trim().toLowerCase()}\u0000${key.scope.trim().toLowerCase()}\u0000${key.key.trim().toLowerCase()}`;
 }
 
 export function threadIssueKeysEqual(left: ThreadIssueKey, right: ThreadIssueKey): boolean {
@@ -700,10 +724,11 @@ export class IssueTrackerConnectionError extends Schema.TaggedError<IssueTracker
     detail: TrimmedNonEmptyString,
     cause: Schema.optional(Schema.Defect()),
   },
-  { httpApiStatus: 502 },
+  // Not 502: Cloudflare, in front of T3 Connect, swaps an origin 502 for its own page.
+  { httpApiStatus: 503 },
 ) {
   [HttpServerRespondable.symbol]() {
-    return HttpServerResponse.schemaJson(IssueTrackerConnectionError)(this, { status: 502 });
+    return HttpServerResponse.schemaJson(IssueTrackerConnectionError)(this, { status: 503 });
   }
 
   override get message(): string {

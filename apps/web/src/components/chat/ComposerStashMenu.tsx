@@ -1,5 +1,9 @@
 import { useAtomValue } from "@effect/atom-react";
 import { composerModelMentionsToPlainText } from "@t3tools/client-runtime/composer-model-mentions";
+import {
+  linkPastedSecretReferences,
+  pastedSecretReferenceFiles,
+} from "@t3tools/client-runtime/secret-request";
 import type { EnvironmentId } from "@t3tools/contracts";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { BookmarkIcon, FileIcon, FileTextIcon } from "lucide-react";
@@ -7,6 +11,7 @@ import { memo, useEffect, useEffectEvent, useRef, useState, type RefObject } fro
 import { assistantCitationsToPlainText } from "@t3tools/shared/assistantCitations";
 import { replaceComposerContextReferences } from "@t3tools/shared/composerContextReferences";
 import { composerFileLinksToPlainText } from "@t3tools/shared/composerInlineTokens";
+import { graphemePrefix } from "@t3tools/shared/graphemes";
 
 import { RelativeTime } from "../RelativeTime";
 import { m, type MessageResolver } from "~/i18n/messages";
@@ -14,11 +19,26 @@ import { isElementOfAnyWindow, useOwnerWindow } from "~/lib/ownerWindow";
 import { cn } from "~/lib/utils";
 import { type PromptStashEntry } from "../../promptStashStore";
 import { ComposerBanner } from "./ComposerBanner";
+import { useSavedSecretExpired } from "./savedSecretTimes";
 import { modelMentionKey, modelMentionKeysAtom } from "./ModelMentionChip";
+import { markdownProseDirection } from "~/textDirection";
 
 const SNIPPET_MAX_CHARS = 90;
 const COMPOSER_TEXTBOX_SELECTOR = 'textarea, [role="textbox"]';
 const NO_MODEL_KEYS: ReadonlySet<string> = new Set();
+
+// The drawer portals out of its composer, so DOM ancestry cannot name the form it serves.
+const drawerForms = new WeakMap<Element, RefObject<HTMLFormElement | null>>();
+
+/** Whether an open stash drawer closes on Escape pressed at this target. */
+export function stashDrawerTakesEscape(drawer: Element, target: Element) {
+  return (
+    target === target.ownerDocument.body ||
+    !!target.closest('[data-prompt-stash-badge="true"]') ||
+    drawer.contains(target) ||
+    !!drawerForms.get(drawer)?.current?.contains(target)
+  );
+}
 
 // A stash action can close the menu before the held key stops repeating.
 function suppressHeldKey(key: "Backspace" | "Enter", composerForm: HTMLFormElement | null) {
@@ -55,7 +75,10 @@ export function stashEntrySnippet(
   const trimmed = assistantCitationsToPlainText(
     composerModelMentionsToPlainText(
       composerFileLinksToPlainText(
-        replaceComposerContextReferences(entry.prompt, (reference) => reference.label),
+        replaceComposerContextReferences(
+          linkPastedSecretReferences(entry.prompt).text,
+          (reference) => reference.label,
+        ),
       ),
       (_source, { instanceId, model }) =>
         modelKeys.has(modelMentionKey(instanceId, model)) ? model : undefined,
@@ -65,12 +88,10 @@ export function stashEntrySnippet(
     .replace(/\s+/g, " ");
   if (trimmed.length > 0) {
     if (trimmed.length <= SNIPPET_MAX_CHARS) return trimmed;
-    // Never end on a lone high surrogate, the first half of an emoji.
-    const last = trimmed.charCodeAt(SNIPPET_MAX_CHARS - 1);
-    const end = last >= 0xd800 && last <= 0xdbff ? SNIPPET_MAX_CHARS - 1 : SNIPPET_MAX_CHARS;
-    return `${trimmed.slice(0, end)}…`;
+    return `${graphemePrefix(trimmed, SNIPPET_MAX_CHARS).trimEnd()}…`;
   }
-  const imageCount = entry.attachments.length + entry.droppedImageNames.length;
+  const imageCount =
+    entry.attachments.length + missingImageCount(entry) + (entry.pendingImageCount ?? 0);
   const fileCount = entry.files?.length ?? 0;
   const attachmentCount = imageCount + fileCount;
   if (attachmentCount === 0) {
@@ -94,6 +115,15 @@ export function stashEntrySnippet(
           count: attachmentCount,
         }),
       );
+}
+
+function ExpiredKeyNote({ prompt }: { prompt: string }) {
+  const expired = useSavedSecretExpired(pastedSecretReferenceFiles(prompt).map((ref) => ref.file));
+  return expired ? (
+    <span className="shrink-0 text-warning-foreground">
+      <T>Key expired</T>
+    </span>
+  ) : null;
 }
 
 /** Window capture gives the open menu priority over composer key handlers. */
@@ -135,21 +165,24 @@ export const ComposerStashMenu = memo(function ComposerStashMenu(props: {
     const drawer = drawerRef.current;
     if (!drawer) return;
     const target = event.target;
-    if (
-      !isElementOfAnyWindow(target) ||
-      (target !== view.document.body &&
-        !target.closest('[data-prompt-stash-badge="true"]') &&
-        !drawer.contains(target) &&
-        !composerFormRef.current?.querySelector(COMPOSER_TEXTBOX_SELECTOR)?.contains(target))
-    ) {
-      return;
-    }
+    if (!isElementOfAnyWindow(target)) return;
+    // Escape from any composer control (such as Stop voice input) closes the drawer, because
+    // dictation leaves Escape to it; other keys stay with the composer's buttons.
     if (event.key === "Escape") {
+      if (!stashDrawerTakesEscape(drawer, target)) return;
       event.preventDefault();
       event.stopPropagation();
       onClose();
       const focusBeforeOpen = focusBeforeOpenRef.current;
       if (focusBeforeOpen?.isConnected) focusBeforeOpen.focus({ preventScroll: true });
+      return;
+    }
+    if (
+      target !== view.document.body &&
+      !target.closest('[data-prompt-stash-badge="true"]') &&
+      !drawer.contains(target) &&
+      !composerFormRef.current?.querySelector(COMPOSER_TEXTBOX_SELECTOR)?.contains(target)
+    ) {
       return;
     }
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
@@ -171,6 +204,13 @@ export const ComposerStashMenu = memo(function ComposerStashMenu(props: {
       return;
     }
     if (event.key === "Enter") {
+      if (event.shiftKey || event.altKey || event.metaKey || event.ctrlKey) {
+        // A focused restore button would otherwise fire its native click.
+        if (drawer.contains(target) && target.closest("[data-stash-restore]")) {
+          event.preventDefault();
+        }
+        return;
+      }
       // Enter on a restore button follows the highlight, which can move without focus.
       if (
         drawer.contains(target) &&
@@ -220,8 +260,10 @@ export const ComposerStashMenu = memo(function ComposerStashMenu(props: {
     if (!textbox?.contains(view.document.activeElement)) drawer.focus({ preventScroll: true });
   });
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- moves initial focus when opened from outside the composer and subscribes capture-phase listeners
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers the drawer's form, moves initial focus when opened from outside the composer and subscribes capture-phase listeners
   useEffect(() => {
+    const drawer = drawerRef.current;
+    if (drawer) drawerForms.set(drawer, composerFormRef);
     focusOnOpen();
     const onPointerDown = (event: PointerEvent) => closeOnOutsidePointer(event);
     const onKeyDown = (event: KeyboardEvent) => handleKeyDown(event);
@@ -231,7 +273,7 @@ export const ComposerStashMenu = memo(function ComposerStashMenu(props: {
       view.document.removeEventListener("pointerdown", onPointerDown, true);
       view.removeEventListener("keydown", onKeyDown, true);
     };
-  }, [view]);
+  }, [composerFormRef, view]);
 
   return (
     <ComposerBanner.Root
@@ -299,11 +341,12 @@ export const ComposerStashMenu = memo(function ComposerStashMenu(props: {
                 <ComposerBanner.Content>
                   <button
                     type="button"
-                    className="min-w-0 flex-1 cursor-pointer truncate text-left text-foreground/80 outline-none before:absolute before:inset-0 before:rounded-sm focus-visible:before:ring-2 focus-visible:before:ring-inset focus-visible:before:ring-ring"
+                    className="min-w-0 flex-1 cursor-pointer truncate text-start text-foreground/80 outline-none before:absolute before:inset-0 before:rounded-sm focus-visible:before:ring-2 focus-visible:before:ring-inset focus-visible:before:ring-ring"
                     data-stash-restore={entry.id}
                     aria-label={gt("Restore stashed prompt: {snippet}", {
                       snippet: stashEntrySnippet(entry, m, modelKeys),
                     })}
+                    dir={markdownProseDirection(stashEntrySnippet(entry, m, modelKeys))}
                     onPointerDown={(event) => event.preventDefault()}
                     onClick={() => onRestore(entry)}
                   >
@@ -311,6 +354,7 @@ export const ComposerStashMenu = memo(function ComposerStashMenu(props: {
                   </button>
                 </ComposerBanner.Content>
                 <ComposerBanner.Actions>
+                  <ExpiredKeyNote prompt={entry.prompt} />
                   {entry.pendingImageCount ? (
                     <span className="shrink-0 text-muted-foreground">
                       {gt(

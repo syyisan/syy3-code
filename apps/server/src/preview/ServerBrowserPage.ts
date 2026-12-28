@@ -28,6 +28,7 @@ import * as NodeUtil from "node:util";
 import { BrowserControlInterrupted } from "./SessionControl.ts";
 
 import { APP_NAME } from "@t3tools/shared/appIdentity";
+import { graphemePrefix } from "@t3tools/shared/graphemes";
 const isBrowserControlInterrupted = Schema.is(BrowserControlInterrupted);
 
 const MAX_EVALUATION_BYTES = 64_000;
@@ -865,7 +866,9 @@ const namedTargetTimeout = async (
   const selector = JSON.stringify(input.locator ?? input.selector);
   // The warning leads and the target is capped, so a reply cut short still carries the warning.
   const target =
-    selector.length > MAX_TARGET_CHARS ? `${selector.slice(0, MAX_TARGET_CHARS)}...` : selector;
+    selector.length > MAX_TARGET_CHARS
+      ? `${graphemePrefix(selector, MAX_TARGET_CHARS)}...`
+      : selector;
   // The host's reply must still beat the broker's short grace after the operation timeout.
   let timer: ReturnType<typeof setTimeout> | undefined;
   const matches = await Promise.race([
@@ -1534,17 +1537,31 @@ export const evaluate = async (
     awaitPromise: input.awaitPromise ?? true,
     returnByValue: true,
   };
+  const runEvaluation = async (options: typeof params & { replMode?: true }) => {
+    const response = await cdp.send("Runtime.evaluate", options);
+    // Chromium can return handles for thrown objects even with returnByValue.
+    // Release them on arrival, including replies that arrive after the deadline.
+    const handles = new Set([
+      response.result.objectId,
+      response.exceptionDetails?.exception?.objectId,
+    ]);
+    for (const objectId of handles) {
+      if (objectId !== undefined)
+        void cdp.send("Runtime.releaseObject", { objectId }).catch(constVoid);
+    }
+    return response;
+  };
   // The devtools console's replMode allows top-level await but returns a trailing promise unawaited,
   // so it only retries what the page's parser rejected. A parse error has a scriptId but no stack and
   // ran nothing; a browser-internal rejection has neither.
-  const evaluation = cdp.send("Runtime.evaluate", params).then((classic) => {
+  const evaluation = runEvaluation(params).then((classic) => {
     const failure = classic.exceptionDetails;
     const unparsed =
       failure?.exception?.className === "SyntaxError" &&
       failure.scriptId !== undefined &&
       failure.stackTrace === undefined;
     return unparsed && !timedOut && input.expression.includes("await")
-      ? cdp.send("Runtime.evaluate", { ...params, replMode: true })
+      ? runEvaluation({ ...params, replMode: true })
       : classic;
   });
   void evaluation.catch(constVoid);
@@ -1628,6 +1645,9 @@ export const parseNetError = (errorText: string) => {
   return { description, code: NET_ERROR_CODES[description] ?? -2 };
 };
 
+/** How long a recorded agent cursor eases toward its target; actions wait for it before dispatching. */
+export const RECORDING_CURSOR_GLIDE_MS = 300;
+
 export const recordingEncoderScript = (frameRate: BrowserRecordingFrameRate) => `(() => {
   const canvas = document.createElement("canvas");
   const context = canvas.getContext("2d");
@@ -1646,8 +1666,14 @@ export const recordingEncoderScript = (frameRate: BrowserRecordingFrameRate) => 
   let scale = 1;
   let offsetX = 0;
   let offsetY = 0;
+  const cursorAt = (now) => {
+    const t = Math.min(1, Math.max(0, (now - cursor.at) / ${RECORDING_CURSOR_GLIDE_MS}));
+    const eased = 1 - (1 - t) ** 3;
+    return { x: cursor.fromX + (cursor.x - cursor.fromX) * eased, y: cursor.fromY + (cursor.y - cursor.fromY) * eased };
+  };
   const paint = () => {
     if (!frame) return;
+    const now = performance.now();
     const fit = Math.min(canvas.width / frame.width, canvas.height / frame.height);
     const width = frame.width * fit;
     const height = frame.height * fit;
@@ -1660,8 +1686,8 @@ export const recordingEncoderScript = (frameRate: BrowserRecordingFrameRate) => 
     context.drawImage(frame, offsetX, offsetY, width, height);
     scale = (width / frame.width) * frame.cssScale;
     if (ring) {
-      const age = (performance.now() - ring.at) / 400;
-      if (age < 1) {
+      const age = (now - ring.at) / 400;
+      if (age >= 0 && age < 1) {
         context.beginPath();
         context.arc(offsetX + ring.x * scale, offsetY + ring.y * scale, (8 + 18 * age) * scale, 0, Math.PI * 2);
         context.strokeStyle = "rgba(59,130,246," + (0.9 * (1 - age)) + ")";
@@ -1672,8 +1698,9 @@ export const recordingEncoderScript = (frameRate: BrowserRecordingFrameRate) => 
     if (cursor) {
       // The agent cursor (lucide MousePointer2, as in the live panel), never the human arrow.
       const s = 20 / 24 * scale;
+      const point = cursorAt(now);
       context.save();
-      context.translate(offsetX + cursor.x * scale - 2 * scale, offsetY + cursor.y * scale - 2 * scale);
+      context.translate(offsetX + point.x * scale - 2 * scale, offsetY + point.y * scale - 2 * scale);
       context.scale(s, s);
       context.lineWidth = 2;
       context.lineJoin = "round";
@@ -1708,10 +1735,9 @@ export const recordingEncoderScript = (frameRate: BrowserRecordingFrameRate) => 
         stopped = new Promise((resolve) => { recorder.onstop = resolve; });
         recorder.ondataavailable = (event) => {
           if (tooLarge || event.data.size === 0) return;
-          sizeBytes += event.data.size;
-          if (sizeBytes > ${PROVIDER_SEND_TURN_MAX_FILE_BYTES}) {
+          if (sizeBytes + event.data.size > ${PROVIDER_SEND_TURN_MAX_FILE_BYTES}) {
+            // Keep the chunks under the attachment limit; a prefix of the stream still plays.
             tooLarge = true;
-            chunks.length = 0;
             clearInterval(ringTimer);
             clearInterval(idleTimer);
             frame?.close();
@@ -1720,6 +1746,7 @@ export const recordingEncoderScript = (frameRate: BrowserRecordingFrameRate) => 
             for (const track of recorder.stream.getTracks()) track.stop();
             return;
           }
+          sizeBytes += event.data.size;
           chunks.push(event.data);
         };
         recorder.start(1000);
@@ -1736,9 +1763,12 @@ export const recordingEncoderScript = (frameRate: BrowserRecordingFrameRate) => 
     },
     cursor(x, y, click) {
       if (tooLarge) return;
-      cursor = { x, y };
+      const now = performance.now();
+      // The idle repaint animates the glide; a retarget eases on from wherever the cursor is.
+      const from = cursor ? cursorAt(now) : { x, y };
+      if (!cursor || cursor.x !== x || cursor.y !== y) cursor = { fromX: from.x, fromY: from.y, x, y, at: now };
       if (click) {
-        ring = { x, y, at: performance.now() };
+        ring = { x, y, at: Math.max(now, cursor.at + ${RECORDING_CURSOR_GLIDE_MS}) };
         clearInterval(ringTimer);
         ringTimer = setInterval(() => {
           paint();

@@ -2,6 +2,7 @@
  * Zero-dependency browser SDK served at `/api/m3-plugins/sdk.js`.
  * Sandboxed iframe plugins can include `<script src="/api/m3-plugins/sdk.js"></script>`
  * to subscribe to M3 Core events and send versioned commands back over `postMessage`.
+ * syy3code does not support `createThread`, `injectPrompt` or `openFile` yet: their promises reject.
  */
 export const M3_PLUGIN_SDK_SOURCE = `(function () {
   var VERSION = 1;

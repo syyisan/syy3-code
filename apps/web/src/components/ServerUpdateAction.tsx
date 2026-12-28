@@ -17,6 +17,7 @@ import type {
 } from "@t3tools/contracts";
 import {
   serverUpdateFailureText,
+  splitMoreInfoLink,
   type ServerUpdateStage,
   type ServerUpdateState,
 } from "@t3tools/client-runtime/state/server";
@@ -43,7 +44,7 @@ import { manualServerUpdateCommand } from "~/versionSkew";
 import { crossesReleaseTrack } from "@t3tools/shared/cliRelease";
 import { Button } from "./ui/button";
 import { toastManager } from "./ui/toast";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "./ui/tooltip";
+import { SharedTooltipTrigger } from "./ui/shared-tooltip";
 import { APP_BASE_NAME } from "~/branding";
 
 const UPDATE_STAGE_LABELS: Record<ServerUpdateStage, string> = {
@@ -96,6 +97,39 @@ function CrossTrackNote() {
 
 function updateFailureMessage(error: unknown): string {
   return thrownErrorMessage(error, m) ?? m(msg("Server update failed."));
+}
+
+/** Renders a server update error, turning a trailing `More info: https://...` into a link. */
+export function ServerUpdateErrorText({ message }: { readonly message: string }) {
+  const { text, moreInfoUrl } = splitMoreInfoLink(message);
+  return (
+    <>
+      {text}
+      {moreInfoUrl ? (
+        <>
+          {" "}
+          <a
+            href={moreInfoUrl}
+            target="_blank"
+            rel="noreferrer"
+            className="underline underline-offset-2 hover:text-foreground"
+          >
+            <T>More info</T>
+          </a>
+        </>
+      ) : null}
+    </>
+  );
+}
+
+function serverUpdateErrorToast(title: string, message: string) {
+  const { moreInfoUrl } = splitMoreInfoLink(message);
+  return {
+    type: "error" as const,
+    title,
+    description: moreInfoUrl ? <ServerUpdateErrorText message={message} /> : message,
+    ...(moreInfoUrl ? { data: { copyText: message } } : {}),
+  };
 }
 
 export interface ServerUpdateTarget {
@@ -162,11 +196,9 @@ export function useServerUpdate() {
       if (isAtomCommandInterrupted(result)) return { status: "skipped" };
       const message = updateFailureMessage(squashAtomCommandFailure(result));
       if (!quiet) {
-        toastManager.add({
-          type: "error",
-          title: m(msg("{serverLabel} update failed", { serverLabel })),
-          description: message,
-        });
+        toastManager.add(
+          serverUpdateErrorToast(m(msg("{serverLabel} update failed", { serverLabel })), message),
+        );
       }
       return { status: "failed", message };
     }
@@ -271,17 +303,25 @@ export function ServerUpdateProgress({
 }) {
   const messages = useMessages();
   if (state.status === "failed") {
+    const { text, moreInfoUrl } = splitMoreInfoLink(serverUpdateFailureText(state, messages));
     return (
       <div className="mt-1 flex min-w-0 items-center gap-2 text-xs text-destructive" role="alert">
         <span className="size-1.5 shrink-0 rounded-full bg-destructive" aria-hidden="true" />
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <span className="min-w-0 truncate">{serverUpdateFailureText(state, messages)}</span>
-            }
-          />
-          <TooltipPopup side="top">{serverUpdateFailureText(state, messages)}</TooltipPopup>
-        </Tooltip>
+        <SharedTooltipTrigger
+          render={<span className="min-w-0 truncate">{text}</span>}
+          label={text}
+          side="top"
+        />
+        {moreInfoUrl ? (
+          <a
+            href={moreInfoUrl}
+            target="_blank"
+            rel="noreferrer"
+            className="shrink-0 underline underline-offset-2"
+          >
+            <T>More info</T>
+          </a>
+        ) : null}
       </div>
     );
   }
@@ -408,23 +448,22 @@ export function ServerUpdateAction({
 
   if (appearance === "icon") {
     return (
-      <Tooltip>
-        <TooltipTrigger
-          render={
-            <Button
-              size="icon-xs"
-              variant="ghost-muted"
-              className={className}
-              aria-label={gt("{action} for {serverLabel}", { action: actionLabel, serverLabel })}
-              disabled={manualCommand === null && !canUpdate}
-              onClick={onClick}
-            />
-          }
-        >
-          <CircleArrowUpIcon className="size-3.5" />
-        </TooltipTrigger>
-        <TooltipPopup side="top">{actionLabel}</TooltipPopup>
-      </Tooltip>
+      <SharedTooltipTrigger
+        render={
+          <Button
+            size="icon-xs"
+            variant="ghost-muted"
+            className={className}
+            aria-label={gt("{action} for {serverLabel}", { action: actionLabel, serverLabel })}
+            disabled={manualCommand === null && !canUpdate}
+            onClick={onClick}
+          />
+        }
+        label={actionLabel}
+        side="top"
+      >
+        <CircleArrowUpIcon className="size-3.5" />
+      </SharedTooltipTrigger>
     );
   }
 
@@ -470,11 +509,12 @@ export function OutdatedServerUpdateAction({
     pendingUpdateEnvironmentIds.delete(environmentId);
     if (result._tag === "Failure") {
       if (isAtomCommandInterrupted(result)) return;
-      toastManager.add({
-        type: "error",
-        title: m(msg("{serverLabel} update failed", { serverLabel })),
-        description: updateFailureMessage(squashAtomCommandFailure(result)),
-      });
+      toastManager.add(
+        serverUpdateErrorToast(
+          m(msg("{serverLabel} update failed", { serverLabel })),
+          updateFailureMessage(squashAtomCommandFailure(result)),
+        ),
+      );
       return;
     }
     toastManager.add({

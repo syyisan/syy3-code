@@ -21,9 +21,8 @@ import { useState } from "react";
 import { cn } from "../../lib/utils";
 import { providersIgnoringCheckedAtAtom } from "../../state/server";
 import ChatMarkdown from "../ChatMarkdown";
-import { ThreadHoverCardPopup } from "../ThreadHoverCard";
+import { ThreadHoverCardTrigger } from "../ThreadHoverCard";
 import { Button } from "../ui/button";
-import { Tooltip, TooltipTrigger } from "../ui/tooltip";
 import { WorkflowMemberElapsed } from "./AgentElapsed";
 import { findRevealRef } from "./markdownFindContext";
 import { useTallEnoughToFold } from "./useTallEnoughToFold";
@@ -73,7 +72,11 @@ export function WorkflowOpeningBlock(props: {
           <p className="text-2xs font-medium text-muted-foreground">
             <T>Workflow started</T>
           </p>
-          <h3 className="truncate text-sm font-medium text-foreground" data-thread-find-text="true">
+          <h3
+            dir="auto"
+            className="truncate text-sm font-medium text-foreground"
+            data-thread-find-text="true"
+          >
             {headline.title}
           </h3>
           {headline.description ? (
@@ -91,7 +94,7 @@ export function WorkflowOpeningBlock(props: {
       {phases.map((phase) => (
         <section key={phase.index} aria-label={gt("{title} phase", { title: phase.title })}>
           <h4 className="flex items-baseline gap-2 px-2 pb-0.5 text-2xs font-medium text-muted-foreground">
-            <span className="min-w-0 truncate" data-thread-find-text="true">
+            <span dir="auto" className="min-w-0 truncate" data-thread-find-text="true">
               {phase.title}
             </span>
             <span className="shrink-0 font-normal tabular-nums">
@@ -134,60 +137,24 @@ function WorkflowMemberRow(props: {
     "group/subagent flex w-full min-w-0 items-center gap-2.5 rounded-md px-2 py-1.5 text-left";
   return (
     <li>
-      <Tooltip>
-        <TooltipTrigger
-          delay={200}
-          render={
-            threadId === null ? (
-              <div aria-description={member.status} className={className} />
-            ) : (
-              <button
-                type="button"
-                aria-label={gt("Open {title}", { title: member.title })}
-                aria-description={member.status}
-                {...trigger((intent) => props.onOpenThread(threadId, intent))}
-                className={cn(
-                  className,
-                  "cursor-pointer transition-colors hover:bg-accent/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70",
-                )}
-              />
-            )
-          }
-        >
-          <EnvironmentSubagentAvatar
-            environmentId={props.environmentId}
-            providerInstanceId={props.providerInstanceId}
-            driver={props.driver}
-            status={member.status}
-          />
-          <span className="min-w-0 flex-1">
-            <span className="block truncate text-xs font-medium text-foreground">
-              {member.title}
-            </span>
-            {detail ? (
-              <span
-                className={cn(
-                  "block truncate text-2xs leading-relaxed",
-                  failed ? "text-destructive" : "text-muted-foreground",
-                )}
-              >
-                {detail}
-              </span>
-            ) : null}
-          </span>
-          {member.cached || member.startedAt ? (
-            <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
-              <WorkflowMemberElapsed member={member} />
-            </span>
-          ) : null}
-          {threadId !== null ? (
-            <ChevronRightIcon
-              aria-hidden
-              className="size-3.5 shrink-0 text-muted-foreground/60 transition-colors group-hover/subagent:text-foreground"
+      <ThreadHoverCardTrigger
+        render={
+          threadId === null ? (
+            <div aria-description={member.status} className={className} />
+          ) : (
+            <button
+              type="button"
+              aria-label={gt("Open {title}", { title: member.title })}
+              aria-description={member.status}
+              {...trigger((intent) => props.onOpenThread(threadId, intent))}
+              className={cn(
+                className,
+                "cursor-pointer transition-colors hover:bg-accent/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70",
+              )}
             />
-          ) : null}
-        </TooltipTrigger>
-        <ThreadHoverCardPopup>
+          )
+        }
+        card={
           <SubagentTooltipContent
             title={member.title}
             model={member.model}
@@ -204,8 +171,45 @@ function WorkflowMemberRow(props: {
             result={member.result ?? member.error}
             progress={member.progress}
           />
-        </ThreadHoverCardPopup>
-      </Tooltip>
+        }
+        side="top"
+        align="center"
+        delay={200}
+      >
+        <EnvironmentSubagentAvatar
+          environmentId={props.environmentId}
+          providerInstanceId={props.providerInstanceId}
+          driver={props.driver}
+          status={member.status}
+        />
+        <span className="min-w-0 flex-1">
+          <span dir="auto" className="block truncate text-xs font-medium text-foreground">
+            {member.title}
+          </span>
+          {detail ? (
+            <span
+              dir="auto"
+              className={cn(
+                "block truncate text-2xs leading-relaxed",
+                failed ? "text-destructive" : "text-muted-foreground",
+              )}
+            >
+              {detail}
+            </span>
+          ) : null}
+        </span>
+        {member.cached || member.startedAt ? (
+          <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
+            <WorkflowMemberElapsed member={member} />
+          </span>
+        ) : null}
+        {threadId !== null ? (
+          <ChevronRightIcon
+            aria-hidden
+            className="size-3.5 shrink-0 text-muted-foreground/60 transition-colors group-hover/subagent:text-foreground"
+          />
+        ) : null}
+      </ThreadHoverCardTrigger>
     </li>
   );
 }

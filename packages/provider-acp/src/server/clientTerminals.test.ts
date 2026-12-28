@@ -58,6 +58,7 @@ describe("AcpClientTerminals", () => {
       const child = ChildProcessSpawner.makeHandle({
         pid: ChildProcessSpawner.ProcessId(1),
         exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(0)),
+        exitStatus: Effect.succeed({ _tag: "Exited", code: ChildProcessSpawner.ExitCode(0) }),
         isRunning: Effect.succeed(false),
         kill: () => Effect.void,
         stdin: Sink.drain,
@@ -174,29 +175,33 @@ describe("AcpClientTerminals", () => {
   );
 
   it.live.each([
-    { text: "a".repeat(64) + "TAIL", limit: 16 },
-    { text: "€".repeat(16) + "TAIL", limit: 6 },
-  ])("truncates buffered output from the beginning at the $limit byte limit", ({ text, limit }) =>
-    withTerminals((terminals) =>
-      Effect.gen(function* () {
-        const created = yield* terminals.create({
-          sessionId: "session",
-          command: process.execPath,
-          args: ["-e", `process.stdout.write(${JSON.stringify(text)});`],
-          outputByteLimit: limit,
-        });
-        yield* terminals.waitForExit({ sessionId: "session", terminalId: created.terminalId });
+    { text: "a".repeat(64) + "TAIL", limit: 16, expected: "a".repeat(12) + "TAIL" },
+    { text: "€".repeat(16) + "TAIL", limit: 6, expected: "TAIL" },
+  ])(
+    "truncates buffered output from the beginning at the $limit byte limit",
+    ({ text, limit, expected }) =>
+      withTerminals((terminals) =>
+        Effect.gen(function* () {
+          const created = yield* terminals.create({
+            sessionId: "session",
+            command: process.execPath,
+            // One write per timer tick so the buffer trims across many chunks.
+            args: [
+              "-e",
+              `const t = ${JSON.stringify(text)}; let i = 0; const w = () => { if (i < t.length) { process.stdout.write(t[i++]); setTimeout(w); } }; w();`,
+            ],
+            outputByteLimit: limit,
+          });
+          yield* terminals.waitForExit({ sessionId: "session", terminalId: created.terminalId });
 
-        const output = yield* terminals.output({
-          sessionId: "session",
-          terminalId: created.terminalId,
-        });
-        expect(output.truncated).toBe(true);
-        expect(output.output.endsWith("TAIL")).toBe(true);
-        expect(Buffer.byteLength(output.output)).toBeLessThanOrEqual(limit);
-        expect(output.output).not.toContain("\uFFFD");
-      }),
-    ),
+          const output = yield* terminals.output({
+            sessionId: "session",
+            terminalId: created.terminalId,
+          });
+          expect(output.truncated).toBe(true);
+          expect(output.output).toBe(expected);
+        }),
+      ),
   );
 
   it.live("kills long-running commands and rejects released terminal handles", () =>
@@ -239,6 +244,7 @@ describe("AcpClientTerminals", () => {
       const child = ChildProcessSpawner.makeHandle({
         pid: ChildProcessSpawner.ProcessId(1),
         exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(0)),
+        exitStatus: Effect.succeed({ _tag: "Exited", code: ChildProcessSpawner.ExitCode(0) }),
         isRunning: Effect.succeed(false),
         kill: () => Effect.void,
         stdin: Sink.drain,
@@ -282,6 +288,10 @@ describe("AcpClientTerminals", () => {
         const child = ChildProcessSpawner.makeHandle({
           pid: ChildProcessSpawner.ProcessId(1),
           exitCode: Deferred.await(exited),
+          exitStatus: Effect.map(Deferred.await(exited), (code) => ({
+            _tag: "Exited",
+            code,
+          })),
           isRunning: Deferred.isDone(exited).pipe(Effect.map((done) => !done)),
           // Model a process that only exits when the spawner escalates after its deadline.
           kill: (options) =>

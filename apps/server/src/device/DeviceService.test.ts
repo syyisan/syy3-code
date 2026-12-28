@@ -105,61 +105,80 @@ it.effect.each([400, 500])(
     }),
 );
 
-it.effect("lists adb-attached physical devices when the hub cannot run avdmanager", () =>
-  Effect.gen(function* () {
-    // expo-device-hub returns no Android devices at all once `avdmanager list avd` fails.
-    const operations = makeDeviceHubOperations({
-      hostId: LOCAL_DEVICE_HOST_ID,
-      origin: "http://device.test",
-      http: HttpClient.make((request) =>
-        Effect.succeed(
-          HttpClientResponse.fromWeb(
-            request,
-            Response.json({
-              simulators: [],
-              emulators: [],
-              errors: [
-                {
-                  id: "avd",
-                  message: "[android-utils] Failed to run `avdmanager list avd`:",
-                  error:
-                    "Error: Command failed: avdmanager list avd\nThe operation couldn’t be completed. Unable to locate a Java Runtime.",
-                },
-              ],
-            }),
+// regression: #30629 hosts with only Platform-Tools listed no connected phones
+it.effect.each([
+  { emulatorTooling: true, adbFails: false },
+  { emulatorTooling: false, adbFails: false },
+  { emulatorTooling: false, adbFails: true },
+])(
+  "lists adb-attached physical devices when the hub cannot run avdmanager (emulator tooling: $emulatorTooling, adb fails: $adbFails)",
+  ({ emulatorTooling, adbFails }) =>
+    Effect.gen(function* () {
+      // expo-device-hub returns no Android devices at all once `avdmanager list avd` fails.
+      const commands: Array<string> = [];
+      const operations = makeDeviceHubOperations({
+        hostId: LOCAL_DEVICE_HOST_ID,
+        origin: "http://device.test",
+        http: HttpClient.make((request) =>
+          Effect.succeed(
+            HttpClientResponse.fromWeb(
+              request,
+              Response.json({
+                simulators: [],
+                emulators: [],
+                errors: [
+                  {
+                    id: "avd",
+                    message: "[android-utils] Failed to run `avdmanager list avd`:",
+                    error:
+                      "Error: Command failed: avdmanager list avd\nThe operation couldn’t be completed. Unable to locate a Java Runtime.",
+                  },
+                ],
+              }),
+            ),
           ),
         ),
-      ),
-      run: (command, args) =>
-        Effect.succeed(
-          command === "adb" && args.includes("devices")
-            ? {
-                code: 0,
-                stdout:
-                  "List of devices attached\nR52T10ABCDE            device usb:1-1 product:gts9wifi model:SM_X710 device:gts9wifi transport_id:1\n\n",
-                stderr: "",
-              }
-            : command === "adb" && args.includes("getprop")
+        run: (command, args) =>
+          Effect.sync(() => {
+            commands.push(command);
+            return command === "adb" && args.includes("devices")
               ? {
-                  code: 0,
+                  code: adbFails ? 1 : 0,
                   stdout:
-                    "[ro.product.manufacturer]: [samsung]\n[ro.product.model]: [SM-X710]\n[ro.build.version.release]: [15]\n",
+                    "List of devices attached\nR52T10ABCDE            device usb:1-1 product:gts9wifi model:SM_X710 device:gts9wifi transport_id:1\n\n",
                   stderr: "",
                 }
-              : { code: 0, stdout: "", stderr: "" },
-        ),
-      platformAvailable: (platform) => Effect.succeed(platform === "android"),
-    });
-    const listed = yield* operations.list;
-    expect(listed.devices).toContainEqual(
-      expect.objectContaining({
-        id: "R52T10ABCDE",
-        platform: "android",
-        booted: true,
-        physical: true,
-      }),
-    );
-  }),
+              : command === "adb" && args.includes("getprop")
+                ? {
+                    code: 0,
+                    stdout:
+                      "[ro.product.manufacturer]: [samsung]\n[ro.product.model]: [SM-X710]\n[ro.build.version.release]: [15]\n",
+                    stderr: "",
+                  }
+                : { code: 0, stdout: "", stderr: "" };
+          }),
+        platformAvailable: (platform) => Effect.succeed(platform === "android"),
+        avdsAvailable: Effect.succeed(emulatorTooling),
+      });
+      const listed = yield* operations.list;
+      expect(commands.includes("emulator")).toBe(emulatorTooling);
+      if (adbFails) {
+        expect(listed.devices).toEqual([]);
+        expect(listed.androidDiscoveryIncomplete).toBe(true);
+        expect(listed.detail).toBe("Could not list Android devices (adb devices -l).");
+        return;
+      }
+      expect(listed.devices).toContainEqual(
+        expect.objectContaining({
+          id: "R52T10ABCDE",
+          platform: "android",
+          booted: true,
+          physical: true,
+        }),
+      );
+      // Without emulator tooling, the failed avdmanager probe is noise.
+      if (!emulatorTooling) expect(listed.detail).toBeUndefined();
+    }),
 );
 
 const fixture = Effect.fn("fixture")(function* (
@@ -269,7 +288,9 @@ const fixture = Effect.fn("fixture")(function* (
         );
       }
       if (request.url.endsWith("/grid/api/start")) {
-        return HttpClientResponse.fromWeb(request, Response.json({ ok: true }));
+        return devices.some((device) => device.platform === "ios")
+          ? HttpClientResponse.fromWeb(request, Response.json({ ok: true }))
+          : HttpClientResponse.fromWeb(request, Response.json({ ok: false }, { status: 500 }));
       }
       if (request.url.includes("/vendor/serve-emu/health")) {
         return HttpClientResponse.fromWeb(
@@ -693,6 +714,49 @@ describe("device setup consent", () => {
     }),
   );
 
+  it.effect("opens a listed simulator without listing again and names one that is gone", () =>
+    Effect.gen(function* () {
+      const { service, devices, listing, requests } = yield* fixture();
+      const simulator = {
+        id: DeviceId.make("iphone"),
+        name: "iPhone",
+        platform: "ios",
+        version: "iOS 26",
+        booted: false,
+        physical: false,
+      } as const;
+      devices.push(simulator);
+      yield* service.configure({ enabled: true });
+      const oldListingReady = yield* Deferred.make<void>();
+      const releaseOldListing = yield* Deferred.make<void>();
+      listing.afterNextResult = Deferred.succeed(oldListingReady, undefined).pipe(
+        Effect.andThen(Deferred.await(releaseOldListing)),
+      );
+      const oldList = yield* Effect.forkChild(service.list);
+      yield* Deferred.await(oldListingReady);
+      requests.length = 0;
+      const open = service.open({
+        threadId: ThreadId.make("listed-simulator"),
+        deviceId: simulator.id,
+        platform: "ios",
+      });
+      yield* open;
+      expect(requests.map((url) => new URL(url).pathname)).toEqual([
+        "/api/devices/boot",
+        "/vendor/serve-sim/grid/api/start",
+      ]);
+      // The listing under way saw the simulator off.
+      yield* Deferred.succeed(releaseOldListing, undefined);
+      yield* Fiber.join(oldList);
+      expect(
+        (yield* service.state).devices.find((device) => device.id === simulator.id)?.booted,
+      ).toBe(true);
+
+      devices.length = 0;
+      expect((yield* open.pipe(Effect.flip))._tag).toBe("DeviceNotFoundError");
+    }),
+  );
+
   it.effect("blocks only emulator video until ffmpeg is usable, then allows retry", () =>
     Effect.gen(function* () {
       const { service, requests, devices, encoderResult } = yield* fixture();
@@ -840,6 +904,20 @@ it.effect.each([
     reason: WINDOWS_HOST_GUIDANCE,
   },
   {
+    name: "Node older than 22.12",
+    exitCode: 1,
+    stderr: "private SSH diagnostics\nNode 22.12 or newer is required on the device host.",
+    reason:
+      "Connected over SSH, but this host's Node is older than 22.12. Install Node 22.12 or newer.",
+  },
+  {
+    name: "missing npm",
+    exitCode: 1,
+    stderr: "private SSH diagnostics\nnpm is missing from the non-interactive SSH PATH.",
+    reason:
+      "Connected over SSH, but npm is not on this host's PATH for non-interactive SSH commands.",
+  },
+  {
     name: "untrusted host key",
     exitCode: 255,
     stderr: "Host key verification failed.\r\n",
@@ -883,6 +961,10 @@ it.effect.each([
               exitCode: Effect.succeed(
                 ChildProcessSpawner.ExitCode(config || windows ? 0 : exitCode),
               ),
+              exitStatus: Effect.succeed({
+                _tag: "Exited",
+                code: ChildProcessSpawner.ExitCode(config || windows ? 0 : exitCode),
+              }),
               isRunning: Effect.succeed(false),
               kill: () => Effect.void,
               stdin: Sink.drain,
@@ -1450,7 +1532,13 @@ it.effect.each(["shutdown", "close"] as const)(
         return yield* agentDeviceSession(open.threadId, LOCAL_DEVICE_HOST_ID, deviceId);
       }, Effect.provide(NodeCrypto.layer));
       const session = yield* bind(input);
+      // A thread that only has the device in its panel has no agent-device session to claim it.
+      yield* service.open(other);
+      expect(yield* service.agentClaims(target(threadId))).toEqual([]);
       yield* bind(other);
+      expect((yield* service.agentClaims(target(threadId))).map((claim) => claim.threadId)).toEqual(
+        [other.threadId],
+      );
       expect(capture).toBe(1);
       expect(launchers.size).toBe(2);
       if (operation === "shutdown") yield* service.shutdown(input);
@@ -1593,6 +1681,9 @@ it.effect("leaves a session its host leases to every thread open when one thread
       expect(agent.session).toBe("lease-session");
       yield* service.agentLauncher({ ...target, targetArgs: agent.args });
     }
+    expect(
+      yield* service.agentClaims({ threadId: threads[0]!, hostId: LOCAL_DEVICE_HOST_ID, deviceId }),
+    ).toEqual([]);
     yield* service.close({ threadId: threads[0]! });
     expect(released).toEqual([]);
   }).pipe(
@@ -2051,6 +2142,7 @@ it.effect("reconciles SSH host settings without publishing no-op changes", () =>
               stderr: Stream.empty,
               all: Stream.empty,
               exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(0)),
+              exitStatus: Effect.succeed({ _tag: "Exited", code: ChildProcessSpawner.ExitCode(0) }),
               isRunning: Effect.succeed(false),
               kill: () => Effect.void,
               stdin: Sink.drain,
@@ -2199,6 +2291,10 @@ describe("agent session release on close", () => {
       yield* openClaim(service, other, session.deviceId);
       yield* service.close({ threadId, deviceId: session.deviceId });
       yield* service.close({ threadId, deviceId: session.deviceId });
+      const error = yield* service
+        .close({ threadId, deviceId: session.deviceId, shutdown: true })
+        .pipe(Effect.flip);
+      expect(error.message).toContain("no shutdown was attempted");
       const name = yield* agentDeviceSession(threadId, session.hostId, session.deviceId).pipe(
         Effect.provide(NodeCrypto.layer),
       );
@@ -2359,6 +2455,48 @@ describe("agent session release on close", () => {
       expect(
         closedSessions.map((body) => (body as { params: { session: string } }).params.session),
       ).toEqual(names);
+    }),
+  );
+
+  it.effect("keeps an idle claim whose thread resumed while its release waited for the lock", () =>
+    Effect.gen(function* () {
+      const { service, closedSessions } = yield* fixture();
+      yield* service.configure({ enabled: true, agentAccessEnabled: true });
+      const holder = ThreadId.make("holder");
+      const claim = yield* openClaim(service, holder);
+      const running = yield* Ref.make(false);
+      const reads = yield* Ref.make(0);
+      const idle = Ref.update(reads, (count) => count + 1).pipe(
+        Effect.andThen(Ref.get(running)),
+        Effect.map((isRunning) => !isRunning),
+      );
+      const locked = yield* Deferred.make<void>();
+      const unlock = yield* Deferred.make<void>();
+      const blocker = yield* service
+        .withLifecycleLock(
+          Deferred.succeed(locked, undefined).pipe(Effect.andThen(Deferred.await(unlock))),
+        )
+        .pipe(Effect.forkChild);
+      yield* Deferred.await(locked);
+      const releasing = yield* service.releaseIdleClaim(claim, idle).pipe(Effect.forkChild);
+      yield* Effect.yieldNow;
+      // The release is parked on the lock without having judged the holder yet.
+      expect(yield* Ref.get(reads)).toBe(0);
+      yield* Ref.set(running, true);
+      yield* Deferred.succeed(unlock, undefined);
+      yield* Fiber.join(blocker);
+      expect(yield* Fiber.join(releasing)).toBe(false);
+      expect((yield* service.state).sessions).toEqual([claim]);
+      expect(closedSessions).toEqual([]);
+
+      yield* service.close({ threadId: holder });
+      const reopened = yield* openClaim(service, holder, claim.deviceId);
+      yield* Ref.set(running, false);
+      // A claim read before a reopen does not release the reopened session.
+      expect(yield* service.releaseIdleClaim(claim, idle)).toBe(false);
+      expect(yield* service.releaseIdleClaim(reopened, idle)).toBe(true);
+      expect((yield* service.state).sessions).toEqual([]);
+      expect(closedSessions).toHaveLength(2);
     }),
   );
 

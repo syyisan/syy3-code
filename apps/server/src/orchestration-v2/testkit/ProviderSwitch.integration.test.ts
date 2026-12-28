@@ -24,6 +24,7 @@ import {
   ProviderThreadId,
   ProviderTurnId,
   RunId,
+  RuntimeRequestId,
   ScheduledTaskId,
   ThreadId,
   TurnItemId,
@@ -97,6 +98,7 @@ interface CapturedTurn {
   readonly nativeThreadId?: string | null;
   readonly providerTurnOrdinal?: number;
   readonly nativeThreadHasTurns?: boolean;
+  readonly latestStoredTurnOrdinal?: number;
 }
 
 function unimplemented(driver: ProviderDriverKind, detail: string) {
@@ -134,6 +136,7 @@ function makeTestAdapter(input: {
   readonly rejectedNativeThreads?: Ref.Ref<ReadonlySet<string>>;
   readonly failedRunOrdinals?: ReadonlySet<number>;
   readonly promptDroppedRunOrdinals?: ReadonlySet<number>;
+  readonly nativeTurnKept?: (nativeTurnId: string) => boolean;
   readonly brokenRunOrdinals?: ReadonlySet<number>;
   readonly interruptedRunOrdinals?: ReadonlySet<number>;
   readonly cancelledRunOrdinals?: ReadonlySet<number>;
@@ -234,6 +237,12 @@ function makeTestAdapter(input: {
           ...(input.canReuseContextUsage === undefined
             ? {}
             : { canReuseContextUsage: input.canReuseContextUsage }),
+          ...(input.nativeTurnKept === undefined
+            ? {}
+            : {
+                nativeTurnKept: ({ nativeTurnId }) =>
+                  Effect.succeed(input.nativeTurnKept!(nativeTurnId)),
+              }),
           ...(input.backgroundWork === undefined
             ? {}
             : {
@@ -366,10 +375,17 @@ function makeTestAdapter(input: {
               if (stoppedStart !== "unsent") yield* turnInput.onPromptOffer ?? Effect.void;
               if (stoppedStart === "unknown")
                 yield* turnInput.onPromptOutcomeUnknown ?? Effect.void;
+              const latestStoredTurnOrdinal = yield* (
+                turnInput.readLatestProviderTurnOrdinal?.({
+                  threadId: turnInput.threadId,
+                  providerThreadId: turnInput.providerThread.id,
+                }) ?? Effect.void
+              );
               yield* Ref.update(input.capturedTurns, (turns) => [
                 ...turns,
                 {
                   driver: input.driver,
+                  ...(latestStoredTurnOrdinal === undefined ? {} : { latestStoredTurnOrdinal }),
                   threadId: turnInput.threadId,
                   providerThreadId: turnInput.providerThread.id,
                   text: turnInput.message.text,
@@ -2150,6 +2166,17 @@ describe("orchestration v2 provider switching", () => {
         assert.notInclude(importHandoffTargets, providerThread.id);
         assert.lengthOf(importHandoffTargets, scenario === "after-failed-switch" ? 1 : 0);
         if (scenario === "first-send") assert.deepEqual(projection.contextHandoffs, []);
+        if (scenario === "after-failed-switch") {
+          const codexRun = projection.runs[0];
+          const handoffItem = projection.turnItems.find(
+            (item) => item.type === "handoff" && item.runId === codexRun?.id,
+          );
+          assert.equal(
+            handoffItem?.type === "handoff" ? handoffItem.contextHandoffId : null,
+            codexRun?.contextHandoffId,
+          );
+          assert.equal(handoffItem?.title, "Imported context");
+        }
         assert.notInclude(claudeTurn?.text ?? "", "Remember the code word PELICAN.");
       }).pipe(
         Effect.provide(
@@ -2175,6 +2202,99 @@ describe("orchestration v2 provider switching", () => {
   );
   it.live("recovers an imported native session's history when its resume fails", () =>
     importedNativeSessionScenario("resume-fails"),
+  );
+  it.live.each([
+    ["an import", false],
+    ["a repeated import", true],
+  ] as const)(
+    "starts no other session when %s with no copied history fails to load",
+    ([, reimported]) =>
+      Effect.gen(function* () {
+        const cwd = yield* checkpointWorkspace("imported-uncopied-session");
+        const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+        const runtimeStarts = yield* Ref.make<ReadonlyArray<string>>([]);
+        const ref = {
+          driver: CLAUDE_DRIVER,
+          nativeId: "native-session",
+          strength: "strong",
+        } as const;
+        const layerRegistry = ProviderAdapterRegistry.layerFromAdapters([
+          makeTestAdapter({
+            instanceId: CLAUDE_MODEL_SELECTION.instanceId,
+            driver: CLAUDE_DRIVER,
+            capabilities: ClaudeProviderCapabilitiesV2,
+            modelSelection: CLAUDE_MODEL_SELECTION,
+            responseByRunOrdinal: {},
+            capturedTurns,
+            runtimeStarts,
+            failResume: true,
+          }),
+        ]);
+        yield* Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+          const origin = { createdBy: "user", creationSource: "web" } as const;
+          const importInto = (target: ThreadId) =>
+            orchestrator.dispatch({
+              type: "thread.create",
+              commandId: CommandId.make(`imported-uncopied:create:${target}`),
+              threadId: target,
+              projectId,
+              ...origin,
+              title: "Imported session",
+              modelSelection: CLAUDE_MODEL_SELECTION,
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              branch: null,
+              worktreePath: null,
+              importedNativeThread: { ref },
+            });
+          if (reimported) {
+            const deleted = ThreadId.make("thread:imported-uncopied:deleted");
+            yield* importInto(deleted);
+            yield* orchestrator.dispatch({
+              type: "thread.delete",
+              commandId: CommandId.make("imported-uncopied:delete"),
+              threadId: deleted,
+            });
+          }
+          yield* importInto(threadId);
+          yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make("imported-uncopied:send"),
+            threadId,
+            messageId: MessageId.make("imported-uncopied:send"),
+            ...origin,
+            text: "Continue here",
+            attachments: [],
+            modelSelection: CLAUDE_MODEL_SELECTION,
+            dispatchMode: { type: "start_immediately" },
+          });
+          yield* worker.drain();
+
+          assert.deepEqual([...new Set(yield* Ref.get(runtimeStarts))], ["native-session"]);
+          assert.deepEqual(yield* Ref.get(capturedTurns), []);
+          const projection = yield* orchestrator.getThreadProjection(threadId);
+          assert.deepEqual(
+            projection.providerThreads.map((item) => item.nativeThreadRef),
+            [ref],
+          );
+        }).pipe(
+          Effect.provide(
+            ProviderReplayHarness.layerWithRegistry(
+              {
+                name: "imported-uncopied-session",
+                runtimePolicyOverride: {
+                  cwd,
+                  approvalPolicy: "never",
+                  sandboxPolicy: { type: "readOnly" },
+                },
+              },
+              layerRegistry,
+            ),
+          ),
+        );
+      }),
   );
 
   it.live.each([
@@ -2416,6 +2536,109 @@ describe("orchestration v2 provider switching", () => {
     ),
   );
 
+  it.live("names the model used last as the source of a handoff", () =>
+    Effect.gen(function* () {
+      const cwd = yield* checkpointWorkspace("handoff-last-model");
+      const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+      const codexMini = {
+        ...CODEX_MODEL_SELECTION,
+        model: "gpt-5.4-mini",
+      } satisfies ModelSelection;
+      const layerRegistry = ProviderAdapterRegistry.layerFromAdapters([
+        makeTestAdapter({
+          instanceId: CODEX_MODEL_SELECTION.instanceId,
+          driver: CODEX_DRIVER,
+          capabilities: CodexProviderCapabilitiesV2,
+          modelSelection: CODEX_MODEL_SELECTION,
+          responseByRunOrdinal: {},
+          capturedTurns,
+        }),
+        makeTestAdapter({
+          instanceId: CLAUDE_MODEL_SELECTION.instanceId,
+          driver: CLAUDE_DRIVER,
+          capabilities: ClaudeProviderCapabilitiesV2,
+          modelSelection: CLAUDE_MODEL_SELECTION,
+          responseByRunOrdinal: {},
+          capturedTurns,
+        }),
+      ]);
+      yield* Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make("handoff-last-model:create"),
+          threadId,
+          projectId,
+          createdBy: "user",
+          creationSource: "web",
+          title: "Handoff last model",
+          modelSelection: CODEX_MODEL_SELECTION,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+        });
+        const selections = [
+          CODEX_MODEL_SELECTION,
+          codexMini,
+          CODEX_MODEL_SELECTION,
+          CLAUDE_MODEL_SELECTION,
+        ];
+        for (const [index, modelSelection] of selections.entries()) {
+          const ordinal = index + 1;
+          yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make(`handoff-last-model:${ordinal}`),
+            threadId,
+            messageId: MessageId.make(`handoff-last-model:${ordinal}`),
+            createdBy: "user",
+            creationSource: "web",
+            text: `Request ${ordinal}`,
+            attachments: [],
+            modelSelection,
+            dispatchMode: { type: "start_immediately" },
+          });
+          yield* orchestrator.streamStoredEvents.pipe(
+            Stream.filter(
+              ({ event }) =>
+                event.type === "run.updated" &&
+                event.payload.ordinal === ordinal &&
+                (event.payload.status === "completed" || event.payload.status === "failed"),
+            ),
+            Stream.runHead,
+          );
+          yield* worker.drain();
+        }
+
+        const projection = yield* orchestrator.getThreadProjection(threadId);
+        assert.deepEqual(
+          projection.runs.map((run) => run.status),
+          selections.map(() => "completed"),
+        );
+        const handoffs = projection.turnItems.filter((item) => item.type === "handoff");
+        assert.deepEqual(
+          handoffs.at(-1)?.fromModelSelections?.map(({ model }) => model),
+          [codexMini.model, CODEX_MODEL_SELECTION.model],
+        );
+      }).pipe(
+        Effect.provide(
+          ProviderReplayHarness.layerWithRegistry(
+            {
+              name: "handoff-last-model",
+              runtimePolicyOverride: {
+                cwd,
+                approvalPolicy: "never",
+                sandboxPolicy: { type: "readOnly" },
+              },
+            },
+            layerRegistry,
+          ),
+        ),
+      );
+    }),
+  );
+
   it.live.each(["native", "legacy"] as const)(
     "starts a replacement native thread as new after the resume fallback with %s attempts",
     (attempts) =>
@@ -2521,6 +2744,11 @@ describe("orchestration v2 provider switching", () => {
           assert.isFalse(turns[1]?.nativeThreadHasTurns);
           assert.equal(turns[2]?.nativeThreadId, turns[1]?.nativeThreadId);
           assert.isTrue(turns[2]?.nativeThreadHasTurns);
+          // Adapters number a resumed child's turns from this read, so it must see stored turns.
+          assert.deepEqual(
+            turns.map((turn) => turn.latestStoredTurnOrdinal),
+            [0, turns[0]?.providerTurnOrdinal, turns[1]?.providerTurnOrdinal],
+          );
 
           const projection = yield* orchestrator.getThreadProjection(threadId);
           const run2 = projection.runs[1]!;
@@ -4092,7 +4320,7 @@ describe("orchestration v2 provider switching", () => {
         );
         yield* ask(3);
         const sent = (turns: ReadonlyArray<CapturedTurn>) =>
-          turns.map((turn) => turn.text.includes(taskId));
+          turns.map((turn) => turn.text.includes(`(…${taskId.slice(-4)})`));
         assert.deepEqual(sent(yield* Ref.get(capturedTurns)), [false, false]);
         const retried = yield* wake(4);
         assert.equal(retried.runs.at(-1)?.status, "completed");
@@ -4322,7 +4550,7 @@ describe("orchestration v2 provider switching", () => {
 
   // regression: #15993 t3_worktree_handoff releases the Claude session that runs it. Nothing
   // was left to report how the call ended, so it stayed running and the thread stayed Waiting.
-  it.live("interrupts the handoff tool call that releases its own session", () =>
+  it.live("completes the handoff tool call that releases its own session", () =>
     Effect.gen(function* () {
       const key = "handoff-cuts-off-tool-call";
       const worktreePath = yield* checkpointWorkspace(key);
@@ -4418,7 +4646,7 @@ describe("orchestration v2 provider switching", () => {
         const projection = yield* orchestrator.getThreadProjection(scenarioThreadId);
         assert.equal(projection.runs.at(-1)?.status, "completed");
         const toolCall = projection.turnItems.find((item) => item.id === toolCallId);
-        assert.equal(toolCall?.status, "interrupted");
+        assert.equal(toolCall?.status, "completed");
         assert.isNotNull(toolCall?.completedAt);
         assert.deepEqual(
           derivePendingBackgroundWork({
@@ -4920,8 +5148,8 @@ describe("orchestration v2 provider switching", () => {
     }),
   );
 
-  // regression: #32891 a steer that Stop already reached is refused, not queued
-  it.live("refuses a provider switch steered into a Claude turn that Stop reached", () =>
+  // A stopped turn never reads a steer, so the user's message waits and starts on its own provider.
+  it.live("queues a provider switch steered into a Claude turn that Stop reached", () =>
     Effect.gen(function* () {
       const harness = yield* steerProviderSwitchHarness("after-stop");
       yield* Effect.gen(function* () {
@@ -4939,15 +5167,33 @@ describe("orchestration v2 provider switching", () => {
           threadId: harness.threadId,
           runId: claudeRun!.id,
         });
-        const error = yield* harness.steerToCodex.pipe(Effect.flip);
-        assert.instanceOf(error, Orchestrator.OrchestratorDispatchError);
+        yield* harness.steerToCodex;
         assert.deepEqual(
-          (yield* orchestrator.getThreadProjection(harness.threadId)).runs.map(
-            (run) => run.providerInstanceId,
-          ),
-          [CLAUDE_MODEL_SELECTION.instanceId],
+          (yield* orchestrator.getThreadProjection(harness.threadId)).runs.map((run) => [
+            run.status,
+            run.providerInstanceId,
+          ]),
+          [
+            ["running", CLAUDE_MODEL_SELECTION.instanceId],
+            ["queued", CODEX_MODEL_SELECTION.instanceId],
+          ],
         );
         yield* Deferred.succeed(harness.release, undefined);
+        yield* orchestrator.streamStoredEvents.pipe(
+          Stream.filter(
+            ({ event }) =>
+              event.type === "run.updated" &&
+              event.threadId === harness.threadId &&
+              event.payload.ordinal === 2 &&
+              event.payload.status === "completed",
+          ),
+          Stream.runHead,
+          Effect.andThen(worker.drain()),
+        );
+        const turns = yield* Ref.get(harness.capturedTurns);
+        assert.lengthOf(turns, 2);
+        assert.notInclude(turns[0]!.text, "Continue with Codex");
+        assert.include(turns[1]!.text, "Continue with Codex");
       }).pipe(Effect.provide(harness.layer));
     }),
   );
@@ -5822,6 +6068,8 @@ describe("orchestration v2 provider switching", () => {
           assert.deepEqual(afterFirst.providerThreads[0]?.pendingBackgroundTasks ?? [], []);
           const refused = yield* send(2, secondSelection, ":refused").pipe(Effect.flip);
           assert.include(String(refused.cause), "still running background agents or commands");
+          // With nothing listed, no client offers a Stop for it.
+          assert.notInclude(String(refused.cause), "press Stop");
           const unchanged = yield* orchestrator.getThreadProjection(handoffThreadId);
           assert.lengthOf(unchanged.runs, 1);
           assert.deepEqual(yield* Ref.get(closedSessions), []);
@@ -5929,7 +6177,7 @@ describe("orchestration v2 provider switching", () => {
         yield* Ref.set(backgroundWork, true);
 
         const commandId = CommandId.make(`command:settings-background-${change}:change`);
-        yield* orchestrator
+        const outcome = yield* orchestrator
           .dispatch(
             change === "runtime-mode"
               ? {
@@ -5947,8 +6195,13 @@ describe("orchestration v2 provider switching", () => {
                     modelSelection: secondSelection,
                   },
           )
-          .pipe(Effect.ignore);
+          .pipe(Effect.result);
         yield* worker.drain();
+        if (change === "worktree") {
+          assert.equal(outcome._tag, "Failure");
+          const refusal = outcome._tag === "Failure" ? String(outcome.failure.cause) : "";
+          assert.include(refusal, "Wait for them to finish, then try again.");
+        }
 
         const projection = yield* orchestrator.getThreadProjection(threadId);
         // Refusing or deferring are both fine; closing the busy process is not.
@@ -6151,7 +6404,7 @@ describe("orchestration v2 provider switching", () => {
         const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
         const closedSessions = yield* Ref.make<ReadonlyArray<string>>([]);
         const runtimeStarts = yield* Ref.make<ReadonlyArray<string>>([]);
-        // A queued start has nobody to refuse, so a busy session must stay up.
+        // A queued start has nobody to refuse, and it still ends the busy session.
         const backgroundWork = yield* Ref.make(queued);
         const started = yield* Deferred.make<void>();
         const release = yield* Deferred.make<void>();
@@ -6266,8 +6519,9 @@ describe("orchestration v2 provider switching", () => {
           }
           yield* worker.drain();
           yield* waitForIdle(freshThreadId);
-          // Claude hosts one native thread per session, so an idle old one is closed.
-          assert.deepEqual(yield* Ref.get(closedSessions), queued ? [] : [firstSession.id]);
+          // Claude hosts one native thread per session, so the old one is closed. A busy one
+          // left running would wake on its background work outside the new conversation.
+          assert.deepEqual(yield* Ref.get(closedSessions), [firstSession.id]);
           yield* Ref.set(backgroundWork, false);
           let startsBeforeRecovery = 0;
           if (broken) {
@@ -6454,6 +6708,225 @@ describe("orchestration v2 provider switching", () => {
       }),
   );
 
+  it.live.each(["idle", "busy", "promoted", "stopped"] as const)(
+    "sends the answer to a scheduled run's question to the session that asked (%s thread)",
+    (state) =>
+      Effect.gen(function* () {
+        const name = `scheduled-question-${state}`;
+        const cwd = yield* checkpointWorkspace(name);
+        const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+        const started = yield* Deferred.make<void>();
+        const release = yield* Deferred.make<void>();
+        const layerRegistry = ProviderAdapterRegistry.layerFromAdapters([
+          makeTestAdapter({
+            instanceId: CLAUDE_MODEL_SELECTION.instanceId,
+            driver: CLAUDE_DRIVER,
+            capabilities: ClaudeProviderCapabilitiesV2,
+            modelSelection: CLAUDE_MODEL_SELECTION,
+            responseByRunOrdinal: {
+              [{ idle: 3, busy: 4, promoted: 5, stopped: 4 }[state]]: "Deleted A. Delete B too?",
+            },
+            capturedTurns,
+            nativeThreadGeneration: yield* Ref.make(0),
+            ...(state === "busy" || state === "promoted"
+              ? { holdFirstTurn: started, releaseFirstTurn: release, holdRunOrdinal: 3 }
+              : {}),
+            ...(state === "stopped"
+              ? {
+                  interruptedRunOrdinals: new Set([3]),
+                  promptDroppedRunOrdinals: new Set([3]),
+                }
+              : {}),
+          }),
+        ]);
+        const threadId = ThreadId.make(`thread:${name}`);
+        yield* Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+          const eventSink = yield* EventSink.EventSinkV2;
+          const send = (
+            text: string,
+            extra: Partial<Extract<OrchestrationV2Command, { type: "message.dispatch" }>> = {},
+          ) =>
+            orchestrator.dispatch({
+              type: "message.dispatch",
+              createdBy: "user",
+              creationSource: "web",
+              commandId: CommandId.make(`command:${name}:${text}`),
+              threadId,
+              messageId: MessageId.make(`message:${name}:${text}`),
+              text,
+              attachments: [],
+              modelSelection: CLAUDE_MODEL_SELECTION,
+              dispatchMode: { type: "queue_after_active" },
+              ...extra,
+            });
+          const settle = worker.drain().pipe(Effect.andThen(waitForIdle(threadId)));
+          yield* orchestrator.dispatch({
+            type: "thread.create",
+            createdBy: "user",
+            creationSource: "web",
+            commandId: CommandId.make(`command:${name}:create`),
+            threadId,
+            projectId: ProjectId.make(`project:${name}`),
+            title: "A scheduled run asks",
+            modelSelection: CLAUDE_MODEL_SELECTION,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: cwd,
+          });
+          yield* send("plan the release");
+          yield* settle;
+          yield* send("check the branches", {
+            scheduledTaskId: ScheduledTaskId.make("task:daily"),
+            freshContext: true,
+          });
+          yield* settle;
+
+          const asking = (yield* orchestrator.getThreadProjection(threadId)).runs.at(-1)!;
+          const requestId = RuntimeRequestId.make(`request:${name}`);
+          const nodeId = NodeId.make(`node:${name}`);
+          const now = yield* DateTime.now;
+          yield* eventSink.write({
+            events: [
+              {
+                id: EventId.make(`event:${name}:request`),
+                type: "runtime-request.updated",
+                threadId,
+                nodeId,
+                occurredAt: now,
+                payload: {
+                  id: requestId,
+                  nodeId,
+                  providerTurnId: null,
+                  nativeRequestRef: null,
+                  kind: "user_input",
+                  status: "pending",
+                  responseCapability: { type: "message" },
+                  createdAt: now,
+                  resolvedAt: null,
+                },
+              },
+              {
+                id: EventId.make(`event:${name}:item`),
+                type: "turn-item.updated",
+                threadId,
+                nodeId,
+                occurredAt: now,
+                payload: {
+                  id: TurnItemId.make(`turn-item:${name}`),
+                  type: "user_input_request",
+                  threadId,
+                  runId: asking.id,
+                  nodeId,
+                  providerThreadId: asking.providerThreadId,
+                  providerTurnId: null,
+                  nativeItemRef: null,
+                  parentItemId: null,
+                  ordinal: 1_000,
+                  status: "waiting",
+                  title: null,
+                  startedAt: now,
+                  completedAt: null,
+                  updatedAt: now,
+                  requestId,
+                  questions: [
+                    { id: "q", header: "Clean up", question: "Delete these?", options: [] },
+                  ],
+                },
+              },
+            ],
+          });
+
+          if (state === "busy" || state === "promoted") {
+            yield* send("keep planning");
+            yield* worker.drain().pipe(Effect.forkScoped);
+            yield* Deferred.await(started);
+          }
+          if (state === "promoted") yield* send("then summarize");
+          yield* orchestrator.dispatch({
+            type: "runtime-request.respond",
+            commandId: CommandId.make(`command:${name}:answer`),
+            threadId,
+            requestId,
+            answers: { q: "Yes" },
+          });
+          if (state === "promoted") {
+            const { runs } = yield* orchestrator.getThreadProjection(threadId);
+            const promote = (attempt: string) =>
+              orchestrator.dispatch({
+                type: "queued-message.promote-to-steer",
+                commandId: CommandId.make(`command:${name}:promote-${attempt}`),
+                threadId,
+                queuedRunId: runs.at(-1)!.id,
+                targetRunId: runs.find((run) => run.status === "running")!.id,
+              });
+            // A turn on another session can't take the answer, so Send now only moves it first.
+            yield* promote("first");
+            const again = yield* promote("again").pipe(Effect.flip);
+            assert.include(String(again.cause), "An answer to a scheduled task's question");
+          }
+          yield* Deferred.succeed(release, undefined);
+          yield* settle;
+          if (state === "stopped") {
+            const stopped = (yield* orchestrator.getThreadProjection(threadId)).runs.at(-1)!;
+            assert.equal(stopped.status, "interrupted");
+            yield* send("resume", {
+              text: "",
+              dispatchMode: { type: "start_immediately" },
+              manualContinuationOfRunId: stopped.id,
+            });
+            yield* settle;
+          }
+          yield* send("back to the plan");
+          yield* settle;
+
+          const turns = yield* Ref.get(capturedTurns);
+          const scheduled = turns.find((turn) => turn.text.endsWith("check the branches"))!;
+          const conversation = turns.find((turn) => turn.text.endsWith("plan the release"))!;
+          assert.notEqual(scheduled.nativeThreadId, conversation.nativeThreadId);
+          const answer = turns.findIndex((turn) => turn.text.includes("Delete these?"));
+          assert.isAtLeast(answer, 0);
+          assert.equal(turns[answer]!.nativeThreadId, scheduled.nativeThreadId);
+          if (state === "stopped") {
+            assert.equal(turns[answer + 1]!.nativeThreadId, scheduled.nativeThreadId);
+          }
+          assert.equal(turns.at(-1)!.nativeThreadId, conversation.nativeThreadId);
+          if (state === "promoted") {
+            assert.match(turns[answer + 1]!.text, /then summarize$/);
+            assert.equal(turns[answer + 1]!.nativeThreadId, conversation.nativeThreadId);
+          }
+          if (state !== "promoted") {
+            // The conversation never saw the session's reply, so the user's next message quotes it.
+            assert.match(
+              turns.at(-1)!.text,
+              /separate scheduled run\.[\s\S]*Deleted A\. Delete B too\?[\s\S]*back to the plan$/,
+            );
+          }
+          assert.notInclude(turns[answer]!.text, "separate scheduled run");
+        }).pipe(
+          Effect.provide(
+            ProviderReplayHarness.layerWithRegistry(
+              {
+                name,
+                runtimePolicyOverride: {
+                  cwd,
+                  approvalPolicy: "never",
+                  sandboxPolicy: {
+                    type: "readOnly",
+                    access: { type: "fullAccess" },
+                    networkAccess: false,
+                  },
+                },
+              },
+              layerRegistry,
+            ),
+          ),
+        );
+      }),
+  );
+
   it.live("keeps the user's conversation after a scheduled fresh run in the same thread", () =>
     Effect.gen(function* () {
       const cwd = yield* checkpointWorkspace("scheduled-fresh-user-chat");
@@ -6595,6 +7068,101 @@ describe("orchestration v2 provider switching", () => {
                   access: { type: "fullAccess" },
                   networkAccess: false,
                 },
+              },
+            },
+            layerRegistry,
+          ),
+        ),
+      );
+    }),
+  );
+
+  it.live("quotes a scheduled run's question to the user's reply until a prompt is accepted", () =>
+    Effect.gen(function* () {
+      const cwd = yield* checkpointWorkspace("scheduled-question");
+      const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+      const refuseStarts = yield* Ref.make(0);
+      const layerRegistry = ProviderAdapterRegistry.layerFromAdapters([
+        makeTestAdapter({
+          instanceId: CLAUDE_MODEL_SELECTION.instanceId,
+          driver: CLAUDE_DRIVER,
+          capabilities: ClaudeProviderCapabilitiesV2,
+          modelSelection: CLAUDE_MODEL_SELECTION,
+          responseByRunOrdinal: {
+            1: "Should I publish the draft?",
+            2: "Should I retry the build?",
+            4: "Which action do you mean?",
+          },
+          capturedTurns,
+          nativeThreadGeneration: yield* Ref.make(0),
+          refuseStarts,
+          refusalCause: new ClaudeBackgroundWorkBlocksQueryReplacementError(),
+        }),
+      ]);
+      const threadId = ThreadId.make("thread:scheduled-question");
+      yield* Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const send = Effect.fn("send")(function* (name: string, text: string, scheduled = false) {
+          yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            createdBy: "user",
+            creationSource: "web",
+            commandId: CommandId.make(`command:scheduled-question:${name}`),
+            threadId,
+            messageId: MessageId.make(`message:scheduled-question:${name}`),
+            text,
+            attachments: [],
+            modelSelection: CLAUDE_MODEL_SELECTION,
+            dispatchMode: { type: "queue_after_active" },
+            ...(scheduled
+              ? { scheduledTaskId: ScheduledTaskId.make("task:build"), freshContext: true }
+              : {}),
+          });
+          yield* worker.drain();
+          yield* waitForIdle(threadId);
+        });
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make("command:scheduled-question:create"),
+          threadId,
+          projectId: ProjectId.make("project:scheduled-question"),
+          title: "Scheduled question",
+          modelSelection: CLAUDE_MODEL_SELECTION,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: cwd,
+        });
+        yield* send("first", "Check the draft");
+        yield* send("scheduled", "Check the build", true);
+        yield* Ref.set(refuseStarts, 1);
+        yield* send("refused", "yes");
+        yield* send("accepted", "yes");
+        yield* send("later", "Retry the build");
+
+        const { runs } = yield* orchestrator.getThreadProjection(threadId);
+        assert.deepEqual(
+          runs.map((run) => run.status),
+          ["completed", "completed", "failed", "completed", "completed"],
+        );
+        const turns = yield* Ref.get(capturedTurns);
+        assert.equal(turns.length, 4);
+        assert.notEqual(turns[1]?.nativeThreadId, turns[0]?.nativeThreadId);
+        assert.equal(turns[2]?.nativeThreadId, turns[0]?.nativeThreadId);
+        assert.match(turns[2]?.text ?? "", /Should I retry the build\?[\s\S]*yes$/);
+        assert.equal(turns[3]?.text, "Retry the build");
+      }).pipe(
+        Effect.provide(
+          ProviderReplayHarness.layerWithRegistry(
+            {
+              name: "scheduled-question",
+              runtimePolicyOverride: {
+                cwd,
+                approvalPolicy: "never",
+                sandboxPolicy: { type: "readOnly" },
               },
             },
             layerRegistry,
@@ -6826,6 +7394,347 @@ describe("orchestration v2 provider switching", () => {
           ),
         );
       }),
+  );
+
+  // regression: upstream issue `44614`, a delegated task's completion woke the scheduled fresh run's session
+  it.live("wakes the thread's own session for a delegated task after a scheduled fresh run", () =>
+    Effect.gen(function* () {
+      const cwd = yield* checkpointWorkspace("scheduled-fresh-delegated-wake");
+      const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+      const layerRegistry = ProviderAdapterRegistry.layerFromAdapters([
+        makeTestAdapter({
+          instanceId: CLAUDE_MODEL_SELECTION.instanceId,
+          driver: CLAUDE_DRIVER,
+          capabilities: ClaudeProviderCapabilitiesV2,
+          modelSelection: CLAUDE_MODEL_SELECTION,
+          responseByRunOrdinal: {},
+          capturedTurns,
+          nativeThreadGeneration: yield* Ref.make(0),
+        }),
+      ]);
+      const threadId = ThreadId.make("thread:scheduled-fresh-delegated-wake");
+      yield* Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const eventSink = yield* EventSink.EventSinkV2;
+        const settle = Effect.gen(function* () {
+          yield* worker.drain();
+          yield* waitForIdle(threadId);
+        });
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make("command:scheduled-fresh-delegated-wake:create"),
+          threadId,
+          projectId: ProjectId.make("project:scheduled-fresh-delegated-wake"),
+          title: "Delegating thread with a fresh-session schedule",
+          modelSelection: CLAUDE_MODEL_SELECTION,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: cwd,
+        });
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make("command:scheduled-fresh-delegated-wake:user"),
+          threadId,
+          messageId: MessageId.make("message:scheduled-fresh-delegated-wake:user"),
+          text: "user-first",
+          attachments: [],
+          modelSelection: CLAUDE_MODEL_SELECTION,
+          dispatchMode: { type: "queue_after_active" },
+        });
+        yield* settle;
+        // The user's run dispatched a delegated task that is still running.
+        const parentRun = (yield* orchestrator.getThreadProjection(threadId)).runs.at(-1)!;
+        const wakeMessageId = MessageId.make("message:scheduled-fresh-delegated-wake:wake");
+        const taskId = NodeId.make("task:scheduled-fresh-delegated-wake");
+        const now = yield* DateTime.now;
+        yield* eventSink.write({
+          events: [
+            {
+              id: EventId.make("event:scheduled-fresh-delegated-wake:cohort"),
+              type: "run.updated",
+              threadId,
+              runId: parentRun.id,
+              occurredAt: now,
+              payload: {
+                ...parentRun,
+                delegatedCompletion: {
+                  disposition: "open",
+                  nextGeneration: 2,
+                  delivery: { generation: 1, messageId: wakeMessageId, taskIds: [taskId] },
+                },
+              },
+            },
+            {
+              id: EventId.make("event:scheduled-fresh-delegated-wake:task"),
+              type: "subagent.updated",
+              threadId,
+              runId: parentRun.id,
+              nodeId: taskId,
+              occurredAt: now,
+              payload: {
+                id: taskId,
+                threadId,
+                runId: parentRun.id,
+                parentNodeId: parentRun.rootNodeId!,
+                origin: "app_owned",
+                createdBy: "agent",
+                driver: CLAUDE_DRIVER,
+                providerInstanceId: CLAUDE_MODEL_SELECTION.instanceId,
+                providerThreadId: null,
+                childThreadId: null,
+                nativeTaskRef: null,
+                prompt: "Do background work",
+                title: "Background work",
+                model: null,
+                completionWake: "always",
+                completionDelivery: { state: "claimed", observedByRunId: null },
+                status: "completed",
+                result: "done",
+                startedAt: now,
+                completedAt: now,
+                updatedAt: now,
+              },
+            },
+          ],
+        });
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make("command:scheduled-fresh-delegated-wake:scheduled"),
+          threadId,
+          messageId: MessageId.make("message:scheduled-fresh-delegated-wake:scheduled"),
+          text: "scheduled",
+          attachments: [],
+          modelSelection: CLAUDE_MODEL_SELECTION,
+          dispatchMode: { type: "queue_after_active" },
+          scheduledTaskId: ScheduledTaskId.make("scheduled-fresh-delegated-wake"),
+          freshContext: true,
+        });
+        yield* settle;
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          createdBy: "agent",
+          creationSource: "server",
+          commandId: CommandId.make("command:scheduled-fresh-delegated-wake:wake"),
+          threadId,
+          messageId: wakeMessageId,
+          text: "delegated-wake",
+          attachments: [],
+          dispatchMode: { type: "queue_after_active" },
+          delegatedCompletion: { parentRunId: parentRun.id, generation: 1, taskIds: [taskId] },
+        });
+        yield* settle;
+        const turns = yield* Ref.get(capturedTurns);
+        const turnFor = (name: string) => turns.find((turn) => turn.text.endsWith(name));
+        assert.notEqual(
+          turnFor("scheduled")!.nativeThreadId,
+          turnFor("user-first")!.nativeThreadId,
+        );
+        // The task belongs to the user's session; the scheduled side session never saw it.
+        const wake = turns.find((turn) => turn.text.includes(`(…${taskId.slice(-4)})`));
+        assert.equal(wake?.nativeThreadId, turnFor("user-first")!.nativeThreadId);
+      }).pipe(
+        Effect.provide(
+          ProviderReplayHarness.layerWithRegistry(
+            {
+              name: "scheduled-fresh-delegated-wake",
+              runtimePolicyOverride: {
+                cwd,
+                approvalPolicy: "never",
+                sandboxPolicy: {
+                  type: "readOnly",
+                  access: { type: "fullAccess" },
+                  networkAccess: false,
+                },
+              },
+            },
+            layerRegistry,
+          ),
+        ),
+      );
+    }),
+  );
+
+  it.live("keeps follow-up tasks a scheduled fresh run's session dispatched on that session", () =>
+    Effect.gen(function* () {
+      const cwd = yield* checkpointWorkspace("scheduled-fresh-follow-up-wake");
+      const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+      const layerRegistry = ProviderAdapterRegistry.layerFromAdapters([
+        makeTestAdapter({
+          instanceId: CLAUDE_MODEL_SELECTION.instanceId,
+          driver: CLAUDE_DRIVER,
+          capabilities: ClaudeProviderCapabilitiesV2,
+          modelSelection: CLAUDE_MODEL_SELECTION,
+          responseByRunOrdinal: {},
+          capturedTurns,
+          nativeThreadGeneration: yield* Ref.make(0),
+        }),
+      ]);
+      const threadId = ThreadId.make("thread:scheduled-fresh-follow-up-wake");
+      yield* Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const eventSink = yield* EventSink.EventSinkV2;
+        const settle = Effect.gen(function* () {
+          yield* worker.drain();
+          yield* waitForIdle(threadId);
+        });
+        // The latest run dispatched a delegated task that has since completed; its wake follows.
+        const completeTaskOfLatestRun = (name: string) =>
+          Effect.gen(function* () {
+            const parentRun = (yield* orchestrator.getThreadProjection(threadId)).runs.at(-1)!;
+            const wakeMessageId = MessageId.make(`message:scheduled-fresh-follow-up-wake:${name}`);
+            const taskId = NodeId.make(`task:scheduled-fresh-follow-up-wake:${name}`);
+            const now = yield* DateTime.now;
+            yield* eventSink.write({
+              events: [
+                {
+                  id: EventId.make(`event:scheduled-fresh-follow-up-wake:${name}:cohort`),
+                  type: "run.updated",
+                  threadId,
+                  runId: parentRun.id,
+                  occurredAt: now,
+                  payload: {
+                    ...parentRun,
+                    delegatedCompletion: {
+                      disposition: "open",
+                      nextGeneration: 2,
+                      delivery: { generation: 1, messageId: wakeMessageId, taskIds: [taskId] },
+                    },
+                  },
+                },
+                {
+                  id: EventId.make(`event:scheduled-fresh-follow-up-wake:${name}:task`),
+                  type: "subagent.updated",
+                  threadId,
+                  runId: parentRun.id,
+                  nodeId: taskId,
+                  occurredAt: now,
+                  payload: {
+                    id: taskId,
+                    threadId,
+                    runId: parentRun.id,
+                    parentNodeId: parentRun.rootNodeId!,
+                    origin: "app_owned",
+                    createdBy: "agent",
+                    driver: CLAUDE_DRIVER,
+                    providerInstanceId: CLAUDE_MODEL_SELECTION.instanceId,
+                    providerThreadId: null,
+                    childThreadId: null,
+                    nativeTaskRef: null,
+                    prompt: "Do background work",
+                    title: "Background work",
+                    model: null,
+                    completionWake: "always",
+                    completionDelivery: { state: "claimed", observedByRunId: null },
+                    status: "completed",
+                    result: "done",
+                    startedAt: now,
+                    completedAt: now,
+                    updatedAt: now,
+                  },
+                },
+              ],
+            });
+            yield* orchestrator.dispatch({
+              type: "message.dispatch",
+              createdBy: "agent",
+              creationSource: "server",
+              commandId: CommandId.make(`command:scheduled-fresh-follow-up-wake:${name}`),
+              threadId,
+              messageId: wakeMessageId,
+              text: name,
+              attachments: [],
+              dispatchMode: { type: "queue_after_active" },
+              delegatedCompletion: { parentRunId: parentRun.id, generation: 1, taskIds: [taskId] },
+            });
+            yield* settle;
+            return taskId;
+          });
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make("command:scheduled-fresh-follow-up-wake:create"),
+          threadId,
+          projectId: ProjectId.make("project:scheduled-fresh-follow-up-wake"),
+          title: "Fresh-session schedule that delegates follow-ups",
+          modelSelection: CLAUDE_MODEL_SELECTION,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: cwd,
+        });
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make("command:scheduled-fresh-follow-up-wake:user"),
+          threadId,
+          messageId: MessageId.make("message:scheduled-fresh-follow-up-wake:user"),
+          text: "user-first",
+          attachments: [],
+          modelSelection: CLAUDE_MODEL_SELECTION,
+          dispatchMode: { type: "queue_after_active" },
+        });
+        yield* settle;
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make("command:scheduled-fresh-follow-up-wake:scheduled"),
+          threadId,
+          messageId: MessageId.make("message:scheduled-fresh-follow-up-wake:scheduled"),
+          text: "scheduled",
+          attachments: [],
+          modelSelection: CLAUDE_MODEL_SELECTION,
+          dispatchMode: { type: "queue_after_active" },
+          scheduledTaskId: ScheduledTaskId.make("scheduled-fresh-follow-up-wake"),
+          freshContext: true,
+        });
+        yield* settle;
+        const firstTask = yield* completeTaskOfLatestRun("first");
+        // The first wake's run dispatched a follow-up task from the scheduled session.
+        const followUpTask = yield* completeTaskOfLatestRun("follow-up");
+        const turns = yield* Ref.get(capturedTurns);
+        const scheduledThread = turns.find((turn) =>
+          turn.text.endsWith("scheduled"),
+        )!.nativeThreadId;
+        assert.notEqual(
+          scheduledThread,
+          turns.find((turn) => turn.text.endsWith("user-first"))!.nativeThreadId,
+        );
+        const wakeFor = (taskId: string) =>
+          turns.find((turn) => turn.text.includes(`(…${taskId.slice(-4)})`));
+        assert.equal(wakeFor(firstTask)?.nativeThreadId, scheduledThread);
+        assert.equal(wakeFor(followUpTask)?.nativeThreadId, scheduledThread);
+      }).pipe(
+        Effect.provide(
+          ProviderReplayHarness.layerWithRegistry(
+            {
+              name: "scheduled-fresh-follow-up-wake",
+              runtimePolicyOverride: {
+                cwd,
+                approvalPolicy: "never",
+                sandboxPolicy: {
+                  type: "readOnly",
+                  access: { type: "fullAccess" },
+                  networkAccess: false,
+                },
+              },
+            },
+            layerRegistry,
+          ),
+        ),
+      );
+    }),
   );
 
   it.live(
@@ -8139,14 +9048,17 @@ describe("orchestration v2 provider switching", () => {
   it.effect.each([
     "same-provider-retry",
     "cancelled-dropped",
+    "cancelled-by-restart",
     "switch-away-and-return",
     "persisted-failure",
   ] as const)("handles an inline context handoff after a failed returning turn (%s)", (variant) =>
     Effect.gen(function* () {
       const cwd = yield* checkpointWorkspace(`dropped-handoff-${variant}`);
       const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
-      const dropped = variant !== "persisted-failure";
-      const cancelled = variant === "cancelled-dropped";
+      // A restart cancels the turn with no adapter left to report the drop.
+      const cutByRestart = variant === "cancelled-by-restart";
+      const dropped = variant !== "persisted-failure" && !cutByRestart;
+      const cancelled = variant === "cancelled-dropped" || cutByRestart;
       const layerRegistry = ProviderAdapterRegistry.layerFromAdapters([
         makeTestAdapter({
           instanceId: CODEX_MODEL_SELECTION.instanceId,
@@ -8164,6 +9076,9 @@ describe("orchestration v2 provider switching", () => {
             ? { cancelledRunOrdinals: new Set([3]) }
             : { failedRunOrdinals: new Set([3]) }),
           ...(dropped ? { promptDroppedRunOrdinals: new Set([3]) } : {}),
+          ...(cutByRestart
+            ? { nativeTurnKept: (nativeTurnId: string) => !nativeTurnId.endsWith(":3") }
+            : {}),
         }),
         makeTestAdapter({
           instanceId: CLAUDE_MODEL_SELECTION.instanceId,
@@ -8245,7 +9160,7 @@ describe("orchestration v2 provider switching", () => {
           assert.equal(run3Handoff?.delivery?.status, "inline");
         }
 
-        if (variant === "same-provider-retry" || variant === "cancelled-dropped") {
+        if (variant === "same-provider-retry" || variant === "cancelled-dropped" || cutByRestart) {
           // Run 4: stay on Codex; must re-deliver run 2's handoff.
           const afterRun4 = yield* send("Resume", CODEX_MODEL_SELECTION);
           const turns = yield* Ref.get(capturedTurns);
@@ -8257,6 +9172,10 @@ describe("orchestration v2 provider switching", () => {
             (handoff) => handoff.id === run3Handoff!.id,
           );
           assert.equal(updatedHandoff?.delivery?.status, "inline");
+          const run3Turn = afterRun4.providerTurns.find(
+            (turn) => turn.runAttemptId === run3.activeAttemptId,
+          );
+          assert.equal(run3Turn?.promptDropped, true);
         } else if (variant === "switch-away-and-return") {
           // Run 4: bounce back to Claude, then Run 5: return to Codex.
           yield* send("Continue on Claude", CLAUDE_MODEL_SELECTION);
@@ -8281,6 +9200,123 @@ describe("orchestration v2 provider switching", () => {
           ProviderReplayHarness.layerWithRegistry(
             {
               name: `dropped-handoff-${variant}`,
+              runtimePolicyOverride: {
+                cwd,
+                approvalPolicy: "never",
+                sandboxPolicy: {
+                  type: "readOnly",
+                  access: { type: "fullAccess" },
+                  networkAccess: false,
+                },
+              },
+            },
+            layerRegistry,
+          ),
+        ),
+      );
+    }),
+  );
+
+  it.effect("restores a handoff that a turn cut by a restart carried from an earlier run", () =>
+    Effect.gen(function* () {
+      const cwd = yield* checkpointWorkspace("carried-handoff-cut-by-restart");
+      const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+      const refuseStarts = yield* Ref.make(0);
+      const layerRegistry = ProviderAdapterRegistry.layerFromAdapters([
+        makeTestAdapter({
+          instanceId: CODEX_MODEL_SELECTION.instanceId,
+          driver: CODEX_DRIVER,
+          capabilities: CodexProviderCapabilitiesV2,
+          modelSelection: CODEX_MODEL_SELECTION,
+          responseByRunOrdinal: { 1: "Morning Codex summary.", 4: "", 5: "Recovered." },
+          capturedTurns,
+          refuseStarts,
+          // A restart cancels run 4 before the provider keeps its request.
+          cancelledRunOrdinals: new Set([4]),
+          nativeTurnKept: (nativeTurnId) => !nativeTurnId.endsWith(":4"),
+        }),
+        makeTestAdapter({
+          instanceId: CLAUDE_MODEL_SELECTION.instanceId,
+          driver: CLAUDE_DRIVER,
+          capabilities: ClaudeProviderCapabilitiesV2,
+          modelSelection: CLAUDE_MODEL_SELECTION,
+          responseByRunOrdinal: { 2: "Afternoon Claude shipped b63 live draft." },
+          capturedTurns,
+        }),
+      ]);
+
+      yield* Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const testThreadId = ThreadId.make("thread:carried-handoff-cut-by-restart");
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make("command:carried-handoff-cut:create"),
+          threadId: testThreadId,
+          projectId,
+          title: "Carried handoff cut by restart",
+          modelSelection: CODEX_MODEL_SELECTION,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: cwd,
+        });
+        let step = 0;
+        const send = (text: string, modelSelection: ModelSelection) =>
+          Effect.gen(function* () {
+            step += 1;
+            yield* orchestrator.dispatch({
+              type: "message.dispatch",
+              createdBy: "user",
+              creationSource: "web",
+              commandId: CommandId.make(`command:carried-handoff-cut:msg-${step}`),
+              threadId: testThreadId,
+              messageId: MessageId.make(`message:carried-handoff-cut:${step}`),
+              text,
+              attachments: [],
+              modelSelection,
+              dispatchMode: { type: "start_immediately" },
+            });
+            yield* worker.drain();
+            yield* waitForIdle(testThreadId);
+            yield* worker.drain();
+            return yield* orchestrator.getThreadProjection(testThreadId);
+          });
+
+        yield* send("Morning task", CODEX_MODEL_SELECTION);
+        yield* send("Build live draft b63", CLAUDE_MODEL_SELECTION);
+        // Codex refuses run 3 before its prompt, so run 4 carries the handoff made for run 3.
+        yield* Ref.set(refuseStarts, 1);
+        const afterRun3 = yield* send("Resume after failure", CODEX_MODEL_SELECTION);
+        const run3 = afterRun3.runs.find((run) => run.ordinal === 3)!;
+        assert.equal(run3.status, "failed");
+        const afterRun4 = yield* send("Carry the draft forward", CODEX_MODEL_SELECTION);
+        const run4 = afterRun4.runs.find((run) => run.ordinal === 4)!;
+        assert.equal(run4.status, "cancelled");
+        const carried = afterRun4.contextHandoffs.find(
+          (handoff) => handoff.targetRunId === run3.id,
+        );
+        assert.equal(carried?.delivery?.status, "inline");
+        assert.include(
+          (yield* Ref.get(capturedTurns)).at(-1)!.text,
+          "Afternoon Claude shipped b63 live draft.",
+        );
+
+        const afterRun5 = yield* send("Resume", CODEX_MODEL_SELECTION);
+        const run5Turn = (yield* Ref.get(capturedTurns)).at(-1)!;
+        assert.include(run5Turn.text, "Afternoon Claude shipped b63 live draft.");
+        assert.include(run5Turn.text, "Carry the draft forward");
+        const run4Turn = afterRun5.providerTurns.find(
+          (turn) => turn.runAttemptId === run4.activeAttemptId,
+        );
+        assert.equal(run4Turn?.promptDropped, true);
+      }).pipe(
+        Effect.provide(
+          ProviderReplayHarness.layerWithRegistry(
+            {
+              name: "carried-handoff-cut-by-restart",
               runtimePolicyOverride: {
                 cwd,
                 approvalPolicy: "never",

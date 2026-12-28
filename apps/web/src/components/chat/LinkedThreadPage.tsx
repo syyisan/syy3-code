@@ -12,6 +12,7 @@ import { SidebarInset } from "../ui/sidebar";
 import { WorkspaceBreadcrumb, WorkspaceBreadcrumbItem } from "../WorkspaceBreadcrumb";
 import { WorkspacePageHeader } from "../WorkspacePageHeader";
 import { LinkedThread } from "./LinkedThreadPane";
+import { textDirection } from "~/textDirection";
 
 /**
  * A linked environment's thread on the main screen, read through `viaEnvironmentId`. Once this
@@ -59,7 +60,9 @@ export function LinkedThreadPage(props: {
           <WorkspacePageHeader electron={isElectron} className="relative bg-background">
             <WorkspaceBreadcrumb ariaLabel={gt("Thread breadcrumb")}>
               <WorkspaceBreadcrumbItem current>
-                <h1 className="truncate">{title}</h1>
+                <h1 className="truncate" dir={textDirection(title)}>
+                  {title}
+                </h1>
               </WorkspaceBreadcrumbItem>
             </WorkspaceBreadcrumb>
           </WorkspacePageHeader>

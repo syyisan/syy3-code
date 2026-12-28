@@ -18,6 +18,7 @@ const SHORT_SUMMARY = {
   Snoozed: msg("{count, plural, =1 {Snoozed,} other {Snoozed {count},}}"),
   Unpinned: msg("{count, plural, =1 {Unpinned,} other {Unpinned {count},}}"),
   Archived: msg("{count, plural, =1 {Archived,} other {Archived {count},}}"),
+  Ungrouped: msg("{count, plural, =1 {Ungrouped,} other {Ungrouped {count},}}"),
   Discarded: msg("{count, plural, =1 {Discarded,} other {Discarded {count},}}"),
 };
 

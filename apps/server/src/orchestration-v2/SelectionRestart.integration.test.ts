@@ -7,6 +7,7 @@ import {
   type ModelSelection,
   type OrchestrationV2ProviderCapabilities,
   type OrchestrationV2ThreadProjection,
+  type OrchestrationV2DomainEvent,
   type OrchestrationV2ProviderSession,
   type OrchestrationV2ProviderThread,
   ProjectId,
@@ -21,6 +22,7 @@ import {
   TurnItemId,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
@@ -36,6 +38,7 @@ import * as EventSink from "./EventSink.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderRuntimeRecoveryService from "./ProviderRuntimeRecoveryService.ts";
+import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
@@ -290,6 +293,85 @@ function makeRestartAdapter(
   };
 }
 
+/** The update a run repeats once its checkpoint is saved. Before it, a new message still queues. */
+const isRunSaved = (event: OrchestrationV2DomainEvent) =>
+  event.type === "run.updated" &&
+  event.payload.status === "completed" &&
+  event.payload.checkpointId !== null;
+
+it.live("releases a session that was still opening when its thread was deleted", () =>
+  Effect.gen(function* () {
+    const cwd = yield* checkpointWorkspace("delete-while-connecting");
+    const opening = yield* Deferred.make<ProviderSessionId>();
+    const finishOpening = yield* Deferred.make<void>();
+    const state = yield* Ref.make<RestartAdapterState>({
+      activeTurn: null,
+      opened: [],
+      started: [],
+      closedSessionCount: 0,
+      failedReplacementOpen: false,
+    });
+    const adapter = makeRestartAdapter(state);
+    const registry = ProviderAdapterRegistry.layerSingle({
+      ...adapter,
+      openSession: (input) =>
+        adapter.openSession(input).pipe(
+          Effect.tap(() => Deferred.succeed(opening, input.providerSessionId)),
+          Effect.tap(() => Deferred.await(finishOpening)),
+        ),
+    });
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
+      const threadId = ThreadId.make("thread:delete-while-connecting");
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        createdBy: "user",
+        creationSource: "web",
+        commandId: CommandId.make("command:delete-while-connecting:create"),
+        threadId,
+        projectId: ProjectId.make("project:delete-while-connecting"),
+        title: "Delete while connecting",
+        modelSelection: initialSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: cwd,
+      });
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        createdBy: "user",
+        creationSource: "web",
+        commandId: CommandId.make("command:delete-while-connecting:send"),
+        threadId,
+        messageId: MessageId.make("message:delete-while-connecting"),
+        text: "Review this worktree",
+        attachments: [],
+        dispatchMode: { type: "start_immediately" },
+      });
+      const draining = yield* worker.drain().pipe(Effect.forkScoped);
+      const sessionId = yield* Deferred.await(opening);
+      yield* orchestrator.dispatch({
+        type: "thread.delete",
+        commandId: CommandId.make("command:delete-while-connecting:delete"),
+        threadId,
+      });
+      assert.isNotNull((yield* orchestrator.getThreadProjection(threadId)).thread.deletedAt);
+      yield* Deferred.succeed(finishOpening, undefined);
+      yield* Fiber.join(draining);
+      assert.isFalse(yield* sessions.isLive(sessionId));
+      assert.equal((yield* Ref.get(state)).closedSessionCount, 1);
+    }).pipe(
+      Effect.provide(
+        ProviderReplayHarness.layerWithRegistry({ name: "delete-while-connecting" }, registry, {
+          runEffectWorker: false,
+        }),
+      ),
+    );
+  }),
+);
+
 it.live("retries a failed selection restart session open before completing", () =>
   Effect.gen(function* () {
     const cwd = yield* checkpointWorkspace("selection-restart-lifecycle");
@@ -364,9 +446,7 @@ it.live("retries a failed selection restart session open before completing", () 
         })
         .pipe(
           Stream.map((stored) => stored.event),
-          Stream.filter(
-            (event) => event.type === "run.updated" && event.payload.status === "completed",
-          ),
+          Stream.filter(isRunSaved),
           Stream.take(1),
           Stream.runDrain,
           Effect.forkScoped,
@@ -469,54 +549,70 @@ it.live.each(["pooled", "exclusive"] as const)(
         mode === "pooled" ? pooledCapabilities : exclusiveCapabilities,
       );
       const handoffToolId = TurnItemId.make(`turn-item:workspace-handoff:${mode}:tool`);
+      let handoffTurn: ProviderAdapter.ProviderAdapterV2TurnInput | undefined;
       // A session that closes on detach is never asked to interrupt: Claude's cannot answer.
       // Its turn is inside the handoff's own tool call, which the closed session never ends.
-      const adapter: ProviderAdapter.ProviderAdapterV2["Service"] =
-        mode === "pooled"
-          ? base
-          : {
-              ...base,
-              openSession: (input) =>
+      const adapter: ProviderAdapter.ProviderAdapterV2["Service"] = {
+        ...base,
+        openSession: (input) =>
+          Effect.gen(function* () {
+            const session = yield* base.openSession(input);
+            const toolEvents = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
+            const offerTool = (
+              turn: ProviderAdapter.ProviderAdapterV2TurnInput,
+              status: "running" | "interrupted",
+            ) =>
+              DateTime.now.pipe(
+                Effect.flatMap((now) =>
+                  Queue.offer(toolEvents, {
+                    type: "turn_item.updated",
+                    driver,
+                    turnItem: {
+                      id: handoffToolId,
+                      type: "dynamic_tool",
+                      threadId: turn.threadId,
+                      runId: turn.runId,
+                      nodeId: turn.rootNodeId,
+                      providerThreadId: turn.providerThread.id,
+                      providerTurnId: ProviderTurnId.make(`provider-turn:${turn.attemptId}`),
+                      nativeItemRef: null,
+                      parentItemId: null,
+                      ordinal: 1,
+                      status,
+                      title: "t3_worktree_handoff",
+                      toolName:
+                        mode === "exclusive"
+                          ? "mcp__t3-code__t3_worktree_handoff"
+                          : "t3-code.t3_worktree_handoff",
+                      input: { branch: "repro-handoff" },
+                      output: null,
+                      startedAt: now,
+                      completedAt: status === "running" ? null : now,
+                      updatedAt: now,
+                    },
+                  }),
+                ),
+              );
+            return {
+              ...session,
+              events: Stream.merge(session.events, Stream.fromQueue(toolEvents)),
+              startTurn: (turn) =>
                 Effect.gen(function* () {
-                  const session = yield* base.openSession(input);
-                  const toolEvents =
-                    yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
-                  return {
-                    ...session,
-                    events: Stream.merge(session.events, Stream.fromQueue(toolEvents)),
-                    startTurn: (turn) =>
-                      Effect.gen(function* () {
-                        yield* session.startTurn(turn);
-                        const now = yield* DateTime.now;
-                        yield* Queue.offer(toolEvents, {
-                          type: "turn_item.updated",
-                          driver,
-                          turnItem: {
-                            id: handoffToolId,
-                            type: "dynamic_tool",
-                            threadId: turn.threadId,
-                            runId: turn.runId,
-                            nodeId: turn.rootNodeId,
-                            providerThreadId: turn.providerThread.id,
-                            providerTurnId: ProviderTurnId.make(`provider-turn:${turn.attemptId}`),
-                            nativeItemRef: null,
-                            parentItemId: null,
-                            ordinal: 1,
-                            status: "running",
-                            title: "t3_worktree_handoff",
-                            toolName: "t3-code.t3_worktree_handoff",
-                            input: {},
-                            output: null,
-                            startedAt: now,
-                            completedAt: null,
-                            updatedAt: now,
-                          },
-                        });
-                      }),
-                    interruptTurn: () => Effect.die("an exclusive handoff must not interrupt"),
-                  };
+                  yield* session.startTurn(turn);
+                  if (handoffTurn !== undefined) return;
+                  handoffTurn = turn;
+                  yield* offerTool(turn, "running");
                 }),
+              interruptTurn: (interrupt) =>
+                mode === "exclusive"
+                  ? Effect.die("an exclusive handoff must not interrupt")
+                  : Effect.gen(function* () {
+                      if (handoffTurn !== undefined) yield* offerTool(handoffTurn, "interrupted");
+                      yield* session.interruptTurn(interrupt);
+                    }),
             };
+          }),
+      };
       const layerRegistry = ProviderAdapterRegistry.layerSingle(adapter);
 
       const projection = yield* Effect.gen(function* () {
@@ -643,18 +739,108 @@ it.live.each(["pooled", "exclusive"] as const)(
         ),
         "an intentional workspace handoff must not project an interrupt result or a failure",
       );
-      if (mode === "exclusive") {
-        // regression: #39410 the handoff's tool call stayed running after its session closed.
-        assert.equal(
-          projection.turnItems.find((item) => item.id === handoffToolId)?.status,
-          "interrupted",
-        );
-      }
+      // regression: #39410 the handoff's tool call stayed running after its session closed.
+      assert.equal(
+        projection.turnItems.find((item) => item.id === handoffToolId)?.status,
+        "completed",
+      );
       assert.deepEqual(
         (yield* Ref.get(state)).started.map((turn) => turn.cwd),
         [cwd, handoffCwd],
       );
     }),
+);
+
+it.live.each([
+  { caller: "was stopped", stop: true, runs: 1 },
+  { caller: "is still running", stop: false, runs: 2 },
+])("a handoff whose caller $caller leaves $runs run(s)", ({ stop, runs }) =>
+  Effect.gen(function* () {
+    const cwd = yield* checkpointWorkspace("handoff-stop");
+    const handoffCwd = yield* checkpointWorkspace("handoff-stop-target");
+    const threadId = ThreadId.make("thread:handoff-stop");
+    const state = yield* Ref.make<RestartAdapterState>({
+      activeTurn: null,
+      opened: [],
+      started: [],
+      closedSessionCount: 0,
+      failedReplacementOpen: false,
+    });
+    const { bound, projection } = yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const running = yield* orchestrator.streamDomainEvents.pipe(
+        Stream.filter(
+          (event) => event.type === "provider-turn.updated" && event.payload.status === "running",
+        ),
+        Stream.take(1),
+        Stream.runDrain,
+        Effect.forkScoped({ startImmediately: true }),
+      );
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        createdBy: "user",
+        creationSource: "web",
+        commandId: CommandId.make("command:handoff-stop:create"),
+        threadId,
+        projectId: ProjectId.make("project:handoff-stop"),
+        title: "Stop before a handoff",
+        modelSelection: initialSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: cwd,
+      });
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        createdBy: "user",
+        creationSource: "web",
+        commandId: CommandId.make("command:handoff-stop:first"),
+        threadId,
+        messageId: MessageId.make("message:handoff-stop:first"),
+        text: "move to a worktree",
+        attachments: [],
+        modelSelection: initialSelection,
+        dispatchMode: { type: "start_immediately" },
+      });
+      yield* worker.drain();
+      yield* Fiber.join(running);
+      const runId = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!.id;
+      if (stop) {
+        yield* orchestrator.dispatch({
+          type: "thread.stop",
+          commandId: CommandId.make("command:handoff-stop:stop"),
+          threadId,
+        });
+      }
+      const bound = yield* orchestrator.dispatch({
+        type: "thread.metadata.update",
+        commandId: CommandId.make("command:handoff-stop:rebind"),
+        threadId,
+        worktreePath: handoffCwd,
+        continuation: {
+          messageId: MessageId.make("message:handoff-stop:continuation"),
+          text: "continue in the worktree",
+          resumeRunId: runId,
+        },
+      });
+      return { bound, projection: yield* orchestrator.getThreadProjection(threadId) };
+    }).pipe(
+      Effect.provide(
+        ProviderReplayHarness.layerWithRegistry(
+          { name: "handoff-stop" },
+          ProviderAdapterRegistry.layerSingle(makeRestartAdapter(state)),
+        ),
+      ),
+    );
+
+    assert.equal(projection.thread.worktreePath, handoffCwd);
+    assert.lengthOf(projection.runs, runs);
+    assert.lengthOf(
+      bound.storedEvents.filter(({ event }) => event.type === "run.created"),
+      runs - 1,
+    );
+  }),
 );
 
 it.live("Stop during a restart interrupts the turn the restart could not stop", () =>
@@ -767,6 +953,128 @@ it.live("Stop during a restart interrupts the turn the restart could not stop", 
   }),
 );
 
+it.live("Stop during a restart ends the work the interrupted turn left in its session", () =>
+  Effect.gen(function* () {
+    const cwd = yield* checkpointWorkspace("selection-restart-leftover");
+    const threadId = ThreadId.make("thread:selection-restart-leftover");
+    const state = yield* Ref.make<RestartAdapterState>({
+      activeTurn: null,
+      opened: [],
+      started: [],
+      closedSessionCount: 0,
+      failedReplacementOpen: false,
+    });
+    const base = makeRestartAdapter(state);
+    const stops = yield* Queue.unbounded<ProviderTurnId>();
+    const restarting = yield* Deferred.make<void>();
+    const release = yield* Deferred.make<void>();
+    const adapter: ProviderAdapter.ProviderAdapterV2["Service"] = {
+      ...base,
+      openSession: (input) =>
+        base.openSession(input).pipe(
+          Effect.map((session) => ({
+            ...session,
+            closeSessionOnStop: true as const,
+            startTurn: (turn: ProviderAdapter.ProviderAdapterV2TurnInput) =>
+              turn.message.text === "first"
+                ? session.startTurn(turn)
+                : Deferred.succeed(restarting, undefined).pipe(
+                    Effect.andThen(Deferred.await(release)),
+                  ),
+            interruptTurn: (interrupt: ProviderAdapter.ProviderAdapterV2InterruptInput) =>
+              (interrupt.requestRuntimeRestart === true
+                ? Queue.offer(stops, interrupt.providerTurnId)
+                : Effect.void
+              ).pipe(Effect.andThen(session.interruptTurn(interrupt))),
+          })),
+        ),
+    };
+
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const running = yield* orchestrator.streamDomainEvents.pipe(
+        Stream.filter(
+          (event) => event.type === "provider-turn.updated" && event.payload.status === "running",
+        ),
+        Stream.take(1),
+        Stream.runDrain,
+        Effect.forkScoped({ startImmediately: true }),
+      );
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        createdBy: "user",
+        creationSource: "web",
+        commandId: CommandId.make("command:selection-restart-leftover:create"),
+        threadId,
+        projectId: ProjectId.make("project:selection-restart-leftover"),
+        title: "Stop after steering",
+        modelSelection: initialSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: cwd,
+      });
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        createdBy: "user",
+        creationSource: "web",
+        commandId: CommandId.make("command:selection-restart-leftover:first"),
+        threadId,
+        messageId: MessageId.make("message:selection-restart-leftover:first"),
+        text: "first",
+        attachments: [],
+        modelSelection: initialSelection,
+        dispatchMode: { type: "start_immediately" },
+      });
+      yield* worker.drain();
+      yield* Fiber.join(running);
+      const runId = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!.id;
+
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        createdBy: "user",
+        creationSource: "web",
+        commandId: CommandId.make("command:selection-restart-leftover:steer"),
+        threadId,
+        messageId: MessageId.make("message:selection-restart-leftover:steer"),
+        text: "Are you still going?",
+        attachments: [],
+        modelSelection: initialSelection,
+        dispatchMode: { type: "restart_active", targetRunId: runId },
+      });
+      const firstTurnId = (yield* orchestrator.getThreadProjection(threadId)).providerTurns[0]!.id;
+      yield* worker.drain().pipe(Effect.forkScoped);
+      yield* Deferred.await(restarting);
+      assert.deepEqual(
+        (yield* orchestrator.getThreadProjection(threadId)).providerTurns.map(
+          (turn) => turn.status,
+        ),
+        ["interrupted"],
+      );
+      yield* orchestrator.dispatch({
+        type: "run.interrupt",
+        commandId: CommandId.make("command:selection-restart-leftover:stop"),
+        threadId,
+        runId,
+      });
+      const stoppedTurn = yield* Effect.raceFirst(
+        Queue.take(stops),
+        worker.drain().pipe(Effect.as("none")),
+      );
+      assert.equal(stoppedTurn, firstTurnId);
+      yield* Deferred.succeed(release, undefined);
+    }).pipe(
+      Effect.provide(
+        ProviderReplayHarness.layerWithRegistry(
+          { name: "selection-restart-leftover" },
+          ProviderAdapterRegistry.layerSingle(adapter),
+        ),
+      ),
+    );
+  }),
+);
+
 it.live(
   "restarts the live session on a model change when a newer stopped session record exists",
   () =>
@@ -792,9 +1100,7 @@ it.live(
         const dispatch = (step: string, modelSelection: ModelSelection) =>
           Effect.gen(function* () {
             const terminal = yield* orchestrator.streamDomainEvents.pipe(
-              Stream.filter(
-                (event) => event.type === "run.updated" && event.payload.status === "completed",
-              ),
+              Stream.filter(isRunSaved),
               Stream.take(1),
               Stream.runDrain,
               Effect.forkScoped,
@@ -1027,7 +1333,7 @@ it.live.each(accountSwitchModes)(
               Stream.filter((event) =>
                 active && step === "first"
                   ? event.type === "provider-turn.updated" && event.payload.status === "running"
-                  : event.type === "run.updated" && event.payload.status === "completed",
+                  : isRunSaved(event),
               ),
               Stream.take(1),
               Stream.runDrain,
@@ -1161,6 +1467,183 @@ it.live.each(accountSwitchModes)(
         assert.deepEqual(messages, ["first", "second", "third"]);
       }).pipe(Effect.provide(ProviderReplayHarness.layerWithRegistry({ name }, layerRegistry)));
     }),
+);
+
+it.live("messages queued before and after another account compacts share one new session", () =>
+  Effect.gen(function* () {
+    const name = "queued-past-compaction";
+    const cwd = yield* checkpointWorkspace(name);
+    const threadId = ThreadId.make(`thread:${name}`);
+    const compactingId = ProviderInstanceId.make("codex-shadow-account");
+    const state = yield* Ref.make<RestartAdapterState>({
+      activeTurn: null,
+      opened: [],
+      started: [],
+      closedSessionCount: 0,
+      failedReplacementOpen: true,
+    });
+    const reported = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
+    const adapters = [providerInstanceId, compactingId].map((instanceId) => {
+      const base = makeRestartAdapter(state, exclusiveCapabilities, instanceId);
+      return instanceId === providerInstanceId
+        ? base
+        : ({
+            ...base,
+            openSession: (input) =>
+              base.openSession(input).pipe(
+                Effect.map((session) => ({
+                  ...session,
+                  events: Stream.merge(session.events, Stream.fromQueue(reported)),
+                })),
+              ),
+          } satisfies ProviderAdapter.ProviderAdapterV2["Service"]);
+    });
+    const layerRegistry = Layer.succeed(ProviderAdapterRegistry.ProviderAdapterRegistryV2, {
+      get: (instanceId) =>
+        Effect.succeed(adapters.find((adapter) => adapter.instanceId === instanceId)!),
+      list: () => Effect.succeed([providerInstanceId, compactingId]),
+      getMetadata: (instanceId) =>
+        Effect.succeed({
+          driver,
+          continuationKey: `codex:home:/${instanceId}`,
+          enabled: true,
+          capabilities: exclusiveCapabilities,
+        }),
+    });
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const eventSink = yield* EventSink.EventSinkV2;
+      const selection = { ...initialSelection, model: "complete" };
+      const saw = (predicate: (event: OrchestrationV2DomainEvent) => boolean) =>
+        orchestrator.streamDomainEvents.pipe(
+          Stream.filter(predicate),
+          Stream.take(1),
+          Stream.runDrain,
+          Effect.forkScoped({ startImmediately: true }),
+        );
+      const runCompleted = saw(isRunSaved);
+      const send = (
+        text: string,
+        modelSelection: ModelSelection,
+        type: "start_immediately" | "queue_after_active",
+      ) =>
+        orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make(`${name}:${text}`),
+          threadId,
+          messageId: MessageId.make(`${name}:${text}`),
+          text,
+          attachments: [],
+          modelSelection,
+          dispatchMode: { type },
+          createdBy: "user",
+          creationSource: "web",
+        });
+      const read = orchestrator.getThreadProjection(threadId);
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make(`${name}:create`),
+        threadId,
+        projectId: ProjectId.make(`project:${name}`),
+        title: name,
+        modelSelection: selection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: cwd,
+        createdBy: "user",
+        creationSource: "web",
+      });
+      const firstCompleted = yield* runCompleted;
+      yield* send("first", selection, "start_immediately");
+      yield* worker.drain();
+      yield* Fiber.join(firstCompleted);
+      yield* worker.drain();
+      const originalId = (yield* read).thread.activeProviderThreadId;
+
+      const running = yield* saw(
+        (event) => event.type === "provider-turn.updated" && event.payload.status === "running",
+      );
+      yield* send(
+        "second",
+        { instanceId: compactingId, model: initialSelection.model },
+        "start_immediately",
+      );
+      yield* worker.drain();
+      yield* Fiber.join(running);
+      const { input: compacting, providerTurnId } = (yield* Ref.get(state)).activeTurn!;
+
+      yield* send("before", selection, "queue_after_active");
+      // It reserved the session the other account is about to compact past.
+      assert.equal((yield* read).runs.at(-1)?.providerThreadId, originalId);
+      const now = yield* DateTime.now;
+      yield* eventSink.write({
+        events: [
+          {
+            id: EventId.make(`event:${name}:compaction`),
+            type: "turn-item.updated",
+            threadId,
+            runId: compacting.runId,
+            occurredAt: now,
+            payload: {
+              id: TurnItemId.make(`${name}:compaction`),
+              threadId,
+              runId: compacting.runId,
+              nodeId: compacting.rootNodeId,
+              providerThreadId: compacting.providerThread.id,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 1_000,
+              status: "completed",
+              title: null,
+              startedAt: now,
+              completedAt: now,
+              updatedAt: now,
+              type: "compaction",
+              driver,
+            },
+          },
+        ],
+      });
+      yield* send("after", selection, "queue_after_active");
+
+      const secondCompleted = yield* runCompleted;
+      yield* Queue.offer(reported, {
+        type: "turn.terminal",
+        driver,
+        providerThreadId: compacting.providerThread.id,
+        providerTurnId,
+        runOrdinal: compacting.runOrdinal,
+        status: "completed",
+        failure: null,
+        threadDisposition: "reusable",
+      });
+      yield* Fiber.join(secondCompleted);
+      yield* worker.drain();
+      for (const _queued of ["before", "after"]) {
+        const completed = yield* runCompleted;
+        yield* orchestrator.resumeQueuedRuns;
+        yield* worker.drain();
+        yield* Fiber.join(completed);
+        yield* worker.drain();
+      }
+
+      const { runs, providerThreads } = yield* read;
+      assert.deepEqual(
+        runs.map((run) => run.status),
+        ["completed", "completed", "completed", "completed"],
+      );
+      const [before, after] = runs.slice(2).map((run) => run.providerThreadId);
+      assert.notEqual(before, originalId);
+      assert.equal(after, before);
+      assert.equal(
+        providerThreads.find((providerThread) => providerThread.id === before)?.providerInstanceId,
+        providerInstanceId,
+      );
+    }).pipe(Effect.provide(ProviderReplayHarness.layerWithRegistry({ name }, layerRegistry)));
+  }),
 );
 
 // Thread IDs hold colons, which Windows file names cannot.

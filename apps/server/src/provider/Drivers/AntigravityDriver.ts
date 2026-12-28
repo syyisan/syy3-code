@@ -57,11 +57,14 @@ import { isLauncherExecutable } from "../localBinaryProbe.ts";
 import { brokenRuntimeError } from "../providerCompatibility.ts";
 import * as AntigravityUsage from "./AntigravityUsage.ts";
 import {
+  ANTIGRAVITY_HELPER_RESOURCE_MESSAGE,
+  AntigravityHelperResourceError,
   antigravityAuthConfigIssue,
   antigravityAuthLabel,
   antigravityAuthUsesBrowser,
   buildAntigravityAcpSpawnInput,
   isAntigravitySignInRequiredError,
+  configuredMcpServerNames,
   prepareAntigravityProfile,
   resolveAntigravityInstanceDirectories,
   type AntigravityAuthConfig,
@@ -104,8 +107,14 @@ import {
   type ProviderDriver,
   type ProviderInstance,
 } from "@t3tools/provider-core/server/driver";
-import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
-import { DeferringFailedCheck } from "@t3tools/provider-core/server/managedProvider";
+import {
+  mergeProviderInstanceEnvironment,
+  withVendorCliInstallPath,
+} from "@t3tools/provider-core/server/instanceEnvironment";
+import {
+  AutomaticCheck,
+  DeferringFailedCheck,
+} from "@t3tools/provider-core/server/managedProvider";
 import { withInstanceIdentity } from "@t3tools/provider-core/server/instanceIdentity";
 import { readProviderStatusCache, resolveProviderStatusCachePath } from "../providerStatusCache.ts";
 import { discoverAntigravitySkills, resolveAntigravityUserHome } from "./AntigravitySkills.ts";
@@ -113,6 +122,7 @@ import { discoverAntigravitySkills, resolveAntigravityUserHome } from "./Antigra
 const DRIVER = ProviderDriverKind.make("antigravity");
 const decodeSettings = Schema.decodeSync(AntigravitySettings);
 const isNodeRuntimeUnavailableError = Schema.is(NodeRuntimeUnavailableError);
+const isAntigravityHelperResourceError = Schema.is(AntigravityHelperResourceError);
 const isAcpRequestError = Schema.is(AcpErrors.AcpRequestError);
 const isProviderSetupError = Schema.is(ProviderSetupError);
 const isAcpErrorDetails = Schema.is(Schema.Struct({ details: Schema.String }));
@@ -429,7 +439,9 @@ export const AntigravityDriver: ProviderDriver<
     };
     const authConfigIssue = antigravityAuthConfigIssue(auth);
     const platform = yield* HostProcess.Platform;
-    const processEnvironment = yield* mergeProviderInstanceEnvironment(environment);
+    const processEnvironment = yield* withVendorCliInstallPath(
+      yield* mergeProviderInstanceEnvironment(environment),
+    );
     const userHome = resolveAntigravityUserHome(
       platform,
       processEnvironment,
@@ -646,11 +658,17 @@ export const AntigravityDriver: ProviderDriver<
             }),
         ),
       );
+      // Unreadable settings withhold the user's global servers: one of them may be turned off.
+      const userMcpServersExcept = yield* host.settings.get.pipe(
+        Effect.map(configuredMcpServerNames),
+        Effect.orElseSucceed(() => undefined),
+      );
       const profile = yield* prepareAntigravityProfile({
         profileDirectory,
         baseEnv: processEnvironment,
         auth,
         userHome,
+        userMcpServersExcept,
       }).pipe(
         Effect.provideService(FileSystem.FileSystem, fileSystem),
         Effect.provideService(Path.Path, path),
@@ -663,10 +681,17 @@ export const AntigravityDriver: ProviderDriver<
                 detail: nodeRuntimeUnavailableMessage("Antigravity sign-in"),
                 cause,
               })
-            : cause,
+            : isAntigravityHelperResourceError(cause.cause)
+              ? new ProviderSetupError({
+                  instanceId,
+                  operation: "start",
+                  detail: ANTIGRAVITY_HELPER_RESOURCE_MESSAGE,
+                  cause,
+                })
+              : cause,
         ),
       );
-      // Read after the profile is prepared: on Windows that copies the user's current mcp_config.json.
+      // Read after the profile is prepared: that copies the user's current mcp_config.json.
       const profileMcpNames = yield* readAntigravityProfileMcpNames(profileDirectory).pipe(
         Effect.provideService(FileSystem.FileSystem, fileSystem),
         Effect.provideService(Path.Path, path),
@@ -816,11 +841,12 @@ export const AntigravityDriver: ProviderDriver<
         .makeTempDirectoryScoped({ prefix: "t3-antigravity-setup-" })
         .pipe(
           Effect.mapError(
-            () =>
+            (cause) =>
               new ProviderSetupError({
                 instanceId,
                 operation: "start",
                 detail: "Could not create an Antigravity setup workspace.",
+                cause,
               }),
           ),
         );
@@ -863,11 +889,12 @@ export const AntigravityDriver: ProviderDriver<
         .makeTempDirectoryScoped({ prefix: "t3-antigravity-login-" })
         .pipe(
           Effect.mapError(
-            () =>
+            (cause) =>
               new ProviderSetupError({
                 instanceId,
                 operation: "start",
                 detail: "Could not create an Antigravity setup workspace.",
+                cause,
               }),
           ),
         );
@@ -1255,7 +1282,7 @@ export const AntigravityDriver: ProviderDriver<
           ? provider.onAuthRequired
           : // The health check reports setup failures too, so re-run it to put this one on the card.
             cause._tag === "ProviderSetupError"
-            ? provider.snapshot.refresh
+            ? provider.snapshot.refresh.pipe(Effect.provideService(AutomaticCheck, true))
             : Effect.void,
       ),
       Effect.mapError((cause) =>
@@ -1315,7 +1342,7 @@ export const AntigravityDriver: ProviderDriver<
                   }),
               ),
             ),
-      orchestrationAdapter,
+      orchestrationAdapter: { ...orchestrationAdapter, retired: authFlow.retired },
       textGeneration,
       auth: authFlow.controller,
       invalidateCaches: installation.invalidateUpdateCheck,

@@ -16,6 +16,7 @@ import {
   type VcsListRefsInput,
   type VcsListRefsResult,
   type GitManagerServiceError,
+  type VcsError,
   type GitPreparePullRequestThreadInput,
   type GitPreparePullRequestThreadResult,
   type GitPullRequestRefInput,
@@ -51,6 +52,8 @@ export class GitWorkflowService extends Context.Service<
     readonly hasCommit: (input: {
       readonly cwd: string;
       readonly refName: string;
+      /** Reads a commit a partial clone does not hold as missing, instead of fetching it. */
+      readonly localOnly?: boolean;
     }) => Effect.Effect<boolean, GitCommandError>;
     readonly hasRefNamed: (input: {
       readonly cwd: string;
@@ -111,6 +114,7 @@ export class GitWorkflowService extends Context.Service<
       input: VcsCreateWorktreeInput,
       options?: GitVcsDriver.CreateWorktreeOptions,
     ) => Effect.Effect<VcsCreateWorktreeResult, GitCommandError>;
+    readonly prepareWorktreeCheckout: GitVcsDriver.GitVcsDriver["Service"]["prepareWorktreeCheckout"];
     readonly updateWorktreeSubmodules: (input: {
       readonly cwd: string;
       readonly worktreePath: string;
@@ -144,6 +148,7 @@ export class GitWorkflowService extends Context.Service<
       GitCommandError
     >;
     readonly resolveWorktreeBaseRemote: GitVcsDriver.GitVcsDriver["Service"]["resolveWorktreeBaseRemote"];
+    readonly ensureCommit: GitVcsDriver.GitVcsDriver["Service"]["ensureCommit"];
     readonly fetchWorktreeBaseCommit: (input: {
       readonly cwd: string;
       readonly refName: string;
@@ -157,9 +162,7 @@ export class GitWorkflowService extends Context.Service<
       remoteName: string,
     ) => Effect.Effect<string | null, GitCommandError>;
     readonly removeWorktree: GitVcsDriver.GitVcsDriver["Service"]["removeWorktree"];
-    readonly pruneWorktrees: (input: {
-      readonly cwd: string;
-    }) => Effect.Effect<void, GitCommandError>;
+    readonly pruneWorktrees: GitVcsDriver.GitVcsDriver["Service"]["pruneWorktrees"];
     readonly deleteLocalBranch: (
       input: GitVcsDriver.GitDeleteLocalBranchInput,
     ) => Effect.Effect<void, GitCommandError>;
@@ -216,6 +219,9 @@ function nonRepositoryListRefs(): VcsListRefsResult {
   };
 }
 
+const detectionDetail = (cause: VcsError, fallback: string) =>
+  cause._tag === "VcsRepositoryDetectionError" ? cause.detail : fallback;
+
 /** @public */
 export const make = Effect.gen(function* () {
   const registry = yield* VcsDriverRegistry.VcsDriverRegistry;
@@ -257,7 +263,10 @@ export const make = Effect.gen(function* () {
           new GitManagerError({
             operation,
             cwd,
-            detail: "Failed to resolve the VCS driver for this Git workflow.",
+            detail: detectionDetail(
+              cause,
+              "Failed to resolve the VCS driver for this Git workflow.",
+            ),
             cause,
           }),
       ),
@@ -276,7 +285,10 @@ export const make = Effect.gen(function* () {
             operation,
             command: "vcs-route",
             cwd,
-            detail: "Failed to resolve the VCS driver for this Git command.",
+            detail: detectionDetail(
+              cause,
+              "Failed to resolve the VCS driver for this Git command.",
+            ),
             cause,
           }),
       ),
@@ -361,6 +373,7 @@ export const make = Effect.gen(function* () {
             cwd: input.cwd,
             args: ["rev-parse", "--verify", `${input.refName}^{commit}`],
             allowNonZeroExit: true,
+            ...(input.localOnly === true ? { env: { GIT_NO_LAZY_FETCH: "1" } } : {}),
           }),
         ),
         Effect.map((result) => result.exitCode === 0),
@@ -545,6 +558,7 @@ export const make = Effect.gen(function* () {
         Effect.andThen(gitManager.createWorktree(input, options)),
       );
     }),
+    prepareWorktreeCheckout: gitManager.prepareWorktreeCheckout,
     updateWorktreeSubmodules: Effect.fn("GitWorkflowService.updateWorktreeSubmodules")(
       function (input) {
         return ensureGitCommand("GitWorkflowService.updateWorktreeSubmodules", input.cwd).pipe(
@@ -600,6 +614,11 @@ export const make = Effect.gen(function* () {
         );
       },
     ),
+    ensureCommit: Effect.fn("GitWorkflowService.ensureCommit")(function (input) {
+      return ensureGitCommand("GitWorkflowService.ensureCommit", input.cwd).pipe(
+        Effect.andThen(git.ensureCommit(input)),
+      );
+    }),
     fetchWorktreeBaseCommit: Effect.fn("GitWorkflowService.fetchWorktreeBaseCommit")(
       function (input) {
         return ensureGitCommand("GitWorkflowService.fetchWorktreeBaseCommit", input.cwd).pipe(

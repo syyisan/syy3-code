@@ -13,11 +13,17 @@ import {
   type SpeechTranscriptionOptions,
 } from "@t3tools/contracts";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
-import { cloudSpeechLanguages, effectiveSpeechLanguage } from "@t3tools/shared/speech";
+import {
+  cloudSpeechLanguages,
+  effectiveSpeechLanguage,
+  speechPcmDurationMs,
+} from "@t3tools/shared/speech";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Predicate from "effect/Predicate";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
@@ -34,12 +40,34 @@ const endpoints = {
 };
 const OPENROUTER_CATALOG_URL =
   "https://openrouter.ai/api/v1/models?output_modalities=transcription&zdr=true";
+const CLOUD_REQUEST_BASE_TIMEOUT_MS = 2 * 60_000;
 const isApiKey = Schema.is(CloudSpeechApiKey);
 const isModelId = Schema.is(CloudSpeechModelId);
 const sameCredential = Schema.toEquivalence(SettingsSecretValue);
 const OpenRouterCatalog = Schema.Struct({
   data: Schema.Array(Schema.Struct({ id: Schema.String, name: Schema.optionalKey(Schema.String) })),
 });
+
+const decodeJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
+
+/**
+ * The provider's error code and type. Its message can echo part of the API key or a dictionary
+ * term, so only values shaped like an identifier are kept for the server's records.
+ */
+function describeRejection(status: number, body: string) {
+  const json = Option.getOrUndefined(decodeJson(body));
+  const nested = Predicate.hasProperty(json, "error") ? json.error : undefined;
+  const details = [nested, json].flatMap((value) => [
+    Predicate.hasProperty(value, "code") ? value.code : undefined,
+    Predicate.hasProperty(value, "type") ? value.type : undefined,
+  ]);
+  const identifiers = details.filter(
+    (value) =>
+      typeof value === "number" ||
+      (typeof value === "string" && /^[a-z]+(?:[_.-][a-z]+)*$/i.test(value) && value.length <= 64),
+  );
+  return [`HTTP ${status}`, ...new Set(identifiers)].join(" ");
+}
 
 function wave(samples: Float32Array) {
   const buffer = new ArrayBuffer(44 + samples.length * 2);
@@ -217,7 +245,8 @@ export const layer = Layer.effect(
             ? openRouterBody(model!, audio, language)
             : audioBody(provider, audio, language, options),
         );
-        const unavailable = () => new CloudSpeechError({ provider, reason: "unavailable" });
+        const unavailable = (cause: unknown) =>
+          new CloudSpeechError({ provider, reason: "unavailable", cause });
         // A catalog fetch or vault lookup may have outlived the credential it started with.
         const current = (yield* credentials)[provider];
         if (!current || !sameCredential(source, current))
@@ -225,10 +254,14 @@ export const layer = Layer.effect(
             provider,
             reason: current ? "key-changed" : "missing-key",
           });
-        const response = yield* execute(request).pipe(Effect.mapError(unavailable));
+        // The request holds the key and the dictionary, so only the network failure is kept.
+        const response = yield* execute(request).pipe(
+          Effect.mapError((error) => unavailable(error.cause ?? new Error(error.reason._tag))),
+        );
+        // The error body is read after the deadline below, so it cannot cost the reason.
         if (response.status < 200 || response.status >= 300)
-          return yield* new CloudSpeechError({
-            provider,
+          return {
+            rejected: response,
             reason:
               response.status === 429
                 ? "rate-limit"
@@ -237,10 +270,14 @@ export const layer = Layer.effect(
                   : response.status === 404 && provider === "openrouter"
                     ? "model-unavailable"
                     : "unavailable",
-          });
+          } as const;
         const { text } = yield* HttpClientResponse.schemaBodyJson(
           EnvironmentSpeechTranscriptionResult,
-        )(response).pipe(Effect.mapError(unavailable));
+        )(response).pipe(
+          Effect.mapError(() =>
+            unavailable(new Error(`HTTP ${response.status} with an unreadable transcription`)),
+          ),
+        );
         const corrected = applySpeechAliases(text, options.speechCustomWords);
         return (
           options.speechRemoveFillerWords
@@ -248,12 +285,30 @@ export const layer = Layer.effect(
             : corrected
         ).trim();
       },
-      (effect, provider) =>
+      (effect, provider, pcm) =>
         effect.pipe(
           Effect.timeoutOrElse({
-            duration: "2 minutes",
+            // A long recording takes longer to upload and transcribe; timing out loses the paid work.
+            duration: CLOUD_REQUEST_BASE_TIMEOUT_MS + speechPcmDurationMs(pcm),
             orElse: () => Effect.fail(new CloudSpeechError({ provider, reason: "unavailable" })),
           }),
+          Effect.filterOrElse(
+            (result) => typeof result === "string",
+            ({ rejected, reason }) =>
+              rejected.text.pipe(
+                Effect.timeout("2 seconds"),
+                Effect.orElseSucceed(() => ""),
+                Effect.flatMap((body) =>
+                  Effect.fail(
+                    new CloudSpeechError({
+                      provider,
+                      reason,
+                      cause: new Error(describeRejection(rejected.status, body)),
+                    }),
+                  ),
+                ),
+              ),
+          ),
         ),
     );
     return CloudSpeech.of({ configured, models, setKey, transcribe });

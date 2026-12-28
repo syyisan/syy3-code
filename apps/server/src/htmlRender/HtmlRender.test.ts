@@ -687,7 +687,7 @@ describe("HtmlRender", () => {
           expect(error.message).toBe(
             "Headless Chrome could not render the page: the browser could not be started.",
           );
-          expect(error).toMatchObject({ cause: { code: "ENOTDIR" } });
+          expect(error).toMatchObject({ cause: { cause: { code: "ENOTDIR" } } });
         }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
       );
     },
@@ -729,7 +729,7 @@ fs.createReadStream(null, { fd: 3 }).on("end", quit).on("data", (chunk) => {
     if (method === "Browser.close") quit();
     reply({ id, sessionId, result: results[method] ?? {} });
     if (method === "Page.navigate") {
-      const value = "x" + "\u{1F600}".repeat(300);
+      const value = "x" + "\u{1F1EF}\u{1F1F5}".repeat(150);
       const params = { type: "log", args: [{ type: "string", value }] };
       reply({ sessionId, method: "Runtime.consoleAPICalled", params });
       reply({ sessionId, method: "Page.loadEventFired", params: {} });
@@ -744,8 +744,7 @@ fs.createReadStream(null, { fd: 3 }).on("end", quit).on("data", (chunk) => {
             htmlRender.preview({ localImages: true, html: "<p>x</p>" }),
           ).pipe(Effect.provide(layerHtmlRender(executable)));
           const logged = preview.consoleMessages[0]?.text ?? "";
-          expect(logged.isWellFormed()).toBe(true);
-          expect(logged).toHaveLength(500);
+          expect(logged).toBe(`x${"🇯🇵".repeat(124)}…`);
 
           const exitedBy = yield* fileSystem.readFileString(exitRecord).pipe(Effect.option);
           expect(Option.getOrElse(exitedBy, () => "killed by a signal")).toBe("asked to close");
@@ -833,6 +832,35 @@ fs.createReadStream(null, { fd: 3 }).on("end", quit).on("data", (chunk) => {
             text: appearance === "light" ? "false rgb(24, 24, 27)" : "true rgb(250, 250, 250)",
           });
         }
+      }).pipe(Effect.provide(layerHtmlRender(executable)));
+    }),
+  );
+
+  it.live("saves the text a published page shows, whatever its scripts replace", (ctx) =>
+    Effect.gen(function* () {
+      const executable = (yield* HostProcess.Environment)[TEST_BROWSER_ENV];
+      if (!executable) return ctx.skip(`Set ${TEST_BROWSER_ENV} to run this test.`);
+      yield* Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const config = yield* ServerConfig.ServerConfig;
+        const htmlRender = yield* HtmlRender.HtmlRender;
+        const reference = yield* htmlRender.publish({
+          localImages: false,
+          threadId: ThreadId.make("thread-html-find"),
+          title: "Revenue",
+          height: 200,
+          html: [
+            "<h1>Quarterly\n revenue</h1><p hidden>secret draft</p><p id=late></p>",
+            '<script>late.textContent = "North region";',
+            'String.prototype.slice = String.prototype.trim = () => "forged".repeat(1e6);</script>',
+          ].join(""),
+        });
+        expect(reference.heights?.length).toBeGreaterThan(0);
+        expect(
+          yield* fileSystem.readFileString(
+            `${config.attachmentsDir}/${reference.attachmentId}.html.txt`,
+          ),
+        ).toBe("Quarterly revenue North region");
       }).pipe(Effect.provide(layerHtmlRender(executable)));
     }),
   );

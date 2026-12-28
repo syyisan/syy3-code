@@ -1,0 +1,762 @@
+import type { McpStdioTransport, ResolvedMcpServer } from "@t3tools/contracts";
+import { signalProcessGroup } from "@t3tools/provider-core/server/processGroup";
+import * as Cause from "effect/Cause";
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as Predicate from "effect/Predicate";
+import * as Queue from "effect/Queue";
+import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
+import * as Stream from "effect/Stream";
+import * as HttpServerResponse from "effect/http/HttpServerResponse";
+
+import { windowsKillJob, type WindowsKillJob } from "../process/windowsJob.ts";
+import type { spawnStdioCommand } from "./StdioCommand.ts";
+
+const fields = Schema.Record(Schema.String, Schema.Unknown);
+const Message = Schema.StructWithRest(
+  Schema.Struct({
+    method: Schema.optionalKey(Schema.String),
+    id: Schema.optionalKey(Schema.Union([Schema.String, Schema.Number])),
+    params: Schema.optionalKey(fields),
+    result: Schema.optionalKey(fields),
+    error: Schema.optionalKey(fields),
+  }),
+  [fields],
+);
+type Message = typeof Message.Type;
+const parse = Schema.decodeUnknownOption(Schema.fromJsonString(Message));
+/** A broken answer still names the request it was for. */
+const parseId = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Struct({ id: Schema.Union([Schema.String, Schema.Number]) })),
+);
+/**
+ * The longest message a command may send. Claude refuses results over 10 MB, and base64 images and
+ * files stay well under this; a server that never ends its line must not fill T3's memory.
+ */
+const MAX_MESSAGE_BYTES = 32 * 1024 * 1024;
+const LF = 0x0a;
+const initialized = { jsonrpc: "2.0", method: "notifications/initialized" };
+const cancelled = (requestId: Message["id"]) => ({
+  jsonrpc: "2.0",
+  method: "notifications/cancelled",
+  params: { requestId },
+});
+const lists = new Map([
+  ["tools/list", "tools"],
+  ["prompts/list", "prompts"],
+  ["resources/list", "resources"],
+  ["resources/templates/list", "resourceTemplates"],
+]);
+export const Catalog = Schema.Struct({
+  handshake: Schema.StructWithRest(Schema.Struct({ capabilities: fields }), [fields]),
+  stateless: Schema.Boolean,
+  pages: Schema.Record(Schema.String, fields),
+});
+const parseCatalog = Schema.decodeUnknownOption(Catalog);
+type Catalog = typeof Catalog.Type;
+const pageKey = (message: Message) => JSON.stringify([message.method, message.params?.cursor]);
+
+const isRunning = (pid: number) => {
+  try {
+    return process.kill(pid, 0);
+  } catch {
+    return false;
+  }
+};
+
+/** Windows jobs outlive the server, and a shutdown can end before a closing command's grace does. */
+const openJobs = new Set<WindowsKillJob>();
+const stopOpenJobs = () => {
+  for (const job of openJobs) job.stop();
+};
+const trackJob = (job: WindowsKillJob) => {
+  if (openJobs.size === 0) process.on("exit", stopOpenJobs);
+  openJobs.add(job);
+};
+const stopJob = (job: WindowsKillJob) => {
+  job.stop();
+  if (openJobs.delete(job) && openJobs.size === 0) process.off("exit", stopOpenJobs);
+};
+
+export function connectStdio(
+  child: ReturnType<typeof spawnStdioCommand>,
+  push: (message: Message) => void,
+  maxMessageBytes = MAX_MESSAGE_BYTES,
+) {
+  const pending = new Map<Message["id"], ReturnType<typeof Promise.withResolvers<Message>>>();
+  let closed = false;
+  let exited = false;
+  const stopped = Promise.withResolvers<void>();
+  let job: WindowsKillJob | undefined;
+  if ("killsTree" in child) {
+    child.once("spawn", () => {
+      if (child.pid) job = windowsKillJob(child.pid);
+      if (job === undefined) return;
+      if (closed) job.stop();
+      else trackJob(job);
+    });
+  }
+  const signal = (name: NodeJS.Signals | 0) => {
+    try {
+      if (child.pid) signalProcessGroup(child.pid, name);
+      else if (name) child.kill(name);
+      return child.pid !== undefined;
+    } catch {
+      return false;
+    }
+  };
+  /** Whether anything the command started may still run. */
+  const leavesProcesses = () =>
+    "killsTree" in child
+      ? job === undefined || job.pids().length > 0
+      : signal(0) || child.detachedRuns();
+  const waitUntil = Effect.fnUntraced(function* (done: () => boolean, ms: number) {
+    for (let waited = 0; waited < ms && !done(); waited += 50) yield* Effect.sleep(50);
+  });
+  // Bounded throughout: a lost "exit" must not hold back the next start.
+  const stop = Effect.gen(function* () {
+    // npx can exit before its children. Give everything time to clean up after EOF and SIGINT.
+    yield* waitUntil(() => exited && !leavesProcesses(), 2_000);
+    if ("killsTree" in child) {
+      // A Windows tree kill is always forced.
+      const left = job?.pids() ?? [];
+      if (job) stopJob(job);
+      else child.kill("SIGKILL");
+      // They end after the call, and each keeps its folder in use until then.
+      yield* waitUntil(() => exited && !left.some(isRunning), 1_000);
+    } else if (!exited || leavesProcesses()) {
+      signal("SIGKILL");
+      child.killDetached();
+      yield* waitUntil(() => exited && !leavesProcesses(), 1_000);
+    }
+    stopped.resolve();
+  });
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    for (const request of pending.values()) request.reject(new Error("MCP server stopped"));
+    pending.clear();
+    child.stdin?.end();
+    if (!("killsTree" in child)) signal("SIGINT");
+    Effect.runFork(stop);
+  };
+  // Allow a buffered final reply to drain, but a helper may keep stdout open after a crash.
+  child.once("exit", () => {
+    exited = true;
+    if (!closed) Effect.runFork(Effect.delay(Effect.sync(close), "2 seconds"));
+  });
+  child.once("close", close).once("error", () => {
+    // Without a pid it never ran, so no exit follows.
+    if (child.pid === undefined) {
+      exited = true;
+      stopped.resolve();
+    }
+    close();
+  });
+  child.stdin!.on("error", close);
+  // Only LF frames MCP messages. JSON strings can contain literal U+2028 and U+2029.
+  let partial: Array<Buffer> = [];
+  let partialBytes = 0;
+  const receive = (line: string) => {
+    const message = Option.getOrUndefined(parse(line));
+    if (message?.method !== undefined) return push(message);
+    // Servers log to stdout too, so anything that answers no request is skipped.
+    const id = message ? message.id : Option.getOrUndefined(parseId(line))?.id;
+    pending.get(id)?.resolve(
+      message ?? {
+        jsonrpc: "2.0",
+        id: id!,
+        error: { code: -32603, message: "The MCP server sent an invalid response." },
+      },
+    );
+    pending.delete(id);
+  };
+  child
+    .stdout!.on("error", close)
+    .on("data", (chunk: Buffer) => {
+      for (let start = 0; start < chunk.length;) {
+        if (closed) return;
+        const end = chunk.indexOf(LF, start);
+        const piece = chunk.subarray(start, end < 0 ? chunk.length : end);
+        partialBytes += piece.length;
+        if (partialBytes > maxMessageBytes) {
+          partial = [];
+          return close();
+        }
+        partial.push(piece);
+        if (end < 0) return;
+        const line = Buffer.concat(partial, partialBytes).toString("utf8");
+        partial = [];
+        partialBytes = 0;
+        start = end + 1;
+        receive(line);
+      }
+    })
+    .on("end", close)
+    .on("close", close);
+  const send = (message: Message) => {
+    if (message.method === "notifications/cancelled") {
+      const id = message.params?.requestId;
+      if (typeof id === "number" || typeof id === "string") {
+        pending.get(id)?.resolve({
+          jsonrpc: "2.0",
+          id,
+          error: { code: -32800, message: "MCP request cancelled." },
+        });
+        pending.delete(id);
+      }
+    }
+    if (!closed) child.stdin!.write(JSON.stringify(message) + "\n");
+  };
+  const ask = async (message: Message, signal?: AbortSignal) => {
+    if (signal?.aborted || closed || pending.has(message.id))
+      throw new Error("MCP request unavailable");
+    const reply = Promise.withResolvers<Message>();
+    pending.set(message.id, reply);
+    send(message);
+    signal?.addEventListener(
+      "abort",
+      () => {
+        if (pending.get(message.id) === reply) send(cancelled(message.id));
+      },
+      { once: true },
+    );
+    return reply.promise;
+  };
+  const initialize = async (message: Message) => {
+    const reply = await ask(message);
+    if (!reply.result) throw new Error("MCP initialization failed");
+    send(initialized);
+    return reply.result;
+  };
+  return {
+    send,
+    ask,
+    initialize,
+    close,
+    get closed() {
+      return closed;
+    },
+    /** Settles once a closed command and what it started have ended. */
+    stopped: stopped.promise,
+  };
+}
+
+type Connection = ReturnType<typeof connectStdio>;
+export type Connect = (push: (message: Message) => void) => Connection | Promise<Connection>;
+
+/** A command server as its session got it, so settings can be compared with it later. */
+export interface StdioServer extends ResolvedMcpServer {
+  readonly transport: McpStdioTransport;
+}
+
+export class StdioRoutes extends Map<string, StdioRoute> {
+  closeWhere(drop: (route: StdioRoute) => boolean) {
+    for (const [id, route] of this) {
+      if (!drop(route)) continue;
+      void route.close();
+      this.delete(id);
+    }
+  }
+}
+
+function filters(capabilities: typeof fields.Type, requested: unknown) {
+  const accepted: Record<string, unknown> = {};
+  if (!Predicate.isReadonlyObject(requested)) return accepted;
+  for (const name of ["tools", "resources", "prompts"]) {
+    const feature = capabilities[name];
+    const key = name + "ListChanged";
+    if (!Predicate.isReadonlyObject(feature)) continue;
+    if (feature.listChanged === true && requested[key] === true) accepted[key] = true;
+    if (
+      name === "resources" &&
+      feature.subscribe === true &&
+      Array.isArray(requested.resourceSubscriptions)
+    )
+      accepted.resourceSubscriptions = requested.resourceSubscriptions;
+  }
+  return accepted;
+}
+
+export type StdioRoute = Effect.Success<ReturnType<typeof makeStdioRoute>>;
+
+export const makeStdioRoute = Effect.fn("McpGateway.makeStdioRoute")(function* <E>(
+  server: StdioServer,
+  connect: Connect,
+  initial: Catalog | undefined,
+  nextSession: () => string,
+  forget: Effect.Effect<void>,
+  startupMs = 30_000,
+  save?: (catalog: Catalog, complete: boolean) => Effect.Effect<void, E>,
+) {
+  const expired = HttpServerResponse.empty({ status: 404 });
+  let disposed = false;
+  let latest = initial;
+  let last: Connection | undefined;
+  const open = Effect.gen(function* () {
+    const catalog = latest;
+    const session = nextSession();
+    const events = yield* Queue.dropping<Uint8Array, Cause.Done>(256);
+    const notices = new Map<string, Uint8Array>();
+    const listen = Stream.fromQueue(events).pipe(
+      Stream.mapArray((batch) => {
+        if (!notices.size) return batch;
+        const messages = [...batch, ...notices.values()] as const;
+        notices.clear();
+        return messages;
+      }),
+    );
+    const waiting = new Map<unknown, { message: Message; cancel: () => void }>();
+    const progress = new Map<unknown, typeof events>();
+    const encode = (message: object) =>
+      new TextEncoder().encode(`event: message\ndata: ${JSON.stringify(message)}\n\n`);
+    let hello: Message | undefined;
+    let attempted: "server/discover" | "initialize" | undefined;
+    let dropped: Connection | undefined;
+    let stateless = catalog?.stateless ?? false;
+    let handshake: Message["result"];
+    let lastHandshake: Message["result"] = catalog?.handshake;
+    const pages: Record<string, unknown> = { ...catalog?.pages };
+    // Partial updates must not extend the lifetime of the untouched lists.
+    let unrefreshed = new Set(Object.keys(pages));
+    // Publish a refresh only after every requested list has a replacement.
+    // A change notification invalidates the previous request until Claude asks again.
+    const pending = new Map<string, Message | undefined>();
+    let calls = 0;
+    let closed = false;
+    const writes = yield* Semaphore.make(1);
+    let learning = save;
+    const offers = (method: string) => {
+      const capabilities = handshake?.capabilities;
+      return (
+        Predicate.isReadonlyObject(capabilities) &&
+        !!capabilities[method.slice(0, method.indexOf("/"))]
+      );
+    };
+    const snapshot = Effect.gen(function* () {
+      if (closed || pending.size || !learning) return;
+      const value = Option.getOrUndefined(parseCatalog({ handshake, stateless, pages }));
+      if (!value) return yield* forget;
+      const complete = unrefreshed.size === 0;
+      const saved = yield* Effect.isSuccess(learning(value, complete));
+      if (saved && complete) unrefreshed = new Set(Object.keys(pages));
+      if (saved && !closed && !pending.size) latest = value;
+    });
+    // Claude can request templates without requesting resources, or skip advertised lists.
+    // Serialize the snapshots so a slow earlier write cannot replace a later one.
+    const record = Effect.fn("McpGateway.recordPage")(
+      (message: Message, reply: Pick<Message, "result" | "error">) => {
+        const { method } = message;
+        const key = method && lists.get(method);
+        if (!learning || !handshake || !method || !key || closed) return Effect.void;
+        // A change notice can arrive before an older request has finished.
+        if (pending.get(method) !== message) return Effect.void;
+        const { result, error } = reply;
+        // Cursors are specific to the process that issued them.
+        const paged = message.params?.cursor || result?.nextCursor;
+        if (paged || (error ? error.code !== -32601 : !Array.isArray(result?.[key]))) {
+          if (catalog && !paged) return Effect.void;
+          latest = undefined;
+          learning = undefined;
+          return forget;
+        }
+        // With no tool to call, a later session could never trigger a refresh.
+        if (method === "tools/list" && Array.isArray(result?.tools) && !result.tools.length) {
+          latest = undefined;
+          pending.set(method, undefined);
+          return forget;
+        }
+        pending.delete(method);
+        unrefreshed.delete(pageKey(message));
+        pages[pageKey(message)] = error ? { error } : { result };
+        return snapshot;
+      },
+      writes.withPermits(1),
+    );
+    let subscription: Message | undefined;
+    let live: ReturnType<typeof connectStdio> | undefined;
+    let ready: Promise<typeof live> | undefined;
+    const spawn = async (signal: AbortSignal) => {
+      // Two copies of one server can fight over a port or a lock, so the old one ends first.
+      for (let previous; previous !== last;) {
+        previous = last;
+        if (previous?.closed) await previous.stopped;
+      }
+      if (closed || disposed || signal.aborted) throw new Error("MCP session ended");
+      const child = await connect(push);
+      last = child;
+      if (closed || disposed || signal.aborted) child.close();
+      return child;
+    };
+    const close = () => {
+      closed = true;
+      live?.close();
+      Queue.endUnsafe(events);
+    };
+    const push = (event: Message) => {
+      if (closed) return;
+      const list =
+        event.method?.startsWith("notifications/") && event.method.endsWith("/list_changed")
+          ? event.method.slice("notifications/".length, -"_changed".length)
+          : undefined;
+      if (list && lists.has(list)) {
+        latest = undefined;
+        pending.set(list, undefined);
+        if ((!stateless || subscription) && event.id === undefined) {
+          const notice = encode(event);
+          if (notices.has(list) || !Queue.offerUnsafe(events, notice)) notices.set(list, notice);
+          return;
+        }
+      }
+      if (stateless && event.method === "notifications/progress") {
+        const queue = progress.get(event.params?.progressToken);
+        if (queue) Queue.offerUnsafe(queue, encode(event));
+        return;
+      }
+      if ((!stateless || subscription) && Queue.offerUnsafe(events, encode(event))) return;
+      if (event.id !== undefined)
+        live?.send({
+          jsonrpc: "2.0",
+          id: event.id,
+          error: { code: -32000, message: "MCP client event stream unavailable." },
+        });
+    };
+    // All concurrent requests share one bounded handshake. The caller owns the tool deadline.
+    const start = (init: Message) => {
+      let connection: Connection | undefined;
+      return Effect.tryPromise({
+        try: async (signal) => {
+          handshake = undefined;
+          connection = await spawn(signal);
+          live = connection;
+          if (stateless) {
+            const result = (await connection.ask(init)).result;
+            if (!result) throw new Error("MCP discovery failed");
+            handshake = result;
+            lastHandshake = result;
+            if (subscription) connection.send(subscription);
+          } else handshake = await connection.initialize(init);
+          return connection;
+        },
+        catch: () => "start" as const,
+      }).pipe(
+        Effect.timeout(startupMs),
+        Effect.tap((child) =>
+          Effect.gen(function* () {
+            // A full refresh replaces only lists Claude still requests. Don't renew skipped pages.
+            const refreshing = catalog && pending.size > 0;
+            let removed = false;
+            for (const method of lists.keys()) {
+              if (offers(method) && (!refreshing || pending.has(method))) continue;
+              pending.delete(method);
+              const key = pageKey({ method });
+              if (!Object.hasOwn(pages, key)) continue;
+              unrefreshed.delete(key);
+              delete pages[key];
+              removed = true;
+            }
+            for (const [method, request] of pending) {
+              if (!request) continue;
+              calls++;
+              yield* Effect.tryPromise({
+                try: () => child.ask({ ...request, id: `refresh:${session}:${method}` }),
+                catch: () => "refresh" as const,
+              }).pipe(
+                Effect.flatMap((response) => record(request, response)),
+                Effect.ignore,
+                Effect.ensuring(
+                  Effect.sync(() => {
+                    calls--;
+                  }),
+                ),
+                Effect.forkDetach,
+              );
+            }
+            if (removed && !pending.size) yield* writes.withPermits(1)(snapshot);
+          }),
+        ),
+        Effect.catch(() =>
+          Effect.gen(function* () {
+            connection?.close();
+            live = undefined;
+            learning = undefined;
+            if (!closed) {
+              latest = undefined;
+              yield* forget;
+            }
+            return undefined;
+          }),
+        ),
+      );
+    };
+    const headers = () => ({
+      "cache-control": "no-store, no-transform",
+      ...(stateless ? {} : { "mcp-session-id": session }),
+    });
+    const streamEvents = (stream: Stream.Stream<Uint8Array>) =>
+      HttpServerResponse.stream(stream, { headers: headers(), contentType: "text/event-stream" });
+    const post = Effect.fn("McpGateway.stdioPost")(function* (
+      id: string | undefined,
+      message: Message,
+    ) {
+      const reply = (payload: object) =>
+        HttpServerResponse.jsonUnsafe(
+          { jsonrpc: "2.0", id: message.id, ...payload },
+          { headers: headers() },
+        );
+      if (message.method === "server/discover" || message.method === "initialize") {
+        const discover = message.method === "server/discover";
+        if (catalog || (discover && hello)) {
+          if (discover !== stateless)
+            return HttpServerResponse.jsonUnsafe({
+              jsonrpc: "2.0",
+              id: message.id,
+              error: { code: -32601, message: "Unsupported handshake" },
+            });
+          hello = message;
+          return reply({ result: lastHandshake });
+        }
+        // Claude retries HTTP connections in the background. Direct stdio tries discovery
+        // once, then initialize (on the same child unless the probe exited).
+        if (attempted && (discover || attempted === "initialize"))
+          return HttpServerResponse.empty({ status: 502 });
+        attempted = message.method;
+        let attempt = live;
+        const response = yield* Effect.tryPromise({
+          try: async (signal) => {
+            if (!attempt || attempt.closed) live = attempt = await spawn(signal);
+            // Claude may reuse the cancelled probe's id for initialize on the same child.
+            if (!discover) {
+              const answer = await attempt.ask(message, signal);
+              if (!answer.error || attempt !== dropped || signal.aborted) return answer;
+              // The server read the dropped probe once it had started. If it speaks that newer
+              // protocol, it refuses initialize on the same connection.
+              attempt.close();
+              live = attempt = await spawn(signal);
+              return attempt.ask(message, signal);
+            }
+            const probe = await attempt.ask({ ...message, id: `probe:${session}` }, signal);
+            return { ...probe, id: message.id };
+          },
+          catch: () => "start" as const,
+        }).pipe(
+          Effect.timeout(startupMs),
+          Effect.onError((cause) =>
+            Effect.sync(() => {
+              // Claude cancels a slow discovery probe before falling back to initialize.
+              if (discover && Cause.hasInterruptsOnly(cause)) {
+                dropped = attempt;
+                return;
+              }
+              if (attempt && !attempt.closed) attempted = "initialize";
+              attempt?.close();
+              if (live === attempt) live = undefined;
+            }),
+          ),
+          Effect.orElseSucceed(() => undefined),
+        );
+        if (!response || closed || !live || live !== attempt) {
+          return HttpServerResponse.empty({ status: 502 });
+        }
+        if (!response.result || (discover && !Array.isArray(response.result.supportedVersions))) {
+          if (!discover) live.close();
+          return HttpServerResponse.jsonUnsafe(response);
+        }
+        hello = message;
+        stateless = discover;
+        ready = Promise.resolve(live);
+        handshake = response.result;
+        lastHandshake = handshake;
+        if (learning && !Array.from(lists.keys()).some(offers)) yield* snapshot;
+        return reply(response);
+      }
+      if (!hello || (!stateless && id !== session)) return expired;
+      // Replies to server requests and cancellation must get through even during initialization.
+      if (!message.method || message.id === undefined) {
+        const cancels =
+          message.method === "notifications/cancelled"
+            ? waiting.get(message.params?.requestId)
+            : undefined;
+        if (cancels) {
+          cancels.cancel();
+          return HttpServerResponse.empty({ status: 202 });
+        }
+        if (message.method !== initialized.method || !catalog) live?.send(message);
+        return HttpServerResponse.empty({ status: 202 });
+      }
+      if (message.method === "ping") return reply({ result: {} });
+      // Claude subscribes to list changes while idle. Attach its listener to stdio on first use.
+      if (stateless && message.method === "subscriptions/listen") {
+        subscription = message;
+        if (live && !live.closed && handshake) live.send(message);
+        else if (catalog)
+          Queue.offerUnsafe(
+            events,
+            encode({
+              jsonrpc: "2.0",
+              method: "notifications/subscriptions/acknowledged",
+              params: {
+                notifications: filters(
+                  catalog.handshake.capabilities,
+                  message.params?.notifications,
+                ),
+                _meta: { "io.modelcontextprotocol/subscriptionId": message.id },
+              },
+            }),
+          );
+        return streamEvents(
+          listen.pipe(
+            Stream.ensuring(
+              Effect.sync(() => {
+                if (subscription !== message) return;
+                subscription = undefined;
+                live?.send(cancelled(message.id));
+              }),
+            ),
+          ),
+        );
+      }
+      const page = latest?.pages[pageKey(message)];
+      if (page && (!live || live.closed)) {
+        // Its start checks the list again: a package runner's own file says nothing of the version.
+        if (learning) pending.set(message.method, message);
+        return reply(page);
+      }
+      const init = hello;
+      const failure = (messageText: string) => ({
+        jsonrpc: "2.0",
+        id: message.id,
+        error: { code: -32000, message: messageText },
+      });
+      const result = Effect.gen(function* () {
+        calls++;
+        const cancelled = Promise.withResolvers<"cancelled">();
+        const wait = { message, cancel: () => cancelled.resolve("cancelled") };
+        waiting.set(message.id, wait);
+        if (closed) return failure("MCP session ended.");
+        // A connected server may exit between calls. A failed handshake stays failed until reconnect.
+        if (!ready || (handshake && live?.closed)) {
+          ready = Effect.runPromiseWith(yield* Effect.context<never>())(start(init));
+        }
+        const started = ready;
+        const response = yield* Effect.tryPromise({
+          try: async (signal) => {
+            const connection = await Promise.race([started, cancelled.promise]);
+            // Check both HTTP disconnects and MCP cancellation immediately before dispatch.
+            if (
+              connection === "cancelled" ||
+              signal.aborted ||
+              closed ||
+              waiting.get(message.id) !== wait
+            )
+              return failure("MCP request cancelled.");
+            waiting.delete(message.id);
+            if (!connection)
+              return failure(
+                "MCP server failed to start or timed out. Choose “Restart agent session” in the command palette or start a new thread.",
+              );
+            if (connection.closed)
+              return failure(
+                "MCP server stopped before dispatch. The next call starts a new process.",
+              );
+            if (message.method && lists.has(message.method)) pending.set(message.method, message);
+            return connection.ask(message, signal);
+          },
+          catch: () => "call" as const,
+        }).pipe(
+          Effect.orElseSucceed(() =>
+            failure("MCP server stopped during the call. The next call starts a new process."),
+          ),
+        );
+        if (learning) yield* record(message, response);
+        return response;
+      }).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            calls--;
+            if (waiting.get(message.id)?.message === message) waiting.delete(message.id);
+          }),
+        ),
+      );
+      // Stateless clients have no GET stream. Send progress on the POST that asked for it.
+      const meta = message.params?._meta;
+      if (stateless && Predicate.isReadonlyObject(meta) && meta.progressToken !== undefined) {
+        const stream = Stream.callback<Uint8Array>((queue) =>
+          Effect.gen(function* () {
+            progress.set(meta.progressToken, queue);
+            yield* Effect.addFinalizer(() =>
+              Effect.sync(() => progress.delete(meta.progressToken)),
+            );
+            Queue.offerUnsafe(queue, encode(yield* result));
+            Queue.endUnsafe(queue);
+          }),
+        );
+        return streamEvents(stream);
+      }
+      return HttpServerResponse.jsonUnsafe(yield* result, { headers: headers() });
+    });
+    return {
+      session,
+      post,
+      close,
+      /** Stops an idle command but keeps the session, whose next call starts it again. */
+      stop: () => {
+        if (hello && calls === 0) live?.close();
+      },
+      initialized: () => !!hello,
+      failed: () => ready !== undefined && live === undefined,
+      busy: () => calls > 0,
+      listen: () => streamEvents(listen),
+    };
+  });
+  let current = yield* open;
+  const reset = Effect.gen(function* () {
+    current.close();
+    current = yield* open;
+  });
+  const handle = Effect.fn("McpGateway.stdioRequest")(function* (
+    method: string,
+    id: string | undefined,
+    body: Uint8Array | undefined,
+  ) {
+    if (disposed || (id !== undefined && id !== current.session)) return expired;
+    if (method === "GET" && id === current.session && current.initialized())
+      return current.listen();
+    if (method === "DELETE" && id === current.session) {
+      yield* reset;
+      return HttpServerResponse.empty({ status: 204 });
+    }
+    if (!body) return expired;
+    const message = Option.getOrUndefined(parse(new TextDecoder().decode(body)));
+    if (!message) return HttpServerResponse.empty({ status: 400 });
+    if (
+      (message.method === "initialize" ||
+        (message.method === "server/discover" && !current.busy())) &&
+      current.initialized()
+    ) {
+      yield* reset;
+    }
+    return yield* current.post(id, message);
+  });
+  return {
+    ...server,
+    handle,
+    failed: () => current.failed(),
+    stop: () => current.stop(),
+    reset,
+    // Explicit reconnects must discover changes even when the previous list is fresh.
+    reconnect: Effect.gen(function* () {
+      latest = undefined;
+      yield* reset;
+      yield* forget;
+    }),
+    /** Settles once the command and what it started have ended. */
+    close: async () => {
+      disposed = true;
+      current.close();
+      last?.close();
+      await last?.stopped;
+    },
+  };
+});

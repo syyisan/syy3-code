@@ -1,3 +1,4 @@
+import { graphemePrefix } from "@t3tools/shared/graphemes";
 import {
   isDeliveredProviderTurn,
   latestProviderTurnForAttempt,
@@ -33,10 +34,7 @@ function compactLabel(value: unknown, maxLength = MAX_LABEL_LENGTH): string | un
   const text = value.replaceAll(/\s+/g, " ").trim();
   if (text.length === 0) return undefined;
   if (text.length <= maxLength) return text;
-  // Half an emoji serializes to a lone surrogate escape, which provider JSON parsers reject.
-  const last = text.charCodeAt(maxLength - 2);
-  const end = last >= 0xd800 && last <= 0xdbff ? maxLength - 2 : maxLength - 1;
-  return `${text.slice(0, end)}…`;
+  return `${graphemePrefix(text, maxLength - 1)}…`;
 }
 
 /** A bounded label that keeps its id suffix whole whenever it fits. */
@@ -150,6 +148,10 @@ export function cancelledRosterTaskWork(task: OrchestrationV2PendingBackgroundTa
     ...owner,
   };
 }
+
+/** The label without the id the agent needs to resume the work. */
+export const cancelledWorkName = (work: Pick<Work, "label">): string =>
+  work.label.replace(/ \((?:id|subagent) .*\)$/, "");
 
 const MAX_NOTE_ENTRIES = 10;
 
@@ -317,6 +319,30 @@ export function stoppedPullRequestWatchesNote(links: ReadonlyArray<ThreadPullReq
   ].join("\n");
 }
 
+/**
+ * Whether the run before this one on its provider thread failed and this app interrupted its turn.
+ * Claude records that interrupt as the user rejecting the running tool, so the next turn corrects it.
+ */
+export function previousTurnInterruptedOnFailure(input: {
+  readonly run: Pick<OrchestrationV2Run, "id" | "providerThreadId">;
+  readonly runs: ReadonlyArray<OrchestrationV2Run>;
+  readonly providerTurns: ReadonlyArray<
+    Pick<OrchestrationV2ProviderTurn, "runAttemptId" | "ordinal" | "status">
+  >;
+}): boolean {
+  const previous = latestStartedRun(
+    input.runs.filter((candidate) => candidate.id !== input.run.id),
+    input.run.providerThreadId,
+  );
+  return (
+    previous?.status === "failed" &&
+    latestProviderTurnForAttempt(input.providerTurns, previous.activeAttemptId)?.status ===
+      "interrupted"
+  );
+}
+
+export const SERVER_FAILURE_INTERRUPT_NOTE = `Note: ${APP_NAME} stopped your previous turn because of a server error, not because of the user. A tool call reported as rejected or interrupted by the user in that turn was cut short by that error; no person asked you to stop.`;
+
 type ProviderTurnState = Pick<
   OrchestrationV2ProviderTurn,
   "runAttemptId" | "providerThreadId" | "status" | "promptDropped"
@@ -365,6 +391,25 @@ export function carriesAwaitedWorkOf(
   return (source.restartCancelledBackgroundWork ?? []).some(
     (work) => work.runId !== undefined && isAwaitedWork(work) && owns(work.runId),
   );
+}
+
+function awaitedWorkOwners(
+  source: Pick<OrchestrationV2Run, "id" | "restartCancelledBackgroundWork">,
+): ReadonlyArray<RunId> {
+  return (source.restartCancelledBackgroundWork ?? [])
+    .filter(isAwaitedWork)
+    .map((work) => work.runId ?? source.id);
+}
+
+/**
+ * The runs whose work the continuation of `source` carries on. Lost work is recorded on the
+ * thread's latest run, so a completed source can be linked only to restart an earlier run's work.
+ */
+export function restartContinuedRunIds(
+  source: Pick<OrchestrationV2Run, "id" | "status" | "restartCancelledBackgroundWork">,
+): ReadonlyArray<RunId> {
+  const owners = awaitedWorkOwners(source);
+  return source.status === "completed" && owners.length > 0 ? owners : [source.id, ...owners];
 }
 
 export function runOutcome(
@@ -470,13 +515,23 @@ export function delegatedTaskAwaitsWork(
   );
 }
 
-/** A follow-up task's latest run, passing over queued work it no longer waits on, as the original task does. */
+/**
+ * A follow-up task's latest run, passing over queued work it no longer waits on, as the original
+ * task does. A held answer to its question is still its next work; a cancelled task passes no
+ * messages, as it waits for none.
+ */
 export function delegatedTaskResultRun(
   runs: ReadonlyArray<OrchestrationV2Run>,
+  messages: ReadonlyArray<Pick<OrchestrationV2ConversationMessage, "id" | "runId">>,
 ): OrchestrationV2Run | undefined {
+  const answerRunIds = new Set(
+    messages.flatMap((message) => (message.id.startsWith("async-answer:") ? [message.runId] : [])),
+  );
   const taskRuns = runs.toSorted((a, b) => b.ordinal - a.ordinal);
   const awaited = taskRuns.filter(
-    (run) => !cancelledBeforeStart(run) && !(run.status === "queued" && run.queueHeld === true),
+    (run) =>
+      !cancelledBeforeStart(run) &&
+      !(run.status === "queued" && run.queueHeld === true && !answerRunIds.has(run.id)),
   );
   // Executing work reports the task's state; a reordered queue can finish a newer run before an older one.
   const executing = awaited.find((run) =>

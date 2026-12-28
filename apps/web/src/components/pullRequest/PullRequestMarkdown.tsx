@@ -6,18 +6,24 @@ import {
   SOURCE_CONTROL_MEDIA_ASSET,
   type AssetResource,
   type EnvironmentId,
+  type ProjectId,
   type ScopedThreadRef,
 } from "@t3tools/contracts";
 import { createContext, useContext } from "react";
 import type { MarkdownExtensions } from "~/markdown/wordsHast";
 
 import { useAssetUrlRefresh, useAssetUrlState } from "~/assets/assetUrls";
+import { WebLink } from "~/browser/WebLink";
 import { cn } from "~/lib/utils";
 import { PULL_REQUESTS_PANEL_REF } from "~/rightPanelStore";
 
 import ChatMarkdown from "../ChatMarkdown";
 import { MediaVideoPlayer } from "../media/MediaVideoPlayer";
-import { splitPullRequestBody, type PullRequestBodySegment } from "./pullRequestMarkdown.logic";
+import {
+  pullRequestFootnoteExtensions,
+  splitPullRequestBody,
+  type PullRequestBodySegment,
+} from "./pullRequestMarkdown.logic";
 
 export const PullRequestMarkdownContext = createContext<{
   /** Stable per repository, so comments share one renderer and its parse cache. */
@@ -26,6 +32,7 @@ export const PullRequestMarkdownContext = createContext<{
   threadRef: ScopedThreadRef | null;
   /** The change request's `owner/name`, which can differ from the checkout the body renders in. */
   repository: string | null;
+  projectId?: ProjectId | undefined;
 } | null>(null);
 
 /** The list page panel that links in thread-less markdown open in; the Issues page provides its own. */
@@ -38,12 +45,14 @@ function PullRequestHostVideo({
   url,
   fetchUrl,
   repository,
+  threadRef,
 }: {
   environmentId: EnvironmentId;
   cwd: string;
   url: string;
   fetchUrl: string;
   repository: string | undefined;
+  threadRef: ScopedThreadRef | undefined;
 }) {
   const gt = useGT();
   const resource: AssetResource = {
@@ -60,6 +69,7 @@ function PullRequestHostVideo({
     <MediaVideoPlayer
       src={src === null ? null : src + markdownImageSourceFragment(url)}
       originalUrl={url}
+      threadRef={threadRef}
       label={gt("Pull request video")}
       className="w-full"
       videoClassName="rounded-lg border border-border/60"
@@ -128,10 +138,15 @@ function PullRequestBodySegmentView({
         cwd={cwd}
         threadRef={threadRef}
         pullRequestPanelRef={threadRef ?? listPanelRef}
+        projectId={context?.projectId}
         environmentId={environmentId}
-        {...(context ? { extensions: context.extensions } : {})}
+        {...(segment.kind === "markdown" && segment.footnotes
+          ? { extensions: pullRequestFootnoteExtensions(context?.extensions, segment.footnotes) }
+          : context
+            ? { extensions: context.extensions }
+            : {})}
         lineBreaks={lineBreaks}
-        sourceControlMedia
+        sourceControlContent
         sourceControlMediaRepository={repository}
         onTaskListChange={
           onTaskListChange && segment.kind === "markdown"
@@ -155,6 +170,7 @@ function PullRequestBodySegmentView({
         url={segment.url}
         fetchUrl={hostMedia.fetchUrl}
         repository={repository}
+        threadRef={threadRef}
       />
     );
   }
@@ -164,6 +180,7 @@ function PullRequestBodySegmentView({
         key={`${segment.id}:${segment.url}`}
         src={segment.url}
         originalUrl={segment.url}
+        threadRef={threadRef}
         label={gt("Pull request video")}
         className="w-full"
         videoClassName="rounded-lg border border-border/60"
@@ -171,11 +188,9 @@ function PullRequestBodySegmentView({
     );
   }
   return (
-    // Desktop converts blocked _blank navigation to openExternal.
-    <a
+    <WebLink
       href={segment.url}
-      rel="noreferrer noopener"
-      target="_blank"
+      threadRef={threadRef ?? null}
       className="flex items-center gap-2 rounded-lg border border-border/60 bg-muted/30 px-3 py-2 text-sm hover:bg-muted/60"
     >
       <PaperclipIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
@@ -186,7 +201,7 @@ function PullRequestBodySegmentView({
         </T>
       </span>
       <ExternalLinkIcon aria-hidden className="size-3 shrink-0 text-muted-foreground" />
-    </a>
+    </WebLink>
   );
 }
 
@@ -218,6 +233,7 @@ export function PullRequestMarkdown({
         className,
       )}
       data-image-gallery
+      data-markdown-document
     >
       {segments.map((segment) => (
         <PullRequestBodySegmentView

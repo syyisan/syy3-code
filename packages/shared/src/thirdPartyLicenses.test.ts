@@ -1,7 +1,9 @@
+import { mFallback } from "gt-i18n";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
   decodeThirdPartyLicenseManifest,
+  filterThirdPartyLicenseEntries,
   thirdPartyLicenseEntryKey,
   type ThirdPartyLicenseEntry,
 } from "./thirdPartyLicenses.js";
@@ -35,6 +37,17 @@ describe("third-party license manifests", () => {
         entries: [{ ...ENTRIES[0]!, sourceUrl: "javascript:alert(1)" }],
       }),
     ).toThrow("invalid shape");
+  });
+
+  it("finds entries by their translated bundle label, typed without accents", () => {
+    const translate = ((message: string) =>
+      mFallback(message) === "Mobile" ? "Móvil" : mFallback(message)) as typeof mFallback;
+    const names = (query: string) =>
+      filterThirdPartyLicenseEntries(ENTRIES, query, translate).map((entry) => entry.name);
+    expect(names("movil")).toEqual(["sample-icons"]);
+    expect(names("móvil icons")).toEqual(["sample-icons"]);
+    expect(names("mobile")).toEqual(["sample-icons"]);
+    expect(names("react")).toEqual(["react"]);
   });
 
   it("uses distinct navigation keys when names and versions contain delimiters", () => {

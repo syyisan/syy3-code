@@ -1,7 +1,6 @@
 import {
   assistantCitationsToPlainText,
   collectAssistantCitations,
-  splitsSurrogatePair,
 } from "@t3tools/shared/assistantCitations";
 import { GITHUB_ALERT_MARKER } from "@t3tools/shared/markdownGithubAlerts";
 import { scriptNumber } from "@t3tools/shared/scriptNumber";
@@ -10,9 +9,10 @@ import {
   isAttachmentOnlyBootstrapPrompt,
   replaceComposerContextReferences,
 } from "@t3tools/shared/composerContextReferences";
+import { graphemePrefix } from "@t3tools/shared/graphemes";
 import type { Nodes } from "hast";
 
-import { isMarkdownHardBreak, markdownTree } from "~/markdown/wordsHast";
+import { isEscapedAlertQuote, isMarkdownHardBreak, markdownTree } from "~/markdown/wordsHast";
 
 import type { MessagesTimelineRow } from "./MessagesTimeline.logic";
 
@@ -64,8 +64,10 @@ function resolveFinalAssistantTextForTurn(
 }
 
 // Elements whose children run together; every other element is separated by a space.
+// A tight list item holds its text bare, without the paragraph a loose one wraps it in.
 const INLINE_PARENTS = new Set([
   "p",
+  "li",
   "h1",
   "h2",
   "h3",
@@ -166,6 +168,12 @@ function markdownNodeText(node: Nodes): string {
     return node.properties.checked ? "[x]" : "[ ]";
   }
   if (node.type !== "element" && node.type !== "root") return "";
+  // Footnote markers and the footnote list are not part of the message's prose.
+  if (
+    node.type === "element" &&
+    (node.properties.dataFootnotes !== undefined || node.properties.dataFootnoteRef !== undefined)
+  )
+    return "";
   if (node.type === "element" && node.tagName === "blockquote") {
     // A GitHub alert's marker shows as the callout's label, as wordsHast reads it, not as text.
     const paragraph = node.children.find((child) => child.type === "element");
@@ -175,6 +183,7 @@ function markdownNodeText(node: Nodes): string {
     if (
       opening?.type === "text" &&
       alert &&
+      !isEscapedAlertQuote(node) &&
       (alert[0].endsWith("\n") ||
         first?.children.length === 1 ||
         isMarkdownHardBreak(first?.children[1]))
@@ -203,9 +212,12 @@ export function markdownPlainText(markdown: string, options?: { singleTilde?: bo
 }
 
 // The tooltip shows a few lines; bound parsing work for long messages and streaming responses.
-function markdownMinimapPreview(markdown: string | null, options?: { singleTilde?: boolean }) {
+function markdownMinimapPreview(
+  markdown: string | null,
+  options?: { escapeHtml?: boolean; singleTilde?: boolean },
+) {
   if (markdown === null) return null;
-  const compact = markdownNodeText(markdownTree(markdown.slice(0, 1_500), options))
+  const compact = markdownNodeText(markdownTree(graphemePrefix(markdown, 1_500), options))
     .replace(/\s+/g, " ")
     .trim();
   return compact.length > 0 ? compact : null;
@@ -223,9 +235,9 @@ function userMessagePreview(text: string) {
   let markdown = replaceComposerContextReferences(text, (reference) => hide(reference.label));
   for (const { source } of collectAssistantCitations(markdown))
     markdown = markdown.replace(source, () => hide(assistantCitationsToPlainText(source)));
-  const preview = markdownMinimapPreview(markdown, { singleTilde: false });
+  const preview = markdownMinimapPreview(markdown, { escapeHtml: true, singleTilde: false });
   const line = preview?.replace(/[\uE000-\uF8FF]/g, (token) => hidden.get(token) ?? token);
-  return line ? line.slice(0, splitsSurrogatePair(line, 1_500) ? 1_499 : 1_500) : null;
+  return line ? graphemePrefix(line, 1_500) : null;
 }
 
 export function resolveTimelineMinimapPreview(

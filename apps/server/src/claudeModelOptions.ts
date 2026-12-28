@@ -23,6 +23,8 @@ export interface CompiledClaudeModelSelection {
   readonly apiModelId: string;
   readonly effort: string | undefined;
   readonly promptEffort: string | undefined;
+  /** The effort choice in use, the model's own when none was picked; undefined when Claude Code picks. */
+  readonly effortChoice: string | undefined;
   readonly settings: Readonly<Record<string, boolean>>;
   /** The alias of a custom model named like one, which Claude Code would otherwise expand. */
   readonly pinnedAlias: string | undefined;
@@ -69,6 +71,9 @@ export function compileClaudeModelSelection(
     apiModelId,
     effort,
     promptEffort,
+    // The catalog's `default` choice is no effort: Claude Code decides and does not say.
+    effortChoice:
+      promptEffort ?? (effort === undefined || effort === "default" ? undefined : resolvedEffort),
     settings,
     pinnedAlias,
     queryIdentity: JSON.stringify({

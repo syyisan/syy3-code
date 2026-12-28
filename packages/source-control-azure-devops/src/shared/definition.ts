@@ -9,19 +9,20 @@ import {
   parseIssuePath,
   parseCommitPath,
   remoteWebOrigin,
+  repositoryUrlFromPagePath,
 } from "@t3tools/source-control-core/shared/definition";
 import { icon } from "./icon.ts";
 
 // Azure DevOps Server runs on any hostname; its `_git` route identifies it.
 const CHANGE_REQUEST_PATH = /^\/((?:[^/]+\/)*_git\/[^/]+)\/pullrequest\/(\d+)(?:\/|$)/u;
+// `_git/_full/{repo}` and `_git/_optimized/{repo}` are clone URLs, so they stay as written.
+const REPOSITORY_PAGE_PATH = /^\/((?:[^/]+\/)*_git\/(?!_(?:full|optimized)(?:\/|$))[^/]+)/u;
 const COMMIT_PATH = /^\/((?:[^/]+\/)*_git\/[^/]+)\/commit\/([0-9a-f]+)\/?$/iu;
 // Work items belong to the project: /{organization}/{project}/_workitems/edit/{id}.
 const WORK_ITEM_PATH = /^\/([^/]+\/[^/]+)\/_workitems\/edit\/(\d+)(?:\/|$)/u;
 // A legacy organization is its hostname: https://{organization}.visualstudio.com/{project}/...
 const LEGACY_WORK_ITEM_PATH = /^\/([^/]+)\/_workitems\/edit\/(\d+)(?:\/|$)/u;
 const CHECKOUT_COMMAND = /^az\s+repos\s+pr\s+checkout\s+(.+)$/i;
-const CHANGE_REQUEST_REFERENCE =
-  /^https:\/\/(?:dev\.azure\.com\/[^/\s]+(?:\/[^/\s]+)?|[^/\s]+\.visualstudio\.com(?:\/DefaultCollection)?(?:\/[^/\s]+)?)\/_git\/[^/\s]+\/pullrequest\/(\d+)(?:[/?#].*)?$/i;
 
 // `ssh.dev.azure.com` is the default SSH clone host (git@ssh.dev.azure.com:v3/org/project/repo),
 // so any `*.dev.azure.com` subdomain is Azure. Legacy hosts stay under `.visualstudio.com`,
@@ -61,10 +62,28 @@ function canonicalRepositoryKey(key: string): string | null {
       "dev.azure.com/$1/$2/_git/$3",
     )
     .replace(
-      /^([^.]+)\.visualstudio\.com\/(?:defaultcollection\/)?([^/]+)\/_git\/([^/]+)$/u,
-      "dev.azure.com/$1/$2/_git/$3",
-    );
+      /^([^./]+)\.visualstudio\.com\/(?:defaultcollection\/)?((?:[^/]+\/)?_git\/[^/]+)$/u,
+      "dev.azure.com/$1/$2",
+    )
+    // Shorthand URLs omit a project named like its repository; DefaultCollection is reserved.
+    .replace(/^(dev\.azure\.com\/[^/]+)\/(?:defaultcollection\/)?_git\/([^/]+)$/u, "$1/$2/_git/$2");
   return canonical.startsWith("dev.azure.com/") ? canonical : null;
+}
+
+/**
+ * The project in a repository key, or undefined where the key does not settle it. `_git/web`
+ * below an organization is short for a project named after its repository.
+ */
+export function azureDevOpsProjectOfKey(key: string, repository: string): string | undefined {
+  const lower = key.toLowerCase();
+  const [host = "", ...path] = (canonicalRepositoryKey(lower) ?? lower).split("/");
+  const at = path.indexOf("_git");
+  if (at === -1 || !isAzureHostname(host)) return undefined;
+  // Services keys start with the organization; a legacy organization is its hostname.
+  const project = path.slice(host === "dev.azure.com" ? 1 : 0, at).at(-1);
+  return project === undefined || project === "defaultcollection"
+    ? repository
+    : decodeUrlPathSegment(project);
 }
 
 function decodeUrlPathSegment(segment: string): string {
@@ -117,6 +136,9 @@ export const definition = defineSourceControl({
     return buildCommitUrl({ ...input, host, repository: path.join("/") }, "commit");
   },
   parseCommitUrl: (url) => parseCommitPath(url, COMMIT_PATH),
+  // Elsewhere any path below `_git` may be a nested clone URL or another host's page.
+  repositoryUrlFromPage: (url, known) =>
+    known ? repositoryUrlFromPagePath(url, REPOSITORY_PAGE_PATH) : null,
   // Servers on different ports are different servers, so a port stays in the link.
   parseChangeRequestUrl: (url) => {
     const link = parseChangeRequestPath(url, CHANGE_REQUEST_PATH);
@@ -158,7 +180,14 @@ export const definition = defineSourceControl({
     const args = CHECKOUT_COMMAND.exec(input)?.[1];
     return args ? checkoutCommandId(args) : null;
   },
-  isChangeRequestReference: (url) => CHANGE_REQUEST_REFERENCE.test(url),
+  // A project or repository named with spaces is pasted as written; its URL encodes them.
+  isChangeRequestReference: (url) => {
+    try {
+      return parseChangeRequestPath(new URL(url), CHANGE_REQUEST_PATH) !== null;
+    } catch {
+      return false;
+    }
+  },
   checkoutChangeRequestHost: () => null,
   recognizeRemote: ({ host, hostname }) =>
     isAzureHostname(hostname)

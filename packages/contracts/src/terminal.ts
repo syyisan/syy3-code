@@ -524,11 +524,13 @@ export class TerminalCwdStatError extends Schema.TaggedError<TerminalCwdStatErro
   "TerminalCwdStatError",
   {
     cwd: Schema.String,
+    /** What to tell the user, when the server knows why. */
+    detail: Schema.optional(Schema.String),
     cause: Schema.Defect(),
   },
 ) {
   override get message() {
-    return `Failed to access terminal cwd: ${this.cwd}`;
+    return this.detail ?? `Failed to access terminal cwd: ${this.cwd}`;
   }
 }
 

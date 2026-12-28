@@ -27,7 +27,7 @@ import {
   shortcutForContext,
   shortcutKeyFromEvent,
 } from "../../keybindings";
-import { getKeyboardLayoutMap } from "../../keyboardLayout";
+import { getKeyboardLayoutMap } from "@t3tools/shared/keyboardLayout";
 import { isMacPlatform } from "../../lib/utils";
 import { METRIC_OPTIONS, WINDOW_OPTIONS } from "../usage/usageShortcuts";
 
@@ -230,7 +230,9 @@ function keybindingRowId(command: KeybindingCommand, key: string, when: string):
 
 function conflictsWithWhen(leftWhen: string, rightWhen: string): boolean {
   if (leftWhen === "false" || rightWhen === "false") return false;
-  return leftWhen.length === 0 || rightWhen.length === 0 || leftWhen === rightWhen;
+  // An empty condition and "true" are both always active.
+  const always = (when: string) => when.length === 0 || when === "true";
+  return always(leftWhen) || always(rightWhen) || leftWhen === rightWhen;
 }
 
 export function keybindingConflictLabels(
@@ -540,9 +542,15 @@ export function buildKeybindingCommandOptions(
   for (const binding of keybindings) {
     commands.add(binding.command);
   }
-  return [...commands].toSorted((left, right) =>
-    compareCommands(left, right, (command) => commandLabel(command, resolve)),
-  );
+  const labels = new Map<KeybindingCommand, string>();
+  const label = (command: KeybindingCommand) => {
+    const cached = labels.get(command);
+    if (cached !== undefined) return cached;
+    const text = commandLabel(command, resolve);
+    labels.set(command, text);
+    return text;
+  };
+  return [...commands].toSorted((left, right) => compareCommands(left, right, label));
 }
 
 const COMMAND_LABELS: Partial<Record<KeybindingCommand, string>> = {
@@ -582,10 +590,11 @@ const COMMAND_LABELS: Partial<Record<KeybindingCommand, string>> = {
   "commandPalette.toggle": msg("Command Palette: Toggle"),
   "filePicker.toggle": msg("File Picker: Toggle"),
   "projectSearch.toggle": msg("Project Search: Toggle"),
-  "usage.open": msg("Usage: Open"),
+  "usage.open": msg("Usage: Toggle"),
   "theme.select": msg("Theme: Select"),
   "appearance.cycle": msg("Appearance: Cycle"),
   "themeEditor.toggle": msg("Theme Editor: Toggle"),
+  "broadcastMode.toggle": msg("Broadcast Mode: Toggle"),
   "composer.stash": msg("Composer: Stash"),
   "composer.host": msg("Composer: Host"),
   "composer.cycleHost": msg("Composer: Cycle Host"),
@@ -609,6 +618,9 @@ const COMMAND_LABELS: Partial<Record<KeybindingCommand, string>> = {
   "thread.next": msg("Thread: Next"),
   "thread.previousTurn": msg("Thread: Previous Turn"),
   "thread.nextTurn": msg("Thread: Next Turn"),
+  "thread.recent.next": msg("Recent Threads: Next"),
+  "thread.recent.previous": msg("Recent Threads: Previous"),
+  "thread.toggleRead": msg("Thread: Toggle Read/Unread"),
   "thread.settle": msg("Thread: Settle"),
   "thread.pin": msg("Thread: Pin"),
   "thread.popout": msg("Thread: Pop Out into Window"),
@@ -633,7 +645,7 @@ const USAGE_COMMAND_LABELS: Record<
 const LATE_COMMAND_LABELS: Partial<Record<KeybindingCommand, string>> = {
   "view.reopenClosed": msg("Reopen Closed Tab"),
   "preview.focusUrl": msg("Preview: Focus URL"),
-  "preview.find": msg("Preview: Find on Page"),
+  "preview.find": msg("Preview: Find on Page or in Markdown File"),
 };
 
 export function commandLabel(command: KeybindingCommand, resolve: MessageResolver = m): string {

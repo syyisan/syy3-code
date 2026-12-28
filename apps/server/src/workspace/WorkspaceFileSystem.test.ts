@@ -1,10 +1,13 @@
 // @effect-diagnostics nodeBuiltinImport:off - FileSystem cannot create a FIFO, and reads spy on native realpath.
 import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
+import * as NodeModule from "node:module";
 import * as NodePath from "@effect/platform-node/NodePath";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { it, describe, expect } from "@effect/vitest";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
@@ -17,6 +20,7 @@ import * as ServerConfig from "../config.ts";
 import { makeFakeWslHost } from "../testUtils/fakeWsl.ts";
 import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
+import { FileAccessRights } from "./fileAccessRights.ts";
 import * as KnownWorkspaces from "./KnownWorkspaces.ts";
 import * as WorkspaceEntries from "./WorkspaceEntries.ts";
 import * as WorkspaceFileSystem from "./WorkspaceFileSystem.ts";
@@ -55,6 +59,38 @@ const injectShortReads = Effect.fn("injectShortReads")(function* (target: string
   });
   yield* Effect.addFinalizer(() => Effect.sync(() => open.mockImplementation(native.open)));
 });
+
+/** Reads and sets POSIX access lists, for which `getfacl` and `setfacl` are often not installed. */
+const linuxAccessLists = () => {
+  const koffi = NodeModule.createRequire(import.meta.url)("koffi") as typeof import("koffi");
+  const libc = koffi.load(null);
+  const get = libc.func("intptr_t lgetxattr(const char *, const char *, void *, size_t)");
+  const set = libc.func("int lsetxattr(const char *, const char *, const void *, size_t, int)");
+  return {
+    get: (target: string) => {
+      const value = Buffer.alloc(1024);
+      const length: number = get(target, "system.posix_acl_access", value, value.length);
+      return value.subarray(0, Math.max(0, length)).toString("hex");
+    },
+    /** Owner rw, one more user r, group r, others nothing. */
+    set: (target: string, kind: "access" | "default") => {
+      const value = Buffer.alloc(4 + 5 * 8);
+      value.writeUInt32LE(2);
+      [
+        [0x01, 6, 0xffffffff],
+        [0x02, 4, 12345],
+        [0x04, 4, 0xffffffff],
+        [0x10, 4, 0xffffffff],
+        [0x20, 0, 0xffffffff],
+      ].forEach(([tag, rights, id], index) => {
+        value.writeUInt16LE(tag!, 4 + index * 8);
+        value.writeUInt16LE(rights!, 6 + index * 8);
+        value.writeUInt32LE(id!, 8 + index * 8);
+      });
+      expect(set(target, `system.posix_acl_${kind}`, value, value.length, 0)).toBe(0);
+    },
+  };
+};
 
 const whitespaceFilePaths =
   HostProcess.Platform.defaultValue() === "win32"
@@ -165,11 +201,16 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
           image,
           new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
         );
+        const archive = path.join(cwd, "archive");
+        const emptyZip = new Uint8Array(22);
+        emptyZip.set([0x50, 0x4b, 0x05, 0x06]);
+        yield* fs.writeFile(archive, emptyZip);
         expect(
-          (yield* service.getMetadata({ paths: [path.join(cwd, "run"), image] })).entries,
+          (yield* service.getMetadata({ paths: [path.join(cwd, "run"), image, archive] })).entries,
         ).toEqual([
           { kind: "file", byteLength: script.length, mimeType: "text/x-python" },
           { kind: "file", byteLength: 8, mimeType: "image/png" },
+          { kind: "file", byteLength: 22, mimeType: "application/zip" },
         ]);
       }),
     );
@@ -737,6 +778,39 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
         }),
     );
 
+    // Elsewhere `//tmp/x` opens `/tmp/x` while reading as a share, so a real link stands in for one.
+    it.effect.skipIf(!symlinksSupported || HostProcess.Platform.defaultValue() === "win32")(
+      "follows a relative link from where a linked workspace really is",
+      () =>
+        Effect.gen(function* () {
+          const workspaceFileSystem = yield* WorkspaceFileSystem.WorkspaceFileSystem;
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const repository = yield* makeTempDir;
+          const share = yield* makeTempDir;
+          const cwd = path.join(yield* makeTempDir, "linked");
+          yield* writeTextFile(share, "t3.json", "from the share\n");
+          yield* writeTextFile(repository, "packages/app/notes.md", "inside\n");
+          yield* writeTextFile(repository, "packages/shared.md", "beside\n");
+          const app = path.join(repository, "packages", "app");
+          yield* fs.symlink(app, cwd);
+          yield* fs.symlink(`/${share}`, path.join(repository, "packages", "brand"));
+          yield* fs.symlink("../brand/t3.json", path.join(app, "t3.json"));
+          yield* fs.symlink("../shared.md", path.join(app, "shared.md"));
+          yield* fs.symlink(path.join(cwd, "notes.md"), path.join(app, "named.md"));
+          const read = (relativePath: string) =>
+            workspaceFileSystem
+              .readFile({ cwd, relativePath, allowMissing: true })
+              .pipe(Effect.provideService(HostProcess.Platform, "win32"));
+
+          expect(yield* read("t3.json").pipe(Effect.flip)).toBeInstanceOf(
+            WorkspaceFileSystem.WorkspaceFilePathEscapeError,
+          );
+          expect((yield* read("shared.md")).contents).toBe("beside\n");
+          expect((yield* read("named.md")).contents).toBe("inside\n");
+        }),
+    );
+
     it.effect.skipIf(!symlinksSupported)(
       "refuses a Windows network share link before absolute reads, metadata, and writes follow it",
       () =>
@@ -966,10 +1040,10 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
         const path = yield* Path.Path;
         const cwd = yield* makeTempDir;
         const file = path.join(cwd, "notes.md");
-        const save = (contents: string, madeFrom: string) =>
+        const save = (contents: string, madeFrom: string, relativePath = "notes.md") =>
           workspaceFileSystem.writeFile({
             cwd,
-            relativePath: "notes.md",
+            relativePath,
             contents,
             ifRevisions: [fileContentRevision(madeFrom)],
           });
@@ -996,6 +1070,18 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
         expect(saves.filter(Exit.isSuccess)).toHaveLength(1);
         expect(yield* fileSystem.readFileString(file)).toBe(
           Exit.isSuccess(saves[0]!) ? "a\n" : "b\n",
+        );
+
+        // The same through two hard links, which are one file under two paths.
+        yield* writeTextFile(cwd, "notes.md", "shared\n");
+        yield* fileSystem.link(file, path.join(cwd, "linked.md"));
+        const linkedSaves = yield* Effect.all(
+          [Effect.exit(save("a\n", "shared\n")), Effect.exit(save("b\n", "shared\n", "linked.md"))],
+          { concurrency: "unbounded" },
+        );
+        expect(linkedSaves.filter(Exit.isSuccess)).toHaveLength(1);
+        expect(yield* fileSystem.readFileString(file)).toBe(
+          Exit.isSuccess(linkedSaves[0]) ? "a\n" : "b\n",
         );
 
         // The editor opens at most 1 MiB, but a file can grow over that while somebody types.
@@ -1122,7 +1208,11 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
           workspaceFileSystem.writeFile({ cwd, relativePath: "notes.md", contents: "two\n" }),
         );
 
-        expect(error).toMatchObject({ operation: "write-file" });
+        expect(error).toMatchObject({
+          operation: "write-file",
+          noSpace: true,
+          message: "Not enough disk space to save 'notes.md'.",
+        });
         expect(
           yield* Effect.promise(() => native.readFile(path.join(cwd, "notes.md"), "utf8")),
         ).toBe("one\n");
@@ -1219,6 +1309,454 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
 
         expect(error._tag).toBe("WorkspaceFileChangedError");
         expect(yield* Effect.promise(() => native.readdir(cwd))).toEqual([]);
+      }),
+    );
+
+    describe.runIf(HostProcess.Platform.defaultValue() === "linux")("on Linux", () => {
+      it.effect.each([
+        { file: "has its own access list", own: true },
+        { file: "has none, in a folder with a default one", own: false },
+      ])("replaces a file without changing who may read it: it $file", ({ own }) =>
+        Effect.gen(function* () {
+          const path = yield* Path.Path;
+          const cwd = yield* makeTempDir;
+          const file = path.join(cwd, "notes.md");
+          yield* writeTextFile(cwd, "notes.md", "one\n");
+          yield* Effect.promise(() => NodeFSP.chmod(file, 0o640));
+          const lists = linuxAccessLists();
+          if (own) lists.set(file, "access");
+          else lists.set(cwd, "default");
+          const before = lists.get(file);
+          const { ino, mode } = yield* Effect.promise(() => NodeFSP.stat(file));
+
+          yield* saveOverOne(cwd);
+
+          expect(before.length > 0).toBe(own);
+          expect(lists.get(file)).toBe(before);
+          const after = yield* Effect.promise(() => NodeFSP.stat(file));
+          expect(after.mode).toBe(mode);
+          expect(after.ino).not.toBe(ino);
+        }),
+      );
+    });
+
+    it.effect.runIf(HostProcess.Platform.defaultValue() === "win32")(
+      "replaces a file without losing its access list, attributes or streams",
+      () =>
+        Effect.gen(function* () {
+          const path = yield* Path.Path;
+          const cwd = yield* makeTempDir;
+          const file = path.join(cwd, "notes.md");
+          yield* writeTextFile(cwd, "notes.md", "one\n");
+          yield* writeTextFile(cwd, "notes.md:extra", "kept");
+          const run = (command: string, ...args: ReadonlyArray<string>) =>
+            NodeChildProcess.execFileSync(command, args, { encoding: "utf8" });
+          run("icacls", file, "/inheritance:d", "/grant", "*S-1-5-32-546:(R)");
+          run("attrib", "+h", file);
+          const describe = () => [run("icacls", file), run("attrib", file)];
+          const before = describe();
+          const { ino } = yield* Effect.promise(() => NodeFSP.stat(file, { bigint: true }));
+
+          yield* saveOverOne(cwd);
+
+          expect(describe()).toEqual(before);
+          expect(yield* Effect.promise(() => NodeFSP.readFile(`${file}:extra`, "utf8"))).toBe(
+            "kept",
+          );
+          expect(yield* Effect.promise(() => NodeFSP.readFile(file, "utf8"))).toBe("mine\n");
+          const after = yield* Effect.promise(() => NodeFSP.stat(file, { bigint: true }));
+          expect(after.ino).not.toBe(ino);
+        }),
+    );
+
+    it.effect.each(["linux", "win32"] as const)(
+      "on %s, writes into the file itself when its access rights cannot be copied",
+      (platform) =>
+        Effect.gen(function* () {
+          const path = yield* Path.Path;
+          const cwd = yield* makeTempDir;
+          const file = path.join(cwd, "notes.md");
+          yield* writeTextFile(cwd, "notes.md", "one\n");
+          const { ino } = yield* Effect.promise(() => NodeFSP.stat(file, { bigint: true }));
+          const service = yield* WorkspaceFileSystem.make.pipe(
+            Effect.provide(layerKnownWorkspacesTest),
+            Effect.provideService(FileAccessRights, {
+              copy: async () => null,
+              restrictToOwner: async () => false,
+            }),
+          );
+
+          yield* service
+            .writeFile({ cwd, relativePath: "notes.md", contents: "mine\n" })
+            .pipe(Effect.provideService(HostProcess.Platform, platform));
+
+          expect(yield* Effect.promise(() => NodeFSP.readFile(file, "utf8"))).toBe("mine\n");
+          const after = yield* Effect.promise(() => NodeFSP.stat(file, { bigint: true }));
+          expect(after.ino).toBe(ino);
+          expect(yield* Effect.promise(() => NodeFSP.readdir(cwd))).toEqual(["notes.md"]);
+        }),
+    );
+
+    const original = "the previous text\n".repeat(10_000);
+    /** A hard-linked file, and what a save through its own handle must leave alone. */
+    const linkedFile = Effect.fn("linkedFile")(function* () {
+      const path = yield* Path.Path;
+      const cwd = yield* makeTempDir;
+      const file = path.join(cwd, "notes.md");
+      yield* writeTextFile(cwd, "notes.md", original);
+      const native = yield* Effect.promise(() =>
+        vi.importActual<typeof NodeFSP>("node:fs/promises"),
+      );
+      const open = vi.mocked(NodeFSP.open);
+      yield* Effect.addFinalizer(() => Effect.sync(() => open.mockImplementation(native.open)));
+      const identity = Effect.promise(async () => {
+        const { ino, mode, uid, gid, nlink } = await native.lstat(file);
+        return { ino, mode, uid, gid, nlink };
+      });
+      yield* Effect.promise(async () => {
+        await native.chmod(file, 0o640);
+        await native.link(file, path.join(cwd, "linked.md"));
+      });
+      const names = Effect.promise(() => native.readdir(cwd).then((found) => found.toSorted()));
+      const service = yield* WorkspaceFileSystem.WorkspaceFileSystem;
+      const save = (contents: string) =>
+        service.writeFile({ cwd, relativePath: "notes.md", contents });
+      const read = (target: string) => Effect.promise(() => native.readFile(target, "utf8"));
+      /** Stops writes to the file itself halfway, and also those that would put it back. */
+      const stopWrites = (options: { readonly restores: boolean }) =>
+        open.mockImplementation(async (target, flags, mode) => {
+          const handle = await native.open(target, flags, mode);
+          if (target !== file) return handle;
+          handle.writeFile = async () => {
+            await handle.write("tw", 0);
+            await handle.truncate(2);
+            throw failWith("ENOSPC");
+          };
+          if (!options.restores) {
+            const write = handle.write.bind(handle);
+            Object.defineProperty(handle, "write", {
+              value: (data: string | Uint8Array, ...rest: Array<number>) =>
+                typeof data === "string"
+                  ? write(data, ...rest)
+                  : Promise.reject(failWith("ENOSPC")),
+            });
+          }
+          return handle;
+        });
+      return { path, cwd, file, native, open, identity, names, save, read, stopWrites };
+    });
+
+    it.effect.each([
+      { size: "shorter", contents: "short\n" },
+      { size: "longer", contents: `${original}more\n` },
+    ])("saves $size text through a hard link without changing the file it is", ({ contents }) =>
+      Effect.gen(function* () {
+        const { path, cwd, file, identity, names, save, read } = yield* linkedFile();
+        const before = yield* identity;
+
+        yield* save(contents);
+
+        expect(yield* read(file)).toBe(contents);
+        expect(yield* read(path.join(cwd, "linked.md"))).toBe(contents);
+        expect(yield* identity).toEqual(before);
+        expect(yield* names).toEqual(["linked.md", "notes.md"]);
+      }),
+    );
+
+    it.effect.each([
+      { placed: "nothing else is there", before: null, during: null, left: null },
+      {
+        placed: "another program placed one first",
+        before: "theirs\n",
+        during: null,
+        left: "theirs\n",
+      },
+      { placed: "another program replaced it", before: null, during: "theirs\n", left: "theirs\n" },
+    ])("a new file whose write stops halfway leaves only what others wrote: $placed", (scenario) =>
+      Effect.gen(function* () {
+        const workspaceFileSystem = yield* WorkspaceFileSystem.WorkspaceFileSystem;
+        const path = yield* Path.Path;
+        const cwd = yield* makeTempDir;
+        const file = path.join(cwd, "added.md");
+        const native = yield* Effect.promise(() =>
+          vi.importActual<typeof NodeFSP>("node:fs/promises"),
+        );
+        const open = vi.mocked(NodeFSP.open);
+        yield* Effect.addFinalizer(() => Effect.sync(() => open.mockImplementation(native.open)));
+        let missed = 0;
+        open.mockImplementation(async (target, flags, mode) => {
+          const handle = await native.open(target, flags, mode).catch(async (error: unknown) => {
+            missed += 1;
+            // The first miss is the check for a file to replace, the second the save itself.
+            if (missed === 2 && scenario.before !== null) {
+              await native.writeFile(file, scenario.before);
+            }
+            throw error;
+          });
+          if (target !== file) return handle;
+          handle.writeFile = async () => {
+            await handle.write("ha", 0);
+            if (scenario.during !== null) {
+              await native.writeFile(path.join(cwd, "theirs"), scenario.during);
+              // Windows cannot rename over an open file, only move the open one away.
+              await native.rename(file, path.join(cwd, "moved"));
+              await native.rename(path.join(cwd, "theirs"), file);
+            }
+            throw failWith("EFBIG");
+          };
+          return handle;
+        });
+
+        const error = yield* Effect.flip(
+          workspaceFileSystem.writeFile({ cwd, relativePath: "added.md", contents: "half\n" }),
+        );
+
+        expect(error).toMatchObject({ operation: "write-file", cause: { code: "EFBIG" } });
+        yield* Effect.promise(() => native.rm(path.join(cwd, "moved"), { force: true }));
+        const names = yield* Effect.promise(() => native.readdir(cwd));
+        expect(names).toEqual(scenario.left === null ? [] : ["added.md"]);
+        if (scenario.left !== null) {
+          expect(yield* Effect.promise(() => native.readFile(file, "utf8"))).toBe(scenario.left);
+        }
+      }),
+    );
+
+    it.effect("removes only its own old unfinished saves from the folder it saves in", () =>
+      Effect.gen(function* () {
+        const workspaceFileSystem = yield* WorkspaceFileSystem.WorkspaceFileSystem;
+        const path = yield* Path.Path;
+        const cwd = yield* makeTempDir;
+        const uuid = "0f8fad5b-d9cb-469f-a165-70867728950";
+        const old = [
+          `.t3-save-${uuid}1.tmp`,
+          `.t3-save-${uuid}2.bak`,
+          ".t3-save-notes.tmp",
+          `.t3-save-${uuid}3.tmp/kept.md`,
+        ];
+        const now = (yield* Clock.currentTimeMillis) / 1000;
+        const twoDaysAgo = now - 2 * 24 * 60 * 60;
+        for (const name of [...old, `.t3-save-${uuid}4.tmp`]) yield* writeTextFile(cwd, name, "x");
+        for (const name of old) {
+          const top = path.join(cwd, name.split("/")[0]!);
+          yield* Effect.promise(() => NodeFSP.utimes(top, twoDaysAgo, twoDaysAgo));
+        }
+
+        const clock = yield* Clock.Clock;
+        // A clock ahead of the drive's does not make the new one look old.
+        const aheadOfDrive: Clock.Clock = Object.assign(Object.create(clock), {
+          currentTimeMillis: Effect.map(clock.currentTimeMillis, (time) => time + 172_800_000),
+        });
+        yield* workspaceFileSystem
+          .writeFile({ cwd, relativePath: "notes.md", contents: "one\n" })
+          .pipe(Effect.provideService(Clock.Clock, aheadOfDrive));
+
+        const names = yield* Effect.promise(() => NodeFSP.readdir(cwd));
+        expect(names.toSorted()).toEqual(
+          [
+            `.t3-save-${uuid}2.bak`,
+            `.t3-save-${uuid}3.tmp`,
+            `.t3-save-${uuid}4.tmp`,
+            ".t3-save-notes.tmp",
+            "notes.md",
+          ].toSorted(),
+        );
+
+        const recent = path.join(cwd, `.t3-save-${uuid}4.tmp`);
+        yield* Effect.promise(() => NodeFSP.utimes(recent, twoDaysAgo, twoDaysAgo));
+        yield* workspaceFileSystem.writeFile({ cwd, relativePath: "notes.md", contents: "two\n" });
+        expect(yield* Effect.promise(() => NodeFSP.readdir(cwd))).not.toContain(
+          path.basename(recent),
+        );
+      }),
+    );
+
+    it.effect("puts a hard-linked file back when a write stops halfway", () =>
+      Effect.gen(function* () {
+        const { path, cwd, file, identity, names, save, read, stopWrites } = yield* linkedFile();
+        const before = yield* identity;
+        stopWrites({ restores: true });
+
+        const error = yield* Effect.flip(save("two\n"));
+
+        expect(error).toMatchObject({ operation: "write-file", cause: { code: "ENOSPC" } });
+        expect(error).toMatchObject({ noSpace: true });
+        expect(yield* read(file)).toBe(original);
+        expect(yield* read(path.join(cwd, "linked.md"))).toBe(original);
+        expect(yield* identity).toEqual(before);
+        expect(yield* names).toEqual(["linked.md", "notes.md"]);
+      }),
+    );
+
+    it.effect("says where the previous text is when the file cannot be put back", () =>
+      Effect.gen(function* () {
+        const { path, cwd, native, identity, names, save, read, stopWrites } = yield* linkedFile();
+        const before = yield* identity;
+        stopWrites({ restores: false });
+
+        const error = yield* Effect.flip(save("two\n"));
+
+        const kept = (yield* names).find((name) => name.endsWith(".bak"));
+        const keptPath = path.join(cwd, kept ?? "missing");
+        expect(error).toMatchObject({ keptPath });
+        expect(error.message).toContain(keptPath);
+        expect(yield* read(keptPath)).toBe(original);
+        if (HostProcess.Platform.defaultValue() !== "win32") {
+          expect((yield* Effect.promise(() => native.stat(keptPath))).mode & 0o777).toBe(0o600);
+        }
+        expect(yield* identity).toEqual(before);
+      }),
+    );
+
+    it.effect.each([
+      { rights: "the file's own", copies: true, restricts: true, tried: ["copy"], beside: true },
+      {
+        rights: "its owner's only",
+        copies: false,
+        restricts: true,
+        tried: ["copy", "restrict"],
+        beside: true,
+      },
+      {
+        rights: "the temporary folder's",
+        copies: false,
+        restricts: false,
+        tried: ["copy", "restrict", "restrict"],
+        beside: false,
+      },
+    ])("on Windows, keeps the previous text under $rights rights", (scenario) =>
+      Effect.gen(function* () {
+        const { path, cwd, native, read, stopWrites } = yield* linkedFile();
+        const tried: Array<{ step: string; path: string; held: string }> = [];
+        const attempt = async (step: string, target: string) => {
+          tried.push({ step, path: target, held: await native.readFile(target, "utf8") });
+        };
+        const service = yield* WorkspaceFileSystem.make.pipe(
+          Effect.provide(layerKnownWorkspacesTest),
+          Effect.provideService(FileAccessRights, {
+            copy: async (_from, to) => {
+              await attempt("copy", to);
+              return scenario.copies ? async () => undefined : null;
+            },
+            restrictToOwner: async (target) => {
+              await attempt("restrict", target);
+              return scenario.restricts;
+            },
+          }),
+        );
+        stopWrites({ restores: false });
+
+        const error = yield* service
+          .writeFile({ cwd, relativePath: "notes.md", contents: "two\n" })
+          .pipe(Effect.provideService(HostProcess.Platform, "win32"), Effect.flip);
+
+        const keptPath = tried.at(-1)!.path;
+        yield* Effect.addFinalizer(() => Effect.promise(() => native.rm(keptPath)));
+        expect(error).toMatchObject({ keptPath });
+        expect(yield* read(keptPath)).toBe(original);
+        expect(tried.map(({ step }) => step)).toEqual(scenario.tried);
+        expect(tried.every(({ held }) => held === "")).toBe(true);
+        expect(new Set(tried.map((entry) => entry.path)).size).toBe(tried.length);
+        expect(path.dirname(keptPath) === cwd).toBe(scenario.beside);
+      }),
+    );
+
+    it.effect.runIf(HostProcess.Platform.defaultValue() === "win32")(
+      "lets nobody read the kept text who cannot read the file",
+      () =>
+        Effect.gen(function* () {
+          const { path, file, cwd, save, stopWrites } = yield* linkedFile();
+          const icacls = (...args: ReadonlyArray<string>) =>
+            NodeChildProcess.execFileSync("icacls", args, { encoding: "utf8" });
+          icacls(cwd, "/grant", "*S-1-1-0:(OI)(CI)(R)");
+          // In one call, icacls leaves the entry that it turns from inherited into the file's own.
+          icacls(file, "/inheritance:d");
+          icacls(file, "/remove", "*S-1-1-0");
+          stopWrites({ restores: false });
+
+          const error = yield* Effect.flip(save("two\n"));
+
+          const keptPath = "keptPath" in error ? String(error.keptPath) : "";
+          // SDDL, since the listing indents by path length and names accounts in the system language.
+          const list = (target: string) => {
+            const saved = path.join(cwd, "rights.txt");
+            icacls(target, "/save", saved);
+            return NodeFS.readFileSync(saved, "utf16le").split(/\r?\n/)[1];
+          };
+          const everyone = /;;;WD\)/;
+          expect(list(cwd)).toMatch(everyone);
+          expect(list(file)).toMatch(/^D:P/);
+          expect(list(file)).not.toMatch(everyone);
+          expect(path.dirname(keptPath)).toBe(cwd);
+          expect(list(keptPath)).toBe(list(file));
+        }),
+    );
+
+    it.effect("does not touch a hard-linked file whose text it has no room to keep", () =>
+      Effect.gen(function* () {
+        const { file, native, open, identity, names, save, read } = yield* linkedFile();
+        const before = yield* identity;
+        open.mockImplementation(async (target, flags, mode) => {
+          const handle = await native.open(target, flags, mode);
+          if (target !== file && flags === "wx+") {
+            Object.defineProperty(handle, "write", {
+              value: () => Promise.reject(failWith("ENOSPC")),
+            });
+          }
+          return handle;
+        });
+
+        yield* Effect.flip(save("two\n"));
+
+        expect(yield* read(file)).toBe(original);
+        expect(yield* identity).toEqual(before);
+        expect(yield* names).toEqual(["linked.md", "notes.md"]);
+      }),
+    );
+
+    it.effect.each([{ stops: false }, { stops: true }])(
+      "keeps the text elsewhere when the file's folder takes no new files (write stops: $stops)",
+      ({ stops }) =>
+        Effect.gen(function* () {
+          const { cwd, file, open, identity, names, save, read, stopWrites } = yield* linkedFile();
+          const before = yield* identity;
+          if (stops) stopWrites({ restores: true });
+          const openFile = open.getMockImplementation()!;
+          const keptPaths: Array<string> = [];
+          open.mockImplementation(async (target, flags, mode) => {
+            if (flags === "wx+") {
+              if (String(target).startsWith(cwd)) throw failWith("EACCES");
+              keptPaths.push(String(target));
+            }
+            return openFile(target, flags, mode);
+          });
+
+          const exit = yield* Effect.exit(save("two\n"));
+
+          expect(Exit.isSuccess(exit)).toBe(!stops);
+          expect(yield* read(file)).toBe(stops ? original : "two\n");
+          expect(yield* identity).toEqual(before);
+          expect(yield* names).toEqual(["linked.md", "notes.md"]);
+          expect(keptPaths).toHaveLength(1);
+          const left = yield* Effect.promise(() => NodeFSP.lstat(keptPaths[0]!).catch(() => null));
+          expect(left).toBeNull();
+        }),
+    );
+
+    it.effect("keeps a change made to a hard-linked file while its text is being kept", () =>
+      Effect.gen(function* () {
+        const { path, cwd, file, native, open, names, read } = yield* linkedFile();
+        yield* Effect.promise(() => native.writeFile(file, "one\n"));
+        open.mockImplementation(async (target, flags, mode) => {
+          if (flags === "wx+")
+            await native.writeFile(path.join(cwd, "linked.md"), "from an agent\n");
+          return native.open(target, flags, mode);
+        });
+
+        const error = yield* Effect.flip(saveOverOne(cwd));
+
+        expect(error._tag).toBe("WorkspaceFileChangedError");
+        expect(yield* read(file)).toBe("from an agent\n");
+        expect(yield* names).toEqual(["linked.md", "notes.md"]);
       }),
     );
 
@@ -1482,6 +2020,42 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
         }),
     );
 
+    // Elsewhere `//tmp/x` opens `/tmp/x` while reading as a share, so a real link stands in for one.
+    it.effect.skipIf(!symlinksSupported || HostProcess.Platform.defaultValue() === "win32")(
+      "saves in a workspace that is a link onto a share, and nowhere outside it, on Windows",
+      () =>
+        Effect.gen(function* () {
+          const workspaceFileSystem = yield* WorkspaceFileSystem.WorkspaceFileSystem;
+          const fileSystem = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const share = yield* makeTempDir;
+          const other = yield* makeTempDir;
+          const linked = path.join(yield* makeTempDir, "linked");
+          yield* writeTextFile(share, "notes.md", "old\n");
+          yield* writeTextFile(other, "notes.md", "outside\n");
+          yield* fileSystem.symlink(`/${share}`, linked);
+          yield* fileSystem.symlink(`/${other}`, path.join(share, "other-share"));
+          yield* fileSystem.symlink(other, path.join(share, "outside"));
+          const save = (relativePath: string) =>
+            workspaceFileSystem.writeFile({ cwd: linked, relativePath, contents: "new\n" });
+
+          yield* save("notes.md");
+          yield* save("docs/added.md");
+
+          expect(yield* fileSystem.readFileString(path.join(share, "notes.md"))).toBe("new\n");
+          expect(yield* fileSystem.readFileString(path.join(share, "docs/added.md"))).toBe("new\n");
+          for (const folder of ["other-share", "outside"]) {
+            for (const name of ["notes.md", "added.md"]) {
+              expect(yield* save(`${folder}/${name}`).pipe(Effect.flip)).toBeInstanceOf(
+                WorkspaceFileSystem.WorkspaceFilePathEscapeError,
+              );
+            }
+          }
+          expect(yield* fileSystem.readDirectory(other)).toEqual(["notes.md"]);
+          expect(yield* fileSystem.readFileString(path.join(other, "notes.md"))).toBe("outside\n");
+        }).pipe(Effect.provideService(HostProcess.Platform, "win32")),
+    );
+
     // On Windows `\` is a separator, so the name cannot exist there.
     it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
       "keeps a backslash in a file name as part of the name",
@@ -1499,6 +2073,30 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
           ).toBe("new\n");
           expect(yield* fileSystem.readDirectory(cwd)).toEqual(["a\\b.md"]);
         }),
+    );
+
+    it.effect("on Windows, makes no file under a device name but still edits one", () =>
+      Effect.gen(function* () {
+        const service = yield* WorkspaceFileSystem.WorkspaceFileSystem;
+        const cwd = yield* makeTempDir;
+        const existing = "sub/AUX.c";
+        yield* writeTextFile(cwd, existing, "one\n");
+        const onWindows = Effect.provideService(HostProcess.Platform, "win32" as const);
+        const save = (relativePath: string) =>
+          service.writeFile({ cwd, relativePath, contents: "two\n" });
+
+        for (const relativePath of ["nul.txt", "PRN/notes.md", "sub/com1.log"]) {
+          const error = yield* Effect.flip(save(relativePath).pipe(onWindows));
+          expect(error._tag).toBe("WorkspaceReservedNameError");
+        }
+        yield* save(existing).pipe(onWindows);
+
+        expect(yield* Effect.promise(() => NodeFSP.readdir(cwd))).toEqual(["sub"]);
+        const read = yield* service.readFile({ cwd, relativePath: existing }).pipe(onWindows);
+        expect(read.contents).toBe("two\n");
+        yield* save("nul.txt").pipe(Effect.provideService(HostProcess.Platform, "linux"));
+        expect(yield* Effect.promise(() => NodeFSP.readdir(cwd))).toEqual(["nul.txt", "sub"]);
+      }),
     );
 
     it.effect("refuses writes into git's own folders", () =>

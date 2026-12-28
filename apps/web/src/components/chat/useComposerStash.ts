@@ -1,5 +1,6 @@
 import { msg } from "gt-react";
 import { m } from "~/i18n/messages";
+import { pastedSecretReferenceFiles } from "@t3tools/client-runtime/secret-request";
 import type { ChatComposerProps } from "./ChatComposer";
 import {
   type ComposerContextRecord,
@@ -85,7 +86,7 @@ import { isSideChatCommandTarget, isSideChatShortcutTarget } from "./useChatShor
 import { useStableCallback } from "../../hooks/useStableCallback";
 
 const OPEN_MODAL_DIALOG_SELECTOR =
-  ':is([data-slot="dialog-popup"], [data-slot="alert-dialog-popup"], [data-slot="command-dialog-popup"], [data-slot="sidebar"][data-mobile="true"]):is([data-open],[data-ending-style])';
+  ':is([data-slot="dialog-popup"], [data-slot="media-dialog-popup"], [data-slot="alert-dialog-popup"], [data-slot="command-dialog-popup"], [data-slot="sidebar"][data-mobile="true"]):is([data-open],[data-ending-style])';
 const OPEN_SHEET_SELECTOR = '[data-slot="sheet-popup"]:is([data-open],[data-ending-style])';
 
 export interface QueuedMessageStashMove {
@@ -115,6 +116,7 @@ export function useComposerStash(input: {
   readonly composerReviewComments: ReadonlyArray<ReviewCommentContext>;
   readonly composerThreadContexts: ReadonlyArray<ThreadContextRecord>;
   readonly attachmentTargetKey: string;
+  readonly hasPendingKeys?: boolean;
   readonly isComposerDraftTargetOpen: (targetKey: string) => boolean;
   readonly composerEditorRef: RefObject<ComposerPromptEditorHandle | null>;
   readonly isRevertingCheckpoint: () => boolean;
@@ -235,9 +237,14 @@ export function useComposerStash(input: {
     return true;
   });
 
+  const currentEnvironment = useStableCallback(() => environmentId);
   const restoreStashEntry = async (menuEntry: PromptStashEntry) => {
     const filesToVerify = menuEntry.files ?? [];
-    if (filesToVerify.some((file) => file.environmentId !== environmentId)) {
+    if (
+      (menuEntry.secretEnvironmentId !== undefined &&
+        menuEntry.secretEnvironmentId !== environmentId) ||
+      filesToVerify.some((file) => file.environmentId !== environmentId)
+    ) {
       toastManager.add({
         type: "error",
         title: m(msg("Stashed files belong to another environment")),
@@ -297,6 +304,7 @@ export function useComposerStash(input: {
     // so abort and leave the entry restorable where the user now is.
     if (
       isRevertingCheckpoint() ||
+      currentEnvironment() !== environmentId ||
       !isComposerDraftTargetOpen(composerTargetKey(composerDraftTarget)) ||
       refuseRestoreDuringQuestion(menuEntry)
     ) {
@@ -634,6 +642,13 @@ export function useComposerStash(input: {
   const deleteStashEntryStable = useStableCallback(deleteStashEntry);
 
   const stashCurrentPrompt = async () => {
+    if (input.hasPendingKeys) {
+      toastManager.add({
+        type: "info",
+        title: m(msg("Secure or remove pending keys before stashing.")),
+      });
+      return;
+    }
     // Stashing clears the draft. A pasted attachment still downloading would then land in the
     // emptied composer instead of travelling with the entry it belongs to.
     if (pendingDraftWork.has(attachmentTargetKey)) {
@@ -747,6 +762,9 @@ export function useComposerStash(input: {
         id: entryId,
         createdAt: new Date().toISOString(),
         prompt,
+        ...(pastedSecretReferenceFiles(prompt).length
+          ? { secretEnvironmentId: environmentId }
+          : {}),
         attachments: [],
         ...(stashedFiles.length > 0 ? { files: stashedFiles } : {}),
         droppedImageNames: [],

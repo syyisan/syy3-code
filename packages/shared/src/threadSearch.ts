@@ -15,6 +15,29 @@ const foldThreadSearchCase = (text: string) =>
 const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 // İ can also be stored as I and a combining dot, which a plain i finds too.
 const foldedPattern = (text: string) => escapeRegExp(text).replace(/i(?!\u0307)/g, "i\\u0307?");
+
+// The Latin letters that are an ASCII letter with accents, by that letter, as escapes so a pattern stays ASCII.
+const ACCENTED_FORMS = new Map<string, string>();
+for (const [first, last] of [
+  [0xc0, 0x24f],
+  [0x1e00, 0x1eff],
+] as const) {
+  for (let code = first; code <= last; code++) {
+    const character = String.fromCharCode(code);
+    if (character !== character.toLowerCase()) continue;
+    const base = character.normalize("NFD").replace(/\p{M}/gu, "");
+    if (!/^[a-z]$/.test(base)) continue;
+    const escape = `\\u${code.toString(16).padStart(4, "0")}`;
+    ACCENTED_FORMS.set(base, (ACCENTED_FORMS.get(base) ?? "") + escape);
+  }
+}
+const ACCENTED_TEXT = /[\u00c0-\u024f\u0300-\u036f\u1e00-\u1eff]/;
+// A plain letter also finds its accented forms, as in the other searches. An accented letter stays exact.
+const accentedPattern = (text: string) =>
+  escapeRegExp(text).replace(
+    /[a-z](?!\p{M})/gu,
+    (letter) => `[${letter}${ACCENTED_FORMS.get(letter) ?? ""}][\\u0300-\\u036f]*`,
+  );
 // U+0130, U+212A, and curly quotes are the only non-ASCII code points that fold to ASCII under foldThreadSearchCase.
 const directAsciiPattern = (text: string) =>
   escapeRegExp(text)
@@ -66,6 +89,8 @@ interface CompiledThreadSearchQuery {
   /** Used when `pattern` is null and the text holds a combining dot; otherwise indexOf is faster. */
   readonly dotted: RegExp | null;
   readonly unfolded: boolean;
+  /** Used on text holding accents; null when the query has no plain letter. Slower, so other text skips it. */
+  readonly accented: RegExp | null;
 }
 
 // Callers scan every row or message segment with the same active query.
@@ -83,11 +108,8 @@ function compileThreadSearchQuery(query: string): CompiledThreadSearchQuery {
   const unfolded = forms.length === 1 && /^[\x00-\x7f]{3,}$/.test(folded);
   // A leading run starts only where whitespace starts, so a miss scans each run once, not from every offset in it.
   const anchor = words[0] === "" ? "(?<!\\s)" : "";
-  let pattern: RegExp | null = null;
-  if (unfolded) {
-    pattern = new RegExp(`${anchor}${words.map(directAsciiPattern).join("\\s+")}`, "gi");
-  } else if (words.length > 1 || forms.length > 1) {
-    const alternatives = forms.map((form) => form.split(/\s+/).map(foldedPattern).join("\\s+"));
+  const foldedQueryPattern = (wordPattern: (word: string) => string) => {
+    const alternatives = forms.map((form) => form.split(/\s+/).map(wordPattern).join("\\s+"));
     if (forms.length > 1) {
       alternatives[forms.indexOf(decomposed)] += WHOLE_CHARACTER_END;
       if (forms.length > 2) alternatives[forms.indexOf(folded)] += wholeCharacterEndFor(folded);
@@ -95,11 +117,18 @@ function compileThreadSearchQuery(query: string): CompiledThreadSearchQuery {
       const mixed = matchMixedForms(literal);
       if (mixed !== literal) alternatives.push(mixed);
     }
-    pattern = new RegExp(`${anchor}(?:${alternatives.join("|")})`, "gu");
+    return new RegExp(`${anchor}(?:${alternatives.join("|")})`, "gu");
+  };
+  let pattern: RegExp | null = null;
+  if (unfolded) {
+    pattern = new RegExp(`${anchor}${words.map(directAsciiPattern).join("\\s+")}`, "gi");
+  } else if (words.length > 1 || forms.length > 1) {
+    pattern = foldedQueryPattern(foldedPattern);
   }
   const dotted =
     pattern === null && folded.includes("i") ? new RegExp(foldedPattern(folded), "gu") : null;
-  cachedQuery = { query, folded, pattern, dotted, unfolded };
+  const accented = /[a-z](?!\p{M})/u.test(composed) ? foldedQueryPattern(accentedPattern) : null;
+  cachedQuery = { query, folded, pattern, dotted, unfolded, accented };
   return cachedQuery;
 }
 
@@ -113,10 +142,15 @@ function scanThreadSearchOccurrences(
   if (text.length === 0 || query.length === 0) return 0;
 
   const compiled = compileThreadSearchQuery(query);
-  const { folded: foldedQuery, dotted, unfolded } = compiled;
+  const { folded: foldedQuery, dotted } = compiled;
+  const accented =
+    compiled.accented !== null && ACCENTED_TEXT.test(text) ? compiled.accented : null;
+  const unfolded = accented === null && compiled.unfolded;
   const foldedText = unfolded ? text : foldThreadSearchCase(text);
   const pattern =
-    compiled.pattern ?? (dotted !== null && foldedText.includes("\u0307") ? dotted : null);
+    accented ??
+    compiled.pattern ??
+    (dotted !== null && foldedText.includes("\u0307") ? dotted : null);
   if (pattern !== null) {
     let count = 0;
     pattern.lastIndex = 0;

@@ -3,24 +3,18 @@ import * as NodeVM from "node:vm";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
+  routeKeysToFrame,
   routeMouseToFrame,
   sendPageCommand,
   toKeyboardInputEvents,
   trackHostComposition,
 } from "./GuestInput.ts";
 
-const makeGuest = ({
-  focused,
-  focusedDocument = true,
-}: {
-  readonly focused: boolean;
-  readonly focusedDocument?: boolean;
-}) => {
-  const sendCommand = vi.fn(async (method: string, params?: { expression?: string }) =>
-    method === "Runtime.evaluate" && params?.expression?.endsWith("!== null")
-      ? { result: { value: focusedDocument } }
-      : { result: {} },
-  );
+const makeGuest = ({ focused }: { readonly focused: boolean }) => {
+  // No frame holds the page's focus.
+  const sendCommand = vi.fn(async (_method: string, _params?: Record<string, unknown>) => ({
+    result: { type: "object", subtype: "null", value: null },
+  }));
   const webContents = {
     focusedFrame: focused ? {} : null,
     insertText: vi.fn(async () => {}),
@@ -47,6 +41,59 @@ describe("preview guest input", () => {
     await guest.send("Input.insertText", { text: "pairing-code" });
     expect(guest.webContents.insertText).toHaveBeenCalledWith("pairing-code");
     expect(guest.sendCommand).not.toHaveBeenCalledWith("Input.insertText", expect.anything());
+  });
+
+  it("preserves an edit when the page handles the viewer's undo shortcut", async () => {
+    const field = new EventTarget();
+    let value = "Original note revised";
+    let status = "";
+    let pageHandles = true;
+    field.addEventListener("keydown", (event) => {
+      if (!pageHandles) return;
+      status = "The page handled Undo";
+      event.preventDefault();
+      event.stopPropagation();
+    });
+    const document = {
+      activeElement: field,
+      defaultView: field,
+      execCommand: (command: string) => {
+        if (command === "undo") value = "Original note";
+      },
+    };
+    const renderer = NodeVM.createContext({ document });
+    const webContents = {
+      focusedFrame: null,
+      sendInputEvent: (event: Electron.KeyboardInputEvent) => {
+        if (event.type === "rawKeyDown") {
+          field.dispatchEvent(new Event("keydown", { cancelable: true }));
+        }
+      },
+    };
+    const debuggee = {
+      sendCommand: async (_method: string, params: { expression: string }) => {
+        const value: unknown = NodeVM.runInContext(params.expression, renderer);
+        return { result: value === null ? { type: "object", subtype: "null", value } : { value } };
+      },
+    };
+
+    await sendPageCommand(
+      webContents as unknown as Electron.WebContents,
+      debuggee as unknown as Electron.Debugger,
+      "Input.dispatchKeyEvent",
+      { type: "rawKeyDown", key: "z", code: "KeyZ", modifiers: 4, commands: ["undo"] },
+    );
+
+    expect(status).toBe("The page handled Undo");
+    expect(value).toBe("Original note revised");
+    pageHandles = false;
+    await sendPageCommand(
+      webContents as unknown as Electron.WebContents,
+      debuggee as unknown as Electron.Debugger,
+      "Input.dispatchKeyEvent",
+      { type: "rawKeyDown", key: "z", code: "KeyZ", modifiers: 4, commands: ["undo"] },
+    );
+    expect(value).toBe("Original note");
   });
 
   it("stops the guest navigation without stopping its embedder", async () => {
@@ -441,14 +488,6 @@ describe("preview guest input", () => {
     });
   });
 
-  it("refuses input when a cross-site frame holds the unfocused page's focus", async () => {
-    const guest = makeGuest({ focused: false, focusedDocument: false });
-    await expect(guest.send("Input.insertText", { text: "secret" })).rejects.toThrow(
-      /cross-site frame/,
-    );
-    expect(guest.webContents.insertText).not.toHaveBeenCalled();
-  });
-
   it("asks before typing into an unfocused guest, once its focus lookup has answered", async () => {
     const guest = makeGuest({ focused: false });
     let held = false;
@@ -472,6 +511,111 @@ describe("preview guest input", () => {
     held = false;
     await type();
     expect(guest.webContents.insertText).toHaveBeenCalledWith("note");
+  });
+
+  describe("typing into a frame of a guest the window does not show", () => {
+    // Script reads only a same-origin frame's document. A same-site frame shares its parent's
+    // process, where DevTools still reaches its document; a cross-site frame has its own.
+    type Remote = (value: unknown) => { result: Record<string, unknown> };
+
+    /** Focus runs through a frame of each site to a field; `answer` may take over a command. */
+    const makeFocusChain = (
+      sites: ReadonlyArray<"same-site" | "cross-site">,
+      { missing = false, answer = (_method: string, _remote: Remote): unknown => undefined } = {},
+    ) => {
+      const commands: Array<string> = [];
+      const docs = [...sites, null].map((_, index) => ({
+        activeElement: undefined as unknown,
+        defaultView: new EventTarget(),
+        execCommand: (name: string) => commands.push(`doc${index}:${name}`),
+      }));
+      // A cross-site frame's session is named after its frame, as its target is.
+      const frames = sites.map((site, i) => ({ tagName: "IFRAME", site, frameId: `doc${i + 1}` }));
+      frames.forEach((frame, index) => (docs[index]!.activeElement = frame));
+      const docOf = (id = "doc0") => docs[Number(id.slice(3))]!;
+      const context = NodeVM.createContext({});
+      const run = (code: string, document: object) =>
+        NodeVM.runInContext(code, Object.assign(context, { document }));
+      const handles = new Map<string, unknown>();
+      let handleCount = 0;
+      const remote: Remote = (value) => {
+        if (value === null) return { result: { type: "object", subtype: "null", value } };
+        if (typeof value !== "object") return { result: { type: typeof value, value } };
+        handles.set(`object-${++handleCount}`, value);
+        return { result: { type: "object", objectId: `object-${handleCount}` } };
+      };
+      const sessionInput: Array<string | undefined> = [];
+      const sendCommand = vi.fn(async (m: string, p: Record<string, string>, s?: string) => {
+        const answered = answer(m, remote);
+        if (answered !== undefined) return answered;
+        const self = handles.get(p["objectId"]!) as (typeof frames)[number];
+        if (m === "Runtime.evaluate") return remote(run(p["expression"]!, docOf(s)));
+        if (m === "Runtime.callFunctionOn")
+          return remote(run(`(${p["functionDeclaration"]})`, self).call(self));
+        if (m === "Runtime.releaseObject") return handles.delete(p["objectId"]!);
+        if (m === "DOM.resolveNode")
+          return { object: remote(docOf(`doc${p["backendNodeId"]}`)).result };
+        if (m !== "DOM.describeNode") return void sessionInput.push(s);
+        const backendNodeId = Number(self.frameId.slice(3));
+        const contentDocument = self.site === "same-site" ? { backendNodeId } : undefined;
+        return { node: { frameId: self.frameId, contentDocument } };
+      });
+      // Chromium delivers direct keys to the focused frame, whichever origin; F3's page prevents them.
+      const sendInputEvent = vi.fn(({ keyCode }: Electron.KeyboardInputEvent) => {
+        const keydown = new Event("keydown", { cancelable: true });
+        if (keyCode === "F3") keydown.preventDefault();
+        docs.at(-1)!.defaultView.dispatchEvent(keydown);
+      });
+      const webContents = { focusedFrame: null, insertText: vi.fn(async () => {}), sendInputEvent };
+      const contents = webContents as unknown as Electron.WebContents;
+      const debuggee = { sendCommand } as unknown as Electron.Debugger;
+      const crossSite = frames.filter((frame) => frame.site === "cross-site" && !missing);
+      const sessions = new Map(crossSite.map(({ frameId }) => [frameId, frameId]));
+      const routeKeys = routeKeysToFrame(debuggee, sessions, () => () => {});
+      const rest = [undefined, undefined, undefined, routeKeys] as const;
+      const send = (method: string, params: Record<string, unknown>) =>
+        sendPageCommand(contents, debuggee, method, params, ...rest);
+      return { send, commands, webContents, sessionInput, handles };
+    };
+
+    // regression: direct insertText with a cross-site frame focused crashes the app
+    it.each([
+      { sites: ["same-site", "same-site"], missing: false, outcome: "direct" },
+      { sites: ["same-site", "cross-site"], missing: false, outcome: "doc2" },
+      { sites: ["cross-site", "same-site"], missing: false, outcome: "doc1" },
+      { sites: ["same-site", "cross-site"], missing: true, outcome: "refused" },
+      { sites: ["cross-site"], missing: true, outcome: "refused" },
+    ] as const)("routes typing through $sites as $outcome", async ({ sites, missing, outcome }) => {
+      const guest = makeFocusChain(sites, { missing });
+      const sent = guest.send("Input.insertText", { text: "pairing-code" });
+      if (outcome === "refused") await expect(sent).rejects.toThrow("cross-site frame");
+      else await sent;
+      expect(guest.webContents.insertText).toHaveBeenCalledTimes(outcome === "direct" ? 1 : 0);
+      expect(guest.sessionInput).toEqual(outcome.startsWith("doc") ? [outcome] : []);
+      expect(guest.handles.size).toBe(0);
+    });
+
+    it.each([
+      ["a thrown", (remote: Remote) => ({ ...remote({}), exceptionDetails: { text: "Uncaught" } })],
+      ["a failed", () => Promise.reject(new Error("Target closed"))],
+    ])("refuses direct input on %s focus probe", async (_, reply) => {
+      const guest = makeFocusChain([], {
+        answer: (method, remote) => (method === "Runtime.evaluate" ? reply(remote) : undefined),
+      });
+      const sent = guest.send("Input.insertText", { text: "x" });
+      await expect(sent).rejects.toThrow("cross-site frame");
+      expect(guest.webContents.insertText).not.toHaveBeenCalled();
+      expect(guest.handles.size).toBe(0);
+    });
+
+    it("runs a key's editing commands in the same-site frame that took it, unless prevented", async () => {
+      const key = (key: string) => ({ type: "rawKeyDown", key, commands: ["selectAll"] });
+      const guest = makeFocusChain(["same-site"]);
+      await guest.send("Input.dispatchKeyEvent", key("F2"));
+      await guest.send("Input.dispatchKeyEvent", key("F3"));
+      expect(guest.commands).toEqual(["doc1:selectAll"]);
+      expect(guest.handles.size).toBe(0);
+    });
   });
 });
 

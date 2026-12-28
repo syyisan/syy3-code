@@ -1,3 +1,4 @@
+import { WorkflowRunsAbout } from "../workflows/WorkflowRunsAbout";
 import { pullRequestCommentPreview } from "./pullRequestMarkdown.logic";
 import { parsePullRequestAnchor } from "@t3tools/shared/pullRequestAnchor";
 import { holdLinkedNodeInView, holdScrollTop } from "./holdLinkedNodeInView";
@@ -41,6 +42,7 @@ import { pullRequestEnvironment } from "~/state/pullRequests";
 import { useLocalStorage } from "~/hooks/useLocalStorage";
 import { cn } from "~/lib/utils";
 import { useOpenLink } from "~/browser/useOpenLink";
+import { WebLink } from "~/browser/WebLink";
 import { RelativeTime } from "~/components/RelativeTime";
 import { useClientSettings } from "~/hooks/useSettings";
 import { formatFullTimestamp } from "~/timestampFormat";
@@ -74,10 +76,11 @@ import { PullRequestReviewerPicker } from "./PullRequestReviewerPicker";
 import { PullRequestActivityUnavailableState } from "./PullRequestActivityUnavailableState";
 import {
   filterPullRequestConversationItems,
-  isPullRequestCommentFinished,
   latestPullRequestReviewOutcomes,
   orderPullRequestComments,
   pagePullRequestConversationItems,
+  PULL_REQUEST_COMMENT_ORDER_STORAGE_KEY,
+  PullRequestCommentOrderSchema,
   pullRequestConversationItemComments,
   pullRequestConversationItems,
   pullRequestFindingKey,
@@ -105,12 +108,21 @@ import {
   pullRequestCompletionScope,
 } from "./PullRequestMarkdownTextarea";
 import { PullRequestReactionBar } from "./PullRequestReactions";
+import { isGitLabApprovalWithdrawal } from "@t3tools/client-runtime/pull-request-activity-filter";
 import { canReactPullRequestComment } from "@t3tools/client-runtime/pull-request-reactions";
 import { PullRequestResolveThreadButton } from "./PullRequestResolveThreadButton";
 import { PullRequestConversationGhost } from "./PullRequestGhosts";
 import { sectionCollapseAnchorScrollTop } from "./pullRequestSummaryScroll.logic";
 
 import { changeRequestTermKind } from "./changeRequestTerm";
+import { ScopedViewState, useRetainedViewState } from "~/lib/scopedViewState";
+import {
+  saveDisclosure,
+  savedDisclosure,
+  useRetainedDisclosures,
+  useSavedDisclosure,
+} from "./savedDisclosures";
+import { markdownProseDirection } from "~/textDirection";
 
 function reviewerKey(login: string): string {
   return login.toLowerCase();
@@ -119,26 +131,31 @@ function reviewerKey(login: string): string {
 function CommentIdentity({
   comment,
   detail,
+  threadRef,
 }: {
   comment: PullRequestComment;
   detail: PullRequestDetailView;
+  threadRef: ScopedThreadRef | null;
 }) {
   const gt = useGT();
   const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
   const actor = comment.author;
   const profileUrl = actor
-    ? sourceControlClients.get(detail.provider).authorProfileUrl(actor.login, detail.url)
+    ? sourceControlClients.get(detail.provider).authorProfileUrl(actor, detail.url)
     : null;
   return (
     <h2 className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2 gap-y-1 text-xs">
-      <PullRequestActorLabel actor={actor} profileUrl={profileUrl} className="max-w-full" />
+      <PullRequestActorLabel
+        actor={actor}
+        profile={profileUrl ? { url: profileUrl, threadRef } : null}
+        className="max-w-full"
+      />
       <SharedTooltipTrigger
         render={
           comment.url ? (
-            <a
+            <WebLink
               href={comment.url}
-              target="_blank"
-              rel="noopener noreferrer"
+              threadRef={threadRef}
               className="text-muted-foreground hover:text-foreground hover:underline"
             />
           ) : (
@@ -197,6 +214,7 @@ function reviewStateLabel(state: string, resolve: MessageResolver): string {
 }
 
 interface CommentEditing {
+  readonly viewKey: string;
   readonly cwd: string;
   readonly environmentId: EnvironmentId;
   readonly completionScope: PullRequestCompletionScope | null;
@@ -237,7 +255,9 @@ function CommentBody({
   return (
     <div className={cn("flex items-start gap-1", className)}>
       <PullRequestCommentBody
-        key={comment.id}
+        key={`${editing.viewKey}:${comment.id}`}
+        viewKey={editing.viewKey}
+        commentId={comment.id}
         className="min-w-0 flex-1"
         text={comment.body}
         cwd={editing.cwd}
@@ -298,6 +318,7 @@ function CollapsedComment({
   replies = null,
   moreReplies = null,
   onAddToChat,
+  conversationId,
 }: {
   comment: PullRequestComment;
   editing: CommentEditing;
@@ -311,16 +332,17 @@ function CollapsedComment({
   replies?: ReactNode;
   moreReplies?: ReactNode;
   onAddToChat?: (() => void) | undefined;
+  conversationId: string;
 }) {
   const gt = useGT();
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useSavedDisclosure(editing.viewKey, `conversation:${conversationId}`);
   const statusTriggerRef = useRef<HTMLButtonElement>(null);
   return (
     <Collapsible open={open} onOpenChange={setOpen}>
       <article className="group rounded-lg border border-border/60 [contain-intrinsic-block-size:44px] [content-visibility:auto]">
         <div className="p-3">
           <div className="flex flex-wrap items-baseline gap-2">
-            <CommentIdentity comment={comment} detail={detail} />
+            <CommentIdentity comment={comment} detail={detail} threadRef={editing.threadRef} />
             {replyCount > 0 ? (
               <span className="shrink-0 py-1 text-xs text-muted-foreground">
                 {gt("{count, plural, one {{count} reply} other {{count} replies}}", {
@@ -347,7 +369,8 @@ function CollapsedComment({
           <CommentLocation comment={comment} thread={thread} />
           {!open && body ? (
             <CollapsibleTrigger
-              className="mt-2 block w-full truncate text-left text-xs text-muted-foreground hover:text-foreground"
+              dir={markdownProseDirection(body)}
+              className="mt-2 block w-full truncate text-start text-xs text-muted-foreground hover:text-foreground"
               onClick={() => statusTriggerRef.current?.focus({ preventScroll: true })}
             >
               {pullRequestCommentPreview(body, detail.provider)}
@@ -393,6 +416,8 @@ export function PullRequestMetaRow({
 export function PullRequestSection({
   title,
   name,
+  viewKey,
+  sectionId,
   defaultOpen = true,
   keepMounted = false,
   revealCount = 0,
@@ -402,6 +427,9 @@ export function PullRequestSection({
   title: string;
   /** Stable key for links that reveal this section, since the title is translated. */
   name?: string;
+  /** With `viewKey`, what the section's open state is remembered under. */
+  sectionId: string;
+  viewKey: string;
   defaultOpen?: boolean;
   keepMounted?: boolean;
   /** Reopens the section each time a link reveals it. */
@@ -411,12 +439,15 @@ export function PullRequestSection({
 }) {
   // A reveal opens at once: the opening animation would move what was just scrolled to.
   const [open, setOpen] = useState<boolean | "revealed">(
-    revealCount > 0 ? "revealed" : defaultOpen,
+    () => savedDisclosure(viewKey, `section:${sectionId}`) ?? defaultOpen,
   );
-  const [seenRevealCount, setSeenRevealCount] = useState(revealCount);
+  const [seenRevealCount, setSeenRevealCount] = useState(0);
   if (revealCount !== seenRevealCount) {
     setSeenRevealCount(revealCount);
-    setOpen("revealed");
+    if (revealCount > seenRevealCount) {
+      saveDisclosure(viewKey, `section:${sectionId}`, true);
+      setOpen("revealed");
+    }
   }
   const headingRef = useRef<HTMLDivElement>(null);
   const setOpenWithScrollAnchor = (nextOpen: boolean) => {
@@ -435,6 +466,7 @@ export function PullRequestSection({
         if (target !== null) scroller.scrollTop = target;
       }
     }
+    saveDisclosure(viewKey, `section:${sectionId}`, nextOpen);
     setOpen(nextOpen);
   };
   return (
@@ -470,12 +502,11 @@ export function PullRequestSection({
 const COMMENT_PAGE = 10;
 
 interface SummaryView {
-  readonly order: "newest" | "oldest";
   readonly shown: number;
   readonly scrollTop: number;
 }
 // Session-only: switching right-panel tabs unmounts the Summary, which comes back as it was left.
-const summaryViewByScopeKey = new Map<string, SummaryView>();
+const summaryViewByScopeKey = new ScopedViewState<SummaryView>();
 
 const COMMENT_FILTER_STORAGE_KEY = "t3code:pull-request-comment-filter:v1";
 const CommentFilterSchema = Schema.Struct({ bots: Schema.Boolean, resolved: Schema.Boolean });
@@ -531,9 +562,10 @@ export const PullRequestSummaryTab = memo(function PullRequestSummaryTab({
     requestedFixCheckLabel ?? gt("Fix", { $context: "verb, fix a review finding" });
   const terminology = sourceControlClients.get(detail.provider).changeRequest;
   const viewKey = `${environmentId}:${detail.url}`;
+  useRetainedViewState(summaryViewByScopeKey, viewKey);
+  useRetainedDisclosures(viewKey);
   const rememberView = (patch: Partial<SummaryView>) => {
     const view = summaryViewByScopeKey.get(viewKey) ?? {
-      order: "newest",
       shown: COMMENT_PAGE,
       scrollTop: 0,
     };
@@ -557,7 +589,7 @@ export const PullRequestSummaryTab = memo(function PullRequestSummaryTab({
     detail.comments,
     pullRequestConversationThreads(detail),
   );
-  const filteredItems = filterPullRequestConversationItems(items, commentFilter);
+  const filteredItems = filterPullRequestConversationItems(items, commentFilter, detail.provider);
   const commentCount = items.reduce(
     (count, item) => count + pullRequestConversationItemComments(item).length,
     0,
@@ -572,8 +604,10 @@ export const PullRequestSummaryTab = memo(function PullRequestSummaryTab({
     filteredItems,
     shownConversations,
   );
-  const [commentOrder, setCommentOrder] = useState(
-    () => summaryViewByScopeKey.get(viewKey)?.order ?? "newest",
+  const [commentOrder, setCommentOrder] = useLocalStorage(
+    PULL_REQUEST_COMMENT_ORDER_STORAGE_KEY,
+    "newest",
+    PullRequestCommentOrderSchema,
   );
   const visibleItems = orderPullRequestComments(recentItems, commentOrder);
   const showOldestCommentsButton =
@@ -594,7 +628,7 @@ export const PullRequestSummaryTab = memo(function PullRequestSummaryTab({
       </Button>
     ) : null;
   // Verdicts outside the visible comment window still count.
-  const reviewOutcomes = latestPullRequestReviewOutcomes(detail.comments, detail.commits);
+  const reviewOutcomes = latestPullRequestReviewOutcomes(detail);
   // Host login casing varies; normalize to preserve verdicts and deduplicate reviewers.
   const outcomeByLogin = new Map(
     reviewOutcomes.flatMap((entry) =>
@@ -660,16 +694,33 @@ export const PullRequestSummaryTab = memo(function PullRequestSummaryTab({
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const location = parsePullRequestAnchor(revealUrl);
-  const [checksReveals, setChecksReveals] = useState(0);
-  const [descriptionReveals, setDescriptionReveals] = useState(0);
-  const [seenRevealUrl, setSeenRevealUrl] = useState<string | undefined>(undefined);
-  if (revealUrl !== seenRevealUrl) {
-    setSeenRevealUrl(revealUrl);
-    if (location?.kind === "checks") setChecksReveals((count) => count + 1);
-    if (location?.kind === "summary" && location.anchor !== "top") {
-      setDescriptionReveals((count) => count + 1);
-    }
-  }
+  const nextChecksReveal = location?.kind === "checks" ? 1 : 0;
+  const nextDescriptionReveal = location?.kind === "summary" && location.anchor !== "top" ? 1 : 0;
+  const [reveals, setReveals] = useState(() => ({
+    viewKey,
+    seenRevealUrl: revealUrl,
+    checks: nextChecksReveal,
+    description: nextDescriptionReveal,
+  }));
+  const currentReveals =
+    reveals.viewKey !== viewKey
+      ? {
+          viewKey,
+          seenRevealUrl: revealUrl,
+          checks: nextChecksReveal,
+          description: nextDescriptionReveal,
+        }
+      : reveals.seenRevealUrl !== revealUrl
+        ? {
+            viewKey,
+            seenRevealUrl: revealUrl,
+            checks: reveals.checks + nextChecksReveal,
+            description: reveals.description + nextDescriptionReveal,
+          }
+        : reveals;
+  if (currentReveals !== reveals) setReveals(currentReveals);
+  const checksReveals = currentReveals.checks;
+  const descriptionReveals = currentReveals.description;
   const stopHolding = useRef<(() => void) | null>(null);
   // A restore clamped by content still loading must not overwrite the saved position.
   const restoringScroll = useRef(false);
@@ -751,6 +802,7 @@ export const PullRequestSummaryTab = memo(function PullRequestSummaryTab({
 
   const completionScope = pullRequestCompletionScope(detail, environmentId, reference);
   const commentEditing: CommentEditing = {
+    viewKey,
     cwd: detail.workspaceRoot,
     environmentId,
     completionScope,
@@ -826,9 +878,12 @@ export const PullRequestSummaryTab = memo(function PullRequestSummaryTab({
       >
         <div className="flex flex-wrap items-baseline gap-2 rounded-t-lg bg-muted/25 px-3 py-2.5">
           <div className="flex min-w-0 flex-1 flex-wrap items-baseline gap-2 text-xs text-muted-foreground">
-            <CommentIdentity comment={comment} detail={detail} />
+            <CommentIdentity comment={comment} detail={detail} threadRef={threadRef} />
             {outcome ? (
-              <PullRequestReviewOutcomeBadge outcome={outcome} />
+              <PullRequestReviewOutcomeBadge
+                outcome={outcome}
+                historical={comment.approvalConfirmed === false}
+              />
             ) : comment.reviewState ? (
               <span>{reviewStateLabel(comment.reviewState, resolve)}</span>
             ) : null}
@@ -879,12 +934,18 @@ export const PullRequestSummaryTab = memo(function PullRequestSummaryTab({
         </div>
       ) : null;
     const moreReplies =
-      item.kind === "thread" && item.hasMoreReplies ? <PullRequestMoreReplies {...item} /> : null;
-    if (isPullRequestCommentFinished(comment, thread)) {
+      item.kind === "thread" && item.hasMoreReplies ? (
+        <PullRequestMoreReplies {...item} threadRef={threadRef} />
+      ) : null;
+    if (
+      thread?.isResolved ||
+      (pullRequestReviewOutcome(comment.reviewState) === "dismissed" &&
+        !isGitLabApprovalWithdrawal(comment, detail.provider))
+    ) {
       const chat = chatSubject(comment, thread);
       return (
         <CollapsedComment
-          key={`${detail.url}:${item.kind}:${item.id}`}
+          key={`${viewKey}:${item.kind}:${item.id}`}
           comment={comment}
           editing={commentEditing}
           detail={detail}
@@ -901,6 +962,7 @@ export const PullRequestSummaryTab = memo(function PullRequestSummaryTab({
           onAddToChat={onAddToChat && chat !== null ? () => onAddToChat(chat) : undefined}
           reactionBar={reactionBarFor(comment)}
           resolveButton={resolveButtonFor(thread)}
+          conversationId={`${item.kind}:${item.id}`}
         />
       );
     }
@@ -1032,10 +1094,24 @@ export const PullRequestSummaryTab = memo(function PullRequestSummaryTab({
             </PullRequestMetaRow>
           ) : null}
         </div>
+        <WorkflowRunsAbout
+          environmentId={environmentId}
+          item={{
+            subject: detail.url,
+            pullRequest: {
+              projectId: reference.projectId,
+              repository: reference.repository,
+              number: reference.number,
+              host: reference.host ?? URL.parse(detail.url)?.hostname,
+            },
+          }}
+        />
       </section>
 
       <PullRequestSection
-        key={`description:${detail.url}`}
+        key={`description:${viewKey}`}
+        viewKey={viewKey}
+        sectionId="description"
         title={gt("Description")}
         keepMounted
         revealCount={descriptionReveals}
@@ -1045,6 +1121,7 @@ export const PullRequestSummaryTab = memo(function PullRequestSummaryTab({
             <PullRequestMarkdownEditor
               allowEmpty
               value={bodyScope.body}
+              current={description}
               cwd={detail.workspaceRoot}
               environmentId={environmentId}
               completionScope={completionScope}
@@ -1085,7 +1162,9 @@ export const PullRequestSummaryTab = memo(function PullRequestSummaryTab({
       </PullRequestSection>
 
       <PullRequestSection
-        key={`checks:${detail.url}`}
+        key={`checks:${viewKey}`}
+        viewKey={viewKey}
+        sectionId="checks"
         title={gt("Checks", { $context: "CI checks section" })}
         name="checks"
         defaultOpen={false}
@@ -1154,6 +1233,9 @@ export const PullRequestSummaryTab = memo(function PullRequestSummaryTab({
       </PullRequestSection>
 
       <PullRequestSection
+        key={`comments:${viewKey}`}
+        viewKey={viewKey}
+        sectionId="comments"
         title={gt("Comments ({count})", { count: activityPending ? "…" : detail.commentCount })}
         actions={
           <div className="flex shrink-0 items-center gap-1">
@@ -1201,11 +1283,7 @@ export const PullRequestSummaryTab = memo(function PullRequestSummaryTab({
                   ? gt("Show oldest comments first")
                   : gt("Show newest comments first")
               }
-              onClick={() => {
-                const order = commentOrder === "newest" ? "oldest" : "newest";
-                setCommentOrder(order);
-                rememberView({ order });
-              }}
+              onClick={() => setCommentOrder(commentOrder === "newest" ? "oldest" : "newest")}
             >
               <ArrowDownUpIcon aria-hidden className="size-3" />
               {commentOrder === "newest" ? gt("Newest first") : gt("Oldest first")}

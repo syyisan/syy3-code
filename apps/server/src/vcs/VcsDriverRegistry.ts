@@ -12,6 +12,7 @@ import { VcsUnsupportedOperationError } from "@t3tools/contracts";
 import * as GitVcsDriver from "./GitVcsDriver.ts";
 import * as VcsProjectConfig from "./VcsProjectConfig.ts";
 import * as VcsDriver from "./VcsDriver.ts";
+import * as VcsProcess from "./VcsProcess.ts";
 
 const DETECTION_CACHE_CAPACITY = 2_048;
 // Cached hits still stat disk, so the TTL bounds only undetectable changes.
@@ -154,8 +155,13 @@ export const make = Effect.gen(function* () {
   const detect: VcsDriverRegistry["Service"]["detect"] = Effect.fn("VcsDriverRegistry.detect")(
     function* (input) {
       const requestedKind = yield* projectConfig.resolveKind(input);
+      const kind = normalizeDetectionKind(requestedKind);
+      // Submit must never join a speculative probe, which can be cancelled at any time.
+      if (yield* VcsProcess.CheckpointPreparation) {
+        return yield* detectWithDriver(kind, yield* get(kind), input.cwd);
+      }
       // Share cached Git probes across explicit checkpoint checks ("git") and project auto-detection.
-      const key = detectionCacheKey(input.cwd, normalizeDetectionKind(requestedKind));
+      const key = detectionCacheKey(input.cwd, kind);
       const cached = yield* Cache.get(detectionCache, key);
       if (cached === null) return null;
       const disk = yield* readDiskState(input.cwd, cached.handle.repository);
@@ -170,6 +176,12 @@ export const make = Effect.gen(function* () {
       return (yield* Cache.get(detectionCache, key))?.handle ?? null;
     },
   );
+
+  // Like an unreadable one, a work tree Git redirects elsewhere reads as none; resolve says why.
+  const detectOrNone: VcsDriverRegistry["Service"]["detect"] = (input) =>
+    detect(input).pipe(
+      Effect.catchTags({ VcsRepositoryDetectionError: () => Effect.succeed(null) }),
+    );
 
   const resolve: VcsDriverRegistry["Service"]["resolve"] = Effect.fn("VcsDriverRegistry.resolve")(
     function* (input) {
@@ -192,7 +204,7 @@ export const make = Effect.gen(function* () {
 
   return VcsDriverRegistry.of({
     get,
-    detect,
+    detect: detectOrNone,
     resolve,
   });
 });

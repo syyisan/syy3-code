@@ -507,6 +507,39 @@ describe("derivePendingBackgroundWork kinds", () => {
       ]);
     });
 
+    it("keeps watching after a rewind while dropping the rolled-back run's work", () => {
+      const tasks = derivePendingBackgroundWork({
+        latestRun: { id: "run-2" as never, ordinal: 2, status: "rolled_back" },
+        providerThreads: [
+          {
+            id: "pt-1" as never,
+            pendingBackgroundTasks: [{ taskId: "bg-1", description: "sleep 20", kind: "command" }],
+          },
+        ],
+        turnItems: [
+          {
+            id: "item-1" as never,
+            type: "command_execution",
+            status: "running",
+            title: "abandoned",
+            runId: "run-2",
+            nativeItemRef: { nativeId: "cmd-1" },
+            input: "sleep 99",
+          },
+        ],
+        pullRequests: [link(1, { state: "open" })],
+      });
+      expect(tasks).toEqual([
+        {
+          taskId: "pull-request-watch:github.com/acme/app#1",
+          description: "Watching pull request #1",
+          kind: "monitor",
+          awaited: true,
+        },
+      ]);
+      expect(backgroundWorkHoldsCompletion(tasks)).toBe(true);
+    });
+
     it("stops a watch whose checks all finished from holding the thread, while still listing it", () => {
       const tasks = derivePendingBackgroundWork({
         latestRun: { id: "run-1" as never, ordinal: 1, status: "completed" },
@@ -570,6 +603,34 @@ describe("derivePendingBackgroundWork kinds", () => {
         ],
       });
       expect(backgroundWorkHoldsCompletion(untilMerged)).toBe(true);
+    });
+
+    it.each([
+      ["held past the limit", {}, false],
+      ["asked for again", { requestedAt: "2026-10-05T07:00:00.000Z" }, true],
+      ["pushed since", { pushedAt: "2026-10-05T07:00:00.000Z" }, true],
+      ["moved since", { headMovedAt: "2026-10-05T07:00:00.000Z" }, true],
+      ["checks started since", { checksPendingSince: "2026-10-05T07:00:00.000Z" }, true],
+      ["waiting for the merge", { until: "merged" as const }, true],
+    ])("holds for a watch whose hold lapsed only when %s", (_name, extra, holds) => {
+      const tasks = derivePendingBackgroundWork({
+        latestRun: { id: "run-1" as never, ordinal: 1, status: "completed" },
+        providerThreads: [],
+        turnItems: [],
+        pullRequests: [
+          {
+            ...link(1, {}),
+            watch: {
+              ...watch,
+              checksPending: true,
+              holdLapsedAt: "2026-10-05T06:00:00.000Z",
+              ...extra,
+            },
+          },
+        ],
+      });
+      expect(tasks).toHaveLength(1);
+      expect(backgroundWorkHoldsCompletion(tasks)).toBe(holds);
     });
 
     it("lists no watch while a run is active", () => {

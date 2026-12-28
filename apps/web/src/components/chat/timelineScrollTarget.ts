@@ -1,5 +1,13 @@
 import { isElementOfAnyWindow } from "../../lib/ownerWindow";
 
+export function isHorizontalWheel(
+  deltaY: number,
+  wheel?: Pick<WheelEvent, "deltaX" | "shiftKey">,
+): boolean {
+  // Shift-wheel scrolls sideways; trackpads can add vertical noise to a horizontal swipe.
+  return Boolean(wheel?.shiftKey || Math.abs(wheel?.deltaX ?? 0) > Math.abs(deltaY));
+}
+
 export function isTimelineScrollTarget(
   target: EventTarget | null,
   timeline: HTMLElement,
@@ -7,8 +15,7 @@ export function isTimelineScrollTarget(
   wheel?: Pick<WheelEvent, "deltaX" | "shiftKey">,
 ): boolean {
   if (!isElementOfAnyWindow(target) || !timeline.contains(target) || deltaY === 0) return false;
-  // Shift-wheel scrolls sideways; trackpads can add vertical noise to a horizontal swipe.
-  if (wheel?.shiftKey || Math.abs(wheel?.deltaX ?? 0) > Math.abs(deltaY)) return false;
+  if (isHorizontalWheel(deltaY, wheel)) return false;
 
   for (
     let element: Element | null = target;

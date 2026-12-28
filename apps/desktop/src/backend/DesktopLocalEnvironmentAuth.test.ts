@@ -41,7 +41,7 @@ const config = {
 };
 
 describe("DesktopLocalEnvironmentAuth", () => {
-  it.effect("exchanges the desktop bootstrap credential only once", () =>
+  it.effect("exchanges the desktop bootstrap credential once until the session nears expiry", () =>
     Effect.gen(function* () {
       const requestCount = yield* Ref.make(0);
       const waiting = yield* Deferred.make<void>();
@@ -49,13 +49,13 @@ describe("DesktopLocalEnvironmentAuth", () => {
       const layerHttpClient = Layer.succeed(
         HttpClient.HttpClient,
         HttpClient.make((request) =>
-          Ref.update(requestCount, (count) => count + 1).pipe(
-            Effect.as(
+          Ref.updateAndGet(requestCount, (count) => count + 1).pipe(
+            Effect.map((count) =>
               HttpClientResponse.fromWeb(
                 request,
                 new Response(
                   JSON.stringify({
-                    access_token: "desktop-bearer-token",
+                    access_token: `desktop-bearer-token-${count}`,
                     issued_token_type: "urn:ietf:params:oauth:token-type:access_token",
                     token_type: "Bearer",
                     expires_in: 3600,
@@ -86,21 +86,35 @@ describe("DesktopLocalEnvironmentAuth", () => {
         Layer.provide(Layer.mergeAll(layerPool, layerHttpClient, NodeCrypto.layerMac)),
       );
 
-      const [first, second] = yield* Effect.gen(function* () {
+      yield* Effect.gen(function* () {
         const auth = yield* DesktopLocalEnvironmentAuth.DesktopLocalEnvironmentAuth;
-        const tokens = yield* Effect.all([auth.getBearerToken, auth.getBearerToken]).pipe(
-          Effect.forkChild,
-        );
+        const tokens = yield* Effect.all([auth.getBearerToken, auth.getBearerToken], {
+          concurrency: "unbounded",
+        }).pipe(Effect.forkChild);
         yield* Deferred.await(waiting);
         yield* TestClock.adjust(Duration.seconds(16));
         assert.strictEqual(yield* Ref.get(requestCount), 0);
         yield* Deferred.succeed(ready, true);
-        return yield* Fiber.join(tokens);
+        assert.deepStrictEqual(yield* Fiber.join(tokens), [
+          "desktop-bearer-token-1",
+          "desktop-bearer-token-1",
+        ]);
+        assert.strictEqual(yield* Ref.get(requestCount), 1);
+        yield* TestClock.adjust(Duration.minutes(58));
+        assert.strictEqual(yield* auth.getBearerToken, "desktop-bearer-token-1");
+        assert.strictEqual(yield* Ref.get(requestCount), 1);
+        yield* TestClock.adjust(Duration.minutes(1));
+        assert.strictEqual(yield* auth.getBearerToken, "desktop-bearer-token-2");
+        assert.strictEqual(yield* auth.getBearerToken, "desktop-bearer-token-2");
+        assert.strictEqual(yield* Ref.get(requestCount), 2);
+        yield* auth.forgetBearerToken("desktop-bearer-token-1");
+        assert.strictEqual(yield* auth.getBearerToken, "desktop-bearer-token-2");
+        assert.strictEqual(yield* Ref.get(requestCount), 2);
+        yield* auth.forgetBearerToken("desktop-bearer-token-2");
+        assert.strictEqual(yield* auth.getBearerToken, "desktop-bearer-token-3");
+        assert.strictEqual(yield* auth.getBearerToken, "desktop-bearer-token-3");
+        assert.strictEqual(yield* Ref.get(requestCount), 3);
       }).pipe(Effect.provide(layerTest));
-
-      assert.strictEqual(first, "desktop-bearer-token");
-      assert.strictEqual(second, "desktop-bearer-token");
-      assert.strictEqual(yield* Ref.get(requestCount), 1);
     }).pipe(Effect.provide(TestClock.layer())),
   );
 
@@ -324,5 +338,64 @@ describe("DesktopLocalEnvironmentAuth", () => {
       assert.isTrue(Result.isSuccess(result));
       assert.strictEqual(yield* Ref.get(requestCount), 4);
     }).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  it.effect(
+    "shares a single refresh when forgetBearerToken races with an in-flight expiry refresh",
+    () =>
+      Effect.gen(function* () {
+        const requestCount = yield* Ref.make(0);
+        const secondStarted = yield* Deferred.make<void>();
+        const allowSecond = yield* Deferred.make<void>();
+        const layerHttpClient = Layer.succeed(
+          HttpClient.HttpClient,
+          HttpClient.make((request) =>
+            Effect.gen(function* () {
+              const count = yield* Ref.updateAndGet(requestCount, (n) => n + 1);
+              if (count === 2) {
+                yield* Deferred.succeed(secondStarted, undefined);
+                yield* Deferred.await(allowSecond);
+              }
+              return HttpClientResponse.fromWeb(
+                request,
+                new Response(
+                  JSON.stringify({
+                    access_token: `desktop-bearer-token-${count}`,
+                    issued_token_type: "urn:ietf:params:oauth:token-type:access_token",
+                    token_type: "Bearer",
+                    expires_in: 3600,
+                    scope: "orchestration:read",
+                  }),
+                  { status: 200, headers: { "content-type": "application/json" } },
+                ),
+              );
+            }),
+          ),
+        );
+        const layerTest = DesktopLocalEnvironmentAuth.layer.pipe(
+          Layer.provide(Layer.mergeAll(layerPool, layerHttpClient, NodeCrypto.layerMac)),
+        );
+
+        yield* Effect.gen(function* () {
+          const auth = yield* DesktopLocalEnvironmentAuth.DesktopLocalEnvironmentAuth;
+          assert.strictEqual(yield* auth.getBearerToken, "desktop-bearer-token-1");
+
+          yield* TestClock.adjust(Duration.minutes(59));
+          const refreshing = yield* Effect.forkChild(auth.getBearerToken, {
+            startImmediately: true,
+          });
+          yield* Deferred.await(secondStarted);
+
+          yield* auth.forgetBearerToken("desktop-bearer-token-1");
+          const revokedCaller = yield* Effect.forkChild(auth.getBearerToken, {
+            startImmediately: true,
+          });
+
+          yield* Deferred.succeed(allowSecond, undefined);
+          assert.strictEqual(yield* Fiber.join(refreshing), "desktop-bearer-token-2");
+          assert.strictEqual(yield* Fiber.join(revokedCaller), "desktop-bearer-token-2");
+          assert.strictEqual(yield* Ref.get(requestCount), 2);
+        }).pipe(Effect.provide(layerTest));
+      }).pipe(Effect.provide(TestClock.layer())),
   );
 });

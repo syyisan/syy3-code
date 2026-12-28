@@ -27,8 +27,10 @@ import * as McpSessionRegistryTestkit from "../../mcp/McpSessionRegistry.testkit
 import * as VcsDriverRegistry from "../../vcs/VcsDriverRegistry.ts";
 import * as GitVcsDriver from "../../vcs/GitVcsDriver.ts";
 import * as VcsProcess from "../../vcs/VcsProcess.ts";
+import * as BackgroundCompactionService from "../BackgroundCompactionService.ts";
 import * as CheckpointCaptureService from "../CheckpointCaptureService.ts";
 import * as CheckpointService from "../CheckpointService.ts";
+import { layerCheckpointRefs } from "./CheckpointRefsTestkit.ts";
 import * as CheckpointRollbackService from "../CheckpointRollbackService.ts";
 import * as CommandPolicy from "../CommandPolicy.ts";
 import * as CommandReceiptStore from "../CommandReceiptStore.ts";
@@ -52,6 +54,7 @@ import * as ProviderInstallationGate from "../../provider/ProviderInstallationGa
 import * as ProviderInstanceRegistry from "../../provider/ProviderInstanceRegistry.ts";
 import * as ProviderRuntimeRecoveryService from "../ProviderRuntimeRecoveryService.ts";
 import * as ProviderSessionManager from "../ProviderSessionManager.ts";
+import * as AgentPullRequestEnds from "../AgentPullRequestEnds.ts";
 import * as CommandOutputRecorder from "./CommandOutputRecorder.ts";
 import * as ProviderSwitchService from "../ProviderSwitchService.ts";
 import * as ProviderTurnControlService from "../ProviderTurnControlService.ts";
@@ -415,6 +418,7 @@ export function layerWithRegistry<Error>(
   const layerCheckpointServiceProvided = CheckpointService.layer.pipe(
     Layer.provide(
       Layer.mergeAll(
+        layerCheckpointRefs().pipe(Layer.provide(layerDatabase)),
         layerCheckpointStore,
         IdAllocator.layer,
         WorkspaceFolders.layer.pipe(
@@ -426,6 +430,7 @@ export function layerWithRegistry<Error>(
   );
   const layerContextHandoffServiceProvided = ContextHandoffService.layer.pipe(
     Layer.provide(IdAllocator.layer),
+    Layer.provide(layerServerConfig),
   );
   const layerPersistence = Layer.mergeAll(
     layerStores,
@@ -442,6 +447,7 @@ export function layerWithRegistry<Error>(
   }).pipe(
     Layer.provide(
       Layer.mergeAll(
+        AgentPullRequestEnds.layer,
         layerCommandOutputHubProvided,
         layerProvidedRegistry,
         layerEventSinkProvided,
@@ -451,6 +457,8 @@ export function layerWithRegistry<Error>(
         layerProviderEventIngestorProvided,
         layerStores,
         ProviderInstallationGate.layer,
+        ThreadViewers.layer,
+        ThreadCommandExecutor.layer,
       ),
     ),
   );
@@ -475,6 +483,7 @@ export function layerWithRegistry<Error>(
   const layerProviderTurnStartServiceProvided = ProviderTurnStartService.layer.pipe(
     Layer.provide(
       Layer.mergeAll(
+        BackgroundCompactionService.layer,
         layerContextHandoffServiceProvided,
         layerEventSinkProvided,
         IdAllocator.layer,
@@ -575,6 +584,7 @@ export function layerWithRegistry<Error>(
         recoverDelegatedTask: orchestrator.recoverDelegatedTask,
         cancelDelegatedTask: orchestrator.cancelDelegatedTask,
         delegatedTaskResultPending: orchestrator.delegatedTaskResultPending,
+        recoveredQuestionPending: orchestrator.recoveredQuestionPending,
         stopDelegatedTasks: () => Effect.void,
         streamStoredEventsFrom: orchestrator.streamStoredEventsFrom,
       });
@@ -615,7 +625,13 @@ export function layerWithRegistry<Error>(
   );
   const layerRecoveryProvided = ProviderRuntimeRecoveryService.layer.pipe(
     Layer.provide(
-      Layer.mergeAll(layerStores, layerEventSinkProvided, IdAllocator.layer, layerServerSettings),
+      Layer.mergeAll(
+        layerStores,
+        layerEventSinkProvided,
+        IdAllocator.layer,
+        layerServerSettings,
+        layerDatabase,
+      ),
     ),
   );
   const layerReplayRuntime = Layer.mergeAll(

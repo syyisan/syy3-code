@@ -22,40 +22,28 @@ build is unsigned, so Windows SmartScreen may warn on the first run: choose
 [Updating syy3code](./updating.md).
 
 On x64 Linux, download `syy3code-x86_64.AppImage` from the same page, make it
-executable (`chmod +x syy3code-x86_64.AppImage`), and run it. For a server without a
-desktop, see [Linux without the desktop app](#linux-without-the-desktop-app).
+executable (`chmod +x syy3code-x86_64.AppImage`), and run it. It needs glibc 2.39 or
+later, as in Ubuntu 24.04. For a server without a desktop, see [Linux without the desktop app](#linux-without-the-desktop-app).
 
-The AppImage does not add itself to your app launcher. To add it, move the
-AppImage to a folder where it will stay, such as `~/Applications`, start it once
-so that it installs its icon, then create a launcher entry. If you keep it
-elsewhere, change the `Exec` path to match:
+To put the AppImage in your app launcher, move it to a folder where it will stay,
+such as `~/Applications`, start it, and choose **Settings → About → App launcher →
+Add**. **Remove** takes it off again. If you move or rename the AppImage later, start
+it once from its new place and the launcher opens it there. If you delete the AppImage,
+remove the entry first, or delete
+`~/.local/share/applications/syy3code-launcher.desktop` afterwards.
 
-```bash
-mkdir -p ~/.local/share/applications
-cat > ~/.local/share/applications/syy3code.desktop <<EOF
-[Desktop Entry]
-Type=Application
-Name=syy3code
-Exec="$HOME/Applications/syy3code-x86_64.AppImage" %U
-Icon=com.syyisan.syy3code
-Terminal=false
-Categories=Development;
-StartupWMClass=com.syyisan.syy3code
-EOF
-```
-
-To take it off the launcher, delete `~/.local/share/applications/syy3code.desktop`.
+If the app is already listed by an entry you made yourself or by a tool such as Gear
+Lever, Settings shows that file instead of **Add**, so that the app is not listed twice.
+Remove that entry first if you want to manage it from Settings. An entry made with an
+earlier version of this guide is `~/.local/share/applications/syy3code.desktop`.
 
 syy3code keeps its data in `~/.syy3code`, separate from T3 Code and M3 Code, so
 it can be installed next to either. On first launch it copies settings and
 compatible history from `~/.t3` if `~/.syy3code/userdata` does not exist. If this
 version cannot use the copied database’s migration history, syy3code
 copies settings and starts without the history and attachments. You can still
-access the original data in T3 Code or M3 Code. A scheduled task that has a gate
-script in T3 Code is copied with its schedule on hold, because syy3code cannot
-check gate scripts yet; **Settings → Scheduled tasks** shows why, and **Run now**
-still starts it. A custom `T3CODE_HOME` disables
-automatic import. If the copy cannot be read, the app reports the error and
+access the original data in T3 Code or M3 Code. Copied scheduled tasks keep their
+gate scripts, which run only for tasks in Full access. A custom `T3CODE_HOME` disables automatic import. If the copy cannot be read, the app reports the error and
 retries the import the next time you open it.
 
 If a previous import prevents startup, syy3code can move aside a database whose
@@ -64,6 +52,25 @@ migrated by syy3code. The startup notice gives the backup path in
 `~/.syy3code/userdata`. Settings and attachments stay in place. If syy3code
 cannot verify the database or another server is using it, it leaves the database
 in place and reports the startup error.
+
+If `T3CODE_HOME`, `--base-dir`, or a link leads to the folder where T3 Code or M3 Code keeps its
+own data (`~/.t3` or `~/.m3`), syy3code refuses to start, because opening that database would stop
+the other app from using it. T3 Code reads the same `T3CODE_HOME` variable, so one you set for T3
+Code applies to syy3code too. Unset it for syy3code, or give syy3code a folder of its own. A `~/.t3`
+that syy3code has already been running on keeps working.
+
+This protects only `~/.t3` and `~/.m3`. If T3 Code or M3 Code keeps its data in another folder, never
+point syy3code at that folder: while the other app is stopped, syy3code opens and changes its database.
+
+### Behind a proxy
+
+On macOS and Linux, syy3code reads `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, and `NO_PROXY`, in upper
+or lower case, from your shell's startup files and passes them to the agent CLIs it installs, signs
+in, and runs. A variable already set where syy3code starts wins. When it takes a proxy from your
+shell, it also adds this computer (`127.0.0.1`, `localhost`, `::1`) to `NO_PROXY`. Restart syy3code
+after changing them.
+The desktop app remembers the values in `~/.syy3code/userdata/shell-environment-cache.json`, which
+only your account can read, including any password in a proxy address.
 
 ### The `syy3code` command
 
@@ -108,7 +115,7 @@ runtime. Set `VERSION` to a release from
 later), without the `v`:
 
 ```bash
-VERSION=1.2.0-rc.4
+VERSION=1.2.1
 BASE=https://github.com/syyisan/syy3-code/releases/download/v$VERSION
 ARCHIVE=t3-$VERSION-linux-x64.tar.gz
 RUNTIME=$HOME/.syy3code/runtime/versions/$VERSION
@@ -122,7 +129,8 @@ curl -fLO "$BASE/$ARCHIVE" && curl -fLO "$BASE/SHA256SUMS" &&
 
 This adds `~/.local/bin/syy3code` and says how to put that folder on your `PATH` if
 it is not there. Then [run it in the background](./background-service.md). Update it
-with `syy3code update` and remove it with `syy3code uninstall`.
+with `syy3code update` and remove it with `syy3code uninstall`, which keeps your data. Adding
+`--all` [deletes the data too](#remove-syy3code-and-all-its-data).
 
 ### Windows Subsystem for Linux
 
@@ -183,20 +191,20 @@ and enable the provider you want. Installation, login, and configuration belong
 to that environment's machine, even when you connect from a phone or another
 computer.
 
-| Provider            | Install and authenticate                                                                                                                                  |
-| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Local model         | Point Pi, OpenCode, Claude, or Codex at your inference server, then mark the instance as local. See [Local models](./local-models.md).                    |
-| Codex               | [Connect with ChatGPT](./providers-codex.md#connect-with-chatgpt), or install [Codex CLI](https://developers.openai.com/codex/cli) and run `codex login`. |
-| Claude              | Install [Claude Code](https://claude.com/product/claude-code), then run `claude auth login`.                                                              |
-| Cursor              | Install [Cursor CLI](https://cursor.com/cli), then run `agent login`.                                                                                     |
-| Grok Build          | Install [Grok Build CLI](https://x.ai/cli), then run `grok login`.                                                                                        |
-| Kiro                | Install [Kiro CLI](https://kiro.dev/docs/cli/), then run `kiro-cli login`.                                                                                |
-| OpenCode            | Install [OpenCode](https://opencode.ai), then run `opencode auth login`.                                                                                  |
-| Antigravity         | Install and sign in with Google from syy3code's provider settings.                                                                                        |
-| Pi                  | Install [Pi](./providers-pi.md#set-up-pi) with Node.js 22.19 or newer, then run `pi` and `/login`.                                                        |
-| Muse Code           | Install [Muse Code](https://dev.meta.ai/docs/muse-code) on the server, run `muse login`, then enable it in Settings → Providers.                          |
-| fx                  | Install [fx](https://fx.sh) with `curl -fsSL https://fx.sh/setup.sh \| bash`, then run `fx login`.                                                        |
-| ACP Registry agents | Add GitHub Copilot and other [ACP agents](./providers-acp.md#add-an-agent) from **Settings → Providers → Add provider → Show more**.                      |
+| Provider            | Install and authenticate                                                                                                                                                                                                                          |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Local model         | Point Pi, OpenCode, Claude, or Codex at your inference server, then mark the instance as local. See [Local models](./local-models.md).                                                                                                            |
+| Codex               | **Set up** on the [Welcome page](./welcome-page.md#agents) installs [Codex CLI](https://developers.openai.com/codex/cli) and signs in, or run `codex login`. You can also [connect a ChatGPT account](./providers-codex.md#connect-with-chatgpt). |
+| Claude              | **Set up** on the [Welcome page](./welcome-page.md#agents) installs [Claude Code](https://claude.com/product/claude-code) and signs in, or run `claude auth login`.                                                                               |
+| Cursor              | Install [Cursor CLI](https://cursor.com/cli), then run `agent login`.                                                                                                                                                                             |
+| Grok Build          | Install [Grok Build CLI](https://x.ai/cli), then run `grok login`.                                                                                                                                                                                |
+| Kiro                | Install [Kiro CLI](https://kiro.dev/docs/cli/), then run `kiro-cli login`.                                                                                                                                                                        |
+| OpenCode            | Install [OpenCode](https://opencode.ai), then run `opencode auth login`.                                                                                                                                                                          |
+| Antigravity         | **Set up** on the [Welcome page](./welcome-page.md#agents) installs Google's CLI (or the managed runtime) and signs in with Google.                                                                                                               |
+| Pi                  | Install [Pi](./providers-pi.md#set-up-pi) with Node.js 22.19 or newer, then run `pi` and `/login`.                                                                                                                                                |
+| Muse Code           | Install [Muse Code](https://dev.meta.ai/docs/muse-code) on the server, run `muse login`, then enable it in Settings → Providers.                                                                                                                  |
+| fx                  | Install [fx](https://fx.sh) with `curl -fsSL https://fx.sh/setup.sh \| bash`, then run `fx login`.                                                                                                                                                |
+| ACP Registry agents | Add GitHub Copilot and other [ACP agents](./providers-acp.md#add-an-agent) from **Settings → Providers → Add provider → Show more**.                                                                                                              |
 
 Provider CLIs must be on the server's `PATH`. If syy3code cannot find one, set its
 **Binary path** in provider settings, especially when using a version manager.
@@ -223,6 +231,9 @@ Update a CLI installed with Nix through Nix.
 Cursor and Antigravity update with syy3code. Homebrew and Chocolatey installs
 compare against the version their package manager offers, which can trail the
 npm release; update Claude installed with Chocolatey through Chocolatey.
+
+If an update was cut off and the CLI no longer starts, its provider card offers
+**Reinstall** when a package manager such as npm can put it back.
 
 The managed runtimes for Antigravity and for Codex connected through ChatGPT
 first install the release syy3code tested. When syy3code finds a newer compatible
@@ -279,6 +290,35 @@ Longer deadlines also take longer to report a stalled check. These overrides
 cover readiness and discovery, including OpenCode server startup. Usage and
 config enrichment retain their own shorter limits. Turn execution, package
 installation, update checks, and shutdown limits keep their existing behavior.
+
+## Remove syy3code and all its data
+
+**Settings → About → Uninstall syy3code** in the desktop app, and
+`syy3code uninstall --all` in a terminal, delete the app and the whole
+`~/.syy3code` folder. There is no way to undo this. Besides threads, settings,
+workflows, and database backups, that folder holds work of yours:
+
+- `~/.syy3code/projects`: projects you created by typing a name. Without a remote, this
+  is the only copy.
+- `~/.syy3code/scratch`: the files of threads without a project.
+- `~/.syy3code/worktrees`: worktrees, with every change you have not committed.
+  Commits on a worktree's branch stay in the project's own repository, unless that
+  project is in one of the folders above.
+
+On Linux, both also remove syy3code from the app launcher. An entry that opens another AppImage,
+or that you edited, stays.
+
+Both ways show what they will delete before you confirm. First:
+
+1. Commit your work in worktrees, and push the projects you created in syy3code.
+2. Copy anything without a remote out of `~/.syy3code`, such as `projects`, `scratch`,
+   and `workflows`.
+3. To keep your threads and settings, quit syy3code and stop its background service, then
+   copy `~/.syy3code/userdata`.
+
+Project folders you added from elsewhere, and worktrees in a location you chose in
+**Settings → Worktrees**, are not deleted. To remove only the program and keep all of
+this, run `syy3code uninstall` without `--all`.
 
 ## Next steps
 

@@ -13,7 +13,7 @@ import { useState } from "react";
 import { useRenderedAppearance } from "~/hooks/useTheme";
 import {
   getRenderablePatch,
-  resolveDiffThemeName,
+  useDiffThemeName,
   resolveFileDiffPreviousPath,
 } from "~/lib/diffRendering";
 import { PREFERRED_HIGHLIGHTER } from "~/lib/syntaxHighlighting";
@@ -28,6 +28,7 @@ import { DiffCommentAnnotation } from "../../diffs/DiffCommentAnnotation";
 import { DIFF_VIEW_UNSAFE_CSS } from "../../diffs/StyledDiffCodeView";
 import { Button } from "../../ui/button";
 import {
+  explainUnanchoredReviewSelection,
   getReviewPositionAnchor,
   PendingReviewCommentCard,
   toViewerSide,
@@ -186,6 +187,7 @@ function ExcerptDiff({
   onOpenFile: (path: string) => void;
 }) {
   const resolvedTheme = useRenderedAppearance();
+  const diffThemeName = useDiffThemeName(resolvedTheme);
   const loadExcerptFiles = excerptLoader(excerpt, file, slice.rows, loadDiffFiles);
 
   const annotations = (() => {
@@ -234,9 +236,10 @@ function ExcerptDiff({
     return [...groups.values()];
   })();
 
-  const beginComment = (range: SelectedLineRange | null) => {
+  const beginComment = (range: SelectedLineRange | null, explainInvalidSelection = false) => {
     const next = commentDraftFor(file, range, commenting);
     if (next !== null) setDraft(next);
+    else if (explainInvalidSelection && range !== null) explainUnanchoredReviewSelection();
   };
   const gt = useGT();
   const interactive = commenting !== null && draft === null;
@@ -245,14 +248,14 @@ function ExcerptDiff({
     diffStyle: "unified" as const,
     lineDiffType: "none" as const,
     overflow: "scroll" as const,
-    theme: resolveDiffThemeName(resolvedTheme),
+    theme: diffThemeName,
     themeType: resolvedTheme,
     preferredHighlighter: PREFERRED_HIGHLIGHTER,
     unsafeCSS: EXCERPT_UNSAFE_CSS,
     enableGutterUtility: interactive,
     enableLineSelection: interactive,
-    onGutterUtilityClick: beginComment,
-    onLineSelectionEnd: beginComment,
+    onGutterUtilityClick: (range: SelectedLineRange | null) => beginComment(range),
+    onLineSelectionEnd: (range: SelectedLineRange | null) => beginComment(range, true),
     ...(loadExcerptFiles === null
       ? { hunkSeparators: "simple" as const }
       : { loadDiffFiles: loadExcerptFiles }),
@@ -300,14 +303,14 @@ function ExcerptDiff({
             <span className="tabular-nums">
               {excerpt.side === "old"
                 ? gt(
-                    "{total, plural, one {removed code, showing {shown} of {total} diff lines} other {removed code, showing {shown} of {total} diff lines}}",
+                    "{total, plural, one {removed code, showing {shown} of {total} diff line} other {removed code, showing {shown} of {total} diff lines}}",
                     {
                       shown: slice.shown,
                       total: slice.total,
                     },
                   )
                 : gt(
-                    "{total, plural, one {showing {shown} of {total} diff lines} other {showing {shown} of {total} diff lines}}",
+                    "{total, plural, one {showing {shown} of {total} diff line} other {showing {shown} of {total} diff lines}}",
                     {
                       shown: slice.shown,
                       total: slice.total,

@@ -240,7 +240,8 @@ interface LinkedHistoryRequest {
   readonly window: LinkedHistoryWindow;
   readonly cursor: string;
   readonly kind: "earlier" | "restore";
-  readonly budget: EarlierHistoryContinuationBudget;
+  /** Null stops after this page. */
+  readonly budget: EarlierHistoryContinuationBudget | null;
 }
 
 function includesHistoryAnchor(rows: ReadonlyArray<HistoryAnchor>, anchor: HistoryAnchor): boolean {
@@ -253,6 +254,8 @@ function includesHistoryAnchor(rows: ReadonlyArray<HistoryAnchor>, anchor: Histo
 /** A linked thread as its view holds it: the thread's own stream, reduced as any thread's is. */
 export interface LinkedThreadView {
   readonly thread: ThreadStreamState;
+  /** Original window, before the view added any history pages. */
+  readonly snapshot: Extract<OrchestrationV2ThreadStreamItem, { readonly kind: "snapshot" }> | null;
   /** Why the stream stopped, while the view waits to ask again; the next item clears it. */
   readonly error: unknown;
   readonly history: { readonly loading: boolean; readonly failed: boolean };
@@ -264,7 +267,7 @@ export interface LinkedThreadView {
     readonly restoreThrough: HistoryAnchor | null;
   } | null;
   /** Loads the turns before the ones shown. Does nothing while a page loads or none is left. */
-  readonly loadEarlier: () => void;
+  readonly loadEarlier: (options?: { readonly singlePage?: boolean }) => void;
 }
 
 /**
@@ -281,6 +284,7 @@ export const keepLinkedThreadView = (
     : {
         ...next,
         thread: { ...kept.thread, historyCursor: null },
+        snapshot: kept.snapshot,
         loadedHistory: kept.loadedHistory,
       };
 
@@ -291,7 +295,9 @@ export const keepLinkedThreadView = (
  * after a wait, with what was read kept; any other failure ends the stream.
  */
 export const followLinkedThread = <E, R, E2, R2>(source: {
-  readonly items: Stream.Stream<OrchestrationV2ThreadStreamItem, E, R>;
+  readonly items: (options: {
+    readonly ifSnapshotMatches: string | null;
+  }) => Stream.Stream<OrchestrationV2ThreadStreamItem, E, R>;
   readonly historyPage: (cursor: string) => Effect.Effect<OrchestrationV2ThreadHistoryPage, E2, R2>;
   readonly previous?: LinkedThreadView | null;
 }): Stream.Stream<LinkedThreadView, E, R | R2> =>
@@ -305,20 +311,26 @@ export const followLinkedThread = <E, R, E2, R2>(source: {
         window: LinkedHistoryWindow,
         cursor: string,
         kind: LinkedHistoryRequest["kind"],
-        budget: EarlierHistoryContinuationBudget = EMPTY_EARLIER_HISTORY_CONTINUATION_BUDGET,
+        budget: EarlierHistoryContinuationBudget | null = EMPTY_EARLIER_HISTORY_CONTINUATION_BUDGET,
       ) => {
         requested = true;
         Queue.offerUnsafe(requests, { window, cursor, kind, budget });
       };
       let view: LinkedThreadView = {
         thread: initialThreadStreamState,
+        snapshot: null,
         error: null,
         history: { loading: false, failed: false },
         loadedHistory: null,
-        loadEarlier: () => {
+        loadEarlier: (options) => {
           const cursor = view.thread.historyCursor;
           if (requested || snapshotWindow === null || cursor === null) return;
-          requestPage(snapshotWindow, cursor, "earlier");
+          requestPage(
+            snapshotWindow,
+            cursor,
+            "earlier",
+            options?.singlePage ? null : EMPTY_EARLIER_HISTORY_CONTINUATION_BUDGET,
+          );
         },
       };
       const show = (patch: Partial<LinkedThreadView>) => {
@@ -328,7 +340,7 @@ export const followLinkedThread = <E, R, E2, R2>(source: {
 
       const onItem = (item: OrchestrationV2ThreadStreamItem) => {
         let thread = applyThreadStreamItem(view.thread, item);
-        if (item.kind !== "snapshot") return show({ thread, error: null });
+        if (item.kind !== "snapshot") return show({ thread, snapshot: null, error: null });
 
         const kept = view.thread.projection === null ? previous : view;
         previous = null;
@@ -375,6 +387,7 @@ export const followLinkedThread = <E, R, E2, R2>(source: {
         }
         return show({
           thread,
+          snapshot: item.snapshotHash ? item : null,
           loadedHistory,
           history: { loading: requested, failed: false },
           error: null,
@@ -386,9 +399,17 @@ export const followLinkedThread = <E, R, E2, R2>(source: {
         | { readonly kind: "unreachable"; readonly error: E },
         E,
         R
-      > =>
-        source.items.pipe(
-          Stream.map((item) => ({ kind: "item" as const, item })),
+      > => {
+        const held = view.thread.projection === null ? previous : view;
+        let cached = held?.snapshot ?? null;
+        return source.items({ ifSnapshotMatches: cached?.snapshotHash ?? null }).pipe(
+          Stream.map((item) => {
+            // Only the first item can confirm the cache. Use the normal snapshot reducer
+            // so the view restores older rows, message records and the paging cursor.
+            const next = item.kind === "synchronized" && cached ? cached : item;
+            cached = null;
+            return { kind: "item" as const, item: next };
+          }),
           Stream.catch((error) =>
             isLinkedThreadUnreachable(error)
               ? Stream.make({ kind: "unreachable" as const, error }).pipe(
@@ -399,6 +420,7 @@ export const followLinkedThread = <E, R, E2, R2>(source: {
               : Stream.fail(error),
           ),
         );
+      };
 
       const earlier = Stream.fromQueue(requests).pipe(
         Stream.switchMap((request) =>
@@ -455,6 +477,7 @@ export const followLinkedThread = <E, R, E2, R2>(source: {
             requestPage(window, nextCursor, "restore");
           } else if (
             update.request.kind === "earlier" &&
+            update.request.budget !== null &&
             nextCursor !== null &&
             nextCursor !== cursor
           ) {

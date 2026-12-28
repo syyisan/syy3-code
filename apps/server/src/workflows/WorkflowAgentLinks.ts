@@ -27,6 +27,7 @@ import {
   type AgentTurn,
   isProjectPath,
   launchOnContinue,
+  threadGone,
   WorkflowAgentError,
   type WorkflowAgents,
 } from "./WorkflowAgents.ts";
@@ -84,7 +85,11 @@ export const make = Effect.gen(function* () {
     callPeer(environment, tool, success, args).pipe(
       Effect.retry(retried),
       Effect.mapError(
-        (error) => new WorkflowAgentError({ reason: refused(environment, tool, error) }),
+        (error) =>
+          new WorkflowAgentError({
+            reason: refused(environment, tool, error),
+            threadGone: error.code === "thread_not_found",
+          }),
       ),
     );
 
@@ -252,7 +257,7 @@ export const make = Effect.gen(function* () {
     return { threadId: launched.threadId, turnId: launched.runId, environment };
   });
 
-  const result = Effect.fn("WorkflowAgentLinks.result")(function* (
+  const readResult = Effect.fn("WorkflowAgentLinks.result")(function* (
     turn: AgentTurn,
     environment: string,
     options?: { readonly quiet?: Duration.Duration | undefined },
@@ -340,6 +345,16 @@ export const make = Effect.gen(function* () {
       yield* Effect.sleep("5 seconds");
     }
   });
+  const result: typeof readResult = (turn, environment, options) =>
+    readResult(turn, environment, options).pipe(
+      Effect.catchIf(
+        (error) => error.threadGone === true,
+        () =>
+          Effect.succeed(
+            threadGone(`Thread ${turn.threadId} no longer exists in environment ${environment}.`),
+          ),
+      ),
+    );
 
   const interrupt = (
     threadId: string,

@@ -40,6 +40,8 @@ import {
 import {
   beginSnapShotAnimation,
   dismissAllSnapShotAnimations,
+  dismissSnapShotAnimation,
+  finishSnapShotAnimation,
   getPendingSnapShotAnimations,
   scheduleSnapShotAnimationDestination,
 } from "../../lib/snapShotAnimation";
@@ -441,5 +443,26 @@ describe("snapshot destination ownership", () => {
         "window.png",
       ]),
     );
+  });
+
+  it("dismisses the desktop overlay even when the capture animation is not pending", async () => {
+    using _env = setup();
+    const dismissSnapShotAnimationBridge = vi.fn(async () => undefined);
+    using _bridge = stubGlobal("desktopBridge", {
+      dismissSnapShotAnimation: dismissSnapShotAnimationBridge,
+    });
+
+    await dismissSnapShotAnimation("never-begun");
+    beginSnapShotAnimation(
+      "finished-on-error",
+      scopeThreadRef(environmentId, ThreadId.make("err")),
+    );
+    finishSnapShotAnimation("finished-on-error");
+    await dismissSnapShotAnimation("finished-on-error");
+
+    expect(dismissSnapShotAnimationBridge.mock.calls).toEqual([
+      ["never-begun"],
+      ["finished-on-error"],
+    ]);
   });
 });

@@ -16,8 +16,10 @@ import * as Deferred from "effect/Deferred";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
+import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 
@@ -25,6 +27,7 @@ import { usageLimitRetryClaimExists } from "../orchestration-v2/usageLimitRetryO
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
+import * as ProcessRunner from "../processRunner.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ScheduledTaskService from "./ScheduledTaskService.ts";
@@ -33,6 +36,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import { ScheduledTaskUsageLimitWindows } from "./usageLimitRetry.ts";
 
 const START = "2026-11-01T07:00:00.000Z";
+const RESUMED_LIMIT_MESSAGE = "Claude API rate limit reached again.";
 const LIMIT_MESSAGE = "Claude API rate limit reached. Try again later.";
 const projectId = ProjectId.make("project:test");
 const instanceId = ProviderInstanceId.make("codex");
@@ -70,6 +74,10 @@ const runScript = <A, E, R>(
     readonly deleteTaskAtBrokenOrigin?: true;
     // The thread takes this bound send attempt (1-based) just after its acceptance was last read.
     readonly lateAcceptOfSend?: number;
+    // One-time tasks get a gate script, which exits with these codes in turn.
+    readonly gateExits?: ReadonlyArray<number>;
+    // The prompt joined this turn, which someone else's message started.
+    readonly joinedTurn?: true;
   },
   body: (context: {
     readonly service: ScheduledTaskService.ScheduledTaskService["Service"];
@@ -80,6 +88,8 @@ const runScript = <A, E, R>(
     readonly sentCount: Ref.Ref<number>;
     readonly advanceTo: (iso: string) => Effect.Effect<void>;
     readonly flush: Effect.Effect<void>;
+    /** The thread resumes its limited run itself; the returned effect ends that turn. */
+    readonly resumeThread: (outcome: Outcome) => Effect.Effect<Effect.Effect<void>>;
     readonly createOnce: (runAt: string) => Effect.Effect<ScheduledTaskId, ScheduledTaskError>;
   }) => Effect.Effect<A, E, R>,
 ) =>
@@ -93,17 +103,48 @@ const runScript = <A, E, R>(
     const lateAcceptCommandId = yield* Ref.make<string | null>(null);
     const sql = yield* SqlClient.SqlClient;
     const sentCount = yield* Ref.make(0);
+    const gateRuns = yield* Ref.make(0);
     const sendAttempts = yield* Ref.make(0);
     const lastMessage = yield* Ref.make("");
     const failsAccepted = (count: number) => count >= (options.failAcceptedFrom ?? Infinity);
     const outcomeFor = (count: number) => outcomes[count - 1] ?? { status: "completed" as const };
+    const events = yield* PubSub.unbounded<unknown>();
+    // The thread's own continuations, oldest first.
+    const resumed = yield* Ref.make<
+      ReadonlyArray<{ readonly outcome: Outcome; readonly ended: Deferred.Deferred<void> }>
+    >([]);
+    const resumedRuns = Effect.gen(function* () {
+      return yield* Effect.forEach(yield* Ref.get(resumed), ({ outcome, ended }, index) =>
+        Effect.map(Deferred.isDone(ended), (done) => ({
+          ...runFor(1, `message:resumed:${index}`),
+          id: `run:resumed:${index}`,
+          ordinal: 100 + index,
+          status: done ? outcome.status : "running",
+          completedAt: done ? DateTime.makeUnsafe(START) : null,
+          usageLimitContinuationOfRunId: index === 0 ? "run:1" : `run:resumed:${index - 1}`,
+          outcome,
+          ended,
+        })),
+      );
+    });
+    const resumeThread = Effect.fnUntraced(function* (outcome: Outcome) {
+      const ended = yield* Deferred.make<void>();
+      yield* Ref.update(resumed, (runs) => [...runs, { outcome, ended }]);
+      const run = (yield* resumedRuns).at(-1)!;
+      yield* PubSub.publish(events, { event: { type: "run.created", payload: run } });
+      return Deferred.succeed(ended, undefined).pipe(Effect.asVoid);
+    });
     const runFor = (count: number, userMessageId: string) => ({
       id: `run:${count}`,
+      ordinal: count,
+      requestedAt: DateTime.makeUnsafe(START),
+      startedAt: DateTime.makeUnsafe(START),
+      completedAt: DateTime.makeUnsafe(START),
       status: outcomeFor(count).status,
       rootNodeId: "node:root",
       providerInstanceId: instanceId,
       modelSelection: { instanceId, model: "gpt-5.4" },
-      userMessageId,
+      userMessageId: options.joinedTurn ? "message:earlier" : userMessageId,
     });
     const layer = ScheduledTaskService.layer.pipe(
       Layer.provide(
@@ -181,6 +222,8 @@ const runScript = <A, E, R>(
                   (isArchived) =>
                     ({
                       projectId,
+                      runtimeMode: "full-access",
+                      worktreePath: "/repo",
                       archivedAt: isArchived ? DateTime.makeUnsafe(START) : null,
                       deletedAt: null,
                     }) as never,
@@ -200,12 +243,50 @@ const runScript = <A, E, R>(
                     VALUES (${lateAccept}, 'thread', 'thread:once', 'thread.send', ${START}, 1, 'accepted', NULL)
                   `.pipe(Effect.orDie);
                 }
+                const continuations = yield* resumedRuns;
                 return {
-                  runs: [run],
-                  messages: [],
-                  turnItems:
-                    outcome.status === "failed"
+                  runs: [run, ...continuations],
+                  messages: options.joinedTurn
+                    ? [{ id: yield* Ref.get(lastMessage), runId: run.id }]
+                    : [],
+                  turnItems: [
+                    ...continuations.flatMap(({ id, rootNodeId, status, outcome }) =>
+                      status === "failed" && outcome.status === "failed"
+                        ? [
+                            {
+                              type: "error",
+                              id: `error:${id}`,
+                              status: "failed",
+                              runId: id,
+                              nodeId: rootNodeId,
+                              ordinal: 1,
+                              updatedAt: DateTime.makeUnsafe(START),
+                              failure: {
+                                class: outcome.class,
+                                message: RESUMED_LIMIT_MESSAGE,
+                                code: null,
+                                retryable: null,
+                                ...(outcome.resetAt === undefined
+                                  ? {}
+                                  : { resetAt: outcome.resetAt }),
+                              },
+                            },
+                          ]
+                        : [],
+                    ),
+                    ...(outcome.status === "failed"
                       ? [
+                          ...(options.joinedTurn
+                            ? [
+                                {
+                                  type: "user_message",
+                                  status: "completed",
+                                  runId: run.id,
+                                  messageId: yield* Ref.get(lastMessage),
+                                  inputIntent: "steer",
+                                },
+                              ]
+                            : []),
                           {
                             type: "error",
                             id: `error:${count}`,
@@ -225,11 +306,21 @@ const runScript = <A, E, R>(
                             },
                           },
                         ]
-                      : [],
+                      : []),
+                  ],
                 } as never;
               }),
+            awaitActiveSteerDelivery: () => Effect.void,
+            getThreadEventSequence: () => Effect.succeed(0),
+            streamStoredEventsFrom: () => Stream.fromPubSub(events) as never,
             waitForThread: (input) =>
               Effect.gen(function* () {
+                const continuation = (yield* resumedRuns).find(({ id }) => id === input.runId);
+                if (continuation !== undefined) {
+                  yield* Deferred.await(continuation.ended);
+                  const run = (yield* resumedRuns).find(({ id }) => id === input.runId);
+                  return { threadId: input.threadId, run, timedOut: false } as never;
+                }
                 if (options.holdOutcome === true) yield* Deferred.await(outcomeGate);
                 const count = yield* Ref.get(sentCount);
                 const run = runFor(count, yield* Ref.get(lastMessage));
@@ -238,6 +329,14 @@ const runScript = <A, E, R>(
               }),
           }),
           Layer.mock(SecretRequests.SecretRequests)({}),
+          Layer.mock(ProcessRunner.ProcessRunner)({
+            run: () =>
+              Ref.getAndUpdate(gateRuns, (count) => count + 1).pipe(
+                Effect.map(
+                  (index) => ({ code: options.gateExits?.[index] ?? 1, timedOut: false }) as never,
+                ),
+              ),
+          }),
           Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
             namedProjectsRoot: "/projects",
             isScratchProject: () => Effect.succeed(false),
@@ -266,6 +365,7 @@ const runScript = <A, E, R>(
               ? { threadMode: "new_thread" as const }
               : { threadId: ThreadId.make("thread:once") }),
             workspaceStrategy: { type: "root" },
+            ...(options.gateExits === undefined ? {} : { gateScript: "test -f ready" }),
             modelSelection: { instanceId, model: "gpt-5.4" },
             runtimeMode: "full-access",
             interactionMode: "default",
@@ -280,6 +380,7 @@ const runScript = <A, E, R>(
         sentCount,
         advanceTo,
         flush: TestClock.adjust("1 second"),
+        resumeThread,
         createOnce,
       });
     }).pipe(Effect.provide(layer));
@@ -363,6 +464,24 @@ it.effect("without a reset time the retry is spaced further apart and stops at t
         assert.equal(given_up.lastRunError, LIMIT_MESSAGE);
         assert.isUndefined(given_up.usageLimitDeferral);
         assert.isNull(given_up.nextRunAt);
+        // The thread may still resume the turn, so the watch goes on; the next run starts afresh.
+        assert.isUndefined(given_up.lastRunInProgress);
+        const sql = yield* SqlClient.SqlClient;
+        assert.deepStrictEqual(
+          yield* sql`
+            SELECT usage_limit_attempts AS attempts,
+              pending_outcome_message_id IS NOT NULL AS watched
+            FROM scheduled_tasks
+          `,
+          [{ attempts: 0, watched: 1 }],
+        );
+        // A day past the last chance to resume, nothing can continue it any more.
+        yield* TestClock.adjust("25 hours");
+        assert.deepStrictEqual(
+          yield* sql`SELECT pending_outcome_message_id AS watched FROM scheduled_tasks`,
+          [{ watched: null }],
+        );
+        assert.equal((yield* only(service)).lastRunError, LIMIT_MESSAGE);
       }),
   ),
 );
@@ -817,4 +936,111 @@ it.effect.each([false, true])(
           }
         }),
     ),
+);
+
+it.effect("a postponed run that passed its gate script does not check it again", () =>
+  runScript(
+    [limited("2026-11-01T12:00:00.000Z"), { status: "completed" }],
+    { gateExits: [0, 1] },
+    ({ sends, settled, sentCount, advanceTo, flush, createOnce }) =>
+      Effect.gen(function* () {
+        yield* createOnce("2026-11-01T07:01:00.000Z");
+        yield* advanceTo("2026-11-01T07:01:00.000Z");
+        yield* Queue.take(sends);
+        yield* Queue.take(settled);
+        yield* flush;
+
+        yield* advanceTo("2026-11-01T12:00:31.000Z");
+        yield* Queue.take(sends);
+        assert.equal(yield* Ref.get(sentCount), 2);
+      }),
+  ),
+);
+
+it.effect("a usage limit in a turn the prompt only joined fails the run and claims nothing", () =>
+  runScript(
+    [limited("2026-11-01T12:00:00.000Z")],
+    { joinedTurn: true },
+    ({ service, sends, settled, advanceTo, flush, createOnce }) =>
+      Effect.gen(function* () {
+        yield* createOnce("2026-11-01T07:01:00.000Z");
+        yield* advanceTo("2026-11-01T07:01:00.000Z");
+        yield* Queue.take(sends);
+        yield* Queue.take(settled);
+        yield* flush;
+
+        // The thread resumes its own turn, so the task must not send the prompt again.
+        const task = yield* only(service);
+        assert.equal(task.lastRunStatus, "failed");
+        assert.equal(task.lastRunError, LIMIT_MESSAGE);
+        assert.isUndefined(task.usageLimitDeferral);
+        assert.isNull(task.nextRunAt);
+      }),
+  ),
+);
+
+it.effect("a limited turn the thread resumes itself reports how the resumed turn ends", () =>
+  runScript(
+    [limited("2026-11-01T12:00:00.000Z")],
+    { joinedTurn: true, settings: { deleteOneTimeTasksAfterSuccess: false } },
+    ({ service, sends, settled, sentCount, advanceTo, flush, createOnce, resumeThread }) =>
+      Effect.gen(function* () {
+        yield* createOnce("2026-11-01T07:01:00.000Z");
+        yield* advanceTo("2026-11-01T07:01:00.000Z");
+        yield* Queue.take(sends);
+        yield* Queue.take(settled);
+        yield* flush;
+        const waiting = yield* only(service);
+        assert.equal(waiting.lastRunStatus, "failed");
+        assert.equal(waiting.lastRunError, LIMIT_MESSAGE);
+
+        yield* advanceTo("2026-11-01T12:00:00.000Z");
+        const endFirst = yield* resumeThread(limited("2026-11-01T17:00:00.000Z"));
+        yield* flush;
+        const running = yield* only(service);
+        assert.equal(running.lastRunStatus, "succeeded");
+        assert.isTrue(running.lastRunInProgress);
+
+        // The thread owns this retry, so the task must not postpone it and send the prompt again.
+        yield* endFirst;
+        yield* flush;
+        const limitedAgain = yield* only(service);
+        assert.equal(limitedAgain.lastRunStatus, "failed");
+        assert.equal(limitedAgain.lastRunError, RESUMED_LIMIT_MESSAGE);
+        assert.isUndefined(limitedAgain.usageLimitDeferral);
+
+        yield* advanceTo("2026-11-01T17:00:00.000Z");
+        yield* yield* resumeThread({ status: "completed" });
+        yield* flush;
+        const done = yield* only(service);
+        assert.equal(done.lastRunStatus, "succeeded");
+        assert.isNull(done.lastRunError);
+        assert.isUndefined(done.lastRunInProgress);
+        assert.equal(yield* Ref.get(sentCount), 1);
+      }),
+  ),
+);
+
+// The task's own prompt could be postponed here, so only the thread's retry stops a second send.
+it.effect("a turn the thread already resumed and that hit a limit again is not postponed", () =>
+  runScript(
+    [limited("2026-11-01T12:00:00.000Z")],
+    {},
+    ({ service, sends, sentCount, advanceTo, flush, createOnce, resumeThread }) =>
+      Effect.gen(function* () {
+        yield* yield* resumeThread(limited("2026-11-01T17:00:00.000Z"));
+        yield* createOnce("2026-11-01T07:01:00.000Z");
+        yield* advanceTo("2026-11-01T07:01:00.000Z");
+        yield* Queue.take(sends);
+        yield* flush;
+
+        const task = yield* only(service);
+        assert.equal(task.lastRunStatus, "failed");
+        assert.equal(task.lastRunError, RESUMED_LIMIT_MESSAGE);
+        assert.isUndefined(task.usageLimitDeferral);
+        assert.isNull(task.nextRunAt);
+        yield* advanceTo("2026-11-01T17:05:00.000Z");
+        assert.equal(yield* Ref.get(sentCount), 1);
+      }),
+  ),
 );

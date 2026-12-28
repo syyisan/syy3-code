@@ -1,5 +1,6 @@
 import { RegistryContext } from "@effect/atom-react";
 import {
+  AgentSessionRestoreError,
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
   AuthRelayReadScope,
@@ -9,12 +10,15 @@ import {
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
+  ThreadId,
+  type AgentSessionListDeletedResult,
   type AgentSessionProjectCandidate,
   type AuthEnvironmentScope,
   type AuthSessionState,
   type EnvironmentCloudLinkStateResult,
   type ServerProvider,
 } from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
 
@@ -35,6 +39,9 @@ const state = vi.hoisted(() => ({
   candidates: null as unknown,
   createProject: vi.fn(),
   importThreads: vi.fn(),
+  restoreThread: vi.fn(),
+  deletedThreads: null as unknown,
+  canRestore: null as unknown,
   refreshProviders: vi.fn(),
   completeOnboarding: vi.fn(),
   onDone: vi.fn(),
@@ -98,15 +105,14 @@ vi.mock(import("../../onboarding/firstRun"), async (original) => ({
 }));
 vi.mock(import("../../state/environments"), async (original) => ({
   ...(await original()),
-  useEnvironments: (() => ({
-    environments: [{ environmentId: "primary", label: "primary" }],
-  })) as never,
+  useEnvironmentIdentities: (() => [{ environmentId: "primary", label: "primary" }]) as never,
   usePrimaryEnvironmentId: (() => "primary") as never,
 }));
 vi.mock(import("../../state/server"), async (original) => {
   const actual = await original();
   return {
     ...actual,
+    environmentProvidersIgnoringCheckedAtAtom: (() => state.providers) as never,
     serverEnvironment: {
       ...actual.serverEnvironment,
       providersValueAtom: (() => state.providers) as never,
@@ -131,6 +137,11 @@ vi.mock(import("../../state/projects"), async (original) => ({
 vi.mock(import("../../state/agentSessions"), async (original) => ({
   ...(await original()),
   agentSessionImport: "importThreads" as never,
+  agentSessionRestore: {
+    toString: () => "restoreThread",
+    permissionAtom: () => state.canRestore,
+  } as never,
+  deletedAgentSessions: (() => state.deletedThreads) as never,
 }));
 vi.mock(import("../../onboarding/useProjectScans"), async (original) => {
   const { useAtomValue } = await import("@effect/atom-react");
@@ -187,11 +198,12 @@ vi.mock(import("../../state/use-atom-command"), async (original) => ({
     command:
       | "createProject"
       | "importThreads"
+      | "restoreThread"
       | "refreshProviders"
       | "openTerminal"
       | "writeTerminal"
       | "closeTerminal",
-  ) => state[command]) as never,
+  ) => state[`${command}`]) as never,
 }));
 
 import { welcomeImportSelectionKey } from "../../onboarding/welcomeState";
@@ -354,6 +366,8 @@ function setup() {
   state.importThreads
     .mockReset()
     .mockResolvedValue(AsyncResult.success({ importedCount: 1, skippedCount: 0 }));
+  state.restoreThread.mockReset();
+  state.canRestore = Atom.make(true);
   state.refreshProviders.mockReset().mockResolvedValue(AsyncResult.success(undefined));
   state.completeOnboarding.mockReset().mockResolvedValue(undefined);
   state.onDone.mockReset();
@@ -486,11 +500,13 @@ it("waits for a ready agent to start, and Start without an agent still finishes 
   using _now = setup();
   appAtomRegistry.set(state.providers as Atom.Writable<ReadonlyArray<ServerProvider>>, []);
   await using _screen = await mountWelcome();
-  expect(button("Import 2 projects and start").disabled).toBe(true);
+  expect(button("Start").disabled).toBe(true);
+  // The projects wait for an agent, so none is offered or imported yet.
+  expect(pageText()).toContain("Projects · after your first agent is ready");
 
   await click("Start without an agent");
   await vi.waitFor(() => expect(state.onDone).toHaveBeenCalledOnce());
-  expect(state.createProject).toHaveBeenCalledTimes(2);
+  expect(state.createProject).not.toHaveBeenCalled();
 });
 
 it("blocks leaving the page until the imported projects have landed", async () => {
@@ -626,7 +642,7 @@ it("leaves projects already in syy3code out of the default import, unless the bo
   ]);
   {
     await using _screen = await mountWelcome();
-    await vi.waitFor(() => expect(pageText()).toContain("Import 1 project and their threads"));
+    await vi.waitFor(() => expect(pageText()).toContain("Import 1 project and its threads"));
   }
 
   // With every project already in syy3code, checking the box still picks them.
@@ -636,6 +652,101 @@ it("leaves projects already in syy3code out of the default import, unless the bo
   await act(async () => importProjects?.click());
   await vi.waitFor(() => expect(pageText()).toContain("Import 2 projects and their threads"));
   expect(button("Import threads and start").disabled).toBe(false);
+});
+
+it("restores one deleted thread, and says why another cannot come back", async () => {
+  using _now = setup();
+  const projectId = ProjectId.make("existing");
+  const threads = ["Fix login", "Add tests"].map((title) => ({
+    threadId: ThreadId.make(`import:codex:${title}`),
+    provider: "codex" as const,
+    title,
+    updatedAt: new Date(NOW).toISOString(),
+  }));
+  let deleted: AgentSessionListDeletedResult = { threads };
+  // Refreshing reads the server again.
+  state.deletedThreads = Atom.make(() => AsyncResult.success(deleted));
+  appAtomRegistry.set(projectsAtom(), [
+    { id: projectId, environmentId: primaryId, workspaceRoot: "/projects/first" },
+  ]);
+  appAtomRegistry.set(candidatesAtom(), [
+    candidate("/projects/first", { alreadyImported: true, projectId, deletedThreadCount: 2 }),
+    candidate("/projects/second", { deletedThreadCount: 0 }),
+  ]);
+  await using _screen = await mountWelcome();
+  await click("Review all 2");
+  expect(pageText()).not.toContain("Deleted threads in second");
+  await click("Deleted threads in first");
+  await vi.waitFor(() => expect(pageText()).toContain("Fix login"));
+  const restore = (title: string) =>
+    act(async () =>
+      document.querySelector<HTMLElement>(`button[aria-label="Restore ${title}"]`)!.click(),
+    );
+
+  state.restoreThread.mockImplementationOnce(async () => {
+    deleted = { threads: threads.slice(1) };
+    return AsyncResult.success({ threadId: threads[0]!.threadId });
+  });
+  await restore("Fix login");
+  expect(state.restoreThread).toHaveBeenLastCalledWith({
+    environmentId: primaryId,
+    input: { projectId, threadId: threads[0]!.threadId },
+  });
+  await vi.waitFor(() =>
+    expect(document.querySelector('button[aria-label="Restore Fix login"]')).toBeNull(),
+  );
+  expect(state.refreshScan).toHaveBeenCalledOnce();
+
+  using addToast = vi.spyOn(toastManager, "add");
+  state.restoreThread.mockResolvedValueOnce(
+    AsyncResult.failure(
+      Cause.fail(
+        new AgentSessionRestoreError({ threadId: threads[1]!.threadId, reason: "still-deleting" }),
+      ),
+    ),
+  );
+  await restore("Add tests");
+  expect(addToast).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      type: "error",
+      description:
+        "The deletion has not finished, a fork still shows this thread, or the file snapshots from before the deletion could not be removed.",
+    }),
+  );
+  expect(pageText()).toContain("Add tests");
+  expect(state.importThreads).not.toHaveBeenCalled();
+});
+
+it("lists deleted threads without a restore button to a connection that may not restore", async () => {
+  using _now = setup();
+  const projectId = ProjectId.make("existing");
+  state.canRestore = Atom.make(false);
+  state.deletedThreads = Atom.make(
+    AsyncResult.success({
+      threads: [
+        {
+          threadId: ThreadId.make("import:codex:one"),
+          provider: "codex",
+          title: "Fix login",
+          updatedAt: new Date(NOW).toISOString(),
+        },
+      ],
+      worktreeMissingCount: 2,
+    } satisfies AgentSessionListDeletedResult),
+  );
+  appAtomRegistry.set(projectsAtom(), [
+    { id: projectId, environmentId: primaryId, workspaceRoot: "/projects/first" },
+  ]);
+  appAtomRegistry.set(candidatesAtom(), [
+    candidate("/projects/first", { alreadyImported: true, projectId, deletedThreadCount: 3 }),
+    candidate("/projects/second"),
+  ]);
+  await using _screen = await mountWelcome();
+  await click("Review all 2");
+  await click("Deleted threads in first");
+  await vi.waitFor(() => expect(pageText()).toContain("Fix login"));
+  expect(document.querySelector('button[aria-label="Restore Fix login"]')).toBeNull();
+  expect(pageText()).toContain("Not restorable because their folder no longer exists: 2");
 });
 
 it("keeps the started projects checked when the page opens again after a quit", async () => {
@@ -648,6 +759,10 @@ it("keeps the started projects checked when the page opens again after a quit", 
     await using _first = await mountWelcome();
     await click("Import 2 projects and start");
     await vi.waitFor(() => expect(state.importThreads).toHaveBeenCalledOnce());
+    // The first-run gate reads this after a restart, so setup does not count as finished.
+    expect(JSON.parse(localStorage.getItem(welcomeImportSelectionKey(primaryId))!)).toMatchObject({
+      importing: true,
+    });
   }
   // The app quit during the first project's history; it now exists in syy3code.
   const [first] = appAtomRegistry.get(projectsAtom());
@@ -703,7 +818,7 @@ it("offers Update for a signed-in agent whose version is broken, and keeps Start
     (element) => element.textContent?.trim() === "Update",
   );
   expect(update?.getAttribute("href")).toContain("/settings/providers");
-  expect(button("Import 2 projects and start").disabled).toBe(true);
+  expect(button("Start").disabled).toBe(true);
 });
 
 it("checks an agent again once its install command finishes in the setup terminal", async () => {
@@ -722,8 +837,10 @@ it("checks an agent again once its install command finishes in the setup termina
     { ...readyClaude, installed: false, status: "error", auth: { status: "unknown" } },
   ]);
   await using _screen = await mountWelcome();
-  await vi.waitFor(() => button("Install"));
-  await click("Install");
+  // An older server cannot install Claude Code itself, so its install step opens the terminal.
+  await vi.waitFor(() => button("Set up"));
+  await click("Set up");
+  await click("Open terminal");
   await vi.waitFor(() => expect(state.writeTerminal).toHaveBeenCalledOnce());
   const { terminalId } = state.openTerminal.mock.calls[0]![0].input;
   const runningTerminalIds = state.runningTerminalIds as Atom.Writable<ReadonlyArray<string>>;

@@ -1256,7 +1256,7 @@ const make = Effect.fn("makeHostResources")(function* () {
     return { disk, disks };
   });
 
-  // Walk the server's cgroup and ancestors so unconstrained systemd services still gate on host
+  // Walk the cgroup and its ancestors so unconstrained systemd services still gate on host
   // MemAvailable, while memory-capped containers or slices gate on their tightest limit.
   const cgroupMemoryAvailableShare = Effect.fnUntraced(function* (
     cgroupPath: string,
@@ -1416,9 +1416,20 @@ const make = Effect.fn("makeHostResources")(function* () {
       disk: disk === null ? counts.disk + 1 : 0,
     }));
     const graded = nextPressureLevels(previous, sample);
+    // Agents also stall on cache reclaim and huge-page compaction with plenty of memory left. Only
+    // room under every limit rules out a shortage: an ancestor's cap can be tighter than the slice's.
+    const stalledWithRoom =
+      graded.memory !== "none" &&
+      agents !== undefined &&
+      sample.agentsMemoryFull !== null &&
+      sample.memoryAvailableShare !== null &&
+      sample.memoryAvailableShare >= SHORT_MEMORY_SHARE &&
+      ((yield* cgroupMemoryAvailableShare(`${root}${agents.slice}`, root)).availableShare ?? 0) >=
+        SHORT_MEMORY_SHARE;
     // A dead sidecar or a vanished mount must not leave a warning up long after it ended.
     const next = {
-      memory: unread.memory >= MAX_UNREAD_PRESSURE_SAMPLES ? "none" : graded.memory,
+      memory:
+        stalledWithRoom || unread.memory >= MAX_UNREAD_PRESSURE_SAMPLES ? "none" : graded.memory,
       cpu: unread.cpu >= MAX_UNREAD_PRESSURE_SAMPLES ? "none" : graded.cpu,
       io: unread.io >= MAX_UNREAD_PRESSURE_SAMPLES ? "none" : graded.io,
       disk: unread.disk >= MAX_UNREAD_PRESSURE_SAMPLES ? "none" : graded.disk,

@@ -23,7 +23,6 @@ import * as Scope from "effect/Scope";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
-import * as Result from "effect/Result";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
@@ -33,7 +32,8 @@ import { Atom } from "effect/reactivity";
 import { observeServerTime } from "../clock.ts";
 import * as RemoteEnvironmentAuthorization from "../authorization/service.ts";
 import * as EnvironmentRegistry from "../connection/registry.ts";
-import { connectionProjectionPhase } from "../connection/model.ts";
+import { connectionProjectionPhase, readsConversationOverSocketOnly } from "../connection/model.ts";
+import type { RpcSession } from "../rpc/session.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import * as ConnectionWakeups from "../connection/wakeups.ts";
 import * as Persistence from "../platform/persistence.ts";
@@ -42,6 +42,8 @@ import * as ManagedRelay from "../relay/managedRelay.ts";
 import {
   isAuthorizationFailure,
   request,
+  requestInSession,
+  subscribe,
   subscribeDynamicWithInput,
   subscriptionRetryDelay,
 } from "../rpc/client.ts";
@@ -53,7 +55,10 @@ import {
 import { THREAD_SNAPSHOT_IDLE_TTL_MS } from "./threadRetention.ts";
 import { followStreamInEnvironment } from "./runtime.ts";
 import * as ThreadHistoryController from "./threadHistoryController.ts";
-import { fetchEnvironmentThreadHistoryPage } from "./threadHistoryHttp.ts";
+import {
+  fetchEnvironmentThreadHistoryPage,
+  fetchThreadHistoryPageOverSocket,
+} from "./threadHistoryHttp.ts";
 import {
   applyHistoryPageMeta,
   applyHistoryRangeMeta,
@@ -63,6 +68,7 @@ import {
   holdsHistoryCursor,
   mergeOlderHistoryIntoProjection,
   mergeOlderSubagentsIntoProjection,
+  mergeWholeThreadIntoProjection,
   nextEarlierHistoryContinuationBudget,
   oldestHistorySeam,
   type ThreadHistoryMeta,
@@ -82,6 +88,10 @@ function statusWithoutLiveData(
 ): EnvironmentThreadStatus {
   return Option.isSome(data) ? "cached" : "empty";
 }
+
+// The whole thread comes in one snapshot, over links as slow as a history page's.
+const WHOLE_THREAD_TIMEOUT = "2 minutes";
+const THREAD_LOOKUP_TIMEOUT = "10 seconds";
 
 const THREAD_SYNC_ERROR = msg("Could not synchronize the thread.");
 const HISTORY_LOAD_ERROR = msg("Could not load earlier activity.");
@@ -126,22 +136,24 @@ function historyMetaFromSnapshot(snapshot: OrchestrationV2ThreadDetailSnapshot):
 
 function snapshotToPersist(
   snapshotSequence: number,
+  eventLogId: string | undefined,
   projection: OrchestrationV2ThreadProjection,
   history: ThreadHistoryMeta,
   acceptsBoundedSnapshots: boolean,
 ): OrchestrationV2ThreadDetailSnapshot {
+  const cursor = { snapshotSequence, ...(eventLogId === undefined ? {} : { eventLogId }) };
   // A complete bounded snapshot still proves paging support. Retain that evidence
   // so a thread that grows while closed can resume with a bounded fallback.
   if (acceptsBoundedSnapshots || history.hasMoreHistory || history.historyCursor !== null) {
     return {
-      snapshotSequence,
+      ...cursor,
       projection,
       historyCursor: history.historyCursor,
       hasMoreHistory: history.hasMoreHistory,
       latestLocalTurnOrdinal: history.latestLocalTurnOrdinal,
     };
   }
-  return { snapshotSequence, projection };
+  return { ...cursor, projection };
 }
 
 function shouldPersistThread(
@@ -184,6 +196,7 @@ function settleTurnItems(
 interface ThreadResumeSnapshot {
   readonly state: EnvironmentThreadState;
   readonly sequence: number;
+  readonly eventLogId?: string | undefined;
   readonly persisted: boolean;
   readonly acceptsBoundedSnapshots?: boolean;
 }
@@ -254,6 +267,25 @@ function hasMissingPendingQuestionCard(projection: OrchestrationV2ThreadProjecti
   }
   return true;
 }
+
+/** What a 404 of the HTTP snapshot tells, asked over the socket. */
+const lookUpThreadOverSocket = (session: RpcSession, threadId: ThreadIdType) =>
+  requestInSession(session, ORCHESTRATION_V2_WS_METHODS.getThreadTitles, {
+    threadIds: [threadId],
+  }).pipe(
+    Effect.timeout(THREAD_LOOKUP_TIMEOUT),
+    Effect.map((titles) =>
+      titles[threadId] === undefined ? { _tag: "missing" as const } : { _tag: "exists" as const },
+    ),
+    Effect.catchCause((cause) =>
+      Cause.hasInterrupts(cause)
+        ? Effect.interrupt
+        : Effect.logWarning("Could not look up the thread over the socket.").pipe(
+            Effect.annotateLogs({ threadId, cause: Cause.pretty(cause) }),
+            Effect.as({ _tag: "unavailable" as const }),
+          ),
+    ),
+  );
 
 export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make")(function* (
   threadId: ThreadIdType,
@@ -333,15 +365,20 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
   const canLoadHistory = Option.isSome(httpClient) && Option.isSome(historyController);
   const acceptsBoundedSocketSnapshots = yield* Ref.make(canLoadHistory);
   const lastSequence = yield* SubscriptionRef.make(initialSequence);
+  // Read and written with `lastSequence`: the server checks the two together on a resume.
+  let eventLogId = retained ? retained.eventLogId : Option.getOrUndefined(cached)?.eventLogId;
   let committed: ThreadResumeSnapshot = {
     state: initialState,
     sequence: initialSequence,
+    eventLogId,
     persisted: retained?.persisted ?? Option.isSome(cached),
     acceptsBoundedSnapshots: canLoadHistory,
   };
   if (resumeCache?.owner === owner) resumeCache.snapshot = committed;
   const awaitingCompletion = yield* Ref.make(false);
   const applyLock = yield* Semaphore.make(1);
+  // Expanding one fold asks for each of its anchors at once; the first load answers them all.
+  const wholeThreadLock = yield* Semaphore.make(1);
   // Save only completed data/cursor updates. A canceled scope must not cache
   // a cursor whose event has not reached the data yet.
   const announceRequests = makeThreadRequestsResolvedAnnouncer(environmentId, threadId);
@@ -362,6 +399,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
     committed = {
       state: current,
       sequence,
+      eventLogId,
       acceptsBoundedSnapshots: yield* Ref.get(acceptsBoundedSocketSnapshots),
       persisted:
         committed.persisted &&
@@ -436,7 +474,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
         if (resumeCache?.owner === owner) resumeCache.snapshot = undefined;
         return;
       }
-      const { state: current, sequence: snapshotSequence } = committed;
+      const { state: current, sequence: snapshotSequence, eventLogId } = committed;
       yield* Option.match(current.data, {
         onNone: () => Effect.void,
         onSome: (projection) =>
@@ -444,6 +482,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
             ? persist(
                 snapshotToPersist(
                   snapshotSequence,
+                  eventLogId,
                   projection,
                   current.history,
                   committed.acceptsBoundedSnapshots === true,
@@ -539,6 +578,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
       yield* queuePersist(
         snapshotToPersist(
           snapshotSequence,
+          eventLogId,
           thread,
           next.history,
           yield* Ref.get(acceptsBoundedSocketSnapshots),
@@ -553,6 +593,8 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
       history: patch(current.history),
     }));
 
+  // A 404 can arrive before the thread exists, so a miss asks HTTP again while mounted.
+  let httpMisses = 0;
   const setDeleted = Effect.fn("EnvironmentThreadState.setDeleted")(function* () {
     yield* Ref.set(awaitingCompletion, false);
     yield* SubscriptionRef.set(state, {
@@ -702,6 +744,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
     );
 
     if (result._tag === "delete") {
+      httpMisses = 0;
       yield* setDeleted();
       return;
     }
@@ -710,6 +753,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
       yield* queuePersist(
         snapshotToPersist(
           snapshotSequence,
+          eventLogId,
           result.projection,
           result.history,
           yield* Ref.get(acceptsBoundedSocketSnapshots),
@@ -775,7 +819,11 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
         for (const [input, item] of received) {
           if (input !== attempt) continue;
           catchUp.push(item);
-          if (item.kind === "synchronized") completes = true;
+          if (item.kind === "synchronized") {
+            completes = true;
+            // Set before the held items apply, so a save of them carries the id they came with.
+            eventLogId = item.eventLogId ?? eventLogId;
+          }
         }
         if (catchUp.length === 0) return;
         if (!completes && (yield* Ref.get(awaitingCompletion))) {
@@ -818,6 +866,19 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
     workAnchorId?: string,
     range?: ThreadHistoryController.ThreadHistoryRangeRequest,
   ): Effect.fn.Return<ThreadHistoryController.ThreadHistoryLoadEarlierResult> {
+    if (workAnchorId === undefined && range?.singlePage !== true) {
+      // A prefetch can hold the timeline when the user asks for more. Home still goes all the way;
+      // the cursors of other requests may be gone by now, so their callers read the state again.
+      let waited = false;
+      while ((yield* SubscriptionRef.get(state)).history.loading) {
+        waited = true;
+        yield* SubscriptionRef.changes(state).pipe(
+          Stream.filter((latest) => !latest.history.loading),
+          Stream.runHead,
+        );
+      }
+      if (waited && range?.throughStart !== true) return { _tag: "busy" };
+    }
     const workCursor = (latest: EnvironmentThreadState) =>
       Option.getOrNull(latest.data)?.visibleTurnItems.find(
         (row) => row.sourceItemId === workAnchorId,
@@ -898,6 +959,66 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
     // target in one step instead of re-rendering and re-scrolling for each page on the way.
     const reachesTarget = (item: OrchestrationV2TurnItem) =>
       item.id === throughEntryId || ("messageId" in item && item.messageId === throughEntryId);
+    // For a server whose socket has no history pages: one load brings the rest of the thread.
+    const loadWholeThread = Effect.gen(function* () {
+      const held = yield* SubscriptionRef.get(state);
+      if (!isCurrent(held)) return staleResult(held);
+      const snapshot = yield* subscribe(ORCHESTRATION_V2_WS_METHODS.subscribeThread, {
+        threadId,
+        acceptDedupedBodies: true,
+      }).pipe(
+        Stream.filter((item) => item.kind === "snapshot"),
+        Stream.runHead,
+        Effect.flatMap(Effect.fromOption),
+        Effect.timeout(WHOLE_THREAD_TIMEOUT),
+      );
+      const whole = boundedSnapshotProjection(snapshot);
+      const waiting = yield* Ref.get(awaitingCompletion);
+      const result = yield* applyLock.withPermits(1)(
+        SubscriptionRef.modify(
+          state,
+          (
+            latest,
+          ): readonly [
+            ThreadHistoryController.ThreadHistoryLoadEarlierResult | null,
+            EnvironmentThreadState,
+          ] => {
+            if (!isCurrent(latest)) return [staleResult(latest), latest];
+            if (Option.isNone(latest.data) || latest.status === "deleted")
+              return [{ _tag: "noop" }, { ...latest, history: EMPTY_THREAD_HISTORY_META }];
+            const projection = mergeWholeThreadIntoProjection(latest.data.value, whole);
+            if (projection === null) return [null, latest];
+            return [
+              { _tag: "loaded" },
+              {
+                ...latest,
+                data: Option.some(projection),
+                status: workAnchorId === undefined && waiting ? "synchronizing" : latest.status,
+                history: {
+                  ...EMPTY_THREAD_HISTORY_META,
+                  expanded: true,
+                  latestLocalTurnOrdinal: latest.history.latestLocalTurnOrdinal,
+                },
+              },
+            ];
+          },
+        ),
+      );
+      if (result === null) return yield* failLoad(HISTORY_LOAD_ERROR);
+      if (result._tag === "loaded") yield* applyLock.withPermits(1)(remember());
+      return result;
+    }).pipe(
+      wholeThreadLock.withPermits(1),
+      Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+      Effect.catchCause((cause) =>
+        Cause.hasInterrupts(cause)
+          ? Effect.interrupt
+          : Effect.logWarning("Could not load the whole thread over the socket.").pipe(
+              Effect.annotateLogs({ environmentId, threadId, cause: Cause.pretty(cause) }),
+              Effect.andThen(failLoad(HISTORY_LOAD_ERROR)),
+            ),
+      ),
+    );
     const runLoad = Effect.gen(function* () {
       const held: Array<OrchestrationV2ThreadHistoryPage> = [];
       let fetchCursor = requestCursor;
@@ -906,20 +1027,34 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
         const preparedOption = yield* SubscriptionRef.get(supervisor.prepared);
         if (Option.isNone(preparedOption) || Option.isNone(httpClient))
           return yield* failLoad("Environment is not connected.");
-        const pageResult = yield* fetchEnvironmentThreadHistoryPage({
-          prepared: preparedOption.value,
+        const pageRequest = {
           threadId,
           cursor: fetchCursor,
           throughEntryId: workAnchorId ?? throughEntryId,
-          view: workAnchorId === undefined ? undefined : "work",
+          view: workAnchorId === undefined ? undefined : ("work" as const),
           detach: detach || throughStart,
           throughStart: throughStart && fetchCursor === initialCursor,
-          signer: dpopSigner,
-          remoteAuthorization,
-        }).pipe(Effect.provideService(HttpClient.HttpClient, httpClient.value), Effect.result);
+        };
         // Transport errors carry the request URL and cursor; the fetch span keeps them.
-        if (Result.isFailure(pageResult)) return yield* failLoad(HISTORY_LOAD_ERROR);
-        const page = pageResult.success;
+        const loadPage: Effect.Effect<
+          Option.Option<Option.Option<OrchestrationV2ThreadHistoryPage>>,
+          never,
+          EnvironmentSupervisor.EnvironmentSupervisor | HttpClient.HttpClient
+        > = readsConversationOverSocketOnly(preparedOption.value)
+          ? fetchThreadHistoryPageOverSocket(pageRequest).pipe(Effect.option)
+          : fetchEnvironmentThreadHistoryPage({
+              ...pageRequest,
+              prepared: preparedOption.value,
+              signer: dpopSigner,
+              remoteAuthorization,
+            }).pipe(Effect.asSome, Effect.option);
+        const loaded = yield* loadPage.pipe(
+          Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+          Effect.provideService(HttpClient.HttpClient, httpClient.value),
+        );
+        if (Option.isNone(loaded)) return yield* failLoad(HISTORY_LOAD_ERROR);
+        if (Option.isNone(loaded.value)) return yield* loadWholeThread;
+        const page = loaded.value.value;
         const closesGap =
           fromGap &&
           gap !== undefined &&
@@ -928,7 +1063,11 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
               row.item.type !== "run_interrupt_request" && row.item.ordinal <= gap.afterOrdinal,
           );
         const nextBudget =
-          workAnchorId !== undefined || jumping || throughStart || closesGap
+          workAnchorId !== undefined ||
+          jumping ||
+          throughStart ||
+          closesGap ||
+          range?.singlePage === true
             ? null
             : nextEarlierHistoryContinuationBudget(page, continuationBudget);
         const keepPaging =
@@ -1111,15 +1250,26 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
     yield* Effect.addFinalizer(() => historyController.value.unregister(registration));
   }
 
+  let connectionPhase: ReturnType<typeof connectionProjectionPhase> | null = null;
   yield* SubscriptionRef.changes(supervisor.state).pipe(
     Stream.runForEach((connectionState) => {
-      switch (connectionProjectionPhase(connectionState)) {
+      const previousPhase = connectionPhase;
+      connectionPhase = connectionProjectionPhase(connectionState);
+      switch (connectionPhase) {
         case "synchronizing":
           return setConnecting;
         case "disconnected":
           return setDisconnected;
         case "ready":
-          return setReady;
+          // A load that failed while disconnected would otherwise keep prefetching stopped.
+          return previousPhase === "ready"
+            ? setReady
+            : Effect.andThen(
+                setReady,
+                patchHistoryMeta((history) =>
+                  history.error === null ? history : { ...history, error: null },
+                ),
+              );
       }
     }),
     Effect.forkScoped,
@@ -1137,7 +1287,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
   const resumingLive = yield* Ref.make(initialState.status === "live");
   // A cold open tries the socket snapshot once. Any later cold attempt, after a
   // failure or a dropped session, asks HTTP, which also tells a missing thread
-  // apart from a failed load.
+  // apart from a failed load. A pinned connection asks that over the socket instead.
   const socketOpenTried = yield* Ref.make(false);
   const socketOnlyOpen = yield* Ref.make(false);
   const failedSocketOnlyOpen = Effect.gen(function* () {
@@ -1150,7 +1300,13 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
   // A resumed replay that dies (an event this client cannot decode) dies the same
   // way from the same cursor, so later attempts reload the full snapshot until one applies.
   const resuming = yield* Ref.make(false);
-  const forceSnapshot = yield* Ref.make(false);
+  // A subagent can settle on the server without an event a replay would carry, so a cached
+  // live subagent opens with a snapshot rather than resuming from the saved cursor.
+  const forceSnapshot = yield* Ref.make(
+    Option.exists(cachedThread, (thread) =>
+      thread.subagents.some((subagent) => isOrchestrationV2WorkActive(subagent.status)),
+    ),
+  );
   const markSynchronizing = Effect.gen(function* () {
     if (yield* Ref.get(resumingLive)) return;
     yield* SubscriptionRef.update(state, (current) =>
@@ -1161,8 +1317,6 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
   });
 
   yield* markSynchronizing;
-  // A 404 can arrive before the thread exists, so a miss asks HTTP again while mounted.
-  let httpMisses = 0;
   let defectRetries = 0;
   const backOffAfterDefect = Effect.suspend(() => {
     const retryDelay = subscriptionRetryDelay(THREAD_SUBSCRIPTION_RETRY_DELAY, defectRetries);
@@ -1179,10 +1333,9 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
       Effect.fn("EnvironmentThreadState.makeSubscribeInput")(function* (session) {
         yield* startAttempt;
         let current = yield* SubscriptionRef.get(state);
-        // A delete event already cleared this thread. Park without opening the socket.
-        if (current.status === "deleted" && httpMisses === 0) {
-          return yield* Effect.never;
-        }
+        // A deleted import can be restored under its id. Check once per attempt for an
+        // event-confirmed deletion, distinct from a cold open that got a 404.
+        const recheckDeletion = current.status === "deleted" && httpMisses === 0;
 
         const config = yield* Effect.option(session.initialConfig);
         yield* Ref.set(awaitingCompletion, true);
@@ -1192,6 +1345,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
         // A server that pages snapshots sends the same bounded window over the
         // socket, so a cold open can skip the HTTP round trip.
         const socketOnly =
+          !recheckDeletion &&
           Option.isNone(current.data) &&
           canLoadHistory &&
           Option.exists(config, (value) => value.threadSnapshotPagination === true) &&
@@ -1213,12 +1367,19 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
               }),
             ),
           );
-          const httpResult: ThreadSnapshotLoader.ThreadSnapshotLoadResult =
-            yield* snapshotLoader.load(prepared, threadId);
-          switch (httpResult._tag) {
+          const loadResult = readsConversationOverSocketOnly(prepared)
+            ? yield* lookUpThreadOverSocket(session, threadId).pipe(
+                Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+              )
+            : yield* snapshotLoader.load(prepared, threadId);
+          switch (loadResult._tag) {
+            case "exists": {
+              httpMisses = 0;
+              break;
+            }
             case "present": {
               httpMisses = 0;
-              if (canLoadHistory && httpResult.history !== undefined) {
+              if (canLoadHistory && loadResult.history !== undefined) {
                 yield* Ref.set(acceptsBoundedSocketSnapshots, true);
               }
               // Atomic projection + progressive meta so a settled bounded window
@@ -1226,12 +1387,13 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
               // snapshots still go through applyItem (resetHistory).
               yield* applyLock.withPermits(1)(
                 Effect.gen(function* () {
-                  yield* SubscriptionRef.set(lastSequence, httpResult.snapshot.snapshotSequence);
+                  yield* SubscriptionRef.set(lastSequence, loadResult.snapshot.snapshotSequence);
+                  eventLogId = loadResult.snapshot.eventLogId;
                   const history: ThreadHistoryMeta =
-                    httpResult.history !== undefined
-                      ? historyMetaFromSnapshot({ ...httpResult.snapshot, ...httpResult.history })
+                    loadResult.history !== undefined
+                      ? historyMetaFromSnapshot({ ...loadResult.snapshot, ...loadResult.history })
                       : EMPTY_THREAD_HISTORY_META;
-                  yield* setThread(httpResult.snapshot.projection, { history });
+                  yield* setThread(loadResult.snapshot.projection, { history });
                   yield* remember();
                 }),
               );
@@ -1239,6 +1401,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
               break;
             }
             case "missing": {
+              if (recheckDeletion) return yield* Effect.never;
               if (current.status !== "deleted") yield* setDeleted();
               // A 404 also means "not created yet". Only a delete event may outlive this mount.
               if (resumeCache?.owner === owner) resumeCache.snapshot = undefined;
@@ -1249,6 +1412,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
               return yield* Effect.never;
             }
             case "unavailable": {
+              if (recheckDeletion) return yield* Effect.never;
               break;
             }
           }
@@ -1262,6 +1426,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
         const input = {
           threadId,
           ...(canResume ? { afterSequence: sequence } : {}),
+          ...(canResume && eventLogId !== undefined ? { eventLogId } : {}),
           requestCompletionMarker: true as const,
           ...(acceptBoundedSnapshot
             ? {
@@ -1423,6 +1588,7 @@ export * from "./checkpointDiff.ts";
 export * as BoundedThreadSnapshotLoader from "./boundedThreadSnapshotHttp.ts";
 export * as ThreadHistoryController from "./threadHistoryController.ts";
 export type { ThreadHistoryLoadEarlierResult } from "./threadHistoryController.ts";
+export * from "./threadHistoryAutoLoad.ts";
 export * from "./threadHistoryMerge.ts";
 export * from "./threadSnapshotHttp.ts";
 export * from "./composerPathSearch.ts";

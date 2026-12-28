@@ -5,6 +5,7 @@ import {
   ANTIGRAVITY_DEFAULT_MODEL,
   AntigravitySettings,
   EnvironmentId,
+  isProviderWorkspaceSnapshotPending,
   ProviderDriverKind,
   ProviderInstanceId,
   ProviderSetupError,
@@ -27,6 +28,7 @@ import type * as EffectAcpSchema from "effect-acp/compat";
 import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { SkipUsageRead } from "@t3tools/provider-core/server/managedProvider";
 import * as ProviderHostLive from "./ProviderHostLive.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import type * as AcpSessionRuntime from "@t3tools/provider-acp/server/AcpSessionRuntime";
@@ -1007,6 +1009,65 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
     }),
   );
 
+  it.effect("a session in an unscanned folder does not publish its skills as scanned", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness();
+      yield* harness.initialize;
+      const unscanned = () =>
+        Effect.map(harness.provider.snapshot.getSnapshot, (snapshot) => {
+          const entry = snapshot.workspaceSnapshots?.find((item) => item.cwd === "/workspace");
+          // ProviderRegistry skips the skill scan for a current entry that is not pending.
+          return entry === undefined || isProviderWorkspaceSnapshotPending(entry);
+        });
+
+      yield* harness.provider.onSessionStarted(started, "/workspace");
+      expect(yield* unscanned()).toBe(true);
+      yield* harness.provider.onAvailableCommands(commands, "/workspace");
+      expect(yield* unscanned()).toBe(true);
+    }),
+  );
+
+  it.effect("a skill scan leaves the folder entry it scanned from unchanged", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness();
+      yield* harness.initialize;
+      yield* harness.provider.onSessionStarted(started, "/workspace");
+      const published = yield* harness.provider.snapshot.getSnapshot;
+      const entryOf = (provider: ServerProvider) =>
+        provider.workspaceSnapshots?.find((entry) => entry.cwd === "/workspace");
+      const skills = [{ name: "deploy", path: "/workspace/.agent/skills/deploy", enabled: true }];
+
+      yield* harness.provider.snapshotForCwd("/workspace", skills);
+      // ProviderRegistry saves the scan only if the entry it scanned from is still published.
+      const republished = mergeProviderSnapshot(
+        published,
+        yield* harness.provider.snapshot.getSnapshot,
+      );
+      expect(entryOf(republished)).toEqual(entryOf(published));
+    }),
+  );
+
+  it.effect(
+    "keeps a scanned folder's own commands when another folder reports different ones",
+    () =>
+      Effect.gen(function* () {
+        const harness = yield* makeHarness();
+        yield* harness.initialize;
+        yield* harness.provider.onAvailableCommands(commands, "/a");
+        yield* harness.provider.snapshotForCwd("/a", []);
+        yield* harness.provider.onAvailableCommands(commands.slice(1), "/b");
+        expect((yield* harness.provider.snapshotForCwd("/a", [])).slashCommands).toEqual(
+          expectedCommands,
+        );
+        yield* harness.provider.onSessionStarted(started, "/a");
+        expect(
+          (yield* harness.provider.snapshot.getSnapshot).workspaceSnapshots?.find(
+            (entry) => entry.cwd === "/a",
+          )?.slashCommands,
+        ).toEqual(expectedCommands);
+      }),
+  );
+
   it.effect("bounds workspace metadata without starting sessions for workspace lookup", () =>
     Effect.gen(function* () {
       const harness = yield* makeHarness();
@@ -1133,6 +1194,62 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
       expect((yield* harness.provider.snapshot.getSnapshot).usageLimits).toEqual(latest);
       expect((yield* Fiber.join(published))?.usageLimits).toEqual(latest);
       expect(yield* Ref.get(harness.probeCalls)).toBe(checks);
+    }),
+  );
+
+  it.effect("an agent's check reads limits again once the interval has passed", () =>
+    Effect.gen(function* () {
+      const first = { ...initialLimits, checkedAt: "1970-01-01T00:00:00.000Z" };
+      const latest = { ...initialLimits, checkedAt: "1970-01-01T00:10:00.000Z" };
+      const usage = yield* Ref.make<ServerProviderUsageLimits>(first);
+      const harness = yield* makeHarness({ probeUsage: Ref.get(usage) });
+      const initial = yield* harness.nextPublish((snapshot) => !!snapshot.usageLimits);
+      yield* harness.initialize;
+      yield* initial;
+      yield* Ref.set(usage, latest);
+      const read = harness.provider.snapshot.refreshStaleUsage!("read");
+      yield* TestClock.adjust("9 minutes");
+      yield* read;
+      expect((yield* harness.provider.snapshot.getSnapshot).usageLimits).toEqual(first);
+      yield* TestClock.adjust("1 minute");
+      yield* read;
+      expect((yield* harness.provider.snapshot.getSnapshot).usageLimits).toEqual(latest);
+    }),
+  );
+
+  it.effect("an agent's interval may be shorter than Antigravity's own", () =>
+    Effect.gen(function* () {
+      const settings = yield* ServerSettings.ServerSettingsService;
+      yield* settings.updateSettings({ agentUsageRefreshMinutes: 1 });
+      const reads = yield* Ref.make(0);
+      const harness = yield* makeHarness({
+        probeUsage: Ref.update(reads, (count) => count + 1).pipe(Effect.as(initialLimits)),
+      });
+      const initial = yield* harness.nextPublish((snapshot) => !!snapshot.usageLimits);
+      yield* harness.initialize;
+      yield* initial;
+      const before = yield* Ref.get(reads);
+      yield* TestClock.adjust("2 minutes");
+      yield* harness.provider.snapshot.refreshStaleUsage!("read");
+      expect(yield* Ref.get(reads)).toBe(before + 1);
+    }),
+  );
+
+  it.effect("a check on a timer keeps the limits it may not read again", () =>
+    Effect.gen(function* () {
+      const reads = yield* Ref.make(0);
+      const harness = yield* makeHarness({
+        probeUsage: Ref.update(reads, (count) => count + 1).pipe(Effect.as(initialLimits)),
+      });
+      const initial = yield* harness.nextPublish((snapshot) => !!snapshot.usageLimits);
+      yield* harness.initialize;
+      yield* initial;
+      const before = yield* Ref.get(reads);
+      const checks = yield* Ref.get(harness.probeCalls);
+      yield* harness.provider.snapshot.refresh.pipe(Effect.provideService(SkipUsageRead, true));
+      expect(yield* Ref.get(harness.probeCalls)).toBe(checks + 1);
+      expect(yield* Ref.get(reads)).toBe(before);
+      expect((yield* harness.provider.snapshot.getSnapshot).usageLimits).toEqual(initialLimits);
     }),
   );
 

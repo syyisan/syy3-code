@@ -1,18 +1,32 @@
+import { isProviderCheckPending } from "@t3tools/client-runtime/state/provider-instance-display";
 import {
+  AuthProvidersManageScope,
   type EnvironmentId,
+  isManagedDriverAllowed,
   type ProviderInstanceId,
   type ServerProvider,
 } from "@t3tools/contracts";
 import { useAtomValue } from "@effect/atom-react";
+import { useNavigate } from "@tanstack/react-router";
 import { msg, T, useGT, useMessages } from "gt-react";
 import { memo, useRef, useState, useSyncExternalStore } from "react";
 import { InfoIcon, XIcon } from "lucide-react";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "../ui/alert";
 import { Button, InlineButton } from "../ui/button";
 import { m, type MessageResolver } from "../../i18n/messages";
+import { welcomeGuidesInstance } from "../../onboarding/welcomePage.logic";
+import { usesChatGptAccount } from "../../onboarding/welcomeSetup.logic";
 import { formatProviderDriverKindLabel } from "../../providerModels";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import {
+  isProviderDownForUpdate,
+  isProviderReinstallCandidate,
+} from "../ProviderUpdateLaunchNotification.logic";
+import { getProviderReinstallPresentation } from "../settings/providerStatus";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import { appAtomRegistry } from "../../rpc/atomRegistry";
+import { useEnvironmentLabel } from "../../state/environments";
 import { serverEnvironment } from "../../state/server";
+import { useEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { RefreshIcon } from "../ui/refresh-icon";
 
@@ -27,6 +41,8 @@ function getIncompatibleVersion(status: ServerProvider) {
 
 export function getProviderStatusBannerKey(status: ServerProvider | null): string | null {
   if (!status || status.status === "disabled") return null;
+  // The sidebar already shows the update, and the CLI is back when it ends.
+  if (isProviderDownForUpdate(status)) return null;
   const incompatible = getIncompatibleVersion(status);
   if (incompatible) {
     return [
@@ -100,6 +116,19 @@ export function hasProviderSetup(status: ServerProvider): boolean {
   );
 }
 
+/**
+ * What the Welcome page can do for a provider the server can set up: install a CLI that was never
+ * installed, or sign in a signed-out one. Null for every other state, which keeps its usual banner.
+ */
+export function welcomeSetupFor(status: ServerProvider): "install" | "signIn" | null {
+  // Settings puts back a CLI that lost its files; Welcome would install a second one.
+  if (isProviderCheckPending(status) || isProviderReinstallCandidate(status)) return null;
+  if (!status.installed) return status.setup?.canInstall === true ? "install" : null;
+  return status.auth.status === "unauthenticated" && status.setup?.canAuthenticate === true
+    ? "signIn"
+    : null;
+}
+
 /** Components pass `useMessages()` so the message follows a language switch. */
 export function getProviderStatusMessage(
   status: ServerProvider,
@@ -112,8 +141,13 @@ export function getProviderStatusMessage(
   ) {
     return status.compatibilityAdvisory.message;
   }
-  if (status.message) return status.message;
+  if (isProviderDownForUpdate(status) && status.updateState?.message) {
+    return status.updateState.message;
+  }
   const providerName = status.displayName?.trim() || formatProviderDriverKindLabel(status.driver);
+  const reinstall = getProviderReinstallPresentation(status, providerName, resolve);
+  if (reinstall) return reinstall.detail;
+  if (status.message) return status.message;
   if (!status.installed && hasProviderSetup(status)) {
     return resolve(
       msg("Open provider setup to install {provider} on this environment.", {
@@ -149,7 +183,11 @@ export const ProviderStatusBanner = memo(function ProviderStatusBanner({
 }) {
   const gt = useGT();
   const messages = useMessages();
+  const navigate = useNavigate();
+  const environmentLabel = useEnvironmentLabel(environmentId);
   const canRefresh = useAtomValue(serverEnvironment.refreshProviders.permissionAtom(environmentId));
+  // Welcome refuses Set up without this, so the banner offers it only with it.
+  const canManageProviders = useEnvironmentScope(environmentId, AuthProvidersManageScope);
   const refreshProviders = useAtomCommand(serverEnvironment.refreshProviders, {
     label: "Refresh provider status",
   });
@@ -173,6 +211,69 @@ export const ProviderStatusBanner = memo(function ProviderStatusBanner({
   }
 
   const providerName = status.displayName?.trim() || formatProviderDriverKindLabel(status.driver);
+  const setup = canManageProviders ? welcomeSetupFor(status) : null;
+  // Welcome sets up only its first-class rows; another instance, or a Codex on a ChatGPT account,
+  // opens its own provider settings.
+  const openSetup = () => {
+    const config = appAtomRegistry.get(serverEnvironment.configValueAtom(environmentId));
+    const policy = config?.managedPolicy;
+    const allowed = (
+      appAtomRegistry.get(serverEnvironment.providersValueAtom(environmentId)) ?? []
+    ).filter((provider) => isManagedDriverAllowed(policy, provider.driver));
+    const instanceId = status.instanceId;
+    if (
+      welcomeGuidesInstance(allowed, instanceId) &&
+      !usesChatGptAccount(status, config?.settings)
+    ) {
+      void navigate({
+        to: "/welcome",
+        search: { setup: instanceId },
+        hash: `agents:${environmentId}`,
+      });
+    } else {
+      void navigate({ to: "/settings/providers", search: { environmentId, instanceId } });
+    }
+  };
+  if (setup !== null) {
+    const computer = environmentLabel ?? gt("this computer");
+    return (
+      <div className="pointer-events-auto mx-auto w-fit max-w-[calc(100%-2rem)] pt-3">
+        <Alert role="status" surface="glass" controlAlignment="first-line">
+          <InfoIcon />
+          <AlertTitle>
+            {setup === "install"
+              ? gt("{provider} is not set up on {computer}", { provider: providerName, computer })
+              : gt("{provider} is not signed in on {computer}", {
+                  provider: providerName,
+                  computer,
+                })}
+          </AlertTitle>
+          <AlertDescription>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <span>
+                {setup === "install"
+                  ? gt("Install it and sign in. It takes about a minute.")
+                  : gt("Sign in to use it here.")}
+              </span>
+              <Button size="xs" onClick={openSetup}>
+                {gt("Set up {provider}", { provider: providerName })}
+              </Button>
+            </div>
+          </AlertDescription>
+          <AlertAction>
+            <Button
+              aria-label={gt("Dismiss {provider} setup", { provider: providerName })}
+              onClick={onDismiss}
+              size="icon-xs"
+              variant="ghost-muted"
+            >
+              <XIcon />
+            </Button>
+          </AlertAction>
+        </Alert>
+      </div>
+    );
+  }
   const isUnauthenticated = status.status === "error" && status.auth.status === "unauthenticated";
   const incompatible = getIncompatibleVersion(status);
   const title = isUnauthenticated
@@ -204,14 +305,17 @@ export const ProviderStatusBanner = memo(function ProviderStatusBanner({
         <AlertTitle>{title}</AlertTitle>
         <AlertDescription>
           <div className="flex flex-col gap-2">
-            <Tooltip>
-              <TooltipTrigger render={<div className="line-clamp-3" />}>{message}</TooltipTrigger>
-              <TooltipPopup side="top" className="whitespace-pre-wrap">
-                {message}
-              </TooltipPopup>
-            </Tooltip>
+            <SharedTooltipTrigger
+              render={<div className="line-clamp-3" />}
+              label={message}
+              side="top"
+              className="whitespace-pre-wrap"
+            >
+              {message}
+            </SharedTooltipTrigger>
             <div className="flex flex-wrap items-center justify-end gap-3">
-              {onOpenProviderSetup && hasProviderSetup(status) ? (
+              {onOpenProviderSetup &&
+              (hasProviderSetup(status) || isProviderReinstallCandidate(status)) ? (
                 <InlineButton onClick={() => onOpenProviderSetup(status.instanceId)}>
                   <T>Open provider setup</T>
                 </InlineButton>

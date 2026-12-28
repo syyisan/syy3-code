@@ -227,6 +227,8 @@ describe("detectComposerTrigger", () => {
     "$1,000",
     "£2e6",
     "raise $10k.",
+    "予算 ￥１００",
+    "price $١٬٢٣٤٫٥٠",
     "[budget $50]",
     "*about $20/month*",
     "**Total: $5**",
@@ -260,6 +262,15 @@ describe("detectComposerTrigger", () => {
 });
 
 describe("serializeComposerFileLink", () => {
+  // The model reads this text, so a change to it needs an eval run.
+  it.each([
+    ["notes/[TODO].md", String.raw`[\[TODO\].md](notes/%5BTODO%5D.md)`],
+    ["notes/~~draft~~.md", "[~~draft~~.md](./notes/~~draft~~.md)"],
+    ["pkg/__init__.py", String.raw`[\_\_init\_\_.py](pkg/__init__.py)`],
+  ])("sends the mention of %j as written before", (path, sent) => {
+    expect(serializeComposerFileLink(path)).toBe(sent);
+  });
+
   it("encodes markdown-sensitive destination characters", () => {
     expect(serializeComposerFileLink("docs/My File (draft).md")).toBe(
       "[My File (draft).md](docs/My%20File%20%28draft%29.md)",

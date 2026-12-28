@@ -163,7 +163,7 @@ const handlers = {
     }),
   ),
   t3_thread_list: McpToolAccess.afterForwarding(
-    McpToolAccess.reads((input) =>
+    McpToolAccess.readsHistory((input) =>
       Effect.gen(function* () {
         const scope = yield* McpInvocationContext.McpInvocationContext;
         const service = yield* OrchestratorMcpService.OrchestratorMcpService;
@@ -176,7 +176,7 @@ const handlers = {
       ),
   ),
   t3_thread_read: McpToolAccess.afterForwarding(
-    McpToolAccess.reads((input) =>
+    McpToolAccess.readsHistory((input) =>
       Effect.gen(function* () {
         const scope = yield* McpInvocationContext.McpInvocationContext;
         const service = yield* OrchestratorMcpService.OrchestratorMcpService;
@@ -253,6 +253,9 @@ const handlers = {
           state: "proposed" as const,
           environmentId: proposed.environmentId ?? null,
           label: proposed.label ?? null,
+          ...(proposed.omittedAttachments === undefined
+            ? {}
+            : { omittedAttachments: proposed.omittedAttachments }),
           message: `The user was asked to confirm the move${
             proposed.label === undefined ? "" : ` to ${proposed.label}`
           } in a card. End your turn: the thread moves if they accept and stays here if they decline. Do not ask again.`,

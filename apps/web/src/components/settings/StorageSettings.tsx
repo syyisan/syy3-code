@@ -51,6 +51,7 @@ import {
   useUpdateScopedSettings,
 } from "./useScopedSettings";
 import { settingsScopeEnvironmentLabel } from "./settingsScopeAxis";
+import { commitNumberFieldOnEnter } from "./commitNumberFieldOnEnter";
 
 export function WorktreesDirectoryRow() {
   const setting = useSearchableSetting();
@@ -61,6 +62,8 @@ export function WorktreesDirectoryRow() {
   const mixed = useScopedSettingsMixed(["worktreesDirectory"]);
   const edited = useRef(false);
   const draft = useRef("");
+  // A failed save leaves the setting as it was, so only this brings the field back to it.
+  const [failedSaves, setFailedSaves] = useState(0);
   if (
     connectedEnvironments.some(
       (environment) =>
@@ -88,11 +91,12 @@ export function WorktreesDirectoryRow() {
       }
       control={
         <Input
-          key={`${scopeKey}:${mixed}:${settings.worktreesDirectory}`}
+          key={`${scopeKey}:${mixed}:${settings.worktreesDirectory}:${failedSaves}`}
           aria-label={gt("Worktree location")}
           autoCapitalize="none"
           spellCheck={false}
           placeholder={mixed ? gt("Mixed") : gt("Default")}
+          dir="ltr"
           defaultValue={mixed ? "" : settings.worktreesDirectory}
           onFocus={(event) => {
             draft.current = event.target.value;
@@ -105,7 +109,14 @@ export function WorktreesDirectoryRow() {
           onBlur={(event) => {
             const value = event.target.value.trim();
             if (edited.current && (mixed || value !== settings.worktreesDirectory))
-              updateSettings({ worktreesDirectory: value });
+              updateSettings(
+                { worktreesDirectory: value },
+                {
+                  onFailed: () => {
+                    if (!edited.current) setFailedSaves((count) => count + 1);
+                  },
+                },
+              );
             edited.current = false;
           }}
         />
@@ -161,7 +172,7 @@ function RetentionControl({
     setHeld(false);
     if (days === pending?.days) return;
     if (value !== null) {
-      onChange(days, () => {});
+      onChange(days, () => setDraft((current) => (current === days ? value : current)));
       return;
     }
     const submission = { days };
@@ -272,12 +283,12 @@ function RetentionControl({
                   const shown =
                     draft !== null && input.value === new Intl.NumberFormat().format(draft);
                   if (enabling === "draft" && shown) commit(draft);
-                  input.blur();
+                  commitNumberFieldOnEnter(event);
                 }
               }}
             />
             <span aria-hidden="true" className="self-center pr-2 text-xs">
-              days
+              {gt("{count, plural, one {day} other {days}}", { count: draft ?? 0 })}
             </span>
             <NumberFieldIncrement aria-label={gt("Increase {label}", { label })} />
           </NumberFieldGroup>
@@ -408,7 +419,7 @@ function CleanupResults({
       {report.omittedCount > 0 && (
         <p className="px-3 py-2.5 text-xs text-muted-foreground sm:px-4">
           {gt(
-            "{omitted, plural, one {{environment}: {count} more results.} other {{environment}: {count} more results.}}",
+            "{omitted, plural, one {{environment}: {count} more result.} other {{environment}: {count} more results.}}",
             {
               omitted: report.omittedCount,
               environment: environmentLabel,

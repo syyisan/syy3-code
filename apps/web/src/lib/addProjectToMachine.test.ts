@@ -3,6 +3,7 @@ import type { Atom } from "effect/reactivity";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { appAtomRegistry } from "../rpc/atomRegistry";
+import { silenceProjectCloneToasts } from "../state/projectClones";
 import { addProjectToMachine, withDecodedBom } from "./addProjectToMachine";
 
 const { clonesAtom, startReply, startHandled } = vi.hoisted(() => ({
@@ -46,6 +47,25 @@ describe("withDecodedBom", () => {
 });
 
 describe("addProjectToMachine", () => {
+  it("leaves progress available to the toast coordinator when starting a clone", async () => {
+    const projectId = ProjectId.make("clone-without-dialog");
+    startReply.projectId = projectId;
+    vi.mocked(silenceProjectCloneToasts).mockClear();
+    await expect(
+      addProjectToMachine({
+        source: { environmentId: EnvironmentId.make("source"), cwd: "/src/repo" },
+        subdirectory: "",
+        target: { environmentId: EnvironmentId.make("target"), label: "Target" },
+        projectId,
+        title: "repo",
+        remoteUrl: "https://github.com/acme/repo.git",
+        destinationPath: "/work/repo",
+        files: [],
+      }),
+    ).resolves.toBe(projectId);
+    expect(silenceProjectCloneToasts).not.toHaveBeenCalled();
+  });
+
   it("waits for the new clone when the start reply beats the list for a reused project", async () => {
     const reusedId = ProjectId.make("project-reused");
     startReply.projectId = reusedId;

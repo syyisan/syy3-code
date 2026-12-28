@@ -146,26 +146,28 @@ const unreachableHub = (
   );
 
 describe("CLIProxyAPI hub failures", () => {
-  it.effect("names the TLS code when the hub's certificate is not trusted", () =>
-    Effect.gen(function* () {
-      const api = yield* unreachableHub(
-        (request) =>
-          new HttpClientError.HttpClientError({
-            reason: new HttpClientError.TransportError({
-              request,
-              // Node's fetch wraps the TLS error, which carries the code, in a generic TypeError.
-              cause: new TypeError("fetch failed", {
-                cause: Object.assign(new Error("unable to get local issuer certificate"), {
-                  code: "UNABLE_TO_GET_ISSUER_CERT_LOCALLY",
+  it.effect.each(["UNABLE_TO_GET_ISSUER_CERT_LOCALLY", "UNABLE_TO_GET_ISSUER_CERT"])(
+    "names %s when the hub's certificate is not trusted",
+    (code) =>
+      Effect.gen(function* () {
+        const api = yield* unreachableHub(
+          (request) =>
+            new HttpClientError.HttpClientError({
+              reason: new HttpClientError.TransportError({
+                request,
+                // Node's fetch wraps the TLS error, which carries the code, in a generic TypeError.
+                cause: new TypeError("fetch failed", {
+                  cause: Object.assign(new Error("unable to get local issuer certificate"), {
+                    code,
+                  }),
                 }),
               }),
             }),
-          }),
-      );
-      const error = yield* Effect.flip(api.readAccounts(config));
-      expect(error.detail).toContain("UNABLE_TO_GET_ISSUER_CERT_LOCALLY");
-      expect(error.detail).toContain("NODE_EXTRA_CA_CERTS");
-    }),
+        );
+        const error = yield* Effect.flip(api.readAccounts(config));
+        expect(error.detail).toContain(`(${code})`);
+        expect(error.detail).toContain("NODE_EXTRA_CA_CERTS");
+      }),
   );
 
   // regression: #18168 Limits hub failures name their TLS, HTTP, or timeout cause
@@ -233,7 +235,7 @@ describe("CLIProxyAPI built-in management API", () => {
         yield* TestClock.setTime(1788710400000);
         const test = fixture();
         const api = yield* test.api;
-        const result = yield* api.readAccounts(config);
+        const { accounts: result } = yield* api.readAccounts(config);
         expect(result.map((account) => account.usageLimits.resetCredits)).toEqual([
           { availableCount: 2, nextCreditId: "first", nextExpiresAt: "2099-01-01T00:00:00.000Z" },
           { availableCount: 2, nextCreditId: "first", nextExpiresAt: "2099-01-01T00:00:00.000Z" },
@@ -273,7 +275,7 @@ describe("CLIProxyAPI built-in management API", () => {
               : Response.json({}, { status: 404 }),
       });
       const api = yield* test.api;
-      const result = yield* api.readAccounts(config);
+      const { accounts: result } = yield* api.readAccounts(config);
       expect(result.map((account) => account.models)).toEqual([["gpt-5.6-sol"], undefined, []]);
       expect(result[1]?.usageLimits.windows).toHaveLength(1);
     }),
@@ -308,7 +310,7 @@ describe("CLIProxyAPI built-in management API", () => {
         }),
       });
       const api = yield* test.api;
-      const result = yield* api.readAccounts(config);
+      const { accounts: result } = yield* api.readAccounts(config);
       expect(result.map((account) => [account.plan, account.usageLimits.windows[0]?.kind])).toEqual(
         [
           ["ChatGPT Plus Subscription", "session"],
@@ -380,7 +382,7 @@ describe("CLIProxyAPI built-in management API", () => {
       const api = yield* test.api;
       const read = yield* Effect.forkChild(api.readAccounts(config));
       yield* TestClock.adjust(1500);
-      const result = yield* Fiber.join(read);
+      const { accounts: result } = yield* Fiber.join(read);
       expect(result[0]?.usageLimits.checkedAt).toBe("2026-09-06T16:00:00.000Z");
       expect(result[0]?.usageLimits.windows).toMatchObject([
         { id: "primary", usedPercent: 12, resetsAt: "2026-09-06T17:00:00.375Z" },
@@ -408,7 +410,7 @@ describe("CLIProxyAPI built-in management API", () => {
               },
       });
       const api = yield* test.api;
-      const result = yield* api.readAccounts(config);
+      const { accounts: result } = yield* api.readAccounts(config);
       expect(result[0]?.usageLimits.unavailable).toEqual({
         reason: "probeFailed",
         message: "The provider refused the hub request (HTTP 401).",
@@ -416,6 +418,26 @@ describe("CLIProxyAPI built-in management API", () => {
       expect(result[1]?.usageLimits.windows[0]?.usedPercent).toBe(12);
       expect(result[1]?.usageLimits.windows[0]?.resetsAt).toBeUndefined();
       expect(encodeJson(result)).not.toContain("do-not-publish");
+    }),
+  );
+
+  it.effect("says the provider is rate-limiting usage checks or redemptions on HTTP 429", () =>
+    Effect.gen(function* () {
+      const test = fixture({
+        upstream: () => ({ status: 429, body: { token: "do-not-publish" } }),
+      });
+      const api = yield* test.api;
+      const { accounts: result } = yield* api.readAccounts(config);
+      expect(result[0]?.usageLimits.unavailable).toEqual({
+        reason: "probeFailed",
+        message:
+          "The provider is rate-limiting usage checks for this account. syy3code retries on the next refresh.",
+      });
+      const error = yield* api.consume(config, "first.json", "credit").pipe(Effect.flip);
+      expect(error.detail).toBe(
+        "The provider is rate-limiting reset-credit redemptions for this account. Try again later.",
+      );
+      expect(test.requests.some((request) => request.path.endsWith("/reset-quota"))).toBe(false);
     }),
   );
 
@@ -441,7 +463,7 @@ describe("CLIProxyAPI built-in management API", () => {
         }),
       });
       const api = yield* test.api;
-      const result = yield* api.readAccounts(config);
+      const { accounts: result } = yield* api.readAccounts(config);
       expect(
         result[0]?.usageLimits.windows.map((window) => [window.id, window.usedPercent]),
       ).toEqual([
@@ -483,7 +505,7 @@ describe("CLIProxyAPI built-in management API", () => {
           body: { five_hour: { utilization: 10, resets_at: null }, ...budget },
         }),
       });
-      const result = yield* (yield* test.api).readAccounts(config);
+      const { accounts: result } = yield* (yield* test.api).readAccounts(config);
       expect(
         result[0]?.usageLimits.windows.map((window) => [window.id, window.usedPercent]),
       ).toEqual([
@@ -511,7 +533,7 @@ describe("CLIProxyAPI built-in management API", () => {
           },
         }),
       });
-      const result = yield* (yield* test.api).readAccounts(config);
+      const { accounts: result } = yield* (yield* test.api).readAccounts(config);
       expect(result[0]?.usageLimits.windows.map((window) => window.id)).toEqual(["five_hour"]);
     }),
   );
@@ -528,7 +550,7 @@ describe("CLIProxyAPI built-in management API", () => {
           },
         }),
       });
-      const result = yield* (yield* test.api).readAccounts(config);
+      const { accounts: result } = yield* (yield* test.api).readAccounts(config);
       expect(result[0]?.usageLimits.unavailable).toBeUndefined();
       expect(
         result[0]?.usageLimits.windows.map((window) => [window.id, window.usedPercent]),
@@ -550,7 +572,9 @@ describe("CLIProxyAPI built-in management API", () => {
           },
         }),
       });
-      const [account] = yield* (yield* test.api).readAccounts(config);
+      const {
+        accounts: [account],
+      } = yield* (yield* test.api).readAccounts(config);
       expect(account).toMatchObject({ driver: "grok", email: "x@example.com" });
       expect(account?.usageLimits.windows).toMatchObject([
         { id: "subscription", kind: "weekly", usedPercent: 40 },
@@ -575,7 +599,9 @@ describe("CLIProxyAPI built-in management API", () => {
         accounts: [{ id: `${provider}.json`, auth_index: "a", provider, project_id: "project-7" }],
         upstream: () => ({ status, body }),
       });
-      const [account] = yield* (yield* test.api).readAccounts(config);
+      const {
+        accounts: [account],
+      } = yield* (yield* test.api).readAccounts(config);
       expect(account?.usageLimits.unavailable?.reason).toBe("probeFailed");
     }),
   );
@@ -593,7 +619,7 @@ describe("CLIProxyAPI built-in management API", () => {
           },
         ],
       });
-      const result = yield* (yield* test.api).readAccounts(config);
+      const { accounts: result } = yield* (yield* test.api).readAccounts(config);
       expect(result).toEqual([]);
       expect(test.requests.map((request) => request.path)).toEqual(["/v0/management/auth-files"]);
     }),
@@ -608,7 +634,7 @@ describe("CLIProxyAPI built-in management API", () => {
         ],
         upstream: () => ({ status: 200, body: { five_hour: { utilization: 1, resets_at: null } } }),
       });
-      const result = yield* (yield* test.api).readAccounts(config);
+      const { accounts: result } = yield* (yield* test.api).readAccounts(config);
       expect(result.map((account) => account.driver)).toEqual(["claudeAgent"]);
       expect(test.requests.map((request) => request.body?.auth_index)).not.toContain("k");
     }),
@@ -652,10 +678,29 @@ describe("CLIProxyAPI built-in management API", () => {
     Effect.gen(function* () {
       const test = fixture({ accounts: [{ ...accounts[0]!, disabled: true }] });
       const api = yield* test.api;
-      expect(yield* api.readAccounts(config)).toEqual([]);
+      expect(yield* api.readAccounts(config)).toEqual({ accounts: [], unreadProviders: [] });
       expect((yield* api.consume(config, "first.json", "credit").pipe(Effect.result))._tag).toBe(
         "Failure",
       );
+      expect(test.requests.every((request) => request.path.endsWith("/auth-files"))).toBe(true);
+    }),
+  );
+
+  it.effect("names the providers of enabled accounts it cannot read", () =>
+    Effect.gen(function* () {
+      const test = fixture({
+        accounts: [
+          { id: "kimi.json", auth_index: "k", provider: "kimi-ai" },
+          { id: "gemini.json", auth_index: "g", provider: "antigravity" },
+          { id: "other.json", auth_index: "o", provider: "kimi-ai" },
+          { id: "off.json", auth_index: "x", provider: "qwen", disabled: true },
+        ],
+      });
+      const api = yield* test.api;
+      expect(yield* api.readAccounts(config)).toEqual({
+        accounts: [],
+        unreadProviders: ["antigravity", "kimi-ai"],
+      });
       expect(test.requests.every((request) => request.path.endsWith("/auth-files"))).toBe(true);
     }),
   );

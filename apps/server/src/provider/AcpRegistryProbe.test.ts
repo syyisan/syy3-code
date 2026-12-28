@@ -5,7 +5,7 @@ import * as NodeURL from "node:url";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Layer from "effect/Layer";
-import { ProviderInstanceId } from "@t3tools/contracts";
+import { ACP_REGISTRY_SESSION_CURSOR_MAX_LENGTH, ProviderInstanceId } from "@t3tools/contracts";
 import { AcpRegistrySettings } from "@t3tools/provider-acp-registry/settings";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
@@ -328,16 +328,30 @@ describe("ACP Registry probe", () => {
     expect(commands.skills.map((skill) => skill.name)).toEqual(["late-skill"]);
   });
 
-  it("routes dollar-prefixed ACP commands to the provider skill menu", () => {
+  it("routes dollar-prefixed and Devin skill-category ACP commands to the provider skill menu", () => {
     expect(
       normalizeAcpRegistryCommands([
         { name: "$workspace-skill", description: "Run the workspace skill" },
         { name: "$WORKSPACE-SKILL", description: "duplicate" },
         { name: "$", description: "empty" },
         { name: "review", description: "Review changes" },
+        {
+          name: "full-send",
+          description: "Ship it",
+          _meta: { "cognition.ai/icon": "zap", "cognition.ai/category": "Skills" },
+        },
+        {
+          name: "plan",
+          description: "Plan first",
+          input: { type: "text", hint: "[prompt]" },
+          _meta: { "cognition.ai/icon": "file-text", "cognition.ai/category": "Session" },
+        },
       ]),
     ).toEqual({
-      slashCommands: [{ name: "review", description: "Review changes" }],
+      slashCommands: [
+        { name: "review", description: "Review changes" },
+        { name: "plan", description: "Plan first", input: { hint: "[prompt]" } },
+      ],
       skills: [
         {
           name: "workspace-skill",
@@ -346,11 +360,19 @@ describe("ACP Registry probe", () => {
           scope: "agent",
           enabled: true,
         },
+        {
+          name: "full-send",
+          description: "Ship it",
+          path: "acp://skill/full-send",
+          scope: "agent",
+          enabled: true,
+        },
       ],
     });
   });
 
-  it.effect("lists native sessions and logs out through generic ACP lifecycle methods", () => {
+  const pathCase = it.effect.each(["project", "project "]);
+  pathCase("preserves edge whitespace in native session directory paths (%j)", (name) => {
     const catalog = AcpRegistrySupport.AcpRegistryCatalog.of({
       search: () => Effect.die("unused search"),
       prepare: () => Effect.die("unused prepare"),
@@ -375,18 +397,22 @@ describe("ACP Registry probe", () => {
               ...process.env,
               T3_ACP_SESSION_LIFECYCLE: "1",
               T3_ACP_AUTH_METHOD_ID: "mock-login",
+              T3_ACP_LIST_ADDITIONAL_DIRECTORY: "/tmp/extra ",
             },
           },
         }),
     });
-    const input = {
-      instanceId,
-      settings: decodeSettings({ agentId: "mock-agent" }),
-      cwd: process.cwd(),
-      environment: process.env,
-    };
-
     return Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const directory = yield* fs.makeTempDirectoryScoped({ prefix: "acp-session-path-" });
+      const cwd = NodePath.join(directory, name);
+      yield* fs.makeDirectory(cwd);
+      const input = {
+        instanceId,
+        settings: decodeSettings({ agentId: "mock-agent" }),
+        cwd,
+        environment: process.env,
+      };
       const listed = yield* listAcpRegistrySessions(input);
       expect(listed).toMatchObject({
         canLoad: true,
@@ -395,13 +421,76 @@ describe("ACP Registry probe", () => {
         sessions: [
           {
             sessionId: "mock-session-1",
-            cwd: process.cwd(),
+            cwd,
+            additionalDirectories: ["/tmp/extra "],
             importedThreadId: null,
           },
         ],
       });
       yield* logoutAcpRegistry(input);
     }).pipe(
+      Effect.provideService(AcpRegistrySupport.AcpRegistryCatalog, catalog),
+      Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+    );
+  });
+
+  it.effect.each([
+    {
+      name: "an empty cursor",
+      cursor: "",
+      expected: ["", undefined],
+    },
+    {
+      name: "an unaltered cursor at the limit",
+      cursor: ` ${"c".repeat(ACP_REGISTRY_SESSION_CURSOR_MAX_LENGTH - 2)} `,
+      expected: [null, ` ${"c".repeat(ACP_REGISTRY_SESSION_CURSOR_MAX_LENGTH - 2)} `],
+    },
+    {
+      name: "an error for a cursor past the limit",
+      cursor: "c".repeat(ACP_REGISTRY_SESSION_CURSOR_MAX_LENGTH + 1),
+      expected: "The ACP agent returned a session page cursor that is too long.",
+    },
+  ])("returns $name for the next session page", ({ cursor, expected }) => {
+    const catalog = AcpRegistrySupport.AcpRegistryCatalog.of({
+      search: () => Effect.die("unused search"),
+      prepare: () => Effect.die("unused prepare"),
+      refreshIndex: () => Effect.succeed(false),
+      invalidateIndex: () => Effect.void,
+      inspect: () => Effect.die("unused inspect"),
+      uninstallManagedBinary: () => Effect.die("unused uninstall"),
+      resolve: () =>
+        Effect.succeed({
+          agent: {
+            id: "mock-agent",
+            name: "Mock Agent",
+            version: "1.0.0",
+            description: "ACP session paging test agent",
+            distribution: { npx: { package: "mock-agent@1.0.0" } },
+          },
+          distribution: "npx" as const,
+          spawn: {
+            command: "node",
+            args: [mockAgentPath],
+            env: {
+              ...process.env,
+              T3_ACP_SESSION_LIFECYCLE: "1",
+              T3_ACP_SESSION_LIST_NEXT_CURSOR: cursor,
+            },
+          },
+        }),
+    });
+
+    return listAcpRegistrySessions({
+      instanceId,
+      settings: decodeSettings({ agentId: "mock-agent" }),
+      cwd: process.cwd(),
+      environment: process.env,
+    }).pipe(
+      Effect.match({
+        onSuccess: (listed) => [listed.nextCursor, listed.longNextCursor],
+        onFailure: (error) => error.message,
+      }),
+      Effect.map((nextCursor) => expect(nextCursor).toEqual(expected)),
       Effect.provideService(AcpRegistrySupport.AcpRegistryCatalog, catalog),
       Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
     );
@@ -495,6 +584,51 @@ describe("ACP Registry probe", () => {
       }).pipe(Effect.provideService(AcpRegistrySupport.AcpRegistryCatalog, catalog));
 
       expect(result.slashCommands).toEqual([{ name: "review", description: "review command" }]);
+      expect(result.skills.map((skill) => skill.name)).toEqual(["triage"]);
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.live("keeps commands an agent advertises while its models are read", () =>
+    Effect.gen(function* () {
+      const catalog = AcpRegistrySupport.AcpRegistryCatalog.of({
+        search: () => Effect.die("unused search"),
+        prepare: () => Effect.die("unused prepare"),
+        refreshIndex: () => Effect.succeed(false),
+        invalidateIndex: () => Effect.void,
+        inspect: () => Effect.die("unused inspect"),
+        uninstallManagedBinary: () => Effect.die("unused uninstall"),
+        resolve: () =>
+          Effect.succeed({
+            distribution: "local" as const,
+            spawn: {
+              command: "node",
+              args: [mockAgentPath],
+              env: {
+                ...process.env,
+                T3_ACP_AVAILABLE_COMMANDS: "early",
+                T3_ACP_MODEL_CHANGE_COMMANDS: "review,$triage",
+              },
+            },
+          }),
+      });
+      const seen: Array<ReadonlyArray<string>> = [];
+      const result = yield* probeAcpRegistryConfiguration({
+        instanceId,
+        settings: decodeSettings({ agentId: "mock-agent" }),
+        cwd: process.cwd(),
+        environment: process.env,
+        modelDiscovery: {
+          onProbed: (probed) =>
+            Effect.sync(() => {
+              seen.push(probed.slashCommands.map((command) => command.name));
+              return seen.length === 1 ? probed.probe.models.map((model) => model.id) : [];
+            }),
+          onDiscovered: () => Effect.void,
+        },
+      }).pipe(Effect.provideService(AcpRegistrySupport.AcpRegistryCatalog, catalog));
+
+      expect(seen).toEqual([["early"], ["review"]]);
+      expect(result.slashCommands.map((command) => command.name)).toEqual(["review"]);
       expect(result.skills.map((skill) => skill.name)).toEqual(["triage"]);
     }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
@@ -644,6 +778,72 @@ await import(pathToFileURL(agentPath).href);
           expect.objectContaining({ params: { sessionId: "mock-session-1" } }),
         ]);
       }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.live("titles a thread from the text that replaced a draft the agent cleared", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const directory = yield* fs.makeTempDirectoryScoped({ prefix: "acp-title-cleared-" });
+      const agentPath = NodePath.join(directory, "agent.mjs");
+      yield* fs.writeFileString(
+        agentPath,
+        `
+import { createInterface } from "node:readline";
+const sessionId = "title-session";
+const messageId = "title-reply";
+const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
+const update = (update) => send({ method: "session/update", params: { sessionId, update } });
+const title = (title) =>
+  update({
+    sessionUpdate: "agent_message_chunk",
+    messageId,
+    content: { type: "text", text: JSON.stringify({ title }) },
+  });
+for await (const line of createInterface({ input: process.stdin })) {
+  const { id, method } = JSON.parse(line);
+  if (id === undefined) continue;
+  if (method === "initialize") {
+    send({ id, result: { protocolVersion: 2, info: { name: "title-agent", version: "1.0.0" } } });
+  } else if (method === "session/new") {
+    send({ id, result: { sessionId } });
+  } else if (method === "session/prompt") {
+    title("Fix login");
+    update({ sessionUpdate: "agent_message", messageId, content: null });
+    title("Fix logout");
+    update({ sessionUpdate: "state_update", state: "idle", stopReason: "end_turn" });
+    send({ id, result: {} });
+  } else {
+    send({ id, error: { code: -32601, message: "Method not found" } });
+  }
+}
+`,
+      );
+      const catalog = AcpRegistrySupport.AcpRegistryCatalog.of({
+        search: () => Effect.die("unused search"),
+        prepare: () => Effect.die("unused prepare"),
+        refreshIndex: () => Effect.succeed(false),
+        invalidateIndex: () => Effect.void,
+        inspect: () => Effect.die("unused inspect"),
+        uninstallManagedBinary: () => Effect.die("unused uninstall"),
+        resolve: () =>
+          Effect.succeed({
+            distribution: "local" as const,
+            spawn: { command: process.execPath, args: [agentPath] },
+          }),
+      });
+      const textGeneration = yield* makeAcpRegistryTextGeneration({
+        instanceId,
+        settings: decodeSettings({ agentId: "title-agent" }),
+        environment: process.env,
+      }).pipe(Effect.provideService(AcpRegistrySupport.AcpRegistryCatalog, catalog));
+
+      const result = yield* textGeneration.generateThreadTitle({
+        cwd: process.cwd(),
+        message: "Fix the bug that happens when signing out.",
+        modelSelection: { instanceId, model: "default" },
+      });
+      expect(result.title).toBe("Fix logout");
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 
   it("distinguishes authentication failures from generic probe failures", () => {

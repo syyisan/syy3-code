@@ -1,4 +1,6 @@
+import { graphemePrefix } from "@t3tools/shared/graphemes";
 import {
+  isMovedThreadId,
   type OrchestrationV2AppThread,
   OrchestrationV2ContextHandoff,
   type OrchestrationV2TurnItem,
@@ -15,6 +17,8 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 
+import { resolveAttachmentPath } from "../attachmentStore.ts";
+import * as ServerConfig from "../config.ts";
 import {
   DEFAULT_HANDOFF_TOKEN_CAP,
   handoffTokenCapConfig,
@@ -29,7 +33,7 @@ import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { appendComposerContextEntries } from "@t3tools/shared/composerContextReferences";
 import { createOrchestrationV2TurnItemVisibility } from "@t3tools/shared/orchestrationV2Timeline";
 import { turnItemsSinceContextBoundary } from "./contextBoundary.ts";
-import type { ProjectionStoreV2Shape } from "./ProjectionStore.ts";
+import type { ProjectionStoreV2Shape, ProviderSwitchHistoryItem } from "./ProjectionStore.ts";
 
 export class ContextHandoffPrepareError extends Schema.TaggedError<ContextHandoffPrepareError>()(
   "ContextHandoffPrepareError",
@@ -87,7 +91,7 @@ export interface ContextHandoffServiceV2Shape {
       OrchestrationV2ContextHandoff["strategy"],
       "delta_since_target_last_seen" | "full_thread_summary"
     >;
-    readonly items: ReadonlyArray<OrchestrationV2TurnItem>;
+    readonly items: ReadonlyArray<ProviderSwitchHistoryItem>;
     readonly createdAt: DateTime.Utc;
   }) => Effect.Effect<OrchestrationV2ContextHandoff, ContextHandoffServiceV2Error>;
   /** Parent activity after the fork point, prepended to a side chat's first provider turn. */
@@ -115,9 +119,7 @@ function compactText(text: string, maxLength = 240): string {
   if (compacted.length <= maxLength) {
     return compacted;
   }
-  const end = maxLength - 3;
-  const last = compacted.charCodeAt(end - 1);
-  return `${compacted.slice(0, last >= 0xd800 && last <= 0xdbff ? end - 1 : end)}...`;
+  return `${graphemePrefix(compacted, maxLength - 3)}...`;
 }
 
 export function visibleDeltaRunOrdinals(
@@ -426,21 +428,44 @@ function makeLegacyImportSummary(items: ReadonlyArray<OrchestrationV2TurnItem>):
 
 // The stored text only links to an answer the user replied to or a thread they attached, so each
 // is named the way the turn that sent the message named it.
-function withContextSources(item: OrchestrationV2TurnItem): OrchestrationV2TurnItem {
-  return item.type !== "user_message" || item.context === undefined
-    ? item
-    : {
-        ...item,
-        text: appendComposerContextEntries({
+/** Long pasted text is a file, so its message names nothing the next provider could open. */
+export function pastedTextSources(
+  item: Extract<OrchestrationV2TurnItem, { type: "user_message" }>,
+  attachmentsDir: string,
+): string {
+  return item.attachments
+    .flatMap((attachment) => {
+      if (
+        attachment.type !== "file" ||
+        !("source" in attachment) ||
+        attachment.source?._tag !== "pasted-text"
+      )
+        return [];
+      const path = resolveAttachmentPath({ attachmentsDir, attachment });
+      return path === null ? [] : [`\n[Pasted text: ${JSON.stringify({ path })}]`];
+    })
+    .join("");
+}
+
+function withContextSources(
+  item: OrchestrationV2TurnItem,
+  attachmentsDir: string,
+): OrchestrationV2TurnItem {
+  if (item.type !== "user_message") return item;
+  const text =
+    item.context === undefined
+      ? item.text
+      : appendComposerContextEntries({
           text: item.text,
           records: item.context.records,
           kinds: ["response", "thread"],
-        }),
-      };
+        });
+  return { ...item, text: text + pastedTextSources(item, attachmentsDir) };
 }
 
 const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffService.layer")(
   function* () {
+    const { attachmentsDir } = yield* ServerConfig.ServerConfig;
     const idAllocator = yield* IdAllocator.IdAllocatorV2;
     const historyBudget = handoffByteCap(
       yield* handoffTokenCapConfig.pipe(Effect.orElseSucceed(() => DEFAULT_HANDOFF_TOKEN_CAP)),
@@ -476,7 +501,30 @@ const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffServi
         const coverage = handoffCoverage({ ...input, coveredRunOrdinals: { from: 1, to: 1 } });
         const selected = selectHistory({
           messages: input.items.flatMap((item) => {
-            const message = historicalMessage(limitCommandOutput(item));
+            let source = item;
+            if (
+              isMovedThreadId(input.threadId) &&
+              (item.type === "user_message" || item.type === "assistant_message")
+            ) {
+              const withContext = withContextSources(item, attachmentsDir);
+              const references = (item.attachments ?? []).flatMap((attachment) => {
+                const path = resolveAttachmentPath({ attachmentsDir, attachment });
+                if (
+                  path === null ||
+                  ("source" in attachment &&
+                    attachment.source &&
+                    "_tag" in attachment.source &&
+                    attachment.source._tag === "pasted-text")
+                )
+                  return [];
+                return [`\n[Attachment: ${JSON.stringify({ name: attachment.name, path })}]`];
+              });
+              source = {
+                ...item,
+                text: ("text" in withContext ? withContext.text : item.text) + references.join(""),
+              };
+            }
+            const message = historicalMessage(limitCommandOutput(source));
             return message === null ? [] : [message];
           }),
           coverage,
@@ -546,7 +594,9 @@ const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffServi
         });
         const selected = selectHistory({
           messages: input.deltaItems.flatMap((item) => {
-            const message = historicalMessage(limitCommandOutput(withContextSources(item)));
+            const message = historicalMessage(
+              limitCommandOutput(withContextSources(item, attachmentsDir)),
+            );
             return message === null ? [] : [message];
           }),
           coverage,
@@ -594,7 +644,7 @@ const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffServi
         OrchestrationV2ContextHandoff["strategy"],
         "delta_since_target_last_seen" | "full_thread_summary"
       >;
-      readonly items: ReadonlyArray<OrchestrationV2TurnItem>;
+      readonly items: ReadonlyArray<ProviderSwitchHistoryItem>;
       readonly createdAt: DateTime.Utc;
     }) {
       const handoffId = yield* idAllocator.allocate
@@ -622,7 +672,10 @@ const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffServi
       });
       const selected = selectHistory({
         messages: input.items.flatMap((item) => {
-          const message = historicalMessage(limitCommandOutput(withContextSources(item)));
+          if ("skipped" in item || "unread" in item) return [];
+          const message = historicalMessage(
+            limitCommandOutput(withContextSources(item, attachmentsDir)),
+          );
           return message === null
             ? []
             : [
@@ -633,8 +686,10 @@ const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffServi
               ];
         }),
         coverage,
+        omittedItems: input.items.filter((item) => "unread" in item).length,
         budget: historyBudget,
       });
+      const omitted = new Set(selected.omittedItemIds);
       return {
         id: handoffId,
         transferId: input.transferId,
@@ -651,7 +706,10 @@ const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffServi
           messages: selected.messages,
           coverage,
           omittedItems: selected.omittedItems,
-          omittedItemIds: selected.omittedItemIds,
+          // Every omitted item by ID, unread ones too: a later turn start checks coverage by ID.
+          omittedItemIds: input.items.flatMap((item) =>
+            "unread" in item || omitted.has(item.id) ? [item.id] : [],
+          ),
         },
         createdByProviderInstanceId: null,
         createdAt: input.createdAt,
@@ -710,5 +768,8 @@ const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffServi
   },
 );
 
-export const layer: Layer.Layer<ContextHandoffServiceV2, never, IdAllocator.IdAllocatorV2> =
-  Layer.effect(ContextHandoffServiceV2, makeContextHandoffService());
+export const layer: Layer.Layer<
+  ContextHandoffServiceV2,
+  never,
+  IdAllocator.IdAllocatorV2 | ServerConfig.ServerConfig
+> = Layer.effect(ContextHandoffServiceV2, makeContextHandoffService());

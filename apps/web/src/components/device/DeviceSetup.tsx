@@ -6,6 +6,7 @@ import { useAtomMount } from "@effect/atom-react";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { useState } from "react";
 
+import { startPanelOpen } from "~/rightPanelStore";
 import { Button } from "~/components/ui/button";
 import { DialogClose } from "~/components/ui/dialog";
 import { WizardHeader, WizardPanel, WizardSteps, WizardFooter } from "~/components/ui/wizard";
@@ -152,7 +153,7 @@ export function platformSetupStatus(
             )
           : resolve(
               msg(
-                "The Android SDK is installed, but no virtual device exists. Create one in Android Studio → Device Manager.",
+                "The Android SDK is installed, but no Android device was found. Connect a phone with USB debugging on, or create a virtual device in Android Studio → Device Manager.",
               ),
             ),
     };
@@ -178,7 +179,7 @@ export function platformSetupStatus(
             : resolve(msg("Xcode and iOS Simulator are available."))
           : host
             ? resolve(msg("The Android SDK and Emulator are available on {host}.", { host }))
-            : resolve(msg("The Android SDK and Emulator are available.")),
+            : resolve(msg("The Android SDK is available.")),
   };
 }
 
@@ -208,9 +209,10 @@ export function DeviceSetup(props: {
   ) => {
     if (!readEnvironmentScope(props.environmentId, AuthSettingsWriteScope)) return;
     setPending(kind);
+    const openPanel = startPanelOpen();
     const result = await configure({ environmentId: props.environmentId, input });
     setPending(null);
-    if (kind === "complete" && result._tag === "Success") props.onComplete?.();
+    if (kind === "complete" && result._tag === "Success") openPanel(() => props.onComplete?.());
   };
 
   return (

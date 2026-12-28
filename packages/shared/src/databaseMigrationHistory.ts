@@ -155,6 +155,23 @@ export const migrationManifest = [
   [175, "WorkflowExpiryIndexes"],
   [176, "WorkflowRunningStepIndex"],
   [177, "WorkflowRunsParentWaitIndex"],
+  [178, "RefreshReadableMessageSearch"],
+  [179, "RefreshRareHanSearch"],
+  [180, "ProviderAutoUpdateReleases"],
+  [181, "CleanMessageSearchIndex"],
+  [186, "DropUnusedNodeAndTurnItemIndexes"],
+  [187, "EffectClaimIndex"],
+  [188, "TurnItemUserMessageRunIndex"],
+  [189, "RunUpdatedEventIndex"],
+  [190, "ScheduledTaskSendMode"],
+  [191, "WorkflowStepMessage"],
+  [192, "TurnItemFoldPlanningIndexes"],
+  [193, "TimelineHistoryReadIndexes"],
+  [194, "ScheduledTaskCreatedFrom"],
+  [195, "DeletedThreadCleanupClaims"],
+  [196, "WorkflowOpenedRunReceipts"],
+  [197, "PeerLinkReachabilityErrors"],
+  [198, "WorkflowRunReferenceLookup"],
 ] as const;
 
 export type MigrationRow = { readonly id: number; readonly name: string };
@@ -168,39 +185,24 @@ export const LAST_SHARED_MIGRATION_ID = 80;
 // `pragma_table_info` before `ADD COLUMN`), or startup fails on a duplicate there.
 // An entry without a note only adds indexes.
 const upstreamOnlyMigrations = new Map<number, string>([
-  [120, "PeerLinkReachabilityErrors"],
   [121, "AgentFeedbackErrorCode"],
-  [122, "WorkflowOpenedRunReceipts"],
-  // Only indexes on workflow_run_references for a key/url lookup this fork has no query for.
-  [125, "WorkflowRunReferenceLookup"],
-  // Rebuilt the message search index without archived, deleted, delegated and workflow-step threads,
-  // and added two thread triggers that keep it so. Migration 159 drops them and rebuilds the index.
-  [130, "CleanMessageSearchIndex"],
   // Only drops idx_orch_command_receipts_sequence, which no query here uses.
   [132, "DropCommandReceiptSequenceIndex"],
-  // Stored search_text with more of a link label's escapes undone; search here reads what is stored.
+  // Stored search_text with more of a link label's escapes undone, which migration 178 has the
+  // refresh check in every database.
   [134, "RefreshLinkLabelSearchText"],
-  // 136 and 137 drop or redefine indexes that no query here names with INDEXED BY.
-  [136, "DropUnusedNodeAndTurnItemIndexes"],
-  [137, "EffectClaimIndex"],
-  [139, "TurnItemFoldPlanningIndexes"],
   [140, "LimitRecoveryWakeIndex"],
   [141, "PendingHandoffIndex"],
   [142, "ThreadWorktreeLookupIndex"],
   [143, "IssueThreadIndex"],
-  // scheduled_tasks.send_mode and last_run_queued, both with defaults: tasks send as they do here.
-  [144, "ScheduledTaskSendMode"],
   [145, "SubagentResultTransferIndex"],
   [146, "EffectOutboxPruneIndex"],
   // A home_widgets table nothing here reads, and a flag on the turn items that filled it.
   [148, "HomeWidgets"],
   [149, "HomeWidgetInlineWorkOutput"],
   [152, "GuestShareLookupIndex"],
-  [153, "RunUpdatedEventIndex"],
   [157, "FreshContextRunIndex"],
   [160, "ProjectSettledThreadsIndex"],
-  // A bucket-count table that three turn-item triggers keep, which nothing here reads.
-  [161, "TimelineHistoryReadIndexes"],
   // runs.model_anchor, kept by five triggers that name
   // orchestration_v2_projection_turn_items_message_ordinal_idx: dropping that index here would
   // fail every run and turn item write in an adopted database.
@@ -208,11 +210,11 @@ const upstreamOnlyMigrations = new Map<number, string>([
   [172, "PullRequestWatchCandidateIndex"],
   [174, "DeletedThreadIndex"],
   [175, "RunProviderInstanceIndex"],
-  // A provider_auto_update_releases table nothing here reads.
-  [177, "ProviderAutoUpdateReleases"],
-  // scheduled_tasks.created_from_json, null for every task saved here.
-  [178, "ScheduledTaskCreatedFrom"],
   [179, "ContextHandoffWindowIndex"],
+  // Recreated 130's thread triggers. Upstream then stopped writing updatedAt into a thread's payload.
+  [180, "ScopedMessageSearchThreadTriggers"],
+  // Stored search_text as migration 178's refresh does here.
+  [181, "RefreshEscapeSearchText"],
 ]);
 
 // Upstream gave these the id they have here, so finding one in place does not tell whose ledger it is.

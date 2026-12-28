@@ -1,8 +1,9 @@
 import type { PullRequestUpdateMethod } from "@t3tools/contracts";
 import { T, useGT } from "gt-react";
 import { TriangleAlertIcon } from "lucide-react";
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 
+import { useFormattingLocale } from "~/i18n/I18nProvider";
 import { cn } from "~/lib/utils";
 import { Button } from "../ui/button";
 import { MiddleTruncate } from "../ui/middle-truncate";
@@ -20,6 +21,7 @@ function PullRequestBaseFreshnessWarning({
   freshness,
   pending,
   onUpdate,
+  hidden,
   iconClassName,
   className,
   children,
@@ -28,11 +30,15 @@ function PullRequestBaseFreshnessWarning({
   readonly freshness: BaseFreshness;
   readonly pending: boolean;
   readonly onUpdate: (method: PullRequestUpdateMethod) => void;
+  readonly hidden: boolean;
   readonly iconClassName?: string | undefined;
   readonly className?: string;
   readonly children?: ReactNode;
 }) {
   const gt = useGT();
+  const countFormat = new Intl.NumberFormat(useFormattingLocale());
+  const [open, setOpen] = useState(false);
+  if (hidden && open) setOpen(false);
   const summary =
     freshness.behindBy === null
       ? gt("This branch is out-of-date with {baseBranch}.", { baseBranch })
@@ -40,12 +46,12 @@ function PullRequestBaseFreshnessWarning({
           "{count, plural, one {This branch is out-of-date with {baseBranch} by {formatted} commit.} other {This branch is out-of-date with {baseBranch} by {formatted} commits.}}",
           {
             count: freshness.behindBy,
-            formatted: freshness.behindBy.toLocaleString(),
+            formatted: countFormat.format(freshness.behindBy),
             baseBranch,
           },
         );
   return (
-    <Popover>
+    <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger
         openOnHover
         delay={0}
@@ -97,6 +103,7 @@ export function PullRequestBaseBranch({
   stacked,
   pending,
   onUpdate,
+  hidden = false,
   iconClassName,
 }: {
   readonly baseBranch: string;
@@ -104,6 +111,7 @@ export function PullRequestBaseBranch({
   readonly stacked: boolean;
   readonly pending: boolean;
   readonly onUpdate: (method: PullRequestUpdateMethod) => void;
+  readonly hidden?: boolean;
   readonly iconClassName?: string;
 }) {
   const gt = useGT();
@@ -127,6 +135,7 @@ export function PullRequestBaseBranch({
         freshness={freshness}
         pending={pending}
         onUpdate={onUpdate}
+        hidden={hidden}
         iconClassName={iconClassName}
         className="max-w-[40%]"
       >
@@ -139,7 +148,9 @@ export function PullRequestBaseBranch({
       render={
         <span className="inline-flex min-w-0 max-w-[40%] shrink-0 items-center gap-1">{label}</span>
       }
-      label={stacked ? gt("Stacked on {baseBranch}", { baseBranch }) : baseBranch}
+      label={
+        stacked ? gt("Stacked on {baseBranch}", { baseBranch }) : <bdi dir="ltr">{baseBranch}</bdi>
+      }
     />
   );
 }

@@ -20,9 +20,11 @@ import {
   FX_DRIVER_KIND,
   makeFxAdapterV2,
 } from "@t3tools/provider-fx/testing";
+import { AcpScript, makeAcpContractDriver } from "@t3tools/provider-acp/testing";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import { ProviderAdapterV2RuntimePolicy } from "@t3tools/provider-core/server/ProviderAdapter";
+import * as AdapterContract from "@t3tools/provider-testing/adapterContract";
 import * as TestProviderHost from "@t3tools/provider-testing/TestProviderHost";
 import { resolveSelfInvocation } from "@t3tools/shared/nodeRuntime";
 import * as DateTime from "effect/DateTime";
@@ -85,20 +87,6 @@ const update = (sessionUpdate: Record<string, unknown>): Frame => ({
   },
 });
 
-const select = (
-  id: string,
-  category: string,
-  currentValue: string,
-  values: ReadonlyArray<string>,
-) => ({
-  id,
-  name: id,
-  category,
-  type: "select",
-  currentValue,
-  options: values.map((value) => ({ value, name: value })),
-});
-
 /**
  * fx's session config as recorded from 0.0.13 (fixtures/simple), models
  * trimmed. fx lists its backend `provider` before `model`, both with
@@ -112,15 +100,26 @@ const fxConfig = (input: {
   /** The session's own model list, on a backend other than the gateway. */
   readonly models?: ReadonlyArray<string>;
 }) => [
-  select("provider", "model", input.backend ?? "gateway", ["gateway", "codex", "grok"]),
-  select(
+  AcpScript.selectOption("provider", "model", input.backend ?? "gateway", [
+    "gateway",
+    "codex",
+    "grok",
+  ]),
+  AcpScript.selectOption(
     "model",
     "model",
     input.model,
     input.models ?? [NAMED_MODEL, FX_DEFAULT_MODEL, "openai/gpt-5.6-sol"],
   ),
-  select("mode", "mode", input.mode ?? "ask", input.modes),
-  select("effort", "thought_level", "xhigh", ["auto", "low", "medium", "high", "xhigh", "max"]),
+  AcpScript.selectOption("mode", "mode", input.mode ?? "ask", input.modes),
+  AcpScript.selectOption("effort", "thought_level", "xhigh", [
+    "auto",
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max",
+  ]),
 ];
 
 /**
@@ -178,6 +177,8 @@ const openFxSession = Effect.fn("openFxSession")(function* (input: {
   readonly turnModel?: string;
   /** Stops the turn once a subagent runs, and expects every frame by the time Stop returns. */
   readonly stopRunningSubagent?: true;
+  /** A steer's own interrupt ends the turn before that Stop, and before fx reports a subagent. */
+  readonly steerBeforeStop?: true;
 }) {
   const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const fileSystem = yield* FileSystem.FileSystem;
@@ -233,7 +234,7 @@ const openFxSession = Effect.fn("openFxSession")(function* (input: {
     interactionMode: "default",
     cwd: replayDir,
   });
-  yield* Effect.gen(function* () {
+  const capabilities = yield* Effect.gen(function* () {
     const session = yield* adapter.openSession({
       threadId,
       providerSessionId: ProviderSessionId.make(`provider-session-fx-${input.scenario}`),
@@ -241,7 +242,7 @@ const openFxSession = Effect.fn("openFxSession")(function* (input: {
       runtimePolicy,
       ...(input.loadSessionId === undefined ? {} : { initialNativeThreadId: input.loadSessionId }),
     });
-    if (input.turnModel === undefined) return;
+    if (input.turnModel === undefined) return session.providerSession.capabilities;
     const providerThread = yield* session.ensureThread({ threadId, modelSelection, runtimePolicy });
     const now = yield* DateTime.now;
     const turnSelection = selectionOn(input.turnModel);
@@ -294,12 +295,17 @@ const openFxSession = Effect.fn("openFxSession")(function* (input: {
             if (event.type === "provider_turn.updated") providerTurnId = event.providerTurn.id;
           }),
         ),
-        Stream.takeUntil(
-          (event) => event.type === "subagent.updated" && event.subagent.status === "running",
+        Stream.takeUntil((event) =>
+          input.steerBeforeStop === true
+            ? event.type === "turn_item.updated" && event.turnItem.type === "assistant_message"
+            : event.type === "subagent.updated" && event.subagent.status === "running",
         ),
         Stream.runDrain,
       );
       assert.isDefined(providerTurnId);
+      if (input.steerBeforeStop === true) {
+        yield* session.interruptTurn({ providerThread, providerTurnId: providerTurnId! });
+      }
       yield* session.interruptTurn({
         providerThread,
         providerTurnId: providerTurnId!,
@@ -307,15 +313,45 @@ const openFxSession = Effect.fn("openFxSession")(function* (input: {
       });
       // Stop has returned: fx must already have been told to end the subagent's work.
       yield* makeAcpReplayCompletenessAssertion(fileSystem, statusPath, transcript);
-      return;
+      assert.isTrue(session.closeSessionOnStop);
+      return session.providerSession.capabilities;
     }
     yield* session.events.pipe(
       Stream.takeUntil((event) => event.type === "turn.terminal"),
       Stream.runDrain,
     );
+    return session.providerSession.capabilities;
   }).pipe(Effect.scoped);
   yield* makeAcpReplayCompletenessAssertion(fileSystem, statusPath, transcript);
+  return capabilities;
 });
+
+AdapterContract.suite(
+  "FxAdapterV2",
+  makeAcpContractDriver({
+    driver: FX_DRIVER_KIND,
+    defaultModel: FX_DEFAULT_MODEL,
+    runtimeDefaults: {
+      configOptions: fxConfig({ model: FX_DEFAULT_MODEL, modes: FX_MAIN_MODES }),
+      modes: {
+        currentModeId: "ask",
+        availableModes: FX_MAIN_MODES.map((id) => ({ id, name: id })),
+      },
+    },
+    makeAdapter: ({ attach }) =>
+      Effect.gen(function* () {
+        const selfInvocation = yield* resolveSelfInvocation();
+        return yield* makeFxAdapterV2({
+          instanceId: ProviderInstanceId.make("fx-contract"),
+          settings: ENABLED_FX_SETTINGS,
+          environment: {},
+          selfInvocation,
+          defaultChoice: () => Effect.succeed({ backend: "gateway", model: FX_DEFAULT_MODEL }),
+          makeRuntime: (input) => Effect.succeed(attach(input)),
+        });
+      }),
+  }),
+);
 
 describe("FxAdapterV2", () => {
   it.effect("runs Auto as `code` on 0.0.13, and Auto and Full access as fx names them later", () =>
@@ -355,8 +391,13 @@ describe("FxAdapterV2", () => {
 
   // fx documents that `session/cancel` only stops waiting for subagent reports, while
   // `session/close` stops the work its subagents are running.
-  const stopAsyncSubagent = (scenario: string, closeAnswer: Frame) =>
+  const stopAsyncSubagent = (
+    scenario: string,
+    closeAnswer: Frame,
+    options: { readonly promptAnswer?: Frame; readonly steerBeforeStop?: true } = {},
+  ) =>
     openFxSession({
+      ...(options.steerBeforeStop === undefined ? {} : { steerBeforeStop: true }),
       scenario,
       runtimeMode: "full-access",
       turnModel: "default",
@@ -375,33 +416,42 @@ describe("FxAdapterV2", () => {
           fxConfig({ model: FX_DEFAULT_MODEL, modes: FX_MAIN_MODES, mode: "full-access" }),
         ),
         outbound("session/prompt"),
-        update({
-          sessionUpdate: "tool_call",
-          toolCallId: "parent_1",
-          name: "subagent",
-          title: "Subagent · writer",
-          kind: "other",
-          status: "pending",
-          rawInput: {
-            action: "message",
-            agent: "writer",
-            message: "Run sleep 20, then create after-stop.txt",
-          },
-        }),
-        update({
-          sessionUpdate: "tool_call_update",
-          toolCallId: "parent_1",
-          status: "completed",
-          content: [
-            {
-              type: "content",
-              content: {
-                type: "text",
-                text: '{"ok":true,"result":"Sent to writer, which works on it now. Do not call wait; its report arrives on its own."}',
-              },
-            },
-          ],
-        }),
+        ...(options.steerBeforeStop === true
+          ? [
+              update({
+                sessionUpdate: "agent_message_chunk",
+                content: { type: "text", text: "Starting the writer." },
+              }),
+            ]
+          : [
+              update({
+                sessionUpdate: "tool_call",
+                toolCallId: "parent_1",
+                name: "subagent",
+                title: "Subagent · writer",
+                kind: "other",
+                status: "pending",
+                rawInput: {
+                  action: "message",
+                  agent: "writer",
+                  message: "Run sleep 20, then create after-stop.txt",
+                },
+              }),
+              update({
+                sessionUpdate: "tool_call_update",
+                toolCallId: "parent_1",
+                status: "completed",
+                content: [
+                  {
+                    type: "content",
+                    content: {
+                      type: "text",
+                      text: '{"ok":true,"result":"Sent to writer, which works on it now. Do not call wait; its report arrives on its own."}',
+                    },
+                  },
+                ],
+              }),
+            ]),
         {
           type: "expect_outbound",
           label: "session/cancel",
@@ -411,7 +461,7 @@ describe("FxAdapterV2", () => {
             params: { sessionId: SESSION_ID },
           },
         },
-        answer("session/prompt", { stopReason: "cancelled" }),
+        options.promptAnswer ?? answer("session/prompt", { stopReason: "cancelled" }),
         outbound("session/close", { sessionId: SESSION_ID }),
         closeAnswer,
       ],
@@ -419,6 +469,26 @@ describe("FxAdapterV2", () => {
 
   it.effect("Stop ends a subagent fx still runs after the parent's message call", () =>
     stopAsyncSubagent("stop-async-subagent", answer("session/close", {})),
+  );
+
+  it.effect("Stop closes the session a steer left open before fx reported its subagents", () =>
+    stopAsyncSubagent("stop-after-steer", answer("session/close", {}), {
+      steerBeforeStop: true,
+    }),
+  );
+
+  it.effect("Stop closes the session when fx answers the cancelled prompt with an error", () =>
+    stopAsyncSubagent("stop-async-subagent-prompt-rejected", answer("session/close", {}), {
+      promptAnswer: {
+        type: "emit_inbound",
+        label: "session/prompt.error",
+        frame: {
+          kind: "response",
+          method: "session/prompt",
+          error: { code: -32603, message: "prompt failed" },
+        },
+      },
+    }),
   );
 
   // The turn has already ended as stopped, so Stop ends the fx process instead of failing.
@@ -432,6 +502,38 @@ describe("FxAdapterV2", () => {
         error: { code: -32603, message: "close failed" },
       },
     }),
+  );
+
+  // fx 0.0.18 advertises native steering: a `session/prompt` with `_meta.fx.steer` joins the
+  // running turn at its next model boundary instead of cancelling it (fx.sh/docs/using-fx/acp).
+  it.effect("steers a running turn natively when fx advertises steering", () =>
+    Effect.gen(function* () {
+      const capabilities = yield* openFxSession({
+        scenario: "native-steering",
+        runtimeMode: "approval-required",
+        frames: [
+          outbound("initialize"),
+          answer("initialize", {
+            protocolVersion: 1,
+            agentCapabilities: {
+              loadSession: true,
+              promptCapabilities: { image: true, audio: false, embeddedContext: true },
+              _meta: { fx: { steering: true } },
+            },
+            agentInfo: { name: "fx", title: "fx", version: "0.0.18" },
+            authMethods: [],
+          }),
+          outbound("session/new", {
+            cwd: "<workspace>",
+            mcpServers: "<any>",
+            _meta: { fx: { profileMcpServers: true } },
+          }),
+          answer("session/new", fxSession({ model: FX_DEFAULT_MODEL, modes: FX_MAIN_MODES })),
+          ...setConfig("mode", "ask", fxConfig({ model: FX_DEFAULT_MODEL, modes: FX_MAIN_MODES })),
+        ],
+      });
+      assert.isTrue(capabilities.turns.supportsActiveSteering);
+    }).pipe(Effect.provide(testLayer)),
   );
 
   it.effect("keeps supervised sessions in the mode set by their runtime policy", () =>

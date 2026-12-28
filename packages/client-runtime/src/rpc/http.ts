@@ -11,6 +11,7 @@ import {
   type EnvironmentResourceNotFoundError,
   type EnvironmentScopeRequiredError,
 } from "@t3tools/contracts";
+import { isRemoteTransportRefusal } from "@t3tools/shared/remoteTransport";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -45,6 +46,8 @@ export class RemoteEnvironmentAuthUndeclaredStatusError extends Schema.TaggedErr
   {
     status: Schema.Number,
     requestUrl: Schema.String,
+    /** The host's Private transports only setting refused the way this device reached it. */
+    transportRefused: Schema.optionalKey(Schema.Literal(true)),
   },
 ) {
   override get message(): string {
@@ -115,24 +118,55 @@ export const makeEnvironmentHttpApiClient = (httpBaseUrl: string) =>
     baseUrl: remoteApiBaseUrl(httpBaseUrl),
   });
 
-export const makeEnvironmentHttpApiGroupClient = <
-  Group extends keyof typeof EnvironmentHttpApi.groups,
->(
+type EnvironmentHttpApiGroup = keyof typeof EnvironmentHttpApi.groups;
+
+const buildGroupClient = <Group extends EnvironmentHttpApiGroup>(
+  httpClient: HttpClient.HttpClient,
+  group: Group,
+  baseUrl: string,
+) => HttpApiClient.group(EnvironmentHttpApi, { httpClient, group, baseUrl });
+
+// Building either compiles a codec per endpoint, which on a phone costs more than the request.
+// Both are reused per origin: the API registers no client middleware, so the context a group
+// client captures when built is never read.
+const groupClients = new WeakMap<HttpClient.HttpClient, Map<string, unknown>>();
+const urlBuilders = new Map<string, HttpApiClient.UrlBuilder<typeof EnvironmentHttpApi>>();
+
+export const makeEnvironmentHttpApiGroupClient = <Group extends EnvironmentHttpApiGroup>(
   httpBaseUrl: string,
   group: Group,
 ) =>
-  Effect.flatMap(HttpClient.HttpClient, (httpClient) =>
-    HttpApiClient.group(EnvironmentHttpApi, {
-      httpClient,
-      group,
-      baseUrl: remoteApiBaseUrl(httpBaseUrl),
-    }),
-  );
-
-export const makeEnvironmentHttpApiUrlBuilder = (httpBaseUrl: string) =>
-  HttpApiClient.urlBuilder(EnvironmentHttpApi, {
-    baseUrl: remoteApiBaseUrl(httpBaseUrl),
+  Effect.flatMap(HttpClient.HttpClient, (httpClient) => {
+    const baseUrl = remoteApiBaseUrl(httpBaseUrl);
+    const key = `${group} ${baseUrl}`;
+    let clients = groupClients.get(httpClient);
+    if (clients === undefined) {
+      clients = new Map();
+      groupClients.set(httpClient, clients);
+    }
+    const cached = clients.get(key) as
+      | Effect.Success<ReturnType<typeof buildGroupClient<Group>>>
+      | undefined;
+    if (cached !== undefined) return Effect.succeed(cached);
+    return buildGroupClient(httpClient, group, baseUrl).pipe(
+      Effect.map((client) => {
+        clients.set(key, client);
+        return client;
+      }),
+    );
   });
+
+export const makeEnvironmentHttpApiUrlBuilder = (httpBaseUrl: string) => {
+  const baseUrl = remoteApiBaseUrl(httpBaseUrl);
+  let builder = urlBuilders.get(baseUrl);
+  if (builder === undefined) {
+    builder = HttpApiClient.urlBuilder(EnvironmentHttpApi, { baseUrl });
+    urlBuilders.set(baseUrl, builder);
+  }
+  return builder;
+};
+
+const REFUSAL_BODY_TIMEOUT = Duration.seconds(2);
 
 const failRemoteRequest = (
   requestUrl: string,
@@ -159,8 +193,19 @@ const failRemoteRequest = (
   if (HttpClientError.isHttpClientError(cause) && cause.response !== undefined) {
     const response = cause.response;
     if (response.status < 200 || response.status >= 300) {
-      return Effect.fail(
-        new RemoteEnvironmentAuthUndeclaredStatusError({ requestUrl, status: response.status }),
+      const undeclared = (refused: boolean) =>
+        new RemoteEnvironmentAuthUndeclaredStatusError({
+          requestUrl,
+          status: response.status,
+          ...(refused ? { transportRefused: true as const } : {}),
+        });
+      if (response.status !== 403) return Effect.fail(undeclared(false));
+      return response.json.pipe(
+        // The refusal's status already arrived; its body only names the reason.
+        Effect.timeout(REFUSAL_BODY_TIMEOUT),
+        Effect.map((body) => isRemoteTransportRefusal(response.status, body)),
+        Effect.orElseSucceed(() => false),
+        Effect.flatMap((refused) => Effect.fail(undeclared(refused))),
       );
     }
     return Effect.fail(

@@ -1,6 +1,7 @@
 import { ThreadDetailsIssueRows } from "./ThreadDetailsIssueRows";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import {
+  DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
   IssueTrackerKind,
   ProjectId,
@@ -9,15 +10,21 @@ import {
   type PullRequestCheck,
   type ScopedThreadRef,
   type ThreadIssueLink,
+  type ThreadPullRequestLink,
 } from "@t3tools/contracts";
 import { DraftId } from "~/composerDraftStore";
 import { AsyncResult } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
+import { page, userEvent } from "vite-plus/test/browser";
 
 const state = vi.hoisted(() => ({
   issuesSupported: false,
+  settleOnMerge: true,
   isDraft: false,
   headSha: "shown-head",
+  changedFiles: 1,
+  additions: 1,
+  formattingLocale: undefined as string | undefined,
   status: "success" as PullRequestCheck["status"],
   extraStatus: null as PullRequestCheck["status"] | null,
   mergeMethods: ["merge"] as Array<"merge" | "squash" | "rebase">,
@@ -29,9 +36,14 @@ const state = vi.hoisted(() => ({
   updateToast: vi.fn(),
   projects: [] as unknown[],
   pullRequests: [] as unknown[],
+  issueDetail: null as unknown,
   projectMergeMethods: {} as Record<string, "merge" | "squash" | "rebase">,
 }));
 
+vi.mock(import("~/i18n/I18nProvider"), async (original) => ({
+  ...(await original()),
+  useFormattingLocale: () => state.formattingLocale,
+}));
 vi.mock(import("~/state/use-atom-command"), () => ({
   useAtomCommand: (() => state.perform) as never,
 }));
@@ -43,14 +55,23 @@ vi.mock(import("~/state/entities"), async (importOriginal) => ({
     new Map([
       [
         EnvironmentId.make("environment"),
-        { environment: { capabilities: { pullRequests: true, issues: state.issuesSupported } } },
+        {
+          environment: { capabilities: { pullRequests: true, issues: state.issuesSupported } },
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            sidebarAutoSettleOnMerge: state.settleOnMerge,
+          },
+        },
       ],
     ])) as never,
+  useServerConfigEnvironmentIds: () => new Set([EnvironmentId.make("environment")]),
   useProjects: (() => state.projects) as never,
   useQuietThreadShell: ((ref: unknown) =>
     ref === null ? null : { branch: null, pullRequests: state.pullRequests }) as never,
 }));
-vi.mock(import("~/state/issues"), () => ({ useLinkedIssueDetail: () => null }));
+vi.mock(import("~/state/issues"), () => ({
+  useLinkedIssueDetail: () => state.issueDetail as never,
+}));
 
 const queryData = () => ({
   projectId: ProjectId.make("project"),
@@ -64,8 +85,8 @@ const queryData = () => ({
   mergeability: "mergeable",
   headBranch: "feature",
   baseBranch: "main",
-  changedFiles: 1,
-  additions: 1,
+  changedFiles: state.changedFiles,
+  additions: state.additions,
   deletions: 0,
   checks: [state.status, ...(state.extraStatus ? [state.extraStatus] : [])].map((status) => ({
     name: `CI-${status}`,
@@ -89,7 +110,7 @@ vi.mock(import("~/state/query"), async (importOriginal) => ({
   useEnvironmentQueryRefresh: () => ({ refresh: vi.fn(), isPending: () => false }),
   useEnvironmentQuery: (() => ({
     data: {
-      code: { additions: 1, deletions: 0 },
+      code: { additions: state.additions, deletions: 0 },
       tests: { additions: 0, deletions: 0 },
       mocks: { additions: 0, deletions: 0 },
       generated: { additions: 0, deletions: 0 },
@@ -128,7 +149,8 @@ vi.mock(import("../ui/toast"), async (original) => {
   };
 });
 
-import { act, render as renderUi } from "../../../test/render";
+import { act, fakeTimers, render as renderUi } from "../../../test/render";
+import { SharedTooltipProvider } from "../ui/shared-tooltip";
 import { useComposerDraftStore } from "~/composerDraftStore";
 import { removeThreadDetailsExpanded } from "~/threadDetailsExpandedStore";
 import { useUiStateStore } from "~/uiStateStore";
@@ -175,6 +197,33 @@ const clickButton = async (scope: ParentNode, label: string) =>
       .find((button) => button.textContent?.trim() === label)!
       .click();
   });
+
+it("groups file and line counts in the app language, not the browser's", async () => {
+  await using screen = await setup();
+  // Pick an app language whose grouping differs from the browser's, so the browser locale cannot pass.
+  const [locale, expected] =
+    new Intl.NumberFormat().format(1234) === "1.234" ? ["en", "1,234"] : ["de", "1.234"];
+  Object.assign(state, { formattingLocale: locale, changedFiles: 1234, additions: 1234 });
+  await screen.rerender(
+    <ThreadDetailsPrRow
+      environmentId={EnvironmentId.make("environment")}
+      pr={null}
+      number={1}
+      status={null}
+      project={repositoryProject}
+      label="Test PR"
+      onOpen={vi.fn()}
+    />,
+  );
+  await userEvent.hover(page.getByRole("button", { name: /Test PR/ }).first());
+
+  await vi.waitFor(() => {
+    const text = document.querySelector("[data-slot=tooltip-positioner]")?.textContent;
+    expect(text).toContain(`${expected} files+${expected}-0`);
+    // The row reads the count out plainly, then shows it grouped.
+    expect(text).toContain(`1234 additions, 0 deletions+${expected}-0`);
+  });
+});
 
 it("merges with the last selected merge method", async () => {
   await using screen = await setup();
@@ -272,7 +321,11 @@ async function setup() {
   state.updateToast.mockReset();
 
   state.issuesSupported = false;
+  state.settleOnMerge = true;
   state.headSha = "shown-head";
+  state.changedFiles = 1;
+  state.additions = 1;
+  state.formattingLocale = undefined;
   state.isDraft = false;
   state.status = "success";
   state.extraStatus = null;
@@ -402,6 +455,50 @@ it("names a linked pull request row by its kind, number and title, not its URL",
   expect(exposedNumbers).toHaveLength(0);
 });
 
+it("says whether merging a linked pull request settles the thread, unless merges never settle", async () => {
+  await using screen = await setup();
+  state.projects = [repositoryProject];
+  const link = (number: number, input: Partial<ThreadPullRequestLink>): ThreadPullRequestLink => ({
+    host: "github.com",
+    repository: "owner/repo",
+    number,
+    url: `https://github.com/owner/repo/pull/${number}`,
+    source: "agent",
+    linkedAt: `2026-10-30T00:00:0${number}.000Z`,
+    snapshot: null,
+    stack: null,
+    ...input,
+  });
+  const names = () =>
+    [...screen.container.querySelectorAll("button")]
+      .map((button) => button.getAttribute("aria-label") ?? "")
+      .filter((name) => /^Pull request #/.test(name));
+  const show = async (links: ThreadPullRequestLink[]) => {
+    state.pullRequests = links;
+    await act(async () => {
+      await screen.rerender(
+        <ThreadDetailsThreadPrRows
+          threadRef={threadRef}
+          project={{ ...repositoryProject, title: String(links.length) } as never}
+        />,
+      );
+    });
+  };
+
+  await show([link(1, { source: "created" })]);
+  expect(names()).toEqual([expect.stringMatching(/Merging this can settle the thread$/)]);
+  await show([link(1, { reviewTarget: true })]);
+  expect(names()).toEqual([expect.stringContaining("Linked for review")]);
+  await show([link(1, {})]);
+  expect(names()).toEqual([
+    expect.stringMatching(/Linked for reference. Merging this does not settle the thread$/),
+  ]);
+
+  state.settleOnMerge = false;
+  await show([link(1, {})]);
+  expect(names()).toEqual([expect.not.stringContaining("settle")]);
+});
+
 it("names the first linked issue and reveals more issues on demand", async () => {
   await using screen = await setup();
   const issue: ThreadIssueLink = {
@@ -502,4 +599,87 @@ it("keeps Ready pending when refreshed detail becomes mergeable before the actio
     await result;
   });
   await expect.element(screen.getByRole("button", { name: "Merge", exact: true })).toBeEnabled();
+});
+
+it("replaces the focused pull request card with the hovered action tooltip", async () => {
+  await using screen = await setup();
+  await screen.rerender(
+    <div style={{ width: 320, paddingTop: 320 }}>
+      <ThreadDetailsPrRow
+        environmentId={EnvironmentId.make("environment")}
+        pr={null}
+        number={1}
+        status={null}
+        project={repositoryProject}
+        label="Test PR"
+        onOpen={vi.fn()}
+      />
+    </div>,
+  );
+  const popups = () => document.querySelectorAll('[data-slot="tooltip-popup"]');
+
+  await userEvent.keyboard("{Tab}");
+  await expect.element(screen.getByRole("button", { name: /Test PR/ })).toHaveFocus();
+  await expect.element(page.getByText("main ← feature")).toBeVisible();
+  expect(popups()).toHaveLength(1);
+
+  await userEvent.hover(screen.getByRole("button", { name: "Merge", exact: true }));
+  await expect.element(page.getByText(/Merge this pull request/)).toBeVisible();
+  await expect.element(page.getByText("main ← feature")).not.toBeInTheDocument();
+  expect(popups()).toHaveLength(1);
+});
+
+it("keeps an issue's card open while the pointer passes the assignees in it", async () => {
+  state.issueDetail = {
+    title: "Sidebar flickers on resize",
+    state: "open",
+    author: null,
+    assignees: [{ login: "ada", name: "Ada", avatarUrl: null }],
+    commentCount: 0,
+    updatedAt: "2026-10-30T00:00:00.000Z",
+  };
+  using _detail = { [Symbol.dispose]: () => void (state.issueDetail = null) };
+  await using screen = await setup();
+  await screen.rerender(
+    <SharedTooltipProvider>
+      <ThreadDetailsIssueRows
+        links={[
+          {
+            tracker: IssueTrackerKind.make("github"),
+            host: "github.com",
+            scope: "owner/repo",
+            key: "123",
+            projectId: ProjectId.make("repository"),
+            url: "https://github.com/owner/repo/issues/123",
+            source: "manual",
+            linkedAt: "2026-10-30T00:00:00.000Z",
+            displayKey: "#123",
+            title: "Sidebar flickers on resize",
+          },
+        ]}
+        threadRef={threadRef}
+      />
+    </SharedTooltipProvider>,
+  );
+  const link = screen.getByRole("link", { name: /^Issue #123/ });
+  await userEvent.hover(link);
+  await expect.element(link).toHaveAttribute("aria-describedby");
+  const card = document.getElementById(link.element().getAttribute("aria-describedby")!)!;
+  const assignees = card.querySelector('[aria-label="Assignees: Ada"]')!;
+
+  using _timers = fakeTimers();
+  await act(() => {
+    for (const type of ["pointerover", "pointermove"]) {
+      assignees.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerType: "mouse" }));
+    }
+    vi.advanceTimersByTime(1_000);
+  });
+  expect(link.element().getAttribute("aria-describedby")).toBe(card.id);
+  expect(card.contains(assignees)).toBe(true);
+
+  // Beside the title, the same avatars still name who they are.
+  await userEvent.hover(screen.getByRole("img", { name: "Assignees: Ada" }));
+  await act(() => vi.advanceTimersByTime(1_000));
+  expect(link.element()).not.toHaveAttribute("aria-describedby");
+  expect(document.querySelector('[data-slot="tooltip-popup"]')?.textContent).toBe("Assignees: Ada");
 });

@@ -1,5 +1,5 @@
 import type { KeybindingCommand, ResolvedKeybindingsConfig } from "@t3tools/contracts";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
@@ -9,10 +9,12 @@ import { dismissContextMenu, showContextMenuFallback } from "~/contextMenuFallba
 import { OwnerWindowContext } from "~/lib/ownerWindow";
 import { isPreviewFocused } from "~/lib/previewFocus";
 import { surfaceShortcutKey } from "~/lib/surfaceShortcutKey";
+import { workspaceAreaProps } from "~/lib/workspaceFocus";
 import { render } from "../../../test/render";
 import { RightPanelSheet } from "../RightPanelSheet";
 import { Dialog, DialogPopup } from "../ui/dialog";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
+import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import type { BranchToolbarHandle } from "../BranchToolbar";
 import type { ChatComposerHandle } from "./ChatComposer";
 import { composerFloatingLayerProps } from "./composerEventScope";
@@ -106,6 +108,7 @@ function Chat(props: {
           props.composerKeys.push(key);
           return true;
         },
+        isModelPickerOpen: () => false,
         toggleModelPicker: () => void props.toggles?.push("main"),
       } as Partial<ChatComposerHandle> as ChatComposerHandle,
     },
@@ -309,6 +312,7 @@ function SideChat(props: {
     threadFindActive: props.findCloses !== undefined,
     composerRef: {
       current: {
+        isModelPickerOpen: () => false,
         toggleModelPicker: () => props.toggles.push("model"),
       } as Partial<ChatComposerHandle> as ChatComposerHandle,
     },
@@ -557,6 +561,8 @@ function ChatWithSideChatPane(props: { ran: string[] }) {
       ctrlAlt("k", "rightPanel.close"),
       ctrlAlt("e", "rightPanel.toggleMaximized"),
       ctrl("j", "terminal.toggle"),
+      ctrl("i", "diff.toggle"),
+      ctrl("y", "threadPanel.toggle"),
       ctrl("x", "thread.stop", true),
     ],
     scriptKeybindings: [],
@@ -577,6 +583,8 @@ function ChatWithSideChatPane(props: { ran: string[] }) {
       "rightPanel.close": () => void props.ran.push("close"),
       "rightPanel.toggleMaximized": () => void props.ran.push("maximize"),
       "terminal.toggle": () => void props.ran.push("terminal"),
+      "diff.toggle": () => void props.ran.push("diff"),
+      "threadPanel.toggle": () => void props.ran.push("details"),
       "thread.stop": () => void props.ran.push("stop"),
     },
     fallback: () => undefined,
@@ -652,6 +660,41 @@ it("leaves the right panel and terminal alone while a dialog is open", async () 
   await userEvent.keyboard("{Control>}{Alt>}BKE{/Alt}{/Control}");
   await userEvent.keyboard("{Control>}j{/Control}");
   await vi.waitFor(() => expect(ran).toEqual(["stop", "toggle", "close", "maximize", "terminal"]));
+});
+
+it("lets the thread details popover close itself, but keeps diff and details shut under a dialog", async () => {
+  const ran: string[] = [];
+  const view = (layer: "dialog" | "details") => (
+    <>
+      <ChatWithSideChatPane ran={ran} />
+      {layer === "dialog" ? (
+        <Dialog open>
+          <DialogPopup aria-label="Commit changes">
+            <input aria-label="Commit message" />
+          </DialogPopup>
+        </Dialog>
+      ) : (
+        <Popover open>
+          <PopoverTrigger>Details</PopoverTrigger>
+          <PopoverPopup {...workspaceAreaProps("details", 3, "Thread details")}>
+            <input aria-label="Details field" />
+          </PopoverPopup>
+        </Popover>
+      )}
+    </>
+  );
+  await using screen = await render(view("dialog"), options);
+  await expect.element(page.getByLabelText("Commit message")).toHaveFocus();
+  await userEvent.keyboard("{Control>}iy{/Control}");
+  expect(ran).toEqual([]);
+
+  await screen.rerender(view("details"));
+  await expect
+    .element(page.getByRole("dialog", { name: "Commit changes" }))
+    .not.toBeInTheDocument();
+  await userEvent.click(page.getByLabelText("Details field"));
+  await userEvent.keyboard("{Control>}iy{/Control}");
+  expect(ran).toEqual(["details"]);
 });
 
 it("lets Escape close the narrow right panel instead of stopping the thread", async () => {
@@ -897,4 +940,56 @@ it("runs thread.copyReference for the side chat when focus is inside the side ch
   await userEvent.keyboard("{Control>}{Shift>}C{/Shift}{/Control}");
 
   expect(copied).toEqual(["side", "main"]);
+});
+
+it("closes an open menu when modelPicker.toggle opens and toggles the picker off on a second press", async () => {
+  function MenuAndPicker() {
+    const [open, setOpen] = useState(false);
+    const searchInputRef = useRef<HTMLInputElement | null>(null);
+    useChatShortcuts({
+      enabled: true,
+      keybindings: [ctrl("m", "modelPicker.toggle", true)],
+      scriptKeybindings: [],
+      getShortcutContext: () => shortcutContext,
+      threadFindActive: false,
+      composerRef: {
+        current: {
+          isModelPickerOpen: () => open,
+          toggleModelPicker: () => setOpen((wasOpen) => !wasOpen),
+        } as Partial<ChatComposerHandle> as ChatComposerHandle,
+      },
+      branchToolbarRef: { current: null },
+      closeThreadFind: () => {},
+      commands: {},
+      fallback: () => undefined,
+    });
+    return (
+      <>
+        <Menu>
+          <MenuTrigger>Actions</MenuTrigger>
+          <MenuPopup>
+            <MenuItem>Rename</MenuItem>
+          </MenuPopup>
+        </Menu>
+        <Popover open={open} onOpenChange={setOpen}>
+          <PopoverPopup initialFocus={searchInputRef}>
+            <input ref={searchInputRef} placeholder="Search models..." />
+          </PopoverPopup>
+        </Popover>
+      </>
+    );
+  }
+
+  await using screen = await render(<MenuAndPicker />, options);
+  await userEvent.click(screen.getByRole("button", { name: "Actions" }));
+  const item = page.getByRole("menuitem", { name: "Rename" });
+  await expect.element(item).toBeVisible();
+
+  await userEvent.keyboard("{Control>}{Shift>}M{/Shift}{/Control}");
+  const searchInput = page.getByPlaceholder("Search models...");
+  await expect.element(item).not.toBeInTheDocument();
+  await expect.element(searchInput).toHaveFocus();
+
+  await userEvent.keyboard("{Control>}{Shift>}M{/Shift}{/Control}");
+  await expect.element(searchInput).not.toBeInTheDocument();
 });

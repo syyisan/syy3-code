@@ -117,6 +117,7 @@ const agentFixture = Effect.fn("agentFixture")(function* (
                     Stream.make("  Local:   http://localhost:1/?token=hub-token\n"),
                   ),
                   exitCode: Effect.never,
+                  exitStatus: Effect.never,
                   isRunning: Effect.sync(() => hub.running),
                   kill: () => Effect.void,
                   stdin: Sink.drain,
@@ -349,7 +350,7 @@ describe("AgentDevice startup", () => {
         yield* host.ensureReady(() => Effect.void);
         hub.running = true;
         expect(hub.spawnedEnvironments.at(-1)?.EXPO_DEVICE_HUB_EMULATOR_EXTRA_ARGS).toBe(
-          "-camera-front emulated -camera-back emulated",
+          "-gpu host -camera-front emulated -camera-back emulated",
         );
 
         // A live hub with an unchanged emulator answers without probing it.
@@ -361,7 +362,9 @@ describe("AgentDevice startup", () => {
         yield* fs.writeFileString(`${sdk}/emulator/emulator`, "updated");
         hub.cameraHelp = "emulated imagefile:<filename> none";
         yield* host.ensureReady(() => Effect.void);
-        expect(hub.spawnedEnvironments.at(-1)?.EXPO_DEVICE_HUB_EMULATOR_EXTRA_ARGS).toBeUndefined();
+        expect(hub.spawnedEnvironments.at(-1)?.EXPO_DEVICE_HUB_EMULATOR_EXTRA_ARGS).toBe(
+          "-gpu host",
+        );
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
@@ -718,34 +721,13 @@ describe("Android SDK availability", () => {
     }),
   );
 
-  // regression: #12017 detect unsupported legacy Android command-line tools
-  it.effect("explains how to upgrade legacy command-line tools in the standard macOS SDK", () =>
+  // regression: #30629 connected phones were hidden on hosts without emulator tooling
+  it.effect("supports connected Android devices with only Platform-Tools installed", () =>
     Effect.gen(function* () {
-      const root = "/test/home/Library/Android/sdk";
-      const reason = yield* diagnose(
-        [`${root}/platform-tools/adb`, `${root}/emulator/emulator`, `${root}/tools/bin/avdmanager`],
-        { HOME: "/test/home" },
+      expect(yield* diagnose(["/sdk/platform-tools/adb"], { ANDROID_HOME: "/sdk" })).toBeNull();
+      expect(yield* diagnose(["/sdk/emulator/emulator"], { ANDROID_HOME: "/sdk" })).toContain(
+        "Platform-Tools are missing from /sdk",
       );
-      expect(reason).toContain("older, unsupported version");
-      expect(reason).toContain(root);
-      expect(reason).toContain(
-        "Install Android SDK Command-line Tools (latest) in Android Studio's SDK Manager under SDK Tools.",
-      );
-    }),
-  );
-
-  it.effect("accepts the latest command-line tools when legacy tools are also installed", () =>
-    Effect.gen(function* () {
-      const reason = yield* diagnose(
-        [
-          "/sdk/platform-tools/adb",
-          "/sdk/emulator/emulator",
-          "/sdk/tools/bin/avdmanager",
-          "/sdk/cmdline-tools/latest/bin/avdmanager",
-        ],
-        { ANDROID_HOME: "/sdk" },
-      );
-      expect(reason).toBeNull();
     }),
   );
 
@@ -846,15 +828,17 @@ it.effect(
 
 it.effect.each([
   {
-    name: "old SDK",
+    name: "old SDK on macOS",
+    platform: "darwin" as const,
+    extra: undefined,
     front: "emulated webcam<N> none",
     back: "emulated virtualscene none",
     code: 0,
-    extra: undefined,
-    expected: "-camera-front emulated -camera-back emulated",
+    expected: "-gpu host -camera-front emulated -camera-back emulated",
   },
   {
-    name: "imagefile-capable SDK",
+    name: "imagefile-capable SDK on Linux",
+    platform: "linux" as const,
     front: "emulated imagefile:<path> none",
     back: "emulated imagefile:<path> none",
     code: 0,
@@ -865,43 +849,64 @@ it.effect.each([
     name: "user overrides",
     front: "emulated none",
     back: "emulated none",
+    platform: "darwin" as const,
     code: 0,
     extra: "-memory 4096 -camera-front none",
-    expected: "-camera-front emulated -camera-back emulated -memory 4096 -camera-front none",
+    expected:
+      "-gpu host -camera-front emulated -camera-back emulated -memory 4096 -camera-front none",
   },
   {
     name: "different camera capabilities",
     front: "emulated none",
     back: "emulated imagefile:<path> none",
+    platform: "darwin" as const,
     code: 0,
     extra: undefined,
-    expected: "-camera-front emulated",
+    expected: "-gpu host -camera-front emulated",
   },
   {
     name: "failed help probe",
     front: "emulated none",
     back: "emulated none",
+    platform: "darwin" as const,
     code: 1,
     extra: undefined,
-    expected: undefined,
+    expected: "-gpu host",
   },
-])("configures supported emulator cameras for $name", ({ front, back, code, extra, expected }) =>
+  {
+    name: "explicit GPU override on Windows",
+    platform: "win32" as const,
+    code: 0,
+    front: "emulated imagefile:<path> none",
+    back: "emulated imagefile:<path> none",
+    extra: "-gpu auto",
+    expected: "-gpu host -gpu auto",
+  },
+])("sets emulator flags for $name", ({ platform, front, back, code, extra, expected }) =>
   Effect.gen(function* () {
+    const windows = platform === "win32";
     const result = yield* LocalDeviceHost.__testing
-      .hubEnvironment({ ANDROID_HOME: "/sdk", EXPO_DEVICE_HUB_EMULATOR_EXTRA_ARGS: extra })
+      .hubEnvironment({
+        ANDROID_HOME: windows ? "C:\\sdk" : "/sdk",
+        EXPO_DEVICE_HUB_EMULATOR_EXTRA_ARGS: extra,
+      })
       .pipe(
-        Effect.provideService(HostProcess.Platform, "darwin"),
+        Effect.provideService(HostProcess.Platform, platform),
         Effect.provideService(HostProcess.UserId, 1000),
         Effect.provideService(ProcessRunner.ProcessRunner, {
           run: (input) => {
-            expect(slashed(input.command)).toBe("/sdk/emulator/emulator");
+            expect(input.command).toBe(
+              windows ? "C:\\sdk\\emulator\\emulator.exe" : "/sdk/emulator/emulator",
+            );
             expect(input.args[0]).toMatch(/^-help-camera-(front|back)$/);
             return Effect.succeed(
               processOutput(code, input.args[0] === "-help-camera-front" ? front : back),
             );
           },
         }),
-        Effect.provide(NodeServices.layer),
+        Effect.provide(
+          Layer.merge(NodeServices.layer, windows ? NodePath.layerWin32 : NodePath.layerPosix),
+        ),
       );
     expect(result.EXPO_DEVICE_HUB_EMULATOR_EXTRA_ARGS).toBe(expected);
   }),

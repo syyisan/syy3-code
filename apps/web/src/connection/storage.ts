@@ -11,10 +11,12 @@ import {
   removeCatalogValue,
   removeConnectionFromCatalog,
   setConnectionEnabledInCatalog,
+  setConnectionPinnedInCatalog,
   setRoutesInCatalog,
   replaceCatalogValue,
   Persistence,
   ThreadTriageOutboxStore,
+  makeServerConfigReuse,
   makeStoredShellSnapshotEncoder,
   makeStoredThreadSnapshotEncoder,
   makeThreadCacheWriteOrder,
@@ -86,6 +88,11 @@ const StoredVcsRefsJson = Schema.fromJsonString(StoredVcsRefs);
 const isStoredQuery = Schema.is(
   Schema.Struct({ environmentId: Schema.String, payload: Schema.String, updatedAt: Schema.Number }),
 );
+// Nothing here writes gzipped threads yet. Reading them first lets the version that does be
+// downgraded to this one without losing saved threads.
+const isPackedThread = Schema.is(
+  Schema.Struct({ head: Schema.String, gzip: Schema.instanceOf(Uint8Array<ArrayBuffer>) }),
+);
 const isQueryBatch = Schema.is(Schema.Struct({ rows: Schema.Number, bytes: Schema.Number }));
 const ConnectionCatalogDocumentJson = Schema.fromJsonString(ConnectionCatalogDocument);
 const decodeConnectionCatalogDocument = Schema.decodeUnknownEffect(ConnectionCatalogDocumentJson);
@@ -121,10 +128,12 @@ function catalogError(operation: keyof typeof CATALOG_FAILURE, cause: unknown) {
 const PERSISTENCE_FAILURE = {
   "list-targets": msg("Could not list targets: {cause}"),
   "list-disabled-targets": msg("Could not list disabled targets: {cause}"),
+  "list-pinned-targets": msg("Could not list pinned targets: {cause}"),
   "register-connection": msg("Could not register connection: {cause}"),
   "set-connection-routes": msg("Could not set connection routes: {cause}"),
   "remove-connection": msg("Could not remove connection: {cause}"),
   "set-connection-enabled": msg("Could not set connection enabled: {cause}"),
+  "set-connection-pinned": msg("Could not set connection pinned: {cause}"),
   "load-shell": msg("Could not load shell: {cause}"),
   "save-shell": msg("Could not save shell: {cause}"),
   "load-thread": msg("Could not load thread: {cause}"),
@@ -309,6 +318,36 @@ function writeDatabaseValueOnConnection(
   }).pipe(Effect.withSpan("web.connectionStorage.writeDatabaseValue"));
 }
 
+/** Makes a write and rolls it back, so the store ends as it was. */
+function probeDatabaseWriteOnConnection(
+  database: IDBDatabase,
+  storeName: string,
+  key: IDBValidKey,
+) {
+  return Effect.callback<void, ConnectionTransientError>((resume) => {
+    try {
+      const transaction = database.transaction(storeName, "readwrite");
+      let accepted = false;
+      transaction.addEventListener("abort", () => {
+        resume(
+          accepted
+            ? Effect.void
+            : Effect.fail(
+                catalogError("write", transaction.error ?? m(msg("Unknown IndexedDB write error"))),
+              ),
+        );
+      });
+      const request = transaction.objectStore(storeName).put("", key);
+      request.addEventListener("success", () => {
+        accepted = true;
+        transaction.abort();
+      });
+    } catch (cause) {
+      resume(Effect.fail(catalogError("write", cause)));
+    }
+  }).pipe(Effect.withSpan("web.connectionStorage.probeDatabaseWrite"));
+}
+
 function removeDatabaseValueOnConnection(
   database: IDBDatabase,
   storeName: string,
@@ -480,6 +519,13 @@ function removeDatabaseValuesInRange(
   );
 }
 
+const unpackThread = (gzip: Uint8Array<ArrayBuffer>) =>
+  Effect.tryPromise({
+    try: () =>
+      new Response(new Blob([gzip]).stream().pipeThrough(new DecompressionStream("gzip"))).text(),
+    catch: (cause) => persistenceError("load-thread", cause),
+  });
+
 function threadCacheKey(environmentId: EnvironmentId, threadId: ThreadId) {
   return `${environmentId}:${threadId}`;
 }
@@ -511,6 +557,7 @@ const encodeCatalog = Effect.fn("web.connectionStorage.encodeCatalog")(function*
 });
 
 export interface CatalogBackend {
+  readonly assertWritable: Effect.Effect<void, ConnectionTransientError>;
   readonly read: Effect.Effect<string | null, ConnectionTransientError>;
   readonly write: (raw: string) => Effect.Effect<void, ConnectionTransientError>;
   readonly quarantine?: (raw: string) => Effect.Effect<void, ConnectionTransientError>;
@@ -519,7 +566,21 @@ export interface CatalogBackend {
 export function makeCatalogBackend(database: DatabaseHandle): CatalogBackend {
   const bridge = window.desktopBridge;
   if (bridge !== undefined) {
+    const requireStored = (stored: boolean) =>
+      stored
+        ? Effect.void
+        : Effect.fail(
+            catalogError(
+              "save",
+              m(msg("Desktop secure storage is unavailable in this system context.")),
+            ),
+          );
     return {
+      assertWritable: Effect.tryPromise({
+        // A desktop app from before this check reports the failure when it saves.
+        try: async () => (await bridge.canStoreConnectionCatalog?.()) ?? true,
+        catch: (cause) => catalogError("save", cause),
+      }).pipe(Effect.flatMap(requireStored)),
       read: Effect.tryPromise({
         try: () => bridge.getConnectionCatalog(),
         catch: (cause) => catalogError("load", cause),
@@ -528,22 +589,14 @@ export function makeCatalogBackend(database: DatabaseHandle): CatalogBackend {
         Effect.tryPromise({
           try: () => bridge.setConnectionCatalog(raw),
           catch: (cause) => catalogError("save", cause),
-        }).pipe(
-          Effect.flatMap((stored) =>
-            stored
-              ? Effect.void
-              : Effect.fail(
-                  catalogError(
-                    "save",
-                    m(msg("Desktop secure storage is unavailable in this system context.")),
-                  ),
-                ),
-          ),
-        ),
+        }).pipe(Effect.flatMap(requireStored)),
     };
   }
 
   return {
+    assertWritable: withDatabase(database, (opened) =>
+      probeDatabaseWriteOnConnection(opened, CATALOG_STORE_NAME, `${CATALOG_KEY}:write-check`),
+    ),
     read: readDatabaseValue(database, CATALOG_STORE_NAME, CATALOG_KEY).pipe(
       Effect.map((value) => (typeof value === "string" ? value : null)),
     ),
@@ -561,7 +614,7 @@ interface CatalogStore {
 }
 
 export const makeCatalogStore = Effect.fn("web.connectionStorage.makeCatalogStore")(function* (
-  backend: CatalogBackend,
+  backend: Omit<CatalogBackend, "assertWritable">,
 ) {
   const state = yield* Ref.make<Option.Option<ConnectionCatalogDocumentType>>(Option.none());
   const lock = yield* Semaphore.make(1);
@@ -749,7 +802,8 @@ export const layer = Layer.effectContext(
       makeDatabaseHandle(),
       (owned) => owned.close,
     );
-    const catalog = yield* makeCatalogStore(makeCatalogBackend(database));
+    const catalogBackend = makeCatalogBackend(database);
+    const catalog = yield* makeCatalogStore(catalogBackend);
     const pullRequestRoutingPermissions = makeBrowserPullRequestRoutingPermissions();
     // Remembers each thread row's encoding, so a save only encodes rows that changed.
     const encodeStoredShellSnapshot = makeStoredShellSnapshotEncoder({
@@ -770,8 +824,15 @@ export const layer = Layer.effectContext(
         Effect.map((document) => document.disabledEnvironmentIds),
         Effect.mapError((cause) => persistenceError("list-disabled-targets", cause)),
       ),
+      listPinned: catalog.read.pipe(
+        Effect.map((document) => document.pinnedEnvironmentIds),
+        Effect.mapError((cause) => persistenceError("list-pinned-targets", cause)),
+      ),
     });
     const registrationStore = Persistence.ConnectionRegistrationStore.of({
+      assertCanSave: catalogBackend.assertWritable.pipe(
+        Effect.mapError((cause) => persistenceError("register-connection", cause)),
+      ),
       register: Effect.fn("Persistence.ConnectionRegistrationStore.register")(
         function (registration, routes) {
           return catalog
@@ -786,16 +847,25 @@ export const layer = Layer.effectContext(
             .pipe(Effect.mapError((cause) => persistenceError("set-connection-routes", cause)));
         },
       ),
-      remove: Effect.fn("Persistence.ConnectionRegistrationStore.remove")(function (environmentId) {
-        return catalog
-          .update((document) => removeConnectionFromCatalog(document, environmentId))
-          .pipe(Effect.mapError((cause) => persistenceError("remove-connection", cause)));
-      }),
+      remove: Effect.fn("Persistence.ConnectionRegistrationStore.remove")(
+        function (environmentId, options) {
+          return catalog
+            .update((document) => removeConnectionFromCatalog(document, environmentId, options))
+            .pipe(Effect.mapError((cause) => persistenceError("remove-connection", cause)));
+        },
+      ),
       setEnabled: Effect.fn("Persistence.ConnectionRegistrationStore.setEnabled")(
         function (environmentId, enabled) {
           return catalog
             .update((document) => setConnectionEnabledInCatalog(document, environmentId, enabled))
             .pipe(Effect.mapError((cause) => persistenceError("set-connection-enabled", cause)));
+        },
+      ),
+      setPinned: Effect.fn("Persistence.ConnectionRegistrationStore.setPinned")(
+        function (environmentId, pinned) {
+          return catalog
+            .update((document) => setConnectionPinnedInCatalog(document, environmentId, pinned))
+            .pipe(Effect.mapError((cause) => persistenceError("set-connection-pinned", cause)));
         },
       ),
     });
@@ -870,6 +940,7 @@ export const layer = Layer.effectContext(
           ),
         })),
     });
+    const serverConfigReuse = makeServerConfigReuse();
     const cacheStore = Persistence.EnvironmentCacheStore.of({
       loadShell: Effect.fn("Persistence.EnvironmentCacheStore.loadShell")(function (environmentId) {
         return readDatabaseValue(database, SHELL_STORE_NAME, environmentId).pipe(
@@ -920,12 +991,14 @@ export const layer = Layer.effectContext(
               if (typeof raw !== "string") {
                 return Effect.succeedNone;
               }
-              return decodeStoredServerConfig(raw).pipe(
-                Effect.mapError((cause) => persistenceError("load-server-config", cause)),
-                Effect.map((stored) =>
-                  stored.environmentId === environmentId
-                    ? Option.some(stored.config)
-                    : Option.none(),
+              return serverConfigReuse.load(environmentId, raw, (text) =>
+                decodeStoredServerConfig(text).pipe(
+                  Effect.mapError((cause) => persistenceError("load-server-config", cause)),
+                  Effect.map((stored) =>
+                    stored.environmentId === environmentId
+                      ? Option.some(stored.config)
+                      : Option.none(),
+                  ),
                 ),
               );
             }),
@@ -945,6 +1018,7 @@ export const layer = Layer.effectContext(
             config,
           }).pipe(Effect.mapError((cause) => persistenceError("save-server-config", cause)));
           yield* writeDatabaseValue(database, SERVER_CONFIG_STORE_NAME, environmentId, encoded);
+          serverConfigReuse.forget(environmentId);
         },
         Effect.mapError((cause) =>
           cause._tag === "ConnectionPersistenceError"
@@ -960,11 +1034,12 @@ export const layer = Layer.effectContext(
             threadCacheKey(environmentId, threadId),
           ).pipe(
             Effect.flatMap((raw) => {
-              if (typeof raw !== "string") {
+              if (typeof raw !== "string" && !isPackedThread(raw)) {
                 return Effect.succeedNone;
               }
               return decodeOrDiscardOrchestrationCache(
-                decodeStoredThreadSnapshot(raw).pipe(
+                (typeof raw === "string" ? Effect.succeed(raw) : unpackThread(raw.gzip)).pipe(
+                  Effect.flatMap(decodeStoredThreadSnapshot),
                   Effect.mapError((cause) => persistenceError("load-thread", cause)),
                   Effect.map((stored) =>
                     stored.environmentId === environmentId && stored.threadId === threadId
@@ -1088,6 +1163,7 @@ export const layer = Layer.effectContext(
       ),
       clear: Effect.fn("Persistence.EnvironmentCacheStore.clear")(function (environmentId) {
         threadWriteOrder.clearEnvironment(environmentId);
+        serverConfigReuse.forget(environmentId);
         return Effect.all(
           [
             Effect.promise(() => projectFaviconCache.clearEnvironment(environmentId)),

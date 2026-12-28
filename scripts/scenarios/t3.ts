@@ -208,7 +208,21 @@ export function makeState(home: string, env: NodeJS.ProcessEnv = {}) {
       cli(["thread", ...args, "--wait", "--json"], [0, 2]);
     const [first = "Start", ...rest] = input.messages;
     const replay = ["--provider", "devReplay", "--model", input.model ?? "multi-turn"];
-    const started = yield* turn(["start", input.project, first, "--title", input.title, ...replay]);
+    const started = yield* turn([
+      "start",
+      input.project,
+      first,
+      "--title",
+      input.title,
+      ...replay,
+    ]).pipe(
+      // The first scenario can ask before the server has read the replay provider's recordings.
+      Effect.retry({
+        while: (error) => String(error).includes("is not advertised by provider devReplay"),
+        schedule: Schedule.spaced("1 second"),
+        times: 20,
+      }),
+    );
     const { threadId } = yield* decodeLaunched(started.stdout);
     for (const message of rest) yield* turn(["send", threadId, message]);
     return { threadId } satisfies T3Thread;

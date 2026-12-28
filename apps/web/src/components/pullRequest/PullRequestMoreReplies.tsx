@@ -1,5 +1,7 @@
+import type { ScopedThreadRef } from "@t3tools/contracts";
 import { T, useGT } from "gt-react";
 
+import { WebLink } from "~/browser/WebLink";
 import type { PullRequestReplyAvailability } from "./pullRequestDetail.logic";
 import { useFormattingLocale } from "~/i18n/I18nProvider";
 
@@ -7,7 +9,8 @@ export function PullRequestMoreReplies({
   moreReplies,
   hasMoreReplies,
   url,
-}: PullRequestReplyAvailability) {
+  threadRef,
+}: PullRequestReplyAvailability & { threadRef: ScopedThreadRef | null }) {
   const formatCount = new Intl.NumberFormat(useFormattingLocale()).format;
   const gt = useGT();
   if (!hasMoreReplies) return null;
@@ -22,14 +25,9 @@ export function PullRequestMoreReplies({
           : gt("More replies")}
       </span>
       {url ? (
-        <a
-          href={url}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="hover:text-foreground hover:underline"
-        >
+        <WebLink href={url} threadRef={threadRef} className="hover:text-foreground hover:underline">
           <T>View on host</T>
-        </a>
+        </WebLink>
       ) : null}
     </div>
   );

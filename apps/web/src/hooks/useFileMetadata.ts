@@ -5,17 +5,23 @@ import {
   type ScopedThreadRef,
 } from "@t3tools/contracts";
 import {
+  joinPath,
   parseFileUrlHref,
   resolvePathLinkTarget,
   splitFilePathPosition,
 } from "@t3tools/shared/fileLinks";
-import { isAbsolutePath, isNetworkPath, normalizeFileMetadataPath } from "@t3tools/shared/path";
+import {
+  isAbsolutePath,
+  isNetworkPath,
+  isWindowsAbsolutePath,
+  normalizeFileMetadataPath,
+} from "@t3tools/shared/path";
 import { safeDecodeURIComponent } from "@t3tools/shared/markdownLinks";
 import { useContext } from "react";
 
 import { useEnvironmentScope } from "../state/session";
 import { projectEnvironment } from "../state/projects";
-import { useEnvironmentQuery } from "../state/query";
+import { useEnvironmentQueryData } from "../state/query";
 import { FileMetadataThreadContext } from "./FileMetadataThreadProvider";
 
 export function getFileMetadataQueryAtom(
@@ -23,15 +29,21 @@ export function getFileMetadataQueryAtom(
   path: string,
   cwd?: string,
   threadRef?: ScopedThreadRef | null,
+  literal = false,
 ) {
   const uri = /^file:\/\//iu.test(path) ? parseFileUrlHref(path) : null;
-  const hostPath = splitFilePathPosition(path).path;
+  const hostPath = literal ? path : splitFilePathPosition(path).path;
   const targetPath = normalizeFileMetadataPath(
     uri
       ? safeDecodeURIComponent(uri.path)
       : hostPath.startsWith("~/") || !cwd
         ? hostPath
-        : resolvePathLinkTarget(hostPath, cwd),
+        : // A POSIX name may end in `:<digits>`; Windows names cannot contain `:`.
+          literal && !isWindowsAbsolutePath(cwd)
+          ? isAbsolutePath(hostPath)
+            ? hostPath
+            : joinPath(cwd, hostPath.replace(/^(?:\.\/)+/, ""), "/")
+          : resolvePathLinkTarget(hostPath, cwd),
   );
   const absolute = isAbsolutePath(targetPath) || targetPath.startsWith("~/");
   return (
@@ -55,10 +67,17 @@ export function useFileMetadata(
   environmentId: EnvironmentId | null | undefined,
   path: string,
   cwd?: string,
+  /** For content drawn outside the thread, such as a tooltip. Unset, the enclosing thread. */
+  thread?: ScopedThreadRef | null,
 ) {
   const canRead = useEnvironmentScope(environmentId ?? null, AuthFilesystemReadScope);
-  const threadRef = useContext(FileMetadataThreadContext);
-  return useEnvironmentQuery(
-    environmentId && canRead ? getFileMetadataQueryAtom(environmentId, path, cwd, threadRef) : null,
-  ).data;
+  const enclosingThread = useContext(FileMetadataThreadContext);
+  const threadRef = thread === undefined ? enclosingThread : thread;
+  // Data only: a message can hold dozens of file links, and the full result re-renders each
+  // one on every refetch's `waiting` and `timestamp` change.
+  return useEnvironmentQueryData(
+    environmentId && canRead
+      ? getFileMetadataQueryAtom(environmentId, path, cwd, threadRef, true)
+      : null,
+  );
 }

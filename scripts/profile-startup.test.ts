@@ -44,7 +44,9 @@ it("attributes ESM and CommonJS imports without changing module execution", () =
         import strict from './strict.cjs';
         import loose from './loose.cjs';
         import interop from './interop.cjs';
-        if (value !== 42 || strict !== undefined || loose !== true || interop !== 9) {
+        import carriage from './carriage.cjs';
+        import './hashbang.mjs';
+        if (value !== 42 || strict !== undefined || loose !== true || interop !== 9 || carriage !== 5) {
           throw Error('Profiling changed module semantics');
         }
       `,
@@ -52,6 +54,9 @@ it("attributes ESM and CommonJS imports without changing module execution", () =
       "strict.cjs": `/* retain the directive */\n"use strict"; module.exports = (function () { return this; })();`,
       "loose.cjs": "module.exports = (function () { return this; })() === globalThis;",
       "interop.cjs": "module.exports = require('./required.js').value;",
+      // JavaScript also ends a comment at a carriage return.
+      "carriage.cjs": "// note\rmodule.exports = 5; // end",
+      "hashbang.mjs": "#!/usr/bin/env node",
       "required.js": "export const value = 9;",
     };
     for (const [name, source] of Object.entries(fixtures)) {

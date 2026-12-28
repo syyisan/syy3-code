@@ -175,6 +175,7 @@ A few settings need care:
     "browserCookieImport": false,
     "previewTunnel": false,
     "worktreeLayoutCommands": false,
+    "mcpGateway": false,
     "providers": {
       "allowedDrivers": ["claudeAgent", "codex"],
       "instances": {
@@ -196,6 +197,10 @@ A few settings need care:
 that users start, agents start, and scheduled tasks start. A thread already above the limit cannot
 run another turn until someone lowers its mode; its queued messages send once that happens. New
 threads start at the limit when the user's default is above it.
+
+With a limit below `full-access`, a scheduled task with a
+[gate script](./project-settings.md) does not run: neither the script nor the agent starts, and the
+run is recorded as failed.
 
 With `maxRuntimeMode` set, you own each provider's launch settings: binary path, launch arguments,
 config home, and the environment variables set on each provider. They come from
@@ -265,6 +270,9 @@ so restart syy3code after that.
   `t3.json` declares, whether or not a user approved them. Such a project gets no new worktree
   threads; existing thread folders are restored as plain checkouts and removed without the
   project's `remove` command.
+- `mcpGateway: false`: syy3code does not add its own sign-ins to the [MCP servers](./tools.md)
+  agents use. Agents reach every server directly and sign in themselves, and every command server
+  starts with the session.
 
 ### Providers
 

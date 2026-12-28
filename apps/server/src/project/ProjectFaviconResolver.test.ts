@@ -1,14 +1,25 @@
+// @effect-diagnostics nodeBuiltinImport:off - links are read through node:fs.
+import * as NodeFSP from "node:fs/promises";
+import * as NodePath from "@effect/platform-node/NodePath";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { it, describe, expect } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as PlatformError from "effect/PlatformError";
 import { TestClock } from "effect/testing";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import { vi } from "vite-plus/test";
 
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 import * as ProjectFaviconResolver from "./ProjectFaviconResolver.ts";
 import * as T3ProjectFileLoader from "./T3ProjectFileLoader.ts";
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof NodeFSP>();
+  return { ...actual, lstat: vi.fn(actual.lstat), readlink: vi.fn(actual.readlink) };
+});
 
 const layerTest = Layer.empty.pipe(
   Layer.provideMerge(
@@ -131,6 +142,40 @@ it.layer(layerTest)("ProjectFaviconResolverLive", (it) => {
 
         expect(resolved).not.toBeNull();
         expect(resolved).toBe(path.join(cwd, "brand", "custom.svg"));
+      }),
+    );
+
+    it.effect("finds SvelteKit favicons below every existing candidate", () =>
+      Effect.gen(function* () {
+        const resolver = yield* ProjectFaviconResolver.ProjectFaviconResolver;
+        const path = yield* Path.Path;
+
+        const staticCwd = yield* makeTempDir;
+        yield* writeTextFile(staticCwd, "static/favicon.png", "png");
+        expect(yield* resolver.resolvePath(staticCwd)).toBe(
+          path.join(staticCwd, "static", "favicon.png"),
+        );
+
+        const templateCwd = yield* makeTempDir;
+        yield* writeTextFile(templateCwd, "src/lib/assets/favicon.svg", "<svg>svelte</svg>");
+        expect(yield* resolver.resolvePath(templateCwd)).toBe(
+          path.join(templateCwd, "src", "lib", "assets", "favicon.svg"),
+        );
+
+        const mixedCwd = yield* makeTempDir;
+        yield* writeTextFile(mixedCwd, "static/favicon.svg", "<svg>static</svg>");
+        yield* writeTextFile(mixedCwd, "public/favicon.ico", "ico");
+        expect(yield* resolver.resolvePath(mixedCwd)).toBe(
+          path.join(mixedCwd, "public", "favicon.ico"),
+        );
+
+        const declaredCwd = yield* makeTempDir;
+        yield* writeTextFile(declaredCwd, "static/favicon.svg", "<svg>static</svg>");
+        yield* writeTextFile(declaredCwd, "index.html", '<link rel="icon" href="/brand.svg">');
+        yield* writeTextFile(declaredCwd, "public/brand.svg", "<svg>brand</svg>");
+        expect(yield* resolver.resolvePath(declaredCwd)).toBe(
+          path.join(declaredCwd, "public", "brand.svg"),
+        );
       }),
     );
 
@@ -270,12 +315,23 @@ it.layer(layerTest)("ProjectFaviconResolverLive", (it) => {
         yield* writeTextFile(
           quotedValueCwd,
           "index.html",
-          `<link rel="icon" title="preview href=app.css here" href="brand.svg">`,
+          `<link rel="icon" title='preview href=app.css < primary' media="(width > 600px)" href="brand.svg">`,
         );
         yield* writeTextFile(quotedValueCwd, "app.css", "body {}");
         yield* writeTextFile(quotedValueCwd, "brand.svg", "<svg>brand</svg>");
         expect(yield* resolver.resolvePath(quotedValueCwd)).toBe(
           (yield* Path.Path).join(quotedValueCwd, "brand.svg"),
+        );
+
+        const unquotedQuoteCwd = yield* makeTempDir;
+        yield* writeTextFile(
+          unquotedQuoteCwd,
+          "index.html",
+          `<link rel=stylesheet title=O'Reilly><link rel="icon" href="brand.svg"><!-- it's -->`,
+        );
+        yield* writeTextFile(unquotedQuoteCwd, "brand.svg", "<svg>brand</svg>");
+        expect(yield* resolver.resolvePath(unquotedQuoteCwd)).toBe(
+          (yield* Path.Path).join(unquotedQuoteCwd, "brand.svg"),
         );
 
         const encodedCwd = yield* makeTempDir;
@@ -291,6 +347,148 @@ it.layer(layerTest)("ProjectFaviconResolverLive", (it) => {
         expect(yield* resolver.resolvePath(malformedCwd)).toBe(
           (yield* Path.Path).join(malformedCwd, "public", "100%.svg"),
         );
+
+        for (const [href, filename, rel = "icon"] of [
+          ["/brand/logo.svg&#35;mark", "logo.svg"],
+          ["/brand/design&amp;dev.svg&#x3f;v=2", "design&dev.svg"],
+          ["/brand/logo%23mark.svg&quest;v=2", "logo#mark.svg"],
+          ["/brand/&#128;.svg", "\u20ac.svg"],
+          ["/brand/design&amp-dev.svg", "design&-dev.svg"],
+          ["/brand/a&copy=b.svg", "a&copy=b.svg"],
+          ["/brand/&ampdev.svg", "&ampdev.svg"],
+          ["/brand/&apos.svg", "&apos.svg"],
+          ["/brand/primary.svg", "primary.svg", "ic&#111;n"],
+          ["/brand/secondary.svg", "secondary.svg", "shortcut&Tab;icon"],
+        ] as const) {
+          const entityCwd = yield* makeTempDir;
+          yield* writeTextFile(entityCwd, "index.html", `<link rel="${rel}" href="${href}">`);
+          yield* writeTextFile(entityCwd, `public/brand/${filename}`, "<svg>brand</svg>");
+          expect(yield* resolver.resolvePath(entityCwd), href).toBe(
+            (yield* Path.Path).join(entityCwd, "public", "brand", filename),
+          );
+        }
+
+        const jsxCwd = yield* makeTempDir;
+        yield* writeTextFile(
+          jsxCwd,
+          "app/root.tsx",
+          '<link rel="shortcut&Tab;icon" href="/brand/other.svg" /><link rel="icon" href="/brand/a&amp-b.svg" />',
+        );
+        yield* writeTextFile(jsxCwd, "public/brand/other.svg", "<svg>other</svg>");
+        yield* writeTextFile(jsxCwd, "public/brand/a&amp-b.svg", "<svg>brand</svg>");
+        expect(yield* resolver.resolvePath(jsxCwd)).toBe(
+          (yield* Path.Path).join(jsxCwd, "public", "brand", "a&amp-b.svg"),
+        );
+
+        // A regex holding `/*` must not hide the live declarations from the comment scan.
+        const commentedCwd = yield* makeTempDir;
+        yield* writeTextFile(
+          commentedCwd,
+          "app/root.tsx",
+          `const special = /[/*]/;
+if (import.meta.env.DEV) /[/*]/.test("x");
+// { rel: "icon", href: "/old.svg" },
+export const links = () => [
+  { rel: "icon", href: "/current.svg" /* primary */ },
+  { rel: "icon", href: "/secondary.svg" },
+];
+export const Head = () => <head>{/* <link rel="icon" href="/old.svg" /> */}</head>;`,
+        );
+        yield* writeTextFile(commentedCwd, "public/old.svg", "<svg>old</svg>");
+        yield* writeTextFile(commentedCwd, "public/current.svg", "<svg>current</svg>");
+        yield* writeTextFile(commentedCwd, "public/secondary.svg", "<svg>secondary</svg>");
+        expect(yield* resolver.resolvePath(commentedCwd)).toBe(
+          (yield* Path.Path).join(commentedCwd, "public", "current.svg"),
+        );
+      }),
+    );
+
+    it.effect("skips icon links inside HTML comments", () =>
+      Effect.gen(function* () {
+        const resolver = yield* ProjectFaviconResolver.ProjectFaviconResolver;
+        const path = yield* Path.Path;
+        const cwd = yield* makeTempDir;
+        // A template's icon link commented out in favour of the project's own.
+        yield* writeTextFile(
+          cwd,
+          "index.html",
+          '<!-- <link rel="icon" type="image/svg+xml" href="/vite.svg" /> -->\n<link rel="icon" type="image/png" href="/brand.png" />',
+        );
+        yield* writeTextFile(cwd, "public/vite.svg", "<svg>vite</svg>");
+        yield* writeTextFile(cwd, "public/brand.png", "png");
+        expect(yield* resolver.resolvePath(cwd)).toBe(path.join(cwd, "public", "brand.png"));
+      }),
+    );
+
+    it.effect("resolves relative hrefs in src/index.html against src after public and root", () =>
+      Effect.gen(function* () {
+        const resolver = yield* ProjectFaviconResolver.ProjectFaviconResolver;
+        const path = yield* Path.Path;
+        const cwd = yield* makeTempDir;
+        yield* writeTextFile(
+          cwd,
+          "src/index.html",
+          '<link rel="icon" href="/brand/root.svg"><link rel="icon" type="image/png" href="assets/brand/icon.png">',
+        );
+        yield* writeTextFile(cwd, "src/brand/root.svg", "<svg>src</svg>");
+        yield* writeTextFile(cwd, "src/assets/brand/icon.png", "png");
+        expect(yield* resolver.resolvePath(cwd)).toBe(
+          path.join(cwd, "src", "assets", "brand", "icon.png"),
+        );
+        yield* writeTextFile(cwd, "public/assets/brand/icon.png", "public");
+        yield* resolver.invalidate(cwd);
+        expect(yield* resolver.resolvePath(cwd)).toBe(
+          path.join(cwd, "public", "assets", "brand", "icon.png"),
+        );
+      }),
+    );
+
+    // Rescanning these took 5 to 10 seconds on the server's only thread; one pass takes under 0.1.
+    // oxlint-disable-next-line t3code/no-test-timeout-or-unreasoned-skip -- CPU-bound scan with room for a slow runner, not a hidden wait.
+    it.effect.each([
+      { name: "regexes that end in an escaped line break", unit: "=/[\\\n" },
+      { name: "links that never close", unit: '<link ="a" ="' },
+    ])(
+      "reads crafted sources of $name in linear time",
+      ({ unit }) =>
+        Effect.gen(function* () {
+          const resolver = yield* ProjectFaviconResolver.ProjectFaviconResolver;
+          const cwd = yield* makeTempDir;
+          const source = unit.repeat(Math.floor((128 * 1024) / unit.length));
+          for (const file of [
+            "index.html",
+            "public/index.html",
+            "app/routes/__root.tsx",
+            "src/routes/__root.tsx",
+            "app/root.tsx",
+            "src/root.tsx",
+            "src/index.html",
+          ]) {
+            yield* writeTextFile(cwd, file, source);
+          }
+          expect(yield* resolver.resolvePath(cwd)).toBeNull();
+        }),
+      { timeout: 3_000 },
+    );
+
+    it.effect("reads links around quotes and tags that never close", () =>
+      Effect.gen(function* () {
+        const resolver = yield* ProjectFaviconResolver.ProjectFaviconResolver;
+        const path = yield* Path.Path;
+        const dataUrl = `data:image/png;base64,${"A".repeat(100_000)}`;
+        for (const source of [
+          `<link rel="stylesheet" <link rel="icon" href="/brand.svg">`,
+          `<link rel=preload title="<link rel='icon' href='/brand.svg'>`,
+          `<link rel="icon" href="${dataUrl}"><link rel="icon" data-a='${"b".repeat(9_000)}' href="/brand.svg">`,
+          `<link title = "a > b" rel="icon" href="/brand.svg"><link rel="icon`,
+        ]) {
+          const cwd = yield* makeTempDir;
+          yield* writeTextFile(cwd, "index.html", source);
+          yield* writeTextFile(cwd, "public/brand.svg", "<svg>brand</svg>");
+          expect(yield* resolver.resolvePath(cwd), source.slice(0, 60)).toBe(
+            path.join(cwd, "public", "brand.svg"),
+          );
+        }
       }),
     );
 
@@ -332,6 +530,59 @@ it.layer(layerTest)("ProjectFaviconResolverLive", (it) => {
 
         expect(resolved).not.toBeNull();
         expect(resolved).toBe((yield* Path.Path).join(cwd, "public", "brand", "logo.svg"));
+      }),
+    );
+
+    it.effect("keeps apostrophes inside double-quoted route metadata hrefs", () =>
+      Effect.gen(function* () {
+        const resolver = yield* ProjectFaviconResolver.ProjectFaviconResolver;
+        const cwd = yield* makeTempDir;
+        yield* writeTextFile(
+          cwd,
+          "src/routes/__root.tsx",
+          `const links = [{ rel: "icon", href: "/brand/chef's-hat.svg#mark" }];`,
+        );
+        yield* writeTextFile(cwd, "public/brand/chef's-hat.svg", "<svg>brand</svg>");
+
+        expect(yield* resolver.resolvePath(cwd)).toBe(
+          (yield* Path.Path).join(cwd, "public", "brand", "chef's-hat.svg"),
+        );
+      }),
+    );
+
+    it.effect("resolves quoted property names in route metadata", () =>
+      Effect.gen(function* () {
+        const resolver = yield* ProjectFaviconResolver.ProjectFaviconResolver;
+        const path = yield* Path.Path;
+        for (const [links, file] of [
+          [`[{ "rel": "icon", "href": "/brand/double.svg" }]`, "double.svg"],
+          [`[{ 'href': '/brand/single.svg', 'rel': 'icon' }]`, "single.svg"],
+          [`[{ "href": "/brand/mixed.svg", rel: "icon" }]`, "mixed.svg"],
+        ] as const) {
+          const cwd = yield* makeTempDir;
+          yield* writeTextFile(cwd, "src/routes/__root.tsx", `const links = ${links};`);
+          yield* writeTextFile(cwd, `public/brand/${file}`, "<svg>brand</svg>");
+          expect(yield* resolver.resolvePath(cwd), file).toBe(
+            path.join(cwd, "public", "brand", file),
+          );
+        }
+      }),
+    );
+
+    it.effect("resolves escaped apostrophes in single-quoted route metadata hrefs", () =>
+      Effect.gen(function* () {
+        const resolver = yield* ProjectFaviconResolver.ProjectFaviconResolver;
+        const cwd = yield* makeTempDir;
+        yield* writeTextFile(
+          cwd,
+          "src/routes/__root.tsx",
+          String.raw`const links = [{ 'rel': 'icon', 'href': '/brand/it\'s.svg' }];`,
+        );
+        yield* writeTextFile(cwd, "public/brand/it's.svg", "<svg>brand</svg>");
+
+        expect(yield* resolver.resolvePath(cwd)).toBe(
+          (yield* Path.Path).join(cwd, "public", "brand", "it's.svg"),
+        );
       }),
     );
 
@@ -386,10 +637,133 @@ it.layer(layerTest)("ProjectFaviconResolverLive", (it) => {
           '<link rel="icon" href="../../outside.svg"><link rel="icon" href="/%2e%2e%2f%2e%2e%2foutside.svg">',
         );
 
+        yield* writeTextFile(cwd, "src/index.html", '<link rel="icon" href="../../outside.svg">');
+
         const resolved = yield* resolver.resolvePath(cwd);
 
         expect(resolved).toBeNull();
       }),
     );
   });
+});
+
+describe("icons on Windows", () => {
+  const share = "\\\\nas.test\\share\\project";
+  const foreign = "\\\\attacker.test\\s";
+  /** Answers from `files` and `links` only, and records every path that would be followed. */
+  const makeWindowsResolver = Effect.fnUntraced(function* (
+    files: Record<string, string>,
+    links: Record<string, string>,
+  ) {
+    const native = yield* Effect.promise(() => vi.importActual<typeof NodeFSP>("node:fs/promises"));
+    const lstat = vi.mocked(NodeFSP.lstat).mockImplementation((async (target: string) => ({
+      isSymbolicLink: () => Object.hasOwn(links, target),
+    })) as unknown as typeof NodeFSP.lstat);
+    const readlink = vi
+      .mocked(NodeFSP.readlink)
+      .mockImplementation((async (target: string) => links[target]) as typeof NodeFSP.readlink);
+    yield* Effect.addFinalizer(() =>
+      Effect.sync(() => {
+        lstat.mockImplementation(native.lstat);
+        readlink.mockImplementation(native.readlink);
+      }),
+    );
+    const followed: Array<string> = [];
+    const resolvedRoots: Array<string> = [];
+    const missing = (target: string) =>
+      PlatformError.systemError({
+        _tag: "NotFound",
+        module: "FileSystem",
+        method: "stat",
+        pathOrDescriptor: target,
+      });
+    const info = (type: "File" | "Directory") => ({ type }) as FileSystem.File.Info;
+    const resolver = yield* makeResolverWithFileSystem(
+      FileSystem.makeNoop({
+        stat: (target) => {
+          followed.push(target);
+          if (/^(?:C:\\project|C:\\linked|\\\\nas\.test\\share\\project)$/.test(target)) {
+            return Effect.succeed(info("Directory"));
+          }
+          return Object.hasOwn(files, target)
+            ? Effect.succeed(info("File"))
+            : Effect.fail(missing(target));
+        },
+        readFileString: (target) => {
+          followed.push(target);
+          const contents = files[target];
+          return contents === undefined ? Effect.fail(missing(target)) : Effect.succeed(contents);
+        },
+        realPath: (target) => {
+          resolvedRoots.push(target);
+          return Effect.succeed(links[target] ?? target);
+        },
+      }),
+    );
+    return { resolver, followed, resolvedRoots };
+  });
+  const onWindows = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+    effect.pipe(
+      Effect.provide(NodePath.layerWin32),
+      Effect.provideService(HostProcess.Platform, "win32"),
+    );
+
+  it.effect.each([
+    { name: "favicon.svg", override: undefined },
+    { name: "index.html", override: undefined },
+    { name: "t3.json", override: undefined },
+    { name: "public", override: undefined },
+    { name: "brand.svg", override: "brand.svg" },
+  ])("skips $name when it links onto another share", ({ name, override }) =>
+    Effect.gen(function* () {
+      const link = `C:\\project\\${name}`;
+      const icon = "C:\\project\\static\\favicon.png";
+      const { resolver, followed } = yield* makeWindowsResolver(
+        { [icon]: "icon", [link]: "{}" },
+        { [link]: foreign },
+      );
+      expect(yield* resolver.resolvePath("C:\\project", override)).toBe(icon);
+      expect(followed.filter((target) => target.startsWith(link))).toEqual([]);
+    }).pipe(onWindows),
+  );
+
+  it.effect("resolves the project once per lookup", () =>
+    Effect.gen(function* () {
+      const { resolver, followed, resolvedRoots } = yield* makeWindowsResolver({}, {});
+      expect(yield* resolver.resolvePath("C:\\project", "brand.svg")).toBeNull();
+      expect(followed.length).toBeGreaterThan(5);
+      expect(resolvedRoots).toEqual(["C:\\project"]);
+    }).pipe(onWindows),
+  );
+
+  it.effect("looks again when a cached icon turns into a link onto another share", () =>
+    Effect.gen(function* () {
+      const icon = "C:\\project\\favicon.svg";
+      const links: Record<string, string> = {};
+      const { resolver, followed } = yield* makeWindowsResolver({ [icon]: "icon" }, links);
+      expect(yield* resolver.resolvePath("C:\\project")).toBe(icon);
+      links[icon] = foreign;
+      followed.length = 0;
+      expect(yield* resolver.resolvePath("C:\\project")).toBeNull();
+      expect(followed).not.toContain(icon);
+    }).pipe(onWindows),
+  );
+
+  it.effect.each([
+    { root: share, links: {} },
+    { root: share, links: { [`${share}\\favicon.svg`]: `${share}\\brand.svg` } },
+    { root: "C:\\linked", links: { "C:\\linked": share } },
+    {
+      root: "C:\\linked",
+      links: { "C:\\linked": share, [`${share}\\favicon.svg`]: `${share}\\brand.svg` },
+    },
+  ])("still finds the icon of a project on a share: $root $links", ({ root, links }) =>
+    Effect.gen(function* () {
+      const icon = `${root}\\favicon.svg`;
+      const { resolver } = yield* makeWindowsResolver({ [icon]: "icon" }, links);
+      expect(yield* resolver.resolvePath(root)).toBe(icon);
+      expect(yield* resolver.resolvePath(root)).toBe(icon);
+      expect(yield* resolver.resolvePath(root, icon)).toBe(icon);
+    }).pipe(onWindows),
+  );
 });

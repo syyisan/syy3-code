@@ -7,6 +7,7 @@ import {
   PEER_LINK_THREAD_ITEM_ROUTE,
   PEER_LINK_THREAD_STREAM_ROUTE,
   type PeerLinkError,
+  type PeerLinkSubscribeThreadInput,
   type PeerLinkThreadHistoryInput,
   type PeerLinkThreadInput,
   type PeerLinkThreadItemInput,
@@ -28,6 +29,7 @@ import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import type * as HttpClientResponse from "effect/http/HttpClientResponse";
 
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
+import { linkedSnapshotHash } from "./linkedSnapshotHash.ts";
 import * as PeerLinks from "./PeerLinks.ts";
 
 /**
@@ -44,9 +46,9 @@ const SILENT_STREAM_TIMEOUT = Duration.seconds(75);
 export class PeerThreadRelay extends Context.Service<
   PeerThreadRelay,
   {
-    /** A snapshot of the thread, then its live items, until the client or the peer ends it. */
+    /** A snapshot or confirmation of the held one, then the live items. */
     readonly subscribe: (
-      input: PeerLinkThreadInput,
+      input: PeerLinkSubscribeThreadInput,
     ) => Stream.Stream<OrchestrationV2ThreadStreamItem, PeerLinkThreadReadError>;
     /** The turns before a snapshot's window, as the owner's client pages them. */
     readonly historyPage: (
@@ -185,10 +187,8 @@ const make = Effect.gen(function* () {
       .pipe(
         // Bounds the headers only: an open stream stays quiet for as long as the thread does.
         Effect.timeout(timeout),
+        // Not recorded: listing checks again whether the peer answers.
         Effect.mapError((error) => unreachable(label, error)),
-        Effect.tapError((error) =>
-          links.recordOutcome(input.environmentId, { error: error.message }),
-        ),
       );
     if (response.status !== 200) {
       // A refusal whose body never arrives is still the refusal its status names.
@@ -199,9 +199,12 @@ const make = Effect.gen(function* () {
       );
       const failure = fromStatus(response.status, Option.getOrUndefined(refusal)?.error, label);
       // A refusal is still an answer: the link reached the peer, except where it was turned away.
-      yield* links.recordOutcome(input.environmentId, {
-        error: failure.reason === "thread_not_found" ? null : failure.message,
-      });
+      // A status that is no refusal, as from a proxy, is not recorded, like no answer at all.
+      if (failure.reason !== "unreachable") {
+        yield* links.recordOutcome(input.environmentId, {
+          error: failure.reason === "thread_not_found" ? null : failure.message,
+        });
+      }
       return yield* failure;
     }
     yield* links.recordOutcome(input.environmentId, { error: null });
@@ -232,7 +235,12 @@ const make = Effect.gen(function* () {
 
   const subscribe: PeerThreadRelay["Service"]["subscribe"] = (input) =>
     Stream.unwrap(
-      open(input, PEER_LINK_THREAD_STREAM_ROUTE, {}).pipe(
+      open(input, PEER_LINK_THREAD_STREAM_ROUTE, {
+        ...(input.ifSnapshotMatches ? { ifSnapshotMatches: input.ifSnapshotMatches } : {}),
+        ...(input.acceptCompactTurnItems === true ? { compactTurnItems: "1" } : {}),
+        ...(input.acceptDedupedBodies === true ? { dedupeBodies: "1" } : {}),
+        compactIds: "1",
+      }).pipe(
         Effect.map(({ label, response }) =>
           response.stream.pipe(
             Stream.timeoutOrElse({
@@ -245,9 +253,18 @@ const make = Effect.gen(function* () {
             // That includes an event type from a newer peer, which cannot be encoded again.
             Stream.filterMap((event) => {
               const item = decodeStreamItem(event.data);
-              return Option.isSome(item) && item.value.kind !== "unknown-event"
-                ? Result.succeed(item.value)
-                : Result.failVoid;
+              if (Option.isNone(item) || item.value.kind === "unknown-event")
+                return Result.failVoid;
+              if (item.value.kind !== "snapshot" || input.ifSnapshotMatches === undefined) {
+                return Result.succeed<OrchestrationV2ThreadStreamItem>(item.value);
+              }
+              // An older owner still sends its full snapshot. Save the client hop in that case too.
+              const snapshotHash = linkedSnapshotHash(event.data);
+              return Result.succeed<OrchestrationV2ThreadStreamItem>(
+                snapshotHash === input.ifSnapshotMatches
+                  ? { kind: "synchronized" as const }
+                  : { ...item.value, snapshotHash },
+              );
             }),
             Stream.mapError((error) =>
               error._tag === "PeerLinkThreadReadError" ? error : unreachable(label, error),
@@ -263,7 +280,7 @@ const make = Effect.gen(function* () {
     subscribe,
     historyPage: Effect.fn("PeerThreadRelay.historyPage")((input) =>
       readJson(
-        open(input, PEER_LINK_THREAD_HISTORY_ROUTE, { cursor: input.cursor }),
+        open(input, PEER_LINK_THREAD_HISTORY_ROUTE, { cursor: input.cursor, compactIds: "1" }),
         decodeHistoryPage,
       ),
     ),

@@ -5,6 +5,8 @@ import {
   applyPullRequestFilterChange,
   pullRequestMenuFilters,
 } from "@t3tools/client-runtime/pull-request-query";
+import { parsePullRequestReference } from "@t3tools/client-runtime/pull-request-link-input";
+import { parsePullRequestAnchor } from "@t3tools/shared/pullRequestAnchor";
 import { Spinner } from "~/components/ui/spinner";
 import type { PullRequestSpeedActionResult } from "~/components/pullRequest/PullRequestSpeedActions";
 import { usePullRequestCloseBatch } from "~/components/pullRequest/usePullRequestActions";
@@ -37,6 +39,8 @@ import {
   pullRequestDiffStatKey,
   pullRequestEntryKey,
   pullRequestListAnsweredEmpty,
+  pullRequestProjectKey,
+  unavailablePullRequestProjects,
   rankPullRequestMatches,
   pullRequestStatsRefreshBatches,
   pullRequestStatsRequestBatches,
@@ -52,8 +56,9 @@ import {
   pullRequestOverrideAfterAction,
   reusePullRequestEntries,
   settlePullRequestOverrides,
-  comparePullRequestsByRecency,
+  sortPullRequestsByRecency,
   largestPullRequestReadCount,
+  samePullRequestListCursors,
 } from "./pullRequestList.logic";
 import {
   pullRequestListPreferences,
@@ -68,7 +73,6 @@ import {
   PullRequestFiltersMenu,
   PullRequestSearchInput,
   pullRequestHostLabel,
-  pullRequestProjectKey,
   type PullRequestFilterOption,
 } from "./PullRequestListFilters";
 import { PullRequestCompactFilterMenu } from "./PullRequestCompactFilterMenu";
@@ -120,6 +124,7 @@ import {
 import { useSidebarProjectGroups } from "~/hooks/useSidebarProjectGroups";
 import {
   pullRequestEnvironment,
+  withObservedMergeability,
   usePullRequestHostList,
   usePullRequestListStats,
   restoredPullRequestList,
@@ -130,6 +135,8 @@ import {
 import { useAtomCommand } from "~/state/use-atom-command";
 import { cn } from "~/lib/utils";
 import { primaryServerKeybindingsAtom } from "~/state/server";
+import { usePrimaryEnvironmentId } from "~/state/environments";
+import { pullRequestLinkPanelTarget } from "~/lib/openPullRequestLink";
 import { getSourceControlPresentationForKind } from "~/sourceControlPresentation";
 import {
   rememberPullRequestHosts,
@@ -138,6 +145,7 @@ import {
 } from "./pullRequestProjectAssignment.logic";
 
 import { APP_BASE_NAME } from "~/branding";
+import { TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR } from "../chat/composerFocusRedirect";
 
 function getShortcutContext() {
   return {
@@ -188,8 +196,15 @@ function usePendingListEntries(
           reader = heldPullRequestListEntriesAtom(entry.environmentId, input, [entry]);
           readers.set(key, reader);
         }
-        return AsyncResult.getOrElse(get(reader), () => []);
+        const [row] = AsyncResult.getOrElse(get(reader), () => []);
+        return row === undefined ? [] : [withObservedMergeability(get, entry.environmentId, row)];
       }),
+    ).pipe(
+      // A detail answer records an observation for its row; unchanged rows must not re-render the page.
+      Atom.withEquality(
+        (previous: ReadonlyArray<EnvironmentPullRequestEntry>, next) =>
+          previous.length === next.length && previous.every((row, index) => row === next[index]),
+      ),
     ),
   );
 }
@@ -203,6 +218,7 @@ export function PullRequestsPage() {
     sort === "ready" || sort === "largest" || sort === "smallest" ? "eager" : "visible";
   const navigate = useNavigate({ from: "/pull-requests" });
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
+  const primaryEnvironmentId = usePrimaryEnvironmentId();
   const [hostReads, setHostReads] = useState<ReadonlyMap<EnvironmentId, PullRequestHostRead>>(
     () => new Map(),
   );
@@ -354,10 +370,20 @@ export function PullRequestsPage() {
     regrown: ReadonlyArray<string>;
     /** The turn refreshes a continuation was read under; a later turn makes its cursors stale. */
     turn: string;
-  }>({ key: filterKey, size: PAGE_SIZE, cursors: null, regrown: [], turn: turnRefreshToken });
+    /** Reads that failed before this page, kept as they were asked so Retry can repeat them. */
+    failed: ReadonlyArray<EnvironmentQueryTarget<PullRequestListInput>>;
+  }>({
+    key: filterKey,
+    size: PAGE_SIZE,
+    cursors: null,
+    regrown: [],
+    turn: turnRefreshToken,
+    failed: [],
+  });
   const pageSize = page.key === filterKey ? page.size : PAGE_SIZE;
   const sentCursors = page.key === filterKey ? page.cursors : null;
   const sentRegrown = page.key === filterKey ? page.regrown : [];
+  const sentFailed = page.key === filterKey ? page.failed : [];
 
   if (page.key !== filterKey) {
     setPage({
@@ -366,6 +392,7 @@ export function PullRequestsPage() {
       cursors: null,
       regrown: [],
       turn: turnRefreshToken,
+      failed: [],
     });
   }
 
@@ -392,7 +419,12 @@ export function PullRequestsPage() {
         },
       ];
     });
-  const listTargets = listTargetsFor(environmentQueries);
+  const pagedTargets = listTargetsFor(environmentQueries);
+  const pagedKeys = new Set(pagedTargets.map((target) => JSON.stringify(target)));
+  const listTargets = [
+    ...pagedTargets,
+    ...sentFailed.filter((target) => !pagedKeys.has(JSON.stringify(target))),
+  ];
   const listQuery = usePullRequestHostList(listTargets);
 
   /**
@@ -623,7 +655,7 @@ export function PullRequestsPage() {
   const listData = answered ?? carried;
   const showingCarried = answered === null && carried !== null;
   const loadingMore = listQuery.isPending && listData !== null;
-  const firstLoad = listQuery.isPending && listData === null;
+  const firstLoad = listQuery.awaitingFirstAnswer && listData === null;
 
   if (
     answered !== null &&
@@ -640,10 +672,7 @@ export function PullRequestsPage() {
     } else if (sentCursors !== null) {
       const held = new Set(ordered.entries.map(pullRequestEntryKey));
       const arrived = answered.entries.filter((entry) => !held.has(pullRequestEntryKey(entry)));
-      const appended = rankPullRequestMatches(
-        arrived.toSorted(comparePullRequestsByRecency),
-        sentParsed.text,
-      );
+      const appended = rankPullRequestMatches(sortPullRequestsByRecency(arrived), sentParsed.text);
       setOrdered({ key: filterKey, source: answered, entries: [...ordered.entries, ...appended] });
     } else {
       setOrdered({
@@ -671,6 +700,14 @@ export function PullRequestsPage() {
   );
   const canContinue = !showingCarried && Object.keys(nextCursors).length > 0;
   const loadMore = () => {
+    if (
+      canContinue &&
+      regrown.length === 0 &&
+      samePullRequestListCursors(nextCursors, sentCursors)
+    ) {
+      listQuery.refresh(listTargets);
+      return;
+    }
     if (canContinue) {
       setPage({
         key: filterKey,
@@ -678,6 +715,8 @@ export function PullRequestsPage() {
         cursors: nextCursors,
         regrown,
         turn: turnRefreshToken,
+        // A failed read has no next cursor; keeping it listed keeps its Retry and its later rows.
+        failed: listQuery.failed,
       });
       return;
     }
@@ -687,6 +726,7 @@ export function PullRequestsPage() {
       cursors: null,
       regrown: [],
       turn: turnRefreshToken,
+      failed: [],
     });
   };
 
@@ -702,6 +742,7 @@ export function PullRequestsPage() {
       ),
       cursors: null,
       turn: turnRefreshToken,
+      failed: [],
     };
   };
   // Every list read refetches itself when a turn completes, but a continuation would refetch only
@@ -771,48 +812,46 @@ export function PullRequestsPage() {
   const shownHeldAuthored = usePendingListEntries(overlayInput, heldPartitions?.authored);
   const shownHeldReviewing = usePendingListEntries(overlayInput, heldPartitions?.reviewing);
   const scrollRef = useRef<HTMLDivElement>(null);
-  const {
-    entries,
-    listedPullRequestTabStatuses,
-    groups,
-    entriesByStatsKey,
-    heldPullRequestsBySurface,
-  } = pullRequestGroups({
-    known: shownEntries,
-    // The baseline was read without typed qualifiers, and rows cannot be checked for `checks:`.
-    baseline:
-      typedParsed.filters.checks === undefined && baselineQuery.data !== null
-        ? shownBaseline
-        : undefined,
-    providers: baselineQuery.data?.providers ?? listData?.providers ?? [],
-    viewers,
-    involvement: search.involvement,
-    localFilters,
-    hasLocalFilters,
-    text: typedParsed.text,
-    answeredLocally: querySettled && !showingCarried,
-    baselineEmpty,
-    held:
-      heldPartitions === undefined
-        ? undefined
-        : {
-            authored: shownHeldAuthored,
-            reviewing: shownHeldReviewing,
-          },
-    authored: partitionsWanted && authoredQuery.data !== null ? shownAuthored : undefined,
-    reviewing: partitionsWanted && reviewingQuery.data !== null ? shownReviewing : undefined,
-    partitionsWanted,
-  });
+  const { listedPullRequestTabStatuses, groups, entriesByStatsKey, heldPullRequestsBySurface } =
+    pullRequestGroups({
+      known: shownEntries,
+      // The baseline was read without typed qualifiers, and rows cannot be checked for `checks:`.
+      baseline:
+        typedParsed.filters.checks === undefined && baselineQuery.data !== null
+          ? shownBaseline
+          : undefined,
+      providers: baselineQuery.data?.providers ?? listData?.providers ?? [],
+      viewers,
+      involvement: search.involvement,
+      localFilters,
+      hasLocalFilters,
+      text: typedParsed.text,
+      answeredLocally: querySettled && !showingCarried,
+      baselineEmpty,
+      held:
+        heldPartitions === undefined
+          ? undefined
+          : {
+              authored: shownHeldAuthored,
+              reviewing: shownHeldReviewing,
+            },
+      authored: partitionsWanted && authoredQuery.data !== null ? shownAuthored : undefined,
+      reviewing: partitionsWanted && reviewingQuery.data !== null ? shownReviewing : undefined,
+      partitionsWanted,
+    });
 
   const visibleStatsKeys = useRef({ key: filterKey, values: new Set<string>() });
   const [statsByRow, setStatsByRow] = useState<PullRequestDiffStats>(() => new Map());
+  // A panel without a host could be showing the same repository on another host.
   if (
     panelEnvironmentId !== null &&
+    renderedPullRequestSurface?.host !== undefined &&
     panelSummary?.additions !== undefined &&
     panelSummary.deletions !== undefined
   ) {
     const stat = {
       ...panelSummary,
+      host: renderedPullRequestSurface?.host,
       environmentId: panelEnvironmentId,
       additions: panelSummary.additions,
       deletions: panelSummary.deletions,
@@ -1204,15 +1243,7 @@ export function PullRequestsPage() {
     selectSurfaceInUrl(selectedPullRequestSurface);
   };
 
-  const unavailableProjects = new Map(
-    listErrors.map(
-      (error) =>
-        [
-          pullRequestProjectKey({ id: error.projectId, environmentId: error.environmentId }),
-          error.message,
-        ] as const,
-    ),
-  );
+  const unavailableProjects = unavailablePullRequestProjects(listErrors);
 
   const prefetchEntry = usePullRequestIntentPrefetch((entry) =>
     listedPullRequestsBySurface.has(pullRequestListEntryId(entry)),
@@ -1229,6 +1260,42 @@ export function PullRequestsPage() {
     });
   };
 
+  // A pasted pull request URL opens it, as a click on that link would, instead of searching its text.
+  const openPullRequestReference = (query: string) => {
+    const reference = parsePullRequestReference(query);
+    if (reference === null || rightPanelRef === null) return false;
+    const target = pullRequestLinkPanelTarget({
+      url: reference,
+      environmentId: scopedEnvironmentId ?? undefined,
+      projectId: scopedProjectId,
+      primaryEnvironmentId,
+      lendHostProject: true,
+    });
+    if (target === null) return false;
+    const selection = {
+      environmentId: target.project.environmentId,
+      projectId: target.project.id,
+      repository: target.repository,
+      number: target.number,
+      ...(target.host === undefined ? {} : { host: target.host }),
+    };
+    useRightPanelStore.getState().openPullRequest(rightPanelRef, {
+      ...selection,
+      url: reference,
+      ...(parsePullRequestAnchor(reference) === null ? {} : { revealUrl: reference }),
+    });
+    writePullRequestListPreferences(pullRequestListPreferences({ ...search, q: undefined }));
+    updateSearch({
+      q: undefined,
+      repository: selection.repository,
+      number: selection.number,
+      selectedProjectId: selection.projectId,
+      selectedEnvironmentId: selection.environmentId,
+      selectedHost: selection.host,
+    });
+    return true;
+  };
+
   const searchInput = (
     <PullRequestSearchInput
       value={search.q ?? ""}
@@ -1236,7 +1303,7 @@ export function PullRequestsPage() {
       placeholder={gt("Search pull requests, or label:bug")}
       busy={typedQuery.length > 0 && (!querySettled || showingCarried)}
       onChange={(query) => updateListScope({ q: query || undefined })}
-      onSubmit={submitQuery}
+      onSubmit={(query) => openPullRequestReference(query) || submitQuery(query)}
     />
   );
   const panelToggleControls = (
@@ -1318,7 +1385,8 @@ export function PullRequestsPage() {
             search.host !== undefined
           }
           searching={typedQuery.length > 0 && (!querySettled || showingCarried)}
-          canLoadMore={listData?.truncated === true && (canContinue || pageSize < MAX_PAGE_SIZE)}
+          searchErrors={answered?.errors ?? []}
+          canLoadMore={answered?.truncated === true && (canContinue || pageSize < MAX_PAGE_SIZE)}
           loadingMore={loadingMore}
           onClearQuery={() => updateListScope({ q: undefined })}
           onLoadMore={loadMore}
@@ -1349,7 +1417,7 @@ export function PullRequestsPage() {
           </Button>
         </div>
       ) : null}
-      {listData?.truncated && entries.length > 0 ? (
+      {listData?.truncated && shownCount > 0 ? (
         <div className="flex justify-center py-3 text-xs text-muted-foreground">
           {loadingMore ? (
             <span className="flex items-center gap-2">
@@ -1578,6 +1646,9 @@ export function PullRequestsPage() {
         context: getShortcutContext(),
       });
       if (isRightPanelShortcutBlockedByContextMenu(command)) return;
+      const isCloseOrToggle = command === "rightPanel.close" || command === "rightPanel.toggle";
+      if (isCloseOrToggle && document.querySelector(TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR) !== null)
+        return;
       if (command === "rightPanel.close") closeActiveSurfaceFromShortcut(event);
       if (command === "rightPanel.toggle") toggleRightPanelFromShortcut(event);
       if (command === "rightPanel.toggleMaximized") toggleRightPanelMaximizedFromShortcut(event);

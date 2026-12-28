@@ -1,20 +1,28 @@
+import { useAtomValue } from "@effect/atom-react";
 import { pickModelSelection } from "@t3tools/shared/model";
 
 import { getCustomModelOptionsByInstance } from "~/modelSelection";
 import { isProviderInstancePickerReady, providerInstanceEntriesFor } from "~/providerInstances";
+import { useInCatalogOrder } from "~/state/environmentOrder";
 import { useEnvironmentProviders, useEnvironments } from "~/state/environments";
+import { localEnvironmentIdAtom } from "~/state/primaryEnvironment";
 import { EMPTY_SERVER_PROVIDERS } from "~/state/server";
+import { resolveModelPickerSelectedModel } from "../chat/ModelPickerContent";
 import { ProviderModelPicker } from "../chat/ProviderModelPicker";
 import {
   DEFAULT_CLIENT_SETTINGS,
+  DEFAULT_SERVER_SETTINGS,
   DEFAULT_UNIFIED_SETTINGS,
+  MAX_AGENT_USAGE_REFRESH_MINUTES,
+  MIN_AGENT_USAGE_REFRESH_MINUTES,
   type WindowCloseBehavior,
 } from "@t3tools/contracts/settings";
 import { msg, T, useGT, useMessages } from "gt-react";
 
 import { isElectron } from "~/env";
-import { updateClientSettings, useClientSettings } from "~/hooks/useSettings";
+import { updateClientSettings, useClientSettings, useMergedSettings } from "~/hooks/useSettings";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
+import { NumberField, NumberFieldGroup, NumberFieldInput } from "../ui/number-field";
 import { ScopedSwitch } from "./ScopedSwitch";
 import {
   SettingResetButton,
@@ -22,8 +30,14 @@ import {
   SettingsRow,
   SettingsSection,
 } from "./settingsLayout";
+import { isConnectedWithConfig } from "./scopedSettings";
+import { useSettingsScope } from "./SettingsScopeContext";
 import { useSearchableSetting } from "./settingsSearch";
-import { useScopedSettings, useUpdateScopedSettings } from "./useScopedSettings";
+import {
+  useScopedSettings,
+  useScopedSettingsMixed,
+  useUpdateScopedSettings,
+} from "./useScopedSettings";
 import { WebhookNotificationSettings } from "./WebhookNotificationSettings";
 
 const WINDOW_CLOSE_BEHAVIOR_LABELS: Record<WindowCloseBehavior, string> = {
@@ -36,24 +50,144 @@ function isWindowCloseBehavior(value: unknown): value is WindowCloseBehavior {
   return value === "ask" || value === "close" || value === "minimize";
 }
 
+const NO_GROUPING = { useGrouping: false } as const;
+
+function UsageRefreshSettings() {
+  const settings = useScopedSettings();
+  const updateSettings = useUpdateScopedSettings();
+  const mixed = useScopedSettingsMixed(["agentUsageRefreshMinutes"]);
+  const setting = useSearchableSetting();
+  const gt = useGT();
+  const minutes = settings.agentUsageRefreshMinutes;
+
+  return (
+    <SettingsSection id="usage-refresh" title={gt("Usage")}>
+      <SettingsRow
+        serverScoped
+        settingKeys={["agentUsageRefreshMinutes"]}
+        {...setting("agent-usage-refresh-minutes")}
+        description={gt(
+          "When an agent checks usage limits, read them again if the last read was at least this many minutes ago.",
+        )}
+        resetAction={
+          mixed || minutes !== DEFAULT_UNIFIED_SETTINGS.agentUsageRefreshMinutes ? (
+            <SettingResetButton
+              ariaLabel={gt("Reset agent usage refresh interval to default")}
+              onClick={() =>
+                updateSettings({
+                  agentUsageRefreshMinutes: DEFAULT_UNIFIED_SETTINGS.agentUsageRefreshMinutes,
+                })
+              }
+            />
+          ) : null
+        }
+        control={
+          <div className="w-24">
+            <NumberField
+              value={mixed ? null : minutes}
+              min={MIN_AGENT_USAGE_REFRESH_MINUTES}
+              max={MAX_AGENT_USAGE_REFRESH_MINUTES}
+              format={NO_GROUPING}
+              size="sm"
+              onValueCommitted={(value) => {
+                if (value === null || !Number.isInteger(value) || (!mixed && value === minutes))
+                  return;
+                updateSettings({ agentUsageRefreshMinutes: value });
+              }}
+            >
+              <NumberFieldGroup>
+                <NumberFieldInput
+                  aria-label={gt("Agent usage refresh interval in minutes")}
+                  placeholder={mixed ? gt("Mixed") : undefined}
+                />
+              </NumberFieldGroup>
+            </NumberField>
+          </div>
+        }
+      />
+      <SettingsRow
+        serverScoped
+        settingKeys={["refreshUsagePeriodically"]}
+        {...setting("refresh-usage-periodically")}
+        description={gt(
+          "Read usage limits again in the background while you use the app or an agent works. When off, they are read when you refresh or open Usage, when an agent checks them, and after a limit stops a turn.",
+        )}
+        resetAction={
+          settings.refreshUsagePeriodically !==
+          DEFAULT_UNIFIED_SETTINGS.refreshUsagePeriodically ? (
+            <SettingResetButton
+              ariaLabel={gt("Reset refresh usage periodically to default")}
+              onClick={() =>
+                updateSettings({
+                  refreshUsagePeriodically: DEFAULT_UNIFIED_SETTINGS.refreshUsagePeriodically,
+                })
+              }
+            />
+          ) : null
+        }
+        control={
+          <ScopedSwitch
+            settingKeys={["refreshUsagePeriodically"]}
+            checked={settings.refreshUsagePeriodically}
+            onCheckedChange={(checked) =>
+              updateSettings({ refreshUsagePeriodically: Boolean(checked) })
+            }
+            aria-label={gt("Refresh usage periodically")}
+          />
+        }
+      />
+    </SettingsSection>
+  );
+}
+
 export function Syy3codeSettingsPanel({ desktop = isElectron }: { readonly desktop?: boolean }) {
   const windowCloseBehavior = useClientSettings((settings) => settings.windowCloseBehavior);
   const serverSettings = useScopedSettings();
   const updateServerSettings = useUpdateScopedSettings();
   const sideChatModel = useClientSettings((settings) => settings.sideChatDefaultModelSelection);
-  const { environments } = useEnvironments();
+  const environments = useInCatalogOrder(useEnvironments().environments);
   const providersByEnvironment = useEnvironmentProviders();
-  const environment = environments.find((candidate) => candidate.serverConfig);
-  const providers = environment
-    ? (providersByEnvironment.get(environment.environmentId) ?? EMPTY_SERVER_PROVIDERS)
-    : EMPTY_SERVER_PROVIDERS;
-  const entries = providerInstanceEntriesFor(providers, serverSettings, null);
-  const options = getCustomModelOptionsByInstance(serverSettings, providers);
+  const localEnvironmentId = useAtomValue(localEnvironmentIdAtom);
+  const { target } = useSettingsScope();
+  const connected = environments.filter(isConnectedWithConfig);
+  // This device's choice stays editable while the scope is offline, so another environment, in the
+  // order the scope itself prefers them, stands in.
+  const standIn =
+    connected.find((candidate) => candidate.environmentId === localEnvironmentId) ??
+    connected[0] ??
+    environments.find((candidate) => candidate.serverConfig);
+  const environmentId = target?.environmentId ?? standIn?.environmentId ?? null;
+  const environmentLabel = target?.label ?? standIn?.label;
+  // Custom models come from settings, so they must be the same environment's as its providers.
+  const modelSettings = useMergedSettings(
+    target?.settings ?? standIn?.serverConfig?.settings ?? DEFAULT_SERVER_SETTINGS,
+  );
+  const providers =
+    (environmentId && providersByEnvironment.get(environmentId)) ?? EMPTY_SERVER_PROVIDERS;
+  const entries = providerInstanceEntriesFor(providers, modelSettings, null);
+  const options = getCustomModelOptionsByInstance(modelSettings, providers);
   const firstEntry = entries.find(isProviderInstancePickerReady);
   const pickerInstanceId = sideChatModel?.instanceId ?? firstEntry?.instanceId;
   const setting = useSearchableSetting();
   const gt = useGT();
   const m = useMessages();
+  const activeEntry = entries.find((entry) => entry.instanceId === pickerInstanceId);
+  // The picker shows its first model for one it does not list, but a side chat here would inherit.
+  const sideChatModelMissing =
+    sideChatModel !== null &&
+    entries.length > 0 &&
+    (!activeEntry?.enabled ||
+      !activeEntry.isAvailable ||
+      !resolveModelPickerSelectedModel({
+        driverKind: activeEntry.driverKind,
+        model: sideChatModel.model,
+        options: options.get(sideChatModel.instanceId) ?? [],
+      }));
+  const sideChatTriggerLabel = !sideChatModel
+    ? gt("Inherit parent model")
+    : sideChatModelMissing
+      ? gt("{model} (Unavailable)", { model: sideChatModel.model })
+      : undefined;
 
   return (
     <SettingsPageContainer>
@@ -110,49 +244,6 @@ export function Syy3codeSettingsPanel({ desktop = isElectron }: { readonly deskt
               }
             />
           </SettingsSection>
-          <SettingsSection id="side-chat" title={gt("Side chats")}>
-            <SettingsRow
-              {...setting("side-chat-default-model")}
-              devicePreference
-              description={gt(
-                "Use this model when available. Otherwise, inherit the parent chat's model.",
-              )}
-              resetAction={
-                sideChatModel ? (
-                  <SettingResetButton
-                    ariaLabel={gt("Reset side chat model")}
-                    onClick={() =>
-                      void updateClientSettings({ sideChatDefaultModelSelection: null })
-                    }
-                  />
-                ) : null
-              }
-              control={
-                pickerInstanceId ? (
-                  <ProviderModelPicker
-                    environmentId={environment?.environmentId ?? null}
-                    activeInstanceId={pickerInstanceId}
-                    model={sideChatModel?.model ?? ""}
-                    lockedProvider={null}
-                    instanceEntries={entries}
-                    modelOptionsByInstance={options}
-                    {...(sideChatModel ? {} : { triggerLabel: gt("Inherit parent model") })}
-                    onInstanceModelChange={(instanceId, model) =>
-                      void updateClientSettings({
-                        sideChatDefaultModelSelection: pickModelSelection(
-                          sideChatModel,
-                          instanceId,
-                          model,
-                        ),
-                      })
-                    }
-                  />
-                ) : (
-                  gt("Inherit parent model")
-                )
-              }
-            />
-          </SettingsSection>
           <SettingsSection id="automations" title={gt("Automations")}>
             <SettingsRow
               serverScoped
@@ -195,6 +286,56 @@ export function Syy3codeSettingsPanel({ desktop = isElectron }: { readonly deskt
           </div>
         </SettingsSection>
       )}
+      <SettingsSection id="side-chat" title={gt("Side chats")}>
+        <SettingsRow
+          {...setting("side-chat-default-model")}
+          devicePreference
+          description={gt(
+            "Use this model when available. Otherwise, inherit the parent chat's model.",
+          )}
+          status={
+            // Each environment lists its own models, and the choice applies on all of them.
+            pickerInstanceId && environments.length > 1 && environmentLabel
+              ? gt("Showing models from {environment}.", { environment: environmentLabel })
+              : undefined
+          }
+          resetAction={
+            sideChatModel ? (
+              <SettingResetButton
+                ariaLabel={gt("Reset side chat model")}
+                onClick={() => void updateClientSettings({ sideChatDefaultModelSelection: null })}
+              />
+            ) : null
+          }
+          control={
+            pickerInstanceId ? (
+              <ProviderModelPicker
+                environmentId={environmentId}
+                activeInstanceId={pickerInstanceId}
+                model={sideChatModel?.model ?? ""}
+                lockedProvider={null}
+                instanceEntries={entries}
+                modelOptionsByInstance={options}
+                {...(sideChatTriggerLabel === undefined
+                  ? {}
+                  : { triggerLabel: sideChatTriggerLabel })}
+                onInstanceModelChange={(instanceId, model) =>
+                  void updateClientSettings({
+                    sideChatDefaultModelSelection: pickModelSelection(
+                      sideChatModel,
+                      instanceId,
+                      model,
+                    ),
+                  })
+                }
+              />
+            ) : (
+              gt("Inherit parent model")
+            )
+          }
+        />
+      </SettingsSection>
+      <UsageRefreshSettings />
       <WebhookNotificationSettings />
     </SettingsPageContainer>
   );

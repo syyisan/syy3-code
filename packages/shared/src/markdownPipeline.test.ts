@@ -10,9 +10,11 @@ import {
   CHAT_MARKDOWN_REMARK_PLUGINS,
   CHAT_MARKDOWN_REMARK_PLUGINS_WITH_BREAKS,
   CHAT_USER_MARKDOWN_REMARK_PLUGINS,
+  chatMarkdownImageSources,
   remarkAssistantInsights,
   remarkEnableOrderedListNumbers,
 } from "./markdownPipeline.ts";
+import { markdownImageSizeKey } from "./markdownLinks.ts";
 
 it.each([
   ["default", CHAT_MARKDOWN_REMARK_PLUGINS],
@@ -127,6 +129,11 @@ it.each([
     ["www.example.com/preview。下一句", `${link("www.example.com/preview")}。下一句`],
     ["https://example.com/a_。下一句", `${link("https://example.com/a_")}。下一句`],
     ["https://example.com/a.，下一句", `${link("https://example.com/a")}.，下一句`],
+    ["> (https://example.com/a_(b))，下一句", `(${link("https://example.com/a_(b)")})，下一句`],
+    [
+      "> a\\\n> (https://example.com/a_(b))，下一句",
+      `a(${link("https://example.com/a_(b)")})，下一句`,
+    ],
     [
       "https://example.com/search?q=hello，world",
       `${link("https://example.com/search?q=hello")}，world`,
@@ -153,6 +160,11 @@ it.each([
       "https://x.com/a_ https://x.com/b_",
       `${link("https://x.com/a_")} ${link("https://x.com/b_")}`,
     ],
+    [
+      "\uFEFFSee https://example.com/a_ and www.example.com/b~",
+      `See ${link("https://example.com/a_")} and ${link("www.example.com/b~")}`,
+    ],
+    ["\uFEFF\uFEFFSee https://example.com/a_", `\uFEFFSee ${link("https://example.com/a_")}`],
   ] as const) {
     expect(shape(processor.runSync(processor.parse(markdown), markdown) as Root), markdown).toBe(
       expected,
@@ -549,6 +561,129 @@ it("keeps mixed-case local editor file links by lowercasing the scheme before sa
   ]);
 });
 
+it("lowercases the approved schemes of link URLs before sanitizing", () => {
+  const processor = unified()
+    .use(remarkParse)
+    .use(CHAT_MARKDOWN_REMARK_PLUGINS)
+    .use(remarkRehype, { allowDangerousHtml: true })
+    .use(CHAT_MARKDOWN_REHYPE_PLUGINS);
+  type Node = { tagName?: string; properties?: { href?: string }; children?: Node[] };
+  const hrefs = (node: Node): Array<string | undefined> => [
+    ...(node.tagName === "a" ? [node.properties?.href] : []),
+    ...(node.children ?? []).flatMap(hrefs),
+  ];
+  const tree = processor.runSync(
+    processor.parse(
+      "[upper](HTTPS://Example.com/A?Key=Value#Part) [mail](MAILTO:Hello@Example.com) [file](FILE:///tmp/A.md) [js](JAVASCRIPT:alert(1))",
+    ),
+  ) as Node;
+  expect(hrefs(tree)).toEqual([
+    "https://Example.com/A?Key=Value#Part",
+    "mailto:Hello@Example.com",
+    "file:///tmp/A.md",
+    undefined,
+  ]);
+});
+
+it("keeps uppercase HTTP(S) link and image URLs by lowercasing the scheme before sanitizing", () => {
+  const processor = unified()
+    .use(remarkParse)
+    .use(CHAT_MARKDOWN_REMARK_PLUGINS)
+    .use(remarkRehype, { allowDangerousHtml: true })
+    .use(CHAT_MARKDOWN_REHYPE_PLUGINS);
+  type Node = { tagName?: string; properties?: object; children?: Node[] };
+  const elements = (node: Node): Node[] => [
+    ...(node.tagName === "a" || node.tagName === "img" ? [node] : []),
+    ...(node.children ?? []).flatMap(elements),
+  ];
+  const tree = processor.runSync(
+    processor.parse(
+      [
+        "[upper](HTTPS://Example.com/A?Key=Value#Part) [mixed](hTtP://Example.com/B) [js](JAVASCRIPT:alert(1))",
+        "",
+        "![shot](HTTPS://Example.com/Shot.png)",
+        "",
+        '<picture><source media="(prefers-color-scheme: dark)" srcset="HTTPS://Example.com/Dark.png"><img src="HTTP://Example.com/Light.png"></picture>',
+      ].join("\n"),
+    ),
+  ) as Node;
+  expect(elements(tree).map((node) => node.properties)).toEqual([
+    { href: "https://Example.com/A?Key=Value#Part" },
+    { href: "http://Example.com/B" },
+    {},
+    { src: "https://Example.com/Shot.png", alt: "shot", dataStandalone: true },
+    {
+      src: "http://Example.com/Light.png",
+      dataDarkSrc: "https://Example.com/Dark.png",
+      dataStandalone: true,
+    },
+  ]);
+});
+
+it("keeps uppercase FILE link and image URLs by lowercasing the scheme before sanitizing", () => {
+  const processor = unified()
+    .use(remarkParse)
+    .use(CHAT_MARKDOWN_REMARK_PLUGINS)
+    .use(remarkRehype, { allowDangerousHtml: true })
+    .use(CHAT_MARKDOWN_REHYPE_PLUGINS);
+  type Node = { tagName?: string; properties?: object; children?: Node[] };
+  const elements = (node: Node): Node[] => [
+    ...(node.tagName === "a" || node.tagName === "img" ? [node] : []),
+    ...(node.children ?? []).flatMap(elements),
+  ];
+  const markdown = [
+    '[upper](FILE:///tmp/A.md) <a href="FiLe:///C:/Demo%20A.md">raw</a>',
+    "",
+    "![shot](FILE:///tmp/Shot.png)",
+    "",
+    '<picture><source media="(prefers-color-scheme: dark)" srcset="FILE:///tmp/Dark.png"><source media="(prefers-color-scheme: light)" srcset="FILE:///tmp/Light.png"><img src="FILE://host/tmp/Fallback.png"></picture>',
+  ].join("\n");
+  const tree = processor.runSync(processor.parse(markdown)) as Node;
+  expect(elements(tree).map((node) => node.properties)).toEqual([
+    { href: "file:///tmp/A.md" },
+    { href: "file:///C:/Demo%20A.md" },
+    { src: "file:///tmp/Shot.png", alt: "shot", dataStandalone: true },
+    {
+      src: "file://host/tmp/Fallback.png",
+      dataDarkSrc: "file:///tmp/Dark.png",
+      dataLightSrc: "file:///tmp/Light.png",
+      dataStandalone: true,
+    },
+  ]);
+  expect(chatMarkdownImageSources(markdown)).toHaveLength(4);
+});
+
+it("keeps raw and percent-encoded Windows drive file links through the shared Markdown sanitizer", () => {
+  const processor = unified()
+    .use(remarkParse)
+    .use(CHAT_MARKDOWN_REMARK_PLUGINS)
+    .use(remarkRehype, { allowDangerousHtml: true })
+    .use(CHAT_MARKDOWN_REHYPE_PLUGINS);
+  type Node = { tagName?: string; properties?: { href?: string }; children?: Node[] };
+  const hrefs = (node: Node): Array<string | undefined> => [
+    ...(node.tagName === "a" ? [node.properties?.href] : []),
+    ...(node.children ?? []).flatMap(hrefs),
+  ];
+  const tree = processor.runSync(
+    processor.parse(
+      [
+        "[report.md](<C:%5CUsers%5Ctest%5Creport.md#L7>)",
+        "[lower](c:%5cUsers/test%5creport.md)",
+        "[raw](C:\\Users\\test\\report.md)",
+        "[ref][win]",
+        "",
+        "[win]: <D:%5Cwork%5Creport.md#L12>",
+      ].join("\n"),
+    ),
+  ) as Node;
+  expect(hrefs(tree)).toEqual([
+    "file:///C:/Users/test/report.md#L7",
+    "file:///c:/Users/test/report.md",
+    "file:///C:/Users/test/report.md",
+    "file:///D:/work/report.md#L12",
+  ]);
+});
+
 it("keeps backslashes that CommonMark would read as escapes in prose Windows paths", () => {
   const processor = unified()
     .use(remarkParse)
@@ -595,6 +730,9 @@ it("keeps an image on its own line under a label but leaves inline images inline
     render("**Palette**\n![Palette](/tmp/palette.png)\n**Hero** (dark)\n![Hero](/tmp/hero.png)"),
   ).toBe("Palette<br>\n<img><br>\nHero (dark)<br>\n<img>");
   expect(render("Built [![CI](/ci.svg)](/ci)\nand wrapped")).toBe("Built <img>\nand wrapped");
+  expect(render("**Dialog** (native) ![a](/a.png) ![b](/b.png)")).toBe(
+    "Dialog (native)<br>\n<img> <img>",
+  );
   expect(render("Hard-wrapped\nprose")).toBe("Hard-wrapped\nprose");
 });
 
@@ -854,9 +992,7 @@ it("adds only the typed indentation, and renders what follows it as without it",
   ];
   for (const indent of ["", " ", "   ", "\t", " \t"]) {
     for (const start of starts) {
-      // Without the indentation, an image alone on a CRLF line breaks twice: the image-line break
-      // leaves the CR behind, which breaks again.
-      const joins = start.startsWith("!") ? ["\n", "  \n", "\\\n"] : ["\n", "\r\n", "  \n", "\\\n"];
+      const joins = ["\n", "\r\n", "  \n", "\\\n"];
       const markdowns = [
         ...joins.flatMap((join) => lines.map((line) => line(indent, start, join))),
         // A paragraph's first line takes at most three spaces before it reads as code.
@@ -904,16 +1040,112 @@ it("moves a <picture>'s color-scheme sources onto its <img>, which the renderer 
         '<picture><source media="(prefers-color-scheme: light)" srcset="javascript:alert(1)"><img src="docs/dark.webp"></picture>',
         "",
         String.raw`<picture><source media="(prefers-color-scheme: dark)" srcset="C:\shots\dark.png"><img src="C:\shots\light.png"></picture>`,
+        "",
+        '<picture><source media="(prefers-color-scheme: dark)" srcset="https://example.com/a\u00a0b.png 2x"><img src="https://example.com/light.png"></picture>',
+        "",
+        '<picture><source media="(prefers-color-scheme: light)" srcset=" \thttps://example.com/\u00a0light\u00a0v2.png,\thttps://example.com/2x.png 2x"><img src="https://example.com/dark.png"></picture>',
+        "",
+        '<picture><source media=" \t(prefers-color-scheme: dark) " srcset="/dark.png"><img src="/base.png"></picture>',
       ].join("\n"),
     ),
   ) as Node;
 
-  expect(tags(tree)).toEqual(["picture", "img", "p", "picture", "img", "p", "picture", "img"]);
-  expect(images(tree).map((image) => image.properties)).toEqual([
-    { src: "docs/light.webp", alt: "Studio", dataDarkSrc: "docs/dark.webp" },
-    { src: "docs/dark.webp" },
-    { dataLocalSrc: String.raw`C:\shots\light.png`, dataDarkSrc: "file:///C:/shots/dark.png" },
+  expect(tags(tree)).toEqual([
+    "picture",
+    "img",
+    "p",
+    "picture",
+    "img",
+    "p",
+    "picture",
+    "img",
+    "p",
+    "picture",
+    "img",
+    "p",
+    "picture",
+    "img",
+    "p",
+    "picture",
+    "img",
   ]);
+  expect(images(tree).map((image) => image.properties)).toEqual([
+    { src: "docs/light.webp", alt: "Studio", dataDarkSrc: "docs/dark.webp", dataStandalone: true },
+    { src: "docs/dark.webp", dataStandalone: true },
+    {
+      dataLocalSrc: String.raw`C:\shots\light.png`,
+      dataDarkSrc: "file:///C:/shots/dark.png",
+      dataStandalone: true,
+    },
+    {
+      src: "https://example.com/light.png",
+      dataDarkSrc: "https://example.com/a\u00a0b.png",
+      dataStandalone: true,
+    },
+    {
+      src: "https://example.com/dark.png",
+      dataLightSrc: "https://example.com/\u00a0light\u00a0v2.png",
+      dataStandalone: true,
+    },
+    { src: "/base.png", dataDarkSrc: "/dark.png", dataStandalone: true },
+  ]);
+});
+
+it("marks a <picture> image standalone exactly where a bare <img> would be", () => {
+  const processor = unified()
+    .use(remarkParse)
+    .use(CHAT_MARKDOWN_REMARK_PLUGINS)
+    .use(remarkRehype, { allowDangerousHtml: true })
+    .use(CHAT_MARKDOWN_REHYPE_PLUGINS);
+  type Node = { tagName?: string; properties?: Record<string, unknown>; children?: Node[] };
+  const images = (node: Node): Node[] =>
+    node.tagName === "img" ? [node] : (node.children ?? []).flatMap(images);
+  const standalone = (markdown: string) =>
+    images(processor.runSync(processor.parse(markdown)) as Node).map(
+      (image) => image.properties?.dataStandalone === true,
+    );
+  const image = '<img src="https://example.com/light.png" alt="Logo">';
+  const picture = `<picture><source media="(prefers-color-scheme: dark)" srcset="https://example.com/dark.png">${image}</picture>`;
+
+  for (const wrap of [
+    (img: string) => `<p align="center">${img}</p>`,
+    (img: string) => `<div align="center"><a href="https://example.com">${img}</a></div>`,
+    (img: string) => `Inline ${img} icon`,
+    (img: string) => `<p>${img}${img}</p>`,
+  ]) {
+    expect(standalone(wrap(picture))).toEqual(standalone(wrap(image)));
+  }
+  // Raw-HTML blocks between other blocks, as an agent's README-style reply writes them.
+  const multilinePicture = `<picture>\n${image}\n</picture>`;
+  for (const [block, expected] of [
+    [multilinePicture, [true]],
+    [image, [true]],
+    [`${multilinePicture} caption`, [false]],
+    [`${multilinePicture}${multilinePicture}`, [false, false]],
+  ] as const) {
+    expect(standalone(`# Heading\n\n${block}\n\nParagraph`)).toEqual(expected);
+  }
+  expect(standalone(`<p align="center">${picture}</p>`)).toEqual([true]);
+  expect(standalone(`Inline ${picture} icon`)).toEqual([false]);
+});
+
+it.each([
+  ["default", CHAT_MARKDOWN_REMARK_PLUGINS],
+  ["with breaks", CHAT_MARKDOWN_REMARK_PLUGINS_WITH_BREAKS],
+] as const)("links an absolute path in an over-indented list item (%s)", (_, plugins) => {
+  const processor = unified().use(remarkParse).use(plugins);
+  const links = (markdown: string) => {
+    const urls: string[] = [];
+    const visit = (node: Root | RootContent) => {
+      if (node.type === "link") urls.push(node.url);
+      if ("children" in node) node.children.forEach(visit);
+    };
+    visit(processor.runSync(processor.parse(markdown), markdown) as Root);
+    return urls;
+  };
+  expect(links("-       /Users/me/app.ts:42")).toEqual(["/Users/me/app.ts:42"]);
+  expect(links("-       `/Users/me/app.ts:42`")).toEqual([]);
+  expect(links("    /Users/me/code.ts:42")).toEqual([]);
 });
 
 it("links complete absolute paths in prose and skips shortened ones", () => {
@@ -961,6 +1193,24 @@ it("links complete absolute paths in prose and skips shortened ones", () => {
       '<a title="</a>" href="https://example.com">/tmp/notes.md</a> and **<a href="x">/tmp/a.md</a>**',
     ),
   ).toEqual([]);
+  expect(links("Use <a> for links.\n\nSee /Users/me/app.ts:42")).toEqual(["/Users/me/app.ts:42"]);
+  expect(
+    links(
+      'Use <a> for /Users/me/a.ts and <a href="https://example.com">/Users/me/b.ts</a> then /Users/me/c.ts',
+    ),
+  ).toEqual(["/Users/me/a.ts", "/Users/me/c.ts"]);
+  expect(
+    links("<a>/Users/me/closed.ts</a> <a/>/Users/me/also-closed.ts</a> /Users/me/after.ts"),
+  ).toEqual(["/Users/me/after.ts"]);
+  expect(links("<a x>one<a y>two</a> /tmp/a.ts <a x><a></a> /tmp/b.ts")).toEqual([
+    "/tmp/a.ts",
+    "/tmp/b.ts",
+  ]);
+  expect(links("<a x>see <a> /tmp/a.ts")).toEqual([]);
+  expect(links('<a href="x">outer [inner](https://other.com) /Users/me/app.ts:42')).toEqual([
+    "https://other.com",
+    "/Users/me/app.ts:42",
+  ]);
   expect(
     links("Config lives in /Users/me/Library/Application Support/syy3code Beta/settings.json now."),
   ).toEqual([]);
@@ -1061,4 +1311,55 @@ it("still pairs brackets that follow a long run of closing brackets", () => {
   expect(found).toContain("image");
   expect(found).toContain("footnoteReference");
   expect(found).toContain("footnoteDefinition");
+});
+
+it.each(["see file:///home/u/a.md", "file:///home/u/a.md"])(
+  "links a bare file URL in prose: %s",
+  (markdown) => {
+    const processor = unified().use(remarkParse).use(CHAT_MARKDOWN_REMARK_PLUGINS);
+    const root = processor.runSync(processor.parse(markdown), markdown) as Root;
+    const paragraph = root.children[0];
+    if (paragraph?.type !== "paragraph") throw new Error("Expected a paragraph");
+    expect(paragraph.children.at(-1)?.type).toBe("link");
+  },
+);
+
+// Stored media sizes are keyed on the server from this parse and read back by each client's renderer.
+it("keys image sources by the host path the renderer loads", () => {
+  const markdown = [
+    "![one](./shots/one.png)",
+    '![two](</tmp/my shot.png> "Title")',
+    "![three](./shots/screen\\(1\\).png)",
+    "![four](/tmp/a&amp;b.png)",
+    '<img src="/abs/five&amp;six.webp" width="10">',
+  ].join("\n\n");
+  expect(chatMarkdownImageSources(markdown).map(markdownImageSizeKey)).toEqual([
+    "./shots/one.png",
+    "/tmp/my shot.png",
+    "./shots/screen(1).png",
+    "/tmp/a&b.png",
+    "/abs/five&six.webp",
+  ]);
+});
+
+it("keeps fence meta on code blocks nested in block containers", () => {
+  const processor = unified().use(remarkParse).use(CHAT_MARKDOWN_REMARK_PLUGINS);
+  const markdown = [
+    "- item",
+    "",
+    "  ```ts title=a.ts",
+    "  a",
+    "  ```",
+    "",
+    "> ```ts title=b.ts",
+    "> b",
+    "> ```",
+  ].join("\n");
+  const metas: unknown[] = [];
+  const visit = (node: Root | RootContent) => {
+    if (node.type === "code") metas.push(node.data?.hProperties?.dataCodeMeta);
+    if ("children" in node) node.children.forEach(visit);
+  };
+  visit(processor.runSync(processor.parse(markdown), markdown) as Root);
+  expect(metas).toEqual(["title=a.ts", "title=b.ts"]);
 });

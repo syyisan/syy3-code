@@ -61,6 +61,7 @@ export function PullRequestGuideTab({
     reference,
     title,
   });
+  const guide = data?.guide ?? null;
   const reviewKey = pullRequestReviewKey(reference);
   const pending = usePendingReviewComments(reference);
   const addComment = usePullRequestReviewStore((store) => store.addComment);
@@ -81,11 +82,11 @@ export function PullRequestGuideTab({
               ...(startPosition === undefined ? {} : { startPosition }),
               position,
               body,
+              headSha: guide?.headSha,
             }),
           onRemove: (commentId) => removeComment(reviewKey, commentId),
           onAskAgent: onAskAboutLines,
         };
-  const guide = data?.guide ?? null;
   const tourShown = active && guide !== null;
   const reportTourShown = useEffectEvent(() => onTourShown?.());
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tells the parent once the loaded guide tour is on screen, which data arrival can cause
@@ -132,9 +133,10 @@ export function PullRequestGuideTab({
         </p>
         <p className="max-w-md text-xs text-muted-foreground">
           {running
-            ? gt(
+            ? (query.error ??
+              gt(
                 "An agent is reading the change. A large one takes a few minutes. You can leave; you will be told when it is ready.",
-              )
+              ))
             : failure === null
               ? (query.error ??
                 gt(

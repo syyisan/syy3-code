@@ -1,4 +1,3 @@
-import { pipe } from "effect/Function";
 import { ThreadDetailsMoreButton } from "./ThreadDetailsControl";
 import type {
   EnvironmentId,
@@ -11,7 +10,6 @@ import {
   pullRequestListLines,
   resolveThreadPullRequestChains,
   threadPullRequestKeyOf,
-  visibleThreadPullRequests,
 } from "@t3tools/client-runtime/thread-pull-requests";
 import { useMessages } from "gt-react";
 import type { ComponentProps, MouseEvent as ReactMouseEvent } from "react";
@@ -35,6 +33,10 @@ import {
   useThreadDisplayedPullRequest,
 } from "../ThreadStatusIndicators";
 
+import {
+  type ThreadPullRequestSettlement,
+  useThreadPullRequestSettlement,
+} from "../pullRequest/threadPullRequestSettlement";
 import { ThreadDetailsPrRow } from "./ThreadDetailsPrRow";
 
 function ThreadDetailsPrLinkRow({
@@ -44,7 +46,9 @@ function ThreadDetailsPrLinkRow({
   onActed,
   onStopWatching,
   composerTarget,
+  settlement,
 }: {
+  settlement: ThreadPullRequestSettlement | null;
   environmentId: EnvironmentId;
   link: ThreadPullRequestLink;
   onOpen: (event: ReactMouseEvent<HTMLElement>) => void;
@@ -76,6 +80,7 @@ function ThreadDetailsPrLinkRow({
       onOpen={onOpen}
       onStopWatching={onStopWatching}
       composerTarget={composerTarget}
+      settlement={settlement}
       {...(onActed ? { onActed } : {})}
     />
   );
@@ -86,12 +91,14 @@ function ThreadDetailsPrRows({
   links,
   currentLink,
   onOpenLink,
+  settlementOf,
   ...row
 }: ComponentProps<typeof ThreadDetailsPrRow> & {
   threadRef: ScopedThreadRef;
   links: ReadonlyArray<ThreadPullRequestLink>;
   currentLink: ThreadPullRequestLink | null;
   onOpenLink: (event: ReactMouseEvent<HTMLElement>, url: string) => void;
+  settlementOf: ReturnType<typeof useThreadPullRequestSettlement>;
 }) {
   const expanded = useThreadDetailsExpanded(threadRef, "pullRequests");
   const watch = useAtomCommand(threadEnvironment.watchPullRequest, { reportFailure: true });
@@ -109,11 +116,17 @@ function ThreadDetailsPrRows({
               watching: false,
             },
           });
-  const currentRow = <ThreadDetailsPrRow {...row} onStopWatching={stopWatching(currentLink)} />;
+  const currentRow = (
+    <ThreadDetailsPrRow
+      {...row}
+      onStopWatching={stopWatching(currentLink)}
+      settlement={currentLink === null ? null : settlementOf(currentLink)}
+    />
+  );
   const rest =
     currentLink === null
       ? []
-      : pipe(visibleThreadPullRequests(links), resolveThreadPullRequestChains, pullRequestListLines)
+      : pullRequestListLines(resolveThreadPullRequestChains(links))
           .map((line) => line.link)
           .filter((link) => threadPullRequestKeyOf(link) !== threadPullRequestKeyOf(currentLink));
   if (rest.length === 0) return currentRow;
@@ -139,6 +152,7 @@ function ThreadDetailsPrRows({
               onActed={row.onActed}
               onStopWatching={stopWatching(link)}
               composerTarget={row.composerTarget}
+              settlement={settlementOf(link)}
             />
           ))}
         </div>
@@ -171,6 +185,7 @@ export function ThreadDetailsThreadPrRows({
     branchSourceControlProvider,
   );
   const openPrLink = useOpenPrLink(threadRef);
+  const settlementOf = useThreadPullRequestSettlement(threadRef.environmentId, thread);
   const { currentLink, pr, number, url } = displayed;
   const projects = useProjects();
   const parsed =
@@ -192,6 +207,7 @@ export function ThreadDetailsThreadPrRows({
       links={thread?.pullRequests ?? []}
       currentLink={currentLink}
       onOpenLink={openPrLink}
+      settlementOf={settlementOf}
       environmentId={threadRef.environmentId}
       pr={pr}
       number={number}

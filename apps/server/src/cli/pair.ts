@@ -6,9 +6,9 @@ import {
   PortSchema,
 } from "@t3tools/contracts";
 import { resolveWorktreeT3Home } from "@t3tools/shared/devHome";
+import { formatPairOutput } from "@t3tools/shared/pairingOutput";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { formatHostForUrl, isWildcardHost } from "@t3tools/shared/hostClassification";
-import { buildPairingAppLink } from "@t3tools/shared/remote";
 import {
   buildTailscaleHttpsBaseUrl,
   DEFAULT_TAILSCALE_SERVE_PORT,
@@ -18,14 +18,13 @@ import {
 } from "@t3tools/tailscale";
 import * as Config from "effect/Config";
 import * as Console from "effect/Console";
-import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as References from "effect/References";
 import * as Schema from "effect/Schema";
-import { Command, Flag, GlobalFlag } from "effect/cli";
+import { CliError, Command, Flag, GlobalFlag } from "effect/cli";
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
@@ -33,7 +32,7 @@ import { outsideServiceUpdate, refuseDuringServiceUpdate } from "../cloud/servic
 import * as ServerConfig from "../config.ts";
 import * as ManagedLimits from "../policy/managedLimits.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
-import { resolveBaseDir } from "../os-jank.ts";
+import { resolveOwnBaseDir } from "../upstreamHome.ts";
 import {
   type PersistedServerRuntimeState,
   isProcessAlive,
@@ -42,11 +41,11 @@ import {
 import {
   buildPairingUrl,
   isLoopbackHost,
-  renderTerminalQrCode,
   resolveHeadlessConnectionString,
 } from "../startupAccess.ts";
 import { authScopesFlag } from "./authScopes.ts";
 import { baseDirFlag, DurationFromString } from "./config.ts";
+import { plainError } from "./plainError.ts";
 import { hostShellWord, resolveHostCliCommand, resolveHostCliHint } from "./invocation.ts";
 import { APP_CLI_COMMAND, APP_NAME } from "@t3tools/shared/appIdentity";
 
@@ -69,6 +68,7 @@ export class NoRunningServerError extends Schema.TaggedError<NoRunningServerErro
     serveCommand: Schema.String,
   },
 ) {
+  readonly [plainError] = true;
   override get message(): string {
     return [
       `No running ${APP_NAME} server found.`,
@@ -78,6 +78,10 @@ export class NoRunningServerError extends Schema.TaggedError<NoRunningServerErro
         : []),
       `Start one with \`${this.serveCommand}\`.`,
     ].join("\n");
+  }
+
+  override get [CliError.userMessage]() {
+    return this.message;
   }
 }
 
@@ -94,6 +98,10 @@ export class IncompatibleServerProtocolError extends Schema.TaggedError<Incompat
       `The running ${APP_NAME} server (${this.serverVersion}) speaks orchestration protocol ${String(this.serverProtocolVersion)}, but this CLI speaks protocol ${String(ORCHESTRATION_PROTOCOL_VERSION)}.`,
       `Update both to the same ${APP_NAME} version, then run \`${this.pairCommand}\`.`,
     ].join("\n");
+  }
+
+  override get [CliError.userMessage]() {
+    return this.message;
   }
 }
 
@@ -113,6 +121,10 @@ export class MagicDnsNameMissingError extends Schema.TaggedError<MagicDnsNameMis
   override get message(): string {
     return "This machine has no MagicDNS name. Run `tailscale up` and enable MagicDNS.";
   }
+
+  override get [CliError.userMessage]() {
+    return this.message;
+  }
 }
 
 export class TailscaleServeNotEnabledError extends Schema.TaggedError<TailscaleServeNotEnabledError>()(
@@ -122,6 +134,10 @@ export class TailscaleServeNotEnabledError extends Schema.TaggedError<TailscaleS
   override get message(): string {
     return "Tailscale Serve is not enabled on your tailnet. Enable HTTPS certificates at https://login.tailscale.com/admin/dns, then run this command again.";
   }
+
+  override get [CliError.userMessage]() {
+    return this.message;
+  }
 }
 
 export class ServesOtherEnvironmentError extends Schema.TaggedError<ServesOtherEnvironmentError>()(
@@ -130,6 +146,10 @@ export class ServesOtherEnvironmentError extends Schema.TaggedError<ServesOtherE
 ) {
   override get message(): string {
     return `Tailscale Serve on HTTPS port ${String(this.servePort)} already fronts a different ${APP_NAME} server. Pass --tailscale-serve-port to publish this one on another port.`;
+  }
+
+  override get [CliError.userMessage]() {
+    return this.message;
   }
 }
 
@@ -149,6 +169,10 @@ export class TailscaleOperatorRequiredError extends Schema.TaggedError<Tailscale
   override get message(): string {
     return "Tailscale refused the Serve config because this user is not its operator. Run `sudo tailscale set --operator=$USER` once, then run this command again.";
   }
+
+  override get [CliError.userMessage]() {
+    return this.message;
+  }
 }
 
 export class TailscaleServeTargetRefusedError extends Schema.TaggedError<TailscaleServeTargetRefusedError>()(
@@ -158,6 +182,10 @@ export class TailscaleServeTargetRefusedError extends Schema.TaggedError<Tailsca
   override get message(): string {
     return `This Tailscale install can only proxy to localhost, and the server listens on ${this.localHost}. Restart it with \`--host 127.0.0.1\` or \`--host 0.0.0.0\`, then run this command again.`;
   }
+
+  override get [CliError.userMessage]() {
+    return this.message;
+  }
 }
 
 export class ServePortOccupiedError extends Schema.TaggedError<ServePortOccupiedError>()(
@@ -166,6 +194,10 @@ export class ServePortOccupiedError extends Schema.TaggedError<ServePortOccupied
 ) {
   override get message(): string {
     return `HTTPS port ${String(this.servePort)} on the tailnet already serves something that is not a ${APP_NAME} server. Pass --tailscale-serve-port to publish this one on another port.`;
+  }
+
+  override get [CliError.userMessage]() {
+    return this.message;
   }
 }
 
@@ -185,6 +217,10 @@ export class DevServerNotProxiableError extends Schema.TaggedError<DevServerNotP
 ) {
   override get message(): string {
     return `Tailscale Serve can only proxy plain-HTTP local targets, and this dev server runs at ${this.devUrl}. Pair without --tailscale instead.`;
+  }
+
+  override get [CliError.userMessage]() {
+    return this.message;
   }
 }
 
@@ -209,27 +245,6 @@ export const resolveTailscaleLocalTarget = (
   }
   return { localPort: state.port };
 };
-
-const formatPairOutput = (input: {
-  readonly serverLabel: string;
-  readonly origin: string;
-  readonly pairingUrl: string;
-  readonly token: string;
-  readonly expiresAt: DateTime.Utc;
-  readonly notes: ReadonlyArray<string>;
-}): string =>
-  [
-    `Pairing with ${input.serverLabel} (${input.origin}).`,
-    "",
-    renderTerminalQrCode(input.pairingUrl),
-    "",
-    `Pairing URL: ${input.pairingUrl}`,
-    `App link: ${buildPairingAppLink(input.pairingUrl)}`,
-    `Token: ${input.token}`,
-    `Expires: ${DateTime.formatIso(input.expiresAt)}`,
-    ...input.notes.flatMap((note) => ["", `Note: ${note}`]),
-    "",
-  ].join("\n");
 
 type EnvironmentProbeResult =
   | { readonly _tag: "descriptor"; readonly descriptor: ExecutionEnvironmentDescriptor }
@@ -275,7 +290,7 @@ const discoverPairTarget = Effect.fn("pair.discoverPairTarget")(function* (
   let inLinkedWorktree = false;
   const hasExplicitBaseDir = explicitBaseDir !== undefined && explicitBaseDir.trim().length > 0;
   if (hasExplicitBaseDir) {
-    bases.push(yield* resolveBaseDir(explicitBaseDir));
+    bases.push(yield* resolveOwnBaseDir(explicitBaseDir));
   } else {
     // Same precedence as dev-runner: inside a linked worktree only its own
     // `.t3` counts. Minting opens the target database with this checkout's
@@ -287,7 +302,7 @@ const discoverPairTarget = Effect.fn("pair.discoverPairTarget")(function* (
       inLinkedWorktree = true;
     } else {
       const envHome = yield* Config.String("T3CODE_HOME").pipe(Config.option);
-      bases.push(yield* resolveBaseDir(Option.getOrUndefined(envHome)));
+      bases.push(yield* resolveOwnBaseDir(Option.getOrUndefined(envHome)));
     }
   }
 

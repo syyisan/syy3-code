@@ -9,6 +9,7 @@ import {
 } from "./catalog.ts";
 import {
   BearerConnectionTarget,
+  PrimaryConnectionTarget,
   ConnectionTransientError,
   RelayConnectionTarget,
   type SupervisorConnectionState,
@@ -57,6 +58,25 @@ function supervisorState(overrides: Partial<SupervisorConnectionState>): Supervi
 }
 
 describe("connection presentation", () => {
+  it.each([
+    ["http://127.0.0.1:3773", "http://127.0.0.1:3773/mcp"],
+    ["https://environment.example.test", "https://environment.example.test/mcp"],
+    ["http://192.168.4.53:3773", null],
+  ])("offers a sign-in MCP URL from %s only when the agent can use it", (httpBaseUrl, expected) => {
+    const target = new PrimaryConnectionTarget({
+      environmentId: TARGET.environmentId,
+      label: "This machine",
+      httpBaseUrl,
+      wsBaseUrl: httpBaseUrl.replace(/^http/, "ws"),
+    });
+    expect(
+      environmentMcpUrl({
+        entry: { target, profile: Option.none(), enabled: true },
+        requireAgentSignIn: true,
+      }),
+    ).toBe(expected);
+  });
+
   it("copies the Remote Connect MCP address first, then the route this device is connected over", () => {
     const route = (connectionId: string, httpBaseUrl: string): ConnectionRoute => {
       const target = new BearerConnectionTarget({ ...TARGET, connectionId });
@@ -233,6 +253,21 @@ describe("connectionSecurityBadge", () => {
     });
   });
 
+  it.each([
+    [undefined, "unencrypted"],
+    ["pinned-key", "e2ee-app"],
+  ])("marks the page's own server with key %s as %s", (serverIdentityKey, kind) => {
+    const target = new PrimaryConnectionTarget({
+      environmentId: TARGET.environmentId,
+      label: TARGET.label,
+      httpBaseUrl: "http://192.168.1.20:3773",
+      wsBaseUrl: "ws://192.168.1.20:3773",
+      ...(serverIdentityKey === undefined ? {} : { serverIdentityKey }),
+    });
+    const entry = { target, profile: Option.none(), enabled: true };
+    expect(connectionSecurityBadge({ entry, connectedTarget: target })).toEqual({ kind });
+  });
+
   it("marks tailnet origins as end-to-end-encrypted transports", () => {
     expect(
       connectionSecurityBadge({
@@ -265,6 +300,34 @@ describe("connectionSecurityBadge", () => {
     ).toEqual({
       kind: "tls-tunnel",
     });
+  });
+
+  // The desktop app reaches the servers it starts inside WSL at the WSL network's own address.
+  it.each([
+    ["a WSL server beside the primary one", "local:wsl:default", undefined, "local"],
+    ["a WSL primary server", null, true, "local"],
+    ["a saved machine at the same address", "bearer:172.28.1.2", undefined, "unencrypted"],
+    ["a page's server the desktop app did not start", null, undefined, "unencrypted"],
+  ])("marks %s correctly", (_, connectionId, startedByDesktopApp, kind) => {
+    const route = {
+      environmentId: TARGET.environmentId,
+      label: TARGET.label,
+      httpBaseUrl: "http://172.28.1.2:3773",
+      wsBaseUrl: "ws://172.28.1.2:3773",
+    };
+    const target =
+      connectionId === null
+        ? new PrimaryConnectionTarget({
+            ...route,
+            ...(startedByDesktopApp && { startedByDesktopApp }),
+          })
+        : new BearerConnectionTarget({ ...route, connectionId });
+    const profile =
+      connectionId === null
+        ? Option.none()
+        : Option.some(new BearerConnectionProfile({ ...route, connectionId }));
+    const entry: ConnectionCatalogEntry = { target, profile, enabled: true };
+    expect(connectionSecurityBadge({ entry, connectedTarget: target })).toEqual({ kind });
   });
 
   it("marks relay routes as TLS terminated at the tunnel", () => {

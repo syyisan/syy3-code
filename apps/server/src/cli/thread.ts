@@ -1,6 +1,8 @@
 import {
+  NonBlankString,
   OrchestratorMcpFailure,
   OrchestratorMcpThreadListResult,
+  OrchestratorMcpThreadPullRequest,
   OrchestratorMcpThreadReadResult,
   OrchestratorMcpThreadSendResult,
   OrchestratorMcpThreadWaitResult,
@@ -29,17 +31,20 @@ import * as Runtime from "effect/Runtime";
 import * as Schema from "effect/Schema";
 import * as Stdio from "effect/Stdio";
 import * as Stream from "effect/Stream";
+import * as Struct from "effect/Struct";
 import { Argument, Command, Flag, GlobalFlag } from "effect/cli";
 
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import * as ServerConfig from "../config.ts";
 import { mcpToolSession, type McpToolSession } from "../mcp/AcpMcpStdioBridge.ts";
+import { isNativeMaintenanceCommand } from "../orchestration-v2/CommandPolicy.ts";
 import { expandHomePath } from "../os-jank.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import { readLiveServerRuntimeState } from "../serverRuntimeState.ts";
 import { unsetInheritedRepositoryEnv } from "../vcs/VcsProcess.ts";
 import { projectLocationFlags, resolveCliAuthConfig } from "./config.ts";
 import { APP_CLI_COMMAND, APP_NAME } from "@t3tools/shared/appIdentity";
+import { graphemePrefix } from "@t3tools/shared/graphemes";
 
 /**
  * Short enough that a run which stops to ask the user something is noticed
@@ -103,6 +108,7 @@ class ThreadToolMissingError extends Schema.TaggedError<ThreadToolMissingError>(
 
 export class ThreadUsageError extends Schema.TaggedError<ThreadUsageError>()("ThreadUsageError", {
   detail: Schema.String,
+  cause: Schema.optional(Schema.Defect()),
 }) {
   override readonly [Runtime.errorReported] = false;
   override get message(): string {
@@ -319,6 +325,43 @@ const readMessageArgument = Effect.fn("cli.thread.readMessage")(function* (argum
   return text;
 });
 
+const ThreadPullRequestPage = Schema.Struct({
+  pullRequests: Schema.Array(
+    OrchestratorMcpThreadPullRequest.mapFields(Struct.omit(["watchStartedAt"])),
+  ),
+  nextCursor: Schema.NullOr(Schema.String),
+});
+
+/** Thread results preview at most 5 open pull requests; --json prints every linked one. */
+const withAllPullRequests = Effect.fn("cli.thread.withAllPullRequests")(function* <
+  T extends Pick<OrchestratorMcpThreadListItem, "threadId" | "pullRequests" | "pullRequestCount">,
+>(tools: ThreadTools, thread: T) {
+  const preview = thread.pullRequests ?? [];
+  if ((thread.pullRequestCount ?? 0) <= preview.length) return thread;
+  const linked: Array<(typeof ThreadPullRequestPage.Type)["pullRequests"][number]> = [];
+  let cursor: string | null = null;
+  do {
+    const page: typeof ThreadPullRequestPage.Type = yield* tools.call(
+      "list_thread_pull_requests",
+      { threadId: thread.threadId, ...(cursor === null ? {} : { cursor }) },
+      ThreadPullRequestPage,
+    );
+    linked.push(...page.pullRequests);
+    cursor = page.nextCursor;
+  } while (cursor !== null);
+  const keyOf = (pr: { host: string; repository: string; number: number }) =>
+    `${pr.host}/${pr.repository}#${pr.number}`;
+  const previewByKey = new Map(preview.map((pr) => [keyOf(pr), pr]));
+  return {
+    ...thread,
+    pullRequests: linked.map(
+      (pr) =>
+        // The page does not say when a watch started, so leave that out rather than deny it.
+        previewByKey.get(keyOf(pr)) ?? (pr.watching ? pr : { ...pr, watchStartedAt: null }),
+    ),
+  };
+});
+
 const listAllProjects = Effect.fn("cli.thread.listAllProjects")(function* (tools: ThreadTools) {
   const projects: Array<(typeof ProjectListResult.Type)["projects"][number]> = [];
   let cursor: number | null = 0;
@@ -356,7 +399,8 @@ const listGitCheckouts = Effect.fn("cli.thread.listGitCheckouts")(function* (dir
   const stdout = (yield* list(["-z"])) ?? (yield* list([]))?.replaceAll("\n", "\0") ?? "";
   return stdout.split("\0\0").flatMap((record) => {
     const [first = "", ...attributes] = record.split("\0");
-    return first.startsWith("worktree ") && !attributes.includes("bare")
+    const prunable = attributes.some((attribute) => attribute.startsWith("prunable"));
+    return first.startsWith("worktree ") && !attributes.includes("bare") && !prunable
       ? [first.slice("worktree ".length)]
       : [];
   });
@@ -395,9 +439,13 @@ export const resolveProject = Effect.fn("cli.thread.resolveProject")(function* (
       Effect.orElseSucceed(() => value),
     );
   const resolvedTarget = yield* resolveExisting(requestedPath);
-  // An unknown id would otherwise resolve as a not-yet-created path under the cwd's project.
-  if (resolvedTarget === undefined && PROJECT_ID_PATTERN.test(identifier)) {
-    return yield* new ThreadProjectNotFoundError({ identifier });
+  // A shell can leave a trailing CR on an id read from a CRLF file. Respect literal
+  // paths first, but never treat a padded id as a new file in the cwd's project.
+  const trimmedId = identifier.trim();
+  if (resolvedTarget === undefined && PROJECT_ID_PATTERN.test(trimmedId)) {
+    const project = projects.find((project) => project.id === trimmedId);
+    if (project !== undefined) return project;
+    return yield* new ThreadProjectNotFoundError({ identifier: trimmedId });
   }
   const target = resolvedTarget ?? requestedPath;
   const roots = yield* Effect.forEach(projects, (project) =>
@@ -428,9 +476,30 @@ export const resolveProject = Effect.fn("cli.thread.resolveProject")(function* (
       );
   };
 
-  const containingMatch = containingRoots(target, requestedPath)[0];
-  if (resolvedTarget !== undefined && containingMatch !== undefined) return containingMatch.project;
   const projectNotFound = () => new ThreadProjectNotFoundError({ identifier });
+  const selectProject = Effect.fnUntraced(function* (matches: typeof roots) {
+    const [first, second] = matches;
+    if (first === undefined) return yield* projectNotFound();
+    // A Windows registration can keep different casing from the path returned by realPath.
+    const sameRoot = (value: string) => path.relative(first.root, value) === "";
+    if (!second || !sameRoot(second.root) || contains(first.project.workspaceRoot, requestedPath)) {
+      return first.project;
+    }
+    // An unregistered symlink can lead into a folder registered under several names.
+    // Prefer the physical path if registered, never the first alias in list order.
+    const tied = matches.filter(({ root }) => sameRoot(root));
+    const physical = tied.find(({ project }) => sameRoot(project.workspaceRoot));
+    if (physical) return physical.project;
+    const names = tied.map(({ project }) => `${project.title} (${project.id})`);
+    return yield* new ThreadUsageError({
+      detail: `'${identifier}' matches several projects: ${names.join(", ")}. Pass a project id instead.`,
+    });
+  });
+  const containing = containingRoots(target, requestedPath);
+  if (resolvedTarget !== undefined && containing.length > 0) {
+    return yield* selectProject(containing);
+  }
+  const containingMatch = containing[0];
   const statIfExists = (value: string) =>
     fileSystem.stat(value).pipe(
       Effect.catchReason("PlatformError", "NotFound", () => Effect.undefined),
@@ -453,8 +522,8 @@ export const resolveProject = Effect.fn("cli.thread.resolveProject")(function* (
     gitDirectory = yield* realPath(existing);
     checkoutTarget = path.join(gitDirectory, path.relative(existing, target));
     if (info.type === "File") gitDirectory = path.dirname(gitDirectory);
-    const canonical = containingRoots(checkoutTarget, requestedPath)[0];
-    if (canonical !== undefined) {
+    const canonical = containingRoots(checkoutTarget, requestedPath);
+    if (canonical[0] !== undefined) {
       // A registration whose own root is absent only matches by spelling; keep it unless the
       // canonical match is closer.
       const depth = (root: string, candidate: string) => {
@@ -462,9 +531,9 @@ export const resolveProject = Effect.fn("cli.thread.resolveProject")(function* (
         return relative === "" ? 0 : relative.split(path.sep).length;
       };
       return containingMatch?.absent &&
-        depth(containingMatch.root, target) <= depth(canonical.root, checkoutTarget)
+        depth(containingMatch.root, target) <= depth(canonical[0].root, checkoutTarget)
         ? containingMatch.project
-        : canonical.project;
+        : yield* selectProject(canonical);
     }
   }
   if (containingMatch?.absent) return containingMatch.project;
@@ -879,16 +948,24 @@ const finishRun = Effect.fn("cli.thread.finishRun")(function* (
 });
 
 export const titleFromMessage = (message: string) => {
-  const firstLine = message.trim().split("\n")[0]?.trim() ?? "";
+  const firstLine =
+    message
+      .trim()
+      .split(/[\r\n\u2028\u2029]/, 1)[0]
+      ?.trim() ?? "";
   if (firstLine.length <= TITLE_MAX_CHARS) return firstLine;
-  let end = TITLE_MAX_CHARS - 1;
-  const previous = firstLine.charCodeAt(end - 1);
-  const next = firstLine.charCodeAt(end);
-  if (previous >= 0xd800 && previous <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) {
-    end -= 1;
-  }
-  return `${firstLine.slice(0, end).trimEnd()}…`;
+  return `${graphemePrefix(firstLine, TITLE_MAX_CHARS - 1).trimEnd()}…`;
 };
+
+/** A title read off a `/compact` message was not chosen, so the next real message names the thread. */
+export const launchTitle = (title: Option.Option<string>, message: string) =>
+  Option.match(title, {
+    onSome: (title) => ({ title, generateTitle: false }),
+    onNone: () => ({
+      title: titleFromMessage(message),
+      generateTitle: isNativeMaintenanceCommand({ text: message, attachments: [] }),
+    }),
+  });
 
 const launchWorkspaceStrategy = (input: {
   readonly worktree: Option.Option<string>;
@@ -986,12 +1063,15 @@ const decodeThreadIdValue = Schema.decodeUnknownEffect(ThreadId);
 const decodeTitle = Schema.decodeUnknownEffect(TrimmedNonEmptyString);
 const decodeThreadId = (value: string) =>
   decodeThreadIdValue(value.trim()).pipe(
-    Effect.mapError(() => new ThreadUsageError({ detail: `'${value}' is not a thread id.` })),
+    Effect.mapError(
+      (cause) => new ThreadUsageError({ detail: `'${value}' is not a thread id.`, cause }),
+    ),
   );
 
 const threadListCommand = Command.make("list", {
   ...projectLocationFlags,
   project: Flag.String("project").pipe(
+    Flag.withSchema(NonBlankString),
     Flag.withDescription("Project id or a path inside the project. Defaults to this directory."),
     Flag.withDefault("."),
   ),
@@ -1017,7 +1097,9 @@ const threadListCommand = Command.make("list", {
           cursor = page.nextCursor;
         }
         if (flags.json) {
-          return yield* printJson(threads);
+          return yield* printJson(
+            yield* Effect.forEach(threads, (thread) => withAllPullRequests(tools, thread)),
+          );
         }
         for (const thread of threads) {
           const status = thread.waitingForInput === true ? "needs input" : thread.status;
@@ -1031,6 +1113,7 @@ const threadListCommand = Command.make("list", {
 const threadStartCommand = Command.make("start", {
   ...projectLocationFlags,
   project: Argument.String("project").pipe(
+    Argument.withSchema(NonBlankString),
     Argument.withDescription("Project id or a path inside the project, such as ."),
   ),
   message: messageArgument,
@@ -1079,9 +1162,10 @@ const threadStartCommand = Command.make("start", {
       const output = yield* readOutputSchema(flags.outputSchema);
       const workspaceStrategy = yield* launchWorkspaceStrategy(flags);
       const modelSelection = yield* launchModelSelection(flags);
-      const title = yield* decodeTitle(
-        Option.getOrElse(flags.title, () => titleFromMessage(message)),
-      ).pipe(Effect.mapError(() => new ThreadUsageError({ detail: "The title is empty." })));
+      const launch = launchTitle(flags.title, message);
+      const title = yield* decodeTitle(launch.title).pipe(
+        Effect.mapError((cause) => new ThreadUsageError({ detail: "The title is empty.", cause })),
+      );
       yield* withThreadTools(
         flags,
         Effect.fn("cli.thread.start")(function* (tools) {
@@ -1091,7 +1175,7 @@ const threadStartCommand = Command.make("start", {
             {
               projectId: project.id,
               title,
-              ...(flags.generateTitle ? { generateTitle: true } : {}),
+              ...(flags.generateTitle || launch.generateTitle ? { generateTitle: true } : {}),
               message,
               ...output,
               ...(workspaceStrategy === undefined ? {} : { workspaceStrategy }),
@@ -1134,6 +1218,7 @@ const PendingRequestAnswered = Schema.Struct({ sequence: NonNegativeInt });
 /**
  * A fixed choice or checkbox named by the message, or the original text when custom answers
  * are allowed. A checkbox must be sent as a list so ACP forms don't treat it as "Other".
+ * A message can check several boxes, one per line or separated by commas.
  */
 function messageAnswer(
   question: (typeof PendingQuestions.Type)["questions"][number],
@@ -1143,20 +1228,28 @@ function messageAnswer(
   if (allowsCustomAnswer && question.multiSelect !== true) return message;
   const options = question.options.map(({ label, value }) => ({ label, value: value ?? label }));
   // Provider values are exact: two options can differ only in whitespace.
-  const exact = options.some(({ value }) => value === message);
-  const text = message.trim();
-  const named = exact
-    ? [message]
-    : [
-        ...new Set(
-          options
-            .filter(({ label, value }) => label.trim() === text || value.trim() === text)
-            .map(({ value }) => value),
-        ),
-      ];
-  const [value, ...others] = named;
-  if (value === undefined || others.length > 0) return allowsCustomAnswer ? message : null;
-  return question.multiSelect === true ? [value] : value;
+  const optionNamed = (name: string) => {
+    if (options.some(({ value }) => value === name)) return name;
+    const text = name.trim();
+    const [value, ...others] = new Set(
+      options
+        .filter(({ label, value }) => label.trim() === text || value.trim() === text)
+        .map(({ value }) => value),
+    );
+    return others.length > 0 ? undefined : value;
+  };
+  const value = optionNamed(message);
+  if (question.multiSelect !== true) return value ?? null;
+  if (value !== undefined) return [value];
+  // An option's own name can hold a comma, so lines are tried first.
+  for (const separator of ["\n", ","]) {
+    const names = message.split(separator).filter((name) => name.trim() !== "");
+    const values = names.map(optionNamed);
+    if (values.length > 0 && values.every((named) => named !== undefined)) {
+      return [...new Set(values)];
+    }
+  }
+  return allowsCustomAnswer ? message : null;
 }
 
 /**
@@ -1167,6 +1260,8 @@ const answerPendingQuestion = Effect.fn("cli.thread.answerPendingQuestion")(func
   tools: ThreadTools,
   threadId: ThreadId,
   message: string,
+  hasOutputSchema: boolean,
+  fresh: boolean,
 ) {
   const { requestIds } = yield* tools.call(
     "t3_pending_request",
@@ -1175,6 +1270,16 @@ const answerPendingQuestion = Effect.fn("cli.thread.answerPendingQuestion")(func
   );
   const [requestId, ...others] = requestIds;
   if (requestId === undefined) return null;
+  if (hasOutputSchema) {
+    return yield* new ThreadUsageError({
+      detail: `Thread ${threadId} is waiting on a question, and an answer cannot carry --output-schema. Send the answer without it.`,
+    });
+  }
+  if (fresh) {
+    return yield* new ThreadUsageError({
+      detail: `Thread ${threadId} is waiting on a question, so --fresh can't start a new session. Answer the question first (send without --fresh, or in ${APP_NAME}).`,
+    });
+  }
   if (others.length > 0) {
     return yield* new ThreadUsageError({
       detail: `Thread ${threadId} is waiting on ${requestIds.length} questions. Answer them in syy3code.`,
@@ -1208,6 +1313,12 @@ const threadSendCommand = Command.make("send", {
   ...projectLocationFlags,
   thread: threadArgument,
   message: messageArgument,
+  fresh: Flag.Boolean("fresh").pipe(
+    Flag.withDescription(
+      "Start a new provider session without the thread's earlier context, like /clear in the composer.",
+    ),
+    Flag.withDefault(false),
+  ),
   outputSchema: outputSchemaFlag,
   wait: waitFlag,
   json: jsonFlag,
@@ -1225,7 +1336,13 @@ const threadSendCommand = Command.make("send", {
         Effect.fn("cli.thread.send")(function* (tools) {
           // Work already running when this is sent is not this message's to wait for.
           const followWakes = flags.wait ? yield* threadIsIdle(tools, threadId) : false;
-          const requestId = yield* answerPendingQuestion(tools, threadId, message);
+          const requestId = yield* answerPendingQuestion(
+            tools,
+            threadId,
+            message,
+            Option.isSome(flags.outputSchema),
+            flags.fresh,
+          );
           if (requestId !== null) {
             if (flags.wait) {
               const { thread } = yield* tools.call(
@@ -1244,7 +1361,13 @@ const threadSendCommand = Command.make("send", {
           }
           const sent = yield* tools.call(
             "t3_thread_send",
-            { threadId, message, mode: "queue", ...output },
+            {
+              threadId,
+              message,
+              mode: "queue",
+              ...(flags.fresh ? { freshContext: true } : {}),
+              ...output,
+            },
             OrchestratorMcpThreadSendResult,
           );
           if (flags.wait) {
@@ -1268,6 +1391,7 @@ const threadShowCommand = Command.make("show", {
   ...projectLocationFlags,
   thread: threadArgument,
   messages: Flag.Int("messages").pipe(
+    Flag.withSchema(NonNegativeInt),
     Flag.withDescription("How many of the latest messages to print."),
     Flag.withDefault(10),
   ),
@@ -1295,13 +1419,20 @@ const threadShowCommand = Command.make("show", {
                       ? "system"
                       : "user",
                 runId: item.runId,
+                createdBy: item.createdBy,
+                creationSource: item.creationSource,
+                senderThreadId: item.senderThreadId ?? null,
                 text,
               })),
             ),
           );
           const error = yield* latestRunError(tools, thread);
           if (flags.json) {
-            return yield* printJson({ thread, messages, error });
+            return yield* printJson({
+              thread: yield* withAllPullRequests(tools, thread),
+              messages,
+              error,
+            });
           }
           yield* Console.log(thread.title);
           yield* Console.log(
@@ -1327,6 +1458,38 @@ const threadShowCommand = Command.make("show", {
   ),
 );
 
+const ThreadOrganized = Schema.Union([
+  Schema.Struct({ sequence: NonNegativeInt }),
+  Schema.Struct({ settlesWhenTurnEnds: Schema.Literal(true) }),
+]);
+
+const makeSettlementCommand = (action: "settle" | "unsettle") =>
+  Command.make(action, {
+    ...projectLocationFlags,
+    thread: threadArgument,
+    json: jsonFlag,
+  }).pipe(
+    Command.withDescription(
+      action === "settle"
+        ? "Settle a thread so it leaves the active list. A new message brings it back."
+        : "Bring a settled thread back to the active list.",
+    ),
+    Command.withHandler((flags) =>
+      Effect.gen(function* () {
+        const threadId = yield* decodeThreadId(flags.thread);
+        yield* withThreadTools(
+          flags,
+          Effect.fn("cli.thread.organize")(function* (tools) {
+            yield* tools.call("t3_thread_organize", { threadId, action }, ThreadOrganized);
+            yield* flags.json
+              ? printJson({ threadId, settled: action === "settle" })
+              : Console.log(action === "settle" ? "Settled." : "Unsettled.");
+          }),
+        );
+      }).pipe(reportThreadErrors),
+    ),
+  );
+
 export const threadCommand = Command.make("thread").pipe(
   Command.withDescription("Start, message, and read threads on the running server."),
   Command.withSubcommands([
@@ -1334,5 +1497,7 @@ export const threadCommand = Command.make("thread").pipe(
     threadStartCommand,
     threadSendCommand,
     threadShowCommand,
+    makeSettlementCommand("settle"),
+    makeSettlementCommand("unsettle"),
   ]),
 );

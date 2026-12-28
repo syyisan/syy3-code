@@ -377,8 +377,7 @@ async function readArchiveParts(zip: Yauzl.ZipFile, extension: string) {
 
 const NOTEBOOK_CELL_TYPES = ["code", "markdown", "raw"];
 
-// Agents read this text, so it stays apart from `terminalOutputCollapseRedraws`, whose result
-// follows how previews draw tabs and wide glyphs.
+// Agents read this text. Keep its redraw rules independent of the notebook preview.
 function lastFrame(line: string): string {
   let row = "";
   for (const frame of line.split("\r").reverse())

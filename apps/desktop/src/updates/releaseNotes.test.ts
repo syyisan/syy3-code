@@ -3,6 +3,15 @@ import { describe, expect, it } from "vite-plus/test";
 import { normalizeDesktopUpdateReleaseNotes } from "./releaseNotes.ts";
 
 describe("normalizeDesktopUpdateReleaseNotes", () => {
+  it("cuts a long change without splitting a flag", () => {
+    const result = normalizeDesktopUpdateReleaseNotes(
+      `- ${"A".repeat(215)}🇯🇵 and more`,
+      "1.2.3",
+      "latest",
+    );
+    expect(result.releaseNotes[0]?.items).toEqual([`${"A".repeat(215)}...`]);
+  });
+
   it("preserves version and threshold comparisons mixed with HTML", () => {
     const result = normalizeDesktopUpdateReleaseNotes(
       "- Warn on Node < 24\n- Allow files > 1 MB\n- <b>Fix</b> flags",

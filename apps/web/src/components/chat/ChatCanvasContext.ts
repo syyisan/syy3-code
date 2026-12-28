@@ -17,6 +17,8 @@ export const ChatCanvasContext = createContext<{
   previewKey: string | null;
   measureDetailsCard: (measurement: DetailsCardMeasurement) => void;
   detailsCardTopInset: number;
+  /** The measured card width, which a popover also takes where no inline card fits. */
+  detailsCardWidth: number;
   /** Where an inline card sits when nothing overlaps it; null when the canvas is too narrow. */
   preferredDetailsCard: ReturnType<typeof resolveThreadDetailsCardLayout>;
   /** Where the inline card sits now; null when it shows as a popover. */

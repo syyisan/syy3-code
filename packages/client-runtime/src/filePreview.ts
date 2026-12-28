@@ -3,6 +3,30 @@ import { msg } from "gt-i18n";
 import { translatableError } from "./errors/translatable.ts";
 import { decodeFilePreviewText, FILE_TEXT_PREVIEW_MAX_BYTES } from "@t3tools/shared/filePreview";
 
+function declaresHtmlEncoding(html: string): boolean {
+  // Each match consumes its whole tag: one pattern for tag and attribute rescans the page from
+  // every unclosed `<meta`.
+  for (const [tag] of html.matchAll(/<(?:meta|\?xml)\b[^>]*/gi)) {
+    if ((tag[1] === "?" ? /\bencoding\s*=/i : /\bcharset\s*=/i).test(tag)) return true;
+  }
+  return false;
+}
+
+/**
+ * The text of a UTF-8 page that declares no encoding, which browsers read as Windows-1252. Null for
+ * any other page. A declaration wins over valid UTF-8 bytes: ISO-2022-JP is all ASCII.
+ */
+export function decodeUndeclaredUtf8Html(
+  bytes: ArrayBuffer | Uint8Array<ArrayBuffer>,
+): string | null {
+  try {
+    const html = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    return declaresHtmlEncoding(html) ? null : html;
+  } catch {
+    return null;
+  }
+}
+
 const RETRY_DELAY_MS = 2_000;
 
 /** Failures another download cannot change: the host refused the file, or its bytes are not text. */

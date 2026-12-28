@@ -257,7 +257,7 @@ export async function rewindToMessage(input: {
         title: m(msg("Some repositories were not rewound")),
         description: m(
           msg(
-            "{count, plural, one {{repositories} had no snapshot from before these turns, so it keeps the changes. Check the uncommitted changes there.} other {{repositories} had no snapshot from before these turns, so they keep the changes. Check the uncommitted changes there.}}",
+            "{count, plural, one {{repositories} could not be rewound, so it keeps the changes. Check the uncommitted changes there.} other {{repositories} could not be rewound, so they keep the changes. Check the uncommitted changes there.}}",
             { repositories: unrestored.join(", "), count: unrestored.length },
           ),
         ),

@@ -6,6 +6,7 @@ import {
   observeServerTime,
   recordServerClock,
   secondTick,
+  fromServerClock,
   toServerClock,
 } from "./clock.ts";
 
@@ -90,6 +91,21 @@ describe("deadlineStore", () => {
     expect(store.getSnapshot()).toBe(false);
     expect(listener).not.toHaveBeenCalled();
     vi.advanceTimersByTime(1_000);
+    expect(store.getSnapshot()).toBe(true);
+    expect(listener).toHaveBeenCalledTimes(1);
+    unsubscribe();
+  });
+
+  it("passes within a minute of waking from a sleep that stopped its timer", () => {
+    vi.useFakeTimers({ now: 0 });
+    const deadline = 30 * 60_000;
+    const store = deadlineStore(deadline);
+    const listener = vi.fn();
+    const unsubscribe = store.subscribe(listener);
+    vi.advanceTimersByTime(5 * 60_000);
+    // The wall clock moves on while the machine sleeps; its timers do not.
+    vi.setSystemTime(deadline + 60 * 60_000);
+    vi.advanceTimersByTime(60_000);
     expect(store.getSnapshot()).toBe(true);
     expect(listener).toHaveBeenCalledTimes(1);
     unsubscribe();
@@ -193,6 +209,7 @@ describe("server clock", () => {
       receivedAtMs: HOUR + 1_050,
     });
     expect(toServerClock(environmentId, HOUR + 1_900)).toBe(2_000);
+    expect(fromServerClock(environmentId, 2_000)).toBe(HOUR + 1_900);
   });
 
   it("leaves clocks that agree within the round trip unshifted", () => {

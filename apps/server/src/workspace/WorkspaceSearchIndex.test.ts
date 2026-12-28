@@ -1,4 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off
+import * as NodeFS from "node:fs";
 import * as NodeModule from "node:module";
 import {
   FileFinder,
@@ -598,8 +599,8 @@ it.live("answers content searches with git grep while a slow content index build
         `${" ".repeat(507)}tokenized`,
         `é token ${"d".repeat(600)} token`,
         `é tokenized${" ".repeat(600)}token`,
-        // The cap falls inside the emoji, so the shown line drops it whole.
-        `token ${"a".repeat(505)}😀`,
+        // The cap falls inside the flag, so the shown line drops it whole.
+        `token ${"a".repeat(504)}🇯🇵`,
       ].join("\n"),
     );
     const longLines = (input: Partial<Parameters<typeof searchIndex.searchContents>[0]>) =>
@@ -616,7 +617,7 @@ it.live("answers content searches with git grep while a slow content index build
       [1, 512, []],
       [3, 512, [{ start: 2, end: 7 }]],
       [4, 512, []],
-      [5, 511, [{ start: 0, end: 5 }]],
+      [5, 510, [{ start: 0, end: 5 }]],
     ];
     expect(yield* longLines({ wholeWord: true })).toEqual(wholeWordLines);
     expect(yield* longLines({ query: "tok+en", wholeWord: true, useRegex: true })).toEqual(
@@ -627,7 +628,7 @@ it.live("answers content searches with git grep while a slow content index build
       [2, 512, []],
       [3, 512, [{ start: 2, end: 7 }]],
       [4, 512, [{ start: 2, end: 11 }]],
-      [5, 511, [{ start: 0, end: 5 }]],
+      [5, 510, [{ start: 0, end: 5 }]],
     ]);
 
     // Windows cannot name a file with a newline.
@@ -757,6 +758,7 @@ function fakeSymlinkFinder(
   const finder = {
     destroy: vi.fn(),
     waitForIndexReady: vi.fn(async () => ({ ok: true as const, value: true })),
+    scanFilesAsync: async () => ({ ok: true as const, value: undefined }),
     // fff's isScanning waits on the picker lock on the JS thread.
     isScanning: () => {
       throw new Error("isScanning must not run on the JS thread");
@@ -797,6 +799,154 @@ function fakeSymlinkFinder(
 
 const listedPaths = (searchIndex: WorkspaceSearchIndex.WorkspaceSearchIndex["Service"]) =>
   searchIndex.list().pipe(Effect.map((result) => result.entries.map((entry) => entry.path)));
+
+type GitListing = "works" | "fails" | "times out" | "is cut off" | "breaks inside build";
+
+/** A repository whose exclude file hides `private/`, and a Git that lists ignored paths as told. */
+const makeExcludedWorkspace = Effect.fn("makeExcludedWorkspace")(function* (initial: GitListing) {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const vcsProcess = yield* VcsProcess.VcsProcess;
+  const cwd = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-search-exclude-" });
+  yield* vcsProcess.run({ operation: "test.gitInit", command: "git", args: ["init"], cwd });
+  const write = Effect.fnUntraced(function* (relativePath: string, contents: string) {
+    const absolutePath = path.join(cwd, relativePath);
+    yield* fileSystem.makeDirectory(path.dirname(absolutePath), { recursive: true });
+    yield* fileSystem.writeFileString(absolutePath, contents);
+  });
+  const exclude = (rules: string) => write(".git/info/exclude", rules);
+  yield* exclude("private/\nbuild/\n*.env\n");
+  yield* write(".ignore", "!build/\n");
+  const files = ["build/out.txt", "build/secret.env", "notes.txt", "private/key.txt"];
+  for (const file of files) yield* write(file, "");
+  const git = { listing: initial, listings: 0 };
+  const service: VcsProcess.VcsProcess["Service"] = {
+    ...vcsProcess,
+    run: Effect.fnUntraced(function* (input) {
+      if (input.operation !== "WorkspaceSearchIndex.listGitIgnoredPaths") {
+        return yield* vcsProcess.run(input);
+      }
+      const inside = input.args.includes("--cached");
+      if (!inside) git.listings += 1;
+      const listing =
+        git.listing === "breaks inside build" ? (inside ? "fails" : "works") : git.listing;
+      if (listing === "works") return yield* vcsProcess.run(input);
+      if (listing === "times out") yield* Effect.sleep("10 seconds");
+      return {
+        exitCode: ChildProcessSpawner.ExitCode(listing === "is cut off" ? 0 : 128),
+        stdout: "",
+        stderr: "",
+        stdoutTruncated: listing === "is cut off",
+        stderrTruncated: false,
+      };
+    }),
+  };
+  const make = () =>
+    WorkspaceSearchIndex.make(cwd).pipe(Effect.provideService(VcsProcess.VcsProcess, service));
+  const fakeIndex = () =>
+    fakeSymlinkFinder([], { indexed: files.map((file) => ({ path: file, kind: "file" })) });
+  return { cwd, exclude, git, make, fakeIndex };
+});
+const filesIn = (searchIndex: WorkspaceSearchIndex.WorkspaceSearchIndex["Service"]) =>
+  listedPaths(searchIndex).pipe(Effect.map((paths) => paths.filter((name) => /\./.test(name))));
+
+it.effect.each(["fails", "is cut off", "times out", "breaks inside build"] as const)(
+  "keeps hiding what Git ignored when a later listing %s",
+  (listing) =>
+    Effect.gen(function* () {
+      const { exclude, git, make, fakeIndex } = yield* makeExcludedWorkspace("works");
+      fakeIndex();
+      const searchIndex = yield* make();
+      expect(yield* filesIn(searchIndex)).toEqual(["build/out.txt", "notes.txt"]);
+
+      git.listing = listing;
+      const refresh = yield* Effect.forkChild(searchIndex.refresh());
+      yield* TestClock.adjust("10 seconds");
+      yield* Fiber.join(refresh);
+      expect(git.listings).toBe(2);
+      git.listing = listing === "times out" ? "fails" : listing;
+      expect(yield* filesIn(searchIndex)).toEqual(["build/out.txt", "notes.txt"]);
+
+      // The failure left the list due, so a search reads the new rules without another refresh.
+      yield* exclude("notes.txt\nprivate/\nbuild/\n*.env\n");
+      git.listing = "works";
+      yield* TestClock.adjust("30 seconds");
+      expect(yield* filesIn(searchIndex)).toEqual(["build/out.txt"]);
+    }).pipe(Effect.scoped, Effect.provide(testLayer)),
+);
+
+it.effect.each([
+  { where: "outside a repository", init: undefined },
+  { where: "in a bare repository", init: ["init", "--bare"] },
+])("lists ignored paths once $where", ({ init }) =>
+  Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const vcsProcess = yield* VcsProcess.VcsProcess;
+    const cwd = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-search-no-git-" });
+    if (init) yield* vcsProcess.run({ operation: "test.gitInit", command: "git", args: init, cwd });
+    fakeSymlinkFinder([], { indexed: [{ path: "notes.txt", kind: "file" }] });
+    const run = vi.fn(vcsProcess.run);
+    const searchIndex = yield* WorkspaceSearchIndex.make(cwd).pipe(
+      Effect.provideService(VcsProcess.VcsProcess, { ...vcsProcess, run }),
+    );
+
+    expect(yield* filesIn(searchIndex)).toEqual(["notes.txt"]);
+    expect(run).toHaveBeenCalledTimes(1);
+  }).pipe(Effect.scoped, Effect.provide(testLayer)),
+);
+
+it.effect("keeps hiding what Git ignored at a filesystem root when a later listing fails", () =>
+  Effect.gen(function* () {
+    const path = yield* Path.Path;
+    const { cwd, git, make } = yield* makeExcludedWorkspace("works");
+    const searchIndex = yield* make().pipe(
+      Effect.provideService(Path.Path, {
+        ...path,
+        dirname: (directory) => (directory === cwd ? cwd : path.dirname(directory)),
+      }),
+    );
+    git.listing = "fails";
+    yield* searchIndex.refresh();
+    expect(git.listings).toBe(2);
+    expect((yield* searchIndex.search("key", 50)).entries).toEqual([]);
+  }).pipe(Effect.scoped, Effect.provide(testLayer)),
+);
+
+it.effect("asks Git again at the next search when the first listing failed", () =>
+  Effect.gen(function* () {
+    const { git, make, fakeIndex } = yield* makeExcludedWorkspace("fails");
+    fakeIndex();
+    const searchIndex = yield* make();
+    git.listing = "works";
+
+    expect(yield* filesIn(searchIndex)).toEqual(["build/out.txt", "notes.txt"]);
+    yield* filesIn(searchIndex);
+    expect(git.listings).toBe(2);
+  }).pipe(Effect.scoped, Effect.provide(testLayer)),
+);
+
+it.effect("does not hold up every search while Git keeps timing out", () =>
+  Effect.gen(function* () {
+    const { git, make, fakeIndex } = yield* makeExcludedWorkspace("fails");
+    fakeIndex();
+    const searchIndex = yield* make();
+    git.listing = "times out";
+    const search = searchIndex.search("", 50, "file");
+
+    const first = yield* Effect.forkChild(search);
+    yield* TestClock.adjust("1 second");
+    yield* Fiber.join(first);
+    // The clock stands still, so none of these waits for Git, during the retry or after it.
+    for (let index = 0; index < 5; index += 1) yield* search;
+    yield* TestClock.adjust("9 seconds");
+    for (let index = 0; index < 5; index += 1) yield* search;
+    expect(git.listings).toBe(2);
+
+    git.listing = "works";
+    yield* TestClock.adjust("5 seconds");
+    expect(yield* filesIn(searchIndex)).toEqual(["build/out.txt", "notes.txt"]);
+  }).pipe(Effect.scoped, Effect.provide(testLayer)),
+);
 
 it.effect("reads symlinks again after the watcher reports a change", () =>
   Effect.scoped(
@@ -1030,6 +1180,65 @@ it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
         expect(result).toBe("WorkspaceSearchIndexCreateFailed");
       }),
     ).pipe(Effect.provide(testLayer)),
+);
+
+// fff refuses a drive, a share or `/`. A temp folder stands in for one.
+it.effect("searches names in a workspace at a filesystem root", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const vcsProcess = yield* VcsProcess.VcsProcess;
+    const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-search-root-" });
+    yield* vcsProcess.run({ operation: "test.gitInit", command: "git", args: ["init"], cwd: root });
+    for (const file of [
+      "photos/readme-first/a.png",
+      "projects/deep/er/readme.md",
+      "projects/deep/er/[id].ts",
+      "node_modules/readme/readme.md",
+      "build/readme.md",
+      "$RECYCLE.BIN/readme.md",
+    ]) {
+      yield* fs.makeDirectory(path.dirname(path.join(root, file)), { recursive: true });
+      yield* fs.writeFileString(path.join(root, file), "");
+    }
+    yield* fs.writeFileString(path.join(root, ".gitignore"), "build/\n");
+    const create = vi.spyOn(FileFinder, "create");
+
+    const searchIndex = yield* WorkspaceSearchIndex.make(root).pipe(
+      Effect.provideService(Path.Path, {
+        ...path,
+        dirname: (directory) => (directory === root ? root : path.dirname(directory)),
+      }),
+    );
+    const search = (...input: Parameters<typeof searchIndex.search>) =>
+      searchIndex.search(...input).pipe(Effect.map(({ entries }) => entries.map((e) => e.path)));
+
+    expect(yield* searchIndex.search("README", 50)).toEqual({
+      entries: [
+        { path: "projects/deep/er/readme.md", kind: "file" },
+        { path: "photos/readme-first", kind: "directory" },
+        { path: "photos/readme-first/a.png", kind: "file" },
+      ],
+      truncated: false,
+    });
+    expect(yield* searchIndex.search("readme", 1)).toMatchObject({ truncated: true });
+    expect(yield* search("deep/er", 1)).toEqual(["projects/deep/er"]);
+    expect(yield* search("[id]", 50)).toEqual(["projects/deep/er/[id].ts"]);
+    expect(yield* search("*.md", 50)).toEqual(["projects/deep/er/readme.md"]);
+    expect(yield* search("", 50, undefined, true)).toEqual(["photos/readme-first/a.png"]);
+    expect(yield* search("", 50, "directory")).toEqual([
+      "photos",
+      "photos/readme-first",
+      "projects",
+      "projects/deep",
+      "projects/deep/er",
+    ]);
+
+    yield* fs.writeFileString(path.join(root, "added.txt"), "");
+    yield* searchIndex.refresh();
+    expect(yield* search("added", 50)).toEqual(["added.txt"]);
+    expect(create).not.toHaveBeenCalled();
+  }).pipe(Effect.scoped, Effect.provide(testLayer)),
 );
 
 // ripgrep and fff let a matching `.ignore` decide ahead of `.gitignore`, so Git's list must not hide it.
@@ -1731,6 +1940,68 @@ it.live("releases a watcher subscription that arrives after the index closes", (
   }).pipe(Effect.scoped, Effect.provide(testLayer)),
 );
 
+// Elsewhere `//tmp/x` opens `/tmp/x` while reading as a share, so a real link stands in for one.
+it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+  "indexes only symlinks that stay off other shares",
+  () =>
+    Effect.forEach(
+      [
+        { platform: "win32", kept: ["file-link", "folder-link", "linked/through"] },
+        {
+          platform: "linux",
+          kept: ["file-link", "folder-link", "linked/through", "on-share", "via"],
+        },
+      ] as const,
+      (expected) =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const parent = yield* fs.makeTempDirectoryScoped({ prefix: "t3-share-symlinks-" });
+          const real = path.join(parent, "packages", "app");
+          const cwd = path.join(parent, "opened");
+          yield* fs.makeDirectory(path.join(real, "linked"), { recursive: true });
+          yield* fs.makeDirectory(path.join(real, "folder"));
+          yield* fs.writeFileString(path.join(real, "folder", "a.ts"), "a\n");
+          yield* fs.symlink(real, cwd);
+          yield* fs.symlink("folder/a.ts", path.join(real, "file-link"));
+          yield* fs.symlink("folder", path.join(real, "folder-link"));
+          yield* fs.symlink(path.join(cwd, "folder/a.ts"), path.join(real, "linked", "through"));
+          yield* fs.symlink(`/${real}/folder`, path.join(real, "on-share"));
+          yield* fs.symlink(`/${real}/folder`, path.join(parent, "packages", "brand"));
+          yield* fs.symlink("../brand/a.ts", path.join(real, "via"));
+
+          const finder = {
+            destroy: () => undefined,
+            waitForIndexReady: async () => ({ ok: true, value: true }),
+            getScanProgressAsync: async () => ({ ok: true, value: { isScanning: false } }),
+            watchAsync: async () => ({ ok: true, value: () => undefined }),
+            directorySearchAsync: async () => ({
+              ok: true,
+              value: { items: ["folder", "linked"].map((relativePath) => ({ relativePath })) },
+            }),
+            mixedSearchAsync: async () => ({ ok: true, value: { items: [], totalMatched: 0 } }),
+          } as unknown as FileFinder;
+          const index = yield* WorkspaceSearchIndex.make(cwd).pipe(
+            Effect.provideService(HostProcess.Platform, expected.platform),
+            Effect.provideService(WorkspaceSearchIndex.FileFinderCreate, () => ({
+              ok: true,
+              value: finder,
+            })),
+          );
+          const { entries } = yield* index
+            .list()
+            .pipe(Effect.provideService(HostProcess.Platform, expected.platform));
+          expect(
+            entries
+              .map((entry) => entry.path)
+              .filter((entry) => entry !== "folder" && entry !== "linked")
+              .toSorted(),
+          ).toEqual(expected.kept);
+        }).pipe(Effect.scoped, Effect.provide(testLayer)),
+      { discard: true },
+    ),
+);
+
 it.effect("rereads the folders that changed since the last symlink scan", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
@@ -1820,6 +2091,111 @@ it.effect("rereads the folders that changed since the last symlink scan", () =>
     yield* fs.rename(staged, path.join(cwd, "tree"));
     expect(yield* listLinks).toEqual(["late/link", "tree/sub/link"]);
   }).pipe(Effect.scoped, Effect.provide(testLayer)),
+);
+
+it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+  "opens no remembered folder that became a link onto another share",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      yield* TestClock.setTime(4_102_444_800_000);
+      const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "t3-replaced-folders-" });
+      const outside = yield* fs.makeTempDirectoryScoped({ prefix: "t3-replaced-outside-" });
+      const directories = ["early", "early/sub", "late", "nested/deep", "zone"];
+      for (const directory of directories) {
+        yield* fs.makeDirectory(path.join(cwd, directory), { recursive: true });
+        yield* fs.makeDirectory(path.join(outside, directory), { recursive: true });
+      }
+      yield* fs.makeDirectory(path.join(cwd, "local"));
+      let emit: ((events: ReadonlyArray<WatchEvent>) => void) | undefined;
+      const finder = {
+        destroy: () => undefined,
+        waitForIndexReady: async () => ({ ok: true, value: true }),
+        getScanProgressAsync: async () => ({ ok: true, value: { isScanning: false } }),
+        watchAsync: async (onBatch: (events: ReadonlyArray<WatchEvent>) => void) => {
+          emit = onBatch;
+          return { ok: true, value: () => undefined };
+        },
+        directorySearchAsync: async () => ({
+          ok: true,
+          value: { items: directories.map((relativePath) => ({ relativePath })) },
+        }),
+        mixedSearchAsync: async () => ({ ok: true, value: { items: [], totalMatched: 0 } }),
+      } as unknown as FileFinder;
+
+      const require = NodeModule.createRequire(import.meta.url);
+      const nodeFs: {
+        statSync: (target: string, ...rest: Array<never>) => unknown;
+      } = require("node:fs");
+      const nodeFsPromises: {
+        readdir: (target: string, ...rest: Array<never>) => Promise<unknown>;
+      } = require("node:fs/promises");
+      const { statSync } = nodeFs;
+      const { readdir } = nodeFsPromises;
+      const opened = new Set<string>();
+      let whenStamped: (relative: string) => void = () => {};
+      const note = (target: string) => {
+        const relative = path.relative(cwd, target);
+        if (!relative.startsWith("..")) opened.add(relative);
+        return relative;
+      };
+      yield* Effect.acquireRelease(
+        Effect.sync(() => {
+          nodeFs.statSync = (target, ...rest) => {
+            const relative = note(target);
+            const stats = statSync(target, ...rest);
+            whenStamped(relative);
+            return stats;
+          };
+          nodeFsPromises.readdir = (target, ...rest) => {
+            note(target);
+            return readdir(target, ...rest);
+          };
+          NodeModule.syncBuiltinESMExports();
+        }),
+        () =>
+          Effect.sync(() => {
+            nodeFs.statSync = statSync;
+            nodeFsPromises.readdir = readdir;
+            NodeModule.syncBuiltinESMExports();
+          }),
+      );
+      const replace = (directory: string) => {
+        NodeFS.renameSync(path.join(cwd, directory), path.join(outside, `old-${directory}`));
+        NodeFS.symlinkSync(`/${outside}/${directory}`, path.join(cwd, directory));
+      };
+
+      yield* Effect.gen(function* () {
+        const index = yield* WorkspaceSearchIndex.make(cwd).pipe(
+          Effect.provideService(WorkspaceSearchIndex.FileFinderCreate, () => ({
+            ok: true,
+            value: finder,
+          })),
+        );
+        const openedByScan = Effect.gen(function* () {
+          opened.clear();
+          emit?.([{ kind: "created", path: path.join(outside, "unrelated") }]);
+          yield* index.list();
+          return [...opened].toSorted();
+        });
+        expect(yield* openedByScan).toEqual(["", ...directories]);
+        replace("early");
+        replace("nested");
+        expect(yield* openedByScan).toEqual(["", "late", "zone"]);
+        // Replaced after this scan looked at it, before it is read.
+        const reads: string[] = [];
+        yield* fs.symlink(path.join(cwd, "local"), path.join(cwd, "late", "link"));
+        whenStamped = (relative) => {
+          if (relative !== "zone") return;
+          whenStamped = () => {};
+          replace("late");
+          opened.clear();
+        };
+        reads.push(...(yield* openedByScan));
+        expect(reads).not.toContain("late");
+      }).pipe(Effect.provideService(HostProcess.Platform, "win32"));
+    }).pipe(Effect.scoped, Effect.provide(testLayer)),
 );
 
 it.live("restricts warmup regex ranges to matched literal paths and skips empty results", () =>

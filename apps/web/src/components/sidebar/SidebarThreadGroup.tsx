@@ -8,6 +8,7 @@ import {
   type GroupDifferences,
   type NestedMember,
 } from "@t3tools/client-runtime/state/thread-groups";
+import { toServerClockIso } from "@t3tools/client-runtime/clock";
 import { canSnooze } from "@t3tools/client-runtime/state/thread-settled";
 import type { TimestampFormat } from "@t3tools/contracts/settings";
 import * as Schema from "effect/Schema";
@@ -244,7 +245,11 @@ export function SidebarThreadGroup(props: {
       setPresets(resolveSnoozePresets(new Date(), props.timestampFormat, environmentId, m));
   };
   const sharedWake = props.outline.sharedWakeAt
-    ? snoozeWakeLabel(props.outline.sharedWakeAt, { now: props.snoozeNow }, m)
+    ? snoozeWakeLabel(
+        props.outline.sharedWakeAt,
+        { now: toServerClockIso(environmentId, props.snoozeNow) },
+        m,
+      )
     : null;
   const dot = collapsed ? resolveSidebarFolderDot(members) : null;
   const pullRequestCount = threadGroupPullRequestCount(members);
@@ -476,7 +481,7 @@ export function SidebarThreadGroup(props: {
                 {presets.length ? <MenuSeparator /> : null}
                 <MenuItem
                   onClick={async () => {
-                    const choice = await requestCustomSnooze();
+                    const choice = await requestCustomSnooze(environmentId);
                     if (choice) props.onSnooze(choice);
                   }}
                 >

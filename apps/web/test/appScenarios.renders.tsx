@@ -7,14 +7,17 @@ import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environ
 import {
   CALM_HOST_PRESSURE,
   NodeId,
+  ProviderInstanceId,
   RuntimeRequestId,
+  ServerProvider,
   TurnItemId,
   type HostPressure,
   type ThreadId,
 } from "@t3tools/contracts";
-import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
+import { DEFAULT_CLIENT_SETTINGS, DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import type * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
+import * as Schema from "effect/Schema";
 import { AsyncResult } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
 import { commands, page, userEvent } from "vite-plus/test/browser";
@@ -29,6 +32,7 @@ import { getRouter, type AppRouter } from "~/router";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { vcsEnvironment } from "~/state/vcs";
 import {
+  CODEX_PROVIDER,
   ENVIRONMENT_ID,
   PROJECT_ID,
   assistantItem,
@@ -72,6 +76,8 @@ const STREAM_DELTAS = 30;
 const TYPED_TEXT = "fix the flaky tests!";
 const TERMINAL_UPDATES = 20;
 const PRESSURE_SAMPLES = 20;
+const SETTINGS_UPDATES = 10;
+const PROVIDER_CHECKS = 10;
 const TOOL_CALLS = 10;
 // The stream scenarios leave a turn on their thread, so each streams into one no other opens.
 const THREADS = ["thread-warm", "thread-a", "thread-b", "thread-live", "thread-tools"].map((name) =>
@@ -154,12 +160,13 @@ installFakeEnvironment([...THREADS, SIDE_CHAT, QUESTION]);
 // Desktop-sized, so the sidebar, composer and right panel lay out as they do in the app.
 await page.viewport(1400, 900);
 // A returning user: the first-run gate would otherwise wait on onboarding evidence.
-__setClientSettingsForTests({
+const CLIENT_SETTINGS = {
   ...DEFAULT_CLIENT_SETTINGS,
   onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
-});
+};
+__setClientSettingsForTests(CLIENT_SETTINGS);
 
-async function quiet() {
+async function quiet(interval = 100) {
   let seen = -1;
   await vi.waitFor(
     () => {
@@ -168,9 +175,15 @@ async function quiet() {
       seen = now;
       expect(settled).toBe(true);
     },
-    { interval: 100, timeout: 15_000 },
+    { interval, timeout: 15_000 },
   );
 }
+
+// While a reply grows, frame timing decides whether the minimap sees the list before or after it
+// follows to the end, so its renders vary from run to run. Events that share a frame share the
+// list's layout renders too, so each one settles before the next.
+const FRAME_TIMED = "TimelineMinimap";
+const eventSettled = () => quiet(50);
 
 // Relative times and durations re-render on minute and second ticks of the wall clock, so a
 // window that spans a tick counts extra renders. Only Date is frozen; timers run for real.
@@ -208,9 +221,9 @@ const goToThread = (router: AppRouter, threadId: ThreadId) => async () => {
   await expect.element(lastAnswer(threadId)).toBeVisible();
 };
 
-async function measure(action: () => Promise<void>): Promise<RenderReport> {
+async function measure(action: () => Promise<void>, skip?: string): Promise<RenderReport> {
   await quiet();
-  startCounting();
+  startCounting(skip);
   await action();
   await quiet();
   return stopCounting();
@@ -295,11 +308,12 @@ it("app-stream-assistant-turn", async () => {
           ),
         }),
       );
+      await eventSettled();
     }
     await expect
       .element(page.getByText(`word${STREAM_DELTAS - 1}`, { exact: false }))
       .toBeVisible();
-  });
+  }, FRAME_TIMED);
   // Only the streaming row changes. The timeline renders for the new item and its layout, not
   // per delta, and history rows not at all.
   expect(counted.components.ConversationTimeline).toBeLessThanOrEqual(3);
@@ -335,9 +349,10 @@ it("app-stream-tool-calls", async () => {
         await act(() =>
           emitThreadEvent(TOOLS, { type: "turn-item.updated", payload: command(index, status) }),
         );
+        await eventSettled();
       }
     }
-  });
+  }, FRAME_TIMED);
   // The commands fold into one summary row, which keeps its icon while they come and go.
   expect(counted.components.ToolActivityIconView).toBe(1);
   await report("app-stream-tool-calls", [counted], { commits: false });
@@ -436,6 +451,88 @@ it("app-host-pressure-samples", async () => {
   await expect.element(culprit).not.toBeInTheDocument();
 });
 
+const decodeProvider = Schema.decodeUnknownSync(ServerProvider);
+
+it("app-provider-status-checks", async () => {
+  using _clock = frozenClock();
+  __setClientSettingsForTests({ ...CLIENT_SETTINGS, threadDetailsItems: { usage: true } });
+  using _settings = { [Symbol.dispose]: () => __setClientSettingsForTests(CLIENT_SETTINGS) };
+  await using _app = (await openThread(A)).screen;
+  const check = (minute: number, name = "GPT-5.4", usedPercent = 40) => {
+    const checkedAt = `2026-03-18T08:${String(minute).padStart(2, "0")}:00.000Z`;
+    return act(() =>
+      emitServerConfig({
+        version: 1,
+        type: "providerStatuses",
+        payload: {
+          providers: [
+            decodeProvider({
+              ...CODEX_PROVIDER,
+              checkedAt,
+              models: CODEX_PROVIDER.models.map((model) =>
+                model.slug === "gpt-5.4" ? { ...model, name } : model,
+              ),
+              usageLimits: {
+                checkedAt,
+                windows: [{ id: "weekly", kind: "weekly", label: "Weekly", usedPercent }],
+              },
+            }),
+          ],
+        },
+      }),
+    );
+  };
+  await check(0);
+  await expect.element(page.getByRole("link", { name: "Weekly: 60% left" })).toBeVisible();
+  const counted = await measure(async () => {
+    for (let minute = 1; minute <= PROVIDER_CHECKS; minute++) await check(minute);
+  });
+  // Only the check times moved, and nothing in the chat shows them.
+  expect(counted.components.ChatView).toBeUndefined();
+  expect(counted.components.ConversationTimeline).toBeUndefined();
+  await report("app-provider-status-checks", [counted]);
+  await check(20, "GPT-5.4 Renamed");
+  await expect.element(page.getByRole("button", { name: /^GPT-5\.4 Renamed/ })).toBeVisible();
+  await check(21, "GPT-5.4 Renamed", 75);
+  await expect.element(page.getByRole("link", { name: "Weekly: 25% left" })).toBeVisible();
+  await act(() =>
+    emitServerConfig({
+      version: 1,
+      type: "providerStatuses",
+      payload: { providers: [decodeProvider(CODEX_PROVIDER)] },
+    }),
+  );
+  await expect
+    .element(page.getByRole("link", { name: "Weekly: 25% left" }))
+    .not.toBeInTheDocument();
+});
+
+it("app-server-settings-updates", async () => {
+  using _clock = frozenClock();
+  await using _app = (await openThread(A)).screen;
+  const counted = await measure(async () => {
+    for (let index = 1; index <= SETTINGS_UPDATES; index++) {
+      await act(() =>
+        emitServerConfig({
+          version: 1,
+          type: "settingsUpdated",
+          payload: {
+            settings: { ...DEFAULT_SERVER_SETTINGS, addProjectBaseDirectory: `/projects/${index}` },
+          },
+        }),
+      );
+    }
+  });
+  // The sidebar reads only which machines have a config, not what is in it.
+  expect(counted.components.Sidebar).toBeUndefined();
+  expect(counted.components.SidebarThreadRow).toBeUndefined();
+  // Links read the config when clicked, so finished replies hold still.
+  expect(counted.components.AssistantTimelineRow).toBeUndefined();
+  expect(counted.components.UserTimelineRow).toBeUndefined();
+  expect(counted.components.EventRouter).toBeUndefined();
+  await report("app-server-settings-updates", [counted]);
+});
+
 it("app-type-in-composer", async () => {
   using _clock = frozenClock();
   const { screen, router } = await openThread(A);
@@ -450,11 +547,27 @@ it("app-type-in-composer", async () => {
     await userEvent.type(editor, TYPED_TEXT);
     await expect.element(editor).toHaveTextContent(TYPED_TEXT);
   });
-  // The footer controls re-render for the first character only, not per keystroke.
-  expect(counted.components.ComposerControlsBar).toBe(1);
+  // The footer controls show nothing of the prompt, so typing does not reach them.
+  expect(counted.components.ComposerControlsBar).toBeUndefined();
   // The open thread's row shows no draft mark, so its draft does not reach the row.
   expect(counted.components.SidebarThreadRow).toBeUndefined();
   await report("app-type-in-composer", [counted]);
+  // The draft fields they do show still reach them.
+  const pickModel = (model: string) =>
+    act(() =>
+      useComposerDraftStore
+        .getState()
+        .setModelSelection(
+          scopeThreadRef(ENVIRONMENT_ID, A),
+          { instanceId: ProviderInstanceId.make("codex"), model },
+          { explicit: true },
+        ),
+    );
+  await expect.element(page.getByRole("button", { name: /^GPT-5\.4/ })).toBeVisible();
+  await pickModel("gpt-5.5");
+  await expect.element(page.getByRole("button", { name: /^GPT-5\.5/ })).toBeVisible();
+  await pickModel("gpt-5.4");
+  await expect.element(page.getByRole("button", { name: /^GPT-5\.4/ })).toBeVisible();
   const draftMark = page.getByTestId(`sidebar-draft-indicator-${A}`);
   await expect.element(draftMark).not.toBeInTheDocument();
   await goToThread(router, B)();

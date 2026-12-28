@@ -18,6 +18,7 @@ const baseState: ThreadActionMenuState = {
   isRegeneratingTitle: false,
   isRunning: false,
   hasCompletedRun: true,
+  isUnread: false,
   supports: {
     settlement: true,
     autoSettleOptOut: true,
@@ -88,6 +89,15 @@ describe("buildThreadActionMenuItems", () => {
   ])("omits mark unread %s", (_, overrides) => {
     const items = buildThreadActionMenuItems({ ...baseState, ...overrides });
     expect(items.map((item) => item.id)).not.toContain("mark-unread");
+  });
+
+  it("offers to mark an unread result read, and a read one unread", () => {
+    const markIds = (isUnread: boolean) =>
+      buildThreadActionMenuItems({ ...baseState, isUnread })
+        .map((item) => item.id)
+        .filter((id) => id.startsWith("mark-"));
+    expect(markIds(true)).toEqual(["mark-read"]);
+    expect(markIds(false)).toEqual(["mark-unread"]);
   });
 
   it("copies the thread link without opening a submenu", () => {

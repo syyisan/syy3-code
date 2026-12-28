@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import { markdownTree } from "../../markdown/wordsHast";
-import { extractFenceTitle, isClosedCodeFence } from "./MarkdownCodeBlock.logic";
+import {
+  extractFenceTitle,
+  extractPreCodeMeta,
+  isClosedCodeFence,
+} from "./MarkdownCodeBlock.logic";
 
 describe("extractFenceTitle", () => {
   it.each([
@@ -25,8 +29,23 @@ describe("extractFenceTitle", () => {
     ["$postId.tsx", "$postId.tsx"],
     ["(Next.js 15) [Node.js 22] +1.5 $1.5M app/page.tsx", "app/page.tsx"],
     ["... metadata", null],
+    ["C:\\repo\\src\\App.tsx {1,3}", "C:\\repo\\src\\App.tsx"],
+    ["~/.zshrc", "~/.zshrc"],
   ])("labels %j as %j", (meta, title) => {
     expect(extractFenceTitle(meta)).toBe(title);
+  });
+});
+
+describe("extractPreCodeMeta", () => {
+  it("keeps a Windows path whose separators Markdown reads as escapes", () => {
+    const source = ["```ini C:\\repo\\.env", "A=1", "```"].join("\n");
+    const pre = {
+      position: { start: { line: 1, column: 1, offset: 0 }, end: { line: 3, column: 4 } },
+      children: [
+        { type: "element", tagName: "code", properties: { dataCodeMeta: "C:\\repo.env" } },
+      ],
+    };
+    expect(extractPreCodeMeta(pre, source)).toBe("C:\\repo\\.env");
   });
 });
 

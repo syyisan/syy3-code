@@ -100,6 +100,29 @@ it.layer(NodeServices.layer)("root CLI commands", (it) => {
     }),
   );
 
+  it.effect.skipIf(windowsHost)(
+    "keeps a user-local syy3code reachable under sudo with system Node",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const prefix = yield* fs.makeTempDirectoryScoped();
+        const bin = path.join(prefix, "npm bin");
+        const launcher = path.join(bin, "syy3code");
+        yield* fs.makeDirectory(bin);
+        yield* fs.writeFileString(launcher, "#!/bin/sh\n", { mode: 0o755 });
+
+        expect(
+          yield* rootCommand({
+            node: "/usr/bin/node",
+            entry: path.join(prefix, "lib/node_modules/t3/dist/bin.mjs"),
+            path: bin,
+            args: ["--base-dir", "/tmp/my home"],
+          }),
+        ).toBe(`sudo '${launcher}' browser setup --base-dir '/tmp/my home'`);
+      }),
+  );
+
   it.effect.skipIf(windowsHost)("names this install's launcher when syy3code is not on PATH", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;

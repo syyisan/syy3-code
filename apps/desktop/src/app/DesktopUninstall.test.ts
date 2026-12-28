@@ -8,15 +8,30 @@ import {
 } from "@t3tools/shared/appIdentity";
 import * as NodePath from "@effect/platform-node/NodePath";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { assert, it } from "@effect/vitest";
+import { assert, describe, it } from "@effect/vitest";
+import {
+  APPIMAGE_URL_HANDLER_COMMENT,
+  LAUNCHER_ENTRY_FILE,
+  signLauncherEntry,
+} from "@t3tools/shared/linuxDesktopFiles";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 
+import * as DesktopBackendPool from "../backend/DesktopBackendPool.ts";
+import * as ElectronApp from "../electron/ElectronApp.ts";
+import * as DesktopAppIdentity from "./DesktopAppIdentity.ts";
+import * as DesktopCliCommand from "./DesktopCliCommand.ts";
+import * as DesktopEnvironment from "./DesktopEnvironment.ts";
+import * as DesktopLinuxLauncherEntry from "./DesktopLinuxLauncherEntry.ts";
+import * as DesktopShutdown from "./DesktopShutdown.ts";
 import {
   collectDesktopUninstallCandidates,
   isSafeRemovalPath,
+  make as makeDesktopUninstall,
   resolveMacAppBundlePath,
 } from "./DesktopUninstall.ts";
 
@@ -309,4 +324,90 @@ it.layer(NodeServices.layer)("DesktopUninstall path resolution", (it) => {
       }
     }),
   );
+
+  describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("on Linux", () => {
+    it.effect.each([
+      { handlers: "that open this AppImage", app: "this.AppImage", removed: true },
+      { handlers: "whose AppImage is gone", app: "gone.AppImage", removed: true },
+      { handlers: "that open another AppImage", app: "other.AppImage", removed: false },
+      { handlers: "whose AppImage it may not look for", app: "locked/x.AppImage", removed: false },
+    ])("plans to remove the link handlers $handlers", ({ app, removed }) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const home = yield* fs.realPath(
+          yield* fs.makeTempDirectoryScoped({ prefix: "syy3-uninstall-handlers-" }),
+        );
+        for (const name of ["this.AppImage", "other.AppImage"]) {
+          yield* fs.writeFileString(path.join(home, name), "app");
+        }
+        const locked = path.join(home, "locked");
+        yield* fs.makeDirectory(locked);
+        yield* fs.writeFileString(path.join(locked, "x.AppImage"), "app");
+        yield* Effect.acquireRelease(fs.chmod(locked, 0), () =>
+          fs.chmod(locked, 0o700).pipe(Effect.orDie),
+        );
+        const data = path.join(home, ".local", "share");
+        const applications = path.join(data, "applications");
+        const handlers = path.join(data, APP_ID);
+        yield* fs.makeDirectory(applications, { recursive: true });
+        yield* fs.makeDirectory(handlers);
+        yield* fs.writeFileString(
+          path.join(handlers, "open-url"),
+          `#!/bin/sh\n${APPIMAGE_URL_HANDLER_COMMENT}\napp='${path.join(home, app)}'\n`,
+        );
+        const entry = path.join(applications, LAUNCHER_ENTRY_FILE);
+        yield* fs.writeFileString(
+          entry,
+          signLauncherEntry(`[Desktop Entry]\nTryExec=${path.join(home, app)}\n`),
+        );
+        const mount = path.join(home, "mount");
+        yield* fs.makeDirectory(mount);
+        const executable = path.join(mount, APP_NAME);
+        yield* fs.writeFileString(executable, "");
+        const environment = Layer.succeed(
+          DesktopEnvironment.DesktopEnvironment,
+          DesktopEnvironment.DesktopEnvironment.of({
+            path,
+            platform: "linux",
+            isPackaged: true,
+            homeDirectory: home,
+            appDataDirectory: path.join(home, ".config"),
+            baseDir: path.join(home, APP_HOME_DIR_NAME),
+            linuxApplicationsDir: applications,
+            linuxDesktopEntryName: `${APP_ID}.desktop`,
+            appImagePath: Option.some(path.join(home, "this.AppImage")),
+            desktopLauncherPath: Option.none(),
+            configuredT3Home: Option.none(),
+          } as unknown as DesktopEnvironment.DesktopEnvironment["Service"]),
+        );
+        const host = Layer.mergeAll(
+          Layer.succeed(HostProcess.Environment, { APPDIR: mount }),
+          Layer.succeed(HostProcess.ExecutablePath, executable),
+        );
+
+        const uninstall = yield* makeDesktopUninstall.pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              Layer.mock(DesktopAppIdentity.DesktopAppIdentity)({
+                resolveUserDataPath: Effect.succeed(path.join(home, ".config", APP_PROFILE_NAME)),
+              }),
+              Layer.mock(DesktopCliCommand.DesktopCliCommand)({
+                state: Effect.succeed({ installedPath: null } as never),
+              }),
+              Layer.mock(DesktopBackendPool.DesktopBackendPool)({}),
+              Layer.mock(DesktopShutdown.DesktopShutdown)({}),
+              Layer.mock(ElectronApp.ElectronApp)({}),
+              DesktopLinuxLauncherEntry.layer,
+            ).pipe(Layer.provideMerge(environment), Layer.provideMerge(host)),
+          ),
+        );
+        const { paths } = yield* uninstall.getPlan;
+
+        assert.strictEqual(paths.includes(handlers), removed);
+        assert.isFalse(paths.includes(path.join(handlers, "open-url")));
+        assert.strictEqual(paths.includes(entry), app === "this.AppImage");
+      }),
+    );
+  });
 });

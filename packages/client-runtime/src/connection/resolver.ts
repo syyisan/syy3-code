@@ -84,6 +84,9 @@ const makePrimaryBroker = Effect.fn("clientRuntime.connection.broker.makePrimary
     target: PrimaryConnectionTarget,
   ) {
     const bearerToken = yield* auth.bearerToken;
+    const e2eePin = target.serverIdentityKey
+      ? { e2eeServerIdentityKey: target.serverIdentityKey }
+      : {};
     if (Option.isNone(bearerToken)) {
       return {
         environmentId: target.environmentId,
@@ -92,6 +95,7 @@ const makePrimaryBroker = Effect.fn("clientRuntime.connection.broker.makePrimary
         socketUrl: primarySocketUrl(target),
         httpAuthorization: null,
         target,
+        ...e2eePin,
       } satisfies PreparedConnection;
     }
 
@@ -105,6 +109,7 @@ const makePrimaryBroker = Effect.fn("clientRuntime.connection.broker.makePrimary
     return {
       ...authorized,
       target,
+      ...e2eePin,
     } satisfies PreparedConnection;
   });
 });
@@ -136,9 +141,9 @@ const makeBearerBroker = Effect.fn("clientRuntime.connection.broker.makeBearer")
         actual: profile.environmentId,
       });
     }
-    const e2eePin = {
-      ...(profile.serverIdentityKey ? { e2eeServerIdentityKey: profile.serverIdentityKey } : {}),
-    };
+    const e2eePin = profile.serverIdentityKey
+      ? { e2eeServerIdentityKey: profile.serverIdentityKey }
+      : {};
     if (profile.authorization === "t3-connect") {
       const authorized = yield* remote.authorizeDpop({
         expectedEnvironmentId: target.environmentId,

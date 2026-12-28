@@ -22,7 +22,6 @@ const threadRef = {
 const state = vi.hoisted(() => ({
   agentTools: true,
   provider: undefined as unknown,
-  overrides: undefined as ThreadToolOverrides | undefined,
   setOverrides: vi.fn(async (): Promise<unknown> => ({ _tag: "Success" })),
 }));
 const list = (): AgentToolsList => ({
@@ -46,6 +45,8 @@ const list = (): AgentToolsList => ({
 
 // The thread's provider instance, as another tab or device may change it.
 const instanceAtom = Atom.make("claudeAgent");
+// The thread's switches as the shell stream last sent them.
+const overridesAtom = Atom.keepAlive(Atom.make<ThreadToolOverrides | undefined>(undefined));
 // One atom, as the real query family hands out per thread.
 const toolsListAtom = Atom.make(() => AsyncResult.success(list()));
 
@@ -56,7 +57,7 @@ vi.mock(import("../../state/session"), async (original) => ({
 vi.mock(import("../../state/entities"), async (original) => ({
   ...(await original()),
   useQuietThreadShell: (() => ({
-    toolOverrides: state.overrides,
+    toolOverrides: useAtomValue(overridesAtom),
     modelSelection: { instanceId: useAtomValue(instanceAtom) },
   })) as never,
 }));
@@ -95,7 +96,7 @@ function renderTools(options: {
 }) {
   state.agentTools = options.agentTools ?? true;
   state.provider = options.provider;
-  state.overrides = options.overrides;
+  appAtomRegistry.set(overridesAtom, options.overrides);
   state.setOverrides.mockClear();
   return render(ui);
 }
@@ -148,6 +149,40 @@ it("says why the server refused a switch and leaves it as it was", async () => {
     .element(page.getByRole("alert"))
     .toHaveTextContent("Tools can change once the thread's current work finishes.");
   await expect.element(setting("tracker")).toHaveTextContent("Default (On)");
+  await page.getByRole("button", { name: "Close" }).click();
+});
+
+it("keeps a saved switch when the next one follows before the thread's update arrives", async () => {
+  await using _screen = await renderTools({});
+  await open();
+  await setting("tracker").click();
+  await page.getByRole("option", { name: "Off", exact: true }).click();
+  expect(state.setOverrides).toHaveBeenCalledTimes(1);
+
+  await expect.element(setting("tracker")).toHaveTextContent("Off");
+  await expect.element(setting("review")).toBeDisabled();
+  await act(() => appAtomRegistry.set(overridesAtom, { mcpServers: { tracker: false } }));
+  await setting("review").click();
+  await page.getByRole("option", { name: "Off", exact: true }).click();
+  expect(state.setOverrides).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      input: {
+        threadId: threadRef.threadId,
+        toolOverrides: { mcpServers: { tracker: false }, skills: { review: false } },
+      },
+    }),
+  );
+
+  // Another device undoing both reads as its change, not as this save still on its way.
+  await act(() =>
+    appAtomRegistry.set(overridesAtom, {
+      mcpServers: { tracker: false },
+      skills: { review: false },
+    }),
+  );
+  await act(() => appAtomRegistry.set(overridesAtom, { mcpServers: { tracker: false } }));
+  await expect.element(setting("review")).toHaveTextContent("Default (On)");
+  await expect.element(setting("review")).toBeEnabled();
   await page.getByRole("button", { name: "Close" }).click();
 });
 

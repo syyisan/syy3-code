@@ -1,4 +1,5 @@
 import {
+  GitCommandError,
   MAX_HANDOFF_SUBAGENT_BRANCHES,
   T3_PROJECT_FILE_NAME,
   VcsProcessTimeoutError,
@@ -16,9 +17,16 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import { branchNameFromHeadRef } from "../../vcs/gitRefs.ts";
 import * as VcsProcess from "../../vcs/VcsProcess.ts";
+import {
+  keptWorktreeNote,
+  removeLinkedWorktree,
+  worktreeIdentity,
+} from "../../vcs/worktreeRemoval.ts";
+import { withWorkspaceLease } from "../../workspace/workspaceLease.ts";
 
 /** A bundle larger than one upload can carry is refused; push the branch first. */
 export const MAX_HANDOFF_BUNDLE_BYTES = 50 * 1024 * 1024;
@@ -30,8 +38,11 @@ const MAX_SUBMODULE_DEPTH = 16;
 const FETCH_MISSING_TIMEOUT_MS = 120_000;
 
 const LFS_POINTER_MAX_BYTES = 1024;
-// 250 SHA-256 ids are about 16,000 characters, well under Windows' 32,767-character command line.
-const LFS_GREP_BATCH = 250;
+const LFS_POINTER_LINES = [
+  /(?:^|\n)version https:\/\/(?:git-lfs|hawser)\.github\.com\/spec\/v1\r?(?:\n|$)/,
+  /(?:^|\n)oid sha256:[0-9a-f]{64}\r?(?:\n|$)/,
+  /(?:^|\n)size [0-9]+\r?(?:\n|$)/,
+];
 
 const NON_INTERACTIVE_ENV: NodeJS.ProcessEnv = {
   GCM_INTERACTIVE: "never",
@@ -118,7 +129,7 @@ export class HandoffMissingBaseError extends Schema.TaggedError<HandoffMissingBa
 /** The uploaded bundle is damaged or missing; another upload of the same move may be whole. */
 export class HandoffBundleUnreadableError extends Schema.TaggedError<HandoffBundleUnreadableError>()(
   "HandoffBundleUnreadableError",
-  {},
+  { cause: Schema.optional(Schema.Defect()) },
 ) {
   override get message(): string {
     return "The handoff bundle could not be read. Send it again.";
@@ -219,8 +230,11 @@ export class HandoffGit extends Context.Service<
         | ReadonlyArray<{ readonly branch: string; readonly commit: string }>
         | undefined;
     }) => Effect.Effect<
-      /** `undo` takes the checkout and the branch change back out, for a caller that fails later. */
-      { readonly branch: string | null; readonly undo: Effect.Effect<void> },
+      /**
+       * `undo` takes the checkout and the branch change back out, for a caller that fails later.
+       * It returns the checkout's path when that had to stay.
+       */
+      { readonly branch: string | null; readonly undo: Effect.Effect<string | null> },
       HandoffGitError
     >;
   }
@@ -250,6 +264,19 @@ interface PlannedSubmodule {
 }
 
 const CONTROL_CHARS = /[\x00-\x1f\x7f]/;
+
+/** A path from Git's quoted listing, for a message; bytes that are not UTF-8 show as U+FFFD. */
+const readableName = (quoted: string): string =>
+  quoted.startsWith('"')
+    ? quoted.slice(1, -1).replace(/(?:\\[0-7]{3})+/g, (bytes) =>
+        Buffer.from(
+          bytes
+            .slice(1)
+            .split("\\")
+            .map((octal) => Number.parseInt(octal, 8)),
+        ).toString("utf8"),
+      )
+    : quoted;
 
 const isGitMetadataSegment = (segment: string): boolean =>
   segment.replace(/[. ]+$/, "").toLowerCase() === ".git";
@@ -361,7 +388,7 @@ const gitSubcommand = (args: ReadonlyArray<string>): string => {
       index++;
       continue;
     }
-    if (args[index] === "--no-optional-locks") continue;
+    if (args[index] === "--no-optional-locks" || args[index]?.startsWith("--git-dir=")) continue;
     return args[index] ?? "git";
   }
   return "git";
@@ -462,6 +489,7 @@ const make = Effect.gen(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const hostPlatform = yield* HostProcess.Platform;
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   // Per-repository claim lock: serializes branch updates and worktree creation per repo,
   // while network submodule clones run outside it on the already-claimed worktree. Each
   // repository's `worktree remove` acts only on its own worktrees, so separate repos never race.
@@ -516,6 +544,57 @@ const make = Effect.gen(function* () {
 
   const ok = (cwd: string, args: ReadonlyArray<string>) =>
     git(cwd, args, { allowNonZeroExit: true }).pipe(Effect.map((result) => result.exitCode === 0));
+
+  /**
+   * Takes back a worktree the apply made, whole or not at all. Its files came from another machine,
+   * so every Git command runs with `env`'s hooks shut off, and none writes the index.
+   */
+  const removeMadeWorktree = Effect.fn("HandoffGit.removeMadeWorktree")(
+    function* (input: {
+      readonly repoRoot: string;
+      readonly worktreePath: string;
+      /** Read when it was made. The path can lead elsewhere since, even to someone's own checkout. */
+      readonly identity: string | null;
+      readonly env: NodeJS.ProcessEnv;
+    }) {
+      const noHooks = [...NO_HOOKS_ARGS, "-c", "core.fsmonitor=false"];
+      const removal = removeLinkedWorktree({
+        operation: "HandoffGit",
+        cwd: input.repoRoot,
+        worktreePath: input.worktreePath,
+        force: true,
+        retryChanged: true,
+        identity: input.identity,
+        execute: ({ timeoutMs, args, env, ...command }) =>
+          processes
+            .run({
+              ...command,
+              command: "git",
+              args: [...noHooks, ...args],
+              env: { ...input.env, ...env, GIT_OPTIONAL_LOCKS: "0" },
+              ...(timeoutMs == null ? {} : { timeoutMs }),
+            })
+            .pipe(
+              Effect.mapError(
+                (cause) =>
+                  new GitCommandError({
+                    operation: command.operation,
+                    command: `git ${gitSubcommand(args)}`,
+                    cwd: command.cwd,
+                    detail: "Git failed while a handed-off checkout was being taken back.",
+                    cause,
+                  }),
+              ),
+            ),
+        run: (args, cwd) => git(cwd, [...noHooks, ...args], { env: input.env }),
+      });
+      // Taken inside `repoLocks`, which nothing holding a workspace lease ever waits for.
+      yield* withWorkspaceLease(input.worktreePath, removal);
+    },
+    Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+    Effect.provideService(FileSystem.FileSystem, fileSystem),
+    Effect.provideService(Path.Path, path),
+  );
 
   /** Calls `onPath` with each NUL-terminated path git prints, however the chunks split them. */
   const forEachPath = (
@@ -575,20 +654,21 @@ const make = Effect.gen(function* () {
     }
   });
 
-  const streamNullRecords = (
+  const streamRecords = (
     cwd: string,
     args: ReadonlyArray<string>,
     onRecord: (record: string) => void,
-    options: { readonly env?: NodeJS.ProcessEnv } = {},
+    options: { readonly env?: NodeJS.ProcessEnv; readonly separator?: string } = {},
   ) =>
     Effect.suspend(() => {
+      const { separator = "\0", ...runOptions } = options;
       const decoder = new TextDecoder("utf-8");
       let partial = "";
       return git(cwd, args, {
-        ...options,
+        ...runOptions,
         onStdoutChunk: (chunk) => {
           const text = partial + decoder.decode(chunk, { stream: true });
-          const parts = text.split("\0");
+          const parts = text.split(separator);
           partial = parts.pop() ?? "";
           for (const part of parts) {
             if (part !== "") onRecord(part);
@@ -607,7 +687,7 @@ const make = Effect.gen(function* () {
   const listTreeGitlinks = (repoRoot: string, tree: string) =>
     Effect.suspend(() => {
       const gitlinks = new Map<string, string>();
-      return streamNullRecords(repoRoot, ["ls-tree", "-r", "-z", "--full-tree", tree], (entry) => {
+      return streamRecords(repoRoot, ["ls-tree", "-r", "-z", "--full-tree", tree], (entry) => {
         if (!entry.startsWith("160000 ")) return;
         const tab = entry.indexOf("\t");
         if (tab === -1) return;
@@ -622,8 +702,9 @@ const make = Effect.gen(function* () {
       const staged = new Map<string, string>();
       const unmerged = new Set<string>();
       const unmergedFiles = new Set<string>();
+      let skipped = false;
       let flagged = false;
-      return streamNullRecords(
+      return streamRecords(
         repoRoot,
         ["ls-files", "-v", "--stage", "-z", "--full-name"],
         (record) => {
@@ -637,6 +718,7 @@ const make = Effect.gen(function* () {
           const stage = header[2];
           const entryPath = entry.slice(tab + 1);
           if (!sha || !entryPath) return;
+          if (record[0] === "S" || record[0] === "s") skipped = true;
           if (header[0] !== "160000") {
             if (stage !== "0") unmergedFiles.add(entryPath);
             return;
@@ -650,9 +732,60 @@ const make = Effect.gen(function* () {
           staged,
           unmerged: [...unmerged].sort(),
           unmergedFiles: [...unmergedFiles].sort(),
+          skipped,
           flagged,
         })),
       );
+    });
+
+  // Git's quoted form keeps the bytes of a name that is not UTF-8, and Git reads it back as is.
+  const listQuoted = (
+    cwd: string,
+    args: ReadonlyArray<string>,
+    onLine: (line: string) => void,
+    env: NodeJS.ProcessEnv,
+  ) =>
+    streamRecords(cwd, ["-c", "core.quotePath=true", "ls-files", "--full-name", ...args], onLine, {
+      env,
+      separator: "\n",
+    });
+
+  /** The entries with the skip-worktree bit: their quoted path, and their `--index-info` line. */
+  const listSkipped = (cwd: string, env: NodeJS.ProcessEnv) =>
+    Effect.suspend(() => {
+      const skipped = new Map<string, string>();
+      return listQuoted(
+        cwd,
+        ["-v", "--stage"],
+        (line) => {
+          if (line[0] !== "S" && line[0] !== "s") return;
+          skipped.set(line.slice(line.indexOf("\t") + 1), line.slice(2));
+        },
+        env,
+      ).pipe(Effect.as(skipped));
+    });
+
+  /** `update-index --index-info` lines for files staged with another mode than `tipTree` gives them. */
+  const listStagedModes = (repoRoot: string, tipTree: string, indexTree: string) =>
+    Effect.suspend(() => {
+      const staged: Array<{ readonly entryPath: string; readonly info: string }> = [];
+      let header: ReadonlyArray<string> | undefined;
+      return streamRecords(
+        repoRoot,
+        ["diff-tree", "-r", "-z", "--raw", "--no-abbrev", "--no-renames", tipTree, indexTree],
+        (record) => {
+          if (header === undefined) {
+            header = record.slice(1).split(" ");
+            return;
+          }
+          const [before, after, , sha] = header;
+          header = undefined;
+          const isFile = after === "100644" || after === "100755" || after === "120000";
+          const isPlainAddition = before === "000000" && after === "100644";
+          if (!isFile || before === after || isPlainAddition) return;
+          staged.push({ entryPath: record, info: `${after} ${sha}\t${record}` });
+        },
+      ).pipe(Effect.as(staged));
     });
 
   const readGitmodules = Effect.fn("HandoffGit.readGitmodules")(function* (
@@ -898,37 +1031,39 @@ const make = Effect.gen(function* () {
     blobs: ReadonlyArray<string>,
   ) {
     const pointers = new Set<string>();
-    for (let start = 0; start < blobs.length; start += LFS_GREP_BATCH) {
-      const lfs = yield* git(
-        repoRoot,
-        [
-          "grep",
-          // `color.ui=always` colors piped output too, and the names are blob ids we compare.
-          "--no-color",
-          "--name-only",
-          "-z",
-          "--all-match",
-          "--extended-regexp",
-          "-e",
-          "^version https://(git-lfs[.]github[.]com|hawser[.]github[.]com)/spec/v1\r?$",
-          "-e",
-          "^oid sha256:[0-9a-f]{64}\r?$",
-          "-e",
-          "^size [0-9]+\r?$",
-          ...blobs.slice(start, start + LFS_GREP_BATCH),
-          "--",
-        ],
-        { allowNonZeroExit: true },
-      );
-      if (lfs.exitCode > 1 || lfs.stdoutTruncated) {
-        return yield* new HandoffGitStepError({
-          step: "grep",
-          detail: "The checkout could not be checked for Git LFS files.",
-        });
-      }
-      for (const blob of lfs.stdout.split("\0")) {
-        if (blob !== "") pointers.add(blob);
-      }
+    if (blobs.length === 0) return pointers;
+    let read = 0;
+    let partial = Buffer.alloc(0);
+    yield* git(repoRoot, ["cat-file", "--batch"], {
+      stdin: `${blobs.join("\n")}\n`,
+      onStdoutChunk: (chunk) => {
+        const bytes = Buffer.concat([partial, chunk]);
+        let start = 0;
+        // Each object is `<oid> blob <size>`, a line feed, its bytes, and another line feed.
+        for (;;) {
+          const headerEnd = bytes.indexOf(10, start);
+          if (headerEnd === -1) break;
+          const [oid = "", type, size] = bytes.toString("latin1", start, headerEnd).split(" ");
+          const contentEnd = headerEnd + 1 + (type === "blob" ? Number(size) : Number.NaN);
+          // A line that is not a blob's header, such as `<oid> missing`, is left out of `read`.
+          if (Number.isNaN(contentEnd)) {
+            start = headerEnd + 1;
+            continue;
+          }
+          if (contentEnd >= bytes.length) break;
+          const content = bytes.toString("latin1", headerEnd + 1, contentEnd);
+          if (LFS_POINTER_LINES.every((line) => line.test(content))) pointers.add(oid);
+          read += 1;
+          start = contentEnd + 1;
+        }
+        partial = bytes.subarray(start);
+      },
+    });
+    if (read !== blobs.length) {
+      return yield* new HandoffGitStepError({
+        step: "cat-file",
+        detail: "The checkout could not be checked for Git LFS files.",
+      });
     }
     return pointers;
   });
@@ -1076,7 +1211,7 @@ const make = Effect.gen(function* () {
       if (pushed) bases.push(tip);
       for (const base of bases) {
         if (unproven.size === 0) break;
-        yield* streamNullRecords(
+        yield* streamRecords(
           topLevel,
           ["ls-tree", "-r", "-t", "-z", "--full-tree", base],
           (entry) => unproven.delete(entry.slice(0, entry.indexOf("\t")).split(" ")[2] ?? ""),
@@ -1165,7 +1300,7 @@ const make = Effect.gen(function* () {
     let unstaged = false;
     if (checkout && checkout.index !== checkout.working) {
       let header = true;
-      yield* streamNullRecords(
+      yield* streamRecords(
         topLevel,
         [
           "diff-tree",
@@ -1421,7 +1556,7 @@ const make = Effect.gen(function* () {
         });
       }
       const forceAdded: Array<string> = [];
-      yield* streamNullRecords(
+      yield* streamRecords(
         topLevel,
         ["ls-files", "-z", "--cached", "--ignored", "--exclude-standard", "--full-name"],
         (entry) => forceAdded.push(entry),
@@ -1439,20 +1574,90 @@ const make = Effect.gen(function* () {
             detail: "Its staged changes could not be read.",
           });
       }
+      // A checkout that cannot hold links or the executable bit (Git for Windows by default) shows
+      // plain files, and `add` keeps their real mode only when the index already has it.
+      const stagedModes =
+        indexTree === tipTree
+          ? []
+          : yield* Effect.filter(
+              yield* listStagedModes(topLevel, tipTree, indexTree),
+              ({ entryPath }) =>
+                fileSystem.lstat(path.join(topLevel, entryPath)).pipe(
+                  Effect.map((info) => info.type !== "Directory"),
+                  Effect.orElseSucceed(() => false),
+                ),
+            );
+      const seedStagedModes =
+        stagedModes.length === 0
+          ? Effect.void
+          : git(topLevel, [...NO_HOOKS_ARGS, "update-index", "--replace", "-z", "--index-info"], {
+              env,
+              stdin: `${stagedModes.map(({ info }) => info).join("\0")}\0`,
+            });
+      const sparse = yield* git(
+        topLevel,
+        ["config", "--type=bool", "--get", "core.sparseCheckout"],
+        { allowNonZeroExit: true },
+      ).pipe(Effect.map(({ stdout }) => stdout.trim() === "true"));
+      if (sparse && !stat) {
+        return yield* new HandoffGitStepError({
+          step: "status",
+          detail:
+            "This sparse checkout has no Git index, so files it leaves out cannot be told from deleted ones. Run git reset, then move again.",
+        });
+      }
+      const skipped = indexGitlinks.skipped
+        ? yield* listSkipped(topLevel, env)
+        : new Map<string, string>();
+      const leftOut = new Map<string, string>();
+      // An entry with the skip-worktree bit and nothing on disk was left out, not deleted. With the
+      // bit, `add` keeps it as the index has it; without the bit, `add` reads the file on disk.
+      const seedLeftOut = Effect.gen(function* () {
+        if (skipped.size === 0) return;
+        const updateIndex = (args: ReadonlyArray<string>, lines: Iterable<string>) =>
+          git(topLevel, [...NO_HOOKS_ARGS, "update-index", ...args], {
+            env,
+            stdin: `${[...lines].join("\n")}\n`,
+          });
+        yield* updateIndex(["--replace", "--index-info"], skipped.values());
+        yield* listQuoted(
+          topLevel,
+          ["--deleted"],
+          (quoted) => {
+            const info = skipped.get(quoted);
+            if (info !== undefined) leftOut.set(quoted, info);
+          },
+          env,
+        );
+        if (leftOut.size > 0) {
+          yield* updateIndex(["--skip-worktree", "--stdin"], leftOut.keys());
+        }
+      });
+      // Before Git 2.34 `add` had no such option, and took in files outside the patterns anyway.
+      const addSparse =
+        sparse &&
+        (yield* git(topLevel, ["add", "-h"], { allowNonZeroExit: true }).pipe(
+          Effect.map(({ stdout, stderr }) => /--(?:\[no-\])?sparse\b/.test(`${stdout}${stderr}`)),
+        ))
+          ? ["--sparse"]
+          : [];
       const mtime = stat && Option.getOrUndefined(stat.mtime);
       if (mtime && !indexGitlinks.flagged) {
         // Keep unchanged entries' stat cache so add need not clean every large LFS asset.
         // Preserve Git's racy-file check even if copying or read-tree advanced the timestamp.
         yield* git(topLevel, [...NO_HOOKS_ARGS, "read-tree", "--reset", tip], { env });
+        yield* seedStagedModes;
         const seconds = (mtime.getTime() - 1) / 1000;
         yield* fileSystem
           .utimes(indexPath, seconds, seconds)
           .pipe(Effect.mapError((cause) => new HandoffGitStepError({ step: "index", cause })));
       } else {
         yield* git(topLevel, [...NO_HOOKS_ARGS, "read-tree", tip], { env });
+        yield* seedStagedModes;
+        yield* seedLeftOut;
       }
       // `:/` is the whole working tree, wherever in it the thread's checkout sits.
-      yield* git(topLevel, [...NO_HOOKS_ARGS, "add", "--all", "--", ":/"], { env });
+      yield* git(topLevel, [...NO_HOOKS_ARGS, "add", "--all", ...addSparse, "--", ":/"], { env });
       // `add --all` skips ignored paths that HEAD lacks, even when the user force-added them.
       // A directory now at a force-added path would pull in every ignored file beneath it.
       // A link is carried as itself, so it is not followed.
@@ -1472,11 +1677,26 @@ const make = Effect.gen(function* () {
             ...NO_HOOKS_ARGS,
             "add",
             "--force",
+            ...addSparse,
             `--pathspec-from-file=${forceAddedPathsFile}`,
             "--pathspec-file-nul",
           ],
           { env: { ...env, GIT_LITERAL_PATHSPECS: "1" } },
         );
+      }
+      if (leftOut.size > 0) {
+        // Git drops an entry when something new on disk takes the place of its folder.
+        const kept = yield* listSkipped(topLevel, env);
+        const dropped = [...leftOut].filter(([quoted, info]) => kept.get(quoted) !== info);
+        if (dropped.length > 0) {
+          const names = dropped.slice(0, 5).map(([quoted]) => readableName(quoted).slice(0, 200));
+          const more =
+            dropped.length > names.length ? ` and ${dropped.length - names.length} more` : "";
+          return yield* new HandoffGitStepError({
+            step: "add",
+            detail: `Files this checkout leaves out are in the way of new ones: ${names.join(", ")}${more}. Rename the new files, or delete the ones left out with git rm --sparse, then move again.`,
+          });
+        }
       }
       const tree = (yield* git(topLevel, [...NO_HOOKS_ARGS, "write-tree"], { env })).stdout.trim();
       const snapshotGitlinks = yield* listTreeGitlinks(topLevel, tree);
@@ -2225,12 +2445,15 @@ const make = Effect.gen(function* () {
     const temporaryRefs = [fetched, fetchedStaged, ...(extras.length ? [fetchedBranches] : [])];
     const undo: Array<Effect.Effect<void>> = [];
     let rolledBack = false;
+    let keptWorktree: string | null = null;
     let commonDir: string | null = null;
     // Read when it runs: the steps are pushed as the apply goes.
     const rollback = Effect.suspend(() => {
-      if (rolledBack) return Effect.void;
+      if (rolledBack) return Effect.succeed(keptWorktree);
       rolledBack = true;
-      return Effect.forEach(undo.toReversed(), (step) => step, { discard: true });
+      return Effect.forEach(undo.toReversed(), (step) => step, { discard: true }).pipe(
+        Effect.map(() => keptWorktree),
+      );
     });
     return yield* Effect.gen(function* () {
       const repoRoot = yield* outPath(input.repoRoot, ["rev-parse", "--show-toplevel"]);
@@ -2315,7 +2538,7 @@ const make = Effect.gen(function* () {
           ...(extras.length ? [`+${fetchedBranches}:${fetchedBranches}`] : []),
         ],
         { env: noHooksEnv },
-      ).pipe(Effect.mapError(() => new HandoffBundleUnreadableError()));
+      ).pipe(Effect.mapError((cause) => new HandoffBundleUnreadableError({ cause })));
       if ((yield* out(repoRoot, ["rev-parse", fetched])) !== input.snapshot) {
         return yield* new HandoffGitStepError({
           step: "fetch",
@@ -2508,13 +2731,9 @@ const make = Effect.gen(function* () {
             // A checkout can claim the branch without moving its tip. Check again on undo.
             const branchAvailable = Effect.gen(function* () {
               let available = true;
-              yield* streamNullRecords(
-                repoRoot,
-                ["worktree", "list", "--porcelain", "-z"],
-                (field) => {
-                  if (field === `branch ${ref}`) available = false;
-                },
-              );
+              yield* streamRecords(repoRoot, ["worktree", "list", "--porcelain", "-z"], (field) => {
+                if (field === `branch ${ref}`) available = false;
+              });
               return available;
             });
             const existing = yield* git(repoRoot, ["rev-parse", "--verify", "--quiet", ref], {
@@ -2581,14 +2800,31 @@ const make = Effect.gen(function* () {
               ],
               { env: noHooksEnv },
             ).pipe(
-              Effect.tap(() =>
+              Effect.andThen(worktreeIdentity(input.worktreePath)),
+              Effect.provideService(FileSystem.FileSystem, fileSystem),
+              Effect.provideService(Path.Path, path),
+              Effect.tap((identity) =>
                 Effect.sync(() => {
                   undo.push(
-                    git(
+                    removeMadeWorktree({
                       repoRoot,
-                      [...NO_HOOKS_ARGS, "worktree", "remove", "--force", input.worktreePath],
-                      { env: noHooksEnv },
-                    ).pipe(Effect.ignore),
+                      worktreePath: input.worktreePath,
+                      identity,
+                      env: noHooksEnv,
+                    }).pipe(
+                      Effect.catchCause((cause) =>
+                        Effect.logWarning("handoff-git.worktree-kept", {
+                          worktreePath: input.worktreePath,
+                          cause,
+                        }).pipe(
+                          Effect.andThen(fileSystem.exists(input.worktreePath)),
+                          Effect.orElseSucceed(() => true),
+                          Effect.map((exists) => {
+                            if (exists) keptWorktree = input.worktreePath;
+                          }),
+                        ),
+                      ),
+                    ),
                   );
                 }),
               ),
@@ -2667,7 +2903,9 @@ const make = Effect.gen(function* () {
         input.worktreePath,
         [
           ...NO_HOOKS_ARGS,
-          ...(snapshotHasFiles ? [] : ["-c", "core.sparseCheckout=false"]),
+          // With sparse patterns, reset would hide a handed-off deletion outside them.
+          "-c",
+          "core.sparseCheckout=false",
           "reset",
           "--quiet",
           stagedCommit ?? input.tip,
@@ -2690,6 +2928,15 @@ const make = Effect.gen(function* () {
           : commonDir === null
             ? rollback
             : repoLocks.withLock(commonDir, rollback),
+      ),
+      Effect.mapError((error) =>
+        keptWorktree === null
+          ? error
+          : new HandoffGitStepError({
+              step: "worktree",
+              detail: `${error.message} ${keptWorktreeNote(keptWorktree)}`,
+              cause: error,
+            }),
       ),
     );
   });

@@ -35,7 +35,7 @@ export function nextHostAccountChoices(
   host: string,
   change: { readonly enabled?: boolean; readonly account?: string | null },
 ): HostCredentialSettings["hosts"] {
-  const previous = current[host];
+  const previous = Object.hasOwn(current, host) ? current[host] : undefined;
   const enabled = change.enabled ?? previous?.enabled ?? true;
   const account = change.account === undefined ? previous?.account : (change.account ?? undefined);
   const { [host]: _replaced, ...rest } = current;

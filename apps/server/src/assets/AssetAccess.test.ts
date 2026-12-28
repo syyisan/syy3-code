@@ -1,5 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off - tests inject swaps at the native open boundary.
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodePath from "@effect/platform-node/NodePath";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeHttpPlatform from "@effect/platform-node/NodeHttpPlatform";
 import * as NodeFSP from "node:fs/promises";
@@ -8,6 +9,7 @@ import {
   AssetCreateUrlInput,
   AssetCreateUrlResult,
   AssetPreviewTypeValidationError,
+  type AssetResource,
   SOURCE_CONTROL_MEDIA_ASSET,
   ThreadId,
   TurnItemId,
@@ -15,6 +17,7 @@ import {
 import { PROJECT_FAVICON_FALLBACK_MARKER } from "@t3tools/shared/projectFavicon";
 import { MCP_APP_MAX_HTML_BYTES } from "@t3tools/shared/mcpApp";
 import { describe, expect, it } from "@effect/vitest";
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -23,24 +26,31 @@ import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
-import { HttpClientRequest, HttpClientResponse, HttpServerResponse } from "effect/http";
+import { HttpClientRequest, HttpClientResponse, HttpRouter, HttpServerResponse } from "effect/http";
 import { vi } from "vite-plus/test";
 
 import * as AssetSigner from "./AssetSigner.ts";
 import * as WorkspacePreviewRevisions from "./WorkspacePreviewRevisions.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
+import { base64UrlEncode } from "../auth/utils.ts";
 import * as ServerConfig from "../config.ts";
 import { makeFakeWslHost } from "../testUtils/fakeWsl.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectFaviconResolver from "../project/ProjectFaviconResolver.ts";
 import * as T3ProjectFileLoader from "../project/T3ProjectFileLoader.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
-import { assetFileResponse } from "../http.ts";
+import { assetFileResponse, layerAssetRoute } from "../http.ts";
 import { ASSET_ROUTE_PREFIX, issueAssetUrl, readMcpAppHtml, resolveAsset } from "./AssetAccess.ts";
 import * as NativeAppIconResolver from "./NativeAppIconResolver.ts";
 import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
 import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
+import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
+import * as SourceControlRateLimit from "@t3tools/source-control-core/server/SourceControlRateLimit";
+import * as GitHubDriver from "@t3tools/source-control-github/server/driver";
 import { fakeSourceControlDriverInstance } from "@t3tools/source-control-testing/fakeSourceControlDriver";
+import * as TestSourceControlHost from "@t3tools/source-control-testing/TestSourceControlHost";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+import * as HttpClient from "effect/http/HttpClient";
 import * as BuiltInDrivers from "../sourceControl/builtInDrivers.ts";
 import { sourceControlDefinitions } from "../sourceControl/sourceControlDefinitions.ts";
 import { sourceControlMediaResponse } from "./sourceControlMediaResponse.ts";
@@ -53,6 +63,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
     open: vi.fn(actual.open),
     realpath: vi.fn(actual.realpath),
     lstat: vi.fn(actual.lstat),
+    readlink: vi.fn(actual.readlink),
     stat: vi.fn(actual.stat),
   };
 });
@@ -825,6 +836,210 @@ describe("AssetAccess", () => {
       const allowedPath = path.resolve(`${share}/a.png`);
       expect(inspected).toEqual((yield* HostProcess.Platform) === "win32" ? [allowedPath] : []);
       expect(resolved).toEqual([allowedPath]);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("follows a link onto a share only when it is the thread's own folder", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const share = "\\\\nas.test\\share\\project";
+      const links: Record<string, string> = {
+        "C:\\work\\project": share,
+        "C:\\work\\other": "\\\\nas.test\\share\\other",
+        [`${share}\\outside`]: "\\\\nas.test\\share\\other",
+      };
+      const resolved: Array<string> = [];
+      const shareFileSystem = FileSystem.FileSystem.of({
+        ...fs,
+        realPath: (target) => {
+          resolved.push(target);
+          return Effect.succeed(target.replace("C:\\work\\project", share));
+        },
+        stat: (target) =>
+          Effect.fail(
+            PlatformError.systemError({
+              _tag: "NotFound",
+              module: "FileSystem",
+              method: "stat",
+              pathOrDescriptor: target,
+            }),
+          ),
+      });
+      const native = yield* Effect.promise(() =>
+        vi.importActual<typeof NodeFSP>("node:fs/promises"),
+      );
+      const lstat = vi.mocked(NodeFSP.lstat).mockImplementation((async (target: string) => ({
+        isSymbolicLink: () => Object.hasOwn(links, target),
+      })) as unknown as typeof NodeFSP.lstat);
+      yield* Effect.addFinalizer(() => Effect.sync(() => lstat.mockImplementation(native.lstat)));
+      const readlink = vi
+        .mocked(NodeFSP.readlink)
+        .mockImplementation((async (target: string) => links[target]) as typeof NodeFSP.readlink);
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => readlink.mockImplementation(native.readlink)),
+      );
+
+      const root = "C:\\work\\project";
+      const threadId = ThreadId.make("thread-1");
+      const touched = Effect.fnUntraced(function* (resource: AssetResource) {
+        resolved.length = 0;
+        const error = yield* issueAssetUrl({ resource, workspaceRoot: root }).pipe(
+          Effect.provideService(FileSystem.FileSystem, shareFileSystem),
+          Effect.provide(NodePath.layerWin32),
+          Effect.provideService(HostProcess.Platform, "win32"),
+          Effect.flip,
+        );
+        expect(error._tag).toBe("AssetWorkspaceAssetNotFoundError");
+        return resolved.filter((target) => target !== root);
+      });
+      const inside = `${root}\\a.png`;
+      expect(yield* touched({ _tag: "media-file", threadId, path: inside })).toEqual([inside]);
+      for (const outside of [`${root}\\outside\\a.png`, "C:\\work\\other\\a.png"]) {
+        expect(yield* touched({ _tag: "media-file", threadId, path: outside })).toEqual([]);
+      }
+      // A client names this folder, so it is not trusted.
+      expect(yield* touched({ _tag: "draft-workspace-file", cwd: root, path: inside })).toEqual([]);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect.each([
+    { drive: "a local drive", folder: "C:\\work\\shots" },
+    { drive: "a share", folder: "\\\\nas.test\\share\\project\\shots" },
+  ])("never follows a folder on $drive that links onto another share after signing", ({ folder }) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const filePath = `${folder}\\a.png`;
+      const links: Record<string, string> = {};
+      const resolved: Array<string> = [];
+      const recordingFileSystem = FileSystem.FileSystem.of({
+        ...fs,
+        realPath: (target) => {
+          if (target.includes("shots")) resolved.push(target);
+          return Effect.succeed(target);
+        },
+      });
+      const native = yield* Effect.promise(() =>
+        vi.importActual<typeof NodeFSP>("node:fs/promises"),
+      );
+      const lstat = vi.mocked(NodeFSP.lstat).mockImplementation((async (target: string) => ({
+        isSymbolicLink: () => Object.hasOwn(links, target),
+        isFile: () => false,
+      })) as unknown as typeof NodeFSP.lstat);
+      yield* Effect.addFinalizer(() => Effect.sync(() => lstat.mockImplementation(native.lstat)));
+      const readlink = vi
+        .mocked(NodeFSP.readlink)
+        .mockImplementation((async (target: string) => links[target]) as typeof NodeFSP.readlink);
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => readlink.mockImplementation(native.readlink)),
+      );
+      const signer = yield* AssetSigner.AssetSigner;
+      const payload = base64UrlEncode(
+        JSON.stringify({
+          version: 1,
+          kind: "media-file-exact",
+          filePath,
+          device: "1",
+          inode: "1",
+          expiresAt: (yield* Clock.currentTimeMillis) + 60_000,
+        }),
+      );
+      const token = `${payload}.${yield* signer.sign(payload)}`;
+      const request = resolveAsset(token, "a.png").pipe(
+        Effect.provideService(FileSystem.FileSystem, recordingFileSystem),
+        Effect.provide(NodePath.layerWin32),
+        Effect.provideService(HostProcess.Platform, "win32"),
+      );
+
+      yield* request;
+      expect(resolved).toEqual([filePath]);
+
+      resolved.length = 0;
+      for (const target of [
+        "\\\\attacker.test\\share",
+        "\\??\\GLOBALROOT\\Device\\Mup\\attacker.test\\share",
+      ]) {
+        links[folder] = target;
+        expect(yield* request).toBeNull();
+        expect(resolved).toEqual([]);
+      }
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("follows a relative link from where a linked project really is", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const root = "C:\\work\\project";
+      const real = "D:\\repo\\packages\\app";
+      const links: Record<string, string> = {
+        [root]: real,
+        "D:\\repo\\packages\\brand": "\\\\attacker.test\\share",
+        [`${real}\\out.png`]: "..\\brand\\out.png",
+        [`${real}\\out.html`]: "..\\brand\\out.html",
+        [`${real}\\in.html`]: `${root}\\a.html`,
+      };
+      const reallyAt = (target: string) =>
+        target.startsWith(root) ? `${real}${target.slice(root.length)}` : target;
+      const followed: Array<string> = [];
+      const recordingFileSystem = FileSystem.FileSystem.of({
+        ...fs,
+        realPath: (target) => {
+          followed.push(target);
+          const at = reallyAt(target);
+          return Effect.succeed(reallyAt(links[at] ?? at));
+        },
+        stat: (target) =>
+          Effect.succeed({
+            type: target === root ? "Directory" : "File",
+          } as FileSystem.File.Info),
+      });
+      const native = yield* Effect.promise(() =>
+        vi.importActual<typeof NodeFSP>("node:fs/promises"),
+      );
+      const lstat = vi.mocked(NodeFSP.lstat).mockImplementation((async (target: string) => ({
+        isSymbolicLink: () => Object.hasOwn(links, reallyAt(target)),
+      })) as unknown as typeof NodeFSP.lstat);
+      const readlink = vi
+        .mocked(NodeFSP.readlink)
+        .mockImplementation(
+          (async (target: string) => links[reallyAt(target)]) as typeof NodeFSP.readlink,
+        );
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          lstat.mockImplementation(native.lstat);
+          readlink.mockImplementation(native.readlink);
+        }),
+      );
+      const issue = (resource: AssetResource) =>
+        issueAssetUrl({ resource, workspaceRoot: root }).pipe(
+          Effect.provideService(FileSystem.FileSystem, recordingFileSystem),
+          Effect.provide(
+            Layer.fresh(WorkspacePaths.layer).pipe(
+              Layer.provide(
+                Layer.mergeAll(
+                  Layer.succeed(FileSystem.FileSystem, recordingFileSystem),
+                  NodePath.layerWin32,
+                ),
+              ),
+              Layer.merge(NodePath.layerWin32),
+            ),
+          ),
+          Effect.provideService(HostProcess.Platform, "win32"),
+          Effect.exit,
+        );
+      const threadId = ThreadId.make("thread-1");
+      for (const resource of [
+        { _tag: "workspace-file", threadId, path: "out.html" },
+        { _tag: "draft-workspace-file", cwd: root, path: "out.png" },
+      ] as const) {
+        followed.length = 0;
+        expect((yield* issue(resource))._tag).toBe("Failure");
+        expect(followed).toContain(root);
+        expect(followed.filter((target) => target.includes("out."))).toEqual([]);
+      }
+      // A link that names the project as it is registered stays in it.
+      followed.length = 0;
+      yield* issue({ _tag: "workspace-file", threadId, path: "in.html" });
+      expect(followed).toContain(`${root}\\in.html`);
     }).pipe(Effect.provide(layerTest)),
   );
 
@@ -2148,6 +2363,84 @@ describe("AssetAccess", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect("never follows a project's external icon through a link onto another share", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const root = "C:\\project";
+      const icon = "D:\\icons\\a.png";
+      const links: Record<string, string> = {};
+      const followed: Array<string> = [];
+      const recordingFileSystem = FileSystem.FileSystem.of({
+        ...fs,
+        realPath: (target) => {
+          followed.push(target);
+          return Effect.succeed(target);
+        },
+        stat: (target) =>
+          Effect.succeed({
+            type: target === root ? "Directory" : "File",
+          } as FileSystem.File.Info),
+        readFile: () => Effect.succeed(new Uint8Array([1])),
+      });
+      const native = yield* Effect.promise(() =>
+        vi.importActual<typeof NodeFSP>("node:fs/promises"),
+      );
+      const lstat = vi.mocked(NodeFSP.lstat).mockImplementation((async (target: string) => ({
+        isSymbolicLink: () => Object.hasOwn(links, target),
+      })) as unknown as typeof NodeFSP.lstat);
+      const readlink = vi
+        .mocked(NodeFSP.readlink)
+        .mockImplementation((async (target: string) => links[target]) as typeof NodeFSP.readlink);
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          lstat.mockImplementation(native.lstat);
+          readlink.mockImplementation(native.readlink);
+        }),
+      );
+      const onWindows = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+        effect.pipe(
+          Effect.provideService(FileSystem.FileSystem, recordingFileSystem),
+          Effect.provide(
+            Layer.fresh(WorkspacePaths.layer).pipe(
+              Layer.provide(
+                Layer.mergeAll(
+                  Layer.succeed(FileSystem.FileSystem, recordingFileSystem),
+                  NodePath.layerWin32,
+                ),
+              ),
+              Layer.merge(NodePath.layerWin32),
+            ),
+          ),
+          Effect.provideService(HostProcess.Platform, "win32"),
+        );
+      // The icon is swapped after the lookup found it.
+      const issue = issueAssetUrl({
+        resource: { _tag: "project-favicon", cwd: root },
+        projectFaviconPath: icon,
+      }).pipe(
+        Effect.provideService(ProjectFaviconResolver.ProjectFaviconResolver, {
+          resolvePath: () => Effect.succeed(icon),
+          invalidate: () => Effect.void,
+        }),
+        onWindows,
+      );
+
+      const issued = yield* issue;
+      const suffix = issued.relativeUrl.slice(`${ASSET_ROUTE_PREFIX}/`.length);
+      const separator = suffix.indexOf("/");
+      const serve = resolveAsset(suffix.slice(0, separator), suffix.slice(separator + 1)).pipe(
+        onWindows,
+      );
+      expect(yield* serve).toMatchObject({ kind: "file", path: icon });
+
+      links["D:\\icons"] = "\\\\attacker.test\\share";
+      followed.length = 0;
+      expect(yield* serve).toBeNull();
+      expect((yield* Effect.flip(issue))._tag).toBe("AssetProjectFaviconNotFoundError");
+      expect(followed.filter((target) => target.startsWith("D:"))).toEqual([]);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect("issues an exact capability for a saved favicon outside the workspace", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
@@ -2396,5 +2689,398 @@ describe("AssetAccess", () => {
         expect(encoded).not.toContain(url);
       }
     }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect(
+    "forwards conditional validators and returns upstream 304 through the real GitHub media driver",
+    () => {
+      const seenRequests: Array<{
+        readonly url: string;
+        readonly ifNoneMatch?: string;
+        readonly ifModifiedSince?: string;
+        readonly cookie?: string;
+      }> = [];
+      const oid = "5a8f16132efe3eb67a8dea335571beac2745147010dabcedde78dbe708e6bccd";
+      const lfsPointer = `version https://git-lfs.github.com/spec/v1\noid sha256:${oid}\nsize 24\n`;
+      // A GitHub user-attachment URL has no file extension, so a 304 without content-type would
+      // previously fail with 415 before returning Not Modified, and a redirect -> 304 without
+      // Location previously caused real drivers to return null -> 502.
+      const attachmentUrl =
+        "https://github.com/user-attachments/assets/1a1842fb-6383-492f-873c-57aa0033fa6c";
+
+      const layerRealDrivers = Layer.effect(
+        BuiltInDrivers.SourceControlDrivers,
+        GitHubDriver.driver.make.pipe(
+          Effect.map((instance) => [{ driver: GitHubDriver.driver, instance }]),
+        ),
+      ).pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            TestSourceControlHost.layer({
+              process: {
+                run: () =>
+                  Effect.succeed(
+                    TestSourceControlHost.processOutput("", {
+                      exitCode: ChildProcessSpawner.ExitCode(1),
+                    }),
+                  ),
+              },
+            }),
+            SourceControlRateLimit.layer,
+            FeatureFlags.layerTest(),
+            NodeServices.layer,
+            NodeCrypto.layer,
+            Layer.succeed(
+              HttpClient.HttpClient,
+              HttpClient.make((request) =>
+                Effect.sync(() => {
+                  seenRequests.push({
+                    url: request.url,
+                    ...(request.headers["if-none-match"]
+                      ? { ifNoneMatch: request.headers["if-none-match"] }
+                      : {}),
+                    ...(request.headers["if-modified-since"]
+                      ? { ifModifiedSince: request.headers["if-modified-since"] }
+                      : {}),
+                    ...(request.headers.cookie ? { cookie: request.headers.cookie } : {}),
+                  });
+                  const target = new URL(request.url);
+                  if (request.url === attachmentUrl) {
+                    return HttpClientResponse.fromWeb(
+                      request,
+                      new Response(null, {
+                        status: 302,
+                        headers: { location: "https://objects.example.com/gh-signed" },
+                      }),
+                    );
+                  }
+                  if (target.hostname === "objects.example.com") {
+                    return HttpClientResponse.fromWeb(
+                      request,
+                      new Response(null, {
+                        status: 304,
+                        headers: {
+                          etag: '"gh-v1"',
+                          "last-modified": "Mon, 01 Jan 2026 00:00:00 GMT",
+                          "cache-control": "private, max-age=120",
+                        },
+                      }),
+                    );
+                  }
+                  if (
+                    target.hostname === "raw.githubusercontent.com" &&
+                    target.pathname.endsWith("/lfs.png")
+                  ) {
+                    return HttpClientResponse.fromWeb(
+                      request,
+                      new Response(lfsPointer, {
+                        status: 200,
+                        headers: { "content-type": "text/plain; charset=utf-8" },
+                      }),
+                    );
+                  }
+                  if (target.hostname === "media.githubusercontent.com") {
+                    return HttpClientResponse.fromWeb(
+                      request,
+                      new Response(null, {
+                        status: 304,
+                        headers: {
+                          etag: '"gh-lfs-v1"',
+                          "cache-control": "private, max-age=120",
+                        },
+                      }),
+                    );
+                  }
+                  if (target.hostname === "raw.githubusercontent.com") {
+                    return HttpClientResponse.fromWeb(
+                      request,
+                      new Response(null, {
+                        status: 304,
+                        headers: {
+                          etag: '"gh-raw-v1"',
+                          "cache-control": "private, max-age=120",
+                        },
+                      }),
+                    );
+                  }
+                  return HttpClientResponse.fromWeb(request, new Response(null, { status: 404 }));
+                }),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      return Effect.gen(function* () {
+        const revalidated = yield* sourceControlMediaResponse(
+          { url: attachmentUrl, cwd: "/repo", repository: "owner/repo", expiresAt: 3_600_000 },
+          {
+            "if-none-match": '"gh-v1"',
+            "if-modified-since": "Mon, 01 Jan 2026 00:00:00 GMT",
+            cookie: "secret-cookie",
+          },
+        );
+        expect(seenRequests.slice(-2)).toEqual([
+          {
+            url: attachmentUrl,
+            ifNoneMatch: '"gh-v1"',
+            ifModifiedSince: "Mon, 01 Jan 2026 00:00:00 GMT",
+          },
+          {
+            url: "https://objects.example.com/gh-signed",
+            ifNoneMatch: '"gh-v1"',
+            ifModifiedSince: "Mon, 01 Jan 2026 00:00:00 GMT",
+          },
+        ]);
+        expect(revalidated.status).toBe(304);
+        expect(revalidated.headers["etag"]).toBe('"gh-v1"');
+        expect(revalidated.headers["last-modified"]).toBe("Mon, 01 Jan 2026 00:00:00 GMT");
+        // Never past the signed URL's own end, so a 304 cannot extend access.
+        expect(revalidated.headers["cache-control"]).toBe("private, max-age=3600");
+        expect(revalidated.headers["x-content-type-options"]).toBe("nosniff");
+
+        const mutableRevalidated = yield* sourceControlMediaResponse(
+          {
+            url: "https://raw.githubusercontent.com/owner/repo/main/shot.png",
+            cwd: "/repo",
+            repository: "owner/repo",
+            expiresAt: 3_600_000,
+          },
+          { "if-none-match": '"gh-raw-v1"' },
+        );
+        expect(mutableRevalidated.status).toBe(304);
+        expect(mutableRevalidated.headers["etag"]).toBe('"gh-raw-v1"');
+        expect(mutableRevalidated.headers["cache-control"]).toBe("private, max-age=3600");
+
+        const lfsRevalidated = yield* sourceControlMediaResponse(
+          {
+            url: "https://raw.githubusercontent.com/owner/repo/HEAD/art/lfs.png",
+            cwd: "/repo",
+            repository: "owner/repo",
+            expiresAt: 3_600_000,
+          },
+          { "if-none-match": '"gh-lfs-v1"' },
+        );
+        expect(lfsRevalidated.status).toBe(304);
+        expect(lfsRevalidated.headers["etag"]).toBe('"gh-lfs-v1"');
+        expect(lfsRevalidated.headers["cache-control"]).toBe("private, max-age=3600");
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            layerTest,
+            layerRealDrivers,
+            Layer.mock(RepositoryIdentityResolver.RepositoryIdentityResolver)({}),
+          ),
+        ),
+      );
+    },
+  );
+
+  it.effect(
+    "keeps HTML attachments bucketed while minting fresh URLs for image retries and other assets",
+    () =>
+      Effect.gen(function* () {
+        const config = yield* ServerConfig.ServerConfig;
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        yield* fs.makeDirectory(config.attachmentsDir, { recursive: true });
+        yield* fs.makeDirectory(config.environmentThemesDir, { recursive: true });
+        const pngId = "thread-1-00000000-0000-4000-8000-000000000091";
+        const htmlId = "thread-1-00000000-0000-4000-8000-000000000092-html";
+        yield* fs.writeFile(path.join(config.attachmentsDir, `${pngId}.png`), screenshotPng);
+        yield* fs.writeFileString(path.join(config.attachmentsDir, `${htmlId}.html`), "<p>ok</p>");
+        yield* fs.writeFile(path.join(config.environmentThemesDir, "frieren.png"), screenshotPng);
+
+        const htmlResource = {
+          _tag: "attachment",
+          attachmentId: htmlId,
+          disposition: "inline",
+        } as const;
+        const freshResources = [
+          { _tag: "attachment", attachmentId: pngId },
+          {
+            _tag: "tool-output-image",
+            threadId: screenshotItem.threadId,
+            itemId: screenshotItem.id,
+            index: 0,
+          },
+          { _tag: "native-app-icon", app: { _tag: "app-path", path: "/Applications/Cursor.app" } },
+          { _tag: "environment-theme-background", themeId: "frieren" },
+        ] as const;
+
+        yield* TestClock.adjust("1 second");
+        const htmlFirst = yield* issueAssetUrl({ resource: htmlResource });
+        const freshFirst = yield* Effect.forEach(freshResources, (resource) =>
+          issueAssetUrl({ resource }),
+        );
+
+        yield* TestClock.adjust("5 seconds");
+        const htmlSecond = yield* issueAssetUrl({ resource: htmlResource });
+        const freshSecond = yield* Effect.forEach(freshResources, (resource) =>
+          issueAssetUrl({ resource }),
+        );
+
+        expect(htmlSecond).toEqual(htmlFirst);
+        for (let index = 0; index < freshResources.length; index += 1) {
+          expect(freshSecond[index]!.relativeUrl).not.toBe(freshFirst[index]!.relativeUrl);
+          expect(freshSecond[index]!.expiresAt).toBe(freshFirst[index]!.expiresAt + 5_000);
+        }
+      }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("serves byte-backed assets with weak ETag, HEAD metadata, and 304 Not Modified", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const clock = yield* Clock.Clock;
+        const shared = yield* Layer.build(
+          Layer.mergeAll(
+            layerTest,
+            Layer.mock(RepositoryIdentityResolver.RepositoryIdentityResolver)({}),
+            Layer.succeed(Clock.Clock, clock),
+            Layer.succeed(BuiltInDrivers.SourceControlDrivers, []),
+          ),
+        );
+        const issued = yield* issueAssetUrl({
+          resource: {
+            _tag: "tool-output-image",
+            threadId: screenshotItem.threadId,
+            itemId: screenshotItem.id,
+            index: 0,
+          },
+        }).pipe(Effect.provide(shared));
+
+        const { handler, dispose } = HttpRouter.toWebHandler(
+          layerAssetRoute.pipe(Layer.provideMerge(Layer.succeedContext(shared))),
+          { disableLogger: true },
+        );
+        yield* Effect.addFinalizer(() => Effect.promise(dispose));
+
+        const url = `http://localhost${issued.relativeUrl}`;
+        const initial = yield* Effect.promise(() => handler(new Request(url)));
+        expect(initial.status).toBe(200);
+        expect(initial.headers.get("content-type")).toBe("image/png");
+        const etag = initial.headers.get("etag");
+        expect(etag).toMatch(/^W\/"b-[0-9a-f]{32}"$/);
+        expect(new Uint8Array(yield* Effect.promise(() => initial.arrayBuffer()))).toEqual(
+          screenshotPng,
+        );
+
+        const head = yield* Effect.promise(() => handler(new Request(url, { method: "HEAD" })));
+        expect(head.status).toBe(200);
+        expect(head.headers.get("etag")).toBe(etag);
+        expect(head.headers.get("content-length")).toBe(String(screenshotPng.byteLength));
+        expect(yield* Effect.promise(() => head.text())).toBe("");
+
+        const start = yield* Effect.promise(() =>
+          handler(new Request(url, { headers: { range: "bytes=0-7" } })),
+        );
+        expect(start.status).toBe(206);
+        expect(start.headers.get("content-type")).toBe("image/png");
+        expect(start.headers.get("content-range")).toBe(`bytes 0-7/${screenshotPng.byteLength}`);
+        expect(new Uint8Array(yield* Effect.promise(() => start.arrayBuffer()))).toEqual(
+          screenshotPng.slice(0, 8),
+        );
+
+        const unchanged = yield* Effect.promise(() =>
+          handler(new Request(url, { headers: { "if-none-match": etag! } })),
+        );
+        expect(unchanged.status).toBe(304);
+        expect(unchanged.headers.get("etag")).toBe(etag);
+        expect(unchanged.headers.get("vary")).toBe("Accept-Encoding");
+        expect(yield* Effect.promise(() => unchanged.text())).toBe("");
+
+        // The link is checked before the validator, so a held copy cannot outlive it.
+        yield* TestClock.adjust("2 days");
+        const expired = yield* Effect.promise(() =>
+          handler(new Request(url, { headers: { "if-none-match": etag! } })),
+        );
+        expect(expired.status).toBe(404);
+        expect(expired.headers.get("etag")).toBeNull();
+      }),
+    ),
+  );
+
+  it.effect(
+    "revalidates file-preview CSS dependencies by content hash through the signed asset route",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const clock = yield* Clock.Clock;
+          const shared = yield* Layer.build(
+            Layer.mergeAll(
+              layerTest,
+              Layer.mock(RepositoryIdentityResolver.RepositoryIdentityResolver)({}),
+              Layer.succeed(Clock.Clock, clock),
+              Layer.succeed(BuiltInDrivers.SourceControlDrivers, []),
+            ),
+          );
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const workspaceRoot = yield* fs.makeTempDirectoryScoped({
+            prefix: "t3-asset-preview-dep-",
+          });
+          const htmlPath = path.join(workspaceRoot, "report.html");
+          const cssPath = path.join(workspaceRoot, "report.css");
+          const firstModified = DateTime.toDateUtc(DateTime.makeUnsafe("2026-02-01T00:00:00.000Z"));
+          yield* fs.writeFileString(
+            htmlPath,
+            '<!doctype html><link rel="stylesheet" href="report.css"><h1>Report</h1>',
+          );
+          yield* fs.writeFileString(cssPath, "body{color:red}");
+          yield* fs.utimes(cssPath, firstModified, firstModified);
+
+          const issued = yield* issueAssetUrl({
+            resource: {
+              _tag: "workspace-file",
+              threadId: ThreadId.make("thread-preview-dep"),
+              path: "report.html",
+            },
+            workspaceRoot,
+          }).pipe(Effect.provide(shared));
+
+          const { handler, dispose } = HttpRouter.toWebHandler(
+            layerAssetRoute.pipe(Layer.provideMerge(Layer.succeedContext(shared))),
+            { disableLogger: true },
+          );
+          yield* Effect.addFinalizer(() => Effect.promise(dispose));
+
+          const cssUrl = new URL("report.css", `http://localhost${issued.relativeUrl}`).toString();
+          const initial = yield* Effect.promise(() => handler(new Request(cssUrl)));
+          expect(initial.status).toBe(200);
+          expect(initial.headers.get("content-type")).toBe("text/css");
+          expect(initial.headers.get("cache-control")).toBe("private, no-cache");
+          expect(initial.headers.get("last-modified")).toBeNull();
+          const etagV1 = initial.headers.get("etag");
+          expect(etagV1).toMatch(/^W\/"fp-[0-9a-f]{32}"$/);
+          expect(yield* Effect.promise(() => initial.text())).toBe("body{color:red}");
+
+          const unchanged = yield* Effect.promise(() =>
+            handler(new Request(cssUrl, { headers: { "if-none-match": etagV1! } })),
+          );
+          expect(unchanged.status).toBe(304);
+          expect(unchanged.headers.get("etag")).toBe(etagV1);
+
+          yield* fs.writeFileString(cssPath, "body{color:tan}");
+          yield* fs.utimes(cssPath, firstModified, firstModified);
+
+          const updatedByEtag = yield* Effect.promise(() =>
+            handler(new Request(cssUrl, { headers: { "if-none-match": etagV1! } })),
+          );
+          expect(updatedByEtag.status).toBe(200);
+          expect(updatedByEtag.headers.get("etag")).not.toBe(etagV1);
+          expect(updatedByEtag.headers.get("last-modified")).toBeNull();
+          expect(yield* Effect.promise(() => updatedByEtag.text())).toBe("body{color:tan}");
+
+          const updatedByMtime = yield* Effect.promise(() =>
+            handler(
+              new Request(cssUrl, {
+                headers: { "if-modified-since": firstModified.toUTCString() },
+              }),
+            ),
+          );
+          expect(updatedByMtime.status).toBe(200);
+          expect(yield* Effect.promise(() => updatedByMtime.text())).toBe("body{color:tan}");
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
   );
 });

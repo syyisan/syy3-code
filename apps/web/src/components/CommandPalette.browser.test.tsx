@@ -1,5 +1,5 @@
-import { threadKey } from "@t3tools/client-runtime/state/entities";
-import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
+import { filterSearchableThreads } from "@t3tools/client-runtime/state/thread-search";
+import { type EditorId, EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
@@ -13,18 +13,21 @@ import type { Project, Thread } from "../types";
 import type { RemoteOpenState } from "../remoteOpen";
 import { RemoteOpenSetupDialogHost } from "./chat/RemoteOpenSetup";
 import { CommandPalette } from "./CommandPalette";
+import { filterCommandPaletteGroups } from "./CommandPalette.logic";
 
 const entities = vi.hoisted(() => ({
   projects: [] as ReadonlyArray<Project>,
   threads: [] as ReadonlyArray<Thread>,
   activeThread: undefined as Thread | undefined,
-  delegatedUnderParent: new Set<string>() as ReadonlySet<string>,
   handleNewThread: vi.fn(async () => undefined),
   remoteOpen: { mode: "local-exec" } as RemoteOpenState,
+  remoteEditors: ["vscode"] as readonly EditorId[],
 }));
+vi.mock("./CommandPalette.logic", { spy: true });
 vi.mock("../remoteOpen", async (original) => ({
   ...(await original<typeof import("../remoteOpen")>()),
   useRemoteOpenState: () => entities.remoteOpen,
+  useRemoteCapableEditors: () => entities.remoteEditors,
 }));
 vi.mock("../state/server", async (original) => {
   const actual = await original<typeof import("../state/server")>();
@@ -54,8 +57,9 @@ vi.mock("../hooks/useHandleNewThread", async (original) => {
 vi.mock("../state/entities", async (original) => ({
   ...(await original<typeof import("../state/entities")>()),
   useProjects: () => entities.projects,
-  useVisibleThreadShells: () => entities.threads,
-  useDelegatedUnderParent: () => entities.delegatedUnderParent,
+  usePaletteThreadShells: () => entities.threads,
+  readListedThreadShells: () => filterSearchableThreads(entities.threads),
+  readVisibleThreadShells: () => entities.threads,
 }));
 
 function setup(state: Partial<typeof entities> = {}) {
@@ -66,9 +70,9 @@ function setup(state: Partial<typeof entities> = {}) {
   entities.projects = state.projects ?? [];
   entities.threads = state.threads ?? [];
   entities.activeThread = state.activeThread;
-  entities.delegatedUnderParent = state.delegatedUnderParent ?? new Set();
   entities.handleNewThread.mockClear();
   entities.remoteOpen = state.remoteOpen ?? { mode: "local-exec" };
+  entities.remoteEditors = ["vscode"];
 }
 
 function makeProject(title: string): Project {
@@ -83,6 +87,18 @@ function makeProject(title: string): Project {
     updatedAt: "2026-03-01T00:00:00.000Z",
     scripts: [],
   };
+}
+
+/** Newest first, so `alpha N` is the Nth search result. */
+function makeSearchableThreads(count: number) {
+  return Array.from({ length: count }, (_, index) =>
+    makeThreadFixture({
+      id: ThreadId.make(`alpha-${index}`),
+      environmentId: EnvironmentId.make("local"),
+      title: `alpha ${index}`,
+      updatedAt: new Date(Date.UTC(2026, 2, 1, 0, count - index)).toISOString(),
+    }),
+  );
 }
 
 describe("CommandPalette open intents", () => {
@@ -121,7 +137,32 @@ describe("CommandPalette open intents", () => {
     await expect
       .element(page.getByRole("heading", { name: "Set up SSH for this machine" }))
       .toBeVisible();
-    await expect.element(page.getByText("No SSH server is listening on port 22.")).toBeVisible();
+    await expect
+      .element(
+        page.getByText(
+          "No SSH server is listening on port 22 at an address other computers can reach.",
+        ),
+      )
+      .toBeVisible();
+  });
+
+  it("offers no SSH setup on a phone or tablet, which has no editor to set up", async () => {
+    setup({
+      activeThread: makeThreadFixture({
+        environmentId: EnvironmentId.make("remote"),
+        id: ThreadId.make("remote-thread"),
+      }),
+      remoteOpen: { mode: "remote-unavailable", confirmed: true, reasons: [] },
+    });
+    entities.remoteEditors = [];
+    await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
+    openCommandPalette({ query: "sshd" });
+    await expect
+      .element(page.getByPlaceholder("Search commands, projects, and threads..."))
+      .toHaveValue("sshd");
+    await expect
+      .element(page.getByRole("option", { name: /Set up SSH to open in your editor/ }))
+      .not.toBeInTheDocument();
   });
 
   it("drags a searched thread into the current composer without navigating", async () => {
@@ -277,7 +318,6 @@ describe("CommandPalette open intents", () => {
     const parentId = ThreadId.make("parent");
     const delegatedId = ThreadId.make("delegated");
     setup({
-      delegatedUnderParent: new Set([threadKey({ environmentId, threadId: delegatedId })]),
       projects: [
         {
           id: projectId,
@@ -314,6 +354,7 @@ describe("CommandPalette open intents", () => {
           environmentId,
           projectId,
           latestUserMessageAt: "2026-03-04T00:00:00.000Z",
+          delegatedFrom: { environmentId, threadId: parentId, title: "Parent" },
         }),
         makeThreadFixture({
           id: ThreadId.make("settled"),
@@ -507,5 +548,32 @@ describe("CommandPalette open intents", () => {
 
     await userEvent.keyboard("{Escape}");
     await expect.element(palette).not.toBeInTheDocument();
+  });
+
+  it("moves the highlight without filtering again, and Enter opens the row it reached", async () => {
+    setup({ threads: makeSearchableThreads(20) });
+    await using screen = await render(<CommandPalette>{null}</CommandPalette>);
+
+    // Typing would leave a debounced message search to land among the moves.
+    openCommandPalette({ query: "alpha" });
+    const rows = page.getByRole("option", { name: /alpha/ });
+    // The first move also records that the user reached the results.
+    await rows.nth(1).hover();
+    await expect.element(rows.nth(1)).toHaveAttribute("data-active");
+
+    const filterPasses = vi.mocked(filterCommandPaletteGroups);
+    filterPasses.mockClear();
+    await rows.nth(2).hover();
+    await expect.element(rows.nth(2)).toHaveAttribute("data-active");
+    await userEvent.keyboard("{ArrowDown>15/}");
+
+    const active = page.getByRole("option", { name: /alpha 17/ });
+    await expect.element(active).toHaveAttribute("data-active");
+    await expect.element(active).toBeInViewport();
+    expect(document.querySelectorAll('[role="option"][data-active]')).toHaveLength(1);
+    expect(filterPasses.mock.calls.length, "redundant palette filter passes").toBe(0);
+
+    await userEvent.keyboard("{Enter}");
+    await vi.waitFor(() => expect(screen.router?.state.location.pathname).toBe("/local/alpha-17"));
   });
 });

@@ -7,12 +7,14 @@ import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
+import type * as Electron from "electron";
 import { msg } from "gt-i18n";
 
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
 import { m } from "../i18n/messages.ts";
 import { BACKEND_QUIT_STOP_TIMEOUT } from "./DesktopBackendManager.ts";
 import { APP_CLI_COMMAND, APP_NAME } from "@t3tools/shared/appIdentity";
+import { isUpstreamStateDir } from "@t3tools/shared/upstreamHome";
 
 // The fields of the server's `server-runtime.json` that identify the owner of a T3 home.
 const HomeOwnerRuntimeState = Schema.Struct({
@@ -92,6 +94,28 @@ export const readLiveHomeOwner = Effect.fn("DesktopHomeOwner.readLiveHomeOwner")
   );
 });
 
+/** T3 Code or M3 Code holds the lock, so no command of this app can stop that server. */
+const upstreamOwnedMessage = (baseDir: string): string =>
+  m(
+    msg(
+      "T3 Code or M3 Code is running on the data folder {folder}. {appName} cannot share it. Unset T3CODE_HOME, or set it to a separate folder for {appName}, then reopen {appName}. Nothing was changed.",
+    ),
+    { appName: APP_NAME, folder: baseDir },
+  );
+
+export const isUpstreamOwned = Effect.fn("DesktopHomeOwner.isUpstreamOwned")(function* () {
+  const { stateDir } = yield* DesktopEnvironment.DesktopEnvironment;
+  return yield* Effect.sync(() => isUpstreamStateDir(stateDir));
+});
+
+/** Why the desktop's home, whose lock another server holds, cannot be used. */
+export const describeHeldHome = Effect.fn("DesktopHomeOwner.describeHeldHome")(function* () {
+  const { baseDir } = yield* DesktopEnvironment.DesktopEnvironment;
+  return (yield* isUpstreamOwned())
+    ? upstreamOwnedMessage(baseDir)
+    : homeOwnedMessage(yield* readLiveHomeOwner(), baseDir);
+});
+
 /**
  * For a home whose owner is unknown. `baseDir` is the home itself (not its `userdata`), or null
  * when the backend's home is not known here, as for a WSL distro without an absolute T3CODE_HOME.
@@ -154,3 +178,20 @@ export const homeOwnedMessage = (owner: Option.Option<HomeOwner>, baseDir: strin
           );
     },
   });
+
+export const TURN_OFF_LOCAL_ENVIRONMENT_RESPONSE = 0;
+
+/** Offers to open without a local server while the background service owns this home. */
+export const serviceOwnedHomePrompt = (): Electron.MessageBoxOptions => ({
+  type: "warning",
+  message: m(msg("Turn off local environment?")),
+  detail: m(
+    msg(
+      "The background service is already running, so {appName} can't start its own server. The service keeps running, and you can connect to it in Settings → Environments.",
+    ),
+    { appName: APP_NAME },
+  ),
+  buttons: [m(msg("Turn off and open")), m(msg("Quit", { $context: "button, quits the app" }))],
+  defaultId: TURN_OFF_LOCAL_ENVIRONMENT_RESPONSE,
+  cancelId: 1,
+});

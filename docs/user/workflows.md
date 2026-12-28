@@ -12,8 +12,14 @@ Workflows are a Labs feature, off by default. Turn on **Settings → Labs → Wo
 
 Workflow files live in `~/.syy3code/workflows/` (or wherever `T3CODE_WORKFLOWS` points — a folder or a single file). The server watches the folder and reloads changes without a restart.
 
-- **Ask an agent (recommended):** copy the [`t3-workflows` skill](https://github.com/pingdotgg/t3code/blob/main/skills/t3-workflows/SKILL.md) into your agent's skills folder (such as `~/.claude/skills/` or `~/.agents/skills/`) and describe what you want.
+- **Ask an agent (recommended):** copy the [`t3-workflows` skill](https://github.com/syyisan/syy3-code/blob/HEAD/skills/t3-workflows/SKILL.md) into your agent's skills folder (such as `~/.claude/skills/t3-workflows/` or `~/.agents/skills/t3-workflows/`), adapt the copy as described below, and describe what you want.
 - **Edit directly:** edit files in `~/.syy3code/workflows/`, or use **Definitions** on the Workflows page (saving and deleting in the app require terminal access). Before anything has run, open the page with **Open workflows** in the command palette.
+
+The skill is written for T3 Code: it names `~/.t3/workflows/` and the `t3` command. Before you use your copy, replace every `~/.t3/` with `~/.syy3code/` and every `t3` command with `syy3code`. Otherwise the agent writes workflows where syy3code does not look, or into a T3 Code installation on the same machine. On Linux, run this on the copy:
+
+```sh
+sed -i -e 's#~/\.t3/#~/.syy3code/#g' -e 's/\bt3 \(workflow\|environment\|auth\)\b/syy3code \1/g' SKILL.md
+```
 
 A small workflow, saved as `~/.syy3code/workflows/release.ts`:
 
@@ -85,9 +91,23 @@ workflow(
 );
 ```
 
-Under **Needs you**, a picker then shows each kind with how many questions of it are open, and **Other** for the rest; your pick is remembered on that device. A question whose kind is not in the workflow's own `asks` is asked like any other and shows under **Other**, as do questions asked without a kind. `syy3code workflow questions --kind feature` lists the questions asked with exactly that kind from the CLI.
+Under **Needs you**, a filter then shows each kind with how many questions of it are open, and **Other** for the rest; your pick is remembered on that device. A question whose kind is not in the workflow's own `asks` is asked like any other and shows under **Other**, as do questions asked without a kind. `syy3code workflow questions --kind feature` lists the questions asked with exactly that kind from the CLI.
 
 `tags([...])` labels a run for `syy3code workflow list --tag backlog`, whether or not it waits on anyone.
+
+## Limit concurrent runs
+
+Set `concurrency: 1` in a workflow's options to run it one at a time across versions. To limit only part of a workflow, wrap that part in `within("builders", { limit: 2 }, body)`. Runs that use the same pool name share its places. A run waits when the pool is full. Pausing gives its places back, and resuming waits to reacquire them.
+
+If a sibling fails and interrupts a `within` block, a workflow that catches the failure and keeps running holds the place until it ends or pauses. A run whose definition is unavailable keeps its place until you cancel the run or restore the definition and let it finish.
+
+## Connect runs to issues and pull requests
+
+Use `yield* subject(issue)` or `yield* subject(pullRequest)` with the item supplied by a trigger or a listing. The item's detail view shows its related runs. A run can also declare a web URL or a thread as its subject.
+
+## Give a question context
+
+In `ask`, use a choice like `{ value: "Hold", description: "Keep the release open", requireReason: true }` to explain the choice and require a reason. This works for answers in the app and for signals sent from the CLI. Set `links` to a list of `{ label, url }` entries to show links beside the choices. Links support HTTP and HTTPS.
 
 ## Triggers
 
@@ -97,7 +117,9 @@ Under **Needs you**, a picker then shows each kind with how many questions of it
 
 ## Follow runs in the app
 
-Open the Workflows page with **Open workflows** in the command palette of the web or desktop app; the entry shows once a connected server has workflows on. Filter by **Needs you**, **Running**, or **All** (skipped runs stay hidden unless toggled on), open child runs from their parent, and answer questions, resume paused runs, or cancel active runs (requires permission to operate threads). The issues and pull requests a run touched show as chips under its title and on the steps that touched them; a chip opens the item beside the run, in a tab next to any agent transcripts you opened.
+Open the Workflows page with **Open workflows** in the command palette of the web or desktop app; the entry shows once a connected server has workflows on. **Needs you** lists the questions and paused runs waiting on you, and moves to the next one once you answer. **All runs** lists recent runs, along with any older ones that still need you; skipped runs stay hidden unless you show them. When a great many are waiting, the list stops at the newest 500 and says how many older ones it leaves out.
+
+Pick a run to answer its question right there: press a number, then Enter. Press L to open its linked issue or pull request and O to read the whole run; J and K move through the list. Under **All runs**, a run with more than one open question lists the others below the one shown. You can also resume paused runs, cancel active ones (requires permission to operate threads), and open child runs from their parent. The issues and pull requests a run touched show as chips; a chip opens the item over the run, in a tab next to any agent transcripts you opened.
 
 Top-level skipped runs, such as webhook deliveries a workflow chose to ignore, do not keep the payload they started with. Each workflow keeps its latest 500 of them and deletes older ones about an hour after they end; change the number in **Settings → Labs → Skipped runs kept** (0 keeps none), or set `"workflowSkippedRunsKept"` in `userdata/settings.json`. Runs that did anything else are never deleted. Once a skipped run is deleted, a start with its key or a webhook retry with its delivery header starts a new run.
 

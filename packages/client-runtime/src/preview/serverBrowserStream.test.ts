@@ -170,6 +170,38 @@ describe("preview stream control", () => {
     restarted.stop();
     expect(onFileChooser).toHaveBeenLastCalledWith(null);
   });
+
+  it("withdraws an offered select menu when the page closes it or the stream drops", () => {
+    const onSelectMenu = vi.fn();
+    const client = createPreviewStreamClient(target, {
+      onFrame: vi.fn(),
+      onSelectMenu,
+      onViewport: vi.fn(),
+      onConnectedChange: vi.fn(),
+      onUnauthorized: vi.fn(),
+    });
+    const socket = FakeSocket.current;
+    socket.dispatchEvent(new Event("open"));
+    const menu = {
+      id: "m1",
+      options: [{ label: "One", disabled: false }],
+      selectedIndex: 0,
+      x: 1,
+      y: 2,
+      width: 3,
+      height: 4,
+    };
+    socket.message(JSON.stringify({ type: "selectMenu", ...menu }));
+    expect(onSelectMenu).toHaveBeenLastCalledWith(menu);
+    socket.message(JSON.stringify({ type: "selectMenuClosed", id: "older" }));
+    expect(onSelectMenu).toHaveBeenLastCalledWith(menu);
+    socket.message(JSON.stringify({ type: "selectMenuClosed", id: "m1" }));
+    expect(onSelectMenu).toHaveBeenLastCalledWith(null);
+    socket.message(JSON.stringify({ type: "selectMenu", ...menu, id: "m2" }));
+    socket.dispatchEvent(Object.assign(new Event("close"), { code: 1012 }));
+    expect(onSelectMenu).toHaveBeenLastCalledWith(null);
+    client.stop();
+  });
 });
 
 describe("preview stream host setup", () => {
@@ -193,6 +225,26 @@ describe("preview stream host setup", () => {
       need: "sandbox",
       command: "sudo ~/.syy3code/bin/syy3code browser setup",
     });
+  });
+
+  it("shows the full setup command sent ahead of the bounded close reason", () => {
+    const onHostSetup = vi.fn();
+    createPreviewStreamClient(target, {
+      onFrame: vi.fn(),
+      onViewport: vi.fn(),
+      onConnectedChange: vi.fn(),
+      onUnauthorized: vi.fn(),
+      onHostSetup,
+    });
+    const command = "sudo /opt/syy3code/bin/syy3code browser setup --base-dir /srv/a-long-home/.t3";
+    FakeSocket.current.message(JSON.stringify({ type: "hostSetup", need: "libraries", command }));
+    FakeSocket.current.dispatchEvent(
+      Object.assign(new Event("close"), {
+        code: PREVIEW_STREAM_HOST_SETUP_CLOSE_CODE,
+        reason: JSON.stringify({ need: "libraries", command: "sudo syy3code browser setup" }),
+      }),
+    );
+    expect(onHostSetup).toHaveBeenCalledExactlyOnceWith({ need: "libraries", command });
   });
 });
 

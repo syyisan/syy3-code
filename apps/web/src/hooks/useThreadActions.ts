@@ -1,5 +1,7 @@
 import { readNewThreadProjectRef } from "../lib/newThreadProject";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import { toBranchActionErrorMessage } from "../components/BranchToolbar.logic";
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import {
   parseScopedThreadKey,
   scopeProjectRef,
@@ -25,7 +27,12 @@ import { AsyncResult } from "effect/reactivity";
 import { msg } from "gt-react";
 import { useRouter } from "@tanstack/react-router";
 
-import { getFallbackThreadIdAfterDelete, pinOrderKeyBetween } from "../components/Sidebar.logic";
+import {
+  getFallbackThreadIdAfterDelete,
+  hasUnseenCompletion,
+  pinOrderKeyBetween,
+  resolveThreadLastVisitedAt,
+} from "../components/Sidebar.logic";
 import { useComposerDraftStore } from "../composerDraftStore";
 import { environmentSession, readEnvironmentScope } from "../state/session";
 import { appAtomRegistry } from "../rpc/atomRegistry";
@@ -238,30 +245,78 @@ function useMarkThreadUnread() {
   });
   const markThreadUnreadLocal = useUiStateStore((state) => state.markThreadUnread);
   return (target: ScopedThreadRef) => {
-    if (readEnvironmentServerConfigLoaded(target.environmentId)) {
+    const thread = readThreadShell(target);
+    if (
+      readEnvironmentServerConfigLoaded(target.environmentId) &&
+      (thread === null || thread.lastVisitedAt !== undefined)
+    ) {
+      // The server refuses a read-only client, whose row must not change and then go back.
+      if (!readEnvironmentScope(target.environmentId, AuthOrchestrationOperateScope)) return;
       void markThreadUnreadMutation({
         environmentId: target.environmentId,
         input: { threadId: target.threadId },
+      }).then((result) => {
+        if (result._tag === "Success") return;
+        toastManager.add(
+          stackedThreadToast({
+            type: "error",
+            title: m(msg("Could not mark thread unread")),
+            description:
+              thrownErrorMessage(squashAtomCommandFailure(result), m) ??
+              m(msg("An error occurred.")),
+          }),
+        );
       });
       return;
     }
-    const thread = readThreadShell(target);
     markThreadUnreadLocal(scopedThreadKey(target), thread?.latestRun?.completedAt);
   };
 }
 
-export function useAcknowledgeThreadWoke() {
+export function useMarkThreadVisited() {
   const visitThreadMutation = useAtomCommand(threadEnvironment.visit, { reportFailure: false });
   const markThreadVisited = useUiStateStore((state) => state.markThreadVisited);
-  return (target: ScopedThreadRef, wokeAt: string) => {
-    if (readEnvironmentServerConfigLoaded(target.environmentId)) {
+  return (target: ScopedThreadRef, visitedAt: string) => {
+    if (
+      readEnvironmentServerConfigLoaded(target.environmentId) &&
+      readThreadShell(target)?.lastVisitedAt !== undefined
+    ) {
       void visitThreadMutation({
         environmentId: target.environmentId,
-        input: { threadId: target.threadId, visitedAt: wokeAt },
+        input: { threadId: target.threadId, visitedAt },
       });
       return;
     }
-    markThreadVisited(scopedThreadKey(target), wokeAt);
+    markThreadVisited(scopedThreadKey(target), visitedAt);
+  };
+}
+
+/** Whether the thread's latest result is still unread here, as its sidebar row shows it. */
+export function isThreadUnread(thread: EnvironmentThreadShell): boolean {
+  const key = scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
+  return hasUnseenCompletion({
+    ...thread,
+    lastVisitedAt: resolveThreadLastVisitedAt(
+      thread.lastVisitedAt,
+      useUiStateStore.getState().threadLastVisitedAtById[key],
+    ),
+  });
+}
+
+/** Marks the thread's latest result read. */
+export function useMarkThreadRead() {
+  const markThreadVisited = useMarkThreadVisited();
+  return (target: ScopedThreadRef) => {
+    const thread = readThreadShell(target);
+    const completedAt = thread?.latestRun?.completedAt;
+    if (!thread || !completedAt) return;
+    const wokeAt = threadWokeAt(thread, { now: new Date().toISOString() });
+    markThreadVisited(
+      target,
+      [thread.updatedAt, completedAt, ...(wokeAt === null ? [] : [wokeAt])].reduce((a, b) =>
+        Date.parse(b) > Date.parse(a) ? b : a,
+      ),
+    );
   };
 }
 
@@ -735,8 +790,9 @@ export function useThreadActions() {
       shouldDeleteWorktree = confirmationResult.value;
     }
 
+    // Not awaited: a thread's commands run in order, and the delete hides the row at once.
     if (thread.runtime !== null) {
-      await stopThreadSession({
+      void stopThreadSession({
         environmentId: threadRef.environmentId,
         input: { threadId: threadRef.threadId },
       });
@@ -865,7 +921,7 @@ export function useThreadActions() {
     if (cleanupFailure) {
       const removalFailed = removeResult._tag === "Failure";
       const error = squashAtomCommandFailure(cleanupFailure);
-      const message = thrownErrorMessage(error, m) ?? m(msg("An error occurred."));
+      const message = toBranchActionErrorMessage(error);
       console.error("Worktree cleanup failed after thread deletion", {
         threadId: threadRef.threadId,
         projectCwd: threadProject.workspaceRoot,
@@ -1108,7 +1164,12 @@ export function useThreadActions() {
     });
   };
 
-  const reorderActiveThread = async (target: ScopedThreadRef, orderKey: string) => {
+  const reorderActiveThread = async (
+    target: ScopedThreadRef,
+    /** Null puts the thread back in time order. */
+    orderKey: string | null,
+    orderedAt?: string | null,
+  ) => {
     if (!readEnvironmentServerConfigLoaded(target.environmentId)) {
       return AsyncResult.failure(
         Cause.fail(
@@ -1121,7 +1182,11 @@ export function useThreadActions() {
     }
     return reorderActiveThreadMutation({
       environmentId: target.environmentId,
-      input: { threadId: target.threadId, orderKey },
+      input: {
+        threadId: target.threadId,
+        orderKey,
+        ...(orderedAt === undefined ? {} : { orderedAt }),
+      },
     });
   };
 
@@ -1165,6 +1230,8 @@ export function useThreadActions() {
         ),
       );
     }
+    // Read before the snooze replaces it: Undo puts an earlier wake time back.
+    const undoPlan = ThreadUndo.planThreadUndo("snooze", resolved?.thread);
     const action = ThreadUndo.begin("snooze", scopedThreadKey(target));
     const result = await snoozeThreadMutation({
       environmentId: target.environmentId,
@@ -1177,8 +1244,11 @@ export function useThreadActions() {
     showThreadUndoNotice({
       action: "Snoozed",
       claim: action,
-      undo: () => runUndoPlan(target, ThreadUndo.planThreadUndo("snooze")),
-      failureTitle: m(msg("Failed to wake thread")),
+      undo: () => runUndoPlan(target, undoPlan),
+      failureTitle:
+        undoPlan[0].action === "snooze"
+          ? m(msg("Failed to undo snooze"))
+          : m(msg("Failed to wake thread")),
     });
     return result;
   };
@@ -1206,12 +1276,17 @@ export function useThreadActions() {
           case "pin":
             return sendPin(target, step.orderKey === undefined ? {} : { orderKey: step.orderKey });
           case "reorderActive":
-            return reorderActiveThread(target, step.orderKey);
-          case "snooze":
-            return snoozeThreadMutation({
-              environmentId: target.environmentId,
-              input: { threadId: target.threadId, snoozedUntil: step.snoozedUntil },
-            });
+            return reorderActiveThread(target, step.orderKey, step.orderedAt);
+          case "snooze": {
+            const result = await ThreadUndo.restoreSnooze(plan, step, target.environmentId, () =>
+              snoozeThreadMutation({
+                environmentId: target.environmentId,
+                input: { threadId: target.threadId, snoozedUntil: step.snoozedUntil },
+              }),
+            );
+            if (result === "wake") return unsnoozeThread(target);
+            return result === "skip" ? AsyncResult.success(undefined) : result;
+          }
         }
       },
       (result) => result._tag === "Success",

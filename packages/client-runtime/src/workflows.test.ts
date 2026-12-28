@@ -11,7 +11,6 @@ import {
   buildWorkflowFeed,
   buildWorkflowTimeline,
   defaultWorkflowListTab,
-  defaultWorkflowRunId,
   groupWorkflowRuns,
   listedWorkflowRuns,
   readWorkflowQuestion,
@@ -138,27 +137,6 @@ describe("groupWorkflowRuns", () => {
       "done",
       "orphan",
     ]);
-    // Opening the page lands on the first thing to act on, not on its untroubled parent.
-    expect(defaultWorkflowRunId(groups)).toBe("child");
-  });
-
-  it("opens a run that is under way when nothing waits on anyone, else the newest", () => {
-    const quiet = groupWorkflowRuns(
-      registered,
-      [run("old", { endedAt: at(2), updatedAt: at(2) }), run("live", { workflow: "report" })],
-      [],
-    );
-    expect(defaultWorkflowRunId(quiet)).toBe("live");
-    const over = groupWorkflowRuns(
-      registered,
-      [
-        run("first", { endedAt: at(2), updatedAt: at(2) }),
-        run("last", { workflow: "report", endedAt: at(5), updatedAt: at(5) }),
-      ],
-      [],
-    );
-    expect(defaultWorkflowRunId(over)).toBe("last");
-    expect(defaultWorkflowRunId(groupWorkflowRuns(registered, [], []))).toBeNull();
   });
 });
 
@@ -372,6 +350,17 @@ describe("the list of runs", () => {
   });
 });
 
+describe("workflowChip", () => {
+  it("keeps combining marks and joined emoji whole", () => {
+    expect(workflowChip("e\u0301clair build").letters).toBe("E\u0301B");
+    expect(workflowChip("\u{1F469}\u200D\u{1F4BB}").letters).toBe("\u{1F469}\u200D\u{1F4BB}");
+  });
+
+  it("reads only the start of a name with a long run of combining marks", () => {
+    expect([...workflowChip(`a${"\u0301".repeat(12_000)}!`).letters]).toHaveLength(32);
+  });
+});
+
 describe("workflowRunRefreshKey", () => {
   it("reads an ended run again only when it changes, and one under way on any change", () => {
     const snapshot = (runs: ReadonlyArray<WorkflowRun>) => ({ workflows: [], runs, questions: [] });
@@ -582,11 +571,39 @@ describe("readWorkflowQuestion", () => {
       readWorkflowQuestion(
         question("r", { title: "Ship it?", choices: ["yes", 2], data: { body: "Diff is small." } }),
       ),
-    ).toEqual({ title: "Ship it?", choices: ["yes"], body: "Diff is small." });
+    ).toEqual({
+      title: "Ship it?",
+      choices: [{ value: "yes", description: null, requireReason: false }],
+      body: "Diff is small.",
+      links: [],
+    });
     expect(readWorkflowQuestion(question("r", null))).toEqual({
       title: "approve",
       choices: [],
       body: null,
+      links: [],
+    });
+  });
+  it("adds details while keeping the choice values, and only shows web links", () => {
+    expect(
+      readWorkflowQuestion(
+        question("r", {
+          choices: ["yes", "no"],
+          choiceDetails: [{ value: "no", description: "Decline", requireReason: true }],
+          links: [
+            { label: "Check", url: "https://example.com" },
+            { label: "Unsafe", url: "javascript:alert(1)" },
+          ],
+        }),
+      ),
+    ).toEqual({
+      title: "approve",
+      body: null,
+      choices: [
+        { value: "yes", description: null, requireReason: false },
+        { value: "no", description: "Decline", requireReason: true },
+      ],
+      links: [{ label: "Check", url: "https://example.com" }],
     });
   });
 });
@@ -657,11 +674,18 @@ describe("workflowStepTime", () => {
   it("keeps one shape down the column", () => {
     expect(workflowStepTime(9)).toBe("0.1s");
     expect(workflowStepTime(342)).toBe("0.3s");
+    expect(workflowStepTime(1_450)).toBe("1.4s");
     expect(workflowStepTime(9_700)).toBe("9.7s");
+    expect(workflowStepTime(9_949)).toBe("9.9s");
+    expect(workflowStepTime(9_950)).toBe("10s");
     expect(workflowStepTime(4_000)).toBe("4s");
     expect(workflowStepTime(12_400)).toBe("12s");
     expect(workflowStepTime(59_499)).toBe("59s");
     expect(workflowStepTime(59_500)).toBe("1m 0s");
+  });
+
+  it("uses the app language's decimal separator", () => {
+    expect(workflowStepTime(1_500, undefined, "de")).toBe("1,5s");
   });
 });
 

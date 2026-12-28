@@ -2,6 +2,7 @@ import JSZip from "jszip";
 import { describe, expect, it } from "vite-plus/test";
 
 import { prepareOffice } from "./officeArchive";
+import { unlockOpenDocument } from "./openDocumentEncryption";
 
 const W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
 const V = 'xmlns:v="urn:schemas-microsoft-com:vml"';
@@ -21,7 +22,7 @@ async function wordFile(
   const zip = new JSZip();
   zip.file(
     "[Content_Types].xml",
-    `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>`,
+    `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="svg" ContentType="image/svg+xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>`,
   );
   zip.file(
     "_rels/.rels",
@@ -164,6 +165,65 @@ describe("Word preview limits", () => {
     expect(result.truncated).toBe(false);
     expect(await result.part("word/document.xml")).toContain("Body text");
     expect(await result.part("word/_rels/document.xml.rels")).not.toContain("badLink");
+  });
+
+  it("keeps a document with an embedded SVG image", async () => {
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>';
+    const body = `${paragraph("Before")}<w:p><w:r><w:drawing><a:blip xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" r:embed="image"/></w:drawing></w:r></w:p>`;
+    const result = await prepared(
+      await wordFile(body, {}, "", relationship("image", "media/image1.svg"), {
+        "word/media/image1.svg": svg,
+      }),
+    );
+    expect(result.truncated).toBe(false);
+    expect(await result.part("word/document.xml")).toContain("Before");
+    expect(await result.part("word/media/image1.svg")).toBe(svg);
+  });
+
+  it("keeps a VML picture whose imagedata carries a shape id before r:id", async () => {
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>';
+    const body = `<w:p><w:r><w:pict><v:shape><v:imagedata id="_x0000_i1025" r:id="image"/></v:shape></w:pict></w:r></w:p>`;
+    const result = await prepared(
+      await wordFile(body, {}, "", relationship("image", "media/image1.svg"), {
+        "word/media/image1.svg": svg,
+      }),
+    );
+    expect(await result.part("word/media/image1.svg")).toBe(svg);
+  });
+});
+
+describe("Word phonetic guides", () => {
+  const ruby = (base: string, guide: string) =>
+    `<w:ruby><w:rubyPr><w:rubyAlign w:val="center"/></w:rubyPr><w:rt><w:r><w:rPr><w:sz w:val="10"/></w:rPr><w:t>${guide}</w:t></w:r></w:rt><w:rubyBase><w:r><w:rPr><w:b/></w:rPr><w:t>${base}</w:t></w:r></w:rubyBase></w:ruby>`;
+  const texts = (xml = "") => [...xml.matchAll(/<w:t\b[^>]*>([^<]*)/g)].map((match) => match[1]);
+
+  it("keeps annotated text, with its guide after it, in the body and in a header", async () => {
+    const annotated = `<w:p><w:r><w:t>前</w:t></w:r><w:r><w:rPr><w:i/></w:rPr>${ruby("漢字", "かんじ")}<w:t>の</w:t></w:r><w:r>${ruby("東京", "とうきょう")}</w:r></w:p>`;
+    const result = await prepared(
+      await wordFile(
+        annotated,
+        { header: `<w:hdr ${W}>${annotated}</w:hdr>` },
+        `<w:headerReference w:type="default" r:id="header"/>`,
+      ),
+    );
+    expect(result.truncated).toBe(false);
+    for (const part of ["word/document.xml", "word/header.xml"]) {
+      const xml = await result.part(part);
+      expect(texts(xml)).toEqual(["前", "漢字", "（かんじ）", "の", "東京", "（とうきょう）"]);
+      expect(xml).not.toContain("w:ruby");
+      // The rest of the run that held the guide keeps its formatting.
+      expect(xml).toContain("<w:r><w:rPr><w:i/></w:rPr><w:t>の</w:t></w:r>");
+    }
+  });
+
+  it("keeps annotated text whose guide is empty or missing", async () => {
+    const base = `<w:rubyBase><w:r><w:t>漢字</w:t></w:r></w:rubyBase>`;
+    const result = await prepared(
+      await wordFile(
+        `<w:p><w:r><w:ruby><w:rt/>${base}</w:ruby></w:r><w:r><w:ruby><w:rt><w:r><w:t/></w:r></w:rt>${base}</w:ruby></w:r><w:r><w:ruby>${base}<w:rubyBase/></w:ruby></w:r><w:r><w:ruby/></w:r></w:p>`,
+      ),
+    );
+    expect(texts(await result.part("word/document.xml"))).toEqual(["漢字", "漢字", "漢字"]);
   });
 });
 
@@ -592,6 +652,24 @@ describe("Case-insensitive XML size limits", () => {
     zip.file("ppt/slides/slide1.XML", new Uint8Array(8 * 1024 * 1024 + 1));
     const bytes = await zip.generateAsync({ type: "arraybuffer", compression: "DEFLATE" });
     await expect(prepareOffice(bytes, "pptx")).rejects.toMatchObject({
+      code: "office-too-large-expanded",
+    });
+  });
+
+  it("rejects uppercase .XML entries exceeding 8 MiB in encrypted OpenDocument manifests", async () => {
+    const zip = new JSZip();
+    const manifestXml =
+      `<?xml version="1.0" encoding="UTF-8"?>` +
+      `<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0">` +
+      `<manifest:file-entry manifest:full-path="content.XML" manifest:size="${8 * 1024 * 1024 + 1}">` +
+      `<manifest:encryption-data manifest:checksum-type="SHA1/1K" manifest:checksum="AAAAAAAAAAAAAAAAAAAAAAAAAAA=">` +
+      `<manifest:algorithm manifest:algorithm-name="http://www.w3.org/2001/04/xmlenc#aes256-cbc" manifest:initialisation-vector="AAAAAAAAAAAAAAAAAAAAAA=="/>` +
+      `<manifest:key-derivation manifest:key-derivation-name="PBKDF2" manifest:iteration-count="1" manifest:salt="AAAAAAAAAAAAAAAAAAAAAA=="/>` +
+      `</manifest:encryption-data>` +
+      `</manifest:file-entry>` +
+      `</manifest:manifest>`;
+    zip.file("META-INF/manifest.xml", manifestXml);
+    await expect(unlockOpenDocument(zip, "open me")).rejects.toMatchObject({
       code: "office-too-large-expanded",
     });
   });

@@ -26,13 +26,17 @@ client ID cannot connect.
 
 ## Get the MCP URL
 
-In **Settings → Environments**, open a saved environment's menu and choose
-**Copy MCP URL**. The URL is the environment's address followed by `/mcp`, for
-example:
+In **Settings → Environments**, use **Copy MCP URL** in the current
+environment's details or in a saved environment's menu. The URL is the
+environment's address followed by `/mcp`, for example:
 
 ```text
 https://<environment-address>/mcp
 ```
+
+On a host without a screen, `syy3code mcp url` prints the running server's
+`localhost` URL, for agents on that host. Add `--json` for scripts. If the server
+listens only on a plain-`http` address, the command says why and prints no URL.
 
 The copied URL uses the route this device is connected over, so an agent on the
 same device can reach it.
@@ -122,8 +126,10 @@ codex mcp login t3
 Add the environment as a custom MCP app in ChatGPT's apps settings:
 
 1. Create a new app or plugin with a custom MCP server.
-2. Set the server URL to `https://<environment-address>/mcp`, using the T3
-   Connect address.
+2. Set the server URL to `https://<environment-address>/mcp`. ChatGPT runs in
+   the cloud, so this must be an `https` address that the internet can reach,
+   such as a reverse proxy you set up. A LAN or Tailscale address does not work,
+   and syy3code has no public tunnel of its own.
 3. Choose **OAuth** for authentication. ChatGPT discovers the rest; you do not
    need a client ID or secret.
 4. Create the app, then approve the sign-in page that opens.
@@ -159,7 +165,9 @@ without a sign-in:
 ```sh
 id=$(syy3code thread start . "Find why the tests are slow")
 syy3code thread send "$id" "Now fix it" --wait
+syy3code thread send "$id" "Start over: review the diff" --fresh
 syy3code thread show "$id"
+syy3code thread settle "$id"
 syy3code thread list
 ```
 
@@ -172,8 +180,18 @@ started in the app are. `send` never interrupts: a busy thread gets the message
 as its next turn. Pass `-` as the message to read it from stdin.
 
 `list` shows a thread that asked a question as `needs input`. `send` answers
-that question instead of queuing a new turn. If the thread waits on more than
+that question instead of queuing a new turn. When the question takes several
+choices, name them separated by commas, or one per line. If the thread waits on more than
 one question, answer them in the app.
+
+To start a new provider session in the same thread, pass `--fresh`. The agent does
+not see the earlier messages, which stay in the thread. Sending `/clear` with
+`syy3code thread send` does not do this: the provider gets it as ordinary text.
+While the thread waits on a question, `--fresh` exits with an error, so answer the
+question first.
+
+`syy3code thread settle` moves a finished thread out of the active list, as Settle
+does in the app. A new message brings it back, or run `syy3code thread unsettle`.
 
 To choose the model, pass `--provider <instance-id> --model <slug>`. Add
 `--option id=value` for each model option. For reasoning effort, Codex uses
@@ -184,6 +202,11 @@ reported by `orchestrator_capabilities`. `true` and `false` set on/off options.
 `--wait` prints the agent's reply. It exits 1 when the run fails or stops, and
 2 when the agent waits for an answer you give in the app. Add `--json` for a
 result that always includes the thread id.
+
+`syy3code thread show --json` also tells who sent each message: `createdBy` is
+`user`, `agent` or `system`, `creationSource` is how the message reached the
+thread, and `senderThreadId` names the thread that sent it. A `null` means that
+detail is unknown.
 
 ## Remove an agent
 

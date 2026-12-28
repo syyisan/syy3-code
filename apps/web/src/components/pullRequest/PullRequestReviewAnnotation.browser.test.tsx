@@ -1,9 +1,12 @@
 import { EnvironmentId, ProjectId, type PullRequestReviewThread } from "@t3tools/contracts";
+import { getTranslationsSnapshot, GTProvider } from "gt-react";
 import { expect, it, vi } from "vite-plus/test";
-import { userEvent } from "vite-plus/test/browser";
+import { page, userEvent } from "vite-plus/test/browser";
 
+import { initializeI18n } from "~/i18n/initializeI18n";
 import { registerCommands } from "~/shortcuts/dispatcher";
 import { act, render } from "../../../test/render";
+import { RightPanelSheet } from "../RightPanelSheet";
 import { ReviewThreadCard } from "./PullRequestReviewAnnotation";
 
 const thread: PullRequestReviewThread = {
@@ -80,7 +83,7 @@ it("leaves IME keys in a review reply to the composition", async () => {
 
   await userEvent.keyboard("{Escape}");
   await expect.element(reply()).not.toBeInTheDocument();
-  expect(heard).toEqual([{ key: "Escape", consumed: true }]);
+  expect(heard).toEqual([]);
 
   await screen.getByRole("button", { name: "Reply", exact: true }).click();
   await reply().fill("Draft");
@@ -152,4 +155,201 @@ it("keeps a reply typed while the previous one was sending", async () => {
   await act(() => sends[1]?.(true));
   expect(onReply.mock.calls).toEqual([["First"], ["Second"]]);
   await expect.element(reply()).not.toBeInTheDocument();
+});
+
+it("leaves the focus where the reader types when a refresh remounts an open edit or reply", async () => {
+  const card = (key: string) => (
+    <>
+      <textarea aria-label="Elsewhere" />
+      <ReviewThreadCard
+        key={key}
+        thread={{ ...thread, id: "remounted-while-typing-elsewhere" }}
+        workspaceRoot="/workspace"
+        canReply
+        canResolve={false}
+        canReact={false}
+        environmentId={EnvironmentId.make("environment")}
+        reference={{ projectId: ProjectId.make("project"), repository: "owner/repo", number: 1 }}
+        completionScope={null}
+        pending={false}
+        onReply={async () => true}
+        onLoadMore={async () => null}
+        canEditComment={() => true}
+        onEditComment={async () => true}
+        onToggleResolved={() => {}}
+        onReacted={() => {}}
+      />
+    </>
+  );
+  await using screen = await render(card("first"));
+  const elsewhere = screen.getByRole("textbox", { name: "Elsewhere" });
+  for (const [index, { button, field }] of [
+    { button: "Edit comment", field: "Edit comment" },
+    { button: "Reply", field: "Reply to this conversation" },
+  ].entries()) {
+    await screen.getByRole("button", { name: button, exact: true }).click();
+    const input = () => screen.getByRole("textbox", { name: field });
+    await expect.element(input()).toHaveFocus();
+    await input().fill("Unsent words");
+
+    await elsewhere.click();
+    await screen.rerender(card(`remount-${index}`));
+    await expect.element(input()).toHaveValue("Unsent words");
+    await expect.element(elsewhere).toHaveFocus();
+
+    await input().click();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(input()).not.toBeInTheDocument();
+  }
+});
+
+it("offers to load more when someone replies after the last page was read", async () => {
+  const comment = (id: string) => ({ ...thread.comments[0]!, id, body: `Body ${id}` });
+  // One comment of this conversation is hidden on the host, which its count still includes.
+  const pages = [[comment("2")], [comment("2"), comment("3")]];
+  const onLoadMore = vi.fn(async () => ({ comments: pages.shift()!, nextCursor: null }));
+  const card = (commentCount: number) => (
+    <ReviewThreadCard
+      thread={{
+        ...thread,
+        id: "grows-after-last-page",
+        comments: [comment("1")],
+        commentCount,
+        nextCommentsCursor: "page-2",
+      }}
+      workspaceRoot="/workspace"
+      canReply
+      canResolve={false}
+      canReact={false}
+      environmentId={EnvironmentId.make("environment")}
+      reference={{ projectId: ProjectId.make("project"), repository: "owner/repo", number: 1 }}
+      completionScope={null}
+      pending={false}
+      onReply={async () => true}
+      onLoadMore={onLoadMore}
+      canEditComment={() => false}
+      onEditComment={async () => false}
+      onToggleResolved={() => {}}
+      onReacted={() => {}}
+    />
+  );
+  await using screen = await render(card(3));
+  const loadMore = screen.getByRole("button", { name: "Load more comments" });
+  await loadMore.click();
+  await expect.element(screen.getByText("Body 2")).toBeVisible();
+  await expect.element(loadMore).not.toBeInTheDocument();
+
+  await screen.rerender(card(4));
+  await loadMore.click();
+  await expect.element(screen.getByText("Body 3")).toBeVisible();
+  await expect.element(loadMore).not.toBeInTheDocument();
+  expect(onLoadMore.mock.calls).toEqual([["page-2"], ["page-2"]]);
+});
+
+it("still reports a comment changed on the host after a refresh remounts its open edit", async () => {
+  const card = (key: string, body: string) => (
+    <ReviewThreadCard
+      key={key}
+      thread={{
+        ...thread,
+        id: "changed-while-editing",
+        comments: thread.comments.map((comment) => ({ ...comment, body })),
+      }}
+      workspaceRoot="/workspace"
+      canReply
+      canResolve={false}
+      canReact={false}
+      environmentId={EnvironmentId.make("environment")}
+      reference={{ projectId: ProjectId.make("project"), repository: "owner/repo", number: 1 }}
+      completionScope={null}
+      pending={false}
+      onReply={async () => true}
+      onLoadMore={async () => null}
+      canEditComment={() => true}
+      onEditComment={async () => true}
+      onToggleResolved={() => {}}
+      onReacted={() => {}}
+    />
+  );
+  await using screen = await render(card("first", "Original"));
+  await screen.getByRole("button", { name: "Edit comment", exact: true }).first().click();
+  const field = screen.getByRole("textbox", { name: "Edit comment" });
+  await field.fill("My draft");
+  await screen.rerender(card("second", "Changed on the host"));
+  await expect.element(field).toHaveValue("My draft");
+  await screen.getByRole("button", { name: "Keep my draft" }).click();
+  await screen.rerender(card("third", "Changed on the host"));
+  await expect.element(field).toHaveValue("My draft");
+  await expect.element(screen.getByRole("alert")).not.toBeInTheDocument();
+});
+
+it("Escape cancels a review reply without closing the right panel sheet", async () => {
+  const onCloseSheet = vi.fn();
+  await using _screen = await render(
+    <RightPanelSheet animationDurationMs={0} open onClose={onCloseSheet}>
+      <ReviewThreadCard
+        thread={thread}
+        workspaceRoot="/workspace"
+        canReply
+        canResolve={false}
+        canReact={false}
+        environmentId={EnvironmentId.make("environment")}
+        reference={{ projectId: ProjectId.make("project"), repository: "owner/repo", number: 1 }}
+        completionScope={null}
+        pending={false}
+        onReply={async () => true}
+        onLoadMore={async () => null}
+        canEditComment={() => false}
+        onEditComment={async () => false}
+        onToggleResolved={() => {}}
+        onReacted={() => {}}
+      />
+    </RightPanelSheet>,
+  );
+  await act(() =>
+    (page.getByRole("button", { name: "Reply", exact: true }).element() as HTMLElement).focus(),
+  );
+  await userEvent.keyboard("{Enter}");
+  const reply = page.getByRole("textbox", { name: "Reply to this conversation" });
+  await reply.fill("Draft");
+
+  await userEvent.keyboard("{Escape}");
+  await expect.element(reply).not.toBeInTheDocument();
+  expect(onCloseSheet).not.toHaveBeenCalled();
+
+  await userEvent.keyboard("{Escape}");
+  expect(onCloseSheet).toHaveBeenCalledOnce();
+});
+
+it("renders the outdated label in the UI language", async () => {
+  const translations = await getTranslationsSnapshot("de");
+  using _locale = {
+    [Symbol.dispose]() {
+      // GTProvider leaves its locale in a cookie; this sets it back to English.
+      initializeI18n(() => {});
+    },
+  };
+  await using screen = await render(
+    <GTProvider locale="de" translations={translations}>
+      <ReviewThreadCard
+        thread={{ ...thread, isOutdated: true }}
+        workspaceRoot="/workspace"
+        canReply
+        canResolve={false}
+        canReact={false}
+        environmentId={EnvironmentId.make("environment")}
+        reference={{ projectId: ProjectId.make("project"), repository: "owner/repo", number: 1 }}
+        completionScope={null}
+        pending={false}
+        onReply={async () => true}
+        onLoadMore={async () => null}
+        canEditComment={() => false}
+        onEditComment={async () => false}
+        onToggleResolved={() => {}}
+        onReacted={() => {}}
+      />
+    </GTProvider>,
+  );
+
+  await expect.element(screen.getByText("Veraltet", { exact: true })).toBeVisible();
 });

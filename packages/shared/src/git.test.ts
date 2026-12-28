@@ -4,6 +4,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   applyGitStatusStreamEvent,
+  branchNameFromTitle,
   formatGeneratedBranchName,
   buildTemporaryWorktreeBranchName,
   flattenTemporaryWorktreeBranchName,
@@ -430,6 +431,7 @@ describe("refSearchMatches", () => {
     expect(refSearchMatches("fix/cafe\u0301", "CAF\u00c9")).toBe(true);
     expect(refSearchMatches("fix/caf\u00e9", "cafe\u0301")).toBe(true);
     expect(refSearchMatches("fix/caf\u00e9\u0327", "caf\u00e9")).toBe(true);
+    expect(refSearchMatches("feat/caf\u00e9-bar", "cafe-bar")).toBe(true);
   });
 });
 
@@ -455,12 +457,18 @@ describe("isTemporaryWorktreeBranch", () => {
     ).toBe(false);
   });
 
+  it("still matches refs made with the t3 prefix", () => {
+    expect(isTemporaryWorktreeBranch("t3/deadbeef")).toBe(true);
+    expect(isTemporaryWorktreeBranch("t3-deadbeef")).toBe(true);
+    expect(isTemporaryWorktreeBranch("t3/feature")).toBe(false);
+  });
+
   it("rejects UUID-shaped refs that are not RFC 4122 v4", () => {
     expect(isTemporaryWorktreeBranch("t3code/f4ae4e0e-f971-1d48-b4f2-9cf0aa54ab12")).toBe(false);
     expect(isTemporaryWorktreeBranch("t3code/f4ae4e0e-f971-4d48-c4f2-9cf0aa54ab12")).toBe(false);
   });
 
-  it("matches the flat fallback used when a plain t3 branch exists", () => {
+  it("matches the flat fallback used when a plain syy3 branch exists", () => {
     const flat = flattenTemporaryWorktreeBranchName(`${WORKTREE_BRANCH_PREFIX}/deadbeef`);
     expect(flat).toBe(`${WORKTREE_BRANCH_PREFIX}-deadbeef`);
     expect(isTemporaryWorktreeBranch(flat)).toBe(true);
@@ -602,11 +610,27 @@ describe("resolveAutoFeatureBranchName", () => {
   });
 });
 
+describe("branchNameFromTitle", () => {
+  it.each([
+    [
+      "Fix the login redirect when the session has expired",
+      "fix-the-login-redirect-when-the-session",
+    ],
+    ["Größe in src/ui.ts", "grosse-in-src-ui-ts"],
+    // Letters that a name would lose, or none at all.
+    ["修复 login", null],
+    ["#1234", null],
+  ])("names %j", (title, expected) => {
+    expect(branchNameFromTitle(title)).toBe(expected);
+  });
+});
+
 describe("formatGeneratedBranchName", () => {
   it.each([
     [" Team / Jules.lock/", "Team/Jules-lock/add-search"],
     ["-team//feature@{new}", "team/feature-new/add-search"],
     [" /?. / ", "add-search"],
+    ["Équipe/ışık", "Equipe/isik/add-search"],
   ])("normalizes invalid static prefix %s", (prefix, expected) => {
     expect(
       formatGeneratedBranchName("Add Search", { mode: "static", prefix, instructions: "" }),

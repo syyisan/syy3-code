@@ -1,5 +1,6 @@
 import type { PullRequestActivity, PullRequestDetail } from "@t3tools/contracts";
 import type { ReviewGuideGenerationInput } from "@t3tools/provider-core/server/textGeneration";
+import { graphemePrefix } from "@t3tools/shared/graphemes";
 
 const SETTLED_REMARK_CHARS = 200;
 
@@ -8,7 +9,9 @@ function oneLine(text: string): string {
     .replace(/<!--[\s\S]*?-->/g, "")
     .replace(/\s+/g, " ")
     .trim();
-  return flat.length > SETTLED_REMARK_CHARS ? `${flat.slice(0, SETTLED_REMARK_CHARS)}…` : flat;
+  return flat.length > SETTLED_REMARK_CHARS
+    ? `${graphemePrefix(flat, SETTLED_REMARK_CHARS)}…`
+    : flat;
 }
 
 function settledReviewSummary(activity: PullRequestActivity): string {

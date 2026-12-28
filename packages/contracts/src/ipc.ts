@@ -382,6 +382,23 @@ export const DesktopCliCommandStateSchema = Schema.Struct({
 });
 export type DesktopCliCommandState = typeof DesktopCliCommandStateSchema.Type;
 
+/** The entry this app adds to the Linux app launcher for an AppImage. */
+export const DesktopLauncherEntryStateSchema = Schema.Struct({
+  /** A Linux package installs its own entry, and Windows and macOS have none. */
+  availability: Schema.Literals(["available", "not-appimage", "not-linux"]),
+  /** Our entry, while it is as this app wrote it. */
+  entryPath: Schema.NullOr(Schema.String),
+  /** The other AppImage our entry opens, when it is not this one. */
+  opensOtherApp: Schema.NullOr(Schema.String),
+  /** An entry for the app that this app did not write, made by hand or by another tool. */
+  otherEntryPath: Schema.NullOr(Schema.String),
+});
+export type DesktopLauncherEntryState = typeof DesktopLauncherEntryStateSchema.Type;
+
+const DesktopUninstallWorkFolder = Schema.NullOr(
+  Schema.Struct({ path: Schema.String, count: Schema.Number }),
+);
+
 export const DesktopUninstallPlanSchema = Schema.Struct({
   supported: Schema.Boolean,
   isPackaged: Schema.Boolean,
@@ -390,6 +407,14 @@ export const DesktopUninstallPlanSchema = Schema.Struct({
   paths: Schema.Array(Schema.String),
   hasBackgroundService: Schema.Boolean,
   cliCommandPath: Schema.NullOr(Schema.String),
+  /** User work inside `baseDir`, deleted with it; absent when `baseDir` is kept. */
+  homeWork: Schema.optionalKey(
+    Schema.Struct({
+      projects: DesktopUninstallWorkFolder,
+      scratch: DesktopUninstallWorkFolder,
+      worktreesPath: Schema.NullOr(Schema.String),
+    }),
+  ),
 });
 export type DesktopUninstallPlan = typeof DesktopUninstallPlanSchema.Type;
 
@@ -661,6 +686,8 @@ export interface DesktopPreviewTabState {
   controller: "human" | "agent" | "none";
   /** A screenshot or stream of the guest is pending, so the client keeps it painting while hidden. */
   capturing: boolean;
+  /** A streamed viewer's panel size, which a fill tab takes while no desktop window shows it. */
+  viewerSize: { readonly width: number; readonly height: number } | null;
   favicon?: DesktopPreviewFavicon;
   updatedAt: string;
 }
@@ -1130,6 +1157,28 @@ export const DesktopMediaReadSchema = Schema.Struct({
 });
 export type DesktopMediaRead = typeof DesktopMediaReadSchema.Type;
 
+export const DesktopCopyFileInputSchema = Schema.Struct({
+  /** Where `path` is; both are null for media that is not a file of an environment. */
+  environmentId: Schema.NullOr(Schema.String),
+  path: Schema.NullOr(Schema.String),
+  /** Serves the same file, for one that is not on this computer. */
+  url: Schema.String,
+  name: Schema.String,
+});
+export type DesktopCopyFileInput = typeof DesktopCopyFileInputSchema.Type;
+
+/** `superseded`: a newer copy took over the clipboard before this one finished. */
+export const DesktopCopyFileResultSchema = Schema.Literals([
+  "copied",
+  "superseded",
+  "fetch-failed",
+  "web-page",
+  "too-large",
+  "write-failed",
+  "clipboard-failed",
+]);
+export type DesktopCopyFileResult = typeof DesktopCopyFileResultSchema.Type;
+
 /** `value` is the resolved locale from `prepare` and the transcript from `transcribe`. */
 export const DesktopAppleSpeechResultSchema = Schema.Union([
   Schema.Struct({ ok: Schema.Literal(true), value: Schema.String }),
@@ -1142,7 +1191,7 @@ export type DesktopAppleSpeechResult = typeof DesktopAppleSpeechResultSchema.Typ
 
 export const DesktopAppleSpeechTranscribeInputSchema = Schema.Struct({
   locale: Schema.String.check(Schema.isMaxLength(64)),
-  // 16 kHz mono Float32 PCM, at most five minutes.
+  // 16 kHz mono Float32 PCM.
   pcm: Schema.Uint8Array,
 });
 
@@ -1150,6 +1199,9 @@ export const SystemSettingsPaneSchema = Schema.Literals(["full-disk-access"]);
 export type SystemSettingsPane = typeof SystemSettingsPaneSchema.Type;
 
 export interface DesktopBridge {
+  isCustomFrontend?: () => boolean;
+  restoreBundledFrontend?: () => Promise<void>;
+  chooseCustomFrontend?: () => Promise<void>;
   getAppBranding: () => DesktopAppBranding | null;
   getDatabaseMigrationProgress?: () => Promise<DatabaseMigrationProgress | null>;
   getPathForFile: (file: File) => string;
@@ -1189,12 +1241,15 @@ export interface DesktopBridge {
   setLocalEnvironmentEnabled: (enabled: boolean) => Promise<void>;
   /** The environment ID recorded in this app's T3 home, such as its own machine's background service. */
   getHostEnvironmentId?: () => Promise<string | null>;
-  getLocalEnvironmentBearerToken: () => Promise<string>;
+  /** `rejectedToken` is one the local server refused: it is replaced, never returned again. */
+  getLocalEnvironmentBearerToken: (rejectedToken?: string) => Promise<string>;
   getClientSettings: () => Promise<ClientSettings | null>;
   setClientSettings: (settings: ClientSettings) => Promise<void>;
   onClientSettingsChange?: (listener: (settings: ClientSettings) => void) => () => void;
   getConnectionCatalog: () => Promise<string | null>;
   setConnectionCatalog: (catalog: string) => Promise<boolean>;
+  /** Whether `setConnectionCatalog` could protect a catalog now. Saves nothing. */
+  canStoreConnectionCatalog?: () => Promise<boolean>;
   discoverSshHosts: () => Promise<readonly DesktopDiscoveredSshHost[]>;
   resolveSshHost: (alias: string) => Promise<DesktopSshEnvironmentTarget>;
   requestSnapShotPermissions: (includeAccessibility: boolean) => Promise<void>;
@@ -1262,6 +1317,8 @@ export interface DesktopBridge {
   takeWslImagePaste?: () => Promise<Uint8Array | null>;
   /** Writes a PNG from the main process; the renderer's clipboard rejects writes while the window is unfocused. */
   writeClipboardPng: (png: Uint8Array) => Promise<void>;
+  /** Puts a file itself on the OS clipboard; absent in desktop versions without it. */
+  copyFile?: (input: DesktopCopyFileInput) => Promise<DesktopCopyFileResult>;
   openSystemSettings: (pane: SystemSettingsPane) => Promise<boolean>;
   checkSystemPermission: (pane: SystemSettingsPane) => Promise<boolean>;
   probeRemoteEditors: () => Promise<readonly EditorId[]>;
@@ -1280,6 +1337,8 @@ export interface DesktopBridge {
     threadPopoutName?: string,
   ) => () => void;
   getWindowZoomFactor: () => number;
+  /** Whether the main window is minimized or hidden, which its page cannot see while a pop-out is open. */
+  onWindowHiddenStateChange: (listener: (hidden: boolean) => void) => () => void;
   getUpdateState: () => Promise<DesktopUpdateState>;
   /** `minimumVersion` is a track switch's checked release; nothing older is offered after. */
   setUpdateChannel: (
@@ -1296,6 +1355,11 @@ export interface DesktopBridge {
     install: () => Promise<DesktopCliCommandState>;
     uninstall: () => Promise<DesktopCliCommandState>;
     addToPath: () => Promise<DesktopCliCommandState>;
+  };
+  launcherEntry?: {
+    getState: () => Promise<DesktopLauncherEntryState>;
+    add: () => Promise<DesktopLauncherEntryState>;
+    remove: () => Promise<DesktopLauncherEntryState>;
   };
   uninstall?: {
     getPlan: () => Promise<DesktopUninstallPlan>;
@@ -1422,7 +1486,9 @@ export interface DesktopPreviewBridge {
   setShown: (tabId: string, shown: boolean) => Promise<void>;
   /** Tells the tab's server whether its webview is drawn at full detail for a capture. */
   setCaptureDrawn: (tabId: string, drawn: boolean) => Promise<void>;
+  /** Closes DevTools when they are already open. */
   openDevTools: (tabId: string) => Promise<void>;
+  closeDevTools: (tabId: string) => Promise<void>;
   clearCookies: (environmentId: EnvironmentId, profileId?: string) => Promise<void>;
   clearCache: (environmentId: EnvironmentId, profileId?: string) => Promise<void>;
   getPreviewConfig: (
@@ -1512,6 +1578,7 @@ export interface LocalApi {
       items: readonly ContextMenuItem<T>[],
       position?: { x: number; y: number },
       source?: ContextMenuSource,
+      options?: { minWidth: number },
     ) => Promise<T | null>;
     close: () => Promise<void>;
   };

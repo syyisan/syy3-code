@@ -1,6 +1,7 @@
 import JSZip from "jszip";
 import { expect, it, vi } from "vite-plus/test";
 import type { DisplayPage, GlyphRunPrimitive } from "@betteroffice/docx/layout/render";
+import { prepareOffice } from "../officeArchive";
 import { openWordDocument } from "./word-document";
 import { withWholeMissingGlyphs } from "./word-glyphs";
 
@@ -11,7 +12,7 @@ function relationship(id: string, type: string, target: string) {
 }
 
 /** A document with a numbered Calibri paragraph and an Arial paragraph of Thai, which no bundled face covers. */
-function document_() {
+function document_(extra = "") {
   const run = (font: string, text: string) =>
     `<w:r><w:rPr><w:rFonts w:ascii="${font}" w:hAnsi="${font}" w:cs="${font}"/></w:rPr><w:t>${text}</w:t></w:r>`;
 
@@ -34,7 +35,7 @@ function document_() {
     )
     .file(
       "word/document.xml",
-      `<w:document ${ns}><w:body><w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr>${run("Calibri", "Numbered")}</w:p><w:p>${run("Arial", "ภาษาไทย")}</w:p><w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr></w:body></w:document>`,
+      `<w:document ${ns}><w:body><w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr>${run("Calibri", "Numbered")}</w:p><w:p>${run("Arial", "ภาษาไทย")}</w:p>${extra}<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr></w:body></w:document>`,
     )
     .generateAsync({ type: "uint8array" });
 }
@@ -53,6 +54,19 @@ it("draws list numbers with the document's faces, and text no bundled face cover
   expect(drawn.map((call) => call.text)).toEqual(expect.arrayContaining(["1.", "ภาษาไทย"]));
   expect(drawn.find((call) => call.text === "1.")?.font).toContain("Calibri");
   expect([...document.fonts].map((face) => face.family.replaceAll('"', ""))).toContain("Calibri");
+});
+
+it("draws a word with a phonetic guide, and the guide", async () => {
+  const run = (text: string) => `<w:r><w:t>${text}</w:t></w:r>`;
+  const bytes = await document_(
+    `<w:p><w:r><w:ruby><w:rt>${run("かんじ")}</w:rt><w:rubyBase>${run("漢字")}</w:rubyBase></w:ruby></w:r>${run("のルビ")}</w:p>`,
+  );
+  const prepared = await prepareOffice(new Uint8Array(bytes).buffer, "docx");
+  const opened = await openWordDocument(new Uint8Array(prepared.bytes), document.fonts);
+  await opened.paint(0, 1, 1, new AbortController().signal);
+
+  const text = opened.text(0).map((span) => span.text);
+  expect(text.join("")).toContain("漢字（かんじ）のルビ");
 });
 
 it("joins missing glyphs only across runs styled alike, with clusters into the joined text", () => {

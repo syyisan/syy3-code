@@ -106,6 +106,51 @@ describe("renderTablePng", () => {
     expect(pixels.hasInk(new DOMRect(done.left, done.top, 20, done.height))).toBe(false);
   });
 
+  it("keeps wrapped RTL and mixed-direction words inside their cells", async () => {
+    using mounted = mountTable(
+      `<tr><td id="rtl" dir="rtl" style="width: 60px; overflow-wrap: anywhere">العربيةالمتقدمةللاختبار</td><td id="gap-rtl" style="padding-left: 60px">done</td></tr>` +
+        `<tr><td id="mixed" style="width: 70px; overflow-wrap: anywhere">12345مستقبلمتصل</td><td id="gap-mixed" style="padding-left: 60px">done</td></tr>` +
+        `<tr><td id="punct">مرحبا-123</td><td></td></tr>`,
+    );
+    const { table } = mounted;
+    const pixels = await readPng(await renderTablePng(table), table);
+
+    for (const id of ["rtl", "mixed"]) {
+      const rects = textRects(document.getElementById(id)!);
+      expect(rects.length).toBeGreaterThan(1);
+      for (const rect of rects) {
+        expect(pixels.hasInk(new DOMRect(rect.left, rect.top, rect.width / 2, rect.height))).toBe(
+          true,
+        );
+      }
+      const gap = document.getElementById(`gap-${id}`)!.getBoundingClientRect();
+      expect(pixels.hasInk(new DOMRect(gap.left + 2, gap.top, 48, gap.height))).toBe(false);
+    }
+
+    // Soft-wrapped Arabic prefix keeps its joining width instead of overflowing past its rect.
+    const mixedLine1 = textRects(document.getElementById("mixed")!).filter(
+      (rect, _, all) => Math.abs(rect.top - all[0]!.top) < 1,
+    );
+    expect(mixedLine1.length).toBe(2);
+    const wrappedEnd = mixedLine1.reduce((right, rect) =>
+      rect.right > right.right ? rect : right,
+    );
+    expect(
+      pixels.hasInk(new DOMRect(wrappedEnd.right + 1, wrappedEnd.top, 10, wrappedEnd.height)),
+    ).toBe(false);
+
+    // Split RTL run with trailing neutral punctuation keeps `-` on the left where layout placed it.
+    const punctNode = document.getElementById("punct")!.firstChild!;
+    const dashRange = document.createRange();
+    dashRange.setStart(punctNode, 5);
+    dashRange.setEnd(punctNode, 6);
+    const dash = dashRange.getBoundingClientRect();
+    expect(pixels.hasInk(new DOMRect(dash.left, dash.top, dash.width, dash.height * 0.4))).toBe(
+      false,
+    );
+    expect(pixels.hasInk(dash)).toBe(true);
+  });
+
   it("cuts an overflowing chip with an ellipsis inside the chip", async () => {
     using mounted = mountTable(
       `<tr><td><span id="chip" style="display: inline-block; max-width: 80px; overflow-x: clip; text-overflow: ellipsis; white-space: nowrap">a-very-long-file-name.tsx</span></td><td style="padding-left: 60px">x</td></tr>`,
@@ -190,6 +235,46 @@ describe("renderTablePng", () => {
     expect(pixels.hasInk(document.getElementById("cell")!.getBoundingClientRect())).toBe(false);
   });
 
+  it("keeps punctuation inside a right-to-left phrase beside its word", async () => {
+    using mounted = mountTable(
+      `<tr><td id="phrase" style="width: 90px">שלום עולם, טוב מאד וגם יפה</td></tr>`,
+      "font-size: 28px; line-height: 40px",
+    );
+    const { table } = mounted;
+    const node = document.getElementById("phrase")!.firstChild!;
+    const comma = document.createRange();
+    comma.setStart(node, node.textContent!.indexOf(","));
+    comma.setEnd(node, node.textContent!.indexOf(",") + 1);
+    const { left, top, width, height } = comma.getBoundingClientRect();
+    const pixels = await readPng(await renderTablePng(table), table);
+    expect(pixels.hasInk(new DOMRect(left, top, width, height))).toBe(true);
+    // Drawn left to right, the word's last letter would cover the comma's place.
+    expect(pixels.hasInk(new DOMRect(left, top, width - 1, height / 2))).toBe(false);
+  });
+
+  it("draws list bullets and numbers beside their items", async () => {
+    using mounted = mountTable(
+      `<tr><td><ul style="padding-left: 60px"><li>Disc</li><li style="list-style-type: none">Plain</li></ul>
+        <ol start="8" style="padding-left: 60px"><li>Eight</li><li value="1234567">Long</li></ol>
+        <ol dir="rtl" style="padding-right: 60px"><li>Right</li></ol></td></tr>`,
+      "width: 300px",
+    );
+    const { table } = mounted;
+    const { hasInk } = await readPng(await renderTablePng(table), table);
+    const [disc, plain, eight, long, right] = Array.from(table.querySelectorAll("li"), (item) =>
+      item.getBoundingClientRect(),
+    );
+    const before = (item: DOMRect, from: number, to: number) =>
+      hasInk(new DOMRect(item.left - from, item.top, from - to, item.height));
+    expect(before(disc!, 20, 2)).toBe(true);
+    expect(before(plain!, 58, 2)).toBe(false);
+    expect(before(eight!, 20, 2)).toBe(true);
+    // Only the seven-digit number reaches this far out.
+    expect(before(eight!, 50, 40)).toBe(false);
+    expect(before(long!, 50, 40)).toBe(true);
+    expect(hasInk(new DOMRect(right!.right + 2, right!.top, 18, right!.height))).toBe(true);
+  });
+
   it("draws checked, unchecked, fieldset-disabled, and light-accent checkboxes", async () => {
     using mounted = mountTable(
       `<tr><td><input id="done" type="checkbox" checked disabled></td><td><input id="todo" type="checkbox" disabled></td><td><fieldset disabled style="border: 0; padding: 0; margin: 0"><input id="grouped" type="checkbox" checked></fieldset></td><td><input id="light" type="checkbox" checked style="accent-color: white"></td></tr>`,
@@ -239,5 +324,42 @@ describe("renderTablePng", () => {
     expect(pixels.at(pkg.left + 20, pkg.top + 12)).toEqual([40, 120, 255]);
     expect(pixels.at(useSvg.left + 12, useSvg.top + 12)).toEqual([80, 160, 255]);
     expect(pixels.at(lineSvg.left + 12, lineSvg.top + 12)).toEqual([80, 220, 120]);
+  });
+
+  it("preserves color-scheme and custom properties on external sprite icons", async () => {
+    const style = document.createElement("style");
+    style.textContent = [
+      ".t-sprite-use-a { --document-icon-stroke: rgb(180, 110, 255); }",
+      ".t-sprite-use-b { --document-icon-stroke: rgb(255, 190, 60); }",
+    ].join("\n");
+    const sprite = document.createElement("div");
+    sprite.innerHTML = `<svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" aria-hidden="true">
+      <symbol id="t-ext-dark" viewBox="0 0 24 24"><rect width="24" height="24" style="fill: light-dark(rgb(255, 40, 40), rgb(40, 200, 255))"/></symbol>
+      <symbol id="t-ext-var" viewBox="0 0 24 24"><rect width="24" height="24" style="fill: var(--document-icon-stroke, light-dark(rgb(220, 40, 40), rgb(255, 120, 80)))"/></symbol>
+    </svg>`;
+    document.head.append(style);
+    document.body.append(sprite);
+    using _cleanup = {
+      [Symbol.dispose]: () => {
+        style.remove();
+        sprite.remove();
+      },
+    };
+    using mounted = mountTable(
+      `<tr style="color-scheme: dark">
+        <td style="padding: 8px"><svg id="ext-dark" width="24" height="24" viewBox="0 0 24 24"><use href="#t-ext-dark"/></svg></td>
+        <td style="padding: 8px"><div style="--custom-chip-stroke: rgb(90, 220, 140); --document-icon-stroke: var(--custom-chip-stroke)"><svg id="ext-chain" width="24" height="24" viewBox="0 0 24 24"><use href="#t-ext-var"/></svg></div></td>
+        <td style="padding: 8px"><svg id="ext-use-rule" width="24" height="24" viewBox="0 0 24 24"><use class="t-sprite-use-a" href="#t-ext-var" x="0" y="0" width="12" height="24"/><use class="t-sprite-use-b" href="#t-ext-var" x="12" y="0" width="12" height="24"/></svg></td>
+      </tr>`,
+    );
+    const { table } = mounted;
+    const pixels = await readPng(await renderTablePng(table), table);
+    const darkSvg = document.getElementById("ext-dark")!.getBoundingClientRect();
+    const chainSvg = document.getElementById("ext-chain")!.getBoundingClientRect();
+    const useRuleSvg = document.getElementById("ext-use-rule")!.getBoundingClientRect();
+    expect(pixels.at(darkSvg.left + 12, darkSvg.top + 12)).toEqual([40, 200, 255]);
+    expect(pixels.at(chainSvg.left + 12, chainSvg.top + 12)).toEqual([90, 220, 140]);
+    expect(pixels.at(useRuleSvg.left + 6, useRuleSvg.top + 12)).toEqual([180, 110, 255]);
+    expect(pixels.at(useRuleSvg.left + 18, useRuleSvg.top + 12)).toEqual([255, 190, 60]);
   });
 });

@@ -80,7 +80,8 @@ it.layer(NodeSqliteClient.layer({ filename: ":memory:" }))(
         const searchText = new Map(rows.map((row) => [row.message_id, row.search_text]));
         assert.equal(searchText.get("quoted"), `${readable} quiet silver lantern`);
         assert.isNull(searchText.get("plain"));
-        assert.isNull(searchText.get("invalid"));
+        // An unreadable citation is an ordinary link, which reads as its label.
+        assert.equal(searchText.get("invalid"), "Assistant quote");
         assert.isNull(searchText.get("unreadable"));
         assert.equal(searchText.get("page-000"), readable);
         assert.equal(searchText.get("page-500"), readable);

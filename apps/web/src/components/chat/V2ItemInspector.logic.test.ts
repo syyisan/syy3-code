@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { labelNamesFile } from "./V2ItemInspector.logic";
+import { formatFileChangeLine, labelNamesFile } from "./V2ItemInspector.logic";
 
 describe("labelNamesFile", () => {
   it.each([
@@ -14,4 +14,13 @@ describe("labelNamesFile", () => {
   ])("reads label %j against %j as %j", (label, filePath, expected) => {
     expect(labelNamesFile(label, filePath)).toBe(expected);
   });
+});
+
+it("names both sides of a renamed file relative to the workspace", () => {
+  expect(
+    formatFileChangeLine(
+      { operation: "update", path: "/repo/src/new-name.ts", oldPath: "/repo/src/old-name.ts" },
+      "/repo",
+    ),
+  ).toBe("update repo/src/old-name.ts → repo/src/new-name.ts");
 });

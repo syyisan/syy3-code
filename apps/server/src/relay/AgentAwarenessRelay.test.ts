@@ -35,6 +35,7 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 
+import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as EnvironmentKeys from "../cloud/environmentKeys.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import {
@@ -241,6 +242,7 @@ const makeTestRelay = Effect.fnUntraced(function* (
     getThreadLinkMetadata: unused,
     ensureLegacyTranscript: unused,
     dispatch: unused,
+    updateThreadGroup: unused,
     promoteSideChat: unused,
     searchThread: () => Effect.die("unused"),
     searchThreadStream: () => Stream.empty,
@@ -253,6 +255,7 @@ const makeTestRelay = Effect.fnUntraced(function* (
     getThreadRecords: () => Effect.die("unused record read"),
     getWorkspaceMoveBlocker: unused,
     hasUnsettledCheckpointCapture: unused,
+    hasUnreadSteer: unused,
     awaitActiveSteerDelivery: unused,
     getThreadProjection: unused,
     getCheckpointContext: unused,
@@ -262,14 +265,15 @@ const makeTestRelay = Effect.fnUntraced(function* (
     getProjectThreadRecords: () => Effect.die("unused project record read"),
     listProjectThreads: unused,
     sendToThread: unused,
+    steerQueuedRun: unused,
     submitRunOutput: unused,
     assertProviderInstanceEnabled: unused,
     isProviderInstanceEnabledForProject: unused,
     hasReceipt: unused,
     hasAcceptedReceipt: unused,
     waitForThread: unused,
-    settleAfterRun: unused,
-    settleThread: unused,
+    closeAfterRun: unused,
+    closeThread: unused,
     interruptThread: unused,
     stopWorkflow: () => Effect.die("unused stopWorkflow"),
     forceStopThread: () => Effect.die("unused forceStopThread"),
@@ -279,9 +283,11 @@ const makeTestRelay = Effect.fnUntraced(function* (
     recoverDelegatedTask: unused,
     cancelDelegatedTask: unused,
     delegatedTaskResultPending: unused,
+    recoveredQuestionPending: unused,
     streamStoredEvents: Stream.empty,
     streamStoredEventsFrom: () => Stream.empty,
-    streamDomainEvents: options.domainEvents ?? Stream.empty,
+    streamDomainEvents: Stream.empty,
+    streamReactorEvents: EventSink.reactorEventsOf(() => options.domainEvents ?? Stream.empty),
     streamDomainEventsFrom: () => Stream.empty,
   });
   const publications: Array<{
@@ -342,6 +348,7 @@ const makeTestRelay = Effect.fnUntraced(function* (
       delete: unused,
       getByWorkspaceRoot: unused,
       workspaceScanDirectory: unused,
+      chosenFolders: Effect.die("unused"),
       snapshot: Effect.succeed({ projects: [project], updatedAt: NOW }),
       listPage: unused,
       getShell: unused,

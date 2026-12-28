@@ -334,3 +334,28 @@ it("holding a digit key toggles its option once", async () => {
   expect(onToggleOption.mock.calls).toEqual([["question", "Incremental"]]);
   expect(consumed).toEqual([true, true, true]);
 });
+
+it("wraps a long question header instead of cutting it off", async () => {
+  const header = "Which rollout plan should the whole team follow for this release";
+  const question = { ...prompt.questions[0]!, header };
+  await using screen = await render(
+    <div style={{ width: 240 }}>
+      <ComposerPendingUserInputPanel
+        pendingUserInputs={[{ ...prompt, questions: [question] }]}
+        cwd={undefined}
+        threadRef={threadRef}
+        respondingRequestIds={[]}
+        answers={{}}
+        questionIndex={0}
+        onToggleOption={() => true}
+        onAdvance={vi.fn()}
+        onDismiss={vi.fn()}
+      />
+    </div>,
+  );
+  const element = screen.getByText(header).element();
+  expect(element.scrollWidth).toBeLessThanOrEqual(element.clientWidth);
+  expect(element.getBoundingClientRect().height).toBeGreaterThan(
+    1.5 * Number.parseFloat(getComputedStyle(element).lineHeight),
+  );
+});

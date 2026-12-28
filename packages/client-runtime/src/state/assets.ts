@@ -21,22 +21,17 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 
+import { ConnectionBlockedError, ConnectionTransientError } from "../connection/model.ts";
 import type { EnvironmentConnectionPhase } from "../connection/presentation.ts";
 import * as EnvironmentRegistry from "../connection/registry.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
-import { request } from "../rpc/client.ts";
+import { EnvironmentRpcUnavailableError, isLostTransportCause, request } from "../rpc/client.ts";
 import type { ProjectFaviconCache, ProjectFaviconTarget } from "../projectFaviconCache.ts";
 import { createEnvironmentQueryAtomFamily } from "./runtime.ts";
 
 const ASSET_URL_REFRESH_INTERVAL_MS = 30 * 60_000;
-const ASSET_URL_IDLE_TTL_MS = 60 * 60_000;
+export const ASSET_URL_IDLE_TTL_MS = 60 * 60_000;
 export const ASSET_URL_MAX_IN_FLIGHT = 6;
-
-// Family keys are built here from typed values. Re-decoding them against the wire schema would
-// throw in render on a resource the server is the one to reject, such as an over-long path.
-function parseAssetCollectionKey(key: string) {
-  return JSON.parse(key) as readonly [EnvironmentId, ReadonlyArray<AssetResource>];
-}
 
 export function resolveAssetUrl(httpBaseUrl: string, relativeUrl: string): string | null {
   try {
@@ -54,7 +49,8 @@ export type AssetUrlState =
   | { readonly _tag: "Loading" }
   | {
       readonly _tag: "Failure";
-      readonly reason?: "missing-file-access";
+      /** "not-connected": the request never reached the host, or its answer was lost. */
+      readonly reason?: "missing-file-access" | "not-connected";
     }
   | {
       readonly _tag: "Success";
@@ -93,11 +89,28 @@ export function blockedAssetUrlState(
     : { _tag: "Failure" };
 }
 
+const isConnectionFailure = Schema.is(
+  Schema.Union([
+    ConnectionTransientError,
+    ConnectionBlockedError,
+    EnvironmentRegistry.EnvironmentNotRegisteredError,
+    EnvironmentRpcUnavailableError,
+  ]),
+);
+
+const isUnansweredCause = (cause: Cause.Cause<unknown>) =>
+  isLostTransportCause(cause) ||
+  isConnectionFailure(Option.getOrNull(Cause.findErrorOption(cause)));
+
 export function assetUrlStateFromResult(
   result: AsyncResult.AsyncResult<AssetCreateUrlResult, unknown>,
   httpBaseUrl: string | null,
 ): AssetUrlState {
-  if (result._tag === "Failure") return { _tag: "Failure" };
+  if (result._tag === "Failure") {
+    return isUnansweredCause(result.cause)
+      ? { _tag: "Failure", reason: "not-connected" }
+      : { _tag: "Failure" };
+  }
   if (httpBaseUrl === null || result._tag !== "Success") return { _tag: "Loading" };
   const url = resolveAssetUrl(httpBaseUrl, result.value.relativeUrl);
   if (url === null) return { _tag: "Failure" };
@@ -125,7 +138,8 @@ export interface ShownAssetUrl {
 
 /**
  * Whether the host answered that it will not serve the asset. A failure while the environment
- * is not connected, or while the query runs again, says nothing about the file.
+ * is not connected, or while the query runs again, says nothing about the file. A reconnect can
+ * show as connected before the query that failed during the outage starts over.
  */
 export function isAssetUrlRefused(
   state: AssetUrlState,
@@ -134,7 +148,8 @@ export function isAssetUrlRefused(
 ): boolean {
   return (
     state._tag === "Failure" &&
-    (state.reason === "missing-file-access" || (connectionPhase === "connected" && !waiting))
+    (state.reason === "missing-file-access" ||
+      (state.reason !== "not-connected" && connectionPhase === "connected" && !waiting))
   );
 }
 
@@ -166,6 +181,8 @@ type AssetUrlTarget = {
   readonly input: { readonly resource: AssetResource };
 };
 
+// The key is built here from typed values. Re-decoding it against the wire schema would throw in
+// render on a resource the server is the one to reject, such as an over-long path.
 const parseRevisionedAssetUrlKey = (key: string) =>
   JSON.parse(key) as readonly [EnvironmentId, AssetResource, string | null];
 
@@ -326,30 +343,8 @@ export function createAssetEnvironmentAtoms<R, E>(
     refreshTrigger: ({ input }) =>
       input.resource._tag === "media-file" ? localMediaEnvironment : undefined,
   });
-  const createUrlsFamily = Atom.family((key: string) => {
-    const [environmentId, resources] = parseAssetCollectionKey(key);
-    return Atom.make((get) =>
-      resources.map((resource) =>
-        get(
-          createUrl({
-            environmentId,
-            input: { resource },
-          }),
-        ),
-      ),
-    ).pipe(
-      Atom.setIdleTTL(ASSET_URL_IDLE_TTL_MS),
-      Atom.withLabel(`environment-data:assets:create-urls:${key}`),
-    );
-  });
 
-  return {
-    createUrl,
-    createUrls: (target: {
-      readonly environmentId: EnvironmentId;
-      readonly resources: ReadonlyArray<AssetResource>;
-    }) => createUrlsFamily(JSON.stringify([target.environmentId, target.resources])),
-  };
+  return { createUrl };
 }
 
 /**

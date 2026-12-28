@@ -25,7 +25,7 @@ import { importedThreadId } from "../historyImport/HistoryImport.ts";
 import { sourceAt } from "../historyImport/HistorySource.ts";
 import { holdServerOwnershipLock } from "../serverOwnership.ts";
 
-const NIGHTLY = "v0.1.18-nightly.20261222.6640";
+const NIGHTLY = "v0.1.18-nightly.20261224.6733";
 const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 const at = "2026-01-01T00:00:00.000Z";
 const later = "2026-02-01T00:00:00.000Z";

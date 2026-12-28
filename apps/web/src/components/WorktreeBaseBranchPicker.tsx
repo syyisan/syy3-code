@@ -1,4 +1,4 @@
-import type { EnvironmentId } from "@t3tools/contracts";
+import { trimAsciiWhitespace, type EnvironmentId } from "@t3tools/contracts";
 import type { AsyncResult } from "effect/reactivity";
 import { useGT, useMessages } from "gt-react";
 import { ChevronDownIcon, GitBranchIcon } from "lucide-react";
@@ -69,7 +69,7 @@ export function WorktreeBaseBranchPicker({
     {
       environmentId,
       cwd: open ? cwd : null,
-      query: sanitizeNewRefName(query.trim()),
+      query: sanitizeNewRefName(query),
     },
     messages,
   );
@@ -98,7 +98,7 @@ export function WorktreeBaseBranchPicker({
   );
   const branchByName = new Map(branches.refs.map((branch) => [branch.name, branch]));
   const items = [...branchByName.keys()];
-  const normalizedQuery = query.trim().toLowerCase();
+  const normalizedQuery = trimAsciiWhitespace(query).toLowerCase();
   const filteredItems = items.filter((itemValue) =>
     shouldIncludeBranchPickerItem({
       itemValue,

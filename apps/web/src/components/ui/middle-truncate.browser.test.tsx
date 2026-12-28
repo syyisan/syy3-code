@@ -66,4 +66,50 @@ describe("MiddleTruncate", () => {
       "x a b.txt",
     );
   });
+
+  it("cuts at the same letter inside a scaled popup", async () => {
+    const value = "t3/investigate-release-build-times";
+    await using screen = await render(
+      <>
+        <div>{narrow(value)}</div>
+        <div style={{ transform: "scale(0.5)" }}>{narrow(value)}</div>
+      </>,
+    );
+    const slacks = () =>
+      [...screen.container.querySelectorAll<HTMLElement>("[title] > span:first-child")].map(
+        (head) => Number.parseFloat(head.style.clipPath.split(" ")[1] ?? ""),
+      );
+
+    await expect.poll(() => slacks()[0]).toBeGreaterThan(0);
+    expect(slacks()[1]).toBeCloseTo(slacks()[0]!, 0);
+  });
+
+  it("cuts a right-to-left name at its end and keeps a path left to right", async () => {
+    const name = "مشروع تجريبي طويل جدا للاختبار";
+    const path = "مجلد/src/components/very-long-file-name.ts";
+    await using screen = await render(
+      <div style={{ width: 80 }}>
+        <MiddleTruncate dir="auto" value={name} data-testid="name" />
+        <MiddleTruncate value={path} data-testid="path" />
+      </div>,
+    );
+
+    const nameLabel = screen.getByTestId("name").element();
+    const closingWord = document.createRange();
+    const walker = document.createTreeWalker(nameLabel, NodeFilter.SHOW_TEXT);
+    while (walker.nextNode()) {
+      const node = walker.currentNode;
+      const start = node.textContent?.indexOf("للاختبار") ?? -1;
+      if (start < 0) continue;
+      closingWord.setStart(node, start);
+      closingWord.setEnd(node, node.textContent!.length);
+    }
+    expect(closingWord.toString()).toBe("للاختبار");
+    expect(closingWord.getBoundingClientRect().right).toBeLessThan(
+      nameLabel.getBoundingClientRect().left,
+    );
+    const pathLabel = screen.getByTestId("path").element();
+    expect(getComputedStyle(pathLabel).direction).toBe("ltr");
+    expect(pathLabel.lastElementChild).toHaveTextContent("name.ts");
+  });
 });

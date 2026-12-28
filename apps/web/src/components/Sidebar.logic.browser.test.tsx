@@ -1,3 +1,4 @@
+import { deadlineStore, recordServerClock } from "@t3tools/client-runtime/clock";
 import { EnvironmentId, ThreadId, type ResolvedKeybindingsConfig } from "@t3tools/contracts";
 import { compileResolvedKeybindingsConfig, isMacPlatform } from "@t3tools/shared/keybindings";
 import { describe, expect, it, vi } from "vite-plus/test";
@@ -15,7 +16,7 @@ import {
 
 const MOUNTED_AT_MS = Date.parse("2026-10-24T08:00:00.000Z");
 
-function WakeClock(props: { readonly threads: ReadonlyArray<{ readonly snoozedUntil: string }> }) {
+function WakeClock(props: { readonly threads: Parameters<typeof useSnoozeWakeClock>[0] }) {
   return <output>{useSnoozeWakeClock(props.threads)}</output>;
 }
 
@@ -24,6 +25,7 @@ describe("useSnoozeWakeClock", () => {
     using now = vi.spyOn(Date, "now").mockReturnValue(MOUNTED_AT_MS);
     // More distinct wakes than React's 25 render-phase re-render limit.
     const threads = Array.from({ length: 40 }, (_, index) => ({
+      environmentId: EnvironmentId.make("local"),
       snoozedUntil: new Date(MOUNTED_AT_MS + 1 + index * 60_000).toISOString(),
     }));
     await using screen = await render(<WakeClock threads={threads} />, {
@@ -40,6 +42,30 @@ describe("useSnoozeWakeClock", () => {
     const lastWakeMs = MOUNTED_AT_MS + 1 + 39 * 60_000;
     await expect.element(screen.getByRole("status")).toHaveTextContent(String(lastWakeMs));
   });
+});
+
+it("wakes a thread when its own machine's clock reaches the wake time", async () => {
+  using now = vi.spyOn(Date, "now").mockReturnValue(MOUNTED_AT_MS);
+  const ahead = EnvironmentId.make("wake-clock-ahead");
+  recordServerClock(ahead, {
+    serverTimeMs: MOUNTED_AT_MS + 10 * 60_000,
+    requestedAtMs: MOUNTED_AT_MS,
+    receivedAtMs: MOUNTED_AT_MS,
+  });
+  const until = (minutes: number) => new Date(MOUNTED_AT_MS + minutes * 60_000).toISOString();
+  await using screen = await render(
+    <WakeClock
+      threads={[
+        { environmentId: ahead, snoozedUntil: until(12) },
+        { environmentId: EnvironmentId.make("local"), snoozedUntil: until(5) },
+      ]}
+    />,
+    { router: false },
+  );
+  const wokeAt = MOUNTED_AT_MS + 2 * 60_000;
+  now.mockReturnValue(wokeAt);
+  await act(async () => deadlineStore(wokeAt).refresh());
+  await expect.element(screen.getByRole("status")).toHaveTextContent(String(wokeAt));
 });
 
 const ROUTE_THREAD_REF = {

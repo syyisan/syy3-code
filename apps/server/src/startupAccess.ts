@@ -13,9 +13,13 @@ import {
   isWildcardHost,
 } from "@t3tools/shared/hostClassification";
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import { QrCode } from "@t3tools/shared/qrCode";
-import { buildPairingAppLink, setPairingServerKeyOnUrl } from "@t3tools/shared/remote";
+import {
+  formatHeadlessServeOutput,
+  type HeadlessServeAccessInfo,
+} from "@t3tools/shared/pairingOutput";
+import { setPairingServerKeyOnUrl } from "@t3tools/shared/remote";
 import * as Clock from "effect/Clock";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import { HttpServer } from "effect/http";
 import * as NetAddress from "effect/net/NetAddress";
@@ -24,13 +28,8 @@ import * as ServerConfig from "./config.ts";
 import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
 import { isMtlsEnabled } from "./auth/MtlsServer.ts";
 import { hostShellWord } from "./cli/invocation.ts";
+import * as DirectEndpoints from "./environment/DirectEndpoints.ts";
 import { resolveBaseDir } from "./os-jank.ts";
-
-export interface HeadlessServeAccessInfo {
-  readonly connectionString: string;
-  readonly token: string;
-  readonly pairingUrl: string;
-}
 
 type NetworkInterfacesMap = ReturnType<typeof NodeOS.networkInterfaces>;
 
@@ -254,55 +253,6 @@ export const buildPairingUrl = (
     : url.toString();
 };
 
-export const renderTerminalQrCode = (value: string, margin = 2): string => {
-  const qrCode = QrCode.encodeText(value, QrCode.Ecc.MEDIUM);
-  const rows: Array<string> = [];
-  const isDark = (x: number, y: number): boolean =>
-    x >= 0 && x < qrCode.size && y >= 0 && y < qrCode.size && qrCode.getModule(x, y);
-
-  for (let y = -margin; y < qrCode.size + margin; y += 2) {
-    let row = "";
-
-    for (let x = -margin; x < qrCode.size + margin; x += 1) {
-      const topDark = isDark(x, y);
-      const bottomDark = isDark(x, y + 1);
-
-      row += topDark ? (bottomDark ? "█" : "▀") : bottomDark ? "▄" : " ";
-    }
-
-    rows.push(row);
-  }
-
-  return rows.join("\n");
-};
-
-export const formatHeadlessServeOutput = (accessInfo: HeadlessServeAccessInfo): string => {
-  const parsedUrl = new URL(accessInfo.connectionString);
-  const usesHttps = parsedUrl.protocol === "https:";
-  return [
-    `${APP_NAME} server is ready.`,
-    `Connection string: ${accessInfo.connectionString}`,
-    `Token: ${accessInfo.token}`,
-    `Pairing URL: ${accessInfo.pairingUrl}`,
-    `App link: ${buildPairingAppLink(accessInfo.pairingUrl)}`,
-    ...(usesHttps
-      ? [
-          "",
-          `Transport: local mTLS (TLS 1.3 mutual authentication). Issue client certs with \`${APP_CLI_COMMAND} auth mtls issue\`.`,
-        ]
-      : isLoopbackHost(parsedUrl.hostname)
-        ? []
-        : [
-            "",
-            "Warning: this address uses plain HTTP. Anyone on the same network can read the",
-            "token and control this machine. Use it over a VPN or tailnet you trust.",
-          ]),
-    "",
-    renderTerminalQrCode(accessInfo.pairingUrl),
-    "",
-  ].join("\n");
-};
-
 const resolveServeConnectionString = Effect.gen(function* () {
   const serverConfig = yield* ServerConfig.ServerConfig;
   const httpServer = yield* HttpServer.HttpServer;
@@ -318,9 +268,43 @@ const resolveServeConnectionString = Effect.gen(function* () {
   );
 });
 
-const issueHeadlessServeAccessInfo = Effect.fn("issueHeadlessServeAccessInfo")(function* () {
+// Tailscale's first HTTPS request may take seconds to provision a certificate.
+const TAILSCALE_SERVE_ENDPOINT_ATTEMPTS = 5;
+const TAILSCALE_SERVE_ENDPOINT_RETRY_DELAY = Duration.seconds(1);
+
+/**
+ * The Tailscale Serve HTTPS origin once Serve setup has ended and the address answers as this
+ * server. Setup runs beside startup, so reading the address before it ends finds nothing.
+ */
+const resolveTailscaleServeConnectionString = Effect.fn("resolveTailscaleServeConnectionString")(
+  function* (awaitPublished: Effect.Effect<boolean>) {
+    const serverConfig = yield* ServerConfig.ServerConfig;
+    if (!serverConfig.tailscaleServeEnabled || !(yield* awaitPublished)) {
+      return undefined;
+    }
+    const directEndpoints = yield* DirectEndpoints.DirectEndpoints;
+    for (let attempt = 0; attempt < TAILSCALE_SERVE_ENDPOINT_ATTEMPTS; attempt += 1) {
+      if (attempt > 0) {
+        yield* Effect.sleep(TAILSCALE_SERVE_ENDPOINT_RETRY_DELAY);
+      }
+      const served = (yield* directEndpoints.resolve()).find(
+        (endpoint) => endpoint.kind === "tailnet" && endpoint.httpBaseUrl.startsWith("https://"),
+      );
+      if (served) {
+        return new URL(served.httpBaseUrl).origin;
+      }
+    }
+    return undefined;
+  },
+);
+
+const issueHeadlessServeAccessInfo = Effect.fn("issueHeadlessServeAccessInfo")(function* (
+  awaitTailscaleServePublished: Effect.Effect<boolean>,
+) {
   const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
-  const connectionString = yield* resolveServeConnectionString;
+  const connectionString =
+    (yield* resolveTailscaleServeConnectionString(awaitTailscaleServePublished)) ??
+    (yield* resolveServeConnectionString);
   const issued = yield* serverAuth.issueStartupPairingCredential();
 
   return {
@@ -336,9 +320,15 @@ const issueHeadlessServeAccessInfo = Effect.fn("issueHeadlessServeAccessInfo")(f
  */
 export const headlessServeOutput = Effect.fn("headlessServeOutput")(function* (options: {
   readonly serviceManaged: boolean;
+  /** Ends with whether Tailscale Serve setup published this server. */
+  readonly awaitTailscaleServePublished?: Effect.Effect<boolean>;
 }) {
   if (!options.serviceManaged) {
-    return formatHeadlessServeOutput(yield* issueHeadlessServeAccessInfo());
+    return formatHeadlessServeOutput(
+      yield* issueHeadlessServeAccessInfo(
+        options.awaitTailscaleServePublished ?? Effect.succeed(true),
+      ),
+    );
   }
   const { baseDir } = yield* ServerConfig.ServerConfig;
   const pairCommand =

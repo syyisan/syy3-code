@@ -10,6 +10,7 @@ import type {
 import type { EnvironmentId } from "@t3tools/contracts";
 import type { AnyRouter } from "@tanstack/react-router";
 
+import { countPreparingComposerImages } from "./components/chat/preparingComposerImages";
 import { sortScopedProjectsForSidebar } from "./components/Sidebar.logic";
 import { composerDraftHasUserContent, useComposerDraftStore } from "./composerDraftStore";
 import { getClientSettings } from "./hooks/useSettings";
@@ -72,6 +73,7 @@ export function isHomeDraftOpen(router: AnyRouter): boolean {
     draft.projectId === project.id &&
     draft.promotedTo == null &&
     readThreadShell(scopeThreadRef(draft.environmentId, draft.threadId)) === null &&
+    countPreparingComposerImages(target.draftId) === 0 &&
     !composerDraftHasUserContent(getComposerDraft(target.draftId))
   );
 }

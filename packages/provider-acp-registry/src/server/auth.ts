@@ -12,6 +12,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Predicate from "effect/Predicate";
 import * as Queue from "effect/Queue";
 import * as Scope from "effect/Scope";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
@@ -25,6 +26,7 @@ import { normalizeAcpRegistryAuthMethods, normalizeAcpRegistryWebUrl } from "./p
 import * as AcpRegistrySupport from "./AcpRegistrySupport.ts";
 import * as AcpRegistryRuntimeCoordinator from "./AcpRegistryRuntimeCoordinator.ts";
 import * as AcpSessionRuntime from "@t3tools/provider-acp/server/AcpSessionRuntime";
+import { graphemePrefix, graphemeSuffix } from "@t3tools/shared/graphemes";
 
 const isAcpRequestError = Schema.is(EffectAcpErrors.AcpRequestError);
 
@@ -33,7 +35,7 @@ const MAX_ERROR_MESSAGE_LENGTH = 500;
 const appendDetail = (detail: string, reason: string): string => {
   let message = reason.trim();
   if (message.length > MAX_ERROR_MESSAGE_LENGTH) {
-    message = `${message.slice(0, MAX_ERROR_MESSAGE_LENGTH).trimEnd()}…`;
+    message = `${graphemePrefix(message, MAX_ERROR_MESSAGE_LENGTH).trimEnd()}…`;
   }
   if (message.length === 0) return detail;
   const trimmed = detail.trimEnd();
@@ -41,9 +43,27 @@ const appendDetail = (detail: string, reason: string): string => {
   return `${prefix}${message}`;
 };
 
-export const formatFailureDetail = (detail: string, cause?: unknown): string => {
+const requestError = (cause: unknown) => {
   const unwrapped = Cause.isCause(cause) ? Cause.squash(cause) : cause;
-  return isAcpRequestError(unwrapped) ? appendDetail(detail, unwrapped.errorMessage) : detail;
+  return isAcpRequestError(unwrapped) ? unwrapped : undefined;
+};
+
+export const formatFailureDetail = (detail: string, cause?: unknown): string => {
+  const error = requestError(cause);
+  return error ? appendDetail(detail, error.errorMessage) : detail;
+};
+
+// JSON-RPC leaves `data` open. The ACP SDKs put the reason behind a generic message there, as a
+// string or as `details`. It stays in the cause and is only read to present the failed state.
+const describeFailure = (error: ProviderSetupError): string => {
+  const data = requestError(error.cause)?.data;
+  const details =
+    typeof data === "string"
+      ? data
+      : Predicate.hasProperty(data, "details") && typeof data.details === "string"
+        ? data.details
+        : "";
+  return error.detail.includes(details.trim()) ? error.detail : appendDetail(error.detail, details);
 };
 
 const MAX_LOGIN_OUTPUT_LINES = 5;
@@ -58,7 +78,7 @@ const lastPrintedLines = (output: string): string => {
     .slice(-MAX_LOGIN_OUTPUT_LINES)
     .join(" ");
   return lines.length > MAX_ERROR_MESSAGE_LENGTH
-    ? `…${lines.slice(-MAX_ERROR_MESSAGE_LENGTH).trimStart()}`
+    ? `…${graphemeSuffix(lines, MAX_ERROR_MESSAGE_LENGTH - 1).trimStart()}`
     : lines;
 };
 
@@ -410,5 +430,6 @@ export const makeAcpRegistryAuth = Effect.fn("makeAcpRegistryAuth")(function* (o
     ...(options.settings.authMethodId ? { defaultMethodId: options.settings.authMethodId } : {}),
     authenticate,
     logout: signOut,
+    describeFailure,
   });
 });

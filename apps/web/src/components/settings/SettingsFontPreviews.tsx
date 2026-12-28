@@ -2,7 +2,7 @@ import type { ServerProviderSkill } from "@t3tools/contracts";
 import { preloadPatchFile } from "@pierre/diffs/ssr";
 import { useAtomValue } from "@effect/atom-react";
 import * as Effect from "effect/Effect";
-import { useGT } from "gt-react";
+import { useGT, useMessages } from "gt-react";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { useEffect, useRef, useState } from "react";
 import {
@@ -13,9 +13,11 @@ import { EMPTY_COMPOSER_CONTEXT_RECORDS } from "../composerContextPresentation";
 import { terminalThemeFromApp } from "../ThreadTerminalDrawer";
 import { useRenderedAppearance } from "../../hooks/useTheme";
 import { DEFAULT_COMPOSER_PLACEHOLDER } from "../../composerPlaceholder";
-import { resolveDiffThemeName, type DiffThemeName } from "../../lib/diffRendering";
+import { useDiffThemeName, type DiffThemeName } from "../../lib/diffRendering";
 import { PREFERRED_HIGHLIGHTER } from "../../lib/syntaxHighlighting";
-import { GhosttyTerminalSurface } from "~/terminal/ghostty/surface";
+import { GhosttyTerminalSurface } from "@t3tools/terminal-ghostty/surface";
+import { webGhosttyHost } from "~/terminal/ghostty/host";
+import { hasCommandForKeyDown } from "~/shortcuts/dispatcher";
 import { Skeleton } from "../ui/skeleton";
 
 const PREVIEW_SKILLS: ReadonlyArray<ServerProviderSkill> = [
@@ -31,6 +33,7 @@ function noop() {}
 
 export function PromptFontPreview() {
   const gt = useGT();
+  const m = useMessages();
   const editorRef = useRef<ComposerPromptEditorHandle>(null);
   const [prompt, setPrompt] = useState(PROMPT_PREVIEW_TEXT);
   const [cursor, setCursor] = useState(PROMPT_PREVIEW_TEXT.length);
@@ -48,7 +51,7 @@ export function PromptFontPreview() {
         contextRecords={EMPTY_COMPOSER_CONTEXT_RECORDS}
         skills={PREVIEW_SKILLS}
         disabled={false}
-        placeholder={DEFAULT_COMPOSER_PLACEHOLDER}
+        placeholder={m(DEFAULT_COMPOSER_PLACEHOLDER)}
         className="max-h-42"
         onChange={onChange}
         onPaste={noop}
@@ -117,7 +120,7 @@ const diffPreviewHtmlAtom = Atom.family((theme: DiffThemeName) =>
 export function CodeFontPreview() {
   const resolvedTheme = useRenderedAppearance();
   const loadedHtml = AsyncResult.getOrElse(
-    useAtomValue(diffPreviewHtmlAtom(resolveDiffThemeName(resolvedTheme))),
+    useAtomValue(diffPreviewHtmlAtom(useDiffThemeName(resolvedTheme))),
     () => null,
   );
   // An appearance switch keeps the previous theme's preview up while the new one renders.
@@ -216,6 +219,7 @@ export function TerminalFontPreview({ family, size }: { family: string; size: nu
     };
 
     void GhosttyTerminalSurface.create(mount, {
+      host: webGhosttyHost,
       theme: terminalThemeFromApp(mount),
       font: initialFont,
       onData: echo,
@@ -223,7 +227,8 @@ export function TerminalFontPreview({ family, size }: { family: string; size: nu
       onReply: noop,
       onResize: noop,
       onSelectionChange: noop,
-      beforeKey: (event) => event.key !== "Tab",
+      beforeKey: (event) =>
+        event.key !== "Tab" && event.key !== "Escape" && !hasCommandForKeyDown(event),
       onLinkActivate: noop,
     }).then((next) => {
       if (cancelled) {
@@ -246,6 +251,8 @@ export function TerminalFontPreview({ family, size }: { family: string; size: nu
   return (
     <div
       ref={mountSurface}
+      // The preview fits its transcript; wheel input belongs to the Settings page.
+      onWheelCapture={(event) => event.stopPropagation()}
       className="relative mt-1 mb-2 h-52 overflow-hidden rounded-lg border border-border"
       aria-label={gt("Terminal font preview")}
     />

@@ -4,6 +4,7 @@ import type {
   PullRequestRef,
   RepositoryIdentity,
 } from "@t3tools/contracts";
+import { canonicalRepositoryPath } from "@t3tools/shared/git";
 import type { ChangeRequestLink } from "@t3tools/source-control-core/shared/definition";
 
 import { sourceControlClients } from "./sourceControlClients.ts";
@@ -89,7 +90,12 @@ export function resolveChangeRequestLinkTarget<Project extends ChangeRequestProj
   );
   const project =
     findProjectForChangeRequest(candidates, link) ??
-    (lendHostProject ? findProjectOnChangeRequestHost(candidates, link) : undefined);
+    (lendHostProject
+      ? (findProjectOnChangeRequestHost(candidates, link) ??
+        // A folder of several repositories has no remote of its own; the server reads its
+        // pull requests through its tracked folders.
+        candidates.find((candidate) => candidate.id === projectId && !candidate.repositoryIdentity))
+      : undefined);
   if (project === undefined || !configLoaded(project.environmentId)) return null;
   return {
     project,
@@ -105,19 +111,25 @@ export function resolvePullRequestPreviewTarget({
   pullRequestsEnabled,
   url,
   projectId,
+  lendHostProject = false,
 }: {
   environmentId: EnvironmentId | null;
   projects: ReadonlyArray<ChangeRequestProject>;
   pullRequestsEnabled: boolean;
   url: string;
   projectId?: ProjectId | undefined;
+  lendHostProject?: boolean | undefined;
 }): { environmentId: EnvironmentId; input: PullRequestRef } | null {
   if (!pullRequestsEnabled || environmentId === null) return null;
   const parsed = sourceControlClients.parseChangeRequestUrl(url)?.link;
   if (parsed === undefined) return null;
-  const candidates = projects.filter((candidate) => candidate.environmentId === environmentId);
+  const candidates = projects
+    .filter((candidate) => candidate.environmentId === environmentId)
+    .sort((left, right) => Number(right.id === projectId) - Number(left.id === projectId));
+  const ownProject = findProjectForChangeRequest(candidates, parsed);
   const project =
-    findProjectForChangeRequest(candidates, parsed) ??
+    ownProject ??
+    (lendHostProject ? findProjectOnChangeRequestHost(candidates, parsed) : undefined) ??
     candidates.find((candidate) => candidate.id === projectId && !candidate.repositoryIdentity);
   if (project === undefined) return null;
   return {
@@ -126,10 +138,27 @@ export function resolvePullRequestPreviewTarget({
       projectId: project.id,
       host: parsed.authority ?? parsed.host,
       repository:
-        sourceControlClients.repositorySelector(project.repositoryIdentity) ?? parsed.repository,
+        (ownProject === undefined
+          ? null
+          : sourceControlClients.repositorySelector(ownProject.repositoryIdentity)) ??
+        parsed.repository,
       number: parsed.number,
     },
   };
+}
+
+function trimmedRepositoryPath(path: string): string {
+  return canonicalRepositoryPath(path.replace(/^\/+|\/+$/g, ""));
+}
+
+function webUrlRepositoryPath(webUrl: string | undefined): string | null {
+  if (webUrl === undefined) return null;
+  try {
+    const path = trimmedRepositoryPath(new URL(webUrl).pathname);
+    return path === "" ? null : path;
+  } catch {
+    return null;
+  }
 }
 
 /** The project host's browser URL for one of its change requests, before its detail loads. */
@@ -142,8 +171,11 @@ export function projectChangeRequestUrl(
   const [host, ...path] = identity.canonicalKey.split("/");
   if (!host) return null;
   // The RPC selector can be shorter than the browser path (Azure's `web` for
-  // `org/project/_git/web`), so the project's own repository uses its full key.
-  const ownRepository = sourceControlClients.repositorySelector(identity) === repository;
+  // `org/project/_git/web`), so the project's own repository uses its full key. A host
+  // mounted under a path prefix names it with that prefix, which only its webUrl carries.
+  const ownRepository =
+    sourceControlClients.repositorySelector(identity) === repository ||
+    webUrlRepositoryPath(identity.webUrl) === trimmedRepositoryPath(repository);
   return sourceControlClients.get(identity.provider).changeRequestUrl({
     host,
     repository: ownRepository ? path.join("/") : repository,

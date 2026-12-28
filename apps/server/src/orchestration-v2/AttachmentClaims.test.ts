@@ -5,18 +5,25 @@ import * as NodePath from "node:path";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
-import { ChatAttachmentId, type ChatAttachment } from "@t3tools/contracts";
+import {
+  ChatAttachmentId,
+  PROVIDER_SEND_TURN_MAX_FILE_BYTES,
+  type ChatAttachment,
+} from "@t3tools/contracts";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as PlatformError from "effect/PlatformError";
 
 import {
   createPendingAttachmentId,
   parseThreadSegmentFromAttachmentId,
+  resolveAttachmentPath,
 } from "../attachmentStore.ts";
+import { FreeDiskBytes } from "../assets/AttachmentUpload.ts";
 import * as ServerConfig from "../config.ts";
 import {
   attachmentIsPendingUpload,
@@ -50,6 +57,27 @@ const stagePendingUpload = Effect.fn("test.stagePendingUpload")(function* (input
   return attachment;
 });
 
+/** Sparse, so the file takes no room. */
+const stageLargeFile = Effect.fn("test.stageLargeFile")(function* (
+  id: string,
+  name: string,
+  sizeBytes: number,
+) {
+  const config = yield* ServerConfig.ServerConfig;
+  const fileSystem = yield* FileSystem.FileSystem;
+  const attachment: ChatAttachment = {
+    type: "file",
+    id: ChatAttachmentId.make(id),
+    name,
+    mimeType: "application/octet-stream",
+    sizeBytes,
+  };
+  const path = resolveAttachmentPath({ attachmentsDir: config.attachmentsDir, attachment })!;
+  yield* fileSystem.writeFile(path, new Uint8Array());
+  yield* fileSystem.truncate(path, sizeBytes);
+  return attachment;
+});
+
 describe("AttachmentClaims", () => {
   it.effect("copies a pending document's extraction without parsing it again", () =>
     Effect.gen(function* () {
@@ -77,6 +105,116 @@ describe("AttachmentClaims", () => {
       yield* releaseClaimedAttachments(claimed.claimedPaths);
       expect(NodeFS.existsSync(claimed.claimedPaths[1]!)).toBe(false);
       expect(NodeFS.existsSync(path + ".txt")).toBe(true);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("says the disk is full when a large file cannot be copied into its thread", () =>
+    Effect.gen(function* () {
+      const config = yield* ServerConfig.ServerConfig;
+      const fileSystem = yield* FileSystem.FileSystem;
+      const sizeBytes = PROVIDER_SEND_TURN_MAX_FILE_BYTES + 1;
+      const pendingId = createPendingAttachmentId("mp4");
+      const entry = `${pendingId}.mp4`;
+      // Sparse, so the file takes no room.
+      yield* fileSystem.writeFile(NodePath.join(config.attachmentsDir, entry), new Uint8Array());
+      yield* fileSystem.truncate(NodePath.join(config.attachmentsDir, entry), sizeBytes);
+      const error = yield* claimPendingAttachments({
+        threadId: "thread-full-disk",
+        attachments: [
+          {
+            type: "file",
+            id: ChatAttachmentId.make(pendingId),
+            name: "recording.mp4",
+            mimeType: "video/mp4",
+            sizeBytes,
+          },
+        ],
+      }).pipe(
+        Effect.provideService(FileSystem.FileSystem, {
+          ...fileSystem,
+          copyFile: () =>
+            Effect.fail(
+              PlatformError.systemError({
+                _tag: "Unknown",
+                module: "FileSystem",
+                method: "copyFile",
+                cause: Object.assign(new Error("ENOSPC"), { code: "ENOSPC" }),
+              }),
+            ),
+        }),
+        Effect.flip,
+      );
+      expect(error.message).toBe(
+        "Attachment 'recording.mp4' cannot be sent: not enough disk space.",
+      );
+      expect(yield* fileSystem.readDirectory(config.attachmentsDir)).toEqual([entry]);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("checks the room for every large copy before the first one", () => {
+    const sizeBytes = PROVIDER_SEND_TURN_MAX_FILE_BYTES + 1;
+    // The room uploads always leave free. The disk is one byte short of taking both copies.
+    const reserveBytes = 1024 ** 3;
+    let freeDiskBytes = reserveBytes + sizeBytes * 2 - 1;
+    return Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const large = (name: string) =>
+        stageLargeFile(createPendingAttachmentId("mp4"), name, sizeBytes);
+      const attachments = [yield* large("first.mp4"), yield* large("second.mp4")];
+      const copies: string[] = [];
+      let holdCopies = false;
+      const copying = yield* Deferred.make<void>();
+      const resume = yield* Deferred.make<void>();
+      const claim = (threadId: string, attachments: ReadonlyArray<ChatAttachment>) =>
+        claimPendingAttachments({ threadId, attachments }).pipe(
+          Effect.provideService(FileSystem.FileSystem, {
+            ...fileSystem,
+            // The test needs no bytes, so a held copy only waits to be let go.
+            copyFile: (_from, to) =>
+              Effect.sync(() => copies.push(to)).pipe(
+                Effect.andThen(Deferred.succeed(copying, undefined)),
+                Effect.andThen(
+                  Effect.suspend(() => (holdCopies ? Deferred.await(resume) : Effect.void)),
+                ),
+                Effect.andThen(fileSystem.writeFile(to, new Uint8Array())),
+              ),
+          }),
+        );
+
+      const refused = yield* claim("thread-both", attachments).pipe(Effect.flip);
+      expect(refused.message).toBe("Attachment 'first.mp4' cannot be sent: not enough disk space.");
+      expect(copies).toEqual([]);
+
+      // A copy in progress holds its room from another send.
+      holdCopies = true;
+      const first = yield* claim("thread-first", [attachments[0]!]).pipe(Effect.forkChild);
+      yield* Deferred.await(copying);
+      holdCopies = false;
+      const beside = yield* claim("thread-second", [attachments[1]!]).pipe(Effect.flip);
+      expect(beside.message).toContain("not enough disk space");
+      yield* Deferred.succeed(resume, undefined);
+      expect((yield* Fiber.join(first)).claimedPaths).toHaveLength(1);
+
+      // Its room is free again, so both fit once the disk has it.
+      freeDiskBytes += 1;
+      expect((yield* claim("thread-both", attachments)).claimedPaths).toHaveLength(2);
+    }).pipe(
+      Effect.provideService(FreeDiskBytes, () => Effect.succeed(freeDiskBytes)),
+      Effect.provide(layerTest),
+    );
+  });
+
+  it.effect("keeps the size of a stored large file that an older client sends back", () =>
+    Effect.gen(function* () {
+      const sizeBytes = PROVIDER_SEND_TURN_MAX_FILE_BYTES + 1;
+      const stored = yield* stageLargeFile("thread-old-client-00000000", "disk.img", sizeBytes);
+      const resent = { ...stored, sizeBytes: PROVIDER_SEND_TURN_MAX_FILE_BYTES };
+      const claim = (attachment: ChatAttachment) =>
+        claimPendingAttachments({ threadId: "thread-old-client", attachments: [attachment] });
+      expect((yield* claim(resent)).attachments).toEqual([stored]);
+      // A file whose bytes are gone keeps what the client said.
+      const missing = { ...resent, id: ChatAttachmentId.make("thread-old-client-11111111") };
+      expect((yield* claim(missing)).attachments).toEqual([missing]);
     }).pipe(Effect.provide(layerTest)),
   );
 

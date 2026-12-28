@@ -61,6 +61,16 @@ describe("remote", () => {
     });
   });
 
+  it("keeps the server key read from a link beside its host and code", () => {
+    const input = { host: "https://remote.example.com", pairingCode: "pairing-token" };
+    expect(resolveRemotePairingTarget({ ...input, serverIdentityKey: "server-key" })).toMatchObject(
+      { serverIdentityKey: "server-key" },
+    );
+    expect(resolveRemotePairingTarget({ ...input, serverIdentityKey: null })).not.toHaveProperty(
+      "serverIdentityKey",
+    );
+  });
+
   it("treats a protocol-relative host as https", () => {
     expect(
       resolveRemotePairingTarget({

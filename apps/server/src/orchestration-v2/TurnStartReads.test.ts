@@ -8,6 +8,7 @@ import {
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
+  ProviderThreadId,
   RunId,
   RuntimeRequestId,
   ThreadId,
@@ -18,11 +19,15 @@ import {
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Statement from "effect/sql/Statement";
+import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { limitCommandOutput } from "@t3tools/provider-core/server/handoffBudget";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as ServerConfig from "../config.ts";
+import * as ContextHandoffService from "./ContextHandoffService.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 
 const layerDatabase = Layer.mergeAll(
@@ -207,7 +212,7 @@ it.effect.each(["sqlite"] as const)(
           (turn_item_id, thread_id, run_id, node_id, provider_thread_id, provider_turn_id,
             type, status, ordinal, updated_at, payload_json)
           VALUES ('obsolete-tool', ${threadId}, ${oldRunId}, NULL, NULL, NULL,
-            'dynamic_tool', 'completed', 2, ${DateTime.formatIso(now)}, '{"obsolete":true}')`;
+            'subagent', 'completed', 2, ${DateTime.formatIso(now)}, '{"obsolete":true}')`;
         assert.equal((yield* Effect.exit(store.getThreadProjection(threadId)))._tag, "Failure");
       }
       const selected = yield* store.getThreadRecords(threadId, ["runs", "messages"], {
@@ -508,6 +513,27 @@ it.effect.each(["sqlite"] as const)(
           ],
         },
       });
+      yield* store.apply({
+        id: EventId.make("attachment:fetch-event"),
+        type: "turn-item.updated",
+        threadId,
+        runId: oldRunId,
+        occurredAt: now,
+        payload: {
+          ...item,
+          id: TurnItemId.make("attachment:fetch"),
+          type: "web_search",
+          results: [{ url: "https://example.com/docs", snippet: "page body" }],
+        },
+      });
+      const switchItems = yield* store.getProviderSwitchHistory(threadId, [oldRunId]);
+      const tool = switchItems.find((entry) => entry.id === "attachment:recording");
+      assert.ok(tool && "type" in tool && tool.type === "dynamic_tool");
+      assert.equal(tool.toolName, "mcp__t3-code__preview_recording_stop");
+      assert.isUndefined(tool.output);
+      const fetch = switchItems.find((entry) => entry.id === "attachment:fetch");
+      assert.ok(fetch && "type" in fetch && fetch.type === "web_search");
+      assert.deepEqual(fetch.results, [{ url: "https://example.com/docs" }]);
       const largeInputId = TurnItemId.make("large-command-input");
       yield* store.apply({
         id: EventId.make("large-command-input-event"),
@@ -820,6 +846,142 @@ it.effect("reads long handoff histories in bounded pages, oldest first", () =>
     const missing = yield* Effect.exit(store.getHandoffItems(ThreadId.make("thread:missing")));
     assert.equal(missing._tag, "Failure");
   }).pipe(Effect.provide(layerDatabase)),
+);
+
+it.effect("reads only the switch history that a handoff can carry", () =>
+  Effect.gen(function* () {
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const handoffs = yield* ContextHandoffService.ContextHandoffServiceV2;
+    const now = yield* DateTime.now;
+    const threadId = ThreadId.make("thread:switch-history");
+    const runIds = [RunId.make("run:switch-history:1"), RunId.make("run:switch-history:2")];
+    const putItem = (
+      name: string,
+      ordinal: number,
+      runId: RunId | null,
+      fields:
+        | { readonly type: "command_execution"; readonly input: string; readonly output: string }
+        | { readonly type: "reasoning"; readonly text: string; readonly streaming: false }
+        | {
+            readonly type: "assistant_message";
+            readonly messageId: MessageId;
+            readonly text: string;
+            readonly streaming: false;
+          },
+    ) =>
+      store.apply({
+        id: EventId.make(`event:switch-history:${name}`),
+        type: "turn-item.updated",
+        threadId,
+        occurredAt: now,
+        payload: {
+          id: TurnItemId.make(name),
+          threadId,
+          runId,
+          nodeId: null,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal,
+          status: "completed",
+          title: null,
+          startedAt: now,
+          completedAt: now,
+          updatedAt: now,
+          ...fields,
+        },
+      });
+    const answer = (name: string) => ({
+      type: "assistant_message" as const,
+      messageId: MessageId.make(`message:${name}`),
+      text: `Answer ${name}`,
+      streaming: false as const,
+    });
+    yield* putItem("first", 1, runIds[0]!, answer("first"));
+    yield* putItem("thought", 2, runIds[0]!, { type: "reasoning", text: "Hm", streaming: false });
+    // One command more than a handoff can hold: the oldest keeps its place, unread.
+    const commands = Array.from({ length: 257 }, (_, index) => `command:${index}`);
+    yield* Effect.forEach(commands, (name, index) =>
+      putItem(name, 3 + index, runIds[index % 2]!, {
+        type: "command_execution",
+        input: `echo ${index}`,
+        output: "x".repeat(400),
+      }),
+    );
+    yield* putItem("last", 300, runIds[1]!, answer("last"));
+    yield* putItem("imported", 301, null, answer("imported"));
+    yield* putItem("other", 302, RunId.make("run:switch-history:other"), answer("other"));
+
+    const statements: Array<string> = [];
+    const history = yield* store.getProviderSwitchHistory(threadId, runIds).pipe(
+      Effect.provideService(Statement.CurrentTransformer, (statement) => {
+        statements.push(statement.compile()[0]);
+        return Effect.succeed(statement);
+      }),
+    );
+    // Rows are picked on the index alone: measuring them here would read a long thread's pages.
+    const query = statements.find((statement) => statement.includes("AS eligible"));
+    assert.isDefined(query);
+    const sql = yield* SqlClient.SqlClient;
+    const plan = yield* sql.unsafe<{ readonly detail: string }>(`EXPLAIN QUERY PLAN ${query}`);
+    assert.include(
+      plan.map((row) => row.detail).join("\n"),
+      "COVERING INDEX orchestration_v2_projection_turn_items_fold_run_idx (run_id=?)",
+    );
+    assert.deepEqual(
+      history.map((item) => item.id),
+      ["first", "thought", ...commands, "last"].map((id) => TurnItemId.make(id)),
+    );
+    assert.deepEqual(
+      history.filter((item) => !("type" in item)),
+      [
+        { id: TurnItemId.make("thought"), skipped: true },
+        { id: TurnItemId.make("command:0"), unread: true },
+      ],
+    );
+    assert.deepEqual(yield* store.getProviderSwitchHistory(threadId, []), []);
+    const whole = yield* store.getProviderSwitchHistory(threadId);
+    assert.deepEqual(whole.slice(0, history.length), history);
+    assert.deepEqual(
+      whole.slice(history.length).map((item) => item.id),
+      ["imported", "other"].map((id) => TurnItemId.make(id)),
+    );
+
+    // The handoff is the one a read of every payload prepares, omitted IDs included.
+    const instanceId = ProviderInstanceId.make("codex");
+    const prepare = (items: Parameters<typeof handoffs.prepareProviderHandoff>[0]["items"]) =>
+      handoffs.prepareProviderHandoff({
+        threadId,
+        targetRunId: RunId.make("run:switch-history:target"),
+        transferId: null,
+        fromProviderThreadIds: [],
+        toProviderThreadId: ProviderThreadId.make("provider-thread:switch-history"),
+        fromProviderInstanceId: instanceId,
+        toProviderInstanceId: ProviderInstanceId.make("claude"),
+        coveredRunOrdinals: { from: 1, to: 2 },
+        strategy: "full_thread_summary",
+        items,
+        createdAt: now,
+      });
+    const { id: _bounded, ...bounded } = yield* prepare(history);
+    const { id: _full, ...full } = yield* prepare(
+      yield* store.getTurnStartHistory(threadId, runIds),
+    );
+    assert.include(bounded.history?.omittedItemIds ?? [], TurnItemId.make("command:0"));
+    assert.deepEqual(bounded, full);
+  }).pipe(
+    Effect.provide(
+      Layer.merge(
+        layerDatabase,
+        ContextHandoffService.layer.pipe(
+          Layer.provide(IdAllocator.layer),
+          Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-handoff-" })),
+          Layer.provide(NodeServices.layer),
+        ),
+      ),
+    ),
+  ),
 );
 
 it.effect("reads only a run node's errors for the rejected-input check", () =>

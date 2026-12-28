@@ -23,8 +23,9 @@ model.
 - **DPoP binding.** Browser cookies, bearer tokens, and DPoP tokens share the scoped session model.
   DPoP binds tokens to a client proof key; an invalid proof must fail rather than fall back to
   bearer auth. Plain paired DPoP sessions, the startup pairing link's included, renew in place so
-  live sockets and Sharing & access rows stay stable; T3 Connect, CLI, and desktop sessions never
-  self-renew so revoking/unlinking cuts them off.
+  live sockets and Sharing & access rows stay stable; T3 Connect and CLI sessions never self-renew
+  so revoking/unlinking cuts them off. The desktop app holds the host's local bootstrap secret and
+  replaces an expiring or revoked local session automatically.
 - **WebSocket tickets and per-RPC authorization.** Bearer and DPoP clients mint short-lived tickets
   over authenticated HTTP so long-lived tokens never appear in socket URLs. DPoP RPC tickets stay
   proof-key bound at upgrade. A successful handshake grants no extra authority: every RPC declares
@@ -35,11 +36,33 @@ model.
   the method's scope. Clients hide the secret provider picker from sessions without it.
 - **Project scripts need `orchestration:operate`.** The host runs a saved project script itself,
   on worktree creation and on settle, so saving one needs `orchestration:operate` on top of
-  `settings:write`, whether it arrives in a settings patch or a project update.
+  `settings:write`, whether it arrives in a settings patch or a project update. - **A scheduled task's gate script needs `terminal:operate` to set and Full access to run.** The
+  server runs it as its OS user, outside the agent's sandbox. Setting or changing one needs
+  `terminal:operate` on top of the task's `orchestration:operate`. Clients send a task back whole,
+  so the save compares the script with the stored task inside its transaction; keeping the same
+  script or removing it needs nothing more. A new entry point that saves tasks for a client must
+  pass the same `guard` as [`ws.ts`](../../apps/server/src/ws.ts). MCP `schedule_task` cannot set
+  one. The script can call files in the worktree that the agent may write, so each run reads the
+  mode the agent would run in, the thread's for a bound task. Below Full access, or under a
+  managed `maxRuntimeMode` below it, neither the script nor the agent runs and the run is recorded
+  as failed.
+- **A project's own MCP servers need `providers:manage`.** Changing a server a project defines,
+  including removing it or resetting the project's settings with `null`, chooses a command to run.
+  Clients send a project's settings back whole, so the server compares them with the settings the
+  save replaces, under the write lock. `requiredScopesForServerSettingsPatch` sees only the patch
+  and cannot tell: a new entry point that calls `updateSettings` for a client must pass the same
+  `guard` as [`ws.ts`](../../apps/server/src/ws.ts).
 - **Backward-compatible scope evolution.** Token exchange intersects requested scopes with the
   pairing grant, dropping retired/unknown names and failing before consuming a link if none remain.
   Stored grants are never expanded when scopes split. Auth responses preserve legacy `scopes`
   alongside exact `permissions` so older clients and servers stay compatible.
+
+- **`remoteTransportPolicy` is checked once, in front of the router.**
+  [`transportPolicy.ts`](../../apps/server/src/auth/transportPolicy.ts) holds every request and
+  upgrade to it before a route is looked up, so a route must not check it again and a new one needs
+  nothing. It runs before authentication because it judges how a peer arrived, not who it is. The
+  few routes that answer on every transport are named there, each with its reason. A second HTTP
+  listener would need the same layer.
 
 ## Non-standard principals
 
@@ -59,6 +82,33 @@ model.
   picks its own modes, so only a caller at the broadest mode a thread may run in here (full access,
   or an administrator's ceiling below it) can start or change runs, change what workflows store, or
   read webhook paths. Narrower callers can still read runs.
+- **`/mcp/up/<server>` accepts only a provider session's own credential.** It relays an agent to an
+  HTTP MCP server T3 signed in to and adds the token on the last hop, so the agent's config, T3's
+  logs and its errors must never carry the token or the server's headers
+  ([McpGatewayHttp](../../apps/server/src/mcp/McpGatewayHttp.ts)). Outside MCP clients, linked
+  environments and guests have no way in, and a thread started by a link below full access gets no
+  route, nor does what it delegates or forks. A route is a promise from when the session was
+  prepared: settings, the thread's switches and its origin are checked again before every request
+  leaves, and a change to any of them ends the streams it no longer allows. A sign-out is not such a
+  change, so whatever calls `McpClientOAuth.signOut` must also call `McpGateway.serverChanged`.
+- **`/mcp/up/~<id>` runs a command, so only the session it was made for may call it.** The route
+  ends with that session, its credential, or a change to the server's definition, and ending it must
+  end the process and what that started
+  ([ClaudeStdio](../../apps/server/src/orchestration-v2/Adapters/ClaudeStdio.ts)). The command gets
+  what Claude would have given it. Where that depends on rules only Claude knows, such as its MCP
+  allow lists or whether a project's `env` is trusted, Claude starts the server itself. The saved
+  tool list must never hold one of the server's secrets.
+- **T3's MCP sign-ins belong to the environment, not to who started them.** Starting, finishing and
+  ending one takes `providers:manage`, and a thread the gateway doesn't serve can neither start one
+  nor be shown one. A sign-in is stored under who
+  defines the server, its name, address and client, which nothing can list later, so
+  [`McpSignInCleanup`](../../apps/server/src/mcp/McpSignInCleanup.ts) forgets it by comparing
+  settings as they change. A new way to remove or move a server must go through settings, and
+  a client only saves the change: signing out first would lose the sign-in when the save fails.
+- **An agent keeps signing in the servers it always did.** A thread's Sign in card goes to T3 only
+  for a server T3 already relays or signed in to, one with an OAuth client in settings (agents never
+  get it), or one whose agent has no sign-in. The owner is fixed when the sign-in starts
+  ([McpSignIn](../../apps/server/src/mcpApps/McpSignIn.ts)).
 - **A project's worktree layout commands run only as a person approved them.** The commands come
   from the project folder's `t3.json` and run as the server's OS user, so each runs only after a
   client session holding `terminal:operate` approved its exact text for that project.
@@ -81,7 +131,10 @@ model.
   Git's configuration defines (`hook.<name>.command` with `hook.<name>.event`, which Git 2.54 and
   later run, read from every configuration file Git reads and whatever those include). Off means
   `-c core.hooksPath=/dev/null` on the command line, which every supported Git honors, and
-  `hook.<name>.enabled=false` for each configured hook. The driver reads the hooks again as its
+  `hook.<name>.enabled=false` for each configured hook. Those names are read again before every
+  command but the few in [`hooklessGitCommands`](../../apps/server/src/vcs/hooklessGitCommands.ts),
+  forms that start no other program. Reading only is not enough to be there: `show-ref` can start
+  hooks, by fetching a commit a partial clone lacks. The driver reads the hooks again as its
   last step before starting that push. If they are not the approved ones, nothing is pushed and
   the person is asked about the hooks as they are now; if none is left to run, the push goes ahead
   with hooks off and no request. A hook file or a setting that cannot be read (anything but a
@@ -132,6 +185,12 @@ model.
   than an MCP tool. The same route mints a code that links another environment at a chosen access
   level, and the linking side's RPC requires the caller to hold that level's scopes.
 
+### Desktop frontend selection
+
+The [native picker](../../apps/desktop/src/window/DesktopFrontendPicker.ts) authorizes code and future edits to run with the desktop bridge and the existing app origin. Keep this decision outside renderer IPC, synced settings, deep links and agent tools. The desktop preference pins a canonical build folder or a development server origin and worktree public key. A URL alone cannot establish which checkout now owns a port, on loopback too, so every new key needs the fingerprint confirmation.
+
+The [Vite plugin](../../apps/web/vite/desktopFrontend.ts) keeps its signing key outside the served tree. The [desktop proxy](../../apps/desktop/src/electron/FrontendServer.ts) verifies fresh proofs for the connection and assets before serving them on the desktop origin. Vite hot reload notifications use the normal WebSocket, so use a trusted network. After a disconnect, the desktop keeps the override and reconnects only to the same pinned key. Once it installs the new instance, new requests reject the old one; per-request challenges already stop replayed proofs. The renderer can check whether an override is active and restore the bundled frontend. Only the native picker can select a new source.
+
 ### Reusable dev credential
 
 Web development servers can accept a fixed `T3CODE_DEV_AUTH_TOKEN` across worktrees and ports on one
@@ -156,3 +215,10 @@ also serves the files that page loads (styles, scripts, images, media, fonts and
 the page's own folder and the folders below it. It serves no hidden file, and no file that a link
 in that folder points to outside it. Because `filesystem:read` is checked only at mint time, an
 issued URL remains valid until it expires even if the session or grant is revoked.
+
+A plugin's frame gets the same kind of credential, limited to that plugin's own files and sidecar
+([`m3PluginRoute.ts`](../../apps/server/src/m3PluginRoute.ts)). A frame's navigation cannot send the
+client's authorization, and a plugin must never hold it: plugin code comes from any repository the
+user installs. The frame therefore has an opaque origin, set by both the `sandbox` attribute and the
+response, because in a browser its page would otherwise share the server's origin and cookies.
+Unlike an asset URL, it stops working when the session that listed the plugin ends.

@@ -9,6 +9,7 @@ import { threadKey } from "./entities.ts";
 export type ThreadHistoryLoadEarlierResult =
   | { readonly _tag: "loaded" }
   | { readonly _tag: "noop" }
+  /** Another load held the timeline. Except for `singlePage`, it has ended: read the state again. */
   | { readonly _tag: "busy" }
   | { readonly _tag: "error"; readonly message: string };
 
@@ -16,6 +17,8 @@ export type ThreadHistoryLoadEarlierResult =
 export type ThreadHistoryRangeRequest = {
   /** Load back to the first page of the thread. */
   readonly throughStart?: boolean;
+  /** Stop after one page, for a load the user did not ask for. */
+  readonly singlePage?: boolean;
   /** With a target: take the page around it when it is far back, leaving a gap. */
   readonly detach?: boolean;
   /** Load the newest unloaded rows of the gap before this row. */

@@ -13,6 +13,7 @@ import {
   workEntryCommandDescription,
   workEntryFileLabel,
   resolveWorkEntryToolPresentation,
+  toolGroupSummaryKind,
   toolItemForDisplay,
   type WorkLogPresentationEntry,
   liveThoughtLine,
@@ -382,6 +383,17 @@ describe("summarizeToolGroup follow-on clauses", () => {
       "1 Befehl ausgeführt and code 1-mal durchsucht",
     );
   });
+
+  it("joins three or more labels with the locale's list punctuation", () => {
+    const edited = {
+      ...entry("web", "command_execution", "Searched the web"),
+      itemType: "web_search" as const,
+    };
+    const summary = (locale?: string) =>
+      summarizeToolGroup([...entries, edited], mFallback, locale).summary;
+    expect(summary("ja").match(/、/g)).toHaveLength(2);
+    expect(summary()).toMatch(/^[^,]+, [^,]+, and [^,]+$/);
+  });
 });
 
 describe("provider-reported activity labels", () => {
@@ -424,5 +436,35 @@ describe("provider-reported activity labels", () => {
     expect(label("Show the folder", "completed")).toBe("Show the folder");
     expect(label("Show the folder", "inProgress")).toBe("Running · Show the folder");
     expect(label(undefined, "completed")).toBeUndefined();
+  });
+});
+
+describe("summarizeToolGroup approvals", () => {
+  const command: WorkLogPresentationEntry = {
+    id: "command",
+    createdAt: "2026-11-27T00:00:00.000Z",
+    label: "pwd",
+    tone: "tool",
+    itemType: "command_execution",
+    command: "pwd",
+    toolLifecycleStatus: "completed",
+  };
+  const approval: WorkLogPresentationEntry = {
+    id: "approval",
+    createdAt: "2026-11-27T00:00:00.000Z",
+    label: "Approval requested",
+    tone: "tool",
+    itemType: "approval_request",
+    requestKind: "command",
+    toolLifecycleStatus: "completed",
+  };
+
+  it("does not count the approval for a step as a tool of its own", () => {
+    expect(summarizeToolGroup([command, approval]).summary).toBe("Ran 1 command");
+    expect(toolGroupSummaryKind([command, approval])).toBe("command");
+  });
+
+  it("still summarizes a group that only holds an approval", () => {
+    expect(summarizeToolGroup([approval]).summary).toBe("Used 1 tool");
   });
 });

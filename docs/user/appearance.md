@@ -25,6 +25,8 @@ Android uses **Material You Layout** by default unless you have turned it off in
 It changes shapes, spacing, and controls independently
 of the selected theme.
 
+To replace the desktop interface with your own build or try live edits, see [Custom frontends on desktop](./custom-frontends.md).
+
 ## Composer context
 
 Git-backed projects show branch and worktree controls below the composer while you create a thread.
@@ -63,7 +65,8 @@ is saved separately on each device.
 
 On web and desktop, choose **Create theme** to adjust a palette, or import a syy3code or VS Code
 theme. The theme editor's color picker lets you select an area of the app to find the color to
-change. Export your theme as JSON to share it.
+change. Export your theme as JSON to share it. An
+imported VS Code theme also colors code and diffs with its own syntax colors.
 
 ### Custom CSS
 

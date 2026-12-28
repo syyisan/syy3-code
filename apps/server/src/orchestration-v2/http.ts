@@ -1,10 +1,10 @@
 import {
   AuthOrchestrationReadScope,
   EnvironmentHttpApi,
+  OrchestrationV2ThreadBoundedSnapshot,
   type OrchestrationProjectShell,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
-import * as Result from "effect/Result";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
@@ -20,12 +20,11 @@ import {
   requireEnvironmentScope,
 } from "../auth/http.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import { contentEtag, matchesIfNoneMatch } from "../httpConditional.ts";
 import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
 import * as ProjectEnrichmentService from "../project/ProjectEnrichmentService.ts";
 import {
   buildBoundedThreadProjection,
-  decodeThreadHistoryCursor,
-  InvalidThreadHistoryCursorError,
   THREAD_HISTORY_SNAPSHOT_ROW_LIMIT,
   THREAD_HISTORY_PAGE_POLICY,
   OLDER_THREAD_USER_TURN_LIMIT,
@@ -37,14 +36,18 @@ import {
   loadSubscriberShellSnapshot,
   projectIdentitiesDigest,
 } from "./ShellStream.ts";
+import {
+  isInvalidThreadHistoryCursorError,
+  isThreadTranscriptTooLargeError,
+  readThreadHistoryPage,
+  readThreadTranscript,
+} from "./threadReads.ts";
 import { encodeThreadSnapshotBody } from "./threadSnapshotBody.ts";
 import { boundedSnapshotResponseFields } from "./ThreadStream.ts";
 import { projectThreadProjectionForWire } from "./WireProjection.ts";
 
-const isInvalidThreadHistoryCursorError = Schema.is(InvalidThreadHistoryCursorError);
-
-const isThreadTranscriptTooLargeError = Schema.is(
-  ThreadManagementService.ThreadTranscriptTooLargeError,
+const encodeBoundedThreadSnapshotJson = Schema.encodeEffect(
+  Schema.fromJsonString(Schema.toCodecJson(OrchestrationV2ThreadBoundedSnapshot)),
 );
 
 function isThreadNotFound(error: unknown): boolean {
@@ -148,7 +151,12 @@ export const layer = HttpApiBuilder.group(
           options,
         });
         const projects = yield* enrichProjectShells(snapshot.projects);
-        return { ...snapshot, projects, projectIdentities: projectIdentitiesDigest(projects) };
+        return {
+          ...snapshot,
+          eventLogId: applicationEvents.eventLogId,
+          projects,
+          projectIdentities: projectIdentitiesDigest(projects),
+        };
       },
     );
 
@@ -157,11 +165,13 @@ export const layer = HttpApiBuilder.group(
       readonly omitIdleSubagents?: string;
       readonly omitOlderSettled?: string;
       readonly resumeFrom?: string;
+      readonly eventLogId?: string;
     }) => {
       const resumeFrom = query.resumeFrom === undefined ? Number.NaN : Number(query.resumeFrom);
       return loadShellUnlessResumable({
         events: applicationEvents,
         resumeFrom: Number.isSafeInteger(resumeFrom) && resumeFrom >= 0 ? resumeFrom : undefined,
+        eventLogId: query.eventLogId,
         loadSnapshot: loadShellSnapshot({
           omitIdleSubagents: query.omitIdleSubagents === "1",
           omitOlderSettled: query.omitOlderSettled === "1",
@@ -285,8 +295,11 @@ export const layer = HttpApiBuilder.group(
         Effect.fn("environment.orchestration.threadTranscript")(function* (args) {
           yield* annotateEnvironmentRequest(args.endpoint.identifier);
           yield* requireEnvironmentScope(AuthOrchestrationReadScope);
-          return yield* threadManagement.getThreadTranscript(args.params.threadId).pipe(
-            Effect.provideService(ServerEnvironment.ServerEnvironmentIdentity, environment),
+          return yield* readThreadTranscript(
+            threadManagement,
+            environment,
+            args.params.threadId,
+          ).pipe(
             Effect.catch(
               Effect.fnUntraced(function* (error) {
                 if (isThreadTranscriptTooLargeError(error)) {
@@ -309,25 +322,51 @@ export const layer = HttpApiBuilder.group(
         Effect.fn("environment.orchestration.threadBoundedSnapshot")(function* (args) {
           yield* annotateEnvironmentRequest(args.endpoint.identifier);
           yield* requireEnvironmentScope(AuthOrchestrationReadScope);
+          const deferWork = args.query.deferWork === "1";
+          const compactTurnItems = args.query.compactTurnItems === "1";
+          const dedupeBodies = args.query.dedupeBodies === "1";
+          const compactIds = args.query.compactIds === "1";
           const snapshot = yield* loadThreadSnapshotWindow(
             args.params.threadId,
             undefined,
             undefined,
-            args.query.deferWork === "1",
+            deferWork,
           );
           const bounded = buildBoundedThreadProjection({
             projection: snapshot.projection,
             snapshotSequence: snapshot.snapshotSequence,
           });
-          return {
+          const payload = {
             snapshotSequence: snapshot.snapshotSequence,
+            eventLogId: applicationEvents.eventLogId,
             ...boundedSnapshotResponseFields({
               bounded,
-              compactTurnItems: args.query.compactTurnItems === "1",
-              dedupeBodies: args.query.dedupeBodies === "1",
-              compactIds: args.query.compactIds === "1",
+              compactTurnItems,
+              dedupeBodies,
+              compactIds,
             }),
           };
+          const json = yield* encodeBoundedThreadSnapshotJson(payload).pipe(
+            Effect.catch((cause) => Effect.die(new HttpApiSchemaError({ kind: "Body", cause }))),
+          );
+          const etag = contentEtag("tbs", json);
+          if (matchesIfNoneMatch(args.request.headers["if-none-match"], etag)) {
+            return HttpServerResponse.empty({
+              status: 304,
+              headers: {
+                etag,
+                "cache-control": "private, no-cache",
+                vary: "Accept-Encoding",
+              },
+            });
+          }
+          return HttpServerResponse.text(json, {
+            contentType: "application/json",
+            headers: {
+              etag,
+              "cache-control": "private, no-cache",
+            },
+          });
         }),
       )
       .handle(
@@ -335,43 +374,27 @@ export const layer = HttpApiBuilder.group(
         Effect.fn("environment.orchestration.threadHistoryPage")(function* (args) {
           yield* annotateEnvironmentRequest(args.endpoint.identifier);
           yield* requireEnvironmentScope(AuthOrchestrationReadScope);
-          const decoded = Result.try(() => decodeThreadHistoryCursor(args.query.cursor));
-          if (Result.isFailure(decoded)) {
-            const cause = decoded.failure;
-            if (isInvalidThreadHistoryCursorError(cause))
-              return yield* failEnvironmentInvalidRequest("invalid_history_cursor");
-            return yield* failEnvironmentInternal("orchestration_thread_history_failed", cause);
-          }
-          return yield* threadManagement
-            .getThreadHistoryPage(
-              args.params.threadId,
-              args.query.cursor,
-              args.query.throughEntryId,
-              args.query.view === "conversation",
-              args.query.view === "work"
-                ? "work"
-                : args.query.detach === "1"
-                  ? "detached"
-                  : args.query.deferWork === "1"
-                    ? "deferred"
-                    : undefined,
-              args.query.throughStart === "1",
-            )
-            .pipe(
-              Effect.map((page) =>
-                args.query.compactIds === "1" ? { ...page, idTable: true as const } : page,
-              ),
-              Effect.catch(
-                Effect.fnUntraced(function* (cause) {
-                  if (isThreadNotFound(cause))
-                    return yield* failEnvironmentNotFound("thread_not_found");
-                  return yield* failEnvironmentInternal(
-                    "orchestration_thread_history_failed",
-                    cause,
-                  );
-                }),
-              ),
-            );
+          const { compactIds, deferWork, detach, throughEntryId, throughStart, view } = args.query;
+          return yield* readThreadHistoryPage(threadManagement, {
+            threadId: args.params.threadId,
+            cursor: args.query.cursor,
+            ...(throughEntryId === undefined ? {} : { throughEntryId }),
+            ...(view === undefined ? {} : { view }),
+            ...(throughStart === "1" ? { throughStart: true } : {}),
+            ...(detach === "1" ? { detach: true } : {}),
+            ...(deferWork === "1" ? { deferWork: true } : {}),
+            ...(compactIds === "1" ? { compactIds: true } : {}),
+          }).pipe(
+            Effect.catch(
+              Effect.fnUntraced(function* (cause) {
+                if (isInvalidThreadHistoryCursorError(cause))
+                  return yield* failEnvironmentInvalidRequest("invalid_history_cursor");
+                if (isThreadNotFound(cause))
+                  return yield* failEnvironmentNotFound("thread_not_found");
+                return yield* failEnvironmentInternal("orchestration_thread_history_failed", cause);
+              }),
+            ),
+          );
         }),
       );
   }),

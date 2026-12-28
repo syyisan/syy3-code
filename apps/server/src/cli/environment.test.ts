@@ -12,7 +12,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as TestConsole from "effect/testing/TestConsole";
-import { Command } from "effect/cli";
+import { CliError, Command } from "effect/cli";
 
 import { cli } from "../binCli.ts";
 import * as ServerConfig from "../config.ts";
@@ -140,4 +140,67 @@ it.effect("links a file of environments, reports each line, and fails when one d
       expect(redacted).not.toMatch(/alice|hunter2|s3cret/);
     }),
   ).pipe(Effect.provide(Layer.mergeAll(layerCliRuntime, TestConsole.layer))),
+);
+
+it.effect("names the environment in settings, keeps other settings, and resets the name", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-environment-name-" });
+      const { settingsPath } = yield* ServerConfig.deriveServerPaths(baseDir, undefined);
+      yield* fs.makeDirectory(NodePath.dirname(settingsPath), { recursive: true });
+      yield* fs.writeFileString(settingsPath, JSON.stringify({ keptByOlderVersions: 1 }));
+      const saved = fs
+        .readFileString(settingsPath)
+        .pipe(Effect.map((raw) => JSON.parse(raw) as unknown));
+      const name = (...args: ReadonlyArray<string>) =>
+        runCli(["environment", "name", ...args, "--base-dir", baseDir]);
+
+      yield* name("  Big Box  ");
+      expect(yield* saved).toEqual({ keptByOlderVersions: 1, environmentName: "Big Box" });
+      yield* name();
+      expect((yield* TestConsole.logLines).at(-1)).toBe("Big Box\n");
+
+      for (const refused of [["   "], ["x".repeat(65)], ["Other", "--reset"]]) {
+        expect(yield* name(...refused).pipe(Effect.flip)).toMatchObject({
+          _tag: "EnvironmentNameUsageError",
+        });
+      }
+      expect(yield* saved).toEqual({ keptByOlderVersions: 1, environmentName: "Big Box" });
+
+      yield* name("--reset");
+      expect(yield* saved).toEqual({ keptByOlderVersions: 1 });
+    }),
+  ).pipe(Effect.provide(Layer.mergeAll(layerCliRuntime, TestConsole.layer))),
+);
+
+it.effect(
+  "rejects a blank environment id during unlink argument parsing without opening state",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-environment-unlink-cli-" });
+
+        const error = yield* runCli(["environment", "unlink", "--base-dir", baseDir, " "]).pipe(
+          Effect.flip,
+        );
+
+        expect(CliError.isCliError(error)).toBe(true);
+        if (!CliError.isCliError(error) || error._tag !== "ShowHelp") {
+          expect.unreachable(`Expected ShowHelp, got ${String(error)}`);
+        }
+        expect(error.errors[0]).toMatchObject({
+          _tag: "InvalidValue",
+          option: "environment-id",
+          value: " ",
+        });
+        expect(yield* fs.readDirectory(baseDir)).toEqual([]);
+
+        // Padded nonblank IDs stay untrimmed so unlink never targets a different peer key.
+        yield* runCli(["environment", "unlink", "--base-dir", baseDir, " env-123 "]);
+        const lines = yield* TestConsole.logLines;
+        expect(lines).toContain("No linked environment  env-123 .\n");
+      }),
+    ).pipe(Effect.provide(Layer.mergeAll(layerCliRuntime, TestConsole.layer))),
 );

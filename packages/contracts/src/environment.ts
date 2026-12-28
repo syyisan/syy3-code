@@ -8,6 +8,7 @@ import {
   ProjectId,
   ThreadId,
   TrimmedNonEmptyString,
+  TrimmedString,
 } from "./baseSchemas.ts";
 import { SourceControlProviderKind } from "./sourceControl.ts";
 
@@ -46,6 +47,10 @@ export const ENVIRONMENT_MACHINE_KINDS = [
 export const EnvironmentMachineKind = Schema.Literals(ENVIRONMENT_MACHINE_KINDS);
 export type EnvironmentMachineKind = typeof EnvironmentMachineKind.Type;
 export const isEnvironmentMachineKind = Schema.is(EnvironmentMachineKind);
+
+export const ENVIRONMENT_NAME_MAX_LENGTH = 64;
+/** The name a server gives itself in settings; empty means its machine name. */
+export const EnvironmentName = TrimmedString.check(Schema.isMaxLength(ENVIRONMENT_NAME_MAX_LENGTH));
 
 export const ExecutionEnvironmentPlatform = Schema.Struct({
   os: ExecutionEnvironmentPlatformOs,
@@ -96,6 +101,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   fileAttachments: Schema.optionalKey(
     Schema.Struct({
       maxUploadBytes: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+      /** The server sees this socket's peer at a Tailscale address, with no proxy between. */
+      tailscalePeer: Schema.optionalKey(Schema.Literal(true)),
     }),
   ),
   pullRequests: Schema.optionalKey(Schema.Boolean),
@@ -149,6 +156,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   threadPinning: Schema.optionalKey(Schema.Boolean),
   threadPinReorder: Schema.optionalKey(Schema.Boolean),
   threadActiveReorder: Schema.optionalKey(Schema.Boolean),
+  /** Stamps `activeOrderAt` on `thread.active.reorder`, and clears the position for a null key. */
+  threadActiveOrderTime: Schema.optionalKey(Schema.Boolean),
   threadAutoSettleOptOut: Schema.optionalKey(Schema.Boolean),
   threadProjectFromScratch: Schema.optionalKey(Schema.Boolean),
   threadTitleRegeneration: Schema.optionalKey(Schema.Boolean),
@@ -184,6 +193,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   /** Opens Windows drive paths (`C:/x`): on Windows, and on Linux under WSL. Older servers omit it. */
   windowsDrivePaths: Schema.optionalKey(Schema.Boolean),
   environmentIcon: Schema.optionalKey(Schema.Boolean),
+  /** Settings accept `environmentName`, and the descriptor's label follows it live. */
+  environmentName: Schema.optionalKey(Schema.Boolean),
   desktopAppUpdate: Schema.optionalKey(Schema.Boolean),
   /** The desktop app switches update tracks when a server update request names one. */
   desktopAppChannelSwitch: Schema.optionalKey(Schema.Boolean),
@@ -195,10 +206,32 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
       in them. Absent on servers from before linking, which clients must not
       offer linking for. */
   peerLinks: Schema.optionalKey(Schema.Boolean),
+  /** Thread shells carry `handoffBlocked`. Older servers hide held runs from the shell and never
+      send it, so its absence there does not mean a move would be accepted. */
+  threadHandoffBlocked: Schema.optionalKey(Schema.Boolean),
   /** Server adds the user's MCP servers and skill switches to sessions, and answers `tools.list`. */
   agentTools: Schema.optionalKey(Schema.Boolean),
+  /** Settings patches take `setProjectMcpServer` and `removeProjectMcpServer`; older servers drop
+      them without an error. */
+  projectMcpServerEdits: Schema.optionalKey(Schema.Boolean),
+  /** Serves `tools.agentMcpServers` and `tools.importAgentMcpServer`. Absent on upstream servers,
+      which list agents' servers but can't copy one without its secrets being entered again. */
+  agentMcpServerImport: Schema.optionalKey(Schema.Boolean),
+  /** Settings patches take `setAgentMcpServerOff`; older servers drop it without an error. */
+  agentMcpServerUpdates: Schema.optionalKey(Schema.Boolean),
+  /** Settings patches take `setMcpServerEager`, and `eager` in a project's own server; older servers
+      drop both without an error. */
+  mcpServerStartup: Schema.optionalKey(Schema.Boolean),
+  /** Serves `mcpGateway.servers`, its sign-in and sign-out. Upstream servers can serve them without
+      saying so. */
+  mcpGatewaySignIn: Schema.optionalKey(Schema.Boolean),
+  /** Serves `mcpGateway.serverIcons`, for a project's servers too. Upstream servers can serve
+      the environment's without saying so. */
+  mcpServerIcons: Schema.optionalKey(Schema.Boolean),
   /** Server has the Thread groups beta and its `threadGroupsEnabled` setting. */
   threadGroups: Schema.optionalKey(Schema.Boolean),
+  /** Serves `orchestration.updateThreadGroup`. Elsewhere clients change each member they loaded. */
+  threadGroupUpdate: Schema.optionalKey(Schema.Boolean),
   /** Server's `/mcp` narrows an OAuth client's modes from `T3-Mode-Limit`, so
       a linked environment's calls keep its agent's limits. Another environment
       links to this one only when it is set. */
@@ -218,8 +251,13 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   /** `t3_thread_wait` with `untilDelegatedWorkSettled` names the waited run's own answer as
       `resultRun`, never a run another send started or its restart. */
   runScopedThreadWait: Schema.optionalKey(Schema.Boolean),
+  /** A task delegated over a link can run in a new worktree: this server starts it from the
+      delegating thread's commit, fetching that commit if needed, or refuses. Absent on servers
+      from before it, which could start from another commit. */
+  delegatedWorktrees: Schema.optionalKey(Schema.Boolean),
   /** Accepts `t3_thread_import`, for threads handed off here from a linked environment. */
   threadImport: Schema.optionalKey(Schema.Boolean),
+  threadHandoffAttachments: Schema.optionalKey(Schema.Boolean),
   /** Mints pairing codes that approve one agent sign-in at a set level (`AUTO-…`). */
   mcpApprovalCodes: Schema.optionalKey(Schema.Boolean),
   peerLinkPairingCodes: Schema.optionalKey(Schema.Boolean),
@@ -233,9 +271,17 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   freshContext: Schema.optionalKey(Schema.Boolean),
   /** Server saves and runs scheduled task `threadMode`; older servers ignore it. */
   scheduledTaskThreadModes: Schema.optionalKey(Schema.Boolean),
+  /** Server stores a scheduled task's `sendMode`; older servers drop it and always queue. */
+  scheduledTaskSendMode: Schema.optionalKey(Schema.Boolean),
+  /** Server saves and runs scheduled task `gateScript`; older servers ignore it. */
+  scheduledTaskGateScripts: Schema.optionalKey(Schema.Boolean),
   /** Server can transcribe 16 kHz mono PCM audio on the environment machine. */
   voiceTranscription: Schema.optionalKey(Schema.Boolean),
   cloudVoiceTranscription: Schema.optionalKey(Schema.Boolean),
+  /** Accepts recordings over five minutes; older servers refuse them, which loses the audio. */
+  longVoiceRecordings: Schema.optionalKey(Schema.Boolean),
+  /** Server reads 16-bit PCM voice uploads; older servers read only Float32 and reject them. */
+  voicePcm16: Schema.optionalKey(Schema.Boolean),
   /**
    * The server config's flags of the same names. A server that names them here lets a client
    * load the shell snapshot before the socket opens, and answers its `resumeFrom`.
@@ -246,8 +292,14 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   linkedThreadRefreshes: Schema.optionalKey(Schema.Boolean),
   /** Answers `issues.linkedThreads`, the threads an issue is linked to. */
   issueLinkedThreads: Schema.optionalKey(Schema.Boolean),
+  /** `review.getDiffPreview` answers a group of `files`; older servers ignore the list. */
+  reviewFileGroups: Schema.optionalKey(Schema.Boolean),
+  /** Reads linked GitLab issues through `issues.summaries`. */
+  gitLabIssueSummaries: Schema.optionalKey(Schema.Boolean),
   /** Keeps more than one account per standalone issue tracker; older servers keep one. */
   issueTrackerAccounts: Schema.optionalKey(Schema.Boolean),
+  /** Max count-windowed stream chunks a single WebSocket Ack releases when `?ackWindow=<n>` is set. */
+  wsAckWindow: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))),
 });
 export type ExecutionEnvironmentCapabilities = typeof ExecutionEnvironmentCapabilities.Type;
 
@@ -259,6 +311,12 @@ export const ExecutionEnvironmentDescriptor = Schema.Struct({
   orchestrationProtocolVersion: Schema.optionalKey(Schema.Int),
   /** Highest migration this server's database holds; absent on older servers. */
   databaseMigration: Schema.optionalKey(Schema.Int),
+  /**
+   * Whether this machine stays online all day, measured by the server from its own uptime.
+   * False marks a machine that is often offline, such as a laptop, so clients do not wait
+   * for it or report it as failing. Absent on older servers and until two days are measured.
+   */
+  alwaysOn: Schema.optionalKey(Schema.Boolean),
   capabilities: ExecutionEnvironmentCapabilities,
 });
 export type ExecutionEnvironmentDescriptor = typeof ExecutionEnvironmentDescriptor.Type;

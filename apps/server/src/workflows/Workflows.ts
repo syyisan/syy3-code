@@ -3,6 +3,10 @@ import {
   type WorkflowHook,
   WorkflowQuestion,
   type WorkflowRunReference,
+  type WorkflowRunsAboutInput,
+  type WorkflowRunsChange,
+  type WorkflowRunsUpdate,
+  workflowQuestionKey,
   type WorkflowRunsSnapshot,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
@@ -14,7 +18,7 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
 import type { WebhookRequest } from "./triggers.ts";
-import type * as WorkflowStore from "./WorkflowStore.ts";
+import * as WorkflowStore from "./WorkflowStore.ts";
 
 /** Hook ids of workflows start with this; a scheduled task's hook id never does. */
 export const HOOK_PREFIX = "wf-";
@@ -85,6 +89,8 @@ export class Workflows extends Context.Service<
         readonly parent?: WorkflowStore.RunParent;
         /** The version to run, when the caller holds a definition. Without it, the newest. */
         readonly version?: number;
+        /** What a new run is about. A start that finds its run already there leaves it be. */
+        readonly subject?: WorkflowStore.ReferenceInput;
       },
     ) => Effect.Effect<{ readonly runId: string }, WorkflowError>;
     /**
@@ -94,7 +100,11 @@ export class Workflows extends Context.Service<
     readonly signal: (
       address: WorkflowStore.SignalAddress,
       value: Schema.Json,
-      options: { readonly id: string; readonly ttl?: Duration.Input },
+      options: {
+        readonly id: string;
+        readonly ttl?: Duration.Input;
+        readonly answeredBy?: string;
+      },
     ) => Effect.Effect<"delivered" | "buffered", WorkflowInputError>;
     /**
      * Answer the question a run asks a person. One answer per time it is asked: a second, a
@@ -104,6 +114,7 @@ export class Workflows extends Context.Service<
       runId: string,
       name: string,
       value: Schema.Json,
+      answeredBy?: string,
     ) => Effect.Effect<void, WorkflowInputError>;
     /** Run a paused run's failed step again. */
     readonly resume: (runId: string) => Effect.Effect<void, WorkflowError>;
@@ -114,6 +125,8 @@ export class Workflows extends Context.Service<
         readonly steps: ReadonlyArray<WorkflowStore.WorkflowStep>;
         readonly references: ReadonlyArray<WorkflowRunReference>;
         readonly children?: ReadonlyArray<WorkflowStore.WorkflowRun>;
+        /** Its open questions. */
+        readonly questions: ReadonlyArray<WorkflowQuestion>;
       },
       WorkflowRunNotFoundError | WorkflowInputError
     >;
@@ -127,7 +140,21 @@ export class Workflows extends Context.Service<
        */
       readonly before?: string;
       readonly limit?: number;
+      /** Only runs about this: their subject's web address, or its key, such as a thread id. */
+      readonly subject?: string;
     }) => Effect.Effect<ReadonlyArray<WorkflowStore.WorkflowRun>, WorkflowInputError>;
+    /**
+     * The runs about an item, by its web address (as `list` reads `subject`) or by the issue or
+     * pull request it is, and the questions they have open, for the item's own view: the runs
+     * list is the newest runs of every subject.
+     */
+    readonly about: (item: WorkflowRunsAboutInput) => Effect.Effect<
+      {
+        readonly runs: ReadonlyArray<WorkflowStore.WorkflowRun>;
+        readonly questions: ReadonlyArray<WorkflowQuestion>;
+      },
+      WorkflowInputError
+    >;
     /** The run once `done` holds for it. Looks now, then on every change to the run. */
     readonly waitFor: (
       runId: string,
@@ -194,6 +221,9 @@ export const disabled = Workflows.of({
   list: Effect.fn("Workflows.list")(function* () {
     return yield* Effect.succeed<ReadonlyArray<WorkflowStore.WorkflowRun>>([]);
   }),
+  about: Effect.fn("Workflows.about")(function* () {
+    return yield* Effect.succeed({ runs: [], questions: [] });
+  }),
   waitFor: Effect.fn("Workflows.waitFor")(function* () {
     return yield* Effect.never;
   }),
@@ -212,6 +242,54 @@ export const disabled = Workflows.of({
   counts: Stream.concat(Stream.make({ needsYou: 0, active: 0, total: 0 }), Stream.never),
   sweep: Effect.void,
 });
+export const changedLists = (snapshots: Stream.Stream<WorkflowRunsSnapshot>) =>
+  snapshots.pipe(
+    Stream.mapAccum(
+      (): WorkflowRunsSnapshot | undefined => undefined,
+      (previous, next) => {
+        const update: WorkflowRunsUpdate =
+          previous === undefined ||
+          previous.definition?.revision !== next.definition?.revision ||
+          JSON.stringify(previous.workflows) !== JSON.stringify(next.workflows)
+            ? next
+            : diffLists(previous, next);
+        // A list that started over drops runs that still wait, so their questions did not close.
+        // A client takes a whole list in place of what it holds.
+        if ("_tag" in update && update.removed.length > WorkflowStore.WAITING_LISTED) {
+          return [next, [next]] as const;
+        }
+        return [next, [update]] as const;
+      },
+    ),
+  );
+
+function diffLists(previous: WorkflowRunsSnapshot, next: WorkflowRunsSnapshot): WorkflowRunsChange {
+  const changes = <A>(
+    before: ReadonlyArray<A>,
+    after: ReadonlyArray<A>,
+    key: (value: A) => string,
+  ) => {
+    const remaining = new Map(before.map((value) => [key(value), value]));
+    const upserted = after.filter((value) => {
+      const id = key(value);
+      const old = remaining.get(id);
+      remaining.delete(id);
+      return old !== value && JSON.stringify(old) !== JSON.stringify(value);
+    });
+    return { upserted, removed: [...remaining.values()] };
+  };
+  const runs = changes(previous.runs, next.runs, (run) => run.runId);
+  const questions = changes(previous.questions, next.questions, workflowQuestionKey);
+  return {
+    _tag: "changed",
+    runs: runs.upserted,
+    removed: runs.removed.map((run) => run.runId),
+    questions: questions.upserted,
+    closed: questions.removed.map(({ runId, name }) => ({ runId, name })),
+    ...(next.unlisted === undefined ? {} : { unlisted: next.unlisted }),
+  };
+}
+
 export const layerDisabled = Layer.succeed(Workflows, disabled);
 
 export const OFF =
@@ -234,6 +312,7 @@ export const off = Workflows.of({
   cancel: refuseOff,
   get: refuseOff,
   list: refuseOff,
+  about: refuseOff,
   questions: refuseOff(),
   hooks: refuseOff(),
   stored: refuseOff,

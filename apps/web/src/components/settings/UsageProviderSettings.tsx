@@ -65,7 +65,7 @@ export function UsageProviderSettings({
             return (
               <SettingsRow
                 key={id}
-                title={label}
+                title={<span dir={label === source.url ? "ltr" : "auto"}>{label}</span>}
                 description={
                   <span className="break-all">
                     {source.enabled ? kindLabel : gt("{name} · Disabled", { name: kindLabel })}

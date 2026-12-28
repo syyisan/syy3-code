@@ -1,14 +1,20 @@
 import { DEFAULT_HOSTED_APP_URL } from "@t3tools/shared/connectAuth";
 
-import { getPairingTokenFromUrl, setPairingTokenOnUrl } from "@t3tools/shared/remote";
+import {
+  getPairingServerKeyFromUrl,
+  getPairingTokenFromUrl,
+  setPairingServerKeyOnUrl,
+  setPairingTokenOnUrl,
+} from "@t3tools/shared/remote";
 
 export interface HostedPairingRequest {
   readonly host: string;
   readonly token: string;
   readonly label: string;
+  readonly serverIdentityKey: string | null;
 }
 
-export type HostedAppChannel = "latest" | "nightly";
+type HostedAppChannel = "latest" | "nightly";
 
 export function configuredHostedAppUrl(): string {
   return import.meta.env.VITE_HOSTED_APP_URL?.trim() || DEFAULT_HOSTED_APP_URL;
@@ -61,6 +67,7 @@ export function readHostedPairingRequest(url: URL = new URL(window.location.href
     host,
     token,
     label,
+    serverIdentityKey: getPairingServerKeyFromUrl(url),
   } satisfies HostedPairingRequest;
 }
 
@@ -72,6 +79,7 @@ export function buildHostedPairingUrl(input: {
   readonly host: string;
   readonly token: string;
   readonly label?: string | null;
+  readonly serverIdentityKey?: string | null | undefined;
 }): string {
   const url = new URL("/pair", configuredHostedAppUrl());
   url.searchParams.set("host", input.host);
@@ -81,13 +89,8 @@ export function buildHostedPairingUrl(input: {
     url.searchParams.set("label", label);
   }
 
-  return setPairingTokenOnUrl(url, input.token).toString();
-}
-
-export function buildHostedChannelSelectionUrl(input: {
-  readonly channel: HostedAppChannel;
-}): string {
-  const url = new URL("/__t3code/channel", configuredHostedAppUrl());
-  url.searchParams.set("channel", input.channel);
-  return url.toString();
+  const withToken = setPairingTokenOnUrl(url, input.token);
+  return input.serverIdentityKey
+    ? setPairingServerKeyOnUrl(withToken, input.serverIdentityKey).toString()
+    : withToken.toString();
 }

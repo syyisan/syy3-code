@@ -1,5 +1,5 @@
 import { describe, expect, it } from "@effect/vitest";
-import { mcpToolPresentation } from "./mcpToolPresentation.ts";
+import { extractStreamedToolField, mcpToolPresentation } from "./mcpToolPresentation.ts";
 
 describe("mcpToolPresentation", () => {
   it.each([
@@ -19,5 +19,18 @@ describe("mcpToolPresentation", () => {
       title: "get weather",
       toolSource: { key: "mcp:weather", name: "weather", kind: "integration" },
     });
+  });
+});
+
+describe("extractStreamedToolField", () => {
+  it.each([
+    ["a value still being written", '{"file_path": "/w/a', null],
+    ["a finished value", '{"file_path": "/w/a.ts", "content": "x', { file_path: "/w/a.ts" }],
+    ["an escaped quote", String.raw`{"command": "echo \"hi\"", `, { command: 'echo "hi"' }],
+    ["a nested field", '{"edits": [{"path": "/w/b.ts"}], ', null],
+    ["a field named inside a string", String.raw`{"content": "{\"path\": \"x\"}", `, null],
+    ["an empty value", '{"command": "", ', null],
+  ])("reads %s", (_, json, expected) => {
+    expect(extractStreamedToolField(json)).toEqual(expected);
   });
 });

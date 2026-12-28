@@ -4,7 +4,10 @@ import type { ResourceMonitorProcess } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 
 import {
+  formatCpuPercent,
   formatCpuTime,
+  formatDurationMicros,
+  formatDurationSeconds,
   formatSamplingStatus,
   visibleResourceMonitorProcesses,
 } from "./ResourceMonitorDiagnostics.logic";
@@ -71,7 +74,44 @@ describe("visibleResourceMonitorProcesses", () => {
   });
 });
 
+describe("formatCpuPercent", () => {
+  it("uses the app language's decimal separator", () => {
+    runtime.formattingLocale = "de";
+    expect(formatCpuPercent(12.34)).toBe("12,3");
+  });
+
+  it("keeps toFixed rounding and skips digit grouping", () => {
+    expect(formatCpuPercent(0.15)).toBe((0.15).toFixed(1));
+    expect(formatCpuPercent(1234.56)).toBe("1234.6");
+  });
+});
+
+describe("duration formatters", () => {
+  it("uses the app language's decimal separator", () => {
+    runtime.formattingLocale = "de";
+    expect(formatDurationMicros(1_500)).toBe("1,50 ms");
+    expect(formatDurationSeconds(2.25)).toBe("2,25");
+  });
+
+  it("writes whole microseconds in the locale's digits", () => {
+    runtime.formattingLocale = "ar-EG";
+    expect(formatDurationMicros(999.4)).toBe("٩٩٩ µs");
+  });
+
+  it("drops whole-number decimals and picks the unit after rounding", () => {
+    expect(formatDurationMicros(2_000)).toBe("2 ms");
+    expect(formatDurationMicros(999_995)).toBe("1 s");
+    expect(formatDurationMicros(1_999_999)).toBe("2 s");
+  });
+});
+
 describe("formatCpuTime", () => {
+  it("uses the app language's decimal separator", () => {
+    runtime.formattingLocale = "de";
+    expect(formatCpuTime(1.5)).toBe("1,50s");
+    expect(formatCpuTime(150)).toBe("2,50m");
+  });
+
   it("switches units when rounding reaches the next unit", () => {
     expect([59.94, 59.97, 3_599.7, 3_600].map((seconds) => formatCpuTime(seconds))).toEqual([
       "59.9s",

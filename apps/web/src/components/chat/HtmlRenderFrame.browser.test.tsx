@@ -1,4 +1,5 @@
 import { EnvironmentId } from "@t3tools/contracts";
+import { HTML_RENDER_SELECTION_PARAM } from "@t3tools/shared/htmlRender";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 
@@ -54,11 +55,7 @@ describe("HtmlRenderFrame", () => {
 
   it("reopens at the page height it last measured", async () => {
     setup();
-    using page = (() => {
-      const html = `<script>parent.postMessage(${JSON.stringify(sizeChanged(1500))}, "*");</script>`;
-      const url = URL.createObjectURL(new Blob([html], { type: "text/html" }));
-      return { url, [Symbol.dispose]: () => URL.revokeObjectURL(url) };
-    })();
+    const page = `<script>parent.postMessage(${JSON.stringify(sizeChanged(1500))}, "*");</script>`;
     const frame = () => (
       <HtmlRenderFrame
         environmentId={EnvironmentId.make("environment")}
@@ -69,10 +66,14 @@ describe("HtmlRenderFrame", () => {
     const frameHeight = (screen: Screen) =>
       screen.getByTitle("Mockup").element().parentElement?.style.height;
 
-    assetUrl.current = page.url;
+    // The frame adds a query parameter, which a blob URL cannot carry.
+    assetUrl.current = `data:text/html,${encodeURIComponent(page)}`;
     {
       await using first = await render(frame());
       await vi.waitFor(() => expect(frameHeight(first)).toBe("1500px"));
+      expect(first.getByTitle("Mockup").element().getAttribute("src")).toContain(
+        HTML_RENDER_SELECTION_PARAM,
+      );
     }
 
     // A page that never reports its height, so only the remembered measurement can size the frame.

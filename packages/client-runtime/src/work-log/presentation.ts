@@ -1,6 +1,7 @@
 import {
   isOrchestrationV2WorkActive,
   isToolLifecycleItemType,
+  type AssetImageDimensions,
   type AssetResource,
   type RuntimeItemStatus,
   type ToolActivitySource,
@@ -17,8 +18,10 @@ import {
   type T3McpToolSummaryAction,
 } from "@t3tools/shared/t3McpToolPresentation";
 import { classifyMarkdownImageSource } from "@t3tools/client-runtime/markdown-images";
+import { formatConjunctionList } from "@t3tools/client-runtime/list-format";
 import { resolveMediaSource } from "@t3tools/client-runtime/media-source";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
+import { viewedImageMarkdownSource } from "@t3tools/shared/markdownLinks";
 import { viewedImagePreviewPath } from "@t3tools/shared/mediaPreview";
 import { formatTokens } from "@t3tools/shared/usageFormat";
 import { classifyToolActivity, fileChangeOperation } from "@t3tools/shared/toolActivity";
@@ -585,25 +588,37 @@ export function workEntryViewedImagePath(entry: WorkLogPresentationEntry): strin
   );
 }
 
-/** Distinct images the agent opened across a tool group, in viewing order. */
-export function workEntriesViewedImagePaths(
+/** The size the image's tool call recorded, used until the asset URL brings the file's own. */
+export function workEntryViewedImageDimensions(
+  entry: WorkLogPresentationEntry,
+): AssetImageDimensions | undefined {
+  const item = entry.structuredPayload;
+  return item?.type === "dynamic_tool" ? item.viewedImageDimensions : undefined;
+}
+
+export interface ViewedImage {
+  readonly path: string;
+  readonly dimensions?: AssetImageDimensions;
+}
+
+/** Distinct images the agent opened across a tool group, in viewing order, with the latest size. */
+export function workEntriesViewedImages(
   entries: ReadonlyArray<WorkLogPresentationEntry>,
-): string[] {
-  return [...new Set(entries.flatMap((entry) => workEntryViewedImagePath(entry) ?? []))];
+): ViewedImage[] {
+  const imagesByPath = new Map<string, ViewedImage>();
+  for (const entry of entries) {
+    const path = workEntryViewedImagePath(entry);
+    if (path === null) continue;
+    const dimensions = workEntryViewedImageDimensions(entry) ?? imagesByPath.get(path)?.dimensions;
+    imagesByPath.set(path, { path, ...(dimensions ? { dimensions } : {}) });
+  }
+  return [...imagesByPath.values()];
 }
 
 export interface ViewedImageAsset {
   readonly resource: Extract<AssetResource, { readonly _tag: "media-file" }>;
   readonly alt: string;
   readonly srcFragment: string;
-}
-
-/**
- * A tool reports the literal path it read, not a markdown destination. Escape what markdown
- * resolution would decode or split off, so a name like Grok's `sessions/%2FUsers...` survives.
- */
-export function viewedImageMarkdownSource(path: string): string {
-  return /^file:/i.test(path) ? path : path.replace(/[%#?]/g, encodeURIComponent);
 }
 
 export function resolveViewedImageAsset(
@@ -748,14 +763,11 @@ function toolGroupActionLabel(
   }
 }
 
-function joinClauses(items: ReadonlyArray<string>, resolve: MFunctionType): string {
-  if (items.length < 2) return items[0] ?? "";
+function joinClauses(items: ReadonlyArray<string>, resolve: MFunctionType, locale = "en"): string {
   if (items.length === 2) {
     return resolve(msg("{first} and {second}", { first: items[0]!, second: items[1]! }));
   }
-  return resolve(
-    msg("{items}, and {last}", { items: items.slice(0, -1).join(", "), last: items.at(-1)! }),
-  );
+  return formatConjunctionList(items, locale, resolve);
 }
 
 function t3ToolSummaryCall(entry: WorkLogPresentationEntry): T3ToolSummaryCall {
@@ -792,6 +804,7 @@ function summaryActionPriority(action: ToolGroupAction | T3McpToolSummaryAction)
     case "thread-fork":
     case "thread-merge":
     case "thread-organize":
+    case "notify-user":
     case "thread-update":
     case "queue-edit":
     case "queue-cancel":
@@ -817,11 +830,13 @@ function summaryActionPriority(action: ToolGroupAction | T3McpToolSummaryAction)
   }
 }
 
-// Completion notices report on other steps, so counting them inflates the total.
+// Approvals and completion notices report on other steps, so counting them inflates the total.
 function summarizedSteps(
   entries: ReadonlyArray<WorkLogPresentationEntry>,
 ): ReadonlyArray<WorkLogPresentationEntry> {
-  const steps = entries.filter((entry) => entry.itemType !== "notification");
+  const steps = entries.filter(
+    (entry) => entry.itemType !== "approval_request" && entry.itemType !== "notification",
+  );
   return steps.length > 0 ? steps : entries;
 }
 
@@ -891,7 +906,7 @@ export function summarizeToolGroup(
   if (sources.size > 0) {
     const sourceValues = [...sources.values()];
     const sourceNames = [...new Set(sourceValues.map((source) => source.name))];
-    const names = joinClauses(sourceNames, resolve);
+    const names = joinClauses(sourceNames, resolve, locale);
     const allIntegrations = sourceValues.every((source) => source.kind === "integration");
     labels.unshift(
       allIntegrations
@@ -931,7 +946,7 @@ export function summarizeToolGroup(
       ? label
       : label.charAt(0).toLowerCase() + label.slice(1),
   );
-  const summary = joinClauses(sentenceLabels, resolve);
+  const summary = joinClauses(sentenceLabels, resolve, locale);
   return { summary, hasFailure: summaries.some((group) => group.failedCount > 0) };
 }
 

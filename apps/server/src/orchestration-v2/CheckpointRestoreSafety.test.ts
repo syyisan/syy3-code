@@ -131,11 +131,13 @@ it.effect.each([
           Layer.mock(ProjectionStore.ProjectionStoreV2)({
             getThread: () => Effect.succeed(projection.thread),
             getCheckpointRollbackContext: () => Effect.succeed(projection),
+            getThreadRecords: () => Effect.succeed({ runs: [] } as never),
             ...isolationReads([otherThread]),
             getLiveSessionCwds: () =>
               Effect.succeed(new Map(owner === "provider" ? [[otherId, [{ cwd: nested }]]] : [])),
           }),
           Layer.mock(CheckpointServiceV2)({
+            checkRestorable: () => Effect.void,
             discardRepositorySnapshots: () => Effect.void,
             restore: () =>
               Effect.gen(function* () {
@@ -755,6 +757,7 @@ const leftoverRewind = Effect.fn(function* (options: {
         Layer.mock(ProjectionStore.ProjectionStoreV2)({
           getThread: () => Effect.succeed(projection.thread),
           getCheckpointRollbackContext: () => Effect.succeed(projection),
+          getThreadRecords: () => Effect.succeed({ runs: [] } as never),
           getThreadShell: () =>
             Effect.succeed({
               activeRunId: null,
@@ -763,6 +766,7 @@ const leftoverRewind = Effect.fn(function* (options: {
           ...isolationReads([]),
         }),
         Layer.mock(CheckpointServiceV2)({
+          checkRestorable: () => Effect.void,
           discardRepositorySnapshots: () => Effect.void,
           listCheckpointPaths: () => Effect.succeed(new Set(options.tracked)),
           // A real restore leaves ignored files alone.

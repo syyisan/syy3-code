@@ -445,6 +445,14 @@ it.effect.each([
       };
       const parentBeforeStop = yield* orchestrator.getThreadProjection(parentThreadId);
       yield* TestClock.adjust("1 day");
+      const sql = yield* SqlClient.SqlClient;
+      // Reading this ended run fails, so a Stop that reads the child's whole history does too.
+      if (childState === "idle" && type !== "subagent.stop") {
+        yield* sql`INSERT INTO orchestration_v2_projection_runs
+          (run_id, thread_id, ordinal, provider, status, requested_at, completed_at, payload_json)
+          VALUES ('unreadable-run', ${childThreadId}, 0, 'codex', 'completed',
+            '1969-01-01T00:00:00.000Z', '1969-01-01T00:00:00.000Z', '{"unreadable":true}')`;
+      }
       yield* orchestrator.dispatch(
         type === "run.interrupt"
           ? { ...stop, type, runId: parent.runs.at(-1)!.id, holdQueue: true }
@@ -452,6 +460,7 @@ it.effect.each([
             ? { ...stop, type, runId: original.runId!, subagentId: taskId }
             : { ...stop, type },
       );
+      yield* sql`DELETE FROM orchestration_v2_projection_runs WHERE run_id = 'unreadable-run'`;
       const after = yield* orchestrator.getThreadProjection(parentThreadId);
       // Stopping a task nothing is running is not activity on the thread.
       if (type === "subagent.stop") {
@@ -1368,7 +1377,8 @@ it.effect.each(["thread.stop", "run.interrupt"] as const)(
 );
 
 it.effect.each([
-  { ending: "cancelled", question: "resolved" },
+  // Cancelled with no Stop on record is a run a restart cut, which still waits for the answer.
+  { ending: "cancelled", question: "pending" },
   { ending: "interrupted", question: "resolved" },
   { ending: "completed", question: "pending" },
   { ending: "failed", question: "pending" },
@@ -1434,6 +1444,16 @@ it.effect.each([
       yield* orchestrator.recoverDelegatedTask(childThreadId, { sourceRunId: childRun.id });
       assert.equal((yield* request)?.status, question);
       assert.equal((yield* request)?.decision, question === "resolved" ? "cancel" : undefined);
+      if (ending === "cancelled") {
+        yield* orchestrator.dispatch({
+          type: "thread.stop",
+          commandId: CommandId.make("stop-cut-question-child"),
+          threadId: childThreadId,
+        });
+        yield* orchestrator.recoverDelegatedTask(childThreadId, { sourceRunId: childRun.id });
+        assert.equal((yield* request)?.status, "resolved");
+        assert.equal((yield* request)?.decision, "cancel");
+      }
     }).pipe(Effect.provide(layerTest)),
 );
 

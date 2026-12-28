@@ -41,6 +41,7 @@ const state = ((globalThis as { [STATE]?: CounterState })[STATE] ??= {
   commits: 0,
   everCommitted: 0,
   counts: new Map(),
+  skip: null,
 });
 
 interface CounterState {
@@ -48,12 +49,15 @@ interface CounterState {
   commits: number;
   everCommitted: number;
   counts: Map<string, number>;
+  /** A component left out of the counts, with everything under it. */
+  skip: string | null;
 }
 
 /** Adds the components that rendered under `fiber` and returns how many did. */
 function visit(fiber: Fiber | null): number {
   let rendered = 0;
   for (let node = fiber; node; node = node.sibling) {
+    if (state.skip && COMPONENT_TAGS.has(node.tag) && nameOf(node) === state.skip) continue;
     const performed =
       COMPONENT_TAGS.has(node.tag) && (node.flags & PERFORMED_WORK) === PERFORMED_WORK;
     const name = performed ? nameOf(node) : null;
@@ -90,7 +94,8 @@ export function commitsSoFar(): number {
   return state.everCommitted;
 }
 
-export function startCounting(): void {
+export function startCounting(skip: string | null = null): void {
+  state.skip = skip;
   state.commits = 0;
   state.counts = new Map();
   state.on = true;

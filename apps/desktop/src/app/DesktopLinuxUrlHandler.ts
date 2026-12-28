@@ -1,3 +1,8 @@
+import {
+  APPIMAGE_URL_HANDLER_COMMENT,
+  appImageUrlHandlerPath,
+  executableLinkPath,
+} from "@t3tools/shared/linuxDesktopFiles";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -50,7 +55,7 @@ export class DesktopLinuxUrlHandlerCacheRefreshError extends Schema.TaggedError<
 
 const isCacheRefreshError = Schema.is(DesktopLinuxUrlHandlerCacheRefreshError);
 
-const escapeDesktopEntryString = (value: string): string =>
+export const escapeDesktopEntryString = (value: string): string =>
   value
     .replaceAll("\\", "\\\\")
     .replaceAll("\n", "\\n")
@@ -69,8 +74,10 @@ export function escapeDesktopEntryExecArgument(value: string): string {
 }
 
 // Legacy xdg-open looks up the first Exec word without unquoting it.
+export const needsExecQuoting = (value: string): boolean => /[ \t\n"'\\><~|&;$*?#()`]/.test(value);
+
 const escapeUrlHandlerExecTarget = (value: string): string =>
-  /[ \t\n"'\\><~|&;$*?#()`]/.test(value)
+  needsExecQuoting(value)
     ? escapeDesktopEntryExecArgument(value)
     : escapeDesktopEntryString(value.replaceAll("%", "%%"));
 
@@ -108,12 +115,6 @@ function parseUrlHandlerExecTarget(entry: string): string | null {
   ).replaceAll("%%", "%");
 }
 
-export const appImageUrlHandlerPath = (
-  applicationsDir: string,
-  desktopEntryName: string,
-  join: (...segments: ReadonlyArray<string>) => string,
-): string => join(applicationsDir, "..", desktopEntryName.replace(/\.desktop$/u, ""), "open-url");
-
 const shellWord = (value: string) => `'${value.replaceAll("'", `'"'"'`)}'`;
 
 // The AppImage runtime mounts through setuid fusermount, which no_new_privs callers cannot run.
@@ -128,7 +129,7 @@ export function renderAppImageUrlHandler(input: {
 }): string {
   return [
     "#!/bin/sh",
-    "# Written by syy3code: opens links in the AppImage without mounting it again.",
+    APPIMAGE_URL_HANDLER_COMMENT,
     `app=${shellWord(input.appImagePath)}`,
     `exe=${shellWord(input.executablePath)}`,
     `pid=${input.pid}`,
@@ -209,10 +210,31 @@ export const make = Effect.gen(function* () {
     environment.linuxDesktopEntryName,
     environment.path.join,
   );
+  const linkPath = executableLinkPath(
+    environment.linuxApplicationsDir,
+    environment.linuxDesktopEntryName,
+    environment.path.join,
+  );
   const iconsDir = environment.path.join(environment.linuxApplicationsDir, "..", "icons");
   const iconPath = environment.path.join(iconsDir, `${environment.linuxDesktopEntryName}.png`);
   const hicolorDir = environment.path.join(iconsDir, "hicolor");
   const themeIconDir = environment.path.join(hicolorDir, LINUX_THEME_ICON_SIZE, "apps");
+
+  const linkExecutable = Effect.gen(function* () {
+    const current = yield* fileSystem.readLink(linkPath).pipe(Effect.orElseSucceed(() => null));
+    if (current === process.execPath) return linkPath;
+    yield* fileSystem.makeDirectory(environment.path.dirname(linkPath), { recursive: true });
+    const staging = `${linkPath}.${process.pid}.tmp`;
+    yield* fileSystem.symlink(process.execPath, staging);
+    yield* fileSystem.rename(staging, linkPath);
+    return linkPath;
+  }).pipe(
+    Effect.catch((error) =>
+      logWarning("executable link failed", { linkPath, category: error._tag }).pipe(
+        Effect.as(process.execPath),
+      ),
+    ),
+  );
 
   const writeDesktopEntry = Effect.gen(function* () {
     // Distribution packages that run on a shared Electron set
@@ -242,6 +264,8 @@ export const make = Effect.gen(function* () {
         yield* fileSystem.rename(staging, appImageHandlerPath);
       }
       execTarget = appImageHandlerPath;
+    } else if (launcherPath === undefined && needsExecQuoting(process.execPath)) {
+      execTarget = yield* linkExecutable;
     }
     // Unpackaged runs install no icon, so the dock reads the checkout's icon file directly.
     const entryIconPath = environment.isPackaged

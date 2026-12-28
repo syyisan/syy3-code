@@ -20,6 +20,7 @@ function pointer(type: string, values: PointerEventInit = {}) {
 
 function gesture(
   extraOptions: Partial<ConstructorParameters<typeof SidebarPointerSensor>[0]["options"]> = {},
+  pointerType = "mouse",
 ) {
   const callbacks = {
     onStart: vi.fn(),
@@ -32,7 +33,7 @@ function gesture(
   const onFinish = vi.fn();
   const props = {
     active: "thread",
-    event: pointer("pointerdown"),
+    event: pointer("pointerdown", { pointerType }),
     options: { distance: 6, onAttach: vi.fn(), onFinish, ...extraOptions },
     ...callbacks,
   } as unknown as SensorProps<ConstructorParameters<typeof SidebarPointerSensor>[0]["options"]>;
@@ -54,6 +55,24 @@ function setup() {
 }
 
 describe("sidebar pointer lifecycle", () => {
+  it("leaves a finger that scrolls to the browser and drags once it keeps moving", () => {
+    using _environment = setup();
+    const touch = (clientY: number) =>
+      document.dispatchEvent(pointer("pointermove", { pointerType: "touch", clientY }));
+    const scroll = gesture({}, "touch");
+    // The browser takes a scrolling finger over within a few moves and cancels its pointer.
+    for (const clientY of [18, 26, 34, 42]) touch(clientY);
+    document.dispatchEvent(pointer("pointercancel", { pointerType: "touch" }));
+    expect(scroll.onStart).not.toHaveBeenCalled();
+    expect(scroll.onFinish).toHaveBeenCalledExactlyOnceWith(false);
+
+    const drag = gesture({}, "touch");
+    for (const clientY of [30, 34, 38, 42]) touch(clientY);
+    expect(drag.onStart).not.toHaveBeenCalled();
+    touch(46);
+    expect(drag.onStart).toHaveBeenCalledOnce();
+  });
+
   it("drops context when a zero-button move precedes pointerup", () => {
     using _environment = setup();
     const onDrop = vi.fn((point: { x: number; y: number }) => point.x > 50);
@@ -110,6 +129,30 @@ describe("sidebar pointer lifecycle", () => {
 
     expect(press.onCancel).not.toHaveBeenCalled();
     expect(onClick).toHaveBeenCalledOnce();
+  });
+
+  it("claims Escape only when it cancels an active drag", () => {
+    using _environment = setup();
+    const escape = () =>
+      new KeyboardEvent("keydown", { code: "CapsLock", key: "Escape", cancelable: true });
+
+    const press = gesture();
+    const pendingEscape = escape();
+    document.dispatchEvent(pendingEscape);
+    expect(pendingEscape.defaultPrevented).toBe(false);
+    expect(press.onCancel).toHaveBeenCalledOnce();
+
+    const drag = gesture();
+    document.dispatchEvent(pointer("pointermove", { clientX: 90 }));
+    const dragEscape = escape();
+    document.dispatchEvent(dragEscape);
+    expect(dragEscape.defaultPrevented).toBe(true);
+    expect(drag.onCancel).toHaveBeenCalledOnce();
+    expect(drag.onFinish).toHaveBeenCalledExactlyOnceWith(true);
+
+    const afterEscape = escape();
+    document.dispatchEvent(afterEscape);
+    expect(afterEscape.defaultPrevented).toBe(false);
   });
 
   // regression: #17373 a zero-button release outside a drop target must cancel, not reorder

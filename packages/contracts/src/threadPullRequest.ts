@@ -86,6 +86,8 @@ export type ThreadPullRequestKey = typeof ThreadPullRequestKey.Type;
 
 export const ThreadPullRequestWatch = Schema.Struct({
   startedAt: IsoDateTime,
+  /** When the agent last asked for this watch again while it was already on. */
+  requestedAt: Schema.optional(IsoDateTime),
   headSha: Schema.NullOr(TrimmedNonEmptyString),
   failedChecks: Schema.Array(TrimmedNonEmptyString),
   passed: Schema.Boolean,
@@ -127,8 +129,24 @@ export const ThreadPullRequestWatch = Schema.Struct({
    * watch keep its thread waiting; absent on watches not read since it existed.
    */
   checksPending: Schema.optional(Schema.Boolean),
+  /** The checks still running at the last read, to tell when a finished one starts again. */
+  pendingChecks: Schema.optional(Schema.Array(Schema.String)),
+  /** When checks last started: `checksPending` became true, or another check began running. */
+  checksPendingSince: Schema.optional(IsoDateTime),
+  /**
+   * When a read found that checks which never finish, or a host that cannot be read, had held the
+   * thread for too long. The watch goes on without the hold until something in it moves later.
+   */
+  holdLapsedAt: Schema.optional(IsoDateTime),
+  /**
+   * Checks were running before a push, so none showing up on the new head is news on any host.
+   * Unset once a check shows up or the agent is told.
+   */
+  checksExpected: Schema.optional(Schema.Boolean),
   /** When a push cleared the checks answer, until the host catches up. */
   pushedAt: Schema.optional(IsoDateTime),
+  /** When a read last found a new head, whoever pushed it; absent until the first one moves. */
+  headMovedAt: Schema.optional(IsoDateTime),
   /** How long the watch holds its thread. Absent means until every check finished. */
   until: Schema.optional(Schema.Literal("merged")),
   /** Set on an ended watch when Stop cleared it, so the next turn is told once. */

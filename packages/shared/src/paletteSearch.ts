@@ -2,7 +2,7 @@
 
 import type { OrchestrationV2ThreadOpens } from "@t3tools/contracts";
 
-import { WORKTREE_BRANCH_PREFIX } from "./git.ts";
+import { APP_WORKTREE_BRANCH_PREFIXES } from "./git.ts";
 import { graphemeCutIndex } from "./String.ts";
 
 const ALPHANUMERIC = /[\p{L}\p{N}]/u;
@@ -151,13 +151,16 @@ function stripCombiningAccents(word: string): string {
 // punctuation in their blocks are left out: the server's pair index would split a pair on them.
 const KANA_OR_HAN =
   "\\u3005-\\u3007\\u3041-\\u3096\\u309d-\\u309f\\u30a1-\\u30fa\\u30fc-\\u30ff\\u3400-\\u4dbf\\u4e00-\\u9fff\\uf900-\\ufaff";
-/** The Chinese, Japanese and Korean letters search treats as such, as ranges of a character class. */
-export const CJK_LETTERS = `${KANA_OR_HAN}\\uac00-\\ud7af`;
+/**
+ * The Chinese, Japanese and Korean letters search treats as such, as ranges of a character class.
+ * Needs the `u` flag, for the Han letters outside the Basic Multilingual Plane ("𠮷").
+ */
+export const CJK_LETTERS = `${KANA_OR_HAN}\\uac00-\\ud7af\\u{20000}-\\u{3fffd}`;
 
 // Chinese and Japanese text has no spaces, so each ideograph or kana starts a word.
 const KANA_OR_HAN_LETTER = new RegExp(`[${KANA_OR_HAN}]`);
 // Two Chinese, Japanese, or Korean characters already make a common word.
-const CJK_LETTER = new RegExp(`[${CJK_LETTERS}]`);
+const CJK_LETTER = new RegExp(`[${CJK_LETTERS}]`, "u");
 
 // "किताब" does not end a word in "किताबें" or "शक्" in "शक्\u200Dति": a vowel sign, or a
 // joiner before a letter, continues the word. Decomposed accents are read as their letter.
@@ -1456,6 +1459,11 @@ const MESSAGE_NEAR_BONUS = 0.1;
 // About what a result row shows.
 const MESSAGE_NEAR_SPAN = 60;
 
+/** Holds the query's words, not just part of one. Older servers send no quality; theirs count as words. */
+export function isMessageWordMatch(quality: number | undefined): boolean {
+  return (quality ?? 1) >= MESSAGE_PREFIX;
+}
+
 export function isMessagePhraseMatch(quality: number | undefined): boolean {
   return (quality ?? 0) >= 1 + MESSAGE_PHRASE_BONUS;
 }
@@ -1925,8 +1933,9 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 /** Both activity recency and open counts halve every two weeks. */
 export const SEARCH_RECENCY_HALF_LIFE_MS = 14 * DAY_MS;
 /**
- * Opens closer together than this count once, so flipping between threads is
- * not frequency. Clients skip sending them.
+ * Opens closer together than this count once toward `score`, so flipping
+ * between threads is not frequency. `openedAt` still advances so recency
+ * survives reloads and syncs across devices.
  */
 export const THREAD_OPEN_DEDUPE_MS = 10 * 60 * 1000;
 const THREAD_SEARCH_PICK_LIMIT = 3;
@@ -1974,11 +1983,19 @@ export function recordThreadOpen(
         THREAD_SEARCH_PICK_LIMIT,
       )
     : earlier;
-  if (previous !== null && at - previous.openedAt < THREAD_OPEN_DEDUPE_MS) {
-    return { ...previous, picks };
+  const openedAt = previous === null ? at : Math.max(previous.openedAt, at);
+  const lastScoredAt = previous === null ? null : (previous.scoredAt ?? previous.openedAt);
+  if (previous !== null && lastScoredAt !== null && at - lastScoredAt < THREAD_OPEN_DEDUPE_MS) {
+    return {
+      ...previous,
+      openedAt,
+      ...(lastScoredAt !== openedAt ? { scoredAt: lastScoredAt } : {}),
+      picks,
+    };
   }
-  const score = previous === null ? 1 : previous.score * decay(at - previous.openedAt) + 1;
-  return { openedAt: at, score, picks };
+  const score =
+    previous === null || lastScoredAt === null ? 1 : previous.score * decay(at - lastScoredAt) + 1;
+  return { openedAt, ...(at !== openedAt ? { scoredAt: at } : {}), score, picks };
 }
 
 export interface ThreadSearchSubject {
@@ -2034,7 +2051,9 @@ function threadUse(thread: ThreadSearchSubject, now: number): number {
     return UNTOUCHED_AUTOMATED_BOOST;
   }
   const recency = thread.activityAt === null ? 0 : decay(now - thread.activityAt);
-  const opens = thread.opens ? thread.opens.score * decay(now - thread.opens.openedAt) : 0;
+  const opens = thread.opens
+    ? thread.opens.score * decay(now - (thread.opens.scoredAt ?? thread.opens.openedAt))
+    : 0;
   const opensBoost = opens > 0 ? 0.5 * Math.log2(1 + opens) : 0;
   const lifecycle =
     (thread.pinned === true ? PINNED_BOOST : 0) - (thread.settled === true ? SETTLED_PENALTY : 0);
@@ -2280,18 +2299,18 @@ export interface SearchMatchHint {
   readonly ranges: ReadonlyArray<SearchRange>;
 }
 
-// Most threads' branches start with the app's own worktree prefix ("t3/", and
-// "t3code/" before it, "t3-<hex>" when a "t3" branch blocks nested refs), so
-// "t3 connect" would match nearly every thread.
-// Only before more text, so typing "t3/" does not empty the list for a keystroke.
+// Most threads' branches start with the app's own worktree prefix ("syy3/", and
+// "t3/" and "t3code/" before it, "syy3-<hex>" when a "syy3" branch blocks nested refs), so
+// "syy3 connect" would match nearly every thread.
+// Only before more text, so typing "syy3/" does not empty the list for a keystroke.
 const WORKTREE_BRANCH_PREFIX_PATTERN = new RegExp(
-  `^(?:(?:${WORKTREE_BRANCH_PREFIX}|t3code)/(?=\\S)|${WORKTREE_BRANCH_PREFIX}-(?=[0-9a-f]{8}$))`,
+  `^(?:(?:${APP_WORKTREE_BRANCH_PREFIXES}|t3code)/(?=\\S)|${APP_WORKTREE_BRANCH_PREFIXES}-(?=[0-9a-f]{8}$))`,
 );
 
 // The flat prefix anywhere in a query, while its hex is still being typed, so
-// "t3-abcd" and "connect t3-abcd1234" still reach the stripped branch field.
+// "syy3-abcd" and "connect syy3-abcd1234" still reach the stripped branch field.
 const FLAT_BRANCH_QUERY_PREFIX_PATTERN = new RegExp(
-  `(^| )${WORKTREE_BRANCH_PREFIX}-(?=[0-9a-f]{1,8}(?: |$))`,
+  `(^| )${APP_WORKTREE_BRANCH_PREFIXES}-(?=[0-9a-f]{1,8}(?: |$))`,
   "g",
 );
 

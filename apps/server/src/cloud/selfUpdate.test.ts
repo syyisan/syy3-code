@@ -1,3 +1,4 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { APP_CLI_COMMAND } from "@t3tools/shared/appIdentity";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
@@ -12,17 +13,21 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import packageJson from "../../package.json" with { type: "json" };
+import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as DesktopAppUpdate from "../desktopUpdate/DesktopAppUpdate.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as ProcessRunner from "../processRunner.ts";
+import { UptimeHistory } from "./alwaysOn.ts";
 import * as ServiceLauncherClient from "./serviceLauncherClient.ts";
 import { SERVICE_LAUNCHER_PROTOCOL } from "./serviceProtocol.ts";
 import * as ServerSelfUpdate from "./selfUpdate.ts";
@@ -40,7 +45,17 @@ interface HarnessOptions {
   readonly requestUpdate?: ServiceLauncherClient.ServiceLauncherClient["Service"]["requestUpdate"];
   readonly desktopAppUpdate?: DesktopAppUpdate.DesktopAppUpdate["Service"];
   readonly policy?: ManagedPolicyDocument;
+  /** What the server saved about its own uptime; always on without it. */
+  readonly readUptime?: ServerSecretStore.ServerSecretStore["Service"]["get"];
 }
+
+// Three full days before the test clock's start, so background staging runs.
+const alwaysOnHistory = new TextEncoder().encode(
+  Schema.encodeSync(Schema.fromJsonString(UptimeHistory))({
+    since: -864,
+    slots: Array.from({ length: 864 }, (_, index) => index - 864),
+  }),
+);
 
 const archiveBytes = new TextEncoder().encode("not really a tarball");
 const releaseHttpClient = (
@@ -161,6 +176,11 @@ const makeHarness = Effect.fn("test.make_self_update_harness")(function* (
   const config = yield* ServerConfig.ServerConfig.pipe(
     Effect.provide(ServerConfig.layerTest(process.cwd(), baseDir)),
   );
+  const secrets = yield* ServerSecretStore.make.pipe(
+    Effect.provideService(ServerConfig.ServerConfig, config),
+    Effect.provide(NodeCrypto.layer),
+  );
+  yield* secrets.set("environment-uptime", alwaysOnHistory);
   // The handoff marker is the update's last write under baseDir.
   const markerPublished = yield* Deferred.make<void>();
   const selfUpdate = yield* ServerSelfUpdate.make().pipe(
@@ -176,6 +196,10 @@ const makeHarness = Effect.fn("test.make_self_update_harness")(function* (
                 : Effect.void,
             ),
           ),
+    }),
+    Effect.provideService(ServerSecretStore.ServerSecretStore, {
+      ...secrets,
+      get: options.readUptime ?? secrets.get,
     }),
     Effect.provideService(ProcessRunner.ProcessRunner, runner),
     Effect.provideService(ServiceLauncherClient.ServiceLauncherClient, launcher),
@@ -507,6 +531,24 @@ it.layer(NodeServices.layer)("server self update", (it) => {
       expect(yield* Deferred.await(outcome)).toBe("download");
       expect(urls.some((url) => url.includes("/v1.2.0-rc.2/"))).toBe(true);
       expect(order).not.toContain("accept");
+    }),
+  );
+
+  it.effect("prepares nothing in the background until two days prove the machine always on", () =>
+    Effect.gen(function* () {
+      const urls: string[] = [];
+      let reads = 0;
+      yield* makeHarness({
+        httpClient: releaseHttpClient([], urls),
+        readUptime: () =>
+          Effect.sync(() => {
+            reads++;
+            return Option.none();
+          }),
+      });
+      yield* TestClock.adjust("2 hours");
+      expect(reads).toBeGreaterThan(1);
+      expect(urls).toEqual([]);
     }),
   );
 

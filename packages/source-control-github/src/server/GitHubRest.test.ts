@@ -114,6 +114,26 @@ describe("environmentToken", () => {
 });
 
 describe("GitHubRest", () => {
+  it.effect("keeps what a 404 said apart from the message readers see", () => {
+    const { layer } = harness(() => json({ message: "Label does not exist" }, { status: 404 }));
+    return Effect.gen(function* () {
+      const api = yield* GitHubRest.GitHubRest;
+      const error = yield* Effect.flip(
+        api.rest({
+          host: "github.com",
+          operation: "setLabels",
+          method: "DELETE",
+          path: "repos/acme/web/issues/7/labels/gone",
+        }),
+      );
+      expect(error).toMatchObject({
+        _tag: "GitHubApiNotFoundError",
+        restMessages: ["Label does not exist"],
+        message: "GitHub could not find the requested resource, or the credential cannot see it.",
+      });
+    }).pipe(Effect.provide(layer));
+  });
+
   it.effect("acknowledges workflow approval without waiting for an unused body", () => {
     const { layer } = harness(
       () =>
@@ -503,9 +523,30 @@ describe("GitHubRest", () => {
     return Effect.gen(function* () {
       yield* TestClock.setTime(NOW);
       const api = yield* GitHubRest.GitHubRest;
+      const policy = yield* GitHubRequestPolicy.GitHubRequestPolicy;
+      const quota = yield* GitHubQuota.GitHubQuota;
       const read = { host: "github.com", operation: "sweep", path: "repos/acme/web/pulls" };
+      const admitsRead = policy.admitsRead("github.com");
+      expect(yield* admitsRead).toBe(true);
       yield* Effect.flip(api.rest(read));
       expect((yield* Effect.flip(api.rest(read)))._tag).toBe("SourceControlRateLimitPausedError");
+      expect(yield* admitsRead).toBe(false);
+      for (const resource of ["core", "graphql"]) {
+        const reserve = {
+          "x-ratelimit-resource": resource,
+          "x-ratelimit-limit": "5000",
+          "x-ratelimit-remaining": "499",
+          "x-ratelimit-reset": String(reset),
+        };
+        const [before, , after] = yield* Effect.all([
+          admitsRead,
+          quota.observe("github.com", reserve),
+          admitsRead,
+        ]).pipe(
+          Effect.provideService(SourceControlRateLimit.CredentialScope, `${resource} account`),
+        );
+        expect({ resource, before, after }).toEqual({ resource, before: true, after: false });
+      }
       const merged = yield* api
         .rest({
           host: "github.com",

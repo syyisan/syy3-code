@@ -64,5 +64,7 @@ export function attachmentUploadBlockReason(
 
 export function formatAttachmentUploadProgress(progress: number): string {
   const bounded = Math.max(0, Math.min(1, Number.isFinite(progress) ? progress : 0));
-  return `${Math.floor(bounded * 100)}%`;
+  // `bounded * 100` can land just below a whole percentage (0.57 * 100), so compare in ratio space.
+  const nearest = Math.round(bounded * 100);
+  return `${bounded < nearest / 100 ? nearest - 1 : nearest}%`;
 }

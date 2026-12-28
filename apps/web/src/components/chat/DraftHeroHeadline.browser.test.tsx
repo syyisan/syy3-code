@@ -135,6 +135,46 @@ it("picking another project moves a draft holding only an image that is still pr
   expect(router.state.location.pathname).toBe(`/draft/${draftId}`);
 });
 
+it("picking another project keeps a draft holding only a key that is not secured yet", async () => {
+  const beta = ProjectId.make("project-beta");
+  using _environment = installFakeEnvironment([], {
+    extraProjects: [{ id: beta, title: "beta" }],
+    pastedSecretFiles: true,
+  });
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const draftId = DraftId.make("draft-pending-key");
+  const store = useComposerDraftStore.getState();
+  store.setProjectDraftThreadId(scopeProjectRef(ENVIRONMENT_ID, PROJECT_ID), draftId);
+
+  const router = getRouter(createMemoryHistory({ initialEntries: [`/draft/${draftId}`] }));
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, { router: false });
+  const editor = page.getByTestId("composer-editor");
+  await userEvent.click(editor);
+  const clipboardData = new DataTransfer();
+  clipboardData.setData(
+    "text/plain",
+    `ghp_${"aB3dEF5gH7jK9mN1pQ2rS4tU6vW8xY0zA".repeat(2).slice(0, 36)}`,
+  );
+  editor
+    .element()
+    .dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }));
+  const chip = page.getByRole("button", { name: "GITHUB_TOKEN" });
+  await expect.element(chip).toBeVisible();
+
+  const trigger = document.querySelector<HTMLElement>("[data-draft-project-trigger]");
+  if (!trigger) throw new Error("The draft project picker did not render.");
+  await userEvent.click(page.elementLocator(trigger));
+  await userEvent.click(page.getByRole("option", { name: "beta" }));
+
+  await vi.waitFor(() => expect(store.getDraftSession(draftId)?.projectId).toBe(beta));
+  expect(router.state.location.pathname).toBe(`/draft/${draftId}`);
+  await expect.element(chip).toBeVisible();
+});
+
 it("starting without a project moves focus to the newly mounted No project trigger", async () => {
   const scratchProjectId = ProjectId.make("project-scratch");
   using _environment = installFakeEnvironment([], {

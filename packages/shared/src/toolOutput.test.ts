@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  commandIndicatesFailure,
   compactDynamicToolOutput,
   compactT3McpToolOutput,
   MAX_TOOL_OUTPUT_IMAGES,
@@ -9,7 +10,31 @@ import {
   sentMessageFromToolItem,
   toolOutputImages,
   toolOutputIndicatesFailure,
+  withoutToolValueKeys,
 } from "./toolOutput.ts";
+
+it("removes the link from every wrapper a T3 result comes in, and nothing else", () => {
+  const body = { threadId: "thread-1", link: "[Private](https://t3.test/private)", note: "kept" };
+  const json = JSON.stringify(body);
+  for (const value of [
+    body,
+    json,
+    { structuredContent: body },
+    { content: [{ type: "text", text: json }] },
+    JSON.stringify({ content: [{ type: "text", text: json }] }),
+    { output: `10:00 exit 0\nCommand output:\n${json}` },
+  ]) {
+    const kept = withoutToolValueKeys(value, new Set(["link"]));
+    expect(JSON.stringify(kept)).not.toContain("rivate");
+    expect(JSON.stringify(kept)).toContain("kept");
+    expect(compactDynamicToolOutput(kept, "mcp__t3-code__t3_thread_send")).toEqual({
+      threadId: "thread-1",
+    });
+  }
+  for (const value of [undefined, null, 3, "plain text", '"quoted"', { isError: true }]) {
+    expect(withoutToolValueKeys(value, new Set(["link"]))).toEqual(value);
+  }
+});
 
 describe("compactDynamicToolOutput", () => {
   it("extracts IDs through the MCP result envelopes used by T3 summaries", () => {
@@ -24,6 +49,18 @@ describe("compactDynamicToolOutput", () => {
     ]) {
       expect(compactDynamicToolOutput(value)).toEqual(metadata);
     }
+  });
+
+  it("keeps a thread action's link for clients, but not in the stored result agents read", () => {
+    const link = "[Fix login](https://app.t3.codes/environment-b/thread-1)";
+    const output = { threadId: "thread-1", link };
+    expect(compactDynamicToolOutput(output, "t3-code.t3_thread_launch")).toEqual(output);
+    expect(compactDynamicToolOutput(output, "t3-code.t3_thread_read")).toEqual({
+      threadId: "thread-1",
+    });
+    expect(compactT3McpToolOutput("t3-code.t3_thread_launch", output)).toEqual({
+      threadId: "thread-1",
+    });
   });
 
   it("keeps a send_to_user message up to its limit, even in 3-byte characters", () => {
@@ -212,6 +249,8 @@ describe("toolOutputIndicatesFailure", () => {
       "A parameter cannot be found that matches parameter name",
       "<exited with exit code 2>",
       "Exited with exit code 1",
+      "Command exited with code 1.",
+      "exit with code 2",
       "exit code: 127",
       "clean exit first, then ExIt CoDe: 3",
     ])
@@ -223,6 +262,9 @@ describe("toolOutputIndicatesFailure", () => {
       "Done",
       "exit code: 0",
       "Exited with exit code 0",
+      "Command exited with code 0.",
+      "exit with code\n2\n",
+      "243:  // A backend started while another server holds this home's lock can only exit with code 78.",
       "cannot find path",
       "is not recognized",
       "exit",
@@ -231,6 +273,14 @@ describe("toolOutputIndicatesFailure", () => {
     ]) {
       expect(toolOutputIndicatesFailure(text)).toBe(false);
     }
+  });
+});
+
+describe("commandIndicatesFailure", () => {
+  it("reads a failure at the end of long output without an exit code", () => {
+    const log = "compiling module\n".repeat(4_000);
+    expect(commandIndicatesFailure({ output: `${log}<exited with exit code 1>` })).toBe(true);
+    expect(commandIndicatesFailure({ output: `${log}<exited with exit code 0>` })).toBe(false);
   });
 });
 

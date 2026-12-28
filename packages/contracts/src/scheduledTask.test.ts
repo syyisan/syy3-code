@@ -3,6 +3,7 @@ import * as Schema from "effect/Schema";
 
 import {
   MIN_SCHEDULED_TASK_INTERVAL_MS,
+  displayedScheduledRunStatus,
   reportedScheduledRunStatus,
   ScheduledTaskSchedule,
   ScheduledTaskUpsertSchedule,
@@ -137,5 +138,14 @@ it("reports an accepted run as running until its turn ends, and a failed one at 
   expect(reportedScheduledRunStatus({ lastRunStatus: "succeeded" })).toBe("succeeded");
   expect(reportedScheduledRunStatus({ lastRunStatus: "failed", lastRunInProgress: true })).toBe(
     "failed",
+  );
+});
+
+it("shows an accepted run as queued while its message waits, and never a failed one", () => {
+  const waiting = { lastRunInProgress: true, lastRunQueued: true };
+  expect(displayedScheduledRunStatus({ lastRunStatus: "succeeded", ...waiting })).toBe("queued");
+  expect(displayedScheduledRunStatus({ lastRunStatus: "failed", ...waiting })).toBe("failed");
+  expect(displayedScheduledRunStatus({ lastRunStatus: "succeeded", lastRunInProgress: true })).toBe(
+    "running",
   );
 });

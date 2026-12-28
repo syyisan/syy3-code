@@ -52,6 +52,7 @@ function layerMockSpawner(statusJson: string | (() => string) = "{}", onSpawn?: 
         return ChildProcessSpawner.makeHandle({
           pid: ChildProcessSpawner.ProcessId(1),
           exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(0)),
+          exitStatus: Effect.succeed({ _tag: "Exited", code: ChildProcessSpawner.ExitCode(0) }),
           isRunning: Effect.succeed(false),
           kill: () => Effect.void,
           unref: Effect.succeed(Effect.void),
@@ -280,6 +281,28 @@ describe("DesktopServerExposure", () => {
 
         const change = yield* serverExposure.setMode("network-accessible");
         assert.equal(change.state.advertisedHost, "192.168.1.20");
+      }),
+    ),
+  );
+
+  it.effect("prefers a Hyper-V external switch over the Default Switch and WSL", () =>
+    withHarness(
+      {
+        "vEthernet (WSL)": [{ address: "172.24.48.1", family: "IPv4", internal: false }],
+        "vEthernet (Default Switch)": [{ address: "172.25.80.1", family: "IPv4", internal: false }],
+        "vEthernet (WSL (Hyper-V firewall))": [
+          { address: "172.24.144.1", family: "IPv4", internal: false },
+        ],
+        "vEthernet (External Switch)": [
+          { address: "192.168.1.147", family: "IPv4", internal: false },
+        ],
+      },
+      Effect.gen(function* () {
+        const serverExposure = yield* DesktopServerExposure.DesktopServerExposure;
+        yield* serverExposure.configureFromSettings({ port: 4173 });
+
+        const change = yield* serverExposure.setMode("network-accessible");
+        assert.equal(change.state.advertisedHost, "192.168.1.147");
       }),
     ),
   );

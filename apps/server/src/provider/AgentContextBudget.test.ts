@@ -8,6 +8,7 @@ import {
   mcpToolListJsonBytes,
 } from "@t3tools/provider-core/server/mcpToolProfile";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import { T3_MCP_TOOL_NAMES } from "@t3tools/shared/t3McpToolPresentation";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -158,6 +159,15 @@ it.effect("only request_secret and send_to_user ask Claude Code to load them up 
       ["request_secret", { "anthropic/alwaysLoad": true }],
       ["send_to_user", { "anthropic/alwaysLoad": true }],
     ]);
+  }).pipe(Effect.provide(layerAdvertisedTools)),
+);
+
+it.effect("the timeline knows every tool the server registers", () =>
+  Effect.gen(function* () {
+    const mcp = yield* McpServer.McpServer;
+    const names = mcp.tools.map(({ tool }) => tool.name);
+    expect(names).toContain("t3_thread_read");
+    expect(names.filter((name) => !T3_MCP_TOOL_NAMES.has(name))).toEqual([]);
   }).pipe(Effect.provide(layerAdvertisedTools)),
 );
 

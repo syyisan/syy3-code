@@ -174,6 +174,8 @@ it("fails over only on connection-phase errors", () => {
   const wrapped = (code: string) => ({ reason: { cause: { cause: { code } } } });
   expect(InferenceRouting.isPreDispatchFailure(wrapped("ECONNREFUSED"))).toBe(true);
   expect(InferenceRouting.isPreDispatchFailure(wrapped("ENOTFOUND"))).toBe(true);
+  for (const code of ["UNABLE_TO_GET_ISSUER_CERT", "UNABLE_TO_GET_ISSUER_CERT_LOCALLY"])
+    expect(InferenceRouting.isPreDispatchFailure(wrapped(code))).toBe(true);
   expect(InferenceRouting.isPreDispatchFailure(wrapped("ECONNRESET"))).toBe(false);
   expect(InferenceRouting.isPreDispatchFailure(wrapped("UND_ERR_HEADERS_TIMEOUT"))).toBe(false);
   expect(InferenceRouting.isPreDispatchFailure(new Error("socket hang up"))).toBe(false);

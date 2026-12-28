@@ -81,6 +81,26 @@ const readAccountUsage = (
   );
 
 describe("Cursor account history", () => {
+  it.effect("sends whole-millisecond dates for a narrowed retry window", () =>
+    Effect.gen(function* () {
+      const accessToken = `header.${Buffer.from(JSON.stringify({ sub: "auth|demo", exp: 4102444800 })).toString("base64url")}.signature`;
+      const credential = { kind: "apiKey", apiKey: accessToken } as const;
+      const result = yield* readAccountUsage(
+        credential,
+        1792495338040.5,
+        1796383338041,
+        ({ init }) => {
+          const { startDate, endDate } = JSON.parse(String(init.body));
+          // Cursor decodes both dates as BigInt and rejects anything fractional.
+          return /^\d+$/.test(startDate) && /^\d+$/.test(endDate)
+            ? Response.json({})
+            : Response.json({ code: "invalid_argument" }, { status: 400 });
+        },
+      );
+      assert.isNull(result.error);
+    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
   it.effect(
     "reads paginated Cursor account history including headless calls with separate cache tokens",
     () =>
@@ -444,11 +464,27 @@ describe("Cursor account history", () => {
       Effect.gen(function* () {
         const accessToken = `header.${Buffer.from(JSON.stringify({ sub: "auth|demo", exp: 4102444800 })).toString("base64url")}.signature`;
         const credential = { kind: "apiKey", apiKey: accessToken } as const;
-        const truncated = yield* readAccountUsage(credential, 0, 1781000000000, async () =>
-          Response.json({ totalUsageEventsCount: 101, usageEventsDisplay: [] }),
-        );
-        assert.isNotNull(truncated.error);
-        assert.deepStrictEqual(truncated.records, []);
+        const event = {
+          timestamp: "1780000000000",
+          model: "gpt-5",
+          tokenUsage: { inputTokens: 1 },
+        };
+        for (const listedOnReread of [false, true]) {
+          let requests = 0;
+          const read = yield* Effect.forkChild(
+            readAccountUsage(credential, 0, 1781000000000, () =>
+              Response.json({
+                totalUsageEventsCount: 2,
+                usageEventsDisplay: ++requests > 1 && listedOnReread ? [event, event] : [event],
+              }),
+            ),
+          );
+          yield* TestClock.adjust("2 seconds");
+          const result = yield* Fiber.join(read);
+          assert.strictEqual(requests, 2);
+          assert.strictEqual(result.error === null, listedOnReread);
+          assert.lengthOf(result.records, listedOnReread ? 2 : 0);
+        }
         const denied = yield* readAccountUsage(
           credential,
           0,

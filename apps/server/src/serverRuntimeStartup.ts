@@ -159,6 +159,10 @@ const getAutoBootstrapThreadModelSelection = (): ModelSelection => ({
 interface AutoBootstrapWelcomeTargets {
   readonly bootstrapProjectId?: ProjectId;
   readonly bootstrapThreadId?: ThreadId;
+  // True when this start made the project or thread. The web first-run gate opens the Welcome
+  // page only for a workspace whose one project and thread it can prove are that new.
+  readonly bootstrapProjectCreated?: boolean;
+  readonly bootstrapThreadCreated?: boolean;
 }
 
 // A slow scan that succeeds (e.g. a dirty checkout that stays behind) waits this many times its own
@@ -282,6 +286,8 @@ const resolveAutoBootstrapWelcomeTargets = Effect.gen(function* () {
 
   let bootstrapProjectId: ProjectId | undefined;
   let bootstrapThreadId: ThreadId | undefined;
+  let bootstrapProjectCreated = false;
+  let bootstrapThreadCreated = false;
 
   if (serverConfig.autoBootstrapProjectFromCwd) {
     const threadModelSelection = getAutoBootstrapThreadModelSelection();
@@ -303,6 +309,7 @@ const resolveAutoBootstrapWelcomeTargets = Effect.gen(function* () {
       );
     if (bootstrapped === undefined) return {} satisfies AutoBootstrapWelcomeTargets;
     const { project } = bootstrapped;
+    bootstrapProjectCreated = bootstrapped.created;
     const existingThread = (yield* threads.listActiveShellIndex()).find(
       (thread) => thread.projectId === project.id && isListedThreadLineage(thread.lineage),
     );
@@ -341,6 +348,7 @@ const resolveAutoBootstrapWelcomeTargets = Effect.gen(function* () {
         );
       bootstrapProjectId = project.id;
       bootstrapThreadId = launched?.threadId;
+      bootstrapThreadCreated = launched !== undefined;
     } else {
       bootstrapProjectId = project.id;
       bootstrapThreadId = existingThread.id;
@@ -348,8 +356,8 @@ const resolveAutoBootstrapWelcomeTargets = Effect.gen(function* () {
   }
 
   return {
-    ...(bootstrapProjectId ? { bootstrapProjectId } : {}),
-    ...(bootstrapThreadId ? { bootstrapThreadId } : {}),
+    ...(bootstrapProjectId ? { bootstrapProjectId, bootstrapProjectCreated } : {}),
+    ...(bootstrapThreadId ? { bootstrapThreadId, bootstrapThreadCreated } : {}),
   } satisfies AutoBootstrapWelcomeTargets;
 });
 
@@ -404,6 +412,7 @@ export const openStartupBrowser = Effect.gen(function* () {
 interface StartupOptions {
   readonly activate?: Effect.Effect<void>;
   readonly awaitAuxiliaryParked?: Effect.Effect<void>;
+  readonly awaitTailscaleServePublished?: Effect.Effect<boolean>;
   readonly abort?: (error: ServerRuntimeStartupError) => Effect.Effect<void>;
 }
 
@@ -669,7 +678,12 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
       Effect.gen(function* () {
         if (serverConfig.startupPresentation === "headless") {
           yield* Effect.logDebug("startup phase: headless access info");
-          const output = yield* headlessServeOutput({ serviceManaged: launcher.managed });
+          const output = yield* headlessServeOutput({
+            serviceManaged: launcher.managed,
+            ...(options?.awaitTailscaleServePublished
+              ? { awaitTailscaleServePublished: options.awaitTailscaleServePublished }
+              : {}),
+          });
           yield* runStartupPhase("headless.output", Console.log(output));
         } else {
           yield* Effect.logDebug("startup phase: browser open check");

@@ -2,6 +2,8 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
 
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -18,8 +20,12 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as ServerConfig from "../config.ts";
 import * as GitVcsDriver from "./GitVcsDriver.ts";
-import { removeWorktreeContents } from "./worktreeContentsWorker.ts";
-import { removeLinkedWorktree } from "./worktreeRemoval.ts";
+import {
+  removeWorktreeContents,
+  runWorktreeContentsRemoval,
+  WORKTREE_IN_USE_EXIT_CODE,
+} from "./worktreeContentsWorker.ts";
+import { removeLinkedWorktree, worktreeIdentity } from "./worktreeRemoval.ts";
 
 const layerTest = GitVcsDriver.layer.pipe(
   Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-worktree-removal-" })),
@@ -53,6 +59,7 @@ const holdFolder = async (folder: string) => {
 const removeHeldWorktree = Effect.fn("removeHeldWorktree")(function* (input: {
   readonly force: boolean;
   readonly changedBefore?: boolean;
+  readonly retryChanged?: boolean;
   readonly afterFirstAttempt?: (worktreePath: string) => Promise<unknown>;
 }) {
   const fileSystem = yield* FileSystem.FileSystem;
@@ -74,8 +81,11 @@ const removeHeldWorktree = Effect.fn("removeHeldWorktree")(function* (input: {
   yield* command(repo, ["add", "."]);
   yield* command(repo, ["commit", "-m", "initial"]);
   yield* command(repo, ["worktree", "add", "-b", "held", worktreePath]);
-  if (input.changedBefore)
-    yield* fileSystem.writeFileString(path.join(worktreePath, "draft.txt"), "draft");
+  if (input.changedBefore) {
+    yield* fileSystem.makeDirectory(path.join(worktreePath, "drafts"));
+    yield* fileSystem.writeFileString(path.join(worktreePath, "drafts", "one.txt"), "draft");
+  }
+  const identity = yield* worktreeIdentity(worktreePath);
 
   const release = yield* Effect.acquireRelease(
     Effect.promise(() => holdFolder(path.join(worktreePath, "build"))),
@@ -111,6 +121,8 @@ const removeHeldWorktree = Effect.fn("removeHeldWorktree")(function* (input: {
     cwd: repo,
     worktreePath,
     force: input.force,
+    retryChanged: input.retryChanged ?? false,
+    identity,
     execute: git.execute,
     run: (args) => command(repo, [...args]),
   }).pipe(
@@ -189,6 +201,47 @@ it.layer(layerTest)("removeLinkedWorktree", (it) => {
         assert.deepEqual(changed, []);
         assert.deepEqual(removals, []);
         assert.equal(yield* fileSystem.readLink(gitEntry), link);
+      }),
+  );
+
+  it.effect.skipIf(!symlinksSupported)(
+    "removes the worktree it was told to after git-annex linked its .git",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const git = yield* GitVcsDriver.GitVcsDriver;
+        const command = (cwd: string, args: string[]) =>
+          git.execute({ operation: "worktree-removal-test", cwd, args });
+        const root = yield* fileSystem.makeTempDirectoryScoped({ prefix: "worktree-removal-" });
+        const repo = path.join(root, "repo");
+        const worktreePath = path.join(root, "worktree");
+        yield* fileSystem.makeDirectory(repo);
+        yield* command(repo, ["init", "-b", "main"]);
+        yield* command(repo, ["config", "user.email", "removal@example.test"]);
+        yield* command(repo, ["config", "user.name", "Removal test"]);
+        yield* command(repo, ["commit", "--allow-empty", "-m", "initial"]);
+        yield* command(repo, ["worktree", "add", "-b", "annexed", worktreePath]);
+        const identity = yield* worktreeIdentity(worktreePath);
+        assert.isNotNull(identity);
+
+        const gitEntry = path.join(worktreePath, ".git");
+        yield* fileSystem.remove(gitEntry);
+        yield* fileSystem.symlink(
+          path.join("..", "repo", ".git", "worktrees", "worktree"),
+          gitEntry,
+        );
+        assert.equal(yield* worktreeIdentity(worktreePath), identity);
+        yield* removeLinkedWorktree({
+          operation: "worktree-removal-test",
+          cwd: repo,
+          worktreePath,
+          force: true,
+          identity,
+          execute: git.execute,
+          run: (args) => command(repo, [...args]),
+        });
+        assert.isFalse(yield* fileSystem.exists(worktreePath));
       }),
   );
 
@@ -305,6 +358,43 @@ it.live.skipIf(!holdsFolders)("keeps a worktree locked before a removal is tried
   }).pipe(Effect.scoped, Effect.provide(layerTest)),
 );
 
+it.live.skipIf(!holdsFolders)("keeps another worktree made in its place between two tries", () =>
+  Effect.gen(function* () {
+    const result = yield* removeHeldWorktree({
+      force: true,
+      afterFirstAttempt: async (worktreePath) => {
+        const repo = NodePath.join(NodePath.dirname(worktreePath), "repo");
+        const git = (...args: string[]) =>
+          NodeChildProcess.execFileSync("git", args, { cwd: repo, stdio: "ignore" });
+        git("worktree", "remove", "--force", worktreePath);
+        git("worktree", "add", worktreePath, "held");
+      },
+    });
+
+    assert.isFalse(result.removed);
+    assert.equal(result.attempts, 1);
+    assert.deepEqual(result.beside, ["repo", "worktree"]);
+    assert.isTrue(result.registered);
+    assert.match(result.cause, /is not the working tree to remove/);
+  }).pipe(Effect.scoped, Effect.provide(layerTest)),
+);
+
+it.live.skipIf(!holdsFolders)("keeps a file added to an untracked folder between two tries", () =>
+  Effect.gen(function* () {
+    const result = yield* removeHeldWorktree({
+      force: true,
+      changedBefore: true,
+      retryChanged: true,
+      afterFirstAttempt: async (worktreePath) =>
+        NodeFS.writeFileSync(NodePath.join(worktreePath, "drafts", "two.txt"), "new work"),
+    });
+
+    assert.isFalse(result.removed);
+    assert.equal(result.attempts, 1);
+    assert.match(result.cause, /Not tried again: the worktree changed/);
+  }).pipe(Effect.scoped, Effect.provide(layerTest)),
+);
+
 // Another edit to a file that already differs could not be told apart.
 it.live.skipIf(!holdsFolders)("does not try again when the worktree already held changes", () =>
   Effect.gen(function* () {
@@ -368,3 +458,506 @@ it.effect.each([
     assert.equal(NodeFS.readFileSync(path.join(build, "other.txt"), "utf8"), "other");
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
+
+it.effect("puts a worktree back without following a link that took a folder's place", () =>
+  Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const root = yield* fileSystem.makeTempDirectoryScoped({ prefix: "worktree-contents-" });
+    const outside = yield* fileSystem.makeTempDirectoryScoped({ prefix: "worktree-outside-" });
+    const worktreePath = path.join(root, "worktree");
+    const build = path.join(worktreePath, "build");
+    const cache = path.join(build, "cache");
+    yield* fileSystem.makeDirectory(cache, { recursive: true });
+    yield* fileSystem.writeFileString(path.join(cache, "built"), "older");
+    yield* fileSystem.writeFileString(path.join(outside, "entry"), "outside");
+    const rmdirSync = NodeFS.rmdirSync;
+    const spy = vi
+      .spyOn(process.getBuiltinModule("node:fs"), "rmdirSync")
+      .mockImplementation((target, options) => {
+        if (target === build && !NodeFS.existsSync(cache))
+          NodeFS.symlinkSync(outside, cache, "junction");
+        return rmdirSync(target, options);
+      });
+    yield* Effect.addFinalizer(() => Effect.sync(() => spy.mockRestore()));
+
+    assert.throws(() => removeWorktreeContents(worktreePath), /could not put back/);
+
+    assert.deepEqual(NodeFS.readdirSync(outside), ["entry"]);
+    assert.equal(NodeFS.readFileSync(path.join(outside, "entry"), "utf8"), "outside");
+    const aside = NodeFS.readdirSync(root).find((entry) => entry.includes(".removing-"))!;
+    assert.equal(NodeFS.readFileSync(path.join(root, aside, "build/cache/built"), "utf8"), "older");
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+/** A worktree with files and a link out of it, on a disk that `isFull` says has no free block. */
+const makeFullDisk = Effect.fn("makeFullDisk")(function* (isFull: (folder: string) => boolean) {
+  const root = NodeFS.realpathSync(
+    yield* Effect.acquireRelease(
+      Effect.sync(() => NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "worktree-full-"))),
+      (folder) => Effect.sync(() => NodeFS.rmSync(folder, { recursive: true, force: true })),
+    ),
+  );
+  const worktreePath = NodePath.join(root, "worktree");
+  const outside = NodePath.join(root, "outside");
+  const files = [".git", "README.md", "build/out.txt", "src/index.ts"];
+  for (const file of files.map((name) => NodePath.join(worktreePath, name))) {
+    NodeFS.mkdirSync(NodePath.dirname(file), { recursive: true });
+    NodeFS.writeFileSync(file, "content");
+  }
+  NodeFS.mkdirSync(outside);
+  NodeFS.writeFileSync(NodePath.join(outside, "kept"), "outside");
+  NodeFS.symlinkSync(outside, NodePath.join(worktreePath, "src", "shared"), "junction");
+
+  const fs = process.getBuiltinModule("node:fs");
+  const { mkdirSync, mkdtempSync } = fs;
+  const needBlock = (folder: string) => {
+    if (isFull(folder))
+      throw Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC" });
+  };
+  const spies = [
+    vi.spyOn(fs, "mkdirSync").mockImplementation((folder, options) => {
+      needBlock(String(folder));
+      return mkdirSync(folder, options);
+    }),
+    vi.spyOn(fs, "mkdtempSync").mockImplementation((prefix) => {
+      needBlock(String(prefix));
+      return mkdtempSync(prefix);
+    }),
+  ];
+  const { exitCode } = process;
+  yield* Effect.addFinalizer(() =>
+    Effect.sync(() => {
+      for (const spy of spies) spy.mockRestore();
+      process.exitCode = exitCode;
+    }),
+  );
+  return {
+    root,
+    worktreePath,
+    /** What the removal must leave when it does not finish. */
+    assertUntouched: () => {
+      for (const file of files)
+        assert.equal(NodeFS.readFileSync(NodePath.join(worktreePath, file), "utf8"), "content");
+      assert.equal(NodeFS.realpathSync(NodePath.join(worktreePath, "src", "shared")), outside);
+      assert.deepEqual(NodeFS.readdirSync(root).toSorted(), ["outside", "worktree"]);
+    },
+    outside,
+  };
+});
+
+it.effect.each([
+  ["from the start", () => true],
+  ["partway", (folder: string) => /removing-[^/\\]+[/\\]./.test(folder)],
+] as const)(
+  "removes a worktree on a disk that is full %s, but not what it links to",
+  ([, isFull]) =>
+    Effect.gen(function* () {
+      const { root, worktreePath, outside } = yield* makeFullDisk(isFull);
+
+      removeWorktreeContents(worktreePath);
+
+      assert.deepEqual(NodeFS.readdirSync(root), ["outside"]);
+      assert.equal(NodeFS.readFileSync(NodePath.join(outside, "kept"), "utf8"), "outside");
+    }).pipe(Effect.scoped),
+);
+
+it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32" || !holdsFolders)(
+  "loses nothing when the disk fills during a removal that cannot finish",
+  () =>
+    Effect.gen(function* () {
+      const { worktreePath, assertUntouched } = yield* makeFullDisk((folder) =>
+        /removing-[^/]+\/./.test(folder),
+      );
+      const build = NodePath.join(worktreePath, "build");
+      NodeFS.chmodSync(build, 0o555);
+
+      removeWorktreeContents(worktreePath);
+      const { exitCode } = process;
+      NodeFS.chmodSync(build, 0o755);
+
+      assert.equal(exitCode, WORKTREE_IN_USE_EXIT_CODE);
+      assertUntouched();
+    }).pipe(Effect.scoped),
+);
+
+it.effect("keeps a file written while a worktree on a full disk was looked through", () =>
+  Effect.gen(function* () {
+    const { worktreePath, assertUntouched } = yield* makeFullDisk(() => true);
+    const { renameSync } = NodeFS;
+    const written = NodePath.join(worktreePath, "src", "new.ts");
+    const spy = vi
+      .spyOn(process.getBuiltinModule("node:fs"), "renameSync")
+      .mockImplementationOnce((from, to) => {
+        NodeFS.writeFileSync(written, "new work");
+        renameSync(from, to);
+      });
+    yield* Effect.addFinalizer(() => Effect.sync(() => spy.mockRestore()));
+
+    assert.throws(() => removeWorktreeContents(worktreePath), /new\.ts' was written during/);
+
+    assert.equal(NodeFS.readFileSync(written, "utf8"), "new work");
+    assertUntouched();
+  }).pipe(Effect.scoped),
+);
+
+it.effect("keeps both copies of a file written again after a full disk stopped its move", () =>
+  Effect.gen(function* () {
+    const readme = "README.md";
+    let written = "";
+    let worktree = "";
+    const { root, worktreePath } = yield* makeFullDisk((folder) => {
+      if (!/removing-[^/\\]+[/\\]src$/.test(folder)) return false;
+      if (written === "")
+        NodeFS.writeFileSync((written = NodePath.join(worktree, readme)), "new work");
+      return true;
+    });
+    worktree = worktreePath;
+
+    assert.throws(() => removeWorktreeContents(worktreePath), /could not put back/);
+
+    assert.equal(NodeFS.readFileSync(written, "utf8"), "new work");
+    const aside = NodeFS.readdirSync(root).find((entry) => entry.includes(".removing-"))!;
+    assert.equal(NodeFS.readFileSync(NodePath.join(root, aside, readme), "utf8"), "content");
+    assert.equal(
+      NodeFS.readFileSync(NodePath.join(worktreePath, "src/index.ts"), "utf8"),
+      "content",
+    );
+  }).pipe(Effect.scoped),
+);
+
+/** Fails one call of a `node:fs` function, or replaces its answer, until the test ends. */
+const spyOnFs = Effect.fn("spyOnFs")(function* (
+  name: "chmodSync" | "existsSync" | "linkSync" | "readFileSync" | "renameSync",
+  answer: (target: string, ...rest: ReadonlyArray<unknown>) => unknown,
+) {
+  const fs = process.getBuiltinModule("node:fs");
+  const real = fs[name] as (...args: ReadonlyArray<unknown>) => unknown;
+  const spy = vi
+    .spyOn(fs, name)
+    .mockImplementation(
+      ((...args: ReadonlyArray<unknown>) =>
+        answer(String(args[0]), ...args.slice(1)) ?? real(...args)) as never,
+    );
+  yield* Effect.addFinalizer(() => Effect.sync(() => spy.mockRestore()));
+});
+const refuseWith = (code: string) => {
+  throw Object.assign(new Error(`${code}: refused`), { code });
+};
+
+it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32" || !holdsFolders)(
+  "puts a whole worktree back, modes too, however early the disk filled",
+  () =>
+    Effect.gen(function* () {
+      const root = NodeFS.realpathSync(
+        yield* Effect.acquireRelease(
+          Effect.sync(() => NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "worktree-full-"))),
+          (folder) => Effect.sync(() => NodeFS.rmSync(folder, { recursive: true, force: true })),
+        ),
+      );
+      const fs = process.getBuiltinModule("node:fs");
+      const { mkdirSync, rmdirSync } = fs;
+      let free = Infinity;
+      const spies = [
+        vi.spyOn(fs, "mkdirSync").mockImplementation((folder, options) => {
+          if (!NodeFS.existsSync(folder) && --free < 0) {
+            free = 0;
+            refuseWith("ENOSPC");
+          }
+          return mkdirSync(folder, options);
+        }),
+        vi.spyOn(fs, "rmdirSync").mockImplementation((folder) => {
+          rmdirSync(folder);
+          free += 1;
+        }),
+      ];
+      const { exitCode } = process;
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          for (const spy of spies) spy.mockRestore();
+          process.exitCode = exitCode;
+        }),
+      );
+      const modes: Record<string, number> = {
+        a: 0o750,
+        "a/deep": 0o700,
+        "a/deep/er": 0o755,
+        b: 0o711,
+        empty: 0o555,
+        // Moves last and is the deepest, so the disk can fill once all the others have left.
+        ".git/1/2/3/4/held": 0o555,
+      };
+      const list = (folder: string) =>
+        NodeFS.readdirSync(folder, { recursive: true })
+          .map(String)
+          .toSorted()
+          .map((name) => {
+            const stat = NodeFS.statSync(NodePath.join(folder, name));
+            return `${name} ${(stat.mode & 0o777).toString(8)}`;
+          });
+      for (let blocks = 0; blocks <= 8; blocks++) {
+        free = Infinity;
+        const worktreePath = NodePath.join(root, `worktree-${blocks}`);
+        for (const folder of Object.keys(modes)) {
+          NodeFS.mkdirSync(NodePath.join(worktreePath, folder), { recursive: true });
+          if (folder !== "empty")
+            NodeFS.writeFileSync(NodePath.join(worktreePath, folder, "file"), folder);
+        }
+        for (const [folder, mode] of Object.entries(modes))
+          NodeFS.chmodSync(NodePath.join(worktreePath, folder), mode);
+        const before = list(worktreePath);
+        free = blocks;
+        process.exitCode = undefined;
+
+        removeWorktreeContents(worktreePath);
+
+        assert.equal(process.exitCode, WORKTREE_IN_USE_EXIT_CODE, `${blocks} free`);
+        assert.deepEqual(list(worktreePath), before, `${blocks} free`);
+        NodeFS.chmodSync(NodePath.join(worktreePath, ".git/1/2/3/4/held"), 0o755);
+      }
+      assert.isFalse(NodeFS.readdirSync(root).some((entry) => entry.includes(".removing-")));
+    }).pipe(Effect.scoped),
+);
+
+it.effect("keeps both copies when a folder is made again as its old one is put back", () =>
+  Effect.gen(function* () {
+    const { root, worktreePath } = yield* makeFullDisk(() => false);
+    const source = NodePath.join(worktreePath, "src");
+    const moved = NodePath.join("src", "index.ts");
+    yield* spyOnFs("renameSync", (from, to) => {
+      // `.git` goes last, so `src` has left by now.
+      if (from === NodePath.join(worktreePath, ".git")) refuseWith("EXDEV");
+      if (to === source) {
+        NodeFS.mkdirSync(source);
+        NodeFS.writeFileSync(NodePath.join(source, "index.ts"), "new work");
+      }
+      return undefined;
+    });
+
+    assert.throws(() => removeWorktreeContents(worktreePath), /could not put back/);
+
+    const aside = NodeFS.readdirSync(root).find((entry) => entry.includes(".removing-"))!;
+    assert.equal(NodeFS.readFileSync(NodePath.join(worktreePath, moved), "utf8"), "new work");
+    assert.equal(NodeFS.readFileSync(NodePath.join(root, aside, moved), "utf8"), "content");
+    assert.isTrue(NodeFS.existsSync(NodePath.join(worktreePath, "README.md")));
+  }).pipe(Effect.scoped),
+);
+
+it.effect.each(["EBUSY", "EACCES", "EXDEV"])(
+  "never moves a worktree as one piece when a file refuses with %s",
+  (code) =>
+    Effect.gen(function* () {
+      const { worktreePath, assertUntouched } = yield* makeFullDisk(() => false);
+      yield* spyOnFs("renameSync", (from) =>
+        from === NodePath.join(worktreePath, "src", "index.ts") ? refuseWith(code) : undefined,
+      );
+
+      if (code === "EXDEV") assert.throws(() => removeWorktreeContents(worktreePath), /EXDEV/);
+      else removeWorktreeContents(worktreePath);
+
+      assertUntouched();
+    }).pipe(Effect.scoped),
+);
+
+it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+  "keeps a worktree on a full disk that has something mounted in it",
+  () =>
+    Effect.gen(function* () {
+      const { worktreePath, assertUntouched } = yield* makeFullDisk(() => true);
+      const mounts = "/proc/self/mountinfo";
+      yield* spyOnFs("existsSync", (target) => (target === mounts ? true : undefined));
+      yield* spyOnFs("readFileSync", (target) =>
+        target === mounts
+          ? `36 35 98:0 / ${worktreePath}/my\\040data rw - ext4 /dev/root rw\n`
+          : undefined,
+      );
+
+      assert.throws(() => removeWorktreeContents(worktreePath), /my data' is a mount point/);
+
+      assertUntouched();
+    }).pipe(Effect.scoped),
+);
+
+it.effect("keeps a worktree on a full disk that has a protected file", () =>
+  Effect.gen(function* () {
+    const { worktreePath, assertUntouched } = yield* makeFullDisk(() => true);
+    yield* spyOnFs("chmodSync", (target) =>
+      target === NodePath.join(worktreePath, "src", "index.ts") ? refuseWith("EPERM") : undefined,
+    );
+
+    removeWorktreeContents(worktreePath);
+
+    assert.equal(process.exitCode, WORKTREE_IN_USE_EXIT_CODE);
+    assertUntouched();
+  }).pipe(Effect.scoped),
+);
+
+it.effect("names itself in the mark, and puts a .git link whose target is gone back first", () =>
+  Effect.gen(function* () {
+    const { root, worktreePath } = yield* makeFullDisk(() => false);
+    const mark = NodePath.join(root, "t3-removing");
+    const gitFile = NodePath.join(worktreePath, ".git");
+    NodeFS.rmSync(gitFile);
+    NodeFS.symlinkSync(NodePath.join(root, "gone"), gitFile, "junction");
+    const fs = process.getBuiltinModule("node:fs");
+    const { rmdirSync } = fs;
+    const returned: string[] = [];
+    let marked = "";
+    let failed = false;
+    const spy = vi.spyOn(fs, "rmdirSync").mockImplementation((folder, options) => {
+      if (folder !== worktreePath) return rmdirSync(folder, options);
+      failed = true;
+      marked = NodeFS.readFileSync(mark, "utf8");
+      refuseWith("EBUSY");
+    });
+    yield* Effect.addFinalizer(() => Effect.sync(() => spy.mockRestore()));
+    yield* spyOnFs("renameSync", (from) => {
+      if (failed) returned.push(NodePath.basename(from));
+      return undefined;
+    });
+
+    removeWorktreeContents(worktreePath, [], { mark, pid: process.pid, workerStart: "now" });
+
+    const { aside, ...owner } = JSON.parse(marked);
+    assert.isTrue(String(aside).startsWith(`${worktreePath}.removing-`));
+    assert.deepEqual(owner, { pid: process.pid, start: "now" });
+    assert.equal(returned[0], ".git");
+    assert.isTrue(NodeFS.lstatSync(gitFile).isSymbolicLink());
+    assert.deepEqual(NodeFS.readdirSync(root).toSorted(), ["outside", "worktree"]);
+  }).pipe(Effect.scoped),
+);
+
+it.effect("keeps a file written just before the worker puts the older one back", () =>
+  Effect.gen(function* () {
+    const { root, worktreePath } = yield* makeFullDisk(() => false);
+    const readme = NodePath.join(worktreePath, "README.md");
+    let failed = false;
+    const writeNew = (to: unknown) => {
+      if (failed && to === readme && !NodeFS.existsSync(readme))
+        NodeFS.writeFileSync(readme, "new work");
+      return undefined;
+    };
+    yield* spyOnFs("linkSync", (_from, to) => writeNew(to));
+    yield* spyOnFs("renameSync", (from, to) => {
+      if (from === NodePath.join(worktreePath, ".git")) {
+        failed = true;
+        refuseWith("EXDEV");
+      }
+      return writeNew(to);
+    });
+
+    assert.throws(() => removeWorktreeContents(worktreePath), /could not put back/);
+
+    const aside = NodeFS.readdirSync(root).find((entry) => entry.includes(".removing-"))!;
+    assert.equal(NodeFS.readFileSync(readme, "utf8"), "new work");
+    assert.equal(NodeFS.readFileSync(NodePath.join(root, aside, "README.md"), "utf8"), "content");
+  }).pipe(Effect.scoped),
+);
+
+it.effect("ends its error with where the files it could not put back are", () =>
+  Effect.gen(function* () {
+    const { root, worktreePath } = yield* makeFullDisk(() => false);
+    yield* spyOnFs("renameSync", (from) => {
+      if (from !== NodePath.join(worktreePath, ".git")) return undefined;
+      NodeFS.writeFileSync(NodePath.join(worktreePath, "README.md"), "new work");
+      throw new Error("long ".repeat(1000));
+    });
+    let stderr = "";
+    const write = vi.spyOn(process.stderr, "write").mockImplementation((chunk) => {
+      stderr += String(chunk);
+      return true;
+    });
+    yield* Effect.addFinalizer(() => Effect.sync(() => write.mockRestore()));
+
+    runWorktreeContentsRemoval(worktreePath, {
+      mark: NodePath.join(root, "t3-removing"),
+      pid: process.pid,
+      workerStart: null,
+    });
+
+    const aside = NodeFS.readdirSync(root).find((entry) => entry.includes(".removing-"))!;
+    assert.equal(process.exitCode, 1);
+    assert.equal(
+      stderr.trim().split("\n").at(-1),
+      `Files of this worktree are still in: ${NodePath.join(root, aside)}`,
+    );
+  }).pipe(Effect.scoped),
+);
+
+it.layer(layerTest)("removeLinkedWorktree on a full disk", (it) => {
+  it.effect.each([
+    { has: "an edit", force: false, refusal: "contains modified or untracked files" },
+    { has: "a new file", force: false, refusal: "contains modified or untracked files" },
+    { has: "a lock", force: true, refusal: "cannot remove a locked working tree" },
+    { has: "another identity", force: true, refusal: "is not the working tree to remove" },
+    { has: "nothing to lose", force: false, refusal: null },
+  ])("checks a worktree with $has before the folder is touched", ({ has, force, refusal }) =>
+    Effect.gen(function* () {
+      const git = yield* GitVcsDriver.GitVcsDriver;
+      const command = (cwd: string, args: string[]) =>
+        git.execute({ operation: "worktree-removal-test", cwd, args });
+      const fileSystem = yield* FileSystem.FileSystem;
+      const root = yield* fileSystem.realPath(
+        yield* fileSystem.makeTempDirectoryScoped({ prefix: "worktree-removal-" }),
+      );
+      const repo = NodePath.join(root, "repo");
+      const outside = NodePath.join(root, "outside");
+      const worktreePath = NodePath.join(root, "worktree");
+      const fullDisk = NodePath.join(root, "full-disk.cjs");
+      yield* fileSystem.writeFileString(
+        fullDisk,
+        `const fs = process.getBuiltinModule("node:fs");
+fs.mkdtempSync = () => {
+  fs.writeFileSync(${JSON.stringify(NodePath.join(root, "was-full"))}, "");
+  throw Object.assign(new Error("ENOSPC"), { code: "ENOSPC" });
+};`,
+      );
+      yield* fileSystem.makeDirectory(outside);
+      yield* fileSystem.writeFileString(NodePath.join(outside, "kept"), "outside");
+      yield* fileSystem.makeDirectory(repo);
+      yield* fileSystem.writeFileString(NodePath.join(repo, "file.txt"), "content");
+      yield* fileSystem.writeFileString(NodePath.join(repo, ".gitignore"), "linked\n");
+      yield* command(repo, ["init", "-b", "main"]);
+      yield* command(repo, ["config", "user.email", "removal@example.test"]);
+      yield* command(repo, ["config", "user.name", "Removal test"]);
+      yield* command(repo, ["add", "."]);
+      yield* command(repo, ["commit", "-m", "initial"]);
+      yield* command(repo, ["worktree", "add", "-b", "full", worktreePath]);
+      NodeFS.symlinkSync(outside, NodePath.join(worktreePath, "linked"), "junction");
+      const changed = NodePath.join(worktreePath, has === "a new file" ? "new.txt" : "file.txt");
+      if (has === "an edit" || has === "a new file")
+        yield* fileSystem.writeFileString(changed, "new work");
+      if (has === "a lock") yield* command(repo, ["worktree", "lock", worktreePath]);
+
+      const result = yield* removeLinkedWorktree({
+        operation: "worktree-removal-test",
+        cwd: repo,
+        worktreePath,
+        force,
+        ...(has === "another identity" ? { identity: "another" } : {}),
+        execute: git.execute,
+        run: (args) => command(repo, [...args]),
+      }).pipe(
+        Effect.provideService(HostProcess.Environment, {
+          ...(yield* HostProcess.Environment),
+          NODE_OPTIONS: `--require=${JSON.stringify(fullDisk)}`,
+        }),
+        Effect.result,
+      );
+
+      assert.equal(yield* fileSystem.readFileString(NodePath.join(outside, "kept")), "outside");
+      assert.equal(yield* fileSystem.exists(NodePath.join(root, "was-full")), refusal === null);
+      assert.equal(yield* fileSystem.exists(worktreePath), refusal !== null);
+      assert.isFalse(NodeFS.readdirSync(root).some((entry) => entry.includes(".removing-")));
+      if (refusal === null) {
+        assert.isTrue(Result.isSuccess(result));
+        return;
+      }
+      assert.include(Result.isFailure(result) ? result.failure.message : "", refusal);
+      assert.equal(
+        yield* fileSystem.readFileString(changed),
+        has === "an edit" || has === "a new file" ? "new work" : "content",
+      );
+    }).pipe(Effect.scoped),
+  );
+});

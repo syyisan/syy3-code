@@ -258,6 +258,38 @@ export function mergeOlderSubagentsIntoProjection(
   return { ...projection, subagents: [...added, ...projection.subagents] };
 }
 
+/**
+ * Fills everything the timeline lacks from a snapshot of the whole thread: earlier history,
+ * gaps, and deferred work. Rows already held stay, and rows after the newest one both hold are
+ * left to the event stream, which also removes them. Null when the two share no row.
+ */
+export function mergeWholeThreadIntoProjection(
+  projection: OrchestrationV2ThreadProjection,
+  whole: OrchestrationV2ThreadProjection,
+): OrchestrationV2ThreadProjection | null {
+  const held = new Set(projection.visibleTurnItems.map(projectedItemKey));
+  const newest = whole.visibleTurnItems.findLastIndex((row) => held.has(projectedItemKey(row)));
+  if (newest === -1) return null;
+  const withoutDeferral = (item: OrchestrationV2TurnItem): OrchestrationV2TurnItem => {
+    if (item.deferredWork === undefined) return item;
+    const { deferredWork: _, ...rest } = item;
+    return rest;
+  };
+  return mergeOlderSubagentsIntoProjection(
+    mergeOlderHistoryIntoProjection(
+      {
+        ...projection,
+        turnItems: projection.turnItems.map(withoutDeferral),
+        visibleTurnItems: projection.visibleTurnItems.map((row) =>
+          row.item.deferredWork === undefined ? row : { ...row, item: withoutDeferral(row.item) },
+        ),
+      },
+      whole.visibleTurnItems.slice(0, newest + 1),
+    ),
+    whole.subagents,
+  );
+}
+
 export function applyHistoryPageMeta(
   current: ThreadHistoryMeta,
   page: {

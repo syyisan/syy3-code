@@ -6,9 +6,13 @@ which models and account access are available through this agent.
 
 ## Set up Antigravity
 
-On web or desktop, open **Settings > Providers**, choose the environment that runs
-your project, and enable Antigravity. If that environment has no compatible `agy`
-on `PATH`, install the managed runtime there. Then choose
+Select **Set up** next to Antigravity on the [Welcome page](./welcome-page.md#agents). It turns
+Antigravity on, installs Google's Antigravity CLI, then starts Google sign-in. If Google's
+installer fails or your platform has none, syy3code downloads its managed runtime instead.
+
+To set it up from Settings on web or desktop, open **Settings > Providers**, choose the
+environment that runs your project, and enable Antigravity. If that environment has no compatible
+`agy` on `PATH`, install the managed runtime there. Then choose
 **Sign in** and complete the browser sign-in. Wait for syy3code to confirm
 account access and load models before starting a thread. Once the runtime is installed,
 you can also sign in from **Settings > Providers** in the mobile app.
@@ -126,6 +130,9 @@ wins in this order: `.gemini/skills`, `.agents/skills`, `.agent/skills`. See
 ## MCP servers
 
 Servers in `~/.gemini/config/mcp_config.json` are available in Antigravity threads.
+If syy3code's own [MCP settings](./tools.md) define a server of the same name, that one is used
+instead, so turning it off for a project or a thread also works. Changes to the file reach a
+thread the next time its agent starts.
 A new session gives its servers up to 10 seconds to finish starting before the first
 turn, so a broken server delays it. While that file lists servers, Antigravity does not write
 titles or commit messages, so syy3code uses another provider for them when one is

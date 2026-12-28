@@ -8,7 +8,13 @@ import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolv
 import * as BuiltInDrivers from "../sourceControl/builtInDrivers.ts";
 import { sourceControlDefinitions } from "../sourceControl/sourceControlDefinitions.ts";
 
-const FORWARDED_REQUEST_HEADERS = ["range", "if-range"] as const;
+const FORWARDED_REQUEST_HEADERS = [
+  "range",
+  "if-range",
+  "if-none-match",
+  "if-modified-since",
+] as const;
+const FORWARDED_304_RESPONSE_HEADERS = ["etag", "last-modified"] as const;
 const FORWARDED_RESPONSE_HEADERS = [
   "content-type",
   "content-length",
@@ -75,6 +81,13 @@ export const sourceControlMediaResponse = Effect.fn(
       status: response.status >= 500 ? 502 : response.status,
       headers,
     });
+  }
+  if (response.status === 304) {
+    for (const name of FORWARDED_304_RESPONSE_HEADERS) {
+      const value = response.headers[name];
+      if (value !== undefined) headers[name] = value;
+    }
+    return HttpServerResponse.empty({ status: 304, headers });
   }
   const upstreamType =
     response.headers["content-type"]?.split(";", 1)[0]?.trim().toLowerCase() ?? "";

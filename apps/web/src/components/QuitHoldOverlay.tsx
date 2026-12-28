@@ -2,6 +2,7 @@ import { useGT } from "gt-react";
 import { useSyncExternalStore } from "react";
 
 import { isMacPlatform } from "../lib/utils";
+import { resetShortcutModifiers } from "../shortcutModifierState";
 
 const HOLD_HINT_LINGER_MS = 1200;
 
@@ -26,6 +27,7 @@ function subscribeQuitHint(listener: () => void): () => void {
       window.desktopBridge?.onQuitShortcut((hint) => {
         window.clearTimeout(hideTimer);
         if (hint.state === "down") {
+          resetShortcutModifiers();
           pressedMode = hint.mode;
           setVisibleMode(hint.mode);
           return;
@@ -57,7 +59,7 @@ export function QuitHoldOverlay() {
   const shortcut = isMacPlatform(navigator.platform) ? "⌘Q" : "Ctrl+Q";
   const message =
     visibleMode === "hold"
-      ? gt("Hold {shortcut} or press twice to quit", { shortcut })
+      ? gt("Hold {shortcut} to quit", { shortcut })
       : gt("Press {shortcut} again to quit", { shortcut });
   return (
     <div

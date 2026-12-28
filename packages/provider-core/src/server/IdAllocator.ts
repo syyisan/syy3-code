@@ -25,6 +25,7 @@ import {
 import * as NodeCrypto from "node:crypto";
 
 import * as Context from "effect/Context";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
@@ -251,6 +252,21 @@ export function deriveProviderThread(input: {
   );
 }
 
+const REIMPORTED_PROVIDER_THREAD_PREFIX = joinId("provider-thread", "reimport", "");
+
+export function deriveReimportedProviderThread(
+  providerThreadId: ProviderThreadId,
+  threadId: ThreadId,
+): ProviderThreadId {
+  return ProviderThreadId.make(joinId("provider-thread", "reimport", threadId, providerThreadId));
+}
+
+/** Keeps records made from the native ids of an imported session apart from another thread's. */
+export function reimportedProviderThreadScope(id: ProviderThreadId): string | undefined {
+  if (!id.startsWith(REIMPORTED_PROVIDER_THREAD_PREFIX)) return undefined;
+  return `reimport:${NodeCrypto.createHash("sha256").update(id).digest("hex").slice(0, 16)}`;
+}
+
 const randomId =
   <Id, Input>(input: {
     readonly kind: IdAllocatorV2Kind;
@@ -319,9 +335,15 @@ export const derive: IdAllocatorV2Derive = {
     TurnItemId.make(joinId("turn-item", "runtime-request", input.requestId)),
 };
 
-export const layer: Layer.Layer<IdAllocatorV2> = Layer.succeed(
-  IdAllocatorV2,
-  IdAllocatorV2.of({
+const make = Effect.gen(function* () {
+  const secureRandom = yield* SecureRandom.SecureRandom;
+  // Compact time-ordered IDs omit thread/command prefixes so new event_id index
+  // writes stay clustered across threads instead of scattering across B-tree pages.
+  const allocateEventId = secureRandom
+    .uuidV7()
+    .pipe(Effect.map((uuid) => EventId.make(`event:${uuid}`)));
+
+  return IdAllocatorV2.of({
     allocate: {
       command: (input) =>
         randomId<CommandId, typeof input>({
@@ -330,19 +352,7 @@ export const layer: Layer.Layer<IdAllocatorV2> = Layer.succeed(
           parts: ["fixture", input.fixtureName, input.commandName],
           make: CommandId.make,
         })(input),
-      event: (input) =>
-        randomId<EventId, typeof input>({
-          kind: "event",
-          prefix: "event",
-          parts: [
-            ...(input.threadId === undefined ? [] : ["thread", input.threadId]),
-            ...(input.commandId === undefined ? [] : ["command", input.commandId]),
-            ...(input.providerSessionId === undefined
-              ? []
-              : ["provider-session", input.providerSessionId]),
-          ],
-          make: EventId.make,
-        })(input),
+      event: () => allocateEventId,
       rawEvent: (input) =>
         randomId<RawEventId, typeof input>({
           kind: "raw_event",
@@ -454,7 +464,11 @@ export const layer: Layer.Layer<IdAllocatorV2> = Layer.succeed(
         })(input),
     },
     derive,
-  }),
+  });
+});
+
+export const layer: Layer.Layer<IdAllocatorV2> = Layer.effect(IdAllocatorV2, make).pipe(
+  Layer.provide(SecureRandom.layerWebCrypto),
 );
 
 /** For adapters: subagent threads already stored under a legacy derived id keep that id. */

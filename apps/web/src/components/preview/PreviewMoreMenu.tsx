@@ -1,6 +1,7 @@
 import type { DesktopPreviewColorScheme } from "@t3tools/contracts";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { Minus, MoreVertical, Plus as PlusIcon, RotateCcw } from "lucide-react";
+import type { ReactNode } from "react";
 
 import { Button } from "~/components/ui/button";
 import {
@@ -18,7 +19,7 @@ import {
   MenuSubTrigger,
   MenuTrigger,
 } from "~/components/ui/menu";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
+import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
 
 const COLOR_SCHEME_OPTIONS: ReadonlyArray<{
   value: DesktopPreviewColorScheme;
@@ -50,7 +51,7 @@ interface Props {
   deviceToolbarVisible: boolean;
   onToggleDeviceToolbar: () => void;
   nativePictureInPicture: boolean;
-  profileName: string | undefined;
+  profileLabel: ReactNode;
   findShortcutLabel?: string | null;
   move?: { readonly label: string; readonly onMove: () => void };
 }
@@ -58,27 +59,18 @@ interface Props {
 const MenuTriggerButton = () => {
   const gt = useGT();
   return (
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <MenuTrigger
-            render={
-              <Button
-                variant="ghost"
-                size="icon-xs"
-                type="button"
-                aria-label={gt("Preview menu")}
-              />
-            }
-          />
-        }
-      >
-        <MoreVertical />
-      </TooltipTrigger>
-      <TooltipPopup>
-        <T context="more actions menu">More</T>
-      </TooltipPopup>
-    </Tooltip>
+    <SharedTooltipTrigger
+      render={
+        <MenuTrigger
+          render={
+            <Button variant="ghost" size="icon-xs" type="button" aria-label={gt("Preview menu")} />
+          }
+        />
+      }
+      label={<T context="more actions menu">More</T>}
+    >
+      <MoreVertical />
+    </SharedTooltipTrigger>
   );
 };
 
@@ -90,7 +82,7 @@ export function PreviewMoreMenu({
   deviceToolbarVisible,
   onToggleDeviceToolbar,
   nativePictureInPicture,
-  profileName,
+  profileLabel,
   findShortcutLabel,
   move,
 }: Props) {
@@ -113,7 +105,7 @@ export function PreviewMoreMenu({
         </MenuItem>
         {actions.openDevTools ? (
           <MenuItem onClick={actions.openDevTools} disabled={disabled}>
-            <T>Open DevTools</T>
+            <T>Toggle DevTools</T>
           </MenuItem>
         ) : null}
         {actions.toggleNativePictureInPicture ? (
@@ -192,11 +184,11 @@ export function PreviewMoreMenu({
         </MenuItem>
         <MenuSeparator />
         <MenuGroup>
-          {profileName ? (
+          {profileLabel ? (
             <MenuGroupLabel className="max-w-64">
-              <span className="block truncate">
+              <span className="block wrap-anywhere">
                 <T>
-                  Profile: <Var>{profileName}</Var>
+                  Profile: <Var>{profileLabel}</Var>
                 </T>
               </span>
             </MenuGroupLabel>

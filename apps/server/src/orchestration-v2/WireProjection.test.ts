@@ -33,6 +33,7 @@ import {
   projectTurnItemForDetail,
   projectDomainEventForWire,
   projectStoredEventForWire,
+  projectThreadHandoffForWire,
   projectThreadProjectionForWire,
 } from "./WireProjection.ts";
 import { threadShellFromProjection } from "./ProjectionStore.ts";
@@ -191,6 +192,8 @@ describe("orchestration V2 wire projection", () => {
       (projectDomainEventForWire(event) as typeof event).payload.handoff,
     ]).toEqual([departing, departing, departing]);
     expect(projection.thread.handoff).toEqual({ ...departing, sentBundle });
+    const scratchMove = { handoff: { ...departing, sentScratch: "pending-1" } };
+    expect(projectThreadHandoffForWire(scratchMove).handoff).toEqual(departing);
 
     expect(shell.latestVisibleMessage).toBeNull();
     expect(JSON.stringify(shell).length).toBeLessThan(2_000);
@@ -200,6 +203,11 @@ describe("orchestration V2 wire projection", () => {
     const item = { ...base, output: { ok: true } } satisfies OrchestrationV2TurnItem;
     expect(projectTurnItemForWire(item)).toEqual({ ...base, outputOmitted: true });
     expect(item.output).toEqual({ ok: true });
+  });
+
+  it("tells clients that a result deleted from history is missing", () => {
+    const item = { ...base, outputExpired: true } satisfies OrchestrationV2TurnItem;
+    expect(projectTurnItemForWire(item)).toEqual({ ...item, outputOmitted: true });
   });
 
   it("uses encoded JSON bytes for strings near the dynamic-value limit", () => {
@@ -249,6 +257,10 @@ describe("orchestration V2 wire projection", () => {
       "a".repeat(prefixBytes - 1) + marker,
     );
     expect(item.progress).toBe(progress);
+
+    const literal = "a".repeat(prefixBytes - 3) + "\uFFFD";
+    const withLiteral = projectTurnItemForWire({ ...item, progress: literal + "x".repeat(100) });
+    expect(withLiteral.type === "subagent" ? withLiteral.progress : null).toBe(literal + marker);
   });
 
   it("leaves a screenshot's bytes out of the fetched tool output", () => {
@@ -393,9 +405,11 @@ describe("orchestration V2 wire projection", () => {
       type: "command_execution" as const,
       input: "cat missing-file",
       output: "cat: missing-file: No such file or directory",
+      savedOutputPath: "/logs/output.txt",
     };
     const projected = projectTurnItemForWire(item);
     expect(projected).not.toHaveProperty("output");
+    expect(projected).not.toHaveProperty("savedOutputPath");
     expect(projected).toMatchObject({ outputIndicatesFailure: true });
     expect(projectTurnItemForWire(projected)).toEqual(projected);
     expect(projectTurnItemForWire({ ...item, output: "", exitCode: 2 })).toMatchObject({

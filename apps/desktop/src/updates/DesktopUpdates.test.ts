@@ -326,9 +326,12 @@ describe("DesktopUpdates", () => {
     ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
   });
 
-  it.effect("offers but does not download in the background on a metered network", () => {
+  it.effect.each([
+    ["on a metered network", { metered: true }],
+    ["on a machine that is not always on", { alwaysOn: false }],
+  ] as const)("offers but does not download in the background %s", ([, options]) => {
     const harness = makeHarness({
-      metered: true,
+      ...options,
       checkForUpdates: Effect.sync(() => harness.emit("update-available", { version: "1.2.4" })),
       downloadUpdate: Effect.sync(() => harness.emit("update-downloaded", { version: "1.2.4" })),
     });
@@ -1874,6 +1877,11 @@ describe("describeUpdateErrorCause", () => {
     const parallel = Cause.combine(Cause.fail(longError), Cause.die(longError));
     assert.isAtMost(DesktopUpdates.describeUpdateErrorCause(parallel).length, 1024);
 
+    assert.equal(
+      DesktopUpdates.describeUpdateErrorCause(`${"x".repeat(510)}🇯🇵 tail`),
+      "x".repeat(510),
+    );
+
     const cyclic = new Error("retry failed");
     cyclic.cause = cyclic;
     assert.include(DesktopUpdates.describeUpdateErrorCause(cyclic), "[truncated cause]");
@@ -1947,6 +1955,32 @@ describe("DesktopUpdates under a managed policy", () => {
           { isUseMultipleRangeRequest: true } as ProviderRuntimeOptions,
         );
         assert.isFalse(provider.isUseMultipleRangeRequest);
+      }),
+    ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
+  });
+
+  it.effect("shows the mirror's notes for a release name without its version", () => {
+    const harness = makeHarness({
+      policy: managed({ feedUrl: "https://updates.example.com/t3code" }),
+    });
+
+    return Effect.scoped(
+      Effect.gen(function* () {
+        const updates = yield* DesktopUpdates.DesktopUpdates;
+        yield* updates.configure;
+
+        harness.emit("update-available", {
+          version: "1.2.4",
+          releaseName: "December rollout",
+          releaseNotes: "- Fix startup",
+        });
+        yield* flushCallbacks;
+
+        const state = yield* updates.getState;
+        assert.equal(state.availableVersion, "1.2.4");
+        assert.deepEqual(state.releaseNotes, [
+          { version: "1.2.4", items: ["Fix startup"], totalItems: 1 },
+        ]);
       }),
     ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
   });

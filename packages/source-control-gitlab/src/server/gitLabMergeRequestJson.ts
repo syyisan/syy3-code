@@ -906,11 +906,11 @@ export function decodeDiscussionsJson(
     let line: number | null | undefined;
     if (position.position_type === "text") {
       side = position.new_line === null || position.new_line === undefined ? "left" : "right";
-      path = trimmed(side === "left" ? position.old_path : position.new_path);
+      path = (side === "left" ? position.old_path : position.new_path) || null;
       line = side === "left" ? position.old_line : position.new_line;
     } else if (position.position_type === "file" || position.position_type === "image") {
       side = "right";
-      path = trimmed(position.new_path) ?? trimmed(position.old_path);
+      path = position.new_path || position.old_path || null;
       line = null;
     } else {
       continue;
@@ -972,6 +972,12 @@ export function decodeRevertTargetJson(
   });
 }
 
+// Other system notes (labels, assignments, pushes) would wake agents watching for remarks.
+const APPROVAL_NOTE_REVIEW_STATES: ReadonlyMap<string, string> = new Map([
+  ["approved this merge request", "APPROVED"],
+  ["unapproved this merge request", "DISMISSED"],
+]);
+
 export function decodeNotesJson(
   raw: string,
 ): Result.Result<
@@ -987,7 +993,21 @@ export function decodeNotesJson(
     const note = decodeNoteEntry(entry);
     if (Exit.isFailure(note)) continue;
     const value = note.value;
-    if (value.system === true) continue;
+    if (value.system === true) {
+      const reviewState = APPROVAL_NOTE_REVIEW_STATES.get(value.body?.trim() ?? "");
+      if (reviewState === undefined) continue;
+      comments.push({
+        id: String(value.id),
+        kind: "review",
+        author: toActor(value.author),
+        body: "",
+        createdAt: value.created_at,
+        url: null,
+        path: null,
+        reviewState,
+      });
+      continue;
+    }
     const body = value.body ?? "";
     if (body.trim().length === 0) continue;
     const isDiffNote = value.type?.trim() === "DiffNote";
@@ -998,7 +1018,7 @@ export function decodeNotesJson(
       body,
       createdAt: value.created_at,
       url: null,
-      path: trimmed(value.position?.new_path) ?? trimmed(value.position?.old_path),
+      path: value.position?.new_path || value.position?.old_path || null,
       reviewState: null,
     });
   }
@@ -1189,12 +1209,17 @@ export function gitLabAwardName(content: PullRequestReactionContent): string {
   return GITLAB_AWARD_BY_CONTENT[content];
 }
 
-export const AWARD_EMOJI_GRAPHQL_QUERY = `query($fullPath: ID!, $iid: String!, $cursor: String) {
+export const AWARD_EMOJI_GRAPHQL_QUERY = `query($fullPath: ID!, $iid: String!, $cursor: String, $approverCursor: String, $readNotes: Boolean!, $readApprovers: Boolean!) {
   currentUser { username }
   project(fullPath: $fullPath) {
     mergeRequest(iid: $iid) {
+      diffHeadSha
+      approvedBy(first: 100, after: $approverCursor) @include(if: $readApprovers) {
+        pageInfo { hasNextPage endCursor }
+        nodes { username }
+      }
       awardEmoji { nodes { name user { username } } }
-      notes(first: 100, after: $cursor) {
+      notes(first: 100, after: $cursor) @include(if: $readNotes) {
         pageInfo { hasNextPage endCursor }
         nodes { id author { username bot } lastEditedAt lastEditedBy { username } resolved awardEmoji { nodes { name user { username } } } }
       }
@@ -1225,6 +1250,17 @@ const RawAwardEmojiNodesSchema = Schema.optional(
   ),
 );
 
+const ActivityPageInfo = Schema.optional(
+  Schema.Struct({
+    hasNextPage: Schema.optional(Schema.Boolean),
+    endCursor: Schema.optional(Schema.NullOr(Schema.String)),
+  }),
+);
+
+function nextActivityCursor(info: typeof ActivityPageInfo.Type) {
+  return info?.hasNextPage ? trimmed(info.endCursor) : null;
+}
+
 const RawAwardEmojiPageSchema = Schema.Struct({
   data: Schema.Struct({
     currentUser: Schema.optional(
@@ -1234,16 +1270,20 @@ const RawAwardEmojiPageSchema = Schema.Struct({
       Schema.Struct({
         mergeRequest: Schema.NullOr(
           Schema.Struct({
+            diffHeadSha: Schema.optional(Schema.NullOr(Schema.String)),
+            approvedBy: Schema.optional(
+              Schema.NullOr(
+                Schema.Struct({
+                  pageInfo: ActivityPageInfo,
+                  nodes: Schema.NullOr(Schema.Array(Schema.NullOr(RawUserSchema))),
+                }),
+              ),
+            ),
             awardEmoji: RawAwardEmojiNodesSchema,
             notes: Schema.optional(
               Schema.NullOr(
                 Schema.Struct({
-                  pageInfo: Schema.optional(
-                    Schema.Struct({
-                      hasNextPage: Schema.optional(Schema.Boolean),
-                      endCursor: Schema.optional(Schema.NullOr(Schema.String)),
-                    }),
-                  ),
+                  pageInfo: ActivityPageInfo,
                   nodes: Schema.Array(
                     Schema.NullOr(
                       Schema.Struct({
@@ -1341,6 +1381,9 @@ export interface GitLabAwardEmojiPage {
   readonly reactionsByNoteId: ReadonlyMap<string, ReadonlyArray<PullRequestReaction>>;
   readonly editedAtByNoteId: ReadonlyMap<string, string>;
   readonly botLogins: ReadonlySet<string>;
+  readonly approvers: ReadonlyMap<string, PullRequestActor>;
+  readonly approvalHeadSha: string | null;
+  readonly nextApproverCursor: string | null;
   readonly nextCursor: string | null;
 }
 
@@ -1356,6 +1399,11 @@ export function decodeAwardEmojiJson(
   const mergeRequest = data.project?.mergeRequest;
   const reactionsByNoteId = new Map<string, ReadonlyArray<PullRequestReaction>>();
   const editedAtByNoteId = new Map<string, string>();
+  const approvers = new Map<string, PullRequestActor>();
+  for (const user of mergeRequest?.approvedBy?.nodes ?? []) {
+    const actor = toActor(user);
+    if (actor) approvers.set(actor.login.toLowerCase(), actor);
+  }
   const botLogins = new Set<string>();
   for (const node of mergeRequest?.notes?.nodes ?? []) {
     const author = trimmed(node?.author?.username);
@@ -1367,13 +1415,15 @@ export function decodeAwardEmojiJson(
     const editedAt = textEditedAt(node);
     if (editedAt !== null) editedAtByNoteId.set(id, editedAt);
   }
-  const pageInfo = mergeRequest?.notes?.pageInfo;
   return Result.succeed({
     reactions: toReactions(mergeRequest?.awardEmoji, viewer),
     reactionsByNoteId,
     editedAtByNoteId,
     botLogins,
-    nextCursor: pageInfo?.hasNextPage === true ? (trimmed(pageInfo.endCursor) ?? null) : null,
+    approvers,
+    approvalHeadSha: trimmed(mergeRequest?.diffHeadSha),
+    nextApproverCursor: nextActivityCursor(mergeRequest?.approvedBy?.pageInfo),
+    nextCursor: nextActivityCursor(mergeRequest?.notes?.pageInfo),
   });
 }
 
@@ -1738,7 +1788,16 @@ export interface GitLabMergeRequestListState {
   /** Absent when the approval state can't be judged. */
   readonly reviewDecision?: PullRequestReviewDecision | null;
   readonly checksState: PullRequestChecksState | null;
+  /** Reviewers whose review is in. GitLab keeps them in `reviewers`. Absent when there are none. */
+  readonly reviewedLogins?: ReadonlyArray<string>;
 }
+
+// A new review request resets the reviewer to `UNREVIEWED`.
+const ANSWERED_REVIEW_STATES: ReadonlySet<string> = new Set([
+  "APPROVED",
+  "REQUESTED_CHANGES",
+  "REVIEWED",
+]);
 
 function toChecksState(pipelineStatus: string | null | undefined): PullRequestChecksState | null {
   if (pipelineStatus == null) return null;
@@ -1765,13 +1824,21 @@ function toListState(
   node: typeof RawListStateNodeSchema.Type,
   enterprise: boolean | null | undefined,
 ): GitLabMergeRequestListState {
-  const checksState = toChecksState(node.headPipeline?.status);
+  const reviewedLogins = (node.reviewers?.nodes ?? []).flatMap((reviewer) => {
+    const login = trimmed(reviewer?.username);
+    const state = reviewer?.mergeRequestInteraction?.reviewState ?? "";
+    return login !== null && ANSWERED_REVIEW_STATES.has(state) ? [login] : [];
+  });
+  const shared = {
+    checksState: toChecksState(node.headPipeline?.status),
+    ...(reviewedLogins.length === 0 ? {} : { reviewedLogins }),
+  };
   if (
     node.reviewers?.nodes?.some(
       (reviewer) => reviewer?.mergeRequestInteraction?.reviewState === "REQUESTED_CHANGES",
     )
   ) {
-    return { reviewDecision: "changes-requested", checksState };
+    return { reviewDecision: "changes-requested", ...shared };
   }
   const approvals = node.approvedBy?.nodes?.length;
   if (
@@ -1779,7 +1846,7 @@ function toListState(
     approvals === undefined ||
     (node.approved === false && approvals === 0 && enterprise == null)
   ) {
-    return { checksState };
+    return shared;
   }
   return {
     reviewDecision:
@@ -1788,7 +1855,7 @@ function toListState(
         : approvals > 0
           ? "approved"
           : null,
-    checksState,
+    ...shared,
   };
 }
 

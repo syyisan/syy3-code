@@ -8,6 +8,7 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId } from "@t3tools/contracts";
+import { useRouter } from "@tanstack/react-router";
 import { msg } from "gt-react";
 
 import { stackedThreadToast, toastManager } from "~/components/ui/toast";
@@ -26,6 +27,7 @@ function errorMessage(error: unknown): string {
 }
 
 export function useNewProject() {
+  const router = useRouter();
   const createNew = useAtomCommand(projectEnvironment.createNew, { reportFailure: false });
   const publishRepository = useAtomCommand(sourceControlEnvironment.publishRepository, {
     reportFailure: false,
@@ -78,6 +80,7 @@ export function useNewProject() {
     readonly name: string;
     readonly publishTo: NewProjectPublishTarget | null;
   }): Promise<boolean> => {
+    const pathnameAtSubmit = router.latestLocation.pathname;
     const result = await createNew({
       environmentId: input.environmentId,
       input: { name: input.name },
@@ -140,7 +143,7 @@ export function useNewProject() {
       );
       return null;
     });
-    if (project === null) return true;
+    if (project === null || router.latestLocation.pathname !== pathnameAtSubmit) return true;
     await handleNewThread(projectRef).catch((error: unknown) => {
       toastManager.add(
         stackedThreadToast({

@@ -1,6 +1,6 @@
 import * as Schema from "effect/Schema";
 import { IsoDateTime, ProviderThreadId, TrimmedNonEmptyString } from "./baseSchemas.ts";
-import { ThreadId } from "./baseSchemas.ts";
+import { ProjectId, ThreadId } from "./baseSchemas.ts";
 import {
   getProviderAttachmentLimitError,
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
@@ -42,6 +42,8 @@ export const ProviderMcpSignInStartResult = Schema.Struct({
   authorizationUrl: Schema.NullOr(SignInUrl),
   /** The environment's time when it found the server already signed in. */
   signedInAt: Schema.NullOr(IsoDateTime),
+  /** T3 runs this sign-in instead of the agent, so it lasts as long as one from settings. */
+  byT3: Schema.optionalKey(Schema.Boolean),
 });
 export type ProviderMcpSignInStartResult = typeof ProviderMcpSignInStartResult.Type;
 
@@ -70,3 +72,80 @@ export class ProviderMcpSignInError extends Schema.TaggedError<ProviderMcpSignIn
     return this.detail;
   }
 }
+
+/** Why agents can't reach a server through the MCP gateway. */
+export const McpGatewayUnavailableReason = Schema.Literals([
+  "turned-off",
+  "labs-off",
+  "runs-locally",
+  "insecure-address",
+]);
+export type McpGatewayUnavailableReason = typeof McpGatewayUnavailableReason.Type;
+
+/** One configured server as the gateway sees it. Never carries a secret, token or header. */
+export const McpGatewayServer = Schema.Struct({
+  name: McpServerName,
+  /** Its URL or command line, never a secret. */
+  summary: Schema.String,
+  /** Absent when agents reach it through the gateway once T3 signs it in. */
+  unavailable: Schema.optionalKey(McpGatewayUnavailableReason),
+  /** Its icon as a small data URL. */
+  icon: Schema.optionalKey(Schema.String),
+  /**
+   * T3's own sign-in: `no-sign-in` when the server answers but offers no OAuth sign-in, or was not
+   * asked (`unavailable` says why); `unreachable` when nothing answered to tell.
+   */
+  signIn: Schema.Literals(["signed-in", "signed-out", "no-sign-in", "unreachable"]),
+  /** Older clients still show the generic sign-in check failure. */
+  unreachableReason: Schema.optionalKey(Schema.Literal("untrusted-certificate")),
+});
+export type McpGatewayServer = typeof McpGatewayServer.Type;
+
+/** With `projectId`, that project's own servers rather than the environment's. */
+export const McpGatewayServersInput = Schema.Struct({ projectId: Schema.optionalKey(ProjectId) });
+export type McpGatewayServersInput = typeof McpGatewayServersInput.Type;
+
+export const McpGatewayServers = Schema.Struct({
+  /** Whether the MCP gateway runs here: false when a policy turns it off. */
+  enabled: Schema.Boolean,
+  servers: Schema.Array(McpGatewayServer),
+  /**
+   * The project whose own servers these are. An older server ignores the request's `projectId`
+   * and lists the environment's, so a client shows a project's rows only when this names it.
+   */
+  projectId: Schema.optionalKey(ProjectId),
+});
+export type McpGatewayServers = typeof McpGatewayServers.Type;
+
+/**
+ * Each switched-on server's icon by name, as a small data URL; one without an icon is left out.
+ * Unlike `McpGatewayServers`, a `projectId` asks for every server the project gets.
+ */
+export const McpServerIcons = Schema.Struct({
+  icons: Schema.Record(McpServerName, Schema.String),
+});
+export type McpServerIcons = typeof McpServerIcons.Type;
+
+/** One of the environment's servers, or with `projectId` one of that project's own. */
+export const McpGatewayServerInput = Schema.Struct({
+  server: McpServerName,
+  projectId: Schema.optionalKey(ProjectId),
+});
+export type McpGatewayServerInput = typeof McpGatewayServerInput.Type;
+
+export const McpGatewaySignOutInput = Schema.Struct({
+  ...McpGatewayServerInput.fields,
+  /** When removing a config, keep grants shared with other configs. Null means the environment. */
+  removingFrom: Schema.optionalKey(Schema.NullOr(ProjectId)),
+});
+export type McpGatewaySignOutInput = typeof McpGatewaySignOutInput.Type;
+
+export const McpGatewaySignInStartResult = Schema.Struct({ authorizationUrl: SignInUrl });
+export type McpGatewaySignInStartResult = typeof McpGatewaySignInStartResult.Type;
+
+export const McpGatewaySignInCompleteInput = Schema.Struct({
+  ...McpGatewayServerInput.fields,
+  /** The address the browser was sent to after approving, usually a localhost page. */
+  callbackUrl: TrimmedNonEmptyString.check(Schema.isMaxLength(16_384)),
+});
+export type McpGatewaySignInCompleteInput = typeof McpGatewaySignInCompleteInput.Type;

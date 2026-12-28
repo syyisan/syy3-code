@@ -1,4 +1,4 @@
-import { EnvironmentId, type HostResourcesSnapshot } from "@t3tools/contracts";
+import { CALM_HOST_PRESSURE, EnvironmentId, type HostResourcesSnapshot } from "@t3tools/contracts";
 import { Atom } from "effect/reactivity";
 import { describe, expect, it, vi } from "vite-plus/test";
 
@@ -9,6 +9,7 @@ const environmentId = EnvironmentId.make("studio");
 const state = vi.hoisted(() => ({
   phase: "connected",
   sample: null as unknown,
+  pressure: undefined as unknown,
   presentationsAtom: Symbol("presentationsAtom"),
   hostPressureAtom: Symbol("hostPressureAtom"),
   resourcesAtom: Symbol("resourcesAtom"),
@@ -61,7 +62,8 @@ vi.mock("@effect/atom-react", async (importOriginal) => {
         const presentations = new Map([[environmentId, { connection: { phase: state.phase } }]]);
         return select ? select(presentations) : presentations;
       }
-      return undefined;
+      const pressures = new Map([[environmentId, state.pressure]]);
+      return select ? select(pressures) : pressures;
     },
   };
 });
@@ -120,6 +122,26 @@ describe("ThreadDetailsMachineLoad", () => {
       await vi.waitFor(() => expect(state.subscribed).toContain(state.resourcesAtom));
     } finally {
       spy.mockRestore();
+    }
+  });
+
+  it("shows disk waits in their own row and leaves the CPU row alone", async () => {
+    state.phase = "connected";
+    state.sample = sample(0.42);
+    state.pressure = { ...CALM_HOST_PRESSURE, io: "severe" };
+    try {
+      await using screen = await render(<ThreadDetailsMachineLoad environmentId={environmentId} />);
+      const row = screen.container.querySelector('[aria-label^="Disk I/O:"]');
+      expect(row?.getAttribute("aria-label")).toBe(
+        "Disk I/O: High wait time. Some tasks are waiting for disk reads or writes.",
+      );
+
+      state.pressure = CALM_HOST_PRESSURE;
+      await screen.rerender(<ThreadDetailsMachineLoad key="calm" environmentId={environmentId} />);
+      expect(screen.container.textContent).toContain("42%");
+      expect(screen.container.querySelector('[aria-label^="Disk I/O:"]')).toBeNull();
+    } finally {
+      state.pressure = undefined;
     }
   });
 });

@@ -18,8 +18,8 @@ The composer writes Markdown and shows it styled as you type. When your cursor
 is on styled text, its Markdown shows instead, such as `**bold**`, and the
 markers edit like any other text: delete them to remove the style, or change
 `**` to `*` for italic. The style updates when your cursor leaves. To write
-plain Markdown with no styling, turn off **Settings → Chat → Rich text
-composer**. Lines starting with `- `, `1. `, `- [ ] `, `> `, `# ` or `---`
+plain Markdown with no styling, list continuation or wrapping of selected text,
+turn off **Settings → Chat → Rich text composer**. Lines starting with `- `, `1. `, `- [ ] `, `> `, `# ` or `---`
 become lists, task lists, quotes, headings and rules; ` ``` ` followed by Enter
 opens a code block. What you typed is what the agent receives, markers and
 numbering included, and `#1234` without a space still looks up a pull request.
@@ -41,8 +41,12 @@ it. Very large code blocks are shown without syntax highlighting.
 
 Attach up to 100 files per message. Each image can be up to 10 MiB, with at most
 80 MiB of images in one message. Other files, including videos, can be up to
-50 MiB each, subject to the environment's upload support and limit. The agent
-receives them on the environment's machine. Provider and model limits still
+50 MiB each, subject to the environment's upload support and limit. On web and
+desktop, an environment on this computer, or one you reach directly over your
+local network or Tailscale, takes files up to 2 GiB each. A public IPv6
+address keeps the 50 MiB limit even on your local network; connect with the IPv4
+address or Tailscale instead. The agent receives them on the environment's
+machine. Provider and model limits still
 apply, including images already in the conversation. A video attachment gives
 the agent a file path; only [Antigravity](./providers-antigravity.md#skills-and-attachments)
 sends supported videos to Gemini models as video.
@@ -147,9 +151,9 @@ Leaving reasoning level or service tier unset uses the provider's own configurat
 
 ## Quote an assistant response
 
-On web and desktop, select text within one assistant response or an expanded proposed plan and choose
-**Cite** in the toolbar next to the selection. You can add a comment about the quote and write instructions
-around it.
+On web and desktop, select text within one assistant response, an HTML preview in the chat or an
+expanded proposed plan and choose **Cite** in the toolbar next to the selection. You can add a comment
+about the quote and write instructions around it.
 
 Select the quote in a draft or sent message to return to its source. If the source
 is unavailable or has changed, the saved quote remains readable.
@@ -198,6 +202,8 @@ On web and desktop, choose **Edit from here** beneath a sent message to rewind
 the conversation to before that message. Choose **Revert and keep changes** to
 leave workspace files as they are, or **Revert files too** to put the workspace back
 to its checkpoint from before that message. That also undoes edits you made yourself.
+If you staged part of a file and the agent then changed that file, your version of the file comes
+back, but unstaged.
 File restore is only offered for threads running in a worktree, and it is
 refused when another thread or agent session also uses that directory, a folder
 inside it, or a folder that contains it, since
@@ -460,16 +466,38 @@ If nothing on the device can show a format, save or share it to open it elsewher
 50 MB opens as a folder list on every surface; on mobile, select a file inside it to preview,
 save, or add it to chat.
 
+When a preview asks for a file password, enter it and select **Unlock**. The password is used only
+on your device and is not saved, so you enter it again the next time you open the file. Web and
+desktop can unlock supported PDF, ZIP, EPUB, Word, Excel, PowerPoint, and OpenDocument files. Some
+newer encryption, such as the one recent LibreOffice versions use by default, is not supported;
+open those files in another app. Ebooks protected by DRM need a compatible reader.
+
 ## Images and videos in messages
 
 Select an image or video attachment or link to preview it. Playback support depends
 on your browser or device; save an unsupported video to open it in another app.
 
+On web and desktop, an image you mention in your text shows right there once you send the message;
+images you don't mention show above it. Headings, tables, quotes, and a second mention of the same
+image keep the chip.
+
+On web and desktop, an image that moves shows its format, such as `GIF`, in its top left corner until
+you point at it. An image from another site shows it only when its address ends in `.gif` or `.apng`.
+
 On web and desktop, right-click media to save it or copy its path or URL. On mobile,
 touch and hold an image or video thumbnail and choose **Save or share**. On iOS,
 return to the thumbnail to open this menu after watching a full-screen video.
 
+In the desktop app, right-click media or a file link and choose **Copy file** to paste the file
+itself into Explorer, Finder, your Linux file manager, or another app. A file on a remote environment
+is downloaded first, up to 2 GB. On Linux with Wayland, come back to syy3code if you switched away
+during the download; the copy finishes then. It replaces anything you copied in another app
+while syy3code was waiting for focus.
+
 File links refer to the environment's machine, including when you connect remotely.
+On web and desktop, a click on one opens the file in the right panel. To keep the panel as it is,
+set **Settings → Chat → Open file links in** to **Dialog**: files then open over the chat, and
+**Open in panel** moves one beside it. Folders always open in the panel.
 Previews use the original file, even outside the workspace. Moving or deleting it
 can break the preview, so save a copy if you need to keep it.
 

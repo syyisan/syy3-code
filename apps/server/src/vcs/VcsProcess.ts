@@ -84,6 +84,11 @@ export const BackgroundGitWork = Context.Reference<boolean>("t3/vcs/BackgroundGi
   defaultValue: () => false,
 });
 
+/** CheckpointStore admits one preparation at a time and its Git commands run serially. */
+export const CheckpointPreparation = Context.Reference<boolean>("t3/vcs/CheckpointPreparation", {
+  defaultValue: () => false,
+});
+
 /** Shown to users when a Git command fails because another process holds the index lock. */
 export const GIT_INDEX_LOCKED_DETAIL =
   "Git's index is locked. Wait for other Git operations to finish, then try again.";
@@ -95,6 +100,22 @@ export const WORKSPACE_GIT_HARDENED_CONFIG_ARGS = [
   "core.fsmonitor=false",
   "-c",
   "core.untrackedCache=false",
+] as const;
+
+/**
+ * For Git commands that are not the user's own, such as checkpoints and private copies of the
+ * index: whichever hooks they reach must not run. The `hook.` switches cover the hooks Git 2.54
+ * takes from its configuration.
+ */
+export const NO_HOOKS_CONFIG_ARGS = [
+  "-c",
+  "core.hooksPath=/dev/null",
+  "-c",
+  "hook.post-checkout.enabled=false",
+  "-c",
+  "hook.post-index-change.enabled=false",
+  "-c",
+  "hook.reference-transaction.enabled=false",
 ] as const;
 
 /**
@@ -451,6 +472,10 @@ export const make = Effect.gen(function* () {
   });
 
   const run = Effect.fn("VcsProcess.run")(function* (input: VcsProcessInput) {
+    // Even a background slot can block submit through a queued PR sweep's shared repository probe.
+    if (input.command === "git" && (yield* CheckpointPreparation)) {
+      return yield* runUnbounded(input);
+    }
     const bounded = vcsProcesses.withPermits(1)(runUnbounded(input));
     if (
       input.command === "git" &&

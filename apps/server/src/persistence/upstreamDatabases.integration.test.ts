@@ -25,12 +25,16 @@ import * as NodeSqlite from "node:sqlite";
 
 import { CodexProviderCapabilitiesV2 } from "../orchestration-v2/Adapters/CodexAdapterV2.ts";
 import { DEFERRED_COMMAND_MESSAGE_CONDITION } from "../orchestration-v2/deferredCommandMessage.ts";
+import { pendingMessageSearchRefresh } from "../orchestration-v2/messageSearchIndex.ts";
+import * as MessageSearchRefresh from "../orchestration-v2/MessageSearchRefresh.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ProviderReplayHarness from "../orchestration-v2/testkit/ProviderReplayHarness.ts";
 import * as ThreadSearch from "../orchestration-v2/ThreadSearch.ts";
+import { projectTurnItemForWire } from "../orchestration-v2/WireProjection.ts";
 import { listDueTasks } from "../scheduledTasks/ScheduledTaskService.ts";
+import { adoptStepTurn } from "../workflows/WorkflowStore.ts";
 import { hasPendingMigrations, runMigrations } from "./Migrations.ts";
 import * as SqlitePersistence from "./Sqlite.ts";
 
@@ -57,17 +61,20 @@ const upstreamCjkPairs = (text: string) =>
     " ",
   ) || null;
 
-/** Rows as upstream's own writers store them, added before this build opens the file. */
-const seed = (db: NodeSqlite.DatabaseSync) => {
-  const has = (table: string, column: string) =>
-    db.prepare("SELECT 1 FROM pragma_table_info(?) WHERE name = ?").get(table, column) !==
-    undefined;
-  const insert = (table: string, row: Record<string, string | number | null>) => {
+const insertInto =
+  (db: NodeSqlite.DatabaseSync) => (table: string, row: Record<string, string | number | null>) => {
     const names = Object.keys(row);
     db.prepare(
       `INSERT INTO ${table} (${names.join(", ")}) VALUES (${names.map(() => "?").join(", ")})`,
     ).run(...Object.values(row));
   };
+
+/** Rows as upstream's own writers store them, added before this build opens the file. */
+const seed = (db: NodeSqlite.DatabaseSync) => {
+  const has = (table: string, column: string) =>
+    db.prepare("SELECT 1 FROM pragma_table_info(?) WHERE name = ?").get(table, column) !==
+    undefined;
+  const insert = insertInto(db);
   insert("projection_projects", {
     project_id: "project:1",
     title: "Project",
@@ -256,6 +263,261 @@ const seed = (db: NodeSqlite.DatabaseSync) => {
   }
 };
 
+const steppedId = ThreadId.make("thread:stepped");
+const childId = ThreadId.make("thread:child");
+// More steps than a snapshot shows inline, so each attempt folds.
+const STEPS_PER_ATTEMPT = 160;
+
+/** A steered run with many steps, a cancelled subagent, and a tool call from before a compaction. */
+const seedSteps = (db: NodeSqlite.DatabaseSync) => {
+  const insert = insertInto(db);
+  for (const id of [steppedId, childId]) {
+    db.prepare(`
+      INSERT INTO orchestration_v2_projection_threads (
+        thread_id, project_id, title, default_provider, provider_instance_id, runtime_mode,
+        interaction_mode, created_at, updated_at, payload_json
+      )
+      SELECT $id, project_id, $id, default_provider, provider_instance_id, runtime_mode,
+        interaction_mode, created_at, updated_at,
+        json_set(payload_json, '$.id', $id, '$.title', $id, '$.lineage', json($lineage))
+      FROM orchestration_v2_projection_threads WHERE thread_id = '${threadId}'
+    `).run({
+      $id: id,
+      $lineage: encodeJson({
+        parentThreadId: id === childId ? steppedId : null,
+        relationshipToParent: id === childId ? "subagent" : null,
+        rootThreadId: steppedId,
+      }),
+    });
+  }
+  const steppedRun = "run:stepped";
+  const root = (attempt: number) => `node:root:${attempt}`;
+  insert("orchestration_v2_projection_runs", {
+    run_id: steppedRun,
+    thread_id: steppedId,
+    ordinal: 1,
+    provider: "codex",
+    provider_instance_id: providerInstanceId,
+    status: "completed",
+    requested_at: at,
+    completed_at: at,
+    payload_json: encodeJson({
+      id: steppedRun,
+      threadId: steppedId,
+      ordinal: 1,
+      providerInstanceId,
+      modelSelection,
+      providerThreadId: null,
+      userMessageId: "message:stepped",
+      rootNodeId: root(2),
+      activeAttemptId: "attempt:2",
+      status: "completed",
+      requestedAt: at,
+      startedAt: at,
+      completedAt: at,
+      checkpointId: null,
+      contextHandoffId: null,
+    }),
+  });
+  const node = (
+    thread: string,
+    id: string,
+    fields: { run: string | null; root: string; kind: string; status: string },
+  ) =>
+    insert("orchestration_v2_projection_nodes", {
+      node_id: id,
+      thread_id: thread,
+      run_id: fields.run,
+      parent_node_id: id === fields.root ? null : fields.root,
+      root_node_id: fields.root,
+      kind: fields.kind,
+      status: fields.status,
+      started_at: at,
+      completed_at: at,
+      payload_json: encodeJson({
+        id,
+        threadId: thread,
+        runId: fields.run,
+        parentNodeId: id === fields.root ? null : fields.root,
+        rootNodeId: fields.root,
+        kind: fields.kind,
+        status: fields.status,
+        countsForRun: id === fields.root,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        runtimeRequestId: null,
+        checkpointScopeId: null,
+        startedAt: at,
+        completedAt: at,
+      }),
+    });
+  const item = (
+    thread: string,
+    id: string,
+    ordinal: number,
+    fields: { run: string | null; node: string | null; type: string; status?: string },
+    more: object,
+  ) => {
+    const status = fields.status ?? "completed";
+    insert("orchestration_v2_projection_turn_items", {
+      turn_item_id: id,
+      thread_id: thread,
+      run_id: fields.run,
+      node_id: fields.node,
+      ordinal,
+      type: fields.type,
+      status,
+      updated_at: at,
+      payload_json: encodeJson({
+        id,
+        threadId: thread,
+        runId: fields.run,
+        nodeId: fields.node,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal,
+        status,
+        title: null,
+        startedAt: at,
+        completedAt: at,
+        updatedAt: at,
+        type: fields.type,
+        ...more,
+      }),
+    });
+  };
+  item(
+    steppedId,
+    "item:stepped",
+    1,
+    { run: steppedRun, node: null, type: "user_message" },
+    {
+      createdBy: "user",
+      creationSource: "web",
+      messageId: "message:stepped",
+      inputIntent: "turn_start",
+      text: "Survey the harbor",
+      attachments: [],
+    },
+  );
+  let ordinal = 1;
+  for (const attempt of [1, 2]) {
+    const status = attempt === 1 ? "superseded" : "completed";
+    insert("orchestration_v2_projection_run_attempts", {
+      attempt_id: `attempt:${attempt}`,
+      thread_id: steppedId,
+      run_id: steppedRun,
+      attempt_ordinal: attempt,
+      root_node_id: root(attempt),
+      provider: "codex",
+      provider_thread_id: "provider-thread:stepped",
+      status,
+      provider_instance_id: providerInstanceId,
+      payload_json: encodeJson({
+        id: `attempt:${attempt}`,
+        runId: steppedRun,
+        attemptOrdinal: attempt,
+        rootNodeId: root(attempt),
+        providerInstanceId,
+        providerThreadId: "provider-thread:stepped",
+        providerTurnId: null,
+        reason: attempt === 1 ? "initial" : "steering_restart",
+        status,
+        startedAt: at,
+        completedAt: at,
+      }),
+    });
+    node(steppedId, root(attempt), {
+      run: steppedRun,
+      root: root(attempt),
+      kind: "root_turn",
+      status: "completed",
+    });
+    for (let step = 1; step <= STEPS_PER_ATTEMPT; step++) {
+      const id = `step:${attempt}:${String(step).padStart(3, "0")}`;
+      node(steppedId, `node:${id}`, {
+        run: steppedRun,
+        root: root(attempt),
+        kind: "tool_call",
+        status: "completed",
+      });
+      ordinal += 1;
+      item(
+        steppedId,
+        `item:${id}`,
+        ordinal,
+        { run: steppedRun, node: `node:${id}`, type: "command_execution" },
+        { input: `sound ${step}`, output: `depth ${step}`, exitCode: 0 },
+      );
+    }
+  }
+  item(
+    steppedId,
+    "item:stepped:tool",
+    ordinal + 1,
+    { run: steppedRun, node: null, type: "dynamic_tool" },
+    { toolName: "chart", input: { area: "harbor" }, output: "x".repeat(8_000) },
+  );
+  item(
+    steppedId,
+    "item:stepped:reply",
+    ordinal + 2,
+    { run: steppedRun, node: null, type: "assistant_message" },
+    { messageId: "message:stepped:reply", text: "The harbor is deep.", streaming: false },
+  );
+  // A provider's own subagent: its turn and its steps have no run.
+  node(childId, "node:child:root", {
+    run: null,
+    root: "node:child:root",
+    kind: "root_turn",
+    status: "cancelled",
+  });
+  node(childId, "node:child:step", {
+    run: null,
+    root: "node:child:root",
+    kind: "tool_call",
+    status: "cancelled",
+  });
+  item(
+    childId,
+    "item:child:step",
+    1,
+    { run: null, node: "node:child:step", type: "command_execution", status: "cancelled" },
+    { input: "sound" },
+  );
+};
+
+/** What upstream's `deleteStepNodes` leaves: only the last attempt can be told from the run. */
+const dropStepNodes = (db: NodeSqlite.DatabaseSync) => {
+  const dropped = db
+    .prepare(`
+    DELETE FROM orchestration_v2_projection_nodes
+    WHERE kind = 'tool_call' AND root_node_id IN ('node:root:2', 'node:child:root')
+  `)
+    .run();
+  assert.equal(dropped.changes, STEPS_PER_ATTEMPT + 1);
+};
+
+/** What upstream's `deleteIdleSteps` and `expireCompactedOutput` leave. */
+const dropOldSteps = (db: NodeSqlite.DatabaseSync) => {
+  db.exec(`
+    DELETE FROM orchestration_v2_projection_turn_items WHERE type = 'command_execution';
+    DELETE FROM orchestration_v2_turn_item_positions WHERE turn_item_id NOT IN (
+      SELECT turn_item_id FROM orchestration_v2_projection_turn_items
+    );
+    DELETE FROM orchestration_v2_projection_nodes WHERE kind = 'tool_call';
+    UPDATE orchestration_v2_projection_turn_items
+    SET payload_json = json_set(json_remove(payload_json, '$.output'), '$.outputExpired', json('true'))
+    WHERE turn_item_id = 'item:stepped:tool';
+    INSERT INTO orchestration_v2_projection_metadata
+      (projection_name, schema_version, last_sequence, updated_at)
+    VALUES ('expired-output:${steppedId}', 1, 400, '${at}');
+  `);
+};
+
 /** A database file upstream `version` made and used, closed again. */
 const upstreamDatabase = Effect.fn("upstreamDatabase")(function* (
   version: string,
@@ -320,7 +582,7 @@ const columns = Effect.gen(function* () {
 });
 
 // The nightly stands for upstream's main branch when this was last checked, past the newest release.
-const newest = "v0.1.18-nightly.20261222.6640";
+const newest = "v0.1.18-nightly.20261224.6733";
 const adopted = [
   "v0.1.8",
   "v0.1.9",
@@ -343,12 +605,6 @@ const INDEXES_UPSTREAM_CHANGED = [
   "orchestration_v2_projection_messages_deferred_command_idx",
   // 132_DropCommandReceiptSequenceIndex
   "idx_orch_command_receipts_sequence",
-  // 136_DropUnusedNodeAndTurnItemIndexes
-  "orchestration_v2_projection_nodes_parent_idx",
-  "orchestration_v2_projection_nodes_provider_turn_idx",
-  "orchestration_v2_projection_turn_items_provider_turn_idx",
-  // 137_EffectClaimIndex
-  "orchestration_v2_effect_outbox_claim_idx",
 ];
 
 const indexes = Effect.gen(function* () {
@@ -410,7 +666,7 @@ describe("databases upstream releases created", () => {
             index.startsWith("orchestration_v2_projection_turn_items_message_ordinal_idx: "),
           ),
         );
-        // Upstream 130 added thread triggers that empty the indexes of threads search lists here.
+        // Upstream 130 added thread triggers of its own.
         assert.deepEqual(yield* searchTriggers, expected.searchTriggers);
 
         assert.deepEqual(
@@ -420,11 +676,14 @@ describe("databases upstream releases created", () => {
             { task_id: "task:plain", enabled: 1, run_count: 3 },
           ],
         );
-        // Both are due. This build cannot check a gate script, so that task's schedule waits.
+        // Upstream's gate script comes along, and the run checks it.
         const due = yield* listDueTasks(DateTime.makeUnsafe("2026-06-01T00:00:00.000Z"));
         assert.deepEqual(
-          due.map((task) => task.id),
-          ["task:plain"],
+          due.map((task) => [task.id, task.gateScript]),
+          [
+            ...(gated.has(version) ? [["task:gated", "test -f /tmp/harbor-open"]] : []),
+            ["task:plain", undefined],
+          ],
         );
 
         // SQLite uses a partial index only when its condition is the query's to the last character.
@@ -465,8 +724,8 @@ describe("databases upstream releases created", () => {
         // Upstream's pairs leave out 々 and 〆, so its CJK index finds neither word.
         assert.deepEqual(yield* found("人々"), [threadId]);
         assert.deepEqual(yield* found("〆切"), [threadId]);
-        // Upstream 130 indexed neither a delegated nor an archived thread.
-        assert.deepEqual(yield* found("lighthouse"), ["thread:delegated", threadId]);
+        // Search lists neither a delegated nor an archived thread.
+        assert.deepEqual(yield* found("lighthouse"), [threadId]);
         const archivedId = ThreadId.make("thread:archived");
         for (const [step, type] of (
           ["thread.unarchive", "thread.archive", "thread.unarchive"] as const
@@ -478,13 +737,13 @@ describe("databases upstream releases created", () => {
           });
           assert.deepEqual(yield* found("archived"), type === "thread.archive" ? [] : [archivedId]);
         }
-        // Upstream 130's thread triggers would drop a thread as it moves to another environment.
+        // A thread that moves to another environment is found there.
         yield* sql`
           UPDATE orchestration_v2_projection_threads
           SET payload_json = json_set(payload_json, '$.handoff', json(${HANDOFF}))
           WHERE thread_id = ${archivedId}
         `;
-        assert.deepEqual(yield* found("lighthouse"), [archivedId, "thread:delegated", threadId]);
+        assert.deepEqual(yield* found("lighthouse"), [threadId]);
 
         yield* orchestrator.dispatch({
           type: "message.dispatch",
@@ -519,6 +778,117 @@ describe("databases upstream releases created", () => {
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
+  it.effect("threads read the same after upstream dropped the nodes of finished steps", () =>
+    Effect.gen(function* () {
+      const readThreads = (drop: boolean) =>
+        Effect.gen(function* () {
+          const { file } = yield* upstreamDatabase(newest, (db) => {
+            seedSteps(db);
+            if (drop) dropStepNodes(db);
+          });
+          return yield* Effect.gen(function* () {
+            const store = yield* ProjectionStore.ProjectionStoreV2;
+            const sorted = <P extends { readonly nodes: ReadonlyArray<{ readonly id: string }> }>(
+              projection: P,
+            ) => ({
+              ...projection,
+              nodes: projection.nodes.toSorted((left, right) => left.id.localeCompare(right.id)),
+            });
+            const whole = sorted(yield* store.getThreadProjection(steppedId));
+            const folded = sorted(
+              (yield* store.getThreadSnapshotWindow(steppedId, {
+                rowLimit: 500,
+                userTurnLimit: 10,
+                deferWork: true,
+              })).projection,
+            );
+            const folds = folded.visibleTurnItems.flatMap(({ sourceItemId, item }) =>
+              item.deferredWork === undefined ? [] : [{ sourceItemId, ...item.deferredWork }],
+            );
+            const pages = yield* Effect.forEach(folds, (fold) =>
+              store.getThreadHistoryPage(steppedId, fold.cursor, fold.sourceItemId, false, "work"),
+            );
+            const child = (yield* store.getThreadSnapshotWindow(childId, { rowLimit: 50 }))
+              .projection.nodes;
+            return {
+              whole,
+              folded,
+              folds,
+              pages,
+              childRoot: child.find((n) => n.kind === "root_turn"),
+            };
+          }).pipe(Effect.provide(openedBy(file)));
+        });
+      const intact = yield* readThreads(false);
+      assert.deepEqual(
+        intact.folds.map((fold) => fold.itemCount),
+        [STEPS_PER_ATTEMPT, STEPS_PER_ATTEMPT],
+      );
+      assert.equal(intact.childRoot?.status, "cancelled");
+      assert.deepEqual(yield* readThreads(true), intact);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("threads open, search and continue after upstream deleted their old steps", () =>
+    Effect.gen(function* () {
+      const { file } = yield* upstreamDatabase(newest, (db) => {
+        seedSteps(db);
+        dropOldSteps(db);
+      });
+      yield* Effect.gen(function* () {
+        const store = yield* ProjectionStore.ProjectionStoreV2;
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const { search } = yield* ThreadSearch.ThreadSearch;
+        const window = { rowLimit: 500, userTurnLimit: 10, deferWork: true };
+        const shown = (id: ThreadId) =>
+          Effect.map(store.getThreadSnapshotWindow(id, window), ({ projection }) =>
+            projection.visibleTurnItems.map(({ item }) => item),
+          );
+        const stepped = yield* shown(steppedId);
+        assert.deepEqual(
+          stepped.map((item) => String(item.id)),
+          ["item:stepped", "item:stepped:tool", "item:stepped:reply"],
+        );
+        assert.deepInclude(projectTurnItemForWire(stepped[1]!), {
+          input: { area: "harbor" },
+          outputOmitted: true,
+          outputExpired: true,
+        });
+        assert.deepEqual(yield* shown(childId), []);
+
+        assert.deepEqual(
+          (yield* shown(threadId)).map((item) => String(item.id)),
+          ["item:prompt", "item:reply"],
+        );
+        assert.deepEqual(
+          (yield* search({ query: "灯台" })).matches.map((match) => match.threadId),
+          [threadId],
+        );
+        for (const id of [threadId, steppedId]) {
+          yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make(`continue:${id}`),
+            threadId: id,
+            messageId: MessageId.make(`message:continue:${id}`),
+            text: "Go on to the breakwater",
+            attachments: [],
+            modelSelection,
+            dispatchMode: { type: "start_immediately" },
+            createdBy: "user",
+            creationSource: "web",
+          });
+          const { runs } = yield* orchestrator.getThreadProjection(id);
+          assert.deepEqual(
+            runs.map((run) => run.status),
+            ["completed", "starting"],
+          );
+          const context = yield* store.getTurnStartContext(id, runs[1]!.id);
+          assert.include(encodeJson(context), "Go on to the breakwater");
+        }
+      }).pipe(Effect.provide(openedBy(file)));
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
   it.effect("deleting a workflow run takes the preview upstream 131 kept for it", () =>
     Effect.gen(function* () {
       const { file } = yield* upstreamDatabase("v0.1.15");
@@ -536,25 +906,172 @@ describe("databases upstream releases created", () => {
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
-  it.effect("a database with upstream 179's index opens, and stores and reads handoffs", () =>
+  it.effect("a workflow step's message survives adopting upstream 182 and the next start", () =>
     Effect.gen(function* () {
-      // Copied from upstream, because no upstream tag has this migration yet.
       const { file } = yield* upstreamDatabase(newest, (db) => {
         db.exec(`
-          CREATE INDEX orchestration_v2_projection_context_handoffs_window_idx
-          ON orchestration_v2_projection_context_handoffs(
-            thread_id,
-            status,
-            context_handoff_id,
-            CASE WHEN json_valid(payload_json) THEN json_replace(
-              json_remove(payload_json, '$.history', '$.delivery.omittedItemIds', '$.delivery.runId'),
-              '$.summaryText', '', '$.delivery.itemIds', json('[]')
-            ) END
-          );
-          INSERT INTO effect_sql_migrations (migration_id, name)
-          VALUES (179, 'ContextHandoffWindowIndex');
+          INSERT INTO workflow_runs
+            (run_id, workflow, version, engine_tag, idempotency_key, title, status, started_at, updated_at)
+          VALUES ('run', 'demo', 1, 'demo:1', 'key', 'Demo', 'running', '${at}', '${at}');
+          INSERT INTO workflow_steps (run_id, name, kind, status, attempts, started_at, message_id)
+          VALUES ('run', 'write', 'agent', 'running', 1, '${at}', 'message:step');
         `);
       });
+      const start = Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const ledger = yield* sql`SELECT * FROM effect_sql_migrations ORDER BY migration_id`;
+        assert.isFalse(yield* hasPendingMigrations());
+        assert.deepInclude(
+          ledger.map((row) => [row.migration_id, row.name]),
+          [191, "WorkflowStepMessage"],
+        );
+        assert.deepEqual(yield* sql`SELECT message_id FROM workflow_steps`, [
+          { message_id: "message:step" },
+        ]);
+        return ledger;
+      });
+      const first = yield* Effect.provide(start, openedBy(file));
+      assert.deepEqual(yield* Effect.provide(start, openedBy(file)), first);
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const turn = { messageId: "message:step", threadId: "thread:step", turnId: "run:step" };
+        assert.isTrue(yield* adoptStepTurn(turn));
+        assert.deepEqual(yield* sql`SELECT thread_id, turn_id FROM workflow_steps`, [
+          { thread_id: turn.threadId, turn_id: turn.turnId },
+        ]);
+      }).pipe(Effect.provide(SqlitePersistence.layerFromPath(file)));
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("a deletion's cleanup marks survive adopting upstream 183 and the next start", () =>
+    Effect.gen(function* () {
+      const { file } = yield* upstreamDatabase(newest, (db) => {
+        // The newest dump ends at 182, so this adds what upstream's 183 does.
+        db.exec(`
+          ALTER TABLE orchestration_v2_effect_outbox
+            ADD COLUMN deleted_thread_cleanup INTEGER NOT NULL DEFAULT 0;
+          CREATE INDEX orchestration_v2_effect_outbox_claim_live_idx
+            ON orchestration_v2_effect_outbox(status, available_at, created_at, effect_id)
+            WHERE status = 'pending' AND deleted_thread_cleanup = 0;
+          INSERT INTO effect_sql_migrations (migration_id, name)
+            VALUES (183, 'DeletedThreadCleanupClaims');
+          INSERT INTO orchestration_v2_effect_outbox (
+            effect_id, command_id, thread_id, effect_type, payload_json, status,
+            available_at, created_at, updated_at, deleted_thread_cleanup
+          ) VALUES ('effect:purge', 'command:delete', 'thread:gone', 'thread-content.purge',
+            '{"type":"thread-content.purge"}', 'pending', '${at}', '${at}', '${at}', 1);
+        `);
+      });
+      const start = Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        assert.isFalse(yield* hasPendingMigrations());
+        assert.deepEqual(
+          yield* sql`
+            SELECT deleted_thread_cleanup FROM orchestration_v2_effect_outbox
+            WHERE effect_id = 'effect:purge'
+          `,
+          [{ deleted_thread_cleanup: 1 }],
+        );
+        return yield* sql`SELECT * FROM effect_sql_migrations ORDER BY migration_id`;
+      }).pipe(Effect.provide(SqlitePersistence.layerFromPath(file)));
+      const first = yield* start;
+      assert.deepEqual(
+        first.map((row) => [row.migration_id, row.name]),
+        migrationManifest.map(([id, name]) => [id, name]),
+      );
+      assert.deepEqual(yield* start, first);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "keeps the pruned workflow runs upstream 122 recorded, also where adoption dropped its row",
+    () =>
+      Effect.gen(function* () {
+        const { file } = yield* upstreamDatabase(newest, (db) => {
+          db.exec("INSERT INTO workflow_opened_run_receipts VALUES ('triage', 'trigger:1')");
+        });
+        const receipts = Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          assert.isFalse(yield* hasPendingMigrations());
+          const ledger = yield* sql`SELECT * FROM effect_sql_migrations ORDER BY migration_id`;
+          assert.deepEqual(
+            ledger.map((row) => [row.migration_id, row.name]),
+            migrationManifest.map(([id, name]) => [id, name]),
+          );
+          return yield* sql`SELECT * FROM workflow_opened_run_receipts`;
+        }).pipe(Effect.provide(SqlitePersistence.layerFromPath(file)));
+        const kept = [{ workflow: "triage", idempotency_key: "trigger:1" }];
+        assert.deepEqual(yield* receipts, kept);
+        assert.deepEqual(yield* receipts, kept);
+
+        // An earlier build dropped upstream 122 as unused and left its table behind.
+        yield* Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          yield* sql`DELETE FROM effect_sql_migrations WHERE migration_id >= 196`;
+        }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: file })));
+        assert.deepEqual(yield* receipts, kept);
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "takes upstream 120 as recorded, and runs it again where adoption dropped its row",
+    () =>
+      Effect.gen(function* () {
+        const { file } = yield* upstreamDatabase(newest, (db) => {
+          db.exec(`
+            INSERT INTO peer_environment_links (
+              environment_id, secret_name, label, urls_json, access, linked_at, expires_at, last_error
+            ) VALUES (
+              'box', 'secret-box', 'Box', '[]', 'auto',
+              '2026-11-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z', 'Box did not answer.'
+            )
+          `);
+        });
+        const lastErrors = Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          assert.isFalse(yield* hasPendingMigrations());
+          assert.deepEqual(
+            yield* sql`SELECT name FROM effect_sql_migrations WHERE migration_id = 197`,
+            [{ name: "PeerLinkReachabilityErrors" }],
+          );
+          return yield* sql`SELECT last_error FROM peer_environment_links`;
+        }).pipe(Effect.provide(SqlitePersistence.layerFromPath(file)));
+        assert.deepEqual(yield* lastErrors, [{ last_error: "Box did not answer." }]);
+
+        // An earlier build dropped upstream 120 as unused.
+        const db = new NodeSqlite.DatabaseSync(file);
+        db.exec("DELETE FROM effect_sql_migrations WHERE migration_id >= 197");
+        db.close();
+        assert.deepEqual(yield* lastErrors, [{ last_error: null }]);
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "keeps the CLI releases upstream 177 recorded, also where adoption dropped its row",
+    () =>
+      Effect.gen(function* () {
+        const { file } = yield* upstreamDatabase(newest, (db) => {
+          db.exec("INSERT INTO provider_auto_update_releases VALUES ('codex', '1.2.3', 5, 1)");
+        });
+        const releases = Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          assert.isFalse(yield* hasPendingMigrations());
+          return yield* sql`SELECT * FROM provider_auto_update_releases`;
+        }).pipe(Effect.provide(SqlitePersistence.layerFromPath(file)));
+        const kept = [{ installation: "codex", version: "1.2.3", install_at: 5, attempts: 1 }];
+        assert.deepEqual(yield* releases, kept);
+
+        // A build before migration 180 adopted the table and left its row out of the ledger.
+        const db = new NodeSqlite.DatabaseSync(file);
+        db.exec("DELETE FROM effect_sql_migrations WHERE migration_id >= 180");
+        db.close();
+        assert.deepEqual(yield* releases, kept);
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("a database with upstream 179's index opens, and stores and reads handoffs", () =>
+    Effect.gen(function* () {
+      const { file } = yield* upstreamDatabase(newest);
       yield* Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
         const store = yield* ProjectionStore.ProjectionStoreV2;
@@ -599,11 +1116,48 @@ describe("databases upstream releases created", () => {
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
+  it.effect("a database with upstream 180 and 181 opens, and search reads its messages again", () =>
+    Effect.gen(function* () {
+      const touched = "2026-02-01T00:00:00.000Z";
+      const { file } = yield* upstreamDatabase(newest, (db) => {
+        db.exec(`
+          UPDATE orchestration_v2_projection_threads SET updated_at = '${touched}'
+          WHERE thread_id = 'thread:main';
+        `);
+        db.prepare(
+          `UPDATE orchestration_v2_projection_messages
+           SET payload_json = json_set(payload_json, '$.text', ?) WHERE message_id = ?`,
+        ).run(String.raw`The \*lit\* [港の〆切](<docs/a b.md>)`, `message:${threadId}:deadline`);
+      });
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const store = yield* ProjectionStore.ProjectionStoreV2;
+        const { search } = yield* ThreadSearch.ThreadSearch;
+        const found = (query: string) =>
+          Effect.map(search({ query }), ({ matches }) => matches.map((match) => match.threadId));
+        assert.isFalse(yield* hasPendingMigrations());
+        assert.isAbove(yield* pendingMessageSearchRefresh(sql), 0);
+        yield* MessageSearchRefresh.run();
+        assert.equal(yield* pendingMessageSearchRefresh(sql), 0);
+        const expected = yield* runMigrations().pipe(
+          Effect.andThen(searchTriggers),
+          Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" })),
+        );
+        assert.deepEqual(yield* searchTriggers, expected);
+        for (const query of ["*lit*", "〆切", "港の〆切"]) {
+          assert.deepEqual(yield* found(query), [threadId], query);
+        }
+        // Upstream no longer writes updatedAt into the payload, so the column has the newer time.
+        assert.equal(DateTime.formatIso((yield* store.getThread(threadId)).updatedAt), touched);
+      }).pipe(Effect.provide(openedBy(file)));
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
   it.effect(
     "a database with a migration this build has not checked is refused and left as it was",
     () =>
       Effect.gen(function* () {
-        const later = [180, "LaterUpstreamMigration"] as const;
+        const later = [183, "LaterUpstreamMigration"] as const;
         const { file, ledger } = yield* upstreamDatabase(newest, (db) =>
           db
             .prepare("INSERT INTO effect_sql_migrations (migration_id, name) VALUES (?, ?)")

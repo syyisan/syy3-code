@@ -1,12 +1,26 @@
 # Codex
 
-Use your ChatGPT plan or an existing Codex CLI login to code in syy3code.
+syy3code runs OpenAI's Codex CLI on your environment and uses the CLI's own sign-in. It can also
+connect a ChatGPT account through its own Codex runtime.
+
+## Set up Codex
+
+Select **Set up** next to Codex on the [Welcome page](./welcome-page.md#agents), or **Add provider → Codex →
+Sign in to Codex** in **Settings → Providers**. syy3code installs the Codex CLI if it is missing,
+then signs you in.
+
+- **Same computer**: OpenAI's sign-in page opens in your browser. Sign in with your ChatGPT account
+  and syy3code updates.
+- **Another device**: syy3code shows a code. Open the link, enter the code, and sign in. The first
+  time, turn on device code sign-in in your ChatGPT security settings.
+- **API key**: pick **API key** as the sign-in method and paste your key.
 
 ## Connect with ChatGPT
 
-Connect during onboarding or in **Settings → Providers**. For a remote machine,
-select that environment first. syy3code handles Codex installation; sign in on
-OpenAI and allow sharing of your ChatGPT plan.
+syy3code can also run its own Codex runtime on a ChatGPT account connection. Open
+**Settings → Providers → Add provider → Codex** and choose **Connect a ChatGPT account instead**.
+For a remote machine, select that environment first. Sign in on OpenAI and allow sharing of your
+ChatGPT plan. Connections you made earlier keep working.
 
 Manage shared usage and credits in ChatGPT through **Manage usage** in syy3code.
 If a request uses a feature that ChatGPT sharing does not support, use another

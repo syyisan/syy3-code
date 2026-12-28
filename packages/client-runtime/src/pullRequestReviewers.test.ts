@@ -3,6 +3,8 @@ import { describe, expect, it } from "@effect/vitest";
 import {
   hostReviewerQuery,
   mergeReviewerCandidates,
+  newestPullRequestCommitTime,
+  pullRequestReviewerEntries,
   reviewerCandidateView,
 } from "./pullRequestReviewers.ts";
 
@@ -14,6 +16,67 @@ const reviewer = (
     kind?: "user" | "team";
   },
 ) => ({ login, name, avatarUrl: null, id: login, kind, isRequested });
+
+describe("pullRequestReviewerEntries", () => {
+  const actor = (login: string) => ({ login, name: null, avatarUrl: null });
+  const review = (
+    id: string,
+    login: string,
+    reviewState: string,
+    createdAt: string,
+    approvalConfirmed?: boolean,
+  ) => ({
+    id,
+    kind: "review" as const,
+    author: actor(login),
+    body: "",
+    createdAt,
+    url: null,
+    path: null,
+    reviewState,
+    ...(approvalConfirmed === undefined ? {} : { approvalConfirmed }),
+  });
+  const commit = (committedDate: string) => ({ oid: "a", messageHeadline: "", committedDate });
+
+  it("counts only the approvals the host confirms as current", () => {
+    const entries = pullRequestReviewerEntries({
+      commits: [commit("2026-07-05T00:00:00Z")],
+      comments: [
+        review("1", "current", "APPROVED", "2026-07-01T00:00:00Z", true),
+        review("2", "reset", "APPROVED", "2026-07-06T00:00:00Z", false),
+        review("3", "withdrew", "APPROVED", "2026-07-01T00:00:00Z", false),
+        review("4", "withdrew", "DISMISSED", "2026-07-02T00:00:00Z"),
+        review("5", "unknown", "APPROVED", "2026-07-01T00:00:00Z"),
+      ],
+    });
+    expect(entries.map((entry) => [entry.author?.login, entry.outdated])).toEqual([
+      ["current", false],
+      ["unknown", true],
+    ]);
+  });
+
+  it("keeps a confirmed approver whose approval note is missing from a truncated history", () => {
+    const entries = pullRequestReviewerEntries({
+      commits: [],
+      comments: [review("1", "Ada", "APPROVED", "2026-07-01T00:00:00Z", false)],
+      currentApprovers: [actor("ada"), actor("grace")],
+    });
+    expect(entries.map((entry) => [entry.author?.login, entry.reviewState])).toEqual([
+      ["ada", "APPROVED"],
+      ["grace", "APPROVED"],
+    ]);
+  });
+
+  it("orders commit instants rather than their text", () => {
+    expect(
+      newestPullRequestCommitTime([
+        commit("2026-07-05T00:30:00Z"),
+        commit("2026-07-05T01:00:00+02:00"),
+        commit("not a date"),
+      ]),
+    ).toBe(Date.parse("2026-07-05T00:30:00Z"));
+  });
+});
 
 describe("mergeReviewerCandidates", () => {
   it("narrows the loaded candidates by login or name", () => {

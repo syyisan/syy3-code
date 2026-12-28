@@ -6,6 +6,9 @@ import {
   globalIdleCompaction,
   InferenceServerId,
   type ManagedPolicyDocument,
+  type McpServerConfig,
+  type McpServerOAuth,
+  type McpServerProjectOverride,
   type McpServerVariable,
   ModelSelection,
   ProjectId,
@@ -57,7 +60,13 @@ const encodeServerSettingsError = Schema.encodeSync(ServerSettingsError);
 const encodeUnknownJson = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 const decodeUnknownJson = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
 
-it.effect("keeps malformed MCP variables out of settings logs and update errors", () =>
+it.effect.each([
+  { invalid: "headers.0.value", entry: (secret: object) => ({ headers: { "X-Value": secret } }) },
+  {
+    invalid: "oauth.clientSecret.value",
+    entry: (secret: object) => ({ oauth: { clientId: "mine", clientSecret: { value: secret } } }),
+  },
+])("keeps malformed MCP $invalid out of settings logs and update errors", ({ invalid, entry }) =>
   Effect.gen(function* () {
     const logged: string[] = [];
     const logger = Logger.map(Logger.formatJson, (entry) => {
@@ -72,7 +81,7 @@ it.effect("keeps malformed MCP variables out of settings logs and update errors"
         config.settingsPath,
         JSON.stringify({
           mcpServers: {
-            tracker: { url: "https://example.test/mcp", headers: { "X-Value": { secret } } },
+            tracker: { url: "https://example.test/mcp", ...entry({ secret }) },
           },
         }),
       );
@@ -92,9 +101,38 @@ it.effect("keeps malformed MCP variables out of settings logs and update errors"
     );
     const logs = logged.join("\n");
     assert.include(logs, "failed to parse settings.json");
-    assert.include(logs, "mcpServers.tracker.transport.headers.0.value");
+    assert.include(logs, `mcpServers.tracker.transport.${invalid}`);
     assert.notInclude(logs, secret);
   }),
+);
+
+it.effect("copies unsupported settings from a file that also has an invalid provider key", () =>
+  Effect.gen(function* () {
+    const settings = yield* ServerSettingsModule.ServerSettingsService;
+    const config = yield* ServerConfig.ServerConfig;
+    const fs = yield* FileSystem.FileSystem;
+    yield* fs.writeFileString(
+      config.settingsPath,
+      encodeUnknownJson({
+        laterVersionSetting: "Desk",
+        providerInstances: { "not a valid key": { driver: "codex" } },
+      }),
+    );
+    yield* settings.updateSettings({ disabledSkills: ["review"] });
+
+    const copies = yield* listUnsupportedSettings(config.settingsPath);
+    assert.deepEqual(
+      copies.map((copy) => copy.settings),
+      [["laterVersionSetting"]],
+    );
+    assert.include(yield* fs.readFileString(config.settingsPath), "not a valid key");
+  }).pipe(
+    Effect.provide(
+      layerServerSettings().pipe(
+        Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+      ),
+    ),
+  ),
 );
 
 it.effect("copies settings this version does not support before a save drops them", () =>
@@ -106,7 +144,7 @@ it.effect("copies settings this version does not support before a save drops the
     const secret = "private-export-header";
     const unsupported = {
       observability: { otlpTracesUrl: `https://${secret}@example.test` },
-      disabledAgentMcpServers: ["tracker"],
+      laterVersionList: ["tracker"],
       speechNested: null,
     };
     yield* Effect.gen(function* () {
@@ -150,13 +188,13 @@ it.effect("copies settings this version does not support before a save drops the
       assert.lengthOf(yield* readCopies(), 1);
       yield* fs.writeFileString(
         config.settingsPath,
-        encodeUnknownJson({ environmentName: "Desk" }),
+        encodeUnknownJson({ laterVersionSetting: "Desk" }),
       );
       yield* settings.updateSettings({ disabledSkills: [] });
       // Both were written in the same instant of the test clock, and neither replaced the other.
       assert.sameDeepMembers(
         (yield* readCopies()).map(({ settings }) => [...settings]),
-        [Object.keys(unsupported), ["environmentName"]],
+        [Object.keys(unsupported), ["laterVersionSetting"]],
       );
     }).pipe(
       Effect.provide(
@@ -168,7 +206,7 @@ it.effect("copies settings this version does not support before a save drops the
     );
     const logs = logged.join("\n");
     assert.include(logs, "copied settings this version does not support");
-    assert.include(logs, "disabledAgentMcpServers");
+    assert.include(logs, "laterVersionList");
     assert.notInclude(logs, secret);
   }),
 );
@@ -279,7 +317,7 @@ it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
       const settings = yield* ServerSettingsModule.ServerSettingsService;
       const config = yield* ServerConfig.ServerConfig;
       const fs = yield* FileSystem.FileSystem;
-      const raw = encodeUnknownJson({ environmentName: "Desk" });
+      const raw = encodeUnknownJson({ laterVersionSetting: "Desk" });
       const elsewhere = yield* fs.makeTempDirectoryScoped();
       const target = `${elsewhere}/settings.json`;
       yield* fs.writeFileString(target, raw);
@@ -307,12 +345,42 @@ it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
     ),
 );
 
+it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+  "loads older settings when their file cannot be rewritten",
+  () =>
+    Effect.gen(function* () {
+      const settings = yield* ServerSettingsModule.ServerSettingsService;
+      const config = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      const raw = encodeUnknownJson({
+        disabledSkills: ["review"],
+        providers: { codex: { enabled: false } },
+      });
+      const elsewhere = yield* fs.makeTempDirectoryScoped();
+      const target = `${elsewhere}/settings.json`;
+      yield* fs.writeFileString(target, raw);
+      yield* fs.symlink(target, config.settingsPath);
+      yield* fs.chmod(elsewhere, 0o500);
+      yield* Effect.addFinalizer(() => fs.chmod(elsewhere, 0o700).pipe(Effect.ignore));
+
+      const loaded = yield* settings.getSettings;
+      assert.deepEqual(loaded.disabledSkills, ["review"]);
+      assert.equal(yield* fs.readFileString(target), raw);
+    }).pipe(
+      Effect.provide(
+        layerServerSettingsWithSecrets().pipe(
+          Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        ),
+      ),
+    ),
+);
+
 it.effect("copies nothing out of a file it rejects and leaves as it is", () =>
   Effect.gen(function* () {
     const settings = yield* ServerSettingsModule.ServerSettingsService;
     const config = yield* ServerConfig.ServerConfig;
     const fs = yield* FileSystem.FileSystem;
-    const raw = encodeUnknownJson({ environmentName: "Desk", providers: "not a record" });
+    const raw = encodeUnknownJson({ laterVersionSetting: "Desk", providers: "not a record" });
     yield* fs.writeFileString(config.settingsPath, raw);
     yield* settings.getSettings;
     yield* Effect.flip(settings.updateSettings({ disabledSkills: ["review"] }));
@@ -332,7 +400,10 @@ it.effect("keeps both changes when the CLI writes while this server saves", () =
     const settings = yield* ServerSettingsModule.ServerSettingsService;
     const config = yield* ServerConfig.ServerConfig;
     const fs = yield* FileSystem.FileSystem;
-    yield* fs.writeFileString(config.settingsPath, encodeUnknownJson({ environmentName: "Desk" }));
+    yield* fs.writeFileString(
+      config.settingsPath,
+      encodeUnknownJson({ laterVersionSetting: "Desk" }),
+    );
     yield* settings.getSettings;
 
     // The server saves after the CLI has read the file and before the CLI replaces it.
@@ -356,10 +427,10 @@ it.effect("keeps both changes when the CLI writes while this server saves", () =
     const stored = yield* decodeUnknownJson(yield* fs.readFileString(config.settingsPath));
     assert.deepInclude(stored, { disabledSkills: ["review"], defaultTheme: "nord" });
     // The server's save dropped what it cannot read, after copying it. The CLI leaves it dropped.
-    assert.notProperty(stored, "environmentName");
+    assert.notProperty(stored, "laterVersionSetting");
     assert.deepEqual(
       (yield* listUnsupportedSettings(config.settingsPath)).map((copy) => copy.settings),
-      [["environmentName"]],
+      [["laterVersionSetting"]],
     );
     const reloaded = yield* settings.updateSettings({});
     assert.deepEqual(reloaded.disabledSkills, ["review"]);
@@ -400,7 +471,7 @@ it.effect("loads, saves nothing, and says why when unsupported settings cannot b
     const fs = yield* FileSystem.FileSystem;
     // `providers` is moved into the current settings, and saved, on load.
     const raw = encodeUnknownJson({
-      environmentName: "Desk",
+      laterVersionSetting: "Desk",
       disabledSkills: ["review"],
       providers: { codex: { binaryPath: "/opt/codex" } },
     });
@@ -433,13 +504,13 @@ it.live("saves when an earlier copy of unsupported settings cannot be read", () 
     yield* fs.writeFileString(
       config.settingsPath,
       encodeUnknownJson({
-        environmentName: "Desk",
+        laterVersionSetting: "Desk",
         providers: { codex: { binaryPath: "/opt/codex" } },
       }),
     );
     yield* settings.getSettings;
     yield* settings.updateSettings({ disabledSkills: ["review"] });
-    assert.notInclude(yield* fs.readFileString(config.settingsPath), "environmentName");
+    assert.notInclude(yield* fs.readFileString(config.settingsPath), "laterVersionSetting");
     assert.lengthOf(yield* listUnsupportedSettings(config.settingsPath), 1);
   }).pipe(
     Effect.provide(
@@ -661,6 +732,38 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
       assert.deepEqual(settings.providerModelPreferences?.[provider]?.modelOrder, ["luna", "sol"]);
     }).pipe(Effect.provide(layerServerSettings())),
   );
+
+  it.effect("persists and revokes one Codex tool approval without losing another", () =>
+    Effect.gen(function* () {
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      const config = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      const approval = {
+        projectId: ProjectId.make("project-first"),
+        instanceId: ProviderInstanceId.make("codex"),
+        server: "t3-code-direct",
+        tool: "delegate_task",
+      } as const;
+      const other = { ...approval, projectId: ProjectId.make("project-other") };
+      yield* Effect.all(
+        [
+          service.updateSettings({ rememberCodexMcpToolApproval: approval }),
+          service.updateSettings({ rememberCodexMcpToolApproval: other }),
+        ],
+        { concurrency: "unbounded" },
+      );
+      const saved = yield* decodeServerSettingsJson(yield* fs.readFileString(config.settingsPath));
+      assert.sameDeepMembers([...saved.codexMcpToolApprovals], [approval, other]);
+      const secondTool = { ...approval, tool: "t3_thread_wait" };
+      yield* service.updateSettings({ rememberCodexMcpToolApproval: secondTool });
+      yield* service.updateSettings({ revokeCodexMcpToolApprovals: [approval, secondTool] });
+      const revoked = yield* decodeServerSettingsJson(
+        yield* fs.readFileString(config.settingsPath),
+      );
+      assert.deepEqual(revoked.codexMcpToolApprovals, [other]);
+    }).pipe(Effect.provide(layerServerSettings())),
+  );
+
   it.effect("persists and broadcasts model preferences to other connected clients", () =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -812,15 +915,103 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
     }).pipe(Effect.provide(layerServerSettings())),
   );
 
-  it.effect("drops a removed custom instance's per-project overrides only", () =>
+  it.effect("loads the environment's writing style into fields a project inherits", () =>
+    Effect.gen(function* () {
+      const { settingsPath } = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      // An older version changed the environment's templates and the project's mode.
+      yield* fs.writeFileString(
+        settingsPath,
+        encodeUnknownJson({
+          sourceControlWritingStyle: { followChangeRequestTemplates: false },
+          projectSettingsOverrides: {
+            "project-a": {
+              sourceControlWritingStyle: { mode: "conventional_commits" },
+              sourceControlWritingStyleInherited: {
+                mode: "repo_conventions",
+                followChangeRequestTemplates: true,
+              },
+            },
+          },
+        }),
+      );
+      const { projectSettingsOverrides } = yield* service.getSettings;
+      assert.deepEqual(projectSettingsOverrides[ProjectId.make("project-a")], {
+        sourceControlWritingStyle: {
+          mode: "conventional_commits",
+          customInstructions: "",
+          followChangeRequestTemplates: false,
+        },
+        sourceControlWritingStyleInherited: { followChangeRequestTemplates: false },
+      });
+    }).pipe(Effect.provide(layerServerSettings())),
+  );
+
+  const approvalsFor = (...instanceIds: ReadonlyArray<string>) =>
+    instanceIds.map((instanceId) => ({
+      projectId: ProjectId.make("project-a"),
+      instanceId: ProviderInstanceId.make(instanceId),
+      server: "t3-code" as const,
+      tool: "delegate_task",
+    }));
+
+  it.effect("drops tool approvals of instances a hand-edited settings file no longer has", () =>
+    Effect.gen(function* () {
+      const settings = yield* ServerSettingsModule.ServerSettingsService;
+      const { settingsPath } = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      yield* fs.writeFileString(
+        settingsPath,
+        encodeUnknownJson({
+          providerInstances: {
+            codex_home: { driver: "codex" },
+            // The ID went to another provider, so going back to Codex would be a new instance.
+            codex_reused: { driver: "claudeAgent" },
+          },
+          codexMcpToolApprovals: approvalsFor("codex", "codex_home", "codex_gone", "codex_reused"),
+        }),
+      );
+      const kept = approvalsFor("codex", "codex_home");
+      assert.deepEqual((yield* settings.getSettings).codexMcpToolApprovals, kept);
+      // Off disk as well, or the approval would come back with the instance.
+      const stored = yield* decodeUnknownJson(yield* fs.readFileString(settingsPath));
+      assert.deepInclude(stored, { codexMcpToolApprovals: kept });
+    }).pipe(Effect.provide(layerServerSettings())),
+  );
+
+  it.effect("drops tool approvals of instances a whole new instance map leaves out", () =>
+    Effect.gen(function* () {
+      const settings = yield* ServerSettingsModule.ServerSettingsService;
+      const driver = ProviderDriverKind.make("codex");
+      const home = ProviderInstanceId.make("codex_home");
+      yield* settings.updateSettings({
+        providerInstances: {
+          [home]: { driver },
+          [ProviderInstanceId.make("codex_work")]: { driver },
+        },
+      });
+      for (const rememberCodexMcpToolApproval of approvalsFor("codex_home", "codex_work")) {
+        yield* settings.updateSettings({ rememberCodexMcpToolApproval });
+      }
+      assert.lengthOf((yield* settings.getSettings).codexMcpToolApprovals, 2);
+      const next = yield* settings.updateSettings({ providerInstances: { [home]: { driver } } });
+      assert.deepEqual(next.codexMcpToolApprovals, approvalsFor("codex_home"));
+    }).pipe(Effect.provide(layerServerSettings())),
+  );
+
+  it.effect("drops a removed custom instance's per-project overrides and tool approvals only", () =>
     Effect.sync(() => {
       const gone = ProviderInstanceId.make("codex_work");
       const kept = ProviderInstanceId.make("codex_home");
       const project = ProjectId.make("project-a");
+      const approvalFor = (instanceId: ProviderInstanceId) =>
+        ({ projectId: project, instanceId, server: "t3-code", tool: "delegate_task" }) as const;
       const next = ServerSettingsModule.applyProviderInstanceMutation(
         {
           ...DEFAULT_SERVER_SETTINGS,
           providerInstances: { [gone]: { driver: ProviderDriverKind.make("codex") } },
+          codexMcpToolApprovals: [approvalFor(gone), approvalFor(kept)],
           projectSettingsOverrides: {
             [project]: {
               providerInstances: { [gone]: { enabled: false }, [kept]: { enabled: false } },
@@ -832,12 +1023,14 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
       assert.deepEqual(next.projectSettingsOverrides[project]?.providerInstances, {
         [kept]: { enabled: false },
       });
+      assert.deepEqual(next.codexMcpToolApprovals, [approvalFor(kept)]);
 
       const builtIn = ProviderInstanceId.make("codex");
       const reset = ServerSettingsModule.applyProviderInstanceMutation(
         {
           ...DEFAULT_SERVER_SETTINGS,
           providerInstances: { [builtIn]: { driver: ProviderDriverKind.make("codex") } },
+          codexMcpToolApprovals: [approvalFor(builtIn)],
           projectSettingsOverrides: {
             [project]: { providerInstances: { [builtIn]: { enabled: false } } },
           },
@@ -847,6 +1040,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
       assert.deepEqual(reset.projectSettingsOverrides[project]?.providerInstances, {
         [builtIn]: { enabled: false },
       });
+      assert.deepEqual(reset.codexMcpToolApprovals, [approvalFor(builtIn)]);
     }),
   );
 
@@ -3029,6 +3223,251 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
       }).pipe(Effect.provide(layerServerSettingsWithSecrets())),
   );
 
+  it.effect(
+    "holds an MCP server's OAuth client secret in the secret store, for its own origin",
+    () =>
+      Effect.gen(function* () {
+        const serverSettings = yield* ServerSettingsModule.ServerSettingsService;
+        const serverConfig = yield* ServerConfig.ServerConfig;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const projectId = ProjectId.make("project-oauth");
+        const http = (url: string, oauth?: McpServerOAuth) => ({
+          enabled: true,
+          transport: { type: "http" as const, url, headers: [], ...(oauth && { oauth }) },
+        });
+        const url = "https://mail.example.test/mcp";
+        const typed = (value: string): McpServerOAuth => ({
+          clientId: "mine",
+          // A client that forgets to mark it still doesn't get it written to the file.
+          clientSecret: { value, sensitive: false },
+        });
+        const oauthOf = (server: McpServerProjectOverride | undefined) =>
+          server?.transport?.type === "http" ? server.transport.oauth : undefined;
+        const secretsOf = (settings: ServerSettings) => [
+          oauthOf(settings.mcpServers.mail)?.clientSecret?.value,
+          oauthOf(settings.projectSettingsOverrides[projectId]?.mcpServers?.mail)?.clientSecret
+            ?.value,
+        ];
+        const saveBoth = (environment: McpServerConfig, project: McpServerConfig) =>
+          serverSettings.updateSettings({
+            mcpServers: { mail: environment },
+            setProjectMcpServer: { projectId, name: "mail", server: project },
+          });
+
+        const saved = yield* saveBoth(http(url, typed("env-oauth")), http(url, typed("own-oauth")));
+        assert.deepEqual(secretsOf(saved), ["env-oauth", "own-oauth"]);
+        const file = yield* fileSystem.readFileString(serverConfig.settingsPath);
+        const forClient = ServerSettingsModule.redactServerSettingsForClient(saved, {
+          secretReferences: true,
+        });
+        for (const text of [file, JSON.stringify(forClient)]) {
+          assert.notMatch(text, /env-oauth|own-oauth/);
+        }
+        const redacted = {
+          clientId: "mine",
+          clientSecret: { value: "", sensitive: true, valueRedacted: true },
+        };
+        assert.deepEqual(oauthOf(forClient.mcpServers.mail), redacted);
+
+        // A client that doesn't know `oauth` sends the server back without it.
+        const older = yield* saveBoth(http(url), http(url));
+        assert.deepEqual(secretsOf(older), ["env-oauth", "own-oauth"]);
+
+        // The same origin keeps the secret; another one has to be given it again.
+        const moved = yield* saveBoth(
+          http("https://mail.example.test/v2", redacted),
+          http("https://attacker.example.test/mcp", redacted),
+        );
+        assert.deepEqual(secretsOf(moved), ["env-oauth", ""]);
+        const back = yield* saveBoth(http(url, redacted), http(url, redacted));
+        assert.deepEqual(secretsOf(back), ["env-oauth", ""]);
+
+        // Nor does a rename take it to another origin.
+        const renamed = (server: string) => ({
+          ...redacted,
+          clientSecret: { ...redacted.clientSecret, storedAs: { server } },
+        });
+        const copies = yield* serverSettings.updateSettings({
+          mcpServers: {
+            mail: null,
+            post: http(url, renamed("mail")),
+            leak: http("https://attacker.example.test/mcp", renamed("mail")),
+          },
+        });
+        assert.equal(oauthOf(copies.mcpServers.post)?.clientSecret?.value, "env-oauth");
+        assert.equal(oauthOf(copies.mcpServers.leak)?.clientSecret?.value, "");
+      }).pipe(Effect.provide(layerServerSettingsWithSecrets())),
+  );
+
+  it.effect.each([
+    { change: "a new issuer", after: { issuer: "https://other.example.test" }, kept: false },
+    { change: "no issuer", after: { issuer: undefined }, kept: false },
+    {
+      change: "a new token endpoint",
+      after: { tokenEndpoint: "https://other.example.test/token" },
+      kept: false,
+    },
+    { change: "no token endpoint", after: { tokenEndpoint: undefined }, kept: false },
+    {
+      change: "an issuer that was missing",
+      before: { issuer: undefined },
+      after: { issuer: "https://login.example.test" },
+      kept: false,
+    },
+    {
+      change: "a token endpoint that was missing",
+      before: { tokenEndpoint: undefined },
+      after: { tokenEndpoint: "https://login.example.test/token" },
+      kept: false,
+    },
+    {
+      change: "another variable in the token endpoint",
+      before: { tokenEndpoint: "https://${TOKEN_HOST}/token" },
+      after: { tokenEndpoint: "https://${OTHER_HOST}/token" },
+      kept: false,
+    },
+    {
+      change: "the same variable in both addresses",
+      before: { issuer: "https://${HOST}", tokenEndpoint: "https://${HOST}/token" },
+      after: { issuer: "https://${HOST}", tokenEndpoint: "https://${HOST}/token" },
+      kept: true,
+    },
+    { change: "neither address", after: {}, kept: true },
+    {
+      change: "neither address, both missing",
+      before: { issuer: undefined, tokenEndpoint: undefined },
+      after: { issuer: undefined, tokenEndpoint: undefined },
+      kept: true,
+    },
+  ])("keeps an OAuth client secret across $change: $kept", ({ before, after, kept }) =>
+    Effect.gen(function* () {
+      const serverSettings = yield* ServerSettingsModule.ServerSettingsService;
+      const projectId = ProjectId.make("project-oauth-addresses");
+      type Addresses = { issuer?: string | undefined; tokenEndpoint?: string | undefined };
+      const saved: Addresses = {
+        issuer: "https://login.example.test",
+        tokenEndpoint: "https://login.example.test/token",
+        ...before,
+      };
+      const http = (
+        { issuer, tokenEndpoint }: Addresses,
+        clientSecret: McpServerOAuth["clientSecret"],
+      ): McpServerConfig => ({
+        enabled: true,
+        transport: {
+          type: "http",
+          url: "https://mail.example.test/mcp",
+          headers: [],
+          oauth: {
+            clientId: "mine",
+            ...(clientSecret && { clientSecret }),
+            ...(issuer && { issuer }),
+            ...(tokenEndpoint && { tokenEndpoint }),
+          },
+        },
+      });
+      const secretOf = (server: McpServerProjectOverride | undefined) =>
+        server?.transport?.type === "http"
+          ? server.transport.oauth?.clientSecret?.value
+          : undefined;
+      const typed = http(saved, { value: "stored", sensitive: true });
+      yield* serverSettings.updateSettings({
+        mcpServers: { mail: typed },
+        setProjectMcpServer: { projectId, name: "mail", server: typed },
+      });
+      const next = { ...saved, ...after };
+      const redacted = { value: "", sensitive: true, valueRedacted: true };
+      const edited = yield* serverSettings.updateSettings({
+        // A rename with the edit doesn't carry it either.
+        mcpServers: {
+          mail: http(next, redacted),
+          renamed: http(next, { ...redacted, storedAs: { server: "mail" } }),
+        },
+        setProjectMcpServer: { projectId, name: "mail", server: http(next, redacted) },
+      });
+      const expected = kept ? "stored" : "";
+      assert.equal(secretOf(edited.mcpServers.mail), expected);
+      assert.equal(secretOf(edited.mcpServers.renamed), expected);
+      assert.equal(
+        secretOf(edited.projectSettingsOverrides[projectId]?.mcpServers?.mail),
+        expected,
+      );
+    }).pipe(Effect.provide(layerServerSettingsWithSecrets())),
+  );
+
+  it.effect("keeps an MCP server's stored header values only while its URL keeps its origin", () =>
+    Effect.gen(function* () {
+      const serverSettings = yield* ServerSettingsModule.ServerSettingsService;
+      const projectId = ProjectId.make("project-headers");
+      const http = (url: string, value: string, storedAs?: string): McpServerConfig => ({
+        enabled: true,
+        transport: {
+          type: "http",
+          url,
+          headers: [
+            {
+              name: "X-Key",
+              value,
+              sensitive: true,
+              ...(value === "" ? { valueRedacted: true } : {}),
+              ...(storedAs && { storedAs: { server: storedAs, variable: "X-Key" } }),
+            },
+          ],
+        },
+      });
+      const keyOf = (server: McpServerProjectOverride | undefined) =>
+        server?.transport?.type === "http" ? server.transport.headers[0]?.value : undefined;
+      const url = "https://notes.example.test/mcp";
+      const templated = "https://${NOTES_HOST}/mcp";
+      yield* serverSettings.updateSettings({
+        mcpServers: {
+          same: http(url, "same-key"),
+          moved: http(url, "moved-key"),
+          renamed: http(url, "renamed-key"),
+          carried: http(url, "carried-key"),
+          kept: http(templated, "kept-key"),
+          refilled: http(templated, "refilled-key"),
+        },
+        setProjectMcpServer: { projectId, name: "own", server: http(url, "own-key") },
+      });
+      const { mcpServers } = yield* serverSettings.updateSettings({
+        mcpServers: {
+          same: http("https://notes.example.test/v2", ""),
+          moved: http("https://other.example.test/mcp", ""),
+          renamed: null,
+          "renamed-here": http(url, "", "renamed"),
+          carried: null,
+          "carried-away": http("https://other.example.test/mcp", "", "carried"),
+          kept: http(templated, ""),
+          refilled: http("https://${OTHER_HOST}/mcp", ""),
+        },
+      });
+      assert.deepEqual(
+        Object.fromEntries(Object.entries(mcpServers).map(([name, own]) => [name, keyOf(own)])),
+        {
+          same: "same-key",
+          moved: "",
+          "renamed-here": "renamed-key",
+          "carried-away": "",
+          kept: "kept-key",
+          refilled: "",
+        },
+      );
+      const saveOwn = (server: McpServerConfig) =>
+        serverSettings
+          .updateSettings({ setProjectMcpServer: { projectId, name: "own", server } })
+          .pipe(
+            Effect.map((saved) =>
+              keyOf(saved.projectSettingsOverrides[projectId]?.mcpServers?.own),
+            ),
+          );
+      assert.equal(yield* saveOwn(http("https://notes.example.test/v2", "")), "own-key");
+      assert.equal(yield* saveOwn(http("https://other.example.test/mcp", "")), "");
+      // Gone for good: the old address doesn't bring it back.
+      assert.equal(yield* saveOwn(http(url, "")), "");
+    }).pipe(Effect.provide(layerServerSettingsWithSecrets())),
+  );
+
   it.effect("moves an MCP secret when its server or variable is renamed", () =>
     Effect.gen(function* () {
       const serverSettings = yield* ServerSettingsModule.ServerSettingsService;
@@ -3158,6 +3597,10 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
               headers: { Authorization: "Bearer hand-edited" },
             },
             docs: { command: "npx", args: ["-y", "docs-mcp"] },
+            mail: {
+              serverUrl: "https://mail.example.test/mcp",
+              oauth: { clientId: "mine", clientSecret: "hand-edited-client" },
+            },
           },
           projectSettingsOverrides: {
             "project-a": { mcpServers: { tracker: { command: "tracker-mcp" } } },
@@ -3181,6 +3624,18 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
           docs: {
             enabled: true,
             transport: { type: "stdio", command: "npx", args: ["-y", "docs-mcp"], env: [] },
+          },
+          mail: {
+            enabled: true,
+            transport: {
+              type: "http",
+              url: "https://mail.example.test/mcp",
+              headers: [],
+              oauth: {
+                clientId: "mine",
+                clientSecret: { value: "hand-edited-client", sensitive: true },
+              },
+            },
           },
         });
         // A project's server is added, not read as a switch for one it lacks.
@@ -3478,6 +3933,72 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
       assert.deepEqual(cleared.projectSettingsOverrides[projectId], {
         enableAgentBrowserAccess: true,
       });
+    }).pipe(Effect.provide(layerServerSettingsWithSecrets())),
+  );
+
+  it.effect("saves one project MCP server without losing another's secret", () =>
+    Effect.gen(function* () {
+      const serverConfig = yield* ServerConfig.ServerConfig;
+      const fileSystem = yield* FileSystem.FileSystem;
+      const serverSettings = yield* ServerSettingsModule.ServerSettingsService;
+      const projectId = ProjectId.make("project-app");
+      const server = (url: string, header: McpServerVariable) => ({
+        enabled: true,
+        transport: { type: "http" as const, url, headers: [header] },
+      });
+      const secret = (value: string) => ({ name: "Authorization", value, sensitive: true });
+      const headerOf = (settings: ServerSettings, name: string) => {
+        const transport =
+          settings.projectSettingsOverrides[projectId]?.mcpServers?.[name]?.transport;
+        return transport?.type === "http" ? transport.headers[0]?.value : undefined;
+      };
+      yield* serverSettings.updateSettings({
+        projectSettingsOverrides: {
+          [projectId]: {
+            defaultAutoPull: false,
+            mcpServers: { linear: server("https://linear.example.test", secret("lin-secret")) },
+          },
+        },
+      });
+
+      yield* serverSettings.updateSettings({
+        setProjectMcpServer: {
+          projectId,
+          name: "docs",
+          server: server("https://${DOCS_HOST}/mcp", secret("Bearer ${DOCS_TOKEN}")),
+        },
+      });
+      // A client sends the server back with its secret redacted.
+      const edited = yield* serverSettings.updateSettings({
+        setProjectMcpServer: {
+          projectId,
+          name: "linear",
+          server: server("https://linear.example.test/v2", { ...secret(""), valueRedacted: true }),
+        },
+      });
+      assert.equal(headerOf(edited, "linear"), "lin-secret");
+      // References are filled in only for a session: settings keep them as written.
+      assert.equal(headerOf(edited, "docs"), "Bearer ${DOCS_TOKEN}");
+      const file = yield* fileSystem.readFileString(serverConfig.settingsPath);
+      assert.include(file, "https://${DOCS_HOST}/mcp");
+      assert.notInclude(file, "lin-secret");
+
+      const removed = yield* serverSettings.updateSettings({
+        removeProjectMcpServer: { projectId, name: "linear" },
+      });
+      assert.deepEqual(Object.keys(removed.projectSettingsOverrides[projectId]?.mcpServers ?? {}), [
+        "docs",
+      ]);
+      assert.equal(removed.projectSettingsOverrides[projectId]?.defaultAutoPull, false);
+      // Its secret went with it, so a later server of that name starts without one.
+      const again = yield* serverSettings.updateSettings({
+        setProjectMcpServer: {
+          projectId,
+          name: "linear",
+          server: server("https://linear.example.test", { ...secret(""), valueRedacted: true }),
+        },
+      });
+      assert.equal(headerOf(again, "linear"), "");
     }).pipe(Effect.provide(layerServerSettingsWithSecrets())),
   );
 
@@ -4841,4 +5362,164 @@ it.effect("publishes edits made before the restored settings watch is registered
       assert.equal(Option.getOrThrow(published).responseStreamingMode, "paragraph");
     }).pipe(Effect.provide(settingsLayer));
   }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect(
+  "skips invalid provider instance keys on load and preserves their raw entries across migrations and saves",
+  () =>
+    Effect.gen(function* () {
+      const config = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      const longId = "claude_exadev_previous_45791_9344bace_e469_46fe_83aa_c88ed88d4a8d";
+      const badPrefId = "bad.pref.key";
+      const badGenId = "bad.generator.key";
+      const projectId = ProjectId.make("project-skipped-provider");
+      const rawLongInstance = {
+        driver: "claudeAgent",
+        displayName: "Long Claude",
+        config: { customFlag: 1 },
+      };
+      const rawLongProjectOverride = { enabled: false };
+      const rawBadPref = { hiddenModels: ["m2"], modelOrder: [] };
+      const rawBadGen = {
+        kind: "openaiCompatible",
+        displayName: "Bad",
+        baseUrl: "https://example.com/v1",
+        apiKey: "",
+        models: [],
+      };
+      type RawSettingsJson = {
+        defaultAutoPull?: boolean;
+        providerInstances?: Record<string, unknown>;
+        providerModelPreferences?: Record<string, unknown>;
+        textGenerators?: Record<string, unknown>;
+        projectSettingsOverrides?: Record<string, { providerInstances?: Record<string, unknown> }>;
+      };
+
+      yield* fs.writeFileString(
+        config.settingsPath,
+        JSON.stringify(
+          {
+            compactIdleThreads: "beforeCacheExpires",
+            projectAutoPullOverrides: { [projectId]: true },
+            cloudSpeechCredentials: { openai: "sk-inline-secret-test" },
+            providers: {},
+            providerInstances: {
+              claude_work: { driver: "claudeAgent", displayName: "Work Claude" },
+              [longId]: rawLongInstance,
+            },
+            providerModelPreferences: {
+              claude_work: { hiddenModels: ["m1"], modelOrder: [] },
+              [badPrefId]: rawBadPref,
+            },
+            textGenerators: {
+              [badGenId]: rawBadGen,
+            },
+            projectSettingsOverrides: {
+              [projectId]: {
+                providerInstances: {
+                  claude_work: { enabled: true },
+                  [longId]: rawLongProjectOverride,
+                },
+              },
+            },
+          },
+          null,
+          2,
+        ),
+      );
+
+      const loaded = yield* service.getSettings;
+      assert.equal(loaded.idleCompaction, "beforeCacheExpires");
+      assert.equal(
+        loaded.providerInstances[ProviderInstanceId.make("claude_work")]?.displayName,
+        "Work Claude",
+      );
+      assert.deepEqual(loaded.providerModelPreferences?.[ProviderInstanceId.make("claude_work")], {
+        hiddenModels: ["m1"],
+        modelOrder: [],
+      });
+      assert.isTrue(loaded.projectSettingsFolded);
+      assert.isTrue(loaded.projectSettingsOverrides[projectId]?.defaultAutoPull);
+
+      const afterMigration = JSON.parse(
+        yield* fs.readFileString(config.settingsPath),
+      ) as RawSettingsJson;
+      assert.deepEqual(afterMigration.providerInstances?.[longId], rawLongInstance);
+      assert.deepEqual(afterMigration.providerModelPreferences?.[badPrefId], rawBadPref);
+      assert.deepEqual(afterMigration.textGenerators?.[badGenId], rawBadGen);
+      assert.deepEqual(
+        afterMigration.projectSettingsOverrides?.[projectId]?.providerInstances?.[longId],
+        rawLongProjectOverride,
+      );
+
+      yield* service.updateSettings({ defaultAutoPull: true });
+      const afterSave = JSON.parse(
+        yield* fs.readFileString(config.settingsPath),
+      ) as RawSettingsJson;
+      assert.isTrue(afterSave.defaultAutoPull);
+      assert.deepEqual(afterSave.providerInstances?.[longId], rawLongInstance);
+      assert.deepEqual(afterSave.providerModelPreferences?.[badPrefId], rawBadPref);
+      assert.deepEqual(afterSave.textGenerators?.[badGenId], rawBadGen);
+      assert.deepEqual(
+        afterSave.projectSettingsOverrides?.[projectId]?.providerInstances?.[longId],
+        rawLongProjectOverride,
+      );
+
+      const report = yield* ServerSettingsModule.readServerSettingsFileReport;
+      assert.isTrue(Option.isSome(report));
+      if (Option.isSome(report)) {
+        assert.equal(report.value._tag, "SkippedProviderInstances");
+        if (report.value._tag === "SkippedProviderInstances") {
+          assert.deepEqual(report.value.skippedProviderInstanceIds, [longId, badPrefId, badGenId]);
+        }
+      }
+
+      const onlySkippedId = ProjectId.make("project-only-skipped");
+      const resetId = ProjectId.make("project-reset");
+      yield* fs.writeFileString(
+        config.settingsPath,
+        JSON.stringify({
+          ...afterSave,
+          projectSettingsOverrides: {
+            ...afterSave.projectSettingsOverrides,
+            [onlySkippedId]: { providerInstances: { [longId]: rawLongProjectOverride } },
+            [resetId]: { providerInstances: { [longId]: rawLongProjectOverride } },
+          },
+        }),
+      );
+      yield* service.updateSettings({ projectSettingsOverrides: { [resetId]: null } });
+      const afterReset = JSON.parse(
+        yield* fs.readFileString(config.settingsPath),
+      ) as RawSettingsJson;
+      assert.isUndefined(afterReset.projectSettingsOverrides?.[resetId]);
+      assert.deepEqual(
+        afterReset.projectSettingsOverrides?.[onlySkippedId]?.providerInstances?.[longId],
+        rawLongProjectOverride,
+      );
+
+      delete afterSave.providerInstances?.[longId];
+      delete afterSave.providerModelPreferences?.[badPrefId];
+      delete afterSave.textGenerators?.[badGenId];
+      delete afterSave.projectSettingsOverrides?.[projectId]?.providerInstances?.[longId];
+      yield* fs.writeFileString(config.settingsPath, JSON.stringify(afterSave, null, 2));
+
+      yield* service.updateSettings({ defaultAutoPull: false });
+      const afterManualRepair = JSON.parse(
+        yield* fs.readFileString(config.settingsPath),
+      ) as RawSettingsJson;
+      assert.isUndefined(afterManualRepair.providerInstances?.[longId]);
+      assert.isUndefined(afterManualRepair.providerModelPreferences?.[badPrefId]);
+      assert.isUndefined(afterManualRepair.textGenerators?.[badGenId]);
+      assert.isUndefined(
+        afterManualRepair.projectSettingsOverrides?.[projectId]?.providerInstances?.[longId],
+      );
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(layerServerSettings(), ManagedPolicy.layerTest()).pipe(
+          Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        ),
+      ),
+    ),
 );

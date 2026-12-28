@@ -3,6 +3,27 @@ import { describe, expect, it } from "vite-plus/test";
 import { applyCommandOutputFrame, EMPTY_COMMAND_OUTPUT } from "./commandOutput.ts";
 
 describe("applyCommandOutputFrame", () => {
+  it("continues a live snapshot from a server that separates scrollback with a screen clear", () => {
+    const view = applyCommandOutputFrame(EMPTY_COMMAND_OUTPUT, {
+      kind: "replace",
+      text: "earlier\n" + "\n".repeat(63) + "\u001b[2Jinstalling 10%\r\u001b[3",
+      truncated: true,
+      running: true,
+    });
+    expect(view.output.text).toBe("earlier\ninstalling 10%");
+    expect(
+      applyCommandOutputFrame(view, {
+        kind: "append",
+        text: "2m\u001b[2Kinstalled\u001b[0m\n",
+        truncated: false,
+        running: true,
+      }).output,
+    ).toMatchObject({
+      text: "earlier\n\u001b[0;32minstalled\u001b[0m\n",
+      truncated: true,
+    });
+  });
+
   it("continues an escape and a redraw split across appends", () => {
     let view = applyCommandOutputFrame(EMPTY_COMMAND_OUTPUT, {
       kind: "replace",

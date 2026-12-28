@@ -28,11 +28,11 @@ export function SourceControlAppAccessNotice(props: {
   const definition = props.provider ? sourceControlClients.find(props.provider) : undefined;
   const appSignIn = definition?.credentials?.appSignIn;
   const host = (props.host ?? definition?.publicHost ?? "").toLowerCase();
-  const signedIn = useEnvironmentSettings(props.environmentId, (settings) =>
-    definition === undefined
-      ? false
-      : (readHostCredentialSettings(settings, definition.kind).signIns[host] ?? "").length > 0,
-  );
+  const signedIn = useEnvironmentSettings(props.environmentId, (settings) => {
+    if (definition === undefined) return false;
+    const { signIns } = readHostCredentialSettings(settings, definition.kind);
+    return Object.hasOwn(signIns, host) && (signIns[host] ?? "").length > 0;
+  });
   const access = useEnvironmentQuery(
     definition !== undefined && appSignIn?.hosts.includes(host) && signedIn
       ? sourceControlEnvironment.appAccess({

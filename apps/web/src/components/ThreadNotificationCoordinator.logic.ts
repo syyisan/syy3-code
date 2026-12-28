@@ -33,7 +33,7 @@ export function isSnoozedForNotification(
   if (effectiveSnoozed(thread, { now: new Date(now).toISOString() })) return true;
   if (completedAt === null) return false;
   if (thread.snoozedAt != null && completedAt < Date.parse(thread.snoozedAt)) return false;
-  return effectiveSnoozed(thread, { now: new Date(completedAt).toISOString() });
+  return effectiveSnoozed(thread, { serverNow: new Date(completedAt).toISOString() });
 }
 
 export function createThreadNotificationGate<Key>(

@@ -5,7 +5,10 @@ import type {
   PullRequestStackMembership,
   PullRequestAction,
   PullRequestStackHead,
+  PullRequestActivity,
   PullRequestActor,
+  PullRequestArtifacts,
+  PullRequestArtifactsInput,
   PullRequestReferenceCandidate,
   PullRequestReferenceSigil,
   PullRequestBaseComparison,
@@ -13,9 +16,7 @@ import type {
   PullRequestChecksState,
   PullRequestCheck,
   PullRequestChecks,
-  PullRequestComment,
   PullRequestFileViewed,
-  PullRequestCommit,
   PullRequestInvolvement,
   PullRequestLabel,
   PullRequestListFilters,
@@ -25,12 +26,9 @@ import type {
   PullRequestMergeQueueRemoval,
   PullRequestMergeability,
   PullRequestOmittedFileStat,
-  PullRequestReaction,
   PullRequestReactionContent,
   PullRequestReviewCommentDraft,
   PullRequestReviewDecision,
-  PullRequestOverviewThread,
-  PullRequestReviewThread,
   PullRequestThreadCommentsResult,
   PullRequestReviewVerdict,
   PullRequestReviewerCandidateList,
@@ -43,7 +41,11 @@ import type {
   PullRequestVisibility,
   SourceControlProviderKind,
 } from "@t3tools/contracts";
-import { SourceControlProviderKind as SourceControlProviderKindSchema } from "@t3tools/contracts";
+import {
+  PostedReviewParts,
+  SourceControlProviderKind as SourceControlProviderKindSchema,
+} from "@t3tools/contracts";
+import { graphemeSuffix } from "@t3tools/shared/graphemes";
 
 export class PullRequestProviderError extends Schema.TaggedError<PullRequestProviderError>()(
   "PullRequestProviderError",
@@ -61,10 +63,17 @@ export class PullRequestProviderError extends Schema.TaggedError<PullRequestProv
     detail: Schema.String,
     retryAt: Schema.optional(Schema.Number),
     /**
+     * The quota that ran out, when the provider enforces it itself, or `endpoint` for one
+     * endpoint's own limit, such as search; the host's other reads go on.
+     */
+    rateLimitResource: Schema.optional(Schema.String),
+    /**
      * Why the host would not return a repository and what to change, in the reader's terms.
      * Shown beside that repository in the list; `detail` is about the failed call instead.
      */
     accessHint: Schema.optional(Schema.String),
+    /** Set when a review sent as separate requests failed after some were posted. */
+    postedReview: Schema.optional(PostedReviewParts),
     cause: Schema.optional(Schema.Defect()),
   },
 ) {
@@ -72,6 +81,39 @@ export class PullRequestProviderError extends Schema.TaggedError<PullRequestProv
     return `${this.provider} failed in ${this.operation}: ${this.detail}`;
   }
 }
+
+/**
+ * Runs a review a host takes as separate requests. `submit` reports the parts posted so far, and
+ * a failure after the first carries them.
+ */
+export const reportPostedReview = <A>(
+  submit: (
+    onPosted: (posted: PostedReviewParts) => void,
+  ) => Effect.Effect<A, PullRequestProviderError>,
+): Effect.Effect<A, PullRequestProviderError> =>
+  Effect.suspend(() => {
+    let posted: PostedReviewParts | undefined;
+    return submit((parts) => {
+      posted = parts;
+    }).pipe(
+      Effect.mapError((error) =>
+        posted === undefined
+          ? error
+          : new PullRequestProviderError({
+              provider: error.provider,
+              operation: error.operation,
+              reason: error.reason,
+              detail: error.detail,
+              ...(error.retryAt === undefined ? {} : { retryAt: error.retryAt }),
+              ...(error.rateLimitResource === undefined
+                ? {}
+                : { rateLimitResource: error.rateLimitResource }),
+              postedReview: posted,
+              cause: error.cause,
+            }),
+      ),
+    );
+  });
 
 export interface ProviderChangeRequestWatchFingerprint {
   readonly status: string;
@@ -83,6 +125,7 @@ export interface ProviderChangeRequestWatchFingerprint {
 export interface PullRequestProviderFailure {
   readonly reason: PullRequestProviderError["reason"];
   readonly retryAt?: number | undefined;
+  readonly rateLimitResource?: string | undefined;
   readonly accessHint?: string | undefined;
 }
 
@@ -168,6 +211,8 @@ export interface ProviderChangeRequestPage {
    * rows above it closing between reads.
    */
   readonly resumeAfter?: string;
+  /** The provider dropped rows of a slice that can be resumed, so a short page is not the end. */
+  readonly thinned?: boolean;
   readonly continues: boolean;
 }
 
@@ -243,17 +288,22 @@ export function gitHubActionsJobId(url: string | null): string | null {
 }
 
 /** Keeps one minified or progress-bar line from filling the agent's context. */
-const LOG_TAIL_MAX_CHARS = 32_000;
+export const LOG_TAIL_MAX_CHARS = 32_000;
 
 /** The last `lines` lines of a log, where a failure usually is. */
 export function tailLogLines(
   text: string,
   lines: number,
+  maxChars = LOG_TAIL_MAX_CHARS,
 ): { readonly log: string; readonly truncated: boolean } {
-  const all = text.replace(/\n$/, "").split("\n");
+  const body = text.endsWith("\n") ? text.slice(0, -1) : text;
+  // Earlier lines cannot survive the character cap. The margin still shows graphemeSuffix the
+  // whole cluster it cuts through.
+  const window = lines > 0 && Number.isInteger(lines) ? body.slice(-maxChars - 1_000) : body;
+  const all = window.split("\n");
   const log = all.slice(-lines).join("\n");
-  return log.length > LOG_TAIL_MAX_CHARS
-    ? { log: log.slice(-LOG_TAIL_MAX_CHARS), truncated: true }
+  return log.length > maxChars
+    ? { log: graphemeSuffix(log, maxChars), truncated: true }
     : { log, truncated: all.length > lines };
 }
 
@@ -285,17 +335,16 @@ export interface ProviderChangeRequestDetail extends ProviderChangeRequest {
   readonly mergeQueueRemoval?: PullRequestMergeQueueRemoval;
 }
 
-export interface ProviderChangeRequestActivity {
-  readonly author?: PullRequestActor | null;
-  readonly reviewers?: ReadonlyArray<PullRequestActor>;
-  readonly comments: ReadonlyArray<PullRequestComment>;
-  readonly commentCount: number;
-  readonly commentsTruncated: boolean;
-  readonly reviewThreadsTruncated?: boolean;
-  readonly reviewThreads: ReadonlyArray<PullRequestReviewThread>;
-  readonly overviewThreads?: ReadonlyArray<PullRequestOverviewThread>;
-  readonly commits: ReadonlyArray<PullRequestCommit>;
-  readonly reactions?: ReadonlyArray<PullRequestReaction>;
+export interface ProviderRemarkCursor {
+  readonly commentsAfter: string | null;
+  readonly reviewsAfter: string | null;
+}
+
+export interface ProviderChangeRequestActivity extends PullRequestActivity {
+  /** Host time in milliseconds at the first page, independent of the watch machine's clock. */
+  readonly remarksReadAt?: number;
+  /** Watches finish top-level remarks before advancing their watermark. */
+  readonly nextRemarks?: ProviderRemarkCursor;
 }
 
 export interface ProviderDiffSlice {
@@ -355,6 +404,22 @@ export interface ProviderRepositoryRef {
   readonly host: string;
 }
 
+export type ProviderArtifactsInput = ProviderRepositoryRef &
+  Pick<PullRequestArtifactsInput, "number" | "page" | "headSha">;
+
+export interface ProviderArtifacts {
+  readonly items: ReadonlyArray<
+    PullRequestArtifacts["items"][number] & {
+      readonly type: string;
+      readonly updatedAt: string;
+      readonly body: string;
+      readonly truncated: boolean;
+      readonly html?: string;
+    }
+  >;
+  readonly hasNextPage: boolean;
+}
+
 export interface PullRequestProviderApi {
   readonly withVerifiedCredential?: <A, E, R>(
     /** `repository` lets a host pick the credential that can reach it. */
@@ -376,15 +441,21 @@ export interface PullRequestProviderApi {
   readonly capabilities: PullRequestCapabilities;
   /**
    * What a reader is told when this host cannot be read on the server: `missing` for no tool or
-   * credential, `unauthenticated` for one the host refused. Absent means a generic sentence.
+   * credential, `unauthenticated` for one the host refused (absent: the provider error's own
+   * detail). No `unavailableRequirement` at all means a generic sentence.
    */
   readonly unavailableRequirement?: {
     readonly missing: string;
-    readonly unauthenticated: string;
+    readonly unauthenticated?: string;
   };
   readonly mergeMessageRewrite?: (message: string) => string;
   /** Use matching checkout keys instead of `owner/name`. */
   readonly repositoryKey?: (input: { readonly canonicalKey: string }) => string;
+  /**
+   * This provider bound to one checkout's repository, for a host whose `repository` argument does
+   * not tell two repositories apart.
+   */
+  readonly forRepositoryKey?: (canonicalKey: string) => PullRequestProviderApi;
   /**
    * Names the repository in every request and authenticates by host, so a change request on the
    * definition's `publicHost` can be read from a project with no checkout of its repository.
@@ -414,6 +485,8 @@ export interface PullRequestProviderApi {
       readonly cursor?: ProviderListCursor | undefined;
       /** The caller applies any filters the host ignores. */
       readonly filters?: PullRequestListFilters | undefined;
+      /** The caller shows no mergeability, labels or review requests, so the host may omit them. */
+      readonly brief?: boolean | undefined;
     },
   ) => Effect.Effect<ProviderChangeRequestPage, PullRequestProviderError>;
 
@@ -429,8 +502,14 @@ export interface PullRequestProviderApi {
     readonly query?: string | undefined;
     readonly cursor?: ProviderAcrossListCursor | undefined;
     readonly filters?: PullRequestListFilters | undefined;
+    readonly brief?: boolean | undefined;
   }) => Effect.Effect<ProviderBatchedChangeRequestPage, PullRequestProviderError>;
 
+  /**
+   * For a provider that keeps what belongs to a row of a listing until the row moves. Called when
+   * somebody refreshes, because a renamed label moves no row. A finished turn does not call it.
+   */
+  readonly forgetListedChangeRequests?: Effect.Effect<void>;
   readonly listChangeRequestStats?: (input: {
     readonly cwd: string;
     readonly host: string;
@@ -491,9 +570,31 @@ export interface PullRequestProviderApi {
     input: ProviderRepositoryRef & { readonly includeDetails?: boolean; readonly number: number },
   ) => Effect.Effect<ProviderChangeRequestStack | null, PullRequestProviderError>;
 
+  /**
+   * Joins the change request to a native stack with the open ones its base branch chain names.
+   * Null when nothing below it can be stacked on, or the host has no native stacks.
+   *
+   * It prepares a merge of the whole stack, so it writes nothing unless every layer is open, not a
+   * draft and in `allowed`, the change request is at `expectedHeadSha`, and the method is allowed.
+   */
+  readonly linkChangeRequestStack?: (
+    input: ProviderRepositoryRef & {
+      readonly number: number;
+      readonly expectedHeadSha: string;
+      readonly allowed: ReadonlyArray<number>;
+      readonly mergeMethod?: PullRequestMergeMethod | undefined;
+    },
+  ) => Effect.Effect<ProviderChangeRequestStack | null, PullRequestProviderError>;
+
+  /** Conversation readers only use remarks and threads. Hosts may omit timeline metadata. */
   readonly getChangeRequestActivity: (
     input: ProviderRepositoryRef & { readonly number: number },
+    mode?: "conversation" | ProviderRemarkCursor,
   ) => Effect.Effect<ProviderChangeRequestActivity, PullRequestProviderError>;
+
+  readonly getChangeRequestArtifacts?: (
+    input: ProviderArtifactsInput,
+  ) => Effect.Effect<ProviderArtifacts, PullRequestProviderError>;
 
   readonly getReviewThreadComments?: (
     input: ProviderRepositoryRef & {
@@ -501,15 +602,29 @@ export interface PullRequestProviderApi {
       readonly threadId: string;
       readonly cursor: string;
     },
+    mode?: "conversation",
   ) => Effect.Effect<PullRequestThreadCommentsResult, PullRequestProviderError>;
+
+  /** Whether a background read would go out now, past any quota reserve or pause. Sends nothing. */
+  readonly admitsRead?: (input: ProviderRepositoryRef) => Effect.Effect<boolean>;
 
   /** Read fresh before writes; client permissions may be stale or bypassed. */
   readonly getViewerPermissions: (
     input: ProviderRepositoryRef & {
       readonly number: number;
       readonly includeUpdateBranch?: boolean;
+      /** The review thread about to be written to, for a host that can check it in this read. */
+      readonly threadId?: string;
     },
-  ) => Effect.Effect<PullRequestViewerPermissions, PullRequestProviderError>;
+  ) => Effect.Effect<
+    PullRequestViewerPermissions & {
+      /** The head in this same read, from a host whose answer includes it. */
+      readonly headSha?: string | null | undefined;
+      /** True only when this read found `threadId` on this change request. */
+      readonly threadVerified?: boolean | undefined;
+    },
+    PullRequestProviderError
+  >;
 
   readonly getDiff: (
     input: ProviderRepositoryRef & {
@@ -695,6 +810,8 @@ export interface PullRequestProviderApi {
     input: ProviderRepositoryRef & {
       readonly number: number;
       readonly threadId: string;
+      /** From `getViewerPermissions`. Unless true, the host checks the thread before writing. */
+      readonly threadVerified?: boolean | undefined;
       readonly body: string;
     },
   ) => Effect.Effect<void, PullRequestProviderError>;
@@ -713,6 +830,8 @@ export interface PullRequestProviderApi {
     input: ProviderRepositoryRef & {
       readonly number: number;
       readonly threadId: string;
+      /** From `getViewerPermissions`. Unless true, the host checks the thread before writing. */
+      readonly threadVerified?: boolean | undefined;
       readonly resolved: boolean;
     },
   ) => Effect.Effect<void, PullRequestProviderError>;

@@ -9,13 +9,42 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import { Atom } from "effect/reactivity";
 
+import { toServerClock } from "../clock.ts";
 import { isBranchPullRequestLinkedElsewhere } from "../threadPullRequests.ts";
 import type { AtomCommand } from "./runtime.ts";
+import {
+  type EnvironmentShellState,
+  type ShellCommandReceipt,
+  sameShellEventLog,
+  shellCommandHistoryInvalidated,
+} from "./shell.ts";
 
 interface PendingThreadUpdate {
   readonly threadId: ThreadId;
   readonly apply: (thread: OrchestrationV2ThreadShell) => OrchestrationV2ThreadShell;
   sequence?: number;
+}
+
+const appliedRows = new WeakMap<
+  object,
+  { readonly source: OrchestrationV2ThreadShell; readonly row: OrchestrationV2ThreadShell }
+>();
+
+/**
+ * `apply(source)`, or the row it gave last time for the same `update` and `source`, so a change
+ * to one thread leaves the rows of the others waiting as they are. Held per update, not per row:
+ * readers can briefly see different updates for one row.
+ */
+export function applyOnce(
+  update: object,
+  source: OrchestrationV2ThreadShell,
+  apply: (source: OrchestrationV2ThreadShell) => OrchestrationV2ThreadShell,
+): OrchestrationV2ThreadShell {
+  const held = appliedRows.get(update);
+  if (held?.source === source) return held.row;
+  const row = apply(source);
+  appliedRows.set(update, { source, row });
+  return row;
 }
 
 type Threads = OrchestrationV2ShellSnapshot["threads"];
@@ -44,6 +73,10 @@ export function createOptimisticThreadLifecycle(
   sourceSnapshotAtom: (
     environmentId: EnvironmentId,
   ) => Atom.Atom<OrchestrationV2ShellSnapshot | null>,
+  /** Without it, an accepted update waits for its sequence even when the shell rewinds. */
+  commandHistoryAtom?: (
+    environmentId: EnvironmentId,
+  ) => Atom.Atom<EnvironmentShellState["commandHistory"]>,
 ) {
   const pendingAtom = Atom.family((_environmentId: EnvironmentId) =>
     Atom.make<ReadonlyArray<PendingThreadUpdate>>([]).pipe(Atom.keepAlive),
@@ -66,7 +99,7 @@ export function createOptimisticThreadLifecycle(
         ...snapshot,
         threads: snapshot.threads.map((thread) =>
           (byThread.get(thread.id) ?? []).reduce(
-            (current, update) => update.apply(current),
+            (current, update) => applyOnce(update, current, update.apply),
             thread,
           ),
         ),
@@ -85,7 +118,7 @@ export function createOptimisticThreadLifecycle(
   function wrap<Input extends { readonly threadId: ThreadId }, E>(
     command: AtomCommand<
       { readonly environmentId: EnvironmentId; readonly input: Input },
-      { readonly sequence: number },
+      ShellCommandReceipt,
       E
     >,
     apply: (
@@ -94,41 +127,67 @@ export function createOptimisticThreadLifecycle(
       now: DateTime.Utc,
       accepted: boolean,
     ) => OrchestrationV2ThreadShell,
-  ): typeof command {
+  ): AtomCommand<
+    { readonly environmentId: EnvironmentId; readonly input: Input },
+    ShellCommandReceipt["value"],
+    E
+  > {
     return {
       label: command.label,
       run: (registry, target) =>
         Effect.suspend(() => {
-          const now = DateTime.nowUnsafe();
+          // The server stamps these fields and judges a wake time, so read its clock.
+          const now = DateTime.makeUnsafe(
+            toServerClock(target.environmentId, DateTime.toEpochMillis(DateTime.nowUnsafe())),
+          );
           const pending = pendingAtom(target.environmentId);
           const source = sourceSnapshotAtom(target.environmentId);
+          const history = commandHistoryAtom?.(target.environmentId);
+          let latest = registry.get(source);
           const update: PendingThreadUpdate = {
             threadId: target.input.threadId,
             apply: (thread) => apply(thread, target.input, now, update.sequence !== undefined),
           };
           const remove = () =>
             registry.update(pending, (current) => current.filter((item) => item !== update));
-          // Stays applied after the reply until a snapshot at or past its sequence replaces it.
-          const confirm = (sequence: number) => {
+          // Stays applied after the reply until a snapshot at or past its sequence replaces it,
+          // or the shell rewinds (a restored backup) past the event log the reply refers to.
+          const confirm = ({ value: { sequence }, dispatched }: ShellCommandReceipt) => {
             update.sequence = sequence;
+            // `apply` shows an accepted update differently.
+            appliedRows.delete(update);
             registry.update(pending, (current) => [...current]);
-            const reconcile = (snapshot: OrchestrationV2ShellSnapshot | null) => {
-              if (snapshot === null || snapshot.snapshotSequence >= sequence) {
+            const reconcile = () => {
+              const snapshot = registry.get(source);
+              const currentHistory = history && registry.get(history);
+              if (
+                shellCommandHistoryInvalidated(dispatched, currentHistory) ||
+                snapshot === null ||
+                snapshot.snapshotSequence >= sequence ||
+                (history !== undefined &&
+                  currentHistory === undefined &&
+                  latest !== null &&
+                  snapshot.snapshotSequence < latest.snapshotSequence &&
+                  !sameShellEventLog(latest, snapshot))
+              ) {
                 remove();
-                unsubscribe();
+                unsubscribeSource();
+                unsubscribeHistory();
+              } else {
+                latest = snapshot;
               }
             };
-            const unsubscribe = registry.subscribe(source, reconcile);
-            reconcile(registry.get(source));
+            const unsubscribeSource = registry.subscribe(source, reconcile);
+            const unsubscribeHistory = history ? registry.subscribe(history, reconcile) : () => {};
+            reconcile();
           };
           registry.update(pending, (current) => [...current, update]);
-          return command
-            .run(registry, target)
-            .pipe(
-              Effect.onExit((exit) =>
-                Effect.sync(() => (Exit.isSuccess(exit) ? confirm(exit.value.sequence) : remove())),
-              ),
-            );
+          return command.run(registry, target).pipe(
+            Effect.onExit((exit) =>
+              Effect.sync(() => (Exit.isSuccess(exit) ? confirm(exit.value) : remove())),
+            ),
+            Effect.map(({ value }) => value),
+          );
         }),
     };
   }

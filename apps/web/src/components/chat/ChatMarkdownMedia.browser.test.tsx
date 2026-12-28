@@ -5,15 +5,26 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { cdp } from "vite-plus/test/browser";
 
 import { render } from "../../../test/render";
+import ChatMarkdown from "../ChatMarkdown";
 import { downloadMedia } from "../media/mediaContent";
-import { ChatMarkdownAssetImage, ChatMarkdownImage, markdownImageCopy } from "./ChatMarkdownMedia";
+import { useRightPanelStore } from "~/rightPanelStore";
+import {
+  assetMediaActionsSource,
+  ChatMarkdownAssetImage,
+  ChatMarkdownImage,
+  markdownImageCopy,
+} from "./ChatMarkdownMedia";
 
 // Every evaluation of the URL query is one mint: the first read, then one per refresh.
 const assetQuery = vi.hoisted(() => ({ mints: 0 }));
 vi.mock(import("~/state/assets"), async (original) => {
   const { AsyncResult, Atom } = await import("effect/reactivity");
-  const createUrl = Atom.family((_key: string) =>
+  const { Cause } = await import("effect");
+  const createUrl = Atom.family((key: string) =>
     Atom.make(() => {
+      if (key.includes("missing.png"))
+        return AsyncResult.failure<never, never>(Cause.die("missing"));
+      if (key.includes("pending.png")) return AsyncResult.initial(true);
       assetQuery.mints += 1;
       return AsyncResult.success({
         relativeUrl:
@@ -86,6 +97,71 @@ describe("ChatMarkdownAssetImage", () => {
     await expect.element(screen.getByRole("img", { name: "diagram" })).toBeInTheDocument();
     expect(assetQuery.mints).toBe(2);
   });
+
+  it("keeps an unavailable small image's message readable despite its recorded size", async () => {
+    await using screen = await render(
+      <ChatMarkdownAssetImage
+        environmentId={EnvironmentId.make("environment-1")}
+        resource={{
+          _tag: "media-file",
+          threadId: ThreadId.make("thread-1"),
+          path: "/repo/missing.png",
+        }}
+        alt="missing icon"
+        knownSize={{ width: 16, height: 16 }}
+      />,
+    );
+    const frame = await vi.waitFor(() => {
+      const element = screen.container.querySelector<HTMLElement>('[role="alert"]');
+      expect(element).toBeTruthy();
+      return element!;
+    });
+    expect(frame.style.width).toBe("");
+    expect(frame.style.aspectRatio).toBe("");
+  });
+
+  it("reserves the recorded size before the asset URL arrives", async () => {
+    await using screen = await render(
+      <ChatMarkdownAssetImage
+        environmentId={EnvironmentId.make("environment-1")}
+        resource={{
+          _tag: "media-file",
+          threadId: ThreadId.make("thread-1"),
+          path: "/repo/pending.png",
+        }}
+        alt="pending shot"
+        knownSize={{ width: 200, height: 100 }}
+      />,
+    );
+    const frame = await vi.waitFor(() => {
+      const element = screen.container.querySelector<HTMLElement>('[style*="aspect-ratio"]');
+      expect(element).toBeTruthy();
+      return element!;
+    });
+    expect(frame.style.aspectRatio.replaceAll(" ", "")).toBe("200/100");
+  });
+});
+
+describe("ChatMarkdown", () => {
+  it("sizes a local image from its message's recorded sizes while the URL is pending", async () => {
+    await using screen = await render(
+      <ChatMarkdown
+        text="![pending](<./my pending.png>)"
+        cwd="/repo"
+        threadRef={{
+          environmentId: EnvironmentId.make("environment-1"),
+          threadId: ThreadId.make("thread-1"),
+        }}
+        mediaSizes={{ "./my pending.png": { width: 300, height: 100 } }}
+      />,
+    );
+    const frame = await vi.waitFor(() => {
+      const element = screen.container.querySelector<HTMLElement>('[style*="aspect-ratio"]');
+      expect(element).toBeTruthy();
+      return element!;
+    });
+    expect(frame.style.aspectRatio.replaceAll(" ", "")).toBe("300/100");
+  });
 });
 
 describe("ChatMarkdownImage", () => {
@@ -93,15 +169,29 @@ describe("ChatMarkdownImage", () => {
     "closing cancels its own request but not a save, and reopening loads again (standalone: %s)",
     async (standalone) => {
       const session = cdp();
-      const paused =
-        vi.fn<(event: { requestId: string; networkId?: string; resourceType: string }) => void>();
-      const failed = vi.fn<(event: { requestId: string }) => void>();
-      session.on("Fetch.requestPaused", paused);
+      // The dev server remembers answered URLs, so each attempt has its own.
+      const src = `/__test-pending/chat.png?${Math.random()}`;
+      // Await the CDP events themselves: on a busy runner they arrive later than waitFor's 1s.
+      const images = [Promise.withResolvers<string>(), Promise.withResolvers<string>()];
+      const save = Promise.withResolvers<string>();
+      let imageCount = 0;
+      const sent = (event: { requestId: string; type?: string; request: { url: string } }) => {
+        if (!event.request.url.endsWith(src)) return;
+        if (event.type === "Image") images[imageCount++]?.resolve(event.requestId);
+        else save.resolve(event.requestId);
+      };
+      const cancelled = new Set<string>();
+      const firstCancelled = Promise.withResolvers<void>();
+      const failed = (event: { requestId: string; canceled?: boolean }) => {
+        if (!event.canceled) return;
+        cancelled.add(event.requestId);
+        void images[0]!.promise.then((first) => {
+          if (event.requestId === first) firstCancelled.resolve();
+        });
+      };
+      session.on("Network.requestWillBeSent", sent);
       session.on("Network.loadingFailed", failed);
-      const saved = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
-      const requests = (type: string) =>
-        paused.mock.calls.map(([event]) => event).filter((event) => event.resourceType === type);
-      const src = `/pending-chat-${standalone}.png`;
+      using saved = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
       const image = (
         <ChatMarkdownImage
           src={src}
@@ -112,39 +202,28 @@ describe("ChatMarkdownImage", () => {
         />
       );
       await session.send("Network.enable");
-      await session.send("Fetch.enable", { patterns: [{ urlPattern: "*/pending-chat-*.png" }] });
       try {
-        let save: Promise<void>;
+        let saving: Promise<void>;
+        let saveRequest: string;
         {
           await using _screen = await render(image);
-          await vi.waitFor(() => expect(requests("Image")).toHaveLength(1));
-          save = downloadMedia(src, "shot.png");
-          await vi.waitFor(() => expect(paused).toHaveBeenCalledTimes(2));
+          await images[0]!.promise;
+          saving = downloadMedia(src, "shot.png");
+          saveRequest = await save.promise;
         }
-        const [first] = requests("Image");
-        await vi.waitFor(() =>
-          expect(failed).toHaveBeenCalledWith(
-            expect.objectContaining({ requestId: first!.networkId, canceled: true }),
-          ),
-        );
+        await firstCancelled.promise;
+        expect(imageCount).toBe(1);
 
-        const transfer = paused.mock.calls.find(([event]) => event.resourceType !== "Image")![0];
-        await session.send("Fetch.fulfillRequest", {
-          requestId: transfer.requestId,
-          responseCode: 200,
-          responseHeaders: [{ name: "Content-Type", value: "image/png" }],
-          body: btoa("saved"),
-        });
-        await save;
+        await fetch(src, { method: "POST" });
+        await saving;
+        expect(cancelled).not.toContain(saveRequest);
         expect(saved).toHaveBeenCalledOnce();
 
         await using _reopened = await render(image);
-        await vi.waitFor(() => expect(requests("Image")).toHaveLength(2));
+        await images[1]!.promise;
       } finally {
-        saved.mockRestore();
-        session.off("Fetch.requestPaused", paused);
+        session.off("Network.requestWillBeSent", sent);
         session.off("Network.loadingFailed", failed);
-        await session.send("Fetch.disable");
         await session.send("Network.disable");
       }
     },
@@ -168,4 +247,19 @@ describe("markdownImageCopy", () => {
   it("keeps the title of an image without a source", () => {
     expect(markdownImageCopy("Shot", "", 'my "caption"')).toBe('![Shot](<> "my \\"caption\\"")');
   });
+});
+
+it("opens the project's image in a folder named ~, not the one in the home folder", () => {
+  const threadId = ThreadId.make("thread-1");
+  const environmentId = EnvironmentId.make("environment-1");
+  using openFile = vi.spyOn(useRightPanelStore.getState(), "openFile").mockImplementation(() => {});
+  assetMediaActionsSource({
+    environmentId,
+    resource: { _tag: "workspace-file", threadId, path: "~/shot.png" },
+    kind: "image",
+    name: "shot.png",
+    src: null,
+    workspaceRoot: "/repo",
+  }).onOpenFile?.();
+  expect(openFile).toHaveBeenCalledExactlyOnceWith({ environmentId, threadId }, "./~/shot.png");
 });

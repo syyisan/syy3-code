@@ -79,6 +79,13 @@ export interface McpSessionRegistryShape {
     harnessSessionId: string,
   ) => Effect.Effect<ThreadId | undefined>;
   readonly touch: (threadId: ThreadId) => Effect.Effect<void>;
+  /**
+   * Hands `stop` the provider sessions whose MCP credential is refused for being idle. A `touch`
+   * waits for it, so none of them is revived before it is stopped.
+   */
+  readonly stopExpired: (
+    stop: (providerSessionIds: ReadonlySet<string>) => Effect.Effect<void>,
+  ) => Effect.Effect<void>;
   readonly revokeProviderSession: (providerSessionId: string) => Effect.Effect<void>;
   readonly revokeThread: (threadId: ThreadId) => Effect.Effect<void>;
   readonly revokeAll: Effect.Effect<void>;
@@ -386,6 +393,27 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
     },
   );
 
+  // Marks what it reports, as a request would: clocks moving back must not revive it either.
+  const stopExpired: McpSessionRegistryShape["stopExpired"] = Effect.fn(
+    "McpSessionRegistry.stopExpired",
+  )(function* (stop) {
+    yield* SynchronizedRef.updateEffect(state, ({ records }) =>
+      Effect.gen(function* () {
+        const alive = yield* currentAliveMark;
+        const sessions = new Set<string>();
+        const next = new Map(records);
+        for (const [tokenHash, record] of records) {
+          if (record.kind !== "mcp") continue;
+          if (!record.expired && idleMs(record.lastAlive, alive) <= livenessWindowMs) continue;
+          sessions.add(record.scope.thread.providerSessionId);
+          next.set(tokenHash, { ...record, expired: true });
+        }
+        if (sessions.size > 0) yield* stop(sessions);
+        return { records: next };
+      }),
+    );
+  });
+
   const revokeWhere = (predicate: (record: CredentialRecord) => boolean) =>
     SynchronizedRef.update(state, ({ records }) => ({
       records: new Map(Array.from(records).filter(([, record]) => !predicate(record))),
@@ -399,6 +427,7 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
     attributeHarnessSessions,
     harnessSessionThread,
     touch,
+    stopExpired,
     revokeProviderSession: Effect.fn("McpSessionRegistry.revokeProviderSession")(
       function* (providerSessionId) {
         yield* revokeWhere((record) => providerSessionOf(record) === providerSessionId);

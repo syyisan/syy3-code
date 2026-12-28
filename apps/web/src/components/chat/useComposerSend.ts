@@ -19,12 +19,13 @@ import {
   formatOutgoingPrompt,
   optimisticMessageAttachments,
   planComposerTurn,
-  sendTitleFallbackLabels,
+  deriveComposerSendTitle,
   snapshotComposerSend,
   withMessageContext,
   makeThreadErrorSetter,
 } from "../ChatView.logic";
 import { isUsageLimitsCommand } from "@t3tools/shared/usageLimits";
+import { isSkillReloadCommand } from "@t3tools/client-runtime/providerSkills";
 import {
   AuthOrchestrationOperateScope,
   type ComposerContextRecord,
@@ -39,7 +40,6 @@ import {
   ProviderInteractionMode,
   RuntimeMode,
 } from "@t3tools/contracts";
-import { deriveThreadTitleSeed } from "@t3tools/client-runtime/operations";
 import { wasBootstrapThreadDeleted, wasLaunchThreadIdTaken } from "@t3tools/client-runtime/errors";
 import {
   declinePendingApprovals,
@@ -85,6 +85,7 @@ import {
   markPromotedDraftThreadByRef,
   restoreFailedDraftThread,
   checkoutPullRequestUrlToLink,
+  composerDraftHasNonPromptContent,
   composerDraftHasUserContent,
   composerTargetKey,
   type ComposerFileAttachment,
@@ -106,7 +107,7 @@ import {
   previewAnnotationContextReference,
   responseContextReference,
 } from "../../lib/composerContextRecords";
-import { environmentServerConfigsAtom } from "../../state/server";
+import { environmentServerConfigsAtom, serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { startComposerTurn } from "../../state/threads";
 import { vcsEnvironment } from "../../state/vcs";
@@ -142,9 +143,12 @@ import {
   holdComposerSend,
   watchComposerSendEdits,
 } from "./preparingComposerImages";
-import { fileAttachmentCapabilityBlockReason } from "./composerAttachmentFiles";
+import {
+  environmentFileUploadLimit,
+  fileAttachmentCapabilityBlockReason,
+} from "./composerAttachmentFiles";
 import { useLinkedEnvironments } from "../../state/peerLinks";
-import { readEnvironmentScope } from "../../state/session";
+import { readEnvironmentScope, readPreparedConnection } from "../../state/session";
 import { ensureWorktreeLayoutApproved } from "../../worktreeLayoutApproval";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
 import {
@@ -198,8 +202,7 @@ function liveAttachmentCapabilities(
       environmentId,
       attachmentUploadsCapabilityKnown: config !== null,
       supportsAttachmentUploads,
-      maxFileAttachmentBytes:
-        config?.environment.capabilities.fileAttachments?.maxUploadBytes ?? null,
+      ...environmentFileUploadLimit(config, readPreparedConnection(environmentId)),
     }),
   };
 }
@@ -224,8 +227,9 @@ function leadingModelMention(prompt: string) {
 }
 
 function draftHasNonPromptContent(target: ComposerThreadTarget) {
-  const draft = useComposerDraftStore.getState().getComposerDraft(target);
-  return draft ? composerDraftHasUserContent({ ...draft, prompt: "" }) : false;
+  return composerDraftHasNonPromptContent(
+    useComposerDraftStore.getState().getComposerDraft(target),
+  );
 }
 
 type PendingThreadRequests = ReturnType<typeof usePendingThreadRequests>;
@@ -421,6 +425,9 @@ export function useComposerSend(input: ComposerSendInput) {
     reportFailure: false,
   });
   const refreshLocalStatus = useAtomCommand(vcsEnvironment.refreshLocalStatusForPicker, {
+    reportFailure: false,
+  });
+  const refreshProviders = useAtomCommand(serverEnvironment.refreshProviders, {
     reportFailure: false,
   });
   const setComposerDraftPrompt = useComposerDraftStore((store) => store.setPrompt);
@@ -698,7 +705,31 @@ export function useComposerSend(input: ComposerSendInput) {
       const replyTo =
         useComposerDraftStore.getState().getComposerDraft(composerDraftTarget)?.replyTo ?? null;
       const mention = leadingModelMention(sideChatCommand.prompt);
-      const modelSelection = mention && sendCtx.resolveSideChatModel?.(mention.query);
+      const resolved = mention ? sendCtx.resolveSideChatModel?.(mention.query) : undefined;
+      if (mention && (resolved === "ambiguous" || resolved === "unavailable")) {
+        const name = mention.query;
+        toastManager.add(
+          stackedThreadToast({
+            type: "warning",
+            title: m(msg("Side chat not started")),
+            description:
+              resolved === "ambiguous"
+                ? m(
+                    msg('"{name}" matches more than one model. Pick one from the @ menu.', {
+                      name,
+                    }),
+                  )
+                : m(
+                    msg(
+                      'No available model matches "{name}". Pick one from the @ menu, or start with your question to mention something else.',
+                      { name },
+                    ),
+                  ),
+          }),
+        );
+        return;
+      }
+      const modelSelection = typeof resolved === "object" ? resolved : undefined;
       const prompt = withReplyReference(
         modelSelection && mention
           ? sideChatCommand.prompt.slice(mention.length)
@@ -759,7 +790,7 @@ export function useComposerSend(input: ComposerSendInput) {
         writeToEditor("");
       }
       const started = await settlePromise(async () => {
-        if (!hasSendableContent) return onSideChat(undefined, modelSelection || undefined);
+        if (!hasSendableContent) return onSideChat(undefined, modelSelection);
         const attachments = await prepareTurnAttachments({
           environmentId,
           attachments: snapshot.attachments,
@@ -783,16 +814,9 @@ export function useComposerSend(input: ComposerSendInput) {
                 })),
               }),
             }),
-            titleSeed: deriveThreadTitleSeed(
-              {
-                text: snapshot.messageText,
-                attachments: snapshot.attachments,
-                fallbackLabels: sendTitleFallbackLabels(snapshot),
-              },
-              m,
-            ),
+            titleSeed: deriveComposerSendTitle(snapshot),
           },
-          modelSelection || undefined,
+          modelSelection,
         );
       }).finally(() => {
         sendInFlightRef.current = false;
@@ -1536,14 +1560,7 @@ export function useComposerSend(input: ComposerSendInput) {
     });
     writeToEditor("");
 
-    const title = deriveThreadTitleSeed(
-      {
-        text: messageTextForSend,
-        attachments: composerAttachmentsSnapshot,
-        fallbackLabels: sendTitleFallbackLabels(sendSnapshot),
-      },
-      m,
-    );
+    const title = deriveComposerSendTitle(sendSnapshot);
     const threadCreateModelSelection = createModelSelection(
       ctxSelectedModelSelection.instanceId,
       ctxSelectedModel || activeProjectDefaultModelSelection?.model || DEFAULT_MODEL,
@@ -1717,6 +1734,16 @@ export function useComposerSend(input: ComposerSendInput) {
         failure = startResult;
       } else {
         turnStartSucceeded = true;
+        if (isSkillReloadCommand(trimmed)) {
+          void refreshProviders({
+            environmentId,
+            input: {
+              instanceId: ctxSelectedModelSelection.instanceId,
+              cwd: activeThread.worktreePath ?? activeProject.workspaceRoot,
+              fresh: true,
+            },
+          });
+        }
         if (checkoutPullRequestUrl) {
           linkCheckoutPullRequest(
             scopeThreadRef(environmentId, threadIdForSend),

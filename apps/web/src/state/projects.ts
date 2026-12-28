@@ -5,7 +5,8 @@ import { WS_METHODS } from "@t3tools/contracts";
 
 import { environmentCatalog } from "../connection/catalog";
 import { connectionAtomRuntime } from "../connection/runtime";
-import { environmentShell, environmentSnapshotAtom, expectsPrimaryEnvironment } from "./shell";
+import { environmentShell, environmentSnapshotAtom } from "./shell";
+import { expectsPrimaryEnvironment } from "../expectedPrimaryEnvironment";
 import { parseScopedProjectKey } from "@t3tools/client-runtime/environment";
 import { AVAILABLE_CONNECTION_STATE } from "@t3tools/client-runtime/connection";
 import { AsyncResult, Atom } from "effect/reactivity";

@@ -9,6 +9,7 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
+import { vi } from "vite-plus/test";
 
 import { withWorkspaceLease } from "./workspaceLease.ts";
 
@@ -99,6 +100,40 @@ it.layer(NodeServices.layer)("withWorkspaceLease", (it) => {
       yield* assertSameLease(worktree, worktree.toUpperCase());
       const missing = path.join(parent, "Removed");
       yield* assertSameLease(missing, driveCase(missing.toLowerCase()));
+    }),
+  );
+
+  it.effect("shares one lease with a folder that is deleted while its path is read", () =>
+    Effect.gen(function* () {
+      const { worktree } = yield* makeWorktree;
+      const deletedDuringRead = Effect.acquireRelease(
+        Effect.sync(() =>
+          vi.spyOn(NodeFS.realpathSync, "native").mockImplementationOnce(() => {
+            NodeFS.rmSync(worktree, { recursive: true });
+            // What Windows answers for a folder that went after the call opened it.
+            return "C:\\$Extend\\$Deleted\\01D20000000D03DA4531C802";
+          }),
+        ),
+        (spy) => Effect.sync(() => spy.mockRestore()),
+      );
+      let entered = false;
+      const contender = yield* withWorkspaceLease(
+        worktree,
+        Effect.gen(function* () {
+          yield* deletedDuringRead;
+          const fiber = yield* withWorkspaceLease(
+            worktree,
+            Effect.sync(() => {
+              entered = true;
+            }),
+          ).pipe(Effect.forkChild({ startImmediately: true }));
+          assert.isFalse(NodeFS.existsSync(worktree));
+          assert.isFalse(entered, "took a second lease on the folder being deleted");
+          return fiber;
+        }),
+      );
+      yield* Fiber.join(contender);
+      assert.isTrue(entered);
     }),
   );
 

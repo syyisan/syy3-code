@@ -2,6 +2,7 @@
 // to, and truncates real transcript files byte-exactly, mirroring the reader's
 // own deliberate node:fs usage.
 import * as NodeCrypto from "node:crypto";
+import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -9,7 +10,9 @@ import * as NodeZlib from "node:zlib";
 
 import { afterEach, assert, beforeEach, describe, it } from "@effect/vitest";
 import { totalTokens, type TranscriptUsageFormat } from "@t3tools/provider-core/server/usage";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Schema from "effect/Schema";
+import { vi } from "vite-plus/test";
 
 import { TEST_FORMATS } from "./usageTestFormats.ts";
 import {
@@ -151,6 +154,21 @@ describe("compressed transcripts", () => {
       [NodePath.join(archived, "one.jsonl")],
     );
   });
+  it.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+    "skips transcript-named entries that are not regular files",
+    async () => {
+      const ordinary = NodePath.join(dir, "ordinary.jsonl");
+      await NodeFSP.writeFile(ordinary, claudeLine(1, 5));
+      // Opening a FIFO without a writer blocks forever, so a queued one hangs the scan.
+      NodeChildProcess.execFileSync("mkfifo", [NodePath.join(dir, "session.jsonl")]);
+
+      const listed = await listTranscriptFiles([dir], 0);
+      assert.deepStrictEqual(
+        listed.files.map((file) => file.path),
+        [ordinary],
+      );
+    },
+  );
 
   it("lists files in directory order when more directories wait than it reads at once", async () => {
     for (let index = 0; index < 40; index += 1) {
@@ -295,6 +313,44 @@ describe("incomplete compressed transcripts", () => {
     const result = await readTranscriptRecords(filePath, TEST_FORMATS.claude);
     assert.deepStrictEqual(result?.records, []);
     assert.deepStrictEqual(result?.tailRecords, []);
+  });
+});
+
+describe("usage marker gate", () => {
+  it("admits exactly the lines holding a marker across gate branches", async () => {
+    const markers = TEST_FORMATS.codex.usageMarkers;
+    const dense = JSON.stringify({ output: '{"a":"b","c":"d"}'.repeat(64) });
+    const lines = [
+      Buffer.from(dense),
+      Buffer.from('{"near":"token_coun","turn_contex":"xyz_meta"}'.repeat(32)),
+      Buffer.from(`${"a_b ".repeat(20)}${dense}"turn_context"`),
+      Buffer.from(`${dense}"session_meta"\r`),
+      Buffer.from(`"token_usage_record"${dense}`),
+      Buffer.from(`x_${dense}"token_count"`),
+      Buffer.from(`${"_".repeat(600)}"token_count"`),
+      Buffer.concat([Buffer.from(`${dense}日本語`), Buffer.from([0xff, 0xc3]), Buffer.from('"_')]),
+      Buffer.from('short "token_count"'),
+      Buffer.from('short "token_coun'),
+      Buffer.from(codexUsageLine(9, 5).trimEnd().replace("{", `{"pad":${dense},`)),
+    ];
+    const admitted: string[] = [];
+    const format = {
+      ...TEST_FORMATS.codex,
+      parseLine: (line: string, state: unknown) => {
+        admitted.push(line);
+        return TEST_FORMATS.codex.parseLine(line, state);
+      },
+    };
+    const path = NodePath.join(dir, "gate.jsonl");
+    await NodeFSP.writeFile(
+      path,
+      Buffer.concat(lines.flatMap((line) => [line, Buffer.from("\n")])),
+    );
+    await readTranscriptRecords(path, format);
+    const expected = lines
+      .filter((line) => markers.some((marker) => line.includes(Buffer.from(marker))))
+      .map((line) => line.toString("utf8").replace(/\r$/, ""));
+    assert.deepStrictEqual(admitted, expected);
   });
 });
 
@@ -596,6 +652,84 @@ describe("readTranscriptRecords resume", () => {
       second.records.map((record) => record.totals.outputTokens),
       [13, 17],
     );
+  });
+
+  it("re-parses a grown replacement file even when its guard bytes match", async () => {
+    const path = NodePath.join(dir, "claude.jsonl");
+    await NodeFSP.writeFile(path, claudeLine(1, 5) + claudeLine(2, 7));
+    const first = await readTranscriptRecords(path, TEST_FORMATS.claude);
+    assert.isNotNull(first);
+
+    const replacement = NodePath.join(dir, "claude.jsonl.tmp");
+    await NodeFSP.writeFile(replacement, claudeLine(1, 9) + claudeLine(2, 7) + claudeLine(3, 13));
+    await NodeFSP.rename(replacement, path);
+    const second = await readTranscriptRecords(path, TEST_FORMATS.claude, first.position);
+    assert.isNotNull(second);
+    assert.isFalse(second.resumed);
+    assert.deepStrictEqual(
+      second.records.map((record) => record.totals.outputTokens),
+      [9, 7, 13],
+    );
+  });
+
+  // A file system decides inode reuse and birth times, so the test states them.
+  it.each([
+    {
+      name: "a reused inode with a later birth time",
+      births: [1n, 2n],
+      ctimes: [5n, 6n],
+      resumed: false,
+    },
+    { name: "an appended file", births: [1n, 1n], ctimes: [5n, 6n], resumed: true },
+    {
+      name: "an appended file without birth times",
+      births: [0n, 0n],
+      ctimes: [5n, 6n],
+      resumed: true,
+    },
+    {
+      name: "an appended file whose birth time mirrors ctime",
+      births: [5n, 6n],
+      ctimes: [5n, 6n],
+      resumed: true,
+    },
+    {
+      name: "an appended file first read in its creation tick",
+      births: [5n, 5n],
+      ctimes: [5n, 6n],
+      resumed: true,
+    },
+  ])("resumes $name: $resumed", async ({ births, ctimes, resumed }) => {
+    const path = NodePath.join(dir, "session.jsonl");
+    await NodeFSP.writeFile(path, `${claudeLine(1, 100)}\n`);
+    const probe = await NodeFSP.open(path);
+    const prototype = Object.getPrototypeOf(probe) as NodeFSP.FileHandle;
+    const actualStat = probe.stat;
+    await probe.close();
+    let scan = 0;
+    const stat = vi.spyOn(prototype, "stat").mockImplementation(async function (
+      this: NodeFSP.FileHandle,
+    ) {
+      return Object.assign(await actualStat.call(this, { bigint: true }), {
+        birthtimeNs: births[scan]!,
+        ctimeNs: ctimes[scan]!,
+      }) as never;
+    });
+    try {
+      const first = await readTranscriptRecords(path, TEST_FORMATS.claude);
+      assert.isNotNull(first);
+      scan = 1;
+      await NodeFSP.appendFile(path, `${claudeLine(2, 200)}\n`);
+      const second = await readTranscriptRecords(path, TEST_FORMATS.claude, first.position);
+      assert.isNotNull(second);
+      assert.strictEqual(second.resumed, resumed);
+      assert.deepStrictEqual(
+        second.records.map((record) => record.totals.outputTokens),
+        resumed ? [200] : [100, 200],
+      );
+    } finally {
+      stat.mockRestore();
+    }
   });
 
   it("re-parses from the start when the file shrank below the resume point", async () => {

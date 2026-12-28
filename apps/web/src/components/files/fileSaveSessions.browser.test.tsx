@@ -48,6 +48,7 @@ vi.mock(import("~/state/projects"), async (original) => {
   };
 });
 
+import { toastManager } from "~/components/ui/toast";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import {
   changeFileSaveSession,
@@ -119,7 +120,7 @@ describe("file save sessions in React", () => {
         },
       },
     ]);
-    expect(onPendingChange).toHaveBeenLastCalledWith("README.md", false);
+    expect(onPendingChange).toHaveBeenLastCalledWith(target, false);
   });
 
   it("writes a draft that failed while disconnected once the environment reconnects", async () => {
@@ -150,7 +151,97 @@ describe("file save sessions in React", () => {
       "- jam",
       "- jam",
     ]);
-    expect(onPendingChange).toHaveBeenLastCalledWith("README.md", false);
+    expect(onPendingChange).toHaveBeenLastCalledWith(target, false);
+  });
+
+  it("keeps a draft made while disconnected when the file changed on disk meanwhile", async () => {
+    disk.text = "read";
+    const sessionAtom = sessionState.atom as Parameters<typeof appAtomRegistry.set>[0];
+    const session = {
+      authenticated: true,
+      permissions: [AuthFilesystemWriteScope],
+    } as unknown as AuthSessionState;
+    const setConnected = (connected: boolean) => {
+      const result = AsyncResult.success(session);
+      appAtomRegistry.set(sessionAtom, connected ? result : AsyncResult.waiting(result));
+    };
+    setConnected(false);
+    runAtomCommand
+      .mockReset()
+      .mockResolvedValueOnce(AsyncResult.failure(Cause.fail("host is not connected")))
+      .mockImplementation(async (_registry, _command, { input }) => {
+        if (input.ifRevisions.includes(fileContentRevision(disk.text))) disk.text = input.contents;
+        else {
+          const failure = "changed_on_disk";
+          return AsyncResult.failure(
+            Cause.fail(new ProjectWriteFileError({ cwd: "/", relativePath: "f", failure })),
+          );
+        }
+        return AsyncResult.success(undefined);
+      });
+    await using screen = await render(<EditorSurface />, { router: false }); // a bare effect host
+    using _timers = fakeTimers();
+    edit("read, mine", "read");
+    await vi.runAllTimersAsync();
+
+    disk.text = "from an agent";
+    setConnected(true);
+    await vi.runAllTimersAsync();
+    // Closing the file and dropping the connection once more must not settle the question.
+    await screen.rerender(<></>);
+    setConnected(false);
+    setConnected(true);
+    await screen.rerender(<EditorSurface />);
+    await vi.runAllTimersAsync();
+
+    expect(disk.text).toBe("from an agent");
+    expect(draft()).toMatchObject({ changedOnDisk: true, data: { contents: "read, mine" } });
+    const other = EnvironmentId.make("another-machine");
+    expect(getUnsavedProjectFile(other, target.cwd, target.relativePath)).toBeNull();
+    dropFileDraft(target);
+  });
+
+  it("saves a file closed while disconnected once it reconnects, but not over an outside change", async () => {
+    const sessionAtom = sessionState.atom as Parameters<typeof appAtomRegistry.set>[0];
+    const session = {
+      authenticated: true,
+      permissions: [AuthFilesystemWriteScope],
+    } as unknown as AuthSessionState;
+    let connected = true;
+    const setConnected = (next: boolean) => {
+      connected = next;
+      const result = AsyncResult.success(session);
+      appAtomRegistry.set(sessionAtom, connected ? result : AsyncResult.waiting(result));
+    };
+    runAtomCommand.mockReset().mockImplementation(async (_registry, _command, { input }) => {
+      if (!connected) return AsyncResult.failure(Cause.fail("host is not connected"));
+      if (!input.ifRevisions.includes(fileContentRevision(disk.text))) {
+        const failure = "changed_on_disk";
+        return AsyncResult.failure(
+          Cause.fail(new ProjectWriteFileError({ cwd: "/", relativePath: "f", failure })),
+        );
+      }
+      disk.text = input.contents;
+      return AsyncResult.success(undefined);
+    });
+    using _timers = fakeTimers();
+    for (const outside of [null, "from an agent"]) {
+      disk.text = "read";
+      setConnected(false);
+      await using screen = await render(<EditorSurface />, { router: false });
+      edit("read, mine", "read");
+      await screen.rerender(<></>);
+      await vi.runAllTimersAsync();
+      expect(draft()?.data.contents).toBe("read, mine");
+
+      if (outside !== null) disk.text = outside;
+      setConnected(true);
+      await vi.runAllTimersAsync();
+      expect(disk.text).toBe(outside ?? "read, mine");
+      if (outside === null) expect(draft()).toBeNull();
+      else expect(draft()).toMatchObject({ changedOnDisk: true });
+    }
+    dropFileDraft(target);
   });
 
   it("never writes over a change from outside until the person chooses", async () => {
@@ -219,5 +310,57 @@ describe("file save sessions in React", () => {
     edit("arrived, more", "arrived");
     await vi.runAllTimersAsync();
     expect(disk.text).toBe("arrived, more");
+  });
+
+  it("asks before the page closes for as long as an edit is not on disk", async () => {
+    const asks = () => !window.dispatchEvent(new Event("beforeunload", { cancelable: true }));
+    let answer = (_result: unknown) => {};
+    runAtomCommand
+      .mockReset()
+      .mockResolvedValueOnce(AsyncResult.failure(Cause.fail("host is not connected")))
+      .mockImplementation(() => new Promise((resolve) => (answer = resolve)));
+    await using _screen = await render(<EditorSurface />, { router: false });
+    using _timers = fakeTimers();
+    expect(asks()).toBe(false);
+    edit("typed just now", "read");
+    expect(asks()).toBe(true);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(runAtomCommand).toHaveBeenCalledOnce();
+    expect(asks()).toBe(true);
+    edit("typed just now, more", "typed just now");
+    await vi.advanceTimersByTimeAsync(500);
+    expect(asks()).toBe(true);
+    answer(AsyncResult.success(undefined));
+    await vi.runAllTimersAsync();
+    expect(asks()).toBe(false);
+  });
+
+  it("says the disk is full when that is why a save failed", async () => {
+    runAtomCommand.mockReset().mockResolvedValue(
+      AsyncResult.failure(
+        Cause.fail(
+          new ProjectWriteFileError({
+            cwd: "/",
+            relativePath: "f",
+            failure: "operation_failed",
+            noSpace: true,
+          }),
+        ),
+      ),
+    );
+    using addToast = vi.spyOn(toastManager, "add");
+    await using _screen = await render(<EditorSurface />, { router: false });
+    using _timers = fakeTimers();
+    edit("too much", "read");
+    await vi.runAllTimersAsync();
+
+    expect(addToast).toHaveBeenCalledWith(
+      expect.objectContaining({
+        description:
+          "Not enough disk space to save README.md. Free some space on that machine and try again.",
+      }),
+    );
+    expect(draft()?.data.contents).toBe("too much");
+    dropFileDraft(target);
   });
 });

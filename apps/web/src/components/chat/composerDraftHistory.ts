@@ -10,6 +10,7 @@ import {
   deleteEntry,
   draftHistoryByKey,
   evictOverflowEntries,
+  forgetComposerDraftEditorState,
   touchEntry,
 } from "./composerDraftHistoryCache";
 
@@ -127,10 +128,15 @@ export function saveComposerDraftEditorState(
   draftKey: string,
   state: EditorState,
   mode: ComposerEditorMode,
+  options?: {
+    /** The draft stays open behind a question, so its composer still holds the entry's payloads. */
+    readonly keepEntry?: boolean;
+  },
 ): void {
   if (draftKey.length === 0) return;
   if (!hasComposerHistory(state)) {
-    deleteEntry(draftKey);
+    if (options?.keepEntry) forgetComposerDraftEditorState(draftKey);
+    else deleteEntry(draftKey);
     return;
   }
   const entry: CachedComposerDraftEntry = draftHistoryByKey.get(draftKey) ?? {

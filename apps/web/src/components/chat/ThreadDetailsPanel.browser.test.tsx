@@ -1,14 +1,18 @@
+import { RegistryContext } from "@effect/atom-react";
 import {
   EnvironmentId,
   ProjectId,
+  ProviderInstanceId,
   ThreadId,
+  UsageLimitSourceId,
   type ScopedThreadRef,
   ThreadIssueLink,
   type ThreadPullRequestLink,
 } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 import { AsyncResult, Atom } from "effect/reactivity";
-import { expect, it, vi } from "vite-plus/test";
+import type { ComponentProps } from "react";
+import { expect, it, onTestFinished, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
 
 const decodeIssueLink = Schema.decodeUnknownSync(ThreadIssueLink);
@@ -20,8 +24,50 @@ const state = vi.hoisted(() => ({
   pullRequests: [] as unknown[],
   issues: [] as unknown[],
   configLoaded: true,
+  configAtom: null as unknown,
   statusAtom: null as unknown,
 }));
+
+// The read of t3.json is a cache: a re-read is the only way to see what is on disk now.
+const t3File = vi.hoisted(() => ({
+  disk: "",
+  cached: "",
+  listeners: new Set<() => void>(),
+}));
+
+vi.mock(import("~/components/files/projectFilesQueryState"), async (importOriginal) => {
+  const actual = await importOriginal();
+  const { useSyncExternalStore } = await import("react");
+  return {
+    ...actual,
+    useProjectFileQuery: ((_environmentId: unknown, _cwd: string, relativePath: string | null) => {
+      const contents = useSyncExternalStore(
+        (listener) => {
+          t3File.listeners.add(listener);
+          return () => t3File.listeners.delete(listener);
+        },
+        () => t3File.cached,
+      );
+      const refresh = () => {
+        t3File.cached = t3File.disk;
+        for (const listener of t3File.listeners) listener();
+      };
+      const data =
+        relativePath === "t3.json" && contents !== ""
+          ? { relativePath, contents, byteLength: contents.length, truncated: false }
+          : null;
+      return {
+        data,
+        error: null,
+        isPending: false,
+        readError: null,
+        isNotFile: false,
+        isFile: data !== null,
+        refresh,
+      };
+    }) as never,
+  };
+});
 
 vi.mock(import("~/state/entities"), async (importOriginal) => ({
   ...(await importOriginal()),
@@ -62,6 +108,22 @@ vi.mock(import("~/state/entities"), async (importOriginal) => ({
           ]
         : [],
     )) as never,
+  useServerConfigEnvironmentIds: () =>
+    new Set(state.configLoaded ? [EnvironmentId.make("environment")] : []),
+}));
+vi.mock(import("~/state/server"), async (importOriginal) => {
+  const actual = await importOriginal();
+  return {
+    ...actual,
+    serverEnvironment: {
+      ...actual.serverEnvironment,
+      configValueAtom: (() => state.configAtom) as never,
+    },
+  };
+});
+vi.mock(import("~/state/session"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  useEnvironmentScope: () => true,
 }));
 // Neither folder is a repository, which is what the server reports for both.
 vi.mock(import("~/state/vcs"), async (importOriginal) => {
@@ -90,17 +152,21 @@ vi.mock(import("~/state/vcs"), async (importOriginal) => {
   };
 });
 
-import { render } from "../../../test/render";
+import { act, render } from "../../../test/render";
 import { useRightPanelStore } from "../../rightPanelStore";
+import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { PopoverCreateHandle } from "../ui/popover";
 import { ChatCanvasContext } from "./ChatCanvasContext";
 import { resolveChatCanvasLayout } from "./chatCanvasLayout";
 import { ThreadDetailsPanel } from "./ThreadDetailsPanel";
+import { ThreadDetailsContext, ThreadDetailsUsage } from "./ThreadDetailsUsage";
 
 const threadRef: ScopedThreadRef = {
   environmentId: EnvironmentId.make("environment"),
   threadId: ThreadId.make("thread"),
 };
+const configAtom = Atom.make<{ scratchWorkspaceRoot: string; settings: object } | null>(null);
+state.configAtom = configAtom;
 const container = { width: 1200, height: 800 };
 const placement = { x: 908, y: 0, right: 12, width: 280, height: 400 } as const;
 const linkedPullRequest: ThreadPullRequestLink = {
@@ -124,6 +190,10 @@ function setup(input: {
   workingTree?: { insertions: number; deletions: number };
 }) {
   state.configLoaded = input.configLoaded ?? true;
+  appAtomRegistry.set(
+    configAtom,
+    state.configLoaded ? { scratchWorkspaceRoot: SCRATCH_ROOT, settings: {} } : null,
+  );
   state.workspaceRoot = input.workspaceRoot;
   state.folder = input.folder;
   state.pullRequests = input.pullRequests ?? [];
@@ -168,17 +238,28 @@ const machines = (["This Mac", "Server"] as const).map((label, index) => ({
   machine: "server" as const,
 }));
 
-function Panel({
+function PanelContent({
   fixture,
   draftEnvMode,
   onMachines = false,
   isGitRepo = false,
+  popover = false,
+  offersWorkspaceModes = false,
+  withScripts = false,
+  cardHeight = placement.height,
+  openIn = false,
 }: {
   fixture: ReturnType<typeof setup>;
   /** Renders an unsent draft in this mode instead of a started thread. */
   draftEnvMode?: "local" | "worktree";
   onMachines?: boolean;
   isGitRepo?: boolean;
+  /** Too narrow for the card beside the chat, so it opens as a popover. */
+  popover?: boolean;
+  offersWorkspaceModes?: boolean;
+  withScripts?: boolean;
+  cardHeight?: number;
+  openIn?: boolean;
 }) {
   const noop = () => {};
   const scriptResult = async () => ({ ok: true }) as never;
@@ -191,8 +272,9 @@ function Panel({
         previewKey: null,
         measureDetailsCard: noop,
         detailsCardTopInset: 0,
+        detailsCardWidth: 280,
         preferredDetailsCard: placement,
-        detailsCardPlacement: placement,
+        detailsCardPlacement: popover ? null : { ...placement, height: cardHeight },
       }}
     >
       <ThreadDetailsPanel
@@ -205,16 +287,16 @@ function Panel({
         worktreePath={draftEnvMode === undefined ? state.folder : null}
         isServerThread={draftEnvMode === undefined}
         activeProjectName={state.workspaceRoot === SCRATCH_ROOT ? "No project" : "plain"}
-        activeProjectScripts={undefined}
+        activeProjectScripts={withScripts ? [] : undefined}
         preferredScriptId={null}
         keybindings={[]}
-        availableEditors={[]}
-        showOpenInPicker={false}
+        availableEditors={openIn ? ["vscode"] : []}
+        showOpenInPicker={openIn}
         openInShortcutEnabled={false}
         gitCwd={state.folder}
         workspaceMutationId={null}
         isGitRepo={isGitRepo}
-        offersWorkspaceModes={false}
+        offersWorkspaceModes={offersWorkspaceModes}
         envLocked={draftEnvMode === undefined}
         availableEnvironments={onMachines ? machines : []}
         {...(onMachines ? { onEnvironmentChange: noop } : {})}
@@ -231,6 +313,14 @@ function Panel({
         taskList={null}
       />
     </ChatCanvasContext>
+  );
+}
+
+function Panel(props: ComponentProps<typeof PanelContent>) {
+  return (
+    <RegistryContext.Provider value={appAtomRegistry}>
+      <PanelContent {...props} />
+    </RegistryContext.Provider>
   );
 }
 
@@ -303,6 +393,75 @@ it("names the Changes row's line counts in words for screen readers", async () =
   await expect.element(changes).toHaveAccessibleName(/84 additions, 2 deletions/);
 });
 
+it("leaves out the main checkout's changes on a draft that gets a new worktree", async () => {
+  using fixture = setup({
+    workspaceRoot: "/work/repo",
+    folder: "/work/repo",
+    repo: { currentBranch: "main" },
+    workingTree: { insertions: 84, deletions: 2 },
+  });
+  const draft = (draftEnvMode: "local" | "worktree") => (
+    <Panel fixture={fixture} isGitRepo offersWorkspaceModes draftEnvMode={draftEnvMode} />
+  );
+
+  await using screen = await render(draft("local"));
+  const changes = page.getByRole("button", { name: /^Changes/ });
+  await expect.element(changes).toBeVisible();
+
+  await screen.rerender(draft("worktree"));
+  await expect.element(changes).not.toBeInTheDocument();
+});
+
+it("keeps a commit message being written when the card switches between popover and inline", async () => {
+  using fixture = setup({
+    workspaceRoot: "/work/repo",
+    folder: "/work/repo",
+    repo: { currentBranch: "feature" },
+    workingTree: { insertions: 1, deletions: 0 },
+  });
+  useRightPanelStore.getState().setThreadPanelOpen(threadRef, "popover", true);
+
+  await using screen = await render(<Panel fixture={fixture} isGitRepo popover />);
+  await page.getByRole("button", { name: "Git action options" }).click();
+  await page.getByRole("menuitem", { name: "Commit", exact: true }).click();
+  const message = page.getByPlaceholder("Leave empty to auto-generate");
+  await message.fill("half-written message");
+
+  await screen.rerender(<Panel fixture={fixture} isGitRepo />);
+  await vi.waitFor(() =>
+    expect(document.querySelector('[data-thread-details-panel="popover"]')).toBeNull(),
+  );
+  await expect.element(message).toHaveValue("half-written message");
+});
+
+it("closes the commit dialog with the card, and keeps its message", async () => {
+  using fixture = setup({
+    workspaceRoot: "/work/repo",
+    folder: "/work/repo",
+    repo: { currentBranch: "feature" },
+    workingTree: { insertions: 1, deletions: 0 },
+  });
+  const showCard = (open: boolean) =>
+    act(() => useRightPanelStore.getState().setThreadPanelOpen(threadRef, "popover", open));
+  await using _screen = await render(<Panel fixture={fixture} isGitRepo popover />);
+  await showCard(true);
+  const openCommit = async () => {
+    await page.getByRole("button", { name: "Git action options" }).click();
+    await page.getByRole("menuitem", { name: "Commit", exact: true }).click();
+  };
+  await openCommit();
+  const message = page.getByPlaceholder("Leave empty to auto-generate");
+  await message.fill("half-written message");
+
+  await showCard(false);
+  await expect.element(message).not.toBeInTheDocument();
+  await showCard(true);
+  await expect.element(page.getByRole("button", { name: "Git action options" })).toBeVisible();
+  await expect.element(message).not.toBeInTheDocument();
+  await openCommit();
+  await expect.element(message).toHaveValue("half-written message");
+});
+
 it("shortens a very large change total in the Changes row", async () => {
   using fixture = setup({
     workspaceRoot: "/work/repo",
@@ -344,3 +503,123 @@ it("lists a linked issue when the project root is not a repository", async () =>
     .element(page.getByRole("link", { name: "Issue PROJ-7: Linked from a plain folder" }))
     .toBeInTheDocument();
 });
+
+it("gives screen readers the context row's details in its name, on an element with a role", async () => {
+  await using _screen = await render(
+    <ThreadDetailsContext
+      usage={{
+        usedTokens: 91_325,
+        maxTokens: 1_000_000,
+        usedPercentage: 9.1325,
+        remainingTokens: 908_675,
+        remainingPercentage: 90.8675,
+        inputTokens: 91_273,
+        cachedInputTokens: 90_810,
+        outputTokens: 52,
+        autoCompactThreshold: 967_000,
+        updatedAt: "2026-12-24T00:00:00.000Z",
+      }}
+    />,
+  );
+
+  const row = page.getByLabelText(/^Context: 9% used/);
+  // NVDA browse mode ignores the name of an element without a role.
+  await expect.element(row).toHaveAttribute("role");
+  await expect.element(row).toHaveAccessibleName(/91\.?\d*k of 1m tokens.*compacts/i);
+});
+
+it("gives screen readers a usage row's reset time and account in its name", async () => {
+  const instanceId = ProviderInstanceId.make("codex");
+  vi.setSystemTime("2026-12-24T09:00:00.000Z");
+  onTestFinished(() => void vi.useRealTimers());
+  const resetsAt = "2026-12-24T12:00:00.000Z";
+  await using _screen = await render(
+    <ThreadDetailsUsage
+      environmentId={EnvironmentId.make("environment")}
+      providerInstanceId={instanceId}
+      model={null}
+      cwd={null}
+      sources={[
+        {
+          id: UsageLimitSourceId.make("quota"),
+          kind: "http",
+          label: "Quota server",
+          checkedAt: "2026-12-24T09:00:00.000Z",
+          accounts: [],
+          quotaAccounts: [
+            {
+              id: "bound",
+              label: "Work plan",
+              providerInstanceId: instanceId,
+              windows: [{ id: "5h", kind: "session", label: "5h", usedPercent: 40, resetsAt }],
+            },
+          ],
+        },
+      ]}
+    />,
+  );
+
+  await expect
+    .element(page.getByRole("link", { name: /^5h: 60% left/ }))
+    .toHaveAccessibleName(/Resets in .*\. Work plan$/);
+});
+
+it("lists the t3.json actions on disk when the actions menu opens again after the file changed", async () => {
+  using fixture = setup({ workspaceRoot: "/work/plain", folder: "/work/plain" });
+  const t3Json = (name: string) =>
+    JSON.stringify({ scripts: [{ name, command: `npm run dev -- --port ${name.slice(-4)}` }] });
+  t3File.disk = t3Json("Dev 4100");
+  t3File.cached = t3File.disk;
+  await using _screen = await render(<Panel fixture={fixture} withScripts />);
+
+  const chooser = page.getByRole("button", { name: "Choose project action" });
+  await chooser.click();
+  await expect.element(page.getByRole("menuitem", { name: /Dev 4100/ })).toBeVisible();
+  await chooser.click();
+  await expect.element(page.getByRole("menu")).not.toBeInTheDocument();
+
+  // A setup hook rewrites this checkout's t3.json outside T3 Code.
+  t3File.disk = t3Json("Dev 4200");
+
+  await chooser.click();
+  await expect.element(page.getByRole("menuitem", { name: /Dev 4200/ })).toBeVisible();
+});
+
+it.for([
+  { density: "compact", cardHeight: 200 },
+  { density: "essential", cardHeight: 100 },
+])(
+  "keeps the machine, folder and Open in rows when the card has little height ($density)",
+  async ({ density, cardHeight }) => {
+    // Density comes from the styled heights. Loaded here, as the tests above run without it.
+    await import("~/index.css");
+    using fixture = setup({
+      workspaceRoot: "/work/plain",
+      folder: "/work/plain",
+      repo: { currentBranch: "main" },
+      workingTree: { insertions: 1, deletions: 1 },
+    });
+    await using _screen = await render(
+      <Panel
+        fixture={fixture}
+        onMachines
+        offersWorkspaceModes
+        isGitRepo
+        withScripts
+        openIn
+        cardHeight={cardHeight}
+      />,
+    );
+    const card = page.getByRole("region", { name: "Thread details" });
+    await expect.element(card).toHaveAttribute("data-density", density);
+    for (const row of [
+      card.getByLabelText("Run context: This Mac"),
+      card.getByLabelText("Run context: plain"),
+      card.getByRole("button", { name: "Open in VS Code" }),
+    ]) {
+      await expect.element(row).toBeInTheDocument();
+      row.element().scrollIntoView();
+      await expect.element(row).toBeInViewport();
+    }
+  },
+);

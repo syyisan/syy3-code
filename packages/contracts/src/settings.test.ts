@@ -325,6 +325,14 @@ describe("resolveIdleCompaction", () => {
   });
 });
 
+it("falls back to the stock sidebar row for a layout that does not read, and keeps the rest", () => {
+  for (const sidebarRowLayout of [null, "title", { top: [42] }]) {
+    const settings = decodeClientSettings({ sidebarRowLayout, notificationMode: "off" });
+    expect(settings.sidebarRowLayout).toEqual({});
+    expect(settings.notificationMode).toBe("off");
+  }
+});
+
 describe("ClientSettings notifications", () => {
   it("requires opt-in when existing settings omit notification preferences", () => {
     expect(decodeClientSettings({}).notificationMode).toBe("off");
@@ -574,6 +582,26 @@ describe("ClientSettings.defaultThreadEnvironmentId", () => {
     expect(
       decodeClientSettingsPatch({ defaultThreadEnvironmentId: null }).defaultThreadEnvironmentId,
     ).toBeNull();
+  });
+});
+
+describe("usage refresh settings", () => {
+  it("reads old settings as an interval of 10 minutes with periodic reads off", () => {
+    expect(decodeServerSettings({})).toMatchObject({
+      agentUsageRefreshMinutes: 10,
+      refreshUsagePeriodically: false,
+    });
+  });
+
+  it("takes whole minutes from 1 to 1440", () => {
+    for (const minutes of [1, 1440]) {
+      expect(decodeServerSettingsPatch({ agentUsageRefreshMinutes: minutes })).toEqual({
+        agentUsageRefreshMinutes: minutes,
+      });
+    }
+    for (const minutes of [0, 1.5, 1441]) {
+      expect(() => decodeServerSettingsPatch({ agentUsageRefreshMinutes: minutes })).toThrow();
+    }
   });
 });
 

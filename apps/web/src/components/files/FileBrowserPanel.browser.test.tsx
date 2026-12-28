@@ -2,6 +2,8 @@ import { EnvironmentId, type ProjectEntry } from "@t3tools/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { commands, page, userEvent } from "vite-plus/test/browser";
 
+import { ComposerHandleContext } from "~/composerHandleContext";
+import type { ChatComposerHandle } from "~/components/chat/ChatComposer";
 import { COMPOSER_MENTION_DRAG_TYPE } from "~/components/chat/composerMentionDrag";
 import { RightPanelSheet } from "~/components/RightPanelSheet";
 import { dismissContextMenu } from "~/contextMenuFallback";
@@ -177,7 +179,9 @@ describe("FileBrowserPanel", () => {
     await userEvent.keyboard("{Tab}");
     row.focus();
     await userEvent.keyboard("{Shift>}{F10}{/Shift}");
-    await expect.element(download).toHaveFocus();
+    await expect
+      .element(page.getByRole("menuitem", { name: "Open in new tab", exact: true }))
+      .toHaveFocus();
     await userEvent.keyboard("{Escape}");
     await vi.waitFor(() => expect((row.getRootNode() as ShadowRoot).activeElement).toBe(row));
   });
@@ -214,6 +218,43 @@ describe("FileBrowserPanel", () => {
     );
     await userEvent.click(action);
     expect(onOpenFilePreview).toHaveBeenCalledWith("README.md");
+  });
+
+  it("opens a file in its own kept tab from the row menu, but not a folder", async () => {
+    const onOpenFile = vi.fn();
+    await using _screen = await render(
+      <FileBrowserPanel
+        environmentId={EnvironmentId.make("env-files")}
+        cwd="/repo-open-in-new-tab"
+        projectName="repo"
+        selectedPath={null}
+        selectedPathRevealId={0}
+        onOpenFile={onOpenFile}
+        workspaceMutationId={null}
+      />,
+    );
+    await vi.waitFor(() => expect(findTreeRow("README.md")).not.toBeNull());
+    const action = page.getByRole("menuitem", { name: "Open in new tab", exact: true });
+    const openMenu = (row: string) =>
+      findTreeRow(row)!.dispatchEvent(
+        new MouseEvent("contextmenu", {
+          bubbles: true,
+          cancelable: true,
+          composed: true,
+          button: 2,
+        }),
+      );
+
+    openMenu("src/");
+    await expect
+      .element(page.getByRole("menuitem", { name: "Copy mention", exact: true }))
+      .toBeVisible();
+    await expect.element(action).not.toBeInTheDocument();
+    await userEvent.keyboard("{Escape}");
+
+    openMenu("README.md");
+    await userEvent.click(action);
+    expect(onOpenFile).toHaveBeenCalledExactlyOnceWith("README.md", "kept");
   });
 
   it("dragging a file row carries a composer mention without opening it, and dragend releases it", async () => {
@@ -254,29 +295,50 @@ describe("FileBrowserPanel", () => {
     await vi.waitFor(() => expect(onOpenFile).toHaveBeenCalledTimes(2));
   });
 
-  it("opens a file under a folder literally named ~ as a workspace-relative path", async () => {
+  it("opens and mentions a file under a folder literally named ~ as a workspace-relative path", async () => {
     using _listing = withDirectoryListing([
       { path: "~", kind: "directory" },
       { path: "~/notes.txt", kind: "file" },
     ]);
+    using _choice = chooseContextMenuItem("add-to-chat");
     const onOpenFile = vi.fn();
+    const insertTextAtEnd = vi.fn<ChatComposerHandle["insertTextAtEnd"]>(() => true);
     await using _screen = await render(
-      <FileBrowserPanel
-        environmentId={EnvironmentId.make("env-files-tilde")}
-        cwd="/repo-tilde"
-        projectName="repo"
-        selectedPath={null}
-        selectedPathRevealId={0}
-        onOpenFile={onOpenFile}
-        workspaceMutationId={null}
-      />,
+      <ComposerHandleContext.Provider
+        value={{
+          current: { insertTextAtEnd } as Partial<ChatComposerHandle> as ChatComposerHandle,
+        }}
+      >
+        <FileBrowserPanel
+          environmentId={EnvironmentId.make("env-files-tilde")}
+          cwd="/repo-tilde"
+          projectName="repo"
+          selectedPath={null}
+          selectedPathRevealId={0}
+          onOpenFile={onOpenFile}
+          workspaceMutationId={null}
+        />
+      </ComposerHandleContext.Provider>,
     );
     const search = page.getByRole("searchbox", { name: "Search repo files" });
     await userEvent.type(search, "notes");
     await vi.waitFor(() => expect(findTreeRow("~/notes.txt")).not.toBeNull());
-    findTreeRow("~/notes.txt")!.click();
-
+    const row = findTreeRow("~/notes.txt")!;
+    row.click();
     await vi.waitFor(() => expect(onOpenFile).toHaveBeenCalledWith("./~/notes.txt", "preview"));
+
+    openContextMenu(row);
+    await vi.waitFor(() =>
+      expect(insertTextAtEnd).toHaveBeenCalledWith("[notes.txt](./~/notes.txt) ", {
+        ensureLeadingBoundary: true,
+      }),
+    );
+
+    const dataTransfer = new DataTransfer();
+    row.dispatchEvent(
+      new DragEvent("dragstart", { bubbles: true, cancelable: true, composed: true, dataTransfer }),
+    );
+    expect(dataTransfer.getData(COMPOSER_MENTION_DRAG_TYPE)).toBe("[notes.txt](./~/notes.txt)");
   });
 
   it("Cmd/Ctrl+F focuses the file search on a non-Latin keyboard layout", async () => {

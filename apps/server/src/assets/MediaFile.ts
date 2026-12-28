@@ -7,6 +7,7 @@ import * as NodeStream from "@effect/platform-node/NodeStream";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
+import { realpathLikeFileSystem } from "../workspace/canonicalPath.ts";
 import { leadsToForeignShare } from "../workspace/foreignShareLinks.ts";
 
 class MediaFileOpenError extends Schema.TaggedError<MediaFileOpenError>()("MediaFileOpenError", {
@@ -40,15 +41,6 @@ export interface OpenMediaFile {
   readonly handle: NodeFSP.FileHandle;
   readonly info: NodeFS.BigIntStats;
 }
-
-const realpathLikeFileSystem = (filePath: string) =>
-  new Promise<string>((resolve, reject) => {
-    NodeFS.realpath(filePath, (error, resolved) => (error ? reject(error) : resolve(resolved)));
-  });
-
-/** Null when the path cannot be resolved. */
-export const realPathWithoutNativeResolver = (filePath: string) =>
-  Effect.promise(() => realpathLikeFileSystem(filePath).catch(() => null));
 
 export const openMediaFile = Effect.fn("openMediaFile")(function* (
   filePath: string,

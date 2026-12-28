@@ -14,7 +14,6 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
-import { checkpointRefForScopeOrdinal } from "../orchestration-v2/CheckpointService.ts";
 import { OrchestratorProjectionError } from "../orchestration-v2/Orchestrator.ts";
 import type { ProjectionCheckpointContext } from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
@@ -30,6 +29,7 @@ const secondRunId = RunId.make("run:checkpoint-diff-v2:2");
 const firstScopeId = CheckpointScopeId.make("scope:checkpoint-diff-v2:1");
 const secondScopeId = CheckpointScopeId.make("scope:checkpoint-diff-v2:2");
 const secondRef = CheckpointRef.make("refs/t3/test/second");
+const baselineRef = CheckpointRef.make("refs/t3/test/ordinal/0");
 const decodeTurnDiffResult = Schema.decodeEffect(OrchestrationGetTurnDiffResult);
 
 function makeProjection(): ProjectionCheckpointContext {
@@ -50,6 +50,14 @@ function makeProjection(): ProjectionCheckpointContext {
         appRunOrdinal: 2,
         status: "ready",
         ref: secondRef,
+      },
+      {
+        scopeId: firstScopeId,
+        runId: null,
+        ordinalWithinScope: 0,
+        appRunOrdinal: null,
+        status: "ready",
+        ref: baselineRef,
       },
     ],
   };
@@ -187,10 +195,7 @@ it.effect.each([
           { from: "refs/t3/test/ordinal/2", to: "refs/t3/test/ordinal/3" },
           { from: "refs/t3/test/ordinal/1", to: "refs/t3/test/ordinal/3" },
           {
-            from: yield* checkpointRefForScopeOrdinal({
-              scopeId: firstScopeId,
-              ordinalWithinScope: 0,
-            }),
+            from: baselineRef,
             to: "refs/t3/test/ordinal/3",
           },
         ],
@@ -251,10 +256,7 @@ it.effect("shares the turn and full-thread diff budget across real Git batches",
     const threadId = ThreadId.make("thread:aggregate-runtime");
     const runId = RunId.make("run:aggregate-runtime");
     const scopeId = CheckpointScopeId.make("scope:aggregate-runtime");
-    const fromCheckpointRef = yield* checkpointRefForScopeOrdinal({
-      scopeId,
-      ordinalWithinScope: 0,
-    });
+    const fromCheckpointRef = CheckpointRef.make("refs/t3/test/aggregate-before");
     const toCheckpointRef = CheckpointRef.make("refs/t3/test/aggregate-after");
     yield* store.captureCheckpoint({ cwd, checkpointRef: fromCheckpointRef });
     // The old commit models files imported by a pull after the baseline was captured.
@@ -285,6 +287,14 @@ it.effect("shares the turn and full-thread diff budget across real Git batches",
               runs: [{ id: runId, ordinal: 1, status: "completed" }],
               checkpointScopes: [{ id: scopeId, runId, kind: "root_run", cwd }],
               checkpoints: [
+                {
+                  scopeId,
+                  runId: null,
+                  ordinalWithinScope: 0,
+                  appRunOrdinal: null,
+                  status: "ready",
+                  ref: fromCheckpointRef,
+                },
                 {
                   scopeId,
                   runId,
@@ -500,11 +510,7 @@ it.effect("adds a patch for each tracked repository that changed in the range", 
       },
     ]);
     // The thread's own patch leaves the folder of the repository inside it alone.
-    const threadBaseline = yield* checkpointRefForScopeOrdinal({
-      scopeId: firstScopeId,
-      ordinalWithinScope: 0,
-    });
-    assert.strictEqual(result.diff, `patch of /work/app (${threadBaseline}..${secondRef})`);
+    assert.strictEqual(result.diff, `patch of /work/app (${baselineRef}..${secondRef})`);
     assert.deepEqual(
       diffCheckpoints.mock.calls.find(([input]) => input.cwd === "/work/app")?.[0].excludePaths,
       ["packages/ui"],
@@ -738,56 +744,50 @@ it.effect("resolves full-thread and multi-turn diffs after initializing Git mid-
   const availableRefs = new Set<CheckpointRef>([firstRef, secondRef, thirdRef]);
 
   return Effect.gen(function* () {
-    const baselineRef = yield* checkpointRefForScopeOrdinal({
-      scopeId: firstScopeId,
-      ordinalWithinScope: 0,
-    });
-    yield* Effect.gen(function* () {
-      const query = yield* CheckpointDiffQuery.CheckpointDiffQuery;
-      yield* query.getFullThreadDiff({ threadId, toTurnCount: 3 });
-      yield* query.getTurnDiff({ threadId, fromTurnCount: 1, toTurnCount: 3 });
-      assert.deepEqual(calls, [
-        { from: firstRef, to: thirdRef },
-        { from: firstRef, to: thirdRef },
-      ]);
+    const query = yield* CheckpointDiffQuery.CheckpointDiffQuery;
+    yield* query.getFullThreadDiff({ threadId, toTurnCount: 3 });
+    yield* query.getTurnDiff({ threadId, fromTurnCount: 1, toTurnCount: 3 });
+    assert.deepEqual(calls, [
+      { from: firstRef, to: thirdRef },
+      { from: firstRef, to: thirdRef },
+    ]);
 
-      availableRefs.delete(firstRef);
-      const multiTurnError = yield* query
-        .getTurnDiff({ threadId, fromTurnCount: 1, toTurnCount: 3 })
-        .pipe(Effect.flip);
-      assert.instanceOf(multiTurnError, CheckpointRefUnavailableError);
-      assert.deepEqual(
-        { checkpoint: multiTurnError.checkpoint, turnCount: multiTurnError.turnCount },
-        { checkpoint: "from", turnCount: 1 },
-      );
-      const fullToTwoError = yield* query
-        .getFullThreadDiff({ threadId, toTurnCount: 2 })
-        .pipe(Effect.flip);
-      assert.instanceOf(fullToTwoError, CheckpointRefUnavailableError);
-      assert.deepEqual(
-        { checkpoint: fullToTwoError.checkpoint, turnCount: fullToTwoError.turnCount },
-        { checkpoint: "from", turnCount: 0 },
-      );
-      yield* query.getFullThreadDiff({ threadId, toTurnCount: 3 });
-      assert.deepEqual(calls.at(-1), { from: secondRef, to: thirdRef });
-
-      availableRefs.add(baselineRef);
-      yield* query.getFullThreadDiff({ threadId, toTurnCount: 3 });
-      assert.deepEqual(calls.at(-1), { from: baselineRef, to: thirdRef });
-    }).pipe(
-      Effect.provide(
-        layerFor({
-          projection: Effect.succeed(
-            makeOrdinalProjection(["missing", "ready", "ready"], baselineRef),
-          ),
-          hasCheckpointRef: ({ checkpointRef }) => Effect.succeed(availableRefs.has(checkpointRef)),
-          diffCheckpoints: (input) =>
-            Effect.sync(() => {
-              calls.push({ from: input.fromCheckpointRef, to: input.toCheckpointRef });
-              return "recovered diff";
-            }),
-        }),
-      ),
+    availableRefs.delete(firstRef);
+    const multiTurnError = yield* query
+      .getTurnDiff({ threadId, fromTurnCount: 1, toTurnCount: 3 })
+      .pipe(Effect.flip);
+    assert.instanceOf(multiTurnError, CheckpointRefUnavailableError);
+    assert.deepEqual(
+      { checkpoint: multiTurnError.checkpoint, turnCount: multiTurnError.turnCount },
+      { checkpoint: "from", turnCount: 1 },
     );
-  }).pipe(Effect.provide(NodeCrypto.layer));
+    const fullToTwoError = yield* query
+      .getFullThreadDiff({ threadId, toTurnCount: 2 })
+      .pipe(Effect.flip);
+    assert.instanceOf(fullToTwoError, CheckpointRefUnavailableError);
+    assert.deepEqual(
+      { checkpoint: fullToTwoError.checkpoint, turnCount: fullToTwoError.turnCount },
+      { checkpoint: "from", turnCount: 0 },
+    );
+    yield* query.getFullThreadDiff({ threadId, toTurnCount: 3 });
+    assert.deepEqual(calls.at(-1), { from: secondRef, to: thirdRef });
+
+    availableRefs.add(baselineRef);
+    yield* query.getFullThreadDiff({ threadId, toTurnCount: 3 });
+    assert.deepEqual(calls.at(-1), { from: baselineRef, to: thirdRef });
+  }).pipe(
+    Effect.provide(
+      layerFor({
+        projection: Effect.succeed(
+          makeOrdinalProjection(["missing", "ready", "ready"], baselineRef),
+        ),
+        hasCheckpointRef: ({ checkpointRef }) => Effect.succeed(availableRefs.has(checkpointRef)),
+        diffCheckpoints: (input) =>
+          Effect.sync(() => {
+            calls.push({ from: input.fromCheckpointRef, to: input.toCheckpointRef });
+            return "recovered diff";
+          }),
+      }),
+    ),
+  );
 });

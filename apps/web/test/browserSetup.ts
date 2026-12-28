@@ -11,6 +11,8 @@ declare module "vite-plus/test/browser" {
     pointerDown: () => Promise<void>;
     /** Defined in vite.config.ts. Releases the primary button. */
     pointerUp: () => Promise<void>;
+    /** Defined in vite.config.ts. Evaluates an expression inside the iframe with this title. */
+    evaluateInFrame: (title: string, expression: string) => Promise<unknown>;
     /** Defined in vite.config.ts. Puts emulated media features back to the project's own. */
     resetMedia: () => Promise<void>;
   }

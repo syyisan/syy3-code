@@ -1,5 +1,5 @@
 import { assert, it } from "@effect/vitest";
-import { ProviderInstanceId } from "@t3tools/contracts";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts";
 import { createModelSelection } from "@t3tools/shared/model";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
@@ -10,6 +10,7 @@ import * as Stream from "effect/Stream";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
+import { PI_FLAVOR } from "./flavor.ts";
 import { makePiTextGeneration } from "./textGeneration.ts";
 
 const decodeJsonLine = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
@@ -63,6 +64,9 @@ const makeFakePi = (
           // Outside the valid pid range, so PiRpc's process-group kill never lands.
           pid: ChildProcessSpawner.ProcessId(999_999_999),
           exitCode: versionProbe ? Effect.succeed(ChildProcessSpawner.ExitCode(0)) : Effect.never,
+          exitStatus: versionProbe
+            ? Effect.succeed({ _tag: "Exited", code: ChildProcessSpawner.ExitCode(0) })
+            : Effect.never,
           isRunning: Effect.succeed(true),
           kill: () => Effect.void,
           unref: Effect.succeed(Effect.void),
@@ -79,6 +83,13 @@ const makeFakePi = (
     });
     return { spawner, received };
   });
+
+const OMP_FLAVOR = {
+  ...PI_FLAVOR,
+  driverKind: ProviderDriverKind.make("omp"),
+  displayName: "OMP",
+  binaryName: "omp",
+};
 
 it.effect("sets the requested thinking level before prompting", () =>
   Effect.gen(function* () {
@@ -104,6 +115,30 @@ it.effect("sets the requested thinking level before prompting", () =>
         .map(({ type, level }) => (level === undefined ? type : `${type}:${level}`)),
       ["get_available_models", "set_model", "set_thinking_level:low", "prompt"],
     );
+  }),
+);
+
+it.effect("names OMP when its text generation returns nothing", () =>
+  Effect.gen(function* () {
+    const pi = yield* makeFakePi("");
+    const textGeneration = yield* makePiTextGeneration(
+      { enabled: true, binaryPath: "omp", launchArgs: "", toolProfile: "auto", customModels: [] },
+      {},
+      undefined,
+      undefined,
+      OMP_FLAVOR,
+    ).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, pi.spawner));
+
+    const error = yield* textGeneration
+      .generateCommitMessage({
+        cwd: process.cwd(),
+        branch: "main",
+        stagedSummary: "M README.md",
+        stagedPatch: "diff --git a/README.md b/README.md",
+        modelSelection: createModelSelection(ProviderInstanceId.make("omp"), "default"),
+      })
+      .pipe(Effect.flip);
+    assert.equal(error.detail, "OMP returned empty output.");
   }),
 );
 
@@ -280,6 +315,34 @@ it.effect("reports Pi's turn error when the reply is empty", () =>
 
     assert.equal(error._tag, "TextGenerationError");
     assert.equal(error.detail, "Pi could not generate text: the model provider returned HTTP 401.");
+  }),
+);
+
+it.effect("reports a provider failure when Pi has already streamed valid commit text", () =>
+  Effect.gen(function* () {
+    const reply = JSON.stringify({ subject: "Update README", body: "" });
+    const result = yield* generateCommitMessage(
+      [
+        {
+          type: "message_end",
+          message: {
+            role: "assistant",
+            content: [{ type: "text", text: reply }],
+            stopReason: "error",
+            errorMessage: "Stream ended without finish_reason",
+          },
+        },
+      ],
+      reply,
+    ).pipe(Effect.result);
+
+    assert.equal(result._tag, "Failure");
+    if (result._tag === "Failure") {
+      assert.equal(
+        result.failure.detail,
+        "Pi could not generate text: the model provider reported an error.",
+      );
+    }
   }),
 );
 

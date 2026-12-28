@@ -7,16 +7,21 @@ import { assert, it } from "@effect/vitest";
 import {
   ChatAttachmentId,
   CommandId,
+  EnvironmentId,
   EventId,
   GuestShareId,
-  type GuestStreamEvent,
+  GuestStreamEvent,
   MessageId,
+  type OrchestrationV2AppThread,
+  type OrchestrationV2DomainEvent,
   type OrchestrationV2ThreadHistoryPage,
+  type OrchestrationV2CommandOutputFrame,
   type OrchestrationV2TurnItem,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
   RunId,
+  RuntimeRequestId,
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts";
@@ -30,9 +35,11 @@ import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { boundedSnapshotProjection } from "@t3tools/shared/orchestrationV2BoundedSnapshot";
 import * as Path from "effect/Path";
 import * as NodeFSP from "node:fs/promises";
 import { expect, vi } from "vite-plus/test";
@@ -67,6 +74,7 @@ import * as DocumentText from "../provider/DocumentText.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as GuestShareService from "./GuestShareService.ts";
+import { makeGuestProjection } from "./guestProjection.ts";
 
 const instanceId = ProviderInstanceId.make("codex");
 const adapter = {
@@ -422,7 +430,7 @@ const writeItem = (
   fields:
     | Pick<
         Extract<OrchestrationV2TurnItem, { type: "command_execution" }>,
-        "type" | "status" | "input" | "output"
+        "type" | "status" | "input" | "output" | "savedOutputPath"
       >
     | Pick<
         Extract<OrchestrationV2TurnItem, { type: "file_change" }>,
@@ -430,7 +438,28 @@ const writeItem = (
       >
     | Pick<
         Extract<OrchestrationV2TurnItem, { type: "dynamic_tool" }>,
-        "type" | "status" | "toolName" | "input" | "output"
+        "type" | "status" | "toolName" | "input" | "output" | "outputExpired"
+      >
+    | Pick<
+        Extract<OrchestrationV2TurnItem, { type: "user_input_request" }>,
+        "type" | "status" | "requestId" | "questions" | "answeredBy"
+      >
+    | Pick<
+        Extract<OrchestrationV2TurnItem, { type: "run_interrupt_request" }>,
+        "type" | "status" | "message" | "stoppedBy"
+      >
+    | Pick<
+        Extract<OrchestrationV2TurnItem, { type: "thread_created" }>,
+        | "type"
+        | "status"
+        | "targetThreadId"
+        | "targetRunId"
+        | "targetProviderInstanceId"
+        | "targetModel"
+      >
+    | Pick<
+        Extract<OrchestrationV2TurnItem, { type: "notification" }>,
+        "type" | "status" | "source" | "outcome" | "summary" | "threads"
       >,
 ) =>
   Effect.gen(function* () {
@@ -440,7 +469,7 @@ const writeItem = (
     yield* eventSink.write({
       events: [
         {
-          id: EventId.make(`event:${id}`),
+          id: EventId.make(`event:${id}:${DateTime.toEpochMillis(now)}`),
           type: "turn-item.updated",
           threadId,
           driver: ProviderDriverKind.make("codex"),
@@ -477,10 +506,26 @@ it.effect("gives the guest a command's detail and output, but no file diffs", ()
       status: "completed",
       input: "ls /work/src",
       output: "/work/src/auth.ts\n",
+      savedOutputPath: "/home/private/tool-results/log.txt",
     });
 
     const detail = (yield* guestShares.item(session, command)).item;
-    assert.deepInclude(detail, { input: "ls /work/src", output: "/work/src/auth.ts\n" });
+    assert.deepInclude(detail, {
+      input: "ls /work/src",
+      output: "/work/src/auth.ts\n",
+    });
+    assert.notProperty(detail, "savedOutputPath");
+    const serving = yield* writeItem("item:serving", {
+      type: "command_execution",
+      status: "running",
+      input: "serve",
+      output: "starting\n",
+    });
+    const hub = yield* CommandOutputHub.CommandOutputHub;
+    yield* hub.append({ threadId, itemId: serving, chunk: "starting\nready\n" });
+    assert.deepInclude((yield* guestShares.item(session, serving)).item, {
+      output: "starting\nready\n",
+    });
     const edit = yield* writeItem("item:edit", {
       type: "file_change",
       status: "completed",
@@ -506,18 +551,479 @@ it.effect("gives the guest a command's detail and output, but no file diffs", ()
       yield* Stream.runCollect(yield* guestShares.commandOutput(session, command)),
     );
     assert.deepEqual(frames, [
-      { kind: "replace", text: "/work/src/auth.ts\n", truncated: false, running: false },
+      {
+        kind: "replace",
+        text: "/work/src/auth.ts\n",
+        savedOutputPath: null,
+        truncated: false,
+        running: false,
+      },
     ]);
-    // Only with a session, and only for an item of this thread.
+    const expired = yield* writeItem("item:expired", {
+      type: "dynamic_tool",
+      status: "completed",
+      toolName: "chart",
+      input: {},
+      outputExpired: true,
+    });
+    // Only with a session, only for an item of this thread, and only while its output is kept.
     const refused: ReadonlyArray<Effect.Effect<unknown, GuestShareService.GuestShareAccessError>> =
       [
         guestShares.item(credential, command),
         guestShares.commandOutput(credential, command),
         guestShares.item(session, "item:elsewhere"),
+        guestShares.item(session, expired),
       ];
     for (const request of refused) {
       assert.isTrue(Exit.isFailure(yield* Effect.exit(request)));
     }
+  }).pipe(Effect.provide(layerTest)),
+);
+
+type ThreadRecordEvent = Extract<
+  OrchestrationV2DomainEvent,
+  { readonly payload: OrchestrationV2AppThread }
+>;
+const threadRecordEvents: Record<
+  Exclude<ThreadRecordEvent["type"], "thread.archived" | "thread.deleted">,
+  true
+> = {
+  "thread.created": true,
+  "thread.unarchived": true,
+  "thread.settled": true,
+  "thread.unsettled": true,
+  "thread.snoozed": true,
+  "thread.unsnoozed": true,
+  "thread.pinned": true,
+  "thread.auto-settle-set": true,
+  "thread.unpinned": true,
+  "thread.pin-reordered": true,
+  "thread.active-reordered": true,
+  "thread.tags-updated": true,
+  "thread.visited": true,
+  "thread.marked-unread": true,
+  "thread.metadata-updated": true,
+  "thread.pull-request-synced": true,
+  "thread.issue-synced": true,
+  "thread.runtime-mode-updated": true,
+  "thread.interaction-mode-updated": true,
+  "thread.model-selection-updated": true,
+  "thread.provider-switched": true,
+  "thread.guest-share-updated": true,
+};
+
+it.effect("tells the guest nothing about the threads this one came from, whatever changes it", () =>
+  Effect.gen(function* () {
+    const { orchestrator, guestShares, credential } = yield* shareThread;
+    const { token: session } = yield* guestShares.redeem({ credential, name: "Sam" });
+    const events = yield* EventSink.EventSinkV2;
+    const { thread } = yield* orchestrator.getThreadProjection(threadId);
+    const secret = "PRIVATE-ELSEWHERE";
+    const environmentId = EnvironmentId.make(secret);
+    const elsewhere = ThreadId.make(secret);
+    const write = (type: keyof typeof threadRecordEvents, when: string) =>
+      Effect.gen(function* () {
+        yield* events.write({
+          events: [
+            {
+              id: EventId.make(`${when}:${type}`),
+              type,
+              threadId,
+              occurredAt: yield* DateTime.now,
+              payload: {
+                ...thread,
+                guestShare: (yield* orchestrator.getThreadProjection(threadId)).thread.guestShare,
+                title: `${when} ${type}`,
+                delegatedFrom: { environmentId, threadId: elsewhere, title: secret },
+                launchedFrom: { environmentId, threadId: elsewhere },
+                workflowRun: { environmentId, runId: secret, workflow: secret, step: secret },
+                handoff: { state: "pending", handoffId: secret, environmentId, label: secret },
+              },
+            } as ThreadRecordEvent,
+          ],
+        });
+      });
+    const types = Object.keys(threadRecordEvents) as Array<keyof typeof threadRecordEvents>;
+    yield* write("thread.visited", "before");
+    const stream = yield* guestShares.stream(session);
+    for (const type of types) yield* write(type, "during");
+    yield* orchestrator.dispatch({
+      type: "thread.guest-share.close",
+      commandId: CommandId.make("close-delegated"),
+      threadId,
+    });
+    const sent = JSON.stringify(Array.from(yield* Stream.runCollect(stream)));
+    assert.include(sent, "before thread.visited");
+    for (const type of types) assert.include(sent, `during ${type}`);
+    assert.notInclude(sent, secret);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("tells the guest nothing about the other threads that acted here", () =>
+  Effect.gen(function* () {
+    const { orchestrator, guestShares, credential } = yield* shareThread;
+    const { token: session } = yield* guestShares.redeem({ credential, name: "Sam" });
+    const secret = "PRIVATE-ELSEWHERE";
+    const other = {
+      environmentId: EnvironmentId.make(secret),
+      threadId: ThreadId.make(secret),
+      title: secret,
+    };
+    const result = JSON.stringify({ messageId: secret, link: `https://t3.test/${secret}` });
+    const writeAll = Effect.fn(function* (when: string) {
+      const items = [
+        yield* writeItem(`item:question-${when}`, {
+          type: "user_input_request",
+          status: "completed",
+          requestId: RuntimeRequestId.make(`request:${when}`),
+          questions: [],
+          answeredBy: other,
+        }),
+        yield* writeItem(`item:stop-${when}`, {
+          type: "run_interrupt_request",
+          status: "completed",
+          message: "Stopped",
+          stoppedBy: other,
+        }),
+        yield* writeItem(`item:notice-${when}`, {
+          type: "notification",
+          status: "completed",
+          source: { kind: "system" },
+          outcome: "completed",
+          summary: "A thread ended",
+          threads: [other],
+        }),
+        yield* writeItem(`item:send-${when}`, {
+          type: "dynamic_tool",
+          status: "completed",
+          toolName: "mcp__t3-code__t3_thread_send",
+          input: {},
+          output: { content: [{ type: "text", text: result }] },
+        }),
+      ];
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make(`notice-${when}`),
+        threadId,
+        messageId: MessageId.make(`message:notice-${when}`),
+        text: "A thread ended",
+        notification: {
+          source: { kind: "system" },
+          outcome: "completed",
+          summary: "A thread ended",
+          threads: [other],
+        },
+        attachments: [],
+        dispatchMode: { type: "queue_after_active" },
+        createdBy: "agent",
+        creationSource: "server",
+      });
+      return items;
+    });
+    const before = yield* writeAll("before");
+    const events = yield* guestShares.stream(session);
+    const during = yield* writeAll("during");
+    const details = yield* Effect.forEach(before, (id) => guestShares.item(session, id));
+    yield* orchestrator.dispatch({
+      type: "thread.guest-share.close",
+      commandId: CommandId.make("close-after-others"),
+      threadId,
+    });
+    const sent = JSON.stringify([details, Array.from(yield* Stream.runCollect(events))]);
+    for (const id of [...before, ...during]) assert.include(sent, id);
+    assert.include(sent, "message:notice-before");
+    assert.include(sent, "message:notice-during");
+    assert.notInclude(sent, secret);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("replaces an id differently in each share, and not in a way its guest can work out", () =>
+  Effect.gen(function* () {
+    const { orchestrator, guestShares, credential } = yield* shareThread;
+    const elsewhere = ThreadId.make("thread:elsewhere");
+    const created = yield* writeItem("item:created", {
+      type: "thread_created",
+      status: "completed",
+      targetThreadId: elsewhere,
+      targetRunId: null,
+      targetProviderInstanceId: instanceId,
+      targetModel: "gpt-5.1-codex",
+    });
+    const shownId = Effect.fn(function* (credential: string) {
+      const { token } = yield* guestShares.redeem({ credential, name: "Sam" });
+      const { item } = yield* guestShares.item(token, created);
+      assert(item?.type === "thread_created");
+      return item.targetThreadId;
+    });
+    const first = yield* shownId(credential);
+    yield* orchestrator.dispatch({
+      type: "thread.guest-share.close",
+      commandId: CommandId.make("close-to-share-again"),
+      threadId,
+    });
+    const { url } = yield* guestShares.create({ threadId });
+    assert.notEqual(yield* shownId(url.slice(url.indexOf("#") + 1)), first);
+    const [shareId] = credential.split(".");
+    for (const known of [shareId!, `guest-ids:${shareId}`, credential])
+      assert.notEqual(makeGuestProjection(known, threadId).hide(elsewhere), first);
+    assert.notEqual(first, elsewhere);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("names no other thread in a command's output", () =>
+  Effect.gen(function* () {
+    const { guestShares, credential } = yield* shareThread;
+    const { token: session } = yield* guestShares.redeem({ credential, name: "Sam" });
+    const command = yield* writeItem("item:links", {
+      type: "command_execution",
+      status: "completed",
+      input: "cat notes.md",
+      output: "See [Plan](t3-thread://v2/elsewhere/elsewhere)\n",
+    });
+    const frames = Array.from(
+      yield* Stream.runCollect(yield* guestShares.commandOutput(session, command)),
+    );
+    assert.deepEqual(
+      frames.map((frame) => frame.text),
+      ["See Plan\n"],
+    );
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("holds a link cut between two parts of a running command's output", () =>
+  Effect.gen(function* () {
+    const { guestShares, credential } = yield* shareThread;
+    const { token: session } = yield* guestShares.redeem({ credential, name: "Sam" });
+    const hub = yield* CommandOutputHub.CommandOutputHub;
+    const running = {
+      type: "command_execution",
+      status: "running",
+      input: "cat notes.md",
+    } as const;
+    const command = yield* writeItem("item:cut-link", running);
+    yield* hub.append({ threadId, itemId: command, chunk: "Notes\n" });
+    const frames = yield* Queue.unbounded<OrchestrationV2CommandOutputFrame>();
+    yield* (yield* guestShares.commandOutput(session, command)).pipe(
+      Stream.runForEach((frame) => Queue.offer(frames, frame)),
+      Effect.forkScoped,
+    );
+    const shown = [(yield* Queue.take(frames)).text];
+    for (const chunk of ["See t3-thread://v2/elsewhere/else", "where now\n"]) {
+      yield* TestClock.adjust("1 second");
+      yield* hub.append({ threadId, itemId: command, chunk });
+      shown.push((yield* Queue.take(frames)).text);
+    }
+    assert.deepEqual(shown, ["Notes\n", "See ", "thread now\n"]);
+
+    // The provider names the call only now.
+    yield* TestClock.adjust("1 second");
+    yield* writeItem("item:cut-link", { ...running, input: "acp-mcp-call t3_thread_read '{}'" });
+    yield* hub.append({ threadId, itemId: command, chunk: "elsewhere\n" });
+    assert.deepEqual(yield* Queue.take(frames), {
+      kind: "replace",
+      text: "",
+      truncated: false,
+      running: true,
+    });
+  }).pipe(Effect.scoped, Effect.provide(layerTest)),
+);
+
+it.effect("shows nothing a command got from a T3 tool, in its row or its output", () =>
+  Effect.gen(function* () {
+    const { guestShares, credential } = yield* shareThread;
+    const { token: session } = yield* guestShares.redeem({ credential, name: "Sam" });
+    const command = yield* writeItem("item:shell-call", {
+      type: "command_execution",
+      status: "completed",
+      input: "acp-mcp-call t3_thread_read '{}' | jq .",
+      output: "elsewhere\n",
+    });
+    const frames = Array.from(
+      yield* Stream.runCollect(yield* guestShares.commandOutput(session, command)),
+    );
+    assert.deepEqual(frames, [{ kind: "replace", text: "", truncated: false, running: false }]);
+    const { item } = yield* guestShares.item(session, command);
+    assert.notInclude(JSON.stringify(item), "elsewhere");
+    assert.deepInclude(item, { input: "acp-mcp-call" });
+  }).pipe(Effect.provide(layerTest)),
+);
+
+const encodeStreamEvent = Schema.encodeEffect(
+  Schema.fromJsonString(Schema.toCodecJson(GuestStreamEvent)),
+);
+const decodeStreamEvent = Schema.decodeEffect(
+  Schema.fromJsonString(Schema.toCodecJson(GuestStreamEvent)),
+);
+
+it.effect("sends a compact stream that restores to exactly what the plain one shows", () =>
+  Effect.gen(function* () {
+    const { orchestrator, guestShares, credential } = yield* shareThread;
+    const { token: session } = yield* guestShares.redeem({ credential, name: "Sam" });
+    const secret = "PRIVATE-ELSEWHERE";
+    const other = {
+      environmentId: EnvironmentId.make(secret),
+      threadId: ThreadId.make(secret),
+      title: secret,
+    };
+    yield* writeItem("item:compact-command", {
+      type: "command_execution",
+      status: "completed",
+      input: "ls",
+      output: "auth.ts",
+      savedOutputPath: `/home/${secret}/log.txt`,
+    });
+    yield* writeItem("item:compact-edit", {
+      type: "file_change",
+      status: "failed",
+      fileName: "src/auth.ts",
+      diffStr: `+${secret}`,
+      oldStr: secret,
+      newStr: secret,
+    });
+    yield* writeItem("item:compact-question", {
+      type: "user_input_request",
+      status: "completed",
+      requestId: RuntimeRequestId.make("request:compact"),
+      questions: [],
+      answeredBy: other,
+    });
+    yield* writeItem("item:compact-stop", {
+      type: "run_interrupt_request",
+      status: "completed",
+      message: "Stopped",
+      stoppedBy: other,
+    });
+    yield* writeItem("item:compact-send", {
+      type: "dynamic_tool",
+      status: "completed",
+      toolName: "mcp__t3-code__t3_thread_send",
+      input: {},
+      output: JSON.stringify({ messageId: "message-1", link: `https://t3.test/${secret}` }),
+    });
+    yield* orchestrator.dispatch({
+      type: "message.dispatch",
+      commandId: CommandId.make("notice-compact"),
+      threadId,
+      messageId: MessageId.make("message:notice-compact"),
+      text: "A thread ended",
+      notification: {
+        source: { kind: "system" },
+        outcome: "completed",
+        summary: "A thread ended",
+        threads: [other],
+      },
+      attachments: [],
+      dispatchMode: { type: "queue_after_active" },
+      createdBy: "agent",
+      creationSource: "server",
+    });
+
+    const snapshotOf = Effect.fn(function* (
+      options?: Parameters<GuestShareService.GuestShareService["Service"]["stream"]>[1],
+    ) {
+      const events = yield* guestShares.stream(session, options);
+      const opening = Array.from(yield* Stream.runCollect(Stream.take(events, 2)))[1]!;
+      const wire = yield* encodeStreamEvent(opening);
+      const event = yield* decodeStreamEvent(wire);
+      if (event.type !== "thread" || event.item.kind !== "snapshot") {
+        return assert.fail("Expected the thread snapshot second.");
+      }
+      return { wire, item: event.item };
+    });
+    const plain = yield* snapshotOf();
+    const compact = yield* snapshotOf({
+      compactTurnItems: true,
+      dedupeBodies: true,
+      compactIds: true,
+    });
+
+    assert.strictEqual(compact.item.turnItemsOmitLocalVisible, true);
+    assert.isBelow(compact.wire.length, plain.wire.length);
+    assert.include(plain.wire, "item:compact-send");
+    assert.include(compact.wire, "item:compact-send");
+    assert.notInclude(plain.wire, secret);
+    assert.notInclude(compact.wire, secret);
+    assert.deepStrictEqual(
+      boundedSnapshotProjection(compact.item),
+      boundedSnapshotProjection(plain.item),
+    );
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("hides before it compacts, on the first stream, live, and after a reconnect", () =>
+  Effect.gen(function* () {
+    const { orchestrator, guestShares, credential } = yield* shareThread;
+    const { token: session } = yield* guestShares.redeem({ credential, name: "Sam" });
+    const secret = "thread:PRIVATE-ELSEWHERE";
+    const elsewhere = ThreadId.make(secret);
+    const send = Effect.fn(function* (when: string) {
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make(`task-${when}`),
+        threadId,
+        messageId: MessageId.make(`message:task-${when}`),
+        text: `Delegated task in child thread ${secret}. See [Plan](t3-thread://v1/${secret}).`,
+        notification: {
+          source: { kind: "delegated_task", taskIds: [], childThreadId: elsewhere },
+          outcome: "completed",
+          summary: `Task done ${when}`,
+        },
+        attachments: [],
+        dispatchMode: { type: "queue_after_active" },
+        createdBy: "agent",
+        creationSource: "server",
+      });
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make(`agent-${when}`),
+        threadId,
+        messageId: MessageId.make(`message:agent-${when}`),
+        text: `Read [Plan ${when}](t3-thread://v1/${secret})`,
+        linkedSender: {
+          environmentId: EnvironmentId.make("PRIVATE-MACHINE"),
+          threadId: elsewhere,
+          title: "Release lead",
+        },
+        attachments: [],
+        dispatchMode: { type: "queue_after_active" },
+        createdBy: "agent",
+        creationSource: "mcp",
+      });
+    });
+    const compact = { compactTurnItems: true, dedupeBodies: true, compactIds: true };
+    yield* send("before");
+    const first = yield* guestShares.stream(session, compact);
+    const live = yield* first.pipe(
+      Stream.takeUntil((event) => JSON.stringify(event).includes("Plan during")),
+      Stream.runCollect,
+      Effect.forkChild,
+    );
+    yield* Effect.yieldNow;
+    yield* send("during");
+    const received = [...(yield* Fiber.join(live))];
+    const reconnected = Array.from(
+      yield* Stream.runCollect(Stream.take(yield* guestShares.stream(session, compact), 2)),
+    );
+    const wires = yield* Effect.forEach([received, reconnected], (events) =>
+      Effect.forEach(events, (event) => encodeStreamEvent(event)),
+    );
+    for (const lines of wires) {
+      const wire = lines.join("\n");
+      // The table holds each id once, so an id left in it would show.
+      assert.include(wire, '"ids":[');
+      for (const shown of ["Task done before", "Task done during", "Read Plan during"]) {
+        assert.include(wire, shown);
+      }
+      assert.include(wire, "Release lead");
+      assert.notInclude(wire, "PRIVATE-");
+    }
+    const [snapshot] = reconnected.slice(1);
+    if (snapshot?.type !== "thread" || snapshot.item.kind !== "snapshot") {
+      return assert.fail("Expected the thread snapshot second.");
+    }
+    assert.strictEqual(snapshot.item.turnItemsOmitLocalVisible, true);
+    const restored = boundedSnapshotProjection(snapshot.item);
+    assert.isAbove(restored.turnItems.length, 0);
   }).pipe(Effect.provide(layerTest)),
 );
 
@@ -576,6 +1082,16 @@ it.effect("gives a fork's guest the commands the fork shows from its source thre
       input: "ls /work/src",
       output: "/work/src/auth.ts\n",
     });
+    const stop = yield* writeItem("item:stop", {
+      type: "run_interrupt_request",
+      status: "completed",
+      message: "Stopped",
+      stoppedBy: {
+        environmentId: EnvironmentId.make("PRIVATE-ELSEWHERE"),
+        threadId: ThreadId.make("PRIVATE-ELSEWHERE"),
+        title: "PRIVATE-ELSEWHERE",
+      },
+    });
     const { attachmentsDir } = yield* ServerConfig.ServerConfig;
     const page = createAttachmentId(threadId, "html")!;
     yield* (yield* FileSystem.FileSystem).writeFileString(
@@ -628,16 +1144,130 @@ it.effect("gives a fork's guest the commands the fork shows from its source thre
 
     const detail = (yield* guestShares.item(session, command)).item;
     assert.deepInclude(detail, { input: "ls /work/src", output: "/work/src/auth.ts\n" });
+    const opening = Array.from(
+      yield* Stream.runCollect(Stream.take(yield* guestShares.stream(session), 2)),
+    );
+    // An item's own id stays: the guest asks for its detail by it.
+    const shown = JSON.stringify([detail, opening], (key, value: unknown) =>
+      ["id", "sourceItemId", "attachmentId"].includes(key) ? undefined : value,
+    );
+    assert.include(shown, "ls /work/src");
+    for (const id of [threadId, run.id, "message:command"]) assert.notInclude(shown, `"${id}"`);
     const frames = Array.from(
       yield* Stream.runCollect(yield* guestShares.commandOutput(session, command)),
     );
     assert.deepEqual(frames, [
       { kind: "replace", text: "/work/src/auth.ts\n", truncated: false, running: false },
     ]);
+    // Inherited rows are in no list of the fork's own items, so they are cleaned on their own.
+    for (const options of [
+      undefined,
+      { compactTurnItems: true, dedupeBodies: true, compactIds: true },
+    ]) {
+      const opening = Array.from(
+        yield* Stream.runCollect(Stream.take(yield* guestShares.stream(session, options), 2)),
+      );
+      const wire = (yield* Effect.forEach(opening, (event) => encodeStreamEvent(event))).join("\n");
+      assert.include(wire, command);
+      assert.include(wire, stop);
+      assert.notInclude(wire, "PRIVATE-ELSEWHERE");
+    }
     assert.deepEqual(yield* guestShares.render(session, render), {
       path: resolveAttachmentPathById({ attachmentsDir, attachmentId: page })!,
       title: "Plan",
     });
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("pages a fork's guest through its source's turns without naming the source", () =>
+  Effect.gen(function* () {
+    const { orchestrator, guestShares } = yield* shareThread;
+    const runId = yield* ownerRun;
+    const eventSink = yield* EventSink.EventSinkV2;
+    const now = yield* DateTime.now;
+    const base = { threadId, driver: ProviderDriverKind.make("codex"), occurredAt: now };
+    const asks = Array.from({ length: 90 }, (_, index) => `item:ask-${index}`);
+    const run = (yield* orchestrator.getThreadRecords(threadId, ["runs"])).runs[0]!;
+    yield* eventSink.write({
+      events: [
+        ...asks.map((id, index) => ({
+          ...base,
+          id: EventId.make(`event:${id}`),
+          type: "turn-item.updated" as const,
+          providerInstanceId: instanceId,
+          payload: {
+            id: TurnItemId.make(id),
+            threadId,
+            runId,
+            nodeId: null,
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: index + 1,
+            title: null,
+            status: "completed" as const,
+            startedAt: now,
+            completedAt: now,
+            updatedAt: now,
+            messageId: MessageId.make(id),
+            type: "user_message" as const,
+            text: `Ask ${index}`,
+            createdBy: "user" as const,
+            creationSource: "web" as const,
+            inputIntent: "turn_start" as const,
+            attachments: [],
+          },
+        })),
+        {
+          ...base,
+          id: EventId.make("event:run-done"),
+          type: "run.updated",
+          runId,
+          providerInstanceId: instanceId,
+          payload: { ...run, status: "completed", completedAt: now },
+        },
+      ],
+    });
+    const forkId = ThreadId.make("thread:guest-share-long-fork");
+    yield* orchestrator.dispatch({
+      type: "thread.fork",
+      commandId: CommandId.make("fork-long"),
+      sourceThreadId: threadId,
+      targetThreadId: forkId,
+      sourcePoint: { type: "run", runId },
+      createdBy: "user",
+      creationSource: "web",
+    });
+    const { url } = yield* guestShares.create({ threadId: forkId });
+    const { token: session } = yield* guestShares.redeem({
+      credential: url.slice(url.indexOf("#") + 1),
+      name: "Sam",
+    });
+    const [, opening] = Array.from(
+      yield* Stream.runCollect(Stream.take(yield* guestShares.stream(session), 2)),
+    );
+    if (opening?.type !== "thread" || opening.item.kind !== "snapshot") {
+      return assert.fail("Expected the thread snapshot second.");
+    }
+    const seen = opening.item.projection.visibleTurnItems.map((row) => row.sourceItemId as string);
+    let cursor = opening.item.historyCursor ?? null;
+    assert.isNotNull(cursor);
+    let pages = 0;
+    while (cursor !== null) {
+      pages += 1;
+      assert.notInclude(Buffer.from(cursor, "base64url").toString("utf8"), threadId);
+      const page: OrchestrationV2ThreadHistoryPage = yield* guestShares.history(session, cursor);
+      seen.push(...page.items.map((row) => row.sourceItemId));
+      for (const row of page.items) {
+        assert.notInclude([row.sourceThreadId, row.item.threadId], threadId);
+        assert.notEqual(row.item.runId, runId);
+      }
+      cursor = page.hasMoreHistory ? page.nextCursor : null;
+    }
+    assert.includeMembers(seen, asks);
+    // The first cursor comes with the snapshot, and only a second one from a page.
+    assert.isAbove(pages, 1);
   }).pipe(Effect.provide(layerTest)),
 );
 
@@ -1475,4 +2105,158 @@ it.effect("keeps a connected guest's images while other shares come and go", () 
     yield* Stream.runDrain(Stream.take(yield* guestShares.stream(next.token), 2));
     assert.equal((yield* guestShares.media(next.token, shot)).mimeType, "image/png");
   }).pipe(Effect.scoped, Effect.provide(layerTest)),
+);
+
+it.effect(
+  "still serves host images from completed assistant replies when opening a compact deduped stream",
+  () =>
+    Effect.gen(function* () {
+      const { guestShares, session } = yield* joinedGuest;
+      const runId = yield* ownerRun;
+      const fileSystem = yield* FileSystem.FileSystem;
+      const directory = yield* fileSystem.makeTempDirectoryScoped();
+      const olderShot = `${directory}/older.png`;
+      const shot = `${directory}/deduped.png`;
+      yield* fileSystem.writeFile(olderShot, PNG);
+      yield* fileSystem.writeFile(shot, PNG);
+
+      const eventSink = yield* EventSink.EventSinkV2;
+      const now = yield* DateTime.now;
+      const replyId = MessageId.make("message:deduped-image");
+      const replyText = `Here it is: ![Deduped](${shot})`;
+      const base = {
+        threadId,
+        runId,
+        nodeId: null,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        title: null,
+        status: "completed" as const,
+        startedAt: now,
+        completedAt: now,
+        updatedAt: now,
+      };
+      yield* eventSink.write({
+        events: [
+          {
+            id: EventId.make("event:older-image"),
+            type: "turn-item.updated" as const,
+            threadId,
+            driver: ProviderDriverKind.make("codex"),
+            providerInstanceId: instanceId,
+            occurredAt: now,
+            payload: {
+              ...base,
+              id: TurnItemId.make("item:older-image"),
+              ordinal: 1,
+              type: "assistant_message" as const,
+              messageId: MessageId.make("message:older-image"),
+              text: `![Older](${olderShot})`,
+              streaming: false,
+            },
+          },
+          ...Array.from({ length: 12 }, (_, index) => ({
+            id: EventId.make(`event:dedupe-turn-${index}`),
+            type: "turn-item.updated" as const,
+            threadId,
+            driver: ProviderDriverKind.make("codex"),
+            providerInstanceId: instanceId,
+            occurredAt: now,
+            payload: {
+              ...base,
+              id: TurnItemId.make(`item:dedupe-turn-${index}`),
+              ordinal: index + 2,
+              type: "user_message" as const,
+              messageId: MessageId.make(`message:dedupe-turn-${index}`),
+              text: `Turn ${index}`,
+              createdBy: "user" as const,
+              creationSource: "web" as const,
+              inputIntent: "turn_start" as const,
+              attachments: [],
+            },
+          })),
+          {
+            id: EventId.make("event:deduped-image-message"),
+            type: "message.updated" as const,
+            threadId,
+            runId,
+            providerInstanceId: instanceId,
+            occurredAt: now,
+            payload: {
+              id: replyId,
+              threadId,
+              runId,
+              nodeId: null,
+              role: "assistant" as const,
+              text: replyText,
+              attachments: [],
+              streaming: false,
+              createdAt: now,
+              updatedAt: now,
+              createdBy: "agent" as const,
+              creationSource: "provider" as const,
+            },
+          },
+          {
+            id: EventId.make("event:deduped-image-item"),
+            type: "turn-item.updated" as const,
+            threadId,
+            driver: ProviderDriverKind.make("codex"),
+            providerInstanceId: instanceId,
+            occurredAt: now,
+            payload: {
+              ...base,
+              id: TurnItemId.make("item:deduped-image"),
+              ordinal: 14,
+              type: "assistant_message" as const,
+              messageId: replyId,
+              text: replyText,
+              streaming: false,
+            },
+          },
+        ],
+      });
+
+      const [, opening] = Array.from(
+        yield* Stream.runCollect(
+          Stream.take(
+            yield* guestShares.stream(session, {
+              compactTurnItems: true,
+              dedupeBodies: true,
+              compactIds: true,
+            }),
+            2,
+          ),
+        ),
+      );
+      if (opening?.type !== "thread" || opening.item.kind !== "snapshot") {
+        return assert.fail("Expected the thread snapshot second.");
+      }
+      assert.strictEqual(opening.item.turnItemsOmitLocalVisible, true);
+      assert.strictEqual(opening.item.idTable, true);
+      assert.strictEqual(opening.item.projection.turnItems.length, 0);
+      assert.notInclude(
+        opening.item.projection.visibleTurnItems.map((row) => row.sourceItemId),
+        TurnItemId.make("item:older-image"),
+      );
+      const replyRow = opening.item.projection.visibleTurnItems.find(
+        (row) => row.sourceItemId === "item:deduped-image",
+      );
+      if (replyRow?.item.type !== "assistant_message") {
+        return assert.fail("Expected the completed assistant reply in the opening snapshot.");
+      }
+      assert.strictEqual(replyRow.item.text, "");
+      assert.strictEqual(replyRow.item.textOmitted, true);
+
+      assert.deepStrictEqual(yield* guestShares.media(session, shot), {
+        path: shot,
+        mimeType: "image/png",
+      });
+      assert.equal(
+        (yield* Effect.flip(guestShares.media(session, olderShot))).reason,
+        "unavailable",
+      );
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
 );

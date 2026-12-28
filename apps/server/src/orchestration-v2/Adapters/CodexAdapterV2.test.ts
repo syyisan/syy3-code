@@ -1,3 +1,7 @@
+// @effect-diagnostics nodeBuiltinImport:off - Codex's callback listener is a plain node:http server.
+import * as NodeHttp from "node:http";
+import * as NodeUtil from "node:util";
+
 import { historyResponseItems } from "@t3tools/provider-core/server/handoffBudget";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
 import {
@@ -30,6 +34,7 @@ import {
   ProviderTurnId,
   RunAttemptId,
   RunId,
+  ServerSettingsError,
   ThreadId,
   TurnItemId,
   type ServerProviderModel,
@@ -46,6 +51,9 @@ import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
 import * as Predicate from "effect/Predicate";
 import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
+import { mcpFailureKey } from "@t3tools/shared/agentTools";
+import { CODEX_UPDATED_NOTICE } from "@t3tools/shared/codexUpdatedNotice";
 import { MCP_APP_OUTPUT_KEY, readMcpAppReference } from "@t3tools/shared/mcpApp";
 import { toolOutputImages } from "@t3tools/shared/toolOutput";
 import { resolveAttachmentPathById } from "../../attachmentStore.ts";
@@ -55,6 +63,7 @@ import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
+import * as Tracer from "effect/Tracer";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import * as Sink from "effect/Sink";
@@ -69,6 +78,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import { AgentScope, type AgentScopeShape } from "@t3tools/shared/AgentScope";
 
 import packageJson from "../../../package.json" with { type: "json" };
+import * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
@@ -78,6 +88,7 @@ import * as ProviderReplayHarness from "../testkit/ProviderReplayHarness.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import type * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import * as ModelManifest from "../../provider/ModelManifest.ts";
+import * as ServerSettings from "../../serverSettings.ts";
 import * as PortScanner from "../../preview/PortScanner.ts";
 import { resolveProviderCompatibility } from "../../provider/providerCompatibility.ts";
 import * as ProviderSdkImports from "../../provider/providerSdkImports.ts";
@@ -89,6 +100,10 @@ const replayTranscriptJson = Schema.fromJsonString(CodexReplay.CodexAppServerRep
 const encodeReplayTranscriptJson = Schema.encodeEffect(replayTranscriptJson);
 const decodeReplayTranscriptJson = Schema.decodeUnknownEffect(replayTranscriptJson);
 const encodeStringJson = Schema.encodeEffect(Schema.fromJsonString(Schema.String));
+const layerAdapterServices = Layer.merge(
+  McpProviderSessions.layer,
+  ServerSettings.layerTest().pipe(Layer.orDie),
+);
 const isProviderAdapterEventStreamError = Schema.is(
   ProviderAdapter.ProviderAdapterEventStreamError,
 );
@@ -356,6 +371,11 @@ describe("CodexAdapterV2 runtime policy", () => {
   );
 });
 
+const requiredMcpFailure =
+  "error creating thread: Fatal error: Failed to initialize session: required MCP servers failed to initialize: docs: MCP startup failed: HTTP status 401: answered-header; answered-body: x";
+const requiredMcpFailureShown =
+  "The required MCP server docs failed to start: MCP startup failed: HTTP status 401";
+
 describe("CodexAdapterV2 native protocol logging", () => {
   it.effect("logs decoded app-server frames once with credentials redacted", () =>
     Effect.gen(function* () {
@@ -400,6 +420,75 @@ describe("CodexAdapterV2 native protocol logging", () => {
             payload: { id: requestId, result: { thread: { id: nativeThreadId } } },
           });
         });
+      yield* protocolLogger({
+        direction: "outgoing",
+        stage: "decoded",
+        payload: {
+          id: 0,
+          method: "thread/start",
+          params: {
+            config: {
+              "mcp_servers.docs": {
+                url: "https://docs.example.test/filled-url-key",
+                http_headers: { "X-Key": "filled-header" },
+              },
+              "mcp_servers.notes": {
+                command: "filled-command",
+                args: ["--key", "filled-argument"],
+                env: { KEY: "filled-variable" },
+              },
+            },
+          },
+        },
+      });
+      // A `${NAME}` in the address or the command line can hold a secret too.
+      assert.notInclude(JSON.stringify(writes.splice(0)), "filled-");
+      // What a server answered, and the sign-in pages it gave, can repeat a credential too.
+      const answered = "HTTP status 401: answered-header answered-body";
+      const frames: ReadonlyArray<["incoming" | "outgoing", unknown]> = [
+        [
+          "incoming",
+          {
+            method: "mcpServer/startupStatus/updated",
+            params: { threadId: null, name: "docs", status: "failed", error: answered },
+          },
+        ],
+        ["outgoing", { id: 10, method: "mcpServer/oauth/login", params: { name: "docs" } }],
+        [
+          "incoming",
+          { id: 10, result: { authorizationUrl: "https://docs.test/?state=answered-state" } },
+        ],
+        ["outgoing", { id: 11, method: "mcpServer/oauth/login", params: { name: "docs" } }],
+        ["incoming", { id: 11, error: { code: 1, message: answered, data: answered } }],
+        [
+          "incoming",
+          {
+            method: "mcpServer/oauthLogin/completed",
+            params: { name: "docs", success: false, error: answered },
+          },
+        ],
+      ];
+      for (const [direction, payload] of frames) {
+        yield* protocolLogger({ direction, stage: "decoded", payload });
+      }
+      const signInLog = JSON.stringify(writes.splice(0));
+      assert.notInclude(signInLog, "answered-");
+      assert.include(signInLog, "failed to start: HTTP status 401");
+      // A required server that doesn't start fails the thread's own request instead.
+      yield* protocolLogger({
+        direction: "incoming",
+        stage: "decoded",
+        payload: { id: 12, error: { code: -32603, message: requiredMcpFailure, data: answered } },
+      });
+      yield* protocolLogger({
+        direction: "incoming",
+        stage: "decoded",
+        payload: { id: 13, error: { code: -32600, message: "not logged in to Codex" } },
+      });
+      const requestLog = JSON.stringify(writes.splice(0));
+      assert.notInclude(requestLog, "answered-");
+      assert.include(requestLog, requiredMcpFailureShown);
+      assert.include(requestLog, "not logged in to Codex");
       yield* startThread(1, "thread-1", "native-1");
       yield* startThread(2, "thread-2", "native-2");
       yield* protocolLogger({
@@ -725,6 +814,10 @@ function makeCodexReplayTurn(input: {
 }
 
 function codexReplayPreamble(input: {
+  readonly codexVersion?: string;
+  readonly clientUserMessageId?: string;
+  readonly backgroundCompaction?: boolean;
+  readonly mcpToolRefresh?: boolean;
   readonly nativeThreadId: string;
   readonly nativeTurnId: string;
   readonly prompt: string;
@@ -761,7 +854,7 @@ function codexReplayPreamble(input: {
       frame: {
         id: 1,
         result: {
-          userAgent: "syy3code Beta/0.156.1",
+          userAgent: `syy3code Beta/${input.codexVersion ?? "0.156.1"}`,
           codexHome: "/tmp/codex-home",
           platformFamily: "unix",
           platformOs: "macos",
@@ -775,7 +868,16 @@ function codexReplayPreamble(input: {
       frame: {
         id: 2,
         method: "thread/start",
-        params: { config: CodexAdapterV2.CODEX_THREAD_CONFIG },
+        params: {
+          config: {
+            ...CodexAdapterV2.CODEX_THREAD_CONFIG,
+            ...(input.mcpToolRefresh ? { "features.mcp_tool_list_changed": true } : {}),
+            ...(input.backgroundCompaction ? { "features.async_compaction": true } : {}),
+            ...(input.mcpToolRefresh || input.backgroundCompaction
+              ? { suppress_unstable_features_warning: true }
+              : {}),
+          },
+        },
       },
     },
     {
@@ -826,6 +928,9 @@ function codexReplayPreamble(input: {
         method: "turn/start",
         params: {
           threadId: input.nativeThreadId,
+          ...(input.clientUserMessageId === undefined
+            ? {}
+            : { clientUserMessageId: input.clientUserMessageId }),
           input: [{ type: "text", text: input.sentPrompt ?? input.prompt }],
           cwd: "/workspace",
           model: "gpt-5.4",
@@ -1135,7 +1240,7 @@ describe("CodexAdapterV2 process exit", () => {
       Effect.provide(
         Layer.mergeAll(
           IdAllocator.layer,
-          McpProviderSessions.layer,
+          layerAdapterServices,
           NodeServices.layer,
           NodeCrypto.layer,
         ),
@@ -1146,6 +1251,7 @@ describe("CodexAdapterV2 process exit", () => {
   it.effect("retries SDK loading before tracking the app-server as a running agent", () => {
     let runningAgents = 0;
     const factoryLayer = CodexAdapterV2.layerAppServerClientFactory.pipe(
+      Layer.provide(FileSystem.layerNoop({})),
       Layer.provide(
         Layer.mock(PortScanner.PortDiscovery)({
           trackAgent: () => {
@@ -1170,6 +1276,7 @@ describe("CodexAdapterV2 process exit", () => {
               ChildProcessSpawner.makeHandle({
                 pid: ChildProcessSpawner.ProcessId(999_999_999),
                 exitCode: Effect.never,
+                exitStatus: Effect.never,
                 isRunning: Effect.succeed(true),
                 kill: () => Effect.void,
                 unref: Effect.succeed(Effect.void),
@@ -1209,6 +1316,67 @@ describe("CodexAdapterV2 process exit", () => {
     }).pipe(Effect.provide(factoryLayer));
   });
 
+  it.live.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
+    "notices when the file its running program came from is replaced",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "codex-program-" });
+        const program = path.join(directory, "codex");
+        const update = path.join(directory, "update");
+        // Any long-running program will do; only the name of its file has to be Codex's.
+        const install = Effect.fnUntraced(function* (file: string) {
+          yield* fileSystem.copyFile(process.execPath, file);
+          yield* fileSystem.chmod(file, 0o755);
+        });
+        yield* install(program);
+        const factoryLayer = CodexAdapterV2.layerAppServerClientFactory.pipe(
+          Layer.provide(Layer.mock(PortScanner.PortDiscovery)({ trackAgent: () => () => {} })),
+          Layer.provide(
+            Layer.succeed(ProviderEventLoggers.ProviderEventLoggers, {
+              native: undefined,
+              canonical: undefined,
+            }),
+          ),
+          Layer.provide(
+            Layer.succeed(
+              ChildProcessSpawner.ChildProcessSpawner,
+              ChildProcessSpawner.make(() =>
+                spawner.spawn(ChildProcess.make(program, ["-e", "process.stdin.resume()"])),
+              ),
+            ),
+          ),
+        );
+        yield* Effect.gen(function* () {
+          const factory = yield* CodexAdapterV2.CodexAppServerClientFactory;
+          const open = factory.open({
+            instanceId: CodexAdapterV2.CODEX_DEFAULT_INSTANCE_ID,
+            threadId: ThreadId.make("thread-codex-program"),
+            providerSessionId: ProviderSessionId.make("session-codex-program"),
+            runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
+            settings: { ...DEFAULT_CODEX_SETTINGS, binaryPath: program },
+            environment: {},
+          });
+          const client = yield* open;
+          const replaced = yield* client.watchProgram!;
+          assert.isFalse(yield* replaced);
+          // Mid-update there is no file to start, so the running program stays in use.
+          yield* fileSystem.remove(program);
+          assert.isFalse(yield* replaced);
+          assert.isFalse(yield* yield* client.watchProgram!);
+          yield* install(update);
+          yield* fileSystem.rename(update, program);
+          assert.isTrue(yield* replaced);
+          // Looked up only after the update, the running program is already marked as deleted.
+          assert.isTrue(yield* yield* client.watchProgram!);
+          const reopened = yield* open;
+          assert.isFalse(yield* yield* reopened.watchProgram!);
+        }).pipe(Effect.provide(factoryLayer));
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
   it.effect("stops the app-server's systemd scope once its session closes", () => {
     const stoppedUnits: Array<string> = [];
     const agentScope: AgentScopeShape = {
@@ -1222,6 +1390,7 @@ describe("CodexAdapterV2 process exit", () => {
       clear: () => Effect.void,
     };
     const factoryLayer = CodexAdapterV2.layerAppServerClientFactory.pipe(
+      Layer.provide(FileSystem.layerNoop({})),
       Layer.provide(Layer.mock(PortScanner.PortDiscovery)({ trackAgent: () => () => {} })),
       Layer.provide(
         Layer.succeed(ProviderEventLoggers.ProviderEventLoggers, {
@@ -1238,6 +1407,10 @@ describe("CodexAdapterV2 process exit", () => {
               return ChildProcessSpawner.makeHandle({
                 pid: ChildProcessSpawner.ProcessId(999_999_998),
                 exitCode: Deferred.await(exited),
+                exitStatus: Effect.map(Deferred.await(exited), (code) => ({
+                  _tag: "Exited",
+                  code,
+                })),
                 isRunning: Deferred.isDone(exited).pipe(Effect.map((done) => !done)),
                 kill: () => Deferred.succeed(exited, ChildProcessSpawner.ExitCode(0)),
                 unref: Effect.succeed(Effect.void),
@@ -1301,7 +1474,7 @@ describe("CodexAdapterV2 sessions", () => {
         Effect.provide(
           Layer.mergeAll(
             IdAllocator.layer,
-            McpProviderSessions.layer,
+            layerAdapterServices,
             NodeServices.layer,
             NodeCrypto.layer,
           ),
@@ -1357,7 +1530,7 @@ describe("CodexAdapterV2 sessions", () => {
         Effect.provide(
           Layer.mergeAll(
             IdAllocator.layer,
-            McpProviderSessions.layer,
+            layerAdapterServices,
             NodeServices.layer,
             NodeCrypto.layer,
           ),
@@ -1496,7 +1669,7 @@ describe("CodexAdapterV2 session initialize", () => {
       Effect.provide(
         Layer.mergeAll(
           IdAllocator.layer,
-          McpProviderSessions.layer,
+          layerAdapterServices,
           NodeServices.layer,
           NodeCrypto.layer,
         ),
@@ -1533,7 +1706,7 @@ describe("CodexAdapterV2 session initialize", () => {
       Effect.provide(
         Layer.mergeAll(
           IdAllocator.layer,
-          McpProviderSessions.layer,
+          layerAdapterServices,
           NodeServices.layer,
           NodeCrypto.layer,
         ),
@@ -1587,7 +1760,7 @@ describe("CodexAdapterV2 session initialize", () => {
       Effect.provide(
         Layer.mergeAll(
           IdAllocator.layer,
-          McpProviderSessions.layer,
+          layerAdapterServices,
           NodeServices.layer,
           NodeCrypto.layer,
         ),
@@ -1621,7 +1794,7 @@ describe("CodexAdapterV2 session initialize", () => {
       Effect.provide(
         Layer.mergeAll(
           IdAllocator.layer,
-          McpProviderSessions.layer,
+          layerAdapterServices,
           NodeServices.layer,
           NodeCrypto.layer,
         ),
@@ -1670,7 +1843,7 @@ describe("CodexAdapterV2 session initialize", () => {
       Effect.provide(
         Layer.mergeAll(
           IdAllocator.layer,
-          McpProviderSessions.layer,
+          layerAdapterServices,
           NodeServices.layer,
           NodeCrypto.layer,
         ),
@@ -1721,7 +1894,7 @@ describe("CodexAdapterV2 session initialize", () => {
       Effect.provide(
         Layer.mergeAll(
           IdAllocator.layer,
-          McpProviderSessions.layer,
+          layerAdapterServices,
           NodeServices.layer,
           NodeCrypto.layer,
         ),
@@ -1805,7 +1978,7 @@ describe("CodexAdapterV2 session initialize", () => {
       Effect.provide(
         Layer.mergeAll(
           IdAllocator.layer,
-          McpProviderSessions.layer,
+          layerAdapterServices,
           NodeServices.layer,
           NodeCrypto.layer,
         ),
@@ -1894,7 +2067,7 @@ describe("CodexAdapterV2 session initialize", () => {
       Effect.provide(
         Layer.mergeAll(
           IdAllocator.layer,
-          McpProviderSessions.layer,
+          layerAdapterServices,
           NodeServices.layer,
           NodeCrypto.layer,
         ),
@@ -1930,7 +2103,11 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     promptSuggestions: Effect.Effect<boolean> = Effect.succeed(false),
     onNotification: (method: string) => Effect.Effect<void> = () => Effect.void,
     models?: CodexAdapterV2.CodexAdapterV2Options["models"],
-    windowsShellThreads?: Effect.Effect<ReadonlyArray<string>>,
+    clientExtras: Pick<
+      Effect.Success<ReturnType<CodexAdapterV2.CodexAppServerClientFactoryShape["open"]>>,
+      "windowsShellThreads" | "watchProgram"
+    > = {},
+    backgroundCompaction: Effect.Effect<boolean> = Effect.succeed(false),
   ) =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
@@ -1966,7 +2143,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
                   (client) =>
                     ({
                       ...client,
-                      ...(windowsShellThreads === undefined ? {} : { windowsShellThreads }),
+                      ...clientExtras,
                       request: (method, params) =>
                         onRequest(method, params).pipe(
                           Effect.andThen(client.request(method, params)),
@@ -2018,6 +2195,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         modelSelection: CODEX_TEST_MODEL_SELECTION,
         runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
         promptSuggestions,
+        backgroundCompaction,
       });
       const providerThread = yield* runtime.ensureThread({
         threadId,
@@ -2079,6 +2257,120 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       };
     });
 
+  it.effect.each([true, false])(
+    "tells the user once when Codex was replaced while a turn ran (replaced=%s)",
+    (replacedDuringTurn) =>
+      Effect.gen(function* () {
+        const replaced = yield* Ref.make(false);
+        const nativeThreadId = "native-program-replaced-thread";
+        const nativeTurnId = "native-program-replaced-turn";
+        const turnEntries = (
+          id: string,
+          requestId: number,
+        ): Array<CodexReplay.CodexAppServerReplayEntry> => {
+          const preamble = codexReplayPreamble({
+            nativeThreadId,
+            nativeTurnId: id,
+            prompt: "Run a tool.",
+          });
+          const turnStart = preamble.findIndex(
+            (entry) => entry.type !== "runtime_exit" && entry.label === "turn/start",
+          );
+          return [
+            ...preamble.slice(0, requestId === 3 ? turnStart : 0),
+            ...preamble
+              .slice(turnStart)
+              .map((entry) =>
+                entry.type !== "runtime_exit" &&
+                Predicate.isObject(entry.frame) &&
+                "id" in entry.frame
+                  ? { ...entry, frame: { ...entry.frame, id: requestId } }
+                  : entry,
+              ),
+            {
+              type: "emit_inbound",
+              afterMs: 1_000,
+              frame: {
+                method: "turn/completed",
+                params: {
+                  threadId: nativeThreadId,
+                  turn: makeCodexReplayTurn({ id, status: "completed" }),
+                },
+              },
+            },
+          ];
+        };
+        const harness = yield* makeCodexReplayHarness(
+          makeCodexReplayTranscript({
+            scenario: "codex-program-replaced",
+            entries: [
+              ...turnEntries(nativeTurnId, 3),
+              ...turnEntries("native-program-replaced-next-turn", 4),
+            ],
+          }),
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          { watchProgram: Effect.succeed(Ref.get(replaced)) },
+        );
+        assert.isFalse(yield* harness.runtime.programReplaced!);
+        yield* harness.runtime.startTurn(
+          makeCodexTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make("attempt-codex-program-replaced"),
+            text: "Run a tool.",
+          }),
+        );
+        yield* Ref.set(replaced, replacedDuringTurn);
+        assert.equal(yield* harness.runtime.programReplaced!, replacedDuringTurn);
+        yield* TestClock.adjust("1 second");
+        yield* harness.awaitTerminal(1);
+        // Other threads' work can keep the replaced process in use for the next turn.
+        yield* harness.runtime.startTurn({
+          ...makeCodexTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make("attempt-codex-program-replaced-next"),
+            text: "Run a tool.",
+          }),
+          providerTurnOrdinal: 2,
+        });
+        yield* TestClock.adjust("1 second");
+        yield* harness.awaitTerminal(2);
+        assert.deepEqual(
+          harness.terminalEvents().map((event) => event.status),
+          ["completed", "completed"],
+        );
+        const notices = harness.events.flatMap((event) =>
+          event.type === "turn_item.updated" && event.turnItem.type === "system_notice"
+            ? [[event.turnItem.title, event.turnItem.message, event.turnItem.level]]
+            : [],
+        );
+        assert.deepEqual(
+          notices,
+          replacedDuringTurn ? [["Codex was updated", CODEX_UPDATED_NOTICE, "warning"]] : [],
+        );
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            layerAdapterServices,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+  );
+
   it.effect("keeps the shared Windows job alive only while a thread's shell worker remains", () =>
     Effect.gen(function* () {
       const nativeThreadId = "native-windows-worker-thread";
@@ -2100,7 +2392,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         undefined,
         undefined,
         undefined,
-        Ref.get(workers),
+        { windowsShellThreads: Ref.get(workers) },
       );
       yield* Ref.set(workers, ["another-runtime"]);
       assert.isFalse(yield* harness.hasPendingBackgroundWork);
@@ -2113,7 +2405,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       Effect.provide(
         Layer.mergeAll(
           IdAllocator.layer,
-          McpProviderSessions.layer,
+          layerAdapterServices,
           NodeServices.layer,
           NodeCrypto.layer,
         ),
@@ -2238,7 +2530,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         Effect.provide(
           Layer.mergeAll(
             IdAllocator.layer,
-            McpProviderSessions.layer,
+            layerAdapterServices,
             NodeServices.layer,
             NodeCrypto.layer,
           ),
@@ -2346,7 +2638,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         Effect.provide(
           Layer.mergeAll(
             IdAllocator.layer,
-            McpProviderSessions.layer,
+            layerAdapterServices,
             NodeServices.layer,
             NodeCrypto.layer,
           ),
@@ -2475,12 +2767,195 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         Effect.provide(
           Layer.mergeAll(
             IdAllocator.layer,
-            McpProviderSessions.layer,
+            layerAdapterServices,
             NodeServices.layer,
             NodeCrypto.layer,
           ),
         ),
       ),
+  );
+
+  it.effect("remembers a T3 tool for its project only, until the approval is revoked", () =>
+    Effect.gen(function* () {
+      const serverSettings = yield* ServerSettings.ServerSettingsService;
+      const sessions = yield* McpProviderSessions.McpProviderSessions;
+      const project = ProjectId.make("project-approved");
+      const approval = {
+        projectId: project,
+        instanceId: CodexAdapterV2.CODEX_DEFAULT_INSTANCE_ID,
+        server: "t3-code-direct",
+        tool: "delegate_task",
+      } as const;
+      /** One turn in a new thread that calls a T3 tool: the choices it showed, or null. */
+      const call = Effect.fnUntraced(function* (
+        scenario: string,
+        decision: "accept" | "acceptAlways",
+        options: {
+          projectId?: ProjectId;
+          tool?: string;
+          t3Mcp?: boolean;
+          toolParams?: Schema.Json;
+        } = {},
+      ) {
+        const nativeThreadId = `native-${scenario}`;
+        const nativeTurnId = `turn-${scenario}`;
+        const tool = options.tool ?? approval.tool;
+        if (options.t3Mcp !== false) {
+          yield* sessions.set({
+            environmentId: EnvironmentId.make("environment-approvals"),
+            threadId: ThreadId.make(`thread-${scenario}`),
+            providerSessionId: `provider-session-${scenario}`,
+            providerInstanceId: approval.instanceId,
+            endpoint: "http://127.0.0.1:43123/mcp",
+            authorizationHeader: "Bearer test",
+            browserToolsAvailable: true,
+          });
+        }
+        const runtimePolicy = {
+          ...CODEX_TEST_RUNTIME_POLICY,
+          runtimeMode: "auto-accept-edits" as const,
+        };
+        const params = yield* CodexAdapterV2.buildCodexTurnStartParams({
+          nativeThreadId,
+          codexInput: [{ type: "text", text: "Delegate it." }],
+          runtimePolicy,
+          modelSelection: CODEX_TEST_MODEL_SELECTION,
+          hasT3Mcp: options.t3Mcp !== false,
+        });
+        const preamble = codexReplayPreamble({
+          nativeThreadId,
+          nativeTurnId,
+          prompt: "Delegate it.",
+        });
+        const pending = yield* Queue.unbounded<OrchestrationV2RuntimeRequest>();
+        const harness = yield* makeCodexReplayHarness(
+          makeCodexReplayTranscript({
+            scenario,
+            entries: [
+              ...preamble.slice(0, 5),
+              { type: "expect_outbound", frame: { id: 3, method: "turn/start", params } },
+              ...preamble.slice(6),
+              {
+                type: "emit_inbound",
+                frame: {
+                  id: 0,
+                  method: "mcpServer/elicitation/request",
+                  params: {
+                    threadId: nativeThreadId,
+                    turnId: nativeTurnId,
+                    serverName: approval.server,
+                    mode: "form",
+                    message: `Allow the ${approval.server} MCP server to run tool "${tool}"?`,
+                    _meta: {
+                      codex_approval_kind: "mcp_tool_call",
+                      tool_name: tool,
+                      persist: ["session", "always"],
+                      ...(options.toolParams === undefined
+                        ? {}
+                        : { tool_params: options.toolParams }),
+                    },
+                    requestedSchema: { type: "object", properties: {} },
+                  },
+                },
+              },
+              {
+                type: "expect_outbound",
+                frame: { id: 0, result: { action: "accept", content: {} } },
+              },
+              {
+                type: "emit_inbound",
+                frame: {
+                  method: "turn/completed",
+                  params: {
+                    threadId: nativeThreadId,
+                    turn: makeCodexReplayTurn({ id: nativeTurnId, status: "completed" }),
+                  },
+                },
+              },
+            ],
+          }),
+          (event) =>
+            event.type === "runtime_request.updated" && event.runtimeRequest.status === "pending"
+              ? Queue.offer(pending, event.runtimeRequest)
+              : Effect.void,
+        );
+        const turnInput = makeCodexTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make(`attempt-${scenario}`),
+          text: "Delegate it.",
+        });
+        yield* harness.runtime.startTurn({
+          ...turnInput,
+          appThread: { ...turnInput.appThread, projectId: options.projectId ?? project },
+          runtimePolicy,
+        });
+        const request = yield* Effect.raceFirst(
+          harness.firstTerminal.pipe(Effect.as(null)),
+          Queue.take(pending),
+        );
+        const items = () =>
+          harness.events.flatMap((event) =>
+            event.type === "turn_item.updated" ? [event.turnItem] : [],
+          );
+        if (request === null) return { always: null, notices: [] };
+        const card = items().findLast((item) => item.type === "approval_request");
+        yield* harness.runtime.respondToRuntimeRequest({ requestId: request.id, decision });
+        yield* harness.firstTerminal;
+        return {
+          always: card?.options?.find((option) => option.decision === "acceptAlways"),
+          notices: items().flatMap((item) => (item.type === "system_notice" ? [item.message] : [])),
+        };
+      });
+      const always = {
+        decision: "acceptAlways",
+        label: "Always allow in this project",
+        warning: "Allows every future call to this tool, whatever its arguments.",
+        scope: "project",
+      } as const;
+
+      // An argument named like the app's name hides the choice, so an answer that picks it anyway
+      // approves this call only.
+      const hidden = yield* call("hidden", "acceptAlways", { toolParams: { app: { id: 1 } } });
+      assert.isUndefined(hidden.always);
+      assert.isEmpty((yield* serverSettings.getSettings).codexMcpToolApprovals);
+
+      assert.deepEqual(yield* call("first", "acceptAlways"), { always, notices: [] });
+      assert.deepEqual((yield* serverSettings.getSettings).codexMcpToolApprovals, [approval]);
+      assert.isNull((yield* call("remembered", "accept")).always);
+
+      const elsewhere = { projectId: ProjectId.make("project-other") };
+      assert.deepEqual((yield* call("other-project", "accept", elsewhere)).always, always);
+      const otherTool = { tool: "t3_thread_wait" };
+      assert.deepEqual((yield* call("other-tool", "accept", otherTool)).always, always);
+      // Without T3's servers in the thread, one of that name is the user's own.
+      assert.isUndefined((yield* call("own-server", "accept", { t3Mcp: false })).always);
+
+      yield* serverSettings.updateSettings({ revokeCodexMcpToolApprovals: [approval] });
+      assert.deepEqual((yield* call("revoked", "accept")).always, always);
+      assert.isEmpty((yield* serverSettings.getSettings).codexMcpToolApprovals);
+
+      const unsaved = yield* call("unsaved", "acceptAlways").pipe(
+        Effect.provideService(ServerSettings.ServerSettingsService, {
+          ...serverSettings,
+          updateSettings: () =>
+            Effect.fail(new ServerSettingsError({ operation: "write-file", settingsPath: "test" })),
+        }),
+      );
+      assert.lengthOf(unsaved.notices, 1);
+      assert.include(unsaved.notices[0], "delegate_task");
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          layerAdapterServices,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
   );
 
   it.effect.each([
@@ -2565,7 +3040,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       Effect.provide(
         Layer.mergeAll(
           IdAllocator.layer,
-          McpProviderSessions.layer,
+          layerAdapterServices,
           NodeServices.layer,
           NodeCrypto.layer,
         ),
@@ -2584,6 +3059,27 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           nativeTurnId,
           prompt: "Hello",
         });
+        if (mode === "restart") {
+          // A restart continuation reads the goal before its turn, so a goal turn cannot run under it.
+          const isTurnStart = (entry: CodexReplay.CodexAppServerReplayEntry) =>
+            entry.type !== "runtime_exit" && entry.label === "turn/start";
+          const turn = preamble
+            .splice(preamble.findIndex(isTurnStart))
+            .map((entry) => (isTurnStart(entry) ? withReplayRequestId(entry, 4) : entry));
+          preamble.push(
+            {
+              type: "expect_outbound",
+              label: "thread/goal/get",
+              frame: { id: 3, method: "thread/goal/get", params: { threadId: nativeThreadId } },
+            },
+            {
+              type: "emit_inbound",
+              label: "thread/goal/get",
+              frame: { id: 3, result: { goal: null } },
+            },
+            ...turn,
+          );
+        }
         const harness = yield* makeCodexReplayHarness(
           makeCodexReplayTranscript({
             scenario: `manual-resume-${mode}`,
@@ -2646,7 +3142,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         Effect.provide(
           Layer.mergeAll(
             IdAllocator.layer,
-            McpProviderSessions.layer,
+            layerAdapterServices,
             NodeServices.layer,
             NodeCrypto.layer,
           ),
@@ -2741,7 +3237,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         Effect.provide(
           Layer.mergeAll(
             IdAllocator.layer,
-            McpProviderSessions.layer,
+            layerAdapterServices,
             NodeServices.layer,
             NodeCrypto.layer,
           ),
@@ -2863,7 +3359,352 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       Effect.provide(
         Layer.mergeAll(
           IdAllocator.layer,
-          McpProviderSessions.layer,
+          layerAdapterServices,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
+  it.effect.each([
+    { codex: "records it", recorded: true, rejected: false, end: "completed" },
+    { codex: "drops it on Stop", recorded: false, rejected: false, end: "interrupted" },
+    { codex: "rejects it", recorded: false, rejected: true, end: "completed" },
+  ] as const)(
+    "reports a requeued steer read only once Codex records it: Codex $codex",
+    (scenario) =>
+      Effect.gen(function* () {
+        const nativeThreadId = "steer-receipt-thread";
+        const nativeTurnId = "steer-receipt-turn";
+        const messageId = MessageId.make("message-steer-receipt");
+        const steerItem = {
+          type: "userMessage",
+          id: "steer-receipt-item",
+          clientId: messageId,
+          content: [{ type: "text", text: "Launch completed.", text_elements: [] }],
+        };
+        const harness = yield* makeCodexReplayHarness(
+          makeCodexReplayTranscript({
+            scenario: "steer-receipt",
+            entries: [
+              ...codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt: "Work." }),
+              {
+                type: "expect_outbound",
+                label: "turn/steer",
+                frame: {
+                  id: 4,
+                  method: "turn/steer",
+                  params: {
+                    threadId: nativeThreadId,
+                    clientUserMessageId: messageId,
+                    expectedTurnId: nativeTurnId,
+                    input: [{ type: "text", text: "Launch completed." }],
+                  },
+                },
+              },
+              // Codex can record a steer before it answers the request.
+              ...(scenario.recorded
+                ? (["item/started", "item/completed"] as const).map((method) => ({
+                    type: "emit_inbound" as const,
+                    label: method,
+                    frame: {
+                      method,
+                      params: {
+                        threadId: nativeThreadId,
+                        turnId: nativeTurnId,
+                        item: steerItem,
+                        ...(method === "item/started" ? { startedAtMs: 1 } : { completedAtMs: 1 }),
+                      },
+                    },
+                  }))
+                : []),
+              {
+                type: "emit_inbound",
+                frame: scenario.rejected
+                  ? { id: 4, error: { code: -32600, message: "no active turn to steer" } }
+                  : { id: 4, result: { turnId: nativeTurnId } },
+              },
+              {
+                type: "emit_inbound",
+                frame: {
+                  method: "turn/completed",
+                  params: {
+                    threadId: nativeThreadId,
+                    turn: makeCodexReplayTurn({ id: nativeTurnId, status: scenario.end }),
+                  },
+                },
+              },
+            ],
+          }),
+        );
+        const turnInput = makeCodexTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make("steer-receipt-attempt"),
+          text: "Work.",
+        });
+        yield* harness.runtime.startTurn(turnInput);
+        yield* harness.until(() =>
+          harness.events.some(
+            (event) =>
+              event.type === "provider_turn.updated" &&
+              event.providerTurn.nativeTurnRef?.nativeId === nativeTurnId,
+          ),
+        );
+        const providerTurnId = harness.events.flatMap((event) =>
+          event.type === "provider_turn.updated" ? [event.providerTurn.id] : [],
+        )[0];
+        assert.isDefined(providerTurnId);
+        if (providerTurnId === undefined) return;
+        const steered = yield* harness.runtime
+          .steerTurn({
+            ...turnInput,
+            providerTurnId,
+            requeuedIfUnread: true,
+            message: { ...turnInput.message, messageId, text: "Launch completed." },
+          })
+          .pipe(Effect.result);
+        assert.equal(steered._tag, scenario.rejected ? "Failure" : "Success");
+        yield* harness.firstTerminal;
+        assert.equal(harness.terminalEvents()[0]?.status, scenario.end);
+        assert.deepEqual(
+          harness.events.flatMap((event) =>
+            event.type === "steer.updated" ? [[event.messageId, event.status, event.runId]] : [],
+          ),
+          scenario.recorded ? [[messageId, "completed", turnInput.runId]] : [],
+        );
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            layerAdapterServices,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+  );
+
+  it.effect.each([
+    { codex: "drops it", version: "0.166.0", end: "interrupted", reported: ["pending"] },
+    { codex: "records it", version: "0.166.0", recorded: true, end: "interrupted", reported: [] },
+    { codex: "refuses it", version: "0.166.0", rejected: true, end: "interrupted", reported: [] },
+    { codex: "fails its turn", version: "0.166.0", end: "failed", reported: ["pending"] },
+    {
+      codex: "records it, then fails",
+      version: "0.166.0",
+      recorded: true,
+      end: "failed",
+      reported: [],
+    },
+    { codex: "finishes its turn", version: "0.166.0", end: "completed", reported: [] },
+    { codex: "is too old for receipts", version: "0.165.0", end: "interrupted", reported: [] },
+  ] as ReadonlyArray<{
+    codex: string;
+    version: string;
+    recorded?: boolean;
+    rejected?: boolean;
+    end: "completed" | "interrupted" | "failed";
+    reported: ReadonlyArray<string>;
+  }>)(
+    "reports a person's steer unread before its turn ends only when dropped: $codex",
+    (scenario) =>
+      Effect.gen(function* () {
+        const nativeThreadId = "user-steer-thread";
+        const nativeTurnId = "user-steer-turn";
+        const messageId = MessageId.make("message-user-steer");
+        const harness = yield* makeCodexReplayHarness(
+          makeCodexReplayTranscript({
+            scenario: "user-steer-receipt",
+            entries: [
+              ...codexReplayPreamble({
+                nativeThreadId,
+                nativeTurnId,
+                prompt: "Work.",
+                codexVersion: scenario.version,
+                mcpToolRefresh: true,
+              }),
+              {
+                type: "expect_outbound",
+                label: "turn/steer",
+                frame: {
+                  id: 4,
+                  method: "turn/steer",
+                  params: {
+                    threadId: nativeThreadId,
+                    ...(scenario.version === "0.165.0" ? {} : { clientUserMessageId: messageId }),
+                    expectedTurnId: nativeTurnId,
+                    input: [{ type: "text", text: "Also this." }],
+                  },
+                },
+              },
+              {
+                type: "emit_inbound",
+                frame: scenario.rejected
+                  ? { id: 4, error: { code: -32600, message: "no active turn to steer" } }
+                  : { id: 4, result: { turnId: nativeTurnId } },
+              },
+              ...(scenario.recorded
+                ? [
+                    {
+                      type: "emit_inbound" as const,
+                      frame: {
+                        method: "item/completed",
+                        params: {
+                          threadId: nativeThreadId,
+                          turnId: nativeTurnId,
+                          completedAtMs: 1,
+                          item: {
+                            type: "userMessage",
+                            id: "user-steer-item",
+                            clientId: messageId,
+                            content: [{ type: "text", text: "Also this.", text_elements: [] }],
+                          },
+                        },
+                      },
+                    },
+                  ]
+                : []),
+              {
+                type: "emit_inbound",
+                frame: {
+                  method: "turn/completed",
+                  params: {
+                    threadId: nativeThreadId,
+                    turn: makeCodexReplayTurn({ id: nativeTurnId, status: scenario.end }),
+                  },
+                },
+              },
+            ],
+          }),
+        );
+        const turnInput = makeCodexTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make("user-steer-attempt"),
+          text: "Work.",
+        });
+        yield* harness.runtime.startTurn(turnInput);
+        const isRunning = (event: ProviderAdapter.ProviderAdapterV2Event) =>
+          event.type === "provider_turn.updated" &&
+          event.providerTurn.nativeTurnRef?.nativeId === nativeTurnId;
+        yield* harness.until(() => harness.events.some(isRunning));
+        const running = harness.events.find(isRunning);
+        if (running?.type !== "provider_turn.updated") return assert.fail("turn did not start");
+        yield* harness.runtime
+          .steerTurn({
+            ...turnInput,
+            providerTurnId: running.providerTurn.id,
+            message: { ...turnInput.message, messageId, text: "Also this." },
+          })
+          .pipe(Effect.result);
+        yield* harness.firstTerminal;
+        const outcome = harness.events.flatMap((event) =>
+          event.type === "steer.updated"
+            ? [event.status]
+            : event.type === "provider_turn.updated" && event.providerTurn.status !== "running"
+              ? ["turn ended"]
+              : [],
+        );
+        assert.deepEqual(outcome, [...scenario.reported, "turn ended"]);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            layerAdapterServices,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+  );
+
+  it.effect("a recorded restart prompt confirms the steers it carries, once", () =>
+    Effect.gen(function* () {
+      const nativeThreadId = "restart-prompt-thread";
+      const nativeTurnId = "restart-prompt-turn";
+      const attemptId = RunAttemptId.make("restart-prompt-attempt");
+      const promptId = MessageId.make(`message-${attemptId}`);
+      const recorded = (clientId: string) => ({
+        type: "emit_inbound" as const,
+        frame: {
+          method: "item/completed",
+          params: {
+            threadId: nativeThreadId,
+            turnId: nativeTurnId,
+            completedAtMs: 1,
+            item: {
+              type: "userMessage",
+              id: `item-${clientId}`,
+              clientId,
+              content: [{ type: "text", text: "one", text_elements: [] }],
+            },
+          },
+        },
+      });
+      const harness = yield* makeCodexReplayHarness(
+        makeCodexReplayTranscript({
+          scenario: "restart-prompt-receipt",
+          entries: [
+            ...codexReplayPreamble({
+              nativeThreadId,
+              nativeTurnId,
+              prompt: "one\n\ntwo\n\nreplacement",
+              codexVersion: "0.166.0",
+              mcpToolRefresh: true,
+              clientUserMessageId: promptId,
+            }),
+            recorded("another-message"),
+            recorded(promptId),
+            recorded(promptId),
+            {
+              type: "emit_inbound",
+              frame: {
+                method: "turn/completed",
+                params: {
+                  threadId: nativeThreadId,
+                  turn: makeCodexReplayTurn({ id: nativeTurnId, status: "completed" }),
+                },
+              },
+            },
+          ],
+        }),
+      );
+      const turnInput = makeCodexTestTurnInput({
+        threadId: harness.threadId,
+        providerThread: harness.providerThread,
+        now: yield* DateTime.now,
+        attemptId,
+        text: "one\n\ntwo\n\nreplacement",
+      });
+      yield* harness.runtime.startTurn({
+        ...turnInput,
+        message: {
+          ...turnInput.message,
+          carriedSteerMessageIds: [MessageId.make("one"), MessageId.make("two")],
+        },
+      });
+      yield* harness.firstTerminal;
+      assert.deepEqual(
+        harness.events.flatMap((event) =>
+          event.type === "steer.updated" ? [[event.messageId, event.status, event.runId]] : [],
+        ),
+        [
+          ["one", "completed", turnInput.runId],
+          ["two", "completed", turnInput.runId],
+        ],
+      );
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          layerAdapterServices,
           NodeServices.layer,
           NodeCrypto.layer,
         ),
@@ -2954,7 +3795,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       Effect.provide(
         Layer.mergeAll(
           IdAllocator.layer,
-          McpProviderSessions.layer,
+          layerAdapterServices,
           NodeServices.layer,
           NodeCrypto.layer,
         ),
@@ -3027,7 +3868,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       Effect.provide(
         Layer.mergeAll(
           IdAllocator.layer,
-          McpProviderSessions.layer,
+          layerAdapterServices,
           NodeServices.layer,
           NodeCrypto.layer,
         ),
@@ -3095,7 +3936,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       Effect.provide(
         Layer.mergeAll(
           IdAllocator.layer,
-          McpProviderSessions.layer,
+          layerAdapterServices,
           NodeServices.layer,
           NodeCrypto.layer,
         ),
@@ -3193,7 +4034,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       Effect.provide(
         Layer.mergeAll(
           IdAllocator.layer,
-          McpProviderSessions.layer,
+          layerAdapterServices,
           NodeServices.layer,
           NodeCrypto.layer,
         ),
@@ -3297,7 +4138,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         Effect.provide(
           Layer.mergeAll(
             IdAllocator.layer,
-            McpProviderSessions.layer,
+            layerAdapterServices,
             NodeServices.layer,
             NodeCrypto.layer,
           ),
@@ -3412,7 +4253,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         Effect.provide(
           Layer.mergeAll(
             IdAllocator.layer,
-            McpProviderSessions.layer,
+            layerAdapterServices,
             NodeServices.layer,
             NodeCrypto.layer,
           ),
@@ -3431,6 +4272,11 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         endpoint: "http://127.0.0.1:43123/mcp",
         authorizationHeader: "Bearer secret-codex-token",
         browserToolsAvailable: true,
+        tools: {
+          servers: [],
+          disabledSkills: [],
+          disabledAgentMcpServers: ["absent", "dotted.name", "remote"],
+        },
       });
       const requests: Array<unknown> = [];
       const preamble = codexReplayPreamble({
@@ -3478,6 +4324,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         {
           cwd: "/workspace",
           model: "gpt-5.4",
+          threadSource: "user",
           config: {
             "tools.update_plan.enabled": true,
             mcp_optional_startup_grace_ms: 10_000,
@@ -3501,6 +4348,8 @@ describe("CodexAdapterV2 post-settle continuation", () => {
               enabled_tools: ["t3_thread_wait", "delegate_task"],
               omit_tools_from: ["code_mode", "deferred"],
             },
+            // Only one the config defines: Codex refuses a thread with half a definition.
+            "mcp_servers.remote.enabled": false,
           },
         },
       ]);
@@ -3509,7 +4358,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       Effect.provide(
         Layer.mergeAll(
           IdAllocator.layer,
-          McpProviderSessions.layer,
+          layerAdapterServices,
           NodeServices.layer,
           NodeCrypto.layer,
         ),
@@ -3517,23 +4366,157 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     ),
   );
 
-  // regression: #40756 removing a stdio MCP server from a loaded chat must not break its next turn
-  it.effect("keeps a loaded thread usable after a stdio MCP server is removed", () =>
+  it.effect("a browser MCP server gets a start limit of its own instead of the thread id", () =>
     Effect.gen(function* () {
-      const scenario = "removed-stdio-mcp";
+      const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+      const openThread = Effect.fnUntraced(function* (scenario: string) {
+        const devtools = {
+          type: "stdio" as const,
+          command: "C:\\Program Files\\nodejs\\npx.cmd",
+          args: ["chrome-devtools-mcp@latest"],
+          env: [],
+        };
+        yield* mcpSessions.set({
+          environmentId: EnvironmentId.make("environment-codex-mcp"),
+          threadId: ThreadId.make(`thread-${scenario}`),
+          providerSessionId: `provider-session-${scenario}`,
+          providerInstanceId: ProviderInstanceId.make("codex"),
+          endpoint: "http://127.0.0.1:43123/mcp",
+          authorizationHeader: "Bearer secret-codex-token",
+          browserToolsAvailable: true,
+          tools: {
+            ...McpProviderSession.EMPTY_MCP_PROVIDER_SESSION_TOOLS,
+            servers: [
+              { name: "devtools", transport: devtools },
+              // Codex already has both names, with a command and with a URL.
+              {
+                name: "gateway",
+                transport: { type: "http", url: "https://example.com/mcp", headers: [] },
+              },
+              { name: "hosted", transport: devtools },
+              {
+                name: "shared",
+                transport: { type: "http", url: "https://example.com/mcp", headers: [] },
+              },
+            ],
+          },
+        });
+        let config: Record<string, unknown> = {};
+        const preamble = codexReplayPreamble({
+          nativeThreadId: `native-${scenario}`,
+          nativeTurnId: "unused",
+          prompt: "unused",
+        });
+        yield* makeCodexReplayHarness(
+          makeCodexReplayTranscript({
+            scenario,
+            entries: [
+              ...preamble.slice(0, 3),
+              {
+                type: "expect_outbound",
+                label: "config/read",
+                frame: { id: 2, method: "config/read", params: { includeLayers: false } },
+              },
+              {
+                type: "emit_inbound",
+                label: "config/read",
+                frame: {
+                  id: 2,
+                  result: {
+                    config: {
+                      mcp_servers: {
+                        playwright: {
+                          command: "npx",
+                          args: ["-y", "@playwright/mcp@latest"],
+                          startup_timeout_sec: 60,
+                        },
+                        gateway: {
+                          command: "node",
+                          args: ["./gateway.mjs", "--package", "@playwright/mcp@latest"],
+                        },
+                        wrapped: { command: "npx", args: ["-p", "@playwright/mcp", "gateway"] },
+                        hosted: { url: "https://example.com/hosted" },
+                        shared: { url: "https://example.com/shared" },
+                      },
+                    },
+                    origins: {},
+                  },
+                },
+              },
+              ...preamble.slice(3, 5).map((entry) => withReplayRequestId(entry, 3)),
+            ],
+          }),
+          () => Effect.void,
+          (method, params) =>
+            Effect.sync(() => {
+              if (method === "thread/start")
+                config = (params as { readonly config: Record<string, unknown> }).config;
+            }),
+        );
+        return config;
+      });
+
+      const config = yield* openThread("browser-mcp-first");
+      // A gateway that only gets a browser server's package as an argument is another server.
+      for (const name of ["gateway", "wrapped"])
+        assert.equal(
+          config[`mcp_servers.${name}.env.T3CODE_THREAD_ID`],
+          "thread-browser-mcp-first",
+        );
+      // Codex merges entries of one name and refuses a command with a URL, so its own one stays.
+      assert.notProperty(config, "mcp_servers.gateway");
+      assert.notProperty(config, "mcp_servers.hosted");
+      assert.deepEqual(config["mcp_servers.shared"], {
+        url: "https://example.com/mcp",
+        http_headers: {},
+      });
+      // Codex finds a server's saved tools by its env, so a browser server's is the same in every
+      // thread. The start limit is what differs, or Codex could share the browser.
+      assert.notProperty(config, "mcp_servers.playwright.env.T3CODE_THREAD_ID");
+      const limit = Number(config["mcp_servers.playwright.startup_timeout_sec"]);
+      assert.isTrue(limit > 60 && limit < 61);
+      const devtools = config["mcp_servers.devtools"] as {
+        readonly env: unknown;
+        readonly startup_timeout_sec: number;
+      };
+      assert.deepEqual(devtools.env, { T3CODE_MCP_SERVER: "1" });
+      assert.isTrue(devtools.startup_timeout_sec > 30 && devtools.startup_timeout_sec < 31);
+      const second = yield* openThread("browser-mcp-second");
+      assert.notEqual(Number(second["mcp_servers.playwright.startup_timeout_sec"]), limit);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          layerAdapterServices,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
+  /** A Codex that keeps a loaded thread's config until it unloads, like the real one. */
+  const openCodexWithLoadedConfig = (options: {
+    readonly scenario: string;
+    readonly config: Record<string, unknown> | null;
+    readonly version?: string;
+    readonly backgroundCompaction?: Effect.Effect<boolean>;
+  }) =>
+    Effect.gen(function* () {
+      const { scenario } = options;
       const nativeThreadId = `native-${scenario}`;
       const threadId = ThreadId.make(`thread-${scenario}`);
       const input = yield* Queue.unbounded<Uint8Array, Cause.Done>();
       const emit = (frame: unknown) =>
         Queue.offer(input, new TextEncoder().encode(JSON.stringify(frame) + "\n"));
 
-      let configuredMcpServers: Record<string, unknown> = {
-        alpha: { command: "python3" },
-        beta: { command: "node" },
-      };
+      let config: Record<string, unknown> | null = options.config;
       let loaded = false;
       let loadedConfig: Record<string, unknown> = {};
       let turnSeq = 0;
+      let leaveCommandRunning = false;
+      let commandTurnId: string | null = null;
       const preamble = codexReplayPreamble({
         nativeThreadId,
         nativeTurnId: "unused",
@@ -3545,6 +4528,17 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         Predicate.isObject(preamble[4].frame["result"])
           ? preamble[4].frame["result"]
           : {};
+      const commandFrame = (method: "item/started" | "item/completed") => ({
+        method,
+        params: {
+          item: backgroundCommandItem(method === "item/started" ? "inProgress" : "completed"),
+          threadId: nativeThreadId,
+          turnId: commandTurnId,
+          ...(method === "item/started"
+            ? { startedAtMs: 1782622441500 }
+            : { completedAtMs: 1782622465500 }),
+        },
+      });
       const loadConfig = (params: Record<string, unknown>) => {
         loaded = true;
         loadedConfig = Predicate.isObject(params["config"]) ? { ...params["config"] } : {};
@@ -3571,17 +4565,18 @@ describe("CodexAdapterV2 post-settle continuation", () => {
                     return yield* emit({
                       id: frame.id,
                       result: {
-                        userAgent: "T3 Code/0.172.0",
+                        userAgent: `T3 Code/${options.version ?? "0.172.0"}`,
                         codexHome: "/tmp/codex-home",
                         platformFamily: "unix",
                         platformOs: "linux",
                       },
                     });
                   case "config/read":
-                    return yield* emit({
-                      id: frame.id,
-                      result: { config: { mcp_servers: configuredMcpServers }, origins: {} },
-                    });
+                    return yield* emit(
+                      config === null
+                        ? { id: frame.id, error: { code: -32001, message: "Server overloaded" } }
+                        : { id: frame.id, result: { config, origins: {} } },
+                    );
                   case "thread/start":
                     loadConfig(params);
                     return yield* emit({ id: frame.id, result: threadPayload });
@@ -3600,7 +4595,9 @@ describe("CodexAdapterV2 post-settle continuation", () => {
                     // Codex rejects an env override for a server the config no longer defines.
                     const orphan = Object.keys(loadedConfig).some((key) => {
                       const name = /^mcp_servers\.([^.]+)\.env\./.exec(key)?.[1];
-                      return name !== undefined && !(name in configuredMcpServers);
+                      return (
+                        name !== undefined && !Object.hasOwn(config?.["mcp_servers"] ?? {}, name)
+                      );
                     });
                     if (orphan) {
                       return yield* emit({
@@ -3617,6 +4614,11 @@ describe("CodexAdapterV2 post-settle continuation", () => {
                       id: frame.id,
                       result: { turn: makeCodexReplayTurn({ id: turnId, status: "inProgress" }) },
                     });
+                    if (leaveCommandRunning) {
+                      leaveCommandRunning = false;
+                      commandTurnId = turnId;
+                      yield* emit(commandFrame("item/started"));
+                    }
                     return yield* emit({
                       method: "turn/completed",
                       params: {
@@ -3625,6 +4627,14 @@ describe("CodexAdapterV2 post-settle continuation", () => {
                       },
                     });
                   }
+                  case "thread/backgroundTerminals/list":
+                    return yield* emit({
+                      id: frame.id,
+                      result: {
+                        data: commandTurnId === null ? [] : [{ processId: "4242" }],
+                        nextCursor: null,
+                      },
+                    });
                   default:
                     return yield* emit({ id: frame.id, result: {} });
                 }
@@ -3653,6 +4663,9 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         providerSessionId: ProviderSessionId.make(`session-${scenario}`),
         modelSelection: CODEX_TEST_MODEL_SELECTION,
         runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
+        ...(options.backgroundCompaction === undefined
+          ? {}
+          : { backgroundCompaction: options.backgroundCompaction }),
       });
       const providerThread = yield* runtime.ensureThread({
         threadId,
@@ -3675,30 +4688,149 @@ describe("CodexAdapterV2 post-settle continuation", () => {
             },
           });
         });
-
-      yield* turn("attempt-1");
-      configuredMcpServers = { alpha: { command: "python3" } };
-      yield* turn("attempt-2");
-
-      assert.equal(turnSeq, 2);
-      assert.equal(loadedConfig["mcp_servers.alpha.env.T3CODE_THREAD_ID"], threadId);
-      assert.equal(loadedConfig["mcp_servers.alpha.env.T3CODE_MCP_SERVER"], "1");
-      assert.equal(loadedConfig["model_reasoning_effort"], "high");
-    }).pipe(
-      Effect.scoped,
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
-        ),
-      ),
-    ),
+      const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
+      yield* runtime.events.pipe(
+        Stream.runForEach((event) => Queue.offer(events, event)),
+        Effect.forkScoped,
+      );
+      const awaitEvent = (matches: (event: ProviderAdapter.ProviderAdapterV2Event) => boolean) =>
+        Queue.take(events).pipe(Effect.repeat({ until: matches }), Effect.asVoid);
+      return {
+        turn,
+        turnLeavingCommand: Effect.fnUntraced(function* (attempt: string) {
+          leaveCommandRunning = true;
+          yield* turn(attempt);
+          yield* awaitEvent((event) => event.type === "turn.terminal");
+        }),
+        finishCommand: Effect.gen(function* () {
+          const frame = commandFrame("item/completed");
+          commandTurnId = null;
+          yield* emit(frame);
+          yield* awaitEvent(
+            (event) =>
+              event.type === "turn_item.updated" &&
+              event.turnItem.type === "command_execution" &&
+              event.turnItem.status === "completed",
+          );
+        }),
+        threadId,
+        turnCount: () => turnSeq,
+        loadedConfig: () => loadedConfig,
+        setConfig: (next: Record<string, unknown>) => {
+          config = next;
+        },
+      };
+    });
+  const layerLoadedConfig = Layer.mergeAll(
+    IdAllocator.layer,
+    layerAdapterServices,
+    NodeServices.layer,
+    NodeCrypto.layer,
   );
 
-  // regression: #36520 MCP servers can tell a delegate_task child from a user thread
-  it.effect("starts delegate_task children with the subagent thread source", () =>
+  // regression: #40756 removing a stdio MCP server from a loaded chat must not break its next turn
+  it.effect("keeps a loaded thread usable after a stdio MCP server is removed", () =>
+    Effect.gen(function* () {
+      const codex = yield* openCodexWithLoadedConfig({
+        scenario: "removed-stdio-mcp",
+        config: { mcp_servers: { alpha: { command: "python3" }, beta: { command: "node" } } },
+      });
+      yield* codex.turn("attempt-1");
+      codex.setConfig({ mcp_servers: { alpha: { command: "python3" } } });
+      yield* codex.turn("attempt-2");
+
+      assert.equal(codex.turnCount(), 2);
+      const loadedConfig = codex.loadedConfig();
+      assert.equal(loadedConfig["mcp_servers.alpha.env.T3CODE_THREAD_ID"], codex.threadId);
+      assert.equal(loadedConfig["mcp_servers.alpha.env.T3CODE_MCP_SERVER"], "1");
+      assert.equal(loadedConfig["model_reasoning_effort"], "high");
+    }).pipe(Effect.scoped, Effect.provide(layerLoadedConfig)),
+  );
+
+  it.effect.each([
+    { version: "0.164.0", refreshes: true },
+    // Codex before 0.164.0 does not know this feature and can refuse the thread over it.
+    { version: "0.164.0-alpha.1", refreshes: false },
+    { version: "0.163.0", refreshes: false },
+  ])("asks Codex $version to refresh MCP tools: $refreshes", ({ version, refreshes }) =>
+    Effect.gen(function* () {
+      const codex = yield* openCodexWithLoadedConfig({
+        scenario: `mcp-tool-list-changed-${version}`,
+        config: {},
+        version,
+      });
+      assert.equal(
+        codex.loadedConfig()["features.mcp_tool_list_changed"],
+        refreshes ? true : undefined,
+      );
+    }).pipe(Effect.scoped, Effect.provide(layerLoadedConfig)),
+  );
+
+  it.effect("applies the background compaction switch to a loaded thread at its next turn", () =>
+    Effect.gen(function* () {
+      const enabled = yield* Ref.make(false);
+      const codex = yield* openCodexWithLoadedConfig({
+        scenario: "background-compaction-switch",
+        config: { mcp_servers: { alpha: { command: "python3" } } },
+        backgroundCompaction: Ref.get(enabled),
+      });
+      yield* codex.turn("attempt-1");
+      assert.notProperty(codex.loadedConfig(), "features.async_compaction");
+
+      yield* Ref.set(enabled, true);
+      yield* codex.turn("attempt-2");
+      assert.deepEqual(codex.loadedConfig()["features.async_compaction"], {
+        enabled: true,
+        model_async_compact_threshold_percent: 85,
+      });
+      assert.equal(codex.loadedConfig()["mcp_servers.alpha.env.T3CODE_THREAD_ID"], codex.threadId);
+
+      yield* Ref.set(enabled, false);
+      yield* codex.turn("attempt-3");
+      assert.notProperty(codex.loadedConfig(), "features.async_compaction");
+      assert.equal(codex.turnCount(), 3);
+    }).pipe(Effect.scoped, Effect.provide(layerLoadedConfig)),
+  );
+
+  it.effect(
+    "keeps a background command running when the background compaction switch changes",
+    () =>
+      Effect.gen(function* () {
+        const enabled = yield* Ref.make(false);
+        const codex = yield* openCodexWithLoadedConfig({
+          scenario: "background-compaction-switch-with-command",
+          config: {},
+          backgroundCompaction: Ref.get(enabled),
+        });
+        yield* codex.turnLeavingCommand("attempt-1");
+        yield* Ref.set(enabled, true);
+        // A reload would unload the thread, and Codex ends its commands with it.
+        yield* codex.turn("attempt-2");
+        assert.notProperty(codex.loadedConfig(), "features.async_compaction");
+
+        yield* codex.finishCommand;
+        yield* codex.turn("attempt-3");
+        assert.property(codex.loadedConfig(), "features.async_compaction");
+      }).pipe(Effect.scoped, Effect.provide(layerLoadedConfig)),
+  );
+
+  it.effect.each([
+    { name: "an older Codex", version: "0.163.0-alpha.1", config: {} },
+    { name: "a custom compact limit", config: { model_auto_compact_token_limit: 200_000 } },
+    { name: "a config that could not be read", config: null },
+  ])("starts background compaction at Codex's own threshold with $name", ({ name, ...options }) =>
+    Effect.gen(function* () {
+      const codex = yield* openCodexWithLoadedConfig({
+        scenario: `background-compaction-plain-${name.replaceAll(" ", "-")}`,
+        backgroundCompaction: Effect.succeed(true),
+        ...options,
+      });
+      assert.equal(codex.loadedConfig()["features.async_compaction"], true);
+      assert.equal(codex.loadedConfig()["suppress_unstable_features_warning"], true);
+    }).pipe(Effect.scoped, Effect.provide(layerLoadedConfig)),
+  );
+
+  it.effect("sets the thread source for user threads and delegate_task children", () =>
     Effect.gen(function* () {
       const scenario = "delegated-thread-source";
       const preamble = codexReplayPreamble({
@@ -3745,13 +4877,13 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         modelSelection: CODEX_TEST_MODEL_SELECTION,
         runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
       });
-      assert.deepEqual(threadSources, [undefined, "subagent"]);
+      assert.deepEqual(threadSources, ["user", "subagent"]);
     }).pipe(
       Effect.scoped,
       Effect.provide(
         Layer.mergeAll(
           IdAllocator.layer,
-          McpProviderSessions.layer,
+          layerAdapterServices,
           NodeServices.layer,
           NodeCrypto.layer,
         ),
@@ -3782,6 +4914,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
                 type: "http",
                 url: "https://mcp.linear.app/mcp",
                 headers: [{ name: "Authorization", value: "Bearer lin", sensitive: true }],
+                oauth: { clientId: "client-id", clientSecret: { value: "kept", sensitive: true } },
               },
             },
           ],
@@ -3832,6 +4965,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         args: [],
         env: { T3CODE_THREAD_ID: `thread-${scenario}`, T3CODE_MCP_SERVER: "1" },
       });
+      // The agent signs in as before; the client from settings stays in T3 Code.
       assert.deepEqual(config["mcp_servers.linear"], {
         url: "https://mcp.linear.app/mcp",
         http_headers: { Authorization: "Bearer lin" },
@@ -3843,7 +4977,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       Effect.provide(
         Layer.mergeAll(
           IdAllocator.layer,
-          McpProviderSessions.layer,
+          layerAdapterServices,
           NodeServices.layer,
           NodeCrypto.layer,
         ),
@@ -4014,7 +5148,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       Effect.provide(
         Layer.mergeAll(
           IdAllocator.layer,
-          McpProviderSessions.layer,
+          layerAdapterServices,
           NodeServices.layer,
           NodeCrypto.layer,
         ),
@@ -4113,7 +5247,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       Effect.provide(
         Layer.mergeAll(
           IdAllocator.layer,
-          McpProviderSessions.layer,
+          layerAdapterServices,
           NodeServices.layer,
           NodeCrypto.layer,
         ),
@@ -4222,7 +5356,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         Effect.provide(
           Layer.mergeAll(
             IdAllocator.layer,
-            McpProviderSessions.layer,
+            layerAdapterServices,
             NodeServices.layer,
             NodeCrypto.layer,
           ),
@@ -4333,7 +5467,128 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       Effect.provide(
         Layer.mergeAll(
           IdAllocator.layer,
-          McpProviderSessions.layer,
+          layerAdapterServices,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
+  it.effect("still suggests a next prompt when a delegated task finishes mid-turn", () =>
+    Effect.gen(function* () {
+      const nativeThreadId = "suggest-notice-thread";
+      const nativeTurnId = "suggest-notice-turn";
+      const notice = "Delegated task finished.";
+      const harness = yield* makeCodexReplayHarness(
+        makeCodexReplayTranscript({
+          scenario: "prompt-suggestion-delegated-notice",
+          entries: [
+            ...codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt: "Work." }),
+            {
+              type: "expect_outbound",
+              label: "turn/steer",
+              frame: {
+                id: 4,
+                method: "turn/steer",
+                params: {
+                  threadId: nativeThreadId,
+                  expectedTurnId: nativeTurnId,
+                  input: [{ type: "text", text: notice }],
+                },
+              },
+            },
+            { type: "emit_inbound", frame: { id: 4, result: { turnId: nativeTurnId } } },
+            {
+              type: "emit_inbound",
+              label: "turn/completed",
+              frame: {
+                method: "turn/completed",
+                params: {
+                  threadId: nativeThreadId,
+                  turn: makeCodexReplayTurn({ id: nativeTurnId, status: "completed" }),
+                },
+              },
+            },
+            {
+              type: "expect_outbound",
+              label: "thread/sample",
+              frame: {
+                id: 5,
+                method: "thread/sample",
+                params: {
+                  threadId: nativeThreadId,
+                  expectedTurnId: nativeTurnId,
+                  prompt: CodexAdapterV2.CODEX_PROMPT_SUGGESTION_PROMPT,
+                  effort: "low",
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              label: "thread/sample",
+              frame: {
+                id: 5,
+                result: { sourceTurnId: nativeTurnId, text: "add tests for subtract" },
+              },
+            },
+          ],
+        }),
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        Effect.succeed(true),
+      );
+      const turnInput = makeCodexTestTurnInput({
+        threadId: harness.threadId,
+        providerThread: harness.providerThread,
+        now: yield* DateTime.now,
+        attemptId: RunAttemptId.make("suggest-notice-attempt"),
+        text: "Work.",
+      });
+      yield* harness.runtime.startTurn(turnInput);
+      yield* harness.until(() =>
+        harness.events.some(
+          (event) =>
+            event.type === "provider_turn.updated" &&
+            event.providerTurn.nativeTurnRef?.nativeId === nativeTurnId,
+        ),
+      );
+      const providerTurnId = harness.events.flatMap((event) =>
+        event.type === "provider_turn.updated" ? [event.providerTurn.id] : [],
+      )[0];
+      assert.isDefined(providerTurnId);
+      if (providerTurnId === undefined) return;
+      yield* harness.runtime.steerTurn({
+        ...turnInput,
+        providerTurnId,
+        message: {
+          ...turnInput.message,
+          messageId: MessageId.make("suggest-notice-completion"),
+          text: notice,
+          createdBy: "agent",
+          creationSource: "server",
+          delegatedCompletion: {
+            parentRunId: turnInput.runId,
+            generation: 1,
+            taskIds: [NodeId.make("suggest-notice-task")],
+          },
+        },
+      });
+      yield* harness.until(() =>
+        harness.events.some(
+          (event) =>
+            event.type === "prompt_suggestion.updated" && event.text === "add tests for subtract",
+        ),
+      );
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          layerAdapterServices,
           NodeServices.layer,
           NodeCrypto.layer,
         ),
@@ -4429,7 +5684,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       Effect.provide(
         Layer.mergeAll(
           IdAllocator.layer,
-          McpProviderSessions.layer,
+          layerAdapterServices,
           NodeServices.layer,
           NodeCrypto.layer,
         ),
@@ -4578,7 +5833,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       Effect.provide(
         Layer.mergeAll(
           IdAllocator.layer,
-          McpProviderSessions.layer,
+          layerAdapterServices,
           NodeServices.layer,
           NodeCrypto.layer,
         ),
@@ -4671,7 +5926,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       Effect.provide(
         Layer.mergeAll(
           IdAllocator.layer,
-          McpProviderSessions.layer,
+          layerAdapterServices,
           NodeServices.layer,
           NodeCrypto.layer,
         ),
@@ -4758,7 +6013,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       Effect.provide(
         Layer.mergeAll(
           IdAllocator.layer,
-          McpProviderSessions.layer,
+          layerAdapterServices,
           NodeServices.layer,
           NodeCrypto.layer,
         ),
@@ -4824,7 +6079,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       Effect.provide(
         Layer.mergeAll(
           IdAllocator.layer,
-          McpProviderSessions.layer,
+          layerAdapterServices,
           NodeServices.layer,
           NodeCrypto.layer,
         ),
@@ -4933,7 +6188,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       Effect.provide(
         Layer.mergeAll(
           IdAllocator.layer,
-          McpProviderSessions.layer,
+          layerAdapterServices,
           NodeServices.layer,
           NodeCrypto.layer,
         ),
@@ -4996,7 +6251,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
               frame: {
                 id: 5,
                 method: "mcpServer/oauth/login",
-                params: { name: "linear", threadId: nativeThreadId },
+                params: { name: "linear", threadId: nativeThreadId, timeoutSecs: 300 },
               },
             },
             {
@@ -5029,7 +6284,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       Effect.provide(
         Layer.mergeAll(
           IdAllocator.layer,
-          McpProviderSessions.layer,
+          layerAdapterServices,
           NodeServices.layer,
           NodeCrypto.layer,
         ),
@@ -5037,10 +6292,232 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     ),
   );
 
-  it.effect.each(["before", "during"] as const)(
+  it.effect("delivers a pasted sign-in address to Codex without recording it", () => {
+    const spans: Array<unknown> = [];
+    const tracer = Tracer.make({
+      span: (options) => {
+        const span = new Tracer.NativeSpan(options);
+        const end = span.end.bind(span);
+        span.end = (endTime, exit) => {
+          spans.push([span.name, [...span.attributes], span.events]);
+          end(endTime, exit);
+        };
+        return span;
+      },
+    });
+    return Effect.gen(function* () {
+      const nativeThreadId = "mcp-pasted-sign-in-thread";
+      const reached = yield* Deferred.make<string>();
+      const port = yield* Effect.acquireRelease(
+        Effect.callback<NodeHttp.Server>((resume) => {
+          const server = NodeHttp.createServer((request, response) => {
+            response.end();
+            Deferred.doneUnsafe(reached, Effect.succeed(request.url ?? ""));
+          });
+          server.listen(0, "127.0.0.1", () => resume(Effect.succeed(server)));
+        }),
+        (server) => Effect.sync(() => server.close()),
+      ).pipe(Effect.map((server) => (server.address() as { port: number }).port));
+      const redirectUri = `http://127.0.0.1:${port}/callback`;
+      const authorizationUrl = `https://linear.example/authorize?redirect_uri=${encodeURIComponent(redirectUri)}&state=pasted-state`;
+      const harness = yield* makeCodexReplayHarness(
+        makeCodexReplayTranscript({
+          scenario: "codex-mcp-pasted-sign-in",
+          entries: [
+            ...codexReplayPreamble({
+              nativeThreadId,
+              nativeTurnId: "unused",
+              prompt: "work",
+            }).slice(0, 5),
+            {
+              type: "expect_outbound",
+              label: "mcpServerStatus/list",
+              frame: {
+                id: 3,
+                method: "mcpServerStatus/list",
+                params: {
+                  serverName: "linear",
+                  threadId: nativeThreadId,
+                  detail: "toolsAndAuthOnly",
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              label: "mcpServerStatus/list",
+              frame: { id: 3, result: { data: [] } },
+            },
+            {
+              type: "expect_outbound",
+              label: "mcpServer/oauth/login",
+              frame: {
+                id: 4,
+                method: "mcpServer/oauth/login",
+                params: { name: "linear", threadId: nativeThreadId, timeoutSecs: 300 },
+              },
+            },
+            {
+              type: "emit_inbound",
+              label: "mcpServer/oauth/login",
+              frame: { id: 4, result: { authorizationUrl } },
+            },
+            {
+              type: "emit_inbound",
+              label: "mcpServer/oauthLogin/completed",
+              frame: {
+                method: "mcpServer/oauthLogin/completed",
+                params: { name: "linear", threadId: nativeThreadId, success: true },
+              },
+            },
+          ],
+        }),
+        undefined,
+        undefined,
+        undefined,
+        (entry) =>
+          entry.label === "mcpServer/oauthLogin/completed"
+            ? Deferred.await(reached).pipe(Effect.asVoid)
+            : Effect.void,
+      );
+      const { mcpSignIn } = harness.runtime;
+      assert.isDefined(mcpSignIn);
+      const input = { providerThread: harness.providerThread, server: "linear" };
+      yield* mcpSignIn.start(input);
+      yield* mcpSignIn.complete({
+        ...input,
+        callbackUrl: `${redirectUri}?code=pasted-code&state=pasted-state`,
+      });
+      assert.equal(yield* Deferred.await(reached), "/callback?code=pasted-code&state=pasted-state");
+      const recorded = JSON.stringify(spans, (_, value: unknown) =>
+        typeof value === "bigint" ? String(value) : value,
+      );
+      assert.include(recorded, "CodexAdapterV2.mcpSignIn.complete");
+      assert.notMatch(recorded, /pasted-(?:code|state)/);
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          layerAdapterServices,
+          NodeServices.layer,
+          NodeCrypto.layer,
+          Layer.succeed(Tracer.Tracer, tracer),
+        ),
+      ),
+    );
+  });
+
+  it.effect("replaces a sign-in in the same thread and frees the server when it expires", () =>
+    Effect.gen(function* () {
+      const [first, second] = ["sign-in-first", "sign-in-second"] as const;
+      const authorizationUrl = (state: string) =>
+        `https://linear.example/authorize?redirect_uri=http%3A%2F%2F127.0.0.1%3A50123%2Fcallback&state=${state}`;
+      const started = (
+        id: number,
+        thread: string,
+        state = thread,
+      ): Array<CodexReplay.CodexAppServerReplayEntry> => [
+        {
+          type: "expect_outbound",
+          label: "mcpServerStatus/list",
+          frame: {
+            id,
+            method: "mcpServerStatus/list",
+            params: { serverName: "linear", threadId: thread, detail: "toolsAndAuthOnly" },
+          },
+        },
+        {
+          type: "emit_inbound",
+          label: "mcpServerStatus/list",
+          frame: { id, result: { data: [] } },
+        },
+        {
+          type: "expect_outbound",
+          label: "mcpServer/oauth/login",
+          frame: {
+            id: id + 1,
+            method: "mcpServer/oauth/login",
+            params: { name: "linear", threadId: thread, timeoutSecs: 300 },
+          },
+        },
+        {
+          type: "emit_inbound",
+          label: "mcpServer/oauth/login",
+          frame: { id: id + 1, result: { authorizationUrl: authorizationUrl(state) } },
+        },
+      ];
+      const harness = yield* makeCodexReplayHarness(
+        makeCodexReplayTranscript({
+          scenario: "codex-mcp-abandoned-sign-in",
+          entries: [
+            ...codexReplayPreamble({
+              nativeThreadId: first,
+              nativeTurnId: "unused",
+              prompt: "work",
+            }).slice(0, 5),
+            ...started(3, first),
+            ...started(5, first, "replacement"),
+            ...started(7, second),
+          ],
+        }),
+      );
+      const { mcpSignIn } = harness.runtime;
+      assert.isDefined(mcpSignIn);
+      const input = { providerThread: harness.providerThread, server: "linear" };
+      const other = {
+        ...input,
+        providerThread: {
+          ...harness.providerThread,
+          id: ProviderThreadId.make("provider-thread-second"),
+          nativeThreadRef: { ...harness.providerThread.nativeThreadRef!, nativeId: second },
+        },
+      };
+      yield* mcpSignIn.start(input);
+      const refused = yield* mcpSignIn.start(other).pipe(Effect.result);
+      assert.equal(refused._tag, "Failure");
+      if (refused._tag === "Failure") {
+        assert.include(refused.failure, {
+          detail: "Another conversation is signing in to linear. Try again when it finishes.",
+        });
+      }
+      assert.deepEqual(yield* mcpSignIn.start(input), {
+        authorizationUrl: authorizationUrl("replacement"),
+      });
+      const stale = yield* Effect.flip(
+        mcpSignIn.complete({
+          ...input,
+          callbackUrl: `http://127.0.0.1:50123/callback?code=c1&state=${first}`,
+        }),
+      );
+      assert.include(stale, {
+        detail:
+          "That address isn't from this sign-in. Paste the address your browser went to after you approved.",
+      });
+      yield* TestClock.adjust("5 minutes");
+      assert.deepEqual(yield* mcpSignIn.start(other), {
+        authorizationUrl: authorizationUrl(second),
+      });
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          layerAdapterServices,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
+  it.effect.each(["before", "during", "before, with its notice dismissed,"] as const)(
     "surfaces a user MCP server that fails to start %s the turn, with a sign-in when it needs one",
     (timing) =>
       Effect.gen(function* () {
+        // During the turn, the gateway also says example_mcp waits on T3's own sign-in.
+        const relayed = timing === "during";
+        const dismissed = timing === "before, with its notice dismissed,";
+        yield* (yield* ServerSettings.ServerSettingsService).updateSettings({
+          dismissedMcpSignIns: dismissed ? ["example_mcp", "login_mcp"] : [],
+        });
         const nativeThreadId = "mcp-startup-failed-thread";
         const nativeTurnId = "mcp-startup-failed-turn";
         const startupError =
@@ -5102,7 +6579,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         const transcript = makeCodexReplayTranscript({
           scenario: "codex-mcp-startup-failed",
           entries: [
-            ...(timing === "before"
+            ...(!relayed
               ? [...preamble.slice(0, turnStart), ...startup, ...preamble.slice(turnStart)]
               : [...preamble, ...startup]),
             {
@@ -5118,7 +6595,29 @@ describe("CodexAdapterV2 post-settle continuation", () => {
             },
           ],
         });
-        const harness = yield* makeCodexReplayHarness(transcript);
+        const sessions = yield* McpProviderSessions.McpProviderSessions;
+        let relayedThread: ThreadId | undefined;
+        const harness = yield* makeCodexReplayHarness(
+          transcript,
+          undefined,
+          undefined,
+          undefined,
+          // Once the turn runs: a session known earlier would change how the turn starts.
+          (entry) =>
+            entry.label !== "mcp-starting" || relayedThread === undefined
+              ? Effect.void
+              : sessions.set({
+                  environmentId: EnvironmentId.make("environment-codex-gateway"),
+                  threadId: relayedThread,
+                  providerSessionId: "provider-session-codex-gateway",
+                  providerInstanceId: ProviderInstanceId.make("codex"),
+                  endpoint: "http://127.0.0.1:43123/mcp",
+                  authorizationHeader: "Bearer secret-codex-token",
+                  browserToolsAvailable: true,
+                  gatewaySignInRequired: (server) => Effect.succeed(server === "example_mcp"),
+                }),
+        );
+        if (relayed) relayedThread = harness.threadId;
         yield* harness.runtime.startTurn(
           makeCodexTestTurnInput({
             threadId: harness.threadId,
@@ -5135,14 +6634,38 @@ describe("CodexAdapterV2 post-settle continuation", () => {
             : [],
         );
         assert.deepEqual(notices, [
-          ["MCP server example_mcp failed to start", null],
-          ["MCP server login_mcp failed to start", "login_mcp"],
+          ["MCP server example_mcp failed to start", relayed ? "example_mcp" : null],
+          ...(dismissed ? [] : [["MCP server login_mcp failed to start", "login_mcp"]]),
         ]);
+        // Settings lists both, and only what it lists without a sign-in may leave the thread.
+        const { threadId, providerThread } = harness;
+        const signIn = { threadId, providerThreadId: providerThread.id };
+        assert.deepEqual(
+          (yield* sessions.startupFailures).map((failure) => [
+            failure.name,
+            failure.definedBy,
+            failure.signIn ?? failure.detail,
+          ]),
+          [
+            ["example_mcp", "agent", relayed ? signIn : startupError],
+            ["login_mcp", "agent", signIn],
+          ],
+        );
+        assert.deepEqual(
+          harness.events.flatMap((event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.type === "system_notice" &&
+            event.turnItem.mcpStartupFailures !== undefined
+              ? [[event.turnItem.message, event.turnItem.mcpStartupFailures]]
+              : [],
+          ),
+          relayed ? [] : [[startupError, [mcpFailureKey((yield* sessions.startupFailures)[0]!)]]],
+        );
       }).pipe(
         Effect.provide(
           Layer.mergeAll(
             IdAllocator.layer,
-            McpProviderSessions.layer,
+            layerAdapterServices,
             NodeServices.layer,
             NodeCrypto.layer,
           ),
@@ -5231,7 +6754,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         Effect.provide(
           Layer.mergeAll(
             IdAllocator.layer,
-            McpProviderSessions.layer,
+            layerAdapterServices,
             NodeServices.layer,
             NodeCrypto.layer,
           ),
@@ -5275,6 +6798,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       });
       const first = codexReplayPreamble({ nativeThreadId, nativeTurnId: "repeat-turn-1", prompt });
       const second = codexReplayPreamble({ nativeThreadId, nativeTurnId: "repeat-turn-2", prompt });
+      const third = codexReplayPreamble({ nativeThreadId, nativeTurnId: "repeat-turn-3", prompt });
       const turnStart = first.findIndex(
         (entry) => entry.type === "expect_outbound" && entry.label === "turn/start",
       );
@@ -5291,9 +6815,13 @@ describe("CodexAdapterV2 post-settle continuation", () => {
             status("computer-use", "failed"),
             status("flaky", "ready"),
             status("flaky", "failed"),
-            status("other", "failed", "boom"),
+            status("other", "failed", "boom at https://me:key@other.test/mcp?token=abc"),
+            status("t3-code", "failed"),
             ...second.slice(5, 7).map((entry) => withReplayRequestId(entry, 4)),
             completed("repeat-turn-2"),
+            status("computer-use", "ready"),
+            ...third.slice(5, 7).map((entry) => withReplayRequestId(entry, 5)),
+            completed("repeat-turn-3"),
           ],
         }),
       );
@@ -5325,13 +6853,36 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         `${turn.runId}: MCP server flaky failed to start`,
         "mcp-startup-repeat-run-2: MCP server flaky failed to start",
         "mcp-startup-repeat-run-2: MCP server other failed to start",
+        "mcp-startup-repeat-run-2: MCP server t3-code failed to start",
       ]);
+      assert.include(JSON.stringify(harness.events), "MCP server other failed to start.");
+      assert.notMatch(JSON.stringify(harness.events), /me:key|token=abc|boom/);
+      const sessions = yield* McpProviderSessions.McpProviderSessions;
+      const failed = (yield* sessions.startupFailures).map(({ name, detail }) => [name, detail]);
+      assert.deepEqual(
+        failed.map(([name]) => name),
+        ["computer-use", "flaky", "other"],
+      );
+      assert.equal(failed[2]?.[1], "MCP server other failed to start.");
+      yield* harness.runtime.startTurn({
+        ...turn,
+        runId: RunId.make("mcp-startup-repeat-run-3"),
+        attemptId: RunAttemptId.make("mcp-startup-repeat-attempt-3"),
+        rootNodeId: NodeId.make("mcp-startup-repeat-root-3"),
+        runOrdinal: 3,
+        providerTurnOrdinal: 3,
+      });
+      yield* harness.awaitTerminal(3);
+      assert.deepEqual(
+        (yield* sessions.startupFailures).map(({ name }) => name),
+        ["flaky", "other"],
+      );
     }).pipe(
       Effect.scoped,
       Effect.provide(
         Layer.mergeAll(
           IdAllocator.layer,
-          McpProviderSessions.layer,
+          layerAdapterServices,
           NodeServices.layer,
           NodeCrypto.layer,
         ),
@@ -5446,7 +6997,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       Effect.provide(
         Layer.mergeAll(
           IdAllocator.layer,
-          McpProviderSessions.layer,
+          layerAdapterServices,
           NodeServices.layer,
           NodeCrypto.layer,
         ),
@@ -5656,7 +7207,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       Effect.provide(
         Layer.mergeAll(
           IdAllocator.layer,
-          McpProviderSessions.layer,
+          layerAdapterServices,
           NodeServices.layer,
           NodeCrypto.layer,
         ),
@@ -5811,7 +7362,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       Effect.provide(
         Layer.mergeAll(
           IdAllocator.layer,
-          McpProviderSessions.layer,
+          layerAdapterServices,
           NodeServices.layer,
           NodeCrypto.layer,
         ),
@@ -5831,22 +7382,26 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         modelSelection: CODEX_TEST_MODEL_SELECTION,
         hasT3Mcp: true,
       });
-      const entries = codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt: "work" }).map(
-        (entry) =>
-          entry.type === "emit_inbound" && entry.label === "initialize"
-            ? {
-                ...entry,
-                frame: {
-                  id: 1,
-                  result: {
-                    userAgent: "T3 Code/0.171.0",
-                    codexHome: "/tmp/codex-home",
-                    platformFamily: "unix",
-                    platformOs: "macos",
-                  },
+      const entries = codexReplayPreamble({
+        nativeThreadId,
+        nativeTurnId,
+        prompt: "work",
+        mcpToolRefresh: true,
+      }).map((entry) =>
+        entry.type === "emit_inbound" && entry.label === "initialize"
+          ? {
+              ...entry,
+              frame: {
+                id: 1,
+                result: {
+                  userAgent: "T3 Code/0.171.0",
+                  codexHome: "/tmp/codex-home",
+                  platformFamily: "unix",
+                  platformOs: "macos",
                 },
-              }
-            : entry,
+              },
+            }
+          : entry,
       );
       const transcript = makeCodexReplayTranscript({
         scenario: "kept-context",
@@ -5916,7 +7471,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       Effect.provide(
         Layer.mergeAll(
           IdAllocator.layer,
-          McpProviderSessions.layer,
+          layerAdapterServices,
           NodeServices.layer,
           NodeCrypto.layer,
         ),
@@ -6028,7 +7583,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       Effect.provide(
         Layer.mergeAll(
           IdAllocator.layer,
-          McpProviderSessions.layer,
+          layerAdapterServices,
           NodeServices.layer,
           NodeCrypto.layer,
         ),
@@ -6198,7 +7753,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         Effect.provide(
           Layer.mergeAll(
             IdAllocator.layer,
-            McpProviderSessions.layer,
+            layerAdapterServices,
             NodeServices.layer,
             NodeCrypto.layer,
           ),
@@ -6245,7 +7800,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
                   { kind: "warning", text: "Unrelated hook diagnostic" },
                   {
                     kind: hook === "warning" ? "warning" : "stop",
-                    text: hook === "empty" ? "  " : stopReason,
+                    text: hook === "empty" ? "  " : `\u001b[1m\u001b[31m${stopReason}\u001b[0m`,
                   },
                 ],
               },
@@ -6313,12 +7868,132 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         Effect.provide(
           Layer.mergeAll(
             IdAllocator.layer,
-            McpProviderSessions.layer,
+            layerAdapterServices,
             NodeServices.layer,
             NodeCrypto.layer,
           ),
         ),
       ),
+  );
+
+  /** The notices one turn shows, latest version of each, after its hooks print these warnings. */
+  const hookWarningNotices = Effect.fnUntraced(function* (
+    runs: ReadonlyArray<ReadonlyArray<string>>,
+  ) {
+    const nativeThreadId = "hook-warning-thread";
+    const nativeTurnId = "hook-warning-turn";
+    const transcript = makeCodexReplayTranscript({
+      scenario: "codex-hook-warning",
+      entries: [
+        ...codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt: "work" }),
+        ...runs.map((warnings) => ({
+          type: "emit_inbound" as const,
+          label: "hook/completed",
+          frame: {
+            method: "hook/completed",
+            // Shape verbatim from codex-cli 0.174.0 for a hook printing {"systemMessage": ...}.
+            params: {
+              threadId: nativeThreadId,
+              turnId: nativeTurnId,
+              run: {
+                id: "user-prompt-submit:0:/workspace/.codex/hooks.json",
+                eventName: "userPromptSubmit",
+                handlerType: "command",
+                executionMode: "sync",
+                scope: "turn",
+                sourcePath: "/workspace/.codex/hooks.json",
+                source: "project",
+                displayOrder: 0,
+                status: "completed",
+                statusMessage: null,
+                startedAt: 1782622440,
+                completedAt: 1782622440,
+                durationMs: 16,
+                entries: warnings.map((text) => ({ kind: "warning", text })),
+              },
+            },
+          },
+        })),
+        {
+          type: "emit_inbound",
+          label: "turn/completed",
+          frame: {
+            method: "turn/completed",
+            params: {
+              threadId: nativeThreadId,
+              turn: makeCodexReplayTurn({ id: nativeTurnId, status: "completed" }),
+            },
+          },
+        },
+      ],
+    });
+    const harness = yield* makeCodexReplayHarness(transcript);
+    yield* harness.runtime.startTurn(
+      makeCodexTestTurnInput({
+        threadId: harness.threadId,
+        providerThread: harness.providerThread,
+        now: yield* DateTime.now,
+        attemptId: RunAttemptId.make("hook-warning-attempt"),
+        text: "work",
+      }),
+    );
+    yield* harness.firstTerminal;
+    assert.equal(harness.terminalEvents()[0]?.status, "completed");
+    const notices = new Map<string, string>();
+    for (const event of harness.events) {
+      if (event.type === "turn_item.updated" && event.turnItem.type === "system_notice") {
+        notices.set(event.turnItem.id, event.turnItem.message);
+      }
+    }
+    return [...notices.values()];
+  });
+  const layerHookWarnings = Layer.mergeAll(
+    IdAllocator.layer,
+    layerAdapterServices,
+    NodeServices.layer,
+    NodeCrypto.layer,
+  );
+
+  // regression (upstream `51192`): a UserPromptSubmit hook's systemMessage warning never reached the chat
+  it.effect("shows a completed hook's warning as a system notice, without control characters", () =>
+    Effect.gen(function* () {
+      const notices = yield* hookWarningNotices([
+        [
+          "Test hook warning",
+          "\u001b[1m\u001b[38;2;166;227;161m[catellect]\u001b[0m \u001b[1mmain*\u001b[0m +25 -1 ?3",
+          "\u001b]0;title\u0007a\u0000b\bc\u0007 \u202Efdp\u202C\u2066.exe\u2069\r\n\tnext\rother\u001bPprivate\npayload\u001b\\!",
+        ],
+      ]);
+      assert.deepEqual(notices, [
+        "Test hook warning\n[catellect] main* +25 -1 ?3\nabc fdp.exe\n\tnext\nother!",
+      ]);
+    }).pipe(Effect.scoped, Effect.provide(layerHookWarnings)),
+  );
+
+  it.effect("bounds the notices a hook that warns on every tool can add to a turn", () =>
+    Effect.gen(function* () {
+      const same = yield* hookWarningNotices(Array.from({ length: 30 }, () => ["Same warning"]));
+      assert.deepEqual(same, ["Same warning (×30)"]);
+    }).pipe(Effect.scoped, Effect.provide(layerHookWarnings)),
+  );
+
+  it.effect("folds a turn's further distinct hook warnings into one notice", () =>
+    Effect.gen(function* () {
+      const distinct = yield* hookWarningNotices(
+        Array.from({ length: 30 }, (_, index) => [`Warning ${index + 1}`]),
+      );
+      assert.deepEqual(distinct, [
+        ...Array.from({ length: 10 }, (_, index) => `Warning ${index + 1}`),
+        "Warning 30",
+      ]);
+    }).pipe(Effect.scoped, Effect.provide(layerHookWarnings)),
+  );
+
+  it.effect("cuts a long hook warning short", () =>
+    Effect.gen(function* () {
+      const [notice] = yield* hookWarningNotices([["x".repeat(50_000)]]);
+      assert.equal(notice, `${"x".repeat(2_000)}...`);
+    }).pipe(Effect.scoped, Effect.provide(layerHookWarnings)),
   );
 
   // regression: #45895 with no effort selected, Codex fell back to config.toml's effort (`none`)
@@ -6351,7 +8026,23 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         );
         const requests = new Map<string, unknown>();
         const harness = yield* makeCodexReplayHarness(
-          makeCodexReplayTranscript({ scenario, entries: preamble }),
+          makeCodexReplayTranscript({
+            scenario,
+            entries: [
+              ...preamble,
+              {
+                type: "emit_inbound",
+                label: "complete",
+                frame: {
+                  method: "turn/completed",
+                  params: {
+                    threadId: nativeThreadId,
+                    turn: makeCodexReplayTurn({ id: `turn-${scenario}`, status: "completed" }),
+                  },
+                },
+              },
+            ],
+          }),
           undefined,
           (method, params) => Effect.sync(() => requests.set(method, params)),
           undefined,
@@ -6386,6 +8077,8 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           readonly config?: Record<string, unknown>;
         };
         assert.equal(threadStart.config?.["model_reasoning_effort"], "medium");
+        assert.notProperty(threadStart.config, "features.async_compaction");
+        assert.notProperty(threadStart.config, "suppress_unstable_features_warning");
         yield* harness.runtime
           .startTurn(
             makeCodexTestTurnInput({
@@ -6405,11 +8098,52 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         };
         assert.equal(turnStart.effort, "medium");
         assert.equal(turnStart.collaborationMode?.settings?.reasoning_effort, "medium");
+        yield* harness.firstTerminal;
+        // Codex's reports replace the whole turn, so each one must carry the effort.
+        const turns = harness.events.flatMap((event) =>
+          event.type === "provider_turn.updated" ? [event.providerTurn] : [],
+        );
+        assert.deepEqual(
+          turns.map(({ status, effort }) => ({ status, effort })),
+          (["running", "completed"] as const).map((status) => ({
+            status,
+            effort: { id: "reasoningEffort", value: "medium" },
+          })),
+        );
+
+        const compactingScenario = `${scenario}-background-compaction`;
+        const compactingRequests = new Map<string, unknown>();
+        yield* makeCodexReplayHarness(
+          makeCodexReplayTranscript({
+            scenario: compactingScenario,
+            entries: codexReplayPreamble({
+              nativeThreadId: `native-${compactingScenario}`,
+              nativeTurnId: `turn-${compactingScenario}`,
+              prompt: "work",
+              backgroundCompaction: true,
+            }),
+          }),
+          undefined,
+          (method, params) => Effect.sync(() => compactingRequests.set(method, params)),
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          Effect.succeed(true),
+        );
+        const compactingThreadStart = compactingRequests.get("thread/start") as {
+          readonly config?: Record<string, unknown>;
+        };
+        assert.equal(compactingThreadStart.config?.["features.async_compaction"], true);
+        assert.equal(compactingThreadStart.config?.["suppress_unstable_features_warning"], true);
       }).pipe(
         Effect.provide(
           Layer.mergeAll(
             IdAllocator.layer,
-            McpProviderSessions.layer,
+            layerAdapterServices,
             NodeServices.layer,
             NodeCrypto.layer,
           ),
@@ -6538,7 +8272,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       Effect.provide(
         Layer.mergeAll(
           IdAllocator.layer,
-          McpProviderSessions.layer,
+          layerAdapterServices,
           NodeServices.layer,
           NodeCrypto.layer,
         ),
@@ -6619,7 +8353,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       Effect.provide(
         Layer.mergeAll(
           IdAllocator.layer,
-          McpProviderSessions.layer,
+          layerAdapterServices,
           NodeServices.layer,
           NodeCrypto.layer,
         ),
@@ -6751,7 +8485,83 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       Effect.provide(
         Layer.mergeAll(
           IdAllocator.layer,
-          McpProviderSessions.layer,
+          layerAdapterServices,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
+  it.effect.each([
+    { request: "thread/start", message: requiredMcpFailure, shown: requiredMcpFailureShown },
+    { request: "thread/resume", message: requiredMcpFailure, shown: requiredMcpFailureShown },
+    { request: "thread/fork", message: requiredMcpFailure, shown: requiredMcpFailureShown },
+    // Anything else Codex says stays as it is.
+    { request: "thread/start", message: "model gpt-x not found", shown: "model gpt-x not found" },
+  ])("fails $request with fixed text for a required MCP server", ({ request, message, shown }) =>
+    Effect.gen(function* () {
+      const nativeThreadId = "required-mcp-thread";
+      const preamble = codexReplayPreamble({
+        nativeThreadId,
+        nativeTurnId: "unused-turn",
+        prompt: "unused-prompt",
+      });
+      const starts = request === "thread/start";
+      const id = starts ? 2 : 3;
+      const entries: Array<CodexReplay.CodexAppServerReplayEntry> = [
+        ...preamble.slice(0, starts ? 4 : 5),
+        ...(starts
+          ? []
+          : [
+              {
+                type: "expect_outbound" as const,
+                label: request,
+                frame: {
+                  id,
+                  method: request,
+                  params: {
+                    threadId: nativeThreadId,
+                    excludeTurns: true,
+                    cwd: CODEX_TEST_RUNTIME_POLICY.cwd,
+                    model: CODEX_TEST_MODEL_SELECTION.model,
+                    config: CodexAdapterV2.CODEX_THREAD_CONFIG,
+                  },
+                },
+              },
+            ]),
+        {
+          type: "emit_inbound",
+          label: "refused",
+          frame: { id, error: { code: -32603, message, data: message } },
+        },
+      ];
+      const harness = makeCodexReplayHarness(
+        makeCodexReplayTranscript({ scenario: `codex-required-mcp-${request.slice(7)}`, entries }),
+      );
+      const failure = yield* Effect.gen(function* () {
+        const { runtime, providerThread } = yield* harness;
+        const target = {
+          modelSelection: CODEX_TEST_MODEL_SELECTION,
+          runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
+        };
+        yield* request === "thread/resume"
+          ? runtime.resumeThread({ providerThread, ...target })
+          : runtime.forkThread({
+              sourceProviderThread: providerThread,
+              sourceProviderTurns: [],
+              targetThreadId: ThreadId.make("required-mcp-fork"),
+              ...target,
+            });
+      }).pipe(Effect.flip);
+      const everything = NodeUtil.inspect(failure, { depth: Infinity });
+      assert.include(everything, `errorMessage: '${shown}'`);
+      assert.notInclude(everything, "answered-");
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          layerAdapterServices,
           NodeServices.layer,
           NodeCrypto.layer,
         ),
@@ -6936,7 +8746,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       Effect.provide(
         Layer.mergeAll(
           IdAllocator.layer,
-          McpProviderSessions.layer,
+          layerAdapterServices,
           NodeServices.layer,
           NodeCrypto.layer,
         ),
@@ -7037,7 +8847,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       Effect.provide(
         Layer.mergeAll(
           IdAllocator.layer,
-          McpProviderSessions.layer,
+          layerAdapterServices,
           NodeServices.layer,
           NodeCrypto.layer,
         ),
@@ -7047,6 +8857,9 @@ describe("CodexAdapterV2 post-settle continuation", () => {
 
   it.effect.each([
     "recover",
+    "late-interrupt",
+    "stalled-interrupt",
+    "repeated-interrupt",
     "completion-only",
     "exhaust",
     "stop",
@@ -7058,17 +8871,54 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     "steer",
     "start-fails",
     "keep-changed-tier",
-  ] as const)("handles terminal Codex capacity failures when retries %s", (outcome) =>
+  ] as const)("handles terminal Codex failures when retries %s", (outcome) =>
     Effect.gen(function* () {
       const scenario = `capacity-${outcome}`;
       const nativeThreadId = `native-${scenario}`;
       const nativeTurnId = (attempt: number) => `${nativeThreadId}-${attempt}`;
       const prompt = "Continue the task.";
-      const capacityError = {
-        message: "Selected model is at capacity. Please try a different model.",
-        codexErrorInfo: "serverOverloaded",
-      };
+      // Interleave capacity failures so each kind must keep its own count.
+      const isInterrupt = (attempt: number) =>
+        outcome === "late-interrupt" ||
+        outcome === "stalled-interrupt" ||
+        (outcome === "repeated-interrupt" && (attempt === 1 || attempt === 3));
+      const turnError = (attempt: number) =>
+        isInterrupt(attempt)
+          ? {
+              message:
+                '{"type":"error","status":400,"error":{"message":"no active upstream websocket for response.interrupt","type":"invalid_request_error"}}',
+              codexErrorInfo: "other",
+            }
+          : {
+              message: "Selected model is at capacity. Please try a different model.",
+              codexErrorInfo: "serverOverloaded",
+            };
       const failureEntries = (attempt: number): Array<CodexReplay.CodexAppServerReplayEntry> => [
+        ...(isInterrupt(attempt)
+          ? [
+              {
+                type: "emit_inbound" as const,
+                frame: {
+                  method: "item/completed",
+                  params: {
+                    threadId: nativeThreadId,
+                    turnId: nativeTurnId(attempt),
+                    item: {
+                      type: "userMessage",
+                      id: nativeTurnId(attempt),
+                      content: [
+                        {
+                          type: "text",
+                          text: attempt === 0 ? prompt : "Change of plan.",
+                          text_elements: [],
+                        },
+                      ],
+                    },
+                  },
+                },
+              },
+            ]
+          : []),
         {
           type: "emit_inbound",
           frame: {
@@ -7077,7 +8927,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
               threadId: nativeThreadId,
               turnId: nativeTurnId(attempt),
               willRetry: false,
-              error: capacityError,
+              error: turnError(attempt),
             },
           },
         },
@@ -7089,7 +8939,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
               threadId: nativeThreadId,
               turn: {
                 ...makeCodexReplayTurn({ id: nativeTurnId(attempt), status: "failed" }),
-                error: capacityError,
+                error: turnError(attempt),
               },
             },
           },
@@ -7135,7 +8985,14 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           { type: "emit_inbound", frame: { id: 4, result: {} } },
         );
       }
-      const retries = outcome === "exhaust" ? 5 : outcome === "stop" ? 0 : 1;
+      const retries =
+        outcome === "exhaust"
+          ? 5
+          : outcome === "repeated-interrupt"
+            ? 3
+            : outcome === "stop"
+              ? 0
+              : 1;
       const steeredText = "Use the smaller change.";
       for (let attempt = 1; attempt <= retries; attempt++) {
         const startId = 3 + attempt + (renamedBeforeRetry || changedTier !== undefined ? 1 : 0);
@@ -7144,6 +9001,23 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           nativeTurnId: nativeTurnId(attempt),
           prompt,
         }).slice(-3);
+        if (outcome === "stalled-interrupt") {
+          start[1] = {
+            type: "emit_inbound",
+            label: "turn/start",
+            frame: {
+              id: 3,
+              result: {
+                turn: {
+                  ...makeCodexReplayTurn({ id: nativeTurnId(attempt), status: "inProgress" }),
+                  startedAt: null,
+                },
+              },
+            },
+          };
+          const started = start[2];
+          if (started?.type === "emit_inbound") start[2] = { ...started, afterMs: 10 * 60_000 };
+        }
         if (
           outcome === "started-first" ||
           outcome === "stop-starting" ||
@@ -7229,9 +9103,11 @@ describe("CodexAdapterV2 post-settle continuation", () => {
             }
           }
         }
-        if (outcome === "exhaust") entries.push(...failureEntries(attempt));
+        if (outcome === "exhaust" || outcome === "repeated-interrupt")
+          entries.push(...failureEntries(attempt));
         if (
           outcome === "recover" ||
+          outcome === "late-interrupt" ||
           outcome === "keep-changed-tier" ||
           outcome === "completion-only" ||
           outcome === "started-first" ||
@@ -7251,7 +9127,11 @@ describe("CodexAdapterV2 post-settle continuation", () => {
             },
           });
         }
-        if (outcome === "stop-continued" || outcome === "steer") {
+        if (
+          outcome === "stop-continued" ||
+          outcome === "stalled-interrupt" ||
+          outcome === "steer"
+        ) {
           const steering = outcome === "steer";
           entries.push(
             {
@@ -7291,6 +9171,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       const milestones = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
       const starts: Array<unknown> = [];
       const retryStarted = yield* Deferred.make<void>();
+      const interrupts: Array<unknown> = [];
       const harness = yield* makeCodexReplayHarness(
         makeCodexReplayTranscript({ scenario, entries }),
         (event) =>
@@ -7302,6 +9183,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
             : Effect.void,
         (method, params) =>
           Effect.gen(function* () {
+            if (method === "turn/interrupt") interrupts.push(params);
             if (method === "turn/start") {
               starts.push(params);
               if (starts.length === 2) yield* Deferred.succeed(retryStarted, undefined);
@@ -7341,10 +9223,13 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         const providerTurnId = milestone.turnItem.providerTurnId;
         assert.isNotNull(providerTurnId);
         if (providerTurnId === null) return;
+        const retryAttempt =
+          outcome === "repeated-interrupt" && attempt > 1 ? attempt - 1 : attempt;
+        const retryDelayMs = Math.min(2_000 * 2 ** (retryAttempt - 1), 30_000);
         assert.deepEqual(milestone.turnItem.retry, {
-          attempt,
-          maxAttempts: 5,
-          retryDelayMs: Math.min(2_000 * 2 ** (attempt - 1), 30_000),
+          attempt: retryAttempt,
+          maxAttempts: isInterrupt(attempt - 1) ? 2 : 5,
+          retryDelayMs,
         });
         assert.isEmpty(harness.terminalEvents());
         if (outcome === "stop") {
@@ -7369,7 +9254,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
             title: "Renamed",
           });
         }
-        yield* TestClock.adjust(Math.min(2_000 * 2 ** (attempt - 1), 30_000));
+        yield* TestClock.adjust(retryDelayMs);
         if (outcome === "stop-starting") {
           yield* Deferred.await(retryStarted);
           const stopping = yield* harness.runtime
@@ -7379,7 +9264,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           yield* Fiber.join(stopping);
         }
         if (steering !== undefined) yield* Fiber.join(steering);
-        if (outcome === "stop-continued") {
+        if (outcome === "stop-continued" || outcome === "stalled-interrupt") {
           yield* harness.until(() =>
             harness.events.some(
               (event) =>
@@ -7387,10 +9272,20 @@ describe("CodexAdapterV2 post-settle continuation", () => {
                 event.providerTurn.nativeTurnRef?.nativeId === nativeTurnId(1),
             ),
           );
-          yield* harness.runtime.interruptTurn({
-            providerThread: harness.providerThread,
-            providerTurnId,
-          });
+          if (outcome === "stalled-interrupt") {
+            yield* TestClock.adjust(10 * 60_000 - retryDelayMs - 1);
+            assert.isEmpty(harness.terminalEvents());
+            yield* TestClock.adjust(1);
+            assert.equal(harness.terminalEvents()[0]?.status, "failed");
+            assert.isEmpty(interrupts);
+            yield* TestClock.adjust(retryDelayMs);
+            assert.deepEqual(interrupts, [{ threadId: nativeThreadId, turnId: nativeTurnId(1) }]);
+          } else {
+            yield* harness.runtime.interruptTurn({
+              providerThread: harness.providerThread,
+              providerTurnId,
+            });
+          }
         }
       }
       yield* harness.awaitTerminal(1);
@@ -7411,6 +9306,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       assert.equal(
         terminal?.status,
         outcome === "recover" ||
+          outcome === "late-interrupt" ||
           outcome === "keep-changed-tier" ||
           outcome === "completion-only" ||
           outcome === "steer" ||
@@ -7440,7 +9336,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       );
       assert.lengthOf(new Set(retryItems.map((item) => item.id)), 1);
 
-      if (outcome === "recover") {
+      if (outcome === "recover" || outcome === "late-interrupt") {
         const fs = yield* FileSystem.FileSystem;
         const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "t3-capacity-retry-" });
         const localTranscript = yield* decodeReplayTranscriptJson(
@@ -7508,6 +9404,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           yield* Fiber.join(completed);
           yield* worker.drain();
           const projection = yield* orchestrator.getThreadProjection(threadId);
+          assert.lengthOf(projection.runs, 1);
           assert.equal(projection.runs.at(-1)?.status, "completed");
           assert.deepEqual(
             projection.providerTurns.map((turn) => turn.status),
@@ -7532,7 +9429,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       Effect.provide(
         Layer.mergeAll(
           IdAllocator.layer,
-          McpProviderSessions.layer,
+          layerAdapterServices,
           NodeServices.layer,
           NodeCrypto.layer,
         ),
@@ -7602,7 +9499,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       Effect.provide(
         Layer.mergeAll(
           IdAllocator.layer,
-          McpProviderSessions.layer,
+          layerAdapterServices,
           NodeServices.layer,
           NodeCrypto.layer,
         ),
@@ -7781,7 +9678,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       Effect.provide(
         Layer.mergeAll(
           IdAllocator.layer,
-          McpProviderSessions.layer,
+          layerAdapterServices,
           NodeServices.layer,
           NodeCrypto.layer,
         ),
@@ -7907,7 +9804,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         Effect.provide(
           Layer.mergeAll(
             IdAllocator.layer,
-            McpProviderSessions.layer,
+            layerAdapterServices,
             NodeServices.layer,
             NodeCrypto.layer,
           ),
@@ -8001,7 +9898,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       Effect.provide(
         Layer.mergeAll(
           IdAllocator.layer,
-          McpProviderSessions.layer,
+          layerAdapterServices,
           NodeServices.layer,
           NodeCrypto.layer,
         ),
@@ -8087,7 +9984,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       Effect.provide(
         Layer.mergeAll(
           IdAllocator.layer,
-          McpProviderSessions.layer,
+          layerAdapterServices,
           NodeServices.layer,
           NodeCrypto.layer,
         ),
@@ -8274,7 +10171,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       Effect.provide(
         Layer.mergeAll(
           IdAllocator.layer,
-          McpProviderSessions.layer,
+          layerAdapterServices,
           NodeServices.layer,
           NodeCrypto.layer,
         ),
@@ -8443,7 +10340,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         Effect.provide(
           Layer.mergeAll(
             IdAllocator.layer,
-            McpProviderSessions.layer,
+            layerAdapterServices,
             NodeServices.layer,
             NodeCrypto.layer,
           ),
@@ -8702,12 +10599,209 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         Effect.provide(
           Layer.mergeAll(
             IdAllocator.layer,
-            McpProviderSessions.layer,
+            layerAdapterServices,
             NodeServices.layer,
             NodeCrypto.layer,
           ),
         ),
       ),
+  );
+
+  // A resume that moves a thread to another model sends no thread/settings/updated.
+  it.effect("records the model Codex resumed the thread on over an older settings update", () =>
+    Effect.gen(function* () {
+      const nativeThreadId = "model-switch-thread";
+      const nativeTurnId = "model-switch-turn";
+      const prompt = "Say hi.";
+      const preamble = codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt });
+      const turnStart = preamble.findIndex(
+        (entry) => entry.type === "expect_outbound" && entry.label === "turn/start",
+      );
+      const threadStarted = preamble[turnStart - 1];
+      const turnEntries = preamble
+        .slice(turnStart)
+        .map((entry) =>
+          entry.type !== "runtime_exit" && Predicate.isObject(entry.frame) && entry.frame.id === 3
+            ? { ...entry, frame: { ...entry.frame, id: 4 } }
+            : entry,
+        );
+      const harness = yield* makeCodexReplayHarness(
+        makeCodexReplayTranscript({
+          scenario: "model-switch-label",
+          entries: [
+            ...preamble.slice(0, turnStart),
+            {
+              type: "emit_inbound",
+              frame: {
+                method: "thread/settings/updated",
+                params: {
+                  threadId: nativeThreadId,
+                  threadSettings: {
+                    model: "gpt-6-luna",
+                    effort: "medium",
+                    serviceTier: null,
+                    modelProvider: "openai",
+                    cwd: "/workspace",
+                    approvalPolicy: "never",
+                    approvalsReviewer: "user",
+                    collaborationMode: { mode: "default", settings: { model: "gpt-6-luna" } },
+                    sandboxPolicy: { type: "dangerFullAccess" },
+                  },
+                },
+              },
+            },
+            {
+              type: "expect_outbound",
+              label: "thread/resume",
+              frame: {
+                id: 3,
+                method: "thread/resume",
+                params: {
+                  threadId: nativeThreadId,
+                  excludeTurns: true,
+                  cwd: "/workspace",
+                  model: "gpt-5.4",
+                  config: CodexAdapterV2.CODEX_THREAD_CONFIG,
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              label: "thread/resume",
+              frame: {
+                id: 3,
+                result:
+                  threadStarted?.type === "emit_inbound" && Predicate.isObject(threadStarted.frame)
+                    ? threadStarted.frame.result
+                    : undefined,
+              },
+            },
+            ...turnEntries,
+            {
+              type: "emit_inbound",
+              frame: {
+                method: "turn/completed",
+                params: {
+                  threadId: nativeThreadId,
+                  turn: makeCodexReplayTurn({ id: nativeTurnId, status: "completed" }),
+                },
+              },
+            },
+          ],
+        }),
+      );
+      yield* harness.runtime.resumeThread({
+        providerThread: harness.providerThread,
+        modelSelection: CODEX_TEST_MODEL_SELECTION,
+        runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
+      });
+      yield* harness.runtime.startTurn(
+        makeCodexTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make("model-switch-attempt"),
+          text: prompt,
+        }),
+      );
+      yield* harness.firstTerminal;
+      const completed = harness.events.findLast(
+        (event) =>
+          event.type === "provider_turn.updated" && event.providerTurn.status === "completed",
+      );
+      assert.equal(
+        completed?.type === "provider_turn.updated" ? completed.providerTurn.model : null,
+        CODEX_TEST_MODEL_SELECTION.model,
+      );
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          layerAdapterServices,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
+  it.effect("streams and keeps every Codex reply that has no message phase", () =>
+    Effect.gen(function* () {
+      const ids = ["a", "b", "c"];
+      const transcript = finalAnswerTranscript("codex-phaseless-replies", [
+        { id: "a", text: "Checking the files", omitPhase: true, streamed: true },
+        { id: "b", text: "Here is the long answer", omitPhase: true, streamed: true },
+        { id: "c", text: "Checking the files", omitPhase: true },
+      ]);
+      const gates = yield* Effect.forEach(ids.slice(0, 2), (id) =>
+        Effect.gen(function* () {
+          return {
+            id,
+            ready: yield* Deferred.make<void>(),
+            release: yield* Deferred.make<void>(),
+          };
+        }),
+      );
+      const harness = yield* makeCodexReplayHarness(
+        transcript,
+        undefined,
+        undefined,
+        undefined,
+        (entry) => {
+          const gate = gates.find((gate) => entry.label === `item/completed/${gate.id}`);
+          return gate === undefined
+            ? Effect.void
+            : Deferred.succeed(gate.ready, undefined).pipe(
+                Effect.andThen(Deferred.await(gate.release)),
+              );
+        },
+      );
+      yield* harness.runtime.startTurn(
+        makeCodexTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make("attempt-codex-phaseless-replies"),
+          text: "Reply with the requested recovery marker.",
+        }),
+      );
+      for (const gate of gates) {
+        yield* Deferred.await(gate.ready);
+        yield* TestClock.adjust("50 millis");
+        yield* Effect.yieldNow;
+        yield* Deferred.succeed(gate.release, undefined);
+      }
+      yield* harness.awaitTerminal(1);
+      const streamedIds = new Set(
+        harness.events.flatMap((event) =>
+          event.type === "turn_item.updated" &&
+          event.turnItem.type === "assistant_message" &&
+          event.turnItem.streaming
+            ? [event.turnItem.nativeItemRef?.nativeId]
+            : [],
+        ),
+      );
+      assert.deepEqual(
+        {
+          streamed: [...streamedIds].toSorted(),
+          messages: assistantMessages(harness.events).map((event) => event.message.text),
+        },
+        {
+          streamed: ["a", "b"],
+          messages: ["Checking the files", "Here is the long answer", "Checking the files"],
+        },
+      );
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          layerAdapterServices,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
   );
 
   it.effect.each([false, true])(
@@ -8808,7 +10902,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         Effect.provide(
           Layer.mergeAll(
             IdAllocator.layer,
-            McpProviderSessions.layer,
+            layerAdapterServices,
             NodeServices.layer,
             NodeCrypto.layer,
           ),
@@ -8884,7 +10978,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         Effect.provide(
           Layer.mergeAll(
             IdAllocator.layer,
-            McpProviderSessions.layer,
+            layerAdapterServices,
             NodeServices.layer,
             NodeCrypto.layer,
           ),
@@ -8978,7 +11072,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       Effect.provide(
         Layer.mergeAll(
           IdAllocator.layer,
-          McpProviderSessions.layer,
+          layerAdapterServices,
           NodeServices.layer,
           NodeCrypto.layer,
         ),
@@ -9102,7 +11196,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       Effect.provide(
         Layer.mergeAll(
           IdAllocator.layer,
-          McpProviderSessions.layer,
+          layerAdapterServices,
           NodeServices.layer,
           NodeCrypto.layer,
         ),
@@ -9257,7 +11351,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         Effect.provide(
           Layer.mergeAll(
             IdAllocator.layer,
-            McpProviderSessions.layer,
+            layerAdapterServices,
             NodeServices.layer,
             NodeCrypto.layer,
           ),
@@ -9293,7 +11387,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       Effect.provide(
         Layer.mergeAll(
           IdAllocator.layer,
-          McpProviderSessions.layer,
+          layerAdapterServices,
           NodeServices.layer,
           NodeCrypto.layer,
         ),
@@ -9446,7 +11540,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       Effect.provide(
         Layer.mergeAll(
           IdAllocator.layer,
-          McpProviderSessions.layer,
+          layerAdapterServices,
           NodeServices.layer,
           NodeCrypto.layer,
         ),
@@ -9529,7 +11623,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       Effect.provide(
         Layer.mergeAll(
           IdAllocator.layer,
-          McpProviderSessions.layer,
+          layerAdapterServices,
           NodeServices.layer,
           NodeCrypto.layer,
         ),
@@ -9610,7 +11704,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       Effect.provide(
         Layer.mergeAll(
           IdAllocator.layer,
-          McpProviderSessions.layer,
+          layerAdapterServices,
           NodeServices.layer,
           NodeCrypto.layer,
         ),
@@ -9717,7 +11811,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       Effect.provide(
         Layer.mergeAll(
           IdAllocator.layer,
-          McpProviderSessions.layer,
+          layerAdapterServices,
           NodeServices.layer,
           NodeCrypto.layer,
         ),
@@ -9767,7 +11861,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       Effect.provide(
         Layer.mergeAll(
           IdAllocator.layer,
-          McpProviderSessions.layer,
+          layerAdapterServices,
           NodeServices.layer,
           NodeCrypto.layer,
         ),
@@ -9901,7 +11995,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         Effect.provide(
           Layer.mergeAll(
             IdAllocator.layer,
-            McpProviderSessions.layer,
+            layerAdapterServices,
             NodeServices.layer,
             NodeCrypto.layer,
           ),
@@ -9992,7 +12086,618 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       Effect.provide(
         Layer.mergeAll(
           IdAllocator.layer,
-          McpProviderSessions.layer,
+          layerAdapterServices,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
+  it.effect.each([
+    {
+      name: "stops the unclaimed terminal",
+      live: ["9999"],
+      newer: undefined,
+      stopped: ["9999"],
+      outcome: "interrupted",
+    },
+    {
+      name: "treats a missing terminal as already gone",
+      live: [],
+      newer: undefined,
+      stopped: [],
+      outcome: "interrupted",
+    },
+    {
+      name: "spares a terminal newer work claims",
+      live: ["9999", "5555"],
+      newer: "5555",
+      stopped: ["9999"],
+      outcome: "interrupted",
+    },
+    {
+      name: "fails when newer work may own the terminal",
+      live: ["9999"],
+      newer: null,
+      stopped: [],
+      outcome: "running",
+    },
+    {
+      name: "ends when an older Codex cannot list terminals",
+      live: null,
+      newer: undefined,
+      stopped: [],
+      outcome: "interrupted",
+    },
+  ] as const)(
+    "Stop after the reply with an unknown process id: $name",
+    ({ live, newer, stopped, outcome }) =>
+      Effect.gen(function* () {
+        const NEWER_TURN = "codex-bg-newer-turn";
+        const inbound = (label: string, method: string, params: Record<string, unknown>) => ({
+          type: "emit_inbound" as const,
+          label,
+          frame: { method, params: { threadId: BG_NATIVE_THREAD, ...params } },
+        });
+        const list = (id: number, processIds: ReadonlyArray<string> | null) => [
+          {
+            type: "expect_outbound" as const,
+            label: `list-${id}`,
+            frame: {
+              id,
+              method: "thread/backgroundTerminals/list",
+              params: { threadId: BG_NATIVE_THREAD },
+            },
+          },
+          {
+            type: "emit_inbound" as const,
+            label: `list-${id}`,
+            frame: {
+              id,
+              ...(processIds === null
+                ? {
+                    error: {
+                      code: -32600,
+                      message: "Invalid request: unknown variant `thread/backgroundTerminals/list`",
+                    },
+                  }
+                : {
+                    result: {
+                      data: processIds.map((processId) => ({ processId })),
+                      nextCursor: null,
+                    },
+                  }),
+            },
+          },
+        ];
+        const newerTurnStart = backgroundExecTranscript.entries
+          .filter((entry) => "label" in entry && entry.label === "turn/start")
+          .map((entry) =>
+            entry.type === "expect_outbound"
+              ? { ...entry, frame: { ...(entry.frame as object), id: 5 } }
+              : {
+                  type: "emit_inbound" as const,
+                  label: "turn/start",
+                  frame: {
+                    id: 5,
+                    result: { turn: makeCodexReplayTurn({ id: NEWER_TURN, status: "inProgress" }) },
+                  },
+                },
+          );
+        const firstId = newer === undefined ? 5 : 6;
+        const newerStarted = yield* Deferred.make<void>();
+        const terminated: Array<string> = [];
+        const harness = yield* makeCodexReplayHarness(
+          makeCodexReplayTranscript({
+            scenario: `codex-bg-stop-unknown-process-${outcome}-${live?.length}`,
+            entries: [
+              ...backgroundExecTranscript.entries.slice(0, -4),
+              inbound("item/started/command", "item/started", {
+                turnId: BG_NATIVE_TURN,
+                item: { ...backgroundCommandItem("inProgress"), processId: null },
+              }),
+              ...backgroundExecTranscript.entries.slice(-3, -1),
+              ...list(4, ["9999"]),
+              ...(newer === undefined
+                ? []
+                : [
+                    ...newerTurnStart,
+                    inbound("turn/started/newer", "turn/started", {
+                      turn: makeCodexReplayTurn({ id: NEWER_TURN, status: "inProgress" }),
+                    }),
+                    inbound("item/started/newer", "item/started", {
+                      turnId: NEWER_TURN,
+                      item: {
+                        ...backgroundCommandItem("inProgress"),
+                        id: "call-codex-bg-newer",
+                        processId: newer,
+                      },
+                    }),
+                  ]),
+              ...list(firstId, live),
+              ...stopped.flatMap((processId, index) => [
+                {
+                  type: "expect_outbound" as const,
+                  label: `terminate-${processId}`,
+                  frame: {
+                    id: firstId + 1 + index,
+                    method: "thread/backgroundTerminals/terminate",
+                    params: { threadId: BG_NATIVE_THREAD, processId },
+                  },
+                },
+                {
+                  type: "emit_inbound" as const,
+                  label: `terminate-${processId}`,
+                  frame: { id: firstId + 1 + index, result: { terminated: true } },
+                },
+              ]),
+            ],
+          }),
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.nativeItemRef?.nativeId === "call-codex-bg-newer"
+              ? Deferred.succeed(newerStarted, undefined)
+              : Effect.void,
+          (method, params) =>
+            Effect.sync(() => {
+              if (method === "thread/backgroundTerminals/terminate") {
+                terminated.push((params as { readonly processId: string }).processId);
+              }
+            }),
+        );
+        yield* harness.runtime.startTurn(
+          makeCodexTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make("attempt-codex-bg-stop-unknown"),
+            text: BG_PROMPT,
+          }),
+        );
+        yield* harness.firstTerminal;
+        const terminal = harness.terminalEvents()[0]!;
+        if (newer !== undefined) {
+          yield* harness.runtime.startTurn({
+            ...makeCodexTestTurnInput({
+              threadId: harness.threadId,
+              providerThread: harness.providerThread,
+              now: yield* DateTime.now,
+              attemptId: RunAttemptId.make("attempt-codex-bg-newer"),
+              text: BG_PROMPT,
+            }),
+            runOrdinal: 2,
+            providerTurnOrdinal: 2,
+          });
+          yield* Deferred.await(newerStarted);
+        }
+        const stop = yield* harness.runtime
+          .interruptTurn({
+            providerThread: harness.providerThread,
+            providerTurnId: terminal.providerTurnId,
+            requestRuntimeRestart: true,
+          })
+          .pipe(Effect.result);
+        assert.equal(stop._tag, outcome === "running" ? "Failure" : "Success");
+        assert.deepEqual(terminated, [...stopped]);
+        const statuses = () =>
+          harness.events.flatMap((event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.nativeItemRef?.nativeId === BG_COMMAND_ITEM
+              ? [event.turnItem.status]
+              : [],
+          );
+        if (outcome === "interrupted") yield* harness.until(() => statuses().length === 2);
+        assert.deepEqual(
+          statuses(),
+          outcome === "running" ? ["running"] : ["running", "interrupted"],
+        );
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            layerAdapterServices,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+  );
+
+  it.effect.each([
+    { name: "a second Stop ends it", processId: "4242", late: false },
+    { name: "a second Stop ends it without its process id", processId: null, late: false },
+    { name: "its own exit starts no new turn", processId: "4242", late: true },
+  ] as const)("a command the first Stop could not end: $name", ({ processId, late }) =>
+    Effect.gen(function* () {
+      const inbound = (method: string, params: Record<string, unknown>) => ({
+        type: "emit_inbound" as const,
+        label: method,
+        frame: { method, params: { threadId: BG_NATIVE_THREAD, ...params } },
+      });
+      const exchange = (
+        id: number,
+        method: string,
+        params: Record<string, unknown>,
+        reply: Record<string, unknown>,
+      ) => [
+        {
+          type: "expect_outbound" as const,
+          label: method,
+          frame: { id, method, params: { threadId: BG_NATIVE_THREAD, ...params } },
+        },
+        { type: "emit_inbound" as const, label: method, frame: { id, ...reply } },
+      ];
+      const stopCommand = (id: number, reply: Record<string, unknown>) => [
+        ...(processId === null
+          ? exchange(
+              id,
+              "thread/backgroundTerminals/list",
+              {},
+              { result: { data: [{ processId: "4242" }], nextCursor: null } },
+            )
+          : []),
+        ...exchange(
+          processId === null ? id + 1 : id,
+          "thread/backgroundTerminals/terminate",
+          { processId: "4242" },
+          reply,
+        ),
+      ];
+      const failed = { error: { code: -32603, message: "cannot terminate" } };
+      const command = {
+        turnId: BG_NATIVE_TURN,
+        item: { ...backgroundCommandItem("inProgress"), processId },
+      };
+      const turnInterrupted = inbound("turn/completed", {
+        turn: makeCodexReplayTurn({ id: BG_NATIVE_TURN, status: "interrupted" }),
+      });
+      const commandStarted = yield* Deferred.make<void>();
+      const firstStopFailed = yield* Deferred.make<void>();
+      let terminations = 0;
+      const harness = yield* makeCodexReplayHarness(
+        makeCodexReplayTranscript({
+          scenario: `codex-second-stop-${processId}`,
+          entries: [
+            ...backgroundExecTranscript.entries.slice(0, -4),
+            inbound("item/started", command),
+            ...exchange(4, "turn/interrupt", { turnId: BG_NATIVE_TURN }, { result: {} }),
+            // A known process id is tried again once the turn has ended.
+            ...(processId === null ? [] : stopCommand(5, failed)),
+            turnInterrupted,
+            ...(processId === null ? stopCommand(5, failed) : stopCommand(6, failed)),
+            ...(late
+              ? [
+                  inbound("item/completed", {
+                    turnId: BG_NATIVE_TURN,
+                    item: backgroundCommandItem("completed"),
+                  }),
+                ]
+              : stopCommand(7, { result: { terminated: true } })),
+          ],
+        }),
+        (event) =>
+          event.type === "turn_item.updated" &&
+          event.turnItem.nativeItemRef?.nativeId === BG_COMMAND_ITEM
+            ? Deferred.succeed(commandStarted, undefined)
+            : Effect.void,
+        (method) =>
+          Effect.sync(() => {
+            if (method === "thread/backgroundTerminals/terminate") terminations += 1;
+          }),
+        undefined,
+        (entry) =>
+          entry.label === "item/completed" ? Deferred.await(firstStopFailed) : Effect.void,
+      );
+      yield* harness.runtime.startTurn(
+        makeCodexTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make("attempt-codex-second-stop"),
+          text: BG_PROMPT,
+        }),
+      );
+      yield* Deferred.await(commandStarted);
+      const providerTurnId = harness.events.flatMap((event) =>
+        event.type === "provider_turn.updated" ? [event.providerTurn.id] : [],
+      )[0]!;
+      const interrupt = harness.runtime
+        .interruptTurn({
+          providerThread: harness.providerThread,
+          providerTurnId,
+          requestRuntimeRestart: true,
+        })
+        .pipe(Effect.result);
+      assert.equal((yield* interrupt)._tag, "Failure");
+      assert.equal(yield* harness.hasPendingBackgroundWork, true);
+      if (late) {
+        yield* Deferred.succeed(firstStopFailed, undefined);
+        yield* harness.until(() =>
+          harness.events.some(
+            (event) =>
+              event.type === "turn_item.updated" &&
+              event.turnItem.nativeItemRef?.nativeId === BG_COMMAND_ITEM &&
+              event.turnItem.status === "completed",
+          ),
+        );
+        // Stop finds nothing left, which also shows the exit was handled in full.
+        assert.equal((yield* interrupt)._tag, "Success");
+        assert.equal(harness.continuationRequests.length, 0);
+        return;
+      }
+      const before = terminations;
+      assert.equal((yield* interrupt)._tag, "Success");
+      assert.equal(terminations, before + 1);
+      assert.equal(yield* harness.hasPendingBackgroundWork, false);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          layerAdapterServices,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
+  it.effect.each([
+    { name: "ends with its thread, which loads again", scenario: "unloaded" },
+    { name: "stays ended when the reload has to wait for the next turn", scenario: "reload_fails" },
+    { name: "stays ended when a compaction has to reload", scenario: "reload_fails_compact" },
+    { name: "stays ended when added history has to reload", scenario: "reload_fails_inject" },
+    { name: "stays running until Force stop unloads its thread", scenario: "never_closes" },
+    { name: "stays running while newer work uses the thread", scenario: "newer_turn" },
+    { name: "ends when its own turn is stopped", scenario: "running" },
+    { name: "ends on the next Stop of its own turn", scenario: "running_never_closes" },
+  ] as const)("Stop and a persistent tool: it $name", ({ scenario }) =>
+    Effect.gen(function* () {
+      const running = scenario === "running" || scenario === "running_never_closes";
+      const reloadFails = scenario.startsWith("reload_fails");
+      const neverCloses = scenario === "never_closes" || scenario === "running_never_closes";
+      const MONITOR = "persistent-monitor";
+      const NEWER_TURN = "codex-persistent-newer-turn";
+      const inbound = (method: string, params: Record<string, unknown>) => ({
+        type: "emit_inbound" as const,
+        label: method,
+        frame: { method, params: { threadId: BG_NATIVE_THREAD, ...params } },
+      });
+      const exchange = (
+        id: number,
+        method: string,
+        params: Record<string, unknown>,
+        reply: Record<string, unknown>,
+      ) => [
+        { type: "expect_outbound" as const, label: method, frame: { id, method, params } },
+        { type: "emit_inbound" as const, label: method, frame: { id, ...reply } },
+      ];
+      const newerTurnStart = (id: number) => [
+        ...backgroundExecTranscript.entries
+          .filter((entry) => "label" in entry && entry.label === "turn/start")
+          .map((entry) =>
+            entry.type === "expect_outbound"
+              ? { ...entry, frame: { ...(entry.frame as object), id } }
+              : {
+                  type: "emit_inbound" as const,
+                  label: "turn/start",
+                  frame: {
+                    id,
+                    result: { turn: makeCodexReplayTurn({ id: NEWER_TURN, status: "inProgress" }) },
+                  },
+                },
+          ),
+        inbound("turn/started", {
+          turn: makeCodexReplayTurn({ id: NEWER_TURN, status: "inProgress" }),
+        }),
+      ];
+      const reload = (id: number, reply: Record<string, unknown>) => [
+        ...exchange(
+          id,
+          "config/read",
+          { cwd: "/workspace", includeLayers: false },
+          { result: { config: {}, origins: {} } },
+        ),
+        ...exchange(
+          id + 1,
+          "thread/resume",
+          {
+            threadId: BG_NATIVE_THREAD,
+            excludeTurns: true,
+            config: CodexAdapterV2.CODEX_THREAD_CONFIG,
+          },
+          reply,
+        ),
+      ];
+      const loaded = { result: { thread: { id: BG_NATIVE_THREAD, updatedAt: 1782622450 } } };
+      const unsubscribed = (id: number) =>
+        exchange(
+          id,
+          "thread/unsubscribe",
+          { threadId: BG_NATIVE_THREAD },
+          { result: { status: "unsubscribed" } },
+        );
+      const interrupted = [
+        ...exchange(
+          4,
+          "turn/interrupt",
+          { threadId: BG_NATIVE_THREAD, turnId: BG_NATIVE_TURN },
+          { result: {} },
+        ),
+        inbound("turn/completed", {
+          turn: makeCodexReplayTurn({ id: BG_NATIVE_TURN, status: "interrupted" }),
+        }),
+      ];
+      const requests: Array<string> = [];
+      const unsubscribeSent = yield* Deferred.make<void>();
+      const harness = yield* makeCodexReplayHarness(
+        makeCodexReplayTranscript({
+          scenario: `codex-persistent-tool-stop-${scenario}`,
+          entries: [
+            ...backgroundExecTranscript.entries.slice(0, -4),
+            inbound("item/started", {
+              turnId: BG_NATIVE_TURN,
+              item: {
+                type: "dynamicToolCall",
+                id: MONITOR,
+                namespace: "grok",
+                tool: "monitor",
+                status: "inProgress",
+                arguments: { persistent: true, command: "tail -f" },
+              },
+            }),
+            ...(running ? interrupted : backgroundExecTranscript.entries.slice(-3, -1)),
+            ...(scenario === "newer_turn" ? newerTurnStart(4) : unsubscribed(running ? 5 : 4)),
+            ...(scenario === "running" ? [inbound("thread/closed", {}), ...reload(6, loaded)] : []),
+            ...(scenario === "never_closes"
+              ? [...unsubscribed(5), inbound("thread/closed", {})]
+              : []),
+            ...(scenario === "running_never_closes"
+              ? [...unsubscribed(6), inbound("thread/closed", {}), ...reload(7, loaded)]
+              : []),
+            ...(scenario === "unloaded" || reloadFails ? [inbound("thread/closed", {})] : []),
+            ...(scenario === "unloaded" ? reload(5, loaded) : []),
+            ...(reloadFails
+              ? [
+                  ...reload(5, { error: { code: -32603, message: "cannot load" } }),
+                  ...reload(7, loaded),
+                  ...(scenario === "reload_fails_compact"
+                    ? exchange(
+                        9,
+                        "thread/compact/start",
+                        { threadId: BG_NATIVE_THREAD },
+                        { result: {} },
+                      )
+                    : scenario === "reload_fails_inject"
+                      ? exchange(
+                          9,
+                          "thread/inject_items",
+                          {
+                            threadId: BG_NATIVE_THREAD,
+                            items: [
+                              {
+                                type: "message",
+                                role: "user",
+                                content: [{ type: "input_text", text: "Earlier work" }],
+                              },
+                            ],
+                          },
+                          { result: {} },
+                        )
+                      : newerTurnStart(9)),
+                ]
+              : []),
+          ],
+        }),
+        undefined,
+        (method) =>
+          Effect.sync(() => void requests.push(method)).pipe(
+            Effect.andThen(
+              method === "thread/unsubscribe"
+                ? Deferred.succeed(unsubscribeSent, undefined)
+                : Effect.void,
+            ),
+          ),
+      );
+      const startTurn = Effect.fnUntraced(function* (attempt: string, ordinal: number) {
+        yield* harness.runtime.startTurn({
+          ...makeCodexTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make(attempt),
+            text: BG_PROMPT,
+          }),
+          runOrdinal: ordinal,
+          providerTurnOrdinal: ordinal,
+        });
+      });
+      yield* startTurn("attempt-codex-persistent-stop", 1);
+      const statuses = () =>
+        harness.events.flatMap((event) =>
+          event.type === "turn_item.updated" && event.turnItem.nativeItemRef?.nativeId === MONITOR
+            ? [event.turnItem.status]
+            : [],
+        );
+      if (running) yield* harness.until(() => statuses().length === 1);
+      else yield* harness.firstTerminal;
+      const providerTurnId = harness.events.flatMap((event) =>
+        event.type === "provider_turn.updated" ? [event.providerTurn.id] : [],
+      )[0]!;
+      if (scenario === "newer_turn") yield* startTurn("attempt-codex-persistent-newer", 2);
+      const interrupt = harness.runtime
+        .interruptTurn({
+          providerThread: harness.providerThread,
+          providerTurnId,
+          requestRuntimeRestart: true,
+        })
+        .pipe(Effect.result);
+      const stopping = yield* interrupt.pipe(Effect.forkScoped);
+      const stop = yield* neverCloses
+        ? Deferred.await(unsubscribeSent).pipe(
+            Effect.andThen(
+              Effect.raceFirst(
+                Fiber.join(stopping),
+                Effect.forever(TestClock.adjust("15 seconds")),
+              ),
+            ),
+          )
+        : Fiber.join(stopping);
+      const ended = !neverCloses && scenario !== "newer_turn";
+      assert.equal(stop._tag, ended ? "Success" : "Failure");
+      if (neverCloses && stop._tag === "Failure") {
+        // Only this error offers Force stop instead of retrying ahead of the next message.
+        assert.equal(stop.failure._tag, "ProviderAdapterInterruptTimeoutError");
+      }
+      assert.equal(requests.includes("thread/unsubscribe"), scenario !== "newer_turn");
+      const settled = ended || running;
+      if (settled) yield* harness.until(() => statuses().length === 2);
+      assert.deepEqual(statuses(), settled ? ["running", "interrupted"] : ["running"]);
+      assert.equal(yield* harness.hasPendingBackgroundWork, !ended);
+      if (scenario === "never_closes") {
+        yield* harness.runtime.unloadThread!({ providerThread: harness.providerThread });
+        yield* harness.until(() => statuses().length === 2);
+        assert.deepEqual(statuses(), ["running", "interrupted"]);
+      }
+      if (scenario === "running_never_closes") {
+        assert.equal((yield* interrupt)._tag, "Success");
+        assert.equal(yield* harness.hasPendingBackgroundWork, false);
+      }
+      if (scenario === "reload_fails") yield* startTurn("attempt-codex-persistent-next", 2);
+      if (scenario === "reload_fails_compact") {
+        yield* harness.runtime.compactThread!({
+          ...makeCodexTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make("attempt-codex-persistent-compact"),
+            text: "/compact",
+          }),
+          runOrdinal: 2,
+          providerTurnOrdinal: 2,
+        });
+      }
+      if (scenario === "reload_fails_inject") {
+        assert.isTrue(
+          yield* harness.runtime.injectHistory!({
+            providerThread: harness.providerThread,
+            messages: [],
+            context: "Earlier work",
+          }),
+        );
+      }
+      assert.equal(
+        requests.filter((method) => method === "thread/resume").length,
+        reloadFails ? 2 : scenario === "unloaded" || running ? 1 : 0,
+      );
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          layerAdapterServices,
           NodeServices.layer,
           NodeCrypto.layer,
         ),
@@ -10153,7 +12858,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         Effect.provide(
           Layer.mergeAll(
             IdAllocator.layer,
-            McpProviderSessions.layer,
+            layerAdapterServices,
             NodeServices.layer,
             NodeCrypto.layer,
           ),
@@ -10811,7 +13516,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       Effect.provide(
         Layer.mergeAll(
           IdAllocator.layer,
-          McpProviderSessions.layer,
+          layerAdapterServices,
           NodeServices.layer,
           NodeCrypto.layer,
         ),
@@ -11050,7 +13755,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       Effect.provide(
         Layer.mergeAll(
           IdAllocator.layer,
-          McpProviderSessions.layer,
+          layerAdapterServices,
           NodeServices.layer,
           NodeCrypto.layer,
         ),
@@ -11164,7 +13869,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       Effect.provide(
         Layer.mergeAll(
           IdAllocator.layer,
-          McpProviderSessions.layer,
+          layerAdapterServices,
           NodeServices.layer,
           NodeCrypto.layer,
         ),
@@ -11175,11 +13880,35 @@ describe("CodexAdapterV2 post-settle continuation", () => {
   const rootInterruptIndex = interruptSubagentCommandTranscript.entries.findIndex(
     (entry) => entry.type === "expect_outbound" && entry.label === "turn/interrupt/root",
   );
-  const rollbackWithRunningSubagentTranscript = () =>
-    makeCodexReplayTranscript({
-      scenario: "codex-rollback-running-subagent",
+  const rollbackWithRunningSubagentTranscript = (
+    command: "identified" | "unidentified" | "unlisted",
+  ) => {
+    const readId = { identified: 6, unidentified: 7, unlisted: 6 }[command];
+    return makeCodexReplayTranscript({
+      scenario: `codex-rollback-running-subagent-${command}`,
       entries: [
-        ...interruptSubagentCommandTranscript.entries.slice(0, rootInterruptIndex),
+        ...interruptSubagentCommandTranscript.entries.slice(0, rootInterruptIndex).map((entry) =>
+          command !== "identified" &&
+          entry.type === "emit_inbound" &&
+          entry.label === "item/started/child-command"
+            ? {
+                ...entry,
+                frame: {
+                  method: "item/started",
+                  params: {
+                    item: {
+                      ...interruptCommandItem("inProgress"),
+                      id: INTERRUPT_CHILD_COMMAND_ITEM,
+                      processId: null,
+                    },
+                    threadId: INTERRUPT_CHILD_NATIVE_THREAD,
+                    turnId: INTERRUPT_CHILD_NATIVE_TURN,
+                    startedAtMs: 1782622441500,
+                  },
+                },
+              }
+            : entry,
+        ),
         {
           type: "emit_inbound",
           label: "turn/completed/root",
@@ -11204,25 +13933,57 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           },
         },
         { type: "emit_inbound", label: "turn/interrupt/child", frame: { id: 4, result: {} } },
-        {
-          type: "expect_outbound",
-          label: "thread/backgroundTerminals/terminate/child",
-          frame: {
-            id: 5,
-            method: "thread/backgroundTerminals/terminate",
-            params: { threadId: INTERRUPT_CHILD_NATIVE_THREAD, processId: "57682" },
-          },
-        },
-        {
-          type: "emit_inbound",
-          label: "thread/backgroundTerminals/terminate/child",
-          frame: { id: 5, result: { terminated: true } },
-        },
+        ...(command === "identified"
+          ? []
+          : [
+              {
+                type: "expect_outbound" as const,
+                label: "thread/backgroundTerminals/list/child",
+                frame: {
+                  id: 5,
+                  method: "thread/backgroundTerminals/list",
+                  params: { threadId: INTERRUPT_CHILD_NATIVE_THREAD },
+                },
+              },
+              {
+                type: "emit_inbound" as const,
+                label: "thread/backgroundTerminals/list/child",
+                frame:
+                  command === "unlisted"
+                    ? {
+                        id: 5,
+                        error: {
+                          code: -32600,
+                          message:
+                            "Invalid request: unknown variant `thread/backgroundTerminals/list`",
+                        },
+                      }
+                    : { id: 5, result: { data: [{ processId: "57682" }], nextCursor: null } },
+              },
+            ]),
+        ...(command === "unlisted"
+          ? []
+          : [
+              {
+                type: "expect_outbound" as const,
+                label: "thread/backgroundTerminals/terminate/child",
+                frame: {
+                  id: command === "identified" ? 5 : 6,
+                  method: "thread/backgroundTerminals/terminate",
+                  params: { threadId: INTERRUPT_CHILD_NATIVE_THREAD, processId: "57682" },
+                },
+              },
+              {
+                type: "emit_inbound" as const,
+                label: "thread/backgroundTerminals/terminate/child",
+                frame: { id: command === "identified" ? 5 : 6, result: { terminated: true } },
+              },
+            ]),
         {
           type: "expect_outbound",
           label: "thread/read",
           frame: {
-            id: 6,
+            id: readId,
             method: "thread/read",
             params: { threadId: INTERRUPT_NATIVE_THREAD, includeTurns: false },
           },
@@ -11231,7 +13992,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           type: "emit_inbound",
           label: "thread/read",
           frame: {
-            id: 6,
+            id: readId,
             result: {
               thread: {
                 id: INTERRUPT_NATIVE_THREAD,
@@ -11245,7 +14006,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           type: "expect_outbound",
           label: "thread/turns/list",
           frame: {
-            id: 7,
+            id: readId + 1,
             method: "thread/turns/list",
             params: {
               threadId: INTERRUPT_NATIVE_THREAD,
@@ -11260,7 +14021,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           type: "emit_inbound",
           label: "thread/turns/list",
           frame: {
-            id: 7,
+            id: readId + 1,
             result: {
               data: [{ id: INTERRUPT_NATIVE_TURN, items: [], status: "completed", error: null }],
               nextCursor: null,
@@ -11271,7 +14032,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           type: "expect_outbound",
           label: "thread/revert",
           frame: {
-            id: 8,
+            id: readId + 2,
             method: "thread/revert",
             params: { threadId: INTERRUPT_NATIVE_THREAD, beforeTurnId: INTERRUPT_NATIVE_TURN },
           },
@@ -11280,7 +14041,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           type: "emit_inbound",
           label: "thread/revert",
           frame: {
-            id: 8,
+            id: readId + 2,
             result: codexReplayThreadResult({
               nativeThreadId: INTERRUPT_NATIVE_THREAD,
               forkedFromId: null,
@@ -11290,12 +14051,16 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         { type: "runtime_exit", status: "success" },
       ],
     });
+  };
 
-  it.effect(
-    "rolling back a thread interrupts a native subagent still running after its parent turn",
-    () =>
+  // Codex can leave a command's process id out, and an older Codex cannot list terminals.
+  it.effect.each(["identified", "unidentified", "unlisted"] as const)(
+    "rolling back a thread stops a subagent still running after its parent turn: %s command",
+    (command) =>
       Effect.gen(function* () {
-        const harness = yield* makeCodexReplayHarness(rollbackWithRunningSubagentTranscript());
+        const harness = yield* makeCodexReplayHarness(
+          rollbackWithRunningSubagentTranscript(command),
+        );
         const now = yield* DateTime.now;
 
         yield* harness.runtime.startTurn(
@@ -11315,6 +14080,10 @@ describe("CodexAdapterV2 post-settle continuation", () => {
               event.providerTurn.status === "completed",
           ),
         );
+        const parentStillWorks = harness.runtime.hasPendingBackgroundWorkForThread!(
+          harness.providerThread,
+        );
+        assert.isTrue(yield* parentStillWorks);
         const rootTurn = codexReplaySourceTurn({
           id: "provider-turn-rollback-running-subagent",
           ordinal: 1,
@@ -11344,12 +14113,13 @@ describe("CodexAdapterV2 post-settle continuation", () => {
             event.providerTurn.nativeTurnRef?.nativeId === INTERRUPT_CHILD_NATIVE_TURN,
         );
         assert.equal(childTurnUpdates.at(-1)?.providerTurn.status, "interrupted");
+        assert.isFalse(yield* parentStillWorks);
       }).pipe(
         Effect.scoped,
         Effect.provide(
           Layer.mergeAll(
             IdAllocator.layer,
-            McpProviderSessions.layer,
+            layerAdapterServices,
             NodeServices.layer,
             NodeCrypto.layer,
           ),
@@ -11478,7 +14248,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         Effect.provide(
           Layer.mergeAll(
             IdAllocator.layer,
-            McpProviderSessions.layer,
+            layerAdapterServices,
             NodeServices.layer,
             NodeCrypto.layer,
           ),
@@ -12060,7 +14830,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       Effect.provide(
         Layer.mergeAll(
           IdAllocator.layer,
-          McpProviderSessions.layer,
+          layerAdapterServices,
           NodeServices.layer,
           NodeCrypto.layer,
         ),
@@ -12213,7 +14983,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         Effect.provide(
           Layer.mergeAll(
             IdAllocator.layer,
-            McpProviderSessions.layer,
+            layerAdapterServices,
             NodeServices.layer,
             NodeCrypto.layer,
           ),
@@ -12300,7 +15070,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       Effect.provide(
         Layer.mergeAll(
           IdAllocator.layer,
-          McpProviderSessions.layer,
+          layerAdapterServices,
           NodeServices.layer,
           NodeCrypto.layer,
         ),
@@ -12405,7 +15175,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       Effect.provide(
         Layer.mergeAll(
           IdAllocator.layer,
-          McpProviderSessions.layer,
+          layerAdapterServices,
           NodeServices.layer,
           NodeCrypto.layer,
         ),
@@ -12627,7 +15397,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         Effect.provide(
           Layer.mergeAll(
             IdAllocator.layer,
-            McpProviderSessions.layer,
+            layerAdapterServices,
             NodeServices.layer,
             NodeCrypto.layer,
           ),
@@ -12700,7 +15470,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       Effect.provide(
         Layer.mergeAll(
           IdAllocator.layer,
-          McpProviderSessions.layer,
+          layerAdapterServices,
           NodeServices.layer,
           NodeCrypto.layer,
         ),
@@ -12767,7 +15537,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       Effect.provide(
         Layer.mergeAll(
           IdAllocator.layer,
-          McpProviderSessions.layer,
+          layerAdapterServices,
           NodeServices.layer,
           NodeCrypto.layer,
         ),
@@ -13016,7 +15786,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         Effect.provide(
           Layer.mergeAll(
             IdAllocator.layer,
-            McpProviderSessions.layer,
+            layerAdapterServices,
             NodeServices.layer,
             NodeCrypto.layer,
           ),
@@ -13234,7 +16004,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       Effect.provide(
         Layer.mergeAll(
           IdAllocator.layer,
-          McpProviderSessions.layer,
+          layerAdapterServices,
           NodeServices.layer,
           NodeCrypto.layer,
         ),
@@ -13390,7 +16160,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         Effect.provide(
           Layer.mergeAll(
             IdAllocator.layer,
-            McpProviderSessions.layer,
+            layerAdapterServices,
             NodeServices.layer,
             NodeCrypto.layer,
           ),
@@ -13398,16 +16168,15 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       ),
   );
 
-  it.effect("stops native children when capacity retry startup fails", () =>
+  it.effect("stops native children while a capacity retry prepares, without starting it", () =>
     Effect.gen(function* () {
       const retrying = yield* Deferred.make<void>();
       const starting = yield* Deferred.make<void>();
-      const release = yield* Deferred.make<void>();
       const interrupts: unknown[] = [];
       let starts = 0;
       const harness = yield* makeCodexReplayHarness(
         makeCodexReplayTranscript({
-          scenario: "capacity-start-fails-stop-child",
+          scenario: "capacity-preparing-stop-child",
           entries: [
             ...lateChildPrefix().spawned,
             {
@@ -13427,33 +16196,11 @@ describe("CodexAdapterV2 post-settle continuation", () => {
               type: "expect_outbound",
               frame: {
                 id: 4,
-                method: "turn/start",
-                params: {
-                  threadId: RESUME_NATIVE_THREAD,
-                  input: [],
-                  cwd: "/workspace",
-                  model: "gpt-5.4",
-                  approvalPolicy: "never",
-                  approvalsReviewer: "user",
-                  sandboxPolicy: { type: "dangerFullAccess" },
-                  summary: "auto",
-                  collaborationMode: { mode: "default", settings: { model: "gpt-5.4" } },
-                },
-              },
-            },
-            {
-              type: "emit_inbound",
-              frame: { id: 4, error: { code: -32603, message: "Start failed" } },
-            },
-            {
-              type: "expect_outbound",
-              frame: {
-                id: 5,
                 method: "turn/interrupt",
                 params: { threadId: RESUME_CHILD_THREAD, turnId: RESUME_CHILD_TURN_1 },
               },
             },
-            { type: "emit_inbound", frame: { id: 5, result: {} } },
+            { type: "emit_inbound", frame: { id: 4, result: {} } },
             {
               type: "emit_inbound",
               frame: {
@@ -13475,9 +16222,10 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         (method, params) =>
           Effect.gen(function* () {
             if (method === "turn/interrupt") interrupts.push(params);
-            if (method === "turn/start" && ++starts === 2) {
+            if (method === "turn/start") starts++;
+            if (method === "config/read" && starts === 1) {
               yield* Deferred.succeed(starting, undefined);
-              yield* Deferred.await(release);
+              return yield* Effect.never;
             }
           }),
       );
@@ -13486,7 +16234,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           threadId: harness.threadId,
           providerThread: harness.providerThread,
           now: yield* DateTime.now,
-          attemptId: RunAttemptId.make("capacity-start-fails-stop-child"),
+          attemptId: RunAttemptId.make("capacity-preparing-stop-child"),
           text: RESUME_PROMPT,
         }),
       );
@@ -13496,21 +16244,18 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       if (root?.type !== "provider_turn.updated") return;
       yield* TestClock.adjust("2 seconds");
       yield* Deferred.await(starting);
-      const stopping = yield* harness.runtime
-        .interruptTurn({
-          providerThread: harness.providerThread,
-          providerTurnId: root.providerTurn.id,
-        })
-        .pipe(Effect.forkChild({ startImmediately: true }));
-      yield* Deferred.succeed(release, undefined);
-      yield* Fiber.join(stopping);
+      yield* harness.runtime.interruptTurn({
+        providerThread: harness.providerThread,
+        providerTurnId: root.providerTurn.id,
+      });
+      assert.equal(starts, 1);
       assert.lengthOf(interrupts, 1);
       assert.equal(harness.subagentUpdates().at(-1)?.subagent.status, "interrupted");
     }).pipe(
       Effect.provide(
         Layer.mergeAll(
           IdAllocator.layer,
-          McpProviderSessions.layer,
+          layerAdapterServices,
           NodeServices.layer,
           NodeCrypto.layer,
         ),
@@ -13585,7 +16330,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       Effect.provide(
         Layer.mergeAll(
           IdAllocator.layer,
-          McpProviderSessions.layer,
+          layerAdapterServices,
           NodeServices.layer,
           NodeCrypto.layer,
         ),
@@ -13702,7 +16447,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       Effect.provide(
         Layer.mergeAll(
           IdAllocator.layer,
-          McpProviderSessions.layer,
+          layerAdapterServices,
           NodeServices.layer,
           NodeCrypto.layer,
         ),
@@ -13783,7 +16528,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       Effect.provide(
         Layer.mergeAll(
           IdAllocator.layer,
-          McpProviderSessions.layer,
+          layerAdapterServices,
           NodeServices.layer,
           NodeCrypto.layer,
         ),
@@ -13873,7 +16618,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         Effect.provide(
           Layer.mergeAll(
             IdAllocator.layer,
-            McpProviderSessions.layer,
+            layerAdapterServices,
             NodeServices.layer,
             NodeCrypto.layer,
           ),
@@ -13929,7 +16674,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         undefined,
         undefined,
         undefined,
-        Ref.get(workers),
+        { windowsShellThreads: Ref.get(workers) },
       );
       yield* harness.runtime.startTurn(
         makeCodexTestTurnInput({
@@ -13949,7 +16694,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       Effect.provide(
         Layer.mergeAll(
           IdAllocator.layer,
-          McpProviderSessions.layer,
+          layerAdapterServices,
           NodeServices.layer,
           NodeCrypto.layer,
         ),
@@ -14047,7 +16792,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         Effect.provide(
           Layer.mergeAll(
             IdAllocator.layer,
-            McpProviderSessions.layer,
+            layerAdapterServices,
             NodeServices.layer,
             NodeCrypto.layer,
           ),
@@ -14113,12 +16858,374 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       Effect.provide(
         Layer.mergeAll(
           IdAllocator.layer,
-          McpProviderSessions.layer,
+          layerAdapterServices,
           NodeServices.layer,
           NodeCrypto.layer,
         ),
       ),
     ),
+  );
+
+  it.effect("does not register the root as a child when a child messages it", () =>
+    Effect.gen(function* () {
+      const entries = resumeSubagentTranscript.entries;
+      const childStarted = entries.findIndex(
+        (entry) =>
+          entry.type === "emit_inbound" && entry.label === `turn/started/${RESUME_CHILD_TURN_1}`,
+      );
+      const rootEnd = entries.findIndex(
+        (entry) => entry.type === "emit_inbound" && entry.label === "turn/completed/root",
+      );
+      const harness = yield* makeCodexReplayHarness(
+        makeCodexReplayTranscript({
+          scenario: "codex-child-messages-root",
+          entries: [
+            ...entries.slice(0, childStarted + 1),
+            {
+              type: "emit_inbound",
+              frame: {
+                method: "item/completed",
+                params: {
+                  item: {
+                    type: "subAgentActivity",
+                    id: "call-codex-child-messages-root",
+                    kind: "interacted",
+                    agentThreadId: RESUME_NATIVE_THREAD,
+                    agentPath: "/root",
+                  },
+                  threadId: RESUME_CHILD_THREAD,
+                  turnId: RESUME_CHILD_TURN_1,
+                  completedAtMs: 1782622441500,
+                },
+              },
+            },
+            childTurnCompleted(RESUME_CHILD_TURN_1),
+            entries[rootEnd]!,
+          ],
+        }),
+      );
+      yield* harness.runtime.startTurn(
+        makeCodexTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make("attempt-child-messages-root"),
+          text: RESUME_PROMPT,
+        }),
+      );
+      yield* TestClock.adjust("100 millis");
+      yield* harness.awaitTerminal(1);
+
+      assert.lengthOf(
+        harness.events.filter((event) => event.type === "app_thread.created"),
+        1,
+      );
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          layerAdapterServices,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
+  it.effect("keeps tracking an existing child resumed on a fresh adapter session", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const scenario = "codex-existing-child-after-restart";
+        const childMessage = (
+          events: ReadonlyArray<ProviderAdapter.ProviderAdapterV2Event>,
+          childThreadId: string | null | undefined,
+          text: string,
+        ) =>
+          events.some(
+            (event) =>
+              event.type === "message.updated" &&
+              event.message.threadId === childThreadId &&
+              event.message.text === text,
+          );
+        const rootEnd = resumeSubagentTranscript.entries.findIndex(
+          (entry) => entry.type === "emit_inbound" && entry.label === "turn/completed/root",
+        );
+        const earlier = yield* makeCodexReplayHarness(
+          makeCodexReplayTranscript({
+            scenario,
+            entries: resumeSubagentTranscript.entries.slice(0, rootEnd + 1),
+          }),
+        );
+        yield* earlier.runtime.startTurn(
+          makeCodexTestTurnInput({
+            threadId: earlier.threadId,
+            providerThread: earlier.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make("attempt-before-restart"),
+            text: RESUME_PROMPT,
+          }),
+        );
+        yield* TestClock.adjust("100 millis");
+        yield* earlier.awaitTerminal(1);
+        const childThreadId = earlier.subagentUpdates().at(-1)?.subagent.childThreadId;
+        assert.isTrue(childMessage(earlier.events, childThreadId, "CODEX_FIRST_DONE"));
+
+        // A fresh harness stands in for the restarted server: the parent nudges the
+        // child it spawned in the earlier session, and the child runs a new turn.
+        const harness = yield* makeCodexReplayHarness(
+          makeCodexReplayTranscript({
+            scenario,
+            entries: [
+              ...codexReplayPreamble({
+                nativeThreadId: RESUME_NATIVE_THREAD,
+                nativeTurnId: RESUME_NATIVE_TURN,
+                prompt: RESUME_PROMPT,
+              }),
+              {
+                type: "emit_inbound",
+                frame: {
+                  method: "item/completed",
+                  params: {
+                    item: {
+                      type: "subAgentActivity",
+                      id: "call-codex-followup-after-restart",
+                      kind: "interacted",
+                      agentThreadId: RESUME_CHILD_THREAD,
+                      agentPath: "/root/resume_agent",
+                    },
+                    threadId: RESUME_NATIVE_THREAD,
+                    turnId: RESUME_NATIVE_TURN,
+                    completedAtMs: 1782622460000,
+                  },
+                },
+              },
+              childTurnStarted(RESUME_CHILD_TURN_2),
+              childAgentMessage({
+                id: "child-answer-after-restart",
+                text: "CODEX_AFTER_RESTART",
+                turnId: RESUME_CHILD_TURN_2,
+                completedAtMs: 1782622480000,
+              }),
+              childTurnCompleted(RESUME_CHILD_TURN_2),
+              resumeSubagentTranscript.entries[rootEnd]!,
+            ],
+          }),
+        );
+        const childProviderThreadId = earlier.events.find(
+          (event) => event.type === "provider_turn.updated" && event.threadId === childThreadId,
+        );
+        assert.equal(
+          childProviderThreadId?.type === "provider_turn.updated"
+            ? childProviderThreadId.providerTurn.ordinal
+            : undefined,
+          1,
+        );
+        yield* harness.runtime.startTurn({
+          ...makeCodexTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make("attempt-after-restart"),
+            text: RESUME_PROMPT,
+          }),
+          // The child's turn from before the restart is stored with ordinal 1.
+          readLatestProviderTurnOrdinal: (turn) =>
+            Effect.succeed(
+              childProviderThreadId?.type === "provider_turn.updated" &&
+                turn.threadId === childThreadId &&
+                turn.providerThreadId === childProviderThreadId.providerTurn.providerThreadId
+                ? 1
+                : 0,
+            ),
+        });
+        yield* TestClock.adjust("100 millis");
+        yield* harness.awaitTerminal(1);
+
+        assert.isTrue(childMessage(harness.events, childThreadId, "CODEX_AFTER_RESTART"));
+        assert.deepEqual(
+          harness.events.flatMap((event) =>
+            event.type === "provider_turn.updated" && event.threadId === childThreadId
+              ? [event.providerTurn.ordinal]
+              : [],
+          ),
+          [2, 2],
+        );
+        // The existing child thread keeps its stored title.
+        assert.isTrue(
+          harness.events.some(
+            (event) =>
+              event.type === "app_thread.created" &&
+              event.appThread.id === childThreadId &&
+              event.createOnly === true,
+          ),
+        );
+        assert.isTrue(
+          harness
+            .subagentUpdates()
+            .some(
+              (event) =>
+                event.subagent.childThreadId === childThreadId &&
+                event.subagent.status === "running",
+            ),
+        );
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            layerAdapterServices,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+    ),
+  );
+
+  // A fresh harness has never seen this child, like a server that restarted.
+  const messageExistingChild = (
+    phase: "started" | "completed",
+    id = "message-after-restart",
+  ): CodexReplay.CodexAppServerReplayEntry => {
+    const params = {
+      item: {
+        type: "subAgentActivity" as const,
+        id,
+        kind: "interacted" as const,
+        agentThreadId: RESUME_CHILD_THREAD,
+        agentPath: "/root/resume_agent",
+      },
+      threadId: RESUME_NATIVE_THREAD,
+      turnId: RESUME_NATIVE_TURN,
+    };
+    return {
+      type: "emit_inbound",
+      frame:
+        phase === "started"
+          ? { method: "item/started", params: { ...params, startedAtMs: 1782622460000 } }
+          : { method: "item/completed", params: { ...params, completedAtMs: 1782622460001 } },
+    };
+  };
+  const rootTurnEnded = (
+    status: "completed" | "interrupted",
+  ): CodexReplay.CodexAppServerReplayEntry => ({
+    type: "emit_inbound",
+    frame: {
+      method: "turn/completed",
+      params: {
+        threadId: RESUME_NATIVE_THREAD,
+        turn: makeCodexReplayTurn({ id: RESUME_NATIVE_TURN, status }),
+      },
+    },
+  });
+  const messagedChildHarness = Effect.fn("messagedChildHarness")(function* (
+    entries: ReadonlyArray<CodexReplay.CodexAppServerReplayEntry>,
+    onRequest?: (method: string, params: unknown) => Effect.Effect<void>,
+  ) {
+    const harness = yield* makeCodexReplayHarness(
+      makeCodexReplayTranscript({
+        scenario: "codex-message-existing-child",
+        entries: [
+          ...codexReplayPreamble({
+            nativeThreadId: RESUME_NATIVE_THREAD,
+            nativeTurnId: RESUME_NATIVE_TURN,
+            prompt: RESUME_PROMPT,
+          }),
+          ...entries,
+        ],
+      }),
+      undefined,
+      onRequest,
+    );
+    yield* harness.runtime.startTurn(
+      makeCodexTestTurnInput({
+        threadId: harness.threadId,
+        providerThread: harness.providerThread,
+        now: yield* DateTime.now,
+        attemptId: RunAttemptId.make("attempt-message-existing-child"),
+        text: RESUME_PROMPT,
+      }),
+    );
+    yield* TestClock.adjust("100 millis");
+    yield* harness.awaitTerminal(1);
+    return harness;
+  });
+  const layerMessagedChildTest = Layer.mergeAll(
+    IdAllocator.layer,
+    layerAdapterServices,
+    NodeServices.layer,
+    NodeCrypto.layer,
+  );
+
+  it.effect("does not leave a finished child running when a fresh session only messages it", () =>
+    Effect.gen(function* () {
+      const harness = yield* messagedChildHarness([
+        messageExistingChild("started"),
+        messageExistingChild("completed"),
+        rootTurnEnded("completed"),
+      ]);
+      assert.lengthOf(harness.subagentUpdates(), 0);
+      assert.isFalse(harness.events.some((event) => event.type === "app_thread.created"));
+    }).pipe(Effect.scoped, Effect.provide(layerMessagedChildTest)),
+  );
+
+  it.effect("registers a messaged child once, however often it is messaged", () =>
+    Effect.gen(function* () {
+      const harness = yield* messagedChildHarness([
+        messageExistingChild("started"),
+        messageExistingChild("completed"),
+        childTurnStarted(RESUME_CHILD_TURN_2),
+        messageExistingChild("started", "second-message"),
+        messageExistingChild("completed", "second-message"),
+        childTurnCompleted(RESUME_CHILD_TURN_2),
+        rootTurnEnded("completed"),
+      ]);
+      assert.lengthOf(
+        harness.events.filter((event) => event.type === "app_thread.created"),
+        1,
+      );
+      assert.lengthOf(new Set(harness.subagentUpdates().map((event) => event.subagent.id)), 1);
+      const childThreadId = harness.subagentUpdates().at(-1)?.subagent.childThreadId;
+      assert.deepEqual(
+        harness.events.flatMap((event) =>
+          event.type === "provider_turn.updated" && event.threadId === childThreadId
+            ? [event.providerTurn.status]
+            : [],
+        ),
+        ["running", "completed"],
+      );
+      assert.equal(harness.subagentUpdates().at(-1)?.subagent.status, "completed");
+    }).pipe(Effect.scoped, Effect.provide(layerMessagedChildTest)),
+  );
+
+  it.effect("interrupts a messaged child that wakes after Stop without recording it", () =>
+    Effect.gen(function* () {
+      const interrupted = yield* Deferred.make<unknown>();
+      const harness = yield* messagedChildHarness(
+        [
+          messageExistingChild("started"),
+          rootTurnEnded("interrupted"),
+          childTurnStarted(RESUME_CHILD_TURN_2),
+          {
+            type: "expect_outbound",
+            frame: {
+              id: 4,
+              method: "turn/interrupt",
+              params: { threadId: RESUME_CHILD_THREAD, turnId: RESUME_CHILD_TURN_2 },
+            },
+          },
+          { type: "emit_inbound", frame: { id: 4, result: {} } },
+        ],
+        (method, params) =>
+          method === "turn/interrupt"
+            ? Deferred.succeed(interrupted, params).pipe(Effect.asVoid)
+            : Effect.void,
+      );
+      assert.deepEqual(yield* Deferred.await(interrupted), {
+        threadId: RESUME_CHILD_THREAD,
+        turnId: RESUME_CHILD_TURN_2,
+      });
+      assert.lengthOf(harness.subagentUpdates(), 0);
+    }).pipe(Effect.scoped, Effect.provide(layerMessagedChildTest)),
   );
 
   it.effect.each([
@@ -14275,7 +17382,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         Effect.provide(
           Layer.mergeAll(
             IdAllocator.layer,
-            McpProviderSessions.layer,
+            layerAdapterServices,
             NodeServices.layer,
             NodeCrypto.layer,
           ),
@@ -14432,7 +17539,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       Effect.provide(
         Layer.mergeAll(
           IdAllocator.layer,
-          McpProviderSessions.layer,
+          layerAdapterServices,
           NodeServices.layer,
           NodeCrypto.layer,
         ),
@@ -14550,7 +17657,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       Effect.provide(
         Layer.mergeAll(
           IdAllocator.layer,
-          McpProviderSessions.layer,
+          layerAdapterServices,
           NodeServices.layer,
           NodeCrypto.layer,
         ),
@@ -14716,7 +17823,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         Effect.provide(
           Layer.mergeAll(
             IdAllocator.layer,
-            McpProviderSessions.layer,
+            layerAdapterServices,
             NodeServices.layer,
             NodeCrypto.layer,
           ),
@@ -14806,7 +17913,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       Effect.provide(
         Layer.mergeAll(
           IdAllocator.layer,
-          McpProviderSessions.layer,
+          layerAdapterServices,
           NodeServices.layer,
           NodeCrypto.layer,
         ),
@@ -14962,7 +18069,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         Effect.provide(
           Layer.mergeAll(
             IdAllocator.layer,
-            McpProviderSessions.layer,
+            layerAdapterServices,
             NodeServices.layer,
             NodeCrypto.layer,
           ),
@@ -15041,7 +18148,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       Effect.provide(
         Layer.mergeAll(
           IdAllocator.layer,
-          McpProviderSessions.layer,
+          layerAdapterServices,
           NodeServices.layer,
           NodeCrypto.layer,
         ),
@@ -15222,7 +18329,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       Effect.provide(
         Layer.mergeAll(
           IdAllocator.layer,
-          McpProviderSessions.layer,
+          layerAdapterServices,
           NodeServices.layer,
           NodeCrypto.layer,
         ),
@@ -15385,7 +18492,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         Effect.provide(
           Layer.mergeAll(
             IdAllocator.layer,
-            McpProviderSessions.layer,
+            layerAdapterServices,
             NodeServices.layer,
             NodeCrypto.layer,
           ),
@@ -15424,7 +18531,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         Effect.provide(
           Layer.mergeAll(
             IdAllocator.layer,
-            McpProviderSessions.layer,
+            layerAdapterServices,
             NodeServices.layer,
             NodeCrypto.layer,
           ),
@@ -15472,7 +18579,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         Effect.provide(
           Layer.mergeAll(
             IdAllocator.layer,
-            McpProviderSessions.layer,
+            layerAdapterServices,
             NodeServices.layer,
             NodeCrypto.layer,
           ),
@@ -15534,7 +18641,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         Effect.provide(
           Layer.mergeAll(
             IdAllocator.layer,
-            McpProviderSessions.layer,
+            layerAdapterServices,
             NodeServices.layer,
             NodeCrypto.layer,
           ),
@@ -15631,7 +18738,125 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         Effect.provide(
           Layer.mergeAll(
             IdAllocator.layer,
-            McpProviderSessions.layer,
+            layerAdapterServices,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+    );
+
+    it.effect("reactivates a blocked goal on /goal resume", () =>
+      Effect.gen(function* () {
+        const requests: Array<[string, unknown]> = [];
+        const transcript = makeCodexReplayTranscript({
+          scenario: "goal-resume-blocked",
+          entries: [
+            ...sessionStart,
+            ...request(
+              3,
+              "thread/goal/get",
+              { threadId: nativeThreadId },
+              { goal: codexGoal("blocked", 10) },
+            ),
+            ...withReplayRequestId(
+              codexReplayPreamble({ nativeThreadId, nativeTurnId: "resume-turn", prompt: "" })
+                .slice(5)
+                .map((entry) =>
+                  entry.type === "expect_outbound" &&
+                  entry.label === "turn/start" &&
+                  Predicate.isObject(entry.frame) &&
+                  "params" in entry.frame &&
+                  Predicate.isObject(entry.frame.params)
+                    ? {
+                        ...entry,
+                        frame: { ...entry.frame, params: { ...entry.frame.params, input: [] } },
+                      }
+                    : entry,
+                ),
+              4,
+            ),
+            ...request(
+              5,
+              "thread/goal/set",
+              { threadId: nativeThreadId, status: "active" },
+              { goal: codexGoal("active", 10) },
+            ),
+          ],
+        });
+        const harness = yield* makeCodexReplayHarness(transcript, undefined, (method, params) =>
+          Effect.sync(() => {
+            requests.push([method, params]);
+          }),
+        );
+        yield* harness.runtime.startTurn(yield* goalTurnInput(harness, "/goal resume"));
+
+        assert.deepInclude(requests, [
+          "thread/goal/set",
+          { threadId: nativeThreadId, status: "active" },
+        ]);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            layerAdapterServices,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+    );
+
+    it.effect("does not reactivate a goal Codex blocks while its first turn starts", () =>
+      Effect.gen(function* () {
+        const requests: Array<[string, unknown]> = [];
+        const [turnStart, ...turnStartRest] = withReplayRequestId(
+          codexReplayPreamble({
+            nativeThreadId,
+            nativeTurnId: "goal-turn-1",
+            prompt: objective,
+            sentPrompt: `This thread's goal is already set. Do not call create_goal. Start working on it now: ${objective}`,
+          }).slice(5),
+          5,
+        );
+        const transcript = makeCodexReplayTranscript({
+          scenario: "goal-blocked-during-start",
+          entries: [
+            ...sessionStart,
+            ...request(3, "thread/goal/get", { threadId: nativeThreadId }, { goal: null }),
+            ...request(
+              4,
+              "thread/goal/set",
+              { threadId: nativeThreadId, objective, status: "paused" },
+              { goal: codexGoal("paused", 0) },
+            ),
+            turnStart!,
+            notification("goal blocked", "thread/goal/updated", {
+              threadId: nativeThreadId,
+              turnId: "goal-turn-1",
+              goal: codexGoal("blocked", 0),
+            }),
+            ...turnStartRest,
+          ],
+        });
+        const harness = yield* makeCodexReplayHarness(transcript, undefined, (method, params) =>
+          Effect.sync(() => {
+            requests.push([method, params]);
+          }),
+        );
+        yield* harness.runtime.startTurn(yield* goalTurnInput(harness, `/goal ${objective}`));
+
+        assert.notDeepInclude(requests, [
+          "thread/goal/set",
+          { threadId: nativeThreadId, status: "active" },
+        ]);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            layerAdapterServices,
             NodeServices.layer,
             NodeCrypto.layer,
           ),
@@ -15717,7 +18942,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         Effect.provide(
           Layer.mergeAll(
             IdAllocator.layer,
-            McpProviderSessions.layer,
+            layerAdapterServices,
             NodeServices.layer,
             NodeCrypto.layer,
           ),
@@ -15785,7 +19010,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         Effect.provide(
           Layer.mergeAll(
             IdAllocator.layer,
-            McpProviderSessions.layer,
+            layerAdapterServices,
             NodeServices.layer,
             NodeCrypto.layer,
           ),
@@ -15855,6 +19080,11 @@ describe("CodexAdapterV2 post-settle continuation", () => {
               { threadId: nativeThreadId, turnId: "goal-turn-2" },
               {},
             ),
+            // The next turn starts only after Codex reports that the stopped turn ended.
+            notification("continuation stopped", "turn/completed", {
+              threadId: nativeThreadId,
+              turn: makeCodexReplayTurn({ id: "goal-turn-2", status: "interrupted" }),
+            }),
             ...request(
               7,
               "thread/goal/get",
@@ -15928,7 +19158,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         Effect.provide(
           Layer.mergeAll(
             IdAllocator.layer,
-            McpProviderSessions.layer,
+            layerAdapterServices,
             NodeServices.layer,
             NodeCrypto.layer,
           ),
@@ -16014,7 +19244,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         Effect.provide(
           Layer.mergeAll(
             IdAllocator.layer,
-            McpProviderSessions.layer,
+            layerAdapterServices,
             NodeServices.layer,
             NodeCrypto.layer,
           ),
@@ -16080,7 +19310,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         Effect.provide(
           Layer.mergeAll(
             IdAllocator.layer,
-            McpProviderSessions.layer,
+            layerAdapterServices,
             NodeServices.layer,
             NodeCrypto.layer,
           ),
@@ -16169,7 +19399,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         Effect.provide(
           Layer.mergeAll(
             IdAllocator.layer,
-            McpProviderSessions.layer,
+            layerAdapterServices,
             NodeServices.layer,
             NodeCrypto.layer,
           ),
@@ -16273,7 +19503,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         Effect.provide(
           Layer.mergeAll(
             IdAllocator.layer,
-            McpProviderSessions.layer,
+            layerAdapterServices,
             NodeServices.layer,
             NodeCrypto.layer,
           ),
@@ -16343,7 +19573,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         Effect.provide(
           Layer.mergeAll(
             IdAllocator.layer,
-            McpProviderSessions.layer,
+            layerAdapterServices,
             NodeServices.layer,
             NodeCrypto.layer,
           ),
@@ -16438,7 +19668,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         Effect.provide(
           Layer.mergeAll(
             IdAllocator.layer,
-            McpProviderSessions.layer,
+            layerAdapterServices,
             NodeServices.layer,
             NodeCrypto.layer,
           ),
@@ -16509,7 +19739,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         Effect.provide(
           Layer.mergeAll(
             IdAllocator.layer,
-            McpProviderSessions.layer,
+            layerAdapterServices,
             NodeServices.layer,
             NodeCrypto.layer,
           ),
@@ -16607,12 +19837,536 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           Effect.provide(
             Layer.mergeAll(
               IdAllocator.layer,
-              McpProviderSessions.layer,
+              layerAdapterServices,
               NodeServices.layer,
               NodeCrypto.layer,
             ),
           ),
         ),
+    );
+
+    // regression: after a server update every active Codex goal stayed paused and agents stopped their child tasks
+    it.effect.each([
+      { name: "continues an active goal Codex reported on load", goal: "active", late: false },
+      { name: "continues an active goal Codex reported late", goal: "active", late: true },
+      { name: "leaves a goal the user paused", goal: "paused", late: false },
+      { name: "pauses the goal for another run's turn", goal: "active", late: false, other: true },
+      {
+        name: "pauses the goal of a run stopped first",
+        goal: "active",
+        late: false,
+        stopped: true,
+      },
+      {
+        name: "pauses the goal of a run stopped before Codex reported it",
+        goal: "active",
+        late: true,
+        stopped: true,
+      },
+      {
+        name: "continues the goal in a run that retries a failed start",
+        goal: "active",
+        late: false,
+        retried: true,
+      },
+    ] as const)("after a restart, $name", ({ goal, late, other, stopped, retried }) =>
+      Effect.gen(function* () {
+        const active = goal === "active";
+        // Codex reports the goal after it answers a load, and continues an active one in its own turn.
+        const readGoal = request(
+          4,
+          "thread/goal/get",
+          { threadId: nativeThreadId },
+          { goal: codexGoal(goal, 10) },
+        );
+        const resume = request(
+          3,
+          "thread/resume",
+          {
+            threadId: nativeThreadId,
+            excludeTurns: true,
+            config: CodexAdapterV2.CODEX_THREAD_CONFIG,
+            // The turn Codex starts on load must not run with the permissions of an earlier mode.
+            approvalPolicy: "untrusted",
+            approvalsReviewer: "user",
+            sandbox: "read-only",
+          },
+          { thread: { id: nativeThreadId, updatedAt: 1782622450 } },
+        );
+        const interrupt = request(
+          late ? 5 : 4,
+          "turn/interrupt",
+          { threadId: nativeThreadId, turnId: "codex-goal-turn" },
+          {},
+        );
+        const pausesGoal = other === true || stopped === true;
+        const turnId = (late ? 5 : 4) + (active ? 1 : 0) + (pausesGoal ? 1 : 0);
+        const restartText = "Continue where you left off.";
+        const text = other ? "What is the status?" : restartText;
+        const turnStart = yield* CodexAdapterV2.buildCodexTurnStartParams({
+          nativeThreadId,
+          codexInput: [{ type: "text", text }],
+          runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
+          modelSelection: CODEX_TEST_MODEL_SELECTION,
+        });
+        const transcript = makeCodexReplayTranscript({
+          scenario: `goal-restart-${goal}-${late}-${other === true}-${stopped === true}`,
+          entries: [
+            ...sessionStart,
+            ...resume.slice(0, 1),
+            ...(active ? resume.slice(1) : []),
+            ...(late ? readGoal.slice(0, 1) : []),
+            notification("goal on load", "thread/goal/updated", {
+              threadId: nativeThreadId,
+              turnId: null,
+              goal: codexGoal(goal, 10),
+            }),
+            // Nothing follows a paused goal's report, so the load returns with it to order the test.
+            ...(active ? [] : resume.slice(1)),
+            ...(active
+              ? [
+                  notification("goal continuation", "turn/started", {
+                    threadId: nativeThreadId,
+                    turn: makeCodexReplayTurn({ id: "codex-goal-turn", status: "inProgress" }),
+                  }),
+                  ...interrupt.slice(0, 1),
+                  ...(late ? readGoal.slice(1) : []),
+                  ...interrupt.slice(1),
+                  notification("interrupted", "turn/completed", {
+                    threadId: nativeThreadId,
+                    turn: makeCodexReplayTurn({ id: "codex-goal-turn", status: "interrupted" }),
+                  }),
+                ]
+              : []),
+            ...(pausesGoal
+              ? request(
+                  turnId - 1,
+                  "thread/goal/set",
+                  { threadId: nativeThreadId, status: "paused" },
+                  { goal: codexGoal("paused", 10) },
+                )
+              : []),
+            ...(stopped
+              ? []
+              : [
+                  ...request(turnId, "turn/start", turnStart, {
+                    turn: makeCodexReplayTurn({ id: "restart-turn", status: "inProgress" }),
+                  }),
+                  notification("turn started", "turn/started", {
+                    threadId: nativeThreadId,
+                    turn: makeCodexReplayTurn({ id: "restart-turn", status: "inProgress" }),
+                  }),
+                  notification("turn done", "turn/completed", {
+                    threadId: nativeThreadId,
+                    turn: makeCodexReplayTurn({ id: "restart-turn", status: "completed" }),
+                  }),
+                ]),
+            ...(active && !pausesGoal
+              ? [
+                  notification("continuation", "turn/started", {
+                    threadId: nativeThreadId,
+                    turn: makeCodexReplayTurn({ id: "goal-turn-2", status: "inProgress" }),
+                  }),
+                  notification("goal complete", "thread/goal/updated", {
+                    threadId: nativeThreadId,
+                    turnId: "goal-turn-2",
+                    goal: codexGoal("complete", 1200),
+                  }),
+                  notification("continuation done", "turn/completed", {
+                    threadId: nativeThreadId,
+                    turn: makeCodexReplayTurn({ id: "goal-turn-2", status: "completed" }),
+                  }),
+                ]
+              : []),
+          ],
+        });
+        const goalSets: Array<unknown> = [];
+        const turnStopped = yield* Deferred.make<void>();
+        const harness = yield* makeCodexReplayHarness(
+          transcript,
+          () => Effect.void,
+          (method, params) =>
+            Effect.sync(() => {
+              if (method === "thread/goal/set") goalSets.push(params);
+            }),
+          undefined,
+          (entry) =>
+            entry.label === "turn/interrupt"
+              ? Deferred.succeed(turnStopped, undefined)
+              : Effect.void,
+        );
+        const continuation = {
+          ...(yield* goalTurnInput(harness, restartText)),
+          restartContinuationOfRunId: RunId.make("run-before-restart"),
+        };
+        yield* harness.runtime.resumeThread({
+          providerThread: harness.providerThread,
+          modelSelection: CODEX_TEST_MODEL_SELECTION,
+          // The thread ran with full access before the restart, and the user lowered it since.
+          runtimePolicy: { ...CODEX_TEST_RUNTIME_POLICY, runtimeMode: "approval-required" },
+          restartContinuationRunId: continuation.runId,
+        });
+        if (active && !late) yield* Deferred.await(turnStopped);
+        if (stopped) {
+          // A Stop before the run's turn starts. Only the run the load is for can end it.
+          const { providerThread } = harness;
+          yield* harness.runtime.endRestartLoad!({ providerThread, runId: RunId.make("other") });
+          assert.deepEqual(goalSets, []);
+          yield* harness.runtime.endRestartLoad!({ providerThread, runId: continuation.runId });
+          // No run reads the thread's events after a Stop, so the session must store the pause.
+          yield* harness.until(() =>
+            harness.events.some(
+              (event) =>
+                event.type === "provider_thread.updated" &&
+                event.sessionScoped === true &&
+                event.providerThread.goal?.status === "paused",
+            ),
+          );
+        } else {
+          const { restartContinuationOfRunId: _failedRunId, ...retry } = {
+            ...continuation,
+            runId: RunId.make("retry-run"),
+          };
+          if (retried) {
+            // The retry finds the thread loaded, so no second load names it. Its failed run
+            // ends after that and must leave the goal alone.
+            const { providerThread } = harness;
+            const runId = continuation.runId;
+            yield* harness.runtime.retryRestartLoad!({
+              providerThread,
+              runId,
+              retryRunId: retry.runId,
+            });
+            yield* harness.runtime.endRestartLoad!({ providerThread, runId });
+          }
+          yield* harness.runtime.startTurn(
+            retried
+              ? retry
+              : other
+                ? makeCodexTestTurnInput({
+                    threadId: harness.threadId,
+                    providerThread: harness.providerThread,
+                    now: yield* DateTime.now,
+                    attemptId: RunAttemptId.make("other-attempt"),
+                    text: "What is the status?",
+                  })
+                : continuation,
+          );
+          yield* harness.firstTerminal;
+        }
+
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const providerTurnId = (nativeTurnId: string) =>
+          idAllocator.derive.providerTurn({
+            driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+            nativeTurnId,
+          });
+        // The run owns its own turn and the turns Codex continues with, never the turn T3 stopped.
+        assert.deepEqual(
+          harness.events.flatMap((event) =>
+            event.type === "provider_turn.updated" && event.providerTurn.status === "running"
+              ? [[event.providerTurn.id, event.providerTurn.ordinal]]
+              : [],
+          ),
+          stopped
+            ? []
+            : [
+                [providerTurnId("restart-turn"), 1],
+                ...(active && !other ? [[providerTurnId("goal-turn-2"), 2]] : []),
+              ],
+        );
+        // T3 leaves the goal alone unless the run stops or another run takes the thread, so Codex
+        // keeps its budget and usage.
+        assert.deepEqual(
+          goalSets,
+          pausesGoal ? [{ threadId: nativeThreadId, status: "paused" }] : [],
+        );
+        const projectedGoal = harness.events.findLast(
+          (event) => event.type === "provider_thread.updated",
+        )?.providerThread.goal;
+        assert.deepEqual(
+          [projectedGoal?.status, projectedGoal?.resumeOnWake],
+          [pausesGoal || !active ? "paused" : "complete", undefined],
+        );
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            layerAdapterServices,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+    );
+
+    // The states a restart load can pass through before its run's turn starts.
+    it.effect.each([
+      // Codex answers an interrupt before the turn ends, so only the turn's end opens the start.
+      { name: "starts the turn when the orphan turn ends, whatever the interrupt answers" },
+      { name: "retries a start whose goal read failed", readFails: "Internal error" },
+      {
+        name: "starts with no goal on a Codex without goals",
+        readFails: "goals feature is disabled",
+      },
+      { name: "starts the turn when the goal ended during the start", ends: true },
+      { name: "pauses the goal again after a failed pause, on the next end", pauseFails: "end" },
+      { name: "pauses the goal again after a failed pause, on the next turn", pauseFails: "turn" },
+      // A failed start makes the next turn load the same thread again.
+      { name: "pauses the goal again after a failed pause and a reload", pauseFails: "reload" },
+    ] as const)("after a restart, $name", ({ readFails, ends, pauseFails }) =>
+      Effect.gen(function* () {
+        const restartText = "Continue where you left off.";
+        const unsupported = readFails === "goals feature is disabled";
+        const reloads = pauseFails === "reload";
+        const text = pauseFails === "turn" || reloads ? "What is the status?" : restartText;
+        const turnStart = yield* CodexAdapterV2.buildCodexTurnStartParams({
+          nativeThreadId,
+          codexInput: [{ type: "text", text }],
+          runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
+          modelSelection: CODEX_TEST_MODEL_SELECTION,
+        });
+        const goalOnLoad = notification("goal on load", "thread/goal/updated", {
+          threadId: nativeThreadId,
+          turnId: null,
+          goal: codexGoal("active", 10),
+        });
+        const orphanStarted = notification("goal continuation", "turn/started", {
+          threadId: nativeThreadId,
+          turn: makeCodexReplayTurn({ id: "codex-goal-turn", status: "inProgress" }),
+        });
+        const orphanEnded = notification("orphan ended", "turn/completed", {
+          threadId: nativeThreadId,
+          turn: makeCodexReplayTurn({ id: "codex-goal-turn", status: "interrupted" }),
+        });
+        const interrupt = request(
+          4,
+          "turn/interrupt",
+          { threadId: nativeThreadId, turnId: "codex-goal-turn" },
+          {},
+        );
+        const pause = (id: number) =>
+          request(
+            id,
+            "thread/goal/set",
+            { threadId: nativeThreadId, status: "paused" },
+            { goal: codexGoal("paused", 10) },
+          );
+        const readGoal = (id: number) =>
+          request(
+            id,
+            "thread/goal/get",
+            { threadId: nativeThreadId },
+            { goal: codexGoal("active", 10) },
+          );
+        const failedRequest = (id: number, method: string, params: unknown, message: string) =>
+          [
+            { type: "expect_outbound", label: method, frame: { id, method, params } },
+            {
+              type: "emit_inbound",
+              label: method,
+              frame: { id, error: { code: -32600, message } },
+            },
+          ] satisfies Array<CodexReplay.CodexAppServerReplayEntry>;
+        const turnId =
+          4 +
+          (readFails === undefined ? 1 : unsupported ? 1 : 2) +
+          (pauseFails ? 2 : 0) +
+          (reloads ? 1 : 0);
+        const continuesGoal = !ends && !unsupported && pauseFails === undefined;
+        const transcript = makeCodexReplayTranscript({
+          scenario: `goal-restart-load-${readFails ?? ""}-${ends === true}-${pauseFails ?? ""}`,
+          entries: [
+            ...sessionStart,
+            ...request(
+              3,
+              "thread/resume",
+              {
+                threadId: nativeThreadId,
+                excludeTurns: true,
+                config: CodexAdapterV2.CODEX_THREAD_CONFIG,
+                approvalPolicy: "untrusted",
+                approvalsReviewer: "user",
+                sandbox: "read-only",
+              },
+              { thread: { id: nativeThreadId, updatedAt: 1782622450 } },
+            ),
+            ...(readFails !== undefined
+              ? [
+                  ...failedRequest(4, "thread/goal/get", { threadId: nativeThreadId }, readFails),
+                  ...(unsupported ? [] : readGoal(5)),
+                ]
+              : [
+                  goalOnLoad,
+                  orphanStarted,
+                  // No answer in most cases: Codex reports the turn's end with or without one.
+                  ...interrupt.slice(0, 1),
+                  ...(ends
+                    ? [
+                        notification("goal ended", "thread/goal/updated", {
+                          threadId: nativeThreadId,
+                          turnId: "codex-goal-turn",
+                          goal: codexGoal("complete", 10),
+                        }),
+                        ...interrupt.slice(1),
+                      ]
+                    : []),
+                  orphanEnded,
+                ]),
+            ...(pauseFails
+              ? [
+                  ...failedRequest(
+                    5,
+                    "thread/goal/set",
+                    { threadId: nativeThreadId, status: "paused" },
+                    "Internal error",
+                  ),
+                  ...(reloads
+                    ? request(
+                        6,
+                        "thread/resume",
+                        {
+                          threadId: nativeThreadId,
+                          excludeTurns: true,
+                          config: CodexAdapterV2.CODEX_THREAD_CONFIG,
+                        },
+                        { thread: { id: nativeThreadId, updatedAt: 1782622450 } },
+                      )
+                    : []),
+                  ...pause(reloads ? 7 : 6),
+                ]
+              : []),
+            ...(pauseFails === "end"
+              ? []
+              : [
+                  ...request(turnId, "turn/start", turnStart, {
+                    turn: makeCodexReplayTurn({ id: "restart-turn", status: "inProgress" }),
+                  }),
+                  notification("turn started", "turn/started", {
+                    threadId: nativeThreadId,
+                    turn: makeCodexReplayTurn({ id: "restart-turn", status: "inProgress" }),
+                  }),
+                  notification("turn done", "turn/completed", {
+                    threadId: nativeThreadId,
+                    turn: makeCodexReplayTurn({ id: "restart-turn", status: "completed" }),
+                  }),
+                ]),
+            ...(continuesGoal
+              ? [
+                  notification("continuation", "turn/started", {
+                    threadId: nativeThreadId,
+                    turn: makeCodexReplayTurn({ id: "goal-turn-2", status: "inProgress" }),
+                  }),
+                  notification("goal complete", "thread/goal/updated", {
+                    threadId: nativeThreadId,
+                    turnId: "goal-turn-2",
+                    goal: codexGoal("complete", 1200),
+                  }),
+                  notification("continuation done", "turn/completed", {
+                    threadId: nativeThreadId,
+                    turn: makeCodexReplayTurn({ id: "goal-turn-2", status: "completed" }),
+                  }),
+                ]
+              : []),
+          ],
+        });
+        const requests: Array<string> = [];
+        const orphanStopped = yield* Deferred.make<void>();
+        const startWaits = yield* Deferred.make<void>();
+        const harness = yield* makeCodexReplayHarness(
+          transcript,
+          () => Effect.void,
+          (method) =>
+            Effect.suspend(() => {
+              requests.push(method);
+              // The start has read the goal by now, and it has not sent its turn yet.
+              return method === "thread/name/set"
+                ? Deferred.succeed(startWaits, undefined)
+                : Effect.void;
+            }),
+          undefined,
+          (entry) =>
+            entry.label === "goal ended"
+              ? Deferred.succeed(orphanStopped, undefined).pipe(
+                  Effect.andThen(Deferred.await(startWaits)),
+                )
+              : entry.label === "orphan ended"
+                ? Deferred.succeed(orphanStopped, undefined)
+                : Effect.void,
+        );
+        const { providerThread } = harness;
+        const continuation = {
+          ...(yield* goalTurnInput(harness, restartText)),
+          restartContinuationOfRunId: RunId.make("run-before-restart"),
+        };
+        const { runId } = continuation;
+        const retry = { ...continuation, runId: RunId.make("retry-run") };
+        yield* harness.runtime.resumeThread({
+          providerThread,
+          modelSelection: CODEX_TEST_MODEL_SELECTION,
+          runtimePolicy: { ...CODEX_TEST_RUNTIME_POLICY, runtimeMode: "approval-required" },
+          restartContinuationRunId: runId,
+        });
+        if (readFails === undefined) yield* Deferred.await(orphanStopped);
+        if (readFails !== undefined && !unsupported) {
+          // An unknown goal is not an absent one: the start fails, and its retry reads again.
+          const exit = yield* Effect.exit(harness.runtime.startTurn(continuation));
+          assert.isTrue(Exit.isFailure(exit));
+          assert.notInclude(requests, "turn/start");
+          yield* harness.runtime.retryRestartLoad!({
+            providerThread,
+            runId,
+            retryRunId: retry.runId,
+          });
+          yield* harness.runtime.startTurn(retry);
+        } else if (pauseFails !== undefined) {
+          // A Stop whose pause Codex rejects. No retry of the stopped run takes its load over.
+          yield* harness.runtime.endRestartLoad!({ providerThread, runId });
+          yield* harness.runtime.retryRestartLoad!({
+            providerThread,
+            runId,
+            retryRunId: retry.runId,
+          });
+          if (pauseFails === "end") {
+            yield* harness.runtime.endRestartLoad!({ providerThread, runId });
+          } else {
+            if (reloads) yield* harness.runtime.resumeThread({ providerThread });
+            yield* harness.runtime.startTurn(
+              makeCodexTestTurnInput({
+                threadId: harness.threadId,
+                providerThread,
+                now: yield* DateTime.now,
+                attemptId: RunAttemptId.make("other-attempt"),
+                text: "What is the status?",
+              }),
+            );
+          }
+        } else {
+          yield* harness.runtime.startTurn(continuation);
+        }
+        if (pauseFails !== "end") yield* harness.firstTerminal;
+        yield* harness.until(
+          () =>
+            harness.events.findLast((event) => event.type === "provider_thread.updated")
+              ?.providerThread.goal?.status ===
+            (unsupported ? undefined : pauseFails ? "paused" : "complete"),
+        );
+        assert.deepEqual(
+          requests.filter((method) => method === "thread/goal/set").length,
+          pauseFails ? 2 : 0,
+        );
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            layerAdapterServices,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
     );
   });
 
@@ -16785,7 +20539,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         Effect.provide(
           Layer.mergeAll(
             IdAllocator.layer,
-            McpProviderSessions.layer,
+            layerAdapterServices,
             NodeServices.layer,
             NodeCrypto.layer,
           ),
@@ -16827,7 +20581,42 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         Effect.provide(
           Layer.mergeAll(
             IdAllocator.layer,
-            McpProviderSessions.layer,
+            layerAdapterServices,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+    );
+
+    it.effect("shows a file change while it runs, and ends one its turn leaves open", () =>
+      Effect.gen(function* () {
+        const { harness } = yield* startApprovalTurn("file-change-running", [
+          fileChange("started", nativeTurnId, "patch-a", [addA]),
+          fileChange("completed", nativeTurnId, "patch-a", [addA]),
+          fileChange("started", nativeTurnId, "patch-b", [updateB]),
+          turnCompleted(nativeTurnId),
+        ]);
+        yield* harness.firstTerminal;
+
+        const shown = harness.events.flatMap((event) =>
+          event.type === "turn_item.updated" && event.turnItem.type === "file_change"
+            ? [[event.turnItem.fileName, event.turnItem.status]]
+            : [],
+        );
+        assert.deepEqual(shown.slice(0, 3), [
+          [addA.path, "running"],
+          [addA.path, "completed"],
+          [updateB.path, "running"],
+        ]);
+        assert.lengthOf(shown, 4);
+        assert.equal(shown[3]?.[0], updateB.path);
+        assert.notEqual(shown[3]?.[1], "running");
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            layerAdapterServices,
             NodeServices.layer,
             NodeCrypto.layer,
           ),
@@ -16851,7 +20640,9 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         yield* harness.firstTerminal;
 
         const fileChanges = harness.events.flatMap((event) =>
-          event.type === "turn_item.updated" && event.turnItem.type === "file_change"
+          event.type === "turn_item.updated" &&
+          event.turnItem.type === "file_change" &&
+          event.turnItem.status === "completed"
             ? [event.turnItem]
             : [],
         );
@@ -16873,12 +20664,14 @@ describe("CodexAdapterV2 post-settle continuation", () => {
             '+++ "b//w/d.ts"',
             "@@",
             'diff --git "a//w/e.ts" "b//w/e.ts"',
+            "deleted file mode 100644",
             '--- "a//w/e.ts"',
             "+++ /dev/null",
             "@@ -1,1 +0,0 @@",
             "-gone",
             "\\ No newline at end of file",
             'diff --git "a//w/a.ts" "b//w/a.ts"',
+            "new file mode 100644",
             "--- /dev/null",
             '+++ "b//w/a.ts"',
             "@@ -0,0 +1,1 @@",
@@ -16907,7 +20700,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         Effect.provide(
           Layer.mergeAll(
             IdAllocator.layer,
-            McpProviderSessions.layer,
+            layerAdapterServices,
             NodeServices.layer,
             NodeCrypto.layer,
           ),
@@ -16929,18 +20722,22 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         yield* harness.firstTerminal;
 
         const diffStrs = harness.events.flatMap((event) =>
-          event.type === "turn_item.updated" && event.turnItem.type === "file_change"
+          event.type === "turn_item.updated" &&
+          event.turnItem.type === "file_change" &&
+          event.turnItem.status === "completed"
             ? [event.turnItem.diffStr]
             : [],
         );
         assert.deepEqual(diffStrs, [
           [
             'diff --git "a//w/odd\\aname.txt" "b//w/odd\\aname.txt"',
+            "new file mode 100644",
             "--- /dev/null",
             '+++ "b//w/odd\\aname.txt"',
             "@@ -0,0 +1,1 @@",
             "+hello",
             'diff --git "a//w/z-normal.txt" "b//w/z-normal.txt"',
+            "new file mode 100644",
             "--- /dev/null",
             '+++ "b//w/z-normal.txt"',
             "@@ -0,0 +1,1 @@",
@@ -16953,7 +20750,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         Effect.provide(
           Layer.mergeAll(
             IdAllocator.layer,
-            McpProviderSessions.layer,
+            layerAdapterServices,
             NodeServices.layer,
             NodeCrypto.layer,
           ),
@@ -16975,13 +20772,16 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         yield* harness.firstTerminal;
 
         const diffStrs = harness.events.flatMap((event) =>
-          event.type === "turn_item.updated" && event.turnItem.type === "file_change"
+          event.type === "turn_item.updated" &&
+          event.turnItem.type === "file_change" &&
+          event.turnItem.status === "completed"
             ? [event.turnItem.diffStr]
             : [],
         );
         assert.deepEqual(diffStrs, [
           [
             'diff --git "a//w/note.patch" "b//w/note.patch"',
+            "new file mode 100644",
             "--- /dev/null",
             '+++ "b//w/note.patch"',
             "@@ -0,0 +1,4 @@",
@@ -16997,7 +20797,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         Effect.provide(
           Layer.mergeAll(
             IdAllocator.layer,
-            McpProviderSessions.layer,
+            layerAdapterServices,
             NodeServices.layer,
             NodeCrypto.layer,
           ),
@@ -17020,7 +20820,9 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         yield* harness.firstTerminal;
 
         const diffStrs = harness.events.flatMap((event) =>
-          event.type === "turn_item.updated" && event.turnItem.type === "file_change"
+          event.type === "turn_item.updated" &&
+          event.turnItem.type === "file_change" &&
+          event.turnItem.status === "completed"
             ? [event.turnItem.diffStr]
             : [],
         );
@@ -17034,9 +20836,11 @@ describe("CodexAdapterV2 post-settle continuation", () => {
             '+++ "b//w/d.ts"',
             "@@",
             'diff --git "a//w/empty.ts" "b//w/empty.ts"',
+            "new file mode 100644",
             "--- /dev/null",
             '+++ "b//w/empty.ts"',
             'diff --git "a//w/gone.ts" "b//w/gone.ts"',
+            "deleted file mode 100644",
             '--- "a//w/gone.ts"',
             "+++ /dev/null",
             "",
@@ -17047,7 +20851,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         Effect.provide(
           Layer.mergeAll(
             IdAllocator.layer,
-            McpProviderSessions.layer,
+            layerAdapterServices,
             NodeServices.layer,
             NodeCrypto.layer,
           ),
@@ -17161,7 +20965,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         Effect.provide(
           Layer.mergeAll(
             IdAllocator.layer,
-            McpProviderSessions.layer,
+            layerAdapterServices,
             NodeServices.layer,
             NodeCrypto.layer,
           ),
@@ -17227,7 +21031,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         Effect.provide(
           Layer.mergeAll(
             IdAllocator.layer,
-            McpProviderSessions.layer,
+            layerAdapterServices,
             NodeServices.layer,
             NodeCrypto.layer,
           ),

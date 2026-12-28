@@ -2,6 +2,7 @@ import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 import {
   createChatCanvasStore,
+  resolveCardLaneAnchor,
   selectCanvasMeasurements,
   resolveChatCanvasModel,
   type ChatCanvasMeasurements,
@@ -20,6 +21,7 @@ const measurements = (width: number, height = 900): ChatCanvasMeasurements => ({
   maxChatWidth: 768,
   maxHtmlPreviewWidth: 768,
   minChatWidth: 640,
+  detailsCardWidth: 280,
   composerHeight: 180,
   timelineGutter: 0,
   findBar: null,
@@ -46,6 +48,120 @@ describe("chat canvas model", () => {
     expect(resolve(1400, 900)).toBe("popover");
   });
 
+  it("gives the details card the width measured at a larger interface font size", () => {
+    const resolve = (width: number) =>
+      resolveChatCanvasModel({
+        measurements: { ...measurements(width), detailsCardWidth: 350 },
+        detailsCardMeasurement: null,
+        threadRef,
+        preview: null,
+        detailsCardInlineOpen: true,
+      });
+    expect(resolve(1400).detailsCardPlacement).toMatchObject({ x: 1038, width: 350 });
+    expect(resolve(1060).detailsCardMode).toBe("popover");
+  });
+
+  describe("while a panel transition hides the open card", () => {
+    // Comfortable chat width; the card fits beside the chat from 1012 px.
+    const settled = (width: number, maxChatWidth = 736): ChatCanvasMeasurements => ({
+      ...measurements(width),
+      maxChatWidth,
+      maxHtmlPreviewWidth: 1152,
+    });
+    const transitioning = (
+      previous: ChatCanvasMeasurements,
+      endWidth: number,
+      width = previous.width,
+    ): ChatCanvasMeasurements => ({
+      ...previous,
+      width,
+      narrowestWidth: Math.min(previous.narrowestWidth ?? previous.width, endWidth),
+      transition: { from: resolveCardLaneAnchor(previous), endWidth },
+    });
+    const resolve = (canvas: ChatCanvasMeasurements) => {
+      const model = resolveChatCanvasModel({
+        measurements: canvas,
+        detailsCardMeasurement: null,
+        threadRef,
+        preview: null,
+        detailsCardInlineOpen: true,
+      });
+      // The inset the browser computes from the live width, here the measured one.
+      const liveInsetEnd: number = new Function(
+        "max",
+        "min",
+        "clamp",
+        `return ${model.chatLaneInsetEnd.replaceAll("100%", String(canvas.width)).replaceAll("px", "")}`,
+      )(Math.max, Math.min, (low: number, value: number, high: number) =>
+        Math.min(high, Math.max(low, value)),
+      );
+      return { chat: model.layout.chat, htmlPreview: model.layout.htmlPreview, liveInsetEnd };
+    };
+
+    it("matches the settled layout at both ends and lays out for the live width between", () => {
+      for (const maxChatWidth of [736, 1152]) {
+        for (const [from, to] of [
+          [1100, 996],
+          [996, 1100],
+          [1116, 576],
+          [576, 1116],
+          [1450, 910],
+          [1116, 860],
+          [944, 1200],
+        ] as const) {
+          const start = settled(from, maxChatWidth);
+          for (const end of [from, to]) {
+            const { chat, htmlPreview } = resolve(settled(end, maxChatWidth));
+            expect(resolve(transitioning(start, to, end))).toMatchObject({ chat, htmlPreview });
+          }
+          const low = Math.min(from, to);
+          const frames = Array.from(
+            { length: Math.floor(Math.abs(to - from) / 4) + 1 },
+            (_, step) => resolve(transitioning(start, to, low + step * 4)),
+          );
+          for (const frame of frames) {
+            expect(frame.liveInsetEnd).toBeCloseTo(frame.chat.insetEnd, 6);
+          }
+          // Neither the chat nor a wider HTML preview doubles back on the way.
+          for (const value of [
+            (frame: (typeof frames)[number]) => frame.chat.left,
+            (frame: (typeof frames)[number]) => frame.chat.width,
+            (frame: (typeof frames)[number]) => frame.htmlPreview.width,
+          ]) {
+            const steps = frames
+              .slice(1)
+              .map((frame, index) => value(frame) - value(frames[index]!));
+            expect(
+              steps.every((step) => step >= -1e-6) || steps.every((step) => step <= 1e-6),
+              `${maxChatWidth} px chat, ${from} to ${to}`,
+            ).toBe(true);
+          }
+        }
+      }
+    });
+
+    it("keeps the chat still while the panel slides past it", () => {
+      const opening = transitioning(settled(1116), 576, 936);
+      expect(resolve(opening).chat).toEqual({ left: 56, width: 736, insetStart: 0, insetEnd: 88 });
+    });
+
+    it("carries on from the interrupted frame when a transition is replaced", () => {
+      for (const [from, to, interruptedAt] of [
+        [1116, 576, 936],
+        [576, 1116, 936],
+        [1100, 996, 1040],
+        [996, 1100, 1040],
+      ] as const) {
+        const interrupted = transitioning(settled(from), to, interruptedAt);
+        const reversed = transitioning(interrupted, from);
+        expect(resolve(reversed)).toEqual(resolve(interrupted));
+        expect(resolve({ ...reversed, width: from })).toMatchObject({
+          chat: resolve(settled(from)).chat,
+        });
+      }
+    });
+  });
+
   it("moves the card into a popover when a preview below it leaves too little height", () => {
     const resolve = (fullContentHeight: number) =>
       resolveChatCanvasModel({
@@ -58,6 +174,40 @@ describe("chat canvas model", () => {
     const model = resolve(400);
     expect(model.layout.overlapsDetailsCard).toBe(true);
     expect(model.detailsCardMode).toBe("popover");
+  });
+
+  it("moves a preview out from under an open details popover and back when it closes", () => {
+    const resolve = (
+      detailsCardPopoverOpen: boolean,
+      {
+        width = 844,
+        fullContentHeight = null as number | null,
+        y = 60,
+        detailsCardWidth = 280,
+      } = {},
+    ) =>
+      resolveChatCanvasModel({
+        measurements: { ...measurements(width, 700), detailsCardWidth },
+        detailsCardMeasurement:
+          fullContentHeight === null ? null : { threadRef, width: 280, fullContentHeight },
+        threadRef,
+        preview: { ...preview, width: 240, position: { x: width, y } },
+        detailsCardInlineOpen: false,
+        detailsCardPopoverOpen,
+      });
+    const closed = resolve(false);
+    expect(closed.detailsCardMode).toBe("popover");
+    expect(closed.layout.frame!.x).toBe(844 - 240 - 12);
+    const open = resolve(true).layout.frame!;
+    expect(open).toEqual({ ...closed.layout.frame!, x: 844 - 280 - 12 - 12 - 240 });
+    expect(resolve(true, { detailsCardWidth: 350 }).layout.frame!.x).toBe(844 - 350 - 24 - 240);
+    // A card that ends above the preview leaves it alone.
+    expect(resolve(true, { fullContentHeight: 200, y: 300 }).layout.frame).toEqual(
+      resolve(false, { fullContentHeight: 200, y: 300 }).layout.frame,
+    );
+    expect(resolve(true, { fullContentHeight: 400, y: 300 }).layout.frame!.x).toBe(open.x);
+    // Too narrow for both: part of the preview stays in reach left of the card.
+    expect(resolve(true, { width: 390 }).layout.frame!.x).toBe(12);
   });
 
   it("ignores a details card measured for another thread", () => {

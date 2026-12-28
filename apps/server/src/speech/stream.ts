@@ -15,11 +15,15 @@ import * as Scope from "effect/Scope";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import * as Socket from "effect/socket/Socket";
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
+import * as SessionStore from "../auth/SessionStore.ts";
 import * as SpeechService from "./SpeechService.ts";
 
 // A recording client streams audio continuously; behind a proxy a vanished
 // client never closes the server side, so silence is the only sign it is gone.
 const SPEECH_SOCKET_IDLE_TIMEOUT = "15 seconds";
+// A frame left unanswered this many idle periods (two minutes) means the engine is stuck;
+// the client gives up after the same time.
+const SPEECH_SOCKET_STALLED_PERIODS = 8;
 
 const decodeCommand = Schema.decodeUnknownEffect(Schema.fromJsonString(SpeechStreamCommand));
 
@@ -48,7 +52,12 @@ export const runSpeechSocket = Effect.fn("speech.runSocket")(function* (
         const command = yield* decodeCommand(data);
         if (command.type === "start") {
           if (stream) return yield* fail("Speech stream already started.");
-          stream = yield* speech.startStream(command.options).pipe(Scope.provide(scope));
+          stream = yield* speech
+            .startStream(command.options, {
+              audioEncoding: command.audioEncoding,
+              partialText: command.partialText,
+            })
+            .pipe(Scope.provide(scope));
           yield* send({ type: "ready" });
           return;
         }
@@ -77,11 +86,13 @@ export const runSpeechSocket = Effect.fn("speech.runSocket")(function* (
   let unanswered = 0;
   const activity = yield* Queue.sliding<void>(1);
   const idle = Effect.gen(function* () {
+    let silentPeriods = 0;
     while (true) {
       const heard = yield* Queue.take(activity).pipe(
         Effect.timeoutOption(SPEECH_SOCKET_IDLE_TIMEOUT),
       );
-      if (Option.isNone(heard) && unanswered === 0) return;
+      if (Option.isSome(heard)) silentPeriods = 0;
+      else if (unanswered === 0 || ++silentPeriods >= SPEECH_SOCKET_STALLED_PERIODS) return;
     }
   });
   const read = Effect.gen(function* () {
@@ -104,19 +115,13 @@ export const runSpeechSocket = Effect.fn("speech.runSocket")(function* (
       });
     }
   });
-  yield* Effect.raceFirst(read, idle).pipe(
-    Effect.timeoutOrElse({
-      duration: "10 minutes",
-      // The socket read loop is already interrupted here; its writer can no longer send.
-      orElse: () => Effect.void,
-    }),
-    Effect.ignore,
-  );
+  yield* Effect.raceFirst(read, idle).pipe(Effect.ignore);
 });
 
 export const speechStreamRouteLayer = Layer.unwrap(
   Effect.gen(function* () {
     const auth = yield* EnvironmentAuth.EnvironmentAuth;
+    const sessions = yield* SessionStore.SessionStore;
     const speech = yield* SpeechService.SpeechService;
     return HttpRouter.add(
       "GET",
@@ -130,7 +135,13 @@ export const speechStreamRouteLayer = Layer.unwrap(
         if (!session.success.scopes.includes(AuthOrchestrationOperateScope))
           return HttpServerResponse.empty({ status: 403 });
         const socket = yield* request.upgrade;
-        yield* runSpeechSocket(socket, speech).pipe(Effect.scoped);
+        yield* Effect.raceFirst(
+          runSpeechSocket(socket, speech).pipe(Effect.scoped),
+          // A failed check ends the stream too: it cannot show that the session still holds.
+          sessions
+            .awaitInvalidation(session.success.sessionId, session.success.proofKeyThumbprint)
+            .pipe(Effect.ignore),
+        );
         return HttpServerResponse.empty();
       }),
     );

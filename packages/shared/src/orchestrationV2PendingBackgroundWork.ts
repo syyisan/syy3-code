@@ -6,6 +6,7 @@ import type {
   OrchestrationV2TurnItem,
   ThreadId,
   ThreadPullRequestLink,
+  ThreadPullRequestWatch,
 } from "@t3tools/contracts";
 import { isOrchestrationV2WorkActive } from "@t3tools/contracts";
 import * as Predicate from "effect/Predicate";
@@ -105,6 +106,13 @@ export function backgroundWorkHoldsCompletion(
   return tasks.some(
     (task) => task.awaited === true || backgroundWorkKindHoldsCompletion(task.kind),
   );
+}
+
+/** agy pursues a goal only inside its process, while Codex and others resume theirs after a restart. */
+export function providerGoalEndsWithProcess(
+  thread: Pick<OrchestrationV2ProviderThread, "driver" | "goal">,
+): boolean {
+  return thread.driver === "antigravity" && thread.goal != null;
 }
 
 /** The agent waits on work only a person can finish, such as a sign-in link, so the thread asks for input. */
@@ -297,7 +305,8 @@ export function derivePendingBackgroundWork(input: {
   if (hasActiveRun) {
     return [];
   }
-  if (input.latestRun == null) {
+  // A rewind leaves the thread's pull request watches in place.
+  if (input.latestRun == null || input.latestRun.status === "rolled_back") {
     return pullRequestWatchTasks(input.pullRequests);
   }
   if (!isLatestRunSettledForBackgroundWait(input.latestRun)) {
@@ -370,6 +379,16 @@ export function derivePendingBackgroundWork(input: {
   });
 }
 
+/** When the watch last had something to wait for: it was asked for, its head moved or checks began. */
+export const pullRequestWatchMovedAt = (watch: ThreadPullRequestWatch): string =>
+  [watch.requestedAt, watch.pushedAt, watch.headMovedAt, watch.checksPendingSince].reduce<string>(
+    (latest, at) => (at !== undefined && at > latest ? at : latest),
+    watch.startedAt,
+  );
+
+export const pullRequestWatchHoldLapsed = (watch: ThreadPullRequestWatch): boolean =>
+  watch.holdLapsedAt !== undefined && watch.holdLapsedAt > pullRequestWatchMovedAt(watch);
+
 function pullRequestWatchTasks(
   pullRequests: ReadonlyArray<PendingBackgroundWorkPullRequest> | undefined,
 ): Array<PendingBackgroundWorkTask> {
@@ -384,9 +403,10 @@ function pullRequestWatchTasks(
             description: `Watching pull request #${link.number}`,
             kind: "monitor" as const,
             // Once every check finished, a person moves the PR next: the watch stays on but holds
-            // nothing, unless the agent said it acts on the PR itself. A merged PR's watch holds
+            // nothing, unless the agent said it acts on the PR itself. The same goes for checks that
+            // never finish. A merged PR's watch holds
             // until its read wakes the agent, so settling on merge waits.
-            ...(link.watch.checksPending === false &&
+            ...((link.watch.checksPending === false || pullRequestWatchHoldLapsed(link.watch)) &&
             link.watch.until !== "merged" &&
             link.snapshot?.state !== "merged"
               ? {}

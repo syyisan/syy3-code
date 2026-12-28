@@ -17,17 +17,21 @@ import {
 } from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 
 import { v2Now, v2Projection, v2ThreadId } from "./orchestrationV2TestFixtures.ts";
 import { applyOrchestrationV2ProjectionEvent } from "./orchestrationV2Projection.ts";
-import type { ThreadStructureVisibleTurnItem } from "./models.ts";
+import type { ThreadStructure, ThreadStructureVisibleTurnItem } from "./models.ts";
 import {
   createEnvironmentThreadDetailAtoms,
+  resolveLatestForkTarget,
   deriveWorkspaceMutationId,
+  makeThreadOutlineSelector,
   sameThreadStructure,
 } from "./threadDetail.ts";
+import { deriveThreadStructureRuntime } from "./threadExecution.ts";
 import { mergeOlderHistoryIntoProjection } from "./threadHistoryMerge.ts";
 import { EMPTY_ENVIRONMENT_THREAD_STATE } from "./threadState.ts";
 
@@ -201,6 +205,37 @@ describe("latestForkTargetAtom", () => {
       registry.dispose();
     }
   });
+
+  it("reads the target again when another load held the timeline", async () => {
+    const projection = withItem({ ...assistant, runId: null, status: "completed" });
+    const stateFor = (historyCursor: string) =>
+      AsyncResult.success({
+        ...EMPTY_ENVIRONMENT_THREAD_STATE,
+        data: Option.some({ ...projection, visibleTurnItems: [], turnItems: [] }),
+        history: { ...EMPTY_ENVIRONMENT_THREAD_STATE.history, historyCursor, hasMoreHistory: true },
+      });
+    const state = Atom.make(stateFor("first"));
+    const target = createEnvironmentThreadDetailAtoms(() => state).latestForkTargetAtom({
+      environmentId: EnvironmentId.make("env"),
+      threadId: v2ThreadId,
+    });
+    const registry = AtomRegistry.make();
+    const asked: Array<string | undefined> = [];
+    const loadEarlier = {
+      label: "load-earlier",
+      run: () => {
+        asked.push(registry.get(target)?.cursor);
+        if (asked.length === 1) {
+          registry.set(state, stateFor("second"));
+          return Effect.succeed({ _tag: "busy" as const });
+        }
+        return Effect.succeed({ _tag: "noop" as const });
+      },
+    };
+    await resolveLatestForkTarget(registry, target, loadEarlier as never);
+    expect(asked).toEqual(["first", "second"]);
+    registry.dispose();
+  });
 });
 
 describe("lastVisitedAtAtom", () => {
@@ -340,6 +375,35 @@ describe("timelineVisibleTurnItemsAtom", () => {
 
     push({ ...assistant, text: "Hello", streaming: false, status: "completed" });
     expect(registry.get(timelineAtom)[0]?.item).toMatchObject({ text: "Hello", streaming: false });
+    registry.dispose();
+  });
+
+  it("follows a streaming reply's first visible text", () => {
+    const stateAtom = Atom.make(
+      AsyncResult.success({
+        ...EMPTY_ENVIRONMENT_THREAD_STATE,
+        data: Option.some<OrchestrationV2ThreadProjection>(withItem({ ...assistant, text: "" })),
+      }),
+    );
+    const details = createEnvironmentThreadDetailAtoms(() => stateAtom);
+    const timelineAtom = details.timelineVisibleTurnItemsAtom(ref);
+    const registry = AtomRegistry.make();
+    registry.mount(timelineAtom);
+    const push = (text: string) =>
+      registry.set(
+        stateAtom,
+        AsyncResult.success({
+          ...EMPTY_ENVIRONMENT_THREAD_STATE,
+          data: Option.some(withItem({ ...assistant, text, updatedAt: later }, later)),
+        }),
+      );
+    const blank = registry.get(timelineAtom);
+
+    push("\n");
+    expect(registry.get(timelineAtom)).toBe(blank);
+
+    push("\nHi");
+    expect(registry.get(timelineAtom)[0]?.item).toMatchObject({ text: "\nHi" });
     registry.dispose();
   });
 });
@@ -551,6 +615,42 @@ it("follows a Stop and its unresponsive mark through the quiet thread", () => {
   } as unknown as OrchestrationV2TurnItem;
   registry.set(stateAtom, state({ ...running, turnItems: [unresponsive] }));
   expect(registry.get(runStop)?.state).toBe("unresponsive");
+  registry.dispose();
+});
+
+it("blocks promoting a queued message when only the Stop marker arrives", () => {
+  const ref = { environmentId: EnvironmentId.make("environment-1"), threadId: v2ThreadId };
+  const running = {
+    ...v2Projection,
+    thread: { ...v2Projection.thread, activeProviderThreadId: "provider-thread" },
+    runs: [
+      { id: "active", ordinal: 1, status: "running", userMessageId: "first", activeAttemptId: "a" },
+      { id: "queued", ordinal: 2, status: "queued", userMessageId: "second" },
+    ],
+    providerThreads: [{ id: "provider-thread", providerSessionId: "session" }],
+    providerSessions: [
+      {
+        id: "session",
+        status: "running",
+        capabilities: { turns: { supportsActiveSteering: true } },
+      },
+    ],
+    providerTurns: [{ runAttemptId: "a", status: "running" }],
+  } as unknown as OrchestrationV2ThreadProjection;
+  const state = (projection: OrchestrationV2ThreadProjection) =>
+    AsyncResult.success({ ...EMPTY_ENVIRONMENT_THREAD_STATE, data: Option.some(projection) });
+  const stateAtom = Atom.make(state(running));
+  const queue = createEnvironmentThreadDetailAtoms(() => stateAtom).queueWorkflowAtom(ref);
+  const registry = AtomRegistry.make();
+  registry.mount(queue);
+  expect(registry.get(queue)?.queuedRuns[0]?.stopBlocksPromotion).toBe(false);
+
+  const stop = {
+    runId: "active",
+    type: "run_interrupt_request",
+  } as unknown as OrchestrationV2TurnItem;
+  registry.set(stateAtom, state({ ...running, turnItems: [stop] }));
+  expect(registry.get(queue)?.queuedRuns[0]?.stopBlocksPromotion).toBe(true);
   registry.dispose();
 });
 
@@ -917,4 +1017,122 @@ it("matches fresh structure readers and notifies like them across active-turn up
   expect(quietChanges).toBe(7);
   expect(rowNotifications).toBe(quietChanges);
   registry.dispose();
+});
+
+const selectRuntimeStatus = (structure: ThreadStructure | null) =>
+  structure === null ? null : (deriveThreadStructureRuntime(structure)?.status ?? null);
+const selectUserRows = (rows: ReadonlyArray<ThreadStructureVisibleTurnItem>) =>
+  rows.filter((row) => row.item.type === "user_message");
+
+it("holds the outline and selected values through tool calls and follows the run ending", () => {
+  const ref = { environmentId: EnvironmentId.make("environment-1"), threadId: v2ThreadId };
+  const run = {
+    id: RunId.make("run-1"),
+    ordinal: 1,
+    status: "running",
+    userMessageId: MessageId.make("message-user"),
+    activeAttemptId: null,
+    requestedAt: v2Now,
+    startedAt: v2Now,
+    completedAt: null,
+  } as unknown as OrchestrationV2Run;
+  const command = (id: string, ordinal: number, status: "running" | "completed") =>
+    ({
+      ...assistant,
+      id: TurnItemId.make(id),
+      ordinal,
+      status,
+      completedAt: status === "completed" ? later : null,
+      updatedAt: later,
+      type: "command_execution",
+      input: "ls",
+      output: "",
+      exitCode: status === "completed" ? 0 : null,
+    }) as unknown as OrchestrationV2TurnItem;
+  const node = (id: string, status: "running" | "completed") => ({
+    id: EventId.make(`event-${id}-${status}`),
+    type: "node.updated" as const,
+    threadId: v2ThreadId,
+    occurredAt: later,
+    payload: { id: NodeId.make(id), runId: run.id, kind: "tool", status },
+  });
+  const state = (projection: OrchestrationV2ThreadProjection) =>
+    AsyncResult.success({ ...EMPTY_ENVIRONMENT_THREAD_STATE, data: Option.some(projection) });
+  let projection: OrchestrationV2ThreadProjection = {
+    ...withItem({
+      ...assistant,
+      id: TurnItemId.make("item-user"),
+      ordinal: 0,
+      type: "user_message",
+    } as never),
+    runs: [run],
+  };
+  const stateAtom = Atom.make(state(projection));
+  const details = createEnvironmentThreadDetailAtoms(() => stateAtom);
+  const registry = AtomRegistry.make();
+  const counts = { structure: 0, outline: 0, runtime: 0, userRows: 0 };
+  const atoms = {
+    structure: details.quietThreadAtom(ref),
+    outline: details.threadOutlineAtom(ref),
+    runtime: details.structureValueAtom(ref, selectRuntimeStatus),
+    userRows: details.quietVisibleTurnItemsValueAtom(ref, selectUserRows),
+  };
+  registry.subscribe(atoms.structure, () => counts.structure++);
+  registry.subscribe(atoms.outline, () => counts.outline++);
+  registry.subscribe(atoms.runtime, () => counts.runtime++);
+  registry.subscribe(atoms.userRows, () => counts.userRows++);
+  expect(details.structureValueAtom(ref, selectRuntimeStatus)).toBe(atoms.runtime);
+  expect(registry.get(atoms.runtime)).toBe("running");
+  expect(registry.get(atoms.userRows)).toHaveLength(1);
+  const apply = (event: Parameters<typeof applyOrchestrationV2ProjectionEvent>[1]) => {
+    projection = applyOrchestrationV2ProjectionEvent(projection, event)!;
+    registry.set(stateAtom, state(projection));
+  };
+
+  for (const [index, id] of ["first", "second"].entries()) {
+    // Reply text streamed between tool calls replaces its message without a structure change.
+    apply({
+      id: EventId.make(`event-message-${id}`),
+      type: "message.updated",
+      threadId: v2ThreadId,
+      occurredAt: later,
+      payload: { ...assistantMessage, text: `Hello ${id}`, updatedAt: later },
+    });
+    apply(node(`node-${id}`, "running") as never);
+    projection = replaceItem(projection, command(`item-${id}`, index + 2, "running"));
+    registry.set(stateAtom, state(projection));
+    projection = replaceItem(projection, command(`item-${id}`, index + 2, "completed"));
+    registry.set(stateAtom, state(projection));
+    apply(node(`node-${id}`, "completed") as never);
+  }
+  expect(counts.structure).toBe(8);
+  expect(counts, "tool calls reached readers that do not show them").toMatchObject({
+    outline: 0,
+    runtime: 0,
+    userRows: 0,
+  });
+  expect(registry.get(atoms.structure)?.projection.visibleTurnItems).toHaveLength(3);
+
+  apply({
+    id: EventId.make("event-run-completed"),
+    type: "run.updated",
+    threadId: v2ThreadId,
+    occurredAt: later,
+    payload: { ...run, status: "completed", completedAt: later },
+  } as never);
+  expect(counts).toMatchObject({ outline: 1, runtime: 1, userRows: 0 });
+  expect(registry.get(atoms.outline)?.projection.runs[0]?.status).toBe("completed");
+  expect(registry.get(atoms.runtime)).toBe("completed");
+  registry.dispose();
+});
+
+it("makes a new outline for the same structure in another environment", () => {
+  const select = makeThreadOutlineSelector();
+  const structure = v2Projection as unknown as ThreadStructure;
+  const here = EnvironmentId.make("environment-1");
+  const there = EnvironmentId.make("environment-2");
+  const first = select({ environmentId: here, projection: structure });
+  expect(select({ environmentId: here, projection: structure })).toBe(first);
+  expect(select({ environmentId: there, projection: structure })?.environmentId).toBe(there);
+  expect(select({ environmentId: here, projection: { ...structure } })?.environmentId).toBe(here);
 });

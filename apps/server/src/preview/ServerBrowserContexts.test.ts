@@ -13,6 +13,7 @@ import * as Effect from "effect/Effect";
 import { chromium, type Browser, type BrowserContext, type BrowserType } from "playwright-core";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
+import { PASSKEYS_SCRIPT } from "./passkeysScript.ts";
 import { presentAsChrome, ServerBrowserContexts } from "./ServerBrowserContexts.ts";
 
 const teamProfile = NodePath.join("/test/profiles", "work%2Fteam");
@@ -35,6 +36,7 @@ const makeContext = () => {
   return {
     on: vi.fn((event: string, listener: () => void) => events.on(event, listener)),
     pages: vi.fn(() => []),
+    addInitScript: vi.fn(async () => {}),
     newPage: vi.fn(async () => ({ once: vi.fn() })),
     isClosed: () => closed,
     close: vi.fn(async () => {
@@ -188,6 +190,8 @@ describe("ServerBrowserContexts", () => {
     const persistent = await pool.contextFor("work/team");
     expect(await pool.contextFor("work/team")).toBe(persistent);
     expect(await pool.contextFor("work/team", "agent")).not.toBe(persistent);
+    expect(human.addInitScript).toHaveBeenCalledExactlyOnceWith(PASSKEYS_SCRIPT);
+    expect(browser.created[0]!.addInitScript).toHaveBeenCalledExactlyOnceWith(PASSKEYS_SCRIPT);
     expect(launches.persistent).toHaveBeenCalledExactlyOnceWith(
       teamProfile,
       expect.objectContaining({ chromiumSandbox: true, executablePath: "/test/chromium-launcher" }),

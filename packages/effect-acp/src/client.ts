@@ -32,7 +32,7 @@ import { makeChildStdio, makeTerminationError } from "./_internal/stdio.ts";
 const decodeElicitationRequest = Schema.decodeUnknownEffect(
   Schema.Union([AcpSchemaV2.CreateElicitationRequest, AcpSchemaV1.CreateElicitationRequest]),
 );
-// ACP session notices postdate the pinned v1.21 and v2 alpha.3 schemas, so they arrive as unknown updates.
+// ACP session notices postdate the pinned v1.35 and v2 alpha.3 schemas, so they arrive as unknown updates.
 const decodeNoticeUpdate = Schema.decodeUnknownOption(
   Schema.Struct({
     sessionUpdate: Schema.Literal("notice"),
@@ -313,6 +313,27 @@ function normalizeToolCallContent(content: AcpSchemaV2.ToolCallContent): AcpSche
   return content as Extract<AcpSchemaV2.ToolCallContent, { readonly type: "diff" }>;
 }
 
+const hasType = (value: unknown): value is { readonly type: string } =>
+  Predicate.hasProperty(value, "type") && typeof value.type === "string";
+
+/**
+ * v1 content reaches consumers as is, except the entries they cannot show. The open v2 decoder
+ * accepts a v1 `tool_call` without checking its content, so an entry can be any JSON value.
+ */
+function withNormalizedV1ToolContent<T extends { readonly content?: unknown }>(toolCall: T): T {
+  if (!Array.isArray(toolCall.content)) return toolCall;
+  return {
+    ...toolCall,
+    content: toolCall.content.map((entry: unknown): AcpSchema.ToolCallContent => {
+      if (!hasType(entry)) return { type: "_t3_unknown", originalType: "unknown", raw: entry };
+      if (entry.type === "content" && !("content" in entry && hasType(entry.content))) {
+        return { type: "_t3_unknown", originalType: entry.type, raw: entry };
+      }
+      return normalizeToolCallContent(entry as AcpSchemaV2.ToolCallContent);
+    }),
+  };
+}
+
 function normalizeToolCallUpdate(update: AcpSchemaV2.ToolCallUpdate): AcpSchema.ToolCallUpdate {
   return {
     toolCallId: update.toolCallId,
@@ -529,14 +550,17 @@ function normalizeV1SessionUpdate(
           },
     };
   }
-  const update = notification.update;
-  // v1 defines a null tool name as unchanged; v2 consumers read null as a clear.
   if (
-    (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") &&
-    update.name === null
+    notification.update.sessionUpdate === "tool_call" ||
+    notification.update.sessionUpdate === "tool_call_update"
   ) {
-    const { name: _name, ...rest } = update;
-    return { ...notification, update: rest } as unknown as AcpSchema.SessionNotification;
+    const update = withNormalizedV1ToolContent(notification.update);
+    // v1 defines a null tool name as unchanged; v2 consumers read null as a clear.
+    const { name, ...rest } = update;
+    return {
+      ...notification,
+      update: name === null ? rest : update,
+    } as unknown as AcpSchema.SessionNotification;
   }
   if (notification.update.sessionUpdate !== "available_commands_update") {
     return notification as unknown as AcpSchema.SessionNotification;
@@ -949,7 +973,10 @@ export const make = Effect.fn("effect-acp/AcpClient.make")(function* (
         runHandler(
           coreHandlers.requestPermission,
           "toolCall" in payload
-            ? (payload as AcpSchema.RequestPermissionRequest)
+            ? ({
+                ...payload,
+                toolCall: withNormalizedV1ToolContent(payload.toolCall),
+              } as AcpSchema.RequestPermissionRequest)
             : normalizePermissionRequest(
                 payload,
                 requestContext(requestId, CLIENT_METHODS.session_request_permission),

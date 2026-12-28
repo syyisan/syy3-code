@@ -253,6 +253,34 @@ it.effect("does not keep credentials of other threads alive", () =>
   }),
 );
 
+it.effect("stops idle sessions without a request, and revives none before it is stopped", () =>
+  Effect.gen(function* () {
+    let timestamp = 1_000;
+    const registry = yield* makeRegistry(() => timestamp);
+    const threadId = ThreadId.make("thread-idle");
+    const { config } = yield* registry.issue({
+      threadId,
+      providerInstanceId: ProviderInstanceId.make("claude"),
+    });
+    const order: Array<string> = [];
+    const stop = (ids: ReadonlySet<string>) =>
+      Effect.yieldNow.pipe(Effect.andThen(Effect.sync(() => void order.push(...ids))));
+    timestamp += 100;
+    yield* registry.stopExpired(stop);
+    expect(order).toEqual([]);
+    timestamp += 1;
+    const stopping = yield* registry
+      .stopExpired(stop)
+      .pipe(Effect.forkChild({ startImmediately: true }));
+    yield* registry.touch(threadId);
+    order.push("touched");
+    yield* Fiber.join(stopping);
+    expect(order).toEqual([config.providerSessionId, "touched"]);
+    yield* registry.stopExpired(stop);
+    expect(order).toHaveLength(2);
+  }),
+);
+
 it.effect("only a trusted touch restores an expired token with its original scope", () =>
   Effect.gen(function* () {
     let timestamp = 1_000;

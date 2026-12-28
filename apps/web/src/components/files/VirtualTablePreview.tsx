@@ -2,7 +2,7 @@
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import { useClientSettings } from "~/hooks/useSettings";
 import { observeResize } from "~/lib/observeResize";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
+import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
 import { PREVIEW_PAGE_ROWS } from "./largeTextProtocol";
 import { selectRenderedContentOnSelectAll } from "./fileSurfaceChrome";
 
@@ -14,6 +14,9 @@ export default function VirtualTablePreview(props: {
   readonly loadPage?: (page: number) => void;
   readonly onCopyAll?: (clipboard: DataTransfer) => void;
   readonly header?: readonly string[] | undefined;
+  /** Zero-based positions in the sheet, in order, when some rows or columns are left out. */
+  readonly rowIndexes?: readonly number[] | undefined;
+  readonly columnIndexes?: readonly number[] | undefined;
   readonly source?: boolean;
   readonly wrap?: boolean;
   readonly revealLine?: number | null;
@@ -24,7 +27,10 @@ export default function VirtualTablePreview(props: {
   const [size, setSize] = useState({ width: 0, height: 600 });
   const { width } = size;
   // px-2 padding plus ~8px per text-xs digit; 56px holds five digits.
-  const rowHeader = Math.max(56, 16 + 8 * String(props.count).length);
+  const rowHeader = Math.max(
+    56,
+    16 + 8 * String((props.rowIndexes?.at(-1) ?? props.count - 1) + 1).length,
+  );
   const available = width - rowHeader;
   const measureRef = useRef<HTMLTableElement>(null);
   const [measurement, setMeasurement] = useState<{
@@ -168,21 +174,23 @@ export default function VirtualTablePreview(props: {
               />
               <div style={{ width: offset(firstColumn), flexShrink: 0 }} />
               {columns.map((column) => (
-                <Tooltip key={column}>
-                  <TooltipTrigger
-                    render={
-                      <div
-                        role="columnheader"
-                        aria-colindex={column + 1}
-                        className="shrink-0 overflow-hidden border-r border-border/40 px-3 py-1.5 text-ellipsis whitespace-pre"
-                        style={{ width: sizes[column] }}
-                      >
-                        {props.header?.[column] ?? columnLabel(column)}
-                      </div>
-                    }
-                  />
-                  <TooltipPopup>{props.header?.[column] ?? columnLabel(column)}</TooltipPopup>
-                </Tooltip>
+                <SharedTooltipTrigger
+                  key={column}
+                  render={
+                    <div
+                      role="columnheader"
+                      aria-colindex={column + 1}
+                      className="shrink-0 overflow-hidden border-r border-border/40 px-3 py-1.5 text-ellipsis whitespace-pre"
+                      style={{ width: sizes[column] }}
+                    >
+                      {props.header?.[column] ??
+                        columnLabel(props.columnIndexes?.[column] ?? column)}
+                    </div>
+                  }
+                  label={
+                    props.header?.[column] ?? columnLabel(props.columnIndexes?.[column] ?? column)
+                  }
+                />
               ))}
             </div>
           ) : null}
@@ -256,7 +264,9 @@ function RowPage(
                 transform: props.source ? undefined : "translateX(var(--preview-scroll-left, 0px))",
               }}
             >
-              <span className="sticky top-0 block">{index + (props.header ? 0 : 1)}</span>
+              <span className="sticky top-0 block">
+                {(props.rowIndexes?.[index] ?? index - (props.header ? 1 : 0)) + 1}
+              </span>
             </div>
             {!props.source ? (
               <div

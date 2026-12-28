@@ -22,6 +22,7 @@ import {
 import * as ByteSize from "effect/ByteSize";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import { HttpRouter, HttpServerRequest, HttpServerResponse, Multipart } from "effect/http";
@@ -30,7 +31,7 @@ import * as HttpIncomingMessage from "effect/http/HttpIncomingMessage";
 import { htmlRenderFileName } from "@t3tools/shared/htmlRender";
 
 import { eventStreamResponse } from "../eventStreamResponse.ts";
-import { assetFileResponse, downloadContentDisposition } from "../http.ts";
+import { assetByteRange, assetFileResponse, downloadContentDisposition } from "../http.ts";
 import type { GuestUpload } from "./guestAttachments.ts";
 import { GuestShareAccessError, GuestShareService } from "./GuestShareService.ts";
 
@@ -204,11 +205,18 @@ const streamRoute = HttpRouter.add(
   "GET",
   `${GUEST_ROUTE_PREFIX}/stream`,
   Effect.gen(function* () {
+    const request = yield* HttpServerRequest.HttpServerRequest;
+    const params = new URLSearchParams(request.url.split("?", 2)[1] ?? "");
+    const compactTurnItems = params.get("compactTurnItems") === "1";
+    const dedupeBodies = params.get("dedupeBodies") === "1";
+    const compactIds = params.get("compactIds") === "1";
     const guestShares = yield* GuestShareService;
-    return yield* guestShares.stream(yield* sessionToken).pipe(
-      Effect.map((events) => eventStreamResponse(events, encodeStreamEvent)),
-      Effect.catchTags({ GuestShareAccessError: errorResponse }),
-    );
+    return yield* guestShares
+      .stream(yield* sessionToken, { compactTurnItems, dedupeBodies, compactIds })
+      .pipe(
+        Effect.map((events) => eventStreamResponse(events, encodeStreamEvent)),
+        Effect.catchTags({ GuestShareAccessError: errorResponse }),
+      );
   }),
 );
 
@@ -257,7 +265,7 @@ const itemRoute = HttpRouter.add(
     return yield* guestShares.item(yield* sessionToken, itemId).pipe(
       Effect.flatMap((result) =>
         encodeItem(result).pipe(
-          Effect.mapError(() => new GuestShareAccessError({ reason: "unavailable" })),
+          Effect.mapError((cause) => new GuestShareAccessError({ reason: "unavailable", cause })),
         ),
       ),
       Effect.map((body) => HttpServerResponse.jsonUnsafe(body, { headers: NO_STORE })),
@@ -271,13 +279,15 @@ const historyRoute = HttpRouter.add(
   GUEST_HISTORY_ROUTE,
   Effect.gen(function* () {
     const request = yield* HttpServerRequest.HttpServerRequest;
-    const cursor = new URLSearchParams(request.url.split("?", 2)[1] ?? "").get("cursor");
+    const params = new URLSearchParams(request.url.split("?", 2)[1] ?? "");
+    const cursor = params.get("cursor");
     if (!cursor) return yield* badRequest;
+    const compactIds = params.get("compactIds") === "1";
     const guestShares = yield* GuestShareService;
     return yield* guestShares.history(yield* sessionToken, cursor).pipe(
       Effect.flatMap((page) =>
-        encodeHistoryPage(page).pipe(
-          Effect.mapError(() => new GuestShareAccessError({ reason: "unavailable" })),
+        encodeHistoryPage(compactIds ? { ...page, idTable: true as const } : page).pipe(
+          Effect.mapError((cause) => new GuestShareAccessError({ reason: "unavailable", cause })),
         ),
       ),
       Effect.map((body) => HttpServerResponse.jsonUnsafe(body, { headers: NO_STORE })),
@@ -302,6 +312,27 @@ const commandOutputRoute = HttpRouter.add(
   }),
 );
 
+/** A stored file, or the part of it that the page asks for to see whether it moves. */
+const storedFileResponse = Effect.fn("guest.storedFileResponse")(function* (
+  path: string,
+  headers: Record<string, string>,
+) {
+  const request = yield* HttpServerRequest.HttpServerRequest;
+  const fs = yield* FileSystem.FileSystem;
+  const range =
+    request.headers.range === undefined || request.headers["if-range"] !== undefined
+      ? null
+      : assetByteRange(request.headers.range, (yield* fs.stat(path)).size);
+  if (range === null) return yield* HttpServerResponse.file(path, { headers });
+  if (range._tag === "Unsatisfiable") return HttpServerResponse.empty({ status: 416, headers });
+  return yield* HttpServerResponse.file(path, {
+    status: 206,
+    offset: range.offset,
+    bytesToRead: range.bytesToRead,
+    headers: { ...headers, "content-range": range.contentRange },
+  });
+});
+
 // Images of the four checked types load inline; anything else downloads as bytes, so a guest's
 // HTML or SVG never renders as a page on this origin.
 const attachmentRoute = HttpRouter.add(
@@ -314,17 +345,15 @@ const attachmentRoute = HttpRouter.add(
     const guestShares = yield* GuestShareService;
     return yield* guestShares.attachment(yield* sessionToken, attachmentId).pipe(
       Effect.flatMap(({ path, attachment }) =>
-        HttpServerResponse.file(path, {
-          headers: {
-            ...FILE_HEADERS,
-            ...(attachment.type === "image" &&
-            isProviderSendTurnSupportedImageMimeType(attachment.mimeType)
-              ? { "content-type": attachment.mimeType }
-              : {
-                  "content-type": "application/octet-stream",
-                  "content-disposition": downloadContentDisposition(attachment.name),
-                }),
-          },
+        storedFileResponse(path, {
+          ...FILE_HEADERS,
+          ...(attachment.type === "image" &&
+          isProviderSendTurnSupportedImageMimeType(attachment.mimeType)
+            ? { "content-type": attachment.mimeType }
+            : {
+                "content-type": "application/octet-stream",
+                "content-disposition": downloadContentDisposition(attachment.name),
+              }),
         }),
       ),
       Effect.catchTags({ GuestShareAccessError: errorResponse }),
@@ -344,7 +373,7 @@ const mediaRoute = HttpRouter.add(
     const guestShares = yield* GuestShareService;
     return yield* guestShares.media(yield* sessionToken, path).pipe(
       Effect.flatMap(({ path, mimeType }) =>
-        HttpServerResponse.file(path, { headers: { ...FILE_HEADERS, "content-type": mimeType } }),
+        storedFileResponse(path, { ...FILE_HEADERS, "content-type": mimeType }),
       ),
       Effect.catchTags({ GuestShareAccessError: errorResponse }),
       Effect.orElseSucceed(() => HttpServerResponse.empty({ status: 500, headers: NO_STORE })),

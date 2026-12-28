@@ -77,6 +77,7 @@ export class ConnectionDriver extends Context.Service<
     readonly connect: (
       entry: ConnectionCatalogEntry,
       reportProgress: (progress: ConnectionDriverProgress) => Effect.Effect<void>,
+      silentRouteOffset?: number,
     ) => Effect.Effect<EnvironmentConnectionLease, ConnectionAttemptError, Scope.Scope>;
     readonly preflight: (
       entry: ConnectionCatalogEntry,
@@ -93,6 +94,8 @@ export const connectOverRoutes = Effect.fn("ConnectionDriver.connectOverRoutes")
   connectRoute: (
     route: ConnectionRoute,
   ) => Effect.Effect<RouteConnection, ConnectionAttemptError, R | Scope.Scope>,
+  /** Which silent route to try first. Retries advance it, so a route that hangs starves no other. */
+  silentRouteOffset = 0,
 ) {
   const routes = usableRoutes(entry);
   const attemptScope = yield* Scope.Scope;
@@ -101,6 +104,7 @@ export const connectOverRoutes = Effect.fn("ConnectionDriver.connectOverRoutes")
   let firstTransient: ConnectionAttemptError | undefined;
   let blocked: ConnectionAttemptError | undefined;
   let relayRefused: ConnectionAttemptError | undefined;
+  let transportRefused: ConnectionAttemptError | undefined;
   const refusedRouteIds: Array<string> = [];
   // Each route gets its own scope so a half-open session closes before the next try.
   const attempt = Effect.fnUntraced(function* (route: ConnectionRoute) {
@@ -115,6 +119,9 @@ export const connectOverRoutes = Effect.fn("ConnectionDriver.connectOverRoutes")
         transient ??= result.failure;
         firstTransient ??= result.failure;
       }
+      // It speaks for this route only: another one may be a transport the host accepts.
+      else if (result.failure.failureCause === "transport_not_allowed")
+        transportRefused ??= result.failure;
       // A Remote Connect refusal cannot explain why a direct route failed.
       else if (result.failure.hop === "relay" || result.failure.hop === "tunnel")
         relayRefused ??= result.failure;
@@ -135,20 +142,21 @@ export const connectOverRoutes = Effect.fn("ConnectionDriver.connectOverRoutes")
     const kind = connectionRouteKind(route);
     return kind === "loopback" || kind === "lan";
   });
+  const afterFirstAnswer = (candidates: typeof checks, graceMs: number) =>
+    Effect.raceAll(
+      candidates.map((check) =>
+        Fiber.join(check).pipe(Effect.filterOrFail((answer) => answer === "answered")),
+      ),
+    ).pipe(
+      Effect.andThen(Effect.sleep(graceMs)),
+      Effect.catch(() => Effect.never),
+    );
   const nearbyHeadStart = !isNearby.includes(false)
     ? headStart
-    : yield* Effect.raceAll(
-        checks
-          .filter((_, index) => !isNearby[index])
-          .map((check) =>
-            Fiber.join(check).pipe(Effect.filterOrFail((answer) => answer === "answered")),
-          ),
-      ).pipe(
-        Effect.andThen(Effect.sleep(NEARBY_ROUTE_GRACE_MS)),
-        Effect.catch(() => Effect.never),
-        Effect.raceFirst(Fiber.join(headStart)),
-        Effect.forkChild,
-      );
+    : yield* afterFirstAnswer(
+        checks.filter((_, index) => !isNearby[index]),
+        NEARBY_ROUTE_GRACE_MS,
+      ).pipe(Effect.raceFirst(Fiber.join(headStart)), Effect.forkChild);
   const silent: Array<{ readonly route: ConnectionRoute; readonly index: number }> = [];
   for (const [index, route] of routes.entries()) {
     const check = yield* Effect.raceFirst(
@@ -166,27 +174,46 @@ export const connectOverRoutes = Effect.fn("ConnectionDriver.connectOverRoutes")
     // An incompatible server is the same server on every route.
     if (result.failure.reason === "unsupported") return yield* result.failure;
   }
-  const late = yield* Effect.forEach(silent, ({ index }) => Fiber.join(checks[index]!), {
-    concurrency: "unbounded",
-  });
-  const answeredLate = silent.filter((_, position) => late[position] !== "silent");
-  const stillSilent = silent.filter((_, position) => late[position] === "silent");
-  for (const { route } of [...answeredLate, ...stillSilent]) {
+  const stillSilent: Array<ConnectionRoute> = [];
+  if (silent.length > 0) {
+    // Once a late route answers, the others get one more head start and no more.
+    // Taking the first answer outright would mean a reconnect a minute later
+    // whenever a route saved above it was only a little slower.
+    const lateDeadline = yield* afterFirstAnswer(
+      silent.map(({ index }) => checks[index]!),
+      ROUTE_CHECK_HEAD_START_MS,
+    ).pipe(Effect.forkChild);
+    for (const { route, index } of silent) {
+      const check = yield* Effect.raceFirst(
+        Fiber.join(checks[index]!),
+        Fiber.join(lateDeadline).pipe(Effect.as<RouteCheck>("silent")),
+      );
+      if (check === "silent") {
+        stillSilent.push(route);
+        continue;
+      }
+      const result = yield* attempt(route);
+      if (result._tag === "Success") return { ...result.success, refusedRouteIds };
+      if (result.failure.reason === "unsupported") return yield* result.failure;
+    }
+  }
+  const firstSilent = silentRouteOffset % Math.max(1, stillSilent.length);
+  for (const route of [...stillSilent.slice(firstSilent), ...stillSilent.slice(0, firstSilent)]) {
     // A route still silent after its whole check can hold the attempt open far
     // longer than the check did. Once another route failed in a way that
     // retries, the retry reaches it sooner than waiting here would.
-    const neverAnswered = stillSilent.some((entry) => entry.route === route);
-    if (transient !== undefined && neverAnswered) break;
+    if (transient !== undefined) break;
     const result = yield* attempt(route);
     if (result._tag === "Success") return { ...result.success, refusedRouteIds };
     if (result.failure.reason === "unsupported") return yield* result.failure;
     // A route that never answered cannot explain why a host that answered refused.
-    if (neverAnswered && (blocked ?? relayRefused) !== undefined) transient = undefined;
+    if ((blocked ?? relayRefused) !== undefined) transient = undefined;
   }
   return yield* (
     transient ??
     blocked ??
     firstTransient ??
+    transportRefused ??
     relayRefused ??
     new ConnectionTransientError({
       reason: "endpoint-unavailable",
@@ -229,6 +256,8 @@ export const make = Effect.gen(function* () {
     fetchRemoteEnvironmentDescriptor({
       httpBaseUrl,
       timeoutMs: ROUTE_CHECK_TIMEOUT_MS,
+      // A second request would have only 500 ms left before the check ends.
+      hedge: false,
     }).pipe(
       Effect.option,
       // The connect this check leads to skips its own read. Every answer, even a
@@ -292,16 +321,39 @@ export const make = Effect.gen(function* () {
         onFailure: (mapped) =>
           Effect.fail(
             mapped._tag === "ConnectionBlockedError" &&
-              (mapped.reason === "authentication" || mapped.reason === "permission")
+              (mapped.reason === "authentication" ||
+                mapped.reason === "permission" ||
+                mapped.failureCause === "transport_not_allowed")
               ? mapped
               : transportError,
           ),
       }),
     );
 
+  // A page's own server is dialed with its cookie, so no request before the socket can name a
+  // refused transport. The descriptor is public and refused the same way.
+  const explainPrimaryHandshakeFailure = (
+    prepared: PreparedConnection,
+    transportError: ConnectionAttemptError,
+  ) =>
+    fetchRemoteEnvironmentDescriptor({
+      httpBaseUrl: prepared.httpBaseUrl,
+      timeoutMs: ROUTE_CHECK_TIMEOUT_MS,
+      hedge: false,
+    }).pipe(
+      Effect.mapError((error) => mapRemoteEnvironmentError(error)),
+      Effect.provideService(HttpClient.HttpClient, httpClient),
+      Effect.matchEffect({
+        onSuccess: () => Effect.fail(transportError),
+        onFailure: (mapped) =>
+          Effect.fail(mapped.failureCause === "transport_not_allowed" ? mapped : transportError),
+      }),
+    );
+
   const connect = Effect.fn("ConnectionDriver.connect")(function* (
     entry: ConnectionCatalogEntry,
     reportProgress: (progress: ConnectionDriverProgress) => Effect.Effect<void>,
+    silentRouteOffset?: number,
   ) {
     const target = entry.target;
     yield* Effect.annotateCurrentSpan({
@@ -335,6 +387,14 @@ export const make = Effect.gen(function* () {
             (transportError) =>
               probeDirectBearerHandshakeFailure(prepared, directBearerToken!, transportError),
           ),
+          Effect.catchIf(
+            (error) =>
+              prepared.target._tag === "PrimaryConnectionTarget" &&
+              prepared.httpAuthorization === null &&
+              error._tag === "ConnectionTransientError" &&
+              error.reason === "transport",
+            (transportError) => explainPrimaryHandshakeFailure(prepared, transportError),
+          ),
         );
         // The server closes a socket when its session expires, unless the same key renewed it.
         if (prepared.httpAuthorization?._tag === "Dpop") {
@@ -355,6 +415,7 @@ export const make = Effect.gen(function* () {
         }
         return { prepared, session } satisfies RouteConnection;
       }),
+      silentRouteOffset,
     );
   });
 

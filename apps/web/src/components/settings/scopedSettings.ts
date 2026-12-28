@@ -6,12 +6,15 @@ import {
   globalIdleCompaction,
   idleCompactionPatch,
   isNullableProjectSettingsOverride,
+  type McpServerOAuth,
+  type McpServerProjectOverrideWrite,
   type McpServerVariable,
   readsIdleCompactionModes,
   PROJECT_SCOPED_SERVER_SETTING_KEYS,
   type ProjectId,
   type ProjectScopedServerSettingKey,
   type ProjectSettingsOverrides,
+  type ProviderInstanceId,
   ServerSettings,
   type T3ProjectFile,
   type ServerSettingsPatch,
@@ -25,7 +28,10 @@ import {
   resolveWorktreeCleanup,
   type ProjectSettingSource,
 } from "@t3tools/shared/projectSettings";
-import { applyServerSettingsPatch } from "@t3tools/shared/serverSettings";
+import {
+  applyServerSettingsPatch,
+  pickInheritedWritingStyle,
+} from "@t3tools/shared/serverSettings";
 import * as Equal from "effect/Equal";
 import * as Cause from "effect/Cause";
 import { Atom } from "effect/reactivity";
@@ -34,6 +40,7 @@ import { msg } from "gt-react";
 import { m } from "../../i18n/messages";
 import { resolveVersionMismatch } from "../../versionSkew";
 
+import { buildProviderInstanceOverridePatch } from "./ProviderSettingsPanel.logic";
 import type { ResolvedSettingsScope } from "./settingsScope";
 import { APP_BASE_NAME } from "~/branding";
 
@@ -69,7 +76,9 @@ export function isConnectedWithConfig(
 
 /**
  * A server save shown before its environment pushes the new settings back. It applies while in
- * flight, and after success only until that environment's settings change from `settledOver`.
+ * flight, and after success only until that environment's settings change from `settledOver`, or
+ * it reconnects: the push can be lost with the connection, and settings another device changed
+ * back meanwhile arrive as the same object.
  */
 export interface PendingScopedWrite {
   readonly save: object;
@@ -79,7 +88,10 @@ export interface PendingScopedWrite {
   readonly plan?:
     | ((environments: readonly ScopedSettingsEnvironment[]) => ScopedSettingsPlan)
     | undefined;
-  readonly settledOver?: ServerSettings;
+  readonly settledOver?: {
+    readonly settings: ServerSettings;
+    readonly connection: ScopedSettingsEnvironment["connection"];
+  };
 }
 
 export const pendingScopedWritesAtom = Atom.make<readonly PendingScopedWrite[]>([]).pipe(
@@ -87,23 +99,34 @@ export const pendingScopedWritesAtom = Atom.make<readonly PendingScopedWrite[]>(
   Atom.withLabel("web-settings:pending-scoped-writes"),
 );
 
-const pendingWriteApplies = (write: PendingScopedWrite, settings: ServerSettings | undefined) =>
-  settings !== undefined && (write.settledOver === undefined || write.settledOver === settings);
+type WrittenEnvironment = Pick<ScopedSettingsEnvironment, "connection" | "serverConfig">;
+
+const pendingWriteApplies = (
+  write: PendingScopedWrite,
+  environment: WrittenEnvironment | null | undefined,
+) =>
+  environment?.serverConfig != null &&
+  (write.settledOver === undefined ||
+    (write.settledOver.settings === environment.serverConfig.settings &&
+      write.settledOver.connection === environment.connection));
 
 /** Settles one environment's write: a failure or an already-pushed result drops it. */
 export function settlePendingScopedWrites(
   writes: readonly PendingScopedWrite[],
   target: Pick<PendingScopedWrite, "save" | "environmentId">,
-  readSettings: (environmentId: EnvironmentId) => ServerSettings | undefined,
+  readEnvironment: (environmentId: EnvironmentId) => WrittenEnvironment | null | undefined,
   saved?: ServerSettings,
 ): readonly PendingScopedWrite[] {
   return writes.flatMap((write) => {
-    const current = readSettings(write.environmentId);
+    const environment = readEnvironment(write.environmentId);
     if (write.save !== target.save || write.environmentId !== target.environmentId) {
-      return pendingWriteApplies(write, current) ? [write] : [];
+      return pendingWriteApplies(write, environment) ? [write] : [];
     }
-    if (saved === undefined || current === undefined || Equal.equals(current, saved)) return [];
-    return [{ ...write, settledOver: current }];
+    const settings = environment?.serverConfig?.settings;
+    if (saved === undefined || !environment || !settings || Equal.equals(settings, saved)) {
+      return [];
+    }
+    return [{ ...write, settledOver: { settings, connection: environment.connection } }];
   });
 }
 
@@ -117,8 +140,7 @@ export function applyPendingScopedWrites<T extends ScopedSettingsEnvironment>(
     if (config === null) return environment;
     const settings = writes.reduce(
       (current, write) =>
-        write.environmentId === environment.environmentId &&
-        pendingWriteApplies(write, config.settings)
+        write.environmentId === environment.environmentId && pendingWriteApplies(write, environment)
           ? applyServerSettingsPatch(
               current,
               write
@@ -210,6 +232,38 @@ export function resolveScopedSettingsTargets(
       : [],
   );
 }
+
+export function scopedSettingsTargetMember(
+  scope: ResolvedSettingsScope,
+  target: Pick<ScopedSettingsTarget, "environmentId" | "projectId">,
+) {
+  if (scope.kind !== "project" && scope.kind !== "checkout") return undefined;
+  return scope.members.find(
+    (member) => member.environmentId === target.environmentId && member.id === target.projectId,
+  );
+}
+
+export function settingValueForLayer(settings: ServerSettings, key: keyof ServerSettings): unknown {
+  return key === "idleCompaction" || key === "compactIdleThreads"
+    ? globalIdleCompaction(settings)
+    : settings[key];
+}
+
+/** `scope` with only the environments or checkouts in `targets`. */
+export const narrowSettingsScope = (
+  scope: ResolvedSettingsScope,
+  targets: readonly ScopedSettingsTarget[],
+): ResolvedSettingsScope => ({
+  ...scope,
+  environmentIds: scope.environmentIds.filter((id) =>
+    targets.some((target) => target.environmentId === id),
+  ),
+  members: scope.members.filter((member) =>
+    targets.some(
+      (target) => target.environmentId === member.environmentId && target.projectId === member.id,
+    ),
+  ),
+});
 
 export function scopedSettingsAreMixed(
   targets: readonly Pick<ScopedSettingsTarget, "settings">[],
@@ -343,14 +397,17 @@ export function planScopedSettingsPatch(
               const effective = resolveProjectSettings(settings, projectId).settings;
               const next: Record<string, unknown> = { ...current };
               for (const [key, value] of Object.entries<unknown>(serverPatch)) {
-                if (key === "worktreeCleanup" && serverPatch.worktreeCleanup?.mode === "custom") {
-                  next[key] = {
-                    mode: "custom",
-                    rules: {
-                      ...resolveWorktreeCleanup(settings, projectId),
-                      ...serverPatch.worktreeCleanup.rules,
-                    },
-                  };
+                if (key === "worktreeCleanup" && serverPatch.worktreeCleanup != null) {
+                  next[key] =
+                    serverPatch.worktreeCleanup.mode === "custom"
+                      ? {
+                          mode: "custom",
+                          rules: {
+                            ...resolveWorktreeCleanup(settings, projectId),
+                            ...serverPatch.worktreeCleanup.rules,
+                          },
+                        }
+                      : { mode: "off" };
                   continue;
                 }
                 // Inherit sends null; remove overrides whose keys cannot store null.
@@ -377,6 +434,14 @@ export function planScopedSettingsPatch(
                 }
                 next[key] =
                   isPlainObject(value) && isPlainObject(base) ? { ...base, ...value } : value;
+              }
+              if (serverPatch.sourceControlWritingStyle !== undefined) {
+                const inherited = inheritedAfterWritingStyleEdit(
+                  current,
+                  settings,
+                  serverPatch.sourceControlWritingStyle,
+                );
+                if (inherited) next.sourceControlWritingStyleInherited = inherited;
               }
               return next as ProjectSettingsOverrides;
             })
@@ -450,6 +515,24 @@ export function pickSettingField(value: unknown, field: SettingField | undefined
     : Object.fromEntries(field.map((name) => [name, record[name]]));
 }
 
+/** The mode and its instructions are one choice, so editing either stops both from inheriting. */
+function inheritedAfterWritingStyleEdit(
+  current: ProjectSettingsOverrides,
+  settings: ServerSettings,
+  edited: NonNullable<ServerSettingsPatch["sourceControlWritingStyle"]>,
+) {
+  const stored = current.sourceControlWritingStyleInherited;
+  // An override without the record was saved with every field fixed.
+  if (current.sourceControlWritingStyle !== undefined && stored === undefined) return undefined;
+  const editsWriting = edited.mode !== undefined || edited.customInstructions !== undefined;
+  return pickInheritedWritingStyle(
+    settings.sourceControlWritingStyle,
+    (field) =>
+      (stored === undefined || stored[field] !== undefined) &&
+      (field === "followChangeRequestTemplates" ? edited[field] === undefined : !editsWriting),
+  );
+}
+
 /** A row that edits fields of an object setting resets only those fields, keeping the rest of the override. */
 function clearProjectOverrideField(
   settings: ServerSettings,
@@ -476,10 +559,17 @@ function clearProjectOverrideField(
       const kept = { ...override, ...(pickSettingField(inherited, names) as object) };
       if (!Equal.equals(kept, inherited)) {
         next[key] = kept;
+        if (key === "sourceControlWritingStyle") {
+          next.sourceControlWritingStyleInherited = {
+            ...current.sourceControlWritingStyleInherited,
+            ...pickInheritedWritingStyle(settings[key], (name) => names.includes(name)),
+          };
+        }
         continue;
       }
     }
     delete next[key];
+    if (key === "sourceControlWritingStyle") delete next.sourceControlWritingStyleInherited;
   }
   return Object.keys(next).length === 0 ? null : (next as ProjectSettingsOverrides);
 }
@@ -583,6 +673,44 @@ export function planProjectOverridesClear(
   };
 }
 
+export function planProjectProviderInstanceOverride(
+  environments: readonly ScopedSettingsEnvironment[],
+  environmentId: EnvironmentId,
+  projectIds: readonly ProjectId[],
+  instanceId: ProviderInstanceId,
+  value: boolean | undefined,
+) {
+  const environment = environments.find((candidate) => candidate.environmentId === environmentId);
+  const previous =
+    environment?.connection.phase === "connected" ? environment.serverConfig?.settings : undefined;
+  const serverWrites: ScopedServerWrite[] =
+    previous === undefined || projectIds.length === 0
+      ? []
+      : [
+          {
+            environmentId: environment!.environmentId,
+            label: environment!.label,
+            serverVersion: environment!.serverConfig?.environment?.serverVersion,
+            previous,
+            patch: {
+              projectSettingsOverrides: buildProviderInstanceOverridePatch(
+                previous,
+                projectIds,
+                instanceId,
+                value,
+              ),
+            },
+          },
+        ];
+  return {
+    clientPatch: {} as ClientSettingsPatch,
+    hasClientWrite: false,
+    serverWrites,
+    unavailableReason:
+      serverWrites.length > 0 ? null : m(msg("Connect an environment to save this setting.")),
+  };
+}
+
 function writeWasDropped(value: unknown, before: unknown, saved: unknown): boolean {
   if (value === null) return before != null && Equal.equals(saved, before);
   if (isPlainObject(value) && !Array.isArray(before) && !Array.isArray(saved)) {
@@ -607,12 +735,24 @@ const redactedVariables = (variables: readonly McpServerVariable[]) =>
     ...(sensitive && (value.length > 0 || valueRedacted === true) ? { valueRedacted: true } : {}),
   }));
 
+const redactedClientSecret = ({
+  value,
+  valueRedacted,
+}: NonNullable<McpServerOAuth["clientSecret"]>) => ({
+  value: "",
+  sensitive: true,
+  ...(value.length > 0 || valueRedacted === true ? { valueRedacted: true } : {}),
+});
+
 /** MCP servers as the response shows them: replacing a saved secret changes nothing visible. */
-function redactedMcpServers(servers: NonNullable<ServerSettingsPatch["mcpServers"]>) {
+function redactedMcpServers(
+  servers: Readonly<Record<string, McpServerProjectOverrideWrite | null>>,
+) {
   return Object.fromEntries(
     Object.entries(servers).map(([name, server]) => {
       if (server === null) return [name, null];
       const { transport } = server;
+      if (transport === undefined) return [name, server];
       return [
         name,
         {
@@ -620,22 +760,86 @@ function redactedMcpServers(servers: NonNullable<ServerSettingsPatch["mcpServers
           transport:
             transport.type === "stdio"
               ? { ...transport, env: redactedVariables(transport.env) }
-              : { ...transport, headers: redactedVariables(transport.headers) },
+              : {
+                  ...transport,
+                  headers: redactedVariables(transport.headers),
+                  ...(transport.oauth?.clientSecret && {
+                    oauth: {
+                      ...transport.oauth,
+                      clientSecret: redactedClientSecret(transport.oauth.clientSecret),
+                    },
+                  }),
+                },
         },
       ];
     }),
   );
 }
 
+const SECRET_REDACTED = "\u2022\u2022\u2022\u2022\u2022\u2022";
+
+/** Webhook URL as the response shows it: replacing a saved secret stays redacted. */
+function redactedWebhookNotifications(
+  webhookNotifications: NonNullable<ServerSettingsPatch["webhookNotifications"]>,
+) {
+  const { url } = webhookNotifications;
+  if (typeof url !== "string" || url.length === 0) return webhookNotifications;
+  return { ...webhookNotifications, url: SECRET_REDACTED };
+}
+
 /** Older servers silently drop unknown keys; report them so rows cannot stay mixed forever. */
 function droppedSettingKeys(write: ScopedServerWrite, saved: ServerSettings | undefined) {
   if (saved === undefined) return [];
-  const { mcpServers } = write.patch;
-  const patch = {
-    ...write.patch,
-    ...(mcpServers === undefined ? {} : { mcpServers: redactedMcpServers(mcpServers) }),
+  const {
+    mcpServers,
+    webhookNotifications,
+    setProjectMcpServer,
+    removeProjectMcpServer,
+    setAgentMcpServerOff,
+    setMcpServerEager,
+    projectSettingsOverrides,
+    ...otherPatch
+  } = write.patch;
+  // A server that drops the inherited fields' record still saves the values themselves.
+  const plainPatch: ServerSettingsPatch = {
+    ...otherPatch,
+    ...(projectSettingsOverrides && {
+      projectSettingsOverrides: Object.fromEntries(
+        Object.entries(projectSettingsOverrides).map(([projectId, entry]) => {
+          if (entry === null) return [projectId, entry];
+          const { sourceControlWritingStyleInherited: _inherited, ...rest } = entry;
+          return [projectId, rest];
+        }),
+      ),
+    }),
   };
-  return Object.entries(patch).flatMap(([key, value]) => {
+  const projectServer =
+    setProjectMcpServer ?? (removeProjectMcpServer && { ...removeProjectMcpServer, server: null });
+  const patch = {
+    ...plainPatch,
+    ...(projectServer && {
+      projectSettingsOverrides: {
+        ...plainPatch.projectSettingsOverrides,
+        [projectServer.projectId]: {
+          ...plainPatch.projectSettingsOverrides?.[projectServer.projectId],
+          mcpServers: redactedMcpServers({ [projectServer.name]: projectServer.server }),
+        },
+      },
+    }),
+    ...(mcpServers === undefined ? {} : { mcpServers: redactedMcpServers(mcpServers) }),
+    ...(webhookNotifications === undefined
+      ? {}
+      : { webhookNotifications: redactedWebhookNotifications(webhookNotifications) }),
+  };
+  // The response has only the lists these single changes end up in.
+  const agentServerDropped =
+    setAgentMcpServerOff !== undefined &&
+    (saved.disabledAgentMcpServers ?? []).includes(setAgentMcpServerOff.name) !==
+      setAgentMcpServerOff.off;
+  const startupDropped =
+    setMcpServerEager !== undefined &&
+    (saved.eagerMcpServers ?? []).includes(setMcpServerEager.name) !== setMcpServerEager.eager;
+  const dropped = Object.entries(patch).flatMap(([key, value]) => {
     if (key === "backgroundActivity" && write.patch.backgroundActivity !== undefined) {
       // Servers normalize this object, so compare effective values rather than the raw patch.
       const before = resolveServerBackgroundActivitySettings(write.previous);
@@ -662,6 +866,11 @@ function droppedSettingKeys(write: ScopedServerWrite, saved: ServerSettings | un
       ? [key]
       : [];
   });
+  return [
+    ...dropped,
+    ...(agentServerDropped ? ["setAgentMcpServerOff"] : []),
+    ...(startupDropped ? ["setMcpServerEager"] : []),
+  ];
 }
 
 type ScopedSettingsPlan = ReturnType<typeof planScopedSettingsPatch>;

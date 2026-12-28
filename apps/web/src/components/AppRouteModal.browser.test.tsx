@@ -1,6 +1,8 @@
+import type { Dialog as DialogPrimitive } from "@base-ui/react/dialog";
 import { redirect, useLocation } from "@tanstack/react-router";
+import { createRef } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
-import { page, userEvent } from "vite-plus/test/browser";
+import { cdp, page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 
@@ -58,8 +60,12 @@ describe("AppRouteModal", () => {
     expect(onCommit).toHaveBeenCalledWith("Keep titles short");
   });
 
-  it("returns focus to the opener when Esc closes it", async () => {
+  it.each<[string, (actions: DialogPrimitive.Root.Actions | null) => Promise<void>]>([
+    ["Esc", () => userEvent.keyboard("{Escape}")],
+    ["actionsRef.close()", (actions) => act(() => actions?.close())],
+  ])("returns focus to the opener when %s closes it", async (_trigger, close) => {
     const opener = <button type="button">Open usage</button>;
+    const actionsRef = createRef<DialogPrimitive.Root.Actions | null>();
     await using screen = await render(opener, { router: "/" });
     const openerButton = screen.getByRole("button", { name: "Open usage" });
     (openerButton.element() as HTMLElement).focus();
@@ -67,13 +73,13 @@ describe("AppRouteModal", () => {
     await screen.rerender(
       <>
         {opener}
-        <AppRouteModal label="Usage">
+        <AppRouteModal label="Usage" actionsRef={actionsRef}>
           <p>Usage</p>
         </AppRouteModal>
       </>,
     );
     await expect.element(page.getByRole("dialog", { name: "Usage" })).toHaveFocus();
-    await userEvent.keyboard("{Escape}");
+    await close(actionsRef.current);
 
     await expect.element(page.getByRole("dialog", { name: "Usage" })).not.toBeInTheDocument();
     await expect.element(openerButton).toHaveFocus();
@@ -221,5 +227,40 @@ describe("AppRouteModal", () => {
     const dialog = page.getByRole("dialog", { name: "Settings" });
     await expect.element(dialog).toBeVisible();
     expect(dialog.element().getBoundingClientRect().top).toBeGreaterThanOrEqual(52);
+  });
+
+  // regression: upstream issue `45028`. A press that starts on the backdrop and is released inside the window
+  // gets its click dispatched on the viewport, their nearest common ancestor.
+  it("stays open when a press on the backdrop is released inside the window", async () => {
+    await page.viewport(1280, 800);
+    await using _screen = await render(
+      <AppRouteModal label="Settings">
+        <CommitOnBlurField onCommit={() => undefined} />
+      </AppRouteModal>,
+      { router: "/settings/general" },
+    );
+    const settings = page.getByRole("dialog", { name: "Settings" });
+    await expect.element(settings).toHaveFocus();
+    const field = page
+      .getByRole("textbox", { name: "Instructions" })
+      .element()
+      .getBoundingClientRect();
+    const popup = settings.element().getBoundingClientRect();
+    const frame = window.frameElement?.getBoundingClientRect() ?? { left: 0, top: 0 };
+    const mouse = (type: "mousePressed" | "mouseMoved" | "mouseReleased", x: number, y: number) =>
+      cdp().send("Input.dispatchMouseEvent", {
+        type,
+        x: frame.left + x,
+        y: frame.top + y,
+        button: "left",
+        buttons: type === "mouseReleased" ? 0 : 1,
+        clickCount: 1,
+      });
+
+    await mouse("mousePressed", popup.left / 2, popup.top + popup.height / 2);
+    await mouse("mouseMoved", field.left + 4, field.top + field.height / 2);
+    await mouse("mouseReleased", field.left + 4, field.top + field.height / 2);
+
+    await expect.element(settings).toHaveAttribute("data-open");
   });
 });

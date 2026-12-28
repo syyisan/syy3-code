@@ -18,6 +18,8 @@ import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
   applyShellEnvironment,
+  buildEnvironmentCaptureCommand,
+  fillProxyEnvironment,
   pathSetup,
   pathSetupCommand,
   CommandAvailability,
@@ -74,6 +76,19 @@ const withWindowsEnvironmentMocks = <A, E, R>(
     ),
     Effect.provideService(CommandAvailability, commandAvailable),
   );
+
+describe("buildEnvironmentCaptureCommand", () => {
+  it("escapes backslashes and quotes in the inherited PATH for fish", () => {
+    vi.stubEnv("PATH", "/opt/a\\b'c\\");
+    try {
+      expect(buildEnvironmentCaptureCommand("/usr/bin/fish", ["PATH"])).toContain(
+        " t3 '/opt/a\\\\b\\'c\\\\'); ",
+      );
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+});
 
 describe("readEnvironmentFromLoginShell", () => {
   // Opt in with an explicit binary, like the provider live probes; CI need not install Nu.
@@ -164,6 +179,29 @@ describe("readEnvironmentFromLoginShell", () => {
       } finally {
         vi.unstubAllEnvs();
         NodeFS.rmSync(home, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.runIf(NodeFS.existsSync("/usr/bin/fish"))(
+    "captures values from fish when the inherited PATH has backslashes and quotes",
+    () => {
+      const path = process.env.PATH ?? "";
+      vi.stubEnv("PATH", `${path}:/opt/a\\b'c\\`);
+      try {
+        expect(
+          readEnvironmentFromLoginShell(
+            "/usr/bin/fish",
+            ["PATH"],
+            (file, [, command = ""], options) =>
+              NodeChildProcess.execFileSync(file, ["--no-config", "-c", command], {
+                ...options,
+                env: { PATH: path },
+              }),
+          ),
+        ).toEqual({ PATH: path });
+      } finally {
+        vi.unstubAllEnvs();
       }
     },
   );
@@ -284,6 +322,49 @@ describe("listLoginShellCandidates", () => {
       "/opt/homebrew/bin/nu",
       "/bin/zsh",
     ]);
+  });
+});
+
+describe("fillProxyEnvironment", () => {
+  const HTTPS_PROXY = "http://proxy:1";
+  const loopback = "127.0.0.1,localhost,::1";
+  it.each([
+    { name: "none", env: {}, shell: {}, upper: loopback, lower: loopback },
+    {
+      name: "the shell's hosts, in one spelling",
+      env: {},
+      shell: { NO_PROXY: "corp.example, LOCALHOST" },
+      upper: "corp.example, LOCALHOST,127.0.0.1,::1",
+      lower: "corp.example, LOCALHOST,127.0.0.1,::1",
+    },
+    {
+      name: "inherited hosts, over the shell's",
+      env: { no_proxy: "mine.example" },
+      shell: { NO_PROXY: "corp.example" },
+      upper: `mine.example,${loopback}`,
+      lower: `mine.example,${loopback}`,
+    },
+    {
+      name: "different hosts per spelling",
+      env: {},
+      shell: { NO_PROXY: "a.example", no_proxy: "b.example" },
+      upper: `a.example,${loopback}`,
+      lower: `b.example,${loopback}`,
+    },
+    { name: "every host", env: {}, shell: { NO_PROXY: "*" }, upper: "*", lower: "*" },
+  ])("keeps loopback off a copied proxy with $name", ({ env, shell, upper, lower }) => {
+    const target: NodeJS.ProcessEnv = { ...env };
+    fillProxyEnvironment(target, { HTTPS_PROXY, ...shell });
+    expect(target).toEqual({ HTTPS_PROXY, NO_PROXY: upper, no_proxy: lower });
+  });
+
+  it("leaves the hosts alone when the proxy was already set, or there is none", () => {
+    const inherited: NodeJS.ProcessEnv = { https_proxy: "http://mine:1", NO_PROXY: "mine.example" };
+    fillProxyEnvironment(inherited, { HTTPS_PROXY, NO_PROXY: "corp.example" });
+    expect(inherited).toEqual({ https_proxy: "http://mine:1", NO_PROXY: "mine.example" });
+    const direct: NodeJS.ProcessEnv = {};
+    fillProxyEnvironment(direct, { NO_PROXY: "corp.example" });
+    expect(direct).toEqual({ NO_PROXY: "corp.example" });
   });
 });
 

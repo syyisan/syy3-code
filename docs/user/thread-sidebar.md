@@ -19,6 +19,37 @@ Sidebar → Navigation entries** and clear the ones you do not use. The choice i
 device you change it on. Settings always stays in the sidebar, so you can turn a link back on from
 the same menu, or use its reset button to show them all.
 
+## Choose what thread rows show
+
+On web and desktop, open **Settings → Appearance → Sidebar thread rows → Customize** to pick what
+each thread's card shows, and where. Rows look as they always have until you change something here.
+
+- **Move an item**: Drag it to another place or line. With the keyboard, focus an item and use the arrow keys: left and right within its line, up and down to another line.
+- **Hide an item**: Drop it on **Hidden**. Branch and running subagents start there. The title always shows.
+- **Icon only**: The menu on Environment and Branch leaves out the name, which still shows on hover. The menu on the title lets a long one wrap to a second line.
+- **Row height**: **Fit each thread** drops lines a thread has nothing for. **Same height** keeps every card the same size.
+
+A thread's status takes the place of its time. If you hide the time, the status still shows at the
+end of the top line. Marks such as the pin, an unsent draft, and a low-memory warning always show.
+
+With **Boring sidebar (group by project)** and two-line rows, folder threads follow the same choice
+under their title. Threads in a group, one-line folder rows, and **Snoozed** and **Settled** keep
+their own arrangement and only leave out what you hide.
+
+**Reset** brings back the original rows. Each device keeps its own choice.
+
+## Filter the thread list
+
+On web and desktop, open **Projects** beside Search. With more than one environment, expand
+**All environments** and uncheck the ones to hide. Their drafts and search results are hidden too.
+If a hidden thread needs your approval or answer, the filter button shows how many are waiting.
+Check **All environments** to show everything again.
+
+syy3code remembers the choice on this device, and new environments appear by default. If you hide
+the last environment that contains your selected project, the filter switches to **All projects**.
+If you uncheck every environment, the project comes back when you select an environment that
+contains it.
+
 ## Start a thread
 
 On web and desktop, **New thread** opens the project picker when you have more than one
@@ -96,6 +127,8 @@ Choose **Move to project…** from an idle thread's menu or the command palette.
 
 If a turn fails because its workspace folder is missing, T3 pauses sending and shows recovery options at the end of the conversation. If you restore the folder yourself, use **Check again** to re-enable sending.
 
+If the server could not recreate a thread's missing worktree, the same options appear with the reason, such as the branch being checked out somewhere else, or other files already being in the worktree's place. Sending stays available: fix the cause, then send a message or choose **Resume** to try again.
+
 - **Change project folder** opens the folder picker on the thread's machine. Threads that use the project folder pick up the new path. For a thread in a missing worktree, **Choose folder** changes that thread's workspace.
 - **Continue without project** moves only this thread to an empty folder managed by T3 Code. Use **Move to project…** when you want to attach it to a project again.
 
@@ -150,9 +183,11 @@ On web and desktop, the list also animates section changes made with thread acti
 preference. While dragging, rows follow the insertion gap without replaying a second transition
 after the drop.
 
-New threads appear above the active threads you have arranged. Settling clears a thread's active
+New threads appear above the active threads you have arranged. **Return to time order** in a thread's
+menu clears its active position. Settling clears a thread's active
 position, so using **Un-settle** returns it to the top. Pinning and snoozing preserve its active
-position until you move it again. Thread activity does not change the order. The settled shelf
+position until you move it again. Thread activity does not change the order while the
+[Working section](#fold-working-threads-beta) is off. The settled shelf
 continues to use settlement time.
 
 If dragging is unavailable for one environment, update the syy3code server running in that
@@ -186,8 +221,14 @@ This is on by default. Turn it off with **Settings → General → Working secti
 or **Settings → General → Working section** on iOS and Android. Each device keeps its own
 choice.
 
-While this is on, the active list is ordered by when each thread last came back to you, so you
-cannot drag or move threads within it. Your saved order returns when you turn it off.
+While this is on, the active list is ordered by when each thread last came back to you. On web and
+desktop, drag a thread to keep it at another spot. Only the threads you drag hold their place; the
+rest stay in time order around them. A dragged thread that works again returns to the top like any
+other. To undo a drag, open the thread's menu and choose **Return to time order**. Select several
+threads to return them together. On an older syy3code server, a thread you drag goes
+back to its place by time.
+
+Positions you saved with this off do not change the order here. They return when you turn it off.
 
 ### Thread groups (beta)
 
@@ -331,6 +372,9 @@ messages**, and open at the matching message. Message search needs at least
 one word of three or more letters, or two for Chinese, Japanese, and Korean.
 Put a search in double quotes, such as `"missing position files"`, to find only
 titles and messages that hold those words together, exactly as typed.
+Search leaves out subagents, side chats, workflow steps, tasks another environment
+delegated, and threads you moved to another environment. Open those from their parent
+thread or the sidebar.
 On mobile, the thread list search also lists message matches and opens them at
 the matching message; on an iPad with a keyboard, `Cmd+K` opens the same
 palette.
@@ -366,7 +410,8 @@ When the provider reports a reset time, choose **Resume at reset** to schedule a
 continuation. You can cancel it from the thread. Enable **Resume after
 usage limits** in **Settings → Threads** to schedule limit stops by default.
 The environment must be running when the reset arrives; it resumes overdue
-continuations after a restart. Stopping the thread, sending a new message,
+continuations after a restart. The setting leaves out a workflow step's turn, which its workflow
+handles itself; choose **Resume at reset** on its thread if you want it to go on. Stopping the thread, sending a new message,
 archiving, or settling it prevents a pending continuation from starting.
 If the provider refuses a scheduled resume without giving a new reset time,
 syy3code retries after 2, 5, and 15 minutes, then stops. Choose **Cancel auto-resume** or stop the thread
@@ -480,16 +525,23 @@ side chat opens as a tab there, with its own composer. Side chats do not show in
 sidebar. Find one again under **Side chats** in thread details, where it opens
 [like a subagent does](#open-a-thread-beside-the-one-you-are-in).
 
-To ask about a passage on web and desktop, select text in an assistant message and
-choose **Ask in side chat**. A new side chat opens with the selection quoted in its
-composer. Nothing is sent until you send it, and the parent thread's draft stays as
-it is.
+To ask about a passage on web and desktop, select text in an assistant message or
+an HTML preview in the chat and choose **Ask in side chat**. A new side chat opens
+with the selection quoted in its composer. Nothing is sent until you send it, and
+the parent thread's draft stays as it is.
 
 A side chat starts in the same folder with the parent thread's permissions and
-model. On desktop, set a **Default side chat model** in **Settings → syy3code**.
-If that model is unavailable on the connected server, the side chat uses the
-parent's model. On web and desktop, put a model mention before the question to
-pick a model for one side chat, for example `/side @opus Is this result correct?`.
+model. On web and desktop, set a **Default side chat model** in **Settings →
+syy3code**. It is saved on that device. If you have more than one environment, the
+setting says which one's models it lists. If the model is unavailable on the
+connected server, the side chat uses the parent's model.
+
+On web and desktop, put a model mention before the question to pick a model for one
+side chat, for example `/side @claude-opus-5-6 Is this result correct?`. If the name
+you type matches several models or none, the side chat does not start and your message
+stays in the composer, so you can pick the model from the `@` menu. When several
+accounts offer the same model, its full name uses the parent thread's account. To
+mention something other than a model, write your question first.
 You can change the model and reasoning level in the side chat's composer.
 
 To use what you learned, choose **Add to chat** at the top of the side chat, or type

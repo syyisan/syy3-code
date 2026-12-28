@@ -14,6 +14,7 @@ import { usePreviewMiniPlayerStore } from "~/previewMiniPlayerStore";
 import {
   rightPanelHostRef,
   selectThreadRightPanelState,
+  startPanelOpen,
   useRightPanelStore,
   type RightPanelSurface,
 } from "~/rightPanelStore";
@@ -23,7 +24,7 @@ import { Dialog } from "~/components/ui/dialog";
 import { Popover, PopoverPopup, PopoverTrigger } from "~/components/ui/popover";
 import { WizardPopup } from "~/components/ui/wizard";
 import { Spinner } from "~/components/ui/spinner";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
+import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
 import { ensureLocalApi } from "~/localApi";
 import { cn } from "~/lib/utils";
 import { focusPanelTerminalAfterClose } from "~/lib/terminalFocus";
@@ -133,6 +134,7 @@ export function DevicePanel(props: {
     const device = state.devices.find((candidate) => deviceKey(candidate) === value);
     if (!device) return;
     const settleOperation = startOperation(device);
+    const openPanel = startPanelOpen();
     // The new session's snapshot arrives before `open` resolves; the picker reveals it below.
     const untrack = trackUserDeviceOpen(environmentId, threadId, {
       hostId: device.hostId,
@@ -163,12 +165,14 @@ export function DevicePanel(props: {
     else {
       // The server opened the device for the starting thread, so its tab opens there.
       if (!pickerClosed) {
-        useRightPanelStore.getState().openDevice(props.threadRef, {
-          hostId: result.value.hostId,
-          deviceId: result.value.deviceId,
-          platform: device.platform,
-          name: device.name,
-        });
+        openPanel(() =>
+          useRightPanelStore.getState().openDevice(props.threadRef, {
+            hostId: result.value.hostId,
+            deviceId: result.value.deviceId,
+            platform: device.platform,
+            name: device.name,
+          }),
+        );
       }
       settleOperation(null);
     }
@@ -407,9 +411,13 @@ export function DevicePanel(props: {
                         <div className="flex items-center gap-2 text-sm text-muted-foreground">
                           <Smartphone className="size-4 shrink-0" />
                           <h3 className="font-medium">
-                            {group.platform === "ios"
-                              ? gt("iOS Simulators")
-                              : gt("Android Emulators")}
+                            {group.devices.some((device) => device.physical)
+                              ? group.platform === "ios"
+                                ? gt("iOS Devices")
+                                : gt("Android Devices")
+                              : group.platform === "ios"
+                                ? gt("iOS Simulators")
+                                : gt("Android Emulators")}
                           </h3>
                         </div>
                         <DiscoveryList>
@@ -422,35 +430,40 @@ export function DevicePanel(props: {
                                 <Smartphone className="size-4" />
                               </span>
                               <div className="flex min-w-0 flex-1 flex-col">
-                                <span className="truncate text-sm font-medium text-foreground">
+                                <span
+                                  dir="auto"
+                                  className="truncate text-sm font-medium text-foreground"
+                                >
                                   {device.name}
                                 </span>
-                                <span className="truncate text-xs text-muted-foreground">
-                                  {`${state.hosts.find((host) => host.id === device.hostId)?.label} · ${device.version} · ${device.booted ? gt("Running", { $context: "device state" }) : gt("Stopped", { $context: "device state" })}`}
+                                <span className="flex min-w-0 gap-1 text-xs text-muted-foreground">
+                                  <span dir="auto" className="truncate">
+                                    {state.hosts.find((host) => host.id === device.hostId)?.label}
+                                  </span>
+                                  <span className="shrink-0">
+                                    {`· ${device.version} ${device.physical ? `· ${gt("Physical", { $context: "physical device, not a simulator" })} ` : ""}· ${device.booted ? gt("Running", { $context: "device state" }) : gt("Stopped", { $context: "device state" })}`}
+                                  </span>
                                 </span>
                               </div>
                               {mayStop && device.booted && !device.physical ? (
-                                <Tooltip>
-                                  <TooltipTrigger
-                                    render={
-                                      <Button
-                                        variant="outline"
-                                        size="icon-sm"
-                                        disabled={
-                                          isStopping(device) ||
-                                          pendingDeviceKey === deviceKey(device)
-                                        }
-                                        aria-label={gt("Stop {name}", { name: device.name })}
-                                        onClick={() => void stopDevices([device])}
-                                      />
-                                    }
-                                  >
-                                    {isStopping(device) ? <Spinner size="xs" /> : <Square />}
-                                  </TooltipTrigger>
-                                  <TooltipPopup>
-                                    {gt("Stop", { $context: "verb, powers off a running device" })}
-                                  </TooltipPopup>
-                                </Tooltip>
+                                <SharedTooltipTrigger
+                                  render={
+                                    <Button
+                                      variant="outline"
+                                      size="icon-sm"
+                                      disabled={
+                                        isStopping(device) || pendingDeviceKey === deviceKey(device)
+                                      }
+                                      aria-label={gt("Stop {name}", { name: device.name })}
+                                      onClick={() => void stopDevices([device])}
+                                    />
+                                  }
+                                  label={gt("Stop", {
+                                    $context: "verb, powers off a running device",
+                                  })}
+                                >
+                                  {isStopping(device) ? <Spinner size="xs" /> : <Square />}
+                                </SharedTooltipTrigger>
                               ) : null}
                               <Button
                                 variant="outline"

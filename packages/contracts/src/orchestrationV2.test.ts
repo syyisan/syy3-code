@@ -14,6 +14,7 @@ import {
   RunId,
   ScheduledTaskId,
   ThreadId,
+  TurnItemId,
   TrimmedNonEmptyString,
 } from "./index.ts";
 import { ThreadTurnRepositoryDiff } from "./checkpointDiff.ts";
@@ -33,7 +34,9 @@ import {
   OrchestrationV2ThreadFamily,
   OrchestrationV2ThreadShellJson,
   OrchestrationV2SubagentJson,
+  OrchestrationV2ShellStreamItem,
   OrchestrationV2ThreadHistoryPage,
+  OrchestrationV2ThreadLaunchWorkspaceStrategy,
   OrchestrationV2TurnItem,
   OrchestrationV2TurnItemJson,
   isSideChatBusyRefusal,
@@ -55,6 +58,9 @@ const encodeOrchestrationV2ProviderThreadJson = Schema.encodeSync(
   OrchestrationV2ProviderThreadJson,
 );
 const decodeOrchestrationV2ProviderThread = Schema.decodeUnknownSync(OrchestrationV2ProviderThread);
+const encodeThreadHistoryPage = Schema.encodeSync(
+  Schema.toCodecJson(OrchestrationV2ThreadHistoryPage),
+);
 const decodeOrchestrationV2ProviderCapabilities = Schema.decodeUnknownSync(
   OrchestrationV2ProviderCapabilities,
 );
@@ -66,6 +72,19 @@ describe("orchestration V2 contracts", () => {
     const encoded = Schema.encodeSync(codec)(result);
     expect(encoded).toEqual(result);
     expect(Schema.decodeSync(codec)(result)).toEqual(result);
+  });
+
+  it("preserves trailing spaces in picked repository paths", () => {
+    const codec = Schema.toCodecJson(OrchestrationV2ThreadLaunchWorkspaceStrategy);
+    const decode = Schema.decodeUnknownSync(codec);
+    const encode = Schema.encodeSync(codec);
+    const strategy = {
+      type: "worktree",
+      baseRef: "main",
+      repositories: [{ path: "/shop/ui " }],
+    };
+
+    expect(encode(decode(strategy))).toEqual(strategy);
   });
 
   it("decodes thread event types from a newer server as skippable items", () => {
@@ -246,15 +265,92 @@ describe("orchestration V2 contracts", () => {
 
     const broken = item("item-broken", "system_notice", {});
     expect(() => decodeWireItems([turnItemEvent(4, broken)])).toThrow();
-    expect(() =>
-      decodeWireItems([
+    // An unknown row beside a broken one must not make the broken one skippable.
+    for (const rows of [
+      { turnItems: [broken] },
+      { turnItems: [future, broken] },
+      { visibleTurnItems: [projected(0, future), projected(1, broken)] },
+    ]) {
+      expect(() =>
+        decodeWireItems([
+          { kind: "snapshot", snapshotSequence: 1, projection: { ...projection, ...rows } },
+        ]),
+      ).toThrow();
+    }
+  });
+
+  it("validates each known history row once when encoding a page", () => {
+    // Row objects are copied by each validation pass; a timestamp instance is passed through.
+    let timestampChecks = 0;
+    const updatedAt = new Proxy(now, {
+      get: (target, key) => {
+        if (key === "_tag") timestampChecks++;
+        return Reflect.get(target, key, target);
+      },
+    });
+    const threadId = ThreadId.make("thread-1");
+    const id = TurnItemId.make("item-1");
+    const page = encodeThreadHistoryPage({
+      snapshotSequence: 1,
+      items: [
         {
-          kind: "snapshot",
-          snapshotSequence: 1,
-          projection: { ...projection, turnItems: [broken] },
+          position: 0,
+          visibility: "local",
+          sourceThreadId: threadId,
+          sourceItemId: id,
+          item: {
+            id,
+            type: "system_notice",
+            threadId,
+            runId: null,
+            nodeId: null,
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 1,
+            status: "completed",
+            title: null,
+            startedAt: null,
+            completedAt: null,
+            updatedAt,
+            message: "Hello",
+          },
         },
-      ]),
-    ).toThrow();
+      ],
+      nextCursor: null,
+      hasMoreHistory: false,
+    });
+    expect(page).toMatchObject({ items: [{ item: { updatedAt: DateTime.formatIso(now) } }] });
+    expect(timestampChecks, "redundant history row validations").toBe(1);
+  });
+
+  it("keeps shell synchronized completion markers wire-compatible across old and new peers", () => {
+    const codec = Schema.toCodecJson(OrchestrationV2ShellStreamItem);
+    const encode = Schema.encodeSync(codec);
+    const decode = Schema.decodeUnknownSync(codec);
+    const decodeLegacy = Schema.decodeUnknownSync(
+      Schema.toCodecJson(
+        Schema.Union([
+          Schema.Struct({ kind: Schema.Literal("synchronized") }),
+          Schema.Struct({ kind: Schema.Literal("snapshot-required") }),
+        ]),
+      ),
+    );
+
+    // New server -> new client & old client.
+    const withSequence = encode({ kind: "synchronized", throughSequence: 10_900 });
+    expect(withSequence).toEqual({ kind: "synchronized", throughSequence: 10_900 });
+    expect(decode(withSequence)).toEqual({ kind: "synchronized", throughSequence: 10_900 });
+    expect(decodeLegacy(withSequence)).toEqual({ kind: "synchronized" });
+
+    // Old server -> new client & old client.
+    const bare = encode({ kind: "synchronized" });
+    expect(bare).toEqual({ kind: "synchronized" });
+    expect(decode(bare)).toEqual({ kind: "synchronized" });
+    expect(decodeLegacy(bare)).toEqual({ kind: "synchronized" });
+
+    expect(() => decode({ kind: "synchronized", throughSequence: -1 })).toThrow();
   });
 
   it("decodes persisted capability snapshots that predate runtimePolicy", () => {

@@ -718,11 +718,13 @@ describe("PreviewManager", () => {
                 attach: () => {},
                 detach: () => {},
                 setShown: () => {},
+                setRecording: () => {},
                 isShown: () => false,
                 setCaptureDrawn: () => {},
                 loadFailed: () => {},
                 humanStartedDownload: () => true,
                 agentLedPage: () => false,
+                personTookPage: () => {},
                 placeDownload: (_source, item, copy) => {
                   if (copy) copies.push(copy(item.getSavePath(), item.getFilename()));
                   return true;
@@ -1812,13 +1814,24 @@ describe("PreviewManager", () => {
     const detachListeners = new Set<(event: unknown, reason?: string) => void>();
     let chromiumDetaches = 0;
     let destroyed = false;
+    let devToolsOpened = false;
+    const openDevTools = vi.fn(() => {
+      devToolsOpened = true;
+    });
+    const closeDevTools = vi.fn(() => {
+      devToolsOpened = false;
+      listeners.get("devtools-closed")?.();
+    });
     const wc = {
       id,
       isDestroyed: () => destroyed,
       isDevToolsOpened: () => {
         if (destroyed) throw new TypeError("Object has been destroyed");
-        return false;
+        return devToolsOpened;
       },
+      devToolsWebContents: { focus: vi.fn() },
+      openDevTools,
+      closeDevTools,
       getType: () => "webview",
       getURL: () => "http://localhost:5173/README.md",
       getTitle: () => "README.md",
@@ -1861,6 +1874,8 @@ describe("PreviewManager", () => {
       attach,
       detach,
       sendCommand,
+      openDevTools,
+      closeDevTools,
       chromiumDetach,
       detachListenerCount: () => detachListeners.size,
       destroy: () => {
@@ -1869,6 +1884,26 @@ describe("PreviewManager", () => {
       },
     };
   };
+
+  effectIt.effect("closes open DevTools when DevTools is requested again", () =>
+    withManager((manager) =>
+      Effect.gen(function* () {
+        const guest = makeAttachingGuest(49);
+        fromId.mockReturnValue(guest.wc);
+        yield* manager.createTab("tab_devtools");
+        yield* manager.registerWebview("tab_devtools", 49);
+
+        yield* manager.openDevTools("tab_devtools");
+        expect(guest.openDevTools).toHaveBeenCalledTimes(1);
+
+        yield* manager.openDevTools("tab_devtools");
+        expect(
+          guest.closeDevTools,
+          "a second request should close the open DevTools",
+        ).toHaveBeenCalledTimes(1);
+      }),
+    ),
+  );
 
   effectIt.effect(
     "releases a Chromium-detached debugger session without reattaching before destroy",
@@ -2619,7 +2654,7 @@ describe("PreviewManager", () => {
     ),
   );
 
-  effectIt.effect("tells the server when a tab it renders natively closes", () =>
+  effectIt.effect("tells the server when a tab it renders natively is recorded and closes", () =>
     Effect.gen(function* () {
       const host = yield* DesktopBrowserHost.DesktopBrowserHost;
       const serverTab = { threadId: "thread-1", tabId: "server-tab-1" };
@@ -2647,6 +2682,10 @@ describe("PreviewManager", () => {
       yield* manager.createTab("tab_1", { serverTab });
       yield* manager.registerWebview("tab_1", 42);
       expect(yield* nextType).toBe("attached");
+      yield* manager.startRecording("tab_1");
+      expect(yield* Queue.take(lines)).toContain('"recording":true');
+      yield* manager.stopRecording("tab_1");
+      expect(yield* Queue.take(lines)).toContain('"recording":false');
       yield* manager.closeTab("tab_1");
       expect(yield* nextType).toBe("detached");
     }).pipe(Effect.provide(managerLayer())),
@@ -2714,7 +2753,7 @@ describe("PreviewManager", () => {
   );
 
   effectIt.effect(
-    "asks the client to paint a navigated server tab while the agent captures it",
+    "asks the client to paint a navigated server tab while the agent captures it, and to size it for a viewer",
     () =>
       Effect.gen(function* () {
         const host = yield* DesktopBrowserHost.DesktopBrowserHost;
@@ -2749,9 +2788,16 @@ describe("PreviewManager", () => {
           webContents: mainWebContents,
         } as never);
         const capturing = yield* Queue.unbounded<boolean>();
+        const sizes = yield* Queue.unbounded<PreviewManager.PreviewTabState["viewerSize"]>();
+        let size: PreviewManager.PreviewTabState["viewerSize"] = null;
         yield* manager.subscribeStateChanges((_tabId, state) =>
-          Queue.offer(capturing, state.capturing).pipe(Effect.asVoid),
+          Effect.gen(function* () {
+            yield* Queue.offer(capturing, state.capturing);
+            if (state.viewerSize !== size) yield* Queue.offer(sizes, (size = state.viewerSize));
+          }),
         );
+        const viewerSize = (next: PreviewManager.PreviewTabState["viewerSize"]) =>
+          host.handleCommandLine(JSON.stringify({ type: "viewerSize", ...serverTab, size: next }));
         const attached = yield* Deferred.make<void>();
         yield* host.events.pipe(
           Stream.runForEach((line) =>
@@ -2764,6 +2810,8 @@ describe("PreviewManager", () => {
         yield* manager.createTab("tab_1", { serverTab });
         yield* manager.registerWebview("tab_1", 42);
         yield* Deferred.await(attached);
+        yield* viewerSize({ width: 1200, height: 900 });
+        expect(yield* Queue.take(sizes)).toEqual({ width: 1200, height: 900 });
         // Navigating rebuilds the tab's state, which must keep the server tab it answers for.
         yield* manager.navigate("tab_1", "https://example.com/next");
         yield* Queue.clear(capturing);
@@ -2788,6 +2836,11 @@ describe("PreviewManager", () => {
         expect(yield* Queue.take(capturing)).toBe(false);
         expect(windowThrottling.mock.calls).toEqual([[false], [true]]);
         expect(contents.setBackgroundThrottling.mock.calls).toEqual([[false], [true]]);
+        // Navigating kept the size, so the next change is the next size.
+        yield* viewerSize({ width: 1000, height: 700 });
+        expect(yield* Queue.take(sizes)).toEqual({ width: 1000, height: 700 });
+        yield* host.handleCommandLine(JSON.stringify({ type: "release", ...serverTab }));
+        expect(yield* Queue.take(sizes)).toBeNull();
       }).pipe(Effect.provide(managerLayer())),
   );
 

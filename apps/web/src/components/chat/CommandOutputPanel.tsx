@@ -1,21 +1,36 @@
 import type { CommandOutputView } from "@t3tools/client-runtime/state/command-output";
 import type { EnvironmentId, ThreadId, TurnItemId } from "@t3tools/contracts";
 import { TERMINAL_PALETTES, terminalOutputSpans } from "@t3tools/shared/terminalOutput";
-import { T, Var } from "gt-react";
+import { useAtomValue } from "@effect/atom-react";
+import { Atom } from "effect/reactivity";
+import { T, Var, useGT } from "gt-react";
 import { useLayoutEffect, useRef } from "react";
 
+import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
+import { InlineButton } from "../ui/button";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import {
+  ANCHORED_COPY_TOAST_TIMEOUT_MS,
+  showAnchoredCopyErrorToast,
+} from "../ui/anchoredCopyToast";
 import { useTheme } from "../../hooks/useTheme";
-import { useServerConfigs } from "../../state/entities";
+import { serverEnvironment } from "../../state/server";
 import { orchestrationEnvironment } from "../../state/orchestration";
 import { useEnvironmentQuery } from "../../state/query";
 import { useInitialOutputReady, type TurnItemSource } from "./timelineRowContext";
 
 const FOLLOW_SLACK_PX = 8;
 
+const commandOutputStreamingAtomFamily = Atom.family((environmentId: EnvironmentId) =>
+  Atom.make(
+    (get) =>
+      get(serverEnvironment.configValueAtom(environmentId))?.environment.capabilities
+        .commandOutputStreaming === true,
+  ).pipe(Atom.withLabel(`web-command-output-streaming:${environmentId}`)),
+);
+
 export function useCommandOutputStreaming(environmentId: EnvironmentId): boolean {
-  return (
-    useServerConfigs().get(environmentId)?.environment.capabilities.commandOutputStreaming === true
-  );
+  return useAtomValue(commandOutputStreamingAtomFamily(environmentId));
 }
 
 /**
@@ -49,7 +64,7 @@ export function CommandOutputPanel(props: {
     if (element && followRef.current) element.scrollTop = element.scrollHeight;
   });
 
-  if (text.length === 0) {
+  if (text.length === 0 && data?.savedOutputPath === undefined) {
     if (error) {
       return (
         <div className="text-destructive">
@@ -75,31 +90,65 @@ export function CommandOutputPanel(props: {
   // Parse after all hooks to preserve the text/theme compiler cache.
   const spans = terminalOutputSpans(text, TERMINAL_PALETTES[resolvedTheme]);
   return (
-    <div
-      ref={scrollRef}
-      onScroll={(event) => {
-        const element = event.currentTarget;
-        followRef.current =
-          element.scrollHeight - element.scrollTop - element.clientHeight <= FOLLOW_SLACK_PX;
-      }}
-      className="max-h-80 overflow-auto text-muted-foreground"
-    >
-      {data?.output.truncated ? (
-        <div className="italic">
-          <T>Earlier output not shown</T>
-        </div>
+    <>
+      <div
+        ref={scrollRef}
+        onScroll={(event) => {
+          const element = event.currentTarget;
+          followRef.current =
+            element.scrollHeight - element.scrollTop - element.clientHeight <= FOLLOW_SLACK_PX;
+        }}
+        className="max-h-80 overflow-auto text-muted-foreground"
+      >
+        {data?.output.truncated ? (
+          <div className="italic">
+            <T>Earlier output not shown</T>
+          </div>
+        ) : null}
+        {spans.map((span, index) =>
+          span.style === null ? (
+            span.text
+          ) : (
+            // Spans never reorder and are rebuilt on each update.
+            // oxlint-disable-next-line react/no-array-index-key
+            <span key={index} style={span.style}>
+              {span.text}
+            </span>
+          ),
+        )}
+      </div>
+      {data?.savedOutputPath !== undefined ? (
+        <CommandOutputNotice path={data.savedOutputPath} />
       ) : null}
-      {spans.map((span, index) =>
-        span.style === null ? (
-          span.text
-        ) : (
-          // Spans never reorder and are rebuilt on each update.
-          // oxlint-disable-next-line react/no-array-index-key
-          <span key={index} style={span.style}>
-            {span.text}
-          </span>
-        ),
-      )}
+    </>
+  );
+}
+
+export function CommandOutputNotice({ path }: { path: string | null }) {
+  const gt = useGT();
+  const ref = useRef<HTMLButtonElement>(null);
+  const { copyToClipboard, isCopied } = useCopyToClipboard({
+    onError: (error) => showAnchoredCopyErrorToast(ref, error),
+    timeout: ANCHORED_COPY_TOAST_TIMEOUT_MS,
+  });
+  return (
+    <div className="flex flex-wrap items-center gap-x-2 pt-1 font-sans text-muted-foreground whitespace-normal">
+      {gt("Output truncated")}
+      {path ? (
+        <SharedTooltipTrigger
+          hoverable
+          label={
+            <bdi dir="ltr" className="font-mono wrap-anywhere">
+              {path}
+            </bdi>
+          }
+          render={
+            <InlineButton ref={ref} touchTarget="padded" onClick={() => copyToClipboard(path)} />
+          }
+        >
+          {isCopied ? gt("Copied") : gt("Copy log path")}
+        </SharedTooltipTrigger>
+      ) : null}
     </div>
   );
 }

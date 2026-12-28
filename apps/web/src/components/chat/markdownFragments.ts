@@ -1,8 +1,8 @@
 import type { MouseEvent as ReactMouseEvent } from "react";
 
-const SANITIZED_FRAGMENT_PREFIX = "user-content-";
+export const SANITIZED_FRAGMENT_PREFIX = "user-content-";
 
-function decodeMarkdownFragmentId(href: string): string {
+export function decodeMarkdownFragmentId(href: string): string {
   const encodedId = href.slice(1);
   try {
     return decodeURIComponent(encodedId);
@@ -11,7 +11,8 @@ function decodeMarkdownFragmentId(href: string): string {
   }
 }
 
-function normalizeSanitizedFragmentId(id: string): string {
+/** Compatibility alias for older links that include or omit a clobber prefix. */
+export function legacyMarkdownFragmentId(id: string): string {
   let normalizedId = id;
   while (normalizedId.startsWith(SANITIZED_FRAGMENT_PREFIX)) {
     normalizedId = normalizedId.slice(SANITIZED_FRAGMENT_PREFIX.length);
@@ -19,16 +20,23 @@ function normalizeSanitizedFragmentId(id: string): string {
   return normalizedId;
 }
 
+export function renderedMarkdownFragmentId(id: string): string {
+  // Remove the prefix added by sanitization or heading generation, not authored text.
+  return id.startsWith(SANITIZED_FRAGMENT_PREFIX) ? id.slice(SANITIZED_FRAGMENT_PREFIX.length) : id;
+}
+
 function findMarkdownFragmentTarget(anchor: HTMLAnchorElement, href: string): HTMLElement | null {
   const decodedId = decodeMarkdownFragmentId(href);
   // Add the sanitizer prefix without stripping prefixes that belong to the authored slug.
   const sanitizedId = `${SANITIZED_FRAGMENT_PREFIX}${decodedId}`;
-  const normalizedId = normalizeSanitizedFragmentId(decodedId);
+  const normalizedId = legacyMarkdownFragmentId(decodedId);
   const matchesFragment = (element: HTMLElement) =>
-    element.id === decodedId || normalizeSanitizedFragmentId(element.id) === normalizedId;
-  const markdownRoot = anchor.closest<HTMLElement>(".chat-markdown");
-  if (markdownRoot) {
-    const localTargets = Array.from(markdownRoot.querySelectorAll<HTMLElement>("[id]"));
+    element.id === decodedId || legacyMarkdownFragmentId(element.id) === normalizedId;
+  // A pull request body can render as several `.chat-markdown` pieces, whose ids repeat across comments.
+  for (const selector of [".chat-markdown", "[data-markdown-document]"]) {
+    const root = anchor.closest<HTMLElement>(selector);
+    if (!root) continue;
+    const localTargets = Array.from(root.querySelectorAll<HTMLElement>("[id]"));
     const localTarget =
       localTargets.find((element) => element.id === sanitizedId) ??
       localTargets.find(matchesFragment);
@@ -73,11 +81,12 @@ type HeadingHastNode = {
   children?: HeadingHastNode[];
 };
 
+// GitHub keeps Ruby's \p{Word} (UTS #18 \w), spaces and hyphens.
 export function githubHeadingSlug(text: string): string {
   return text
     .trim()
     .toLowerCase()
-    .replace(/[^\p{L}\p{M}\p{N}\p{Pc} -]/gu, "")
+    .replace(/[^\p{Alphabetic}\p{M}\p{Nd}\p{Pc}\p{Join_Control} -]/gu, "")
     .replace(/ /g, "-");
 }
 
@@ -88,6 +97,10 @@ function headingText(node: HeadingHastNode): string {
   }
   if (node.type === "text") return String(node.value ?? "");
   return node.children?.map(headingText).join("") ?? "";
+}
+
+export function markdownHeadingSlug(node: HeadingHastNode): string {
+  return githubHeadingSlug(headingText(node));
 }
 
 /**
@@ -106,7 +119,7 @@ export function rehypeHeadingIds() {
     const nextSuffix = new Map<string, number>();
     const visit = (node: HeadingHastNode) => {
       if (node.type === "element" && node.tagName && /^h[1-6]$/.test(node.tagName)) {
-        const slug = githubHeadingSlug(headingText(node));
+        const slug = markdownHeadingSlug(node);
         if (node.properties?.id === undefined && slug) {
           let count = nextSuffix.get(slug) ?? 0;
           let id = `${SANITIZED_FRAGMENT_PREFIX}${slug}`;

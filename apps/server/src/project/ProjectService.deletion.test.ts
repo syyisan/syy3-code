@@ -490,6 +490,7 @@ it.effect("deletes a project without force once its imported threads were delete
           "runtimeRequests",
           "subagents",
           "providerSessions",
+          "providerThreads",
         ]),
         attachmentIds: [],
         now,
@@ -528,6 +529,9 @@ it.effect.each([
     Effect.gen(function* () {
       const projectId = ProjectId.make("project:overrides-cleanup");
       const instanceId = ProviderInstanceId.make("codex_work");
+      const otherProjectId = ProjectId.make("project:still-live");
+      const approvalFor = (approved: ProjectId) =>
+        ({ projectId: approved, instanceId, server: "t3-code", tool: "delegate_task" }) as const;
       yield* seedProject(projectId);
 
       yield* Effect.gen(function* () {
@@ -545,11 +549,20 @@ it.effect.each([
           },
         });
 
+        for (const approved of [projectId, otherProjectId]) {
+          yield* serverSettings.updateSettings({
+            rememberCodexMcpToolApproval: approvalFor(approved),
+          });
+        }
+
         yield* service.delete({
           commandId: CommandId.make("command:overrides-cleanup:project-delete"),
           projectId,
         });
 
+        assert.deepEqual((yield* serverSettings.getSettings).codexMcpToolApprovals, [
+          approvalFor(otherProjectId),
+        ]);
         const entry = (yield* serverSettings.getSettings).projectSettingsOverrides[projectId];
         if (worktreeCleanup === undefined) {
           assert.isUndefined(entry);
@@ -557,7 +570,7 @@ it.effect.each([
           assert.deepStrictEqual(entry, { worktreeCleanup, providerInstances: {} });
         }
 
-        const liveProjectId = ProjectId.make("project:still-live");
+        const liveProjectId = otherProjectId;
         const missingProjectId = ProjectId.make("project:missing");
         yield* seedProject(liveProjectId);
         // Older deletions or interrupted best-effort cleanup can leave the original overrides on restart.
@@ -574,7 +587,15 @@ it.effect.each([
             [missingProjectId]: { worktreeCleanup: { mode: "off" } },
           },
         });
+        for (const approved of [projectId, missingProjectId]) {
+          yield* serverSettings.updateSettings({
+            rememberCodexMcpToolApproval: approvalFor(approved),
+          });
+        }
         yield* ProjectSettingsOverrideSweep.sweep;
+        assert.deepEqual((yield* serverSettings.getSettings).codexMcpToolApprovals, [
+          approvalFor(liveProjectId),
+        ]);
         assert.deepStrictEqual((yield* serverSettings.getSettings).projectSettingsOverrides, {
           [liveProjectId]: { defaultAutoPull: true },
           ...(worktreeCleanup === undefined

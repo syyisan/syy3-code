@@ -1,3 +1,4 @@
+import type { ScopedThreadRef } from "@t3tools/contracts";
 import { settlePromise } from "@t3tools/client-runtime/state/runtime";
 import { AsyncResult } from "effect/reactivity";
 import { PlayIcon, RotateCwIcon, TriangleAlertIcon } from "lucide-react";
@@ -17,6 +18,8 @@ interface MediaVideoPlayerProps {
   readonly sourceFailed?: boolean | undefined;
   readonly unavailableDetail?: string | undefined;
   readonly originalUrl?: string | undefined;
+  /** Where the original opens, when "Open links in" sends links to the app. */
+  readonly threadRef?: ScopedThreadRef | undefined;
   readonly revision?: string | null | undefined;
   readonly preload?: "visible" | "metadata" | undefined;
   readonly autoPlay?: boolean | undefined;
@@ -36,6 +39,7 @@ export function MediaVideoPlayer({
   sourceFailed = false,
   unavailableDetail,
   originalUrl,
+  threadRef,
   revision = null,
   preload = "visible",
   autoPlay = false,
@@ -162,7 +166,12 @@ export function MediaVideoPlayer({
                 {retrying ? gt("Retrying…") : gt("Retry video")}
               </Button>
             ) : null}
-            <OpenMediaLink originalUrl={originalUrl} src={latestSrc ?? src} fileName={label} />
+            <OpenMediaLink
+              originalUrl={originalUrl}
+              src={latestSrc ?? src}
+              fileName={label}
+              threadRef={threadRef}
+            />
           </span>
         </span>
       ) : src !== null && !failed ? (

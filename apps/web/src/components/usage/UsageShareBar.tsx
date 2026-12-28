@@ -2,7 +2,7 @@ import { formatPercent } from "@t3tools/shared/usageFormat";
 import { useLocale, useMessages } from "gt-react";
 import type { ReactNode } from "react";
 
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
 export interface ShareSegment {
   readonly label: string;
@@ -36,24 +36,25 @@ export function UsageShareBar({
       {/* The legend below carries every figure; the bar's tooltips are pointer-only. */}
       <div aria-hidden className="flex h-2 gap-0.5">
         {visible.map((segment) => (
-          <Tooltip key={segment.label}>
-            <TooltipTrigger
-              render={
-                <div
-                  className="h-full min-w-1 rounded-xs first:rounded-l-full last:rounded-r-full"
-                  // Grow by percent share: flex-grow values summing under 1 leave part of the track empty.
-                  style={{
-                    flex: `${(segment.value / total) * 100} 1 0`,
-                    backgroundColor: segment.color,
-                  }}
-                />
-              }
-            />
-            <TooltipPopup>
-              {m(segment.label)} · {format(segment.value)} ·{" "}
-              {formatPercent(segment.value / total, undefined, locale)}
-            </TooltipPopup>
-          </Tooltip>
+          <SharedTooltipTrigger
+            key={segment.label}
+            render={
+              <div
+                className="h-full min-w-1 rounded-xs first:rounded-l-full last:rounded-r-full"
+                // Grow by percent share: flex-grow values summing under 1 leave part of the track empty.
+                style={{
+                  flex: `${(segment.value / total) * 100} 1 0`,
+                  backgroundColor: segment.color,
+                }}
+              />
+            }
+            label={
+              <>
+                {m(segment.label)} · {format(segment.value)} ·{" "}
+                {formatPercent(segment.value / total, undefined, locale)}
+              </>
+            }
+          />
         ))}
       </div>
       <ul aria-label={label} className="flex flex-wrap gap-x-4 gap-y-1 text-xs">

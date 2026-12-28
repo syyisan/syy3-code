@@ -103,6 +103,7 @@ vi.mock("../../state/threads", async () => {
               thread: { id: ref.threadId, activeProviderThreadId: null },
               runs,
               messages: [],
+              turnItems: [],
               providerThreads: [],
               providerSessions: [
                 {
@@ -188,6 +189,7 @@ function Harness(props: {
       ],
       props.messages,
     ),
+    openQuestionCount: 0,
     promptRef: props.composer?.promptRef ?? { current: "" },
     composerRef: props.composer?.composerRef ?? { current: null },
   });

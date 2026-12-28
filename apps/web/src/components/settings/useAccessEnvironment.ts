@@ -1,5 +1,6 @@
 import type { EnvironmentId } from "@t3tools/contracts";
 
+import { useInCatalogOrder } from "../../state/environmentOrder";
 import { useEnvironments, usePrimaryEnvironmentId } from "../../state/environments";
 import { resolveAccessEnvironmentId } from "./ConnectionsSettings.logic";
 import { settingsScopeEnvironmentLabel } from "./settingsScopeAxis";
@@ -20,7 +21,7 @@ export function useAccessEnvironment(requested: EnvironmentId | null) {
   );
   const environmentId = resolveAccessEnvironmentId({
     primaryEnvironmentId,
-    environments: candidates.map((environment) => ({
+    environments: useInCatalogOrder(candidates).map((environment) => ({
       environmentId: environment.environmentId,
       connected: environment.connection.phase === "connected",
     })),

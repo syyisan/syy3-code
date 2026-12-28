@@ -40,6 +40,7 @@ import { resolveFilterOptions } from "./pullRequestListOptions";
 
 import { changeRequestTermKind } from "./changeRequestTerm";
 import { useFormattingLocale } from "~/i18n/I18nProvider";
+import { textDirection } from "~/textDirection";
 
 export function GhostBar({ className }: { className?: string | undefined }) {
   return <span aria-hidden className={cn("block h-3 rounded bg-muted-foreground/15", className)} />;
@@ -53,10 +54,22 @@ const DEFAULT_DETAIL_TABS = [
   { value: "code", label: msg("Code", { $context: "pull request tab" }) },
 ] as const;
 
-export function PullRequestListGhost({ rows = 7, caption }: { rows?: number; caption?: string }) {
+export function PullRequestListGhost({
+  rows = 7,
+  caption,
+  ariaLabel,
+}: {
+  rows?: number;
+  caption?: string;
+  ariaLabel?: string;
+}) {
   const gt = useGT();
   return (
-    <div role="status" aria-label={caption ?? gt("Loading pull requests")} className="space-y-0.5">
+    <div
+      role="status"
+      aria-label={ariaLabel ?? caption ?? gt("Loading pull requests")}
+      className="space-y-0.5"
+    >
       {/* Outside the pulse so the explanation stays readable. */}
       {caption ? (
         <p className="px-3 pb-1 text-xs font-medium text-muted-foreground">{caption}</p>
@@ -230,7 +243,10 @@ export function PullRequestDetailGhost({
               title={
                 <PullRequestDetailTitleRow>
                   {seed ? (
-                    <h1 className="line-clamp-2 min-w-0 wrap-anywhere text-base font-semibold leading-snug">
+                    <h1
+                      className="line-clamp-2 min-w-0 wrap-anywhere text-base font-semibold leading-snug"
+                      dir={textDirection(seed.title)}
+                    >
                       {seed.title}
                     </h1>
                   ) : (
@@ -335,6 +351,7 @@ export function PullRequestDetailGhost({
                   <PullRequestDiffStat
                     additions={seed.additions ?? 0}
                     deletions={seed.deletions ?? 0}
+                    formatCount={formatCount}
                     className="shrink-0 font-mono text-xs"
                   />
                 ) : (

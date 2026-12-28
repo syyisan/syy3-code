@@ -1,6 +1,6 @@
 import { Dialog as CommandDialogPrimitive } from "@base-ui/react/dialog";
 import { SearchIcon } from "lucide-react";
-import { useEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 import type * as React from "react";
 import { cn } from "~/lib/utils";
 import { useNativeTitlebarHeight } from "~/lib/windowControlsOverlay";
@@ -15,7 +15,12 @@ import {
   AutocompleteListHeading,
   AutocompleteListVirtualized,
 } from "~/components/ui/autocomplete";
-import { DIALOG_BACKDROP_CLASS, DIALOG_POPUP_CLASS } from "~/components/ui/dialog-styles";
+import {
+  DIALOG_BACKDROP_CLASS,
+  DIALOG_POPUP_CLASS,
+  DIALOG_POPUP_LAYOUT_CLASS,
+  DIALOG_SURFACE_CLASS,
+} from "~/components/ui/dialog-styles";
 import { Button } from "~/components/ui/button";
 import { closeOpenPopups } from "~/components/ui/open-popups";
 import { Kbd, KbdGroup } from "./kbd";
@@ -41,27 +46,42 @@ function CommandDialogBackdrop({ className, ...props }: CommandDialogPrimitive.B
   );
 }
 
-function CommandDialogViewport({ className, ...props }: CommandDialogPrimitive.Viewport.Props) {
-  // Short desktop windows would put the search field under the native window controls.
+const COMMAND_POPUP_CLASS = "pointer-events-auto max-h-105 max-w-xl text-foreground";
+
+const COMMAND_VIEWPORT_CLASS =
+  "pointer-events-none fixed inset-0 z-50 flex flex-col items-center px-4 [-webkit-app-region:no-drag] pt-[max(--spacing(4),4vh,calc(var(--command-titlebar-height)+--spacing(2)))] pb-[max(--spacing(4),4vh)] sm:pt-[max(min(25vh,calc(90vh-26.25rem)),10vh,calc(var(--command-titlebar-height)+--spacing(2)))] sm:pb-[10vh]";
+
+// Short desktop windows would put the search field under the native window controls.
+function useCommandViewportStyle() {
   const nativeTitlebarHeight = useNativeTitlebarHeight();
-  const titlebarStyle = {
-    "--command-titlebar-height": `${nativeTitlebarHeight}px`,
-  } as React.CSSProperties;
+  return { "--command-titlebar-height": `${nativeTitlebarHeight}px` } as React.CSSProperties;
+}
+
+function CommandDialogViewport({ className, ...props }: CommandDialogPrimitive.Viewport.Props) {
+  const viewportStyle = useCommandViewportStyle();
   return (
     <CommandDialogPrimitive.Viewport
-      className={cn(
-        "pointer-events-none fixed inset-0 z-50 flex flex-col items-center px-4 [-webkit-app-region:no-drag] pt-[max(--spacing(4),4vh,calc(var(--command-titlebar-height)+--spacing(2)))] pb-[max(--spacing(4),4vh)] sm:pt-[max(min(25vh,calc(90vh-26.25rem)),10vh,calc(var(--command-titlebar-height)+--spacing(2)))] sm:pb-[10vh]",
-        className,
-      )}
+      className={cn(COMMAND_VIEWPORT_CLASS, className)}
       data-slot="command-dialog-viewport"
-      style={titlebarStyle}
+      style={viewportStyle}
       {...props}
     />
   );
 }
 
+const POPUP =
+  '[data-open]:is([data-slot="menu-popup"],[data-slot="select-popup"],[data-slot="popover-popup"],[data-slot="combobox-popup"])';
+const canFocus = (el: HTMLElement | null): el is HTMLElement =>
+  !!(el && el !== document.body && !el.closest(":disabled,[inert]")) &&
+  el.checkVisibility({ visibilityProperty: true });
 // Rendered inside the portal, so it mounts each time the palette opens.
-function CloseOpenPopups(): null {
+function CloseOpenPopups({ triggerRef }: { triggerRef: React.RefObject<HTMLElement | null> }) {
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- capture the open popup trigger before focus moves or popups close
+  useLayoutEffect(() => {
+    const byId = (el: Element) => document.getElementById(el.getAttribute("aria-controls") ?? "");
+    const open = [...document.querySelectorAll<HTMLElement>("[data-popup-open][aria-controls]")];
+    triggerRef.current = open.find((el) => !el.closest(POPUP) && byId(el)?.closest(POPUP)) ?? null;
+  }, [triggerRef]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- popups opened before the palette would stay drawn above it
   useEffect(closeOpenPopups, []);
   return null;
@@ -70,6 +90,7 @@ function CloseOpenPopups(): null {
 function CommandDialogPopup({
   className,
   children,
+  finalFocus,
   onBackdropPointerDown,
   onFocus,
   ...props
@@ -82,14 +103,37 @@ function CommandDialogPopup({
     popupRef.current?.querySelector<HTMLInputElement>(
       'input:not(:disabled):not([aria-hidden="true"])',
     );
+  const triggerRef = useRef<HTMLElement | null>(null);
+  // A popup open under the palette had focus, and that element is hidden once the popup closes,
+  // so fall back to the popup's trigger.
+  const resolveFinalFocus: CommandDialogPrimitive.Popup.Props["finalFocus"] = (closeType) => {
+    const next = typeof finalFocus === "function" ? finalFocus(closeType) : (finalFocus ?? true);
+    if (next === false || next === undefined) return false;
+    // A function makes the return explicit, which drops Base UI's check that focus has not
+    // already moved elsewhere; keep that check for the default.
+    const active = document.activeElement;
+    if (
+      next === true &&
+      typeof finalFocus !== "function" &&
+      active &&
+      active !== document.body &&
+      !popupRef.current?.contains(active)
+    )
+      return false;
+    const target = next === true || next === null ? null : "current" in next ? next.current : next;
+    if (canFocus(target)) return target;
+    const trigger = triggerRef.current;
+    return canFocus(trigger) ? trigger : (target ?? true);
+  };
   return (
     <CommandDialogPortal>
-      <CloseOpenPopups />
+      <CloseOpenPopups triggerRef={triggerRef} />
       <CommandDialogBackdrop onPointerDown={onBackdropPointerDown} />
       <CommandDialogViewport>
         <CommandDialogPrimitive.Popup
           // The first tabbable can be an input addon, such as a submenu's Back button.
           initialFocus={() => searchInput() ?? true}
+          finalFocus={resolveFinalFocus}
           // When the focused input unmounts, Base UI parks focus on the popup, and again a frame
           // later. That frame can land after the next view claimed focus, so send it back.
           onFocus={(event) => {
@@ -99,7 +143,8 @@ function CommandDialogPopup({
           ref={popupRef}
           className={cn(
             DIALOG_POPUP_CLASS,
-            "pointer-events-auto max-h-105 max-w-xl text-foreground data-ending-style:pointer-events-none",
+            COMMAND_POPUP_CLASS,
+            "data-ending-style:pointer-events-none",
             className,
           )}
           data-slot="command-dialog-popup"
@@ -109,6 +154,26 @@ function CommandDialogPopup({
         </CommandDialogPrimitive.Popup>
       </CommandDialogViewport>
     </CommandDialogPortal>
+  );
+}
+
+/** The palette's surface and placement without its dialog: no backdrop, and it takes no focus. */
+function CommandOverlayPopup({ className, ...props }: React.ComponentProps<"div">) {
+  const viewportStyle = useCommandViewportStyle();
+  return (
+    <div className={COMMAND_VIEWPORT_CLASS} style={viewportStyle}>
+      <div
+        className={cn(
+          DIALOG_SURFACE_CLASS,
+          DIALOG_POPUP_LAYOUT_CLASS,
+          COMMAND_POPUP_CLASS,
+          "overflow-hidden",
+          className,
+        )}
+        data-slot="command-overlay-popup"
+        {...props}
+      />
+    </div>
   );
 }
 
@@ -138,7 +203,7 @@ function CommandInput({
       <AutocompleteInput
         autoFocus
         className={cn(
-          "border-transparent! bg-transparent! shadow-none before:hidden has-focus-visible:ring-0 placeholder:text-placeholder *:data-[slot=autocomplete-input]:ps-9! sm:*:data-[slot=autocomplete-input]:ps-[calc(var(--command-shell-inset)+1.5rem)]!",
+          "border-transparent! bg-transparent! shadow-none before:hidden has-focus-visible:ring-0 placeholder:text-placeholder *:data-[slot=autocomplete-input]:pl-9! sm:*:data-[slot=autocomplete-input]:pl-[calc(var(--command-shell-inset)+1.5rem)]!",
           className,
         )}
         placeholder={placeholder}
@@ -225,7 +290,7 @@ function CommandItem({
   return (
     <AutocompleteItem
       className={cn(
-        "py-1.5 data-selected:bg-(--contrast-command-selected) data-highlighted:bg-(--contrast-command-highlight) data-highlighted:text-foreground [&[data-highlighted][data-selected]]:bg-(--contrast-command-highlight) [&[data-highlighted][data-selected]]:text-foreground",
+        "rounded-lg py-1.5 data-selected:bg-(--contrast-command-selected) data-highlighted:bg-(--contrast-command-highlight) data-highlighted:text-foreground [&[data-highlighted][data-selected]]:bg-(--contrast-command-highlight) [&[data-highlighted][data-selected]]:text-foreground",
         active &&
           "forced-colors:bg-[Highlight]! forced-colors:text-[HighlightText]! forced-colors:forced-color-adjust-none forced-colors:[&_*]:text-[HighlightText]! forced-colors:[&_[data-slot=kbd]]:bg-transparent!",
         active !== undefined &&
@@ -297,6 +362,7 @@ export {
   CommandList,
   CommandListHeading,
   CommandListVirtualized,
+  CommandOverlayPopup,
   CommandPanel,
   CommandShortcut,
 };

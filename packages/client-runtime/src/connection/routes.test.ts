@@ -1,6 +1,8 @@
 import { EnvironmentId } from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
 import * as Option from "effect/Option";
+import { mFallback } from "gt-i18n";
+import type { MFunctionType } from "gt-i18n/types";
 
 import {
   BearerConnectionProfile,
@@ -13,13 +15,18 @@ import {
   connectionRouteId,
   connectionRouteKind,
   connectionRouteLabel,
+  connectionRouteLabelText,
+  connectionRoutes,
   credentialConnectionId,
   insertRoute,
+  entryWithLabel,
   entryWithRoutes,
   isNearbyAddress,
   mergeLearnedRoutes,
   pendingRouteOrder,
   removedWithRelay,
+  routeEntry,
+  isDirectUploadConnection,
   routeKeepsItsHost,
   routesAfterRemoving,
   sendsTokenInClear,
@@ -70,18 +77,18 @@ describe("connection routes", () => {
     expect(connectionRouteKind(LAN)).toBe("lan");
     // Tailscale, Cloudflare WARP and Mesh, and other VPNs share 100.64.0.0/10.
     expect(connectionRouteKind(direct("ip", "http://100.101.102.103:3773/"))).toBe("vpn");
-    expect(connectionRouteLabel(direct("mesh", "http://100.96.0.1:3773/"))).toBe("VPN");
+    expect(connectionRouteLabelText(direct("mesh", "http://100.96.0.1:3773/"))).toBe("VPN");
     expect(connectionRouteKind(TAILNET)).toBe("tailnet");
     expect(connectionRouteKind(PUBLIC)).toBe("public");
     expect(connectionRouteKind(direct("lo", "http://127.0.0.1:3773/"))).toBe("loopback");
     expect(connectionRouteKind(direct("ts6", "http://[fd7a:115c:a1e0::1]:3773/"))).toBe("tailnet");
-    expect(connectionRouteLabel(direct("ts-ip", "http://[fd7a:115c:a1e0::1]:3773/"))).toBe(
+    expect(connectionRouteLabelText(direct("ts-ip", "http://[fd7a:115c:a1e0::1]:3773/"))).toBe(
       "Tailscale",
     );
-    expect(connectionRouteLabel(direct("ts-serve", "https://box.tail1234.ts.net/"))).toBe(
+    expect(connectionRouteLabelText(direct("ts-serve", "https://box.tail1234.ts.net/"))).toBe(
       "Tailscale HTTPS",
     );
-    expect(connectionRouteLabel(RELAY)).toBe("Remote Connect");
+    expect(connectionRouteLabelText(RELAY)).toBe("Remote Connect");
   });
 
   it("knows which addresses reach the same machine on every network", () => {
@@ -111,6 +118,34 @@ describe("connection routes", () => {
     expect(isNearbyAddress("https://desk.tail1234.ts.net/")).toBe(false);
     expect(isNearbyAddress("https://desk.example.com/")).toBe(false);
     expect(isNearbyAddress("not a url")).toBe(false);
+  });
+
+  it("takes large uploads on direct loopback, LAN and Tailscale routes", () => {
+    const connection = (route: ConnectionRoute, httpBaseUrl: string) => ({
+      target: route.target,
+      httpBaseUrl,
+    });
+    const reaches = (httpBaseUrl: string) => isDirectUploadConnection(connection(LAN, httpBaseUrl));
+    expect(reaches("http://127.0.0.1:3773/")).toBe(true);
+    expect(reaches("https://desk.tail1234.ts.net/")).toBe(true);
+    expect(reaches("http://100.101.102.103:3773/")).toBe(true);
+    expect(reaches("http://192.168.1.10:3773/")).toBe(true);
+    expect(reaches("http://desk:3773/")).toBe(true);
+    expect(reaches("https://desk.example.com/")).toBe(false);
+    expect(isDirectUploadConnection(connection(LAN, "https://desk.example.com/"), true)).toBe(true);
+    // A relay's address says nothing about the path the bytes take.
+    expect(isDirectUploadConnection(connection(RELAY, "http://127.0.0.1:3773/"), true)).toBe(false);
+    expect(isDirectUploadConnection(null)).toBe(false);
+  });
+
+  it("translates the Tailscale HTTPS label", () => {
+    const resolve = ((encodedMsg: string, options?: Parameters<MFunctionType>[1]) =>
+      `[${mFallback(encodedMsg, options)}]`) as MFunctionType;
+    expect(connectionRouteLabelText(TAILNET, resolve)).toBe("[Tailscale HTTPS]");
+    expect(
+      connectionRouteLabelText(direct("ts", "http://desk.tail1234.ts.net:3773/"), resolve),
+    ).toBe("Tailscale");
+    expect(connectionRouteLabel(TAILNET)).toBe("Tailscale HTTPS");
   });
 
   it("places a new route after faster kinds and ahead of Remote Connect", () => {
@@ -144,6 +179,98 @@ describe("connection routes", () => {
     expect(pendingRouteOrder(dragged, ["tailnet", "lan"])).toBeNull();
     expect(pendingRouteOrder(dragged, ["lan", "public"])).toBeNull();
     expect(pendingRouteOrder(dragged, ["lan", "tailnet", "public"])).toBeNull();
+  });
+});
+
+function withServerKey(route: ConnectionRoute, serverIdentityKey: string): ConnectionRoute {
+  const profile = Option.getOrThrow(route.profile) as BearerConnectionProfile;
+  return {
+    target: route.target,
+    profile: Option.some(new BearerConnectionProfile({ ...profile, serverIdentityKey })),
+  };
+}
+
+describe("serverIdentityKey on learned routes", () => {
+  const entryOf = (...routes: ReadonlyArray<ConnectionRoute>): ConnectionCatalogEntry =>
+    entryWithRoutes({ target: LAN.target, profile: LAN.profile, enabled: true }, routes);
+  const keysOf = (routes: ReadonlyArray<ConnectionRoute> | null) =>
+    routes?.map(({ profile }) => {
+      const value = Option.getOrNull(profile);
+      return value?._tag === "BearerConnectionProfile" ? value.serverIdentityKey : undefined;
+    }) ?? null;
+  const reported = [
+    { kind: "tailnet", httpBaseUrl: "https://box.example.com/" },
+    { kind: "tailnet", httpBaseUrl: "http://100.64.0.5:3773/" },
+    { kind: "lan", httpBaseUrl: "http://192.168.1.77:3773/" },
+  ];
+  const learnOver = (activeRoute: ConnectionRoute, entry = entryOf(activeRoute)) =>
+    mergeLearnedRoutes({ entry, activeRoute, reported, allowInsecure: true });
+
+  it.each([
+    ["LAN", "http://192.168.1.10:3773/", 4],
+    ["public", "http://box.example.net:3773/", 4],
+    ["tailnet", "http://100.64.0.5:3773/", 2],
+    ["custom domain", "https://box.example.com/", 2],
+  ])("uses one key for an environment paired at %s", (_, url, count) => {
+    const paired = withServerKey(direct("paired", url), "key-1");
+    const routes = learnOver(paired);
+    expect(keysOf(routes)).toEqual(Array.from({ length: count }, () => "key-1"));
+    expect(keysOf(usableRoutes(entryOf(...routes!)))).toEqual(keysOf(routes));
+
+    const learnedRoute = routes!.find((route) => route.target !== paired.target)!;
+    const again = mergeLearnedRoutes({
+      entry: entryOf(...routes!),
+      activeRoute: learnedRoute,
+      reported: [...reported, { kind: "tailnet", httpBaseUrl: "https://box.tail1234.ts.net/" }],
+      allowInsecure: true,
+    });
+    expect(keysOf(again)).toEqual(Array.from({ length: count + 1 }, () => "key-1"));
+  });
+
+  it("adds no key when the paired route has none", () => {
+    const routes = learnOver(LAN);
+    expect(routes).toHaveLength(4);
+    for (const route of routes!) {
+      expect(Option.getOrThrow(route.profile)).not.toHaveProperty("serverIdentityKey");
+    }
+  });
+
+  it("takes the key of the route whose credential it borrows, not another route's", () => {
+    const keyed = withServerKey(LAN, "key-1");
+    const routes = learnOver(PUBLIC, entryOf(keyed, PUBLIC))!;
+    expect(
+      routes
+        .filter((route) => connectionRouteId(route.target).endsWith("@public"))
+        .map((route) => keysOf([route])![0]),
+    ).toEqual([undefined, undefined]);
+    expect(keysOf(routes.filter((route) => route.target === keyed.target))).toEqual(["key-1"]);
+  });
+
+  it("follows the paired route when it is loaded, paired again, or paired without a key", () => {
+    const learnedRoute = learned(
+      "learned:environment-1:http://10.0.0.9:3773@lan",
+      "http://10.0.0.9:3773/",
+    );
+    const saved = entryOf(withServerKey(LAN, "key-1"), learnedRoute);
+    expect(keysOf(connectionRoutes(saved))).toEqual(["key-1", "key-1"]);
+
+    const repaired = entryWithRoutes(
+      saved,
+      upsertRoute(connectionRoutes(saved), withServerKey(LAN, "key-2")),
+    );
+    expect(keysOf(connectionRoutes(repaired))).toEqual(["key-2", "key-2"]);
+
+    const withoutKey = entryWithRoutes(repaired, upsertRoute(connectionRoutes(repaired), LAN));
+    expect(keysOf(connectionRoutes(withoutKey))).toEqual([undefined, undefined]);
+  });
+
+  it("keeps a learned route's key when it is used on its own", () => {
+    const saved = entryOf(
+      withServerKey(LAN, "key-1"),
+      learned("learned:environment-1:http://10.0.0.9:3773@lan", "http://10.0.0.9:3773/"),
+    );
+    const alone = routeEntry(saved, connectionRoutes(saved)[1]!);
+    expect(keysOf(connectionRoutes(entryWithLabel(alone, "Renamed")))).toEqual(["key-1"]);
   });
 });
 
@@ -233,7 +360,11 @@ describe("learned routes", () => {
       reported: [tailscale, mesh],
       allowInsecure: true,
     })!;
-    expect(first.map(connectionRouteLabel)).toEqual(["Tailscale", "VPN", "Remote Connect"]);
+    expect(first.map((route) => connectionRouteLabelText(route))).toEqual([
+      "Tailscale",
+      "VPN",
+      "Remote Connect",
+    ]);
 
     const corrected = mergeLearnedRoutes({
       entry: entryWithRoutes(relayOnly, first),
@@ -242,7 +373,11 @@ describe("learned routes", () => {
       allowInsecure: true,
     })!;
     expect(ids(corrected)).toEqual(ids(first));
-    expect(corrected.map(connectionRouteLabel)).toEqual(["VPN", "VPN", "Remote Connect"]);
+    expect(corrected.map((route) => connectionRouteLabelText(route))).toEqual([
+      "VPN",
+      "VPN",
+      "Remote Connect",
+    ]);
     expect(
       mergeLearnedRoutes({
         entry: entryWithRoutes(relayOnly, corrected),

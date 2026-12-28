@@ -25,6 +25,7 @@ import {
   assertStagedPathWithinStageDir,
   createStagePatchedDependencies,
   createStageWorkspaceConfig,
+  pruneCursorSdkBuilds,
   resolveFffNativeDependencies,
   STAGE_INSTALL_ARGS,
 } from "./build-desktop-artifact.ts";
@@ -226,6 +227,7 @@ const stageRuntimeExternals = Effect.fn("stageRuntimeExternals")(function* (inpu
           hint: cause instanceof Error ? cause.message : String(cause),
         }),
     });
+    yield* pruneCursorSdkBuilds(input.stageDir);
   }
 
   const platformKey = cliArchivePlatformKey(input.platform, input.arch);
@@ -261,18 +263,21 @@ const removeNestedBinDirectories = Effect.fn("build-cli-archive.removeNestedBinD
     path: Path.Path,
     root: string,
   ): Effect.fn.Return<void, PlatformError.PlatformError> {
-    const entries = yield* fs.readDirectory(root).pipe(Effect.orElseSucceed(() => []));
-    for (const entry of entries) {
+    const entries = yield* fs.readDirectoryEntries(root).pipe(Effect.orElseSucceed(() => []));
+    for (const { name: entry, type } of entries) {
       const child = path.join(root, entry);
       if (entry === ".bin") {
         yield* fs.remove(child, { recursive: true, force: true });
         continue;
       }
-      if (Option.isSome(yield* fs.readLink(child).pipe(Effect.option))) {
-        continue;
-      }
-      const info = yield* fs.stat(child).pipe(Effect.option);
-      if (Option.isSome(info) && info.value.type === "Directory") {
+      const kind =
+        type === "Unknown"
+          ? yield* fs.lstat(child).pipe(
+              Effect.map((info) => info.type),
+              Effect.orElseSucceed(() => undefined),
+            )
+          : type;
+      if (kind === "Directory") {
         yield* removeNestedBinDirectories(fs, path, child);
       }
     }
@@ -356,6 +361,7 @@ const bundleLinuxLibatomic = Effect.fn("bundleLinuxLibatomic")(function* (input:
 
 const MacSigningConfig = Config.all({
   identity: Config.String("T3CODE_CLI_MAC_SIGN_IDENTITY").pipe(Config.option),
+  // oxlint-disable-next-line t3code/prefer-redacted-config -- not the key: notarytool's --key takes the path of the .p8 file
   appleApiKey: Config.String("APPLE_API_KEY").pipe(Config.option),
   appleApiKeyId: Config.String("APPLE_API_KEY_ID").pipe(Config.option),
   appleApiIssuer: Config.String("APPLE_API_ISSUER").pipe(Config.option),

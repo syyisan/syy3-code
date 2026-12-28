@@ -3,6 +3,7 @@ import { EyeIcon, EyeOffIcon } from "lucide-react";
 import { useState } from "react";
 import { T, useGT, Var } from "gt-react";
 
+import { useBroadcastModeEnabled } from "../../hooks/useBroadcastMode";
 import { useEnvironmentSettings } from "../../hooks/useSettings";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -24,17 +25,37 @@ function RedactedLogin(props: {
   readonly account: string;
   readonly revealed: boolean;
   readonly label?: string;
+  readonly onToggle?: () => void;
 }) {
   const gt = useGT();
-  return props.revealed ? (
-    <span className="min-w-0 truncate font-mono text-2xs">{props.account}</span>
-  ) : (
-    <span className="min-w-0 truncate font-mono text-2xs">
-      <span className="select-none blur-xs" aria-hidden>
-        {redactedPlaceholder(props.account)}
+  const broadcasting = useBroadcastModeEnabled();
+  const content =
+    props.revealed && !broadcasting ? (
+      <span className="min-w-0 truncate font-mono text-2xs">{props.account}</span>
+    ) : (
+      <span className="min-w-0 truncate font-mono text-2xs">
+        <span className="select-none blur-xs" aria-hidden>
+          {redactedPlaceholder(props.account)}
+        </span>
+        <span className="sr-only">{props.label ?? gt("Hidden account")}</span>
       </span>
-      <span className="sr-only">{props.label ?? gt("Hidden account")}</span>
-    </span>
+    );
+  return props.onToggle && !broadcasting ? (
+    <button
+      type="button"
+      className="min-w-0 cursor-pointer rounded-sm text-left outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+      aria-label={
+        props.revealed
+          ? gt("Toggle source control account visibility: {account}", { account: props.account })
+          : gt("Toggle source control account visibility")
+      }
+      aria-pressed={props.revealed}
+      onClick={props.onToggle}
+    >
+      {content}
+    </button>
+  ) : (
+    content
   );
 }
 
@@ -124,7 +145,7 @@ export function SourceControlAccountSettings({
         </Button>
       </div>
       {groups.map((group) => {
-        const choice = hosts[group.host];
+        const choice = Object.hasOwn(hosts, group.host) ? hosts[group.host] : undefined;
         const enabled = choice?.enabled ?? true;
         const stalePin =
           choice?.account !== undefined && !group.selectable.includes(choice.account);
@@ -139,7 +160,11 @@ export function SourceControlAccountSettings({
                     <span>
                       <T>Signed in as</T>
                     </span>
-                    <RedactedLogin revealed={revealed} account={group.selectable[0]} />
+                    <RedactedLogin
+                      revealed={revealed}
+                      account={group.selectable[0]}
+                      onToggle={() => setRevealed((current) => !current)}
+                    />
                   </p>
                 ) : null}
               </div>
@@ -249,14 +274,22 @@ export function SourceControlAccountSettings({
               >
                 {entry.error ? (
                   <T>
-                    <RedactedLogin revealed={revealed} account={entry.account} />{" "}
+                    <RedactedLogin
+                      revealed={revealed}
+                      account={entry.account}
+                      onToggle={() => setRevealed((current) => !current)}
+                    />{" "}
                     <span>
                       can&apos;t be used: <Var>{entry.error}</Var>
                     </span>
                   </T>
                 ) : (
                   <T>
-                    <RedactedLogin revealed={revealed} account={entry.account} />{" "}
+                    <RedactedLogin
+                      revealed={revealed}
+                      account={entry.account}
+                      onToggle={() => setRevealed((current) => !current)}
+                    />{" "}
                     <span>
                       can&apos;t be used: <Var>{cliName}</Var> reports this login as invalid.
                     </span>

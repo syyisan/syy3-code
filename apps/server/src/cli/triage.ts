@@ -16,12 +16,12 @@ import { Command, Flag } from "effect/cli";
 
 import packageJson from "../../package.json" with { type: "json" };
 import * as ServerConfig from "../config.ts";
-import { resolveBaseDir } from "../os-jank.ts";
+import { resolveOwnBaseDir } from "../upstreamHome.ts";
 import { buildTriageLaunchPrompt } from "../triage/triagePrompt.ts";
 import { describeServerProcess, writeTriageSession } from "../triage/triageSession.ts";
 import { baseDirFlag } from "./config.ts";
 import { interactiveStdin } from "./consoleStdin.ts";
-import { resolveCliCommand } from "./invocation.ts";
+import { resolveCliCommand, resolveHostCliHint } from "./invocation.ts";
 import { APP_NAME } from "@t3tools/shared/appIdentity";
 
 interface TriageAgent {
@@ -70,15 +70,6 @@ export class TriageAgentUnavailableError extends Schema.TaggedError<TriageAgentU
   }
 }
 
-export class TriageAgentChoiceRequiredError extends Schema.TaggedError<TriageAgentChoiceRequiredError>()(
-  "TriageAgentChoiceRequiredError",
-  {},
-) {
-  override get message(): string {
-    return "Multiple supported agent CLIs are installed and there is no terminal to ask which to use. Re-run with --agent claude, --agent codex, or --agent antigravity.";
-  }
-}
-
 export class TriageAgentSpawnError extends Schema.TaggedError<TriageAgentSpawnError>()(
   "TriageAgentSpawnError",
   { command: Schema.String, cause: Schema.Defect() },
@@ -106,12 +97,18 @@ export const pickAgent = <Agent extends { readonly id: string; readonly label: s
 ) =>
   Effect.promise(async () => {
     const readline = NodeReadlinePromises.createInterface({ input, output });
+    // A readline closed by ended input leaves a pending question unsettled, and asking after a
+    // close throws, so closing aborts every question.
+    const closed = new AbortController();
+    readline.once("close", () => closed.abort());
     try {
       const menu = agents
         .map((agent, index) => `  [${String(index + 1)}] ${agent.label}`)
         .join("\n");
       for (;;) {
-        const answer = await readline.question(`Run triage with:\n${menu}\n> `);
+        const answer = await readline.question(`Run triage with:\n${menu}\n> `, {
+          signal: closed.signal,
+        });
         const picked = matchAgentAnswer(agents, answer);
         if (picked !== undefined) {
           return picked;
@@ -208,7 +205,7 @@ export const triageCommand = Command.make("triage", {
       // Triage is a user-facing feature: always the userdata state, never dev.
       const explicitBaseDir = Option.getOrUndefined(flags.baseDir);
       const envHome = yield* Config.String("T3CODE_HOME").pipe(Config.option);
-      const baseDir = yield* resolveBaseDir(explicitBaseDir ?? Option.getOrUndefined(envHome));
+      const baseDir = yield* resolveOwnBaseDir(explicitBaseDir ?? Option.getOrUndefined(envHome));
       const paths = yield* ServerConfig.deriveServerPaths(baseDir, undefined, {});
 
       const session = yield* writeTriageSession({
@@ -243,7 +240,27 @@ export const triageCommand = Command.make("triage", {
       } else if (installed.length > 1) {
         // The picker needs terminal output too, or its invisible prompt hangs.
         if (!process.stdin.isTTY || !process.stdout.isTTY) {
-          return yield* new TriageAgentChoiceRequiredError();
+          const modelArgs = Option.match(flags.model, {
+            onNone: () => [],
+            onSome: (model) => ["--model", model],
+          });
+          const rerunCommands = yield* Effect.forEach(installed, (agent) =>
+            resolveHostCliHint("triage", flags.baseDir, ["--agent", agent.id, ...modelArgs]),
+          );
+          process.exitCode = 1;
+          yield* Console.error(
+            [
+              "Multiple supported agent CLIs are installed and this shell is not an interactive terminal.",
+              "",
+              "Re-run with one of:",
+              ...rerunCommands.map((command) => `  ${command}`),
+              "",
+              ...describeTriageFiles(session),
+              "",
+              "Or paste the prompt file into any coding agent to run triage by hand.",
+            ].join("\n"),
+          );
+          return;
         }
         const picked = yield* pickAgent(installed);
         if (picked === undefined) {

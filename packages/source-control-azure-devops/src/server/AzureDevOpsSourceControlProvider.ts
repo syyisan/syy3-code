@@ -1,10 +1,12 @@
 import { SourceControlProviderKind } from "@t3tools/contracts";
+import { parseGitRemoteRepository } from "@t3tools/shared/git";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import { SourceControlProviderError, type ChangeRequest } from "@t3tools/contracts";
 
 import * as AzureDevOpsChangeRequestTemplate from "./azureDevOpsChangeRequestTemplate.ts";
 import * as SourceControlHost from "@t3tools/source-control-core/server/SourceControlHost";
+import { definition } from "../shared/definition.ts";
 import * as AzureDevOpsCli from "./AzureDevOpsCli.ts";
 import type { NormalizedAzureDevOpsPullRequestRecord } from "./azureDevOpsPullRequests.ts";
 import * as SourceControlProvider from "@t3tools/source-control-core/server/SourceControlProvider";
@@ -51,8 +53,7 @@ export const discovery = {
   // (~0.25 s), and its YAML starts with the `azure-cli: <version>` line discovery shows.
   versionArgs: ["version", "--output", "yaml"],
   authArgs: ["account", "show", "--query", "user.name", "-o", "tsv"],
-  // `az --version` starts Python and takes ~6s on Windows, exceeding the default probe timeout.
-  probeTimeoutMs: 20_000,
+  probeTimeoutMs: AzureDevOpsCli.AZ_TIMEOUT_MS,
   parseAuth: parseAzureAuth,
   installHint:
     "Install the Azure command-line tools (`az`), then enable Azure DevOps support with `az extension add --name azure-devops`.",
@@ -78,6 +79,32 @@ function repositoryNameFromRemote(remoteUrl: string): string | null {
 const remoteOf = (input: { readonly context?: { readonly remoteUrl: string } | undefined }) =>
   input.context === undefined ? {} : { remoteUrl: input.context.remoteUrl };
 
+/** One spelling per repository, from a remote or a web URL. Null when the URL names none. */
+function repositoryKey(url: string): string | null {
+  const parsed = parseGitRemoteRepository(url, { keepGitSuffix: true });
+  if (parsed === null) return null;
+  const key = `${parsed.host}/${parsed.path}`;
+  return (
+    (definition.canonicalRepositoryKey?.(key) ?? key)
+      .replace(
+        /^([^./]+)\.visualstudio\.com\/(?:defaultcollection\/)?_git\//u,
+        "dev.azure.com/$1/_git/",
+      )
+      // `_git/web` below an organization is short for a project named after its repository.
+      .replace(/^(dev\.azure\.com\/[^/]+)\/_git\/([^/]+)$/u, "$1/$2/_git/$2")
+  );
+}
+
+/** A repository key without its host, decoded for a message. */
+function repositoryLabel(key: string): string {
+  const path = key.slice(key.indexOf("/") + 1);
+  try {
+    return decodeURIComponent(path);
+  } catch {
+    return path;
+  }
+}
+
 function toChangeRequest(summary: NormalizedAzureDevOpsPullRequestRecord): ChangeRequest {
   return {
     provider: SourceControlProviderKind.make("azure-devops"),
@@ -100,6 +127,60 @@ export const make = Effect.gen(function* () {
   const azure = yield* AzureDevOpsCli.AzureDevOpsCli;
   const { git } = yield* SourceControlHost.SourceControlHost;
 
+  // `az` finds a pull request by organization and number alone, so the number or URL of another
+  // repository's answers too, and a URL from another organization answers with an unrelated one.
+  const readPullRequest = Effect.fn("AzureDevOpsSourceControlProvider.readPullRequest")(function* (
+    operation: string,
+    input: {
+      readonly cwd: string;
+      readonly reference: string;
+      readonly context?: SourceControlProvider.SourceControlProviderContext;
+    },
+    expect: "referenced" | "checkout",
+  ) {
+    const pullRequest = yield* azure.getPullRequest({
+      cwd: input.cwd,
+      reference: input.reference,
+      ...remoteOf(input),
+    });
+    const keyOfPullRequest = (url: string) => {
+      const parsed = URL.parse(url);
+      const link = parsed === null ? null : definition.parseChangeRequestUrl(parsed);
+      return link === null ? null : repositoryKey(link.repositoryUrl);
+    };
+    const actual = keyOfPullRequest(pullRequest.url);
+    const referenced = keyOfPullRequest(input.reference.trim());
+    const remoteUrl =
+      input.context?.remoteUrl ??
+      (yield* git
+        .readConfigValue(input.cwd, "remote.origin.url")
+        .pipe(Effect.orElseSucceed(() => null)));
+    const own = remoteUrl === null ? null : repositoryKey(remoteUrl);
+    const expected = expect === "checkout" ? own : (referenced ?? own);
+    if (actual === null || expected === null || actual === expected) return pullRequest;
+    // A repository or project keeps answering to its old name after a rename.
+    const current = yield* azure
+      .getRepositoryCloneUrls({
+        cwd: input.cwd,
+        repository: repositoryLabel(expected),
+        ...remoteOf(input),
+      })
+      .pipe(
+        Effect.map((urls) => repositoryKey(urls.url)),
+        Effect.orElseSucceed(() => null),
+      );
+    // The lookup stays in the remote's organization, so it says nothing about another one's.
+    const sameOrganization = expected.split("/")[1] === actual.split("/")[1];
+    if (current === actual && sameOrganization) return pullRequest;
+    return yield* new SourceControlProviderError({
+      provider: SourceControlProviderKind.make("azure-devops"),
+      operation,
+      cwd: input.cwd,
+      reference: SourceControlProvider.transportSafeSourceControlErrorValue(input.reference),
+      detail: `Pull request #${pullRequest.number} is in ${repositoryLabel(actual)}, not ${repositoryLabel(expected)}.`,
+    });
+  });
+
   return SourceControlProvider.SourceControlProvider.of({
     kind: SourceControlProviderKind.make("azure-devops"),
     // Azure lists fork pull requests by source branch with no owner filter, so read a full page.
@@ -120,7 +201,7 @@ export const make = Effect.gen(function* () {
         });
         return yield* AzureDevOpsChangeRequestTemplate.detect(
           cwd,
-          defaultRef.stdout.trim(),
+          defaultRef.stdout.replace(/\r?\n$/, ""),
           git.execute,
         );
       },
@@ -159,13 +240,12 @@ export const make = Effect.gen(function* () {
     ),
     getChangeRequest: Effect.fn("AzureDevOpsSourceControlProvider.getChangeRequest")(
       function (input) {
-        return azure
-          .getPullRequest({ cwd: input.cwd, reference: input.reference, ...remoteOf(input) })
-          .pipe(
-            Effect.map(toChangeRequest),
-            Effect.mapError(
-              (error) =>
-                new SourceControlProviderError({
+        return readPullRequest("getChangeRequest", input, "referenced").pipe(
+          Effect.map(toChangeRequest),
+          Effect.mapError((error) =>
+            error._tag === "SourceControlProviderError"
+              ? error
+              : new SourceControlProviderError({
                   provider: SourceControlProviderKind.make("azure-devops"),
                   operation: "getChangeRequest",
                   command: error.command,
@@ -176,8 +256,8 @@ export const make = Effect.gen(function* () {
                   detail: error.detail,
                   cause: error,
                 }),
-            ),
-          );
+          ),
+        );
       },
     ),
     createsDraftChangeRequests: true,
@@ -284,11 +364,7 @@ export const make = Effect.gen(function* () {
     // and its pull then merges the pull request into the current branch.
     checkoutChangeRequest: Effect.fn("AzureDevOpsSourceControlProvider.checkoutChangeRequest")(
       function* (input) {
-        const pullRequest = yield* azure.getPullRequest({
-          cwd: input.cwd,
-          reference: input.reference,
-          ...remoteOf(input),
-        });
+        const pullRequest = yield* readPullRequest("checkoutChangeRequest", input, "checkout");
         if (pullRequest.isCrossRepository)
           return yield* new SourceControlProviderError({
             provider: SourceControlProviderKind.make("azure-devops"),

@@ -82,6 +82,15 @@ it.layer(NodeServices.layer)("keybindings", (it) => {
         altKey: false,
         modKey: true,
       });
+      assert.deepEqual(SharedKeybindings.parseKeybindingShortcut(" mod + shift + k "), {
+        key: "k",
+        metaKey: false,
+        ctrlKey: false,
+        shiftKey: true,
+        altKey: false,
+        modKey: true,
+      });
+      assert.strictEqual(SharedKeybindings.parseKeybindingShortcut("mod+space")?.key, " ");
     }),
   );
 
@@ -195,6 +204,7 @@ it.layer(NodeServices.layer)("keybindings", (it) => {
           { key: "mod+x", command: "invalid.command" },
           { key: "mod+", command: "sidebar.toggle" },
           { key: "mod+a+++", command: "sidebar.toggle" },
+          { key: "mod+shift k", command: "commandPalette.toggle" },
         ]),
       );
 
@@ -228,7 +238,18 @@ it.layer(NodeServices.layer)("keybindings", (it) => {
           index: 4,
           message: configState.issues[3]?.message ?? "",
         },
+        {
+          kind: "keybindings.invalid-entry",
+          index: 5,
+          message: configState.issues[4]?.message ?? "",
+        },
       ]);
+      assert.deepEqual(
+        configState.keybindings
+          .filter((entry) => entry.command === "commandPalette.toggle")
+          .map((entry) => entry.shortcut.key),
+        ["k"],
+      );
     }).pipe(Effect.provide(layerKeybindings())),
   );
 
@@ -343,6 +364,104 @@ it.layer(NodeServices.layer)("keybindings", (it) => {
       yield* writeKeybindingsConfig(keybindingsConfigPath, [custom]);
       yield* keybindings.syncDefaultKeybindingsOnStartup;
       assert.deepStrictEqual(yield* steerRules, [custom]);
+    }).pipe(Effect.provide(layerKeybindings())),
+  );
+
+  it.effect("adds Ctrl+Tab to stable configs that already recorded the first migrations", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const { keybindingsConfigPath } = yield* ServerConfig.ServerConfig;
+      const saved: readonly KeybindingRule[] = [
+        { key: "mod+shift+[", command: "thread.previous" },
+        { key: "mod+shift+]", command: "thread.next" },
+      ];
+      const keybindings = yield* Keybindings.Keybindings;
+      const tabRulesAfterSync = Effect.gen(function* () {
+        yield* keybindings.syncDefaultKeybindingsOnStartup;
+        const persisted = yield* readKeybindingsConfig(keybindingsConfigPath);
+        return persisted.filter((rule) => rule.key.endsWith("+tab"));
+      });
+      const tabRulesAfterUpgrade = Effect.fnUntraced(function* (rules: readonly KeybindingRule[]) {
+        yield* writeKeybindingsConfig(keybindingsConfigPath, rules);
+        yield* fileSystem.writeFileString(
+          path.join(path.dirname(keybindingsConfigPath), "keybindings-migrations"),
+          "thread.next:ctrl+tab\nthread.previous:ctrl+shift+tab\n",
+        );
+        return yield* tabRulesAfterSync;
+      });
+      assert.deepEqual(yield* tabRulesAfterUpgrade(saved), [
+        { key: "ctrl+tab", command: "thread.next", when: "isDesktop" },
+        { key: "ctrl+shift+tab", command: "thread.previous", when: "isDesktop" },
+      ]);
+
+      // Deleting them afterwards sticks.
+      yield* writeKeybindingsConfig(keybindingsConfigPath, saved);
+      assert.deepEqual(yield* tabRulesAfterSync, []);
+
+      // A condition the user narrowed is not widened by a second rule.
+      const narrowed: readonly KeybindingRule[] = [
+        { key: "ctrl+tab", command: "thread.next", when: "isDesktop && !terminalFocus" },
+        { key: "ctrl+shift+tab", command: "thread.previous", when: "isDesktop && !terminalFocus" },
+      ];
+      assert.deepEqual(yield* tabRulesAfterUpgrade([...saved, ...narrowed]), narrowed);
+
+      // A direction the user moved to another key keeps only that key.
+      const remapped: KeybindingRule = { key: "ctrl+alt+y", command: "thread.next" };
+      assert.deepEqual(yield* tabRulesAfterUpgrade([...saved, remapped]), [
+        { key: "ctrl+shift+tab", command: "thread.previous", when: "isDesktop" },
+      ]);
+    }).pipe(Effect.provide(layerKeybindings())),
+  );
+
+  it.effect("moves configs saved with Cmd+Shift+3/4 usage shortcuts to the macOS ones", () =>
+    Effect.gen(function* () {
+      const { keybindingsConfigPath } = yield* ServerConfig.ServerConfig;
+      yield* writeKeybindingsConfig(keybindingsConfigPath, [
+        { key: "mod+shift+3", command: "usage.period.month", when: "usagePageOpen" },
+        { key: "mod+shift+4", command: "usage.period.quarter", when: "usagePageOpen" },
+      ]);
+
+      const keybindings = yield* Keybindings.Keybindings;
+      yield* keybindings.syncDefaultKeybindingsOnStartup;
+
+      const persisted = yield* readKeybindingsConfig(keybindingsConfigPath);
+      const usageRules = persisted.filter(
+        (entry) =>
+          entry.command === "usage.period.month" || entry.command === "usage.period.quarter",
+      );
+      assert.deepEqual(usageRules, [
+        { key: "mod+alt+3", command: "usage.period.month", when: "usagePageOpen && isMac" },
+        { key: "mod+alt+4", command: "usage.period.quarter", when: "usagePageOpen && isMac" },
+        { key: "mod+shift+3", command: "usage.period.month", when: "usagePageOpen && !isMac" },
+        { key: "mod+shift+4", command: "usage.period.quarter", when: "usagePageOpen && !isMac" },
+      ]);
+    }).pipe(Effect.provide(layerKeybindings())),
+  );
+
+  it.effect("keeps extra fields on a saved usage shortcut it narrows", () =>
+    Effect.gen(function* () {
+      const { keybindingsConfigPath } = yield* ServerConfig.ServerConfig;
+      const saved = {
+        key: "mod+shift+3",
+        command: "usage.period.month",
+        when: "usagePageOpen",
+        note: "mine",
+      } as const;
+      yield* writeKeybindingsConfig(keybindingsConfigPath, []);
+      const fs = yield* FileSystem.FileSystem;
+      yield* fs.writeFileString(keybindingsConfigPath, JSON.stringify([saved]));
+
+      const keybindings = yield* Keybindings.Keybindings;
+      yield* keybindings.syncDefaultKeybindingsOnStartup;
+
+      const persisted: ReadonlyArray<Record<string, unknown>> = JSON.parse(
+        yield* fs.readFileString(keybindingsConfigPath),
+      );
+      assert.deepEqual(
+        persisted.filter((entry) => entry.key === "mod+shift+3"),
+        [{ ...saved, when: "usagePageOpen && !isMac" }],
+      );
     }).pipe(Effect.provide(layerKeybindings())),
   );
 
@@ -900,3 +1019,124 @@ it.layer(NodeServices.layer)("keybindings", (it) => {
       }).pipe(Effect.scoped, Effect.provide(layerKeybindings())),
   );
 });
+
+it.live("reloads a symlinked keybindings file when its target is edited", () =>
+  Effect.gen(function* () {
+    const { keybindingsConfigPath } = yield* ServerConfig.ServerConfig;
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const dotfiles = yield* fs.makeTempDirectoryScoped({ prefix: "t3-keybindings-dotfiles-" });
+    const target = path.join(dotfiles, "keybindings.json");
+    yield* writeKeybindingsConfig(target, [{ key: "mod+j", command: "terminal.toggle" }]);
+    yield* fs.makeDirectory(path.dirname(keybindingsConfigPath), { recursive: true });
+    yield* fs.symlink(target, keybindingsConfigPath);
+
+    const keybindings = yield* Keybindings.Keybindings;
+    yield* keybindings.start;
+    const changes = yield* keybindings.subscribeChanges;
+    const awaitRule = (command: string) =>
+      changes.pipe(
+        Stream.filter((event) => event.keybindings.some((rule) => rule.command === command)),
+        Stream.runHead,
+        Effect.timeoutOption("3 seconds"),
+      );
+
+    // Setting up the link can leave one late event in the link's own directory, which reads
+    // whatever the target holds when it fires. The first edit absorbs it; only a watch on the
+    // target's directory can report the second.
+    yield* writeKeybindingsConfig(target, [
+      { key: "mod+j", command: "terminal.toggle" },
+      { key: "mod+k", command: "script.first.run" },
+    ]);
+    const first = yield* awaitRule("script.first.run");
+    assert.isTrue(Option.isSome(first));
+
+    yield* writeKeybindingsConfig(target, [
+      { key: "mod+j", command: "terminal.toggle" },
+      { key: "mod+k", command: "script.second.run" },
+    ]);
+    const change = yield* awaitRule("script.second.run");
+    assert.isTrue(Option.isSome(change));
+  }).pipe(
+    Effect.scoped,
+    Effect.provide(Layer.provideMerge(layerKeybindings(), NodeServices.layer)),
+  ),
+);
+
+it.live("follows a keybindings symlink retargeted to another file", () =>
+  Effect.gen(function* () {
+    const { keybindingsConfigPath } = yield* ServerConfig.ServerConfig;
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const targetA = path.join(
+      yield* fs.makeTempDirectoryScoped({ prefix: "t3-keybindings-a-" }),
+      "keys.json",
+    );
+    const targetB = path.join(
+      yield* fs.makeTempDirectoryScoped({ prefix: "t3-keybindings-b-" }),
+      "keys.json",
+    );
+    yield* writeKeybindingsConfig(targetA, [{ key: "mod+k", command: "script.alpha.run" }]);
+    yield* fs.makeDirectory(path.dirname(keybindingsConfigPath), { recursive: true });
+    yield* fs.symlink(targetA, keybindingsConfigPath);
+
+    const keybindings = yield* Keybindings.Keybindings;
+    yield* keybindings.start;
+    const changes = yield* keybindings.subscribeChanges;
+    const awaitRule = (command: string) =>
+      changes.pipe(
+        Stream.filter((event) => event.keybindings.some((rule) => rule.command === command)),
+        Stream.runHead,
+        Effect.timeoutOption("3 seconds"),
+      );
+
+    yield* writeKeybindingsConfig(targetB, [{ key: "mod+k", command: "script.beta.run" }]);
+    const nextLink = `${keybindingsConfigPath}.next`;
+    yield* fs.symlink(targetB, nextLink);
+    yield* fs.rename(nextLink, keybindingsConfigPath);
+    assert.isTrue(Option.isSome(yield* awaitRule("script.beta.run")));
+
+    yield* writeKeybindingsConfig(targetB, [{ key: "mod+k", command: "script.gamma.run" }]);
+    assert.isTrue(Option.isSome(yield* awaitRule("script.gamma.run")));
+  }).pipe(
+    Effect.scoped,
+    Effect.provide(Layer.provideMerge(layerKeybindings(), NodeServices.layer)),
+  ),
+);
+
+it.live("follows an intermediate link retargeted behind the keybindings symlink", () =>
+  Effect.gen(function* () {
+    const { keybindingsConfigPath } = yield* ServerConfig.ServerConfig;
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const dotfiles = yield* fs.makeTempDirectoryScoped({ prefix: "t3-keybindings-chain-" });
+    const work = path.join(dotfiles, "work.json");
+    const home = path.join(dotfiles, "home.json");
+    const profile = path.join(dotfiles, "keys.json");
+    yield* writeKeybindingsConfig(work, [{ key: "mod+k", command: "script.work.run" }]);
+    yield* writeKeybindingsConfig(home, [{ key: "mod+k", command: "script.home.run" }]);
+    yield* fs.symlink(work, profile);
+    yield* fs.makeDirectory(path.dirname(keybindingsConfigPath), { recursive: true });
+    yield* fs.symlink(profile, keybindingsConfigPath);
+
+    const keybindings = yield* Keybindings.Keybindings;
+    yield* keybindings.start;
+    const changes = yield* keybindings.subscribeChanges;
+    const awaitRule = (command: string) =>
+      changes.pipe(
+        Stream.filter((event) => event.keybindings.some((rule) => rule.command === command)),
+        Stream.runHead,
+        Effect.timeoutOption("4 seconds"),
+      );
+
+    yield* fs.symlink(home, `${profile}.next`);
+    yield* fs.rename(`${profile}.next`, profile);
+    assert.isTrue(Option.isSome(yield* awaitRule("script.home.run")));
+
+    yield* writeKeybindingsConfig(home, [{ key: "mod+k", command: "script.edited.run" }]);
+    assert.isTrue(Option.isSome(yield* awaitRule("script.edited.run")));
+  }).pipe(
+    Effect.scoped,
+    Effect.provide(Layer.provideMerge(layerKeybindings(), NodeServices.layer)),
+  ),
+);

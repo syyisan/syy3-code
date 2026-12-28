@@ -14,6 +14,7 @@ import { issueRemoteWebSocketTicket } from "./authorization/remote.ts";
 import { PrimaryConnectionTarget } from "./connection/model.ts";
 import { fetchRemoteEnvironmentDescriptor } from "./environment/descriptor.ts";
 import type { RemoteEnvironmentRequestError } from "./rpc/http.ts";
+import type { EncryptedConnectionHttpReadError } from "./state/environmentHttpAuth.ts";
 import { fetchEnvironmentBoundedThreadSnapshot } from "./state/boundedThreadSnapshotHttp.ts";
 import { applyOrchestrationV2ProjectionEvent } from "./state/orchestrationV2Projection.ts";
 import { v2Projection, v2Now } from "./state/orchestrationV2TestFixtures.ts";
@@ -68,7 +69,11 @@ const httpClient = HttpClient.make((request) =>
 );
 const requests: Record<
   string,
-  Effect.Effect<unknown, RemoteEnvironmentRequestError, HttpClient.HttpClient>
+  Effect.Effect<
+    unknown,
+    RemoteEnvironmentRequestError | EncryptedConnectionHttpReadError,
+    HttpClient.HttpClient
+  >
 > = {
   "read remote connection descriptor": fetchRemoteEnvironmentDescriptor({
     httpBaseUrl: target.httpBaseUrl,

@@ -12,18 +12,19 @@ import { useState, type ReactNode } from "react";
 
 import { AgentElapsed, WorkflowMemberElapsed } from "./AgentElapsed";
 import { SubagentTooltipContent } from "./SubagentTooltipContent";
-import { ThreadHoverCardPopup } from "../ThreadHoverCard";
+import { ThreadHoverCardTrigger } from "../ThreadHoverCard";
 import { ThreadRelationshipIcon } from "./ThreadRelationshipIcon";
 import type { ProviderInstanceEntry } from "../../providerInstances";
 import { cn } from "../../lib/utils";
 import { ThreadDetailsControl } from "./ThreadDetailsControl";
 import { CollapsibleSectionHeader, SectionHeaderStatus } from "../ui/collapsible-section-header";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { Spinner } from "../ui/spinner";
 import {
   THREAD_DETAILS_PANEL_SPLIT_GROUP_CLASS,
   THREAD_DETAILS_PANEL_SPLIT_SEPARATOR_CLASS,
 } from "./threadDetailsPanelStyles";
+import { textDirection } from "~/textDirection";
 
 export function phaseElapsed(phase: SubagentWorkflowGroup["phases"][number]) {
   const instants = (key: "startedAt" | "completedAt") =>
@@ -83,33 +84,16 @@ function WorkflowMemberRow({
   const canOpen = threadId !== null;
   return (
     <li>
-      <Tooltip>
-        <TooltipTrigger
-          delay={200}
-          render={
-            <ThreadDetailsControl
-              part="row"
-              aria-label={gt("Open {title} chat", { title: member.title })}
-              disabled={!canOpen}
-              {...(canOpen ? trigger((intent) => onOpen(threadId, intent)) : {})}
-            />
-          }
-        >
-          <ThreadRelationshipIcon
-            driver={driver}
-            provider={provider}
-            providerEntries={providerEntries}
-            status={member.status}
+      <ThreadHoverCardTrigger
+        render={
+          <ThreadDetailsControl
+            part="row"
+            aria-label={gt("Open {title} chat", { title: member.title })}
+            disabled={!canOpen}
+            {...(canOpen ? trigger((intent) => onOpen(threadId, intent)) : {})}
           />
-          <span className="min-w-0 flex-1 truncate">{member.title}</span>
-          <span className="sr-only">{member.status}</span>
-          {member.cached || member.startedAt ? (
-            <span className="shrink-0 text-2xs font-normal tabular-nums text-muted-foreground">
-              <WorkflowMemberElapsed member={member} />
-            </span>
-          ) : null}
-        </TooltipTrigger>
-        <ThreadHoverCardPopup side="left">
+        }
+        card={
           <SubagentTooltipContent
             title={member.title}
             model={member.model}
@@ -124,8 +108,27 @@ function WorkflowMemberRow({
             result={member.result ?? member.error}
             progress={member.progress}
           />
-        </ThreadHoverCardPopup>
-      </Tooltip>
+        }
+        side="left"
+        align="center"
+        delay={200}
+      >
+        <ThreadRelationshipIcon
+          driver={driver}
+          provider={provider}
+          providerEntries={providerEntries}
+          status={member.status}
+        />
+        <span className="min-w-0 flex-1 truncate" dir={textDirection(member.title)}>
+          {member.title}
+        </span>
+        <span className="sr-only">{member.status}</span>
+        {member.cached || member.startedAt ? (
+          <span className="shrink-0 text-2xs font-normal tabular-nums text-muted-foreground">
+            <WorkflowMemberElapsed member={member} />
+          </span>
+        ) : null}
+      </ThreadHoverCardTrigger>
     </li>
   );
 }
@@ -167,30 +170,27 @@ export function ThreadLineageWorkflowRow({
         {header}
         {onStop ? (
           <div className="pointer-events-none absolute right-9 top-1/2 -translate-y-1/2 opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100 pointer-coarse:pointer-events-auto pointer-coarse:opacity-100 [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100">
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <ThreadDetailsControl
-                    size="icon-xs"
-                    variant="ghost"
-                    part="icon"
-                    tone="destructive"
-                    aria-label={gt("Stop workflow {label}", { label })}
-                    disabled={stopDisabled}
-                    onClick={onStop}
-                  />
-                }
-              >
-                {stopping ? (
-                  <Spinner aria-hidden size="xs" />
-                ) : (
-                  <SquareIcon aria-hidden className="size-3 fill-current" />
-                )}
-              </TooltipTrigger>
-              <TooltipPopup side="left">
-                <T>Stop entire workflow</T>
-              </TooltipPopup>
-            </Tooltip>
+            <SharedTooltipTrigger
+              render={
+                <ThreadDetailsControl
+                  size="icon-xs"
+                  variant="ghost"
+                  part="icon"
+                  tone="destructive"
+                  aria-label={gt("Stop workflow {label}", { label })}
+                  disabled={stopDisabled}
+                  onClick={onStop}
+                />
+              }
+              label={<T>Stop entire workflow</T>}
+              side="left"
+            >
+              {stopping ? (
+                <Spinner aria-hidden size="xs" />
+              ) : (
+                <SquareIcon aria-hidden className="size-3 fill-current" />
+              )}
+            </SharedTooltipTrigger>
           </div>
         ) : null}
         <span aria-hidden="true" className={THREAD_DETAILS_PANEL_SPLIT_SEPARATOR_CLASS} />
@@ -254,6 +254,7 @@ export function ThreadLineageWorkflowRow({
                       </span>
                     </>
                   }
+                  dir="auto"
                 >
                   {phase.title}
                 </CollapsibleSectionHeader>

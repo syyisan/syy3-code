@@ -2,6 +2,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import { AuthSessionId, type WorkflowRun } from "@t3tools/contracts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NetService from "@t3tools/shared/Net";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as DateTime from "effect/DateTime";
@@ -21,17 +22,22 @@ import {
 import { workflowCommand } from "./workflow.ts";
 import { APP_NAME } from "@t3tools/shared/appIdentity";
 
+const clientLabels = vi.hoisted(() => [] as string[]);
+
 vi.mock("../auth/EnvironmentAuth.ts", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../auth/EnvironmentAuth.ts")>();
   return {
     ...actual,
     layerRuntime: Layer.mock(actual.EnvironmentAuth)({
-      issueMcpClientSession: () =>
-        Effect.map(DateTime.now, (expiresAt) => ({
-          sessionId: AuthSessionId.make("test-session"),
-          token: "synthetic-token",
-          expiresAt,
-        })),
+      issueMcpClientSession: ({ label }) =>
+        Effect.map(DateTime.now, (expiresAt) => {
+          if (label !== undefined) clientLabels.push(label);
+          return {
+            sessionId: AuthSessionId.make("test-session"),
+            token: "synthetic-token",
+            expiresAt,
+          };
+        }),
       revokeSession: () => Effect.succeed(true),
     }),
   };
@@ -187,6 +193,16 @@ it.effect("signal sends only one complete address to the server", () =>
       assert.strictEqual(error?._tag, sent ? undefined : "ThreadUsageError");
       assert.lengthOf(calls, sent ? 1 : 0);
     }
+  }),
+);
+
+it.effect("labels CLI workflow answers with the product command", () =>
+  Effect.gen(function* () {
+    const { error } = yield* runCli(["signal", "{}", "--run", "run-1", "--wait", "approve"], () =>
+      Effect.succeed({ structuredContent: { delivery: "delivered" } }),
+    ).pipe(Effect.provideService(HostProcess.Environment, {}));
+    assert.isUndefined(error);
+    assert.equal(clientLabels.at(-1), "syy3code workflow signal");
   }),
 );
 

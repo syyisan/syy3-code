@@ -2,12 +2,14 @@ import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environ
 import { findForMessageMatch, openThreadFindOnQuery } from "./chat/threadFindStore";
 import {
   claimThreadOpen,
+  leadFor,
   nextShownOrder,
   type EnvironmentThreadSearchMatch,
   type ShownOrder,
 } from "@t3tools/client-runtime/state/thread-search";
 import {
   foldSearchQuery,
+  isMessageWordMatch,
   PALETTE_MESSAGE_LIMIT,
   pickedQuery,
   rankMessageMatches,
@@ -15,6 +17,7 @@ import {
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import { useNavigate } from "@tanstack/react-router";
+import { Atom } from "effect/reactivity";
 import { MessageSquareIcon } from "lucide-react";
 import { createContext, use, useState } from "react";
 import { useGT, useMessages } from "gt-react";
@@ -24,12 +27,10 @@ import {
   deriveProviderInstanceEntries,
   type ProviderInstanceEntry,
 } from "../providerInstances";
-import { useDelegatedUnderParent, useVisibleThreadShells } from "../state/entities";
-import {
-  useEnvironmentProviders,
-  useEnvironments,
-  usePrimaryEnvironmentId,
-} from "../state/environments";
+import { readThreadShell, usePaletteThreadShells } from "../state/entities";
+import { useEnvironments } from "../state/environments";
+import { environmentPresentations } from "../state/presentation";
+import { primaryEnvironmentIdAtom } from "../state/primaryEnvironment";
 import { useThreadSearch } from "../state/queries";
 import { primaryServerProvidersAtom } from "../state/server";
 import { threadEnvironment } from "../state/threads";
@@ -47,27 +48,56 @@ import {
   ThreadSearchPullRequestNumber,
 } from "./ThreadStatusIndicators";
 
-function useProviderEntryByEnvironmentAndInstanceId() {
-  const { environments } = useEnvironments();
-  const primaryEnvironmentId = usePrimaryEnvironmentId();
-  const providers = useAtomValue(primaryServerProvidersAtom);
-  const providersByEnvironment = useEnvironmentProviders();
-  return new Map<string, ProviderInstanceEntry>(
-    environments.flatMap((environment) => {
-      const serverConfig = environment.serverConfig;
-      const derived = deriveProviderInstanceEntries(
-        providersByEnvironment.get(environment.environmentId) ??
-          (environment.environmentId === primaryEnvironmentId ? providers : []),
-      );
-      const entries = serverConfig
-        ? applyProviderInstanceSettings(derived, serverConfig.settings, null)
-        : derived;
-      return entries.map(
-        (entry) => [`${environment.environmentId}:${entry.instanceId}`, entry] as const,
-      );
-    }),
-  );
+type PaletteProviderEntry = Pick<
+  ProviderInstanceEntry,
+  "driverKind" | "displayName" | "acpRegistryAgentId" | "acpRegistryIconUrl"
+>;
+
+function sameProviderEntries(
+  left: ReadonlyMap<string, PaletteProviderEntry>,
+  right: ReadonlyMap<string, PaletteProviderEntry>,
+): boolean {
+  if (left.size !== right.size) return false;
+  for (const [key, entry] of left) {
+    const other = right.get(key);
+    if (
+      other === undefined ||
+      other.driverKind !== entry.driverKind ||
+      other.displayName !== entry.displayName ||
+      other.acpRegistryAgentId !== entry.acpRegistryAgentId ||
+      other.acpRegistryIconUrl !== entry.acpRegistryIconUrl
+    ) {
+      return false;
+    }
+  }
+  return true;
 }
+
+// Only what a thread row shows of its provider, so a status push that leaves those alone
+// does not rebuild every row.
+const providerEntryByEnvironmentAndInstanceIdAtom = Atom.make((get) => {
+  const primaryEnvironmentId = get(primaryEnvironmentIdAtom);
+  const providersByEnvironment = get(environmentPresentations.providersByEnvironmentAtom);
+  const entries = new Map<string, PaletteProviderEntry>();
+  for (const [environmentId, presentation] of get(environmentPresentations.presentationsAtom)) {
+    const derived = deriveProviderInstanceEntries(
+      providersByEnvironment.get(environmentId) ??
+        (environmentId === primaryEnvironmentId ? get(primaryServerProvidersAtom) : []),
+    );
+    const serverConfig = presentation.serverConfig;
+    for (const entry of serverConfig
+      ? applyProviderInstanceSettings(derived, serverConfig.settings, null)
+      : derived) {
+      entries.set(`${environmentId}:${entry.instanceId}`, {
+        driverKind: entry.driverKind,
+        displayName: entry.displayName,
+        acpRegistryAgentId: entry.acpRegistryAgentId,
+        acpRegistryIconUrl: entry.acpRegistryIconUrl,
+      });
+    }
+  }
+  return entries;
+}).pipe(Atom.withEquality(sameProviderEntries), Atom.withLabel("command-palette:provider-entries"));
 
 /**
  * The query thread rows match a pull request number against. A context, so typing re-renders
@@ -121,15 +151,15 @@ function useThreadActionItems(input: {
   const { activeThread, runThread } = input;
   const messages = useMessages();
   const gt = useGT();
-  const threads = useVisibleThreadShells();
-  const delegatedUnderParent = useDelegatedUnderParent();
+  const threads = usePaletteThreadShells();
   const { projectEnvironmentLocationById } = useEnvironmentLookups();
-  const providerEntryByEnvironmentAndInstanceId = useProviderEntryByEnvironmentAndInstanceId();
+  const providerEntryByEnvironmentAndInstanceId = useAtomValue(
+    providerEntryByEnvironmentAndInstanceIdAtom,
+  );
   const { projectByKey } = useProjectLookups();
   return buildThreadActionItems(
     {
       threads,
-      delegatedUnderParent,
       ...(projectEnvironmentLocationById.size > 1
         ? {
             environmentLabelOf: (thread: (typeof threads)[number]) =>
@@ -188,15 +218,16 @@ function useThreadActionItems(input: {
 export function useCommandPaletteThreadItems(input: {
   readonly activeThread: PaletteActiveThread | null;
   readonly threadSearchQuery: string;
+  readonly hasInteractedWithResults?: boolean;
 }) {
-  const { activeThread, threadSearchQuery } = input;
+  const { activeThread, threadSearchQuery, hasInteractedWithResults = false } = input;
   const messages = useMessages();
   const navigate = useNavigate();
   const messageSearch = useConnectedThreadSearch(threadSearchQuery);
   const visitThread = useAtomCommand(threadEnvironment.visit, { reportFailure: false });
   // Ranking is relative to when the palette opened, so rows do not reorder as time passes.
   const [now] = useState(() => Date.now());
-  // Rows already shown keep their places when a slower environment answers.
+  // Once the search settles or the user moves into the rows, they keep their places.
   const [shownOrder, setShownOrder] = useState<ShownOrder | null>(null);
   // Reads the query when picked, so the rows need not be rebuilt on every keystroke.
   const runThread = useStableCallback(async (thread: SidebarThreadSummary) => {
@@ -217,7 +248,10 @@ export function useCommandPaletteThreadItems(input: {
         environmentId: thread.environmentId,
         input: {
           threadId: thread.id,
-          visitedAt: thread.updatedAt,
+          // The palette's rows hold `updatedAt` through streaming ticks.
+          visitedAt:
+            readThreadShell(scopeThreadRef(thread.environmentId, thread.id))?.updatedAt ??
+            thread.updatedAt,
           opened: true,
           searchQuery: pickedQuery(threadSearchQuery),
         },
@@ -255,6 +289,7 @@ export function useCommandPaletteThreadItems(input: {
           source: match.source,
           snippet: match.snippet,
           query: messageSearch.query,
+          ...(match.quality === undefined ? {} : { quality: match.quality }),
         },
         // Opens the thread with find on the word at the matched message, so it is in view.
         run: async () => {
@@ -268,14 +303,21 @@ export function useCommandPaletteThreadItems(input: {
     ];
   });
 
+  const messageItemByValue = new Map(rankedMessageItems.map((item) => [item.value, item]));
   const order = nextShownOrder(
     shownOrder,
     messageSearch.query,
     rankedMessageItems.map((item) => item.value),
     PALETTE_MESSAGE_LIMIT,
+    {
+      locked: hasInteractedWithResults || messageSearch.isSettled,
+      canLead: (value) => {
+        const item = messageItemByValue.get(value);
+        return !item?.secondary && isMessageWordMatch(item?.threadContentMatch.quality);
+      },
+    },
   );
   if (order !== shownOrder) setShownOrder(order);
-  const messageItemByValue = new Map(rankedMessageItems.map((item) => [item.value, item]));
   const threadMessageItems = order.keys
     .slice(0, order.shown)
     .flatMap((value) => messageItemByValue.get(value) ?? []);
@@ -283,6 +325,7 @@ export function useCommandPaletteThreadItems(input: {
   return {
     threadItems,
     threadMessageItems,
+    leadingMessageValue: leadFor(order, threadSearchQuery),
     now,
     isSearchPending: messageSearch.isPending,
     isSearchFailed: messageSearch.failed,

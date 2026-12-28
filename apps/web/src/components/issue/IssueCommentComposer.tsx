@@ -2,18 +2,24 @@ import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime"
 import type { EnvironmentId, IssueRef } from "@t3tools/contracts";
 import { msg, useGT } from "gt-react";
 import { ArrowUpIcon } from "lucide-react";
-import { useRef, useState } from "react";
+import { useRef } from "react";
 import { flushSync } from "react-dom";
+import { create } from "zustand";
 
 import { m } from "~/i18n/messages";
 import { TextFieldSpeechControls, useTextFieldSpeech } from "~/speech/useTextFieldSpeech";
-import { issueEnvironment } from "~/state/issues";
+import { issueEnvironment, refreshIssueLists } from "~/state/issues";
 import { useAtomCommand } from "~/state/use-atom-command";
 
 import { ComposerSurface } from "../chat/ComposerSurface";
 import { readableFailure } from "../pullRequest/pullRequestDetail.logic";
+import { usePullRequestReviewStore } from "../pullRequest/pullRequestReviewStore";
 import { Spinner } from "../ui/spinner";
 import { toastManager } from "../ui/toast";
+import { markdownProseDirection } from "~/textDirection";
+
+// Closing the issue unmounts the composer, so its draft and a running post live outside it.
+const usePostingComments = create<Record<string, boolean>>(() => ({}));
 
 /** The thread composer's card, floating over the issue's timeline, with a comment as its message. */
 export function IssueCommentComposer({
@@ -27,15 +33,27 @@ export function IssueCommentComposer({
   blocked: string | null;
 }) {
   const gt = useGT();
-  const [body, setBody] = useState("");
-  const [submitting, setSubmitting] = useState(false);
+  const draftKey = JSON.stringify([
+    "issue-comment",
+    environmentId,
+    reference.projectId,
+    reference.tracker,
+    reference.host?.toLowerCase() ?? null,
+    reference.scope.toLowerCase(),
+    reference.key,
+  ]);
+  const body = usePullRequestReviewStore((store) => store.commentBodies[draftKey] ?? "");
+  const setCommentBody = usePullRequestReviewStore((store) => store.setCommentBody);
+  const clearCommentBody = usePullRequestReviewStore((store) => store.clearCommentBody);
+  const setBody = (next: string) => setCommentBody(draftKey, next);
+  const submitting = usePostingComments((posting) => posting[draftKey] === true);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const comment = useAtomCommand(issueEnvironment.comment, { reportFailure: false });
   const locked = blocked !== null || submitting;
   const speech = useTextFieldSpeech({
     environmentId,
     projectId: reference.projectId,
-    ownerKey: JSON.stringify(["issue-comment", environmentId, reference]),
+    ownerKey: draftKey,
     text: body,
     textareaRef,
     onTextChange: setBody,
@@ -43,16 +61,19 @@ export function IssueCommentComposer({
   });
 
   const submit = async (text: string) => {
-    if (text.trim().length === 0 || locked) return;
+    if (text.trim().length === 0 || locked || usePostingComments.getState()[draftKey]) return;
     const form = textareaRef.current?.form;
     if (form?.contains(document.activeElement)) form.focus({ preventScroll: true });
-    setSubmitting(true);
+    // Dictated text can arrive before the field reports it.
+    setBody(text);
+    usePostingComments.setState({ [draftKey]: true });
     const result = await comment({ environmentId, input: { ...reference, body: text } });
     flushSync(() => {
-      setSubmitting(false);
-      if (result._tag === "Success") setBody("");
+      usePostingComments.setState({ [draftKey]: false });
+      if (result._tag === "Success") clearCommentBody(draftKey, text);
     });
     if (document.activeElement === form) textareaRef.current?.focus({ preventScroll: true });
+    if (result._tag === "Success") refreshIssueLists(environmentId);
     if (result._tag === "Failure") {
       toastManager.add({
         type: "error",
@@ -86,6 +107,7 @@ export function IssueCommentComposer({
               className="field-sizing-content max-h-64 min-h-[2lh] w-full resize-none bg-transparent px-3.5 pt-3 pb-1 text-base text-foreground outline-none wrap-anywhere placeholder:text-muted-foreground/70 disabled:opacity-64 sm:text-sm"
               aria-label={gt("Add a comment")}
               placeholder={blocked ?? gt("Leave a comment")}
+              dir={markdownProseDirection(body) ?? "auto"}
               value={body}
               // Lock while posting because success clears the draft.
               disabled={locked}
@@ -93,7 +115,12 @@ export function IssueCommentComposer({
               onChange={(event) => setBody(event.target.value)}
               onKeyDown={(event) => {
                 if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-                if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && !event.shiftKey) {
+                if (
+                  event.key === "Enter" &&
+                  (event.metaKey || event.ctrlKey) &&
+                  !event.shiftKey &&
+                  !event.altKey
+                ) {
                   event.preventDefault();
                   if (!event.repeat) submitAfterDictation();
                 }

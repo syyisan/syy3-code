@@ -24,6 +24,8 @@ import {
 } from "@t3tools/contracts";
 import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderLatestVersions";
 import { OpenCodeSettings } from "@t3tools/provider-opencode/settings";
+import { AutomaticCheck } from "@t3tools/provider-core/server/managedProvider";
+import { PiDriver } from "@t3tools/provider-pi/server";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as DateTime from "effect/DateTime";
@@ -40,6 +42,7 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { HttpClient, HttpClientResponse } from "effect/http";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
 import * as ServerConfig from "../config.ts";
@@ -415,6 +418,30 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect("restores the default Pi name after clearing a saved custom label", () =>
+    Effect.gen(function* () {
+      const instanceId = ProviderInstanceId.make("pi-account");
+      const entry = {
+        driver: PiDriver.driverKind,
+        enabled: true,
+        config: { ...PiDriver.defaultConfig(), binaryPath: "unused-pi" },
+      };
+      const { registry, mutator } = yield* makeProviderInstanceRegistry({
+        drivers: [PiDriver],
+        configMap: { [instanceId]: { ...entry, displayName: "My Pi account" } },
+      });
+      const initial = yield* registry.getInstance(instanceId);
+      const before = yield* initial!.snapshot.getSnapshot;
+      expect(before.displayName).toBe("My Pi account");
+
+      yield* mutator.reconcile({ [instanceId]: entry });
+
+      const updated = yield* registry.getInstance(instanceId);
+      const after = yield* updated!.snapshot.getSnapshot;
+      expect(after.displayName).toBe("Pi");
+    }).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect("treats an explicit in-config enabled:false as disabling despite the envelope", () =>
     Effect.gen(function* () {
       const staleId = ProviderInstanceId.make("codex_stale");
@@ -544,6 +571,50 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
+  it.live("keeps a Claude sign-out that worked when the check after it dies", () =>
+    Effect.gen(function* () {
+      if (yield* HostProcess.isWindows) return;
+
+      const fs = yield* FileSystem.FileSystem;
+      const home = yield* fs.makeTempDirectoryScoped({ prefix: "t3-claude-signout-" });
+      const binaryPath = `${home}/claude`;
+      yield* fs.writeFileString(
+        binaryPath,
+        `#!/bin/sh\ncase "$1 $2" in "auth logout") touch '${home}/signed-out' ;; *) exit 1 ;; esac\n`,
+        { mode: 0o755 },
+      );
+      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      let checksAfterSignOut = 0;
+      const claudeId = ProviderInstanceId.make("claude_sign_out");
+      const { registry } = yield* makeProviderInstanceRegistry<ClaudeDriverEnv>({
+        drivers: [ClaudeDriver],
+        configMap: {
+          [claudeId]: {
+            driver: ProviderDriverKind.make("claudeAgent"),
+            enabled: true,
+            config: makeClaudeConfig({ enabled: true, binaryPath, homePath: home }),
+          },
+        },
+      }).pipe(
+        Effect.provideService(
+          ChildProcessSpawner.ChildProcessSpawner,
+          ChildProcessSpawner.make((command) =>
+            Effect.flatMap(fs.exists(`${home}/signed-out`).pipe(Effect.orDie), (signedOut) => {
+              if (!signedOut) return spawner.spawn(command);
+              checksAfterSignOut++;
+              return Effect.die("The check died.");
+            }),
+          ),
+        ),
+      );
+      const claude = yield* registry.getInstance(claudeId);
+
+      const state = yield* claude!.auth!.logout(Effect.void);
+      expect(checksAfterSignOut).toBeGreaterThan(0);
+      expect(state).toMatchObject({ phase: "idle", message: "Signed out of Claude Code." });
+    }).pipe(Effect.provide(layerTest)),
+  );
+
   it.live("applies the lowest maxEffortLevel across Claude's settings sources", () =>
     Effect.gen(function* () {
       if (yield* HostProcess.isWindows) return;
@@ -628,6 +699,64 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
       expect(effortLabels.some((label) => label.includes("capped"))).toBe(false);
       expect(snapshot.auth).toMatchObject({ status: "authenticated", email: "test@example.com" });
       expect(snapshot.usageLimits?.windows[0]?.usedPercent).toBe(100);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("Claude's automatic check leaves usage out and keeps the last reading", () =>
+    Effect.gen(function* () {
+      if (yield* HostProcess.isWindows) return;
+
+      const fixtures = yield* makeTildeProviderFixtures();
+      const claudeId = ProviderInstanceId.make("claude_automatic_check");
+      let probes = 0;
+      let usageReads = 0;
+      const query = vi.spyOn(ClaudeSdk, "query").mockImplementation(
+        () =>
+          ({
+            initializationResult: async () => {
+              probes += 1;
+              return {
+                commands: [],
+                account: { email: "a@example.com", subscriptionType: "pro", tokenSource: "oauth" },
+              };
+            },
+            usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET: async () => {
+              usageReads += 1;
+              return {
+                rate_limits_available: true,
+                rate_limits: { five_hour: { utilization: 12, resets_at: "2026-07-18T14:39:00Z" } },
+              };
+            },
+          }) as unknown as ReturnType<typeof ClaudeSdk.query>,
+      );
+      yield* Effect.addFinalizer(() => Effect.sync(() => query.mockRestore()));
+      const { registry } = yield* makeProviderInstanceRegistry<ClaudeDriverEnv>({
+        drivers: [ClaudeDriver],
+        configMap: {
+          [claudeId]: {
+            driver: ProviderDriverKind.make("claudeAgent"),
+            enabled: true,
+            config: makeClaudeConfig({
+              enabled: true,
+              binaryPath: fixtures.claudeBinaryPath,
+              homePath: fixtures.claudeHomePath,
+            }),
+          },
+        },
+      });
+      const claude = yield* registry.getInstance(claudeId);
+      const first = yield* claude!.snapshot.refresh;
+      expect(first.usageLimits?.windows[0]?.usedPercent).toBe(12);
+      const before = { probes, usageReads };
+
+      yield* claude!.invalidateCaches ?? Effect.void;
+      const checked = yield* claude!.snapshot.refresh.pipe(
+        Effect.provideService(AutomaticCheck, true),
+      );
+      expect(probes).toBeGreaterThan(before.probes);
+      expect(usageReads).toBe(before.usageReads);
+      expect(checked.auth.email).toBe("a@example.com");
+      expect(checked.usageLimits).toEqual(first.usageLimits);
     }).pipe(Effect.provide(layerTest)),
   );
 

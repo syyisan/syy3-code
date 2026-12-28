@@ -6,6 +6,9 @@ import * as Layer from "effect/Layer";
 import { beforeEach, vi } from "vite-plus/test";
 
 const {
+  appOnMock,
+  appOffMock,
+  getGpuInfoMock,
   appendSwitchMock,
   getSwitchValueMock,
   hasSwitchMock,
@@ -17,7 +20,11 @@ const {
   execFileSyncMock,
   readFileSyncMock,
   symlinkSyncMock,
+  readlinkSyncMock,
 } = vi.hoisted(() => ({
+  appOnMock: vi.fn(),
+  appOffMock: vi.fn(),
+  getGpuInfoMock: vi.fn(),
   appendSwitchMock: vi.fn(),
   getSwitchValueMock: vi.fn(),
   hasSwitchMock: vi.fn(),
@@ -29,10 +36,14 @@ const {
   execFileSyncMock: vi.fn(),
   readFileSyncMock: vi.fn(),
   symlinkSyncMock: vi.fn(),
+  readlinkSyncMock: vi.fn(),
 }));
 
 vi.mock("electron", () => ({
   app: {
+    on: appOnMock,
+    off: appOffMock,
+    getGPUInfo: getGpuInfoMock,
     setDesktopName: setDesktopNameMock,
     getVersion: () => "0.0.37",
     isPackaged: true,
@@ -55,6 +66,7 @@ vi.mock("node:fs", () => ({
   writeFileSync: writeFileSyncMock,
   copyFileSync: copyFileSyncMock,
   symlinkSync: symlinkSyncMock,
+  readlinkSync: readlinkSyncMock,
 }));
 
 vi.mock("node:child_process", () => ({
@@ -66,6 +78,9 @@ import * as DesktopPreReadyPlatform from "./DesktopPreReadyPlatform.ts";
 
 describe("DesktopPreReadyPlatform", () => {
   beforeEach(() => {
+    appOnMock.mockReset();
+    appOffMock.mockReset();
+    getGpuInfoMock.mockReset();
     appendSwitchMock.mockReset();
     getSwitchValueMock.mockReset();
     hasSwitchMock.mockReset();
@@ -77,7 +92,31 @@ describe("DesktopPreReadyPlatform", () => {
     execFileSyncMock.mockReset();
     readFileSyncMock.mockReset().mockReturnValue("{}");
     symlinkSyncMock.mockReset();
+    readlinkSyncMock.mockReset();
   });
+
+  it.effect("lifts the GPU crash limit only once Chromium has no fallback left", () =>
+    Effect.gen(function* () {
+      yield* DesktopPreReadyPlatform.make;
+      const [, onGone] = appOnMock.mock.calls.find(([name]) => name === "child-process-gone")!;
+      const crash = (type: string) =>
+        Effect.promise(async () => {
+          onGone({}, { type });
+          await getGpuInfoMock.mock.results.at(-1)?.value.catch(() => undefined);
+        });
+
+      getGpuInfoMock.mockResolvedValue({});
+      yield* crash("Utility");
+      assert.equal(getGpuInfoMock.mock.calls.length, 0);
+      yield* crash("GPU");
+      assert.equal(appendSwitchMock.mock.calls.length, 0);
+
+      getGpuInfoMock.mockRejectedValue(new Error("GPU access not allowed"));
+      yield* crash("GPU");
+      assert.deepEqual(appendSwitchMock.mock.calls, [["disable-gpu-process-crash-limit"]]);
+      assert.deepEqual(appOffMock.mock.calls, [["child-process-gone", onGone]]);
+    }).pipe(Effect.provideService(HostProcess.Platform, "darwin")),
+  );
 
   it.effect("persists Linux scaling synchronously across relaunches and settings rewrites", () => {
     vi.stubEnv("T3CODE_HOME", "/isolated");
@@ -236,6 +275,34 @@ describe("DesktopPreReadyPlatform", () => {
       ).pipe(Effect.ensuring(Effect.sync(() => vi.unstubAllEnvs())));
     },
   );
+
+  it.effect("keeps the .deb entry on the link a running instance registered", () => {
+    vi.stubEnv("VITE_DEV_SERVER_URL", "");
+    getSwitchValueMock.mockReturnValue("");
+    const execPath = process.execPath;
+    process.execPath = "/opt/T3 Code (Beta)/t3code";
+    readlinkSyncMock.mockReturnValue(process.execPath);
+
+    return Effect.scoped(
+      Effect.gen(function* () {
+        yield* Layer.build(
+          DesktopPreReadyPlatform.layer.pipe(
+            Layer.provide(Layer.succeed(HostProcess.Platform, "linux")),
+            Layer.provide(DesktopConfig.layerTest({ XDG_DATA_HOME: "/xdg" })),
+          ),
+        );
+        const entry = writeFileSyncMock.mock.calls.find(([path]) => path.endsWith(".desktop"))?.[1];
+        assert.include(String(entry), "Exec=/xdg/com.syyisan.syy3code/t3code %U");
+      }),
+    ).pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          process.execPath = execPath;
+          vi.unstubAllEnvs();
+        }),
+      ),
+    );
+  });
 
   it.effect("points the early portal entry at a configured distribution launcher", () => {
     vi.stubEnv("VITE_DEV_SERVER_URL", "");

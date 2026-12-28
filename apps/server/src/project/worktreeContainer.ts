@@ -4,14 +4,59 @@ import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 
 import * as ProcessRunner from "../processRunner.ts";
+import { agentPathLeadsToForeignShare } from "../workspace/foreignShareLinks.ts";
 import { explicitBareRepositoryEnv, unsetInheritedRepositoryEnv } from "../vcs/VcsProcess.ts";
 
 export const parseGitfileTarget = (contents: string): string | undefined => {
-  const firstLine = contents.split(/\r?\n/u, 1)[0] ?? "";
-  if (!firstLine.startsWith("gitdir:")) return undefined;
-  const target = firstLine.slice("gitdir:".length).trim();
+  const prefix = "gitdir: ";
+  if (!contents.startsWith(prefix)) return undefined;
+  const target = contents.slice(prefix.length).replace(/[\r\n]+$/u, "");
   return target === "" ? undefined : target;
 };
+
+/**
+ * The Git directory a repository shares with its worktrees, as its own files name it. They are
+ * followed wherever they lead, so a repository only found in a project is checked before.
+ */
+export const commonGitDirectory = Effect.fn("commonGitDirectory")(function* (
+  repositoryPath: string,
+) {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const read = (file: string) =>
+    fileSystem.readFileString(file).pipe(Effect.orElseSucceed(() => ""));
+  const own = path.join(repositoryPath, ".git");
+  const target = parseGitfileTarget(yield* read(own));
+  if (target === undefined) return own;
+  const gitDirectory = path.resolve(repositoryPath, target);
+  return path.resolve(gitDirectory, (yield* read(path.join(gitDirectory, "commondir"))).trim());
+});
+
+/**
+ * The Git directory a folder uses, or the one that shares, when it is on a share none of `folders`
+ * is on. The folder and its `.git` entry must already be known not to be.
+ */
+export const gitDirectoryOnForeignShare = Effect.fnUntraced(function* (
+  folder: string,
+  folders: ReadonlyArray<string>,
+) {
+  if ((yield* HostProcess.Platform) !== "win32") return undefined;
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const read = (file: string) =>
+    fileSystem.readFileString(file).pipe(Effect.orElseSucceed(() => ""));
+  // Git resolves a relative target from where the folder really is.
+  const root = yield* fileSystem.realPath(folder).pipe(Effect.orElseSucceed(() => folder));
+  const own = path.join(root, ".git");
+  // Git follows a `commondir` in a plain `.git` directory too.
+  const gitDirectory = path.resolve(root, parseGitfileTarget(yield* read(own)) ?? own);
+  const commonFile = path.join(gitDirectory, "commondir");
+  if (yield* agentPathLeadsToForeignShare({ target: commonFile, folders })) return commonFile;
+  const common = (yield* read(commonFile)).trim();
+  if (common === "") return undefined;
+  const shared = path.resolve(gitDirectory, common);
+  return (yield* agentPathLeadsToForeignShare({ target: shared, folders })) ? shared : undefined;
+});
 
 const splitNul = (stdout: string) => stdout.split("\0").filter((entry) => entry !== "");
 
@@ -79,7 +124,11 @@ export const makeIsWorktreeContainer = Effect.gen(function* () {
       if (hasIndex) return false;
     }
 
-    const worktrees = yield* git(["worktree", "list", "--porcelain", "-z"]);
+    // Pre-2.36 Git rejects worktree list -z; normalize its line output to NUL records.
+    const worktrees =
+      (yield* git(["worktree", "list", "--porcelain", "-z"])) ??
+      (yield* git(["worktree", "list", "--porcelain"]))?.replaceAll("\n", "\0") ??
+      null;
     if (worktrees === null) return false;
     // The first entry is the main worktree, which Git reports as the metadata directory here.
     const linkedWorktreePaths = splitNul(worktrees)

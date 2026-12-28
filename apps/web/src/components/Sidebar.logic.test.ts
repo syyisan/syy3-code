@@ -8,8 +8,6 @@ import { describe, expect, it } from "vite-plus/test";
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
 import {
-  ADD_PROJECT_SCOPE_ITEM_VALUE,
-  filterSidebarProjectScopeItems,
   filterSidebarV2VisibleThreads,
   shouldCreateNewThreadInCurrentProject,
   resolveScopedNewThreadProjectRef,
@@ -45,6 +43,7 @@ import {
   sidebarFolderExpansionKeys,
   threadGroupDestinations,
   withoutRemovedCheckout,
+  resolveAdjacentThreadId,
 } from "./Sidebar.logic";
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import {
@@ -449,6 +448,7 @@ describe("resolveSidebarRowStatus", () => {
 });
 
 describe("searchSidebarThreads", () => {
+  const remoteEnvironmentId = EnvironmentId.make("environment-remote");
   const searchThread = (id: string, title: string, latestUserMessageAt: string) => ({
     environmentId: localEnvironmentId,
     id: ThreadId.make(id),
@@ -466,20 +466,82 @@ describe("searchSidebarThreads", () => {
     searchThread("thread-4", "Homework notes", "2026-10-22T00:00:00.000Z"),
   ];
   const now = Date.parse("2026-10-23T00:00:00.000Z");
-  const contentKeys = (...ids: ReadonlyArray<string>) =>
-    new Set(
-      ids.map((id) =>
+  const messageMatches = (...ids: ReadonlyArray<string>) =>
+    new Map(
+      ids.map((id) => [
         threadSearchMatchKey({ environmentId: localEnvironmentId, threadId: ThreadId.make(id) }),
-      ),
+        {},
+      ]),
     );
 
   it("ranks word matches by recent use, then lists message matches once", () => {
-    expect(searchSidebarThreads(threads, "work", contentKeys("thread-1", "thread-2"), now)).toEqual(
+    expect(
+      searchSidebarThreads(threads, "work", messageMatches("thread-1", "thread-2"), now),
+    ).toEqual({
+      results: [threads[0], threads[2], threads[3], threads[1]],
+      contentMatches: [threads[1]],
+    });
+  });
+
+  it("raises the leading match without dropping it or moving it down", () => {
+    const search = (query: string, projects: Record<string, string>, lead: string) =>
+      searchSidebarThreads(
+        threads.filter((thread) => thread.id in projects),
+        query,
+        new Map([
+          [
+            threadSearchMatchKey({
+              environmentId: localEnvironmentId,
+              threadId: ThreadId.make(lead),
+            }),
+            { leads: true },
+          ],
+        ]),
+        now,
+        { projectTitleOf: (thread) => projects[thread.id] },
+      ).results.map((thread) => thread.id);
+
+    expect(search("redis", { "thread-1": "redis", "thread-2": "ops" }, "thread-2")).toEqual([
+      "thread-2",
+      "thread-1",
+    ]);
+    // Its own project name is a typo away and nothing else matches.
+    expect(search("redis", { "thread-2": "redist" }, "thread-2")).toEqual(["thread-2"]);
+    // Already above the only thread matched by name.
+    expect(search("providrs", { "thread-2": "ops", "thread-3": "providrs" }, "thread-2")).toEqual([
+      "thread-2",
+      "thread-3",
+    ]);
+  });
+
+  it("matches project titles and environment labels when provided", () => {
+    const multiEnvThreads = [
+      searchThread("thread-local", "Fix auth", "2026-10-20T00:00:00.000Z"),
       {
-        titleMatches: [threads[0], threads[2], threads[3]],
-        contentMatches: [threads[1]],
+        ...searchThread("thread-remote", "Fix auth", "2026-10-20T00:00:00.000Z"),
+        environmentId: remoteEnvironmentId,
+      },
+    ];
+    const result = searchSidebarThreads(multiEnvThreads, "beebox auth", new Map(), now, {
+      projectTitleOf: () => "t3code",
+      environmentLabelOf: (thread) =>
+        thread.environmentId === remoteEnvironmentId ? "BeeBox" : "MacBook",
+    });
+    expect(result.results.map((thread) => thread.id)).toEqual(["thread-remote"]);
+  });
+
+  it("keeps message matches visible when titleLimit trims overflow title matches", () => {
+    const result = searchSidebarThreads(
+      threads,
+      "work",
+      messageMatches("thread-4", "thread-2"),
+      now,
+      {
+        titleLimit: 1,
       },
     );
+    expect(result.results.map((thread) => thread.id)).toEqual(["thread-1", "thread-4", "thread-2"]);
+    expect(result.contentMatches.map((thread) => thread.id)).toEqual(["thread-4", "thread-2"]);
   });
 });
 
@@ -1314,6 +1376,7 @@ describe("Working shelf (beta)", () => {
         section: "active",
         pinnedOrder: [],
         activeOrder: ["a1", "a2", "p1"],
+        looseActiveOrder: ["a1", "a2", "p1"],
       });
       expect(resolveSidebarDropVerb("active", "working")).toBeNull();
     });
@@ -1352,6 +1415,36 @@ describe("Working shelf (beta)", () => {
         "a2",
         "a1",
       ]);
+    });
+
+    it("writes only the moved thread when a group above it sorts later by time", () => {
+      const loose = (key: string) => row(key, "active");
+      const rows: readonly SidebarListItem[] = [
+        marker("pinned-header"),
+        marker("pinned-divider"),
+        { kind: "thread", key: "g1", section: "active", group: "G" },
+        loose("a1"),
+        loose("a2"),
+        marker("settled-header"),
+      ];
+      const keys = new Map([
+        ["g1", "0z"],
+        ["a1", "0f"],
+        ["a2", "0t"],
+      ]);
+      const plan = planSidebarThreadDrop({
+        activeKey: "a2",
+        activeSection: "active",
+        target: resolveSidebarDropTarget(rows, "a2", "a1")!,
+        pinnedOrder: [],
+        pinnedKeysById: new Map(),
+        activeOrder: ["g1", "a1", "a2"],
+        activeKeysById: keys,
+        activeReorderableKeys: new Set(keys.keys()),
+      });
+      expect(plan).toMatchObject({ kind: "move-active", assignments: [{ id: "a2" }] });
+      expect(plan.kind === "move-active" && plan.assignments).toHaveLength(1);
+      expect(plan.kind === "move-active" && plan.assignments[0]!.orderKey < "0f").toBe(true);
     });
 
     it.each([
@@ -1472,25 +1565,7 @@ describe("Working shelf (beta)", () => {
     describe("reordering with cached offline configuration", () => {
       const onlineEnvironmentId = EnvironmentId.make("online");
       const offlineEnvironmentId = EnvironmentId.make("offline");
-      const capabilities = {
-        repositoryIdentity: true,
-        threadPinning: true,
-        threadPinReorder: true,
-        threadActiveReorder: true,
-      };
-      const config = (environmentId: EnvironmentId) => ({
-        environment: {
-          environmentId,
-          label: environmentId,
-          platform: { os: "linux" as const, arch: "x64" as const },
-          serverVersion: "0.1.1",
-          capabilities,
-        },
-      });
-      const serverConfigs = new Map([
-        [onlineEnvironmentId, config(onlineEnvironmentId)],
-        [offlineEnvironmentId, config(offlineEnvironmentId)],
-      ]);
+      const serverConfigs = new Set([onlineEnvironmentId, offlineEnvironmentId]);
       const thread = (
         id: string,
         environmentId = onlineEnvironmentId,
@@ -1588,7 +1663,7 @@ describe("Working shelf (beta)", () => {
         const changed = resolveSidebarReorderableThreadKeys({
           threads: [online, offline],
           connectedEnvironmentIds: [onlineEnvironmentId, offlineEnvironmentId],
-          serverConfigs: new Map([[onlineEnvironmentId, config(onlineEnvironmentId)]]),
+          serverConfigs: new Set([onlineEnvironmentId]),
         });
         expect([...changed.draggableThreadKeys]).toEqual([keyOf(online)]);
         expect([...changed.activeReorderableThreadKeys]).toEqual([keyOf(online)]);
@@ -1802,7 +1877,7 @@ describe("resolveSidebarRouteReveal", () => {
         delegatedUnderParent: new Set(),
         findThread,
       }),
-    ).toEqual({ pendingKey: hiddenKey, widensScope: true });
+    ).toEqual({ pendingKey: hiddenKey, hiddenThread: hidden });
   });
 
   it("never widens for a thread whose reveal already completed", () => {
@@ -1817,7 +1892,7 @@ describe("resolveSidebarRouteReveal", () => {
         delegatedUnderParent: new Set(),
         findThread,
       }),
-    ).toEqual({ pendingKey: null, widensScope: false });
+    ).toEqual({ pendingKey: null, hiddenThread: null });
   });
 
   it("widens again for a thread reopened before the thread between them listed its row", () => {
@@ -1835,7 +1910,7 @@ describe("resolveSidebarRouteReveal", () => {
         findThread,
       });
     resolve("environment-test:unlisted");
-    expect(resolve(hiddenKey)).toEqual({ pendingKey: hiddenKey, widensScope: true });
+    expect(resolve(hiddenKey)).toEqual({ pendingKey: hiddenKey, hiddenThread: hidden });
   });
 
   it("holds a pending reveal without widening while searching", () => {
@@ -1849,7 +1924,7 @@ describe("resolveSidebarRouteReveal", () => {
         delegatedUnderParent: new Set(),
         findThread,
       }),
-    ).toEqual({ pendingKey: hiddenKey, widensScope: false });
+    ).toEqual({ pendingKey: hiddenKey, hiddenThread: null });
   });
 });
 
@@ -1966,7 +2041,7 @@ describe("shouldCreateNewThreadInCurrentProject", () => {
     expect(shouldCreateNewThreadInCurrentProject(false, 0, 2)).toBe(false);
     expect(shouldCreateNewThreadInCurrentProject(false, 1, 3)).toBe(true);
     expect(shouldCreateNewThreadInCurrentProject(false, 0, 0)).toBe(true);
-    expect(shouldCreateNewThreadInCurrentProject(true, 2, 2)).toBe(true);
+    expect(shouldCreateNewThreadInCurrentProject(true, 0, 0)).toBe(false);
   });
 });
 
@@ -2030,25 +2105,6 @@ describe("resolveScopedNewThreadProjectRef", () => {
         viewed: viewedWeb,
       }),
     ).toBeNull();
-  });
-});
-
-describe("filterSidebarProjectScopeItems", () => {
-  it("hides Add project and All projects while searching", () => {
-    const items = [
-      { value: ADD_PROJECT_SCOPE_ITEM_VALUE, label: "Add project" },
-      { value: "all", label: "All projects" },
-      { value: "p1", label: "project" },
-    ];
-    const filter = (query: string) =>
-      filterSidebarProjectScopeItems({
-        items,
-        query,
-        matches: (item, q) => item.label.includes(q),
-      }).map((item) => item.value);
-
-    expect(filter("")).toEqual([ADD_PROJECT_SCOPE_ITEM_VALUE, "all", "p1"]);
-    expect(filter("project")).toEqual(["p1"]);
   });
 });
 
@@ -2185,5 +2241,26 @@ describe("applySidebarThreadDrop", () => {
         (thread) => thread.id,
       ),
     ).toEqual(["b1", "a2"]);
+  });
+});
+
+describe("resolveAdjacentThreadId", () => {
+  const threadIds = ["a", "b", "c"];
+  it.each([
+    ["a", "next", "b"],
+    ["c", "next", "a"],
+    ["a", "previous", "c"],
+    [null, "next", "a"],
+    [null, "previous", "c"],
+    ["not listed", "next", "a"],
+    ["not listed", "previous", "c"],
+  ] as const)("from %s, %s goes to %s", (currentThreadId, direction, expected) => {
+    expect(resolveAdjacentThreadId({ threadIds, currentThreadId, direction })).toBe(expected);
+  });
+
+  it("has nowhere to go from the only thread, or without any", () => {
+    const input = { currentThreadId: "a", direction: "next" } as const;
+    expect(resolveAdjacentThreadId({ ...input, threadIds: ["a"] })).toBeNull();
+    expect(resolveAdjacentThreadId({ ...input, threadIds: [] })).toBeNull();
   });
 });

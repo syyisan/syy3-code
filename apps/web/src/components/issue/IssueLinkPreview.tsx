@@ -11,6 +11,7 @@ import { PullRequestActorAvatar } from "../pullRequest/pullRequestPresentation";
 import { PreviewCard, PreviewCardPopup, PreviewCardTrigger } from "../ui/preview-card";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { issueStatePresentation } from "./issuePresentation";
+import { textDirection } from "~/textDirection";
 
 export interface IssueLinkPreviewTarget {
   readonly environmentId: EnvironmentId;
@@ -95,7 +96,10 @@ function IssuePreviewCardBody({ detail }: { detail: IssueDetail }) {
           {state.label}
         </span>
       </div>
-      <p className="mt-1 text-sm font-medium leading-snug text-foreground text-pretty">
+      <p
+        className="mt-1 text-sm font-medium leading-snug text-foreground text-pretty"
+        dir={textDirection(detail.title)}
+      >
         {detail.title}
       </p>
       <div className="mt-2 flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">

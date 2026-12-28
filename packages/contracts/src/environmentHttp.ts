@@ -1,3 +1,4 @@
+import { BrowserLinkTarget } from "./settings.ts";
 import * as Context from "effect/Context";
 import type * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
@@ -125,6 +126,7 @@ export const EnvironmentRequestInvalidReason = Schema.Literals([
   "invalid_audio",
   "speech_unavailable",
   "speech_busy",
+  "speech_model_unmatched",
 ]);
 export type EnvironmentRequestInvalidReason = typeof EnvironmentRequestInvalidReason.Type;
 
@@ -170,6 +172,8 @@ export const EnvironmentInternalErrorReason = Schema.Literals([
   "orchestration_thread_snapshot_failed",
   "orchestration_thread_bounded_snapshot_failed",
   "orchestration_thread_history_failed",
+  "preview_open_failed",
+  "plugin_operation_failed",
   "internal_error",
 ]);
 export type EnvironmentInternalErrorReason = typeof EnvironmentInternalErrorReason.Type;
@@ -179,6 +183,8 @@ export class EnvironmentRequestInvalidError extends Schema.TaggedError<Environme
   {
     code: Schema.Literal("invalid_request"),
     reason: EnvironmentRequestInvalidReason,
+    /** A reason safe to show the user, when the failure has one. Absent from older servers. */
+    detail: Schema.optionalKey(Schema.String),
     traceId: TrimmedNonEmptyString,
   },
   { httpApiStatus: 400 },
@@ -188,7 +194,7 @@ export class EnvironmentRequestInvalidError extends Schema.TaggedError<Environme
   }
 
   override get message(): string {
-    return `The environment rejected the request (${this.reason}).`;
+    return this.detail?.trim() || `The environment rejected the request (${this.reason}).`;
   }
 }
 
@@ -533,6 +539,7 @@ export const T3_CONNECT_TROUBLESHOOTING_SECTIONS = [
   "the-hosts-tunnel-is-offline",
   "port-7844-is-blocked-on-the-host",
   "the-tunnel-works-but-m3-code-does-not-answer",
+  "syy3code-on-the-host-returned-an-error",
   "the-t3-connect-address-does-not-resolve-or-answer",
   "this-device-cant-reach-t3-connect",
   "sign-in-account-or-link-problems",
@@ -762,6 +769,8 @@ export const EnvironmentOrchestrationShellSnapshotQuery = Schema.Struct({
    * `resumable` instead of a snapshot when the socket can replay from it.
    */
   resumeFrom: Schema.optionalKey(Schema.String),
+  /** The `eventLogId` that came with the `resumeFrom` cursor. */
+  eventLogId: Schema.optionalKey(Schema.String),
 });
 
 export const EnvironmentOrchestrationThreadBoundedSnapshotQuery = Schema.Struct({
@@ -883,6 +892,136 @@ class EnvironmentPullRequestsHttpApi extends HttpApiGroup.make("pullRequests").a
   }).middleware(EnvironmentAuthenticatedAuth),
 ) {}
 
+/** A page the thread's browser can show: only http(s), never a scheme that launches an app. */
+export const EnvironmentPreviewOpenUrl = TrimmedNonEmptyString.check(
+  Schema.isMaxLength(2048),
+  Schema.makeFilter((value) => {
+    try {
+      const { protocol } = new URL(value);
+      return protocol === "http:" || protocol === "https:";
+    } catch {
+      return false;
+    }
+  }),
+);
+
+export const EnvironmentPreviewOpenRequest = Schema.Struct({
+  threadId: ThreadId,
+  url: EnvironmentPreviewOpenUrl,
+});
+export type EnvironmentPreviewOpenRequest = typeof EnvironmentPreviewOpenRequest.Type;
+
+/**
+ * `"app"`: a tab in the thread was asked to show the page. `"system"`: no tab, so open it on the
+ * host. `"limit"`: terminals already hold as many tabs as they may, so nothing opens.
+ */
+export const EnvironmentPreviewOpenTarget = Schema.Literals([
+  ...BrowserLinkTarget.literals,
+  "limit",
+]);
+export type EnvironmentPreviewOpenTarget = typeof EnvironmentPreviewOpenTarget.Type;
+export const EnvironmentPreviewOpenResult = Schema.Struct({ target: EnvironmentPreviewOpenTarget });
+export type EnvironmentPreviewOpenResult = typeof EnvironmentPreviewOpenResult.Type;
+
+class EnvironmentPreviewHttpApi extends HttpApiGroup.make("preview").add(
+  HttpApiEndpoint.post("open", "/api/preview/open", {
+    headers: OptionalBearerHeaders,
+    payload: EnvironmentPreviewOpenRequest,
+    success: EnvironmentPreviewOpenResult,
+    error: [EnvironmentScopeRequiredError, EnvironmentInternalError],
+  }).middleware(EnvironmentAuthenticatedAuth),
+) {}
+
+export const EnvironmentPlugin = Schema.Struct({
+  manifest: Schema.Struct({
+    id: Schema.String,
+    name: Schema.String,
+    version: Schema.String,
+    description: Schema.optional(Schema.String),
+    runtime: Schema.Struct({ type: Schema.String }),
+    slots: Schema.Array(Schema.String),
+    subscriptions: Schema.Array(Schema.String),
+  }),
+  enabled: Schema.Boolean,
+  status: Schema.String,
+  /**
+   * Path of the plugin's page on the environment's own origin, or null when it has none to show.
+   * It carries a credential for this plugin's files and sidecar only, so keep it out of logs.
+   */
+  entryUrl: Schema.NullOr(Schema.String),
+  sidecarPort: Schema.NullOr(Schema.Number),
+  errorMessage: Schema.optional(Schema.String),
+});
+export type EnvironmentPlugin = typeof EnvironmentPlugin.Type;
+
+export const EnvironmentPluginList = Schema.Struct({
+  pluginsDir: Schema.String,
+  plugins: Schema.Array(EnvironmentPlugin),
+});
+export type EnvironmentPluginList = typeof EnvironmentPluginList.Type;
+
+export const EnvironmentPluginInstallRequest = Schema.Struct({
+  source: TrimmedNonEmptyString,
+  id: Schema.optional(TrimmedNonEmptyString),
+  link: Schema.optional(Schema.Boolean),
+});
+export type EnvironmentPluginInstallRequest = typeof EnvironmentPluginInstallRequest.Type;
+
+export const EnvironmentPluginToggleRequest = Schema.Struct({
+  pluginId: TrimmedNonEmptyString,
+  enabled: Schema.Boolean,
+});
+export type EnvironmentPluginToggleRequest = typeof EnvironmentPluginToggleRequest.Type;
+
+export const EnvironmentPluginUninstallRequest = Schema.Struct({
+  pluginId: TrimmedNonEmptyString,
+});
+export type EnvironmentPluginUninstallRequest = typeof EnvironmentPluginUninstallRequest.Type;
+
+const EnvironmentPluginOperationResult = Schema.Struct({ ok: Schema.Boolean });
+const environmentPluginErrors = [EnvironmentScopeRequiredError, EnvironmentInternalError] as const;
+
+/** Plugins run code on the host, so every call needs the `environment:maintain` scope. */
+class EnvironmentPluginsHttpApi extends HttpApiGroup.make("plugins")
+  .add(
+    HttpApiEndpoint.get("list", "/api/m3-plugins", {
+      headers: OptionalBearerHeaders,
+      success: EnvironmentPluginList,
+      error: environmentPluginErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("install", "/api/m3-plugins/install", {
+      headers: OptionalBearerHeaders,
+      payload: EnvironmentPluginInstallRequest,
+      success: EnvironmentPluginOperationResult,
+      error: environmentPluginErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("toggle", "/api/m3-plugins/toggle", {
+      headers: OptionalBearerHeaders,
+      payload: EnvironmentPluginToggleRequest,
+      success: EnvironmentPluginOperationResult,
+      error: environmentPluginErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("uninstall", "/api/m3-plugins/uninstall", {
+      headers: OptionalBearerHeaders,
+      payload: EnvironmentPluginUninstallRequest,
+      success: EnvironmentPluginOperationResult,
+      error: environmentPluginErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("reload", "/api/m3-plugins/reload", {
+      headers: OptionalBearerHeaders,
+      success: EnvironmentPluginOperationResult,
+      error: environmentPluginErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  ) {}
+
 export class EnvironmentVoiceBodyLimit extends HttpApiMiddleware.Service<EnvironmentVoiceBodyLimit>()(
   "EnvironmentVoiceBodyLimit",
   { error: EnvironmentRequestInvalidError },
@@ -942,6 +1081,13 @@ export class EnvironmentVoiceHttpApi extends HttpApiGroup.make("voice")
   )
   .add(
     HttpApiEndpoint.post("prepareModel", "/api/voice/models/prepare", {
+      headers: OptionalBearerHeaders,
+      success: Schema.Void,
+      error: [...EnvironmentScopedOperationErrors, EnvironmentRequestInvalidError],
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("unloadModel", "/api/voice/models/unload", {
       headers: OptionalBearerHeaders,
       success: Schema.Void,
       error: [...EnvironmentScopedOperationErrors, EnvironmentRequestInvalidError],
@@ -1143,6 +1289,8 @@ export class EnvironmentHttpApi extends HttpApi.make("environment")
   .add(EnvironmentMcpOAuthHttpApi)
   .add(EnvironmentOrchestrationHttpApi)
   .add(EnvironmentPullRequestsHttpApi)
+  .add(EnvironmentPreviewHttpApi)
+  .add(EnvironmentPluginsHttpApi)
   .add(EnvironmentProjectsHttpApi)
   .add(EnvironmentVoiceHttpApi)
   .add(EnvironmentConnectHttpApi)

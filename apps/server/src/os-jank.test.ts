@@ -17,6 +17,7 @@ import {
   fixPath,
   hydratePosixHome,
   hydratePosixShell,
+  readLoginShellVariables,
   refreshPathFromLoginShell,
   refreshWindowsPath,
 } from "./os-jank.ts";
@@ -341,6 +342,59 @@ effectIt.effect(
     ),
 );
 
+effectIt.effect(
+  "hydrates proxy variables from the login shell unless either spelling is set, without logging them",
+  () =>
+    Effect.acquireUseRelease(
+      Effect.sync(() => {
+        const shellProxies = {
+          HTTPS_PROXY: "http://user:s3cret@shell:1",
+          https_proxy: "http://user:s3cret@shell:2",
+          NO_PROXY: "shell.example",
+        };
+        const output = Object.entries({ PATH: "/usr/bin", ...shellProxies }).flatMap(
+          ([name, value]) => [`__T3CODE_ENV_${name}_START__`, value, `__T3CODE_ENV_${name}_END__`],
+        );
+        return {
+          shellProxies,
+          probe: vi.spyOn(NodeChildProcess, "execFileSync").mockReturnValue(output.join("\n")),
+          stderr: vi.spyOn(process.stderr, "write").mockReturnValue(true),
+        };
+      }),
+      ({ shellProxies, stderr }) =>
+        Effect.gen(function* () {
+          const base = { SHELL: "/bin/zsh", PATH: "/usr/bin" };
+          const missing: NodeJS.ProcessEnv = { ...base };
+          const explicit: NodeJS.ProcessEnv = { ...base, https_proxy: "" };
+          for (const env of [missing, explicit]) {
+            yield* fixPath().pipe(
+              Effect.provideService(HostProcess.Platform, "darwin"),
+              Effect.provideService(HostProcess.Environment, env),
+              Effect.provide(NodeServices.layer),
+            );
+          }
+
+          const NO_PROXY = "shell.example,127.0.0.1,localhost,::1";
+          assert.deepEqual(missing, {
+            ...base,
+            HOME: missing.HOME,
+            ...shellProxies,
+            NO_PROXY,
+            no_proxy: NO_PROXY,
+          });
+          assert.isUndefined(explicit.HTTPS_PROXY);
+          assert.equal(explicit.https_proxy, "");
+          assert.equal(explicit.NO_PROXY, "shell.example");
+          assert.notInclude(JSON.stringify(stderr.mock.calls), "s3cret");
+        }),
+      ({ probe, stderr }) =>
+        Effect.sync(() => {
+          probe.mockRestore();
+          stderr.mockRestore();
+        }),
+    ),
+);
+
 // Like a profile running `eval "$(fnm env)"`: each login shell gets a new multishell folder.
 const fnmLoginShell = (dir: string) => {
   const shell = NodePath.join(dir, "bash");
@@ -380,6 +434,30 @@ effectIt.effect("re-reading an fnm login shell does not pile up its multishell f
       .filter((entry) => entry.includes("fnm_multishells"));
     assert.isAtMost(multishells.length, 1, env.PATH);
   }),
+);
+
+// Windows can't run the stand-in shell, and has no login shell to read.
+effectIt.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+  "reads named variables from the login shell, and none when it fails",
+  () =>
+    Effect.gen(function* () {
+      const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-variables-"));
+      const read = (name: string, profile: string) => {
+        const shell = NodePath.join(dir, name);
+        NodeFS.writeFileSync(shell, `#!/bin/sh\n${profile}\neval "$2"\n`, { mode: 0o755 });
+        return readLoginShellVariables(["docs_token", "UNSET_FOR_TEST"]).pipe(
+          Effect.provideService(HostProcess.Platform, "linux"),
+          Effect.provideService(HostProcess.Environment, { SHELL: shell }),
+          Effect.provide(NodeServices.layer),
+        );
+      };
+      const found = yield* read("sh", "export docs_token='a b'");
+      const failed = yield* read("bash", "export docs_token=x; exit 3");
+      NodeFS.rmSync(dir, { recursive: true, force: true });
+
+      assert.deepEqual(found, { docs_token: "a b" });
+      assert.deepEqual(failed, {});
+    }),
 );
 
 effectIt.effect("replaces a Path-spelled Windows PATH instead of adding a second key", () =>

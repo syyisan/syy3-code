@@ -158,6 +158,29 @@ describe("evaluatePullRequestWatch", () => {
     },
   );
 
+  it("dates checks that start again, and keeps the date while they run", () => {
+    const at = (now: string) => Date.parse(now);
+    const running = detail({ checks: [check("test", "pending")] });
+    const finished = watch({ headSha: running.headSha ?? null, checksPending: false });
+    const rerun = evaluate(finished, running, null, at("2026-10-01T09:00:00.000Z"));
+    assert.equal(rerun.next.checksPendingSince, "2026-10-01T09:00:00.000Z");
+    const later = evaluate(rerun.next, running, null, at("2026-10-01T10:00:00.000Z"));
+    assert.equal(later.next.checksPendingSince, "2026-10-01T09:00:00.000Z");
+  });
+
+  it("dates a check rerun beside one that never finishes", () => {
+    const at = (now: string) => Date.parse(now);
+    const read = (test: PullRequestCheck["status"]) =>
+      detail({ checks: [check("stuck", "pending"), check("test", test)] });
+    const started = evaluate(watch(), read("pending"), null, at("2026-10-01T09:00:00.000Z"));
+    const finished = evaluate(started.next, read("success"), null, at("2026-10-01T10:00:00.000Z"));
+    assert.equal(finished.next.checksPendingSince, "2026-10-01T09:00:00.000Z");
+    const rerun = evaluate(finished.next, read("pending"), null, at("2026-10-01T16:00:00.000Z"));
+    assert.equal(rerun.next.checksPendingSince, "2026-10-01T16:00:00.000Z");
+    const later = evaluate(rerun.next, read("pending"), null, at("2026-10-01T17:00:00.000Z"));
+    assert.equal(later.next.checksPendingSince, "2026-10-01T16:00:00.000Z");
+  });
+
   it.each([false, true])("baselines already-passed checks (required: %s)", (required) => {
     const green = detail({ checks: [{ ...check("test", "success"), required }] });
     const baseline = evaluatePullRequestWatch(watch({ awaitingBaseline: "all" }), green, noRemarks);
@@ -1300,6 +1323,60 @@ Review triggered.
     assert.deepEqual(wakes, [1, 0, 1, 0, 1, 1]);
   });
 
+  it("records Codex progress without waking the agent and reports findings and the edited result", () => {
+    const codexSummary = (
+      status: "running" | "completed",
+      findings: boolean | null,
+      heading: string,
+    ): PullRequestComment => {
+      const state = JSON.stringify({
+        code_review: {
+          commit_sha: "aaaaaaaaaa",
+          has_any_findings: findings,
+          has_unresolved_findings: findings,
+          status,
+        },
+        security_review: {
+          commit_sha: null,
+          has_any_findings: null,
+          has_unresolved_findings: null,
+          status: null,
+        },
+      });
+      return {
+        ...remark(
+          "chatgpt-codex-connector[bot]",
+          "2026-10-02T12:05:00Z",
+          `<!-- codex-pull-request-review-summary -->
+<!-- codex-review-state:v1 ${state} -->
+
+<details>
+<summary><strong>Codex Review Summary</strong>: ${heading}</summary>`,
+        ),
+        kind: "issue-comment",
+        path: null,
+      };
+    };
+    const first = evaluatePullRequestWatch(watch(), detail(), [
+      codexSummary("running", null, "🔄 Running"),
+    ]);
+    assert.deepEqual(first.changes, []);
+    assert.equal(first.next.wakes, 0);
+
+    const finding = codexSummary("running", true, "🔄 Running");
+    assert.deepEqual(evaluatePullRequestWatch(watch(), detail(), [finding]).changes, [
+      { kind: "remarks", remarks: [finding] },
+    ]);
+
+    const completed = {
+      ...codexSummary("completed", false, "✅ Completed"),
+      editedAt: "2026-10-02T12:06:00Z",
+    };
+    const result = evaluatePullRequestWatch(first.next, detail(), [completed]);
+    assert.deepEqual(result.changes, [{ kind: "remarks", remarks: [completed] }]);
+    assert.deepEqual(evaluatePullRequestWatch(result.next, detail(), [completed]).changes, []);
+  });
+
   it("keeps other replies and outcomes actionable beside CodeRabbit progress and limit notices", () => {
     const limitMarker = "<!-- This is an auto-generated comment: rate limited by coderabbit.ai -->";
     const limitNotice = `${limitMarker}\n\n> [!WARNING]\n> ## Review limit reached\n> \n> Wait.`;
@@ -1329,8 +1406,8 @@ Review triggered.
     assert.deepEqual(evaluatePullRequestWatch(report.next, detail(), comments).changes, []);
   });
 
-  it("cuts a long remark in the wake message without splitting an emoji", () => {
-    const body = `${"x".repeat(196)}🚀 and more`;
+  it("cuts a long remark in the wake message without splitting a flag", () => {
+    const body = `${"x".repeat(195)}🇯🇵 and more`;
     const report = evaluatePullRequestWatch(watch(), detail(), [
       remark("reviewer", "2026-10-02T12:06:00Z", body),
     ]);
@@ -1342,7 +1419,7 @@ Review triggered.
       report,
     });
     assert.isTrue(text.isWellFormed());
-    assert.include(text, `"${"x".repeat(196)}..."`);
+    assert.include(text, `"${"x".repeat(195)}..."`);
   });
 
   it.each([
@@ -1363,8 +1440,8 @@ Review triggered.
     ],
     [
       "code spans and fences",
-      "Replace `<div>` with ``<span>``:\n~~~html\n<p>Done</p>\n~~~\r\nor\r\n```html\r\n<b>Done</b>\r\n```",
-      "Replace `<div>` with ``<span>``: ~~~html <p>Done</p> ~~~ or ```html <b>Done</b> ```",
+      "Replace `<div>` with ``<span>``:\n~~~html\n<p>Done</p>\n~~~\r\nor\r\n```html\r\n<b>Done</b>\r\n    ```\r\n<div>KEEP</div>\r\n   ```\r\n<i>after</i>",
+      "Replace `<div>` with ``<span>``: ~~~html <p>Done</p> ~~~ or ```html <b>Done</b> ``` <div>KEEP</div> ``` after",
     ],
     [
       "indented code",
@@ -1616,6 +1693,14 @@ Review triggered.
       ).next.checksPending;
     assert.isFalse(unanswered(null));
     assert.isTrue(unanswered(STARTED));
+  });
+
+  it("tells of a new head without checks on any host when checks ran on the previous one", () => {
+    const host = { capabilities: capabilities(false) };
+    const running = evaluatePullRequestWatch(watch(), detail(host), noRemarks).next;
+    const withoutChecks = detail({ ...host, headSha: "bbbbbbbbbb", checks: [] });
+    assert.deepEqual(anHourLater(running, withoutChecks).flat(), ["no-checks"]);
+    assert.deepEqual(anHourLater(watch({ headSha: "aaaaaaaaaa" }), withoutChecks).flat(), []);
   });
 });
 

@@ -1,3 +1,4 @@
+import { foldSearchText } from "@t3tools/shared/path";
 import { msg } from "gt-react";
 
 import { m, type MessageResolver } from "./i18n/messages";
@@ -86,8 +87,27 @@ export function withInfoStringLanguage(info: string, language: string): string {
 }
 
 export function codeLanguageEntry(language: string): CodeBlockLanguage | null {
-  const id = LANGUAGE_ALIASES[language.toLowerCase()] ?? language;
-  return CODE_BLOCK_LANGUAGES.find((entry) => entry.id === id.toLowerCase()) ?? null;
+  const key = language.toLowerCase();
+  const id = (Object.hasOwn(LANGUAGE_ALIASES, key) ? LANGUAGE_ALIASES[key] : undefined) ?? key;
+  return CODE_BLOCK_LANGUAGES.find((entry) => entry.id === id) ?? null;
+}
+
+/** Substring matches on label or id, with the entry an alias names (`ts`, `yml`) first. */
+export function filterCodeLanguages<T extends CodeBlockLanguage>(
+  items: readonly T[],
+  query: string,
+): readonly T[] {
+  const needle = query.trim().toLowerCase();
+  if (!needle) return items;
+  const aliasId = codeLanguageEntry(needle)?.id;
+  const folded = foldSearchText(needle);
+  const aliased = items.find((entry) => entry.id === aliasId);
+  const matches = items.filter(
+    (entry) =>
+      entry !== aliased &&
+      (foldSearchText(entry.label).includes(folded) || entry.id.includes(needle)),
+  );
+  return aliased ? [aliased, ...matches] : matches;
 }
 
 export function codeLanguageLabel(language: string, resolve: MessageResolver = m): string {

@@ -26,7 +26,7 @@ import * as Hash from "effect/Hash";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 
-import { definition } from "../shared/definition.ts";
+import { definition, pullRequestRepository } from "../shared/definition.ts";
 import * as TanStackSourceApi from "./TanStackSourceApi.ts";
 import * as Credentials from "./TanStackSourceCredentials.ts";
 import * as Events from "./tanStackSourceEvents.ts";
@@ -107,7 +107,18 @@ export const make = Effect.gen(function* () {
       ...(cause === undefined ? {} : { cause }),
     });
 
+  /** Pull requests, checks and labels all live on the public repository, never its companion. */
   const repositoryPath = (
+    operation: string,
+    input: ProviderRepositoryRef,
+  ): Effect.Effect<string, PullRequestProviderError> =>
+    contentsRepositoryPath(operation, {
+      ...input,
+      repository: pullRequestRepository(input.repository),
+    });
+
+  /** A private pull request's head commits are only readable from the companion that holds them. */
+  const contentsRepositoryPath = (
     operation: string,
     input: ProviderRepositoryRef,
   ): Effect.Effect<string, PullRequestProviderError> => {
@@ -417,9 +428,9 @@ export const make = Effect.gen(function* () {
                 Json.SourcePulls,
               );
             },
-            keep: (pull) => input.state !== "merged" || pull.state === "merged",
+            keep: (pull) => input.state === "all" || pull.state === input.state,
           });
-        // The service ends a listing at a page without rows, so a page a filter emptied reads on.
+        // Scan ahead so callers usually get a visible row before they need to request another page.
         let listing = yield* readListing(input.cursor?.resumeAfter);
         for (let scans = 1; listing.items.length === 0 && listing.next !== null; scans++) {
           if (scans >= PAGE_LIMIT) break;
@@ -579,7 +590,7 @@ export const make = Effect.gen(function* () {
           [readPull("getViewerPermissions", input), viewerOf(input.host)],
           { concurrency: 2 },
         );
-        return permissionsOf(pull, viewer);
+        return { ...permissionsOf(pull, viewer), headSha: pull.headSha };
       },
     ),
 
@@ -684,7 +695,7 @@ export const make = Effect.gen(function* () {
         if (oldRevision === null || newRevision === null)
           return yield* failure(operation, "TanStack Source has not reported the diff's commits.");
         const readFile = (repository: string, revision: string, filePath: string) =>
-          repositoryPath(operation, { ...input, repository }).pipe(
+          contentsRepositoryPath(operation, { ...input, repository }).pipe(
             Effect.flatMap((base) =>
               read(
                 operation,
@@ -705,7 +716,7 @@ export const make = Effect.gen(function* () {
           [
             input.changeType === "new"
               ? Effect.succeed("")
-              : readFile(input.repository, oldRevision, input.oldPath),
+              : readFile(pullRequestRepository(input.repository), oldRevision, input.oldPath),
             input.changeType === "deleted"
               ? Effect.succeed("")
               : readFile(pull.headRepo ?? input.repository, newRevision, input.newPath),
@@ -978,8 +989,11 @@ export const make = Effect.gen(function* () {
         yield* send("setLabels", input, { method: "POST", path, body: { labels: input.labels } });
         return;
       }
+      // Removing a label that is not there fails, and would keep the others on.
+      const pull = yield* readPull("setLabels", input);
+      const carried = pull.labels && new Set(pull.labels.map((label) => label.toLowerCase()));
       yield* Effect.forEach(
-        input.labels,
+        input.labels.filter((label) => carried?.has(label.toLowerCase()) ?? true),
         (label) =>
           send("setLabels", input, {
             method: "DELETE",

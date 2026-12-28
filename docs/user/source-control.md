@@ -1,7 +1,7 @@
 # Source control
 
-syy3code integrates with GitHub, GitLab, Forgejo, Gitea, Bitbucket, Azure DevOps, GitCafe, and Cursor
-Origin to clone and publish repositories, create pull requests, and review changes.
+syy3code integrates with GitHub, GitLab, Forgejo, Gitea, Bitbucket, Azure DevOps, GitCafe, TanStack
+Source, and Cursor Origin to clone and publish repositories, create pull requests, and review changes.
 
 ## Review turn changes
 
@@ -32,7 +32,7 @@ A commit link from a supported code host opens in the Diff pane when the thread'
 that commit locally, on any branch. Otherwise a pull request commit link opens the pull request. Other
 commit links follow your **Open links in** setting; on web, when that opens a new tab, syy3code first
 shows an **Open link** button. Command/Ctrl+Click always opens the link in your browser. Commit links follow the **Open pull requests in syy3code**
-setting in **Settings → Diffs**.
+setting in **Settings → Diffs & pull requests**.
 
 ## Connect an account
 
@@ -72,10 +72,18 @@ Servers hosted under a URL subpath, such as `https://example.com/forgejo`, use `
 fj does not preserve the subpath when checking its account.
 
 When cloning or publishing, use a full repository URL to select a specific server.
-You can use `owner/repo` when only one fj or `gt` server is configured. With multiple servers,
+You can use `owner/repo` when only one fj or `gt` server is configured. With multiple `fj` servers,
 use the full URL. If you have multiple `gt` accounts on one server, select the active one with
 `gt auth switch`. Git push and clone also need Git credentials or an SSH key
 for that server.
+
+With several `gt` servers and no `fj` login, `owner/repo` and newly published repositories go to
+`gt`'s default server.
+Choose it with `gt config set default_host https://your-server`. Graphite's CLI is also named `gt`;
+syy3code does not use it for Forgejo or Gitea.
+
+If an SSH remote uses a different host name than the server's web address, run
+`gt config set ssh_host <ssh-host> --host https://your-server`.
 
 ### GitLab
 
@@ -92,11 +100,19 @@ Images and videos uploaded to a private project's merge requests load through th
 
 Open **Settings → Source control & issues**, expand **Bitbucket**, and enter one of:
 
-- **Access token**: a token created for one repository, project, or workspace. It can only reach
-  what it was created for.
+- **Access token**: a token created in the settings of one repository, project, or workspace. It can
+  only reach what it was created for. Give it read and write access to repositories and pull
+  requests. For agents to read the logs of a failed pipeline, also give it read access to Pipelines;
+  to run the pipeline again, write access too. To publish new repositories, use a workspace access
+  token with the `repository:admin` scope.
 - **Atlassian account email** and **API token**: an Atlassian API token for your account. It can
-  reach every repository you can. Give it read/write access to repositories and pull requests, plus
-  user read access (`read:user:bitbucket`) and workspace read access (`read:workspace:bitbucket`).
+  reach every repository you can. **Create an API token** under the field opens Atlassian's token
+  page with the scopes syy3code uses and a 30-day expiry already selected. The scopes are
+  `read:user`, `read:workspace`, `read:repository`, `write:repository`, `admin:repository` (only
+  needed to publish new repositories), `read:pullrequest`, `write:pullrequest`, `read:pipeline`
+  (lets agents read the logs of a failed pipeline), and `write:pipeline` (lets them run it again),
+  each ending in `:bitbucket`. A token created without the pipeline scopes keeps working for
+  everything else. Use the same scopes for a token you set in the server's environment.
 
 A field saves when you leave it, and applies right away. The access token wins when both are saved.
 Credentials are saved on the environment's server, so select a remote environment to configure
@@ -142,15 +158,13 @@ kept in the server's secret store, applies right away, and is used before `CAFE_
 sent to `git.cafe`; `CAFE_TOKEN` follows `CAFE_HOST` if you set it. Repositories on
 `staging.git.cafe` need their own login with `--host https://staging.git.cafe/api`.
 
-Line comments are not available for GitCafe pull requests yet.
+Line comments are not available for GitCafe pull requests yet. GitCafe issues are read-only: you can
+browse, filter, and link them to a thread, but comment on or change them on GitCafe.
 Merging a stack lands it through GitCafe, and updating a branch restacks the layers above it.
 
 ### TanStack Source
 
-TanStack Source is in private beta, so the server shows it only when its environment turns the flag
-on: `export T3CODE_FEATURE_FLAGS=tanstack_source` in your shell profile, then restart syy3code. Separate
-several flags with commas. A value already set in the server's own environment, such as a service
-definition, is used instead of the profile. Install its CLI and sign in:
+Install the TanStack Source CLI and sign in:
 
 ```sh
 curl -fsSL https://source.tanstack.com/install | sh
@@ -202,7 +216,8 @@ clone runs in the background: you can write your first prompt, and sending waits
 are in place. A toast tracks progress and lets you cancel; if the clone fails, retry it from the
 toast or from the banner above the composer. When the host refuses the machine's SSH key, syy3code
 clones over HTTPS with Git's credentials for that host instead, and the project's remote uses the
-HTTPS URL.
+HTTPS URL. When GitHub refuses the sign-in for an HTTPS URL, syy3code tries SSH instead, and the
+project's remote uses the SSH URL.
 
 To lay clones out like [ghq](https://github.com/x-motemen/ghq), turn on **Clone into host folders**
 under **Settings → Threads** (or **Source control** on mobile). Clones then default to
@@ -218,6 +233,13 @@ make your first commit before pushing.
 Use a thread's Git actions to commit, push, and create a pull request. syy3code can generate commit
 messages, review titles, and descriptions from your changes. Descriptions also draw on the work in
 the thread, including the checks it ran.
+
+To hide the Git actions row on web and desktop, right-click the thread details card or open
+**Settings → Appearance → Thread details**, and turn off **Git actions**.
+
+Select **Cancel** during **Push** or **Commit & push** to stop it. Completed commits stay, and a push
+the remote already accepted is not undone, so the push may already have finished. You can push again
+afterwards.
 
 An existing fork PR can appear beside the branch even if you pushed without setting an upstream.
 If its badge is missing because several remotes hold that branch, set the branch's upstream to
@@ -270,8 +292,9 @@ On web and desktop, hold **Shift** in the GitHub pull request list for quick act
 To close several, press **Close**, drag across the rows in the same group, and release.
 Press **Escape** before releasing to cancel. Failed closes stay in the list so you can retry them.
 
-GitHub, GitLab, and Azure DevOps support auto-merge while checks are outstanding. GitHub also
-supports approving waiting fork workflows and opening a revert pull request for a merged change.
+GitHub, GitLab, Forgejo, Gitea, and Azure DevOps support auto-merge while checks are outstanding.
+GitHub also supports approving waiting fork workflows and opening a revert pull request for a merged
+change.
 In a GitLab project with merge trains, merging or turning on auto-merge puts the merge request on
 the train instead of merging it at once. Merging is refused while the merge request is not ready for
 the train; turn on auto-merge to have it join when it is. Turn off auto-merge to take it off again.
@@ -376,7 +399,9 @@ but its status cannot be tracked.
 Agents can also read, open, update, reply on, and merge pull requests in the thread's repository
 through syy3code's own tools, which use the same sign-in as the Pull requests page. An agent merges
 only the commit it last read: if someone pushed since, the merge is refused. On github.com an
-agent can also land a GitHub stack in one merge, like **Merge stack** below.
+agent can also land a GitHub stack in one merge, like **Merge stack** below. When it does that for
+pull requests built on each other's branches that are not in a GitHub stack yet, syy3code first joins
+them into one, using only pull requests linked to the agent's thread.
 
 Use **Link pull request to thread** in the command palette to keep a pull request with the thread. From a review
 on the Pull requests page, **Link to thread** lets you search for an active thread. The review header
@@ -392,12 +417,18 @@ closed reviews refresh periodically so reopening one on the host is detected. Me
 when requested. Settling a thread refreshes its open and closed reviews once; after that they stop refreshing until you unsettle it. With **Auto-settle merged threads** enabled, a thread can settle after every linked
 review is terminal. An open or unsynced link keeps it active.
 
+A paperclip marks an open review that is linked only for reference, because the agent linked it
+without creating it here: merging it does not settle the thread. Point at a review's number, or at
+its row in the thread details card, to read whether merging it can settle the thread. Nothing is
+marked while **Auto-settle merged threads** is off.
+
 Ask the agent to watch, monitor, or babysit a pull request and it calls `watch_pull_request`. While
 the thread is active, the server checks the pull request every two minutes and wakes the agent when a
 check fails or waits for a maintainer's approval, the required checks pass, the other checks finish after a failure, someone else comments or reviews, or the branch starts to
 conflict. On github.com it also wakes the agent, with GitHub's reason, when the merge queue drops
 the pull request without merging it. Threads in a project that watch the same pull request share one check. On hosts such as Forgejo that
-offer separate check results but no live updates, running checks are also read every 30 seconds. On GitHub, a check
+offer separate check results but no live updates, running checks are also read every 30 seconds. When nothing has changed for two hours, those reads
+become less frequent, so the agent can learn of a result up to 10 minutes late. On GitHub, a check
 first asks whether anything changed and reads the pull request only when it did, which keeps
 watching inside GitHub's rate limit. Comments from your own account do not wake it. When the pull
 request merges or closes, watching ends, and the agent is woken once unless it merged or closed the
@@ -414,7 +445,9 @@ the **Working** section, including after the agent pushes a fix. Once every chec
 including review bots that report as checks, the thread returns to your inbox: what happens next is
 up to a person. That includes a workflow waiting for a maintainer to approve it, which runs only
 once someone does. If you ask the agent to act on the pull request itself, such as merging it once
-a teammate approves, the thread stays in **Working** until the pull request merges or closes. The
+a teammate approves, the thread stays in **Working** until the pull request merges or closes.
+Checks that never finish, or a host that cannot be read, stop keeping the thread in **Working** once
+nothing about the pull request has moved for six hours. The
 watch stays on and still wakes the agent on new comments, failed checks or conflicts, and a watched
 thread never auto-settles.
 
@@ -424,7 +457,7 @@ out from the matching organization and repository.
 ## Issues
 
 The Issues page lists the issues of every project whose remote is on GitHub, GitLab, Azure
-DevOps or Forgejo, grouped per tracker account. Open it from the sidebar's utility row or with
+DevOps, Forgejo or GitCafe, grouped per tracker account. Open it from the sidebar's utility row or with
 **Open issues** in the command palette. Filter by open or closed, by your involvement
 (assigned, opened by you, mentioning you), and by tracker. Under **Projects**, uncheck the
 projects you do not want to see; the list remembers them, and a project you add later shows.

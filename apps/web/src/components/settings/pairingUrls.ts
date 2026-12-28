@@ -16,7 +16,11 @@ export function resolveDesktopPairingUrl(
     : withToken.toString();
 }
 
-export function resolveHostedPairingUrl(endpointUrl: string, credential: string): string | null {
+export function resolveHostedPairingUrl(
+  endpointUrl: string,
+  credential: string,
+  serverIdentityKey?: string | null,
+): string | null {
   const url = new URL(endpointUrl);
   if (url.protocol !== "https:") {
     return null;
@@ -25,5 +29,6 @@ export function resolveHostedPairingUrl(endpointUrl: string, credential: string)
   return buildHostedPairingUrl({
     host: endpointUrl,
     token: credential,
+    serverIdentityKey,
   });
 }

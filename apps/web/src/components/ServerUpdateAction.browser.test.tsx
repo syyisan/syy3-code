@@ -1,5 +1,9 @@
 import { RegistryContext } from "@effect/atom-react";
-import { AuthSessionState, type EnvironmentId } from "@t3tools/contracts";
+import {
+  AuthSessionState,
+  type EnvironmentId,
+  updatingTroubleshootingUrl,
+} from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Schema from "effect/Schema";
 import { AsyncResult, Atom } from "effect/reactivity";
@@ -223,6 +227,24 @@ describe("ServerUpdatesAction", () => {
       expect.objectContaining({ type: "success", title: "Office updated" }),
     );
     expect(button(screen, "Update all")!.disabled).toBe(false);
+  });
+
+  it("links a refusal to its recovery steps and copies the whole message", async () => {
+    using _state = setup();
+    const refusal = "Run `syy3code service restart` on the server, then update again.";
+    const url = updatingTroubleshootingUrl("update-refused-old-service-launcher");
+    const message = `${refusal} More info: ${url}`;
+    testState.updateServer
+      .mockResolvedValueOnce(AsyncResult.failure(Cause.fail(new Error(message))))
+      .mockResolvedValueOnce(success());
+    await using screen = await mount();
+    await click(screen, "Update all");
+
+    const toast = testState.toast.mock.calls.find(([shown]) => shown.type === "error")![0];
+    expect(toast.data).toEqual({ copyText: message });
+    await using shown = await renderUpdate(toast.description);
+    expect(shown.container.textContent).toBe(`${refusal} More info`);
+    expect(shown.container.querySelector("a")!.href).toBe(url);
   });
 
   it("skips a machine whose update would cross Stable and Nightly", async () => {

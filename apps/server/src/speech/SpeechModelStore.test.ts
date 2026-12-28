@@ -268,6 +268,20 @@ it.effect("describes transport, HTTP status, and filesystem model download failu
         }),
       }),
     });
+    const missingRootError = new HttpClientError.HttpClientError({
+      reason: new HttpClientError.TransportError({
+        request: HttpClientRequest.get("https://huggingface.co/model"),
+        cause: new TypeError("fetch failed", {
+          cause: Object.assign(new Error("unable to get issuer certificate"), {
+            code: "UNABLE_TO_GET_ISSUER_CERT",
+          }),
+        }),
+      }),
+    });
+    expect(SpeechModelStore.describeSpeechModelDownloadFailure(missingRootError)).toContain(
+      "certificate is not trusted (UNABLE_TO_GET_ISSUER_CERT)",
+    );
+
     expect(SpeechModelStore.describeSpeechModelDownloadFailure(dnsError)).toBe(
       "Could not reach the model download server (ENOTFOUND).",
     );

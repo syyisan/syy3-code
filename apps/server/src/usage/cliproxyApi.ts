@@ -1,3 +1,4 @@
+import { APP_NAME } from "@t3tools/shared/appIdentity";
 import {
   ProviderDriverKind,
   UsageLimitSourceError,
@@ -27,9 +28,18 @@ import {
   GrokUsageResponse,
   grokUsageResponseToLimits,
 } from "@t3tools/provider-grok/server";
+import { transportErrorCode, UNTRUSTED_CERTIFICATE_CODES } from "../httpClientErrors.ts";
 import { codexPlanLabel } from "../provider/CodexProvider.ts";
-import { codexRateLimitsToLimits } from "../provider/codexUsageLimits.ts";
-import { claudeUsageResponseToLimits } from "../provider/claudeUsageLimits.ts";
+import {
+  CODEX_USAGE_URL,
+  CodexUsageApiResponse,
+  codexUsageApiToLimits,
+} from "../provider/codexUsageLimits.ts";
+import {
+  ClaudeUsageApiResponse,
+  claudeUsageApiToResponse,
+  claudeUsageResponseToLimits,
+} from "../provider/claudeUsageLimits.ts";
 import { makeUnavailableUsageLimits } from "@t3tools/provider-core/server/usageLimits";
 
 /** A hub with its management key already read from wherever the setting keeps it. */
@@ -58,59 +68,7 @@ const AuthFileModels = Schema.Struct({
   models: Schema.Array(Schema.Struct({ id: Schema.String })),
 });
 const ApiResponse = Schema.Struct({ status_code: Schema.Number, body: Schema.String });
-const isResetDelay = Schema.is(Schema.Int.check(Schema.isGreaterThan(0)));
-const CodexWindow = Schema.Struct({
-  used_percent: Schema.Number,
-  reset_at: Schema.optional(Schema.NullOr(Schema.Number)),
-  reset_after_seconds: Schema.optional(Schema.Unknown),
-  limit_window_seconds: Schema.optional(Schema.Number),
-});
-const CodexUsage = Schema.Struct({
-  plan_type: Schema.optional(Schema.String),
-  rate_limit: Schema.NullOr(
-    Schema.Struct({
-      primary_window: Schema.optional(Schema.NullOr(CodexWindow)),
-      secondary_window: Schema.optional(Schema.NullOr(CodexWindow)),
-    }),
-  ),
-});
 const OPTIONAL_HUB_CALL_TIMEOUT = "2 seconds";
-// The usage endpoint can report a window without a utilization, as the CLI's own schema allows.
-const ClaudeWindow = Schema.Struct({
-  utilization: Schema.NullOr(Schema.Number),
-  resets_at: Schema.NullOr(Schema.String),
-});
-const ClaudeUsage = Schema.Struct({
-  five_hour: Schema.optional(Schema.NullOr(ClaudeWindow)),
-  seven_day: Schema.optional(Schema.NullOr(ClaudeWindow)),
-  spend: Schema.optional(Schema.Unknown),
-  extra_usage: Schema.optional(
-    Schema.NullOr(
-      Schema.Struct({
-        is_enabled: Schema.Boolean,
-        monthly_limit: Schema.NullOr(Schema.Number),
-        used_credits: Schema.NullOr(Schema.Number),
-        utilization: Schema.NullOr(Schema.Number),
-      }),
-    ),
-  ),
-  limits: Schema.optional(
-    Schema.Array(
-      Schema.Struct({
-        kind: Schema.String,
-        percent: Schema.optional(Schema.NullOr(Schema.Number)),
-        resets_at: Schema.optional(Schema.NullOr(Schema.String)),
-        scope: Schema.optional(
-          Schema.NullOr(
-            Schema.Struct({
-              model: Schema.optional(Schema.NullOr(Schema.Struct({ display_name: Schema.String }))),
-            }),
-          ),
-        ),
-      }),
-    ),
-  ),
-});
 const CreditList = Schema.Struct({
   credits: Schema.Array(
     Schema.Struct({
@@ -127,28 +85,10 @@ const decodeAuthFileModels = Schema.decodeUnknownEffect(AuthFileModels);
 const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 const decodeApiResponse = Schema.decodeUnknownEffect(ApiResponse);
 const decodeCreditList = Schema.decodeUnknownEffect(Schema.fromJsonString(CreditList));
-const decodeClaudeUsage = Schema.decodeUnknownEffect(Schema.fromJsonString(ClaudeUsage));
-const decodeCodexUsage = Schema.decodeUnknownEffect(Schema.fromJsonString(CodexUsage));
+const decodeClaudeUsage = Schema.decodeUnknownEffect(Schema.fromJsonString(ClaudeUsageApiResponse));
+const decodeCodexUsage = Schema.decodeUnknownEffect(Schema.fromJsonString(CodexUsageApiResponse));
 const decodeGrokUsage = Schema.decodeUnknownEffect(Schema.fromJsonString(GrokUsageResponse));
 const isUsageLimitSourceError = Schema.is(UsageLimitSourceError);
-
-// Extra CAs can fix untrusted chains; expiry/hostname failures report codes only.
-const UNTRUSTED_CERTIFICATE_CODES = new Set([
-  "DEPTH_ZERO_SELF_SIGNED_CERT",
-  "SELF_SIGNED_CERT_IN_CHAIN",
-  "UNABLE_TO_GET_ISSUER_CERT_LOCALLY",
-  "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
-]);
-
-// fetch wraps Node error codes in generic TypeErrors.
-const nodeErrorCode = (cause: unknown) => {
-  for (let error = cause, depth = 0; error instanceof Error && depth < 3; depth += 1) {
-    const code = (error as { readonly code?: unknown }).code;
-    if (typeof code === "string" && /^[A-Z0-9_]{1,64}$/.test(code)) return code;
-    error = error.cause;
-  }
-  return undefined;
-};
 
 // Hub responses can contain credentials; expose only failure kind, HTTP status or Node code.
 const describeManagementFailure = (error: unknown) => {
@@ -158,7 +98,7 @@ const describeManagementFailure = (error: unknown) => {
     if (reason._tag === "StatusCodeError") {
       return `The hub answered with HTTP ${reason.response.status}.`;
     }
-    const code = reason._tag === "TransportError" ? nodeErrorCode(reason.cause) : undefined;
+    const code = transportErrorCode(error);
     if (code !== undefined && UNTRUSTED_CERTIFICATE_CODES.has(code)) {
       return `The hub's TLS certificate is not trusted (${code}). If it comes from a private CA, add that CA to NODE_EXTRA_CA_CERTS.`;
     }
@@ -174,8 +114,7 @@ const decodeConsumeResponse = Schema.decodeUnknownEffect(
   ),
 );
 
-const CODEX_BASE = "https://chatgpt.com/backend-api/wham";
-const CREDIT_URL = `${CODEX_BASE}/rate-limit-reset-credits`;
+const CREDIT_URL = "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits";
 
 const CREDIT_REDEEM_NAMESPACE = new Uint8Array([
   0x6f, 0x1c, 0x2a, 0x9e, 0x2d, 0x4b, 0x4c, 0x1e, 0x9a, 0x7f, 0x3b, 0x8d, 0x5e, 0x0c, 0x1a, 0x42,
@@ -253,7 +192,7 @@ const CODEX_HUB: HubProvider = {
   read: Effect.fnUntraced(function* ({ account, call, checkedAt }) {
     const [[usage, receivedAtMs], available] = yield* Effect.all(
       [
-        call(`${CODEX_BASE}/usage`).pipe(
+        call(CODEX_USAGE_URL).pipe(
           Effect.flatMap(decodeCodexUsage),
           Effect.zip(Clock.currentTimeMillis),
         ),
@@ -265,20 +204,6 @@ const CODEX_HUB: HubProvider = {
       ],
       { concurrency: 2 },
     );
-    const toWindow = (window: typeof CodexWindow.Type | null | undefined) =>
-      window
-        ? {
-            usedPercent: window.used_percent,
-            resetsAt:
-              window.reset_at ??
-              (isResetDelay(window.reset_after_seconds)
-                ? receivedAtMs / 1000 + window.reset_after_seconds
-                : null),
-            ...(window.limit_window_seconds === undefined
-              ? {}
-              : { windowDurationMins: window.limit_window_seconds / 60 }),
-          }
-        : null;
     const next = available?.[0];
     const planType =
       usage.plan_type ?? account.id_token?.plan_type ?? account.id_token?.chatgpt_plan_type;
@@ -286,14 +211,7 @@ const CODEX_HUB: HubProvider = {
       ...listedIdentity(account),
       plan: codexPlanLabel(planType),
       usageLimits: {
-        ...codexRateLimitsToLimits({
-          checkedAt,
-          snapshot: {
-            planType: planType ?? null,
-            primary: toWindow(usage.rate_limit?.primary_window),
-            secondary: toWindow(usage.rate_limit?.secondary_window),
-          },
-        }),
+        ...codexUsageApiToLimits({ usage, receivedAtMs, checkedAt, planType }),
         ...(available
           ? {
               resetCredits: {
@@ -331,30 +249,12 @@ const HUB_PROVIDERS = new Map<string, HubProvider>([
         const usage = yield* decodeClaudeUsage(
           yield* call("https://api.anthropic.com/api/oauth/usage"),
         );
-        const model_scoped = (usage.limits ?? []).flatMap((limit) =>
-          limit.kind === "weekly_scoped" && limit.scope?.model && typeof limit.percent === "number"
-            ? [
-                {
-                  display_name: limit.scope.model.display_name,
-                  utilization: limit.percent,
-                  resets_at: limit.resets_at ?? null,
-                },
-              ]
-            : [],
-        );
-        const rateLimits = {
-          five_hour: usage.five_hour ?? null,
-          seven_day: usage.seven_day ?? null,
-          model_scoped,
-          spend: usage.spend,
-          extra_usage: usage.extra_usage ?? null,
-        };
         return {
           ...listedIdentity(account),
           plan: "Claude Subscription",
           usageLimits: claudeUsageResponseToLimits({
             checkedAt,
-            response: { rate_limits_available: true, rate_limits: rateLimits },
+            response: claudeUsageApiToResponse(usage),
           }).limits,
         };
       }),
@@ -442,6 +342,7 @@ export const makeCliproxyApi = Effect.gen(function* () {
     account: AuthFile,
     header: Record<string, string>,
     url: string,
+    rateLimitDetail: string,
     data?: unknown,
   ) {
     const raw = yield* management(hub, "api-call", {
@@ -454,7 +355,10 @@ export const makeCliproxyApi = Effect.gen(function* () {
     const response = yield* decodeApiResponse(raw);
     if (response.status_code < 200 || response.status_code >= 300) {
       return yield* new UsageLimitSourceError({
-        detail: `The provider refused the hub request (HTTP ${response.status_code}).`,
+        detail:
+          response.status_code === 429
+            ? rateLimitDetail
+            : `The provider refused the hub request (HTTP ${response.status_code}).`,
       });
     }
     return response.body;
@@ -467,7 +371,14 @@ export const makeCliproxyApi = Effect.gen(function* () {
   ) {
     const checkedAt = DateTime.formatIso(yield* DateTime.now);
     const call: HubCall = (url, data) =>
-      apiCall(hub, account, provider.header(account, platform, architecture), url, data);
+      apiCall(
+        hub,
+        account,
+        provider.header(account, platform, architecture),
+        url,
+        `The provider is rate-limiting usage checks for this account. ${APP_NAME} retries on the next refresh.`,
+        data,
+      );
     const reading = yield* provider.read({ account, call, checkedAt }).pipe(
       Effect.provideService(Digest.Digest, digest),
       Effect.catch((error) =>
@@ -489,7 +400,13 @@ export const makeCliproxyApi = Effect.gen(function* () {
 
   const readAccounts = Effect.fn("CliproxyApi.readAccounts")(function* (
     hub: CliproxyHub,
-  ): Effect.fn.Return<ReadonlyArray<UsageLimitSourceAccount>, UsageLimitSourceError> {
+  ): Effect.fn.Return<
+    {
+      readonly accounts: ReadonlyArray<UsageLimitSourceAccount>;
+      readonly unreadProviders: ReadonlyArray<string>;
+    },
+    UsageLimitSourceError
+  > {
     const accounts = yield* authFiles(hub).pipe(
       Effect.mapError((error) =>
         isUsageLimitSourceError(error)
@@ -501,6 +418,15 @@ export const makeCliproxyApi = Effect.gen(function* () {
       const provider = HUB_PROVIDERS.get(account.provider);
       return provider && !account.disabled ? [{ account, provider }] : [];
     });
+    const unreadProviders = [
+      ...new Set(
+        accounts.flatMap((account) =>
+          account.disabled || HUB_PROVIDERS.has(account.provider) || !account.provider.trim()
+            ? []
+            : [account.provider.trim()],
+        ),
+      ),
+    ].toSorted();
     // Model lists are optional, so their lookups run apart from the quota reads and stop at one
     // short deadline; a slow lookup must not push a refresh past its budget.
     const [readings, models] = yield* Effect.all(
@@ -520,10 +446,13 @@ export const makeCliproxyApi = Effect.gen(function* () {
       ],
       { concurrency: 2 },
     );
-    return readings.map((reading, index) => {
-      const listed = models[index];
-      return listed && Option.isSome(listed) ? { ...reading, models: listed.value } : reading;
-    });
+    return {
+      accounts: readings.map((reading, index) => {
+        const listed = models[index];
+        return listed && Option.isSome(listed) ? { ...reading, models: listed.value } : reading;
+      }),
+      unreadProviders,
+    };
   });
 
   const consume = Effect.fn("CliproxyApi.consume")(function* (
@@ -543,6 +472,7 @@ export const makeCliproxyApi = Effect.gen(function* () {
         account,
         CODEX_HUB.header(account, platform, architecture),
         `${CREDIT_URL}/consume`,
+        "The provider is rate-limiting reset-credit redemptions for this account. Try again later.",
         {
           redeem_request_id: yield* creditRedeemRequestId(
             account.id_token?.chatgpt_account_id ?? account.id,

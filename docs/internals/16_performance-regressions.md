@@ -35,6 +35,22 @@ Core wire invariants:
   rows, idle subagents, and older settled threads), and resumes send deltas rather than full
   snapshots.
 
+## Render counts
+
+```bash
+cd apps/web && vp test run --project renders   # the assertions, as CI runs them
+vp run report:renders run                      # the counts, for comparing two checkouts
+```
+
+The scenarios in [`apps/web/test`](../../apps/web/test) (`*.renders.tsx`) mount the real app and count
+the components each action renders.
+
+- **A count that changed is a finding, not a number to update.** Name the change that moved it first.
+  When an expected render is gone, also check that the value it drew still reaches the screen.
+- **Counts must not depend on frame timing.** Events that share a frame share their layout
+  follow-ups, so a scenario that streams events lets each one settle before sending the next, and
+  leaves out the minimap, which races the list's follow to the end.
+
 ## Server process metrics
 
 [`scripts/server-metrics.ts`](../../scripts/server-metrics.ts) benchmarks server CPU, wakeups, RSS,

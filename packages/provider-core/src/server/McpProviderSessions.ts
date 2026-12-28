@@ -1,14 +1,25 @@
 // @effect-diagnostics nodeBuiltinImport:off -- Pure synchronous hashing keeps page matching bounded without a runtime dependency.
 import * as NodeCrypto from "node:crypto";
-import type { ProviderApprovalPushHooks, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
+import type {
+  McpStartupFailure,
+  ProviderApprovalPushHooks,
+  ProviderInstanceId,
+  ServerSettings,
+  ThreadId,
+} from "@t3tools/contracts";
+import { applyThreadToolOverrides, isAgentMcpServerOff } from "@t3tools/shared/agentTools";
 import type { HtmlRenderReference } from "@t3tools/shared/htmlRender";
+import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { stableStringify } from "@t3tools/shared/relaySigning";
 import { resolveT3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 import * as Ref from "effect/Ref";
+import type * as Stream from "effect/Stream";
+import * as SubscriptionRef from "effect/SubscriptionRef";
 
 import type { McpProviderSessionConfig } from "./mcpSession.ts";
 import { randomUuidV4 } from "./randomUuid.ts";
@@ -69,12 +80,105 @@ export const hashToolInput = (input: unknown): string => {
   return hashText(stableStringify(normalized));
 };
 
+type StartupFailure = McpStartupFailure & { readonly instanceId: ProviderInstanceId };
+type StartupStatus = Omit<McpStartupFailure, "name" | "definedBy" | "projectId">;
+type StartupFailureScope = Omit<StartupFailure, keyof StartupStatus>;
+
+/** Whether a new process for this thread would still load the server `definedBy` names. */
+const stillLoads = (
+  settings: ServerSettings,
+  project: McpProviderSessionConfig["mcpProject"],
+  name: string,
+  definedBy: StartupFailure["definedBy"],
+): boolean => {
+  if (definedBy === "agent") return !isAgentMcpServerOff(settings, name);
+  const projectId = project?.id ?? null;
+  const projectOwns =
+    projectId !== null &&
+    settings.projectSettingsOverrides[projectId]?.mcpServers?.[name]?.transport !== undefined;
+  if (projectOwns !== (definedBy === "project")) return false;
+  const { mcpServers } = applyThreadToolOverrides(
+    resolveProjectSettings(settings, projectId).settings,
+    project?.toolOverrides,
+  );
+  return mcpServers[name]?.enabled === true;
+};
+
+interface WaitingThreads {
+  readonly threads: Map<ThreadId, StartupStatus>;
+  /** Whose report the row shows. */
+  shownBy?: ThreadId;
+}
+
+const statusKey = ({ canDisable, signIn, reason, unsetVariables, detail }: StartupStatus) =>
+  JSON.stringify([
+    canDisable,
+    signIn?.threadId ?? null,
+    signIn?.providerThreadId ?? null,
+    reason ?? null,
+    unsetVariables ?? null,
+    detail ?? null,
+  ]);
+const sameStatus = (left: StartupStatus | undefined, right: StartupStatus) =>
+  left !== undefined && statusKey(left) === statusKey(right);
+
+/** Who gives the thread's agent the server `name`. */
+const startupScope = (
+  session: McpProviderSessionConfig | undefined,
+  name: string,
+): Pick<StartupFailure, "definedBy" | "projectId"> => {
+  const supplied =
+    session?.tools?.servers.some((server) => server.name === name) ||
+    session?.mcpServersWithoutVariables?.has(name);
+  const definedBy = !supplied
+    ? "agent"
+    : session?.mcpProject?.servers.has(name)
+      ? "project"
+      : "settings";
+  return {
+    definedBy,
+    projectId: definedBy === "settings" ? null : (session?.mcpProject?.id ?? null),
+  };
+};
+
+/** Whether what a thread reported can still be true of the tools its session now has. */
+const stillConcerns = (failure: StartupFailure, session: McpProviderSessionConfig): boolean => {
+  const scope = startupScope(session, failure.name);
+  return (
+    failure.instanceId === session.providerInstanceId &&
+    failure.definedBy === scope.definedBy &&
+    failure.projectId === scope.projectId &&
+    !session.tools?.disabledAgentMcpServers?.includes(failure.name) &&
+    (failure.reason !== "unset-variables" ||
+      session.mcpServersWithoutVariables?.has(failure.name) === true)
+  );
+};
+
 export class McpProviderSessions extends Context.Service<
   McpProviderSessions,
   {
     readonly set: (config: McpProviderSessionConfig) => Effect.Effect<void>;
     readonly read: (threadId: ThreadId) => Effect.Effect<McpProviderSessionConfig | undefined>;
     readonly clear: (threadId: ThreadId) => Effect.Effect<void>;
+    readonly startupFailures: Effect.Effect<ReadonlyArray<StartupFailure>>;
+    readonly startupFailureChanges: Stream.Stream<ReadonlyArray<StartupFailure>>;
+    /**
+     * A running process keeps listing servers removed or turned off since it started. With the
+     * current `settings`, a failure of one is dropped, since nothing would clear it later. Returns
+     * this thread's failure with its scope, even while Settings shows another thread's report.
+     */
+    readonly reportStartup: (
+      threadId: ThreadId,
+      instanceId: ProviderInstanceId,
+      name: string,
+      failure: StartupStatus | null,
+      settings?: ServerSettings,
+    ) => Effect.Effect<StartupFailure | undefined>;
+    readonly clearStartupFailures: (
+      matches: (failure: StartupFailure) => boolean,
+    ) => Effect.Effect<void>;
+    /** For a thread that is gone. One that only unloaded reports again when it is next opened. */
+    readonly forgetStartupFailures: (threadId: ThreadId) => Effect.Effect<void>;
     readonly recordHtmlRender: (
       threadId: ThreadId,
       input: {
@@ -290,6 +394,62 @@ const make = Effect.gen(function* () {
           : new Map(current.approvalRequests).set(threadId, rest);
       return [taken, { ...current, approvalRequests }];
     });
+  const failures = yield* SubscriptionRef.make<ReadonlyArray<StartupFailure>>([]);
+  // Settings shows one row per server; each thread still waiting on it keeps its own report here,
+  // so one thread recovering or signing in leaves the row to the others.
+  const waitingThreads = new WeakMap<StartupFailure, WaitingThreads>();
+  /**
+   * The row for the threads still waiting: `row` itself when what it shows still holds, none when
+   * nobody waits. A thread with no session on the instance starts a new process and reports again,
+   * so only `reporter`, whose report this is, may wait without one.
+   */
+  const shownFailure = (
+    row: StartupFailureScope | StartupFailure,
+    waiting: WaitingThreads,
+    sessions: ThreadStoreState["sessions"],
+    reporter?: ThreadId,
+  ): StartupFailure | undefined => {
+    // The row offers the latest sign-in, since a thread's plain failure can't use another's.
+    let shown: StartupStatus | undefined;
+    for (const [threadId, status] of waiting.threads) {
+      if (threadId !== reporter && sessions.get(threadId)?.providerInstanceId !== row.instanceId) {
+        waiting.threads.delete(threadId);
+      } else if (status.signIn !== undefined || shown?.signIn === undefined) {
+        shown = status;
+        waiting.shownBy = threadId;
+      }
+    }
+    if (shown === undefined) return undefined;
+    if ("canDisable" in row && sameStatus(row, shown)) return row;
+    const { instanceId, name, definedBy, projectId } = row;
+    const next: StartupFailure = { instanceId, name, definedBy, projectId, ...shown };
+    waitingThreads.set(next, waiting);
+    return next;
+  };
+  /** Forgets what the matching threads reported, shown or not. */
+  const dropReports = Effect.fnUntraced(function* (
+    matches: (threadId: ThreadId, failure: StartupFailure) => boolean,
+  ) {
+    const { sessions } = yield* Ref.get(store);
+    yield* SubscriptionRef.updateSome(failures, (current) => {
+      const next = current.flatMap((row) => {
+        const waiting = waitingThreads.get(row);
+        if (waiting === undefined) return [row];
+        let matched = false;
+        const { instanceId, name, definedBy, projectId } = row;
+        for (const [threadId, status] of waiting.threads) {
+          if (matches(threadId, { instanceId, name, definedBy, projectId, ...status })) {
+            waiting.threads.delete(threadId);
+            matched = true;
+          }
+        }
+        return matched ? (shownFailure(row, waiting, sessions) ?? []) : [row];
+      });
+      return next.length === current.length && next.every((row, index) => row === current[index])
+        ? Option.none()
+        : Option.some(next);
+    });
+  });
   return McpProviderSessions.of({
     set: Effect.fn("McpProviderSessions.set")(function (config) {
       return Ref.update(store, (current) => {
@@ -305,7 +465,13 @@ const make = Effect.gen(function* () {
           toolResultState: clearThreadToolResults(current.toolResultState, config.threadId),
           approvalRequests: withoutThread(current.approvalRequests, config.threadId),
         };
-      });
+      }).pipe(
+        Effect.andThen(
+          dropReports(
+            (threadId, failure) => threadId === config.threadId && !stillConcerns(failure, config),
+          ),
+        ),
+      );
     }),
     read: Effect.fn("McpProviderSessions.read")(function (threadId) {
       return Ref.get(store).pipe(Effect.map((current) => current.sessions.get(threadId)));
@@ -318,6 +484,68 @@ const make = Effect.gen(function* () {
         approvalRequests: withoutThread(current.approvalRequests, threadId),
       }));
     }),
+    startupFailures: SubscriptionRef.get(failures),
+    startupFailureChanges: SubscriptionRef.changes(failures),
+    reportStartup: Effect.fn("McpProviderSessions.reportStartup")(
+      function* (threadId, instanceId, name, status, settings) {
+        if (status === null && (yield* SubscriptionRef.get(failures)).length === 0)
+          return undefined;
+        const { sessions } = yield* Ref.get(store);
+        const session = sessions.get(threadId);
+        if (session?.subagent) return undefined;
+        const { definedBy, projectId } = startupScope(session, name);
+        if (
+          status !== null &&
+          settings &&
+          !stillLoads(settings, session?.mcpProject, name, definedBy)
+        )
+          return undefined;
+        const isListed = (entry: StartupFailure) =>
+          entry.instanceId === instanceId &&
+          entry.name === name &&
+          entry.definedBy === definedBy &&
+          entry.projectId === projectId;
+        yield* SubscriptionRef.updateSome(failures, (current) => {
+          const index = current.findIndex(isListed);
+          const row = current[index];
+          if (row === undefined && status === null) return Option.none();
+          const waiting: WaitingThreads = (row && waitingThreads.get(row)) ?? {
+            threads: new Map(),
+          };
+          // Another thread's report says nothing about a process that is still running without
+          // the server, so the row changes hands only when the thread it shows has gone.
+          const shownStays =
+            waiting.shownBy !== threadId &&
+            waiting.shownBy !== undefined &&
+            sessions.get(waiting.shownBy)?.providerInstanceId === instanceId;
+          if (status === null) {
+            waiting.threads.delete(threadId);
+            if (shownStays) return Option.none();
+          } else if (sameStatus(waiting.threads.get(threadId), status)) {
+            if (shownStays || waiting.shownBy === threadId) return Option.none();
+          } else {
+            waiting.threads.delete(threadId);
+            waiting.threads.set(threadId, status);
+          }
+          const next = shownFailure(
+            row ?? { instanceId, name, definedBy, projectId },
+            waiting,
+            sessions,
+            threadId,
+          );
+          if (next === row) return Option.none();
+          if (next === undefined) return Option.some(current.toSpliced(index, 1));
+          return Option.some(row === undefined ? [...current, next] : current.with(index, next));
+        });
+        return status === null ? undefined : { instanceId, name, definedBy, projectId, ...status };
+      },
+    ),
+    clearStartupFailures: Effect.fn("McpProviderSessions.clearStartupFailures")((matches) =>
+      dropReports((_threadId, failure) => matches(failure)),
+    ),
+    forgetStartupFailures: Effect.fn("McpProviderSessions.forgetStartupFailures")((threadId) =>
+      dropReports((reporter) => reporter === threadId),
+    ),
     recordHtmlRender: Effect.fn("McpProviderSessions.recordHtmlRender")(
       function (threadId, input, reference) {
         return Ref.update(store, (current) => ({

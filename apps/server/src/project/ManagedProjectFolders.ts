@@ -4,6 +4,7 @@ import {
   GitCommandError,
   type GitManagerServiceError,
   ProjectId,
+  type ProjectScript,
   type ThreadId,
   VcsProcessSpawnError,
 } from "@t3tools/contracts";
@@ -27,6 +28,7 @@ import * as Schema from "effect/Schema";
 import * as ServerConfig from "../config.ts";
 import * as GitWorkflow from "../git/GitWorkflowService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import { removeEmptyDirectory } from "../vcs/removeEmptyDirectory.ts";
 import * as ProjectService from "./ProjectService.ts";
 
 export class ScratchUnavailableError extends Schema.TaggedError<ScratchUnavailableError>()(
@@ -125,7 +127,10 @@ export class ManagedProjectFolders extends Context.Service<
     }) => Effect.Effect<Option.Option<string>, ScratchFolderError>;
     readonly namedProjectsRoot: string;
     /** Removes failed/cancelled creations' folders only while no project owns them. */
-    readonly createNamedProject: (input: { readonly name: string }) => Effect.Effect<
+    readonly createNamedProject: (input: {
+      readonly name: string;
+      readonly scripts?: readonly ProjectScript[];
+    }) => Effect.Effect<
       {
         readonly projectId: ProjectId;
         readonly workspaceRoot: string;
@@ -246,6 +251,7 @@ const make = Effect.gen(function* () {
   const claimFreeFolder = Effect.fnUntraced(function* <E>(
     folderFor: (attempt: number) => Effect.Effect<Option.Option<string>, E>,
     onError: (folder: string, cause: PlatformError.PlatformError) => E,
+    isOwned: (folder: string) => Effect.Effect<boolean, E> = () => Effect.succeed(false),
   ) {
     for (let attempt = 1; ; attempt++) {
       const folder = yield* folderFor(attempt);
@@ -258,7 +264,11 @@ const make = Effect.gen(function* () {
         ),
         Effect.mapError((cause) => onError(folder.value, cause)),
       );
-      if (claimed) return folder;
+      if (!claimed) continue;
+      const release = removeEmptyDirectory(folder.value).pipe(Effect.ignoreCause);
+      const owned = yield* isOwned(folder.value).pipe(Effect.onError(() => release));
+      if (!owned) return folder;
+      yield* release;
     }
   });
 
@@ -308,6 +318,7 @@ const make = Effect.gen(function* () {
       : Effect.succeedNone;
   const scratchRoot = scratchProbe.pipe(Effect.flatMap(rootFromProbe));
   const settledScratchRoot = probe.pipe(
+    // oxlint-disable-next-line t3code/no-unbounded-retry -- the scratch folder can appear at any time; backs off to a minute until the scope closes
     Effect.retry({ schedule: settledProbeRetry }),
     Effect.orElseSucceed(() =>
       Result.fail(new ScratchUnavailableError({ baseDir: config.baseDir })),
@@ -432,6 +443,13 @@ const make = Effect.gen(function* () {
               ),
         ),
       (folder, cause) => new NamedProjectFolderError({ folder, cause }),
+      // A project whose folder was removed from disk still owns its path. Checked after the claim
+      // because getByWorkspaceRoot fails on a missing folder.
+      (folder) =>
+        projects.getByWorkspaceRoot(folder).pipe(
+          Effect.map(Option.isSome),
+          Effect.mapError((cause) => new NamedProjectFolderError({ folder, cause })),
+        ),
     );
     if (Option.isSome(claimed)) return claimed.value;
     return yield* new NamedProjectFolderError({
@@ -506,6 +524,7 @@ const make = Effect.gen(function* () {
         projectId: ProjectId.make(id),
         title: input.name,
         workspaceRoot,
+        ...(input.scripts === undefined ? {} : { scripts: input.scripts }),
       })
       .pipe(
         // Re-check ownership (deleted projects included) before removing the folder; interruption after commit can leave an owner.

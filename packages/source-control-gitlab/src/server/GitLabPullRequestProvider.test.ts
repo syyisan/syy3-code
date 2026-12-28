@@ -713,7 +713,7 @@ describe("merge request reads", () => {
 
   const countingProvider = Effect.gen(function* () {
     const calls = { detail: 0, mergeCapabilities: 0 };
-    const host = { viewerCanMerge: true, isDraft: false };
+    const host = { viewerCanMerge: true, isDraft: false, headSha: "a".repeat(40) };
     const provider = yield* make.pipe(
       Effect.provide(
         Layer.mock(GitLabPullRequestCli.GitLabPullRequestCli)({
@@ -727,6 +727,7 @@ describe("merge request reads", () => {
                 number: input.number,
                 isDraft: host.isDraft,
                 viewerCanMerge: host.viewerCanMerge,
+                headSha: host.headSha,
               };
             }),
           getProjectMergeCapabilities: () =>
@@ -951,7 +952,7 @@ describe("merge request reads", () => {
     }),
   );
 
-  it.effect("answers viewer permissions from the host, not the page's read", () =>
+  it.effect("answers viewer permissions and the head from the host, not the page's read", () =>
     Effect.gen(function* () {
       const { provider, host } = yield* countingProvider;
 
@@ -960,10 +961,12 @@ describe("merge request reads", () => {
       host.viewerCanMerge = true;
       const granted = yield* provider.getViewerPermissions(reference);
       host.viewerCanMerge = false;
+      host.headSha = "b".repeat(40);
       const revoked = yield* provider.getViewerPermissions(reference);
 
       expect(granted.actions).toContain("merge");
       expect(revoked.actions).not.toContain("merge");
+      expect(revoked.headSha).toBe(host.headSha);
     }),
   );
 
@@ -1036,7 +1039,7 @@ describe("optional activity reads", () => {
     reviewState: null,
   };
   const commit = {
-    oid: "abc",
+    oid: "head2",
     messageHeadline: "Keep this commit",
     committedDate: "2026-07-01T00:00:00Z",
   };
@@ -1086,6 +1089,8 @@ describe("optional activity reads", () => {
         reactionsByNoteId: new Map(),
         editedAtByNoteId: new Map(),
         botLogins: new Set<string>(),
+        approvers: new Map([["julius", { login: "Julius", name: null, avatarUrl: null }]]),
+        approvalHeadSha: currentRefs.headSha,
       }),
   };
   const context = {
@@ -1131,6 +1136,60 @@ describe("optional activity reads", () => {
           },
         });
       }),
+  );
+
+  it.effect("keeps approval history when a push resets only some approvals", () =>
+    Effect.gen(function* () {
+      let commits = [commit];
+      let truncated = false;
+      let discussionsFail = false;
+      const approvals = ["Julius", "Sasha", "Julius"].map((login, index) => ({
+        ...comment,
+        id: String(index),
+        kind: "review" as const,
+        author: { login, name: null, avatarUrl: null },
+        body: "",
+        reviewState: "APPROVED",
+        createdAt: `2026-07-02T00:00:0${index}Z`,
+      }));
+      const provider = yield* make.pipe(
+        Effect.provide(
+          Layer.mock(GitLabPullRequestCli.GitLabPullRequestCli)({
+            ...reads,
+            listNotes: () => Effect.succeed({ comments: approvals, truncated }),
+            listCommits: () => Effect.succeed(commits),
+            listDiscussions: () =>
+              discussionsFail
+                ? Effect.fail(new GitLabCli.GitLabCliCommandError(context))
+                : reads.listDiscussions(),
+          }),
+        ),
+      );
+      const { comments } = yield* provider.getChangeRequestActivity(reference);
+      expect(comments).toMatchObject([
+        { id: "0", reviewState: "APPROVED", approvalConfirmed: false },
+        { id: "1", reviewState: "APPROVED", approvalConfirmed: false },
+        { id: "2", reviewState: "APPROVED", approvalConfirmed: true },
+      ]);
+      // The approval count is shown for a partial activity only from this list.
+      discussionsFail = true;
+      const withoutDiscussions = yield* provider.getChangeRequestActivity(reference);
+      expect(withoutDiscussions.commentsTruncated).toBe(true);
+      expect(withoutDiscussions.currentApprovers?.map((actor) => actor.login)).toEqual(["Julius"]);
+      expect(withoutDiscussions.comments[2]?.approvalConfirmed).toBe(true);
+      discussionsFail = false;
+      truncated = true;
+      const partial = yield* provider.getChangeRequestActivity(reference);
+      expect(partial.currentApprovers?.map((actor) => actor.login)).toEqual(["Julius"]);
+      expect(partial.comments.some((entry) => entry.approvalConfirmed)).toBe(false);
+      commits = [commit, { ...commit, oid: "head3" }];
+      const moved = yield* provider.getChangeRequestActivity(reference);
+      expect(moved.currentApprovers).toBeUndefined();
+      truncated = false;
+      expect(
+        (yield* provider.getChangeRequestActivity(reference)).comments[2]?.approvalConfirmed,
+      ).toBe(false);
+    }),
   );
 
   it.effect(
@@ -1210,6 +1269,8 @@ describe("optional activity reads", () => {
                 reactionsByNoteId: new Map(),
                 editedAtByNoteId: new Map([[comment.id, editedAt]]),
                 botLogins: new Set<string>(),
+                approvers: new Map(),
+                approvalHeadSha: null,
               }),
           }),
         ),
@@ -1377,6 +1438,8 @@ describe("optional activity reads", () => {
                 reactionsByNoteId: new Map(),
                 editedAtByNoteId: new Map(),
                 botLogins: new Set([bot.login.toUpperCase()]),
+                approvers: new Map(),
+                approvalHeadSha: null,
               }),
           }),
         ),
@@ -1479,6 +1542,41 @@ describe("review decisions", () => {
         expect(summary.additions).toBe(40);
         expect(summary.deletions).toBe(2);
       }),
+  );
+
+  it.effect("leaves out merge requests the viewer already reviewed from Review requested", () =>
+    Effect.gen(function* () {
+      const requested = { ...item, reviewRequestLogins: ["Me", "sam"] };
+      const provider = yield* providerWith(() => Effect.die("the page carries its own states"), {
+        supportsGraphqlList: () => Effect.succeed(true),
+        listMergeRequests: () =>
+          Effect.succeed({
+            items: [
+              { ...requested, number: 7 },
+              { ...requested, number: 8 },
+            ],
+            truncated: true,
+            cursorAdvance: 2,
+            resumeAfter: "eyJpZCI6IjgifQ",
+            listStates: new Map([
+              [7, { checksState: null, reviewedLogins: ["me"] }],
+              [8, { checksState: null, reviewedLogins: ["sam"] }],
+            ]),
+          }),
+      });
+      const listAs = (involvement: "reviewing" | "all") =>
+        provider.listChangeRequests({ ...listing, viewer: "me", involvement });
+
+      const reviewing = yield* listAs("reviewing");
+      expect(reviewing.items.map((row) => row.number)).toEqual([8]);
+      expect(reviewing).toMatchObject({ thinned: true, cursorAdvance: 2 });
+      expect(reviewing.items[0]?.reviewRequestLogins).toEqual(["Me"]);
+
+      const all = yield* listAs("all");
+      expect(all.items.map((row) => row.number)).toEqual([7, 8]);
+      expect(all.items[0]?.reviewRequestLogins).toEqual(["sam"]);
+      expect(all.thinned).toBe(false);
+    }),
   );
 
   it.effect(

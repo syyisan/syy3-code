@@ -33,6 +33,7 @@ import * as Queue from "effect/Queue";
 import * as Arr from "effect/Array";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
+import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Exit from "effect/Exit";
 import * as Deferred from "effect/Deferred";
@@ -936,7 +937,7 @@ it.effect.each([false, true])("groups shutdown commits with rollback=%s", (fail)
       Effect.provideService(
         EffectWorker.OrchestrationEffectWorkerV2,
         EffectWorker.OrchestrationEffectWorkerV2.of({
-          awaitWork: Effect.void,
+          awaitWork: () => Effect.void,
           runRecoveryOnce: Effect.succeed(false),
           runOnce: () => Effect.succeed(false),
           nextClaimableAt: () => Effect.succeedNone,
@@ -1234,16 +1235,13 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
         occurredAt: now,
         payload,
       });
+      const otherRun = { ...run, id: RunId.make("run:filtered-worker-other"), threadId: other.id };
       const history = yield* sink.write({
         events: [
           threadCreatedEvent({ id: "event:filtered-worker:created", thread, now }),
           threadCreatedEvent({ id: "event:filtered-worker:other", thread: other, now }),
           runEvent("event:filtered-worker:history", run),
-          runEvent("event:filtered-worker:other-history", {
-            ...run,
-            id: RunId.make("run:filtered-worker-other"),
-            threadId: other.id,
-          }),
+          runEvent("event:filtered-worker:other-history", otherRun),
         ],
       });
       const original = yield* sql<{ readonly payload_json: string }>`
@@ -1268,6 +1266,10 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
         (yield* pull).map((stored) => stored.sequence),
         [history[2]!.sequence],
       );
+      // Closing a viewer must leave the worker subscribed to the same thread.
+      yield* sink
+        .stream({ threadId: thread.id, afterSequence: history[0]!.sequence, bounded: true })
+        .pipe(Stream.runHead);
       yield* sink.write({
         events: Array.from({ length: LIVE_STREAM_MAX_ITEMS + 1 }, (_, index) => ({
           id: EventId.make(`event:filtered-worker:output:${index}`),
@@ -1280,13 +1282,69 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
       const live = yield* sink.write({
         events: [
           runEvent("event:filtered-worker:live:1", { ...run, status: "interrupted" }),
+          runEvent("event:filtered-worker:other-live", { ...otherRun, status: "interrupted" }),
           runEvent("event:filtered-worker:live:2", { ...run, status: "failed" }),
         ],
       });
       assert.deepEqual(
         (yield* pull).map((stored) => stored.sequence),
-        live.map((stored) => stored.sequence),
+        [live[0]!.sequence, live[2]!.sequence],
       );
+    }),
+  );
+
+  it.effect("a thread's live stream never receives another thread's events", () =>
+    Effect.gen(function* () {
+      const sink = yield* EventSink.EventSinkV2;
+      const now = yield* DateTime.now;
+      const thread = makeThread(ThreadId.make("thread:live-routing"), now);
+      const other = makeThread(ThreadId.make("thread:live-routing-other"), now);
+      const [created] = yield* sink.write({
+        events: [
+          threadCreatedEvent({ id: "event:live-routing:created", thread, now }),
+          threadCreatedEvent({ id: "event:live-routing:other", thread: other, now }),
+        ],
+      });
+      const updates = (target: typeof thread, label: string, count: number) =>
+        Array.from({ length: count }, (_, index) => ({
+          id: EventId.make(`event:live-routing:${label}:${index}`),
+          type: "thread.metadata-updated" as const,
+          threadId: target.id,
+          occurredAt: now,
+          payload: { ...target, title: `${label} ${index}` },
+        }));
+      // The stream compares its thread id with every event it receives, so the reads count them.
+      let threadIdReads = 0;
+      const pull = yield* Stream.toPull(
+        sink.stream({
+          get threadId() {
+            threadIdReads += 1;
+            return thread.id;
+          },
+          afterSequence: created!.sequence,
+        }),
+      );
+      const readsToReceive = Effect.fnUntraced(function* (label: string, others: number) {
+        const before = threadIdReads;
+        const written = yield* sink.write({
+          events: [...updates(other, `${label}-other`, others), ...updates(thread, label, 1)],
+        });
+        assert.deepEqual(
+          (yield* pull).map((stored) => stored.sequence),
+          [written.at(-1)!.sequence],
+        );
+        return threadIdReads - before;
+      });
+
+      // The first pull also subscribes and replays, so its reads are not compared.
+      const subscribed = yield* sink.write({ events: updates(thread, "subscribe", 1) });
+      assert.deepEqual(
+        (yield* pull).map((stored) => stored.sequence),
+        [subscribed[0]!.sequence],
+      );
+      const alone = yield* readsToReceive("alone", 0);
+      assert.isAbove(alone, 0);
+      assert.equal(yield* readsToReceive("busy", 50), alone);
     }),
   );
 
@@ -2197,7 +2255,7 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
         })).committed,
       );
       assert.isTrue(Option.isSome(yield* outbox.get(captureEffect.id)));
-      yield* outbox.awaitAvailable;
+      yield* outbox.awaitAvailable("housekeeping");
       const staleCaptureEffect = { ...captureEffect, id: "effect:foundation-stale-capture" };
 
       const reachedPrecommitGap = yield* Deferred.make<void>();
@@ -3166,7 +3224,7 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
       });
       yield* outbox.signalCancellations(cancelledEffectIds);
 
-      const wake = yield* outbox.awaitAvailable.pipe(Effect.forkChild);
+      const wake = yield* outbox.awaitAvailable("housekeeping").pipe(Effect.forkChild);
       yield* Effect.yieldNow;
       assert.isDefined(wake.pollUnsafe());
 
@@ -3218,9 +3276,16 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
         },
       ]);
 
+      const sql = yield* SqlClient.SqlClient;
+      const statements: Array<readonly [string, ReadonlyArray<unknown>]> = [];
       const claimed: Array<string> = [];
       while (true) {
-        const next = yield* outbox.claimNext({ workerId });
+        const next = yield* outbox.claimNext({ workerId }).pipe(
+          Effect.provideService(Statement.CurrentTransformer, (statement) => {
+            statements.push(statement.compile());
+            return Effect.succeed(statement);
+          }),
+        );
         if (Option.isNone(next)) break;
         claimed.push(next.value.id);
         yield* outbox.succeed({ effectId: next.value.id, workerId });
@@ -3232,7 +3297,121 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
         "effect:foundation-deleted-cleanup:a-1-terminal.cleanup",
         "effect:foundation-deleted-cleanup:a-2-thread-content.purge",
       ]);
+      // Sorting would read the whole backlog of a deleted project on every claim.
+      const [query, params] = statements[0]!;
+      const plan = yield* sql.unsafe<{ readonly detail: string }>(
+        `EXPLAIN QUERY PLAN ${query}`,
+        params,
+      );
+      const details = plan.map((row) => row.detail).join("\n");
+      assert.notInclude(details, "TEMP B-TREE");
+      // Without this index every claim reads the whole backlog of a large deletion.
+      assert.include(details, "orchestration_v2_effect_outbox_claim_live_idx");
     }).pipe(Effect.provide(Layer.fresh(layerEffectOutboxProvided))),
+  );
+
+  it.effect("cleans up every deleted thread once across competing workers and a restart", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const directory = yield* fs.makeTempDirectoryScoped({ prefix: "t3-deleted-cleanup-" });
+      const file = `${directory}/statev2.sqlite`;
+      // A connection and queue of its own, as another server process has.
+      const connect = Layer.build(
+        Layer.fresh(
+          EffectOutbox.layer.pipe(Layer.provideMerge(SqlitePersistence.layerFromPath(file))),
+        ),
+      ).pipe(Effect.map((context) => Context.get(context, EffectOutbox.EffectOutboxV2)));
+
+      const types = [
+        "scheduled-tasks.cleanup",
+        "terminal.cleanup",
+        "thread-content.purge",
+      ] as const;
+      const threads = Array.from({ length: 40 }, (_, index) => `deleted-${index}`);
+      const jobsOf = (thread: string) => types.map((type) => `effect:${thread}:${type}`);
+      const finished: Array<string> = [];
+
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const outboxes = [yield* connect, yield* connect];
+          const [outbox] = outboxes;
+          for (const thread of threads) {
+            yield* outbox!.enqueue(
+              types.map((type) => ({
+                id: `effect:${thread}:${type}`,
+                commandId: CommandId.make(`command:${thread}`),
+                threadId: ThreadId.make(`thread:${thread}`),
+                request: { type },
+              })),
+            );
+          }
+          // Each worker finishes some jobs, retries one, and dies holding one.
+          yield* Effect.forEach(
+            [0, 1, 2, 3],
+            (worker) =>
+              Effect.gen(function* () {
+                const queue = outboxes[worker % 2]!;
+                const workerId = `before-restart-${worker}`;
+                for (let step = 0; step < 8; step++) {
+                  const job = yield* queue.claimNext({ workerId, lane: "housekeeping" });
+                  assert.isTrue(Option.isSome(job));
+                  if (Option.isNone(job)) return;
+                  const lease = { effectId: job.value.id, workerId };
+                  if (step === 0) {
+                    yield* queue.retry({ ...lease, error: "busy", delayMs: 0 });
+                  } else if (step < 7) {
+                    assert.isTrue(yield* queue.succeed(lease));
+                    finished.push(job.value.id);
+                  }
+                }
+              }),
+            { concurrency: "unbounded", discard: true },
+          );
+        }),
+      );
+
+      const outboxes = [yield* connect, yield* connect];
+      assert.deepEqual(yield* outboxes[0]!.reconcileAfterProcessLoss, {
+        requeued: 4,
+        cancelled: 0,
+      });
+      yield* outboxes[1]!.enqueue([
+        {
+          id: "effect:z-archived:terminal.cleanup",
+          commandId: CommandId.make("command:archived"),
+          threadId: ThreadId.make("thread:archived"),
+          request: { type: "terminal.cleanup" },
+        },
+      ]);
+      const live = yield* outboxes[0]!.claimNext({ workerId: "live", lane: "housekeeping" });
+      assert.equal(Option.getOrThrow(live).id, "effect:z-archived:terminal.cleanup");
+      yield* outboxes[0]!.succeed({ effectId: Option.getOrThrow(live).id, workerId: "live" });
+
+      yield* Effect.forEach(
+        [0, 1, 2, 3],
+        (worker) =>
+          Effect.gen(function* () {
+            const queue = outboxes[worker % 2]!;
+            const workerId = `after-restart-${worker}`;
+            while (true) {
+              const job = yield* queue.claimNext({ workerId, lane: "housekeeping" });
+              // Another worker can hold the last threads' jobs, and takes the rest of them.
+              if (Option.isNone(job)) return;
+              assert.isTrue(yield* queue.succeed({ effectId: job.value.id, workerId }));
+              finished.push(job.value.id);
+            }
+          }),
+        { concurrency: "unbounded", discard: true },
+      );
+
+      assert.deepEqual(finished.toSorted(), threads.flatMap(jobsOf).toSorted());
+      for (const thread of threads) {
+        assert.deepEqual(
+          finished.filter((id) => id.startsWith(`effect:${thread}:`)),
+          jobsOf(thread),
+        );
+      }
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
   it.effect("keeps later thread effects behind an earlier effect waiting to retry", () =>
@@ -3363,7 +3542,9 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
       );
 
       yield* Effect.gen(function* () {
-        yield* EffectWorker.runDaemonWithOptions({ concurrency: 2 }).pipe(Effect.forkScoped);
+        yield* EffectWorker.runDaemonWithOptions({ lanes: { turns: { concurrency: 2 } } }).pipe(
+          Effect.forkScoped,
+        );
         yield* Effect.yieldNow;
         yield* Effect.yieldNow;
         yield* outbox.enqueue([
@@ -3395,7 +3576,7 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
             },
           },
         ]);
-        yield* outbox.notifyAvailable(3);
+        yield* outbox.notifyAvailable(["turns"], 3);
 
         yield* Effect.all([Deferred.await(startedA1), Deferred.await(startedB1)]);
         assert.isFalse(yield* Deferred.isDone(startedA2));
@@ -3414,15 +3595,15 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
     }),
   );
 
-  it.effect("starts a provider turn while slow title generations are running", () =>
+  it.effect("starts turns while slow title generations hold every title slot", () =>
     Effect.gen(function* () {
       const outbox = yield* EffectOutbox.EffectOutboxV2;
       const commandId = CommandId.make("command:foundation-title-starvation");
       const titleThreads = ["a", "b", "c"].map((suffix) =>
         ThreadId.make(`thread:foundation-title-starvation:${suffix}`),
       );
-      const turnStarted = yield* Deferred.make<void>();
-      const releaseTitles = yield* Deferred.make<void>();
+      const started = yield* Queue.unbounded<EffectOutbox.OrchestrationEffectRequestV2["type"]>();
+      const release = yield* Deferred.make<void>();
       const layerWorker = EffectWorker.layerWithOptions({
         workerId: "title-starvation-worker",
       }).pipe(
@@ -3433,9 +3614,9 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
               EffectWorker.OrchestrationEffectExecutorV2,
               EffectWorker.OrchestrationEffectExecutorV2.of({
                 execute: (effect) =>
-                  effect.request.type === "thread-title.generate"
-                    ? Deferred.await(releaseTitles)
-                    : Deferred.succeed(turnStarted, undefined).pipe(Effect.asVoid),
+                  Queue.offer(started, effect.request.type).pipe(
+                    Effect.andThen(Deferred.await(release)),
+                  ),
               }),
             ),
           ),
@@ -3443,9 +3624,7 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
       );
 
       yield* Effect.gen(function* () {
-        yield* EffectWorker.runDaemonWithOptions({ concurrency: 2 }).pipe(Effect.forkScoped);
-        yield* Effect.yieldNow;
-        yield* outbox.enqueue([
+        const effects = [
           ...titleThreads.map((threadId, index) => ({
             id: `effect:foundation-title-starvation:${index}-title`,
             commandId,
@@ -3455,64 +3634,32 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
               kind: { type: "regenerate" as const },
             },
           })),
-          {
-            id: "effect:foundation-title-starvation:turn-start",
+          ...titleThreads.slice(0, 2).map((threadId, index) => ({
+            id: `effect:foundation-title-starvation:turn-start:${index}`,
             commandId,
-            threadId: titleThreads[0]!,
+            threadId,
             request: {
-              type: "provider-turn.start",
-              runId: RunId.make("run:foundation-title-starvation"),
+              type: "provider-turn.start" as const,
+              runId: RunId.make(`run:foundation-title-starvation:${index}`),
             },
-          },
-        ]);
-        yield* outbox.notifyAvailable(titleThreads.length + 1);
-
-        const started = yield* Deferred.await(turnStarted).pipe(
-          Effect.timeoutOption(Duration.seconds(1)),
+          })),
+        ];
+        yield* EffectWorker.runDaemonWithOptions({ lanes: { turns: { concurrency: 2 } } }).pipe(
           Effect.forkScoped,
         );
-        yield* TestClock.adjust(Duration.seconds(1));
-        assert.isTrue(
-          Option.isSome(yield* Fiber.join(started)),
-          "provider-turn.start was never claimed: thread title generations occupied every effect worker",
-        );
-        assert.isFalse(yield* Deferred.isDone(releaseTitles));
+        yield* outbox.enqueue(effects);
+        yield* outbox.notifyAvailable(EffectOutbox.EFFECT_LANES, effects.length);
+        assert.deepEqual((yield* Queue.takeN(started, 5)).toSorted(), [
+          "provider-turn.start",
+          "provider-turn.start",
+          "thread-title.generate",
+          "thread-title.generate",
+          "thread-title.generate",
+        ]);
 
-        yield* Deferred.succeed(releaseTitles, undefined);
-        yield* Effect.forEach(titleThreads, (_, index) =>
-          outbox.awaitSettled(`effect:foundation-title-starvation:${index}-title`),
-        );
+        yield* Deferred.succeed(release, undefined);
+        yield* Effect.forEach(effects, (effect) => outbox.awaitSettled(effect.id));
       }).pipe(Effect.provide(layerWorker), Effect.scoped);
-    }),
-  );
-
-  it.effect("holds pending titles at the running-title cap without waking idle workers", () =>
-    Effect.gen(function* () {
-      const outbox = yield* EffectOutbox.EffectOutboxV2;
-      const cap = { maxRunningTitleGenerations: 1 };
-      const title = (name: string) => ({
-        id: `effect:foundation-title-cap:${name}`,
-        commandId: CommandId.make(`command:foundation-title-cap:${name}`),
-        threadId: ThreadId.make(`thread:foundation-title-cap:${name}`),
-        request: { type: "thread-title.generate" as const, kind: { type: "regenerate" as const } },
-      });
-      yield* outbox.enqueue([title("first"), title("second")]);
-      const first = yield* outbox.claimNext({ workerId: "title-cap-worker", ...cap });
-      assert.strictEqual(Option.getOrUndefined(first)?.id, title("first").id);
-
-      assert.isTrue(
-        Option.isNone(yield* outbox.claimNext({ workerId: "title-cap-worker", ...cap })),
-      );
-      assert.isTrue(
-        Option.isNone(yield* outbox.nextClaimableAt(cap)),
-        "a capped title must not report a past deadline, or idle workers re-poll every 25 ms",
-      );
-      assert.isTrue(Option.isSome(yield* outbox.nextClaimableAt()));
-
-      yield* outbox.succeed({ effectId: title("first").id, workerId: "title-cap-worker" });
-      const second = yield* outbox.claimNext({ workerId: "title-cap-worker", ...cap });
-      assert.strictEqual(Option.getOrUndefined(second)?.id, title("second").id);
-      yield* outbox.succeed({ effectId: title("second").id, workerId: "title-cap-worker" });
     }),
   );
 
@@ -3627,7 +3774,9 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
         );
 
         yield* Effect.gen(function* () {
-          yield* EffectWorker.runDaemonWithOptions({ concurrency: 2 }).pipe(Effect.forkScoped);
+          yield* EffectWorker.runDaemonWithOptions({ lanes: { turns: { concurrency: 2 } } }).pipe(
+            Effect.forkScoped,
+          );
           yield* Deferred.await(stopStarted);
           yield* outbox.enqueue([
             {
@@ -3720,9 +3869,9 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
         );
 
         yield* Effect.gen(function* () {
-          yield* EffectWorker.runDaemonWithOptions({ concurrency: wedgedThreadIds.length }).pipe(
-            Effect.forkScoped,
-          );
+          yield* EffectWorker.runDaemonWithOptions({
+            lanes: { turns: { concurrency: wedgedThreadIds.length } },
+          }).pipe(Effect.forkScoped);
           yield* Deferred.await(wedgedStarted);
           yield* outbox.enqueue([
             {
@@ -4000,7 +4149,7 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
         Effect.provideService(
           EffectWorker.OrchestrationEffectWorkerV2,
           EffectWorker.OrchestrationEffectWorkerV2.of({
-            awaitWork: Effect.void,
+            awaitWork: () => Effect.void,
             runRecoveryOnce: Effect.succeed(false),
             runOnce: () => Effect.succeed(false),
             nextClaimableAt: () => Effect.succeedNone,
@@ -4217,7 +4366,7 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
         Effect.provideService(
           EffectWorker.OrchestrationEffectWorkerV2,
           EffectWorker.OrchestrationEffectWorkerV2.of({
-            awaitWork: Effect.void,
+            awaitWork: () => Effect.void,
             runRecoveryOnce: Effect.succeed(false),
             runOnce: () => Effect.succeed(false),
             nextClaimableAt: () => Effect.succeedNone,
@@ -4405,10 +4554,10 @@ it.effect.each(["direct", "provider-batch", "cancel-provider-batch"] as const)(
           const delegate = yield* EffectOutbox.EffectOutboxV2;
           return EffectOutbox.EffectOutboxV2.of({
             ...delegate,
-            notifyAvailable: (count) =>
+            notifyAvailable: (lanes, count) =>
               Deferred.succeed(firstCommitted, undefined).pipe(
                 Effect.andThen(Deferred.await(releaseFirst)),
-                Effect.andThen(delegate.notifyAvailable(count)),
+                Effect.andThen(delegate.notifyAvailable(lanes, count)),
               ),
           });
         }),
@@ -4711,9 +4860,9 @@ it.effect.each(["cancel transaction", "fail transaction", "cancel publication"] 
                       : Effect.void,
                   ),
                 ),
-            notifyAvailable: (count) =>
+            notifyAvailable: (lanes, count) =>
               (committed ? pause : Effect.void).pipe(
-                Effect.andThen(delegate.notifyAvailable(count)),
+                Effect.andThen(delegate.notifyAvailable(lanes, count)),
               ),
           });
         }),

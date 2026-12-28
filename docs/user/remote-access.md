@@ -23,6 +23,17 @@ Instead of the background service, you can keep the desktop app running with
 its local environment enabled. Closing the desktop app's last window stops its
 local server.
 
+### Name your environments
+
+Environments use their machine's name. To rename one on every device, choose **Rename…** from its
+menu in **Settings → Environments**, or run `syy3code environment name "Big Box"` on the host
+(`--reset` goes back to the machine name). Connected devices show the new name right away. An
+environment on an older syy3code cannot be renamed until you update it. After the update, the
+server's own name replaces any name you gave it on a single device.
+
+Pin the environments you use most to keep them at the top of every environment list. Pins belong to
+the device you set them on, and stay until you unpin or remove the environment.
+
 ### Scripts and agents
 
 `syy3code up` asks nothing when you name a choice: `--lan` or `--no-lan`. Choices you
@@ -159,6 +170,9 @@ To start a command-line server with Tailscale HTTPS:
 syy3code serve --tailscale-serve
 ```
 
+It prints the HTTPS pairing link and QR code. If Tailscale cannot publish the address,
+it prints the local one instead.
+
 For an already-running server:
 
 ```bash
@@ -186,6 +200,15 @@ server address and asks you to confirm before adding it.
 For a plain HTTP LAN endpoint, use the direct pairing URL in a browser that can
 open it, or pair from the desktop app. On mobile, an IP address entered without a
 scheme uses HTTP, so include `https://` when your server uses HTTPS.
+
+### Machines that are often offline
+
+syy3code learns which machines stay online. A machine whose syy3code server runs less than
+22 hours on most days, such as a laptop, counts as often offline after two days of use. While
+another machine is connected or connecting, syy3code starts, opens links, and lists issues
+without waiting for it. Its saved projects and threads stay listed, and it catches up when it
+is back. Load balancing picks it only when no other machine can take the thread, also while it
+is online. There is no setting.
 
 ## Desktop-managed SSH
 
@@ -278,6 +301,9 @@ do not need to reconnect or restart.
   `sudo apt install openssh-server` and `sudo systemctl enable --now ssh`, or
   turn on Tailscale SSH with `sudo tailscale set --ssh`.
 
+Over Tailscale, the link uses the machine's tailnet name, so your tailnet needs MagicDNS
+turned on. Phones and tablets have no editor to open, so the menu asks you to use a computer.
+
 The desktop app uses a `Host` entry from your `~/.ssh/config` when its alias or
 `HostName` is a full name the machine reports, such as its `.local` or tailnet
 name, so that entry's `User` and `IdentityFile` apply. The machine's short name
@@ -349,9 +375,13 @@ continue. Read-only connections can watch without changing the page.
 
 While you have control, the tab works with your device: text the page copies or
 cuts goes to your clipboard, a file picker on the page opens your device's
-picker, and a finished download is offered for you to save. Popups such as
-sign-in windows open as their own tabs. Downloads stay on the host until the
-tab closes. Audio does not play on your device.
+picker, a dropdown on the page shows its options on your device, and a finished
+download is offered for you to save. Popups such as sign-in windows open as
+their own tabs. Downloads stay on the host until the tab closes. Audio does not play on your device.
+
+Streamed tabs can't use passkeys from the device you are viewing on. If nothing
+answers a passkey sign-in or registration you start, it fails after about 30
+seconds. Use another sign-in method or your own browser.
 
 On a phone, tap the floating preview's corner dot to show its controls, then
 **Pop into separate window** to keep watching in picture-in-picture over other
@@ -434,8 +464,9 @@ choose **Link**, and pick the other machine or enter its address. The list
 holds the machines this app knows. If this
 app has an address for that machine and is connected to it with a session that
 manages access there, it makes the pairing code itself; otherwise paste one
-from that machine's **Settings → Sharing & access**. An address you type always
-needs a pasted code. From a terminal, use
+from that machine's **Settings → Sharing & access**. If the machine is saved here
+but offline, choose **Reconnect** first, or paste a code instead. An address you
+type always needs a pasted code. From a terminal, use
 `syy3code environment link <address> --pairing-code <code> --access <mode>`.
 
 To link many machines at once, choose **Link several…** (it appears once this
@@ -527,6 +558,17 @@ ends, as for any delegated task. It keeps following the task across restarts.
 If the other machine revokes the link, or the link is removed here, the task
 fails with that reason.
 
+Tasks there share that project's checkout unless the agent asks for a worktree
+each. A worktree starts from the commit this thread's checkout is on, so that
+machine must have the commit or be able to fetch it: push it to a branch of one
+of that project's remotes first. If it cannot get the commit, or runs a version
+of syy3code from before this, no task starts and the agent is told why.
+Uncommitted changes stay here. A project there that holds other Git repositories
+inside it cannot give a task a worktree this way, because those would start from
+their own default branches; the agent is told to share the checkout or start a
+worktree thread instead. The worktree is made and cleaned up by that
+machine's own settings, as for a subagent there.
+
 ### Read a linked machine's threads
 
 You can read a thread on a linked machine without connecting this app to it. Open
@@ -565,11 +607,20 @@ A thread can move to a linked machine with its conversation and its code: commit
 
 You can also tell the agent to move it, for example "I need to wrap up, move this to my VPS". The agent can only ask: a card in the thread lets you pick the machine and confirm, or decline. Once you accept, the agent finishes its reply, then the thread moves and picks up where it said it would. Sending a message before then cancels the move.
 
+When both machines support attachment moves, images and files travel with their messages. A move
+carries up to 100 attachments and 50 MiB of attachment data. Each image can be up to 10 MiB.
+The move screen lists files that will stay behind when they are missing, exceed a limit, or the
+destination runs an older version. You can continue or cancel, and the source keeps its attachments.
+A move from an older machine still carries the text. An updated app can warn about this before you
+confirm. The older machine's `t3_thread_handoff` result has no attachment warning.
+
 If you choose a machine this app is connected to and it still needs a link, you can set up that link from the move card. If the project is missing, choose **Add project and move** to clone it on the destination as part of the move.
 
-The thread continues there in a new worktree of the project with the same repository, and the copy here becomes read-only with a way to open it there. If the thread's branch is already checked out on the other machine, that checkout is left alone and the new worktree starts without a branch, on the thread's commit. The other machine needs the same provider instance the thread uses, and a project of another repository is refused; either way the thread stays here. Scheduled tasks that send to the thread stay on this machine and turn off the next time they run, so create them again on the other machine. Ignored files such as `.env` stay behind, and a move larger than 50 MB asks you to push the branch first. A long conversation arrives with its most recent messages. Submodules are checked out on the other machine from their remotes according to its worktree submodule setting (a move with uncommitted submodule or parent gitlink changes is refused if that setting is **Skip**—commit the parent gitlink change or choose another submodule setting on the other machine), so commit and push any changes inside a submodule first; run `git submodule init -- <path>` there if you later run Git submodule commands in the moved worktree.
+A **No project** thread continues in its own new folder under **No project** on the other machine. Update syy3code on both machines first. The folder can hold up to 10,000 files and folders and must fit in a 50 MiB transfer. Files excluded by `.gitignore`, `.env` files and their variants, and `node_modules` do not travel. Git must be installed here if the folder has a `.gitignore`. The move stops if the folder contains links, special files, nested Git repositories, or names with colons, backslashes or control characters, or if the other machine cannot store its file names, such as `CON` on Windows or two names that differ only by case. Files travel only over a link with full access. Over any other link, a thread whose folder has files to send stays here: link the machines again with full access, or copy the files yourself and take them out of the folder. A thread without files moves over either kind of link. The folder here is never deleted by a move, and the thread stays usable here when a move is refused. If the banner keeps waiting for the other machine to confirm, choose **Keep it here** to end the move.
 
-If the other machine's branch is not checked out there and has commits this one lacks, the move is refused and nothing changes on either side. A thread whose folder is not a Git repository with at least one commit cannot move.
+A Git checkout continues in a new worktree of the project with the same repository. After either kind of move, the copy here becomes read-only with a way to open it there. If the thread's branch is already checked out on the other machine, that checkout is left alone and the new worktree starts without a branch, on the thread's commit. The other machine needs the same provider instance the thread uses, and a project of another repository is refused; either way the thread stays here. Scheduled tasks that send to the thread stay on this machine and turn off the next time they run, so create them again on the other machine. Ignored files such as `.env` stay behind, and a move larger than 50 MB asks you to push the branch first. A long conversation arrives with its most recent messages. Submodules are checked out on the other machine from their remotes according to its worktree submodule setting (a move with uncommitted submodule or parent gitlink changes is refused if that setting is **Skip**—commit the parent gitlink change or choose another submodule setting on the other machine), so commit and push any changes inside a submodule first; run `git submodule init -- <path>` there if you later run Git submodule commands in the moved worktree.
+
+If the other machine's branch is not checked out there and has commits this one lacks, the move is refused and nothing changes on either side. Outside **No project**, a thread whose folder is not a Git repository with at least one commit cannot move.
 
 Update syy3code on both machines before moving a thread with Git LFS files. Stage any renames, copies or deletions of LFS files before moving. Commit and push new or changed LFS content first, including files that a later unpushed commit removed. LFS files inside a submodule cannot move.
 

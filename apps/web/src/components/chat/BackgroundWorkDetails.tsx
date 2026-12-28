@@ -29,6 +29,7 @@ import {
 } from "../ui/dialog";
 import { CommandOutputPanel, useCommandOutputStreaming } from "./CommandOutputPanel";
 import { ShellCommandBlock } from "./ShellCommandBlock";
+import { textDirection } from "~/textDirection";
 
 function RemoteSubagentOpenButton(props: {
   readonly parentRef: ScopedThreadRef;
@@ -172,7 +173,9 @@ export function BackgroundWorkDetails(props: {
               ({ task, item, command, title, outputItemId, childThreadId, remoteChild }) => (
                 <section key={task.taskId} className="space-y-2 text-sm">
                   <div className="flex items-baseline justify-between gap-3">
-                    <h3 className="font-medium">{title}</h3>
+                    <h3 className="font-medium" dir={textDirection(title)}>
+                      {title}
+                    </h3>
                     <span className="shrink-0 text-xs text-muted-foreground">
                       {backgroundWorkHoldsCompletion([task])
                         ? gt("Waiting", { $context: "status of background work" })

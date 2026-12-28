@@ -3,7 +3,9 @@ import * as NodeFS from "node:fs";
 
 import { PositiveInt } from "@t3tools/contracts";
 import { FILE_HEADERS_ONLY, formatPatch, structuredPatch, type StructuredPatchHunk } from "diff";
+import { agentPathLeadsToForeignShareSync } from "@t3tools/shared/foreignShareLinks";
 import * as Option from "effect/Option";
+import type * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
 const PRE_EDIT_FILE_LIMIT = 1024 * 1024;
@@ -62,11 +64,20 @@ const pascalKeys = (value: unknown): unknown => {
 };
 
 /** Reads a small file for snippet matching; edits to large or unreadable files stay unlocated. */
-export function readAntigravityPreEditFile(path: string): string | undefined {
+export function readAntigravityPreEditFile(
+  file: string,
+  host: {
+    readonly path: Path.Path;
+    readonly platform: NodeJS.Platform;
+    /** The folders the session may use. A file on another share is not read. */
+    readonly folders: ReadonlyArray<string>;
+  },
+): string | undefined {
   try {
-    const stat = NodeFS.statSync(path);
+    if (agentPathLeadsToForeignShareSync({ ...host, target: file })) return undefined;
+    const stat = NodeFS.statSync(file);
     return stat.isFile() && stat.size <= PRE_EDIT_FILE_LIMIT
-      ? NodeFS.readFileSync(path, "utf8")
+      ? NodeFS.readFileSync(file, "utf8")
       : undefined;
   } catch {
     return undefined;

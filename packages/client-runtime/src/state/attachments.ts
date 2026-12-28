@@ -1,4 +1,5 @@
 import {
+  PROVIDER_SEND_TURN_MAX_DIRECT_FILE_BYTES,
   PROVIDER_SEND_TURN_MAX_FILE_BYTES,
   WS_METHODS,
   type AttachmentCreateUploadUrlInput,
@@ -14,6 +15,7 @@ import type { MFunctionType } from "gt-i18n/types";
 import type { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 
 import type { EnvironmentRegistry } from "../connection/registry.ts";
+import { createCheckHttpOriginCommand } from "./connections.ts";
 import {
   createEnvironmentRpcCommand,
   awaitAtomResult,
@@ -33,6 +35,7 @@ export function createAttachmentEnvironmentAtoms<R, E>(
       label: "environment-command:attachments:delete",
       tag: WS_METHODS.attachmentsDelete,
     }),
+    checkHttpOrigin: createCheckHttpOriginCommand(runtime),
   };
 }
 
@@ -204,15 +207,49 @@ export function clampFileAttachmentUploadBytes(advertisedMaxUploadBytes: number)
   return Math.min(advertisedMaxUploadBytes, PROVIDER_SEND_TURN_MAX_FILE_BYTES);
 }
 
+/**
+ * A server offers more than the usual cap to a client on a direct route. A client takes the
+ * offer only when it can stream the file and its own route is direct.
+ */
+export function directFileAttachmentUploadBytes(
+  advertisedMaxUploadBytes: number,
+  directRoute: boolean,
+): number {
+  return directRoute
+    ? Math.min(advertisedMaxUploadBytes, PROVIDER_SEND_TURN_MAX_DIRECT_FILE_BYTES)
+    : clampFileAttachmentUploadBytes(advertisedMaxUploadBytes);
+}
+
+const kilobyteFormats = new Map<string | undefined, Intl.NumberFormat>();
+const megabyteFormats = new Map<string | undefined, Intl.NumberFormat>();
+
+/** `locale` is the app's formatting locale; `undefined` follows the host's, like `Intl`. */
 export function formatAttachmentSize(
   sizeBytes: number,
   resolve: MFunctionType = mFallback,
+  locale: string | undefined,
 ): string {
+  if (sizeBytes === 0) return resolve(msg("0 bytes"));
   const kilobytes = Math.max(1, Math.ceil(sizeBytes / 1024));
   // Pick the unit after rounding, so 1023.5 KB reads "1.0 MB", not "1024 KB".
-  return kilobytes >= 1024
-    ? resolve(msg("{size} MB", { size: (sizeBytes / (1024 * 1024)).toFixed(1) }))
-    : resolve(msg("{size} KB", { size: kilobytes }));
+  if (kilobytes < 1024) {
+    let format = kilobyteFormats.get(locale);
+    if (!format) {
+      format = new Intl.NumberFormat(locale, { useGrouping: false });
+      kilobyteFormats.set(locale, format);
+    }
+    return resolve(msg("{size} KB", { size: format.format(kilobytes) }));
+  }
+  let format = megabyteFormats.get(locale);
+  if (!format) {
+    format = new Intl.NumberFormat(locale, {
+      minimumFractionDigits: 1,
+      maximumFractionDigits: 1,
+      useGrouping: false,
+    });
+    megabyteFormats.set(locale, format);
+  }
+  return resolve(msg("{size} MB", { size: format.format(sizeBytes / (1024 * 1024)) }));
 }
 
 export function fileAttachmentTooLargeMessage(
@@ -231,4 +268,87 @@ export function fileAttachmentTooLargeMessage(
             }),
           );
   return resolve(msg("''{name}'' exceeds the {size} attachment limit.", { name, size }));
+}
+
+/** Says how to attach the file when only the route, not the server or the app, refuses its size. */
+export function uploadTooLargeMessage(
+  file: { readonly name: string; readonly sizeBytes: number },
+  maxUploadBytes: number,
+  indirectRoute: boolean,
+  resolve: MFunctionType = mFallback,
+): string {
+  if (
+    !indirectRoute ||
+    maxUploadBytes !== PROVIDER_SEND_TURN_MAX_FILE_BYTES ||
+    file.sizeBytes > PROVIDER_SEND_TURN_MAX_DIRECT_FILE_BYTES
+  ) {
+    return fileAttachmentTooLargeMessage(file.name, maxUploadBytes, resolve);
+  }
+  return resolve(
+    msg(
+      "''{name}'' exceeds the {limit} MB attachment limit on this connection. Connect over LAN or Tailscale to attach files up to {directLimit} GB.",
+      {
+        name: file.name,
+        limit: maxUploadBytes / (1024 * 1024),
+        directLimit: PROVIDER_SEND_TURN_MAX_DIRECT_FILE_BYTES / (1024 * 1024 * 1024),
+      },
+    ),
+  );
+}
+
+/**
+ * One act of adding attachments (a paste, a pick, a recording), open from that act until its
+ * attachments are in the draft. `later` collects what joined a draft in the meantime.
+ */
+export interface AttachmentAddition {
+  readonly began: number;
+  readonly later: Set<string>;
+}
+
+// Holds only additions still preparing, so it is empty whenever nothing is.
+const openAdditions: AttachmentAddition[] = [];
+let additionsBegun = 0;
+
+/** Call when the user adds something, before the first await; pair with {@linkcode endAttachmentAddition}. */
+export function beginAttachmentAddition(): AttachmentAddition {
+  additionsBegun += 1;
+  const addition = { began: additionsBegun, later: new Set<string>() };
+  openAdditions.push(addition);
+  return addition;
+}
+
+export function endAttachmentAddition(addition: AttachmentAddition): void {
+  const index = openAdditions.indexOf(addition);
+  if (index !== -1) openAdditions.splice(index, 1);
+}
+
+/** Where `addition`'s attachments belong in `held`: ahead of the first one added after it began. */
+export function addedOrderIndex(
+  held: ReadonlyArray<{ readonly id: string }>,
+  addition: AttachmentAddition | undefined,
+): number {
+  if (addition === undefined || addition.later.size === 0) return held.length;
+  const index = held.findIndex((attachment) => addition.later.has(attachment.id));
+  return index === -1 ? held.length : index;
+}
+
+/**
+ * `held` with `added` in the order the user added them, however long each took to prepare.
+ * Without an `addition` they are appended and noted nowhere: that is how attachments the user
+ * added earlier come back (a move between drafts, a restore after a failed send), and those are
+ * not later than what is still preparing.
+ */
+export function insertInAddedOrder<T extends { readonly id: string }>(
+  held: ReadonlyArray<T>,
+  added: ReadonlyArray<T>,
+  addition?: AttachmentAddition,
+): T[] {
+  if (addition === undefined) return [...held, ...added];
+  // Every addition still preparing that began before this one sees these as later than itself.
+  for (const open of openAdditions) {
+    if (open.began >= addition.began) break;
+    for (const attachment of added) open.later.add(attachment.id);
+  }
+  const at = addedOrderIndex(held, addition);
+  return [...held.slice(0, at), ...added, ...held.slice(at)];
 }

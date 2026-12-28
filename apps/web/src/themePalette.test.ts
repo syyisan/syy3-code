@@ -618,6 +618,33 @@ describe("theme files", () => {
       "dark-vscode",
     );
   });
+
+  it("matches ids derived from a name before it was composed", () => {
+    const theme = (name: string, id?: string) =>
+      parseThemeFile({
+        version: THEME_FILE_VERSION,
+        ...(id ? { id } : {}),
+        name,
+        appearance: "dark",
+        colors: { accent: "#3366ff" },
+      });
+    const accented = "Cafe\u0301 Noir";
+    const composed = accented.normalize("NFC");
+    for (const importedName of [accented, composed]) {
+      for (const installedName of [accented, composed]) {
+        expect(
+          withInstalledThemeId(theme(importedName), [theme(installedName, "cafe-noir")]).id,
+        ).toBe("cafe-noir");
+      }
+    }
+    // The id the releases before composition gave this name, a hash of its decomposed spelling.
+    const voiced = "\u30c6\u3099\u30de";
+    expect(withInstalledThemeId(theme(voiced), [theme(voiced, "theme-1o8z9qy")]).id).toBe(
+      "theme-1o8z9qy",
+    );
+    const other = theme(accented);
+    expect(withInstalledThemeId(other, [theme("Cafe Noir", "cafe-noir")])).toBe(other);
+  });
 });
 
 describe("context chip colors", () => {

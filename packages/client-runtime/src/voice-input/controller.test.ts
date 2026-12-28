@@ -4,7 +4,6 @@ import {
   resetVoiceInputGlobalsForTests,
   resolveTranscriptCommit,
   VoiceInputController,
-  VOICE_RECORDING_LIMIT_SECONDS,
   type VoiceDraftSnapshot,
   type VoiceInputControllerDependencies,
   type VoiceRecorder,
@@ -69,7 +68,9 @@ function createHarness(
     releaseRecording: async () => undefined,
     deleteRecording: (uri) => deleted.push(uri),
     readDraft: () => currentDraft,
-    commitDraft: (text, selection) => commits.push({ text, selection }),
+    commitDraft: (text, selection) => {
+      commits.push({ text, selection });
+    },
     onStateChange: vi.fn(),
     ...overrides,
   };
@@ -98,7 +99,7 @@ describe("environment voice input", () => {
     });
     await harness.controller.start();
     await harness.controller.stop();
-    expect(harness.controller.currentState.phase).toBe("error");
+    expect(harness.controller.currentState).toMatchObject({ phase: "error", recordingKept: true });
     expect(harness.deleted).toEqual([]);
 
     harness.setDraft(draft({ text: "updated ", selection: { start: 8, end: 8 } }));
@@ -110,6 +111,30 @@ describe("environment voice input", () => {
     expect(harness.recorder.record).toHaveBeenCalledOnce();
     expect(harness.commits[0]?.text).toBe("updated recovered text");
     expect(harness.deleted).toEqual(["file:///voice.m4a"]);
+  });
+
+  it("reports a saved recording's failed cloud transcription as retryable", async () => {
+    const harness = createHarness({
+      retryFailedRecording: true,
+      getTranscriber: () => ({
+        prepare: async () =>
+          preparedTranscription(async () => {
+            throw new VoiceTranscriptionError({
+              code: "transcription-failed",
+              message: "Google couldn’t transcribe this recording. Try again later.",
+            });
+          }),
+      }),
+    });
+    await harness.controller.start();
+    await harness.controller.stop();
+    expect(harness.deleted).toEqual([]);
+    expect(harness.controller.currentState).toMatchObject({
+      phase: "error",
+      error: "Google couldn’t transcribe this recording. Try again later.",
+      errorAction: "retry",
+      errorCode: "transcription-failed",
+    });
   });
 
   it("deletes retained failed audio when the user cancels instead of retrying", async () => {
@@ -234,7 +259,18 @@ describe("resolveTranscriptCommit", () => {
     ["Hello", "world", "Hello world"],
     ["Hello", "世界", "Hello世界"],
     ["Hello", "𝟚", "Hello 𝟚"],
+    ["Привет", "мир", "Привет мир"],
+    ["Γεια", "σου", "Γεια σου"],
+    ["שלום", "עולם", "שלום עולם"],
+    ["코드를", "검토해 주세요", "코드를 검토해 주세요"],
+    ["আগে", "কোড দেখো", "আগে কোড দেখো"],
+    ["पहले", "कोड देखो", "पहले कोड देखो"],
+    ["मैं ठीक हूँ।", "आप कैसे हैं", "मैं ठीक हूँ। आप कैसे हैं"],
+    ["مرحبا", "كيف حالك", "مرحبا كيف حالك"],
+    ["كيف حالك؟", "أنا بخير", "كيف حالك؟ أنا بخير"],
     ["你好", "世界", "你好世界"],
+    ["café", "fermé", "café fermé"],
+    ["Nghe\u0323\u0302", "An", "Nghe\u0323\u0302 An"],
   ])(
     "preserves script boundaries with an autodetected language: %s + %s",
     (text, spoken, expected) => {
@@ -250,7 +286,38 @@ describe("resolveTranscriptCommit", () => {
     ["Korean", "코드를", 3, "검토해 주세요", "ko_KR", "코드를 검토해 주세요"],
     ["a supplementary letter", "𞤀", 2, "𞤦", "ff-Adlm", "𞤀 𞤦"],
     ["a trailing combining mark", "नमस्ते", 6, "दुनिया", "hi-IN", "नमस्ते दुनिया"],
+    ["Cyrillic after the caret", "мир", 0, "Привет", "auto", "Привет мир"],
+    ["Greek after the caret", "σου", 0, "Γεια", "auto", "Γεια σου"],
+    ["Hebrew after the caret", "עולם", 0, "שלום", "auto", "שלום עולם"],
+    ["Hebrew after a maqaf", "רב־", 3, "לשוני", "auto", "רב־לשוני"],
+    ["Hebrew ending in a maqaf", "לשוני", 0, "רב־", "auto", "רב־לשוני"],
+    ["Korean after the caret", "검토해 주세요", 0, "코드를", "auto", "코드를 검토해 주세요"],
     ["a non-ASCII word after the caret", "Änderungen", 0, "Weitere", "de_DE", "Weitere Änderungen"],
+    ["an accented word after the caret in auto", "école", 0, "une", "auto", "une école"],
+    ["a decomposed transcript in auto", "ouvert", 0, "ferme\u0301", "auto", "ferme\u0301 ouvert"],
+    ["Bangla after the caret", "কোডটা", 0, "আগে", "auto", "আগে কোডটা"],
+    ["Hindi after the caret", "कोड देखो", 0, "पहले", "auto", "पहले कोड देखो"],
+    ["Hindi after a double danda", "श्लोक॥", 6, "अगला", "hi-IN", "श्लोक॥ अगला"],
+    ["Arabic after the caret", "كيف حالك", 0, "مرحبا", "auto", "مرحبا كيف حالك"],
+    ["Urdu after a full stop", "ٹھیک ہے۔", 8, "آپ کیسے ہیں", "ur-PK", "ٹھیک ہے۔ آپ کیسے ہیں"],
+    ["Urdu before a full stop", "ٹھیک ۔", 5, "تھا", "auto", "ٹھیک تھا۔"],
+    ["Urdu full stop dictated alone", "ٹھیک ہے", 7, "۔", "auto", "ٹھیک ہے۔"],
+    ["Urdu full stop before a word", "آپ کیسے ہیں", 0, "ٹھیک ہے۔", "auto", "ٹھیک ہے۔ آپ کیسے ہیں"],
+    ["Arabic after a percent sign", "50٪", 3, "من الملفات", "auto", "50٪ من الملفات"],
+    ["after a closing curly quote", "He said “hi”", 12, "then", "en-US", "He said “hi” then"],
+    ["period after a closing curly quote", "He said “hi”", 12, ".", "en-US", "He said “hi”."],
+    ["after an opening Swedish quote", "Han sa: ”", 9, "hej", "sv-SE", "Han sa: ”hej"],
+    ["after an ellipsis", "Wait…", 5, "then", "auto", "Wait… then"],
+    ["before an opening curly quote", "“hi”", 0, "then", "auto", "then “hi”"],
+    ["after a closing guillemet", "«bonjour»", 9, "puis", "fr-FR", "«bonjour» puis"],
+    ["before an opening guillemet", "«bonjour»", 0, "puis", "auto", "puis «bonjour»"],
+    ["after an opening French guillemet", "Il dit «", 8, "bonjour", "fr-FR", "Il dit « bonjour"],
+    ["after an opening Danish guillemet", "Han sagde »", 11, "hej", "da-DK", "Han sagde »hej"],
+    ["before a closing German quote", "„Hallo “", 7, "Welt", "de-DE", "„Hallo Welt“"],
+    ["after an opening quote with no space before it", "他说“", 3, "hello", "auto", "他说“hello"],
+    ["after an unspaced opening quote", "“a” or(“b”)/“", 13, "hi", "en-US", "“a” or(“b”)/“hi"],
+    ["after a closing German quote", "Hallo“", 6, "Welt", "de-DE", "Hallo“ Welt"],
+    ["after a low-high quote in auto", "„Hallo“", 7, "Welt", "auto", "„Hallo“ Welt"],
     ["spaceless Japanese", "修正キャッシュ", 7, "テストも", "ja-JP", "修正キャッシュテストも"],
     ["spaceless Thai", "โลก", 0, "สวัสดี", "th-TH", "สวัสดีโลก"],
   ])(
@@ -455,6 +522,26 @@ describe("VoiceInputController", () => {
     expect(denied.recorder.record).not.toHaveBeenCalled();
   });
 
+  it("reports a missing microphone instead of a generic start failure", async () => {
+    const missing = createHarness();
+    missing.recorder.prepareToRecordAsync.mockRejectedValueOnce(
+      new DOMException("No microphone found", "NotFoundError"),
+    );
+    await missing.controller.start();
+    expect(missing.controller.currentState.phase).toBe("error");
+    expect(missing.controller.currentState.error).toContain("No microphone found");
+    expect(missing.controller.currentState.errorCode).toBe("microphone-missing");
+    expect(missing.controller.currentState.errorAction).toBe("settings");
+    expect(missing.recorder.record).not.toHaveBeenCalled();
+
+    const generic = createHarness();
+    generic.recorder.prepareToRecordAsync.mockRejectedValueOnce(new Error("device busy"));
+    await generic.controller.start();
+    expect(generic.controller.currentState.error).toContain("Could not start voice recording");
+    expect(generic.controller.currentState.errorCode).toBe("start-failed");
+    expect(generic.controller.currentState.errorAction).toBe("retry");
+  });
+
   it.each(["permission", "transcription"] as const)(
     "clears %s errors when switching to another draft",
     async (failure) => {
@@ -549,12 +636,10 @@ describe("VoiceInputController", () => {
     },
   );
 
-  it("uses the native five-minute cap and commits one final transcript", async () => {
+  it("records without a duration limit and commits one final transcript", async () => {
     const harness = createHarness();
     await harness.controller.start();
-    expect(harness.recorder.record).toHaveBeenCalledWith({
-      forDuration: VOICE_RECORDING_LIMIT_SECONDS,
-    });
+    expect(harness.recorder.record).toHaveBeenCalledWith();
     await harness.controller.handleRecorderStatus({
       isFinished: true,
       hasError: false,
@@ -745,6 +830,16 @@ describe("VoiceInputController", () => {
     await next.controller.start();
     expect(next.controller.currentState.phase).toBe("recording");
     await next.controller.interruptRecording();
+  });
+
+  it("reports a transcript the draft refused instead of finishing as if it was added", async () => {
+    const harness = createHarness({ commitDraft: () => false });
+    await harness.controller.start();
+    await harness.controller.stop();
+    expect(harness.controller.currentState).toMatchObject({
+      phase: "error",
+      errorCode: "draft-changed",
+    });
   });
 
   it("ignores a late transcript after the draft owner changes", async () => {

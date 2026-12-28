@@ -1,24 +1,32 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
+import { CodexSettings } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Queue from "effect/Queue";
+import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as TestClock from "effect/testing/TestClock";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as CodexErrors from "effect-codex-app-server/errors";
 
 import {
   applyPreferredCodexDefaultModel,
+  checkCodexProviderStatus,
   codexCustomEndpoint,
   codexRoutesSpendNativeQuota,
   codexSupportedRuntimeModes,
   makeCodexSkillsProbe,
   mapCodexModelCapabilities,
+  parseCodexModelListResponse,
 } from "./CodexProvider.ts";
+
+const defaultCodexSettings = Schema.decodeSync(CodexSettings)({});
 
 function makeFakeCodexAppServers() {
   const helpers: Array<{
@@ -27,8 +35,33 @@ function makeFakeCodexAppServers() {
     readonly requests: Array<unknown>;
     closed: boolean;
   }> = [];
+  // `busy` stands in for `pgrep -g`: whether Codex's process group still runs its startup work.
+  const startupWork = {
+    busy: false,
+    polled: Deferred.makeUnsafe<void>(),
+    holdAccount: false,
+    accountRequested: Deferred.makeUnsafe<void>(),
+  };
   const spawner = ChildProcessSpawner.make((command) =>
     Effect.gen(function* () {
+      if (command._tag === "StandardCommand" && command.command === "pgrep") {
+        yield* Deferred.succeed(startupWork.polled, undefined);
+        const code = ChildProcessSpawner.ExitCode(startupWork.busy ? 0 : 1);
+        return ChildProcessSpawner.makeHandle({
+          pid: ChildProcessSpawner.ProcessId(1),
+          exitCode: Effect.succeed(code),
+          exitStatus: Effect.succeed({ _tag: "Exited", code }),
+          isRunning: Effect.succeed(false),
+          kill: () => Effect.void,
+          unref: Effect.succeed(Effect.void),
+          stdin: Sink.drain,
+          stdout: startupWork.busy ? Stream.make(new TextEncoder().encode("1\n")) : Stream.empty,
+          stderr: Stream.empty,
+          all: Stream.empty,
+          getInputFd: () => Sink.drain,
+          getOutputFd: () => Stream.empty,
+        });
+      }
       const output = yield* Queue.unbounded<Uint8Array, Cause.Done>();
       const exited = yield* Deferred.make<ChildProcessSpawner.ExitCode>();
       const crash = Deferred.succeed(exited, ChildProcessSpawner.ExitCode(1)).pipe(
@@ -48,6 +81,7 @@ function makeFakeCodexAppServers() {
       return ChildProcessSpawner.makeHandle({
         pid: ChildProcessSpawner.ProcessId(900_000_000 + helpers.length),
         exitCode: Deferred.await(exited),
+        exitStatus: Effect.map(Deferred.await(exited), (code) => ({ _tag: "Exited", code })),
         isRunning: Effect.map(Deferred.isDone(exited), (done) => !done),
         kill: () => crash,
         unref: Effect.succeed(Effect.void),
@@ -70,6 +104,11 @@ function makeFakeCodexAppServers() {
                   platformOs: "linux",
                   userAgent: "codex/0.0.0",
                 });
+              }
+              if (frame.method === "account/read") {
+                return startupWork.holdAccount
+                  ? Deferred.succeed(startupWork.accountRequested, undefined)
+                  : respond(frame.id, { account: null, requiresOpenaiAuth: true });
               }
               helper.requests.push(frame.params);
               return respond(frame.id, {
@@ -99,7 +138,7 @@ function makeFakeCodexAppServers() {
       });
     }),
   );
-  return { helpers, spawner };
+  return { helpers, spawner, startupWork };
 }
 
 it.effect("reuses one Codex skills helper per launch until it idles out", () =>
@@ -144,6 +183,51 @@ it.effect("reuses one Codex skills helper per launch until it idles out", () =>
     yield* Scope.close(providerScope, Exit.void);
     assert.strictEqual(helpers[3]!.closed, true);
   }).pipe(Effect.provideService(HostProcess.Platform, "linux")),
+);
+
+it.effect("closing the provider stops a probed Codex during or after the probe", () =>
+  Effect.gen(function* () {
+    const { helpers, spawner, startupWork } = makeFakeCodexAppServers();
+    const check = (providerScope: Scope.Scope) =>
+      checkCodexProviderStatus(defaultCodexSettings, undefined, {}).pipe(
+        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        Effect.provideService(Scope.Scope, providerScope),
+      );
+    startupWork.busy = true;
+
+    // The snapshot does not wait for Codex's startup work, but shutdown does not either.
+    const afterProbe = yield* Scope.make();
+    assert.strictEqual((yield* check(afterProbe)).status, "error");
+    yield* Deferred.await(startupWork.polled);
+    assert.strictEqual(helpers[0]!.closed, false);
+    yield* Scope.close(afterProbe, Exit.void);
+    assert.strictEqual(helpers[0]!.closed, true);
+
+    // Shutdown can also interrupt a probe in flight, after the provider scope started closing.
+    startupWork.holdAccount = true;
+    const duringProbe = yield* Scope.make();
+    yield* Effect.forkIn(check(duringProbe), duringProbe);
+    yield* Deferred.await(startupWork.accountRequested);
+    yield* Scope.close(duringProbe, Exit.void);
+    assert.strictEqual(helpers[1]!.closed, true);
+  }).pipe(Effect.provide(NodeServices.layer), Effect.provideService(HostProcess.Platform, "linux")),
+);
+
+it.effect("reports a Windows shim that is gone as not installed, not as a failed probe", () =>
+  Effect.gen(function* () {
+    const binaryPath = "C:\\t3-missing\\codex.cmd";
+    const status = yield* checkCodexProviderStatus(
+      { ...defaultCodexSettings, binaryPath },
+      () => Effect.fail(new CodexErrors.CodexAppServerProcessExitedError({ code: 1 })),
+      {},
+    );
+    assert.deepInclude(status, { installed: false, version: null, status: "error" });
+    assert.include(status.message, `Could not start Codex CLI (\`${binaryPath}\`)`);
+  }).pipe(
+    Effect.scoped,
+    Effect.provide(NodeServices.layer),
+    Effect.provideService(HostProcess.Platform, "win32"),
+  ),
 );
 
 it("maps current Codex model capability fields", () => {
@@ -266,6 +350,25 @@ it("uses standard routing when the catalog has no default service tier", () => {
       currentValue: "default",
     },
   ]);
+});
+
+it("preserves Codex model display names verbatim", () => {
+  const models = parseCodexModelListResponse({
+    data: [
+      {
+        defaultReasoningEffort: "medium",
+        description: "Test model",
+        displayName: "custom-model",
+        hidden: false,
+        id: "custom-model",
+        isDefault: false,
+        model: "custom-model",
+        supportedReasoningEfforts: [],
+      },
+    ],
+  });
+
+  assert.strictEqual(models[0]?.name, "custom-model");
 });
 
 it("marks the most preferred available model as default", () => {

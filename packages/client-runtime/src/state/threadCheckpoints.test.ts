@@ -15,6 +15,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   deriveThreadCheckpointSummaries,
   findLatestTurnChangingFile,
+  findUnrecordedLatestTurn,
 } from "./threadCheckpoints.ts";
 
 function checkpoint(
@@ -258,6 +259,40 @@ describe("deriveThreadCheckpointSummaries", () => {
       expect(metadataVisits).toBeLessThanOrEqual(messages.length);
     },
   );
+});
+
+describe("findUnrecordedLatestTurn", () => {
+  const turn = (ordinal: number, status: OrchestrationV2Checkpoint["status"]) =>
+    checkpoint(`run-${ordinal}`, { ordinalWithinScope: ordinal, appRunOrdinal: ordinal, status });
+  const before = (ordinal: number, status: OrchestrationV2Checkpoint["status"]) =>
+    checkpoint(`before-${ordinal}`, {
+      runId: null,
+      appRunOrdinal: null,
+      ordinalWithinScope: ordinal - 1,
+      status,
+    });
+
+  it.each([
+    ["both snapshots were taken", [before(1, "ready"), turn(1, "ready")], null, null],
+    ["the snapshot before it was not", [before(1, "missing"), turn(1, "ready")], null, 1],
+    ["the snapshot after it was not", [before(1, "ready"), turn(1, "error")], null, 1],
+    ["the folder has no Git", [before(1, "missing"), turn(1, "missing")], null, null],
+    ["Git was set up after an earlier turn", [turn(1, "missing"), turn(2, "ready")], null, null],
+    ["a later turn was recorded", [turn(1, "error"), turn(2, "ready")], null, null],
+    ["it was reverted", [turn(1, "ready"), turn(2, "stale")], null, null],
+    ["the user dismissed it", [turn(1, "error")], 1, null],
+    ["the next one fails too after that", [turn(1, "error"), turn(2, "error")], 1, null],
+    [
+      "one fails again after a recorded turn",
+      [turn(1, "error"), turn(2, "ready"), turn(3, "error")],
+      1,
+      3,
+    ],
+  ] as const)("when %s", (_case, checkpoints, dismissed, expected) => {
+    expect(findUnrecordedLatestTurn({ checkpoints, checkpointScopes: [] }, dismissed)).toBe(
+      expected,
+    );
+  });
 });
 
 describe("findLatestTurnChangingFile", () => {

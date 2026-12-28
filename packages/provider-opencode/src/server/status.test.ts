@@ -132,6 +132,7 @@ it.effect(
       const fingerprints = new Map([
         ["console-key", "3e45cfde9158185930d4cc7020a4e390895574fd54bd8f9631d23a336bbf94f0"],
         ["go-key", "d0e590e93fc9bd9353f2b993c0c287391cae505da2a78cb698b75418d2f5367e"],
+        ["env-key", "25fc7227fe1c3f8765a8f8bf5dd32d3ea866e9c72464fef182493ef72f85d8a3"],
         ["inline-key", "85649de18e63305548b6407e185f708483727ee6189cc4bc9512ddb17e23e776"],
       ]);
       for (const {
@@ -139,6 +140,7 @@ it.effect(
         active = 1,
         consoleStatus = 200,
         inline = false,
+        environmentKey,
         databaseFile,
         requested,
       } of [
@@ -150,6 +152,8 @@ it.effect(
         { consoleStatus: 403, requested: ["console-key", "go-key"] },
         { consoleStatus: 500, requested: ["console-key"] },
         { active: 0, requested: ["go-key"] },
+        { active: 0, environmentKey: "env-key", requested: ["go-key"] },
+        { consoleRow: null, environmentKey: "env-key", requested: ["env-key"] },
         {
           consoleRow: {
             type: "oauth",
@@ -170,17 +174,23 @@ it.effect(
         { active: null, requested: ["console-key"] },
       ]) {
         database.exec("DELETE FROM credential");
-        insert.run("cred_selected", "opencode", JSON.stringify(consoleRow), active, 2, 2);
-        // Legacy selections follow creation order, even when an older key was updated later.
-        insert.run(
-          "cred_older",
-          "opencode",
-          JSON.stringify({ type: "key", key: "old-key" }),
-          active === null ? null : 0,
-          1,
-          9,
-        );
+        if (consoleRow !== null) {
+          insert.run("cred_selected", "opencode", JSON.stringify(consoleRow), active, 2, 2);
+          // Legacy selections follow creation order, even when an older key was updated later.
+          insert.run(
+            "cred_older",
+            "opencode",
+            JSON.stringify({ type: "key", key: "old-key" }),
+            active === null ? null : 0,
+            1,
+            9,
+          );
+        }
         insert.run("cred_other", "other", JSON.stringify(consoleKey), 1, 10, 10);
+        if (environmentKey !== undefined) {
+          const storedGo = JSON.stringify({ type: "key", key: "go-key" });
+          insert.run("cred_go", "opencode-go", storedGo, 1, 2, 2);
+        }
         if (databaseFile === "selected.db") {
           yield* fs.writeFile(
             `${dataHome}/opencode/selected.db`,
@@ -197,6 +207,7 @@ it.effect(
           serverUrl: "",
           environment: {
             XDG_DATA_HOME: dataHome,
+            ...(environmentKey !== undefined ? { OPENCODE_API_KEY: environmentKey } : {}),
             ...(databaseFile !== undefined ? { OPENCODE_DB: databaseFile } : {}),
             ...(inline
               ? { OPENCODE_AUTH_CONTENT: '{"opencode-go":{"type":"api","key":"inline-key"}}' }
@@ -769,6 +780,61 @@ it.layer(layerTest)("checkOpenCodeProviderStatus", (it) => {
       }),
   );
 
+  it.effect.each(["1.x", "2.x"] as const)(
+    "keeps a Default reasoning choice for a %s model whose default T3 can infer",
+    (generation) =>
+      Effect.gen(function* () {
+        const variants = ["low", "high", "max"];
+        runtimeMock.state.versionStdout =
+          generation === "2.x" ? "opencode v2.0.18\n" : DEFAULT_VERSION_STDOUT;
+        runtimeMock.state.inventory = {
+          providerList: {
+            connected: ["opencode-go"],
+            all: [
+              {
+                id: "opencode-go",
+                name: "OpenCode Go",
+                models: {
+                  "deepseek-v4.1-flash": {
+                    id: "deepseek-v4.1-flash",
+                    name: "DeepSeek V4.1 Flash",
+                    variants: Object.fromEntries(variants.map((id) => [id, {}])),
+                  },
+                },
+              },
+            ],
+            default: {},
+          },
+          agents: [],
+        };
+
+        const snapshot = yield* checkProvider(
+          makeOpenCodeSettings(),
+          process.cwd(),
+          undefined,
+          undefined,
+          Effect.succeed([
+            {
+              providerID: "opencode-go",
+              id: "deepseek-v4.1-flash",
+              name: "DeepSeek V4.1 Flash",
+              variants: variants.map((id) => ({ id })),
+            },
+          ]),
+        );
+        const variant = snapshot.models
+          .find((model) => model.slug === "opencode-go/deepseek-v4.1-flash")
+          ?.capabilities?.optionDescriptors?.find((descriptor) => descriptor.id === "variant");
+
+        NodeAssert.ok(variant?.type === "select");
+        NodeAssert.deepEqual(
+          variant.options.find((option) => option.id === DEFAULT_VARIANT_CHOICE_ID),
+          { id: DEFAULT_VARIANT_CHOICE_ID, label: "Default" },
+          "after picking a level, the picker needs a choice that goes back to sending no variant",
+        );
+      }),
+  );
+
   it.effect("keeps Agent without inventing Reasoning for models with no variants", () =>
     Effect.gen(function* () {
       runtimeMock.state.inventory = {
@@ -961,7 +1027,7 @@ it.layer(layerTest)("checkOpenCodeProviderStatus", (it) => {
         ?.capabilities?.optionDescriptors?.[0];
       NodeAssert.deepEqual(
         variant?.type === "select" ? variant.options.map((option) => option.id) : [],
-        ["low", "medium", "high", "xhigh"],
+        [DEFAULT_VARIANT_CHOICE_ID, "low", "medium", "high", "xhigh"],
       );
       NodeAssert.equal(
         variant?.type === "select"
@@ -974,12 +1040,13 @@ it.layer(layerTest)("checkOpenCodeProviderStatus", (it) => {
       )?.capabilities?.optionDescriptors?.[0];
       const goVariantIds =
         goVariant?.type === "select" ? goVariant.options.map((option) => option.id) : [];
-      NodeAssert.deepEqual(goVariantIds, ["low", "high", "max"]);
-      NodeAssert.ok(
-        goVariant?.type === "select" &&
-          goVariant.currentValue !== undefined &&
-          goVariantIds.includes(goVariant.currentValue),
-        "an OpenCode Go model gets a default reasoning variant it lists",
+      NodeAssert.deepEqual(goVariantIds, [DEFAULT_VARIANT_CHOICE_ID, "low", "high", "max"]);
+      NodeAssert.equal(
+        goVariant?.type === "select"
+          ? goVariant.options.find((option) => option.isDefault)?.id
+          : undefined,
+        "high",
+        "an OpenCode Go model badges the default reasoning variant T3 infers",
       );
       NodeAssert.equal(runtimeMock.state.sdkClientInputs.length, 0);
     }),
@@ -995,6 +1062,8 @@ it.layer(layerTest)("checkOpenCodeProviderStatus", (it) => {
         ["opencode", "flash-free", "flash", "2026-09-10", "active"],
         ["opencode", "big-pickle", undefined, "2025-10-17", "active"],
         ["openrouter", "opus-4-5", "claude-opus", "2025-11-24", "active"],
+        ["openrouter", "~vendor/flash-latest", "flash", "2026-09-10", "active", [1, 5]],
+        ["openrouter", "vendor/flash-2", "flash", "2026-11-17", "active", [1, 5]],
         ["opencode", "gemini-4-argon", "gemini", "2026-10-13", "active", [2, 10]],
         ["opencode", "gemini-4-carbon", "gemini", "2026-11-10", "active", [2, 10]],
         ["opencode", "gemini-4-hydrogen", "gemini", "2026-11-12", "active", [1.5, 7.5]],
@@ -1489,3 +1558,32 @@ it("marks a default OpenCode 2 model so clients do not take the alphabetically f
   NodeAssert.notEqual(resolved?.slug, "opencode-go/beam-contributor");
   NodeAssert.ok(models.some((model) => model.isDefault));
 });
+it.effect("publishes a catalog whose only change is a field that decides legacy models", () =>
+  Effect.gen(function* () {
+    let listed: ReadonlyArray<OpenCode2Model> = [
+      { ...model("gpt-6.2-astra"), family: "gpt-astra" },
+    ];
+    const read = Effect.sync(() => listed);
+    const events = yield* Queue.unbounded<{ readonly type: string }>();
+    const watch = yield* makeOpenCode2CatalogWatch();
+    const seen: Array<ReadonlyArray<OpenCode2Model> | undefined> = [];
+    yield* Stream.runForEach(watch.changes, (catalog) =>
+      Effect.sync(() => seen.push(catalog)),
+    ).pipe(Effect.forkScoped);
+    yield* watch.follow("server", Effect.succeed(Stream.fromQueue(events)), read);
+    yield* TestClock.adjust("1 second");
+    NodeAssert.deepEqual(seen.at(-1), listed);
+
+    for (const change of [
+      { family: "gpt-astra-general" },
+      { released: 1_794_873_600_000 },
+      { deprecated: true },
+      { price: "8/40" },
+    ]) {
+      listed = [{ ...listed[0]!, ...change }];
+      yield* Queue.offer(events, { type: "model.updated" });
+      yield* TestClock.adjust("1 second");
+      NodeAssert.deepEqual(seen.at(-1), listed);
+    }
+  }),
+);

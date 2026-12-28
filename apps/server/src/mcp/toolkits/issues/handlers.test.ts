@@ -279,6 +279,31 @@ describe("issue toolkit handlers", () => {
     }),
   );
 
+  it.effect("reads an issue for an agent without what only the issue page shows", () =>
+    Effect.gen(function* () {
+      const asked: Array<boolean | undefined> = [];
+      const harness = yield* makeHarness(
+        [],
+        Layer.mock(IssueService.IssueService)({
+          detail: (input) =>
+            Effect.sync(() => {
+              asked.push(input.brief);
+              return detail;
+            }),
+          projectScope: (projectId) =>
+            Effect.succeed({
+              projectId,
+              tracker: GITHUB,
+              host: "github.com",
+              scope: "t3tools/t3code",
+            }),
+        }),
+      );
+      expect((yield* harness.call("read_issue", { key: "7" })).title).toBe("Seven");
+      expect(asked).toEqual([true]);
+    }),
+  );
+
   it.effect("files an issue in the bound Linear team an agent names", () =>
     Effect.gen(function* () {
       const tracker = IssueTrackerKind.make("linear");
@@ -306,6 +331,9 @@ describe("issue toolkit handlers", () => {
               key: `${scope}-1`,
               url: `https://linear.app/acme/issue/${scope}-1`,
               displayKey: `${scope}-1`,
+              ...(scope === "ENG"
+                ? { warning: "ENG-1 was created, but its labels could not be set" }
+                : {}),
             }),
           ),
       };
@@ -332,10 +360,13 @@ describe("issue toolkit handlers", () => {
       expect(
         yield* harness.call("create_issue", { title: "Backup ran twice", scope: "ops" }),
       ).toMatchObject({ tracker, scope: "OPS", key: "OPS-1" });
-      expect(yield* harness.call("create_issue", { title: "Label typo" })).toMatchObject({
-        scope: "ENG",
-        key: "ENG-1",
-      });
+      const partial = yield* harness
+        .call("create_issue", { title: "Label typo" })
+        .pipe(Effect.flip);
+      expect(partial).toMatchObject({ _tag: "IssueOperationError" });
+      expect(partial.message).toContain(
+        "ENG-1 was created, but its labels could not be set (https://linear.app/acme/issue/ENG-1)",
+      );
       const unbound = yield* harness
         .call("create_issue", { title: "Flaky test", scope: "QA" })
         .pipe(Effect.flip);
@@ -420,7 +451,48 @@ describe("issue toolkit handlers", () => {
     }),
   );
 
-  it.effect("lists linked issues from the thread shell as they were named when linked", () =>
+  it.effect("links by a lowercase key under the tracker's canonical key", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness();
+      const result = yield* harness.call("link_issue", { key: " eng-7 " });
+      expect(result.key).toBe("ENG-7");
+      expect((yield* Ref.get(harness.links))[0]?.ref.key).toBe("ENG-7");
+      expect(yield* harness.call("unlink_issue", { key: "eng-7" })).toMatchObject({ key: "ENG-7" });
+    }),
+  );
+
+  it.effect("reads but refuses to link an issue another project only lends its tracker for", () =>
+    Effect.gen(function* () {
+      const lent = { ...detail, projectId: ProjectId.make("other"), writable: false };
+      const harness = yield* makeHarness(
+        [],
+        Layer.mock(IssueService.IssueService)({
+          detail: () => Effect.succeed(lent),
+          linkMetadata: () => Effect.succeed(lent),
+          resolveUrl: (url) =>
+            Effect.succeed({
+              projectId: ProjectId.make("other"),
+              tracker: GITHUB,
+              host: "github.com",
+              scope: "acme/api",
+              key: url.split("/").at(-1)!,
+              writable: false,
+            }),
+        }),
+      );
+      const url = "https://github.com/acme/api/issues/5";
+      expect(yield* harness.call("read_issue", { url })).toMatchObject({ key: "5" });
+      for (const params of [{ url }, { url, projectId: PROJECT_ID }]) {
+        expect(yield* harness.call("link_issue", params).pipe(Effect.flip)).toMatchObject({
+          _tag: "IssueOperationError",
+          operation: "link",
+        });
+      }
+      expect(yield* Ref.get(harness.links)).toEqual([]);
+    }),
+  );
+
+  it.effect("lists linked issues as named when linked and unlinks by display key", () =>
     Effect.gen(function* () {
       const harness = yield* makeHarness([
         {
@@ -438,8 +510,8 @@ describe("issue toolkit handlers", () => {
       ]);
       const result = yield* harness.call("list_thread_issues", {});
       expect(result.issues).toMatchObject([{ key: "7", title: "Seven", displayKey: "#7" }]);
-      const unlinked = yield* harness.call("unlink_issue", { url: detail.url });
-      expect(unlinked.wasLinked).toBe(true);
+      const unlinked = yield* harness.call("unlink_issue", { key: "#7" });
+      expect(unlinked).toMatchObject({ key: "7", wasLinked: true });
     }),
   );
 });

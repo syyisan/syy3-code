@@ -6,6 +6,7 @@ import {
 import { CursorSettings } from "../settings.ts";
 import type { SDKModel } from "@cursor/sdk";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
@@ -20,7 +21,10 @@ import { makeCursorAdapterV2, type CursorAdapterV2DriverEnv } from "./adapter.ts
 import { ProviderDriverError } from "@t3tools/provider-core/server/errors";
 import { buildInitialCursorProviderSnapshot, checkCursorProviderStatus } from "./status.ts";
 import * as CursorSdkCatalog from "./CursorSdkCatalog.ts";
-import { makeManagedServerProvider } from "@t3tools/provider-core/server/managedProvider";
+import {
+  makeManagedServerProvider,
+  SkipUsageRead,
+} from "@t3tools/provider-core/server/managedProvider";
 import {
   defaultProviderContinuationIdentity,
   type ProviderDriver,
@@ -34,6 +38,8 @@ import {
   makeProviderSnapshotSettingsSource,
   type ProviderSnapshotSettings,
 } from "@t3tools/provider-core/server/snapshotSettings";
+import { DEFAULT_CURSOR_API_ENDPOINT } from "./apiKey.ts";
+import { readCursorEnabledPlugins } from "./enabledPlugins.ts";
 import { probeCursorSkills } from "./skills.ts";
 import { makeCursorAuth } from "./auth.ts";
 import * as CursorCredentialStore from "./credentialStore.ts";
@@ -140,7 +146,8 @@ export const CursorDriver: ProviderDriver<
       store: credentials.store,
       credentialBinding: credentials.binding,
       onChanged: (signedIn): Effect.Effect<void, ProviderSetupError> =>
-        snapshot.refresh.pipe(
+        invalidatePlugins.pipe(
+          Effect.andThen(snapshot.refresh),
           Effect.flatMap((provider) =>
             !signedIn || provider.auth.status === "authenticated"
               ? Effect.void
@@ -154,6 +161,24 @@ export const CursorDriver: ProviderDriver<
           ),
         ),
     });
+    const endpoint = config.apiEndpoint?.trim() || processEnv.CURSOR_API_ENDPOINT?.trim();
+    const [enabledPlugins, invalidatePlugins] = yield* Effect.cachedInvalidateWithTTL(
+      endpoint && endpoint.replace(/\/$/, "") !== DEFAULT_CURSOR_API_ENDPOINT
+        ? Effect.succeed([])
+        : auth.requireApiKey.pipe(
+            Effect.flatMap(readCursorEnabledPlugins),
+            Effect.tapError((error) =>
+              Effect.logDebug("Cursor plugin lookup unavailable", {
+                instanceId,
+                reason: error._tag,
+              }),
+            ),
+            Effect.provideService(HttpClient.HttpClient, httpClient),
+          ),
+      (exit) => (Exit.isSuccess(exit) ? "30 seconds" : "3 seconds"),
+    );
+    const readEnabledPlugins = enabledPlugins.pipe(Effect.orElseSucceed(() => []));
+
     const stampSnapshot: typeof stampIdentity = (draft) =>
       stampIdentity({
         ...draft,
@@ -172,6 +197,7 @@ export const CursorDriver: ProviderDriver<
     const orchestrationAdapter = yield* makeCursorAdapterV2({
       instanceId,
       environment: processEnv,
+      readEnabledPlugins,
       getModels: () => catalogModels,
       getSdkModels: () => catalogSdkModels,
     }).pipe(
@@ -239,11 +265,14 @@ export const CursorDriver: ProviderDriver<
                 snapshot.installed &&
                 snapshot.auth.status === "authenticated"
               ),
-            (snapshot) =>
-              readCursorUsageLimits(effectiveConfig, {
+            Effect.fnUntraced(function* (snapshot) {
+              if (yield* SkipUsageRead) return snapshot;
+              const usageLimits = yield* readCursorUsageLimits(effectiveConfig, {
                 ...processEnv,
                 CURSOR_API_KEY: apiKey,
-              }).pipe(Effect.map((usageLimits) => ({ ...snapshot, usageLimits }))),
+              });
+              return { ...snapshot, usageLimits };
+            }),
           ),
         ),
       ),
@@ -303,6 +332,8 @@ export const CursorDriver: ProviderDriver<
         buildInitialCursorProviderSnapshot(settings.provider).pipe(Effect.map(stampSnapshot)),
       checkProvider,
       checkUsageLimits,
+      // Cursor reads usage over HTTP with its saved key, so a poll is the same read.
+      pollUsage: () => checkUsageLimits,
       retryCheckSoon: (provider) =>
         provider.enabled &&
         provider.status === "error" &&
@@ -334,7 +365,7 @@ export const CursorDriver: ProviderDriver<
           ? snapshot.getSnapshot
           : Effect.all([
               snapshot.getSnapshot,
-              probeCursorSkills(cwd, processEnv).pipe(
+              probeCursorSkills(cwd, processEnv, readEnabledPlugins).pipe(
                 Effect.provideService(FileSystem.FileSystem, fileSystem),
                 Effect.provideService(Path.Path, path),
                 Effect.mapError(

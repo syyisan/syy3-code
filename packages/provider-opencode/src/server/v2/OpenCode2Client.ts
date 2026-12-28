@@ -1,6 +1,6 @@
 import * as Path from "effect/Path";
 import { PROVIDER_SEND_TURN_MAX_IMAGE_BYTES } from "@t3tools/contracts";
-import { OpenCode, type OpenCodeClient } from "@opencode/client/effect";
+import { Event, OpenCode, type OpenCodeClient } from "@opencode/client/effect";
 import { OpenCodeEvent } from "@opencode/protocol/groups/event";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -26,6 +26,7 @@ export interface OpenCode2UnreadableTerminal {
   readonly type: "unreadable.execution.ended";
   readonly executionType: (typeof EXECUTION_ENDS)[number];
   readonly sessionID: string;
+  readonly eventID: Event.ID | undefined;
 }
 
 export interface OpenCode2UnreadableStart {
@@ -107,7 +108,7 @@ const decodeImageJob = Schema.decodeUnknownOption(NativeImageJob);
 export interface OpenCode2Api {
   readonly client: OpenCodeClient;
   readonly usageLimits: (
-    directory: string,
+    directory: string | undefined,
   ) => Effect.Effect<import("@t3tools/contracts").ServerProviderUsageLimits | undefined>;
   readonly shellJobs?: (
     sessionID: string,
@@ -148,14 +149,34 @@ const SILENT_STREAM_TIMEOUT = "45 seconds";
 const SUBSCRIPTION_TIMEOUT = "10 seconds";
 
 const decodeEvent = Schema.decodeUnknownResult(Schema.fromJsonString(OpenCodeEvent));
+const decodeEventValue = Schema.decodeUnknownResult(OpenCodeEvent);
+const decodeCompactionFrame = Schema.decodeUnknownResult(
+  Schema.fromJsonString(
+    Schema.StructWithRest(
+      Schema.Struct({
+        type: Schema.Literals(["session.compaction.started", "session.compaction.ended"]),
+        data: Schema.Record(Schema.String, Schema.Unknown),
+      }),
+      [Schema.Record(Schema.String, Schema.Unknown)],
+    ),
+  ),
+);
+
+/** Live compactions lack `recent` for the reason `fillCompactionRecents` gives. */
+const decodeCompactionEvent = (text: string) =>
+  Result.flatMap(decodeCompactionFrame(text), (frame) =>
+    decodeEventValue({ ...frame, data: { recent: "", ...frame.data } }),
+  );
 const decodeEnvelope = Schema.decodeUnknownOption(
   Schema.fromJsonString(
     Schema.Struct({
+      id: Schema.optional(Schema.Unknown),
       type: Schema.String,
       data: Schema.optional(Schema.Struct({ sessionID: Schema.optional(Schema.String) })),
     }),
   ),
 );
+const decodeEventId = Schema.decodeUnknownOption(Event.ID);
 
 // Rejected stream frames can be frequent when the server introduces new event types.
 const undecodable = Effect.fnUntraced(function* (data: string) {
@@ -173,6 +194,10 @@ const undecodable = Effect.fnUntraced(function* (data: string) {
       type: "unreadable.execution.ended",
       executionType: type,
       sessionID,
+      eventID:
+        envelope._tag === "Some"
+          ? Option.getOrUndefined(decodeEventId(envelope.value.id))
+          : undefined,
     });
   }
   if (type === "session.execution.started" && sessionID !== undefined) {
@@ -203,7 +228,9 @@ const readEvents = HttpClient.HttpClient.pipe(
       Stream.decodeText,
       Stream.pipeThroughChannel(Sse.decode()),
       Stream.filterMapEffect((frame) => {
-        const decoded = decodeEvent(frame.data);
+        const decoded = Result.orElse(decodeEvent(frame.data), () =>
+          decodeCompactionEvent(frame.data),
+        );
         return Result.isSuccess(decoded)
           ? Effect.succeed(Result.succeed<OpenCode2StreamEvent>(decoded.success))
           : undecodable(frame.data);
@@ -219,6 +246,7 @@ const basicAuthorization = (password: string | Redacted.Redacted) => {
 };
 
 const MESSAGE_LIST_URL = /\/api\/session\/[^/?#]+\/message(?:[?#]|$)/;
+const MESSAGE_GET_URL = /\/api\/session\/[^/?#]+\/message\/[^/?#]+(?:[?#]|$)/;
 
 /** Reads only the page's shape; each message stays opaque for the real schema to judge. */
 const MessagePage = Schema.fromJsonString(
@@ -228,6 +256,13 @@ const MessagePage = Schema.fromJsonString(
 );
 const decodePage = Schema.decodeUnknownOption(MessagePage);
 const encodePage = Schema.encodeSync(MessagePage);
+const MessageEnvelope = Schema.fromJsonString(
+  Schema.StructWithRest(Schema.Struct({ data: Schema.Unknown }), [
+    Schema.Record(Schema.String, Schema.Unknown),
+  ]),
+);
+const decodeMessage = Schema.decodeUnknownOption(MessageEnvelope);
+const encodeMessage = Schema.encodeSync(MessageEnvelope);
 
 const CompactionWithRecent = Schema.Struct({
   type: Schema.Literal("compaction"),
@@ -242,18 +277,24 @@ const fillCompactionRecent = (message: unknown) =>
     ? { ...message, recent: isLegacyMetadata(message.metadata) ? message.metadata.recent : "" }
     : message;
 
-const fillCompactionBody = (text: string): string | undefined => {
+const fillCompactionBody = (text: string, list: boolean): string | undefined => {
   // Valid JSON may spell the type with escapes, so only skip decoding when it can't.
   if (!text.includes('"compaction"') && !text.includes("\\u")) return undefined;
-  const page = decodePage(text);
-  if (Option.isNone(page)) return undefined;
-  let changed = false;
-  const data = page.value.data.map((message) => {
-    const next = fillCompactionRecent(message);
-    if (next !== message) changed = true;
-    return next;
-  });
-  return changed ? encodePage({ ...page.value, data }) : undefined;
+  if (list) {
+    const page = decodePage(text);
+    if (Option.isNone(page)) return undefined;
+    let changed = false;
+    const data = page.value.data.map((message) => {
+      const next = fillCompactionRecent(message);
+      if (next !== message) changed = true;
+      return next;
+    });
+    return changed ? encodePage({ ...page.value, data }) : undefined;
+  }
+  const envelope = decodeMessage(text);
+  if (Option.isNone(envelope)) return undefined;
+  const data = fillCompactionRecent(envelope.value.data);
+  return data !== envelope.value.data ? encodeMessage({ ...envelope.value, data }) : undefined;
 };
 
 /**
@@ -267,15 +308,16 @@ const fillCompactionRecents = HttpClient.transformResponse(
   ) {
     const response = yield* pending;
     const { request } = response;
+    const list = MESSAGE_LIST_URL.test(request.url);
     if (
       request.method !== "GET" ||
       response.status !== 200 ||
-      !MESSAGE_LIST_URL.test(request.url)
+      (!list && !MESSAGE_GET_URL.test(request.url))
     ) {
       return response;
     }
     const text = yield* response.text;
-    const filled = fillCompactionBody(text);
+    const filled = fillCompactionBody(text, list);
     // The response caches its body, so the untouched one still decodes downstream.
     if (filled === undefined) return response;
     // The filled body is longer than the one the server measured.

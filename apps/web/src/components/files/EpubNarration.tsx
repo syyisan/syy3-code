@@ -1,0 +1,157 @@
+import { useGT } from "gt-react";
+import { HeadphonesIcon, PauseIcon } from "lucide-react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { Button } from "~/components/ui/button";
+import type { EpubNarrationCue } from "./officePreviewProtocol";
+import { isShown } from "./epubDocument";
+
+export function EpubNarration(props: {
+  readonly cues: readonly EpubNarrationCue[];
+  /** Shows which passage is being read, or none. */
+  readonly mark: (anchor: string | undefined) => void;
+  readonly pauseBook: () => void;
+}) {
+  const gt = useGT();
+  const audio = useRef<HTMLAudioElement>(null);
+  const [playing, setPlaying] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const active = useRef(false);
+  const index = useRef(0);
+  const request = useRef(0);
+  const highlight = useRef<string | undefined>(undefined);
+
+  function mark(cue: EpubNarrationCue | undefined) {
+    if (cue?.anchor === highlight.current) return;
+    highlight.current = cue?.anchor;
+    props.mark(cue?.anchor);
+  }
+
+  function pause() {
+    active.current = false;
+    request.current++;
+    audio.current?.pause();
+    setPlaying(false);
+  }
+
+  function finish() {
+    pause();
+    index.current = 0;
+    if (audio.current) audio.current.removeAttribute("src");
+    mark(undefined);
+  }
+
+  function fail() {
+    finish();
+    setFailed(true);
+  }
+
+  function play(cue: EpubNarrationCue, resume: boolean) {
+    const player = audio.current;
+    if (!player) return;
+    const command = ++request.current;
+    const sameSource = player.getAttribute("src") === cue.src;
+    const reload = sameSource && player.error !== null;
+    const start = resume && sameSource ? player.currentTime : cue.begin;
+    if (!sameSource) player.src = cue.src;
+    else if (reload) player.load();
+    if (!resume || !sameSource || reload) player.currentTime = start;
+    void player.play().catch(() => {
+      if (command !== request.current) return;
+      fail();
+    });
+  }
+
+  function advance() {
+    const previous = props.cues[index.current];
+    const next = props.cues[++index.current];
+    if (!next) return finish();
+    const player = audio.current;
+    if (
+      !player ||
+      player.ended ||
+      previous?.src !== next.src ||
+      previous.end === undefined ||
+      Math.abs(next.begin - previous.end) > 0.02
+    ) {
+      play(next, false);
+    }
+  }
+
+  function synchronize() {
+    const player = audio.current;
+    const cue = props.cues[index.current];
+    if (!active.current || !player || !cue) return;
+    if (!isShown(player.parentElement!)) return pause();
+    if (!player.seeking && cue.end !== undefined && player.currentTime >= cue.end) {
+      advance();
+    }
+    if (active.current) mark(props.cues[index.current]);
+  }
+
+  const synchronizeWhilePlaying = useEffectEvent(synchronize);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Cancel narration callbacks when the chapter is replaced.
+  useEffect(() => {
+    const player = audio.current;
+    if (!player) return;
+    let timer: number | undefined;
+    const stop = () => window.clearInterval(timer);
+    const start = () => {
+      stop();
+      synchronizeWhilePlaying();
+      timer = window.setInterval(() => synchronizeWhilePlaying(), 50);
+    };
+    player.addEventListener("playing", start);
+    player.addEventListener("pause", stop);
+    return () => {
+      active.current = false;
+      request.current++;
+      stop();
+      player.removeEventListener("playing", start);
+      player.removeEventListener("pause", stop);
+      player.pause();
+    };
+  }, []);
+
+  const toggle = () => {
+    if (active.current) return pause();
+    const cue = props.cues[index.current];
+    if (!cue) return;
+    setFailed(false);
+    setPlaying(true);
+    active.current = true;
+    play(cue, true);
+  };
+
+  return (
+    <div className="flex min-h-10 shrink-0 flex-wrap items-center gap-2 border-b border-border/60 px-3 py-1 max-sm:[&_button]:min-h-11">
+      <Button size="sm" variant="outline" onClick={toggle}>
+        {playing ? <PauseIcon /> : <HeadphonesIcon />}
+        {playing ? gt("Pause narration") : gt("Read aloud")}
+      </Button>
+      {failed ? (
+        <span role="status" className="text-xs">
+          {gt("Could not play narration.")}
+        </span>
+      ) : null}
+      <audio
+        ref={audio}
+        preload="none"
+        onPlay={props.pauseBook}
+        onPause={({ currentTarget: player }) => {
+          // Anything else that pauses the audio ends the narration too; the end of a file does not.
+          if (active.current && player.paused && !player.ended && !player.error) pause();
+        }}
+        onTimeUpdate={synchronize}
+        onError={({ currentTarget: player }) => {
+          if (!active.current || !player.error) return;
+          fail();
+        }}
+        onEnded={() => {
+          if (!active.current || !audio.current?.ended) return;
+          advance();
+        }}
+      />
+    </div>
+  );
+}

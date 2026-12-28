@@ -7,7 +7,11 @@ import {
   toComposerContextId,
 } from "@t3tools/shared/composerContextReferences";
 
-import { deriveTimelineMinimapItems, resolveTimelineMinimapPreview } from "./timelineMinimapItems";
+import {
+  deriveTimelineMinimapItems,
+  markdownPlainText,
+  resolveTimelineMinimapPreview,
+} from "./timelineMinimapItems";
 
 describe("deriveTimelineMinimapItems", () => {
   it.each(["", "Ultrathink:\n"])(
@@ -98,6 +102,7 @@ describe("resolveTimelineMinimapPreview", () => {
     });
     expect(preview?.userText).toBe("Run the tests first.");
     expect(preview?.assistantText).toBe("Done. The cache is cold. [!TIP] Keep this.");
+    expect(markdownPlainText("> \\[!NOTE\\]\n> Literal.")).toBe("[!NOTE] Literal.");
   });
 
   it("keeps task list markers, as copied text does", () => {
@@ -111,6 +116,24 @@ describe("resolveTimelineMinimapPreview", () => {
     expect(preview?.assistantText).toBe("[x] Tests [ ] Docs");
   });
 
+  it("runs a tight list item's inline text together, as in a paragraph", () => {
+    const preview = resolveTimelineMinimapPreview({
+      id: "turn-1",
+      rowIndex: 0,
+      userText: null,
+      assistantText:
+        "Done:\n\n- **Cache**: warm on start.\n- Run `vp test`, then [ship](https://example.com/ship).",
+    });
+    expect(preview?.assistantText).toBe("Done: Cache: warm on start. Run vp test, then ship.");
+    const nested = resolveTimelineMinimapPreview({
+      id: "turn-1",
+      rowIndex: 0,
+      userText: null,
+      assistantText: "- **One**\n  - two\n\n  three\n- ```\n  four\n  ```",
+    });
+    expect(nested?.assistantText).toBe("One two three four");
+  });
+
   it("runs the text inside a details summary together, as the reply shows it", () => {
     const preview = resolveTimelineMinimapPreview({
       id: "turn-1",
@@ -120,6 +143,16 @@ describe("resolveTimelineMinimapPreview", () => {
         "<details>\n<summary>Test output (<code>vp test</code>)</summary>\n\nAll 12 tests passed.\n\n</details>",
     });
     expect(preview?.assistantText).toBe("Test output (vp test) All 12 tests passed.");
+  });
+
+  it("leaves footnote markers and the footnote list out of the preview", () => {
+    const preview = resolveTimelineMinimapPreview({
+      id: "turn-1",
+      rowIndex: 0,
+      userText: null,
+      assistantText: "Checked the cache first[^1] and it was stale.\n\n[^1]: Redis TTL is 60s.",
+    });
+    expect(preview?.assistantText).toBe("Checked the cache first and it was stale.");
   });
 
   it("runs the text inside a definition list's terms and details together", () => {
@@ -172,6 +205,17 @@ describe("resolveTimelineMinimapPreview", () => {
     });
     expect(preview?.assistantText).toBe("Note: run vp test. See docs.");
   });
+
+  it("keeps angle-bracket text literal in user messages while preserving thread autolinks", () => {
+    const preview = resolveTimelineMinimapPreview({
+      id: "turn-1",
+      rowIndex: 0,
+      userText:
+        "Fix <Button> focus and Promise<string> handling in <t3-thread://v2/env-1/thread-1>",
+      assistantText: null,
+    });
+    expect(preview?.userText).toBe("Fix <Button> focus and Promise<string> handling in a thread");
+  });
 });
 
 it("keeps adjacent badge labels apart, linked or not", () => {
@@ -183,4 +227,20 @@ it("keeps adjacent badge labels apart, linked or not", () => {
       "[![build](https://x/b.svg)](https://x/ci)[![coverage](https://x/c.svg)](https://x/cov)![](https://x/e.svg)![license](https://x/l.svg)",
   });
   expect(preview?.assistantText).toBe("build coverage license");
+});
+
+it.each([
+  ["an emoji", "🎉", 1],
+  ["a flag", "🇯🇵", 2],
+])("does not split %s at the preview source limit", (_name, cluster, unitsBefore) => {
+  const linkStart = "[Build log](https://example.com/builds/1042/log?sig=";
+  const linkEnd = ") ";
+  const pad = "a".repeat(1_500 - unitsBefore - linkStart.length - linkEnd.length);
+  const preview = resolveTimelineMinimapPreview({
+    id: "turn-1",
+    rowIndex: 0,
+    userText: `${linkStart}${pad}${linkEnd}${cluster} the release build passed`,
+    assistantText: null,
+  });
+  expect(preview?.userText).toBe("Build log");
 });

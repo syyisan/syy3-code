@@ -8,19 +8,26 @@ import {
 } from "../errors/translatable.ts";
 import {
   type DesktopUpdateChannel,
+  applyWorkflowRunsUpdate,
+  type WorkflowRunsSnapshot,
   type EnvironmentId,
+  type ProjectId,
   type ProviderInstanceId,
   type ServerConfig,
   type ServerConfigStreamEvent,
   type ServerFeatureFlags,
+  type ServerLifecycleLegacyThreadMigrationPayload,
+  type ServerLifecycleReadyPayload,
   type ServerLifecycleWelcomePayload,
   type ServerLifecycleStreamReadyEvent,
   type ServerProviderWorkspaceSnapshot,
   ServerSelfUpdateError,
+  type ServerSelfUpdateOutcome,
   type ServerSelfUpdateProgressEvent,
   type ServerSelfUpdateResult,
   shouldRecommendDatabaseCompaction,
-  type UsageSummary,
+  USAGE_CONTRACT_VERSION,
+  UsageSummary,
   WS_METHODS,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
@@ -53,6 +60,9 @@ import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import { safeErrorLogAttributes } from "../errors/safeLog.ts";
 import * as Persistence from "../platform/persistence.ts";
 import { runCachePersistence } from "./cachePersistence.ts";
+import { bumpMcpGatewayRevision, mcpGatewayRevision } from "./mcpGatewayRevision.ts";
+import { persistQuery, type QueryPersistence } from "./queryPersistence.ts";
+import { sameData } from "./sameData.ts";
 import { workflowRunRefreshKey } from "../workflows.ts";
 import {
   currentSession,
@@ -132,7 +142,7 @@ export class ServerUpdateResumeTimeoutError extends Schema.TaggedError<ServerUpd
   get i18nMessage(): MarkedText {
     return [
       msg(
-        "Could not confirm that the server resumed on t3@{version}. Reconnect to check the update outcome.",
+        "Could not confirm that the server resumed on syy3code {version}. Reconnect to check the update outcome.",
         { version: this.targetVersion },
       ),
     ];
@@ -151,7 +161,7 @@ export class ServerUpdateProgressIncompleteError extends Schema.TaggedError<Serv
 
   get i18nMessage(): MarkedText {
     return [
-      msg("The t3@{version} update ended before the server accepted the restart.", {
+      msg("The syy3code {version} update ended before the server accepted the restart.", {
         version: this.targetVersion,
       }),
     ];
@@ -162,6 +172,58 @@ const DESKTOP_RESUMED_WITHOUT_UPDATE = msg(
   "The desktop app resumed without installing the prepared update.",
 );
 
+/** What the service launcher's codes mean; the code stays in the text for a report. */
+function launcherReasonText(reason: string, version: string): MarkedText | undefined {
+  switch (reason.replace(/:.*$/, "")) {
+    case "candidate-exited":
+    case "candidate-start-failed":
+      return [
+        msg(
+          "Version {version} could not start on this machine, so the server went back to the previous version. ({reason})",
+          { version, reason },
+        ),
+      ];
+    case "prepared-timeout":
+      return [
+        msg(
+          "Version {version} took too long to start, so the server went back to the previous version. ({reason})",
+          { version, reason },
+        ),
+      ];
+    case "db-backup-failed":
+      return [
+        msg(
+          "The database could not be backed up before updating to {version}, so the server stayed on the previous version. ({reason})",
+          { version, reason },
+        ),
+      ];
+    case "target-runtime-missing":
+      return [
+        msg(
+          "The files of version {version} are missing or incomplete, so the server stayed on the previous version. ({reason})",
+          { version, reason },
+        ),
+      ];
+    case "invalid-prepared":
+    case "rollback-interrupted":
+      return [
+        msg(
+          "The update to {version} did not finish, so the server went back to the previous version. ({reason})",
+          { version, reason },
+        ),
+      ];
+    case "state-dir-owned":
+      return [
+        msg(
+          "The update to {version} stopped because another server is using the same data folder. ({reason})",
+          { version, reason },
+        ),
+      ];
+    default:
+      return undefined;
+  }
+}
+
 export class ServerUpdateTerminalError extends Schema.TaggedError<ServerUpdateTerminalError>()(
   "ServerUpdateTerminalError",
   {
@@ -171,7 +233,8 @@ export class ServerUpdateTerminalError extends Schema.TaggedError<ServerUpdateTe
   },
 ) {
   override get message(): string {
-    return this.reason ?? markedTextEnglish(this.statusText);
+    const text = this.i18nMessage;
+    return text === undefined ? this.reason! : markedTextEnglish(text);
   }
 
   get i18nMessage(): MarkedText | undefined {
@@ -179,18 +242,18 @@ export class ServerUpdateTerminalError extends Schema.TaggedError<ServerUpdateTe
       ? this.statusText
       : this.reason === DESKTOP_RESUMED_WITHOUT_UPDATE
         ? [DESKTOP_RESUMED_WITHOUT_UPDATE]
-        : undefined;
+        : launcherReasonText(this.reason, this.targetVersion);
   }
 
   private get statusText(): MarkedText {
     const version = this.targetVersion;
     switch (this.status) {
       case "committed":
-        return [msg("The t3@{version} update committed.", { version })];
+        return [msg("The syy3code {version} update committed.", { version })];
       case "rolled-back":
-        return [msg("The t3@{version} update rolled-back.", { version })];
+        return [msg("The syy3code {version} update rolled-back.", { version })];
       case "failed":
-        return [msg("The t3@{version} update failed.", { version })];
+        return [msg("The syy3code {version} update failed.", { version })];
     }
   }
 }
@@ -430,6 +493,47 @@ export function serverUpdateFailureText(
   return state.i18nMessage === undefined
     ? state.message
     : resolveMarkedText(state.i18nMessage, resolve);
+}
+
+const MORE_INFO_MARKER = "More info:";
+const MORE_INFO_URL_RE = /^\s+(https:\/\/\S+)\s*$/;
+const APP_DOCS_ORIGIN = "https://github.com";
+const APP_DOCS_PATH_PREFIX = "/syyisan/syy3-code/blob/HEAD/docs/";
+
+export interface MoreInfoLinkParts {
+  readonly text: string;
+  readonly moreInfoUrl: string | null;
+}
+
+/** Splits a trailing `More info: https://...` link to these docs from a server error string. */
+export function splitMoreInfoLink(message: string): MoreInfoLinkParts {
+  const trailer = message.lastIndexOf(MORE_INFO_MARKER);
+  if (trailer < 0) return { text: message, moreInfoUrl: null };
+  const text = message.slice(0, trailer).trimEnd();
+  if (text.length === trailer) return { text: message, moreInfoUrl: null };
+  const match = MORE_INFO_URL_RE.exec(message.slice(trailer + MORE_INFO_MARKER.length));
+  if (match === null) return { text: message, moreInfoUrl: null };
+  const url = match[1]!;
+  let end = url.length;
+  while (end > 0 && ".),;:!?".includes(url.charAt(end - 1))) end--;
+  const candidate = url.slice(0, end);
+  try {
+    const parsed = new URL(candidate);
+    if (
+      parsed.origin !== APP_DOCS_ORIGIN ||
+      parsed.username !== "" ||
+      parsed.password !== "" ||
+      !parsed.pathname.startsWith(APP_DOCS_PATH_PREFIX)
+    ) {
+      return { text: message, moreInfoUrl: null };
+    }
+    return {
+      text,
+      moreInfoUrl: parsed.href,
+    };
+  } catch {
+    return { text: message, moreInfoUrl: null };
+  }
 }
 
 function isRpcSocketError(error: unknown): boolean {
@@ -732,27 +836,58 @@ function serverConfigStateChanges(
   );
 }
 
-export function applyServerWelcomeEvent(
-  current: EnvironmentServerWelcomeState,
+export interface EnvironmentServerWelcomeState {
+  readonly currentSession: RpcSession | null;
+  readonly welcomeSession: RpcSession | null;
+  readonly welcome: ServerLifecycleWelcomePayload | null;
+}
+
+interface EnvironmentServerLifecycleState extends EnvironmentServerWelcomeState {
+  readonly updateOutcome: Option.Option<ServerSelfUpdateOutcome>;
+  readonly legacyThreadMigration: Option.Option<ServerLifecycleLegacyThreadMigrationPayload>;
+}
+
+const EMPTY_SERVER_LIFECYCLE_STATE: EnvironmentServerLifecycleState = {
+  currentSession: null,
+  welcomeSession: null,
+  welcome: null,
+  updateOutcome: Option.none(),
+  legacyThreadMigration: Option.none(),
+};
+
+export function applyServerLifecycleEvent(
+  current: EnvironmentServerLifecycleState,
   session: RpcSession,
   event: {
     readonly type: "welcome" | "ready" | "legacyThreadMigration";
     readonly payload: unknown;
   },
-): EnvironmentServerWelcomeState {
-  return event.type === "welcome" && current.currentSession === session
-    ? {
+): EnvironmentServerLifecycleState {
+  if (current.currentSession !== session) return current;
+  switch (event.type) {
+    case "welcome":
+      return {
         ...current,
         welcomeSession: session,
         welcome: event.payload as ServerLifecycleWelcomePayload,
-      }
-    : current;
-}
-
-export interface EnvironmentServerWelcomeState {
-  readonly currentSession: RpcSession | null;
-  readonly welcomeSession: RpcSession | null;
-  readonly welcome: ServerLifecycleWelcomePayload | null;
+      };
+    case "ready": {
+      const updateOutcome = (event.payload as ServerLifecycleReadyPayload).updateOutcome;
+      return updateOutcome === undefined
+        ? current
+        : {
+            ...current,
+            updateOutcome: Option.some(updateOutcome),
+          };
+    }
+    case "legacyThreadMigration":
+      return {
+        ...current,
+        legacyThreadMigration: Option.some(
+          event.payload as ServerLifecycleLegacyThreadMigrationPayload,
+        ),
+      };
+  }
 }
 
 export function resolveServerWelcomeState(
@@ -761,23 +896,22 @@ export function resolveServerWelcomeState(
   return state.currentSession === state.welcomeSession ? state.welcome : null;
 }
 
-export const makeEnvironmentServerWelcomeState = Effect.fn("EnvironmentServerWelcomeState.make")(
+export const makeEnvironmentServerWelcomeState = Effect.fn("EnvironmentServerLifecycleState.make")(
   function* () {
     const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
     const initialSession = Option.getOrNull(yield* SubscriptionRef.get(supervisor.session));
-    const state = yield* SubscriptionRef.make<EnvironmentServerWelcomeState>({
+    const state = yield* SubscriptionRef.make<EnvironmentServerLifecycleState>({
+      ...EMPTY_SERVER_LIFECYCLE_STATE,
       currentSession: initialSession,
-      welcomeSession: null,
-      welcome: null,
     });
 
     const updateWithCurrentSession = Effect.fn(
-      "EnvironmentServerWelcomeState.updateWithCurrentSession",
+      "EnvironmentServerLifecycleState.updateWithCurrentSession",
     )(function* (
       update: (
-        current: EnvironmentServerWelcomeState,
+        current: EnvironmentServerLifecycleState,
         currentSession: RpcSession | null,
-      ) => EnvironmentServerWelcomeState,
+      ) => EnvironmentServerLifecycleState,
     ) {
       return yield* SubscriptionRef.modifyEffect(state, (current) =>
         SubscriptionRef.get(supervisor.session).pipe(
@@ -791,17 +925,16 @@ export const makeEnvironmentServerWelcomeState = Effect.fn("EnvironmentServerWel
 
     yield* SubscriptionRef.changes(supervisor.session).pipe(
       Stream.runForEach(() =>
-        updateWithCurrentSession((current, currentSession) => ({
-          ...current,
-          currentSession,
-        })),
+        updateWithCurrentSession((current, currentSession) =>
+          current.currentSession === currentSession ? current : { ...current, currentSession },
+        ),
       ),
       Effect.forkScoped,
     );
 
     yield* subscribeDynamicWithSession(
       WS_METHODS.subscribeServerLifecycle,
-      Effect.fn("EnvironmentServerWelcomeState.makeSubscribeInput")(function* (session) {
+      Effect.fn("EnvironmentServerLifecycleState.makeSubscribeInput")(function* (session) {
         yield* updateWithCurrentSession((current, currentSession) =>
           currentSession === session
             ? {
@@ -810,18 +943,17 @@ export const makeEnvironmentServerWelcomeState = Effect.fn("EnvironmentServerWel
                 welcomeSession: session,
                 welcome: null,
               }
-            : { ...current, currentSession },
+            : current.currentSession === currentSession
+              ? current
+              : { ...current, currentSession },
         );
         return {};
       }),
     ).pipe(
       Stream.runForEach(([session, event]) =>
         updateWithCurrentSession((current, currentSession) =>
-          applyServerWelcomeEvent(
-            {
-              ...current,
-              currentSession,
-            },
+          applyServerLifecycleEvent(
+            current.currentSession === currentSession ? current : { ...current, currentSession },
             session,
             event,
           ),
@@ -834,17 +966,30 @@ export const makeEnvironmentServerWelcomeState = Effect.fn("EnvironmentServerWel
   },
 );
 
-function serverWelcomeStateChanges(environmentId: EnvironmentId) {
+function serverLifecycleStateChanges(environmentId: EnvironmentId) {
   return followStreamInEnvironment(
     environmentId,
     Stream.unwrap(
       makeEnvironmentServerWelcomeState().pipe(
         Effect.map((state) =>
-          SubscriptionRef.changes(state).pipe(Stream.map(resolveServerWelcomeState)),
+          SubscriptionRef.changes(state).pipe(Stream.changesWith((a, b) => a === b)),
         ),
       ),
     ),
   );
+}
+
+function mapLifecycleResult<A, E>(
+  result: AsyncResult.AsyncResult<EnvironmentServerLifecycleState, E>,
+  select: (state: EnvironmentServerLifecycleState) => A | null,
+): AsyncResult.AsyncResult<A, E> {
+  return AsyncResult.flatMap(result, (state): AsyncResult.AsyncResult<A, E> => {
+    const value = select(state);
+    if (value === null) return AsyncResult.initial(result.waiting);
+    return result._tag === "Success"
+      ? AsyncResult.success(value, result)
+      : AsyncResult.success(value, { waiting: result.waiting });
+  });
 }
 
 /** Whether an environment's server turned on a feature flag; unset flags and unloaded configs are off. */
@@ -960,6 +1105,26 @@ export function recordFetchedWorkspaceSnapshot(
   );
 }
 
+const savedUsageSummary = persistQuery(UsageSummary);
+// An hourly window moves with the clock, so its key is never asked for again.
+const isHourlyUsageKey = (key: string) => key.includes('"resolution":"hour"');
+const usageSummaryPersistence: QueryPersistence<UsageSummary> = {
+  load: (environmentId, key) =>
+    isHourlyUsageKey(key)
+      ? Effect.succeedNone
+      : savedUsageSummary
+          .load(environmentId, key)
+          .pipe(
+            Effect.map(
+              Option.filter((summary) => summary.contractVersion === USAGE_CONTRACT_VERSION),
+            ),
+          ),
+  save: (environmentId, key, summary) =>
+    isHourlyUsageKey(key) || summary.sources.some((source) => source.refreshing === true)
+      ? Effect.void
+      : savedUsageSummary.save(environmentId, key, summary),
+};
+
 export function createServerEnvironmentAtoms<R, E>(
   runtime: Atom.AtomRuntime<
     EnvironmentRegistry.EnvironmentRegistry | Persistence.EnvironmentCacheStore | R,
@@ -977,7 +1142,10 @@ export function createServerEnvironmentAtoms<R, E>(
     readonly providerCatalogsOnDemand?: boolean;
     readonly providerCatalogDigests?: boolean;
     readonly providerStatusDeltas?: boolean;
-    /** Machine refresh replies carry no providers; the config stream already delivers them. */
+    /**
+     * Machine refresh replies carry no providers; the config stream already delivers them.
+     * A caller that reads the reply passes `omitProviders: false`.
+     */
     readonly omitRefreshedProviders?: boolean;
   },
 ) {
@@ -1120,160 +1288,158 @@ export function createServerEnvironmentAtoms<R, E>(
           Effect.andThen(Deferred.succeed(desktopReconnected, undefined)),
           Effect.forkChild,
         );
-        const result = yield* configScheduler.schedule(
-          atomRegistry,
-          configConcurrency,
-          target,
-          Effect.gen(function* () {
-            const currentConfig = atomRegistry.get(configValueAtom(target.environmentId));
-            fromVersion = currentConfig?.environment.serverVersion ?? targetVersion;
-            atomRegistry.set(stateAtom, {
-              status: "running",
-              stage: currentStage,
-              fromVersion,
-              targetVersion,
-            });
-            // Only launcher updates carry an updateId. Read before the request so a ready from
-            // after it can never pose as the accepting process.
-            if (currentConfig?.environment.capabilities.serverSelfUpdate === "boot-service") {
-              accepting = yield* environmentRegistry
-                .followStream(
-                  target.environmentId,
-                  subscribeDynamicWithSession(WS_METHODS.subscribeServerLifecycle, () =>
-                    Effect.succeed({}),
-                  ),
-                )
-                .pipe(
-                  Stream.filter(
-                    (entry): entry is readonly [RpcSession, ServerLifecycleStreamReadyEvent] =>
-                      entry[1].type === "ready",
-                  ),
-                  Stream.map(([session, ready]) => ({ session, at: ready.payload.at })),
-                  Stream.runHead,
-                  Effect.timeoutOption(SERVER_UPDATE_ACCEPTING_READY_TIMEOUT),
-                  Effect.map((head) => Option.getOrUndefined(Option.flatten(head))),
-                  Effect.orElseSucceed(() => undefined),
+        // Only passes through the config lane: holding it for the download would stall every
+        // settings save until the restart, which then fails them.
+        yield* configScheduler.schedule(atomRegistry, configConcurrency, target, Effect.void);
+        const result = yield* Effect.gen(function* () {
+          const currentConfig = atomRegistry.get(configValueAtom(target.environmentId));
+          fromVersion = currentConfig?.environment.serverVersion ?? targetVersion;
+          atomRegistry.set(stateAtom, {
+            status: "running",
+            stage: currentStage,
+            fromVersion,
+            targetVersion,
+          });
+          // Only launcher updates carry an updateId. Read before the request so a ready from
+          // after it can never pose as the accepting process.
+          if (currentConfig?.environment.capabilities.serverSelfUpdate === "boot-service") {
+            accepting = yield* environmentRegistry
+              .followStream(
+                target.environmentId,
+                subscribeDynamicWithSession(WS_METHODS.subscribeServerLifecycle, () =>
+                  Effect.succeed({}),
+                ),
+              )
+              .pipe(
+                Stream.filter(
+                  (entry): entry is readonly [RpcSession, ServerLifecycleStreamReadyEvent] =>
+                    entry[1].type === "ready",
+                ),
+                Stream.map(([session, ready]) => ({ session, at: ready.payload.at })),
+                Stream.runHead,
+                Effect.timeoutOption(SERVER_UPDATE_ACCEPTING_READY_TIMEOUT),
+                Effect.map((head) => Option.getOrUndefined(Option.flatten(head))),
+                Effect.orElseSucceed(() => undefined),
+              );
+          }
+
+          const supportsProgress =
+            currentConfig?.environment.capabilities.serverSelfUpdateProgress === true;
+          const updateResult: ServerSelfUpdateResult = supportsProgress
+            ? yield* Effect.gen(function* () {
+                let receivedProgress = false;
+                const terminal = yield* Ref.make<Option.Option<ServerSelfUpdateResult>>(
+                  Option.none(),
                 );
-            }
-
-            const supportsProgress =
-              currentConfig?.environment.capabilities.serverSelfUpdateProgress === true;
-            const updateResult: ServerSelfUpdateResult = supportsProgress
-              ? yield* Effect.gen(function* () {
-                  let receivedProgress = false;
-                  const terminal = yield* Ref.make<Option.Option<ServerSelfUpdateResult>>(
-                    Option.none(),
-                  );
-                  const streamExit = yield* environmentRegistry
-                    .runStream(
-                      target.environmentId,
-                      Stream.unwrap(
-                        acceptingSession.pipe(
-                          Effect.map((session) =>
-                            runStreamInSession(
-                              session,
-                              WS_METHODS.serverUpdateServerWithProgress,
-                              target.input,
-                            ),
-                          ),
-                        ),
-                      ),
-                    )
-                    .pipe(
-                      Stream.runForEach((event) =>
-                        Effect.sync(() => {
-                          receivedProgress ||= event.type === "progress";
-                          const state = serverUpdateStateForProgressEvent(
-                            fromVersion,
-                            targetVersion,
-                            event,
-                          );
-                          currentStage = state.stage;
-                          atomRegistry.set(stateAtom, state);
-                        }).pipe(
-                          Effect.andThen(
-                            event.type === "complete"
-                              ? Ref.set(terminal, Option.some(event.result))
-                              : Effect.void,
-                          ),
-                        ),
-                      ),
-                      Effect.exit,
-                    );
-                  const selfUpdateMethod = currentConfig?.environment.capabilities.serverSelfUpdate;
-                  // Desktop preparation needs its terminal commit token.
-                  const accepted =
-                    receivedProgress &&
-                    (selfUpdateMethod === "boot-service" || selfUpdateMethod === "respawn")
-                      ? { targetVersion, method: selfUpdateMethod }
-                      : undefined;
-                  return yield* resolveServerUpdateProgressResult(
-                    targetVersion,
-                    yield* Ref.get(terminal),
-                    streamExit,
-                    accepted,
-                  );
-                })
-              : yield* Effect.gen(function* () {
-                  const selfUpdateMethod = currentConfig?.environment.capabilities.serverSelfUpdate;
-                  const exit = yield* environmentRegistry
-                    .run(
-                      target.environmentId,
+                const streamExit = yield* environmentRegistry
+                  .runStream(
+                    target.environmentId,
+                    Stream.unwrap(
                       acceptingSession.pipe(
-                        Effect.flatMap((session) =>
-                          requestInSession(session, WS_METHODS.serverUpdateServer, target.input),
+                        Effect.map((session) =>
+                          runStreamInSession(
+                            session,
+                            WS_METHODS.serverUpdateServerWithProgress,
+                            target.input,
+                          ),
                         ),
                       ),
-                    )
-                    .pipe(Effect.exit);
-                  if (Exit.isSuccess(exit)) {
-                    return exit.value;
-                  }
-                  if (
-                    (selfUpdateMethod === "boot-service" || selfUpdateMethod === "respawn") &&
-                    isLegacyUpdateHandoffLoss(exit.cause)
-                  ) {
-                    // Older servers can tear down the transport before their
-                    // unary acknowledgement arrives. Treat only that transport
-                    // loss as a handoff, then prove it by waiting for target ready.
-                    return { targetVersion, method: selfUpdateMethod };
-                  }
-                  return yield* Effect.failCause(exit.cause);
-                });
+                    ),
+                  )
+                  .pipe(
+                    Stream.runForEach((event) =>
+                      Effect.sync(() => {
+                        receivedProgress ||= event.type === "progress";
+                        const state = serverUpdateStateForProgressEvent(
+                          fromVersion,
+                          targetVersion,
+                          event,
+                        );
+                        currentStage = state.stage;
+                        atomRegistry.set(stateAtom, state);
+                      }).pipe(
+                        Effect.andThen(
+                          event.type === "complete"
+                            ? Ref.set(terminal, Option.some(event.result))
+                            : Effect.void,
+                        ),
+                      ),
+                    ),
+                    Effect.exit,
+                  );
+                const selfUpdateMethod = currentConfig?.environment.capabilities.serverSelfUpdate;
+                // Desktop preparation needs its terminal commit token.
+                const accepted =
+                  receivedProgress &&
+                  (selfUpdateMethod === "boot-service" || selfUpdateMethod === "respawn")
+                    ? { targetVersion, method: selfUpdateMethod }
+                    : undefined;
+                return yield* resolveServerUpdateProgressResult(
+                  targetVersion,
+                  yield* Ref.get(terminal),
+                  streamExit,
+                  accepted,
+                );
+              })
+            : yield* Effect.gen(function* () {
+                const selfUpdateMethod = currentConfig?.environment.capabilities.serverSelfUpdate;
+                const exit = yield* environmentRegistry
+                  .run(
+                    target.environmentId,
+                    acceptingSession.pipe(
+                      Effect.flatMap((session) =>
+                        requestInSession(session, WS_METHODS.serverUpdateServer, target.input),
+                      ),
+                    ),
+                  )
+                  .pipe(Effect.exit);
+                if (Exit.isSuccess(exit)) {
+                  return exit.value;
+                }
+                if (
+                  (selfUpdateMethod === "boot-service" || selfUpdateMethod === "respawn") &&
+                  isLegacyUpdateHandoffLoss(exit.cause)
+                ) {
+                  // Older servers can tear down the transport before their
+                  // unary acknowledgement arrives. Treat only that transport
+                  // loss as a handoff, then prove it by waiting for target ready.
+                  return { targetVersion, method: selfUpdateMethod };
+                }
+                return yield* Effect.failCause(exit.cause);
+              });
 
-            if (
-              updateResult.method === "desktop-app" &&
-              updateResult.desktopUpdateToken !== undefined
-            ) {
-              yield* Deferred.succeed(desktopCommitStarting, undefined);
-              yield* Deferred.await(desktopReconnectObserverArmed);
-              const commitExit = yield* environmentRegistry
-                .run(
-                  target.environmentId,
-                  request(WS_METHODS.serverCommitDesktopUpdate, {
-                    requestId: updateResult.desktopUpdateToken,
-                  }),
-                )
-                .pipe(Effect.exit);
-              if (Exit.isFailure(commitExit) && !isLegacyUpdateHandoffLoss(commitExit.cause)) {
-                return yield* Effect.failCause(commitExit.cause);
-              }
-              desktopCommitLostTransport = Exit.isFailure(commitExit);
+          if (
+            updateResult.method === "desktop-app" &&
+            updateResult.desktopUpdateToken !== undefined
+          ) {
+            yield* Deferred.succeed(desktopCommitStarting, undefined);
+            yield* Deferred.await(desktopReconnectObserverArmed);
+            const commitExit = yield* environmentRegistry
+              .run(
+                target.environmentId,
+                request(WS_METHODS.serverCommitDesktopUpdate, {
+                  requestId: updateResult.desktopUpdateToken,
+                }),
+              )
+              .pipe(Effect.exit);
+            if (Exit.isFailure(commitExit) && !isLegacyUpdateHandoffLoss(commitExit.cause)) {
+              return yield* Effect.failCause(commitExit.cause);
             }
+            desktopCommitLostTransport = Exit.isFailure(commitExit);
+          }
 
-            targetVersion = updateResult.targetVersion;
+          targetVersion = updateResult.targetVersion;
 
-            currentStage = "resuming";
-            atomRegistry.set(stateAtom, {
-              status: "running",
-              stage: currentStage,
-              fromVersion,
-              targetVersion,
-              ...(updateResult.updateId === undefined ? {} : { updateId: updateResult.updateId }),
-            });
-            return updateResult;
-          }).pipe(Effect.mapError(localizeServerSelfUpdateError)),
-        );
+          currentStage = "resuming";
+          atomRegistry.set(stateAtom, {
+            status: "running",
+            stage: currentStage,
+            fromVersion,
+            targetVersion,
+            ...(updateResult.updateId === undefined ? {} : { updateId: updateResult.updateId }),
+          });
+          return updateResult;
+        }).pipe(Effect.mapError(localizeServerSelfUpdateError));
 
         // A track switch's desktop host already on its track's newest build only saved the
         // track; nothing restarts.
@@ -1453,22 +1619,68 @@ export function createServerEnvironmentAtoms<R, E>(
       get(providersValueAtom(environmentId)),
     ]),
   );
-  const welcomeStateFamily = Atom.family((environmentId: EnvironmentId) =>
+  const environmentMcpServers = Atom.family((environmentId: EnvironmentId) =>
+    Atom.make((get) => get(settingsValueAtom(environmentId))?.mcpServers ?? null).pipe(
+      Atom.withEquality(sameData),
+    ),
+  );
+  /** A sign-in shows for servers in settings, but settings don't record it. */
+  const mcpGatewayInputs = Atom.family((key: string) => {
+    const [environmentId, projectId] = JSON.parse(key) as [EnvironmentId, ProjectId | null];
+    return Atom.make((get) => {
+      const settings = get(settingsValueAtom(environmentId));
+      return {
+        mcpServers: settings?.mcpServers ?? null,
+        projectMcpServers:
+          projectId === null
+            ? null
+            : (settings?.projectSettingsOverrides[projectId]?.mcpServers ?? null),
+        secretProviders: settings?.secretProviders ?? null,
+        revision: get(mcpGatewayRevision(environmentId)),
+      };
+    }).pipe(Atom.withEquality(sameData));
+  });
+  const bumpMcpGateway = (
+    { environmentId }: { readonly environmentId: EnvironmentId },
+    registry: AtomRegistry.AtomRegistry,
+  ) => Effect.sync(() => bumpMcpGatewayRevision(registry, environmentId));
+  const lifecycleStateFamily = Atom.family((environmentId: EnvironmentId) =>
     runtime
-      .atom(serverWelcomeStateChanges(environmentId), { initialValue: null })
+      .atom(serverLifecycleStateChanges(environmentId), {
+        initialValue: EMPTY_SERVER_LIFECYCLE_STATE,
+      })
       .pipe(
         Atom.setIdleTTL(5 * 60_000),
-        Atom.withLabel(`environment-data:server:welcome-state:${environmentId}`),
+        Atom.withLabel(`environment-data:server:lifecycle-state:${environmentId}`),
       ),
   );
   const welcomeFamily = Atom.family((environmentId: EnvironmentId) =>
-    Atom.make((get) => {
-      const result = get(welcomeStateFamily(environmentId));
-      if (result._tag !== "Success") return result;
-      return result.value === null
-        ? AsyncResult.initial<ServerLifecycleWelcomePayload, never>(result.waiting)
-        : AsyncResult.success(result.value, result);
-    }).pipe(Atom.withLabel(`environment-data:server:welcome:${environmentId}`)),
+    Atom.make((get) =>
+      mapLifecycleResult(get(lifecycleStateFamily(environmentId)), resolveServerWelcomeState),
+    ).pipe(
+      Atom.withEquality(Equal.equals),
+      Atom.withLabel(`environment-data:server:welcome:${environmentId}`),
+    ),
+  );
+  const updateOutcomeFamily = Atom.family((environmentId: EnvironmentId) =>
+    Atom.make((get) =>
+      mapLifecycleResult(get(lifecycleStateFamily(environmentId)), (state) =>
+        Option.getOrNull(state.updateOutcome),
+      ),
+    ).pipe(
+      Atom.withEquality(Equal.equals),
+      Atom.withLabel(`environment-data:server:update-outcome:${environmentId}`),
+    ),
+  );
+  const legacyThreadMigrationFamily = Atom.family((environmentId: EnvironmentId) =>
+    Atom.make((get) =>
+      mapLifecycleResult(get(lifecycleStateFamily(environmentId)), (state) =>
+        Option.getOrNull(state.legacyThreadMigration),
+      ),
+    ).pipe(
+      Atom.withEquality(Equal.equals),
+      Atom.withLabel(`environment-data:server:legacy-thread-migration:${environmentId}`),
+    ),
   );
   const databaseStorage = createEnvironmentRpcSubscriptionAtomFamily(runtime, {
     label: "environment-data:server:database-storage",
@@ -1498,9 +1710,18 @@ export function createServerEnvironmentAtoms<R, E>(
       ),
     );
   });
-  const workflowsLive = createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+  const workflowsLive = createEnvironmentSubscriptionAtomFamily(runtime, {
     label: "environment-data:server:workflows:live",
-    tag: WS_METHODS.workflowsSubscribe,
+    subscribe: (input: EnvironmentRpcInput<typeof WS_METHODS.workflowsSubscribe>) =>
+      subscribe(WS_METHODS.workflowsSubscribe, { ...input, changes: true }).pipe(
+        Stream.mapAccum(
+          (): WorkflowRunsSnapshot | undefined => undefined,
+          (snapshot, update) => {
+            const next = applyWorkflowRunsUpdate(snapshot, update);
+            return [next, [next]] as const;
+          },
+        ),
+      ),
   });
   const liveWorkflowSnapshot = (environmentId: EnvironmentId) => {
     const live = workflowsLive({ environmentId, input: {} });
@@ -1532,9 +1753,25 @@ export function createServerEnvironmentAtoms<R, E>(
     readonly environmentId: EnvironmentId;
     readonly input: EnvironmentRpcInput<typeof WS_METHODS.subscribeServerLifecycle>;
   }) => welcomeFamily(target.environmentId);
+  const updateOutcome = (target: {
+    readonly environmentId: EnvironmentId;
+    readonly input: EnvironmentRpcInput<typeof WS_METHODS.subscribeServerLifecycle>;
+  }) => updateOutcomeFamily(target.environmentId);
+  const legacyThreadMigration = (target: {
+    readonly environmentId: EnvironmentId;
+    readonly input: EnvironmentRpcInput<typeof WS_METHODS.subscribeServerLifecycle>;
+  }) => legacyThreadMigrationFamily(target.environmentId);
   const updateSettings = createEnvironmentRpcCommand(runtime, {
     label: "environment-data:server:update-settings",
     tag: WS_METHODS.serverUpdateSettings,
+    scheduler: configScheduler,
+    concurrency: configConcurrency,
+  });
+
+  // Shares the save queue, so a read waits for this client's earlier saves.
+  const getSettings = createEnvironmentRpcCommand(runtime, {
+    label: "environment-data:server:get-settings",
+    tag: WS_METHODS.serverGetSettings,
     scheduler: configScheduler,
     concurrency: configConcurrency,
   });
@@ -1653,6 +1890,48 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:provider:install-remove",
       tag: WS_METHODS.providerInstallRemove,
     }),
+    /** Servers the environment's agents load from their own configs. */
+    agentMcpServers: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:server:agent-mcp-servers",
+      tag: WS_METHODS.toolsAgentMcpServers,
+      // It says which servers are saved copies.
+      refreshTrigger: ({ environmentId }) => environmentMcpServers(environmentId),
+    }),
+    /** The environment's MCP servers, or a project's own, as T3's gateway sees them. */
+    mcpGatewayServers: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:server:mcp-gateway-servers",
+      tag: WS_METHODS.mcpGatewayServers,
+      refreshTrigger: ({ environmentId, input }) =>
+        mcpGatewayInputs(JSON.stringify([environmentId, input.projectId ?? null])),
+    }),
+    /** Their icons by name, apart from the list, which would wait for them. */
+    mcpServerIcons: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:server:mcp-server-icons",
+      tag: WS_METHODS.mcpServerIcons,
+      refreshTrigger: ({ environmentId, input }) =>
+        mcpGatewayInputs(JSON.stringify([environmentId, input.projectId ?? null])),
+    }),
+    mcpGatewaySignInStart: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:mcp-gateway-sign-in-start",
+      tag: WS_METHODS.mcpGatewaySignInStart,
+    }),
+    mcpGatewaySignInComplete: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:mcp-gateway-sign-in-complete",
+      tag: WS_METHODS.mcpGatewaySignInComplete,
+      onSuccess: bumpMcpGateway,
+    }),
+    mcpGatewaySignOut: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:mcp-gateway-sign-out",
+      tag: WS_METHODS.mcpGatewaySignOut,
+      onSuccess: bumpMcpGateway,
+    }),
+    // Saves a setting, so it takes its turn among this client's other saves.
+    importAgentMcpServer: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:import-agent-mcp-server",
+      tag: WS_METHODS.toolsImportAgentMcpServer,
+      scheduler: configScheduler,
+      concurrency: configConcurrency,
+    }),
     // Short-lived so opening a mode picker shows a setting changed a moment ago.
     providerRuntimeModeLimits: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:server:provider-runtime-mode-limits",
@@ -1711,6 +1990,19 @@ export function createServerEnvironmentAtoms<R, E>(
       },
       isFinal: (detail) => detail.run.endedAt !== null,
     }),
+    workflowRunsAbout: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:server:workflows:about",
+      tag: WS_METHODS.workflowsAbout,
+      execute: (input) =>
+        request(WS_METHODS.workflowsAbout, input).pipe(
+          Effect.catchDefect((defect) =>
+            defect === `Unknown request tag: ${WS_METHODS.workflowsAbout}`
+              ? Effect.succeed({ runs: [], questions: [] })
+              : Effect.die(defect),
+          ),
+        ),
+      refreshTrigger: ({ environmentId }) => Atom.make(liveWorkflowSnapshot(environmentId)),
+    }),
     // Read again whenever the server loads the files or finds them wrong, which `revision` says.
     workflowDefinition: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:server:workflows:definition",
@@ -1724,14 +2016,15 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:scheduled-tasks:live",
       tag: WS_METHODS.scheduledTasksSubscribe,
     }),
-    // A cold transcript scan is measured in seconds, so keep the result around
-    // long enough that switching windows or re-rendering does not rescan. With
-    // nothing to show yet, the server's last scan answers first, then a plain
+    // A cold scan takes seconds, so answers outlive window switches, and settled daily ones
+    // survive a reload. With nothing saved, the server's last scan answers first, then a plain
     // read, then a read that waits for slow sources.
     usageSummary: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:server:usage-summary",
       tag: WS_METHODS.serverGetUsageSummary,
+      persistence: usageSummaryPersistence,
       staleTimeMs: 60_000,
+      idleTtlMs: 30 * 60_000,
       refreshTrigger: ({ environmentId }) => usageScanSettingsAtom(environmentId),
       execute: (input, emit, previous) => {
         const settled = (summary: UsageSummary) =>
@@ -1783,30 +2076,8 @@ export function createServerEnvironmentAtoms<R, E>(
     }),
     configProjection,
     welcome,
-    updateOutcome: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
-      label: "environment-data:server:update-outcome",
-      tag: WS_METHODS.subscribeServerLifecycle,
-      transform: (stream) =>
-        stream.pipe(
-          Stream.filterMap((event) =>
-            event.type === "ready" && event.payload.updateOutcome !== undefined
-              ? Result.succeed(event.payload.updateOutcome)
-              : Result.failVoid,
-          ),
-        ),
-    }),
-    legacyThreadMigration: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
-      label: "environment-data:server:legacy-thread-migration",
-      tag: WS_METHODS.subscribeServerLifecycle,
-      transform: (stream) =>
-        stream.pipe(
-          Stream.filterMap((event) =>
-            event.type === "legacyThreadMigration"
-              ? Result.succeed(event.payload)
-              : Result.failVoid,
-          ),
-        ),
-    }),
+    updateOutcome,
+    legacyThreadMigration,
     consumeResetCredit: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:consume-reset-credit",
       tag: WS_METHODS.providerConsumeResetCredit,
@@ -1837,7 +2108,9 @@ export function createServerEnvironmentAtoms<R, E>(
           workspaceSnapshotsOnDemand: true,
           ...(options.usageLimitsCommand === true ? { usageLimitsCommand: true } : {}),
           ...(options.providerCatalogsOnDemand === true ? { providerCatalogsOnDemand: true } : {}),
-          ...(options.omitRefreshedProviders === true ? { omitProviders: true } : {}),
+          ...(options.omitRefreshedProviders === true && input.omitProviders === undefined
+            ? { omitProviders: true }
+            : {}),
           // The held lists are stale or missing, so the cwd snapshot brings the current ones.
           ...(provider?.catalogDigest !== undefined &&
           provider.loadedCatalogDigest !== provider.catalogDigest
@@ -1882,6 +2155,7 @@ export function createServerEnvironmentAtoms<R, E>(
             input.refreshModels ?? false,
             input.modelCatalogOnly ?? false,
             input.limitsOnly ?? false,
+            input.omitProviders ?? null,
           ]),
       },
     }),
@@ -2011,6 +2285,7 @@ export function createServerEnvironmentAtoms<R, E>(
       scheduler: configScheduler,
       concurrency: configConcurrency,
     }),
+    getSettings,
     updateSettings,
     mutateProviderInstance: updateSettings,
     prepareAcpRegistryAgent: createEnvironmentRpcCommand(runtime, {
@@ -2186,6 +2461,10 @@ export function createServerEnvironmentAtoms<R, E>(
         key: ({ environmentId, input }) =>
           JSON.stringify([environmentId, input.threadId, input.turnItemId]),
       },
+    }),
+    storePastedSecret: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:secrets:store-pasted",
+      tag: WS_METHODS.secretsStorePasted,
     }),
     refreshUsageRates: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:refresh-usage-rates",

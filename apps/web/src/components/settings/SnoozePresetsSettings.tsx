@@ -18,7 +18,11 @@ import { PlusIcon, XIcon } from "lucide-react";
 
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { useFormattingLocale } from "../../i18n/I18nProvider";
-import { reconcileSnoozeDraft, sortSnoozeRows } from "./SnoozePresetsSettings.logic";
+import {
+  carrySnoozeRowKeys,
+  reconcileSnoozeDraft,
+  sortSnoozeRows,
+} from "./SnoozePresetsSettings.logic";
 import { formatShortTimestamp } from "../../timestampFormat";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
@@ -30,6 +34,7 @@ import {
   NumberFieldInput,
 } from "../ui/number-field";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
+import { commitNumberFieldOnEnter } from "./commitNumberFieldOnEnter";
 import { SettingResetButton, SettingsRow } from "./settingsLayout";
 import { useSearchableSetting } from "./settingsSearch";
 import {
@@ -43,7 +48,9 @@ type DurationUnit = keyof typeof UNIT_MINUTES;
 const UNIT_LABELS: Record<DurationUnit, string> = {
   minutes: msg("{count, plural, one {minute} other {minutes}}"),
   hours: msg("{count, plural, one {hour} other {hours}}"),
-  days: msg("{count, plural, one {day} other {days}}"),
+  days: msg("{count, plural, one {day} other {days}}", {
+    $context: "after In, as in: In 2 days",
+  }),
 };
 
 const WHEN_LABELS: Record<"after" | "today" | "tomorrow", string> = {
@@ -105,7 +112,7 @@ function nextCandidate(presets: ReadonlyArray<SnoozePresetSetting>): SnoozePrese
 }
 
 // Row order is only display order, so it does not make a list differ from the defaults.
-export function sameSnoozePresets(
+function sameSnoozePresets(
   left: ReadonlyArray<SnoozePresetSetting>,
   right: ReadonlyArray<SnoozePresetSetting>,
 ) {
@@ -172,7 +179,7 @@ export function SnoozePresetsRow() {
     const reconciled = reconcileSnoozeDraft(written, saved);
     if (reconciled.adopt) {
       setWritten([]);
-      setRows(sortSnoozeRows(saved, freshKeys(saved.length), now));
+      setRows(sortSnoozeRows(saved, carrySnoozeRowKeys(rows, saved, freshKeys), now));
     } else {
       setWritten(reconciled.pending);
     }
@@ -313,7 +320,9 @@ function SnoozePresetList(props: {
                   <span className="ps-2 tabular-nums">{preview.when}</span>
                 </span>
               ) : (
-                <span className="truncate">{preview.text}</span>
+                <span dir="auto" className="truncate">
+                  {preview.text}
+                </span>
               )}
               <Button
                 variant="ghost-muted"
@@ -464,16 +473,7 @@ function DurationFields(props: { minutes: number; onChange: (minutes: number) =>
       >
         <NumberFieldGroup>
           <NumberFieldDecrement aria-label={gt("Decrease")} />
-          <NumberFieldInput
-            aria-label={gt("Amount")}
-            // Base UI commits on blur but not on Enter; refocus so keyboard users stay put.
-            onKeyDown={(event) => {
-              if (event.key !== "Enter") return;
-              const input = event.currentTarget;
-              input.blur();
-              input.focus();
-            }}
-          />
+          <NumberFieldInput aria-label={gt("Amount")} onKeyDown={commitNumberFieldOnEnter} />
           <NumberFieldIncrement aria-label={gt("Increase")} />
         </NumberFieldGroup>
       </NumberField>

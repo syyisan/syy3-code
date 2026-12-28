@@ -65,3 +65,36 @@ it("lays slide text out with heavy stand-ins and script fallbacks, and draws tex
   expect(thai?.text).toBe("ภาษาไทย");
   expect(thai?.glyphs).toEqual([]);
 });
+
+it("loads the fallback face of a script that only a chart draws", async () => {
+  await initWasm();
+  const source = await JSZip.loadAsync(await deck([{ text: "Sales", family: "Arial" }]));
+  const types = await source.file("[Content_Types].xml")!.async("string");
+  const slide = await source.file("ppt/slides/slide1.xml")!.async("string");
+  const points = (tag: string, values: readonly string[]) =>
+    `<c:${tag}><c:ptCount val="${values.length}"/>${values.map((value, index) => `<c:pt idx="${index}"><c:v>${value}</c:v></c:pt>`).join("")}</c:${tag}>`;
+  const bytes = await source
+    .file(
+      "[Content_Types].xml",
+      types.replace(
+        "</Types>",
+        '<Override PartName="/ppt/charts/chart1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chart+xml"/></Types>',
+      ),
+    )
+    .file("ppt/slides/_rels/slide1.xml.rels", relationships("chart", "../charts/chart1.xml"))
+    .file(
+      "ppt/slides/slide1.xml",
+      slide.replace(
+        "</p:spTree>",
+        '<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="3" name="Chart"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="457200" y="2500000"/><a:ext cx="6000000" cy="2500000"/></p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" r:id="rId1"/></a:graphicData></a:graphic></p:graphicFrame></p:spTree>',
+      ),
+    )
+    .file(
+      "ppt/charts/chart1.xml",
+      `<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" ${namespaces}><c:chart><c:plotArea><c:layout/><c:barChart><c:barDir val="col"/><c:grouping val="clustered"/><c:ser><c:idx val="0"/><c:order val="0"/><c:cat><c:strRef><c:f>\uc2dc\ud2b8!A1:A2</c:f>${points("strCache", ["ひがし", "にし"])}</c:strRef></c:cat><c:val><c:numRef><c:f>Sheet!B1:B2</c:f>${points("numCache", ["1", "2"])}</c:numRef></c:val></c:ser><c:axId val="1"/><c:axId val="2"/></c:barChart><c:catAx><c:axId val="1"/><c:crossAx val="2"/></c:catAx><c:valAx><c:axId val="2"/><c:crossAx val="1"/></c:valAx></c:plotArea></c:chart></c:chartSpace>`,
+    )
+    .generateAsync({ type: "uint8array" });
+
+  // The Hangul sheet name is in a formula, which no chart draws.
+  expect(deckText(bytes, openPresentation(bytes).snapshot()).scripts).toEqual(["cjk-jp"]);
+});

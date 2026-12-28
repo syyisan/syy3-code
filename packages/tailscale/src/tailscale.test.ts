@@ -66,6 +66,10 @@ function mockHandle(result: { stdout?: string; stderr?: string; code?: number })
   return ChildProcessSpawner.makeHandle({
     pid: ChildProcessSpawner.ProcessId(1),
     exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(result.code ?? 0)),
+    exitStatus: Effect.succeed({
+      _tag: "Exited",
+      code: ChildProcessSpawner.ExitCode(result.code ?? 0),
+    }),
     isRunning: Effect.succeed(false),
     kill: () => Effect.void,
     unref: Effect.succeed(Effect.void),
@@ -289,6 +293,7 @@ describe("tailscale", () => {
       assert.deepEqual(status, {
         running: null,
         magicDnsName: "desktop.tail.ts.net",
+        magicDnsEnabled: null,
         tailnetIpv4Addresses: ["100.100.100.100"],
         httpsServeEnabled: null,
       });
@@ -422,6 +427,9 @@ describe("tailscale", () => {
               pid: ChildProcessSpawner.ProcessId(1),
               exitCode: Deferred.await(stdoutDrained).pipe(
                 Effect.as(ChildProcessSpawner.ExitCode(0)),
+              ),
+              exitStatus: Deferred.await(stdoutDrained).pipe(
+                Effect.as({ _tag: "Exited", code: ChildProcessSpawner.ExitCode(0) }),
               ),
               isRunning: Effect.succeed(true),
               kill: () => Effect.void,
@@ -670,14 +678,50 @@ describe("tailscale", () => {
     Effect.gen(function* () {
       const { state, layer } = layerEmptyServePort({ failServeBg: (call) => call === 1 });
       const scope = yield* Scope.make("sequential");
-      yield* manageTailscaleServe({ localPort: 3773, servePort: 8443 }).pipe(
+      const published = yield* manageTailscaleServe({ localPort: 3773, servePort: 8443 }).pipe(
         Scope.provide(scope),
         Effect.provide(layer),
       );
+      assert.isFalse(published);
       assert.isNull(state.currentRoot);
 
       yield* TestClock.adjust(Duration.seconds(30));
       assert.equal(state.currentRoot, "http://127.0.0.1:3773");
+      yield* Scope.close(scope, Exit.void);
+    }),
+  );
+
+  // regression: #55136 - setting the route again can fail (no Tailscale operator, Tailscale
+  // still connecting) although the route a previous run left already reaches this server.
+  it.effect("manageTailscaleServe counts a route already reaching this server as published", () =>
+    Effect.gen(function* () {
+      const layer = Layer.mergeAll(
+        layerMockSpawner((_command, args) => {
+          if (args[0] === "status") return { stdout: tailscaleStatusJson };
+          if (args[1] === "status") {
+            return {
+              stdout: JSON.stringify({
+                TCP: { "8443": { HTTPS: true } },
+                Web: {
+                  "desktop.tail.ts.net:8443": {
+                    Handlers: { "/": { Proxy: "http://127.0.0.1:3773" } },
+                  },
+                },
+              }),
+            };
+          }
+          return { code: 1, stderr: "Access denied: serve config denied" };
+        }),
+        Layer.mock(NetService.NetService, {
+          hasListenerOnHost: (port) => Effect.succeed(port === 3773),
+        }),
+      );
+      const scope = yield* Scope.make("sequential");
+      const published = yield* manageTailscaleServe({ localPort: 3773, servePort: 8443 }).pipe(
+        Scope.provide(scope),
+        Effect.provide(layer),
+      );
+      assert.isTrue(published);
       yield* Scope.close(scope, Exit.void);
     }),
   );
@@ -692,7 +736,7 @@ describe("tailscale", () => {
         Effect.forkChild,
       );
       yield* TestClock.adjust(Duration.seconds(5));
-      yield* Fiber.join(fiber);
+      assert.isTrue(yield* Fiber.join(fiber));
       assert.equal(state.currentRoot, "http://127.0.0.1:3773");
       yield* Scope.close(scope, Exit.void);
     }),

@@ -86,16 +86,16 @@ describe("fallbackTextGenerationModelSelection", () => {
       applyServerSettingsPatch(settings, { fallbackModelSelection: null }).fallbackModelSelection,
     ).toBeNull();
   });
-  it("falls back to a configured non-default instance", () => {
-    const configured = ProviderInstanceId.make("codex_work");
+  it.each(["claude_work", "opencode"])("uses the configured driver's text model for %s", (id) => {
+    const configured = ProviderInstanceId.make(id);
     const providerInstances = {
-      [configured]: { driver: ProviderDriverKind.make("codex"), config: {} },
+      [configured]: { driver: ProviderDriverKind.make("claudeAgent"), config: {} },
     };
     const fallback = fallbackTextGenerationModelSelection(
       providerInstances,
       (instanceId) => instanceId === configured,
     );
-    expect(fallback?.instanceId).toBe(configured);
+    expect(fallback).toEqual({ instanceId: configured, model: "claude-haiku-5-5" });
   });
 });
 
@@ -750,6 +750,79 @@ describe("serverSettings helpers", () => {
     expect(
       patch(clearProjectSettingsOverrides(current, projectId, ["mcpServers", "disabledSkills"])),
     ).toEqual({ newWorktreesStartFromOrigin: true });
+  });
+
+  it("saves when a command server starts, and keeps it when an older client leaves it out", () => {
+    const projectId = ProjectId.make("project-a");
+    const server = {
+      enabled: true,
+      transport: { type: "stdio" as const, command: "notes", args: [], env: [] },
+    };
+    const eager = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
+      mcpServers: { notes: server },
+      setMcpServerEager: { name: "notes", eager: true },
+      projectSettingsOverrides: {
+        [projectId]: { mcpServers: { notes: { ...server, eager: true } } },
+      },
+    });
+    expect(eager.eagerMcpServers).toEqual(["notes"]);
+
+    const resaved = applyServerSettingsPatch(eager, {
+      mcpServers: { notes: { ...server, enabled: false } },
+      projectSettingsOverrides: { [projectId]: { mcpServers: { notes: server } } },
+    });
+    expect(resaved.eagerMcpServers).toEqual(["notes"]);
+    expect(resaved.projectSettingsOverrides[projectId]?.mcpServers?.notes?.eager).toBe(true);
+
+    const lazy = applyServerSettingsPatch(resaved, {
+      setMcpServerEager: { name: "notes", eager: false },
+      setProjectMcpServer: { projectId, name: "notes", server: { ...server, eager: false } },
+    });
+    expect(lazy.eagerMcpServers).toEqual([]);
+    expect(lazy.projectSettingsOverrides[projectId]?.mcpServers?.notes?.eager).toBe(false);
+  });
+
+  it("reads what an older client saves over a writing style that inherits some fields", () => {
+    const projectId = ProjectId.make("project-a");
+    const style = {
+      mode: "conventional_commits",
+      customInstructions: "",
+      followChangeRequestTemplates: true,
+    } as const;
+    const current = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
+      projectSettingsOverrides: {
+        [projectId]: {
+          sourceControlWritingStyle: style,
+          sourceControlWritingStyleInherited: { followChangeRequestTemplates: true },
+        },
+      },
+    });
+    const save = (entry: ProjectSettingsOverrides) =>
+      applyServerSettingsPatch(current, { projectSettingsOverrides: { [projectId]: entry } });
+    const templatesOff = { sourceControlWritingStyle: { followChangeRequestTemplates: false } };
+    const templatesOn = { sourceControlWritingStyle: { followChangeRequestTemplates: true } };
+
+    // Saving something else keeps the field inherited.
+    const unrelated = applyServerSettingsPatch(
+      save({ defaultAutoPull: true, sourceControlWritingStyle: style }),
+      templatesOff,
+    );
+    expect(unrelated.projectSettingsOverrides[projectId]).toEqual({
+      defaultAutoPull: true,
+      sourceControlWritingStyle: { ...style, followChangeRequestTemplates: false },
+      sourceControlWritingStyleInherited: { followChangeRequestTemplates: false },
+    });
+
+    // Changing the field fixes it.
+    const edited = { ...style, followChangeRequestTemplates: false };
+    expect(
+      applyServerSettingsPatch(
+        applyServerSettingsPatch(save({ sourceControlWritingStyle: edited }), templatesOff),
+        templatesOn,
+      ).projectSettingsOverrides[projectId],
+    ).toEqual({ sourceControlWritingStyle: edited });
+
+    expect(save({}).projectSettingsOverrides).toEqual({});
   });
 
   // regression: #18334 a newer client must still see this server drop a key it does not know

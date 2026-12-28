@@ -1,13 +1,22 @@
 import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { toastManager } from "../components/ui/toast";
 import {
   type ComposerImageAttachment,
   DraftId,
+  composerTargetKey,
   useComposerDraftStore,
 } from "../composerDraftStore";
+import {
+  appendPendingKeys,
+  clearPendingKeysWhere,
+  getPendingKeys,
+  usePendingKeys,
+} from "../components/chat/pendingKeys";
 import { useThreadUndoNotice } from "../hooks/showThreadUndoNotice";
 import { releaseDraftAttachments } from "./attachmentUploadQueue";
 import { discardComposerDraft, discardComposerDraftContent } from "./discardComposerDraft";
@@ -24,6 +33,19 @@ function undoNotice() {
   const notice = useThreadUndoNotice.getState().notice;
   if (!notice) throw new Error("Undo notice is missing");
   return notice;
+}
+
+function holdKey(owner: string, name: string) {
+  let update!: ReturnType<typeof usePendingKeys>[1];
+  renderToStaticMarkup(
+    createElement(() => {
+      update = usePendingKeys(owner, owner)[1];
+      return null;
+    }),
+  );
+  update((keys) =>
+    appendPendingKeys(keys, [{ name, value: "made-up value", text: "made-up value" }]),
+  );
 }
 
 function imagePreview(name = "image.png") {
@@ -48,6 +70,7 @@ function imagePreview(name = "image.png") {
 beforeEach(() => {
   vi.useFakeTimers();
   vi.clearAllMocks();
+  clearPendingKeysWhere(() => true);
   useComposerDraftStore.setState({
     draftsByThreadKey: {},
     draftThreadsByThreadKey: {},
@@ -104,6 +127,32 @@ describe("discardComposerDraft", () => {
     expect(after.logicalProjectDraftThreadKeyByLogicalProjectKey).toEqual(
       before.logicalProjectDraftThreadKeyByLogicalProjectKey,
     );
+  });
+
+  it.each([
+    ["new-thread", draftId],
+    ["existing-thread", threadRef],
+  ])("restores a %s draft's unsaved keys, and keeps none once Undo expires", async (_, target) => {
+    const store = useComposerDraftStore.getState();
+    if (typeof target === "string") store.setProjectDraftThreadId(projectRef, target);
+    store.setPrompt(target, "use this key");
+    const owner = composerTargetKey(target);
+    holdKey(owner, "FIRST_KEY");
+    const held = getPendingKeys(owner);
+
+    discardComposerDraft(target);
+    expect(getPendingKeys(owner)).toEqual([]);
+    expect(JSON.stringify({ ...localStorage })).not.toContain("made-up value");
+    // A key added since stays beside the restored one.
+    holdKey(owner, "NEWER_KEY");
+    await undoNotice().undo();
+    expect(getPendingKeys(owner).map((key) => key.name)).toEqual(["FIRST_KEY", "NEWER_KEY"]);
+    expect(getPendingKeys(owner)[0]).toBe(held[0]);
+
+    discardComposerDraft(target);
+    vi.runAllTimers();
+    expect(useThreadUndoNotice.getState().notice).toBeNull();
+    expect(getPendingKeys(owner)).toEqual([]);
   });
 
   it("releases a discarded existing-thread preview when Undo expires", async () => {

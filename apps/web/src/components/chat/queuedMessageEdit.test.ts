@@ -11,6 +11,7 @@ import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { threadContextRecord } from "@t3tools/shared/composerContextReferences";
 import { beforeEach, describe, expect, it } from "vite-plus/test";
 import {
+  composerTargetKey,
   DraftId,
   useComposerDraftStore,
   type ComposerFileAttachment,
@@ -20,9 +21,16 @@ import { readAttachmentUpload, useAttachmentUploadStore } from "../../lib/attach
 import { environmentContextRecord, responseContextRecord } from "../../lib/composerContextRecords";
 import { formatInlineContextReference } from "../../lib/composerContextReferences";
 import {
+  addPreparingComposerImages,
+  cancelPreparingComposerImages,
+  getPreparingComposerImages,
+  movedPreparingImageThread,
+} from "./preparingComposerImages";
+import {
   matchRestorableQueuedAttachment,
   prepareQueuedEditAttachments,
   recoverQueuedMessageEdit,
+  settleQueuedMessageEdit,
 } from "./queuedMessageEdit";
 
 const environmentId = EnvironmentId.make("remote-environment");
@@ -82,6 +90,8 @@ const uploadedFile = {
 describe("queued message file edits", () => {
   beforeEach(() => {
     useComposerDraftStore.setState({ draftsByThreadKey: {}, draftThreadsByThreadKey: {} });
+    cancelPreparingComposerImages(composerTargetKey(editTarget));
+    cancelPreparingComposerImages(composerTargetKey(threadTarget));
   });
 
   it.each([
@@ -329,5 +339,52 @@ describe("queued message file edits", () => {
     expect(store.getComposerDraft(threadTarget)?.prompt).toBe("Separate draft");
     expect(store.getComposerDraft(editTarget)).toBeNull();
     expect(readAttachmentUpload(file.id)).toBeUndefined();
+  });
+
+  it.each([
+    { edit: "changed text", prompt: "Edited message" },
+    { edit: "only a screenshot", prompt: originalMessage.originalText },
+  ])("keeps a screenshot still preparing in a queued edit with $edit", ({ prompt }) => {
+    const store = useComposerDraftStore.getState();
+    store.setPrompt(editTarget, prompt);
+    const preparing = { id: "image:preparing", name: "shot.png", file: image.file, hidden: false };
+    addPreparingComposerImages(composerTargetKey(editTarget), [preparing]);
+    expect(recoverQueuedMessageEdit(originalMessage)).toBe("kept");
+    expect(store.getComposerDraft(threadTarget)?.prompt).toBe(prompt);
+    expect(getPreparingComposerImages(composerTargetKey(editTarget))).toEqual([]);
+    expect(getPreparingComposerImages(composerTargetKey(threadTarget))).toEqual([preparing]);
+    expect(movedPreparingImageThread(preparing)).toEqual(threadTarget);
+  });
+
+  it("does not move an edit onto a thread draft holding only a preparing screenshot", () => {
+    const store = useComposerDraftStore.getState();
+    store.setPrompt(editTarget, "Edited message");
+    const preparing = { id: "image:thread", name: "shot.png", file: image.file, hidden: false };
+    addPreparingComposerImages(composerTargetKey(threadTarget), [preparing]);
+    expect(recoverQueuedMessageEdit(originalMessage)).toBe("discarded");
+    expect(store.getComposerDraft(threadTarget)).toBeNull();
+    expect(getPreparingComposerImages(composerTargetKey(threadTarget))).toEqual([preparing]);
+  });
+
+  it("waits for a preparing screenshot in the thread draft, then takes its own along", () => {
+    const store = useComposerDraftStore.getState();
+    store.setPrompt(editTarget, originalMessage.originalText);
+    const preparing = { id: "image:edit", name: "edit.png", file: image.file, hidden: false };
+    addPreparingComposerImages(composerTargetKey(editTarget), [preparing]);
+    addPreparingComposerImages(composerTargetKey(threadTarget), [
+      { id: "image:thread", name: "shot.png", file: image.file, hidden: false },
+    ]);
+    const settled: string[] = [];
+    settleQueuedMessageEdit({ ...originalMessage, waitForThreadDraft: true }, (recovery) =>
+      settled.push(recovery),
+    );
+    expect(settled).toEqual([]);
+    expect(getPreparingComposerImages(composerTargetKey(editTarget))).toEqual([preparing]);
+
+    // Removing the thread's screenshot changes no draft, but it frees the composer.
+    cancelPreparingComposerImages(composerTargetKey(threadTarget));
+    expect(settled).toEqual(["kept"]);
+    expect(store.getComposerDraft(threadTarget)?.prompt).toBe(originalMessage.originalText);
+    expect(getPreparingComposerImages(composerTargetKey(threadTarget))).toEqual([preparing]);
   });
 });

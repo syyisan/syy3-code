@@ -90,7 +90,11 @@ describe("173 to 177, the workflow read indexes", () => {
               parent: runId === "child" ? { runId: "parent", wait: "child" } : undefined,
             });
           }
-          yield* store.stepStarted("parent", "write", "agent");
+          // The store writes a column that migration 191 adds.
+          yield* sql`
+            INSERT INTO workflow_steps (run_id, name, kind, status, attempts, started_at)
+            VALUES ('parent', 'write', 'agent', 'running', 1, '2026-01-01T00:00:00.000Z')
+          `;
           yield* store.stepThread("parent", "write", "thread-1", null, "turn-1");
           yield* store.mailPut({
             signalId: "kept",
@@ -125,6 +129,28 @@ describe("173 to 177, the workflow read indexes", () => {
         Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" })),
       );
       assert.deepEqual(yield* definitions, created);
+    }).pipe(Effect.provide(database)),
+  );
+
+  it.effect("keep the parent index when replacing it fails, and finish on the next start", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations({ toMigrationInclusive: 172 });
+      const parentIndexes = Effect.map(definitions, (rows) =>
+        rows
+          .map((row) => String(row.name))
+          .filter((name) => name.startsWith("workflow_runs_parent")),
+      );
+      // An index cannot take the name of a table, so 177 fails after its DROP INDEX.
+      yield* sql`CREATE TABLE workflow_runs_parent_wait (id TEXT)`;
+      yield* Effect.flip(runMigrations({ toMigrationInclusive: 177 }));
+      assert.deepEqual(yield* parentIndexes, ["workflow_runs_parent"]);
+
+      yield* sql`DROP TABLE workflow_runs_parent_wait`;
+      assert.deepEqual(yield* runMigrations({ toMigrationInclusive: 177 }), [
+        [177, "WorkflowRunsParentWaitIndex"],
+      ]);
+      assert.deepEqual(yield* parentIndexes, ["workflow_runs_parent_wait"]);
     }).pipe(Effect.provide(database)),
   );
 

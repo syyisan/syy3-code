@@ -258,6 +258,39 @@ describe("VikunjaIssueTracker", () => {
     }),
   );
 
+  it.effect("names a created task even when its labels are refused", () =>
+    Effect.gen(function* () {
+      const tracker = yield* VikunjaIssueTracker.make.pipe(
+        Effect.provide(
+          makeFakeApi({
+            setTaskLabels: () =>
+              Effect.fail(
+                new IssueTrackerError({
+                  tracker: VikunjaApi.KIND,
+                  operation: "setTaskLabels",
+                  reason: "failed",
+                  detail: "That is not allowed.",
+                }),
+              ),
+          }),
+        ),
+      );
+      const created = yield* tracker.create!({
+        cwd: "/repo",
+        host: "vikunja.example.com",
+        scope: "7",
+        title: "New ticket",
+        body: "Details",
+        labels: ["backend"],
+        assignees: [],
+      });
+      expect(created).toMatchObject({
+        key: "99",
+        warning: "#99 was created, but these could not be set: its labels (That is not allowed.)",
+      });
+    }),
+  );
+
   it.effect("moves a task to the Kanban Done bucket and marks done=true", () =>
     Effect.gen(function* () {
       const updates: Record<string, unknown>[] = [];

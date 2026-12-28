@@ -5,6 +5,7 @@ import {
   decodeAwardEmojiJson,
   decodeRepositoryBlobsJson,
   decodeCommitsJson,
+  decodeDiscussionsJson,
   decodeGraphqlListSupportJson,
   decodeMergeRequestGraphqlListJson,
   decodeMergeMessagesJson,
@@ -523,7 +524,7 @@ describe("decodePipelineStageChecksJson", () => {
 });
 
 describe("decodeNotesJson", () => {
-  it("keeps comments and drops GitLab's own activity notes", () => {
+  it("distinguishes approval history from authored comments and other system notes", () => {
     const notes = expectSuccess(
       decodeNotesJson(
         JSON.stringify([
@@ -535,22 +536,35 @@ describe("decodeNotesJson", () => {
           },
           {
             id: 2,
-            body: "Looks good.",
+            body: "approved this merge request",
             author: { username: "julius" },
             created_at: "2026-07-02T00:00:00Z",
           },
           { id: 3, body: "   ", created_at: "2026-07-03T00:00:00Z" },
+          {
+            id: 4,
+            body: "approved this merge request",
+            system: true,
+            author: { username: "bilal" },
+            created_at: "2026-07-04T00:00:00Z",
+          },
+          {
+            id: 5,
+            body: "unapproved this merge request",
+            system: true,
+            author: { username: "bilal" },
+            created_at: "2026-07-05T00:00:00Z",
+          },
         ]),
       ),
     );
 
-    expect(notes.comments).toHaveLength(1);
-    expect(notes.comments[0]).toMatchObject({
-      id: "2",
-      kind: "issue-comment",
-      body: "Looks good.",
-    });
-    expect(notes.rawCount).toBe(3);
+    expect(notes.rawCount).toBe(5);
+    expect(notes.comments).toMatchObject([
+      { id: "2", kind: "issue-comment", body: "approved this merge request" },
+      { id: "4", kind: "review", reviewState: "APPROVED", body: "" },
+      { id: "5", kind: "review", reviewState: "DISMISSED", body: "" },
+    ]);
   });
 
   it("reads a line note as a review comment on its file", () => {
@@ -587,6 +601,29 @@ describe("decodeNotesJson", () => {
     );
 
     expect(notes.comments[0]?.path).toBe("src/old.ts");
+  });
+
+  it("keeps a filename's leading and trailing spaces in notes and discussion threads", () => {
+    const position = {
+      position_type: "text",
+      new_path: " test.ts ",
+      old_path: " test.ts ",
+      new_line: 2,
+      old_line: null,
+    };
+    const note = {
+      id: 9,
+      type: "DiffNote",
+      body: "check this",
+      created_at: "2026-01-01T00:00:00Z",
+    };
+    const notes = expectSuccess(decodeNotesJson(JSON.stringify([{ ...note, position }])));
+    expect(notes.comments[0]?.path).toBe(" test.ts ");
+
+    const discussions = expectSuccess(
+      decodeDiscussionsJson(JSON.stringify([{ id: "d1", notes: [{ ...note, position }] }])),
+    );
+    expect(discussions.threads[0]).toMatchObject({ path: " test.ts ", line: 2, side: "right" });
   });
 });
 
@@ -815,6 +852,7 @@ describe("decodeAwardEmojiJson", () => {
             currentUser: { username: "bilal" },
             project: {
               mergeRequest: {
+                approvedBy: { nodes: [{ username: "Julius" }] },
                 awardEmoji: {
                   nodes: [
                     { name: "thumbsup", user: { username: "bilal" } },
@@ -851,6 +889,7 @@ describe("decodeAwardEmojiJson", () => {
     expect([...result.reactionsByNoteId]).toEqual([
       ["42", [{ content: "heart", count: 1, actors: ["julius"], viewerHasReacted: false }]],
     ]);
+    expect(result.approvers.get("julius")?.login).toBe("Julius");
     expect([...result.botLogins]).toEqual(["project_278964_bot_89f97e2c"]);
     expect(result.nextCursor).toBeNull();
   });
@@ -1275,6 +1314,14 @@ describe("decodeMergeRequestGraphqlListJson", () => {
                           username: "julius",
                           mergeRequestInteraction: { reviewState: "REQUESTED_CHANGES" },
                         },
+                        {
+                          username: "theo",
+                          mergeRequestInteraction: { reviewState: "APPROVED" },
+                        },
+                        {
+                          username: "sam",
+                          mergeRequestInteraction: { reviewState: "UNREVIEWED" },
+                        },
                       ],
                     },
                     headPipeline: { status: "FAILED" },
@@ -1299,12 +1346,19 @@ describe("decodeMergeRequestGraphqlListJson", () => {
         state: "open",
         isDraft: true,
         mergeability: "conflicting",
-        reviewRequestLogins: ["julius"],
+        reviewRequestLogins: ["julius", "theo", "sam"],
         labels: [{ name: "bug", color: "#E24329", description: null }],
       }),
     ]);
     expect([...page.states]).toEqual([
-      [7, { reviewDecision: "changes-requested", checksState: "failing" }],
+      [
+        7,
+        {
+          reviewDecision: "changes-requested",
+          checksState: "failing",
+          reviewedLogins: ["julius", "theo"],
+        },
+      ],
     ]);
     expect(page).toMatchObject({ rawCount: 2, hasNextPage: true, endCursor: "eyJpZCI6IjcifQ" });
   });

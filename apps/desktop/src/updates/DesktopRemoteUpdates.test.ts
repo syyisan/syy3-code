@@ -15,6 +15,7 @@ import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
+import { APP_UPDATE_FEED_URL } from "@t3tools/shared/appIdentity";
 import * as ElectronUpdater from "../electron/ElectronUpdater.ts";
 import * as DesktopState from "../app/DesktopState.ts";
 import * as DesktopHostMonitor from "../hostMonitor/DesktopHostMonitor.ts";
@@ -29,6 +30,13 @@ const settle = Effect.gen(function* () {
     yield* Effect.promise(() => Promise.resolve());
   }
 });
+
+// The only feed that offers an rc build its final release.
+const signedFeed = {
+  env: { T3CODE_DESKTOP_MOCK_UPDATES: "false" },
+  appUpdateYml: `provider: generic\nurl: ${APP_UPDATE_FEED_URL}\n`,
+  savedChannel: "nightly",
+} as const;
 
 const request = (requestId: string): DesktopHostRequestDesktopUpdate => ({
   version: 1,
@@ -167,6 +175,7 @@ describe("DesktopRemoteUpdates", () => {
 
   it.effect.each([
     { current: "1.2.3", cached: "1.2.4", published: "1.2.5" },
+    { current: "1.2.5-rc.1", cached: "1.2.5-rc.2", published: "1.2.5", ...signedFeed },
     {
       current: "1.2.4-nightly.20261001.1",
       cached: "1.2.4-nightly.20261002.2",
@@ -174,9 +183,10 @@ describe("DesktopRemoteUpdates", () => {
     },
   ])(
     "refreshes $cached behind a 1.2.5 fleet target without switching tracks",
-    ({ current, cached, published }) => {
+    ({ current, cached, published, ...feed }) => {
       const harness = makeHarness({
         appVersion: current,
+        ...feed,
         checkForUpdates: Effect.sync(() =>
           harness.emit("update-available", { version: published }),
         ),

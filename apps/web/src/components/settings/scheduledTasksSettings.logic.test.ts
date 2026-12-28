@@ -156,6 +156,7 @@ const legacyTask: ScheduledTask = {
   schedule: { type: "interval", everyMs: 60_000 },
   projectId: ProjectId.make("project"),
   threadId: null,
+  sendMode: "queue",
   workspaceStrategy: { type: "worktree", baseRef: "release" },
   modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
   runtimeMode: "full-access",
@@ -507,6 +508,40 @@ describe("scheduled task model defaults", () => {
       resolve({ ...config, settings: { ...config.settings, defaultModelSelection: null } }, null),
     ).toEqual({ instanceId, model: "catalog-default" });
   });
+  it("skips models the user hid, unless the saved default is a custom model", () => {
+    const hiding = (hiddenModels: ReadonlyArray<string>, isCustom = false) => {
+      const [provider] = config.providers;
+      const other = {
+        ...provider,
+        instanceId: ProviderInstanceId.make("other"),
+        models: [{ slug: "other-default", name: "Other", isDefault: true, isCustom: false }],
+      };
+      return {
+        settings: {
+          ...config.settings,
+          providerModelPreferences: { [instanceId]: { hiddenModels, modelOrder: [] } },
+        },
+        providers: [
+          other,
+          {
+            ...provider,
+            models: provider!.models.map((model) =>
+              model.slug === "environment-model" ? { ...model, isCustom } : model,
+            ),
+          },
+        ],
+      } as unknown as ServerConfig;
+    };
+    expect(resolve(hiding(["environment-model"]), null)).toEqual({
+      instanceId,
+      model: "catalog-default",
+    });
+    expect(resolve(hiding(["environment-model", "catalog-default"]), null)).toEqual({
+      instanceId,
+      model: "first-model",
+    });
+    expect(resolve(hiding(["environment-model"], true), null)).toEqual(environmentSelection);
+  });
   it("falls back to the environment default when the project provider is unavailable", () => {
     expect(
       resolve(config, {
@@ -561,6 +596,22 @@ it("labels a run postponed by a usage limit with the day-aware retry time", () =
   expect(usageLimitRetryLabel(deferral("2026-11-02T09:00:30.000Z"), "24-hour", "Etc/UTC")).toBe(
     `Postponed by a usage limit: runs again tomorrow at ${clock(false, 9, 0)}`,
   );
+});
+
+it("labels the weekdays a schedule runs on, whatever order or repeats it stores", () => {
+  const label = (weekdays: Array<number>) =>
+    scheduleLabel(
+      { type: "fixed_time", timeOfDay: "09:00", weekdays },
+      "24-hour",
+      undefined,
+      null,
+      undefined,
+      "en-US",
+    );
+  const at = clock(false, 9, 0);
+  expect(label([1, 1, 2, 3, 4])).toBe(`Mon, Tue, Wed, Thu at ${at}`);
+  expect(label([0, 1, 2, 3, 4, 5, 6])).toBe(`Daily at ${at}`);
+  expect(label([5, 1, 3])).toBe(`Mon, Wed, Fri at ${at}`);
 });
 
 it("shows schedule times in the Time format setting", () => {

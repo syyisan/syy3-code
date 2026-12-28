@@ -45,6 +45,8 @@ import { HttpClient } from "effect/http";
 import * as BackgroundPolicy from "../../background/BackgroundPolicy.ts";
 import * as ServerConfig from "../../config.ts";
 import * as ServerSettings from "../../serverSettings.ts";
+import { RemoveEmptyDirectory } from "../acp/AntigravityHostTemp.ts";
+import { WindowsFileAttributes } from "../acp/windowsFileAttributes.ts";
 import * as AntigravityInstallation from "../AntigravityInstallation.ts";
 import {
   ANTIGRAVITY_AUTH_STDOUT_PREFIX,
@@ -147,7 +149,8 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
   const requestLog = path.join(root, "requests.jsonl");
   const directories = yield* resolveAntigravityInstanceDirectories(config.stateDir, instanceId);
   const profileDirectory = directories.profile;
-  const instancePath = `${path.join(root, "instance-bin")}:${baseEnv.PATH ?? ""}`;
+  // Ends with the vendor CLI folder, so the driver appends nothing whatever the host PATH holds.
+  const instancePath = `${path.join(root, "instance-bin")}:${baseEnv.PATH ?? ""}:${baseEnv.HOME?.trim() || (yield* HostProcess.HomeDirectory)}/.local/bin`;
 
   const agentExecutables = new Set<string>();
   const makeExecutable = Effect.fn("AntigravityDriverTest.makeExecutable")(function* (
@@ -202,10 +205,12 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
     selected: AntigravityInstallation.AntigravityExecutable;
     failResolution: boolean;
     beforeAcquire: Effect.Effect<void>;
+    spawnErrorCode: string | undefined;
   } = {
     selected: options.pathRuntime ? { ...first, source: "path", version: null } : first,
     failResolution: false,
     beforeAcquire: Effect.void,
+    spawnErrorCode: undefined,
   };
   const acquisitions: Array<{ binaryPath: string | undefined; path: string | undefined }> = [];
   const releases: Array<string | null> = [];
@@ -289,6 +294,16 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
     Effect.gen(function* () {
       if (command._tag !== "StandardCommand")
         return yield* Effect.die("Unexpected process pipeline.");
+      if (controls.spawnErrorCode !== undefined) {
+        return yield* PlatformError.systemError({
+          _tag: "Unknown",
+          module: "ChildProcess",
+          method: "spawn",
+          cause: Object.assign(new Error(`spawn node ${controls.spawnErrorCode}`), {
+            code: controls.spawnErrorCode,
+          }),
+        });
+      }
       const handle = yield* spawner.spawn(command);
       const environment = command.options.env ?? {};
       const env = (name: string) => {
@@ -423,6 +438,10 @@ const layerTest = ProviderHostLive.layer.pipe(
   Layer.provideMerge(ServerSecretStore.layer),
   Layer.provideMerge(layerDeps),
 );
+
+/** Sends the sweep's last deletion through `fs`, where a test watches or holds it. */
+const removeThrough = (fs: FileSystem.FileSystem) => (target: string) =>
+  fs.remove(target, { recursive: true }).pipe(Effect.as(true), Effect.orDie);
 
 it.layer(layerTest)("AntigravityDriver", (it) => {
   it.effect("starts a PATH agy from the version and commands in the saved provider status", () =>
@@ -721,6 +740,32 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
       }),
   );
 
+  it.effect.skipIf(windowsHost)(
+    "says system resources are unavailable when the OS refuses to launch the browser helper",
+    () =>
+      Effect.gen(function* () {
+        const h = yield* makeHarness();
+        h.controls.spawnErrorCode = "EAGAIN";
+        const modelSelection = { instanceId: h.instance.instanceId, model: "gemini-test-low" };
+        const error = yield* h.instance.orchestrationAdapter
+          .openSession({
+            threadId: ThreadId.make("thread-antigravity-no-resources"),
+            providerSessionId: ProviderSessionId.make("provider-session-antigravity-no-resources"),
+            modelSelection,
+            runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+              runtimeMode: "approval-required",
+              interactionMode: "default",
+              cwd: h.profileDirectory,
+            }),
+          })
+          .pipe(Effect.scoped, Effect.flip);
+        expect(knownProviderFailureMessage(error)).toBe(
+          "Antigravity's helper process could not start because system resources are temporarily unavailable. Try again shortly.",
+        );
+        expect(Cause.pretty(Cause.fail(error))).toContain("spawn node EAGAIN");
+      }),
+  );
+
   // 1.5.0 offers Claude and GPT only to allowlisted editors such as Zed, so the manifest rates it broken.
   for (const agentVersion of ["1.4.5", "1.5.0"] as const) {
     it.effect.skipIf(windowsHost)(
@@ -803,6 +848,40 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
         expect((yield* h.instance.snapshot.getSnapshot).versionAdvisory?.status).toBe("current");
         yield* h.instance.invalidateCaches ?? Effect.void;
         expect(h.updateCheckInvalidations()).toBe(1);
+        yield* h.assertClosed;
+      }),
+  );
+
+  it.effect.skipIf(windowsHost)(
+    "gives agy the user's global MCP servers but not one T3's settings turn off",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const home = yield* fs.makeTempDirectoryScoped({ prefix: "t3-antigravity-mcp-home-" });
+        const userConfig = path.join(home, ".gemini", "config", "mcp_config.json");
+        yield* fs.makeDirectory(path.dirname(userConfig), { recursive: true });
+        yield* fs.writeFileString(
+          userConfig,
+          '{"mcpServers":{"hub":{"serverUrl":"x"},"docs":{"command":"y"}}}',
+        );
+        const host = yield* ProviderHost.ProviderHost;
+        const settings = {
+          ...(yield* host.settings.get),
+          mcpServers: {
+            hub: { enabled: false, transport: { type: "http", url: "x", headers: [] } },
+          },
+        } as const;
+        const h = yield* makeHarness({ environment: [{ name: "HOME", value: home }] }).pipe(
+          Effect.provideService(ProviderHost.ProviderHost, {
+            ...host,
+            settings: { ...host.settings, get: Effect.succeed(settings) },
+          }),
+        );
+        yield* h.refresh();
+        expect(
+          yield* fs.readFileString(path.join(h.profileDirectory, "config", "mcp_config.json")),
+        ).toBe('{"mcpServers":{"docs":{"command":"y"}}}');
         yield* h.assertClosed;
       }),
   );
@@ -1435,7 +1514,9 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
       }).pipe(
         Effect.provide(installationLayer),
         Effect.provideService(HostProcess.Platform, "win32"),
+        Effect.provideService(WindowsFileAttributes, () => 0x10),
         Effect.provideService(FileSystem.FileSystem, guardedFs),
+        Effect.provideService(RemoveEmptyDirectory, removeThrough(guardedFs)),
       );
       yield* Deferred.await(retiredRemoved);
 
@@ -1527,7 +1608,9 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
           }).pipe(
             Effect.provide(installationLayer),
             Effect.provideService(HostProcess.Platform, "win32"),
+            Effect.provideService(WindowsFileAttributes, () => 0x10),
             Effect.provideService(FileSystem.FileSystem, countingFs),
+            Effect.provideService(RemoveEmptyDirectory, removeThrough(countingFs)),
           );
 
         yield* createInstance("antigravity-host-once-a", [
@@ -1595,7 +1678,9 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
           }).pipe(
             Effect.provide(installationLayer),
             Effect.provideService(HostProcess.Platform, "win32"),
+            Effect.provideService(WindowsFileAttributes, () => 0x10),
             Effect.provideService(FileSystem.FileSystem, instanceFs),
+            Effect.provideService(RemoveEmptyDirectory, removeThrough(instanceFs)),
           );
 
         // The first instance's delete never finishes, as if the instance closed while it ran.
@@ -1693,7 +1778,9 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
       }).pipe(
         Effect.provide(installationLayer),
         Effect.provideService(HostProcess.Platform, "win32"),
+        Effect.provideService(WindowsFileAttributes, () => 0x10),
         Effect.provideService(FileSystem.FileSystem, instanceFs),
+        Effect.provideService(RemoveEmptyDirectory, removeThrough(instanceFs)),
       );
     return { fs, path, outer, hostTemp, hostTempReal, seedStale, createInstance };
   });

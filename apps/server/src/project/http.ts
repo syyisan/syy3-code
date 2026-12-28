@@ -1,5 +1,7 @@
 import {
+  AuthFilesystemReadScope,
   AuthOrchestrationReadScope,
+  EnvironmentAuthenticatedPrincipal,
   EnvironmentHttpApi,
   requiredScopesForProjectMutation,
 } from "@t3tools/contracts";
@@ -15,11 +17,13 @@ import {
 import * as ServerRuntimeStartup from "../serverRuntimeStartup.ts";
 import * as ProjectCloneTracker from "./ProjectCloneTracker.ts";
 import * as ProjectService from "./ProjectService.ts";
-import { mutateProjectWithClone } from "./ProjectMutation.ts";
+import { mutateProjectWithClone, projectFailureReason } from "./ProjectMutation.ts";
 
 const failProjectMutation = Effect.fn("environment.projects.failMutation")(function* (
   cause: ProjectService.ProjectServiceError | ServerRuntimeStartup.ServerRuntimeStartupError,
 ) {
+  const { scopes } = yield* EnvironmentAuthenticatedPrincipal;
+  const reason = projectFailureReason(cause, scopes.has(AuthFilesystemReadScope));
   if (cause._tag === "ProjectNotEmptyError") {
     return yield* failEnvironmentInvalidRequest("project_not_empty");
   }
@@ -28,9 +32,9 @@ const failProjectMutation = Effect.fn("environment.projects.failMutation")(funct
     cause._tag === "ProjectConflictError" ||
     cause._tag === "ProjectInvalidError"
   ) {
-    return yield* failEnvironmentInvalidRequest("invalid_command");
+    return yield* failEnvironmentInvalidRequest("invalid_command", reason);
   }
-  return yield* failEnvironmentInternal("project_mutation_failed", cause);
+  return yield* failEnvironmentInternal("project_mutation_failed", cause, reason);
 });
 
 export const layer = HttpApiBuilder.group(

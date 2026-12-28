@@ -397,3 +397,17 @@ it("shows a listed model mention in a stashed prompt as its slug and leaves othe
     .element(stash().getByRole("button", { name: /Compare/ }))
     .toHaveTextContent("Compare gpt-6.1 with (anthropic/opus). on data model:a/b");
 });
+
+it("does not restore on Shift+Enter when a stash restore button is focused", async () => {
+  await using _screen = await render(<Composer />);
+  const restoreFirst = stash().getByRole("button", {
+    name: "Restore stashed prompt: first prompt",
+  });
+  await focus(restoreFirst.element());
+  await expect.element(restoreFirst).toHaveFocus();
+  await press("{Shift>}{Enter}{/Shift}");
+
+  await expect.element(editor()).toHaveValue("Unsent draft");
+  await expect.element(stash().getByText("first prompt")).toBeVisible();
+  await expect.element(stash().getByText("second prompt")).toBeVisible();
+});

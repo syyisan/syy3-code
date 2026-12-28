@@ -17,6 +17,7 @@ import * as GitLabPullRequestCli from "./GitLabPullRequestCli.ts";
 import type { GitLabDiffRefs, GitLabMergeRequestListState } from "./gitLabMergeRequestJson.ts";
 import {
   PullRequestProviderError,
+  reportPostedReview,
   type PullRequestProviderFailure,
   type ProviderChangeRequestActivity,
   type ProviderChangeRequestDetail,
@@ -113,7 +114,13 @@ function gitLabProviderFailure(
 ): PullRequestProviderFailure {
   if (error._tag === "GitLabCliUnavailableError") return { reason: "missing-tool" };
   if (error._tag === "GitLabCliAuthenticationError") return { reason: "unauthenticated" };
-  if (error._tag === "GitLabCliRateLimitError") return { reason: "rate-limited" };
+  if (error._tag === "GitLabCliRateLimitError") {
+    // An endpoint's own limit must not pause the host's other reads.
+    return {
+      reason: "rate-limited",
+      ...(error.endpointOnly === true ? { rateLimitResource: "endpoint" } : {}),
+    };
+  }
   if (error._tag === "GitLabMergeRequestNotFoundError") return { reason: "not-found" };
   if (
     error._tag === "GitLabCliCommandError" &&
@@ -360,11 +367,27 @@ export const make = Effect.gen(function* () {
               })
             : Effect.succeed(carried)
           ).pipe(
-            Effect.map((states) => ({
-              ...batch,
-              items: batch.items.map((item) => withListState(item, states)),
-              continues: true,
-            })),
+            Effect.map((states) => {
+              // GitLab's reviewer filter also answers with merge requests the viewer has reviewed.
+              const items =
+                input.involvement === "reviewing"
+                  ? batch.items.filter(
+                      (item) =>
+                        !states
+                          .get(item.number)
+                          ?.reviewedLogins?.some((login) => sameLogin(login, input.viewer)),
+                    )
+                  : batch.items;
+              return {
+                ...batch,
+                items: items.map((item) => withListState(item, states)),
+                // A GraphQL slice without a cursor cannot go on: its row count is no REST offset.
+                thinned:
+                  items.length < batch.items.length &&
+                  (carried === undefined || batch.resumeAfter !== undefined),
+                continues: true,
+              };
+            }),
           ),
         ),
         Effect.mapError(fail("listChangeRequests")),
@@ -470,12 +493,15 @@ export const make = Effect.gen(function* () {
             reactionsByNoteId: new Map<string, ReadonlyArray<PullRequestReaction>>(),
             editedAtByNoteId: new Map<string, string>(),
             botLogins: new Set<string>(),
+            approvers: new Map<string, PullRequestActor>(),
+            approvalHeadSha: null,
           }),
           // Fresh, not the cached detail: refs from before a push would mark every thread outdated.
           recoverRead(
             cli.getMergeRequestDetail({ ...input, downstreamChecks: false }).pipe(
               Effect.map((mergeRequest) => ({
                 url: mergeRequest.url,
+                headSha: mergeRequest.headSha ?? mergeRequest.diffRefs?.headSha,
                 diffRefs: mergeRequest.diffRefs,
               })),
             ),
@@ -488,6 +514,22 @@ export const make = Effect.gen(function* () {
         Effect.map(
           ([notes, commits, discussions, awards, detail]): ProviderChangeRequestActivity => {
             const noteUrl = (id: string) => (detail === null ? null : `${detail.url}#note_${id}`);
+            // GitLab returns commits newest first and decodeCommitsJson reverses them.
+            const sameHead =
+              awards.approvalHeadSha !== null &&
+              awards.approvalHeadSha === commits.at(-1)?.oid &&
+              (detail?.headSha === undefined || detail.headSha === awards.approvalHeadSha);
+            // Notes arrive oldest first. Only the last verdict can match a current approver,
+            // and a truncated history may be missing that verdict.
+            const latestByApprover = new Map<string, string>();
+            if (sameHead && !notes.truncated) {
+              for (const note of notes.comments) {
+                if (note.kind !== "review" || !note.author) continue;
+                const login = note.author.login.toLowerCase();
+                if (awards.approvers.has(login)) latestByApprover.set(login, note.id);
+              }
+            }
+            const commentsTruncated = notes.truncated || discussions.truncated;
             const findingIds = new Set(discussions.overviewFindingIds);
             const edited = (id: string) => {
               const editedAt = awards.editedAtByNoteId.get(id);
@@ -507,8 +549,18 @@ export const make = Effect.gen(function* () {
             });
             return {
               reactions: awards.reactions,
+              ...(sameHead && commentsTruncated && awards.approvers.size > 0
+                ? { currentApprovers: [...awards.approvers.values()] }
+                : {}),
               comments: notes.comments.map((comment) => ({
                 ...comment,
+                ...(comment.reviewState === "APPROVED"
+                  ? {
+                      approvalConfirmed:
+                        comment.author !== null &&
+                        latestByApprover.get(comment.author.login.toLowerCase()) === comment.id,
+                    }
+                  : {}),
                 ...(findingIds.has(comment.id) ? { kind: "review-comment" as const } : {}),
                 ...edited(comment.id),
                 author: withBotFlag(comment.author),
@@ -516,7 +568,7 @@ export const make = Effect.gen(function* () {
                 reactions: awards.reactionsByNoteId.get(comment.id) ?? [],
               })),
               commentCount: notes.comments.length,
-              commentsTruncated: notes.truncated || discussions.truncated,
+              commentsTruncated,
               reviewThreads: discussions.threads.flatMap((thread) =>
                 thread.path === null
                   ? []
@@ -545,9 +597,10 @@ export const make = Effect.gen(function* () {
     // Straight from the host, never the shared read: this is what a write is refused or let
     // through on, and access granted or withdrawn within the minute must count.
     getViewerPermissions: (input) =>
-      cli
-        .getMergeRequestDetail({ ...input, downstreamChecks: false })
-        .pipe(Effect.mapError(fail("getViewerPermissions")), Effect.map(gitLabViewerPermissions)),
+      cli.getMergeRequestDetail({ ...input, downstreamChecks: false }).pipe(
+        Effect.mapError(fail("getViewerPermissions")),
+        Effect.map((detail) => ({ ...gitLabViewerPermissions(detail), headSha: detail.headSha })),
+      ),
 
     forgetChangeRequestReads,
 
@@ -725,7 +778,9 @@ export const make = Effect.gen(function* () {
     ),
 
     submitReview: writing((input) =>
-      cli.submitReview(input).pipe(Effect.mapError(fail("submitReview"))),
+      reportPostedReview((onPosted) =>
+        cli.submitReview({ ...input, onPosted }).pipe(Effect.mapError(fail("submitReview"))),
+      ),
     ),
 
     replyToThread: writing((input) =>
@@ -772,10 +827,24 @@ export const make = Effect.gen(function* () {
   return provider;
 });
 
-function withListState<Item extends { readonly number: number }>(
+function sameLogin(left: string, right: string): boolean {
+  return left.toLowerCase() === right.toLowerCase();
+}
+
+function withListState<
+  Item extends { readonly number: number; readonly reviewRequestLogins: ReadonlyArray<string> },
+>(
   item: Item,
   states: ReadonlyMap<number, GitLabMergeRequestListState>,
-): Item & Partial<GitLabMergeRequestListState> {
-  const state = states.get(item.number);
-  return state === undefined ? item : { ...item, ...state };
+): Item & Partial<Omit<GitLabMergeRequestListState, "reviewedLogins">> {
+  const found = states.get(item.number);
+  if (found === undefined) return item;
+  const { reviewedLogins = [], ...state } = found;
+  return {
+    ...item,
+    ...state,
+    reviewRequestLogins: item.reviewRequestLogins.filter(
+      (login) => !reviewedLogins.some((reviewed) => sameLogin(login, reviewed)),
+    ),
+  };
 }

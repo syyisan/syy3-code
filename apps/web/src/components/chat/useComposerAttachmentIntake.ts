@@ -1,9 +1,11 @@
 import { msg } from "gt-react";
 import { m } from "~/i18n/messages";
+import { getFormattingLocale } from "~/i18n/runtime";
 import type { ChatComposerProps } from "./ChatComposer";
 import {
   type ChatFileAttachment,
   PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
+  PROVIDER_SEND_TURN_MAX_FILE_BYTES,
   PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
 } from "@t3tools/contracts";
@@ -37,8 +39,12 @@ import {
   rememberComposerImageSource,
 } from "./composerAttachmentFiles";
 import {
+  type AttachmentAddition,
+  beginAttachmentAddition,
+  endAttachmentAddition,
   fileAttachmentTooLargeMessage,
   formatAttachmentSize,
+  uploadTooLargeMessage,
 } from "@t3tools/client-runtime/state/attachments";
 import { fileContextReference, imageContextReference } from "~/lib/composerContextRecords";
 import { isMacPlatform, randomUUID } from "~/lib/utils";
@@ -70,6 +76,8 @@ import {
 export interface LocalFilePathFallbackEntry {
   readonly path: string;
   readonly fallbackError: string;
+  /** Set when the path only saves a copy: the file uploads if its path cannot be used. */
+  readonly file?: File;
 }
 
 /**
@@ -88,6 +96,7 @@ export function useComposerAttachmentIntake(input: {
   readonly attachmentTargetKey: string;
   readonly attachmentDraftTarget: ChatComposerProps["composerDraftTarget"];
   readonly fileStagingLimit: number | null;
+  readonly indirectUploadRoute: boolean;
   /** Attachments the message keeps outside the draft, such as a queued message's while it is edited. */
   readonly existingAttachmentNames?: ReadonlyArray<string> | undefined;
   readonly promptRef: ChatComposerProps["promptRef"];
@@ -97,12 +106,18 @@ export function useComposerAttachmentIntake(input: {
   readonly isRevertingCheckpointRef: RefObject<boolean>;
   readonly setThreadError: ChatComposerProps["setThreadError"];
   readonly countReservedAttachments: () => number;
-  readonly addComposerImage: (image: ComposerImageAttachment) => string[];
-  readonly addComposerImagesToDraft: (images: ComposerImageAttachment[]) => string[];
+  readonly addComposerImage: (
+    image: ComposerImageAttachment,
+    addition?: AttachmentAddition,
+  ) => string[];
+  readonly addComposerImagesToDraft: (
+    images: ComposerImageAttachment[],
+    addition?: AttachmentAddition,
+  ) => string[];
   /** Added ids get inline chips; committed ids also count files that replaced reattach markers. */
   readonly addComposerFilesToDraft: (
     files: ComposerFileAttachment[],
-    options?: { readonly allowDuplicates?: boolean },
+    options?: { readonly allowDuplicates?: boolean; readonly addition?: AttachmentAddition },
   ) => {
     readonly addedIds: ReadonlyArray<string>;
     readonly committedIds: ReadonlyArray<string>;
@@ -114,7 +129,10 @@ export function useComposerAttachmentIntake(input: {
     pendingInsertion?: ComposerAttachmentInsertion,
     focus?: boolean,
   ) => boolean;
-  readonly createLocalFileFallbackPathResolver?: () => ((file: File) => string | null) | null;
+  /** `replacesUpload` asks for a path only where the backend is known to share this disk. */
+  readonly createLocalFileFallbackPathResolver?: () =>
+    | ((file: File, replacesUpload: boolean) => string | null)
+    | null;
   readonly insertLocalFileFallbackPaths?: (
     entries: ReadonlyArray<LocalFilePathFallbackEntry>,
     options: {
@@ -125,6 +143,8 @@ export function useComposerAttachmentIntake(input: {
   ) => Promise<{
     readonly insertedCount: number;
     readonly failedEntries: ReadonlyArray<LocalFilePathFallbackEntry>;
+    /** The editor moved to another draft before the paths could go in. */
+    readonly draftLeft?: boolean;
   }>;
 }) {
   const {
@@ -139,6 +159,7 @@ export function useComposerAttachmentIntake(input: {
     attachmentTargetKey,
     attachmentDraftTarget,
     fileStagingLimit,
+    indirectUploadRoute,
     existingAttachmentNames,
     promptRef,
     composerImagesRef,
@@ -157,14 +178,16 @@ export function useComposerAttachmentIntake(input: {
   } = input;
   const getComposerDraft = useComposerDraftStore((store) => store.getComposerDraft);
 
-  /** Resolves with whether inline references were inserted and how many attachments the draft took. */
-  const stageComposerAttachments = async (
+  const stageAddition = async (
+    addition: AttachmentAddition,
     files: File[],
     options?: {
       readonly source?: ChatFileAttachment["source"];
       readonly selection?: { start: number; end: number };
       readonly skipImageInlineChip?: boolean;
       readonly focus?: boolean;
+      /** Opened by a caller whose own preparation (a recording, a file read) came first. */
+      readonly addition?: AttachmentAddition;
     },
   ): Promise<{ readonly inserted: boolean; readonly staged: number }> => {
     const notStaged = { inserted: false, staged: 0 };
@@ -202,7 +225,10 @@ export function useComposerAttachmentIntake(input: {
     const reattachMarkers = composerFilesRef.current.filter(composerFileNeedsReattach);
     const replacedReattachMarkerIds = new Set<string>();
     const localPathFallbacks: LocalFilePathFallbackEntry[] = [];
-    let resolveFallbackPath: ((file: File) => string | null) | null | undefined;
+    let resolveFallbackPath:
+      | ((file: File, replacesUpload: boolean) => string | null)
+      | null
+      | undefined;
     const acceptedImages: File[] = [];
     const acceptedFiles: ComposerFileAttachment[] = [];
     const attachmentLimitError = m(
@@ -210,6 +236,22 @@ export function useComposerAttachmentIntake(input: {
         max: PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
       }),
     );
+    const fileAttachment = (file: File): ComposerFileAttachment => {
+      const mimeType = composerFileAttachmentMimeType(file);
+      const attachmentFile =
+        file.type === mimeType
+          ? file
+          : new File([file], file.name, { type: mimeType, lastModified: file.lastModified });
+      return {
+        type: "file",
+        id: randomUUID(),
+        name: attachmentFile.name.trim() ? attachmentFile.name : "file",
+        mimeType,
+        sizeBytes: attachmentFile.size,
+        file: attachmentFile,
+        ...(options?.source ? { source: options.source } : {}),
+      };
+    };
     let error: string | null = null;
     for (const file of files) {
       const attachmentKind = classifyComposerAttachmentFile(file);
@@ -221,7 +263,12 @@ export function useComposerAttachmentIntake(input: {
         attachmentKind === "file" && fileStagingLimit === null
           ? m(msg("This server does not support file attachments."))
           : attachmentKind === "file" && fileStagingLimit !== null && file.size > fileStagingLimit
-            ? fileAttachmentTooLargeMessage(file.name, fileStagingLimit, m)
+            ? uploadTooLargeMessage(
+                { name: file.name, sizeBytes: file.size },
+                fileStagingLimit,
+                indirectUploadRoute,
+                m,
+              )
             : attachmentKind === "unsupported-image"
               ? m(
                   msg(
@@ -236,17 +283,6 @@ export function useComposerAttachmentIntake(input: {
                     }),
                   )
                 : null;
-      let localFallbackPath: string | null = null;
-      if (unstageableError !== null && insertLocalFileFallbackPaths && file.size > 0) {
-        if (resolveFallbackPath === undefined) {
-          resolveFallbackPath = createLocalFileFallbackPathResolver?.() ?? null;
-        }
-        localFallbackPath = resolveFallbackPath?.(file) ?? null;
-      }
-      if (localFallbackPath !== null && unstageableError !== null) {
-        localPathFallbacks.push({ path: localFallbackPath, fallbackError: unstageableError });
-        continue;
-      }
       const matchingReattachMarker =
         attachmentKind === "file"
           ? reattachMarkers.find(
@@ -259,6 +295,30 @@ export function useComposerAttachmentIntake(input: {
                 }),
             )
           : undefined;
+      let localFallbackPath: string | null = null;
+      // A direct route would upload a file past the usual cap; its path avoids the copy. A pick
+      // that restores a needs-reattach marker uploads, or the marker would stay broken.
+      const fallbackError =
+        unstageableError ??
+        (attachmentKind === "file" &&
+        file.size > PROVIDER_SEND_TURN_MAX_FILE_BYTES &&
+        !matchingReattachMarker
+          ? fileAttachmentTooLargeMessage(file.name, PROVIDER_SEND_TURN_MAX_FILE_BYTES, m)
+          : null);
+      if (fallbackError !== null && insertLocalFileFallbackPaths && file.size > 0) {
+        if (resolveFallbackPath === undefined) {
+          resolveFallbackPath = createLocalFileFallbackPathResolver?.() ?? null;
+        }
+        localFallbackPath = resolveFallbackPath?.(file, unstageableError === null) ?? null;
+      }
+      if (localFallbackPath !== null && fallbackError !== null) {
+        localPathFallbacks.push({
+          path: localFallbackPath,
+          fallbackError,
+          ...(unstageableError === null ? { file } : {}),
+        });
+        continue;
+      }
       if (matchingReattachMarker) {
         replacedReattachMarkerIds.add(matchingReattachMarker.id);
       }
@@ -290,19 +350,7 @@ export function useComposerAttachmentIntake(input: {
           error = unstageableError;
           continue;
         }
-        const attachmentFile =
-          file.type === fileMimeType
-            ? file
-            : new File([file], file.name, { type: fileMimeType, lastModified: file.lastModified });
-        acceptedFiles.push({
-          type: "file",
-          id: randomUUID(),
-          name: attachmentFile.name.trim() ? attachmentFile.name : "file",
-          mimeType: fileMimeType,
-          sizeBytes: attachmentFile.size,
-          file: attachmentFile,
-          ...(options?.source ? { source: options.source } : {}),
-        });
+        acceptedFiles.push(fileAttachment(file));
       }
       if (!matchingReattachMarker) {
         reservedCount += 1;
@@ -314,7 +362,7 @@ export function useComposerAttachmentIntake(input: {
     const addFilesToDraft = (
       files: ComposerFileAttachment[],
       selection: { start: number; end: number } | undefined,
-      addOptions?: { readonly allowDuplicates?: boolean },
+      addOptions?: { readonly allowDuplicates?: boolean; readonly addition?: AttachmentAddition },
     ) => {
       const { addedIds, committedIds } = addComposerFilesToDraft(files, addOptions);
       const storedIds = new Set(addedIds);
@@ -332,7 +380,7 @@ export function useComposerAttachmentIntake(input: {
       return storedFiles;
     };
     if (acceptedFiles.length > 0) {
-      const storedFiles = addFilesToDraft(acceptedFiles, options?.selection);
+      const storedFiles = addFilesToDraft(acceptedFiles, options?.selection, { addition });
       if (options?.source?._tag === "pasted-text" && storedFiles.length > 0) {
         const attached = storedFiles[0]!;
         toastManager.add({
@@ -340,7 +388,7 @@ export function useComposerAttachmentIntake(input: {
           title: m(msg("Large paste attached as {name}", { name: attached.name })),
           description: m(
             msg("{size} · Use {shortcut} to keep a large paste inline.", {
-              size: formatAttachmentSize(attached.sizeBytes, m),
+              size: formatAttachmentSize(attached.sizeBytes, m, getFormattingLocale()),
               shortcut: isMacPlatform(navigator.platform) ? "⌘⇧V" : "Ctrl+Shift+V",
             }),
           ),
@@ -384,7 +432,9 @@ export function useComposerAttachmentIntake(input: {
           }
           if (drop) continue;
           // Another paste may have taken the last slot during the read.
-          if (addFilesToDraft([file], undefined, { allowDuplicates: true }).length === 0) {
+          if (
+            addFilesToDraft([file], undefined, { allowDuplicates: true, addition }).length === 0
+          ) {
             setThreadError(threadId, attachmentLimitError);
             storedAll = false;
           }
@@ -395,20 +445,54 @@ export function useComposerAttachmentIntake(input: {
 
     const applyLocalPathFallbacks = async () => {
       if (localPathFallbacks.length === 0 || !insertLocalFileFallbackPaths) return;
-      const fallbackResult = await insertLocalFileFallbackPaths(localPathFallbacks, {
-        originTargetKey: attachmentTargetKey,
-        ...(insertedAny || options?.selection === undefined
-          ? {}
-          : { selection: options.selection }),
-      }).catch(() => ({ insertedCount: 0, failedEntries: localPathFallbacks }));
-      if (fallbackResult.insertedCount > 0) {
-        insertedAny = true;
-        stagedCount += fallbackResult.insertedCount;
-      }
-      const lastFailed = fallbackResult.failedEntries[fallbackResult.failedEntries.length - 1];
-      if (lastFailed) {
-        setThreadError(threadId, lastFailed.fallbackError);
-      }
+      // A failed path conversion may still stage its file. Keep send waiting through both steps.
+      const stagedBefore = stagedCount;
+      await pendingDraftWork.stageAttachment(attachmentTargetKey, async () => {
+        const selection = insertedAny ? undefined : options?.selection;
+        const promptBeforeInsert = promptRef.current;
+        const fallbackResult = await insertLocalFileFallbackPaths(localPathFallbacks, {
+          originTargetKey: attachmentTargetKey,
+          ...(selection === undefined ? {} : { selection }),
+          ...(options?.focus === undefined ? {} : { focus: options.focus }),
+        }).catch(() => ({ insertedCount: 0, failedEntries: localPathFallbacks, draftLeft: false }));
+        if (fallbackResult.insertedCount > 0) {
+          insertedAny = true;
+          stagedCount += fallbackResult.insertedCount;
+        }
+        // A question that was left may be answered by now, so it takes no late file.
+        if (fallbackResult.draftLeft && questionAttachmentTarget) return false;
+        // A path that could not be used, such as one in another WSL distro, leaves its file to
+        // upload. Slots are counted now: a path took none, and the draft may have changed.
+        const uploads: ComposerFileAttachment[] = [];
+        let failure: string | undefined;
+        let reservedNow = countReservedAttachments();
+        for (const entry of fallbackResult.failedEntries) {
+          if (!entry.file) {
+            failure = entry.fallbackError;
+          } else if (reservedNow >= PROVIDER_SEND_TURN_MAX_ATTACHMENTS) {
+            failure = attachmentLimitError;
+          } else {
+            reservedNow += 1;
+            uploads.push(fileAttachment(entry.file));
+          }
+        }
+        if (uploads.length > 0 && fallbackResult.draftLeft) {
+          // The draft store appends the chips to this draft's own prompt. The editor shows
+          // another draft, so nothing is inserted there.
+          stagedCount += addComposerFilesToDraft(uploads, { addition }).committedIds.length;
+        } else if (uploads.length > 0) {
+          // The paste-time range is stale once the prompt changed during path conversion.
+          addFilesToDraft(
+            uploads,
+            insertedAny || promptRef.current !== promptBeforeInsert ? undefined : selection,
+            { addition },
+          );
+        }
+        if (failure !== undefined) {
+          setThreadError(threadId, failure);
+        }
+        return stagedCount - stagedBefore === localPathFallbacks.length;
+      });
     };
     if (acceptedImages.length === 0) {
       await keepDistinctFiles(applyLocalPathFallbacks());
@@ -428,7 +512,13 @@ export function useComposerAttachmentIntake(input: {
       const sourceKey = composerImageSourceKey(file);
       const hidden = imageSourceKeys.has(sourceKey);
       imageSourceKeys.add(sourceKey);
-      return { id: randomUUID(), name: file.name.trim() ? file.name : "image", file, hidden };
+      return {
+        id: randomUUID(),
+        name: file.name.trim() ? file.name : "image",
+        file,
+        hidden,
+        addition,
+      };
     });
     addPreparingComposerImages(attachmentTargetKey, preparingImages);
     if (questionAttachmentTarget)
@@ -482,6 +572,8 @@ export function useComposerAttachmentIntake(input: {
       rememberComposerImageSource(file, result.file);
       compressed.push({ id, file: result.file });
     }
+    // A chip inserted beside text being composed would split it, so the draft takes both afterwards.
+    if (pendingInsertion) await composerEditorRef.current?.waitForComposition();
     pendingInsertion?.dispose();
     const movedThread = preparingImages.map(movedPreparingImageThread).find(Boolean);
     const completionTargetKey = movedThread ? composerTargetKey(movedThread) : attachmentTargetKey;
@@ -504,11 +596,12 @@ export function useComposerAttachmentIntake(input: {
           movedThread
             ? draftStore.addImages(movedThread, nextImages, {
                 onCapacityExceeded: (image) => unrestoredImageNames.push(image.name),
+                addition,
               })
             : nextImages.length === 1 && nextImages[0]
-              ? addComposerImage(nextImages[0])
+              ? addComposerImage(nextImages[0], addition)
               : nextImages.length > 1
-                ? addComposerImagesToDraft(nextImages)
+                ? addComposerImagesToDraft(nextImages, addition)
                 : [],
         ),
     );
@@ -564,6 +657,18 @@ export function useComposerAttachmentIntake(input: {
       await draftStore.appendPersistedAttachments(movedThread, storedImages, serialized);
     }
     return { inserted: insertedAny, staged: stagedCount };
+  };
+
+  /** Resolves with whether inline references were inserted and how many attachments the draft took. */
+  const stageComposerAttachments = (
+    files: File[],
+    options?: Parameters<typeof stageAddition>[2],
+  ): ReturnType<typeof stageAddition> => {
+    if (options?.addition) return stageAddition(options.addition, files, options);
+    // Opened in the tick the user added them, so whatever joins the draft while these compress
+    // or are read goes behind them. A .finally() call: the React Compiler cannot compile try/finally.
+    const addition = beginAttachmentAddition();
+    return stageAddition(addition, files, options).finally(() => endAttachmentAddition(addition));
   };
 
   const addComposerAttachments = async (

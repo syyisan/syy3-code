@@ -13,6 +13,7 @@ import type {
   OrchestrationV2ThreadStreamItem,
   OrchestrationV2TurnItem,
 } from "@t3tools/contracts";
+import { graphemePrefix } from "@t3tools/shared/graphemes";
 import {
   dedupeSubagentBodies,
   dedupeTurnItemBodies,
@@ -47,10 +48,11 @@ function truncateDetail(
   // The marker counts toward the cap, so projecting truncated text again leaves it unchanged.
   const budget = maxBytes - TRUNCATION_MARKER_BYTES;
   // UTF-8 needs at least one byte per UTF-16 unit; encode only a potentially fitting prefix.
-  const prefix = Buffer.from(value.slice(0, budget), "utf8")
-    .subarray(0, budget)
-    .toString("utf8")
-    .replace(/\uFFFD$/u, "");
+  // Streaming without a flush drops only a split final sequence, not a literal U+FFFD.
+  const prefix = new TextDecoder("utf-8", { ignoreBOM: true }).decode(
+    Buffer.from(value.slice(0, budget), "utf8").subarray(0, budget),
+    { stream: true },
+  );
   return `${prefix}${TRUNCATION_MARKER}`;
 }
 
@@ -67,15 +69,6 @@ export function boundFileChangeForStorage(item: OrchestrationV2TurnItem): Orches
   return bounded.diffStr === diffStr && bounded.oldStr === oldStr && bounded.newStr === newStr
     ? item
     : bounded;
-}
-
-// Built on first use: constructing an ICU segmenter slows the server's cold boot.
-let segmenter: Intl.Segmenter | undefined;
-
-function wholeCharacterPrefix(text: string, limit: number): string {
-  segmenter ??= new Intl.Segmenter(undefined, { granularity: "grapheme" });
-  const end = segmenter.segment(text).containing(limit)?.index ?? text.length;
-  return end > 0 ? text.slice(0, end) : text.slice(0, limit).replace(/[\uD800-\uDBFF]$/u, "");
 }
 
 function summarizeDynamicValue(value: unknown): unknown {
@@ -111,8 +104,7 @@ function summarizeDynamicValue(value: unknown): unknown {
     if (firstLine.length > 160) break;
   }
   return {
-    summary:
-      firstLine.length <= 160 ? firstLine : `${wholeCharacterPrefix(firstLine, 159).trimEnd()}…`,
+    summary: firstLine.length <= 160 ? firstLine : `${graphemePrefix(firstLine, 159).trimEnd()}…`,
     truncated: true,
   };
 }
@@ -192,14 +184,14 @@ export function projectTurnItemForWire(item: OrchestrationV2TurnItem): Orchestra
       return projected;
     }
     case "command_execution": {
-      const { output, ...projected } = item;
+      const { output, savedOutputPath: _savedOutputPath, ...projected } = item;
       // A successful search can print "ENOENT" or "exit code 2", so output text
       // decides only when the provider reported no exit code.
       const failed = commandIndicatesFailure(item);
       return {
         ...projected,
         ...(failed ? { outputIndicatesFailure: true } : {}),
-        ...(output?.trim() ? { outputOmitted: true } : {}),
+        ...(output?.trim() || item.savedOutputPath !== undefined ? { outputOmitted: true } : {}),
       };
     }
     case "file_change": {
@@ -217,12 +209,12 @@ export function projectTurnItemForWire(item: OrchestrationV2TurnItem): Orchestra
       };
     case "dynamic_tool": {
       const { output: rawOutput, ...projected } = item;
-      const output = compactDynamicToolOutput(rawOutput);
+      const output = compactDynamicToolOutput(rawOutput, item.toolName);
       return {
         ...projected,
         input: summarizeDynamicValue(item.input),
         ...(output === undefined ? {} : { output }),
-        ...(hasDynamicValue(rawOutput) ? { outputOmitted: true } : {}),
+        ...(hasDynamicValue(rawOutput) || item.outputExpired ? { outputOmitted: true } : {}),
       };
     }
     default:
@@ -328,6 +320,10 @@ function boundMcpAppResult(result: unknown): unknown {
   return { ...rest, content: bounded };
 }
 
+/** A detail request for one of these gets no item, which clients show as no longer available. */
+export const isToolOutputExpired = (item: OrchestrationV2TurnItem): boolean =>
+  item.type === "dynamic_tool" && item.outputExpired === true;
+
 export function projectTurnItemForDetail(item: OrchestrationV2TurnItem): OrchestrationV2TurnItem {
   switch (item.type) {
     case "command_execution":
@@ -390,14 +386,24 @@ export function projectContextHandoffForWire(
   };
 }
 
-/** Only the server that sent a move's bundle reads it back, from the stored thread. */
+/** Only the server that sent a move's upload reads it back, from the stored thread. */
 export function projectThreadHandoffForWire<
   T extends { readonly handoff?: OrchestrationV2ThreadHandoff | null | undefined },
 >(thread: T): T {
-  if (thread.handoff?.state !== "departing" || thread.handoff.sentBundle === undefined) {
+  if (
+    thread.handoff?.state !== "departing" ||
+    (thread.handoff.sentBundle === undefined &&
+      thread.handoff.sentScratch === undefined &&
+      thread.handoff.sentAttachments === undefined)
+  ) {
     return thread;
   }
-  const { sentBundle: _, ...handoff } = thread.handoff;
+  const {
+    sentBundle: _bundle,
+    sentScratch: _scratch,
+    sentAttachments: _attachments,
+    ...handoff
+  } = thread.handoff;
   return { ...thread, handoff };
 }
 

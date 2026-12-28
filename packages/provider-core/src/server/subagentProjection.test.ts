@@ -9,5 +9,6 @@ describe("subagentThreadTitle", () => {
 
     expect(title(`${"a".repeat(68)}😀 and more work.`)).toBe(`${"a".repeat(68)}...`);
     expect(title(`${"a".repeat(67)}😀 and more work.`)).toBe(`${"a".repeat(67)}😀...`);
+    expect(title(`${"a".repeat(67)}🇯🇵 and more work.`)).toBe(`${"a".repeat(67)}...`);
   });
 });

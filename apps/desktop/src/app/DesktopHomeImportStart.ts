@@ -1,10 +1,12 @@
 import * as Cause from "effect/Cause";
 import * as Exit from "effect/Exit";
 import * as Schema from "effect/Schema";
+import { APP_NAME } from "@t3tools/shared/appIdentity";
 import { msg } from "gt-i18n";
 
 import { m } from "../i18n/messages.ts";
 import {
+  DataHomeIsUpstreamError,
   DatabaseHasTwoNamesError,
   DatabaseNameCountUnknownError,
   DatabaseNamesUnknownError,
@@ -14,6 +16,7 @@ import {
 } from "./DesktopHomeImport.ts";
 
 const isEmptySourceDatabaseError = Schema.is(EmptySourceDatabaseError);
+const isDataHomeIsUpstreamError = Schema.is(DataHomeIsUpstreamError);
 const isDatabaseHasTwoNamesError = Schema.is(DatabaseHasTwoNamesError);
 const isDatabaseNamesUnknownError = Schema.is(DatabaseNamesUnknownError);
 const isDatabaseNameCountUnknownError = Schema.is(DatabaseNameCountUnknownError);
@@ -44,6 +47,17 @@ function describeFailure(
   homes: ReturnType<typeof startupImportHomes>,
 ): { readonly title: string; readonly detail: string } {
   const error = Cause.squash(cause);
+  if (isDataHomeIsUpstreamError(error)) {
+    return {
+      title: m(msg("This {appName} home is unavailable"), { appName: APP_NAME }),
+      detail: m(
+        msg(
+          "The data folder {folder} leads to {upstream}, where T3 Code or M3 Code keeps its data. {appName} would change that database so that the other app can no longer open it, so it does not start. Nothing was changed. Unset T3CODE_HOME, or set it to a separate folder for {appName}, then open {appName} again.",
+        ),
+        { folder: error.baseDir, upstream: error.upstreamHome, appName: APP_NAME },
+      ),
+    };
+  }
   if (isDatabaseHasTwoNamesError(error)) {
     return {
       title: m(msg("Your database needs attention")),

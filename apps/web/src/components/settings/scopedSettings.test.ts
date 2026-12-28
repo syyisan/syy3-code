@@ -8,6 +8,7 @@ import {
   type ServerSettingsPatch,
 } from "@t3tools/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
+import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { applyServerSettingsPatch } from "@t3tools/shared/serverSettings";
 import * as Cause from "effect/Cause";
 import { resolveWorktreeCleanup } from "@t3tools/shared/projectSettings";
@@ -26,6 +27,7 @@ import {
   resolveScopedSettingsTargets,
   scopedSettingsAreMixed,
   scopedSettingsSource,
+  scopedSettingsTargetMember,
   selectScopedSettingsEnvironments,
   settlePendingScopedWrites,
   type PendingScopedWrite,
@@ -63,6 +65,8 @@ vi.mock(import("./SettingsScopeContext"), async (original) => ({
     scope: hook.scope,
     environments: [environment("Server", { settings: hook.settings! })],
     deviceOnly: false,
+    targets: [],
+    target: null,
   })) as never,
 }));
 
@@ -194,6 +198,43 @@ describe("scoped settings targets", () => {
     expect(scopedSettingsSource(targets, ["enableProviderUpdateChecks"])).toBe("environment");
     expect(scopedSettingsAreMixed(targets, ["defaultAutoPull"])).toBe(true);
   });
+
+  it("pairs each target with its own environment's member when project IDs match", () => {
+    const sharedId = ProjectId.make("shared");
+    const memberA = {
+      ...laptopMember,
+      id: sharedId,
+      workspaceRoot: "/A/repo",
+      physicalProjectKey: `${laptop.environmentId}:/A/repo`,
+    };
+    const memberB = {
+      ...member,
+      id: sharedId,
+      workspaceRoot: "/B/repo",
+      physicalProjectKey: `${server.environmentId}:/B/repo`,
+    };
+    const shared = resolveSettingsScope(
+      { project: "shared-group" },
+      [
+        {
+          ...group,
+          ...memberA,
+          projectKey: "shared-group",
+          memberProjects: [memberA, memberB],
+          memberProjectRefs: [
+            { environmentId: laptop.environmentId, projectId: sharedId },
+            { environmentId: server.environmentId, projectId: sharedId },
+          ],
+        },
+      ],
+      environments,
+    );
+    const targets = resolveScopedSettingsTargets(shared, [laptop, server]);
+    expect(targets.map((target) => scopedSettingsTargetMember(shared, target))).toEqual([
+      memberA,
+      memberB,
+    ]);
+  });
 });
 
 describe("scoped settings writes", () => {
@@ -323,6 +364,18 @@ describe("scoped settings writes", () => {
         ],
       },
     });
+    const mail = (value: string, valueRedacted: boolean) => ({
+      enabled: true,
+      transport: {
+        type: "http" as const,
+        url: "https://mail.example.test/mcp",
+        headers: [],
+        oauth: {
+          clientId: "mine",
+          clientSecret: { value, sensitive: true, ...(valueRedacted ? { valueRedacted } : {}) },
+        },
+      },
+    });
     const save = (previous: ServerSettings["mcpServers"], saved: ServerSettings["mcpServers"]) =>
       persistScopedSettingsPatch(
         {
@@ -333,7 +386,9 @@ describe("scoped settings writes", () => {
               environmentId: server.environmentId,
               label: server.label,
               previous: { ...DEFAULT_SERVER_SETTINGS, mcpServers: previous },
-              patch: { mcpServers: { tracker: tracker("typed", false) } },
+              patch: {
+                mcpServers: { tracker: tracker("typed", false), mail: mail("typed", false) },
+              },
             },
           ],
           unavailableReason: null,
@@ -345,10 +400,173 @@ describe("scoped settings writes", () => {
         vi.fn(),
       );
 
-    const redacted = { tracker: tracker("", true) };
+    const redacted = { tracker: tracker("", true), mail: mail("", true) };
     expect((await save(redacted, redacted)).failedEnvironments).toEqual([]);
     expect((await save({}, redacted)).failedEnvironments).toEqual([]);
     expect((await save({}, {})).failedEnvironments).toEqual([
+      expect.objectContaining({
+        message: `This environment does not support this setting. Update ${APP_BASE_NAME} on it.`,
+      }),
+    ]);
+  });
+
+  it("accepts a field reset saved by an environment that cannot record what inherits", async () => {
+    const style = { ...DEFAULT_SERVER_SETTINGS.sourceControlWritingStyle, mode: "custom" as const };
+    const saves = (sourceControlWritingStyle: typeof style) => ({
+      ...DEFAULT_SERVER_SETTINGS,
+      projectSettingsOverrides: { [projectId]: { sourceControlWritingStyle } },
+    });
+    const plan = planScopedSettingsClear(
+      checkout,
+      [
+        environment("Server", {
+          settings: saves({ ...style, followChangeRequestTemplates: false }),
+        }),
+      ],
+      ["sourceControlWritingStyle"],
+      "followChangeRequestTemplates",
+    );
+    const { failedEnvironments } = await persistScopedSettingsPatch(
+      plan,
+      async () => ({ _tag: "Success" as const, value: saves(style) }),
+      vi.fn(),
+    );
+    expect(plan.serverWrites).toHaveLength(1);
+    expect(failedEnvironments).toEqual([]);
+  });
+
+  it("reports a project's MCP server an older environment dropped", async () => {
+    const tracker = {
+      enabled: true,
+      transport: { type: "stdio" as const, command: "tracker-mcp", args: [], env: [] },
+    };
+    const withServers = (
+      mcpServers: ServerSettings["projectSettingsOverrides"][ProjectId]["mcpServers"],
+    ) => ({
+      ...DEFAULT_SERVER_SETTINGS,
+      projectSettingsOverrides: { [projectId]: { mcpServers } },
+    });
+    const failures = async (
+      previous: ServerSettings,
+      patch: ServerSettingsPatch,
+      saved: ServerSettings,
+    ) => {
+      const { failedEnvironments } = await persistScopedSettingsPatch(
+        {
+          clientPatch: {},
+          hasClientWrite: false,
+          serverWrites: [
+            { environmentId: server.environmentId, label: server.label, previous, patch },
+          ],
+          unavailableReason: null,
+        },
+        async () => ({ _tag: "Success" as const, value: saved }),
+        vi.fn(),
+      );
+      return failedEnvironments.map(({ message }) => message);
+    };
+    const dropped = [
+      `This environment does not support this setting. Update ${APP_BASE_NAME} on it.`,
+    ];
+    const empty = DEFAULT_SERVER_SETTINGS;
+    const stored = withServers({ tracker });
+    const add = { setProjectMcpServer: { projectId, name: "tracker", server: tracker } };
+    expect(await failures(empty, add, stored)).toEqual([]);
+    expect(await failures(empty, add, empty)).toEqual(dropped);
+
+    const typed = {
+      ...tracker.transport,
+      env: [{ name: "TOKEN", value: "typed", sensitive: true }],
+    };
+    const redacted = {
+      ...tracker.transport,
+      env: [{ name: "TOKEN", value: "", sensitive: true, valueRedacted: true }],
+    };
+    const edit = {
+      setProjectMcpServer: {
+        projectId,
+        name: "tracker",
+        server: { enabled: true, transport: typed },
+      },
+    };
+    const edited = withServers({ tracker: { enabled: true, transport: redacted } });
+    expect(await failures(stored, edit, edited)).toEqual([]);
+    expect(await failures(edited, edit, edited)).toEqual([]);
+    expect(await failures(stored, edit, stored)).toEqual(dropped);
+
+    const off = { setProjectMcpServer: { projectId, name: "docs", server: { enabled: false } } };
+    expect(await failures(empty, off, withServers({ docs: { enabled: false } }))).toEqual([]);
+    expect(await failures(empty, off, empty)).toEqual(dropped);
+
+    const remove = { removeProjectMcpServer: { projectId, name: "tracker" } };
+    expect(await failures(stored, remove, empty)).toEqual([]);
+    expect(await failures(empty, remove, empty)).toEqual([]);
+    expect(await failures(stored, remove, stored)).toEqual(dropped);
+
+    const turned = (off: boolean) => ({ setAgentMcpServerOff: { name: "files", off } });
+    const without = { ...empty, disabledAgentMcpServers: ["files"] };
+    expect(await failures(empty, turned(true), without)).toEqual([]);
+    expect(await failures(empty, turned(true), empty)).toEqual(dropped);
+    expect(await failures(without, turned(false), empty)).toEqual([]);
+    expect(await failures(without, turned(false), without)).toEqual(dropped);
+
+    const starts = (eager: boolean) => ({ setMcpServerEager: { name: "files", eager } });
+    const eager = { ...empty, eagerMcpServers: ["files"] };
+    expect(await failures(empty, starts(true), eager)).toEqual([]);
+    expect(await failures(empty, starts(true), empty)).toEqual(dropped);
+    expect(await failures(eager, starts(false), empty)).toEqual([]);
+    expect(await failures(eager, starts(false), eager)).toEqual(dropped);
+  });
+
+  it("treats a redacted webhook URL replacement as saved while still reporting dropped saves", async () => {
+    const redacted = "\u2022\u2022\u2022\u2022\u2022\u2022";
+    const save = (previousUrl: string, nextUrl: string, savedUrl: string) =>
+      persistScopedSettingsPatch(
+        {
+          clientPatch: {},
+          hasClientWrite: false,
+          serverWrites: [
+            {
+              environmentId: server.environmentId,
+              label: server.label,
+              previous: {
+                ...DEFAULT_SERVER_SETTINGS,
+                webhookNotifications: {
+                  ...DEFAULT_SERVER_SETTINGS.webhookNotifications,
+                  url: previousUrl,
+                },
+              },
+              patch: { webhookNotifications: { url: nextUrl } },
+            },
+          ],
+          unavailableReason: null,
+        },
+        async () => ({
+          _tag: "Success" as const,
+          value: {
+            ...DEFAULT_SERVER_SETTINGS,
+            webhookNotifications: {
+              ...DEFAULT_SERVER_SETTINGS.webhookNotifications,
+              url: savedUrl,
+            },
+          },
+        }),
+        vi.fn(),
+      );
+
+    expect(
+      (await save(redacted, "https://hooks.example.test/next", redacted)).failedEnvironments,
+    ).toEqual([]);
+    expect(
+      (await save("", "https://hooks.example.test/first", redacted)).failedEnvironments,
+    ).toEqual([]);
+    expect((await save(redacted, "", "")).failedEnvironments).toEqual([]);
+    expect((await save("", "https://hooks.example.test/first", "")).failedEnvironments).toEqual([
+      expect.objectContaining({
+        message: `This environment does not support this setting. Update ${APP_BASE_NAME} on it.`,
+      }),
+    ]);
+    expect((await save(redacted, "", redacted)).failedEnvironments).toEqual([
       expect.objectContaining({
         message: `This environment does not support this setting. Update ${APP_BASE_NAME} on it.`,
       }),
@@ -633,6 +851,32 @@ describe("scoped settings writes", () => {
     ).toEqual([]);
   });
 
+  it("turns off project worktree cleanup without inheriting custom rules from the environment", () => {
+    const customEnvironment = environment("Server", {
+      settings: {
+        worktreeCleanup: {
+          mode: "custom",
+          rules: {
+            worktreeKeepWhen: "uncommitted-changes",
+            worktreeAfterDays: 7,
+            worktreeSettledAfterDays: 3,
+            worktreeOnMerge: true,
+            worktreeOnDelete: true,
+            worktreeUnchanged: true,
+          },
+        },
+        projectSettingsOverrides: {},
+      },
+    });
+    const plan = planScopedSettingsPatch(project, [customEnvironment], {
+      worktreeCleanup: { mode: "off" },
+    });
+    expect(plan.serverWrites).toHaveLength(1);
+    expect(plan.serverWrites[0]?.patch).toEqual({
+      projectSettingsOverrides: { [projectId]: { worktreeCleanup: { mode: "off" } } },
+    });
+  });
+
   // regression: #11541 device settings were written to the wrong scope
   it("scopes agent device access to projects while keeping hub and hosts environment-wide", () => {
     const plan = planScopedSettingsPatch(project, [laptop, server], {
@@ -739,6 +983,7 @@ describe("scoped settings writes", () => {
             customInstructions: "Keep it short.",
             followChangeRequestTemplates: true,
           },
+          sourceControlWritingStyleInherited: { followChangeRequestTemplates: true },
         },
       },
     });
@@ -790,6 +1035,7 @@ describe("scoped settings writes", () => {
             customInstructions: "",
             followChangeRequestTemplates: false,
           },
+          sourceControlWritingStyleInherited: { mode: "repo_conventions", customInstructions: "" },
         },
       },
     });
@@ -803,6 +1049,66 @@ describe("scoped settings writes", () => {
     expect(
       listProjectOverrides([writingOverride("custom")], ["sourceControlWritingStyle"], writingRow),
     ).toEqual([{ environmentId: server.environmentId, projectId }]);
+  });
+
+  it.each([
+    {
+      name: "a reset row of an override saved with every field fixed",
+      steps: ["resetTemplates"],
+      expected: { mode: "conventional_commits", followChangeRequestTemplates: false },
+    },
+    {
+      name: "a row reset after both rows were overridden",
+      steps: ["resetAll", "setTemplates", "setMode", "resetTemplates"],
+      expected: { mode: "conventional_commits", followChangeRequestTemplates: false },
+    },
+    {
+      name: "the writing row when only templates were overridden",
+      steps: ["resetAll", "setTemplates"],
+      expected: {
+        mode: "custom",
+        customInstructions: "Later.",
+        followChangeRequestTemplates: true,
+      },
+    },
+    {
+      name: "no row that was overridden again after its reset",
+      steps: ["resetTemplates", "setTemplates"],
+      expected: { mode: "conventional_commits", followChangeRequestTemplates: true },
+    },
+  ])("follows later environment changes for $name", ({ steps, expected }) => {
+    const key = "sourceControlWritingStyle";
+    const plans = {
+      resetAll: (target: typeof server) => planScopedSettingsClear(checkout, [target], [key]),
+      resetTemplates: (target: typeof server) =>
+        planScopedSettingsClear(checkout, [target], [key], "followChangeRequestTemplates"),
+      setTemplates: (target: typeof server) =>
+        planScopedSettingsPatch(checkout, [target], {
+          [key]: { followChangeRequestTemplates: true },
+        }),
+      setMode: (target: typeof server) =>
+        planScopedSettingsPatch(checkout, [target], { [key]: { mode: "conventional_commits" } }),
+    };
+    let settings = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
+      projectSettingsOverrides: {
+        [projectId]: {
+          [key]: {
+            mode: "conventional_commits",
+            customInstructions: "",
+            followChangeRequestTemplates: false,
+          },
+        },
+      },
+    });
+    for (const step of steps as (keyof typeof plans)[]) {
+      const write = plans[step](environment("Server", { settings })).serverWrites[0]!;
+      settings = applyServerSettingsPatch(settings, write.patch);
+    }
+    settings = applyServerSettingsPatch(settings, {
+      [key]: { mode: "custom", customInstructions: "Later.", followChangeRequestTemplates: false },
+    });
+
+    expect(resolveProjectSettings(settings, projectId).settings[key]).toMatchObject(expected);
   });
 
   it("never substitutes an environment-default write for an invalid scope", () => {
@@ -1118,7 +1424,7 @@ describe("scoped settings mixed values", () => {
       writes = settlePendingScopedWrites(
         writes,
         { save, environmentId },
-        (id) => [saved, waiting].find((env) => env.environmentId === id)?.serverConfig?.settings,
+        (id) => [saved, waiting].find((env) => env.environmentId === id),
         result,
       );
     };
@@ -1129,6 +1435,12 @@ describe("scoped settings mixed values", () => {
     settle(waiting.environmentId, applyServerSettingsPatch(waiting.serverConfig!.settings, patch));
     expect(writes.map(({ environmentId }) => environmentId)).toEqual([waiting.environmentId]);
     expect(mixed()).toBe(false);
+
+    // Reconnected, and another device put the old value back: unchanged settings keep their object.
+    const beforeReconnect = waiting;
+    waiting = { ...waiting, connection: { phase: "connected" } };
+    expect(mixed()).toBe(true);
+    waiting = beforeReconnect;
 
     waiting = environment("Server", { settings: { defaultRuntimeMode: "approval-required" } });
     expect(mixed()).toBe(true);

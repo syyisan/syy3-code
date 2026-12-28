@@ -45,9 +45,10 @@ import * as ProjectStore from "./ProjectStore.ts";
 import { sourceControlDefinitions } from "../sourceControl/sourceControlDefinitions.ts";
 import {
   legacyThreadPullRequestKey,
-  resolveThreadPullRequestChains,
-  threadPullRequestKeysEqual,
+  threadAuthoredPullRequest,
+  threadOwnsPullRequest,
   threadPullRequestKeyOf,
+  withStackLayers,
 } from "../sourceControl/threadPullRequests.ts";
 import { makeNoPullRequestRechecks } from "./noPullRequestRechecks.ts";
 import * as Orchestrator from "./Orchestrator.ts";
@@ -133,37 +134,6 @@ function settlementPullRequestLinks(
     const linkedAtMs = Date.parse(link.linkedAt);
     return Number.isNaN(linkedAtMs) || linkTerminalAtMs(link) >= linkedAtMs;
   });
-}
-
-// Agents also link PRs they handle from another checkout. A branch name alone
-// can match a different repository or a fork.
-function threadAuthoredPullRequest(
-  thread: Pick<ProjectionStore.ProjectionSettlementCandidate, "branchPullRequest">,
-) {
-  const branch = thread.branchPullRequest && legacyThreadPullRequestKey(thread.branchPullRequest);
-  return (link: SettlementPullRequestLink) =>
-    link.source === "created" ||
-    link.source === "manual" ||
-    (branch != null && threadPullRequestKeysEqual(link, branch));
-}
-
-/** A review thread settles with the pull request but does not speak for its branch. */
-function threadOwnsPullRequest(thread: ProjectionStore.ProjectionSettlementCandidate) {
-  const authored = threadAuthoredPullRequest(thread);
-  return (link: SettlementPullRequestLink) => link.reviewTarget === true || authored(link);
-}
-
-/** The owned links, with the rest of any stack one of them belongs to. */
-function withStackLayers(
-  links: ReadonlyArray<SettlementPullRequestLink>,
-  owns: (link: SettlementPullRequestLink) => boolean,
-) {
-  if (!links.some(owns)) return [];
-  return links.every(owns)
-    ? links
-    : resolveThreadPullRequestChains(links).flatMap(({ layers }) =>
-        layers.some(owns) ? layers : [],
-      );
 }
 
 function latestOwnedPullRequest(
@@ -262,21 +232,34 @@ export function isAutoSettlementCandidate(
 
 export const isSnoozed = ProjectionStore.isSnoozed;
 
+/** A thread archived unsettled never runs its settle script, so its children can't rely on it. */
+function runsOwnSettleScript(
+  thread: Pick<OrchestrationV2ThreadShell, "archivedAt" | "settledOverride">,
+): boolean {
+  return thread.archivedAt === null || thread.settledOverride === "settled";
+}
+
 /**
  * Another open thread in the worktree may still need what a settle script tears down, so only the
- * last one to leave runs it. Subagents that leave cleanup to a parent there, archived or not, don't
- * hold it back; a fork runs its own script, so it does.
+ * last one to leave runs it. Subagents that leave cleanup to a parent there, open or settled, don't
+ * hold it back; an open fork's user may still work there, so it does.
  */
 export function worktreeUsedByOtherThread(
   threadId: ThreadId,
   worktree: {
     readonly threads: ReadonlyArray<
-      Pick<OrchestrationV2ThreadShell, "id" | "settledOverride" | "lineage">
+      Pick<OrchestrationV2ThreadShell, "id" | "archivedAt" | "settledOverride" | "lineage">
     >;
-    readonly archivedThreads: ReadonlyArray<Pick<OrchestrationV2ThreadShell, "id">>;
+    readonly archivedThreads: ReadonlyArray<
+      Pick<OrchestrationV2ThreadShell, "id" | "archivedAt" | "settledOverride">
+    >;
   },
 ): boolean {
-  const ids = new Set([...worktree.threads, ...worktree.archivedThreads].map(({ id }) => id));
+  const cleaningUp = new Set(
+    [...worktree.threads, ...worktree.archivedThreads]
+      .filter(runsOwnSettleScript)
+      .map(({ id }) => id),
+  );
   return worktree.threads.some(
     (other) =>
       other.id !== threadId &&
@@ -284,7 +267,7 @@ export function worktreeUsedByOtherThread(
       !(
         other.lineage.relationshipToParent === "subagent" &&
         other.lineage.parentThreadId !== null &&
-        ids.has(other.lineage.parentThreadId)
+        cleaningUp.has(other.lineage.parentThreadId)
       ),
   );
 }
@@ -439,9 +422,8 @@ export const make = Effect.gen(function* () {
     const automaticSettlementEnabled = autoSettlementConfigured(settings);
     const threads = yield* projections.getSettlementCandidates(threadId);
     if (threads.length === 0) return;
-    const projectShells = yield* projectStore.listShells();
+    let projectShells = threadId === undefined ? yield* projectStore.listShells() : [];
     const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
-    const projects = new Map(projectShells.map((project) => [project.id, project]));
     for (const [key, readAtMs] of quietOpenReadAt) {
       if (nowMs - readAtMs >= QUIET_SYNC_INTERVAL_MS) quietOpenReadAt.delete(key);
     }
@@ -547,6 +529,17 @@ export const make = Effect.gen(function* () {
           thread.linkedPullRequest != null ||
           thread.branchPullRequest != null,
       );
+    const [lookup] = lookupCandidates;
+    if (threadId !== undefined && lookup !== undefined) {
+      // The checkout belongs to the thread, but its pull request can belong to another project.
+      const reference = lookup.linkedPullRequest ?? lookup.branchPullRequest;
+      const projectIds = [lookup.projectId];
+      if (reference != null && reference.projectId !== lookup.projectId) {
+        projectIds.push(reference.projectId);
+      }
+      projectShells = yield* projectStore.listShells({ projectIds });
+    }
+    const projects = new Map(projectShells.map((project) => [project.id, project]));
     const lookupCwdByThreadId = new Map<string, string>();
     yield* Effect.forEach(
       lookupCandidates,
@@ -932,17 +925,20 @@ export const make = Effect.gen(function* () {
       // The run that started this settlement's script dequeues it once its command is written.
       if (settleActions.get(threadId)?.at === settledAtMs) return;
       // The parent's worktree belongs to the parent; shared-worktree children
-      // skip duplicate cleanup there.
-      if (
-        thread.lineage.relationshipToParent === "subagent" &&
-        thread.lineage.parentThreadId !== null
-      ) {
+      // (subagents, forks, side chats) skip duplicate cleanup there.
+      if (thread.lineage.parentThreadId !== null) {
         const parent = yield* projections.getThread(thread.lineage.parentThreadId).pipe(
           Effect.catchTags({
             ProjectionStoreThreadNotFoundError: () => Effect.succeed(null),
           }),
         );
-        if (parent?.worktreePath === worktreePath) return yield* dequeue;
+        if (
+          parent?.worktreePath === worktreePath &&
+          parent.deletedAt === null &&
+          runsOwnSettleScript(parent)
+        ) {
+          return yield* dequeue;
+        }
       }
       const worktree = yield* projections.getShellSnapshot({ worktreePath });
       // Stays queued: the last thread to leave the worktree retries it.
@@ -1168,7 +1164,7 @@ export const make = Effect.gen(function* () {
   )(function* () {
     const settingsChanges = yield* settingsService.subscribeChanges;
     const mergedPullRequests = yield* pullRequests.subscribeMerges;
-    const events = orchestrator.streamDomainEvents;
+    const events = orchestrator.streamReactorEvents("withTurnItems");
     const initialSettings = yield* settingsService.getSettings.pipe(Effect.orDie);
     let lastSettlementSettings = autoSettlementSettingsKey(initialSettings);
     // Settlements whose script had not started before the last stop.

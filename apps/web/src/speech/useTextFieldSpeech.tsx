@@ -9,13 +9,18 @@ import {
 import { VoiceInputSetup } from "~/components/chat/VoiceInputSetup";
 import { primaryServerKeybindingsAtom } from "~/state/server";
 import { useDictationShortcut } from "./useDictationShortcut";
-import { useEnvironmentSpeechInput } from "./useEnvironmentSpeechInput";
+import {
+  useEnvironmentSpeechInput,
+  type VoiceInputPersistentDraft,
+} from "./useEnvironmentSpeechInput";
 
 /** Binds dictation to a plain textarea draft; the shortcut targets it only while it has focus. */
 export function useTextFieldSpeech(input: {
   readonly environmentId: EnvironmentId;
   readonly projectId?: ProjectId | null | undefined;
   readonly ownerKey: string;
+  readonly label?: string | null | undefined;
+  readonly persistentDraft?: VoiceInputPersistentDraft | undefined;
   readonly text: string;
   readonly textareaRef: RefObject<HTMLTextAreaElement | null>;
   readonly onTextChange: (text: string) => void;
@@ -31,6 +36,8 @@ export function useTextFieldSpeech(input: {
     environmentId: input.environmentId,
     projectId: input.projectId,
     ownerKey: input.ownerKey,
+    label: input.label,
+    persistentDraft: input.persistentDraft,
     disabled: input.disabled,
     offerSetup: false,
     readDraft: () => {
@@ -45,7 +52,7 @@ export function useTextFieldSpeech(input: {
       latest.current.onTextChange(text);
       window.requestAnimationFrame(() => {
         const field = latest.current.textareaRef.current;
-        if (!field) return;
+        if (!field?.isConnected) return;
         field.focus({ preventScroll: true });
         field.setSelectionRange(selection.start, selection.end);
       });
@@ -86,7 +93,8 @@ export function TextFieldSpeechControls({
         size="compact"
         state={speech.state}
         progress={null}
-        level={speech.level}
+        levelSource={speech.levelSource}
+        recordingLimitSeconds={speech.recordingLimitSeconds}
         finishShortcutLabel={speech.shortcutLabel}
         cancelShortcutLabel="Esc"
         disabled={disabled}
@@ -102,6 +110,7 @@ export function TextFieldSpeechControls({
           shortcutLabel={speech.shortcutLabel}
           disabled={disabled}
           onStart={() => void speech.start()}
+          onPrewarm={speech.prewarm}
         />
       ) : null}
       <VoiceInputSetup

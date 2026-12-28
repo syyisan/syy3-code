@@ -10,6 +10,7 @@ import {
   focusTerminal,
   focusTerminalOnNavigation,
   focusTerminalViewport,
+  isTerminalAwaitingMount,
   registerTerminalFocusTarget,
   restoreFocusOnThreadEnter,
 } from "./terminalFocus";
@@ -200,5 +201,49 @@ describe("thread focus restoration", () => {
     using _leave = { [Symbol.dispose]: thread.enter() };
 
     expect(document.activeElement).toBe(thread.composer);
+  });
+
+  it.each(["composer focus", "composer key", "composer press", "dialog field"] as const)(
+    "cancels a waiting terminal focus request on %s before mount",
+    (interaction) => {
+      using thread = mountThread(`cancel-pending-${interaction}`);
+      using _leave = { [Symbol.dispose]: thread.enter() };
+      const dialogField = document.createElement("input");
+      document.body.append(dialogField);
+      using _dialog = { [Symbol.dispose]: () => dialogField.remove() };
+      thread.composer.focus();
+
+      focusTerminal(thread.ref, "drawer");
+      const target = interaction === "dialog field" ? dialogField : thread.composer;
+      if (interaction === "composer key") {
+        target.dispatchEvent(new KeyboardEvent("keydown", { key: "a", bubbles: true }));
+      } else if (interaction === "composer press") {
+        target.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+      } else {
+        target.focus();
+      }
+
+      using drawer = thread.mountTerminal("drawer");
+      expect(document.activeElement).not.toBe(drawer.input);
+      expect(isTerminalAwaitingMount(document)).toBe(false);
+      if (interaction.endsWith("focus") || interaction === "dialog field") {
+        expect(document.activeElement).toBe(target);
+      }
+    },
+  );
+
+  it("takes focus from the composer until the requested terminal mounts", () => {
+    using thread = mountThread("await-mount");
+    using _leave = { [Symbol.dispose]: thread.enter() };
+    thread.composer.focus();
+
+    focusTerminal(thread.ref, "drawer");
+    expect(document.activeElement).toBe(document.body);
+    expect(isTerminalAwaitingMount(document)).toBe(true);
+    document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "l", bubbles: true }));
+
+    using drawer = thread.mountTerminal("drawer");
+    expect(document.activeElement).toBe(drawer.input);
+    expect(isTerminalAwaitingMount(document)).toBe(false);
   });
 });

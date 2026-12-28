@@ -623,6 +623,52 @@ function setThemeHalf(appearance: ThemeAppearance, themeId: string | null): bool
   return true;
 }
 
+/**
+ * Follows ids a collection update replaced; refreshTheme paints the result. `appearanceMode` is
+ * the one from before the update, because an unstored mode is read off the theme that went away.
+ */
+export function moveThemeSelection(
+  movedIds: ReadonlyMap<string, ThemeHalves>,
+  appearanceMode: ThemePreferenceMode,
+): boolean {
+  if (typeof window === "undefined") return false;
+  const storage = window.localStorage;
+  try {
+    const halves = readStoredThemeHalvesRaw();
+    const nextHalves = { ...halves };
+    for (const appearance of ["light", "dark"] as const) {
+      const moved = movedIds.get(halves[appearance] ?? "")?.[appearance];
+      if (moved !== undefined) nextHalves[appearance] = moved;
+    }
+    const movedTheme = movedIds.get(storage.getItem(STORAGE_KEY) ?? "");
+    const nextTheme = movedTheme?.light ?? movedTheme?.dark;
+    // A split pair leaves its light theme as the base, which cannot paint dark mode.
+    if (movedTheme?.light !== undefined && movedTheme.dark !== undefined) {
+      nextHalves.dark ??= movedTheme.dark;
+    }
+    if (nextHalves.light !== halves.light || nextHalves.dark !== halves.dark) {
+      storage.setItem(THEME_HALVES_STORAGE_KEY, JSON.stringify(nextHalves));
+    }
+    if (nextTheme !== undefined) {
+      if (!isThemePreferenceMode(storage.getItem(THEME_APPEARANCE_MODE_STORAGE_KEY))) {
+        writeAppearanceModePreference(appearanceMode);
+      }
+      writeThemePreference(nextTheme);
+    }
+  } catch (cause) {
+    const error = isThemeStorageError(cause)
+      ? cause
+      : new ThemeStorageError({ operation: "write", storageKey: THEME_HALVES_STORAGE_KEY, cause });
+    console.error(error.message, {
+      operation: error.operation,
+      storageKey: error.storageKey,
+      ...safeErrorLogAttributes(error),
+    });
+    return false;
+  }
+  return true;
+}
+
 function clearThemeHalves(): boolean {
   if (typeof window === "undefined") return false;
   try {

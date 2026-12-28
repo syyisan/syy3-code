@@ -22,8 +22,9 @@ export type WebhookRequest = typeof WebhookRequest.Type;
 
 export interface ScheduleTrigger {
   readonly kind: "schedule";
-  /** Stable across restarts: where this trigger's next time is kept. */
+  /** Stable across restarts and equivalent daily schedule spellings. */
   readonly id: string;
+  readonly legacyId?: string;
   readonly schedule:
     | { readonly type: "interval"; readonly everyMs: number }
     | {
@@ -53,13 +54,33 @@ export type Trigger<Fires> = (ScheduleTrigger | WebhookTrigger | OpenedTrigger) 
 
 /** A run every so often, counted from when the last one was started. At least a minute. */
 export const every = (interval: Duration.Input): Trigger<Tick> => {
-  const everyMs = Duration.toMillis(durationOf(`every(${JSON.stringify(interval)})`, interval));
+  const label = `every(${typeof interval === "bigint" ? `${interval}n` : JSON.stringify(interval)})`;
+  const everyMs = Duration.toMillis(durationOf(label, interval));
+  if (!Number.isFinite(everyMs)) {
+    throw new Error(`${label} needs a finite interval.`);
+  }
   // The sweep would quietly stretch a shorter one to a minute.
   if (everyMs < 60_000) {
-    throw new Error(`every(${JSON.stringify(interval)}) is shorter than the shortest, one minute.`);
+    throw new Error(`${label} is shorter than the shortest, one minute.`);
   }
   return { kind: "schedule", id: `every:${everyMs}`, schedule: { type: "interval", everyMs } };
 };
+
+const dailyTime = ({ hour, minute }: { readonly hour: number; readonly minute: number }) =>
+  `${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
+
+const dailyId = (time: string, days: ReadonlyArray<number>) =>
+  `daily:${time}:${days.length === 0 || days.length === 7 ? "all" : days.join(",")}`;
+
+export function currentScheduleId(id: string): string {
+  const match = /^daily:(.*):([^:]*)$/s.exec(id);
+  if (match === null) return id;
+  const [, timeText = "", dayText = ""] = match;
+  const time = parseTimeOfDay(timeText);
+  const days = dayText === "" || dayText === "all" ? [] : dayText.split(",");
+  if (time === null || !days.every((day) => /^[0-6]$/.test(day))) return id;
+  return dailyId(dailyTime(time), [...new Set(days.map(Number))].toSorted());
+}
 
 /**
  * A run at a time of day (`"09:00"`) on the server's clock, on every day or on the given weekdays
@@ -72,18 +93,23 @@ export const daily = (
   checkOptions(`daily("${timeOfDay}")`, options, ["weekdays"]);
   const weekdays = options?.weekdays;
   // Read once here: a time the schedule cannot read would otherwise never fire, without a word.
-  if (parseTimeOfDay(timeOfDay) === null) {
+  const time = parseTimeOfDay(timeOfDay);
+  if (time === null) {
     throw new Error(`daily("${timeOfDay}") needs a 24-hour time such as "09:00".`);
   }
   if (weekdays?.some((day) => !Number.isInteger(day) || day < 0 || day > 6)) {
     throw new Error(`daily's weekdays are 0 (Sunday) to 6 (Saturday), not ${weekdays.join(", ")}.`);
   }
+  const timeLabel = dailyTime(time);
+  const id = dailyId(timeLabel, [...new Set(weekdays)].toSorted());
+  const legacyId = `daily:${timeOfDay}:${weekdays?.toSorted().join(",") ?? "all"}`;
   return {
     kind: "schedule",
-    id: `daily:${timeOfDay}:${weekdays?.toSorted().join(",") ?? "all"}`,
+    id,
+    ...(legacyId === id ? {} : { legacyId }),
     schedule: {
       type: "fixed_time",
-      timeOfDay,
+      timeOfDay: timeLabel,
       ...(weekdays === undefined ? {} : { weekdays: [...weekdays] }),
     },
   };
@@ -102,14 +128,22 @@ export const webhook = (
   return { kind: "webhook", name, key: options?.key };
 };
 
-/** Refuses two hooks of one name, or two triggers that would fire on the same thing. */
-export const checkTriggers = (
+export const checkTriggers = <T extends ScheduleTrigger | WebhookTrigger | OpenedTrigger>(
   workflow: string,
-  triggers: ReadonlyArray<ScheduleTrigger | WebhookTrigger | OpenedTrigger>,
+  triggers: ReadonlyArray<T>,
 ) => {
   const seen = new Set<string>();
-  for (const trigger of triggers) {
-    const id = trigger.kind === "webhook" ? `webhook:${trigger.name}` : trigger.id;
+  const schedules = new Set<string>();
+  return triggers.filter((trigger) => {
+    // Labels are all-of, so repeats match the same issues; saved ids keep them to keep cursors.
+    const id =
+      trigger.kind === "webhook"
+        ? `webhook:${trigger.name}`
+        : trigger.kind === "issues"
+          ? openedId("issues", { ...trigger, labels: [...new Set(trigger.labels)] })
+          : trigger.kind === "schedule"
+            ? (trigger.legacyId ?? trigger.id)
+            : trigger.id;
     if (seen.has(id)) {
       throw new Error(
         trigger.kind === "webhook"
@@ -118,16 +152,17 @@ export const checkTriggers = (
       );
     }
     seen.add(id);
-  }
+    if (trigger.kind !== "schedule") return true;
+    // Equivalent spellings could coexist in older files. Keep their shared schedule loadable.
+    if (schedules.has(trigger.id)) return false;
+    schedules.add(trigger.id);
+    return true;
+  });
 };
 
 const openedId = (
   kind: OpenedTrigger["kind"],
-  options: {
-    readonly project: string;
-    readonly labels?: ReadonlyArray<string>;
-    readonly query?: string;
-  },
+  options: Pick<OpenedTrigger, "project" | "labels" | "query">,
 ) =>
   // A tuple, so no label or query can be read as part of another.
   JSON.stringify([kind, options.project, options.labels?.toSorted() ?? [], options.query ?? ""]);

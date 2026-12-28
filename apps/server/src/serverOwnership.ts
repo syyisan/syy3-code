@@ -5,6 +5,7 @@ import * as NodeSqlite from "node:sqlite";
 
 import { SERVER_EXIT_CODE_STATE_DIR_OWNED } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { isUpstreamStateDir } from "@t3tools/shared/upstreamHome";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -46,12 +47,15 @@ import {
 import { APP_CLI_COMMAND, APP_NAME } from "@t3tools/shared/appIdentity";
 export class ServerAlreadyRunningError extends Schema.TaggedError<ServerAlreadyRunningError>()(
   "ServerAlreadyRunningError",
-  { stateDir: Schema.String },
+  { stateDir: Schema.String, upstream: Schema.optionalKey(Schema.Boolean) },
 ) {
   // Distinct exit codes let supervisors stop restarting an already-owned server.
   override readonly [Runtime.errorExitCode] = SERVER_EXIT_CODE_STATE_DIR_OWNED;
 
   override get message(): string {
+    if (this.upstream) {
+      return `T3 Code or M3 Code is running on ${this.stateDir}, so this ${APP_NAME} server did not start. The two cannot share a data folder: unset T3CODE_HOME, or set T3CODE_HOME or --base-dir to a folder of its own for ${APP_NAME}, then retry. Nothing was changed.`;
+    }
     return `A ${APP_NAME} server already owns ${this.stateDir}. Stop that server, or use a separate T3 home and pair with it, then retry. No server was stopped. server-owner.sqlite is the ownership lock; do not delete it while a server is running.`;
   }
 }
@@ -251,6 +255,12 @@ const checkBootService = Effect.fn("checkBootService")(
 
 const ownershipLockPath = (stateDir: string) => NodePath.join(stateDir, "server-owner.sqlite");
 
+export const serverAlreadyRunning = (stateDir: string) =>
+  new ServerAlreadyRunningError({
+    stateDir,
+    ...(isUpstreamStateDir(stateDir) ? { upstream: true } : {}),
+  });
+
 /**
  * The lock is an exclusive transaction on `server-owner.sqlite`, which never
  * holds data and must never be unlinked: the OS releases it when the process
@@ -283,7 +293,7 @@ const openOwnershipLock = (stateDir: string) =>
     },
     catch: (cause) =>
       isSqliteBusy(cause)
-        ? new ServerAlreadyRunningError({ stateDir })
+        ? serverAlreadyRunning(stateDir)
         : new ServerOwnershipError({ stateDir, cause }),
   });
 
@@ -368,7 +378,7 @@ export const acquireServerOwnership = Effect.fn("acquireServerOwnership")(functi
     previous.value.ownerId === undefined &&
     (yield* legacyOwnerIsLive(previous.value))
   ) {
-    return yield* new ServerAlreadyRunningError({ stateDir });
+    return yield* serverAlreadyRunning(stateDir);
   }
   // Recheck under the lock. A launcher can mark an update pending while we wait for its child.
   yield* checkPendingServiceUpdate(stateDir);

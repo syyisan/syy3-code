@@ -29,6 +29,8 @@ const PRE_DISPATCH_CODES = new Set([
   "CERT_HAS_EXPIRED",
   "DEPTH_ZERO_SELF_SIGNED_CERT",
   "SELF_SIGNED_CERT_IN_CHAIN",
+  "UNABLE_TO_GET_ISSUER_CERT",
+  "UNABLE_TO_GET_ISSUER_CERT_LOCALLY",
   "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
   "ERR_TLS_CERT_ALTNAME_INVALID",
 ]);
@@ -131,6 +133,7 @@ const make = Effect.gen(function* () {
         Effect.map((value) => value.trim()),
         Effect.mapError(
           () =>
+            // oxlint-disable-next-line t3code/require-error-cause -- this message is relayed to the API caller; the secret store's error stays out of it
             new InferenceRoutingError({
               reason: "secret_unreadable",
               message: "Could not read the server's API key.",

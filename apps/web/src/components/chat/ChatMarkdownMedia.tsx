@@ -1,12 +1,24 @@
+import { projectPanelPath } from "@t3tools/client-runtime/project-entry-path";
 import { mediaFileReference, mediaUrlReference } from "@t3tools/client-runtime/media-reference";
-import type { AssetResource, EnvironmentId, SOURCE_CONTROL_MEDIA_ASSET } from "@t3tools/contracts";
-import { isWindowsAbsolutePath } from "@t3tools/shared/path";
+import {
+  type AssetImageDimensions,
+  type AssetResource,
+  type EnvironmentId,
+  type ScopedThreadRef,
+  SOURCE_CONTROL_MEDIA_ASSET,
+} from "@t3tools/contracts";
+import {
+  isWindowsAbsolutePath,
+  normalizeProjectPathForComparison,
+  resolveWorkspaceFilePath,
+} from "@t3tools/shared/path";
 import { msg, useGT, useMessages } from "gt-react";
 import { TriangleAlertIcon } from "lucide-react";
 import {
   createContext,
   memo,
   use,
+  useId,
   useState,
   type ComponentProps,
   type CSSProperties,
@@ -22,7 +34,10 @@ import {
 import type { MessageResolver } from "../../i18n/messages";
 import { cn } from "../../lib/utils";
 import { DRIVE_COLON } from "@t3tools/shared/markdownClipboard";
-import { useRightPanelStore } from "../../rightPanelStore";
+import { rightPanelHostRef, useRightPanelStore } from "../../rightPanelStore";
+import { readProject, readThreadShell } from "../../state/entities";
+import { AnimatedImageBadge } from "../media/AnimatedImageBadge";
+import type { AnimatedImageSource } from "../media/animatedImageProbe";
 import { cancelDetachedImage } from "../media/cancelDetachedImage";
 import { MediaActions, type MediaActionSource } from "../media/MediaActions";
 import { MediaVideoPlayer } from "../media/MediaVideoPlayer";
@@ -232,10 +247,13 @@ export function ChatMarkdownImage(props: {
     | undefined;
   readonly actionsSource: MediaActionSource;
   readonly originalUrl?: string | undefined;
+  /** Set when `src` comes from the user's own server; without it the image is another site's. */
+  readonly servedFile?: Pick<AnimatedImageSource, "name"> | undefined;
   readonly onImageExpand?: ((preview: ExpandedImagePreview) => void) | undefined;
 }) {
   const gt = useGT();
   const m = useMessages();
+  const anchorName = `--image-${useId().replace(/[^\w-]/g, "")}`;
   const [loadedSrc, setLoadedSrc] = useState<string | null>(null);
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
   const src = props.src ?? loadedSrc;
@@ -266,25 +284,33 @@ export function ChatMarkdownImage(props: {
 
   if (settled) {
     return (
-      <MediaActions source={props.actionsSource}>
-        <img
-          {...props.imageProps}
-          ref={markLoadedIfComplete}
+      <>
+        <MediaActions source={props.actionsSource}>
+          <img
+            {...props.imageProps}
+            ref={markLoadedIfComplete}
+            src={src}
+            alt={props.alt}
+            data-markdown-copy={props.copyMarkdown}
+            decoding="async"
+            loading="lazy"
+            className={cn(
+              CHAT_MARKDOWN_IMAGE_SIZE_CLASS_NAME,
+              props.className,
+              props.onImageExpand && "cursor-zoom-in",
+            )}
+            style={{ ...props.style, anchorName }}
+            {...expandableMarkdownImageProps(props.onImageExpand, props.alt, m)}
+            {...imageEvents(src)}
+          />
+        </MediaActions>
+        <AnimatedImageBadge
           src={src}
-          alt={props.alt}
-          data-markdown-copy={props.copyMarkdown}
-          decoding="async"
-          loading="lazy"
-          className={cn(
-            CHAT_MARKDOWN_IMAGE_SIZE_CLASS_NAME,
-            props.className,
-            props.onImageExpand && "cursor-zoom-in",
-          )}
-          style={props.style}
-          {...expandableMarkdownImageProps(props.onImageExpand, props.alt, m)}
-          {...imageEvents(src)}
+          name={props.servedFile?.name}
+          external={props.servedFile === undefined}
+          anchorName={anchorName}
         />
-      </MediaActions>
+      </>
     );
   }
   if (!props.standalone) {
@@ -384,11 +410,39 @@ type ChatMarkdownAssetResource = Extract<
     readonly _tag:
       | "attachment"
       | "workspace-file"
+      | "draft-workspace-file"
       | "media-file"
       | typeof SOURCE_CONTROL_MEDIA_ASSET
       | "tool-output-image";
   }
 >;
+
+export function threadPanelRoot(ref: ScopedThreadRef): string | undefined {
+  const shell = readThreadShell(ref);
+  if (!shell) return undefined;
+  return (
+    shell.worktreePath ??
+    (shell.projectId
+      ? readProject({ environmentId: ref.environmentId, projectId: shell.projectId })?.workspaceRoot
+      : undefined)
+  );
+}
+
+// The panel reads relative paths from its host thread's folder. A pull request body's `cwd` is
+// the checkout of its repository, and a side chat's can be its own folder.
+export function resolvePanelFilePath(
+  threadRef: ScopedThreadRef,
+  path: string,
+  workspaceRoot: string | undefined,
+): string {
+  const panelRoot = threadPanelRoot(rightPanelHostRef(threadRef));
+  return workspaceRoot &&
+    panelRoot !== undefined &&
+    normalizeProjectPathForComparison(workspaceRoot) !==
+      normalizeProjectPathForComparison(panelRoot)
+    ? resolveWorkspaceFilePath(path, workspaceRoot)
+    : path;
+}
 
 export function assetMediaActionsSource(input: {
   readonly environmentId: EnvironmentId;
@@ -404,9 +458,11 @@ export function assetMediaActionsSource(input: {
   const path =
     resource._tag === "media-file"
       ? resource.path
-      : resource._tag === "workspace-file" && input.workspaceRoot
-        ? `${input.workspaceRoot.replace(/[\\/]+$/, "")}/${resource.path}`
-        : undefined;
+      : resource._tag === "draft-workspace-file"
+        ? `${resource.cwd.replace(/[\\/]+$/, "")}/${resource.path}`
+        : resource._tag === "workspace-file" && input.workspaceRoot
+          ? `${input.workspaceRoot.replace(/[\\/]+$/, "")}/${resource.path}`
+          : undefined;
   const reference = path
     ? mediaFileReference(path, input.workspaceRoot)
     : input.originalUrl
@@ -421,10 +477,15 @@ export function assetMediaActionsSource(input: {
     ...(reference ? { reference } : {}),
     ...(relativePath && (resource._tag === "media-file" || resource._tag === "workspace-file")
       ? {
-          onOpenFile: () =>
+          onOpenFile: () => {
+            const target = { environmentId, threadId: resource.threadId };
             useRightPanelStore
               .getState()
-              .openFile({ environmentId, threadId: resource.threadId }, relativePath),
+              .openFile(
+                target,
+                resolvePanelFilePath(target, projectPanelPath(relativePath), input.workspaceRoot),
+              );
+          },
         }
       : {}),
   };
@@ -440,6 +501,8 @@ export const ChatMarkdownAssetImage = memo(function ChatMarkdownAssetImage(props
   readonly standalone?: boolean | undefined;
   readonly maxHeightRem?: number | undefined;
   readonly style?: CSSProperties | undefined;
+  /** The image's size known before its asset URL arrives, such as one its message recorded. */
+  readonly knownSize?: AssetImageDimensions | undefined;
   readonly className?: string | undefined;
   readonly imageProps?:
     | Omit<ComponentProps<"img">, "src" | "alt" | "className" | "style">
@@ -460,7 +523,9 @@ export const ChatMarkdownAssetImage = memo(function ChatMarkdownAssetImage(props
     resource,
     workspaceMutationId !== undefined &&
       props.kind !== "video" &&
-      (resource._tag === "media-file" || resource._tag === "workspace-file")
+      (resource._tag === "media-file" ||
+        resource._tag === "workspace-file" ||
+        resource._tag === "draft-workspace-file")
       ? workspaceMutationId
       : undefined,
   );
@@ -482,15 +547,16 @@ export const ChatMarkdownAssetImage = memo(function ChatMarkdownAssetImage(props
       : fallbackSrc === undefined
         ? null
         : fallbackSrc + (props.srcFragment ?? "");
-  const knownSize = assetUrl._tag === "Success" ? assetUrl.imageDimensions : undefined;
+  const knownSize =
+    (assetUrl._tag === "Success" ? assetUrl.imageDimensions : undefined) ?? props.knownSize;
   const maxHeightRem = props.maxHeightRem ?? 30;
   const unavailable = assetUrl._tag === "Failure" && fallbackSrc === undefined;
   const style =
     props.style ??
-    (knownSize
-      ? authoredImageSizeStyle(knownSize.width, knownSize.height, maxHeightRem)
-      : unavailable
-        ? unavailableImageSizeStyle(maxHeightRem)
+    (unavailable
+      ? unavailableImageSizeStyle(maxHeightRem)
+      : knownSize
+        ? authoredImageSizeStyle(knownSize.width, knownSize.height, maxHeightRem)
         : maxHeightRem !== 30
           ? { maxHeight: `${maxHeightRem}rem` }
           : undefined);
@@ -540,6 +606,10 @@ export const ChatMarkdownAssetImage = memo(function ChatMarkdownAssetImage(props
       imageProps={props.imageProps}
       actionsSource={actionsSource}
       originalUrl={props.originalUrl}
+      servedFile={
+        // The server requests source control media from its host again for each read.
+        assetUrl._tag === "Success" && resource._tag !== SOURCE_CONTROL_MEDIA_ASSET ? {} : undefined
+      }
       onImageExpand={props.onImageExpand}
     />
   );

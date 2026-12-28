@@ -244,6 +244,7 @@ const countHttpQuotaReadsAfterProfileSwitch = (
         invalidate: () => Effect.void,
       }),
       ServerSettings.layerTest({
+        refreshUsagePeriodically: true,
         usageLimitSources: {
           [UsageLimitSourceId.make("quota")]: {
             kind: "http",
@@ -508,10 +509,18 @@ it.effect("the background poll reads a hub every 5 minutes, and a refresh reads 
     expect(reads).toBe(2);
     yield* sources.refresh;
     expect(reads).toBe(3);
+
+    const settings = yield* ServerSettings.ServerSettingsService;
+    yield* settings.updateSettings({ refreshUsagePeriodically: false });
+    yield* TestClock.adjust("1 hour");
+    expect(reads).toBe(3);
+    yield* sources.refresh;
+    expect(reads).toBe(4);
   }).pipe(
     Effect.provide([
       ServerSettings.layerTest({
         backgroundActivity: { profile: "performance", schemaVersion: 1, overrides: {} },
+        refreshUsagePeriodically: true,
         usageLimitSources: {
           [UsageLimitSourceId.make("hub")]: {
             kind: "cliproxy",

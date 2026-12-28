@@ -5,6 +5,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import {
@@ -52,9 +53,9 @@ const BitbucketApiEnvConfig = Config.all({
   baseUrl: Config.String("T3CODE_BITBUCKET_API_BASE_URL").pipe(
     Config.withDefault(DEFAULT_API_BASE_URL),
   ),
-  accessToken: Config.String("T3CODE_BITBUCKET_ACCESS_TOKEN").pipe(Config.option),
+  accessToken: Config.Redacted("T3CODE_BITBUCKET_ACCESS_TOKEN").pipe(Config.option),
   email: Config.String("T3CODE_BITBUCKET_EMAIL").pipe(Config.option),
-  apiToken: Config.String("T3CODE_BITBUCKET_API_TOKEN").pipe(Config.option),
+  apiToken: Config.Redacted("T3CODE_BITBUCKET_API_TOKEN").pipe(Config.option),
 });
 
 // Server and Data Center use a different API; a custom Cloud endpoint must be explicit.
@@ -125,6 +126,7 @@ export class BitbucketResponseError extends Schema.TaggedError<BitbucketResponse
     responseBodyLength: NonNegativeInt,
     retryAt: Schema.optional(Schema.Number),
     userFacingDetail: Schema.optional(Schema.String),
+    credentialed: Schema.optional(Schema.Boolean),
   },
 ) {
   get detail(): string {
@@ -580,9 +582,9 @@ const resolveCredential = Effect.fn("BitbucketApi.resolveCredential")(function* 
   return (
     credentialFrom({ accessToken, email: settings.email, apiToken }) ??
     credentialFrom({
-      accessToken: Option.getOrElse(env.accessToken, () => ""),
+      accessToken: Option.getOrElse(Option.map(env.accessToken, Redacted.value), () => ""),
       email: Option.getOrElse(env.email, () => ""),
-      apiToken: Option.getOrElse(env.apiToken, () => ""),
+      apiToken: Option.getOrElse(Option.map(env.apiToken, Redacted.value), () => ""),
     })
   );
 });
@@ -649,6 +651,7 @@ const responseError = Effect.fn("BitbucketApi.responseError")(function* (
     status: response.status,
     responseBodyLength: collected.text.length,
     retryAt,
+    credentialed: response.request.headers.authorization !== undefined,
   });
 });
 

@@ -21,8 +21,13 @@ export async function runCliCommand() {
   ignoreMacosTypeOfServiceEinval();
   extendConnectionAttemptTimeout();
   if (command === "__remove-worktree-contents") {
-    const { removeWorktreeContents } = await import("./vcs/worktreeContentsWorker.ts");
-    removeWorktreeContents(process.argv[3]!);
+    const { processStart } = await import("./process/processStart.ts");
+    const { runWorktreeContentsRemoval } = await import("./vcs/worktreeContentsWorker.ts");
+    runWorktreeContentsRemoval(process.argv[3]!, {
+      mark: process.argv[4]!,
+      pid: Number(process.argv[5]),
+      workerStart: (await processStart(process.pid)) ?? null,
+    });
   } else if (command === "__document-text") {
     const { extractDocumentText } = await import("./provider/documentTextWorker.ts");
     try {
@@ -43,6 +48,8 @@ export async function runCliCommand() {
     const { runManagedChatGptTokenCli } = await import("./cli/managedChatGptToken.ts");
     await runManagedChatGptTokenCli(process.argv.slice(3));
   } else if (command === "acp-mcp-bridge" || command === "acp-mcp-call") {
+    // Spawned per ACP session and per fallback tool call, so reuse the compiled Effect chunks.
+    enableCliCompileCache();
     const { runAcpMcpCliFastPath } = await import("./mcp/AcpMcpStdioBridge.ts");
     await runAcpMcpCliFastPath(command, process.argv.slice(3));
   } else if (command === "noname-acp") {

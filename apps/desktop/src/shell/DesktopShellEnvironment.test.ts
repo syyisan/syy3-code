@@ -57,6 +57,7 @@ function makeProcess(output: string, exitCode = 0): ChildProcessSpawner.ChildPro
     stderr: Stream.empty,
     all: stdout,
     exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(exitCode)),
+    exitStatus: Effect.succeed({ _tag: "Exited", code: ChildProcessSpawner.ExitCode(exitCode) }),
     isRunning: Effect.succeed(false),
     kill: () => Effect.void,
     stdin: Sink.drain,
@@ -77,6 +78,10 @@ function makeSlowProcess(
     stderr: Stream.empty,
     all: stdout,
     exitCode: Effect.as(Effect.sleep(delay), ChildProcessSpawner.ExitCode(0)),
+    exitStatus: Effect.as(Effect.sleep(delay), {
+      _tag: "Exited",
+      code: ChildProcessSpawner.ExitCode(0),
+    }),
     isRunning: Effect.succeed(true),
     kill: () => Effect.void,
     stdin: Sink.drain,
@@ -93,6 +98,7 @@ function makeHungProcess(): ChildProcessSpawner.ChildProcessHandle {
     stderr: Stream.never,
     all: Stream.never,
     exitCode: Effect.never,
+    exitStatus: Effect.never,
     isRunning: Effect.succeed(true),
     kill: () => Effect.never,
     stdin: Sink.drain,
@@ -804,6 +810,62 @@ describe("DesktopShellEnvironment", () => {
     }),
   );
 
+  it.effect(
+    "hydrates proxy variables unless either spelling is inherited, also from the cache",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const stateDir = yield* fs.makeTempDirectoryScoped();
+        const shellProxies = {
+          HTTP_PROXY: "http://shell:1",
+          http_proxy: "http://shell:2",
+          HTTPS_PROXY: "http://user:pass@shell:3",
+          https_proxy: "http://user:pass@shell:4",
+          ALL_PROXY: "socks5://shell:5",
+          all_proxy: "socks5://shell:6",
+          NO_PROXY: "shell.example",
+          no_proxy: "lower.example",
+        };
+        const base = { SHELL: "/bin/zsh", PATH: "/usr/bin" };
+        const proxies = (env: NodeJS.ProcessEnv) =>
+          Object.fromEntries(Object.entries(env).filter(([name]) => /_proxy$/iu.test(name)));
+
+        const missing: NodeJS.ProcessEnv = { ...base };
+        yield* runShellEnvironment({
+          env: missing,
+          stateDir,
+          platform: "darwin",
+          handler: () => envOutput({ PATH: "/usr/bin", ...shellProxies }),
+        });
+        const loopback = "127.0.0.1,localhost,::1";
+        const NO_PROXY = `${shellProxies.NO_PROXY},${loopback}`;
+        const no_proxy = `${shellProxies.no_proxy},${loopback}`;
+        assert.deepEqual(proxies(missing), { ...shellProxies, NO_PROXY, no_proxy });
+
+        const inherited = { https_proxy: "http://inherited:9", HTTP_PROXY: "" };
+        const { ALL_PROXY, all_proxy } = shellProxies;
+        const expected = { ...inherited, ALL_PROXY, all_proxy, NO_PROXY, no_proxy };
+        const explicit: NodeJS.ProcessEnv = { ...base, ...inherited };
+        yield* runShellEnvironment({
+          env: explicit,
+          stateDir,
+          platform: "darwin",
+          handler: () => envOutput({ PATH: "/usr/bin", ...shellProxies }),
+          use: (service) =>
+            Effect.gen(function* () {
+              yield* service.installIntoProcess;
+              const restored = Option.getOrThrow(yield* Stream.runHead(service.updates));
+              assert.equal(restored.environment.HTTPS_PROXY, null);
+              assert.equal(restored.environment.https_proxy, inherited.https_proxy);
+              assert.equal(restored.environment.ALL_PROXY, ALL_PROXY);
+              assert.equal(restored.environment.NO_PROXY, NO_PROXY);
+              return yield* service.awaitDiscovery;
+            }),
+        });
+        assert.deepEqual(proxies(explicit), expected);
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
   it.effect("hydrates a missing Azure CLI config directory from the login shell", () =>
     Effect.gen(function* () {
       const env: NodeJS.ProcessEnv = { SHELL: "/bin/zsh", PATH: "/usr/bin" };
@@ -1060,6 +1122,9 @@ describe("DesktopShellEnvironment", () => {
               stderr: Stream.empty,
               all: stdout,
               exitCode: slow.pipe(Effect.as(ChildProcessSpawner.ExitCode(0))),
+              exitStatus: slow.pipe(
+                Effect.as({ _tag: "Exited", code: ChildProcessSpawner.ExitCode(0) }),
+              ),
               isRunning: Effect.succeed(true),
               kill: () => Effect.void,
               stdin: Sink.drain,

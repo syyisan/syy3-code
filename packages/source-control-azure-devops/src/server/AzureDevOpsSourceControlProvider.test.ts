@@ -112,6 +112,111 @@ it.effect(
     ),
 );
 
+const OWN = "https://dev.azure.com/acme/project/_git/repo";
+// `az` answers a number from anywhere in the organization the remote names.
+const pullRequestCase = (input: {
+  readonly remoteUrl?: string;
+  readonly answered: string;
+  readonly currentName?: string;
+}) => {
+  const git: Array<string> = [];
+  const record = (name: string) =>
+    Effect.sync(() => {
+      git.push(name);
+    });
+  return {
+    git,
+    context: {
+      provider: {
+        kind: SourceControlProviderKind.make("azure-devops"),
+        name: "Azure DevOps",
+        baseUrl: "https://dev.azure.com",
+      },
+      remoteName: "origin",
+      remoteUrl: input.remoteUrl ?? OWN,
+    },
+    layer: Layer.mergeAll(
+      Layer.mock(AzureDevOpsCli.AzureDevOpsCli)({
+        getPullRequest: () =>
+          Effect.succeed({
+            number: 42,
+            title: "Change",
+            url: `${input.answered}/pullrequest/42`,
+            baseRefName: "main",
+            headRefName: "develop",
+            state: "open",
+            isCrossRepository: false,
+            closedAt: null,
+            mergedAt: null,
+            updatedAt: Option.none(),
+          }),
+        getRepositoryCloneUrls: () =>
+          Effect.succeed({
+            nameWithOwner: "project/repo",
+            url: input.currentName ?? OWN,
+            sshUrl: "",
+          }),
+      }),
+      TestSourceControlHost.layer({
+        git: {
+          listLocalBranchNames: () => Effect.succeed(["develop"]),
+          fetchRemoteBranch: () => record("fetchRemoteBranch"),
+          fetchRemoteTrackingBranch: () => record("fetchRemoteTrackingBranch"),
+          switchRef: (ref) => record("switchRef").pipe(Effect.as({ refName: ref.refName })),
+        },
+      }),
+    ),
+  };
+};
+
+it.effect.each([
+  { reference: "42", answered: "https://dev.azure.com/acme/project/_git/other" },
+  { reference: "42", answered: "https://dev.azure.com/acme/elsewhere/_git/repo" },
+  { reference: "https://dev.azure.com/globex/project/_git/repo/pullrequest/42", answered: OWN },
+])("refuses pull request $reference answered from $answered", ({ reference, answered }) => {
+  const { git, context, layer } = pullRequestCase({ answered });
+  return Effect.gen(function* () {
+    const provider = yield* AzureDevOpsSourceControlProvider.make;
+    const error = yield* Effect.flip(
+      provider.getChangeRequest({ cwd: "/repo", reference, context }),
+    );
+    assert.match(error.detail, /^Pull request #42 is in .+, not .+\.$/u);
+    assert.deepStrictEqual(git, []);
+  }).pipe(Effect.provide(layer));
+});
+
+it.effect("reads another repository's linked pull request but does not check it out", () => {
+  const answered = "https://dev.azure.com/acme/project/_git/other";
+  const { git, context, layer } = pullRequestCase({ answered });
+  const input = { cwd: "/repo", reference: `${answered}/pullrequest/42`, context };
+  return Effect.gen(function* () {
+    const provider = yield* AzureDevOpsSourceControlProvider.make;
+    assert.strictEqual((yield* provider.getChangeRequest(input)).number, 42);
+    const error = yield* Effect.flip(provider.checkoutChangeRequest(input));
+    assert.include(error.detail, "is in acme/project/_git/other, not acme/project/_git/repo");
+    assert.deepStrictEqual(git, []);
+  }).pipe(Effect.provide(layer));
+});
+
+it.effect.each([
+  { name: "another case", remoteUrl: "https://dev.azure.com/ACME/Project/_git/Repo" },
+  { name: "SSH", remoteUrl: "git@ssh.dev.azure.com:v3/acme/project/repo" },
+  { name: "the legacy host", remoteUrl: "https://acme.visualstudio.com/project/_git/repo" },
+  { name: "its old name", remoteUrl: "https://dev.azure.com/acme/project/_git/old-repo" },
+  {
+    name: "a short URL",
+    remoteUrl: "https://dev.azure.com/acme/_git/repo",
+    answered: "https://dev.azure.com/acme/repo/_git/repo",
+  },
+])("checks out its own pull request when the remote uses $name", ({ remoteUrl, answered }) => {
+  const { git, context, layer } = pullRequestCase({ remoteUrl, answered: answered ?? OWN });
+  return Effect.gen(function* () {
+    const provider = yield* AzureDevOpsSourceControlProvider.make;
+    yield* provider.checkoutChangeRequest({ cwd: "/repo", reference: "42", context });
+    assert.deepStrictEqual(git, ["fetchRemoteTrackingBranch", "switchRef"]);
+  }).pipe(Effect.provide(layer));
+});
+
 it.effect.each([
   [
     "creates a missing branch from the fetched head",

@@ -7,6 +7,7 @@ import {
   immediateThreadRelationships,
   orderWebThreadLineageRows,
   resolveMergeBackTargetThreadId,
+  selectLatestSubagentsByChildThread,
   resolveSideChatRowStatus,
   threadRelationshipRowStatus,
 } from "./threadRelationships.ts";
@@ -206,6 +207,30 @@ describe("thread relationships", () => {
         }),
       ]),
     );
+  });
+
+  it.each([
+    [{ status: "idle", parked: true }, "waiting"],
+    [{ status: "idle" }, "idle"],
+    [{ status: "running" }, "running"],
+  ])("shows a subagent of %o as %s", (subagent, shown) => {
+    const parent = ThreadId.make("thread-parent");
+    const child = ThreadId.make("thread-child");
+    const graph = deriveThreadRelationshipGraph({
+      threads: [],
+      projection: {
+        thread: {
+          id: parent,
+          forkedFrom: null,
+          lineage: { rootThreadId: parent, parentThreadId: null, relationshipToParent: null },
+        },
+        subagents: [{ childThreadId: child, ...subagent }],
+        contextTransfers: [],
+      } as never,
+    });
+    expect(graph.edges).toEqual([
+      expect.objectContaining({ targetThreadId: child, status: shown }),
+    ]);
   });
 
   it("treats a fork awaiting its first run as idle", () => {
@@ -531,5 +556,98 @@ describe("side chat row status", () => {
     expect(resolveSideChatRowStatus({ ...atRest, runtime: runtime("failed") }, true)).toBe(
       "running",
     );
+  });
+
+  it("prefers a newer pending follow-up over a completed task, but keeps a running task over a queued follow-up stamped later", () => {
+    const childA = ThreadId.make("thread-child-followup");
+    const childB = ThreadId.make("thread-child-running");
+    const earlier = DateTime.makeUnsafe("2026-06-01T10:00:00.000Z");
+    const later = DateTime.makeUnsafe("2026-06-01T10:05:00.000Z");
+
+    const selected = selectLatestSubagentsByChildThread([
+      {
+        id: "pending-after-completed",
+        childThreadId: childA,
+        status: "pending",
+        startedAt: null,
+        updatedAt: later,
+      },
+      {
+        id: "completed-older",
+        childThreadId: childA,
+        status: "completed",
+        startedAt: earlier,
+        updatedAt: earlier,
+      },
+      {
+        id: "queued-behind-running",
+        childThreadId: childB,
+        status: "pending",
+        startedAt: later,
+        updatedAt: later,
+      },
+      {
+        id: "still-running",
+        childThreadId: childB,
+        status: "running",
+        startedAt: earlier,
+        updatedAt: earlier,
+      },
+    ]);
+
+    expect(selected.get(childA)?.id).toBe("pending-after-completed");
+    expect(selected.get(childB)?.id).toBe("still-running");
+
+    const graph = deriveThreadRelationshipGraph({
+      threads: [],
+      projection: {
+        thread: {
+          id: current,
+          forkedFrom: null,
+          lineage: { rootThreadId: current, parentThreadId: null, relationshipToParent: null },
+        },
+        subagents: [
+          {
+            childThreadId: childA,
+            status: "pending",
+            startedAt: null,
+            updatedAt: later,
+          },
+          {
+            childThreadId: childA,
+            status: "completed",
+            startedAt: earlier,
+            updatedAt: earlier,
+          },
+          {
+            childThreadId: childB,
+            status: "pending",
+            startedAt: later,
+            updatedAt: later,
+          },
+          {
+            childThreadId: childB,
+            status: "running",
+            startedAt: earlier,
+            updatedAt: earlier,
+          },
+        ],
+        contextTransfers: [],
+      } as never,
+    });
+    expect(graph.edges).toEqual([
+      {
+        sourceThreadId: current,
+        targetThreadId: childA,
+        kind: "subagent",
+        status: "pending",
+      },
+      {
+        sourceThreadId: current,
+        targetThreadId: childB,
+        kind: "subagent",
+        status: "running",
+      },
+    ]);
   });
 });

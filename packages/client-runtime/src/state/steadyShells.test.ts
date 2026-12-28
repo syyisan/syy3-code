@@ -319,6 +319,7 @@ describe("createSteadyShellAtoms", () => {
       shellStateAtom: shellStates,
       rowActionsAtom: rowActions,
       connectionStateAtom: connections,
+      serverConfigValueAtom: Atom.family((_: EnvironmentId) => Atom.make(null)),
     });
     const registry = AtomRegistry.make();
     const release = registry.mount(steady.snapshotAtom(A));

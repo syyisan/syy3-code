@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { markdownProseDirection, textDirection } from "./textDirection";
+import {
+  hasRightToLeftLetter,
+  markdownFieldsDirection,
+  markdownProseDirection,
+  textDirection,
+} from "./textDirection";
 
 describe("textDirection", () => {
   it.each([
@@ -41,12 +46,39 @@ describe("textDirection", () => {
       "This long English sentence describes the technology sector in the U.S. هذه جملة عربية. وهذه جملة عربية أخرى.",
       "rtl",
     ],
+    ["Arabic after an unspaced em dash", "English—مرحبا بالعالم", "rtl"],
+    ["a sentence tie after an unspaced em dash", "Done. Hi—זה באמת עובד", "rtl"],
+    ["Hebrew words split by a zero-width space", "A שלום\u200Bעולם", "rtl"],
+    [
+      "sentences split by zero-width spaces",
+      "one\u200Btwo\u200Bthree\u200Bfour\u200Bfive.\u200Bשלום עולם.\u200Bשלום עולם",
+      "rtl",
+    ],
+    ["Arabic after an unspaced en dash", "English–مرحبا بالعالم", "rtl"],
+    ["a sentence tie after an unspaced en dash", "Done. Hi–זה באמת עובד", "rtl"],
+    ["sentences split by fullwidth question marks", "שלום! This is English？ مرحبا", "rtl"],
+    ["sentences split by fullwidth exclamation marks", "שלום! This is English！ مرحبا", "rtl"],
+    ["sentences split by fullwidth full stops", "שלום! This is English． مرحبا", "rtl"],
+    ["an abbreviation with fullwidth dots", "שלום! Try an Arabic greeting, i．e． مرحبا", "ltr"],
+    ["slash-joined Hebrew words", "English. שלום/עולם", "rtl"],
+    ["Arabic around a path with an Arabic file name", "راجع src/components/ui/forms/زر.tsx", "rtl"],
+    [
+      "Arabic around a file mention",
+      "راجع @apps/web/src/components/ChatView.tsx وأصلح الخطأ",
+      "rtl",
+    ],
   ])("reads %s", (_, text, direction) => {
     expect(textDirection(text)).toBe(direction);
   });
 
   it("leaves text without letters to its surroundings", () => {
     expect(textDirection("42 — 7 ✓")).toBeUndefined();
+  });
+});
+
+describe("hasRightToLeftLetter", () => {
+  it("does not count a byte order mark as a right-to-left letter", () => {
+    expect(hasRightToLeftLetter("\uFEFFHello")).toBe(false);
   });
 });
 
@@ -75,6 +107,21 @@ describe("markdownProseDirection", () => {
       "rtl",
     ],
     ["Hebrew around a URL", "ראה https://github.com/pingdotgg/t3code/pull/24050 לפני", "rtl"],
+    ["Hebrew after an uppercase URL scheme", "HTTP://example.org שלום", "rtl"],
+    ["Hebrew immediately after an angle autolink", "<https://example.org>שלום", "rtl"],
+    ["tildes inside Arabic prose", "API ~~~ هذا نص عربي واضح", "rtl"],
+    [
+      "Arabic around a tilde fence whose code holds a tilde run",
+      "تحقق:\n~~~js\nconst total = items.map((item) => item.price); // ~~~ later\nconsole.log(total);\n~~~\nهل يعمل؟",
+      "rtl",
+    ],
+    [
+      "Arabic inside a tilde fence after a tilde run with text behind it",
+      "API\n~~~\n~~~ x\nهذا نص عربي واضح\nهذا نص عربي واضح\n~~~",
+      "ltr",
+    ],
+    ["Arabic inside a quoted tilde fence", "API\n> ~~~\n> هذا نص عربي واضح\n> ~~~", "ltr"],
+    ["Arabic inside a list tilde fence", "API\n1. - ~~~\n     هذا نص عربي واضح\n     ~~~", "ltr"],
     ["English around inline code", "Should I edit `useMemo` or keep it?", "ltr"],
     ["English quoting one Hebrew word", "Please check the שלום label before the release", "ltr"],
   ])("reads %s", (_, markdown, direction) => {
@@ -83,5 +130,20 @@ describe("markdownProseDirection", () => {
 
   it("leaves markdown without prose letters to its surroundings", () => {
     expect(markdownProseDirection("```\nconst a = 1;\n```")).toBeUndefined();
+  });
+
+  it("reads flattened prose as one line, still without its fenced code", () => {
+    const markdown =
+      "هل يعمل\n~~~\nهذا نص عربي واضح جدا\n~~~\nهل يعمل الآن\nRun the full build again now";
+    expect(markdownProseDirection(markdown)).toBe("rtl");
+    expect(markdownProseDirection(markdown, { flatten: true })).toBe("ltr");
+  });
+});
+
+describe("markdownFieldsDirection", () => {
+  it("keeps a fence left open in one field from hiding the next", () => {
+    expect(
+      markdownFieldsDirection(["Review", "~~~js\nconst a = one;", "هل توافق على التغيير؟"]),
+    ).toBe("rtl");
   });
 });

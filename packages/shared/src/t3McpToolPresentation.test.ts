@@ -2,6 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   T3_MCP_TOOL_NAMES,
+  isT3McpToolName,
   resolveT3McpSummaryAction,
   resolveT3McpToolDefinition,
   resolveT3McpToolPresentation,
@@ -41,6 +42,22 @@ describe("resolveT3McpToolPresentation", () => {
   });
 });
 
+describe("isT3McpToolName", () => {
+  it.each(["mcp__t3-code__added_later", "@t3-code/added_later", "@mcp__t3-code__link_issue"])(
+    "knows %s by its server",
+    (name) => {
+      expect(isT3McpToolName(name)).toBe(true);
+    },
+  );
+
+  it.each(["@github/link_issue", "mcp__github__link_issue", "@t3", ""])(
+    "leaves %j to its own server",
+    (name) => {
+      expect(isT3McpToolName(name)).toBe(false);
+    },
+  );
+});
+
 describe("resolveT3McpToolDefinition", () => {
   it("labels an action tool call as the action it ran", () => {
     expect(
@@ -49,6 +66,12 @@ describe("resolveT3McpToolDefinition", () => {
     expect(resolveT3McpToolDefinition("t3_thread_transfer", { action: "fork" })?.displayName).toBe(
       resolveT3McpToolDefinition("t3_thread_fork")?.displayName,
     );
+    expect(
+      resolveT3McpToolDefinition("t3_thread_configure", { threadId: "thread" })?.labels,
+    ).toEqual(resolveT3McpToolDefinition("t3_thread_configuration")?.labels);
+    expect(
+      resolveT3McpToolDefinition("schedule_task", { args: { scheduledTaskId: "task-1" } })?.labels,
+    ).toEqual(resolveT3McpToolDefinition("update_scheduled_task")?.labels);
     expect(resolveT3McpToolDefinition("preview_act", { action: "unknown" })?.labels[2]).toBe(
       "Used",
     );
@@ -65,6 +88,12 @@ describe("resolveT3McpSummaryAction", () => {
       "thread-transfers",
     );
     expect(resolveT3McpSummaryAction("t3_thread_configure", {})).toBe("thread-configuration");
+    expect(
+      resolveT3McpSummaryAction("t3_thread_configure", {
+        toolName: "t3_thread_configure",
+        args: { modelSelection: { provider: "codex", model: "gpt-5" } },
+      }),
+    ).toBe("thread-configure");
     expect(resolveT3McpSummaryAction("schedule_task", { scheduledTaskId: "task-1" })).toBe(
       "schedule-update",
     );

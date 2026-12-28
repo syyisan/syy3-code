@@ -1,4 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off
+import { formatHeadlessServeOutput } from "@t3tools/shared/pairingOutput";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeHttps from "node:https";
@@ -17,7 +18,7 @@ class TlsRequestError extends Schema.TaggedError<TlsRequestError>()("TlsRequestE
 
 import { resolveBoundEndpoints } from "../environment/DirectEndpoints.ts";
 import { makePersistedServerRuntimeState } from "../serverRuntimeState.ts";
-import { formatHeadlessServeOutput, resolveHeadlessConnectionString } from "../startupAccess.ts";
+import { resolveHeadlessConnectionString } from "../startupAccess.ts";
 import {
   ensureLocalMtlsPki,
   isMtlsClientRevoked,

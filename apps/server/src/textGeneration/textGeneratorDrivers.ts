@@ -9,6 +9,7 @@ import {
 } from "effect/http";
 
 import { APP_NAME } from "@t3tools/shared/appIdentity";
+import { graphemePrefix } from "@t3tools/shared/graphemes";
 /** Where a text generator is reached, with its key already read from wherever settings keep it. */
 export interface TextGeneratorConnection {
   readonly baseUrl: string;
@@ -57,12 +58,18 @@ const describeStatus = (label: string, status: number, message: string | undefin
         : status === 429
           ? "is rate-limiting requests"
           : `returned HTTP ${status}`;
-  const detail = message?.trim().slice(0, 300);
+  const detail = graphemePrefix(message?.trim() ?? "", 300);
   return `${label} ${reason}${detail ? `: ${detail}` : "."}`;
 };
 
-const endpoint = (connection: TextGeneratorConnection, path: string) =>
-  `${connection.baseUrl.replace(/\/+$/, "")}${path}`;
+const endpoint = (connection: TextGeneratorConnection, path: string) => {
+  const url = new URL(connection.baseUrl);
+  // The settings schema accepts a trailing empty "?" or "#"; drop them so the path lands in the pathname.
+  url.search = "";
+  url.hash = "";
+  url.pathname = `${url.pathname.replace(/\/+$/, "")}${path}`;
+  return url.toString();
+};
 
 /** Sends a request and decodes a 2xx JSON body; anything else becomes a readable error. */
 const sendJson = Effect.fn("TextGenerator.sendJson")(function* <S extends Schema.Top>(
@@ -127,8 +134,8 @@ const readModel = (entry: { readonly id: string; readonly name?: string | null |
 const ChatCompletion = Schema.Struct({
   choices: Schema.Array(
     Schema.Struct({
-      finish_reason: Schema.NullOr(Schema.String),
-      message: Schema.Struct({ content: Schema.NullOr(Schema.String) }),
+      finish_reason: Schema.optional(Schema.NullOr(Schema.String)),
+      message: Schema.Struct({ content: Schema.optional(Schema.NullOr(Schema.String)) }),
     }),
   ),
 });
@@ -175,7 +182,7 @@ const openAICompatible: TextGeneratorDriver = {
 
 const ANTHROPIC_VERSION = "2023-06-01";
 const AnthropicMessage = Schema.Struct({
-  stop_reason: Schema.NullOr(Schema.String),
+  stop_reason: Schema.optional(Schema.NullOr(Schema.String)),
   content: Schema.Array(
     Schema.Struct({ type: Schema.String, text: Schema.optional(Schema.NullOr(Schema.String)) }),
   ),

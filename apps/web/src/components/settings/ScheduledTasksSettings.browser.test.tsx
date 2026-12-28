@@ -2,6 +2,7 @@ import { RegistryContext } from "@effect/atom-react";
 import * as Effect from "effect/Effect";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import {
+  AuthTerminalOperateScope,
   DEFAULT_UNIFIED_SETTINGS,
   EnvironmentId,
   ProjectId,
@@ -13,10 +14,12 @@ import {
   ThreadId,
   type ScheduledTask,
 } from "@t3tools/contracts";
+import { getTranslationsSnapshot, GTProvider } from "gt-react";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
+import { initializeI18n } from "~/i18n/initializeI18n";
 import { createModelCapabilities } from "@t3tools/shared/model";
 import { act, render } from "../../../test/render";
 import { ScheduledTasksSettings } from "./ScheduledTasksSettings";
@@ -32,6 +35,7 @@ const task: ScheduledTask = {
   schedule: { type: "interval", everyMs: 60_000 },
   projectId,
   threadId: ThreadId.make("older-thread"),
+  sendMode: "queue",
   workspaceStrategy: { type: "root" },
   modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
   runtimeMode: "full-access",
@@ -61,6 +65,9 @@ const threadFamilyRead = {
 
 const state = vi.hoisted(() => ({
   connected: true,
+  capabilities: {} as Record<string, boolean>,
+  platform: { os: "linux" },
+  terminal: true,
   pendingPhase: null as "connecting" | "connected" | null,
   tasksLoaded: true,
   remove: vi.fn(),
@@ -69,6 +76,7 @@ const state = vi.hoisted(() => ({
   providers: null as unknown as Atom.Writable<ReadonlyArray<ServerProvider>>,
   settings: null as unknown as UnifiedSettings,
   upsert: vi.fn(),
+  linkedOpen: "linked" as "linked" | "unavailable",
 }));
 const secondaryId = EnvironmentId.make("secondary");
 const permissions = new Map<string, Atom.Writable<boolean>>();
@@ -84,7 +92,12 @@ function taskList(id: string) {
 }
 
 function setup() {
+  // GTProvider leaves its locale in a cookie; this sets it back to English.
+  initializeI18n(() => {});
   state.connected = true;
+  state.capabilities = { oneTimeSchedules: true };
+  state.platform = { os: "linux" };
+  state.terminal = true;
   state.pendingPhase = null;
   state.tasksLoaded = true;
   state.remove.mockReset().mockReturnValue(Effect.succeed({ id: task.id }));
@@ -107,6 +120,7 @@ function secondaryEnvironment() {
 vi.mock(import("../../state/session"), async (original) => ({
   ...(await original()),
   readEnvironmentScope: () => true,
+  useEnvironmentScope: (_id, scope) => scope === AuthTerminalOperateScope && state.terminal,
 }));
 
 function environment() {
@@ -116,7 +130,7 @@ function environment() {
     entry: { target: { _tag: "PrimaryConnectionTarget" } },
     connection: { phase: state.pendingPhase ?? (state.connected ? "connected" : "disconnected") },
     serverConfig: state.connected
-      ? { environment: { platform: "linux", capabilities: { oneTimeSchedules: true } } }
+      ? { environment: { platform: state.platform, capabilities: state.capabilities } }
       : null,
   };
 }
@@ -193,6 +207,10 @@ vi.mock(import("../../state/environments"), async (original) => ({
   ...(await original()),
   useEnvironment: ((id: EnvironmentId) =>
     id === secondaryId ? secondaryEnvironment() : environment()) as never,
+}));
+vi.mock(import("../../state/linkedThreadView"), async (original) => ({
+  ...(await original()),
+  readLinkedThreadOpen: async () => state.linkedOpen,
 }));
 vi.mock(import("../../state/entities"), async (original) => ({
   ...(await original()),
@@ -347,6 +365,25 @@ describe("ScheduledTasksSettings", () => {
     );
   });
 
+  it.each([
+    { runs: "in new threads", threadId: null, hidden: "gpt-5.4", name: "GPT-5.4" },
+    { runs: "in one thread", threadId: task.threadId, hidden: "gpt-5.5", name: "Bound model" },
+  ])("names the hidden model of a task that runs $runs", async ({ threadId, hidden, name }) => {
+    const selection = setupEffortTask();
+    state.tasks = [{ ...task, threadId, modelSelection: selection }];
+    state.settings = {
+      ...state.settings,
+      providerModelPreferences: {
+        [selection.instanceId]: { hiddenModels: [hidden], modelOrder: [] },
+      },
+    };
+    await using _screen = await render(<ScheduledTasksSettings taskId={task.id} />);
+    await expect.element(page.getByRole("button", { name: "Save task" })).toBeVisible();
+    await expect
+      .element(page.getByRole("button", { name, exact: true }), { timeout: 3_000 })
+      .toBeVisible();
+  });
+
   it("shows loading instead of disconnected while a machine's config is pending", async () => {
     setup();
     state.connected = false;
@@ -388,8 +425,14 @@ describe("ScheduledTasksSettings", () => {
     await expect.element(page.getByLabelText("Runs on")).toHaveTextContent("Secondary");
   });
 
-  it("shows an accepted run as running until its turn ends", async () => {
+  it("shows an accepted run as queued, then running, until its turn ends", async () => {
     setup();
+    const accepted = { ...task, lastRunStatus: "succeeded", lastRunInProgress: true } as const;
+    state.tasks = [{ ...accepted, lastRunQueued: true }];
+    await using queued = await render(<ScheduledTasksSettings />);
+    await expect.element(queued.getByText("Queued", { exact: true })).toBeVisible();
+    await queued.unmount();
+
     state.tasks = [{ ...task, lastRunStatus: "succeeded", lastRunInProgress: true }];
     await using screen = await render(<ScheduledTasksSettings />);
     await expect.element(screen.getByText("Running", { exact: true })).toBeVisible();
@@ -398,6 +441,46 @@ describe("ScheduledTasksSettings", () => {
     await screen.rerender(<ScheduledTasksSettings />);
     await expect.element(screen.getByText("Succeeded", { exact: true })).toBeVisible();
   });
+
+  it("links the thread whose agent scheduled a task, unless the task runs in it", async () => {
+    setup();
+    const createdFrom = { threadId: ThreadId.make("scheduler"), title: "Release lead" };
+    state.tasks = [{ ...task, createdFrom }];
+    await using screen = await render(<ScheduledTasksSettings />, {
+      router: "/settings/scheduled-tasks",
+    });
+    await expect.element(screen.getByText(/Scheduled by/)).toBeVisible();
+    await expect
+      .element(screen.getByRole("link", { name: "Release lead" }))
+      .toHaveAttribute("href", `/${environmentId}/scheduler`);
+
+    state.tasks = [{ ...task, createdFrom: { ...createdFrom, threadId: task.threadId! } }];
+    await screen.rerender(<ScheduledTasksSettings />);
+    await expect.element(screen.getByText(/Scheduled by/)).not.toBeInTheDocument();
+  });
+
+  it.each([
+    { linkedOpen: "linked", pathname: "/linked/laptop/elsewhere/scheduler" },
+    // Scheduling from there took no link back, so nothing says one was removed.
+    { linkedOpen: "unavailable", pathname: "/elsewhere/scheduler" },
+  ] as const)(
+    "opens the scheduling thread on another machine when $linkedOpen",
+    async ({ linkedOpen, pathname }) => {
+      setup();
+      state.linkedOpen = linkedOpen;
+      const createdFrom = {
+        environmentId: EnvironmentId.make("elsewhere"),
+        threadId: ThreadId.make("scheduler"),
+        title: "Release lead",
+      };
+      state.tasks = [{ ...task, createdFrom }];
+      await using screen = await render(<ScheduledTasksSettings />, {
+        router: "/settings/scheduled-tasks",
+      });
+      await screen.getByRole("link", { name: "Release lead" }).click();
+      await vi.waitFor(() => expect(screen.router?.state.location.pathname).toBe(pathname));
+    },
+  );
 
   it("waits for every machine before saying there are no tasks", async () => {
     setup();
@@ -499,6 +582,96 @@ describe("ScheduledTasksSettings", () => {
     await expect.element(name).toHaveValue("Review stale issues");
   });
 
+  it.each([
+    ["windows", "git status --porcelain | findstr ."],
+    ["linux", 'test -n "$(git status --porcelain)"'],
+  ])("shows a gate script example that runs on %s", async (os, example) => {
+    setupEffortTask();
+    state.capabilities = { scheduledTaskGateScripts: true };
+    state.platform = { os };
+    await using _screen = await render(<ScheduledTasksSettings taskId={task.id} />);
+    await expect
+      .element(page.getByRole("textbox", { name: /^Gate script/ }))
+      .toHaveAttribute("placeholder", example);
+  });
+
+  it("saves an edited gate script, and only offers one on servers that run it", async () => {
+    setupEffortTask();
+    state.capabilities = { oneTimeSchedules: true, scheduledTaskGateScripts: true };
+    state.tasks = [{ ...state.tasks[0]!, gateScript: "test -f ready" }];
+    {
+      await using _screen = await render(<ScheduledTasksSettings taskId={task.id} />);
+      const gate = page.getByRole("textbox", { name: /^Gate script/ });
+      await expect.element(gate).toHaveValue("test -f ready");
+      await userEvent.fill(gate, " ");
+      await userEvent.click(page.getByRole("button", { name: "Save task" }));
+      await vi.waitFor(() =>
+        expect(state.upsert).toHaveBeenLastCalledWith(expect.anything(), {
+          environmentId,
+          input: expect.objectContaining({ gateScript: null }),
+        }),
+      );
+    }
+    state.capabilities = { oneTimeSchedules: true };
+    await using _older = await render(<ScheduledTasksSettings taskId={task.id} />);
+    await expect.element(page.getByRole("textbox", { name: "Name" })).toBeVisible();
+    expect(page.getByRole("textbox", { name: /^Gate script/ }).query()).toBeNull();
+  });
+
+  it("shows the gate script read-only without terminal access, and still saves the task", async () => {
+    setupEffortTask();
+    state.capabilities = { oneTimeSchedules: true, scheduledTaskGateScripts: true };
+    state.terminal = false;
+    state.tasks = [{ ...state.tasks[0]!, gateScript: "test -f ready" }];
+    await using _screen = await render(<ScheduledTasksSettings taskId={task.id} />);
+    const gate = page.getByRole("textbox", { name: /^Gate script/ });
+    await expect.element(gate).toHaveValue("test -f ready");
+    await expect.element(gate).toHaveAttribute("readonly");
+    await expect.element(gate).toHaveAccessibleDescription(/only in Full access/);
+    await userEvent.fill(page.getByRole("textbox", { name: "Name" }), "Renamed");
+    await userEvent.click(page.getByRole("button", { name: "Save task" }));
+    await vi.waitFor(() => expect(state.upsert).toHaveBeenCalled());
+    const { input } = state.upsert.mock.lastCall![1];
+    expect(input).toMatchObject({ title: "Renamed" });
+    expect(input).not.toHaveProperty("gateScript");
+  });
+
+  it("saves a changed delivery, and only offers one where runs continue a conversation", async () => {
+    setupEffortTask();
+    state.capabilities = {
+      oneTimeSchedules: true,
+      scheduledTaskThreadModes: true,
+      scheduledTaskSendMode: true,
+    };
+    state.tasks = [{ ...state.tasks[0]!, threadId: task.threadId, threadMode: "continue" }];
+    const save = page.getByRole("button", { name: "Save task" });
+    const delivery = page.getByRole("combobox", { name: "Delivery" });
+    {
+      await using _screen = await render(<ScheduledTasksSettings taskId={task.id} />);
+      await expect.element(delivery).toHaveTextContent("Queue");
+      await userEvent.click(save);
+      await vi.waitFor(() => expect(state.upsert).toHaveBeenCalledTimes(1));
+      // An untouched mode is left out, so a stale form keeps one changed elsewhere.
+      expect(state.upsert.mock.lastCall?.[1].input).not.toHaveProperty("sendMode");
+    }
+    {
+      await using _screen = await render(<ScheduledTasksSettings taskId={task.id} />);
+      await userEvent.click(delivery);
+      await userEvent.click(page.getByRole("option", { name: "Steer or start" }));
+      await userEvent.click(save);
+      await vi.waitFor(() =>
+        expect(state.upsert).toHaveBeenLastCalledWith(expect.anything(), {
+          environmentId,
+          input: expect.objectContaining({ sendMode: "auto" }),
+        }),
+      );
+    }
+    state.tasks = [{ ...state.tasks[0]!, threadMode: "fresh_session" }];
+    await using _fresh = await render(<ScheduledTasksSettings taskId={task.id} />);
+    await expect.element(page.getByRole("textbox", { name: "Name" })).toBeVisible();
+    expect(delivery.query()).toBeNull();
+  });
+
   it("offers no model choice for a task bound to a thread, whose runs use the thread's model", async () => {
     setupEffortTask();
     state.tasks = [{ ...state.tasks[0]!, threadId: task.threadId }];
@@ -530,6 +703,32 @@ describe("ScheduledTasksSettings", () => {
     await expect.element(name).toHaveValue("My draft");
   });
 
+  it.each([
+    { locale: "en", one: "minute", other: "minutes" },
+    { locale: "de", one: "Minute", other: "Minuten" },
+  ])(
+    "labels intervals of 1, 15 and 1.5 as $one or $other in $locale",
+    async ({ locale, one, other }) => {
+      setup();
+      const translations = await getTranslationsSnapshot(locale);
+      await using _screen = await render(
+        <GTProvider locale={locale} translations={translations}>
+          <ScheduledTasksSettings taskId={task.id} />
+        </GTProvider>,
+      );
+      const interval = page.elementLocator(document.getElementById("scheduled-task-interval")!);
+      const unit = () =>
+        document.getElementById("scheduled-task-interval")?.parentElement?.nextElementSibling;
+
+      await expect.element(interval).toHaveValue(1);
+      expect(unit()?.textContent).toBe(one);
+      await userEvent.fill(interval, "15");
+      await expect.poll(() => unit()?.textContent).toBe(other);
+      await userEvent.fill(interval, "1.5");
+      await expect.poll(() => unit()?.textContent).toBe(other);
+    },
+  );
+
   it("keeps a new task's draft when the user clicks outside the editor", async () => {
     setup();
     await using _screen = await render(<ScheduledTasksSettings />);
@@ -542,5 +741,19 @@ describe("ScheduledTasksSettings", () => {
 
     await expect.element(dialog).toHaveAttribute("data-open");
     await expect.element(name).toHaveValue("My draft");
+  });
+
+  it("returns to the linked task's row when its editor closes", async () => {
+    setup();
+    await using _screen = await render(<ScheduledTasksSettings taskId={task.id} />);
+    const dialog = page.getByRole("dialog");
+    await expect.element(dialog.getByRole("textbox", { name: "Name" })).toHaveValue(task.title);
+
+    await userEvent.click(dialog.getByRole("button", { name: "Cancel" }));
+
+    await expect.element(dialog).not.toBeInTheDocument();
+    await expect
+      .element(page.getByRole("button", { name: `Actions for ${task.title}` }))
+      .toHaveFocus();
   });
 });

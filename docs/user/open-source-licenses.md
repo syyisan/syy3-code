@@ -39,11 +39,11 @@ upstream repositories are listed below:
 The following proprietary SDKs are bundled with syy3code and are governed by their vendors' terms
 rather than an open-source license:
 
-- **@anthropic-ai/claude-agent-sdk** `0.3.321` (`LicenseRef-Anthropic-Commercial`):
+- **@anthropic-ai/claude-agent-sdk** `0.3.326` (`LicenseRef-Anthropic-Commercial`):
   © Anthropic PBC. All rights reserved. Governed by Anthropic's Legal Agreements
   (<https://code.claude.com/docs/en/legal-and-compliance>) and Commercial Terms of Service
   (<https://www.anthropic.com/legal/commercial-terms>).
-- **@cursor/sdk** `1.5.0` (`LicenseRef-Cursor-Terms`):
+- **@cursor/sdk** `1.7.0` (`LicenseRef-Cursor-Terms`):
   © Anysphere Inc. All rights reserved. Governed by Cursor's Terms of Service
   (<https://cursor.com/terms-of-service>).
 

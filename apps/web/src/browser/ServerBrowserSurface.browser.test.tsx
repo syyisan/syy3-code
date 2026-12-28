@@ -48,7 +48,10 @@ function setup() {
   }));
 }
 
-async function renderSurface(controller: PreviewStreamControl["controller"]) {
+async function renderSurface(
+  controller: PreviewStreamControl["controller"],
+  onControlBarHeight?: (height: number) => void,
+) {
   const container = document.createElement("div");
   container.style.cssText = "width: 400px; height: 300px; display: flex;";
   await using stack = new AsyncDisposableStack();
@@ -61,6 +64,7 @@ async function renderSurface(controller: PreviewStreamControl["controller"]) {
         visible
         followSize={false}
         className="flex-1"
+        {...(onControlBarHeight ? { onControlBarHeight } : {})}
       />,
       { container },
     ),
@@ -103,6 +107,20 @@ it("moves browser keyboard focus to the HTTP sign-in prompt", async () => {
   expect(mocks.sent).toEqual([]);
 });
 
+it("reports the height of the bar beside the page once the stream reports control", async () => {
+  setup();
+  const heights: number[] = [];
+  const { screen, container, canvas } = await renderSurface("you", (height) =>
+    heights.push(height),
+  );
+  await using _screen = screen;
+  await vi.waitFor(() => expect(heights.length).toBeGreaterThan(0));
+  const surface = container.firstElementChild!;
+  const bar = [...surface.children].find((child) => !child.contains(canvas))!;
+  expect(heights.at(-1)).toBeGreaterThan(0);
+  expect(heights.at(-1)).toBe(bar.getBoundingClientRect().height);
+});
+
 it("keeps offering the page's file picker until an upload succeeds", async () => {
   setup();
   const { screen, container } = await renderSurface("you");
@@ -128,6 +146,51 @@ it("keeps offering the page's file picker until an upload succeeds", async () =>
   mocks.upload.mockResolvedValueOnce(undefined);
   await pick();
   await expect.element(picker).not.toBeInTheDocument();
+});
+
+it("shows a page select's options and answers with the chosen one until control is lost", async () => {
+  setup();
+  const { screen, canvas } = await renderSurface("you");
+  await using _screen = screen;
+  const handlers = mocks.createClient.mock.calls.at(-1)![1];
+  const offer = {
+    id: "menu-1",
+    options: [
+      { label: "One", disabled: false },
+      { label: "Two", disabled: true },
+      { label: "Three", disabled: false },
+    ],
+    selectedIndex: 2,
+    x: 10,
+    y: 10,
+    width: 80,
+    height: 20,
+  };
+  await act(() => {
+    canvas.width = 400;
+    canvas.height = 300;
+    handlers.onViewport?.({ width: 400, height: 300 } as never);
+    handlers.onSelectMenu?.(offer);
+  });
+  const menu = screen.getByRole("menu", { name: "Page select options" });
+  await expect
+    .element(screen.getByRole("menuitemradio", { name: "Three" }))
+    .toHaveAttribute("aria-checked", "true");
+  await userEvent.click(screen.getByRole("menuitemradio", { name: "One" }));
+  expect(mocks.sent).toContainEqual({ type: "selectMenu", id: "menu-1", index: 0 });
+  await expect.element(menu).not.toBeInTheDocument();
+
+  await act(() => handlers.onSelectMenu?.({ ...offer, id: "menu-2" }));
+  await expect.element(menu).toBeVisible();
+  await act(() =>
+    handlers.onControl?.({
+      canOperate: true,
+      controller: "another-viewer",
+      generation: 2,
+      dialog: null,
+    }),
+  );
+  await expect.element(menu).not.toBeInTheDocument();
 });
 
 describe("ServerBrowserSurface clipboard commands", () => {
@@ -277,6 +340,44 @@ describe("ServerBrowserSurface history", () => {
     press("pointerdown", 0);
     expect(mouseInputs()).not.toEqual([]);
   });
+});
+
+it("clicks the page only for a touch that starts on it and stays put", async () => {
+  setup();
+  const { screen, canvas } = await renderSurface("you");
+  await using _screen = screen;
+  // Leaves gutters above and below the page.
+  canvas.width = 400;
+  canvas.height = 100;
+  const handlers = mocks.createClient.mock.calls.at(-1)![1];
+  await act(() => {
+    mocks.painted?.();
+    handlers.onViewport({ width: 400, height: 100 });
+  });
+  const rect = canvas.getBoundingClientRect();
+  const pageTop = rect.top + (rect.height - rect.width / 4) / 2;
+  const touch = (type: "pointerdown" | "pointerup", y: number) =>
+    canvas.dispatchEvent(
+      new PointerEvent(type, {
+        clientX: rect.left + 50,
+        clientY: pageTop + y,
+        pointerId: 1,
+        pointerType: "touch",
+        isPrimary: true,
+        bubbles: true,
+      }),
+    );
+  const clicks = () => mocks.sent.filter((input) => input.type === "mouse");
+
+  touch("pointerdown", -3);
+  touch("pointerup", 3);
+  touch("pointerdown", 10);
+  touch("pointerup", 40);
+  expect(clicks()).toEqual([]);
+
+  touch("pointerdown", 10);
+  touch("pointerup", 12);
+  expect(clicks()).not.toEqual([]);
 });
 
 describe("ServerBrowserSurface page copies without the async clipboard", () => {

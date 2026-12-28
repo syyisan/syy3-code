@@ -1,4 +1,6 @@
 import * as Context from "effect/Context";
+import * as Deferred from "effect/Deferred";
+import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import type {
@@ -94,6 +96,7 @@ export const make = Effect.gen(function* () {
       service: ProviderTextGeneration,
       modelSelection: ModelSelection,
     ) => Effect.Effect<A, TextGenerationError>,
+    responseTimeout?: `${number} ${Duration.Unit}`,
   ) {
     const textGenerator = yield* textGenerators.runner(requested.instanceId);
     const instances = yield* registry.listInstances;
@@ -224,12 +227,21 @@ export const make = Effect.gen(function* () {
           "No text generation provider is available. Enable a provider that can generate text in Settings → Providers.",
       });
     }
-    return yield* installationGate.execute(
+    const admitted = yield* Deferred.make<void>();
+    const run = installationGate.execute(
       selection.instanceId,
-      resolveInstance(registry, operation, selection.instanceId).pipe(
+      Deferred.succeed(admitted, undefined).pipe(
+        Effect.andThen(resolveInstance(registry, operation, selection.instanceId)),
         Effect.flatMap((service) => invoke(service, selection)),
       ),
     );
+    if (responseTimeout === undefined) return yield* run;
+    // The provider times its own answer, but only once a running CLI update lets it start.
+    const updateWait = Deferred.await(admitted).pipe(
+      TextGenerationOperations.timeoutResponse({ operation, responseTimeout }),
+      Effect.andThen(Effect.never),
+    );
+    return yield* Effect.raceFirst(updateWait, run);
   });
   return TextGeneration.of({
     generateCommitMessage: Effect.fn("TextGeneration.generateCommitMessage")(function (input) {
@@ -254,6 +266,7 @@ export const make = Effect.gen(function* () {
         input.modelSelection,
         input.projectId,
         (service, modelSelection) => service.generateBranchName({ ...input, modelSelection }),
+        input.responseTimeout,
       );
     }),
     generateReviewGuide: Effect.fn("TextGeneration.generateReviewGuide")(function (input) {

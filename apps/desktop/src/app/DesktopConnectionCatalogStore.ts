@@ -167,6 +167,8 @@ export class DesktopConnectionCatalogStore extends Context.Service<
       | DesktopConnectionCatalogStoreProtectionError
       | DesktopConnectionCatalogStoreWriteError
     >;
+    /** Whether `set` could encrypt a catalog now. Writes no file. */
+    readonly canSet: Effect.Effect<boolean, DesktopConnectionCatalogStoreProtectionError>;
     readonly set: (
       catalog: string,
     ) => Effect.Effect<
@@ -367,6 +369,7 @@ const migrateSavedEnvironmentRecords = Effect.fn(
     credentials,
     remoteDpopTokens: [],
     disabledEnvironmentIds: [],
+    pinnedEnvironmentIds: [],
   };
 });
 
@@ -408,21 +411,22 @@ export const make = Effect.gen(function* () {
     });
   });
 
+  const encryptCatalog = (catalog: string) =>
+    safeStorage.encryptString(catalog).pipe(
+      Effect.mapError(
+        (cause) =>
+          new DesktopConnectionCatalogStoreProtectionError({
+            operation: "encrypt-catalog",
+            catalogPath,
+            cause,
+          }),
+      ),
+    );
+
   const writeCatalog = Effect.fn("desktop.connectionCatalogStore.writeCatalog")(function* (
     catalog: string,
   ) {
-    const encryptedCatalog = Base64.encode(
-      yield* safeStorage.encryptString(catalog).pipe(
-        Effect.mapError(
-          (cause) =>
-            new DesktopConnectionCatalogStoreProtectionError({
-              operation: "encrypt-catalog",
-              catalogPath,
-              cause,
-            }),
-        ),
-      ),
-    );
+    const encryptedCatalog = Base64.encode(yield* encryptCatalog(catalog));
     const encoded = yield* encodeEncryptedConnectionCatalogDocumentJson({
       version: 1,
       encryptedCatalog,
@@ -578,6 +582,13 @@ export const make = Effect.gen(function* () {
       }
       return yield* decryptDocument(document.value);
     }).pipe(Effect.withSpan("desktop.connectionCatalogStore.get")),
+    canSet: Effect.gen(function* () {
+      if (!(yield* encryptionAvailable)) {
+        return false;
+      }
+      yield* encryptCatalog("write-check");
+      return true;
+    }).pipe(Effect.withSpan("desktop.connectionCatalogStore.canSet")),
     set: Effect.fn("desktop.connectionCatalogStore.set")(function* (catalog) {
       if (!(yield* encryptionAvailable)) {
         return false;

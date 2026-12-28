@@ -21,6 +21,7 @@ import { Tool, Toolkit } from "effect/ai";
 import * as TestClock from "effect/testing/TestClock";
 import { HttpClient, HttpClientResponse } from "effect/http";
 
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../mcp/McpToolAccess.ts";
@@ -48,14 +49,23 @@ const toolkit = Toolkit.make(
   }),
 );
 
+/** The calling environment, as the mocked links see it. */
+const layerHere = Layer.mock(ServerEnvironment.ServerEnvironment)({
+  getDescriptor: Effect.succeed(descriptorOf("environment-a", "A")),
+});
+
 /** One `probe` call to a linked peer at a remote address, answered by `http`. */
-const probeThrough = Effect.fn(function* (http: HttpClient.HttpClient) {
+const probeThrough = Effect.fn(function* (
+  http: HttpClient.HttpClient,
+  links: Partial<PeerLinks.PeerLinks["Service"]> = {},
+) {
   const box = descriptorOf("environment-box", "Box");
   const context = yield* Layer.build(
     PeerMcpClient.layer.pipe(
       Layer.provide(
         Layer.mergeAll(
           Layer.succeed(HttpClient.HttpClient, http),
+          layerHere,
           Layer.mock(PeerLinks.PeerLinks)({
             resolve: () =>
               Effect.succeed({
@@ -74,6 +84,7 @@ const probeThrough = Effect.fn(function* (http: HttpClient.HttpClient) {
                 capabilities: box.capabilities,
               }),
             recordOutcome: () => Effect.void,
+            ...links,
           }),
         ),
       ),
@@ -343,6 +354,7 @@ it.effect("renews a missing peer session once and reuses its replacement", () =>
         Layer.provide(
           Layer.mergeAll(
             Layer.succeed(HttpClient.HttpClient, http),
+            layerHere,
             Layer.mock(PeerLinks.PeerLinks)({
               resolve: () =>
                 Effect.succeed({
@@ -406,6 +418,95 @@ it.effect("renews a missing peer session once and reuses its replacement", () =>
   }),
 );
 
+it.effect.each([
+  { name: "its first call", tokens: ["old", "new"], warm: false, sent: ["old", "new"] },
+  { name: "a later call", tokens: ["warm", "old", "new"], warm: true, sent: ["old", "new"] },
+  { name: "no newer token", tokens: ["old", "old"], warm: false, sent: ["old"] },
+  {
+    name: "a newer token refused too",
+    tokens: ["old", "older", "new"],
+    warm: false,
+    sent: ["old", "older"],
+  },
+])("sends a call again when linking again replaced its token: $name", ({ tokens, warm, sent }) =>
+  Effect.gen(function* () {
+    const refused = ["old", "older"];
+    const bearers: Array<string> = [];
+    const outcomes: Array<string | null> = [];
+    let calls = 0;
+    const http = HttpClient.make((request) =>
+      Effect.sync(() => {
+        const token = (request.headers.authorization ?? "").replace("Bearer ", "");
+        if (bearers.at(-1) !== token) bearers.push(token);
+        if (refused.includes(token)) {
+          return HttpClientResponse.fromWeb(request, new Response("", { status: 401 }));
+        }
+        const starts = request.headers["mcp-session-id"] === undefined;
+        const body = request.body._tag === "Uint8Array" ? request.body.body : new Uint8Array();
+        if (new TextDecoder().decode(body).includes('"tools/call"')) calls++;
+        return HttpClientResponse.fromWeb(
+          request,
+          new Response(probeResult, { headers: starts ? { "mcp-session-id": "session" } : {} }),
+        );
+      }),
+    );
+    const box = descriptorOf("environment-box", "Box");
+    let resolved = 0;
+    const context = yield* Layer.build(
+      PeerMcpClient.layer.pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            Layer.succeed(HttpClient.HttpClient, http),
+            layerHere,
+            Layer.mock(PeerLinks.PeerLinks)({
+              resolve: () =>
+                Effect.sync(() => ({
+                  link: {
+                    environmentId: box.environmentId,
+                    label: box.label,
+                    urls: ["https://peer.example"],
+                    access: "auto" as const,
+                    linkedAt: DateTime.makeUnsafe(0),
+                    expiresAt: DateTime.makeUnsafe(1),
+                    lastReachedAt: null,
+                    lastError: null,
+                  },
+                  url: "https://peer.example",
+                  token: tokens[resolved++]!,
+                  capabilities: box.capabilities,
+                })),
+              recordOutcome: (_, outcome) => Effect.sync(() => outcomes.push(outcome.error)),
+            }),
+          ),
+        ),
+      ),
+    );
+    const call = Context.get(context, PeerMcpClient.PeerMcpClient).call({
+      environmentId: box.environmentId,
+      tool: "probe",
+      arguments: {},
+      limits: { runtimeMode: "approval-required", interactionMode: "plan" },
+      success: Result,
+    });
+    if (warm) {
+      yield* call;
+      bearers.length = outcomes.length = calls = 0;
+    }
+    const answer = yield* call.pipe(Effect.result);
+    expect(bearers).toEqual(sent);
+    if (sent.at(-1) === "new") {
+      expect(answer).toMatchObject({ success: { modes: "approval-required/plan" } });
+      // The peer ran it once, and the link never shows as broken.
+      expect(calls).toBe(1);
+      expect(outcomes).toEqual([null]);
+    } else {
+      expect(answer).toMatchObject({ failure: { code: "capability_denied" } });
+      expect(calls).toBe(0);
+      expect(outcomes).toEqual([expect.stringContaining("no longer accepts this link")]);
+    }
+  }),
+);
+
 it.effect("bounds the session handshake, not a tool call that waits longer", () =>
   Effect.gen(function* () {
     const arrived = yield* Queue.unbounded<number>();
@@ -445,5 +546,40 @@ it.effect("bounds the session handshake, not a tool call that waits longer", () 
     yield* TestClock.adjust(Duration.minutes(1));
     yield* Deferred.succeed(answer, undefined);
     expect(yield* Fiber.join(waiting)).toEqual({ modes: "approval-required/plan" });
+  }),
+);
+
+it.effect.each([
+  { name: "before the session starts", answers: [502], recorded: [] },
+  { name: "on the tool request", answers: [200, 202, 524], recorded: [] },
+  {
+    name: "a refusal on the tool request, which does last",
+    answers: [200, 202, 400],
+    recorded: ["The linked environment answered HTTP 400."],
+  },
+])("a gateway error leaves no lasting error on the link: $name", ({ answers, recorded }) =>
+  Effect.gen(function* () {
+    const outcomes: Array<string | null> = [];
+    let requests = 0;
+    const probe = yield* probeThrough(
+      HttpClient.make((request) =>
+        Effect.succeed(
+          HttpClientResponse.fromWeb(
+            request,
+            new Response("", {
+              status: answers[requests++] ?? 500,
+              headers: { "mcp-session-id": "session" },
+            }),
+          ),
+        ),
+      ),
+      {
+        recordOutcome: (_environmentId, outcome) => Effect.sync(() => outcomes.push(outcome.error)),
+      },
+    );
+    const failed = yield* Effect.flip(probe);
+    expect(failed.code).toBe("orchestration_error");
+    expect(failed.message).toContain(`HTTP ${answers.at(-1)}`);
+    expect(outcomes).toEqual(recorded);
   }),
 );

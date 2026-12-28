@@ -1,6 +1,39 @@
-import { describe, expect, it } from "vite-plus/test";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { AtomRegistry } from "effect/reactivity";
+import { describe, expect, it, vi } from "vite-plus/test";
 
-import { advanceWorkspaceVisit, workspaceRevisionOf } from "./useWorkspaceRevision";
+import {
+  advanceWorkspaceVisit,
+  threadChatGitStatusAtom,
+  workspaceRevisionOf,
+} from "./useWorkspaceRevision";
+
+const live = await vi.hoisted(async () => {
+  const { AsyncResult, Atom } = await import("effect/reactivity");
+  const state = { reads: 0, refName: "main", mutationId: Atom.make<string | null>("tool-1") };
+  // Each read answers with new objects, as the server's status stream does.
+  const status = Atom.make(() => {
+    state.reads += 1;
+    return AsyncResult.success({
+      isRepo: true,
+      refName: state.refName,
+      headSha: "abc",
+      hasWorkingTreeChanges: true,
+      pr: { number: 42, title: "PR", state: "open" },
+    });
+  });
+  return Object.assign(state, { status });
+});
+
+vi.mock("../connection/runtime", () => ({ connectionAtomRuntime: {} }));
+vi.mock("../state/threads", () => ({
+  environmentThreadDetails: { workspaceMutationIdAtom: () => live.mutationId },
+}));
+vi.mock("@t3tools/client-runtime/state/vcs", () => ({
+  createVcsActionManager: () => ({}),
+  createVcsEnvironmentAtoms: () => ({ status: () => live.status }),
+  createVcsStatusRevalidationAtomFamily: () => () => null,
+}));
 
 function visitThread(threadKey: string, unloaded: boolean, mutationId: string | null) {
   let visit = advanceWorkspaceVisit(null, { threadKey, unloaded, mutationId }, "view");
@@ -47,5 +80,42 @@ describe("workspace revision", () => {
     const again = advanceWorkspaceVisit(second, { threadKey: "thread-a", ...input }, "view");
     expect(new Set([first.revision, second.revision, again.revision]).size).toBe(3);
     expect(workspaceRevisionOf(again, null).pending).toBe(true);
+  });
+});
+
+describe("a thread's Git status", () => {
+  it("is read once more per finished tool and reaches its reader only when it changed", async () => {
+    const registry = AtomRegistry.make();
+    const detailRef = {
+      environmentId: EnvironmentId.make("environment-1"),
+      threadId: ThreadId.make("thread-1"),
+    };
+    const visit = advanceWorkspaceVisit(
+      null,
+      { threadKey: "thread-1", unloaded: false, mutationId: "tool-1" },
+      "view",
+    );
+    const status = threadChatGitStatusAtom(detailRef.environmentId, "/repo", { detailRef, visit });
+    const heard: unknown[] = [];
+    registry.subscribe(status, (value) => heard.push(value));
+    expect(registry.get(status)).toMatchObject({ refName: "main", pr: { number: 42 } });
+    const finishTool = async (id: string) => {
+      const before = live.reads;
+      registry.set(live.mutationId, id);
+      // The refetch is deferred by one microtask.
+      await Promise.resolve();
+      return live.reads - before;
+    };
+    await finishTool("tool-2");
+    heard.length = 0;
+
+    expect(await finishTool("tool-3")).toBe(1);
+    expect(heard).toEqual([]);
+
+    live.refName = "feature";
+    expect(await finishTool("tool-4")).toBe(1);
+    expect(heard).toEqual([expect.objectContaining({ refName: "feature" })]);
+    expect(registry.get(status)).toMatchObject({ refName: "feature" });
+    registry.dispose();
   });
 });

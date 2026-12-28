@@ -13,8 +13,10 @@ import {
   getProviderUpdateRunToastView,
   getProviderUpdateSidebarPillView,
   hasOneClickUpdateProviderCandidate,
+  isProviderReinstallCandidate,
   isProviderUpdateCandidate,
   isProviderSettingsUpdateCandidate,
+  reuseProviderUpdateCandidates,
   type ProviderUpdateCandidate,
 } from "./ProviderUpdateLaunchNotification.logic";
 
@@ -71,6 +73,32 @@ function updateCandidate(input: Parameters<typeof provider>[0]): ProviderUpdateC
 }
 
 describe("provider update launch notification logic", () => {
+  it("keeps update targets across check-time refreshes until the chosen instance changes", () => {
+    const a = provider({ driver: driver("codex"), instanceId: instanceId("codex-a") });
+    const b = provider({ driver: driver("codex"), instanceId: instanceId("codex-b") });
+    const at = (id: string, time: string): ServerProvider => ({
+      ...(id === "codex-a" ? a : b),
+      checkedAt: time,
+    });
+    const first = reuseProviderUpdateCandidates(null, [
+      at("codex-a", laterCheckedAt),
+      at("codex-b", checkedAt),
+    ]);
+    expect(first.map((candidate) => candidate.instanceId)).toEqual(["codex-a"]);
+
+    const refreshedA = reuseProviderUpdateCandidates(first, [
+      at("codex-a", "2026-04-23T10:01:30.000Z"),
+      at("codex-b", checkedAt),
+    ]);
+    expect(refreshedA).toBe(first);
+
+    const refreshedB = reuseProviderUpdateCandidates(refreshedA, [
+      at("codex-a", "2026-04-23T10:01:30.000Z"),
+      at("codex-b", "2026-04-23T10:02:00.000Z"),
+    ]);
+    expect(refreshedB.map((candidate) => candidate.instanceId)).toEqual(["codex-b"]);
+  });
+
   it("disables one-click updates when provider instances disagree on the update command", () => {
     const candidate = updateCandidate({
       driver: driver("claudeAgent"),
@@ -346,6 +374,27 @@ describe("provider update launch notification logic", () => {
       }),
     ).toBeNull();
   });
+});
+
+it("offers to reinstall only a CLI that the server found to be missing files", () => {
+  const base = provider({ driver: driver("codex"), advisoryStatus: "unknown" });
+  const broken: ServerProvider = {
+    ...base,
+    installed: false,
+    version: null,
+    status: "error",
+    auth: { status: "unknown" },
+    versionAdvisory: { ...base.versionAdvisory!, needsReinstall: true },
+  };
+  expect(isProviderReinstallCandidate(broken)).toBe(true);
+  for (const change of [
+    { enabled: false },
+    { status: "ready" },
+    // An older server, or a check that only timed out.
+    { installed: true, versionAdvisory: { ...base.versionAdvisory!, canInstallVersion: true } },
+  ] satisfies ReadonlyArray<Partial<ServerProvider>>) {
+    expect(isProviderReinstallCandidate({ ...broken, ...change })).toBe(false);
+  }
 });
 
 it("does not offer incompatible latest versions and restores suggestions after policy relaxation", () => {

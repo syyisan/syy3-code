@@ -8,6 +8,8 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   MessageId,
+  NodeId,
+  ProviderThreadId,
   RunId,
   ThreadId,
   type ApplicationStoredEvent,
@@ -28,14 +30,20 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import type { PlatformError } from "effect/PlatformError";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as ServerConfig from "../config.ts";
+import * as CheckpointRefs from "../checkpointing/CheckpointRefs.ts";
+import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
+import * as CheckpointService from "../orchestration-v2/CheckpointService.ts";
+import * as CheckpointRefsTestkit from "../orchestration-v2/testkit/CheckpointRefsTestkit.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as EventStore from "../orchestration-v2/EventStore.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
+import * as ProjectionMaintenance from "../orchestration-v2/ProjectionMaintenance.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
@@ -51,6 +59,10 @@ import * as ImportedHistory from "../orchestration-v2/importedHistory.ts";
 import * as AgentSessionImporter from "./AgentSessionImporter.ts";
 import * as AgentSessionScanner from "./AgentSessionScanner.ts";
 import * as ProjectService from "./ProjectService.ts";
+import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
+import * as VcsProcess from "../vcs/VcsProcess.ts";
+import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
 
 const projectId = ProjectId.make("agent-session-import-project");
 const timestamp = "2026-09-01T10:00:00.000Z";
@@ -58,12 +70,15 @@ const now = DateTime.makeUnsafe(timestamp);
 const stores = Layer.mergeAll(
   EventStore.layer,
   ProjectionStore.layer.pipe(Layer.provide(NodeCrypto.layerDigest)),
+  ProjectStore.layer,
 ).pipe(Layer.provideMerge(SqlitePersistence.layerMemory));
 const persistence = Layer.mergeAll(
   stores,
   EventSink.layer.pipe(Layer.provide(stores)),
+  ProjectionMaintenance.layer.pipe(Layer.provide(stores)),
   ProviderSessionRuntime.layer.pipe(Layer.provide(SqlitePersistence.layerMemory)),
   IdAllocator.layer,
+  NodeServices.layer,
 );
 
 function candidate(
@@ -199,8 +214,22 @@ const makeImporter = Effect.fn(function* (
     readonly workspaceRoot: string;
     readonly scanner: AgentSessionScanner.AgentSessionScanner["Service"];
   },
+  workspace?: {
+    readonly root: string;
+    readonly checkpoints: CheckpointService.CheckpointServiceV2["Service"];
+  },
 ) {
   const sql = yield* SqlClient.SqlClient;
+  const workspaceRoot = workspace?.root ?? realScan?.workspaceRoot ?? "/workspace/project";
+  yield* sql`INSERT OR IGNORE INTO projection_projects ${sql.insert({
+    project_id: projectId,
+    title: "Project",
+    workspace_root: workspaceRoot,
+    scripts_json: "[]",
+    created_at: timestamp,
+    updated_at: timestamp,
+  })}`;
+  const projectStore = yield* ProjectStore.ProjectStoreV2;
   const events = yield* EventStore.EventStoreV2;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const published: Array<ApplicationStoredEvent> = [];
@@ -236,6 +265,11 @@ const makeImporter = Effect.fn(function* (
           sinkLayer,
           settings,
           Layer.succeed(IdAllocator.IdAllocatorV2, yield* IdAllocator.IdAllocatorV2),
+          Layer.succeed(ProjectionStore.ProjectionStoreV2, projections),
+          Layer.succeed(
+            ProjectionMaintenance.ProjectionMaintenanceV2,
+            yield* ProjectionMaintenance.ProjectionMaintenanceV2,
+          ),
           Layer.succeed(
             ProviderSessionRuntime.ProviderSessionRuntimeRepository,
             yield* ProviderSessionRuntime.ProviderSessionRuntimeRepository,
@@ -247,17 +281,28 @@ const makeImporter = Effect.fn(function* (
             : Layer.succeed(AgentSessionScanner.AgentSessionScanner, realScan.scanner),
           Layer.mock(ProjectService.ProjectService)({
             getById: () =>
-              Effect.succeedSome({
-                id: projectId,
-                title: "Project",
-                workspaceRoot: realScan?.workspaceRoot ?? "/workspace/project",
-                defaultModelSelection: null,
-                scripts: [],
-                createdAt: timestamp,
-                updatedAt: timestamp,
-                deletedAt: null,
-              }),
+              projectStore.get(projectId).pipe(
+                Effect.map(
+                  Option.map(() => ({
+                    id: projectId,
+                    title: "Project",
+                    workspaceRoot,
+                    defaultModelSelection: null,
+                    scripts: [],
+                    createdAt: timestamp,
+                    updatedAt: timestamp,
+                    deletedAt: null,
+                  })),
+                ),
+                Effect.orDie,
+              ),
           }),
+          Layer.succeed(ProjectStore.ProjectStoreV2, projectStore),
+          workspace === undefined
+            ? Layer.mock(CheckpointService.CheckpointServiceV2)({
+                clearThreadSnapshots: () => Effect.succeed(true),
+              })
+            : Layer.succeed(CheckpointService.CheckpointServiceV2, workspace.checkpoints),
           Layer.mock(Orchestrator.OrchestratorV2)({
             getThreadRecords: (threadId, fields) =>
               projections
@@ -283,6 +328,8 @@ const makeImporter = Effect.fn(function* (
   return {
     run: importer.importRecentAgentThreads({ projectId }),
     importNativeHistory: importer.importNativeHistory,
+    listDeleted: importer.listDeletedThreads(projectId),
+    restore: (threadId: ThreadId) => importer.restoreDeletedThread({ projectId, threadId }),
     published,
   };
 });
@@ -546,8 +593,484 @@ it.effect("counts only new threads when re-importing cached and recovered transc
   }).pipe(Effect.scoped, Effect.provide(persistence)),
 );
 
-// Storage cleanup drops a deleted thread's checkpoints and provider log without taking its lock.
-// An import that restores the thread must come with that lock.
+const deleteThread = Effect.fn(function* (threadId: ThreadId, eventId: string) {
+  const projections = yield* ProjectionStore.ProjectionStoreV2;
+  const sink = yield* EventSink.EventSinkV2;
+  const thread = yield* projections.getThread(threadId);
+  yield* sink.write({
+    events: [
+      {
+        id: EventId.make(eventId),
+        type: "thread.deleted",
+        threadId,
+        occurredAt: now,
+        payload: { ...thread, deletedAt: now },
+      },
+    ],
+  });
+});
+
+const messageTexts = (threadId: ThreadId) =>
+  Effect.flatMap(ProjectionStore.ProjectionStoreV2, (projections) =>
+    projections.getThreadRecords(threadId, ["messages"]),
+  ).pipe(Effect.map(({ messages }) => messages.map((message) => message.text)));
+
+it.effect("restores one deleted import from its transcript, and deleting it again clears it", () =>
+  Effect.gen(function* () {
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
+    const runtimes = yield* ProviderSessionRuntime.ProviderSessionRuntimeRepository;
+    const source = candidate(CODEX_MODEL_SELECTION, "restored");
+    const other = candidate(CODEX_MODEL_SELECTION, "stays-deleted");
+    const kept = candidate(CODEX_MODEL_SELECTION, "never-deleted");
+    const importer = yield* makeImporter([source, other, kept]);
+    yield* importer.run;
+    const threadId = importId(source);
+    expect(yield* importer.listDeleted).toEqual({ threads: [] });
+    yield* deleteThread(threadId, "first-deletion");
+    yield* deleteThread(importId(other), "other-deletion");
+    yield* maintenance.purgeDeletedThread(threadId);
+    expect(yield* messageTexts(threadId)).toEqual([]);
+
+    expect(yield* importer.listDeleted).toEqual({
+      threads: [threadId, importId(other)].map((id) => ({
+        threadId: id,
+        provider: "codex",
+        title: "Imported thread",
+        updatedAt: timestamp,
+      })),
+    });
+    // The second one is not purged yet; restoring finishes that first.
+    for (const id of [threadId, importId(other)]) {
+      expect(yield* importer.restore(id)).toEqual({ threadId: id });
+      expect(yield* projections.getThread(id)).toMatchObject({
+        deletedAt: null,
+        title: "Imported thread",
+      });
+      expect(yield* messageTexts(id)).toEqual(["Fix it", "Fixed"]);
+    }
+    expect(Option.getOrThrow(yield* runtimes.getByThreadId({ threadId }))).toMatchObject({
+      status: "stopped",
+      resumeCursor: { threadId: "restored" },
+    });
+    // A purge queued by the first deletion can still arrive.
+    expect(yield* maintenance.purgeDeletedThread(threadId)).toBe(0);
+    expect(yield* messageTexts(threadId)).toEqual(["Fix it", "Fixed"]);
+    expect((yield* Effect.flip(importer.restore(threadId))).message).toContain(
+      "is not a deleted import",
+    );
+
+    yield* deleteThread(threadId, "second-deletion");
+    yield* maintenance.purgeDeletedThread(threadId);
+    expect(yield* messageTexts(threadId)).toEqual([]);
+    expect(yield* importer.restore(threadId)).toEqual({ threadId });
+    expect(yield* messageTexts(threadId)).toEqual(["Fix it", "Fixed"]);
+  }).pipe(Effect.scoped, Effect.provide(persistence)),
+);
+
+// Queued teardown works by thread id, so it must not find the thread restored. The title is what
+// a finished purge leaves, which a user can also type.
+it.effect("does not restore a thread whose deletion still has work queued", () =>
+  Effect.gen(function* () {
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const sink = yield* EventSink.EventSinkV2;
+    const sql = yield* SqlClient.SqlClient;
+    const source = candidate(CODEX_MODEL_SELECTION, "still-deleting");
+    const importer = yield* makeImporter([source]);
+    yield* importer.run;
+    const threadId = importId(source);
+    yield* sink.write({
+      events: [
+        {
+          id: EventId.make("renamed"),
+          type: "thread.metadata-updated",
+          threadId,
+          occurredAt: now,
+          payload: {
+            ...(yield* projections.getThread(threadId)),
+            title: ProjectionMaintenance.DELETED_THREAD_TITLE,
+          },
+        },
+      ],
+    });
+    yield* deleteThread(threadId, "deletion");
+    yield* sql`
+      INSERT INTO orchestration_v2_effect_outbox (
+        effect_id, command_id, thread_id, effect_type, payload_json, status,
+        available_at, created_at, updated_at
+      ) VALUES (
+        'effect:teardown', 'command:teardown', ${threadId}, 'provider-session.release',
+        '{}', 'pending', ${timestamp}, ${timestamp}, ${timestamp}
+      )
+    `;
+
+    expect(yield* Effect.flip(importer.restore(threadId))).toMatchObject({
+      reason: "still-deleting",
+    });
+    expect((yield* projections.getThread(threadId)).deletedAt).toEqual(now);
+
+    yield* sql`UPDATE orchestration_v2_effect_outbox SET status = 'succeeded'`;
+    expect(yield* importer.restore(threadId)).toEqual({ threadId });
+  }).pipe(Effect.scoped, Effect.provide(persistence)),
+);
+
+it.effect("does not restore a session another thread took over, or without its transcript", () =>
+  Effect.gen(function* () {
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const source = candidate(CODEX_MODEL_SELECTION, "taken-over");
+    const threadId = importId(source);
+    const importer = yield* makeImporter([source]);
+    yield* importer.run;
+    yield* deleteThread(threadId, "deletion");
+    yield* seedOwner(source);
+    expect(yield* Effect.flip(importer.restore(threadId))).toMatchObject({ reason: "in-use" });
+    expect((yield* projections.getThread(threadId)).deletedAt).toEqual(now);
+
+    const gone = yield* makeImporter([]);
+    expect(yield* gone.listDeleted).toEqual({ threads: [] });
+    expect(yield* Effect.flip(gone.restore(threadId))).toMatchObject({
+      reason: "transcript-missing",
+    });
+  }).pipe(Effect.scoped, Effect.provide(persistence)),
+);
+
+it.effect("does not restore a thread into a project deleted before the commit", () =>
+  Effect.gen(function* () {
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const sql = yield* SqlClient.SqlClient;
+    const source = candidate(CODEX_MODEL_SELECTION, "project-deleted");
+    const threadId = importId(source);
+    yield* (yield* makeImporter([source])).run;
+    yield* deleteThread(threadId, "deletion");
+    // As late as another writer can get in: the restore's own transaction is next.
+    const importer = yield* makeImporter(
+      [source],
+      sql`UPDATE projection_projects SET deleted_at = ${timestamp}`.pipe(
+        Effect.asVoid,
+        Effect.orDie,
+      ),
+    );
+    expect(yield* Effect.flip(importer.restore(threadId))).toMatchObject({
+      _tag: "AgentSessionImportProjectNotFoundError",
+    });
+    expect((yield* projections.getThread(threadId)).deletedAt).toEqual(now);
+  }).pipe(Effect.scoped, Effect.provide(persistence)),
+);
+
+it.effect("a restore waits for whatever holds the thread's lock", () =>
+  Effect.gen(function* () {
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const sql = yield* SqlClient.SqlClient;
+    const threadCommands = yield* ThreadCommandExecutor.make;
+    const source = candidate(CODEX_MODEL_SELECTION, "locked");
+    const threadId = importId(source);
+    const importer = yield* makeImporter([source], undefined, undefined, threadCommands);
+    yield* importer.run;
+    yield* deleteThread(threadId, "deletion");
+    const locked = yield* Deferred.make<void>();
+    const release = yield* Deferred.make<void>();
+    const holder = yield* threadCommands
+      .withLock(
+        threadId,
+        Deferred.succeed(locked, undefined).pipe(Effect.andThen(Deferred.await(release))),
+      )
+      .pipe(Effect.forkScoped);
+    yield* Deferred.await(locked);
+    const restore = yield* importer.restore(threadId).pipe(Effect.forkScoped);
+    // Far more turns than an unlocked restore needs to finish.
+    for (let turn = 0; turn < 500; turn++) {
+      yield* sql`SELECT 1`;
+      yield* Effect.yieldNow;
+    }
+    expect((yield* projections.getThread(threadId)).deletedAt).toEqual(now);
+    yield* Deferred.succeed(release, undefined);
+    yield* Fiber.join(holder);
+    expect(yield* Fiber.join(restore)).toEqual({ threadId });
+    expect((yield* projections.getThread(threadId)).deletedAt).toBeNull();
+  }).pipe(Effect.scoped, Effect.provide(persistence)),
+);
+
+/** A project with a linked worktree, and a repository of its own inside each folder in `nested`. */
+const checkpointWorkspace = Effect.fn(function* (sessionId: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const sink = yield* EventSink.EventSinkV2;
+  const sql = yield* SqlClient.SqlClient;
+  const base = yield* fs.realPath(yield* fs.makeTempDirectoryScoped({ prefix: "t3-restore-" }));
+  const root = path.join(base, "project");
+  const worktree = path.join(base, "worktree");
+  const nested = path.join(worktree, "nested");
+  const driver = yield* GitVcsDriver.makeVcsDriverShape();
+  const git = (cwd: string, args: ReadonlyArray<string>) =>
+    driver
+      .execute({ operation: "test", cwd, args })
+      .pipe(Effect.map((result) => result.stdout.trim()));
+  const init = Effect.fn(function* (cwd: string) {
+    yield* fs.makeDirectory(cwd, { recursive: true });
+    yield* git(cwd, ["init"]);
+    yield* git(cwd, ["config", "user.email", "test@test.com"]);
+    yield* git(cwd, ["config", "user.name", "Test"]);
+    yield* git(cwd, ["config", "core.autocrlf", "false"]);
+    yield* fs.writeFileString(path.join(cwd, "file.txt"), "committed\n");
+    yield* git(cwd, ["add", "."]);
+    yield* git(cwd, ["commit", "-m", "initial"]);
+  });
+  yield* init(root);
+  yield* git(root, ["worktree", "add", "-b", "feature", worktree]);
+  yield* init(nested);
+  const context = yield* Layer.build(
+    CheckpointService.layer.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          CheckpointRefsTestkit.layerCheckpointRefs(),
+          CheckpointStore.layer.pipe(Layer.provide(VcsDriverRegistry.layer)),
+          Layer.mock(WorkspaceFolders.WorkspaceFolders)({
+            forThread: ({ worktreePath }) =>
+              Effect.succeed({
+                folders:
+                  worktreePath === worktree
+                    ? [{ name: "nested", path: nested, isGitRepository: true }]
+                    : [],
+                extraRoots: [],
+              }),
+            submodules: () => Effect.succeed([]),
+          }),
+        ),
+      ),
+    ),
+  );
+  const checkpoints = Context.get(context, CheckpointService.CheckpointServiceV2);
+  const source = candidate(CODEX_MODEL_SELECTION, sessionId);
+  const threadId = importId(source);
+  /** The thread's first run: `edit` is what its agent does. */
+  const runOnce = Effect.fn(function* (cwd: string, edit: Effect.Effect<void, PlatformError>) {
+    const runId = RunId.make(`run:${sessionId}`);
+    const rootNodeId = NodeId.make(`node:${sessionId}`);
+    const scope = yield* checkpoints.prepareRootRunScope({
+      threadId,
+      runId,
+      rootNodeId,
+      providerThreadId: ProviderThreadId.make(`provider-thread:${sessionId}`),
+      cwd,
+      createdAt: now,
+    });
+    const thread = { projectId, worktreePath: cwd === root ? null : cwd };
+    yield* checkpoints.captureBaseline({ scope, ordinalWithinScope: 0, thread });
+    yield* edit;
+    const baseline = yield* checkpoints.materializeBaselineCheckpoint({
+      scope,
+      ordinalWithinScope: 0,
+      nodeId: rootNodeId,
+      capturedAt: now,
+    });
+    const id = `${sessionId}:${yield* sql`SELECT 1 FROM orchestration_events`.pipe(Effect.map((rows) => rows.length))}`;
+    yield* sink.write({
+      events: [
+        {
+          id: EventId.make(`${id}:scope`),
+          type: "checkpoint-scope.created",
+          threadId,
+          runId,
+          nodeId: rootNodeId,
+          occurredAt: now,
+          payload: scope,
+        },
+        {
+          id: EventId.make(`${id}:baseline`),
+          type: "checkpoint.captured",
+          threadId,
+          nodeId: rootNodeId,
+          occurredAt: now,
+          payload: baseline,
+        },
+      ],
+    });
+    return { scope, baseline, thread };
+  });
+  const checkpointRows = sql<{ readonly id: string }>`
+    SELECT scope_id AS id FROM orchestration_v2_projection_checkpoint_scopes
+    UNION ALL SELECT checkpoint_id FROM orchestration_v2_projection_checkpoints
+  `.pipe(Effect.map((rows) => rows.length));
+  const refs = (cwd: string) => git(cwd, ["for-each-ref", "--format=%(refname)", "refs/t3/"]);
+  return {
+    fs,
+    path,
+    root,
+    worktree,
+    nested,
+    git,
+    checkpoints,
+    source: { ...source, worktree: { path: worktree, branch: "feature" } },
+    sourceInRoot: source,
+    threadId,
+    runOnce,
+    checkpointRows,
+    refs,
+  };
+});
+const layerCheckpointWorkspace = Layer.mergeAll(
+  persistence,
+  VcsProcess.layer.pipe(Layer.provideMerge(NodeServices.layer)),
+  NodeCrypto.layer,
+);
+
+it.effect("rewinding a restored thread to its start keeps edits made after the deletion", () =>
+  Effect.gen(function* () {
+    const test = yield* checkpointWorkspace("rewound");
+    const { fs, path, worktree, nested, checkpoints, threadId } = test;
+    const importer = yield* makeImporter(
+      [test.source],
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { root: test.root, checkpoints },
+    );
+    yield* importer.run;
+    const files = [worktree, nested].map((folder) => path.join(folder, "file.txt"));
+    const write = (text: string) =>
+      Effect.forEach(files, (file) => fs.writeFileString(file, text), { discard: true });
+    const read = Effect.forEach(files, (file) => fs.readFileString(file));
+
+    yield* write("before the first run\n");
+    const first = yield* test.runOnce(worktree, write("first agent\n"));
+    // What a rewind that failed halfway leaves; a later rewind would take it for the folder's state.
+    yield* test.git(worktree, [
+      "update-ref",
+      first.baseline.ref.replace("ordinal/0", "pre-rewind"),
+      first.baseline.ref,
+    ]);
+    expect(yield* test.refs(worktree)).toContain("ordinal/0");
+    expect(yield* test.refs(nested)).toContain("ordinal/0");
+    // Another home that imported the session left this before ref names carried the home.
+    const names = yield* CheckpointRefs.CheckpointRefs.pipe(
+      Effect.provide(CheckpointRefsTestkit.layerCheckpointRefs()),
+    );
+    const otherHome = `${yield* names.legacyScopePrefix(first.scope.id)}/ordinal/0`;
+    yield* test.git(worktree, ["update-ref", otherHome, "HEAD"]);
+    yield* deleteThread(threadId, "deletion");
+    yield* write("edited after the deletion\n");
+
+    expect(yield* importer.restore(threadId)).toEqual({ threadId });
+    expect.soft([yield* test.refs(worktree), yield* test.refs(nested)]).toEqual([otherHome, ""]);
+    expect.soft(yield* test.checkpointRows).toBe(0);
+
+    const { scope, baseline, thread } = yield* test.runOnce(worktree, write("second agent\n"));
+    const [repository] = yield* checkpoints.repositoryScopes({ rootScope: scope, ...thread });
+    const repositoryBaseline = yield* checkpoints.materializeBaselineCheckpoint({
+      scope: repository!,
+      ordinalWithinScope: 0,
+      nodeId: scope.nodeId!,
+      capturedAt: now,
+    });
+    yield* checkpoints.restore({
+      targets: [
+        { scope, checkpoint: baseline },
+        { scope: repository!, checkpoint: repositoryBaseline },
+      ],
+      scopes: [scope, repository!],
+    });
+    expect(yield* read).toEqual(["edited after the deletion\n", "edited after the deletion\n"]);
+  }).pipe(Effect.scoped, Effect.provide(layerCheckpointWorkspace)),
+);
+
+it.effect("restores after the thread's worktree is gone, clearing its repository's snapshots", () =>
+  Effect.gen(function* () {
+    const test = yield* checkpointWorkspace("worktree-removed");
+    const importer = yield* makeImporter(
+      [test.sourceInRoot],
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { root: test.root, checkpoints: test.checkpoints },
+    );
+    yield* importer.run;
+    yield* test.runOnce(test.worktree, Effect.void);
+    yield* deleteThread(test.threadId, "deletion");
+    yield* test.git(test.root, ["worktree", "remove", "--force", test.worktree]);
+    expect(yield* test.refs(test.root)).toContain("ordinal/0");
+    expect(yield* importer.restore(test.threadId)).toEqual({ threadId: test.threadId });
+    expect(yield* test.refs(test.root)).toBe("");
+  }).pipe(Effect.scoped, Effect.provide(layerCheckpointWorkspace)),
+);
+
+/** A deleted import whose run left a record of the repository in its worktree. */
+const deletedWithRepository = Effect.fn(function* (sessionId: string) {
+  const test = yield* checkpointWorkspace(sessionId);
+  const { fs, path, nested, threadId } = test;
+  const sink = yield* EventSink.EventSinkV2;
+  const importer = yield* makeImporter(
+    [test.source],
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    { root: test.root, checkpoints: test.checkpoints },
+  );
+  yield* importer.run;
+  yield* fs.writeFileString(path.join(nested, "file.txt"), "uncommitted\n");
+  const { scope, thread } = yield* test.runOnce(test.worktree, Effect.void);
+  const [repository] = yield* test.checkpoints.repositoryScopes({ rootScope: scope, ...thread });
+  yield* sink.write({
+    events: [
+      {
+        id: EventId.make("repository-scope"),
+        type: "checkpoint-scope.created",
+        threadId,
+        nodeId: scope.nodeId!,
+        occurredAt: now,
+        payload: repository!,
+      },
+    ],
+  });
+  yield* deleteThread(threadId, "deletion");
+  return { ...test, importer };
+});
+
+it.effect("does not restore a thread while a repository's old snapshots cannot be cleared", () =>
+  Effect.gen(function* () {
+    const test = yield* deletedWithRepository("repository-unreadable");
+    const { fs, path, nested, threadId, importer } = test;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const rows = yield* test.checkpointRows;
+
+    // As a deinitialized submodule: Git answers from the enclosing repository instead.
+    yield* fs.rename(path.join(nested, ".git"), path.join(test.root, "..", "kept.git"));
+    expect(yield* Effect.flip(importer.restore(threadId))).toMatchObject({
+      reason: "still-deleting",
+    });
+    expect((yield* projections.getThread(threadId)).deletedAt).toEqual(now);
+    expect(yield* test.checkpointRows).toBe(rows);
+
+    yield* fs.rename(path.join(test.root, "..", "kept.git"), path.join(nested, ".git"));
+    expect(yield* test.refs(nested)).toContain("ordinal/0");
+    expect(yield* importer.restore(threadId)).toEqual({ threadId });
+    expect(yield* test.refs(nested)).toBe("");
+  }).pipe(Effect.scoped, Effect.provide(layerCheckpointWorkspace)),
+);
+
+it.effect("restores a thread whose repository folder is gone, with its root scope cleaned", () =>
+  Effect.gen(function* () {
+    const { fs, nested, threadId, importer, checkpointRows } =
+      yield* deletedWithRepository("repository-removed");
+    const sql = yield* SqlClient.SqlClient;
+    // Storage cleanup drops the root scope once its refs are gone, and keeps this one for good.
+    yield* sql`
+      DELETE FROM orchestration_v2_projection_checkpoint_scopes
+      WHERE json_type(payload_json, '$.repositoryPath') IS NULL
+    `;
+    yield* fs.remove(nested, { recursive: true });
+    expect(yield* importer.restore(threadId)).toEqual({ threadId });
+    expect(yield* checkpointRows).toBe(0);
+  }).pipe(Effect.scoped, Effect.provide(layerCheckpointWorkspace)),
+);
+
+// Importing a whole project must not undo deletions; restoring is a choice per thread.
 it.effect("re-importing a deleted thread's session leaves the thread deleted", () =>
   Effect.gen(function* () {
     const projections = yield* ProjectionStore.ProjectionStoreV2;
@@ -610,7 +1133,44 @@ it.effect("leaves a conversation another project already imported as it is", () 
   }).pipe(Effect.scoped, Effect.provide(persistence)),
 );
 
-it.effect("does not certify new native history after a partial import retry", () =>
+it.effect("does not import the conversation a thread left for its compacted copy", () =>
+  Effect.gen(function* () {
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const sink = yield* EventSink.EventSinkV2;
+    const sourceId = "7a1c0c5e-5a53-4f0e-9a0e-0a4f6a1f0002";
+    const owner = candidate(
+      CLAUDE_MODEL_SELECTION,
+      "7a1c0c5e-5a53-4f0e-9a0e-0a4f6a1f0001",
+      "claudeAgent",
+    );
+    const ownerId = yield* seedOwner(owner);
+    const providerThread = (yield* projections.getThreadRecords(ownerId, ["providerThreads"]))
+      .providerThreads[0]!;
+    yield* sink.write({
+      events: [
+        {
+          id: EventId.make(`${ownerId}:compacted`),
+          type: "provider-thread.updated",
+          threadId: ownerId,
+          occurredAt: now,
+          payload: { ...providerThread, compactedFromNativeIds: ["earlier-source", sourceId] },
+        },
+      ],
+    });
+
+    const source = candidate(CLAUDE_MODEL_SELECTION, sourceId, "claudeAgent");
+    const unrelated = candidate(
+      CLAUDE_MODEL_SELECTION,
+      "7a1c0c5e-5a53-4f0e-9a0e-0a4f6a1f0003",
+      "claudeAgent",
+    );
+    expect((yield* (yield* makeImporter([source, unrelated])).run).importedCount).toBe(1);
+    expect(yield* Effect.option(projections.getThread(importId(source)))).toEqual(Option.none());
+    expect((yield* projections.getThread(importId(unrelated))).id).toBe(importId(unrelated));
+  }).pipe(Effect.scoped, Effect.provide(persistence)),
+);
+
+it.effect("certifies new native history only with its messages after a partial import retry", () =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const projections = yield* ProjectionStore.ProjectionStoreV2;
@@ -629,17 +1189,18 @@ it.effect("does not certify new native history after a partial import retry", ()
       { role: "user", text: "Continue outside T3", createdAt: timestamp },
       { role: "assistant", text: "Native continuation", createdAt: timestamp },
     );
-    // The thread holds only the original messages, so the continued transcript stays unrecorded.
     expect(yield* (yield* makeImporter([continued])).run).toEqual({
       importedCount: 0,
-      skippedCount: 1,
+      skippedCount: 0,
     });
-    expect(yield* runtimes.list()).toEqual([]);
     expect(
       (yield* projections.getThreadRecords(threadId, ["messages"])).messages.map(
         (message) => message.text,
       ),
-    ).toEqual(["Fix it", "Fixed"]);
+    ).toEqual(["Fix it", "Fixed", "Continue outside T3", "Native continuation"]);
+    expect(Option.getOrThrow(yield* runtimes.getByThreadId({ threadId }))).toMatchObject({
+      runtimePayload: { importedTranscripts: [continued.source] },
+    });
   }).pipe(Effect.scoped, Effect.provide(persistence)),
 );
 
@@ -688,6 +1249,7 @@ it.effect("re-import counts a transcript with the same messages in another order
     const projections = yield* ProjectionStore.ProjectionStoreV2;
     const first = candidate(CODEX_MODEL_SELECTION, "reordered");
     yield* (yield* makeImporter([first])).run;
+    yield* startRun(importId(first));
 
     const reordered = candidate(CODEX_MODEL_SELECTION, first.source.providerSessionId);
     reordered.source.mtimeMs = 4;
@@ -701,6 +1263,278 @@ it.effect("re-import counts a transcript with the same messages in another order
         (message) => message.text,
       ),
     ).toEqual(["Fix it", "Fixed"]);
+  }).pipe(Effect.scoped, Effect.provide(persistence)),
+);
+
+const startRun = Effect.fn(function* (threadId: ThreadId) {
+  const projections = yield* ProjectionStore.ProjectionStoreV2;
+  const sink = yield* EventSink.EventSinkV2;
+  const { thread } = yield* projections.getThreadRecords(threadId, []);
+  yield* sink.write({
+    events: [
+      {
+        id: EventId.make(`${threadId}:run`),
+        type: "run.updated",
+        threadId,
+        occurredAt: now,
+        payload: {
+          id: RunId.make(`${threadId}:run`),
+          threadId,
+          ordinal: 1,
+          providerInstanceId: thread.providerInstanceId,
+          modelSelection: thread.modelSelection,
+          providerThreadId: null,
+          userMessageId: MessageId.make(`${threadId}:prompt`),
+          rootNodeId: null,
+          activeAttemptId: null,
+          status: "queued",
+          requestedAt: now,
+          startedAt: null,
+          completedAt: null,
+          checkpointId: null,
+          contextHandoffId: null,
+        },
+      },
+    ],
+  });
+});
+
+function continuedOutside(first: ReturnType<typeof candidate>) {
+  const continued = structuredClone(first);
+  continued.source.size = 200;
+  continued.source.mtimeMs = 3;
+  continued.thread.messages.push(
+    { role: "user", text: "Continue in the terminal", createdAt: timestamp },
+    { role: "assistant", text: "Continued in the terminal", createdAt: timestamp },
+  );
+  return continued;
+}
+
+it.effect("re-import brings a continued transcript into an import thread with no runs", () =>
+  Effect.gen(function* () {
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const first = candidate(CODEX_MODEL_SELECTION, "continued-outside");
+    const threadId = importId(first);
+    yield* (yield* makeImporter([first])).run;
+    const continued = continuedOutside(first);
+
+    expect(yield* (yield* makeImporter([continued])).run).toEqual({
+      importedCount: 0,
+      skippedCount: 0,
+    });
+    const expected = ["Fix it", "Fixed", "Continue in the terminal", "Continued in the terminal"];
+    expect(yield* messageTexts(threadId)).toEqual(expected);
+
+    // A capped window moves every later message into another slot.
+    const windowed = continuedOutside(continued);
+    windowed.source.size = 300;
+    windowed.thread.messages.splice(1, 2);
+    windowed.thread.messages.push({ role: "user", text: "Thanks", createdAt: timestamp });
+    windowed.thread.omittedMessageCount = 2;
+    expect(yield* (yield* makeImporter([windowed])).run).toMatchObject({ skippedCount: 0 });
+    const windowedTexts = windowed.thread.messages.map((message) => message.text);
+    expect((yield* messageTexts(threadId)).toSorted()).toEqual(windowedTexts.toSorted());
+    const { turnItems } = yield* projections.getThreadRecords(threadId, ["turnItems"]);
+    expect(
+      turnItems
+        .toSorted((left, right) => left.ordinal - right.ordinal)
+        .flatMap((item) => ("text" in item ? [item.text] : [])),
+    ).toEqual(windowedTexts);
+    expect(turnItems.filter((item) => item.type === "system_notice")).toHaveLength(1);
+  }).pipe(Effect.scoped, Effect.provide(persistence)),
+);
+
+const minute = (value: number) => `2026-09-01T10:${String(value).padStart(2, "0")}:00.000Z`;
+
+const messageTimes = (threadId: ThreadId) =>
+  Effect.flatMap(ProjectionStore.ProjectionStoreV2, (projections) =>
+    projections.getThreadRecords(threadId, ["messages"]),
+  ).pipe(
+    Effect.map(({ messages }) =>
+      messages.map(({ text, createdAt }) => [text, DateTime.formatIso(createdAt)]),
+    ),
+  );
+
+const timesOf = ({ thread }: ReturnType<typeof candidate>) =>
+  thread.messages.map(({ text, createdAt }) => [text, createdAt]);
+
+/** A transcript whose capped window moved: slot 2 holds a later "ok" than it did before. */
+function shiftedWindow(sessionId: string) {
+  const first = candidate(CODEX_MODEL_SELECTION, sessionId);
+  first.thread.messages = [
+    { role: "user", text: "Fix it", createdAt: minute(0) },
+    { role: "assistant", text: "Fixed", createdAt: minute(1) },
+    { role: "user", text: "ok", createdAt: minute(2) },
+    { role: "assistant", text: "Tested", createdAt: minute(3) },
+  ];
+  const windowed = structuredClone(first);
+  windowed.source.size = 300;
+  windowed.source.mtimeMs = 4;
+  windowed.thread.omittedMessageCount = 3;
+  windowed.thread.messages = [
+    { role: "user", text: "Fix it", createdAt: minute(0) },
+    { role: "assistant", text: "Pushed", createdAt: minute(5) },
+    { role: "user", text: "ok", createdAt: minute(6) },
+    { role: "assistant", text: "Merged", createdAt: minute(7) },
+  ];
+  return { first, windowed };
+}
+
+it.effect("re-import gives a repeated message in a shifted window its own time", () =>
+  Effect.gen(function* () {
+    const { first, windowed } = shiftedWindow("shifted-window");
+    yield* (yield* makeImporter([first])).run;
+
+    expect(yield* (yield* makeImporter([windowed])).run).toEqual({
+      importedCount: 0,
+      skippedCount: 0,
+    });
+    // Every message's time decides its place once the thread is read back after a restart.
+    expect(yield* messageTimes(importId(first))).toEqual(timesOf(windowed));
+  }).pipe(Effect.scoped, Effect.provide(persistence)),
+);
+
+it.effect.each([
+  { name: "out of order", texts: ["Fix it", "Pushed", "ok", "Merged"] },
+  { name: "in order", texts: ["Fix it", "ok", "ok", "ok"] },
+])("re-import puts right an old time stored earlier, with the messages $name", ({ texts }) =>
+  Effect.gen(function* () {
+    const sink = yield* EventSink.EventSinkV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const { windowed } = shiftedWindow("stale-time");
+    windowed.thread.messages.forEach((message, index) => {
+      message.text = texts[index]!;
+    });
+    const threadId = importId(windowed);
+    yield* (yield* makeImporter([windowed])).run;
+    const { messages } = yield* projections.getThreadRecords(threadId, ["messages"]);
+    yield* sink.write({
+      events: [
+        {
+          id: EventId.make(`${threadId}:stale-time`),
+          type: "message.updated",
+          threadId,
+          occurredAt: now,
+          payload: { ...messages[2]!, createdAt: DateTime.makeUnsafe(minute(2)) },
+        },
+      ],
+    });
+
+    expect(yield* (yield* makeImporter([windowed])).run).toEqual({
+      importedCount: 0,
+      skippedCount: 0,
+    });
+    expect(yield* messageTimes(threadId)).toEqual(timesOf(windowed));
+  }).pipe(Effect.scoped, Effect.provide(persistence)),
+);
+
+it.effect("re-import records a thread that has runs by its messages, whatever their times", () =>
+  Effect.gen(function* () {
+    const runtimes = yield* ProviderSessionRuntime.ProviderSessionRuntimeRepository;
+    const first = candidate(CODEX_MODEL_SELECTION, "times-with-runs");
+    const threadId = importId(first);
+    yield* (yield* makeImporter([first])).run;
+    yield* startRun(threadId);
+    const retimed = structuredClone(first);
+    retimed.source.size = 200;
+    for (const message of retimed.thread.messages) message.createdAt = minute(5);
+
+    expect(yield* (yield* makeImporter([retimed])).run).toEqual({
+      importedCount: 0,
+      skippedCount: 0,
+    });
+    expect(Option.getOrThrow(yield* runtimes.getByThreadId({ threadId }))).toMatchObject({
+      runtimePayload: { importedTranscripts: [retimed.source] },
+    });
+  }).pipe(Effect.scoped, Effect.provide(persistence)),
+);
+
+it.effect("re-import leaves an import thread that has runs at its stored messages", () =>
+  Effect.gen(function* () {
+    const first = candidate(CODEX_MODEL_SELECTION, "continued-in-app");
+    const threadId = importId(first);
+    yield* (yield* makeImporter([first])).run;
+    yield* startRun(threadId);
+
+    expect(yield* (yield* makeImporter([continuedOutside(first)])).run).toEqual({
+      importedCount: 0,
+      skippedCount: 1,
+    });
+    expect(yield* messageTexts(threadId)).toEqual(["Fix it", "Fixed"]);
+  }).pipe(Effect.scoped, Effect.provide(persistence)),
+);
+
+it.effect("re-import leaves a run-less thread that holds messages from elsewhere", () =>
+  Effect.gen(function* () {
+    const sink = yield* EventSink.EventSinkV2;
+    const first = candidate(CODEX_MODEL_SELECTION, "continued-in-v1");
+    const threadId = importId(first);
+    yield* (yield* makeImporter([first])).run;
+    yield* sink.write({
+      events: ImportedHistory.importedMessageEvents({
+        prefix: "migration:v1",
+        threadId,
+        index: 2,
+        message: { role: "user", text: "Continue in V1", createdAt: timestamp },
+      }),
+    });
+
+    expect(yield* (yield* makeImporter([continuedOutside(first)])).run).toEqual({
+      importedCount: 0,
+      skippedCount: 1,
+    });
+    expect(yield* messageTexts(threadId)).toEqual(["Fix it", "Fixed", "Continue in V1"]);
+  }).pipe(Effect.scoped, Effect.provide(persistence)),
+);
+
+it.effect.each([
+  { change: "deleted", transcript: "continued" },
+  { change: "deleted", transcript: "unchanged" },
+  { change: "no longer an import", transcript: "unchanged" },
+])("re-import skips a thread $change while its $transcript transcript is read", (scenario) =>
+  Effect.gen(function* () {
+    const sink = yield* EventSink.EventSinkV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const runtimes = yield* ProviderSessionRuntime.ProviderSessionRuntimeRepository;
+    const first = candidate(CODEX_MODEL_SELECTION, "deleted-meanwhile");
+    const threadId = importId(first);
+    yield* (yield* makeImporter([first])).run;
+    const { thread } = yield* projections.getThreadRecords(threadId, []);
+    const commands = yield* ThreadCommandExecutor.make;
+    const reread =
+      scenario.transcript === "continued" ? continuedOutside(first) : structuredClone(first);
+    reread.source.size = 200;
+    const importer = yield* makeImporter([reread], undefined, undefined, {
+      ...commands,
+      withLock: (id, effect) =>
+        sink
+          .write({
+            events: [
+              scenario.change === "deleted"
+                ? {
+                    id: EventId.make(`${threadId}:deleted`),
+                    type: "thread.deleted",
+                    threadId,
+                    occurredAt: now,
+                    payload: { ...thread, deletedAt: now },
+                  }
+                : {
+                    id: EventId.make(`${threadId}:native`),
+                    type: "thread.metadata-updated",
+                    threadId,
+                    occurredAt: now,
+                    payload: { ...thread, historyOrigin: "native" },
+                  },
+            ],
+          })
+          .pipe(Effect.orDie, Effect.andThen(commands.withLock(id, effect))),
+    });
+
+    expect(yield* importer.run).toEqual({ importedCount: 0, skippedCount: 1 });
+    expect(yield* messageTexts(threadId)).toEqual(["Fix it", "Fixed"]);
+    expect(Option.getOrThrow(yield* runtimes.getByThreadId({ threadId }))).toMatchObject({
+      runtimePayload: { importedTranscripts: [first.source] },
+    });
   }).pipe(Effect.scoped, Effect.provide(persistence)),
 );
 
@@ -776,6 +1610,7 @@ it.effect(
             Effect.sync(() => {
               opened.push(input);
               return {
+                providerSession: { capabilities: { threads: { canReadThreadSnapshot: true } } },
                 readThreadSnapshot: ({ providerThread }) =>
                   failRead
                     ? Effect.fail(
@@ -833,6 +1668,7 @@ it.effect(
       expect(opened[1]).toMatchObject({
         threadId,
         initialNativeThreadId: source.source.providerSessionId,
+        requireExistingSession: true,
         runtimePolicy: { cwd: "/workspace/project" },
       });
       // Forks keep run-less history only for this origin.
@@ -854,6 +1690,44 @@ it.effect(
         ["assistant_message", null, "Fixed it"],
       ]);
     }).pipe(Effect.scoped, Effect.provide(persistence)),
+);
+
+it.effect("keeps a resume-only session's ACP history pending until it can be replayed", () =>
+  Effect.gen(function* () {
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const threadId = yield* seedOwner(candidate(CODEX_MODEL_SELECTION, "resume-only"));
+    let canReadThreadSnapshot = false;
+    const adapter = {
+      openSession: () =>
+        Effect.succeed({
+          providerSession: { capabilities: { threads: { canReadThreadSnapshot } } },
+          readThreadSnapshot: ({ providerThread }) =>
+            Effect.succeed({
+              providerThread,
+              providerTurns: [],
+              runtimeRequests: [],
+              reasoningMessageIds: [],
+              messages: [],
+            }),
+        } as Pick<ProviderAdapter.ProviderAdapterV2SessionRuntime, "readThreadSnapshot">),
+    } as unknown as ProviderAdapter.ProviderAdapterV2["Service"];
+    const importer = yield* makeImporter([], Effect.void, () => Effect.succeed(adapter));
+    const importHistory = importer.importNativeHistory({
+      threadId,
+      workspaceRoot: "/workspace/project",
+    });
+
+    expect(yield* Effect.result(importHistory)).toMatchObject({ _tag: "Failure" });
+    expect(
+      (yield* projections.getThreadRecords(threadId, [])).thread.historyOrigin,
+    ).toBeUndefined();
+
+    canReadThreadSnapshot = true;
+    expect(yield* importHistory).toBe(0);
+    expect((yield* projections.getThreadRecords(threadId, [])).thread.historyOrigin).toBe(
+      "v1_import",
+    );
+  }).pipe(Effect.scoped, Effect.provide(persistence)),
 );
 
 it.effect("releases the ACP import lock when a native session never answers", () =>
@@ -878,6 +1752,7 @@ it.effect("releases the ACP import lock when a native session never answers", ()
             );
           }
           return Effect.succeed({
+            providerSession: { capabilities: { threads: { canReadThreadSnapshot: true } } },
             readThreadSnapshot: ({ providerThread }) =>
               Effect.succeed({
                 providerThread,
@@ -951,6 +1826,7 @@ const importDuringCommand = Effect.fn(function* (
   const adapter = {
     openSession: () =>
       Effect.succeed({
+        providerSession: { capabilities: { threads: { canReadThreadSnapshot: true } } },
         readThreadSnapshot: ({ providerThread }) =>
           Deferred.await(loaded).pipe(
             Effect.as({
@@ -1195,5 +2071,20 @@ it.effect("repeated imports reach linked-worktree sessions behind the scan budge
       ),
     );
     expect(oldest.worktreePath).toBe(worktree);
-  }).pipe(Effect.scoped, Effect.provide(Layer.merge(persistence, NodeServices.layer))),
+
+    // A deleted import comes back however many newer sessions there are.
+    yield* deleteThread(oldest.id, "deletion");
+    expect((yield* importer.listDeleted).threads.map((thread) => thread.threadId)).toEqual([
+      oldest.id,
+    ]);
+    expect(yield* importer.restore(oldest.id)).toEqual({ threadId: oldest.id });
+
+    // Without its folder nothing says which project the session belongs to.
+    yield* deleteThread(oldest.id, "second-deletion");
+    yield* fs.remove(worktree, { recursive: true });
+    expect(yield* importer.listDeleted).toEqual({ threads: [], worktreeMissingCount: 1 });
+    expect(yield* Effect.flip(importer.restore(oldest.id))).toMatchObject({
+      reason: "worktree-missing",
+    });
+  }).pipe(Effect.scoped, Effect.provide(persistence)),
 );

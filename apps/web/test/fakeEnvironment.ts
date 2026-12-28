@@ -3,6 +3,7 @@
 // stay pending so nothing retries on timers. Everything above the wire is the app's own.
 import {
   type AssetCreateUrlResult,
+  type AuthEnvironmentScope,
   AuthStandardClientScopes,
   CheckpointId,
   CheckpointRef,
@@ -29,6 +30,7 @@ import {
   type ModelSelection,
   type OrchestrationProjectShell,
   type OrchestrationV2Command,
+  type OrchestrationV2DomainEvent,
   type OrchestrationV2ProjectedTurnItem,
   type OrchestrationV2ProviderThread,
   type OrchestrationV2Run,
@@ -64,6 +66,8 @@ export const PROJECT_ID = ProjectId.make("project-render");
 const CODEX = ProviderInstanceId.make("codex");
 const MODEL = { instanceId: CODEX, model: "gpt-5.4" };
 const AT = DateTime.makeUnsafe("2026-03-17T19:12:28.000Z");
+// After the last visit, so the wake is unseen.
+const WOKE_AT = DateTime.makeUnsafe("2026-03-17T20:12:28.000Z");
 
 const descriptor = {
   environmentId: ENVIRONMENT_ID,
@@ -120,11 +124,19 @@ const makeServerConfig = (
   supportsIssues = false,
   settings: Record<string, unknown> = {},
   scratchWorkspaceRoot?: string,
+  maxUploadBytes = descriptor.capabilities.fileAttachments.maxUploadBytes,
+  providerWorkspaceSnapshotsOnDemand = false,
 ): ServerConfig => ({
   ...decodeServerConfig({
     environment: {
       ...descriptor,
-      capabilities: { ...descriptor.capabilities, issues: supportsIssues, promoteSideChat: true },
+      capabilities: {
+        ...descriptor.capabilities,
+        issues: supportsIssues,
+        promoteSideChat: true,
+        fileAttachments: { maxUploadBytes },
+        providerWorkspaceSnapshotsOnDemand,
+      },
     },
     auth,
     cwd: "/workspace/render",
@@ -247,6 +259,8 @@ export interface FakeThread {
   readonly providerSubagentOf?: ThreadId;
   /** Makes this an older settled thread the shell leaves out; only its family read returns it. */
   readonly olderSettled?: true;
+  /** Makes this a thread whose snooze has ended, which the sidebar marks Woke until it is visited. */
+  readonly woke?: true;
   /** Finished tasks outside the loaded history; only the family read returns them. */
   readonly settledDelegations?: ReadonlyArray<OrchestrationV2SettledDelegation>;
   /** Makes this a thread deleted on the server: the shell leaves it out and its detail says so. */
@@ -259,6 +273,11 @@ export interface FakeThread {
   readonly providerThreads?: ReadonlyArray<OrchestrationV2ProviderThread>;
   readonly issues?: OrchestrationV2ThreadShell["issues"];
   readonly pullRequests?: OrchestrationV2ThreadShell["pullRequests"];
+  /** Makes this a thread a linked environment's agent started, delegated from that thread. */
+  readonly linkOrigin?: OrchestrationV2ThreadShell["linkOrigin"];
+  readonly delegatedFrom?: OrchestrationV2ThreadShell["delegatedFrom"];
+  /** Shell fields the options above do not cover, such as a branch, a pin or a running status. */
+  readonly shell?: Partial<OrchestrationV2ThreadShell>;
   readonly runs: ReadonlyArray<OrchestrationV2Run>;
   readonly items: ReadonlyArray<OrchestrationV2TurnItem>;
   readonly runtimeRequests?: OrchestrationV2ThreadProjection["runtimeRequests"];
@@ -372,6 +391,8 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
     activeProviderThreadId: thread.providerThreads?.[0]?.id ?? null,
     ...(thread.issues === undefined ? {} : { issues: thread.issues }),
     ...(thread.pullRequests === undefined ? {} : { pullRequests: thread.pullRequests }),
+    ...(thread.linkOrigin === undefined ? {} : { linkOrigin: thread.linkOrigin }),
+    ...(thread.delegatedFrom === undefined ? {} : { delegatedFrom: thread.delegatedFrom }),
     lineage: {
       rootThreadId: parentOf(thread) ?? thread.id,
       parentThreadId: parentOf(thread) ?? null,
@@ -382,6 +403,7 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
     createdBy: thread.providerSubagentOf ? "agent" : "user",
     creationSource: thread.providerSubagentOf ? "provider" : "web",
     latestRunId: latest?.id ?? null,
+    latestRunStartedAt: latest?.startedAt ?? null,
     activeRunId: latest?.status === "running" ? latest.id : null,
     // Idle reads as waiting on the user, which shows a per-second duration in the sidebar.
     status: latest?.status ?? "idle",
@@ -399,6 +421,8 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
     settledAt: thread.olderSettled ? AT : null,
     lastVisitedAt: AT,
     deletedAt: null,
+    ...(thread.woke ? { snoozedAt: AT, snoozedUntil: WOKE_AT } : {}),
+    ...thread.shell,
   };
 }
 
@@ -427,6 +451,8 @@ function projectionOf(thread: FakeThread): OrchestrationV2ThreadProjection {
       activeProviderThreadId: shell.activeProviderThreadId,
       lineage: shell.lineage,
       forkedFrom: null,
+      ...(shell.linkOrigin === undefined ? {} : { linkOrigin: shell.linkOrigin }),
+      ...(shell.delegatedFrom === undefined ? {} : { delegatedFrom: shell.delegatedFrom }),
       createdBy: shell.createdBy,
       creationSource: shell.creationSource,
       createdAt: AT,
@@ -500,13 +526,18 @@ const publishSnapshots = () => {
   }
 };
 const serverConfigSubscribers = new Set<Queue.Queue<ServerConfigStreamEvent>>();
-const subscribeConfig = () =>
+const configStream = () =>
   subscribe<ServerConfigStreamEvent>([configSnapshot()], (queue) => {
     serverConfigSubscribers.add(queue);
     return () => {
       serverConfigSubscribers.delete(queue);
     };
   });
+let configGate: Deferred.Deferred<void> | null = null;
+const awaitConfig = Effect.suspend(() =>
+  configGate === null ? Effect.void : Deferred.await(configGate),
+);
+const subscribeConfig = () => Stream.unwrap(awaitConfig.pipe(Effect.map(configStream)));
 let vcsStatusSubscriber: Queue.Queue<VcsStatusStreamEvent> | null = null;
 
 const subscribe = <A>(first: ReadonlyArray<A>, register?: (queue: Queue.Queue<A>) => () => void) =>
@@ -626,15 +657,19 @@ const client = new Proxy(handlers, {
     }),
 });
 
+// Fails the open session. While `reconnectGate` is set, new connection attempts wait on it.
+let sessionLost = Deferred.makeUnsafe<never, ConnectionAttemptError>();
+let reconnectGate: Deferred.Deferred<void, ConnectionAttemptError> | null = null;
+
 const session: EnvironmentConnectionLease["session"] = {
   client: client as unknown as WsRpcProtocolClient,
-  initialConfig: Effect.sync(serverConfig),
+  initialConfig: awaitConfig.pipe(Effect.map(serverConfig)),
   subscribeServerConfig: subscribeConfig,
-  ready: Effect.void,
+  ready: awaitConfig,
   probe: Effect.void,
   inboundFrames: Effect.succeed(0),
   awaitingReply: Effect.succeed(false),
-  closed: Effect.never,
+  closed: Effect.suspend(() => Deferred.await(sessionLost)),
 };
 
 /** Stands in for client-runtime's ConnectionDriver: every connection opens the session above. */
@@ -642,18 +677,22 @@ export const fakeDriver = {
   connect: (
     entry: ConnectionCatalogEntry,
   ): Effect.Effect<EnvironmentConnectionLease, ConnectionAttemptError, Scope.Scope> =>
-    Effect.succeed({
-      prepared: {
-        environmentId: ENVIRONMENT_ID,
-        label: descriptor.label,
-        httpBaseUrl: window.location.origin,
-        socketUrl: window.location.origin.replace(/^http/, "ws"),
-        httpAuthorization: null,
-        target: entry.target,
-      },
-      session,
-      refusedRouteIds: [],
-    }),
+    Effect.suspend(() =>
+      reconnectGate === null ? Effect.void : Deferred.await(reconnectGate),
+    ).pipe(
+      Effect.as({
+        prepared: {
+          environmentId: ENVIRONMENT_ID,
+          label: descriptor.label,
+          httpBaseUrl: window.location.origin,
+          socketUrl: window.location.origin.replace(/^http/, "ws"),
+          httpAuthorization: null,
+          target: entry.target,
+        },
+        session,
+        refusedRouteIds: [],
+      }),
+    ),
   preflight: () => Effect.succeed(true),
   checkHost: () => Effect.succeed<RouteCheck>("unchecked"),
 };
@@ -678,6 +717,8 @@ export function installFakeEnvironment(
   fixtures: ReadonlyArray<FakeThread>,
   options?: {
     readonly acceptCommands?: boolean;
+    /** What this connection may do; everything a client may by default. */
+    readonly scopes?: ReadonlyArray<AuthEnvironmentScope>;
     readonly keybindings?: ResolvedKeybindingsConfig;
     readonly extraProjects?: ReadonlyArray<Pick<OrchestrationProjectShell, "id" | "title">>;
     /** Commands left unanswered even when accepting, until `rejectPendingCommand`. */
@@ -685,17 +726,26 @@ export function installFakeEnvironment(
     readonly providers?: ReadonlyArray<unknown>;
     readonly settings?: Record<string, unknown>;
     readonly scratchWorkspaceRoot?: string;
+    readonly maxUploadBytes?: number;
+    /** Serves each folder's skills and commands only in replies to a provider refresh. */
+    readonly providerWorkspaceSnapshotsOnDemand?: boolean;
+    readonly pastedSecretFiles?: boolean;
+    readonly holdConfig?: boolean;
   },
 ): Disposable {
   threads = fixtures;
+  configGate = options?.holdConfig === true ? Deferred.makeUnsafe<void>() : null;
   baseServerConfig = {
     ...makeServerConfig(
       options?.providers ?? [CODEX_PROVIDER],
       fixtures.some((thread) => (thread.issues?.length ?? 0) > 0),
       options?.settings,
       options?.scratchWorkspaceRoot,
+      options?.maxUploadBytes,
+      options?.providerWorkspaceSnapshotsOnDemand,
     ),
     keybindings: options?.keybindings ?? DEFAULT_RESOLVED_KEYBINDINGS,
+    pastedSecretFiles: options?.pastedSecretFiles === true,
   };
   dispatched = [];
   acceptCommands = options?.acceptCommands === true;
@@ -717,7 +767,7 @@ export function installFakeEnvironment(
       return json({
         authenticated: true,
         auth,
-        scopes: AuthStandardClientScopes,
+        scopes: options?.scopes ?? AuthStandardClientScopes,
         sessionMethod: "browser-session-cookie",
         expiresAt: "2099-01-01T00:00:00.000Z",
       });
@@ -736,6 +786,7 @@ export function installFakeEnvironment(
       acceptCommands = false;
       projects = [project];
       holdCommand = () => false;
+      configGate = null;
       pendingDispatches = [];
       pendingAssetUrls = [];
       publishSnapshots();
@@ -743,7 +794,22 @@ export function installFakeEnvironment(
   };
 }
 
+export async function releaseConfig(): Promise<void> {
+  const gate = configGate;
+  if (gate === null) throw new Error("No held config");
+  configGate = null;
+  await Effect.runPromise(Deferred.succeed(gate, undefined));
+}
+
 /** Answers the oldest unanswered command with the server's rejection. */
+/** Delivers a live event to the open thread's subscription, as the server streams one. */
+export function pushThreadEvent(event: OrchestrationV2DomainEvent): void {
+  const subscriber = threadSubscribers.get(event.threadId);
+  if (subscriber === undefined) throw new Error(`No subscription to thread ${event.threadId}`);
+  sequence += 1;
+  Effect.runSync(Queue.offer(subscriber, { kind: "event", sequence, event }));
+}
+
 export async function rejectPendingCommand(message: string): Promise<void> {
   const pending = pendingDispatches.shift();
   if (!pending) throw new Error("No pending command");
@@ -772,6 +838,33 @@ export async function answerAssetUrls(): Promise<void> {
       Deferred.succeed(reply, { relativeUrl: "/api/assets/fake", expiresAt: 4_102_444_800_000 }),
     );
   }
+}
+
+/**
+ * Ends the open connection. Attempts to reconnect hang until `restoreConnection`, or with
+ * `blocked` fail for good, so the app stops trying until it is asked to retry.
+ */
+export async function dropConnection(options?: { readonly blocked: boolean }): Promise<void> {
+  // A static import would wait on the test's mock of the driver, which waits on this module.
+  const { ConnectionBlockedError, ConnectionTransientError } =
+    await import("@t3tools/client-runtime/connection");
+  const lost = sessionLost;
+  reconnectGate = Deferred.makeUnsafe<void, ConnectionAttemptError>();
+  sessionLost = Deferred.makeUnsafe<never, ConnectionAttemptError>();
+  if (options?.blocked === true) {
+    const blocked = new ConnectionBlockedError({ reason: "permission", detail: "Not now." });
+    await Effect.runPromise(Deferred.fail(reconnectGate, blocked));
+  }
+  const closed = new ConnectionTransientError({ reason: "transport", detail: "Socket closed." });
+  await Effect.runPromise(Deferred.fail(lost, closed));
+}
+
+/** Lets the next attempt connect, along with any that hangs. */
+export async function restoreConnection(): Promise<void> {
+  const gate = reconnectGate;
+  if (gate === null) return;
+  reconnectGate = null;
+  await Effect.runPromise(Deferred.succeed(gate, undefined));
 }
 
 /** Commands the app dispatched to the environment, oldest first. */

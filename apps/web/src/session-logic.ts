@@ -19,6 +19,10 @@ import {
 } from "@t3tools/contracts";
 import { extractToolActivityPresentation } from "@t3tools/client-runtime/work-log/tool-presentation";
 import { classifyToolActivity, collectToolFilePaths } from "@t3tools/shared/toolActivity";
+import { CODEX_UPDATED_NOTICE } from "@t3tools/shared/codexUpdatedNotice";
+import { backgroundWorkStoppedNames } from "@t3tools/shared/backgroundWorkStopped";
+import { APP_NAME } from "@t3tools/shared/appIdentity";
+import { mcpServersLeftOutNames, mcpVariablesUnsetNames } from "@t3tools/shared/mcpServersLeftOut";
 import { worktreeSetAsideFolder } from "@t3tools/shared/worktreeSetAside";
 import { formatReadToolLabel, formatSearchToolLabel } from "@t3tools/shared/toolActivityCopy";
 import type { HtmlRenderReference } from "@t3tools/shared/htmlRender";
@@ -259,7 +263,9 @@ const TASK_LIST_LIVE_RUN_STATUSES = new Set<OrchestrationV2RunStatus>([
 // The server never closes a todo list when its run ends, so a step of an ended run that was
 // still running is shown as not started. A later turn can update a list an earlier run wrote;
 // lists from older servers do not name that run, so they count as live while any run is.
-export function findLatestTaskList(projection: ThreadStructure | null): TaskListPlan | null {
+export function findLatestTaskList(
+  projection: Pick<ThreadStructure, "runs" | "plans"> | null,
+): TaskListPlan | null {
   if (projection === null) return null;
   const runOrdinals = new Map<RunId | null, number>(
     projection.runs.map((run) => [run.id, run.ordinal]),
@@ -423,6 +429,7 @@ export function providerErrorPresentation(
 function projectedWorkEntry(
   row: OrchestrationV2ProjectedTurnItem,
   resolve: MessageResolver,
+  locale?: string,
 ): WorkLogEntry {
   const { item } = row;
   const title = item.title?.trim() || null;
@@ -447,7 +454,7 @@ function projectedWorkEntry(
     case "compaction":
       return {
         ...common,
-        label: contextCompactionLabel(item, resolve),
+        label: contextCompactionLabel(item, resolve, locale),
         sourceActivityKind: "context-compaction",
         ...(item.summary ? { detail: item.summary } : {}),
       };
@@ -509,6 +516,9 @@ function projectedWorkEntry(
       };
     case "system_notice": {
       const setAsideFolder = worktreeSetAsideFolder(item.message);
+      const leftOutMcpServers = mcpServersLeftOutNames(item.message);
+      const unsetMcpVariables = mcpVariablesUnsetNames(item.message);
+      const stoppedWork = backgroundWorkStoppedNames(item.message);
       return {
         ...common,
         label: item.windowsSandboxSetup
@@ -529,7 +539,33 @@ function projectedWorkEntry(
                     { folder: setAsideFolder },
                   ),
                 )
-              : item.message,
+              : item.message === CODEX_UPDATED_NOTICE
+                ? resolve(
+                    msg(
+                      "Codex was updated. If a tool failed, wait for your other Codex threads to finish, then send another message.",
+                    ),
+                  )
+                : leftOutMcpServers
+                  ? resolve(
+                      msg(
+                        "Claude started without these MCP servers because one of them never finished connecting: {servers}. To use them again, fix or turn off the server that can't connect. Then let this thread sit idle for a few minutes with no background work, and send a message.",
+                        { servers: leftOutMcpServers },
+                      ),
+                    )
+                  : unsetMcpVariables !== null
+                    ? resolve(
+                        msg(
+                          "The agent started without these MCP servers because an environment variable they name isn't set: {servers}. Set the variable in your shell profile, or in the environment {app} runs in and restart {app}. Then choose Restart agent session in the command palette and send a message.",
+                          { servers: unsetMcpVariables, app: APP_NAME },
+                        ),
+                      )
+                    : stoppedWork !== null
+                      ? resolve(
+                          msg("Starting a new conversation stopped this background work: {work}", {
+                            work: stoppedWork,
+                          }),
+                        )
+                      : item.message,
         ...(item.level === "info" ? {} : { sourceActivityKind: "runtime.warning" }),
       };
     }
@@ -622,6 +658,13 @@ export interface TimelineEntriesInput {
   readonly nodes?: ReadonlyArray<OrchestrationV2ExecutionNode>;
   readonly plans?: ReadonlyArray<OrchestrationV2PlanArtifact>;
   readonly resolve?: MessageResolver;
+  readonly locale?: string;
+  /**
+   * The MCP startup failures nobody has seen in Settings → Tools on this client, by
+   * `mcpFailureKey`. Undefined shows every notice.
+   */
+  readonly unseenMcpFailures?: ReadonlyArray<string> | undefined;
+  readonly listedMcpFailures?: ReadonlyArray<string> | undefined;
 }
 
 export interface TimelineEntriesProjection {
@@ -631,9 +674,15 @@ export interface TimelineEntriesProjection {
 
 export function deriveTimelineEntriesFromVisibleTurnItems(
   input: TimelineEntriesInput,
+  reusableWorkEntries?: ReadonlyMap<OrchestrationV2ProjectedTurnItem, WorkLogEntry>,
 ): TimelineEntry[] {
   const committedMessageIds = new Set<string>();
   const entries: TimelineEntry[] = [];
+  // The last field of mcpFailureKey is the reason. The rest identifies the server in Settings.
+  const failureScope = (key: string) => key.slice(0, key.lastIndexOf(",") + 1) || key;
+  const listedFailures = new Set(input.listedMcpFailures);
+  const listedScopes = new Set(input.listedMcpFailures?.map(failureScope));
+  const unseenFailures = new Set(input.unseenMcpFailures);
   const attemptByRootNodeId = new Map(
     (input.attempts ?? []).map((attempt) => [attempt.rootNodeId, attempt] as const),
   );
@@ -669,6 +718,16 @@ export function deriveTimelineEntriesFromVisibleTurnItems(
     const { item } = row;
     if (turnItemIsWorkspacePreparation(item) && !item.deferredWork) continue;
     if (item.type === "checkpoint") continue;
+    if (
+      item.type === "system_notice" &&
+      input.unseenMcpFailures !== undefined &&
+      item.mcpStartupFailures?.some(
+        (key) =>
+          unseenFailures.has(key) ||
+          (!listedFailures.has(key) && listedScopes.has(failureScope(key))),
+      ) === false
+    )
+      continue;
     if (turnItemIsWithdrawnReply(item)) continue;
     if (
       item.type === "user_message" &&
@@ -689,7 +748,7 @@ export function deriveTimelineEntriesFromVisibleTurnItems(
         id: item.id,
         kind: "work",
         createdAt,
-        entry: {
+        entry: reusableWorkEntries?.get(row) ?? {
           id: item.id,
           createdAt,
           runId: item.runId,
@@ -716,6 +775,9 @@ export function deriveTimelineEntriesFromVisibleTurnItems(
                 return previewUrl ? { ...attachment, previewUrl } : attachment;
               }),
             }
+          : {}),
+        ...(item.type === "assistant_message" && item.mediaSizes
+          ? { mediaSizes: item.mediaSizes }
           : {}),
         runId: item.runId,
         streaming: item.type === "assistant_message" && item.streaming,
@@ -817,7 +879,8 @@ export function deriveTimelineEntriesFromVisibleTurnItems(
       id: item.id,
       kind: "work",
       createdAt,
-      entry: projectedWorkEntry(row, input.resolve ?? m),
+      entry:
+        reusableWorkEntries?.get(row) ?? projectedWorkEntry(row, input.resolve ?? m, input.locale),
       ...attemptMetadata,
     });
 
@@ -1055,7 +1118,9 @@ function reuseTimelineEntries(
     !shallow(input.attempts, before.attempts) ||
     !shallow(input.nodes, before.nodes) ||
     !samePlanStatuses(input.plans, before.plans) ||
-    input.resolve !== before.resolve
+    input.resolve !== before.resolve ||
+    !shallow(input.unseenMcpFailures, before.unseenMcpFailures) ||
+    !shallow(input.listedMcpFailures, before.listedMcpFailures)
   ) {
     return null;
   }
@@ -1153,13 +1218,33 @@ function reuseTimelineEntries(
   return entries;
 }
 
+/** A projected work entry depends only on its exact item row and resolver. */
+function reusableWorkEntries(
+  input: TimelineEntriesInput,
+  previous: TimelineEntriesProjection,
+): ReadonlyMap<OrchestrationV2ProjectedTurnItem, WorkLogEntry> | undefined {
+  if (input.resolve !== previous.input.resolve) {
+    return undefined;
+  }
+  const byItem = new Map<OrchestrationV2ProjectedTurnItem, WorkLogEntry>();
+  for (const entry of previous.entries) {
+    if (entry.kind === "work" && entry.entry.projectedItem !== undefined) {
+      byItem.set(entry.entry.projectedItem, entry.entry);
+    }
+  }
+  return byItem;
+}
+
 export function deriveTimelineEntriesFromVisibleTurnItemsWithState(
   input: TimelineEntriesInput,
   previous: TimelineEntriesProjection | null = null,
 ): TimelineEntriesProjection {
   const reused = previous === null ? null : reuseTimelineEntries(input, previous);
   if (reused !== null) return { input, entries: reused };
-  const entries = deriveTimelineEntriesFromVisibleTurnItems(input);
+  const entries = deriveTimelineEntriesFromVisibleTurnItems(
+    input,
+    previous === null ? undefined : reusableWorkEntries(input, previous),
+  );
   if (previous === null || !shallow(input.attachmentUrlById, previous.input.attachmentUrlById)) {
     return { input, entries };
   }

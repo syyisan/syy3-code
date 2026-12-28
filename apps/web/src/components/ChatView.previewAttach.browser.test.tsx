@@ -47,6 +47,7 @@ const desktop = vi.hoisted(() => {
     recordingRuntimeTabId: null as string | null,
     stopBrowserRecording: vi.fn(),
     // While set, image compression waits on it, as a large screenshot would.
+    dictating: false,
     compression: null as { started: boolean; gate: Promise<void> } | null,
   };
 });
@@ -75,36 +76,39 @@ vi.mock(import("~/previewStateStore"), async (original) => {
   return {
     ...actual,
     isPreviewSupportedInRuntime: () => true,
-    useThreadPreviewState: ((ref: { threadId: string }) => ({
-      ...actual.useThreadPreviewState(ref as never),
-      activeTabId: "tab-1",
-      desktopByTabId: {
-        "tab-1": {
-          hasWebContents: true,
-          navStatus: { _tag: "Success", url: "http://example.com/", title: "Example" },
-          canGoBack: false,
-          canGoForward: false,
-          loading: false,
-          zoomFactor: 1,
-          pictureInPicture: false,
-          colorScheme: "system",
-          audioMuted: false,
-          audible: false,
-          controller: "none",
+    useThreadPreviewState: ((ref: { threadId: string } | null | undefined) => {
+      if (!ref) return actual.useThreadPreviewState(ref as never);
+      return {
+        ...actual.useThreadPreviewState(ref as never),
+        activeTabId: "tab-1",
+        desktopByTabId: {
+          "tab-1": {
+            hasWebContents: true,
+            navStatus: { _tag: "Success", url: "http://example.com/", title: "Example" },
+            canGoBack: false,
+            canGoForward: false,
+            loading: false,
+            zoomFactor: 1,
+            pictureInPicture: false,
+            colorScheme: "system",
+            audioMuted: false,
+            audible: false,
+            controller: "none",
+          },
         },
-      },
-      sessions: {
-        "tab-1": {
-          threadId: ref.threadId,
-          tabId: "tab-1",
-          runtime: "desktop",
-          navStatus: { _tag: "Success", url: "http://example.com/", title: "Example" },
-          canGoBack: false,
-          canGoForward: false,
-          updatedAt: "2026-07-13T00:00:00.000Z",
+        sessions: {
+          "tab-1": {
+            threadId: ref.threadId,
+            tabId: "tab-1",
+            runtime: "desktop",
+            navStatus: { _tag: "Success", url: "http://example.com/", title: "Example" },
+            canGoBack: false,
+            canGoForward: false,
+            updatedAt: "2026-07-13T00:00:00.000Z",
+          },
         },
-      },
-    })) as never,
+      };
+    }) as never,
   };
 });
 vi.mock(import("~/components/preview/usePreviewSession"), async (original) => ({
@@ -127,6 +131,16 @@ vi.mock(import("~/lib/imageCompression"), async (original) => {
     },
   };
 });
+vi.mock(import("~/speech/useEnvironmentSpeechInput"), async (original) => {
+  const actual = await original();
+  return {
+    ...actual,
+    useEnvironmentSpeechInput: (input) => {
+      const speech = actual.useEnvironmentSpeechInput(input);
+      return desktop.dictating ? { ...speech, freezesEditor: true } : speech;
+    },
+  };
+});
 vi.mock(import("~/browser/browserRecording"), async (original) => ({
   ...(await original()),
   findActiveBrowserRecordingRuntimeTabId: () => desktop.recordingRuntimeTabId,
@@ -141,6 +155,7 @@ function setup(recordingRuntimeTabId: string | null = null) {
   desktop.stopBrowserRecording.mockReset();
   desktop.recordingRuntimeTabId = recordingRuntimeTabId;
   desktop.compression = null;
+  desktop.dictating = false;
 }
 
 async function openThreadWithBrowser(threadIds: ReadonlyArray<string>) {
@@ -181,8 +196,8 @@ const saved = (kind: "screenshot" | "recording") =>
       }
     : { id: "clip", path: "/artifacts/clip.webm", mimeType: "video/webm", sizeBytes: 3 };
 
-async function saveCapture(kind: "screenshot" | "recording") {
-  const artifact = saved(kind);
+async function saveCapture(kind: "screenshot" | "recording", sizeBytes?: number) {
+  const artifact = { ...saved(kind), ...(sizeBytes === undefined ? {} : { sizeBytes }) };
   if (kind === "recording") {
     desktop.stopBrowserRecording.mockResolvedValue(artifact);
     desktop.preview.readArtifact.mockResolvedValue(new Uint8Array([1, 2, 3]));
@@ -321,3 +336,25 @@ it("a saved recording that restores an interrupted attachment counts as attached
     .toBeVisible();
   expect(draftOf(threads[0]!.id)?.files).toHaveLength(1);
 });
+
+it.each([true, false])(
+  "a recording too large to upload adds its path unless voice input holds the editor (dictating: %s)",
+  async (dictating) => {
+    setup("recording");
+    desktop.dictating = dictating;
+    const { app, threads } = await openThreadWithBrowser([`thread-large-${dictating}`]);
+    await using _app = app;
+    const artifact = await saveCapture("recording", 60 * 1024 * 1024);
+
+    await userEvent.click(page.getByRole("button", { name: "Attach to chat" }));
+    const prompt = () => draftOf(threads[0]!.id)?.prompt ?? "";
+    if (dictating) {
+      await expect
+        .element(page.getByText("Open the chat this capture came from and try again."))
+        .toBeVisible();
+      expect(prompt()).toBe("");
+    } else {
+      await vi.waitFor(() => expect(prompt()).toContain(artifact.path));
+    }
+  },
+);

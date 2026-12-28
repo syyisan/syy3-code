@@ -6,7 +6,7 @@ of the sidebar and **Settings → Environments** offer to update it.
 
 ## Update everything at once
 
-The desktop app and servers running as a syy3code background service download updates for their current track in advance. Preparing an update leaves the app and server running. Choose when to install it, since restarting can interrupt work. Nightly builds can download several times a day. On a connection Windows or NetworkManager marks as metered, the desktop app shows the update as ready to download and waits for you to click it.
+On a machine that is always on (up about 22 hours a day for two of the last three days), the desktop app and the syy3code background service download updates for their current track in advance. On other machines, such as laptops and new installs, updates download when you choose to update. So does a desktop app with **Local environment** off, because the local environment measures how long the machine stays on. Preparing an update leaves the app and server running. Choose when to install it, since restarting can interrupt work. Nightly builds can download several times a day. The desktop app also waits for you when Windows or NetworkManager marks the connection as metered.
 
 The update button at the bottom of the sidebar updates every connected machine
 in one step. On each machine it updates outdated providers, then the server if it
@@ -44,12 +44,13 @@ below.
 
 ## Switch between Stable and Nightly
 
-On Windows builds of syy3code that use the signed update feed, **Settings → About →
-Update track** saves the track for this app. Connected machines keep their tracks.
+In the Windows app and the Linux AppImage, **Settings → About → Update track** saves the
+track for this app only. Connected machines keep their tracks.
 Stable receives final releases. Nightly also receives release candidates (rc).
 Release candidate builds use Nightly by default.
 
-On other desktop builds, change **Settings → About → Update track**. syy3code shows each
+When your organization's [managed policy](./managed-policy.md#updates) sets its own update
+feed, changing **Update track** also moves connected machines. syy3code shows each
 connected machine it will move and each one it skips, then moves them in one
 step. Remote servers install the latest release on the new track. Remote desktop
 apps reinstall on the new track. This app reinstalls last. Your threads,
@@ -173,13 +174,84 @@ the server is down until the upgrade ends. On Linux:
 2. Copy the database file that the message names, with any `-wal` and `-shm` files
    beside it. For the default syy3code home:
    `mkdir -m 700 ~/syy3code-backup && cp ~/.syy3code/userdata/statev2.sqlite* ~/syy3code-backup/`.
+   If the backup folder already exists, use a new name. Check that the files were
+   copied before continuing.
 3. Run the command from the message
-   (`syy3code update --yes --base-dir <syy3code home>`). It returns right away and
+   (`syy3code update <version> --yes --base-dir <syy3code home>`). It returns right away and
    the service finishes the upgrade; follow "Upgrading database (N of M)" in
    `userdata/logs/boot-service.log` in that home. If the upgrade is interrupted,
    finished steps are kept and only the interrupted one starts over.
 
 Later updates can run from the app again, however long the database upgrade takes.
+
+### Update refused: old service launcher
+
+An update from the app replaces the server, but the launcher that starts it keeps
+running until the service restarts. Launchers from before v1.2.0-rc.4 can damage the
+database when an update rolls back. The server therefore refuses the update when the
+launcher is that old, or when it cannot tell which launcher is running. Nothing is
+stopped or changed.
+
+If the message says the launcher could not be verified, try the update again once.
+The check can time out temporarily.
+
+If the message names a `syy3code service restart` command, run it on the server's
+machine, wait for the server to reconnect, and update from the app again. The service
+already points to a safe launcher, so you do not need the steps below.
+
+Otherwise, update on the server's machine once. This way makes no backup, so copy the
+database yourself. Replace `~/.syy3code` with your syy3code home if you changed it.
+
+1. In every desktop app, disconnect the SSH environments that use this home, and keep
+   them disconnected until the end. Otherwise one can reconnect and start a second
+   server.
+2. In a terminal outside syy3code, stop the service but leave it installed. If you
+   started `__service-launcher` by hand, press Ctrl+C there instead.
+   - Linux: `systemctl --user stop syy3code`
+   - macOS: `launchctl bootout gui/$(id -u)/com.syyisan.syy3code.service`
+   - Windows: in Task Scheduler, disable the `syy3code-<domain>-<user name>` task, then
+     end it.
+3. Wait until the server has exited.
+   - Linux: `systemctl --user status syy3code` shows the service as inactive.
+   - macOS: `bootout` can return before the processes exit. Run the following and
+     wait until it lists neither the launcher nor the server for this home.
+
+     ```sh
+     /bin/ps -axww -o pid=,command= | grep -E '/runtime/(launcher|versions/[^/]+)/t3 (__service-launcher([[:space:]]|$)|serve$)'
+     ```
+
+   - Windows: in PowerShell, run the following and wait until it lists neither the
+     launcher nor the server for this home.
+
+     ```powershell
+     Get-CimInstance Win32_Process -Filter "Name = 't3.exe'" |
+       Where-Object { $_.CommandLine -match '\s"?(__service-launcher"?(\s|$)|serve"?$)' } |
+       Select-Object ProcessId, ExecutablePath, CommandLine
+     ```
+
+4. Copy the database with its `-wal` and `-shm` files to a new folder. On Linux and
+   macOS:
+   `mkdir -m 700 ~/syy3code-backup && cp ~/.syy3code/userdata/statev2.sqlite* ~/syy3code-backup/`.
+   In PowerShell:
+
+   ```powershell
+   New-Item -ItemType Directory "$HOME\syy3code-backup" -ErrorAction Stop
+   Copy-Item "$HOME\.syy3code\userdata\statev2.sqlite*" "$HOME\syy3code-backup\"
+   ```
+
+   If the backup folder already exists, use a new name. Check that the files were
+   copied before continuing.
+
+5. Run the command from the message
+   (`syy3code update <version> --yes --base-dir <syy3code home>`). Releases carry the
+   server runtime for x64 Linux only; elsewhere the command needs
+   [your own download source](./background-service.md#before-you-install-the-service).
+6. Check `syy3code service status --base-dir <syy3code home>`. If the service is stopped,
+   disabled, or missing, run `syy3code service install --base-dir <syy3code home>`. Then
+   reconnect the SSH environments.
+
+A server that runs inside the desktop app has no such launcher and is not refused this
+way.
 
 ### macOS app does not reopen after an Alpha update
 
@@ -198,9 +270,9 @@ from Applications again.
 
 If the desktop app's server keeps failing at startup, syy3code shows a "syy3code
 could not start" window instead of the app. If a newer version is available,
-choose **Update** to install it. If not, the window links to the last version
-that started on your computer. Download and install it to go back. Use **Copy
-details** to include the error in a bug report.
+choose **Update to** that version to install it. Use **Copy details** to include
+the error in a bug report. Installing an older version may not help: it cannot
+open a database that a newer version has already upgraded.
 
 ## Registries and proxies
 
@@ -224,8 +296,9 @@ provider at the same CLI.
 
 After a successful provider CLI update, syy3code refreshes model discovery for
 every enabled instance of that provider using its own configuration. Connected
-clients receive the refreshed catalogs automatically. Provider update checks
-must be enabled to download the latest syy3code model catalog.
+clients receive the refreshed catalogs automatically. syy3code's own model
+catalog comes with each release and is not downloaded separately. If a new model
+is missing after you update the CLI, update syy3code.
 
 Provider updates do not interrupt running chats. Before the update command runs,
 syy3code closes the provider's idle sessions, and their next message reopens
@@ -233,6 +306,20 @@ them on the updated CLI. A session that is still working keeps using the previou
 CLI until it ends. On Windows it can also stop the update from replacing the CLI;
 update again once it finishes. If discovery fails, check the provider status and
 refresh it again.
+
+To install compatible updates without asking, turn on **Automatically update
+provider CLIs** in **Settings → Providers → Advanced**. It is off by default, set
+for each environment, and needs provider update checks. syy3code waits until a
+release has been the latest for a day, and installs it only while no agent is
+working or waiting for you in any syy3code server on that machine that also has
+this version. An idle session left open on another server does not hold the
+update back; on Windows it can stop the update from replacing the CLI. A failed
+update is retried once, a day later. If you connect OpenCode through its own
+local server, restart that server yourself to use the new version.
+
+Leave this setting off if you installed a CLI at a version you chose. An
+automatic update moves CLIs installed with npm, bun, pnpm, or Volta to the latest
+release, even when you picked an older one.
 
 ## Mobile updates
 
@@ -246,9 +333,7 @@ The same page lets you refresh provider status and update supported providers.
 These controls require a connected environment and permission to operate it.
 Provider update checks and restart continuation preferences are in
 **Settings → Maintenance**. If provider update checks are disabled, enable them
-there before refreshing to find newer versions. The same setting controls whether
-syy3code downloads model catalog updates, so with it off new models may not appear
-until you enable it and refresh provider status.
+there before refreshing to find newer versions.
 
 Install App Store or Google Play releases as usual. The mobile app can also
 download updates in the background and apply them when you next leave the app.

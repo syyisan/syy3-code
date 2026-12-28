@@ -173,6 +173,7 @@ const makePiDiscoveryConnection = Effect.fnUntraced(function* (
     gatewayExtensionPath: gateway?.extensionPath,
   });
   const connection = yield* makePiRpcConnection({
+    displayName: flavor.displayName,
     command: piSettings.binaryPath || flavor.binaryName,
     args: launch.args,
     cwd,
@@ -359,7 +360,7 @@ export const discoverPiCommandsForCwd = Effect.fn("discoverPiCommandsForCwd")(
     cwd: string,
     flavor: PiFlavor = PI_FLAVOR,
   ) {
-    const launchArgs = resolvePiLaunchArgs(piSettings.launchArgs);
+    const launchArgs = resolvePiLaunchArgs(piSettings.launchArgs, flavor.displayName);
     if (!launchArgs.ok) {
       return yield* new PiRpcError({ operation: "launch", detail: launchArgs.message });
     }
@@ -433,10 +434,12 @@ const describeUnavailablePiModel = Effect.fn("PiProviderStatus.describeUnavailab
     environment: NodeJS.ProcessEnv,
     launchArgs: ReadonlyArray<string>,
     model: { readonly provider: string; readonly id: string },
+    flavor: PiFlavor,
   ) {
-    const label = `Pi default (${model.provider}/${model.id})`;
-    const unavailable = `${label} uses ${model.provider}, which has no available models in Pi. Choose another model, or check that provider's setup and the Pi launch arguments.`;
-    if (launchArgs.includes("--api-key")) {
+    const label = `${flavor.displayName} default (${model.provider}/${model.id})`;
+    const unavailable = `${label} uses ${model.provider}, which has no available models in ${flavor.displayName}. Choose another model, or check that provider's setup and the ${flavor.displayName} launch arguments.`;
+    // OMP's `auth` command has no `check`.
+    if (launchArgs.includes("--api-key") || flavor.driverKind !== PI_FLAVOR.driverKind) {
       return unavailable;
     }
     const command = piSettings.binaryPath || "pi";
@@ -642,7 +645,7 @@ export const checkPiProviderStatus = Effect.fn("checkPiProviderStatus")(function
     });
   }
 
-  const resolvedLaunchArgs = resolvePiLaunchArgs(piSettings.launchArgs);
+  const resolvedLaunchArgs = resolvePiLaunchArgs(piSettings.launchArgs, flavor.displayName);
   if (!resolvedLaunchArgs.ok) {
     return buildServerProvider({
       presentation,
@@ -727,6 +730,7 @@ export const checkPiProviderStatus = Effect.fn("checkPiProviderStatus")(function
           probeEnvironment,
           resolvedLaunchArgs.args,
           discovery.unavailableActiveModel,
+          flavor,
         );
   return {
     ...buildServerProvider({

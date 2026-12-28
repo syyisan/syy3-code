@@ -185,7 +185,7 @@ export function LinkedThread(props: {
           hasMoreHistory: true,
           loading: view.history.loading,
           error: view.history.failed ? gt("Could not load earlier turns. Try again.") : null,
-          onLoadEarlier: view.loadEarlier,
+          onLoadEarlier: (_throughEntryId, options) => view.loadEarlier(options),
         };
   return (
     // `data-chat-canvas` gives the timeline the side gutters it has in a thread's own chat.

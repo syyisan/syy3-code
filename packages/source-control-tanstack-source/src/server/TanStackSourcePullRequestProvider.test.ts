@@ -36,6 +36,16 @@ const PRIVATE_PULL = {
   changedLines: null,
 };
 
+const CLOSED_PULL = { ...PRIVATE_PULL, number: 43, state: "closed" };
+const MERGED_PULL = {
+  ...PRIVATE_PULL,
+  number: 44,
+  state: "merged",
+  mergeCommitSha: "d".repeat(40),
+  mergedAt: 2_000,
+  mergedBy: "alice",
+};
+
 const FILES = {
   baseSha: "b".repeat(40),
   headSha: "c".repeat(40),
@@ -70,6 +80,9 @@ const RESPONSES: Record<string, unknown> = {
     available: true,
     commits: [],
   },
+  "/repos/acme/web/pulls?state=closed": { items: [MERGED_PULL, CLOSED_PULL], next: null },
+  "/repos/acme/web/pulls/43": CLOSED_PULL,
+  "/repos/acme/web/pulls/44": MERGED_PULL,
   "/user": { username: "alice" },
 };
 
@@ -100,8 +113,8 @@ const provider = TanStackSourcePullRequestProvider.make.pipe(
 
 describe("TanStackSourcePullRequestProvider.getChangeRequest", () => {
   // A client without this host's definition percent-encodes the owner's `@`; stored links
-  // keep the web's own spelling.
-  it.effect.each(["acme/web", "@acme/web", "%40acme/web"])(
+  // keep the web's own spelling, and older ones name the companion that holds the branch.
+  it.effect.each(["acme/web", "@acme/web", "%40acme/web", "acme/web.private"])(
     "reads a private pull request of %s",
     (repository) =>
       Effect.gen(function* () {
@@ -121,6 +134,26 @@ describe("TanStackSourcePullRequestProvider.getChangeRequest", () => {
           [2, 7, 1],
         );
       }),
+  );
+});
+
+describe("TanStackSourcePullRequestProvider.listChangeRequests", () => {
+  it.effect("lists closed pull requests without the merged ones", () =>
+    Effect.gen(function* () {
+      const listed = yield* (yield* provider).listChangeRequests({
+        host: HOST,
+        repository: "acme/web",
+        cwd: "/repo",
+        state: "closed",
+        involvement: "all",
+        viewer: "alice",
+        limit: 10,
+      });
+      assert.deepStrictEqual(
+        listed.items.map((item) => [item.number, item.state]),
+        [[43, "closed"]],
+      );
+    }),
   );
 });
 
@@ -177,5 +210,59 @@ it.effect("asks who is signed in again after the account changes", () =>
     assert.strictEqual(reads, 1);
     token = "bob";
     assert.strictEqual(yield* viewer, "bob");
+  }),
+);
+
+it.effect("removes the other labels when one is already off", () =>
+  Effect.gen(function* () {
+    const pullPath = "/repos/acme/web/pulls/42";
+    const labelsPath = "/repos/acme/web/issues/42/labels";
+    const labels = new Set(["bug", "help wanted"]);
+    const { setLabels } = yield* TanStackSourcePullRequestProvider.make.pipe(
+      Effect.provide(Digest.layerWebCrypto),
+      Effect.provideService(
+        TanStackSourceApi.TanStackSourceApi,
+        TanStackSourceApi.TanStackSourceApi.of({
+          request: (input): Effect.Effect<string, TanStackSourceApi.TanStackSourceApiError> => {
+            if (input.path === pullPath)
+              return Effect.succeed(JSON.stringify({ ...PRIVATE_PULL, labels: [...labels] }));
+            const label = decodeURIComponent(input.path.slice(labelsPath.length + 1));
+            return input.method === "DELETE" && labels.delete(label)
+              ? Effect.succeed("")
+              : Effect.fail(
+                  new TanStackSourceApi.TanStackSourceApiError({
+                    host: HOST,
+                    operation: input.operation,
+                    status: 404,
+                    reason: "not-found",
+                    detail: "Not found",
+                  }),
+                );
+          },
+          response: () => Effect.die("unexpected response read"),
+        }),
+      ),
+      Effect.provideService(
+        Credentials.TanStackSourceCredentials,
+        Credentials.TanStackSourceCredentials.of({
+          get: (host) =>
+            Effect.succeed({ host, token: Redacted.make("token"), source: "src" as const }),
+          invalidate: () => Effect.void,
+        }),
+      ),
+      Effect.provideService(
+        HttpClient.HttpClient,
+        HttpClient.make(() => Effect.die("unexpected http request")),
+      ),
+    );
+    yield* setLabels!({
+      cwd: "/repo",
+      host: HOST,
+      repository: "acme/web",
+      number: 42,
+      labels: ["stale", "bug", "help wanted"],
+      applied: false,
+    });
+    assert.deepStrictEqual([...labels], []);
   }),
 );

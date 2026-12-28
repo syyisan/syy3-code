@@ -11,7 +11,11 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
-import { APP_HOME_DIR_NAME, APP_NAME } from "@t3tools/shared/appIdentity";
+import {
+  APP_HOME_DIR_NAME,
+  APP_NAME,
+  FORBIDDEN_SHARED_HOME_DIR_NAMES,
+} from "@t3tools/shared/appIdentity";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { buildRemoteNodeEnvScript } from "@t3tools/ssh/tunnel";
 import { satisfiesSemverRange } from "@t3tools/shared/semver";
@@ -68,13 +72,15 @@ export type EnsureWslNodePtyResult =
       readonly reason: string;
       readonly fatal: boolean;
       readonly retryLimit?: number;
-    };
+    }
+  | { readonly ok: false; readonly upstreamHome: string };
 
 export type ProbeWslRuntimeResult =
   | {
       readonly ok: true;
       readonly resolvedPath: string;
       readonly t3Home: string | null;
+      readonly upstreamHome?: string;
     }
   | {
       readonly ok: false;
@@ -468,12 +474,38 @@ const RESOLVED_PATH_LINE = `printf 'resolvedPath:%s\\n' "$PATH"`;
 // wsl.exe --exec skips the profile, so the server only sees a profile-exported T3CODE_HOME if passed on.
 const T3_HOME_LINE = `printf 't3Home:%s\\n' "\${T3CODE_HOME:-}"`;
 
+// Nothing in the distro can read the ledger before the runtime is there, so this looks for the name
+// of a migration in every release of this app. The name can also turn up in a conversation; the
+// server then reads the ledger itself and refuses.
+const OWN_DATABASE_MARKER = "ScheduledTaskOutcomeScheduleStamp";
+/** Reports the T3 Code or M3 Code home that the data home leads to, unless this app ran on it. */
+const UPSTREAM_HOME_LINES = [
+  'case "${T3CODE_HOME:-}" in',
+  '  /*) t3_data_home="$T3CODE_HOME" ;;',
+  `  *) t3_data_home="$HOME/${APP_HOME_DIR_NAME}" ;;`,
+  "esac",
+  `for t3_name in ${FORBIDDEN_SHARED_HOME_DIR_NAMES.join(" ")}; do`,
+  '  t3_upstream="$HOME/$t3_name"',
+  '  t3_real=$(readlink -f -- "$t3_data_home" 2>/dev/null) || t3_real=""',
+  '  if { [ -n "$t3_real" ] && [ "$t3_real" = "$(readlink -f -- "$t3_upstream" 2>/dev/null)" ]; } ||',
+  '    [ "$t3_data_home/userdata" -ef "$t3_upstream/userdata" ]; then',
+  "    t3_marker=0",
+  `    timeout 5 grep -qaF ${OWN_DATABASE_MARKER} "$t3_upstream/userdata/statev2.sqlite" "$t3_upstream/userdata/statev2.sqlite-wal" "$t3_upstream/dev/statev2.sqlite" "$t3_upstream/dev/statev2.sqlite-wal" 2>/dev/null || t3_marker=$?`,
+  // 1 is no match and 2 a missing file; anything else, such as a timeout, leaves it to the server.
+  '    case "$t3_marker" in',
+  `      1 | 2) printf 'upstreamHome:%s\\n' "$t3_upstream" ;;`,
+  "    esac",
+  "  fi",
+  "done",
+].join("\n");
+
 const NODE_PTY_PROBE_SCRIPT = (
   linuxServerDir: string,
 ) => `printf 'nodePath:%s\\n' "$(command -v node 2>/dev/null)"
 printf 'nodeVersion:%s\\n' "$(node -p 'process.versions.node' 2>/dev/null)"
 ${RESOLVED_PATH_LINE}
 ${T3_HOME_LINE}
+${UPSTREAM_HOME_LINES}
 cd ${shellQuote(linuxServerDir)} && node <<'NODE' >/dev/null 2>&1
 // The WSL Node can't read inside app.asar, so confirm what the server needs is
 // unpacked on the real filesystem before reporting the backend healthy. Exit 3
@@ -502,7 +534,7 @@ NODE`;
 // Resolve version-managed Node for providers without making runtime readiness depend on it.
 // The install script already ran the staged t3, so running it again here only adds a second startup.
 export const buildWslRuntimeProbeScript = () =>
-  `bash -lc ${shellQuote(`${buildWslNodeEnvPreamble()}${RESOLVED_PATH_LINE}\n${T3_HOME_LINE}`)} 2>/dev/null || ${RESOLVED_PATH_LINE}`;
+  `bash -lc ${shellQuote(`${buildWslNodeEnvPreamble()}${RESOLVED_PATH_LINE}\n${T3_HOME_LINE}\n${UPSTREAM_HOME_LINES}`)} 2>/dev/null || ${RESOLVED_PATH_LINE}`;
 
 const TOOLCHAIN_CHECK_SCRIPT = [
   "for tool in node make g++ python3; do",
@@ -577,6 +609,10 @@ export const parseResolvedPath = (stdout: string): string | null => {
 export const parseT3Home = (stdout: string): string | null =>
   parseAbsolutePathField(stdout, "t3Home");
 
+/** The T3 Code or M3 Code home the distro's data home leads to, when this app must not use it. */
+export const parseUpstreamHome = (stdout: string): string | null =>
+  parseAbsolutePathField(stdout, "upstreamHome");
+
 const formatMissingToolsReason = (
   report: ToolchainReport,
   requiredRange: string | null,
@@ -638,7 +674,13 @@ const probeWslRuntimeImpl = Effect.fn("DesktopWslEnvironment.probeWslRuntimeImpl
       reason: "WSL login-shell PATH could not be resolved during backend preflight.",
     } as const;
   }
-  return { ok: true, resolvedPath, t3Home: parseT3Home(probe.stdout) } as const;
+  const upstreamHome = parseUpstreamHome(probe.stdout);
+  return {
+    ok: true,
+    resolvedPath,
+    t3Home: parseT3Home(probe.stdout),
+    ...(upstreamHome === null ? {} : { upstreamHome }),
+  } as const;
 });
 
 const ensureNodePtyImpl = Effect.fn("DesktopWslEnvironment.ensureNodePtyImpl")(function* (
@@ -667,6 +709,11 @@ const ensureNodePtyImpl = Effect.fn("DesktopWslEnvironment.ensureNodePtyImpl")(f
       reason: transportFailureReason,
       fatal: false,
     } as const;
+  }
+
+  const upstreamHome = parseUpstreamHome(probe.stdout);
+  if (upstreamHome !== null) {
+    return { ok: false, upstreamHome } as const;
   }
 
   if (nodePath === null) {
@@ -1132,17 +1179,77 @@ const getUserHomeImpl = (
     Effect.orElseSucceed(() => Option.none<string>()),
   );
 
+const HKEY_LOCAL_MACHINE = -0x7ffffffe;
+const KEY_READ = 0x20019;
+const ERROR_SUCCESS = 0;
+
 // Store/MSI WSL registers WSLService and inbox WSL registers LxssManager; either key means installed.
-const WSL_SERVICE_KEYS = [
-  "HKLM\\SYSTEM\\CurrentControlSet\\Services\\WSLService",
-  "HKLM\\SYSTEM\\CurrentControlSet\\Services\\LxssManager",
+const WSL_SERVICE_SUBKEYS = [
+  "SYSTEM\\CurrentControlSet\\Services\\WSLService",
+  "SYSTEM\\CurrentControlSet\\Services\\LxssManager",
 ] as const;
-// Always present; when reg.exe cannot read it (e.g. "Prevent access to registry editing tools"),
+// Always present; when the Services root cannot be read (e.g. policy or permissions),
 // a failed service query says nothing about WSL, so fall back to trusting wsl.exe.
-const SERVICES_ROOT_KEY = "HKLM\\SYSTEM\\CurrentControlSet\\Services";
+const SERVICES_ROOT_SUBKEY = "SYSTEM\\CurrentControlSet\\Services";
+const WSL_SERVICE_KEYS = WSL_SERVICE_SUBKEYS.map((subKey) => `HKLM\\${subKey}`);
+const SERVICES_ROOT_KEY = `HKLM\\${SERVICES_ROOT_SUBKEY}`;
 const SERVICE_QUERY_TIMEOUT = Duration.seconds(5);
 
-const wslServiceRegistered = Effect.scoped(
+type KoffiModule = Pick<typeof import("koffi"), "load" | "out" | "pointer">;
+
+export type WslServiceRegistryReader = () => Promise<boolean>;
+
+export function makeWslServiceRegistryReader(
+  loadKoffi: () => Promise<KoffiModule>,
+): WslServiceRegistryReader {
+  const read = async () => {
+    const koffi = await loadKoffi();
+    const advapi32 = koffi.load("advapi32.dll");
+    const regOpenKeyExW = advapi32.func("__stdcall", "RegOpenKeyExW", "int32", [
+      "intptr_t",
+      "str16",
+      "uint32",
+      "uint32",
+      koffi.out(koffi.pointer("void *")),
+    ]);
+    const regCloseKey = advapi32.func("__stdcall", "RegCloseKey", "int32", ["void *"]);
+    const canOpenKey = async (subKey: string) => {
+      const handleOut: [unknown] = [null];
+      const status = await new Promise<number>((resolve, reject) => {
+        regOpenKeyExW.async(
+          HKEY_LOCAL_MACHINE,
+          subKey,
+          0,
+          KEY_READ,
+          handleOut,
+          (error: Error | null, code: number) => (error ? reject(error) : resolve(code)),
+        );
+      });
+      if (status !== ERROR_SUCCESS) return false;
+      regCloseKey(handleOut[0]);
+      return true;
+    };
+    if (!(await canOpenKey(SERVICES_ROOT_SUBKEY))) return true;
+    for (const subKey of WSL_SERVICE_SUBKEYS) {
+      if (await canOpenKey(subKey)) return true;
+    }
+    return false;
+  };
+  // The timeout can stop waiting, but it cannot cancel a native call. Bound outstanding reads.
+  let pending: Promise<boolean> | undefined;
+  return () =>
+    (pending ??= read().finally(() => {
+      pending = undefined;
+    }));
+}
+
+/** Reads the WSL service keys in-process; desktop main provides the koffi reader. */
+export const WslServiceRegistry = Context.Reference<WslServiceRegistryReader | undefined>(
+  "@t3tools/desktop/wsl/DesktopWslEnvironment/WslServiceRegistry",
+  { defaultValue: () => undefined },
+);
+
+const wslServiceRegisteredWithRegExe = Effect.scoped(
   Effect.gen(function* () {
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
     const [rootReadable, ...servicesFound] = yield* Effect.forEach(
@@ -1171,6 +1278,23 @@ const wslServiceRegistered = Effect.scoped(
   Effect.map(Option.getOrElse(() => false)),
   Effect.orElseSucceed(() => false),
 );
+
+const wslServiceRegistered = Effect.gen(function* () {
+  const readRegistry = yield* WslServiceRegistry;
+  if (readRegistry !== undefined) {
+    const nativeResult = yield* Effect.tryPromise({
+      try: readRegistry,
+      catch: () => "RegistryReadFailed" as const,
+    }).pipe(
+      Effect.timeoutOption(SERVICE_QUERY_TIMEOUT),
+      Effect.orElseSucceed(() => Option.none<boolean>()),
+    );
+    if (Option.isSome(nativeResult)) {
+      return nativeResult.value;
+    }
+  }
+  return yield* wslServiceRegisteredWithRegExe;
+});
 
 export const makeIsAvailable = Effect.fn("DesktopWslEnvironment.makeIsAvailable")(function* (
   platform: NodeJS.Platform,

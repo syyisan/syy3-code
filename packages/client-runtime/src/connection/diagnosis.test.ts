@@ -1,4 +1,8 @@
-import { EnvironmentAuthInvalidError, EnvironmentScopeRequiredError } from "@t3tools/contracts";
+import {
+  EnvironmentAuthInvalidError,
+  EnvironmentInternalError,
+  EnvironmentScopeRequiredError,
+} from "@t3tools/contracts";
 import {
   RelayEnvironmentEndpointUnavailableError,
   type RelayProtectedError,
@@ -10,6 +14,7 @@ import {
   mapManagedRelayError,
   mapRemoteDpopEnvironmentError,
   mapRemoteEnvironmentError,
+  serverKeyMismatchError,
 } from "./errors.ts";
 import {
   AVAILABLE_CONNECTION_STATE,
@@ -19,7 +24,10 @@ import {
   type SupervisorConnectionState,
 } from "./model.ts";
 import { ManagedRelayRequestFailedError } from "../relay/managedRelay.ts";
-import { RemoteEnvironmentAuthFetchError } from "../rpc/http.ts";
+import {
+  RemoteEnvironmentAuthFetchError,
+  RemoteEnvironmentAuthUndeclaredStatusError,
+} from "../rpc/http.ts";
 import { APP_NAME } from "@t3tools/shared/appIdentity";
 
 const backoff = (lastFailure: ConnectionAttemptError): SupervisorConnectionState => ({
@@ -59,6 +67,30 @@ const results = (state: SupervisorConnectionState, via?: "relay" | "direct") =>
   diagnose(state, via)?.hops.map((hop) => `${hop.hop}:${hop.result}`);
 
 describe("presentConnectionDiagnosis", () => {
+  it("adds the saved key to the steps only when it can explain the failure", () => {
+    const silent = { reason: "transport", detail: "No answer.", hop: "server" } as const;
+    expect(diagnose(backoff(new ConnectionTransientError(silent)), "direct")?.keyHelp).toBeNull();
+
+    const pinned = diagnose(
+      backoff(new ConnectionTransientError({ ...silent, savedKey: "app" })),
+      "direct",
+    );
+    expect(pinned?.headline).toBe(`${APP_NAME} on Mac mini did not answer`);
+    expect(pinned?.keyHelp).toContain("add the environment again with it in this app");
+    expect(pinned?.steps).toContain(`Make sure ${APP_NAME} is running on Mac mini.`);
+    expect(pinned?.steps.at(-1)).toBe(pinned?.keyHelp);
+
+    const mismatch = diagnose(
+      backoff(serverKeyMismatchError({ host: "Mac mini", holder: "browser" })),
+      "direct",
+    );
+    expect(mismatch?.headline).toBe(
+      "Mac mini showed a different encryption key than the saved one",
+    );
+    expect(mismatch?.keyHelp).toContain("Only if you expected its key to change");
+    expect(mismatch?.steps).toEqual([mismatch?.keyHelp]);
+  });
+
   it(`tells a working tunnel apart from ${APP_NAME} not answering`, () => {
     expect(diagnose(backoff(unavailable("origin_unreachable")))?.headline).toBe(
       `Tunnel works, but ${APP_NAME} on Mac mini did not answer`,
@@ -81,6 +113,20 @@ describe("presentConnectionDiagnosis", () => {
     expect(diagnosis?.headline).toBe("This device can't reach Mac mini's tunnel");
     expect(diagnosis?.hops).toHaveLength(4);
     expect(diagnosis?.steps.join(" ")).not.toContain("On Mac mini");
+  });
+
+  it("says the host returned an error when it answered with an internal error", () => {
+    const failure = mapRemoteDpopEnvironmentError(
+      new EnvironmentInternalError({
+        code: "internal_error",
+        reason: "internal_error",
+        traceId: "trace-500",
+      }),
+      "direct",
+    );
+    const diagnosis = diagnose(backoff(failure), "direct");
+    expect(diagnosis?.headline).toBe(`${APP_NAME} on Mac mini returned an error`);
+    expect(diagnosis?.facts).toContainEqual(["HTTP status", "500"]);
   });
 
   it("stops at Remote Connect when this device cannot reach the relay", () => {
@@ -352,5 +398,30 @@ describe("presentConnectionDiagnosis", () => {
     );
     expect(legacy?.headline).toBe(`${APP_NAME} on Mac mini did not accept this device`);
     expect(legacy?.steps.join(" ")).toContain("expired or was revoked");
+  });
+
+  it("says what a host that takes only private transports accepts", () => {
+    const refused = (transportRefused: boolean) =>
+      mapRemoteEnvironmentError(
+        new RemoteEnvironmentAuthUndeclaredStatusError({
+          requestUrl: "https://host.example.test/api",
+          status: 403,
+          ...(transportRefused ? { transportRefused: true as const } : {}),
+        }),
+        "direct",
+      );
+    // Blocked, so the supervisor waits for the user instead of retrying.
+    expect(refused(true)).toMatchObject({
+      _tag: "ConnectionBlockedError",
+      reason: "configuration",
+      failureCause: "transport_not_allowed",
+    });
+    expect(refused(false)._tag).toBe("ConnectionTransientError");
+
+    const diagnosis = diagnose(backoff(refused(true)), "direct");
+    expect(diagnosis?.headline).toBe("Mac mini does not accept this kind of connection");
+    expect(diagnosis?.steps.join(" ")).toContain("Tailscale or SSH");
+    expect(diagnosis?.steps.join(" ")).toContain("Private transports only");
+    expect(diagnosis?.steps.join(" ")).not.toContain("pair");
   });
 });

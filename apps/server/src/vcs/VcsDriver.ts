@@ -21,6 +21,13 @@ export interface VcsCaptureCheckpointInput {
   readonly previousCheckpointRef?: CheckpointRef;
   /** Folders below `cwd` (relative, `/`-separated) that other checkpoints own, such as nested clones. */
   readonly excludePaths?: ReadonlyArray<string>;
+  /**
+   * A checkpoint about to be restored. Files on disk that its restore would replace are captured
+   * even when they are ignored, and the capture fails if there are too many of them.
+   */
+  readonly beforeRestoring?: CheckpointRef;
+  /** Called with each submodule's folder before its own capture, which may fail. */
+  readonly onSubmodule?: (cwd: string) => void;
   /** A slow first add can prepare blobs for a future snapshot without publishing a checkpoint. */
   readonly onStagingTimeout?: (prepare: Effect.Effect<void, VcsError>) => void;
 }
@@ -55,13 +62,38 @@ export interface VcsCaptureHeadCheckpointInput {
   readonly seenAt?: number;
 }
 
+export interface VcsSubmoduleLeft {
+  readonly cwd: string;
+  /** False if it may be half restored, so the snapshots are the only copy of how it was. */
+  readonly intact: boolean;
+}
+
 export interface VcsRestoreCheckpointInput {
   readonly cwd: string;
   readonly checkpointRef: CheckpointRef;
   readonly fallbackToHead?: boolean;
   /** Folders below `cwd` the restore leaves as they are, as in a capture. */
   readonly excludePaths?: ReadonlyArray<string>;
+  /**
+   * Checkpoints that can bring back what the restore removes. An untracked file none of them has,
+   * such as one no snapshot could read, then stays. Left out, every untracked file goes.
+   */
+  readonly recoverableFrom?: ReadonlyArray<CheckpointRef>;
+  /**
+   * The checkpoint of how the folder is now. Files that stay and that its `.gitignore`s hid stay
+   * hidden: the `.gitignore`s above them are left as they are instead of restored. Files the
+   * restore leaves as they were stay staged, and assume-unchanged and skip-worktree flags stay.
+   */
+  readonly keepIgnoreRulesOf?: CheckpointRef;
+  /** Called for each submodule that keeps changes the restore should have undone. */
+  readonly onSubmoduleLeft?: (left: VcsSubmoduleLeft) => void;
 }
+
+/**
+ * The operation of a `VcsUnsupportedOperationError` for a restore that would lose files. Its detail
+ * is written for the user and says what to move or rename.
+ */
+export const RESTORE_REFUSED_OPERATION = "GitVcsDriver.checkpoints.refuseRestore";
 
 export const CHECKPOINT_DIFF_MAX_OUTPUT_BYTES = 10_000_000;
 
@@ -95,7 +127,14 @@ export interface VcsDeleteCheckpointRefsInput {
   readonly checkpointRefs: ReadonlyArray<CheckpointRef>;
 }
 
+export interface VcsClearCheckpointRefsInput {
+  readonly cwd: string;
+  /** Without a trailing slash. */
+  readonly prefixes: ReadonlyArray<string>;
+}
+
 export interface VcsCheckpointOps {
+  readonly prepareCheckpoint?: (cwd: string) => Effect.Effect<void>;
   /** The range from `previousCheckpointRef`, or null when there is none to compare with. */
   readonly captureCheckpoint: (
     input: VcsCaptureCheckpointInput,
@@ -112,6 +151,10 @@ export interface VcsCheckpointOps {
   readonly hasCheckpointRef: (
     input: Omit<VcsRestoreCheckpointInput, "fallbackToHead">,
   ) => Effect.Effect<boolean, VcsError>;
+  /** When the snapshot the ref names was committed, in epoch milliseconds. Null without the ref. */
+  readonly checkpointCommittedAt: (
+    input: Omit<VcsRestoreCheckpointInput, "fallbackToHead" | "excludePaths">,
+  ) => Effect.Effect<number | null, VcsError>;
   /**
    * Names `fromCheckpointRef`'s commit `toCheckpointRef` too, keeping an existing one. False, copying
    * nothing, unless the folder is clean on the HEAD and files the source recorded, and holds no
@@ -129,7 +172,7 @@ export interface VcsCheckpointOps {
   ) => Effect.Effect<boolean, VcsError>;
   /**
    * Copies what is staged in the folder and its submodules for the scope's lifetime, and returns
-   * how to stage it again. Checkpoints record files only, and restoring one unstages everything.
+   * how to stage it again. Checkpoints record files only, and putting a failed restore back unstages everything.
    * What is staged by then in the repository's other folders, `excludePaths` included, stays.
    */
   readonly snapshotIndex: (
@@ -141,6 +184,13 @@ export interface VcsCheckpointOps {
   ) => Effect.Effect<ReadonlySet<string> | null, VcsError>;
   readonly deleteCheckpointRefs: (
     input: VcsDeleteCheckpointRefsInput,
+  ) => Effect.Effect<void, VcsError>;
+  /**
+   * Deletes every ref named by or below these prefixes, in populated submodules too. Unlike
+   * `deleteCheckpointRefs` it fails unless all of them are gone.
+   */
+  readonly clearCheckpointRefs: (
+    input: VcsClearCheckpointRefsInput,
   ) => Effect.Effect<void, VcsError>;
 }
 

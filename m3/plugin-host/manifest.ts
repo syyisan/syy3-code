@@ -50,8 +50,8 @@ export interface M3PluginRecord {
   readonly enabled: boolean;
   readonly status: M3PluginStatus;
   readonly isSymlink: boolean;
-  /** URL the UI iframe/webview loads (either static bundle path or sidecar proxy path). */
-  readonly entryUrl: string | null;
+  /** The page a frame loads, relative to the base path the server gives this plugin. */
+  readonly entryPath: string | null;
   readonly sidecarPort: number | null;
   readonly errorMessage?: string;
   readonly installedAt?: string;

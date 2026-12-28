@@ -1,10 +1,16 @@
+import { graphemePrefix } from "@t3tools/shared/graphemes";
 import { APP_NAME } from "@t3tools/shared/appIdentity";
+import {
+  pullRequestWatchHoldLapsed,
+  pullRequestWatchMovedAt,
+} from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import type {
   OrchestrationV2Notification,
   OrchestrationV2ThreadProjection,
   PullRequestCheck,
   PullRequestComment,
   PullRequestDetail,
+  ThreadPullRequestLink,
   ThreadPullRequestWatch,
 } from "@t3tools/contracts";
 import {
@@ -14,11 +20,19 @@ import {
 // @effect-diagnostics-next-line nodeBuiltinImport:off - Effect's Crypto digest is effectful; a sync hash keeps evaluatePullRequestWatch pure.
 import * as NodeCrypto from "node:crypto";
 import * as DateTime from "effect/DateTime";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 
 /** Bounds consecutive comment-only wakes to stop bot reply loops; check, conflict, or push news resets it. */
 export const PULL_REQUEST_WATCH_WAKE_LIMIT = 10;
 /** How long a head may go without any check before the agent is told none reported. */
 export const PULL_REQUEST_WATCH_NO_CHECKS_MS = 15 * 60_000;
+/**
+ * Checks can stay pending for good (a status someone must set, a stopped CI, a host that cannot be
+ * read). As long as the longest job GitHub Actions runs, the watch goes on after it without holding
+ * its thread or keeping the machine awake.
+ */
+export const PULL_REQUEST_WATCH_HOLD_LIMIT_MS = 6 * 60 * 60_000;
 const LISTED_ITEMS = 10;
 const SNIPPET_LENGTH = 200;
 
@@ -70,10 +84,43 @@ function preMergeFailuresDigest(body: string): string | null {
     .digest("base64url");
 }
 
+const runningReview = Schema.Struct({
+  status: Schema.Literal("running"),
+  has_any_findings: Schema.NullOr(Schema.Literal(false)),
+  has_unresolved_findings: Schema.NullOr(Schema.Literal(false)),
+});
+// The connector can send an all-null security review when only code review runs.
+const inactiveReview = Schema.Struct({
+  commit_sha: Schema.Null,
+  status: Schema.Null,
+  has_any_findings: Schema.Null,
+  has_unresolved_findings: Schema.Null,
+});
+const decodeCodexProgress = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      code_review: runningReview,
+      security_review: Schema.optional(Schema.Union([Schema.Null, inactiveReview, runningReview])),
+    }),
+  ),
+);
+
 function isReviewAcknowledgement(
   remark: PullRequestComment,
   reported: ThreadPullRequestWatch["reportedPreMergeFailures"],
 ): boolean {
+  if (botLogin(remark) === "chatgpt-codex-connector" && remark.kind === "issue-comment") {
+    const header = remark.body.slice(0, 2_000);
+    const state =
+      /^<!-- codex-pull-request-review-summary -->\s*<!-- codex-review-state:v1 ([^\r\n]+) -->/.exec(
+        header,
+      )?.[1];
+    return (
+      state !== undefined &&
+      header.includes("<summary><strong>Codex Review Summary</strong>: 🔄 Running</summary>") &&
+      Option.isSome(decodeCodexProgress(state))
+    );
+  }
   if (botLogin(remark) !== "coderabbitai") return false;
   if (
     /<!-- This is an auto-generated reply by CodeRabbit -->[\s\S]*?<summary>[^\p{L}<]*Actions? performed<\/summary>\s*(?:<dl>\s*<dd>\s*<br>\s*)?(?:Full review|Review) triggered\./u.test(
@@ -93,6 +140,23 @@ function isReviewAcknowledgement(
   // The notice sits above the last walkthrough, whose failed checks may not have been reported.
   const failures = preMergeFailuresDigest(remark.body);
   return failures === null || (reported?.remarkId === remark.id && reported.digest === failures);
+}
+
+/** The host has shown checks running, not just none yet. */
+export const pullRequestWatchChecksRunning = (watch: ThreadPullRequestWatch) =>
+  watch.checksPending === true && watch.checksAwaitedSince == null;
+
+/** The watch with its hold on the thread lapsed, once it has waited too long for anything to move. */
+export function withPullRequestWatchHoldLimit(
+  watch: ThreadPullRequestWatch,
+  now: number,
+): ThreadPullRequestWatch {
+  if (pullRequestWatchHoldLapsed(watch)) return watch;
+  const { holdLapsedAt: _outdated, ...held } = watch;
+  return watch.checksPending !== false &&
+    now - Date.parse(pullRequestWatchMovedAt(watch)) >= PULL_REQUEST_WATCH_HOLD_LIMIT_MS
+    ? { ...held, holdLapsedAt: DateTime.formatIso(DateTime.makeUnsafe(now)) }
+    : held;
 }
 
 export function evaluatePullRequestWatch(
@@ -115,6 +179,7 @@ export function evaluatePullRequestWatch(
   // A read without a head says nothing about pushes, so it keeps the last known one.
   const headSha = detail.headSha ?? watch.headSha;
   const headMoved = watch.headSha !== null && headSha !== watch.headSha;
+  const headMovedAt = headMoved ? DateTime.formatIso(DateTime.makeUnsafe(now)) : watch.headMovedAt;
   const checksBaseline = watch.awaitingBaseline !== undefined && !headMoved;
 
   // Hosts can return no checks on read failure; preserve prior state.
@@ -280,22 +345,46 @@ export function evaluatePullRequestWatch(
 
   // Only a head never read with checks waits for them; a legacy watch's clock starts at its next
   // push. CI can register late on any host, so every host waits, but running out of time is news
-  // only where a host always reports checks: elsewhere an empty list can mean there are none.
+  // only where a host always reports checks, or checks ran before the push: elsewhere an empty
+  // list can mean there are none.
   const awaitedBefore =
     headMoved || watch.awaitingBaseline === "all"
       ? DateTime.formatIso(DateTime.makeUnsafe(now))
-      : (watch.checksAwaitedSince ?? null);
+      : (watch.checksAwaitedSince ??
+        (watch.checksExpected ? DateTime.formatIso(DateTime.makeUnsafe(now)) : null));
   let checksAwaitedSince = checks.length > 0 ? null : awaitedBefore;
+  let checksExpected =
+    checksAwaitedSince !== null &&
+    (watch.checksExpected === true || pullRequestWatchChecksRunning(watch));
   const awaitedMs = checksAwaitedSince === null ? 0 : now - Date.parse(checksAwaitedSince);
   if (!unread && awaitedMs >= PULL_REQUEST_WATCH_NO_CHECKS_MS) {
-    if (detail.capabilities.checksAlwaysReport === true) {
+    if (detail.capabilities.checksAlwaysReport === true || checksExpected) {
       changes.push({ kind: "no-checks", minutes: Math.round(awaitedMs / 60_000) });
     }
     checksAwaitedSince = null;
+    checksExpected = false;
     checksPending = false;
   } else if (checksAwaitedSince !== null) {
     checksPending = true;
   }
+
+  // A check that hangs keeps `checksPending` true, so a rerun beside it shows only by name.
+  const pendingBefore = headMoved ? [] : watch.pendingChecks;
+  const pendingChecks =
+    checks.length === 0
+      ? pendingBefore
+      : [
+          ...new Set(
+            checks.filter((check) => check.status === "pending").map((check) => check.name),
+          ),
+        ].toSorted();
+  const checkStarted =
+    pendingBefore !== undefined &&
+    pendingChecks?.some((name) => !pendingBefore.includes(name)) === true;
+  const checksPendingSince =
+    checksPending && (watch.checksPending !== true || checkStarted)
+      ? DateTime.formatIso(DateTime.makeUnsafe(now))
+      : watch.checksPendingSince;
 
   const own = (detail.viewer ?? detail.author?.login)?.toLowerCase();
   const through = Date.parse(watch.remarksThrough);
@@ -361,6 +450,10 @@ export function evaluatePullRequestWatch(
   const commentsOnly = changes.length > 0 && changes.every((change) => change.kind === "remarks");
   const progress = headMoved || (changes.length > 0 && !commentsOnly);
   const wakes = (progress ? 0 : watch.wakes) + (commentsOnly ? 1 : 0);
+  const { holdLapsedAt } = withPullRequestWatchHoldLimit(
+    { ...watch, checksPending, checksPendingSince, headMovedAt },
+    now,
+  );
   return {
     changes,
     next: {
@@ -385,10 +478,37 @@ export function evaluatePullRequestWatch(
         }),
       checksAwaitedSince,
       checksPending,
+      ...(pendingChecks !== undefined && { pendingChecks }),
+      ...(checksPendingSince !== undefined && { checksPendingSince }),
+      ...(headMovedAt !== undefined && { headMovedAt }),
+      ...(checksPending && holdLapsedAt !== undefined && { holdLapsedAt }),
+      ...(checksExpected && { checksExpected }),
       ...(watch.until !== undefined && { until: watch.until }),
     },
     exhausted: commentsOnly && wakes >= PULL_REQUEST_WATCH_WAKE_LIMIT,
   };
+}
+
+/**
+ * Whether the watch is sure to wake its thread: running checks whose end is news, or a merge the
+ * agent waits for. Stricter than holding the thread, since a watch can stop holding silently, as
+ * when no check ever shows up or a rerun passes again.
+ */
+export function pullRequestWatchWillWake(
+  link: Pick<ThreadPullRequestLink, "source" | "snapshot" | "watch">,
+): boolean {
+  const { watch, snapshot } = link;
+  if (watch === undefined || link.source === "stack-dismissed") return false;
+  // The agent gets no wake for a merge or close it made itself. Until a read shows it here,
+  // AgentPullRequestEnds has it.
+  if (snapshot !== null && snapshot.state !== "open") return false;
+  if (watch.until === "merged") return true;
+  if (!pullRequestWatchChecksRunning(watch) || (watch.awaitingApproval ?? []).length > 0) {
+    return false;
+  }
+  const owed = (watch.owedChecks ?? []).length > 0;
+  const failed = watch.failedChecks.length > 0;
+  return watch.passed || watch.passedChecks.length > 0 ? owed && !failed : owed || !failed;
 }
 
 // GitHub renders these, so in a remark's prose they are presentation, not what the reviewer said.
@@ -441,8 +561,12 @@ function withoutMarkup(body: string): string {
   };
   for (const line of body.split("\n")) {
     if (fence !== undefined) {
-      const closer = line.trim();
-      if (closer.length >= fence.length && closer.replaceAll(fence.charAt(0), "") === "") {
+      const closer = /^ {0,3}(`{3,}|~{3,})[ \t]*\r?$/.exec(line)?.[1];
+      if (
+        closer !== undefined &&
+        closer.charAt(0) === fence.charAt(0) &&
+        closer.length >= fence.length
+      ) {
         fence = undefined;
       }
       code(line);
@@ -469,10 +593,7 @@ function snippet(body: string): string {
     .replaceAll(/\s+/g, " ")
     .trim();
   if (text.length <= SNIPPET_LENGTH) return text;
-  // Half an emoji serializes to a lone surrogate escape, which provider JSON parsers reject.
-  const last = text.charCodeAt(SNIPPET_LENGTH - 4);
-  const end = last >= 0xd800 && last <= 0xdbff ? SNIPPET_LENGTH - 4 : SNIPPET_LENGTH - 3;
-  return `${text.slice(0, end)}...`;
+  return `${graphemePrefix(text, SNIPPET_LENGTH - 3)}...`;
 }
 
 function listed<T>(items: ReadonlyArray<T>, line: (item: T) => string): Array<string> {

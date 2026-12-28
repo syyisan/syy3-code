@@ -181,6 +181,23 @@ import Migration174 from "./Migrations/174_WorkflowRunsByWorkflowIndex.ts";
 import Migration175 from "./Migrations/175_WorkflowExpiryIndexes.ts";
 import Migration176 from "./Migrations/176_WorkflowRunningStepIndex.ts";
 import Migration177 from "./Migrations/177_WorkflowRunsParentWaitIndex.ts";
+import Migration178 from "./Migrations/178_RefreshReadableMessageSearch.ts";
+import Migration179 from "./Migrations/179_RefreshRareHanSearch.ts";
+import Migration180 from "./Migrations/180_ProviderAutoUpdateReleases.ts";
+import Migration181 from "./Migrations/181_CleanMessageSearchIndex.ts";
+import Migration186 from "./Migrations/186_DropUnusedNodeAndTurnItemIndexes.ts";
+import Migration187 from "./Migrations/187_EffectClaimIndex.ts";
+import Migration188 from "./Migrations/188_TurnItemUserMessageRunIndex.ts";
+import Migration189 from "./Migrations/189_RunUpdatedEventIndex.ts";
+import Migration190 from "./Migrations/190_ScheduledTaskSendMode.ts";
+import Migration191 from "./Migrations/191_WorkflowStepMessage.ts";
+import Migration192 from "./Migrations/192_TurnItemFoldPlanningIndexes.ts";
+import Migration193 from "./Migrations/193_TimelineHistoryReadIndexes.ts";
+import Migration194 from "./Migrations/194_ScheduledTaskCreatedFrom.ts";
+import Migration195 from "./Migrations/195_DeletedThreadCleanupClaims.ts";
+import Migration196 from "./Migrations/196_WorkflowOpenedRunReceipts.ts";
+import Migration197 from "./Migrations/197_PeerLinkReachabilityErrors.ts";
+import Migration198 from "./Migrations/198_WorkflowRunReferenceLookup.ts";
 
 const migrationEntries = [
   [1, "OrchestrationEvents", Migration001],
@@ -343,6 +360,25 @@ const migrationEntries = [
   [175, "WorkflowExpiryIndexes", Migration175],
   [176, "WorkflowRunningStepIndex", Migration176],
   [177, "WorkflowRunsParentWaitIndex", Migration177],
+  // Stands for upstream's 134, 180 and 181, which each rebuild or rewrite the search index.
+  [178, "RefreshReadableMessageSearch", Migration178],
+  [179, "RefreshRareHanSearch", Migration179],
+  [180, "ProviderAutoUpdateReleases", Migration180],
+  [181, "CleanMessageSearchIndex", Migration181],
+  // Never fill 182-185: a database past 189 would skip them and refuse to start.
+  [186, "DropUnusedNodeAndTurnItemIndexes", Migration186],
+  [187, "EffectClaimIndex", Migration187],
+  [188, "TurnItemUserMessageRunIndex", Migration188],
+  [189, "RunUpdatedEventIndex", Migration189],
+  [190, "ScheduledTaskSendMode", Migration190],
+  [191, "WorkflowStepMessage", Migration191],
+  [192, "TurnItemFoldPlanningIndexes", Migration192],
+  [193, "TimelineHistoryReadIndexes", Migration193],
+  [194, "ScheduledTaskCreatedFrom", Migration194],
+  [195, "DeletedThreadCleanupClaims", Migration195],
+  [196, "WorkflowOpenedRunReceipts", Migration196],
+  [197, "PeerLinkReachabilityErrors", Migration197],
+  [198, "WorkflowRunReferenceLookup", Migration198],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);
@@ -352,17 +388,19 @@ export const migrationManifest = migrationEntries.map(([id, name]) => [id, name]
 // new ones. The numbers are the fork's, which differ from upstream's past 80.
 const LONG_MIGRATION_IDS: ReadonlySet<number> = new Set([
   60, 62, 64, 66, 68, 69, 72, 73, 103, 104, 107, 108, 110, 114, 116, 117, 121, 154, 156, 159, 168,
+  188, 189, 192, 193,
 ]);
 
-// StripStoredToolOutputImageBytes, the newest migration that reads every turn item and event. Upstream
-// prefetches for three index builds the fork does not have; move this to a newer one like them.
-const PREFETCHED_MIGRATION_ID = 154;
+// TimelineHistoryReadIndexes, the newest migration that reads every turn item. Reading ahead built
+// RunUpdatedEventIndex and TurnItemUserMessageRunIndex over ten times faster on a cold 2.5 GB
+// database. Move this to a newer migration that reads as much.
+const PREFETCHED_MIGRATION_ID = 193;
 
-// ThreadMessageCjkSearch, the newest migration that can outlast the fixed 30-minute deadline of older
+// TimelineHistoryReadIndexes, the newest migration that can outlast the fixed 30-minute deadline of older
 // service launchers on a large database. Under one, a remote update refuses a large database with it
 // pending. Move this to a newer migration that rebuilds indexes over every turn item, event, or message.
 // RebuildAdoptedMessageSearch does so only in a database upstream wrote, which opens here by adoption.
-export const LATEST_DEADLINE_BREAKING_MIGRATION_ID = 156;
+export const LATEST_DEADLINE_BREAKING_MIGRATION_ID = 193;
 
 // Node accounts for the process's cgroup limit. Leave room for the WAL and other allocations.
 export const migrationPrefetchBytes = (availableBytes: number) => Math.floor(availableBytes * 0.75);

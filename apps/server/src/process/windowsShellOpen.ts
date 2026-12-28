@@ -6,6 +6,7 @@ import * as NodeURL from "node:url";
 
 import * as Context from "effect/Context";
 
+import { unsetImportedCurrentDirectoryLookup } from "./currentDirectoryLookup.ts";
 import type { WindowsShellOpenReply, WindowsShellOpenRequest } from "./windowsShellOpenWorker.ts";
 
 const OPEN_TIMEOUT_MS = 5_000;
@@ -68,7 +69,11 @@ export const makeWindowsFolderOpener = (
     const started = NodeChildProcess.spawn(worker.command, worker.args, {
       stdio: ["pipe", "pipe", "ignore"],
       windowsHide: true,
-      env: { ...worker.environment, ELECTRON_RUN_AS_NODE: "1" },
+      env: {
+        ...worker.environment,
+        ...unsetImportedCurrentDirectoryLookup(worker.environment),
+        ELECTRON_RUN_AS_NODE: "1",
+      },
     });
     const state = { process: started, ready: false };
     started.on("error", () => discard(started, "failed"));

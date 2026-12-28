@@ -1,0 +1,58 @@
+// @effect-diagnostics nodeBuiltinImport:off - drives the worker the way the blocked main process does.
+import * as NodeChildProcess from "node:child_process";
+import * as NodeFSP from "node:fs/promises";
+import * as NodeNet from "node:net";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import { expect, it } from "vite-plus/test";
+
+const LIST_DONE = Buffer.from(Uint32Array.from([3, 12 << 16]).buffer);
+const OUTPUT = Buffer.concat([
+  Buffer.from(Uint32Array.from([10]).buffer),
+  Buffer.from("wl_output\0"),
+]);
+
+async function startUnder(globals: ReadonlyArray<Buffer>) {
+  const directory = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "wayland-output-"));
+  const compositor = NodeNet.createServer((client) => {
+    client.on("error", () => undefined);
+    client.once("data", () => client.write(Buffer.concat([...globals, LIST_DONE])));
+  });
+  try {
+    await new Promise<void>((resolve) =>
+      compositor.listen(NodePath.join(directory, "wayland-0"), resolve),
+    );
+    const child = NodeChildProcess.spawn(
+      process.execPath,
+      [
+        "-e",
+        `const { Worker } = require("node:worker_threads");
+new Worker(process.argv[1], { workerData: { args: [], canRestart: false } });`,
+        NodePath.join(import.meta.dirname, "DesktopWaylandOutputWorker.ts"),
+      ],
+      {
+        env: { ...process.env, XDG_RUNTIME_DIR: directory, WAYLAND_DISPLAY: "wayland-0" },
+        stdio: ["ignore", "ignore", "pipe"],
+      },
+    );
+    let stderr = "";
+    child.stderr.on("data", (chunk) => (stderr += chunk));
+    const signal = await new Promise((resolve) =>
+      child.once("close", (_code, closed) => resolve(closed)),
+    );
+    return { signal, reported: stderr.includes("cannot start on Wayland") };
+  } finally {
+    compositor.close();
+    await NodeFSP.rm(directory, { recursive: true });
+  }
+}
+
+it.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
+  "stops a start that Wayland blocks only when no display is connected",
+  async () => {
+    const [connected, disconnected] = await Promise.all([startUnder([OUTPUT]), startUnder([])]);
+    expect(connected).toEqual({ signal: null, reported: false });
+    expect(disconnected).toEqual({ signal: "SIGKILL", reported: true });
+  },
+);

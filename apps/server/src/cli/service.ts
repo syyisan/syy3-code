@@ -235,11 +235,15 @@ function formatServiceStatus(
 const runServiceCommand = Effect.fn("cli.service.run")(function* <A, E, R>(
   flags: { readonly baseDir: Parameters<typeof resolveCliAuthConfig>[0]["baseDir"] },
   run: Effect.Effect<A, E, R>,
+  options?: { readonly leaveDirectories: true; readonly allowUpstreamHome: true },
 ) {
   const logLevel = yield* GlobalFlag.LogLevel;
-  const config = yield* resolveCliAuthConfig(flags, logLevel);
+  const config = yield* resolveCliAuthConfig(flags, logLevel, options);
   return yield* run.pipe(Effect.provide(Layer.merge(layer(config), ServerConfig.layer(config))));
 });
+
+// A service an earlier version installed on T3 Code's home must stay visible and removable.
+const ANY_HOME = { leaveDirectories: true, allowUpstreamHome: true } as const;
 
 const serviceReconcileFlags = {
   ...projectLocationFlags,
@@ -323,7 +327,9 @@ const serviceRestartCommand = Command.make("restart", projectLocationFlags).pipe
               ? `Queued a restart of the ${APP_NAME} service${onVersion}. This session runs inside the service and disconnects when it goes down.\nLogs: ${status.logPath}`
               : status.otherBaseDir !== undefined
                 ? `The ${APP_NAME} service serves ${status.otherBaseDir}, so it was not restarted. Pass \`${BootService.formatBootServiceBaseDirOption(status.otherBaseDir)}\` to restart it.`
-                : `${APP_NAME} service is not installed.`,
+                : status.installed
+                  ? `A ${APP_NAME} service definition was found, but its data folder could not be determined, so it was not restarted. Check ${status.unitPath}.`
+                  : `${APP_NAME} service is not installed.`,
         );
       }),
     ),
@@ -353,6 +359,7 @@ const serviceUninstallCommand = Command.make("uninstall", projectLocationFlags).
           removed ? `Removed the ${APP_NAME} service.` : `${APP_NAME} service is not installed.`,
         );
       }),
+      ANY_HOME,
     ),
   ),
 );
@@ -381,6 +388,7 @@ const serviceStatusCommand = Command.make("status", projectLocationFlags).pipe(
         };
         yield* Console.log(formatServiceStatus(status, packageJson.version, commands, protection));
       }),
+      ANY_HOME,
     ),
   ),
 );

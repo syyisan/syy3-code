@@ -2,6 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { useOpenSurfaceInMainView } from "../../hooks/useOpenSurfaceInMainView";
 import { serverEnvironment } from "../../state/server";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { sideThreadKindOf } from "@t3tools/client-runtime/side-thread";
 import { formatSubagentDisplayTitle } from "@t3tools/client-runtime/state/subagent-display";
 import {
@@ -28,6 +29,7 @@ import { T, useGT, useMessages } from "gt-react";
 import { ArchiveIcon, ArrowLeftIcon, ArrowUpRightIcon, SquareIcon, XIcon } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 
+import { useClosedViewStore } from "../../closedViewStore";
 import { useComposerDraftStore } from "../../composerDraftStore";
 import { ComposerHandleContext } from "../../composerHandleContext";
 import { useClientSettings } from "../../hooks/useSettings";
@@ -61,7 +63,6 @@ import { Button } from "../ui/button";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { Spinner } from "../ui/spinner";
 import { toastManager } from "../ui/toast";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { AgentElapsed } from "./AgentElapsed";
 import { BackgroundThreadContext } from "./backgroundThread";
 import { ThreadRelationshipIcon, threadRelationshipStatusLabel } from "./ThreadRelationshipIcon";
@@ -140,6 +141,19 @@ export function SubagentPaneHeader(props: {
 }
 
 /**
+ * Leaves focus in the pane when its chat goes away under the user. Focus dropped to the page would
+ * move to the main composer, along with the rest of the sentence.
+ */
+function keepFocusInPane(chat: HTMLDivElement) {
+  const pane = chat.closest<HTMLElement>("[data-side-chat-pane]");
+  return () => {
+    if (!chat.contains(chat.ownerDocument.activeElement)) return;
+    // After the commit, when the pane can take focus. A closed pane is detached and takes none.
+    queueMicrotask(() => pane?.focus({ preventScroll: true }));
+  };
+}
+
+/**
  * A side chat or a subagent as a tab: the thread's own chat, which decides its bottom, the
  * composer or the read-only bar, as it does on the main screen.
  */
@@ -206,8 +220,14 @@ export default function SideThreadPane(props: {
       : parentRef;
   const ownerParentProjection = useQuietThreadProjection(ownerParentRef)?.projection;
   // A tab opens for side chats and subagents only, so an unloaded one is still one of them.
-  const kind = sideThreadKindOf(threadMeta) ?? "subagent";
+  const liveKind = sideThreadKindOf(threadMeta);
+  // A deleted thread takes its data with it, so the tab remembers what it showed.
+  const [shownKind, setShownKind] = useState(liveKind);
+  if (liveKind !== null && liveKind !== shownKind) setShownKind(liveKind);
+  const kind = liveKind ?? shownKind ?? "subagent";
   const isSideChat = kind === "side-chat";
+  // A focused pane stays focusable when its chat comes back, or focus would drop to the page then.
+  const [paneFocused, setPaneFocused] = useState(false);
   const canOperate = useEnvironmentScope(parentRef.environmentId, AuthOrchestrationOperateScope);
   const canOperateWorkflow = useAtomValue(
     orchestrationEnvironment.stopWorkflow.permissionAtom(parentRef.environmentId),
@@ -295,12 +315,13 @@ export default function SideThreadPane(props: {
       releaseComposerDraftUploads(threadRef);
       useComposerDraftStore.getState().clearDraftThread(threadRef);
       useRightPanelStore.getState().closeSurface(parentRef, surface.id);
+      useClosedViewStore.getState().forget({ kind: "panel-tab", threadRef: parentRef, surface });
     } else if (!isAtomCommandInterrupted(result)) {
       const error = squashAtomCommandFailure(result);
       toastManager.add({
         type: "error",
         title: gt("Failed to archive thread"),
-        ...(error instanceof Error ? { description: error.message } : {}),
+        description: thrownErrorMessage(error, m),
       });
     }
   };
@@ -396,32 +417,40 @@ export default function SideThreadPane(props: {
     <div
       data-side-chat-pane={threadId}
       data-testid="side-thread-pane"
-      className="flex h-full min-h-0 flex-col"
+      tabIndex={paneFocused || thread === null || renderState === "missing" ? -1 : undefined}
+      onFocus={(event) => {
+        if (event.target === event.currentTarget) setPaneFocused(true);
+      }}
+      onBlur={(event) => {
+        // Switching windows blurs the pane too, but it stays the active element.
+        if (event.currentTarget.ownerDocument.activeElement !== event.currentTarget)
+          setPaneFocused(false);
+      }}
+      className="flex h-full min-h-0 flex-col outline-none"
     >
       {isSideChat ? (
         <div className="flex h-9 shrink-0 items-center gap-1 border-b border-border pr-1 pl-3">
           <h2 className="min-w-0 flex-1 truncate text-xs font-medium" dir={textDirection(title)}>
             {title}
           </h2>
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <Button
-                  variant="ghost"
-                  size="xs"
-                  aria-disabled={!canAddToChat || undefined}
-                  onClick={addToChat}
-                >
-                  <T>Add to chat</T>
-                </Button>
-              }
-            />
-            <TooltipPopup side="bottom">
-              {canAddToChat
+          <SharedTooltipTrigger
+            render={
+              <Button
+                variant="ghost"
+                size="xs"
+                aria-disabled={!canAddToChat || undefined}
+                onClick={addToChat}
+              >
+                <T>Add to chat</T>
+              </Button>
+            }
+            label={
+              canAddToChat
                 ? gt("Adds this side chat to the main thread's next message.")
-                : gt("Available after the first message.")}
-            </TooltipPopup>
-          </Tooltip>
+                : gt("Available after the first message.")
+            }
+            side="bottom"
+          />
           {supportsPromotion ? (
             <Button variant="ghost" size="xs" disabled={!canPromote} onClick={() => void promote()}>
               <T>Promote to thread</T>
@@ -534,12 +563,14 @@ export default function SideThreadPane(props: {
       ) : (
         <BackgroundThreadContext value>
           <ComposerHandleContext value={null}>
-            <ChatView
-              environmentId={parentRef.environmentId}
-              threadId={threadId}
-              routeKind="server"
-              embedded={props.parentPanel}
-            />
+            <div ref={keepFocusInPane} className="contents">
+              <ChatView
+                environmentId={parentRef.environmentId}
+                threadId={threadId}
+                routeKind="server"
+                embedded={props.parentPanel}
+              />
+            </div>
           </ComposerHandleContext>
         </BackgroundThreadContext>
       )}

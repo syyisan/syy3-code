@@ -16,6 +16,7 @@ import {
   type OrchestrationV2DomainEvent,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlSchema from "effect/sql/SqlSchema";
@@ -27,6 +28,7 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
 import { replayAndBufferProjectedLiveEvents } from "../orchestration-v2/LiveStreamBudget.ts";
+import { makeShellChangeLog, type ShellChanges } from "../orchestration-v2/ShellChangeLog.ts";
 
 import {
   toPersistenceDecodeError,
@@ -37,6 +39,9 @@ import {
 /** Projection metadata rows: events at or below the pruned-through sequence may be gone. */
 export const EVENT_LOG_PRUNED_THROUGH = "event-log-pruned-through";
 export const EVENT_LOG_PRUNE_MARK = "event-log-prune-mark";
+/** One row per server run, in start order; its sequence is the log's head when that run began. */
+const EVENT_LOG_RUN_PREFIX = "event-log-run:";
+const RETAINED_EVENT_LOG_RUNS = 1_000;
 
 export type UnsequencedProjectEvent = ApplicationProjectEvent extends infer Event
   ? Event extends ApplicationProjectEvent
@@ -105,6 +110,18 @@ export class OrchestrationEventStore extends Context.Service<
     /** Replay from a cursor below this misses pruned events; resync from a snapshot instead. */
     readonly prunedThroughSequence: Effect.Effect<number, OrchestrationEventStoreError>;
 
+    /** Names this server run's part of the log; clients keep it with the cursors they are sent. */
+    readonly eventLogId: string;
+
+    /**
+     * False when this log does not hold what the cursor's reader saw: the database was restored from
+     * a backup taken before it. A cursor without an id, from an older client, is trusted.
+     */
+    readonly holdsCursor: (cursor: {
+      readonly sequence: number;
+      readonly eventLogId: string | undefined;
+    }) => boolean;
+
     /** skipUnknownEventTypes works as in readAgentEvents. */
     readonly readApplicationEvents: (input: {
       readonly afterSequence: number;
@@ -112,7 +129,13 @@ export class OrchestrationEventStore extends Context.Service<
       readonly skipUnknownEventTypes?: boolean;
     }) => Stream.Stream<ApplicationStoredEvent, OrchestrationEventStoreError>;
 
-    /** Publish only after the surrounding event/projection transaction commits. */
+    /**
+     * The projects and threads changed after a shell cursor, from this process's log of committed
+     * events; undefined when that log cannot vouch for the cursor.
+     */
+    readonly shellChangesAfter: (afterSequence: number) => Effect.Effect<ShellChanges | undefined>;
+
+    /** Publish only after the surrounding event/projection transaction commits, in sequence order. */
     readonly publishCommitted: (
       events: ReadonlyArray<ApplicationStoredEvent>,
     ) => Effect.Effect<void>;
@@ -185,8 +208,8 @@ interface ApplicationEventRow {
 
 const decodeV2EventJson = Schema.decodeUnknownEffect(OrchestrationV2DomainEventJson);
 const encodeV2EventJson = Schema.encodeEffect(OrchestrationV2DomainEventJson);
-const decodeV2StoredEvent = Schema.decodeUnknownEffect(OrchestrationV2StoredEvent);
-// decodeV2EventJson already validated the event; decoding it again here is the hot cost in replay.
+// The event JSON codec already validated the event; decoding it again is the hot cost in replay
+// and append.
 const decodeV2StoredEventHeader = Schema.decodeUnknownEffect(
   OrchestrationV2StoredEvent.mapFields(({ event: _event, ...fields }) => fields),
 );
@@ -321,6 +344,36 @@ function toPersistenceSqlOrDecodeError(sqlOperation: string, decodeOperation: st
 const makeEventStore = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const committedEvents = yield* PubSub.unbounded<ApplicationStoredEvent>();
+  const shellChanges = makeShellChangeLog();
+  // Recorded before this run appends: a cursor from the previous run is good up to here, and one
+  // from a run this database never recorded belongs to a history a restore dropped.
+  const runs = yield* Effect.gen(function* () {
+    yield* sql`
+      INSERT INTO orchestration_v2_projection_metadata (
+        projection_name, schema_version, last_sequence, updated_at
+      )
+      SELECT ${EVENT_LOG_RUN_PREFIX} || lower(hex(randomblob(8))), 1,
+        COALESCE((SELECT MAX(sequence) FROM orchestration_events), 0),
+        ${DateTime.formatIso(yield* DateTime.now)}
+    `;
+    return yield* sql<{ readonly id: string; readonly startedAfter: number }>`
+      SELECT substr(projection_name, ${EVENT_LOG_RUN_PREFIX.length + 1}) AS id,
+        last_sequence AS "startedAfter"
+      FROM orchestration_v2_projection_metadata
+      WHERE projection_name LIKE ${`${EVENT_LOG_RUN_PREFIX}%`}
+      ORDER BY rowid
+    `;
+  }).pipe(sql.withTransaction, Effect.orDie);
+  const eventLogId = runs.at(-1)!.id;
+  const runEnds = new Map(
+    runs.map((run, index) => [run.id, runs[index + 1]?.startedAfter ?? Infinity] as const),
+  );
+  if (runs.length > RETAINED_EVENT_LOG_RUNS) {
+    yield* sql`
+      DELETE FROM orchestration_v2_projection_metadata
+      WHERE projection_name = ${EVENT_LOG_RUN_PREFIX + runs[0]!.id}
+    `.pipe(Effect.orDie);
+  }
   const promptHints = new Map<string, number>();
   const loggedSkips = new Set<number>();
   const logSkippedRow = (row: ApplicationEventRow) => {
@@ -597,11 +650,11 @@ const makeEventStore = Effect.gen(function* () {
               if (oldest !== undefined) promptHints.delete(oldest);
             }
           }
-          return yield* decodeV2StoredEvent({
+          const { sequence, commandId } = yield* decodeV2StoredEventHeader({
             sequence: rows[0]?.sequence,
             commandId: input.commandId ?? null,
-            event,
           });
+          return { sequence, commandId, event };
         }),
       { concurrency: 1 },
     ).pipe(
@@ -835,8 +888,18 @@ const makeEventStore = Effect.gen(function* () {
     latestAgentSequence,
     latestApplicationSequence,
     prunedThroughSequence,
+    eventLogId,
+    holdsCursor: (cursor) =>
+      cursor.eventLogId === undefined || cursor.sequence <= (runEnds.get(cursor.eventLogId) ?? -1),
     readApplicationEvents: catchUpApplicationEvents,
-    publishCommitted: (events) => PubSub.publishAll(committedEvents, events).pipe(Effect.asVoid),
+    shellChangesAfter: (afterSequence) =>
+      Effect.sync(() => shellChanges.changesAfter(afterSequence)),
+    // Record first, so no cursor a live subscriber reaches is past the log's head.
+    publishCommitted: (events) =>
+      Effect.sync(() => shellChanges.record(events)).pipe(
+        Effect.andThen(PubSub.publishAll(committedEvents, events)),
+        Effect.asVoid,
+      ),
     streamApplicationEvents,
     streamProjectedApplicationEvents,
   } satisfies OrchestrationEventStore["Service"];

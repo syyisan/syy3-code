@@ -194,6 +194,7 @@ function MachineStep({
   }, [hasDesktopBridge, refreshSshHosts]);
   const newSshHosts = unsavedDesktopSshHosts(sshHosts.data ?? EMPTY_SSH_HOSTS, environments);
   const sortedEnvironments = environments.toSorted((left, right) => {
+    if (left.pinned !== right.pinned) return left.pinned ? -1 : 1;
     const leftPrimary = isPrimaryEnvironment(left);
     if (leftPrimary !== isPrimaryEnvironment(right)) return leftPrimary ? -1 : 1;
     return environmentLabel(left).localeCompare(environmentLabel(right));

@@ -1,10 +1,6 @@
 import type { DesktopAppBranding } from "@t3tools/contracts";
 import { APP_CLI_COMMAND, APP_NAME } from "@t3tools/shared/appIdentity";
-import {
-  formatAppDisplayName,
-  resolveHostedAppChannelLabel,
-  resolveWebAppStageLabel,
-} from "./branding.logic";
+import { formatAppDisplayName, resolveWebAppStageLabel } from "./branding.logic";
 
 function readInjectedDesktopAppBranding(): DesktopAppBranding | null {
   if (typeof window === "undefined") {
@@ -17,9 +13,8 @@ function readInjectedDesktopAppBranding(): DesktopAppBranding | null {
 const injectedDesktopAppBranding = readInjectedDesktopAppBranding();
 const hostedAppChannel = import.meta.env.VITE_HOSTED_APP_CHANNEL?.trim().toLowerCase();
 
-export const HOSTED_APP_CHANNEL =
+const HOSTED_APP_CHANNEL =
   hostedAppChannel === "latest" || hostedAppChannel === "nightly" ? hostedAppChannel : null;
-export const HOSTED_APP_CHANNEL_LABEL = resolveHostedAppChannelLabel(HOSTED_APP_CHANNEL);
 export { APP_CLI_COMMAND };
 export const APP_BASE_NAME = injectedDesktopAppBranding?.baseName ?? APP_NAME;
 export const APP_STAGE_LABEL =

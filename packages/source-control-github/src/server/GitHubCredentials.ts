@@ -49,7 +49,12 @@ export class GitHubCliMissingError extends Schema.TaggedError<GitHubCliMissingEr
   { host: Schema.String },
 ) {
   override get message(): string {
-    return `No GitHub credential for ${this.host}: set GH_TOKEN, or install the GitHub CLI and run \`gh auth login\`.`;
+    const variables = isGitHubDotCom(this.host) ? "GH_TOKEN" : "GH_ENTERPRISE_TOKEN and GH_HOST";
+    return `No GitHub credential for ${this.host}: set ${variables}, or install the GitHub CLI and run \`gh auth login --hostname ${this.host}\`.`;
+  }
+
+  get userFacingDetail(): string {
+    return this.message;
   }
 }
 
@@ -62,6 +67,10 @@ export class GitHubNotSignedInError extends Schema.TaggedError<GitHubNotSignedIn
       ? `No GitHub credential for ${this.host}: run \`gh auth login --hostname ${this.host}\`.`
       : `No GitHub credential for ${this.account} on ${this.host}: run \`gh auth login --hostname ${this.host}\` for that account or pick another in Settings → Source control & issues.`;
   }
+
+  get userFacingDetail(): string {
+    return this.message;
+  }
 }
 
 export class GitHubHostDisabledError extends Schema.TaggedError<GitHubHostDisabledError>()(
@@ -70,6 +79,10 @@ export class GitHubHostDisabledError extends Schema.TaggedError<GitHubHostDisabl
 ) {
   override get message(): string {
     return `GitHub host ${this.host} is turned off in Settings → Source control & issues.`;
+  }
+
+  get userFacingDetail(): string {
+    return this.message;
   }
 }
 
@@ -211,16 +224,20 @@ export const make = Effect.gen(function* () {
       settings.sourceControlHosts[GitHubClient.definition.kind],
     );
 
+  // A host can be named like an inherited property, such as `constructor`.
+  const ownEntry = <T>(entries: Readonly<Record<string, T>>, host: string): T | undefined =>
+    Object.hasOwn(entries, host) ? entries[host] : undefined;
+
   const hostChoice = (host: string) =>
     sourceControlHost.settings.get.pipe(
-      Effect.map((settings) => readSettings(settings).hosts[host]),
+      Effect.map((settings) => ownEntry(readSettings(settings).hosts, host)),
       Effect.orElseSucceed(() => undefined),
     );
 
   const savedToken = (host: string) =>
     sourceControlHost.settings.getWithSecrets(GitHubClient.definition.kind).pipe(
       Effect.map((settings) => ({
-        token: readSettings(settings).tokens[host],
+        token: ownEntry(readSettings(settings).tokens, host),
         secretProviders: settings.secretProviders,
       })),
       Effect.orElseSucceed(() => ({ token: undefined, secretProviders: {} })),

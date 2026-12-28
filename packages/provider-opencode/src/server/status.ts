@@ -217,7 +217,7 @@ function inferDefaultVariant(
   return undefined;
 }
 
-/** Without an inferable default, a Default choice lets the user go back to sending no variant. */
+/** The Default choice sends no variant, so a user who picked a level can return to OpenCode's own default. */
 function openCodeVariantDescriptors(
   providerID: string,
   variants: ReadonlyArray<string>,
@@ -234,11 +234,8 @@ function openCodeVariantDescriptors(
       id: "variant",
       label: "Reasoning",
       type: "select",
-      options:
-        inferred === undefined
-          ? [{ id: DEFAULT_VARIANT_CHOICE_ID, label: "Default" }, ...options]
-          : options,
-      currentValue: inferred ?? DEFAULT_VARIANT_CHOICE_ID,
+      options: [{ id: DEFAULT_VARIANT_CHOICE_ID, label: "Default" }, ...options],
+      currentValue: DEFAULT_VARIANT_CHOICE_ID,
     },
   ];
 }
@@ -342,8 +339,11 @@ function markOpenCodeLegacy(
     readonly release: OpenCodeRelease;
   }>,
 ): Array<ServerProviderModel> {
-  const familyKey = ({ providerID, family }: OpenCodeRelease) =>
-    family ? `${providerID}/${family}` : undefined;
+  const familyKey = ({ providerID, id, family }: OpenCodeRelease) => {
+    // OpenRouter dates a rotating alias by its creation, even when its target changes.
+    if (providerID === "openrouter" && id.startsWith("~")) return undefined;
+    return family ? `${providerID}/${family}` : undefined;
+  };
   const active = new Map<
     string,
     Array<{ readonly released: number; readonly line: string; readonly price: string | undefined }>
@@ -557,6 +557,10 @@ const catalogFingerprint = (models: ReadonlyArray<OpenCode2Model>) =>
         model.providerName,
         model.variants.map((variant) => variant.id).toSorted(),
         model.isDefault,
+        model.family,
+        model.released,
+        model.deprecated,
+        model.price,
       ]),
     )
     .toSorted()
