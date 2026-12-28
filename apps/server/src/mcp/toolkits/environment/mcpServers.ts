@@ -49,7 +49,7 @@ const shownVariables = (variables: ReadonlyArray<McpServerVariable>) =>
   Object.fromEntries(variables.map((variable) => [variable.name, shown(variable)]));
 
 /** MCP servers as agents see them: a secret only as `{ stored }`. */
-export function mcpServersView(settings: ServerSettings, projectId: ProjectId | undefined) {
+function mcpServersView(settings: ServerSettings, projectId: ProjectId | undefined) {
   return {
     servers: Object.fromEntries(
       Object.entries(serversIn(settings, projectId)).map(([name, { enabled, transport }]) => {
