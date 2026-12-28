@@ -2548,6 +2548,8 @@ export const layerWithOptions = (
               }),
             ),
           ),
+          // The session has left the live map, so nothing else would finish an interrupted release.
+          Effect.uninterruptible,
         );
 
       const releaseIfStillIdle = Effect.fn("ProviderSessionManager.releaseIfStillIdle")(
@@ -2672,7 +2674,6 @@ export const layerWithOptions = (
                 cause,
               }),
             ),
-            Effect.uninterruptible,
             Effect.forkIn(layerScope),
           );
           yield* Fiber.join(release);
