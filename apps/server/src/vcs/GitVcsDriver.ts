@@ -3455,11 +3455,6 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
 
     checkRestoreIndex: Effect.fn("GitVcsDriver.checkpoints.checkRestoreIndex")(function* (cwd) {
       const operation = "GitVcsDriver.checkpoints.checkRestoreIndex";
-      const { stdout } = yield* execute({
-        operation,
-        cwd,
-        args: ["rev-parse", "--git-path", "index"],
-      });
       const refused = (detail: string) =>
         new VcsProcessExitError({ operation, command: "git restore", cwd, exitCode: 128, detail });
       const physicalCwd = yield* fileSystem
@@ -3467,7 +3462,19 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         .pipe(
           Effect.mapError((cause) => refused(`Could not resolve the worktree: ${cause.message}`)),
         );
-      const lock = path.resolve(physicalCwd, `${stdout.replace(/\r?\n$/, "")}.lock`);
+      const directIndex =
+        (yield* NamedRepository) === null ? yield* resolveDirectIndexPath(physicalCwd) : null;
+      const index =
+        directIndex ??
+        path.resolve(
+          physicalCwd,
+          (yield* execute({
+            operation,
+            cwd: physicalCwd,
+            args: ["rev-parse", "--git-path", "index"],
+          })).stdout.replace(/\r?\n$/, ""),
+        );
+      const lock = `${index}.lock`;
       const exists = yield* fileSystem.lstat(lock).pipe(
         Effect.as(true),
         Effect.catch((cause) =>
