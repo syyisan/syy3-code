@@ -30,6 +30,37 @@ export function matchingIssueAssignees<T extends Pick<IssueAssigneeCandidate, "l
   );
 }
 
+export function issueAssigneeSearchView(input: {
+  readonly loaded: ReadonlyArray<IssueAssigneeCandidate>;
+  readonly query: string;
+  readonly searchQuery: string;
+  readonly debouncedQuery: string;
+  readonly search: {
+    readonly data: { readonly assignees: ReadonlyArray<IssueAssigneeCandidate> } | null;
+    readonly isPending: boolean;
+    readonly error: string | null;
+  };
+}) {
+  const searching = input.searchQuery.length > 0;
+  const current = searching && input.searchQuery === input.debouncedQuery;
+  const searched = current ? (input.search.data?.assignees ?? []) : [];
+  const matched = new Set(
+    [...matchingIssueAssignees(input.loaded, input.query), ...searched].map(
+      (candidate) => candidate.id,
+    ),
+  );
+  const loaded = new Set(input.loaded.map((candidate) => candidate.id));
+  const candidates = [
+    ...input.loaded.filter((candidate) => matched.has(candidate.id)),
+    ...searched.filter((candidate) => !loaded.has(candidate.id)),
+  ];
+  return {
+    candidates,
+    pending: searching && (!current || input.search.isPending) && candidates.length === 0,
+    error: current && candidates.length === 0 ? input.search.error : null,
+  };
+}
+
 /**
  * An issue write replaces the whole set, so a picker's picks become one write when it closes.
  * Both return null when the picks leave the issue as the tracker already has it.

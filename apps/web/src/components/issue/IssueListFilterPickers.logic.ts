@@ -41,13 +41,19 @@ export function issueFilterAssigneeChoices(
   known: ReadonlyArray<IssueAssigneeChoice>,
   selected: string | undefined,
   query: string,
+  searched: ReadonlyArray<IssueAssigneeChoice> = [],
 ): ReadonlyArray<IssueAssigneeChoice> {
   const needle = query.trim().toLowerCase();
+  const found = new Set(searched.map((actor) => actor.login));
+  const listed = new Set(known.map((actor) => actor.login));
   const combined: ReadonlyArray<IssueAssigneeChoice> = [
-    ...(selected !== undefined && !known.some((actor) => actor.login === selected)
+    ...(selected !== undefined && !listed.has(selected) && !found.has(selected)
       ? [{ login: selected, name: null }]
       : []),
     ...known,
+    ...searched.filter((actor) => !listed.has(actor.login)),
   ];
-  return combined.filter((actor) => matchesIssueFilterQuery(needle, actor.login, actor.name));
+  return combined.filter(
+    (actor) => found.has(actor.login) || matchesIssueFilterQuery(needle, actor.login, actor.name),
+  );
 }

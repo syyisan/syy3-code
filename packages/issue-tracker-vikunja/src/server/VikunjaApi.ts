@@ -300,7 +300,7 @@ export const make = Effect.gen(function* () {
         "Vikunja has no server URL configured on this server.",
       );
     }
-    return { token: storedToken.value, baseUrl };
+    return { token: storedToken.value.token, baseUrl };
   });
 
   const requestJson = Effect.fn("VikunjaApi.requestJson")(function* <A>(input: {

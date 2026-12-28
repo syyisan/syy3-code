@@ -403,7 +403,10 @@ export const make: Effect.Effect<StandaloneIssueTrackerApi, never, VikunjaApi.Vi
             ),
           ),
 
-      probeCredential: Effect.fn("VikunjaIssueTracker.probeCredential")(function* (token, baseUrl) {
+      probeCredential: Effect.fn("VikunjaIssueTracker.probeCredential")(function* (
+        { token },
+        baseUrl,
+      ) {
         const rawBaseUrl = baseUrl ?? (yield* vikunja.resolveBaseUrl()) ?? "";
         const normalized = normalizeVikunjaBaseUrl(rawBaseUrl);
         if (normalized === null) {

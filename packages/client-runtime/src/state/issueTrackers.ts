@@ -106,6 +106,8 @@ export function issueTrackerSummary(
   bindings: IssueTrackerConnectionList["bindings"],
   resolve: MFunctionType = mFallback,
 ): string {
+  if (!tracker.connected && tracker.tracker === "jira")
+    return resolve(msg("Not connected. Add your API token to list its issues."));
   if (!tracker.connected)
     return knownTrackerSentence(
       `Not connected. Add a ${tracker.credential.label.toLowerCase()} to list its issues.`,
@@ -117,6 +119,13 @@ export function issueTrackerSummary(
   const linked = Object.values(bindings).filter((binding) =>
     issueTrackerBindingIsFor(binding, tracker),
   ).length;
+  if (linked === 0 && tracker.tracker === "jira")
+    return resolve(
+      msg(
+        "Connected as {account} · no projects linked yet. Link one to a Jira project to list its issues.",
+        { account: tracker.account },
+      ),
+    );
   return linked === 0
     ? knownTrackerSentence(
         `Connected as ${tracker.account} · no projects linked yet. Pick a ${tracker.scopeNoun} for a project to list its issues.`,

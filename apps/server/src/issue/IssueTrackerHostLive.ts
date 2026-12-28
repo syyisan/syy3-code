@@ -8,8 +8,12 @@
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 import type { IssueTrackerAccountId, IssueTrackerKind } from "@t3tools/contracts";
-import { IssueTrackerError } from "@t3tools/source-control-core/server/IssueTracker";
+import {
+  IssueTrackerError,
+  type IssueTrackerCredential,
+} from "@t3tools/source-control-core/server/IssueTracker";
 import * as IssueTrackerHost from "@t3tools/source-control-core/server/IssueTrackerHost";
 
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
@@ -35,6 +39,24 @@ export function issueTrackerBaseUrlSecretName(
 }
 
 const decoder = new TextDecoder();
+const encoder = new TextEncoder();
+const StoredCredential = Schema.fromJsonString(
+  Schema.Struct({ token: Schema.String, fields: Schema.Record(Schema.String, Schema.String) }),
+);
+const decodeStored = Schema.decodeUnknownOption(StoredCredential);
+const encodeStored = Schema.encodeSync(StoredCredential);
+
+// Keep token-only accounts in their existing format. Multi-field credentials are written atomically.
+export function encodeIssueTrackerCredential(credential: IssueTrackerCredential): Uint8Array {
+  return encoder.encode(
+    Object.keys(credential.fields).length === 0 ? credential.token : encodeStored(credential),
+  );
+}
+
+export function decodeIssueTrackerCredential(bytes: Uint8Array): IssueTrackerCredential {
+  const stored = decoder.decode(bytes);
+  return Option.getOrElse(decodeStored(stored), () => ({ token: stored, fields: {} }));
+}
 
 const make = Effect.gen(function* () {
   const secrets = yield* ServerSecretStore.ServerSecretStore;
@@ -46,7 +68,6 @@ const make = Effect.gen(function* () {
     Effect.flatMap(IssueTrackerHost.IssueTrackerAccount, (accountId) =>
       secrets.get(nameFor(accountId)),
     ).pipe(
-      Effect.map(Option.map((bytes) => decoder.decode(bytes))),
       Effect.mapError(
         (cause) =>
           new IssueTrackerError({
@@ -65,13 +86,13 @@ const make = Effect.gen(function* () {
           tracker,
           (accountId) => issueTrackerSecretName(tracker, accountId),
           "readCredential",
-        ),
+        ).pipe(Effect.map(Option.map(decodeIssueTrackerCredential))),
       getBaseUrl: (tracker) =>
         readSecret(
           tracker,
           (accountId) => issueTrackerBaseUrlSecretName(tracker, accountId),
           "readBaseUrl",
-        ),
+        ).pipe(Effect.map(Option.map((bytes) => decoder.decode(bytes)))),
     },
   });
 });
