@@ -1,5 +1,6 @@
 import type {
   McpStartupFailure,
+  ProjectId,
   ProviderInstanceId,
   ServerSettings,
   ThreadToolOverrides,
@@ -116,6 +117,18 @@ export function isAgentMcpServerOff(
   name: string,
 ): boolean {
   return settings.disabledAgentMcpServers.includes(name) && !isT3McpServer(settings, name);
+}
+
+/** Whether a command server starts with every session. A project's own server has its own choice. */
+export function mcpServerStartsEagerly(
+  settings: Pick<ServerSettings, "eagerMcpServers" | "projectSettingsOverrides">,
+  projectId: ProjectId | null | undefined,
+  name: string,
+): boolean {
+  const servers =
+    projectId == null ? undefined : settings.projectSettingsOverrides[projectId]?.mcpServers;
+  const own = servers !== undefined && Object.hasOwn(servers, name) ? servers[name] : undefined;
+  return (own?.transport && own.eager) ?? settings.eagerMcpServers.includes(name);
 }
 
 /**

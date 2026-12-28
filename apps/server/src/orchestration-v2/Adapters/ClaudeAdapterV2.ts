@@ -41,6 +41,7 @@ import {
   isUnchangedSinceRemovedWrite,
 } from "./claudeAutoMemoryRollback.ts";
 import { claudeMcpError } from "./claudeMcpError.ts";
+import { prepareClaudeStdio } from "./ClaudeStdio.ts";
 import {
   CLAUDE_COMPACTION_TITLE,
   claudeCompactionCutPoint,
@@ -235,6 +236,8 @@ import {
   type CompiledClaudeModelSelection,
 } from "../../claudeModelOptions.ts";
 import * as ServerConfig from "../../config.ts";
+import * as McpGateway from "../../mcp/McpGateway.ts";
+import { cleanStdioCatalogs } from "../../mcp/StdioCatalog.ts";
 import {
   claudeProjectSettingsWithheld,
   claudeSettingSourcesFor,
@@ -695,6 +698,9 @@ const processIdentity = (row: ClaudeProcessRow) => `${row.pid} ${row.started}`;
 /** What one CLI started, by pid and start time, recorded from each process table read while it runs. */
 function makeClaudeDescendantTracker(cliPid: number) {
   const tracked = new Map<string, ClaudeProcessRow>();
+  // MCP commands T3 starts are siblings of the CLI. Their children count even when a helper
+  // clears its environment and loses the CLI's marker.
+  const commands = new Set<number>();
   let cliStartMs: number | undefined;
   // After exit the CLI's pid may belong to an unrelated process, so only tracked jobs are roots.
   const record = (rows: ReadonlyArray<ClaudeProcessRow>, cliRunning: boolean) => {
@@ -708,7 +714,7 @@ function makeClaudeDescendantTracker(cliPid: number) {
         if (!Number.isNaN(parsed)) cliStartMs = parsed;
       }
     }
-    const roots = cliRunning ? [cliPid] : [];
+    const roots = cliRunning ? [cliPid, ...commands] : [...commands];
     for (const [key, row] of tracked) {
       if (running.has(key)) roots.push(row.pid);
       else tracked.delete(key);
@@ -718,6 +724,7 @@ function makeClaudeDescendantTracker(cliPid: number) {
   };
   return {
     tracked: tracked as ReadonlyMap<string, ClaudeProcessRow>,
+    commands,
     record,
     /** Processes the table lists that started no earlier than the CLI, other than its tree. */
     startedSince: (rows: ReadonlyArray<ClaudeProcessRow>) =>
@@ -768,10 +775,17 @@ export function makeClaudeDescendantPoll(
     track: (cliPid: number) => {
       const tracker = makeClaudeDescendantTracker(cliPid);
       let exited = false;
-      const refresh = read((rows) => void tracker.record(rows, true));
+      const refresh = read((rows) => void tracker.record(rows, !exited));
+      const retire = () => {
+        exited = true;
+        live.delete(tracker);
+      };
       return {
         tracked: tracker.tracked,
+        commands: tracker.commands,
         refresh,
+        /** Its pid may be reused from now on; what it left is stopped by a later `leftovers`. */
+        retire,
         /** Polls this CLI from now until its turn settles. */
         work: () => {
           if (!exited) live.add(tracker);
@@ -784,10 +798,7 @@ export function makeClaudeDescendantPoll(
          * Reads the table after the CLI exited: what it left that is still the same process, and
          * what else started since the CLI did, which a job that left its tree may be among.
          */
-        leftovers: Effect.sync(() => {
-          exited = true;
-          live.delete(tracker);
-        }).pipe(
+        leftovers: Effect.sync(retire).pipe(
           Effect.andThen(
             read((rows) => {
               const running = tracker.record(rows, false);
@@ -957,6 +968,8 @@ export type ClaudeAgentSdkQueryOptions = Omit<
 } & ClaudeAgentSdkThreadIdentity;
 
 export interface ClaudeAgentSdkQueryOpenInput {
+  /** The thread's MCP session, so its command servers start on first use. Absent, Claude starts them. */
+  readonly mcpSession?: McpProviderSession.McpProviderSessionConfig | undefined;
   readonly forgetMcpTimeouts?: () => void;
   readonly retryMcpInBackground?: (name: string) => boolean;
   readonly resume?: true;
@@ -988,6 +1001,10 @@ export interface ClaudeAgentSdkQuerySession {
     toolUseId: string,
   ) => Effect.Effect<boolean, ClaudeAgentSdkQueryRunnerError>;
   readonly retriedMcpServers?: ReadonlyArray<string>;
+  /** Whether a command server this CLI was pointed at is gone, so only a new CLI gets it back. */
+  readonly lostStdioRoute?: () => boolean;
+  /** Command servers that did not start when first used. */
+  readonly failedStdio?: () => ReadonlyArray<string>;
   readonly mcpServerStatus: Effect.Effect<
     ReadonlyArray<ClaudeMcpServerStatus>,
     ClaudeAgentSdkQueryRunnerError
@@ -1034,6 +1051,8 @@ export interface ClaudeAgentSdkQuerySession {
   readonly hasListeningServer?: Effect.Effect<boolean>;
   /** Completes once the CLI process has exited, after its last transcript write. */
   readonly exited?: Effect.Effect<void>;
+  /** Completes once the MCP commands started for the CLI, and what those started, have ended. */
+  readonly commandsEnded?: Effect.Effect<void>;
 }
 
 type ClaudeQueryStreamExit = Exit.Exit<void, ClaudeAgentSdkQueryRunnerError>;
@@ -1818,6 +1837,18 @@ export const layerQueryRunner: Layer.Layer<
     // On Linux the server's spawner is the process launcher, so the CLI never forks the server.
     const launchChild = platform === "linux" ? LaunchedChild.makeLaunch(spawner) : undefined;
     const hostEnvironment = yield* HostProcess.Environment;
+    const mcpGateway = Option.getOrUndefined(yield* Effect.serviceOption(McpGateway.McpGateway));
+    const serverConfig = Option.getOrUndefined(
+      yield* Effect.serviceOption(ServerConfig.ServerConfig),
+    );
+    const catalogDirectory =
+      serverConfig === undefined ? undefined : path.join(serverConfig.stateDir, "mcp-catalogs");
+    if (catalogDirectory !== undefined) {
+      yield* cleanStdioCatalogs(catalogDirectory).pipe(
+        Effect.repeat(Schedule.spaced("15 minutes")),
+        Effect.forkScoped,
+      );
+    }
     const portDiscovery = yield* PortScanner.PortDiscovery;
     const processRunner = yield* ProcessRunner.make();
     const readProcessTable = processRunner
@@ -1912,7 +1943,14 @@ export const layerQueryRunner: Layer.Layer<
           for (const row of rows) killClaudeDescendant(row);
         }),
       );
-      return { refresh: tracker.refresh, work, settle: tracker.settle, stop };
+      return {
+        refresh: tracker.refresh,
+        work,
+        settle: tracker.settle,
+        retire: tracker.retire,
+        commands: tracker.commands,
+        stop,
+      };
     };
 
     /** Closed CLIs by session. Until it has exited, a CLI can still write its transcript. */
@@ -1949,7 +1987,7 @@ export const layerQueryRunner: Layer.Layer<
         Stream.toAsyncIterable,
       );
       // Send MCP credentials over stdin to keep them out of SDK argv and inherited command environments.
-      const { mcpServers, ...sdkOptions } = input.options;
+      const { mcpServers: configuredServers, ...sdkOptions } = input.options;
       // Jobs the agent starts inherit the thread, so port discovery can attribute their servers.
       let resumeSessionAt = sdkOptions.resumeSessionAt;
       let endsOnFailedRequest = false;
@@ -2011,23 +2049,15 @@ export const layerQueryRunner: Layer.Layer<
               pathToClaudeCodeExecutable: launch.command,
               executableArgs: [...launch.args, ...(queryOptions.executableArgs ?? [])],
             };
-      // --sdk-url forces even initialize delivery onto argv, including credentials.
-      const background =
-        input.retryMcpInBackground &&
-        !Object.hasOwn(options.extraArgs ?? {}, "sdk-url") &&
-        !options.executableArgs?.some((arg) => arg.startsWith("--sdk-url"))
-          ? Object.entries(mcpServers ?? {}).filter(
-              ([name, server]) =>
-                name !== CLAUDE_T3_MCP_SERVER &&
-                // Claude expands ${VAR} in what initialize delivers, but not in setMcpServers.
-                !encodeClaudeJson(server).includes("${") &&
-                input.retryMcpInBackground?.(name),
-            )
-          : [];
       const unit = launch?.unit;
       const stopper = createScopeStopper(agentScope, unit);
+      let startedStdio = false;
       const stopScope =
-        unit === undefined ? undefined : (sigkill: boolean) => void runFork(stopper.stop(sigkill));
+        unit === undefined
+          ? undefined
+          : (sigkill: boolean) =>
+              // MCP commands get to handle EOF and SIGINT before the whole scope stops.
+              void runFork(stopper.stop(sigkill, startedStdio ? "2 seconds" : undefined));
       // Only a CLI that fails before its first message explains itself on
       // stderr. The known root refusal becomes a curated failure; any other
       // stderr can hold private text, so it stays out of turn failures.
@@ -2041,6 +2071,7 @@ export const layerQueryRunner: Layer.Layer<
         stderrTail = (stderrTail + text).slice(-CLAUDE_STDERR_TAIL_LENGTH);
       };
       let descendants: ReturnType<typeof trackDescendants> | undefined;
+      const cliId = NodeCrypto.randomUUID();
       const spawnProcess =
         options.spawnClaudeCodeProcess ??
         ((spawnOptions: ClaudeSpawnOptions) => {
@@ -2048,7 +2079,6 @@ export const layerQueryRunner: Layer.Layer<
             // Node can report "exit" before it has read the stderr the CLI wrote.
             let stderrDone = () => {};
             stderrClosed = new Promise((resolve) => (stderrDone = resolve));
-            const cliId = NodeCrypto.randomUUID();
             const child = spawnClaudeProcessGroup(
               unit === undefined
                 ? { ...spawnOptions, env: { ...spawnOptions.env, [CLAUDE_CLI_MARKER_ENV]: cliId } }
@@ -2065,9 +2095,7 @@ export const layerQueryRunner: Layer.Layer<
               else child.once("spawn", () => child.pid !== undefined && hold(child.pid));
             } else {
               const track = (pid: number) => {
-                const tracker = trackDescendants(pid, `${CLAUDE_CLI_MARKER_ENV}=${cliId}`);
-                child.once("exit", () => runFork(tracker.stop));
-                descendants = tracker;
+                descendants = trackDescendants(pid, `${CLAUDE_CLI_MARKER_ENV}=${cliId}`);
               };
               if (child.pid !== undefined) track(child.pid);
               else child.once("spawn", () => child.pid !== undefined && track(child.pid));
@@ -2113,15 +2141,90 @@ export const layerQueryRunner: Layer.Layer<
       let spawnedProcess: ClaudeSpawnedProcess | undefined;
       let processExited = false;
       let processExit: Promise<void> | undefined;
+      let commandsClosed: Promise<void> | undefined;
+      let leftoversStopped: Fiber.Fiber<void> | undefined;
       let stopped = false;
       let closed = false;
       const cliPid = () =>
         spawnedProcess && "pid" in spawnedProcess && typeof spawnedProcess.pid === "number"
           ? spawnedProcess.pid
           : undefined;
+      const { mcpSession } = input;
+      const stdioRoutes =
+        mcpSession &&
+        mcpGateway &&
+        (yield* mcpGateway.stdio(input.threadId, mcpSession.providerSessionId));
+      const stdio =
+        mcpSession && stdioRoutes && catalogDirectory && configuredServers
+          ? yield* prepareClaudeStdio({
+              session: mcpSession,
+              options: { ...queryOptions, mcpServers: configuredServers },
+              routes: stdioRoutes,
+              directory: catalogDirectory,
+              unit,
+              cliMarker: platform === "win32" ? undefined : cliId,
+              spawn: launchChild,
+              pid: cliPid,
+              track: (pid) => {
+                startedStdio = true;
+                // The CLI's job first: Windows only nests the command's own job inside it.
+                if (unit !== undefined && platform === "win32" && !processExited) {
+                  runFork(agentScope.hold(unit, pid));
+                }
+                const release = agentScope.trackProcess?.({
+                  pid,
+                  agent: "claude",
+                  threadId: input.threadId,
+                });
+                descendants?.commands.add(pid);
+                return () => {
+                  descendants?.commands.delete(pid);
+                  release?.();
+                };
+              },
+              unscoped: (pid) => {
+                const cli = cliPid();
+                if (cli === undefined || processExited) return undefined;
+                const tracker = (descendants ??= trackDescendants(
+                  cli,
+                  `${CLAUDE_CLI_MARKER_ENV}=${cliId}`,
+                ));
+                tracker.commands.add(pid);
+                return () => void tracker.commands.delete(pid);
+              },
+            }).pipe(
+              Effect.provideService(FileSystem.FileSystem, fileSystem),
+              Effect.provideService(Path.Path, path),
+            )
+          : undefined;
+      const mcpServers = stdio?.servers ?? configuredServers;
+      // --sdk-url forces even initialize delivery onto argv, including credentials.
+      const background =
+        input.retryMcpInBackground &&
+        !Object.hasOwn(options.extraArgs ?? {}, "sdk-url") &&
+        !options.executableArgs?.some((arg) => arg.startsWith("--sdk-url"))
+          ? Object.entries(mcpServers ?? {}).filter(
+              ([name, server]) =>
+                name !== CLAUDE_T3_MCP_SERVER &&
+                // Claude expands ${VAR} in what initialize delivers, but not in setMcpServers.
+                !encodeClaudeJson(server).includes("${") &&
+                input.retryMcpInBackground?.(name),
+            )
+          : [];
       const spawnClaudeCodeProcess = (spawnOptions: ClaudeSpawnOptions) => {
         const child = spawnProcess(spawnOptions);
         spawnedProcess = child;
+        const endCommands = () => {
+          commandsClosed = stdio?.close();
+          if (descendants === undefined) return;
+          // Stop polling the dead CLI's pid at once, but give MCP commands time to exit.
+          descendants.retire();
+          leftoversStopped = runFork(
+            Effect.promise(async () => commandsClosed).pipe(Effect.andThen(descendants.stop)),
+          );
+        };
+        child.once("exit", endCommands);
+        child.once("error", () => void stdio?.close());
         // A spawn that fails emits only "error".
         const releaseAgent = portDiscovery.trackAgent();
         child.once("exit", releaseAgent);
@@ -2268,10 +2371,14 @@ export const layerQueryRunner: Layer.Layer<
               ),
             ),
           ),
+          Effect.onError(() => Effect.sync(() => void stdio?.close())),
         ),
       );
 
+      const failedStdio = () =>
+        [...(stdioRoutes?.values() ?? [])].flatMap((route) => (route.failed() ? [route.name] : []));
       return {
+        ...(stdio && { failedStdio, lostStdioRoute: stdio.lostStdioRoute }),
         retriedMcpServers: background.map(([name]) => name),
         messages: Stream.fromAsyncIterable(
           claudeQueryMessages(queryRuntime),
@@ -2477,7 +2584,17 @@ export const layerQueryRunner: Layer.Layer<
         mcpServerStatus: Effect.tryPromise({
           try: () => queryRuntime.mcpServerStatus(),
           catch: (cause) => queryRunnerError(cause, "mcpServerStatus"),
-        }),
+        }).pipe(
+          Effect.map((statuses) => {
+            // Claude still reaches the route of a command that failed to start.
+            const failed = stdio === undefined ? [] : failedStdio();
+            return failed.length === 0
+              ? statuses
+              : statuses.map((status) =>
+                  failed.includes(status.name) ? { ...status, status: "failed" as const } : status,
+                );
+          }),
+        ),
         readMcpResource: ({ server, uri }) =>
           Effect.tryPromise({
             try: () => queryRuntime.readMcpResource(server, uri),
@@ -2511,10 +2628,18 @@ export const layerQueryRunner: Layer.Layer<
             catch: (cause) => queryRunnerError(cause, "mcpSubmitOAuthCallbackUrl"),
           }).pipe(Effect.asVoid),
         reconnectMcpServer: (server) =>
-          Effect.tryPromise({
-            try: () => queryRuntime.reconnectMcpServer(server),
-            catch: (cause) => queryRunnerError(cause, "reconnectMcpServer"),
-          }),
+          Effect.forEach(
+            [...(stdioRoutes?.values() ?? [])].filter((route) => route.name === server),
+            (route) => route.reconnect,
+            { discard: true },
+          ).pipe(
+            Effect.andThen(
+              Effect.tryPromise({
+                try: () => queryRuntime.reconnectMcpServer(server),
+                catch: (cause) => queryRunnerError(cause, "reconnectMcpServer"),
+              }),
+            ),
+          ),
         callMcpTool: (call) =>
           Effect.tryPromise({
             try: () =>
@@ -2612,6 +2737,14 @@ export const layerQueryRunner: Layer.Layer<
           ),
         ),
         exited: Effect.promise(() => processExit ?? Promise.resolve()),
+        commandsEnded: Effect.gen(function* () {
+          if (!startedStdio) return;
+          yield* Effect.promise(async () => {
+            await processExit;
+            await commandsClosed;
+          });
+          if (leftoversStopped) yield* Fiber.await(leftoversStopped);
+        }),
       } satisfies ClaudeAgentSdkQuerySession;
     });
 
@@ -2660,6 +2793,7 @@ export const layerQueryRunner: Layer.Layer<
         // held registration twice is unknown; the last reopen keeps only T3's own server.
         const withoutUserServers = reopen({
           ...input,
+          mcpSession: undefined,
           options: {
             ...input.options,
             mcpServers: Object.fromEntries(
@@ -10921,7 +11055,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           liveQuery: ClaudeLiveQueryContext,
           context: ActiveClaudeTurnContext,
         ) {
-          if (!liveQuery.checkMcpSignIns) return;
+          if (!liveQuery.checkMcpSignIns && !liveQuery.query.failedStdio?.().length) return;
           const statuses = yield* liveQuery.query.mcpServerStatus.pipe(
             Effect.timeoutOrElse({
               duration: "2 seconds",
@@ -16478,6 +16612,36 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           nativeThreadId: string,
           queryPolicy: Effect.Success<ReturnType<typeof queryPolicyForTurn>>,
         ) {
+          const existing = yield* Ref.get(queryContext);
+          // Settings or a new session credential took a command server from the live process.
+          const lostStdioRoute =
+            existing !== null &&
+            existing.nativeThreadId === nativeThreadId &&
+            existing.query.lostStdioRoute?.() === true;
+          // Read first: with no pending wakeup then, none can fire before the replacement.
+          const keepsWork =
+            existing !== null &&
+            existing.nativeThreadId === nativeThreadId &&
+            ((yield* liveProcessRunsBackgroundWork(existing)) ||
+              scheduledWakeupsByNativeThread.has(nativeThreadId) ||
+              (yield* holdsBufferedWake(
+                nativeThreadId,
+                (yield* Ref.get(wakeBuffers)).get(nativeThreadId)?.messages ?? [],
+              )) ||
+              // Its session stays open for these too, and nothing else reports them as work.
+              (lostStdioRoute &&
+                (sessionCronsByNativeThread.has(nativeThreadId) ||
+                  (yield* owedWakeTasksForNativeThread(nativeThreadId)).length > 0 ||
+                  (yield* existing.query.hasListeningServer ?? Effect.succeed(false)))));
+          // The session kept the servers it opened with; a replacement gets the current ones.
+          if (
+            lostStdioRoute &&
+            !keepsWork &&
+            !hasClaudeQueryEnded(existing) &&
+            !isClaudeProviderContinuationTurn(turnInput)
+          ) {
+            yield* (yield* mcpSessions.read(turnInput.threadId))?.refreshTools ?? Effect.void;
+          }
           const mcpSession = yield* mcpSessions.read(turnInput.threadId);
           // Claude Code defers its goal Stop hook only for its own background tasks, so a goal
           // re-prompts in a loop while T3 work that will wake this thread is still running.
@@ -16516,7 +16680,6 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             mcpOverrides,
           );
           const resumeSessionAt = yield* getNativeConversationHeadId(turnInput.providerThread);
-          const existing = yield* Ref.get(queryContext);
           // Continuations keep the live process regardless of selection; one the process can
           // run live still applies, so a thread that only wakes follows its model change.
           if (
@@ -16561,17 +16724,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             existing.queryPolicyKey === queryPolicyKey &&
             !hasClaudeQueryEnded(existing) &&
             // A pinned head already decides where a fresh process resumes.
-            resumeSessionAt === undefined
+            (resumeSessionAt === undefined || lostStdioRoute)
           ) {
-            // Decided before the transcript read: with no pending wakeup then, none can fire during it.
-            const keepsWork =
-              (yield* liveProcessRunsBackgroundWork(existing)) ||
-              scheduledWakeupsByNativeThread.has(nativeThreadId) ||
-              (yield* holdsBufferedWake(
-                nativeThreadId,
-                (yield* Ref.get(wakeBuffers)).get(nativeThreadId)?.messages ?? [],
-              ));
-            if (yield* liveProcessMissedTranscriptMessages(existing)) {
+            if (lostStdioRoute || (yield* liveProcessMissedTranscriptMessages(existing))) {
               if (keepsWork) {
                 yield* Effect.logWarning(
                   "orchestration-v2.claude-stale-process-kept-for-background-work",
@@ -16838,6 +16993,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 .open({
                   threadId: turnInput.threadId,
                   providerSessionId: input.providerSessionId,
+                  mcpSession,
                   options: queryOptions,
                   ...(canRetryMcp &&
                     stalledMcpServers.size > 0 && {
@@ -18174,6 +18330,13 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             // the scope interrupts the stream fiber, so it may never mark its query closed.
             yield* Deferred.succeed(existing.closed, undefined);
             yield* existing.query.close.pipe(Effect.ignore);
+            // What follows can remove the folder they run in, which Windows refuses until they end.
+            if (existing.query.commandsEnded !== undefined) {
+              // A stopping server has 5 s in all, and what it leaves stops without it.
+              yield* Effect.interruptible(existing.query.commandsEnded).pipe(
+                Effect.timeoutOption(input.serverStopping?.() ? "1 second" : "10 seconds"),
+              );
+            }
           }
           yield* Effect.yieldNow;
           yield* queryRunner.assertComplete.pipe(

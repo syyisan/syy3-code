@@ -219,6 +219,9 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   agentMcpServerImport: Schema.optionalKey(Schema.Boolean),
   /** Settings patches take `setAgentMcpServerOff`; older servers drop it without an error. */
   agentMcpServerUpdates: Schema.optionalKey(Schema.Boolean),
+  /** Settings patches take `setMcpServerEager`, and `eager` in a project's own server; older servers
+      drop both without an error. */
+  mcpServerStartup: Schema.optionalKey(Schema.Boolean),
   /** Serves `mcpGateway.servers`, its sign-in and sign-out. Upstream servers can serve them without
       saying so. */
   mcpGatewaySignIn: Schema.optionalKey(Schema.Boolean),

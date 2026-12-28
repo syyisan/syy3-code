@@ -21,6 +21,7 @@ import { gatewayStillAllows } from "./mcpGatewayPolicy.ts";
 import type { McpThreadInvocationScope } from "./McpInvocationContext.ts";
 import { parseCredentialDestination } from "./mcpUpstreamDestination.ts";
 import { agentTools } from "./resolveAgentTools.ts";
+import { StdioRoutes } from "./StdioMcp.ts";
 
 export const MCP_GATEWAY_PATH_PREFIX = "/mcp/up/";
 
@@ -32,6 +33,8 @@ interface ThreadBinding {
   /** The provider session credential the routed URLs were issued with. */
   readonly credentialId: string;
   readonly providerInstanceId: ProviderInstanceId;
+  /** Command servers the session's adapter starts on first use, by route id. */
+  readonly stdio: StdioRoutes;
   /** HTTP servers the gateway may sign in to, as configured, secrets materialized. */
   readonly candidates: ReadonlyMap<string, McpGatewayUpstream>;
   /** The subset the session was pointed at the gateway for. */
@@ -79,6 +82,11 @@ export class McpGateway extends Context.Service<
      * for pointed at the gateway. Not enabled, the tools come back unchanged.
      */
     readonly route: (input: McpGatewayRouteInput) => Effect.Effect<McpProviderSessionTools>;
+    /** Command servers join once their adapter knows what environment the agent gives them. */
+    readonly stdio: (
+      threadId: ThreadId,
+      credentialId: string,
+    ) => Effect.Effect<StdioRoutes | undefined>;
     /** The route a session credential holds to a server; undefined refuses the request. */
     readonly upstream: (
       scope: McpThreadInvocationScope,
@@ -98,7 +106,12 @@ export class McpGateway extends Context.Service<
     readonly routable: (threadId: ThreadId) => Effect.Effect<ReadonlyArray<string>>;
     readonly forgetThread: (threadId: ThreadId) => Effect.Effect<void>;
     readonly revokeCredential: (credentialId: string) => Effect.Effect<void>;
-    /** Ends open relays the thread's settings no longer allow; the others keep running. */
+    /**
+     * Stops the idle commands of sessions whose credential expired. Their routes stay, since a turn
+     * revives the credential and the next call then starts the command again.
+     */
+    readonly stopCommands: (credentialIds: ReadonlySet<string>) => Effect.Effect<void>;
+    /** Ends open relays and stops commands the thread's settings no longer allow; others keep running. */
     readonly policyChanged: (
       settings: ServerSettings,
     ) => Effect.Effect<void, never, ProjectionStore.ProjectionStoreV2>;
@@ -126,8 +139,11 @@ const signInLabel = (name: string, count: number) => (count === 0 ? name : `${na
  * With the gateway on, every server the provider keeps for itself still loses a client secret
  * from settings: T3 alone decides where that may be sent, whatever the address or sign-in state.
  */
-const withoutConfiguredSecret = ({ name, transport }: ResolvedMcpServer): ResolvedMcpServer => {
-  if (transport.type !== "http" || transport.oauth?.clientSecret === undefined) {
+const withoutConfiguredSecret = (server: ResolvedMcpServer): ResolvedMcpServer => {
+  const { name, transport } = server;
+  // Its route is compared with settings later, which takes the project and the configured form.
+  if (transport.type === "stdio") return server;
+  if (transport.oauth?.clientSecret === undefined) {
     return { name, transport };
   }
   const { clientSecret: _secret, ...publicClient } = transport.oauth;
@@ -152,6 +168,7 @@ const make = Effect.gen(function* () {
     if (binding === undefined) return;
     bindings.delete(threadId);
     for (const name of binding.relays.keys()) endRelay(binding, name);
+    binding.stdio.closeWhere(() => true);
   };
 
   const route = Effect.fn("McpGateway.route")(function* (input: McpGatewayRouteInput) {
@@ -182,15 +199,17 @@ const make = Effect.gen(function* () {
       });
     }
     const previous = bindings.get(input.threadId);
-    if (
-      previous?.credentialId !== input.credentialId ||
-      previous.providerInstanceId !== input.providerInstanceId ||
-      !sameUpstreams(previous, candidates, routed)
-    ) {
-      remove(input.threadId);
+    const sameSession =
+      previous?.credentialId === input.credentialId &&
+      previous.providerInstanceId === input.providerInstanceId;
+    if (!sameSession || !sameUpstreams(previous, candidates, routed)) {
+      if (sameSession) for (const name of previous.relays.keys()) endRelay(previous, name);
+      else remove(input.threadId);
       bindings.set(input.threadId, {
         credentialId: input.credentialId,
         providerInstanceId: input.providerInstanceId,
+        // An HTTP sign-in can change mid-session, while the agent still holds its command URLs.
+        stdio: sameSession ? previous.stdio : new StdioRoutes(),
         candidates,
         routed,
         signInRequired: new Set(),
@@ -250,11 +269,18 @@ const make = Effect.gen(function* () {
         endRelay(binding, name);
       }
     }
+    if (thread === null || settings === null) {
+      // Stop current work. Each new request checks the thread and settings again.
+      for (const command of binding.stdio.values()) yield* command.reset;
+      return;
+    }
+    binding.stdio.closeWhere((command) => !gatewayStillAllows(settings, thread, command));
   });
 
   const policyChanged = Effect.fn("McpGateway.policyChanged")(function* (settings: ServerSettings) {
     for (const [threadId, binding] of bindings) {
-      if (binding.relays.size > 0) yield* endRefusedRelays(threadId, binding, settings);
+      if (binding.relays.size > 0 || binding.stdio.size > 0)
+        yield* endRefusedRelays(threadId, binding, settings);
     }
   });
 
@@ -264,12 +290,18 @@ const make = Effect.gen(function* () {
     settings: Effect.Effect<ServerSettings | null>,
   ) {
     const binding = bindings.get(threadId);
-    if (binding === undefined || binding.relays.size === 0) return;
+    if (binding === undefined || (binding.relays.size === 0 && binding.stdio.size === 0)) return;
     yield* endRefusedRelays(threadId, binding, yield* settings);
   });
 
   return McpGateway.of({
     route,
+    stdio: Effect.fn("McpGateway.stdio")((threadId, credentialId) =>
+      Effect.sync(() => {
+        const binding = bindings.get(threadId);
+        return binding?.credentialId === credentialId ? binding.stdio : undefined;
+      }),
+    ),
     upstream,
     routed: Effect.fn("McpGateway.routed")((threadId) =>
       Effect.sync(() => {
@@ -295,6 +327,13 @@ const make = Effect.gen(function* () {
       Effect.sync(() => {
         for (const [threadId, binding] of bindings) {
           if (binding.credentialId === credentialId) remove(threadId);
+        }
+      }),
+    ),
+    stopCommands: Effect.fn("McpGateway.stopCommands")((credentialIds) =>
+      Effect.sync(() => {
+        for (const { credentialId, stdio } of bindings.values()) {
+          if (credentialIds.has(credentialId)) for (const command of stdio.values()) command.stop();
         }
       }),
     ),

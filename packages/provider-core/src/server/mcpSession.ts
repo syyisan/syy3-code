@@ -68,6 +68,8 @@ export interface McpProviderSessionConfig {
   /** True while a delegated task, or a pull request watch the current goal asked for, will wake this thread. */
   readonly hasPendingWake?: Effect.Effect<boolean>;
   readonly tools?: McpProviderSessionTools;
+  /** Reads the servers and switches again, for an adapter that reopens its agent by itself. */
+  readonly refreshTools?: Effect.Effect<void>;
   /** T3's servers `tools` lacks because a variable they name isn't set, with those variables. */
   readonly mcpServersWithoutVariables?: ReadonlyMap<string, ReadonlyArray<string>>;
   readonly mcpProject?:

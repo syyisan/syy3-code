@@ -2,7 +2,9 @@ import {
   type AgentMcpServer,
   type AgentMcpServerSource,
   type EnvironmentId,
+  isManagedSettingPath,
   isSuggestedMcpServerName,
+  type ManagedPolicySummary,
   type McpServerConfig,
   type McpServerConfigWrite,
   type McpGatewayServer,
@@ -130,15 +132,28 @@ export function mcpServerStatus(
   }
 }
 
-/** Saves one server: a project's own, or the environment's without `projectId`. */
+/**
+ * Saves one server: a project's own, or the environment's without `projectId`. `eager` changes
+ * whether a command server starts with every session.
+ */
 export const saveMcpServerPatch = (
   name: string,
   server: McpServerConfigWrite,
   projectId: ProjectId | undefined,
+  eager?: boolean,
 ): ServerSettingsPatch =>
   projectId === undefined
-    ? { mcpServers: { [name]: server } }
-    : { setProjectMcpServer: { projectId, name, server } };
+    ? {
+        mcpServers: { [name]: server },
+        ...(eager !== undefined && { setMcpServerEager: { name, eager } }),
+      }
+    : {
+        setProjectMcpServer: {
+          projectId,
+          name,
+          server: { ...server, ...(eager !== undefined && { eager }) },
+        },
+      };
 
 export const removeMcpServerPatch = (
   name: string,
@@ -171,6 +186,10 @@ export function switchMcpServerPatch(
     ? removeMcpServerPatch(name, projectId)
     : { setProjectMcpServer: { projectId, name, server: { enabled } } };
 }
+
+/** Whether the user picks which command servers start with every session. Without the gateway all do. */
+export const canSetMcpStartup = (policy: ManagedPolicySummary | undefined) =>
+  policy?.limits?.mcpGateway !== false && !isManagedSettingPath(policy, "eagerMcpServers");
 
 /**
  * Whether a server is still the one that was on screen. Another client or an agent can remove it or

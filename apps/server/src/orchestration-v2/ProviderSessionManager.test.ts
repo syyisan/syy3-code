@@ -647,6 +647,7 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
       readonly providerSessionId: ProviderSessionId;
       readonly initialProviderItemIdentityVersion?: 2;
       readonly backgroundCompaction?: Effect.Effect<boolean>;
+      readonly serverStopping?: () => boolean;
     }) => Effect.Effect<void>;
     readonly hasPendingBackgroundWork?: Effect.Effect<boolean>;
     readonly hasPendingBackgroundWorkForThread?: Effect.Effect<boolean>;
@@ -931,6 +932,7 @@ function layerTest(input: {
     readonly providerSessionId: ProviderSessionId;
     readonly initialProviderItemIdentityVersion?: 2;
     readonly backgroundCompaction?: Effect.Effect<boolean>;
+    readonly serverStopping?: () => boolean;
   }) => Effect.Effect<void>;
   readonly failReleaseEventWrites?: boolean;
   readonly flakyReleaseWrites?: FlakyReleaseWrites;
@@ -4581,6 +4583,7 @@ it.effect.each(["completed", "interrupted"] as const)(
 it.effect("ProviderSessionManagerV2 interrupts event subscriptions on server shutdown", () =>
   Effect.gen(function* () {
     const state = yield* Ref.make(emptyState);
+    let serverStopping: (() => boolean) | undefined;
     const effect = Effect.gen(function* () {
       const eventSink = yield* EventSink.EventSinkV2;
       const idAllocator = yield* IdAllocator.IdAllocatorV2;
@@ -4611,13 +4614,26 @@ it.effect("ProviderSessionManagerV2 interrupts event subscriptions on server shu
       });
       assert.isTrue(Option.isSome(yield* activeSubscription.events.pipe(Stream.runHead)));
 
+      assert.isFalse(serverStopping?.());
       yield* manager.shutdown;
+      assert.isTrue(serverStopping?.(), "a closing session learns not to wait long");
 
       const exit = yield* bufferedSubscription.events.pipe(Stream.runCollect, Effect.exit);
       assert.isTrue(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause));
     });
 
-    yield* effect.pipe(Effect.provide(layerTest({ state, idleTimeoutMs: 60_000 })));
+    yield* effect.pipe(
+      Effect.provide(
+        layerTest({
+          state,
+          idleTimeoutMs: 60_000,
+          beforeOpen: (input) =>
+            Effect.sync(() => {
+              serverStopping = input.serverStopping;
+            }),
+        }),
+      ),
+    );
   }),
 );
 
@@ -9803,6 +9819,7 @@ const makeGatewayScenario = Effect.fn("makeGatewayScenario")(function* (input: {
     const eventSink = yield* EventSink.EventSinkV2;
     const idAllocator = yield* IdAllocator.IdAllocatorV2;
     const registry = yield* McpSessionRegistry.McpSessionRegistry;
+    const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
     const threadId = ThreadId.make("thread-mcp-gateway");
     const providerSessionId = idAllocator.derive.providerSession({
       providerInstanceId: modelSelection.instanceId,
@@ -9844,6 +9861,7 @@ const makeGatewayScenario = Effect.fn("makeGatewayScenario")(function* (input: {
       gateway,
       latest,
       manager,
+      mcpSession: mcpSessions.read(threadId),
       nextTurn,
       notes,
       pendingWork,
@@ -9918,6 +9936,28 @@ it.effect.each([{ kind: "exclusive" }, { kind: "shared" }] as const)(
     }).pipe(Effect.scoped),
 );
 
+it.effect("an agent that reopens by itself reads today's servers, once", () =>
+  Effect.gen(function* () {
+    const { mcpSession, nextTurn, pendingWork, settings } = yield* makeGatewayScenario({
+      kind: "exclusive",
+    });
+    assert.equal(yield* nextTurn, 1);
+    const refreshTools = (yield* mcpSession)?.refreshTools;
+    assert.isDefined(refreshTools);
+    // Work the manager waits for can end between its check and the agent's own.
+    yield* Ref.set(pendingWork, true);
+    yield* settings.updateSettings({ mcpServers: { files: null } });
+    assert.equal(yield* nextTurn, 1, "background work would be lost");
+    yield* refreshTools;
+    assert.deepEqual(
+      (yield* mcpSession)?.tools?.servers.map(({ name }) => name),
+      ["notes"],
+    );
+    yield* Ref.set(pendingWork, false);
+    assert.equal(yield* nextTurn, 1, "it already has them");
+  }).pipe(Effect.scoped),
+);
+
 const link = { sessionId: "laptop", label: "laptop" };
 it.effect.each<{
   readonly name: string;
@@ -9949,16 +9989,26 @@ it.effect.each<{
 ])("uses T3's MCP sign-ins for $name: $routed", ({ linkOrigin, managedPolicy, routed }) =>
   Effect.gen(function* () {
     for (const kind of ["exclusive", "shared"] as const) {
-      const { nextTurn, notes, relay, signedIn } = yield* makeGatewayScenario({
-        kind,
-        ...(linkOrigin === undefined ? {} : { linkOrigin }),
-        ...(managedPolicy === undefined ? {} : { managedPolicy }),
-      });
+      const { gateway, latest, nextTurn, notes, relay, settings, signedIn, threadId } =
+        yield* makeGatewayScenario({
+          kind,
+          ...(linkOrigin === undefined ? {} : { linkOrigin }),
+          ...(managedPolicy === undefined ? {} : { managedPolicy }),
+        });
       signedIn.add("notes");
       assert.equal(yield* nextTurn, 1);
       assert.equal(yield* nextTurn, 1, "no reopen");
       assert.equal((yield* relay) !== undefined, routed);
       if (!routed) assert.deepEqual(yield* notes, NOTES_TRANSPORT);
+      // Command servers start on first use only through a route of the thread's own, HTTP or not.
+      yield* settings.updateSettings({ mcpServers: { notes: null } });
+      yield* nextTurn;
+      const { providerSessionId, tools } = yield* latest;
+      assert.deepEqual(
+        tools?.servers.map(({ transport }) => transport.type),
+        ["stdio"],
+      );
+      assert.equal((yield* gateway.stdio(threadId, providerSessionId)) !== undefined, routed);
     }
   }).pipe(Effect.scoped),
 );

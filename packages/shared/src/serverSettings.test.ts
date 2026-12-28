@@ -752,6 +752,36 @@ describe("serverSettings helpers", () => {
     ).toEqual({ newWorktreesStartFromOrigin: true });
   });
 
+  it("saves when a command server starts, and keeps it when an older client leaves it out", () => {
+    const projectId = ProjectId.make("project-a");
+    const server = {
+      enabled: true,
+      transport: { type: "stdio" as const, command: "notes", args: [], env: [] },
+    };
+    const eager = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
+      mcpServers: { notes: server },
+      setMcpServerEager: { name: "notes", eager: true },
+      projectSettingsOverrides: {
+        [projectId]: { mcpServers: { notes: { ...server, eager: true } } },
+      },
+    });
+    expect(eager.eagerMcpServers).toEqual(["notes"]);
+
+    const resaved = applyServerSettingsPatch(eager, {
+      mcpServers: { notes: { ...server, enabled: false } },
+      projectSettingsOverrides: { [projectId]: { mcpServers: { notes: server } } },
+    });
+    expect(resaved.eagerMcpServers).toEqual(["notes"]);
+    expect(resaved.projectSettingsOverrides[projectId]?.mcpServers?.notes?.eager).toBe(true);
+
+    const lazy = applyServerSettingsPatch(resaved, {
+      setMcpServerEager: { name: "notes", eager: false },
+      setProjectMcpServer: { projectId, name: "notes", server: { ...server, eager: false } },
+    });
+    expect(lazy.eagerMcpServers).toEqual([]);
+    expect(lazy.projectSettingsOverrides[projectId]?.mcpServers?.notes?.eager).toBe(false);
+  });
+
   it("reads what an older client saves over a writing style that inherits some fields", () => {
     const projectId = ProjectId.make("project-a");
     const style = {

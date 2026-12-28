@@ -25,7 +25,7 @@ function oauthClient(oauth: McpServerOAuth | undefined) {
 /** Every field a session reads, in order. An entry without a transport defines nothing. */
 function definitions(entry: ProjectSettingsOverrides | undefined): string {
   return JSON.stringify(
-    Object.entries(entry?.mcpServers ?? {}).flatMap(([server, { enabled, transport }]) => {
+    Object.entries(entry?.mcpServers ?? {}).flatMap(([server, { enabled, transport, eager }]) => {
       if (transport === undefined) return [];
       const variables = (transport.type === "stdio" ? transport.env : transport.headers).map(
         ({ name, value, sensitive, valueRedacted, storedAs }) => [
@@ -38,7 +38,15 @@ function definitions(entry: ProjectSettingsOverrides | undefined): string {
       );
       return [
         transport.type === "stdio"
-          ? [server, enabled, transport.type, transport.command, transport.args, variables]
+          ? [
+              server,
+              enabled,
+              transport.type,
+              transport.command,
+              transport.args,
+              variables,
+              eager ?? null,
+            ]
           : [
               server,
               enabled,

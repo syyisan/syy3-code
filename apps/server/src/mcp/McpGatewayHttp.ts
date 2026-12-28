@@ -1,5 +1,5 @@
 // HTTP routes relay bytes verbatim, except Antigravity's quoted argument keys, and add the upstream
-// token on the last hop.
+// token on the last hop. Claude's command routes, named `~<id>`, bridge JSON-RPC to stdio instead.
 import {
   mcpServerVariableRecord,
   type ProviderInstanceId,
@@ -82,6 +82,12 @@ const readBounded = (request: HttpServerRequest.HttpServerRequest) =>
     );
   });
 
+/** The body, or undefined when it is too large. */
+const readRequest = (request: HttpServerRequest.HttpServerRequest) =>
+  Number(request.headers["content-length"] ?? "0") > MAX_REQUEST_BYTES
+    ? Effect.undefined
+    : readBounded(request).pipe(Effect.catchTags({ RequestTooLarge: () => Effect.undefined }));
+
 const decodeMethod = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Struct({ method: Schema.String })),
 );
@@ -158,6 +164,35 @@ const makeHandler = Effect.gen(function* () {
       );
     }
     const { threadId, providerSessionId } = scope.thread;
+    if (name.startsWith("~")) {
+      const allowedRoute = Effect.gen(function* () {
+        const command = (yield* gateway.stdio(threadId, providerSessionId))?.get(name);
+        return command !== undefined && (yield* stillAllowed(threadId, command))
+          ? command
+          : undefined;
+      });
+      const command = yield* allowedRoute;
+      if (command === undefined) {
+        yield* Effect.logWarning("mcp-gateway.refused", { threadId, reason: "command_not_routed" });
+        return HttpServerResponse.empty({ status: 404 });
+      }
+      let message: Uint8Array | undefined;
+      if (method === "POST") {
+        const read = yield* readRequest(request);
+        if (read === undefined) return HttpServerResponse.empty({ status: 413 });
+        message = read;
+        // Reading waits on the agent; anything may have changed meanwhile.
+        const current = yield* registry.resolve(bearer);
+        if (
+          current?.thread.threadId !== threadId ||
+          current.thread.providerSessionId !== providerSessionId ||
+          (yield* allowedRoute) !== command
+        ) {
+          return HttpServerResponse.empty({ status: 404 });
+        }
+      }
+      return yield* command.handle(method, request.headers[SESSION_HEADER], message);
+    }
     const route = yield* gateway.upstream(scope, name);
     if (route === undefined || !(yield* stillAllowed(threadId, route.upstream))) {
       yield* Effect.logWarning("mcp-gateway.refused", {
@@ -177,14 +212,8 @@ const makeHandler = Effect.gen(function* () {
 
     let body: Uint8Array | undefined;
     if (method === "POST") {
-      const declared = Number(request.headers["content-length"] ?? "0");
-      if (declared > MAX_REQUEST_BYTES) return HttpServerResponse.empty({ status: 413 });
-      const read = yield* readBounded(request).pipe(
-        Effect.asSome,
-        Effect.catchTags({ RequestTooLarge: () => Effect.succeedNone }),
-      );
-      if (Option.isNone(read)) return HttpServerResponse.empty({ status: 413 });
-      body = read.value;
+      body = yield* readRequest(request);
+      if (body === undefined) return HttpServerResponse.empty({ status: 413 });
       if (mayHoldQuotedKeys(body)) {
         if ((yield* driverOf(scope.thread.providerInstanceId)) === "antigravity") {
           body = unwrapQuotedArgumentKeys(body);
@@ -357,6 +386,19 @@ const layerPolicyWatch = Layer.effectDiscard(
   }),
 );
 
+/** An expired credential only shows when a request brings it, and an idle agent sends none. */
+export const layerExpiryWatch = Layer.effectDiscard(
+  Effect.gen(function* () {
+    const registry = yield* McpSessionRegistry.McpSessionRegistry;
+    const gateway = yield* McpGateway.McpGateway;
+    yield* Effect.sleep("5 minutes").pipe(
+      Effect.andThen(registry.stopExpired(gateway.stopCommands)),
+      Effect.forever,
+      Effect.forkScoped,
+    );
+  }),
+);
+
 export const layer = Layer.mergeAll(
   Layer.unwrap(
     makeHandler.pipe(
@@ -366,6 +408,7 @@ export const layer = Layer.mergeAll(
     ),
   ),
   layerPolicyWatch,
+  layerExpiryWatch,
 ).pipe(
   // Its own fetch client: redirect handling above depends on it.
   Layer.provide(FetchHttpClient.layer),

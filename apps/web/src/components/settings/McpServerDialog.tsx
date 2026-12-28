@@ -3,6 +3,7 @@ import {
   draftConfig,
   draftProblem,
   draftProblemCopy,
+  draftStartup,
   initialDraft,
   keepsSavedClientSecret,
   keepsSavedValue,
@@ -43,6 +44,7 @@ import {
 } from "../ui/dialog";
 import { Input } from "../ui/input";
 import { Label } from "../ui/label";
+import { Switch } from "../ui/switch";
 import { ToggleGroup, ToggleGroupItem } from "../ui/toggle-group";
 import { toastManager } from "../ui/toast";
 import { ArgumentRows } from "./ArgumentRows";
@@ -120,10 +122,10 @@ function McpServerForm({
   const formRef = useRef<HTMLFormElement>(null);
   const save = useMcpServerSave(environmentId);
   const importServer = useAgentMcpServerImport(environmentId);
-  const { signIn } = useMcpServerAccess(environmentId, mode.projectId);
+  const { signIn, startup } = useMcpServerAccess(environmentId, mode.projectId);
   const settings = useAtomValue(serverEnvironment.settingsValueAtom(environmentId));
   const configs = mcpServerConfigs(settings, mode.projectId);
-  const [draft, setDraft] = useState(() => initialDraft(mode));
+  const [draft, setDraft] = useState(() => initialDraft(mode, settings));
   const [attempted, setAttempted] = useState(false);
   const [saving, setSaving] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
@@ -166,7 +168,15 @@ function McpServerForm({
     const name = draft.name.trim();
     const imported = mode.kind === "import" ? agentMcpServerImport(draft, mode.server) : undefined;
     const failed = await (imported === undefined
-      ? save(saveMcpServerPatch(name, draftConfig(draft, configOf(latest, name)), mode.projectId))
+      ? save(
+          saveMcpServerPatch(
+            name,
+            draftConfig(draft, configOf(latest, name)),
+            mode.projectId,
+            // A policy that decides it would refuse the whole save.
+            startup.supported && !startup.disabled ? draftStartup(draft) : undefined,
+          ),
+        )
       : importServer(imported));
     setSaving(false);
     if (failed !== null) {
@@ -362,6 +372,27 @@ function McpServerForm({
             onChange={updateVariable}
             onReplace={(variables) => update({ variables })}
           />
+          {!http && mode.kind !== "import" && startup.supported ? (
+            <div className="grid gap-1.5">
+              <Label className="justify-between">
+                <T>Start with every session</T>
+                <Switch
+                  checked={startup.always || draft.eager}
+                  disabled={saving || startup.disabled}
+                  onCheckedChange={(eager) => update({ eager })}
+                />
+              </Label>
+              <Hint>
+                {startup.lockedReason ?? (
+                  <T>
+                    Claude otherwise starts it when it first uses one of its tools. Other agents
+                    always start it with the session. Turn this on for a server that watches files
+                    or opens a port.
+                  </T>
+                )}
+              </Hint>
+            </div>
+          ) : null}
           {http && (signIn.unavailableReason === undefined || draft.savedOAuth !== undefined) ? (
             <OAuthFields
               draft={draft}

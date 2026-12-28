@@ -14694,6 +14694,8 @@
   "fa7e3e7d7949e758": "Les clés écrites dans la commande, les arguments ou l'URL ne sont pas copiées, car elles resteraient lisibles dans les paramètres. Définissez ces variables d'environnement là où {appName} s'exécute :",
   "e890edc0ba455a52": "{appName} peut remplir ces éléments autrement que l'agent. Vérifiez-les :",
   "529fe4653d8015de": "{appName} n'a pas de place pour ces réglages, ils ne sont donc pas copiés :",
+  "2d6a035295600e4f": "Démarrer à chaque session",
+  "886075e363e50229": "Sinon, Claude le démarre à la première utilisation d’un de ses outils. Les autres agents le démarrent toujours avec la session. Activez cette option pour un serveur qui surveille des fichiers ou ouvre un port.",
   "9e836ce6ddd29a60": "Tous les agents de cet environnement y ont accès. La configuration de l'agent reste inchangée.",
   "d52d09a9f02df486": "La configuration de l'agent a changé. Fermez cette fenêtre et ajoutez de nouveau le serveur.",
   "5ab75978563ce0d2": "Réactiver {server}",
