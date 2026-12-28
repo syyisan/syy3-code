@@ -23,6 +23,7 @@ import {
   type ThreadId,
   type ThreadToolOverrides,
   TurnItemId,
+  repositoryGroupingKeyOf,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
@@ -411,12 +412,12 @@ const make = Effect.gen(function* () {
       Effect.orElseSucceed(() => undefined),
     );
     // The project's own identity reads blank while its cache is cold.
-    const key =
+    const identity =
       here === undefined
-        ? undefined
-        : (yield* repositoryIdentities
+        ? null
+        : yield* repositoryIdentities
             .resolve(here.workspaceRoot)
-            .pipe(Effect.orElseSucceed(() => null)))?.canonicalKey;
+            .pipe(Effect.orElseSucceed(() => null));
     const listProjects = Effect.gen(function* () {
       const found: Array<ProjectListRow> = [];
       let cursor: number | null = 0;
@@ -437,7 +438,7 @@ const make = Effect.gen(function* () {
         found.map(({ id, title, workspaceRoot }) => [id, { id, title, workspaceRoot }]),
       ).values(),
     ];
-    if (key === undefined) {
+    if (identity === null) {
       // The client lists projects itself only where it has its own connection.
       const projectChoices = choices(yield* listProjects.pipe(Effect.orElseSucceed(() => [])));
       return {
@@ -447,14 +448,14 @@ const make = Effect.gen(function* () {
         ...(projectChoices.length > 0 ? { projectChoices } : {}),
       } as const;
     }
-    const matches = choices(projectsWithRepository(yield* listProjects, key));
+    const matches = choices(projectsWithRepository(yield* listProjects, identity));
     if (matches.length === 1) return { projectId: matches[0]!.id, reason: null } as const;
     return {
       projectId: null,
       projectSelectionRequired: true,
       reason:
         matches.length === 0
-          ? `No project there has this repository (${key}). Add it there first.`
+          ? `No project there has this repository (${repositoryGroupingKeyOf(identity)}). Add it there first.`
           : `Several projects there have this repository; pick one: ${matches.map((p) => p.title).join(", ")}.`,
       ...(matches.length > 1 ? { projectChoices: matches } : {}),
     } as const;
