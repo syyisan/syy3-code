@@ -14800,5 +14800,9 @@
   "b45f0b467e9406d0": "Reply to customer",
   "78909ed5f7b2b3ce": "Fill in all credential fields.",
   "c541590ddeba4273": "Site",
-  "85ee419ba6315715": "Account email"
+  "85ee419ba6315715": "Account email",
+  "1c51cc6b000c4ced": "Add your Bitbucket server URL and an HTTP access token in Settings → Source control & issues.",
+  "85912b13636575fa": "HTTP access token",
+  "15a3cd5d6b4bcc7e": "The address you open Bitbucket at, including any path below the host.",
+  "8e2990dfd4ca414f": "Create it in Bitbucket under Manage account → HTTP access tokens, with write access to repositories."
 }

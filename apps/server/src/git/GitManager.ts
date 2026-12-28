@@ -495,10 +495,12 @@ interface BranchHeadContext {
 }
 
 export function pullRequestRepositoryKey(value: string): string | null {
-  const repositoryUrl = sourceControlDefinitions.parseChangeRequestUrl(value)?.link.repositoryUrl;
-  return repositoryUrl === undefined
-    ? null
-    : sourceControlDefinitions.repositoryKeyFromRemote(repositoryUrl);
+  const parsed = sourceControlDefinitions.parseChangeRequestUrl(value);
+  if (parsed === null) return null;
+  const { definition, link } = parsed;
+  return definition.kind === "bitbucket-data-center"
+    ? `${link.authority ?? link.host}/${link.repository}`
+    : sourceControlDefinitions.repositoryKeyFromRemote(link.repositoryUrl);
 }
 
 /** Null when the host did not name the repository the head lives in. */

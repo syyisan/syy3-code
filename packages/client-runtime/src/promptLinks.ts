@@ -108,7 +108,10 @@ export const promptLinkSourceControl: PromptLinkSourceControl = {
     const parsed = sourceControlClients.parseChangeRequestUrl(value);
     if (parsed === null) return null;
     const { definition, link } = parsed;
-    const repository = readRepository(value);
+    const repository =
+      definition.kind === "bitbucket-data-center"
+        ? { host: link.authority ?? link.host, path: link.repository, url: link.repositoryUrl }
+        : readRepository(value);
     if (repository === null) return null;
     const url = definition.changeRequestUrl({
       host: link.host,
@@ -116,7 +119,15 @@ export const promptLinkSourceControl: PromptLinkSourceControl = {
       number: link.number,
       webUrl: repository.url,
     });
-    return { repository, number: link.number, url: url ?? value };
+    const cloneUrl =
+      definition.kind === "bitbucket-data-center"
+        ? definition.repositoryUrlFromPage?.(new URL(repository.url), true)
+        : null;
+    return {
+      repository: cloneUrl ? { ...repository, url: cloneUrl } : repository,
+      number: link.number,
+      url: url ?? value,
+    };
   },
 };
 

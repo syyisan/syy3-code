@@ -14786,5 +14786,9 @@
   "b45f0b467e9406d0": "Répondre au client",
   "78909ed5f7b2b3ce": "Renseignez tous les champs d’identification.",
   "c541590ddeba4273": "Site",
-  "85ee419ba6315715": "Adresse e-mail du compte"
+  "85ee419ba6315715": "Adresse e-mail du compte",
+  "1c51cc6b000c4ced": "Ajoutez l’URL de votre serveur Bitbucket et un jeton d’accès HTTP dans Paramètres → Gestion de versions et tickets.",
+  "85912b13636575fa": "Jeton d’accès HTTP",
+  "15a3cd5d6b4bcc7e": "L’adresse à laquelle vous ouvrez Bitbucket, y compris tout chemin après l’hôte.",
+  "8e2990dfd4ca414f": "Créez-le dans Bitbucket sous Manage account → HTTP access tokens, avec un accès en écriture aux dépôts."
 }

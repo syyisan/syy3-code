@@ -165,12 +165,27 @@ export const resolveTarget = Effect.fn("PullRequestsToolkit.resolveTarget")(func
     sourceControlDefinitions.findByPublicHost(host)?.kind ??
     (recognizedKind === "gitcafe" ? recognizedKind : projectHost.kind);
   const definition = kind === null ? null : sourceControlDefinitions.get(kind);
+  const ownIdentity = project?.repositoryIdentity;
+  // `onProjectHost` compares names only, and another port is another server.
+  const requestedHost = URL.parse(`https://${input.host}`);
+  const namesOtherPort =
+    onProjectHost &&
+    requestedHost !== null &&
+    requestedHost.port !== "" &&
+    requestedHost.host !== URL.parse(`https://${projectHost.host}`)?.host;
+  const namesOwnRepository =
+    ownIdentity != null &&
+    onProjectHost &&
+    !namesOtherPort &&
+    sourceControlDefinitions.repositorySelector(ownIdentity)?.toLowerCase() === repository;
   const url =
     definition?.changeRequestUrl({
       host,
       repository,
       number: input.number,
       remoteUrl: project?.repositoryIdentity?.locator.remoteUrl,
+      // Only this names a path the server is mounted below when the remote is SSH.
+      ...(namesOwnRepository ? { webUrl: ownIdentity.webUrl } : {}),
     }) ?? null;
   if (url === null) {
     // A known forge returns no URL when the repository is not in its shape.
@@ -178,8 +193,17 @@ export const resolveTarget = Effect.fn("PullRequestsToolkit.resolveTarget")(func
       ? new PullRequestUrlUnavailableError({})
       : new PullRequestRepositoryInvalidError({});
   }
+  // The hostname alone may not say which forge's spelling this is, but the project's forge does.
+  const key =
+    definition?.canonicalRepositoryKey?.(`${host}/${repository}`, true) ?? `${host}/${repository}`;
+  const separator = key.indexOf("/");
   return {
-    ...normalizeThreadPullRequestKey({ host, repository, number: input.number, url }),
+    ...normalizeThreadPullRequestKey({
+      host: key.slice(0, separator),
+      repository: key.slice(separator + 1),
+      number: input.number,
+      url,
+    }),
     url: canonicalizeGitCafePullRequestUrl(url),
   } satisfies ResolvedTarget;
 });
