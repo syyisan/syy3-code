@@ -463,6 +463,17 @@ it("joins soft line breaks when an insight appears only inside a code block", ()
   ]);
 });
 
+it("indexes tab-separated output as shown, and still drops the tabs that Markdown reads", () => {
+  const indexed = (text: string) =>
+    searchableMessageSegments({ role: "assistant", text, streaming: false });
+  expect(indexed("NAME\tREADY\tAGE\napi-0\t1/1\t3d")).toEqual(["NAME\tREADY\tAGE api-0\t1/1\t3d"]);
+  expect(indexed("a\n\tb")).toEqual(["a b"]);
+  expect(indexed("\tcode")).toEqual(["code\n"]);
+  expect(indexed("a\t\nb")).toEqual(["a b"]);
+  expect(indexed("1.\tItem")).toEqual(["Item"]);
+  expect(indexed("A | B\n|\t- | -\n1 | 2")).toEqual(["A", "B", "1", "2"]);
+});
+
 it("matches plain-text paragraph and line-break splitting across user and assistant messages", () => {
   expect(searchableMessageSegments({ role: "user", text: "", streaming: false })).toEqual([]);
   expect(
