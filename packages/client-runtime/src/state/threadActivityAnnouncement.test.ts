@@ -12,6 +12,7 @@ import {
   announcedRun,
   nextThreadAnnouncement,
   offeredPromptSuggestion,
+  offeredReplySuggestions,
   type ThreadActivitySnapshot,
   type ThreadAnnouncementMemory,
 } from "./threadActivityAnnouncement.ts";
@@ -264,5 +265,70 @@ describe("offeredPromptSuggestion", () => {
   it("keeps hiding the suggestion when its own run was rolled back", () => {
     const runs = [ranRun(firstRun, 1, "rolled_back"), ranRun(secondRun, 2, "rolled_back")];
     expect(offeredPromptSuggestion(suggestion, latest(runs[1]!), runs)).toBeNull();
+  });
+});
+
+describe("offeredReplySuggestions", () => {
+  const ranRun = (
+    id: RunId,
+    ordinal: number,
+    status: OrchestrationV2Run["status"],
+    replies?: ReadonlyArray<string>,
+  ): OrchestrationV2Run =>
+    ({
+      id,
+      ordinal,
+      status,
+      startedAt: DateTime.makeUnsafe(ordinal * 1000),
+      completedAt: status === "completed" ? DateTime.makeUnsafe(ordinal * 1000 + 500) : null,
+      ...(replies === undefined
+        ? {}
+        : { replySuggestions: { replies, updatedAt: "2026-01-01T00:00:00.000Z" } }),
+    }) as unknown as OrchestrationV2Run;
+  const latest = (run: OrchestrationV2Run) => ({
+    runId: run.id,
+    status: run.status,
+    startedAt: run.startedAt === null ? null : "2026-01-01T00:00:00.000Z",
+  });
+
+  it("shows suggestions only after the latest run completes", () => {
+    const running = ranRun(firstRun, 1, "running", ["OK", "Wait"]);
+    expect(offeredReplySuggestions(latest(running), [running])).toBeNull();
+
+    const completed = ranRun(firstRun, 1, "completed", ["OK", "Wait"]);
+    expect(offeredReplySuggestions(latest(completed), [completed])).toEqual({
+      runId: firstRun,
+      replies: ["OK", "Wait"],
+    });
+  });
+
+  it("clears suggestions on a new turn, queued follow-up, or rollback", () => {
+    const completed = ranRun(firstRun, 1, "completed", ["OK", "Wait"]);
+    const nextRunning = ranRun(secondRun, 2, "running");
+    expect(offeredReplySuggestions(latest(nextRunning), [completed, nextRunning])).toBeNull();
+
+    const queued = {
+      ...ranRun(secondRun, 2, "queued"),
+      startedAt: null,
+    } as OrchestrationV2Run;
+    expect(offeredReplySuggestions(latest(completed), [completed, queued])).toBeNull();
+
+    const rolledBack = ranRun(secondRun, 2, "rolled_back");
+    expect(offeredReplySuggestions(latest(rolledBack), [completed, rolledBack])).toBeNull();
+
+    const ownRolledBack = ranRun(firstRun, 1, "rolled_back", ["OK"]);
+    expect(offeredReplySuggestions(latest(ownRolledBack), [ownRolledBack])).toBeNull();
+  });
+
+  it("keeps showing suggestions when a never-started cancelled steer follows the completed run", () => {
+    const completed = ranRun(firstRun, 1, "completed", ["OK", "Wait"]);
+    const cancelledSteer = {
+      ...ranRun(secondRun, 2, "cancelled"),
+      startedAt: null,
+    } as OrchestrationV2Run;
+    expect(offeredReplySuggestions(latest(cancelledSteer), [completed, cancelledSteer])).toEqual({
+      runId: firstRun,
+      replies: ["OK", "Wait"],
+    });
   });
 });

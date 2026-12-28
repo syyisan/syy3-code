@@ -123,6 +123,10 @@ import {
   type PullRequestWatchWake,
 } from "./pullRequestWatch.ts";
 import { outputRequestProblem } from "./runOutput.ts";
+import {
+  isThreadEligibleForReplySuggestions,
+  validateReplySuggestions,
+} from "./runReplySuggestions.ts";
 import { userFacingDispatchErrorMessage } from "./UserFacingErrors.ts";
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import { ServerActivation } from "../serverActivation.ts";
@@ -979,6 +983,7 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "subagent.stop":
     case "run.interrupt":
     case "run.output.submit":
+    case "run.reply-suggestions.set":
     case "queued-message.promote-to-steer":
     case "queued-run.start":
     case "queue.resume":
@@ -15501,6 +15506,89 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     });
   });
 
+  const dispatchRunReplySuggestionsSet = Effect.fn("Orchestrator.dispatchRunReplySuggestionsSet")(
+    function* (
+      command: Extract<
+        OrchestrationV2InternalCommand,
+        { readonly type: "run.reply-suggestions.set" }
+      >,
+      events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+    ) {
+      const projection = yield* projectionStore
+        .getThreadRecords(command.threadId, ["runs"], { runIds: [command.runId] })
+        .pipe(mapDispatchError(command));
+      if (projection.thread.deletedAt !== null || projection.thread.archivedAt !== null) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause:
+            projection.thread.deletedAt !== null
+              ? `Thread ${command.threadId} is deleted.`
+              : `Thread ${command.threadId} is archived.`,
+        });
+      }
+      if (!isThreadEligibleForReplySuggestions(projection.thread)) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: "Reply suggestions are not available in delegated child or workflow threads.",
+        });
+      }
+      const run = projection.runs[0];
+      if (run === undefined || !isActiveRun(run)) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause:
+            run === undefined
+              ? `Run ${command.runId} was not found.`
+              : `Run ${command.runId} is ${run.status} and cannot set reply suggestions.`,
+        });
+      }
+      if (run.providerInstanceId !== command.providerInstanceId) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: `Run ${command.runId} belongs to another provider session.`,
+        });
+      }
+      if (yield* stopReachedRun(command, command.threadId, run.id)) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: `Run ${command.runId} was stopped and cannot set reply suggestions.`,
+        });
+      }
+      const checked = validateReplySuggestions(command.replies);
+      if (Result.isFailure(checked)) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: checked.failure.problem,
+        });
+      }
+      const now = yield* DateTime.now;
+      yield* emit(
+        events,
+        command,
+      )({
+        type: "run.updated",
+        threadId: command.threadId,
+        runId: run.id,
+        ...(run.rootNodeId === null ? {} : { nodeId: run.rootNodeId }),
+        providerInstanceId: run.providerInstanceId,
+        occurredAt: now,
+        payload: {
+          ...run,
+          replySuggestions: {
+            replies: checked.success,
+            updatedAt: DateTime.formatIso(now),
+          },
+        },
+      });
+    },
+  );
+
   const dispatchQueuedRunEdit = Effect.fn("Orchestrator.dispatchQueuedRunEdit")(function* (
     command: QueuedRunEditCommand,
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
@@ -20413,6 +20501,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         break;
       case "run.output.submit":
         yield* dispatchRunOutputSubmit(command, events);
+        break;
+      case "run.reply-suggestions.set":
+        yield* dispatchRunReplySuggestionsSet(command, events);
         break;
       case "checkpoint.rollback":
         yield* dispatchCheckpointRollback(command, events, effects);
