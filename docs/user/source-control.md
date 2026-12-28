@@ -1,6 +1,6 @@
 # Source control
 
-syy3code integrates with GitHub, GitLab, Forgejo, Gitea, Bitbucket, Azure DevOps, GitCafe, TanStack
+syy3code integrates with GitHub, GitLab, Forgejo, Gitea, Bitbucket Cloud, Bitbucket Data Center, Azure DevOps, GitCafe, TanStack
 Source, and Cursor Origin to clone and publish repositories, create pull requests, and review changes.
 
 ## Review turn changes
@@ -96,7 +96,7 @@ glab auth login
 Images and videos uploaded to a private project's merge requests load through this login on GitLab
 17.4 and later. Older versions show them as unavailable.
 
-### Bitbucket
+### Bitbucket Cloud
 
 Open **Settings → Source control & issues**, expand **Bitbucket**, and enter one of:
 
@@ -133,6 +133,25 @@ For a background service, put these `KEY=VALUE` entries in
 [`service.env`](./background-service.md#configure-the-service-environment)
 under syy3code home, then run `syy3code service restart`. Service installation and updates
 preserve that file.
+
+### Bitbucket Data Center
+
+In **Settings → Source control & issues → Bitbucket Data Center**, select the environment that can
+reach your server. Enter the address you use to open Bitbucket, including its port and context path,
+such as `https://git.example.com:8443/bitbucket`. An address without a scheme uses HTTPS. For a
+private certificate authority, set `NODE_EXTRA_CA_CERTS` on the syy3code server and restart it.
+Only use an explicit `http://` address on a network you trust, since it sends the token in cleartext.
+
+In Bitbucket, create a personal token under **Manage account → HTTP access tokens**. Give it
+repository read access to view pull requests and repository write access for the actions your
+account can take. Then enter it in **HTTP access token** and select **Rescan**. Each environment
+connects to one Data Center server. Changing the server address clears the saved token, so enter a
+token for the new address. Select **Remove** to clear the connection.
+
+Use `PROJECT/repository` for a project repository or `~user/repository` for a personal one.
+Git clone and push use the environment's Git credentials. Private attachments open in Bitbucket
+using your browser session. After a pull request changes, refresh it and review the current version
+before merging or declining it. Use an updated web or desktop client for version-checked actions.
 
 ### Azure DevOps
 
@@ -318,7 +337,7 @@ for ten minutes during a GitHub outage; new credentials must be verified first. 
 an uncertain result is never automatically retried elsewhere. Listings, diffs, and checkout or
 PR creation from Git actions continue to use the project's environment.
 
-For Azure DevOps, use the host website to change comments. Bitbucket does not support reopening a
+For Azure DevOps, use the host website to change comments. Bitbucket Cloud does not support reopening a
 declined pull request.
 
 ### Review guides
