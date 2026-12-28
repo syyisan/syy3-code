@@ -2,6 +2,7 @@ import {
   type ApplicationProjectEvent,
   IsoDateTime,
   ModelSelection,
+  NonNegativeInt,
   type OrchestrationProjectShell,
   StoredProjectIcon,
   ProjectId,
@@ -51,6 +52,8 @@ export const ProjectRow = Schema.Struct({
 });
 export type ProjectRow = typeof ProjectRow.Type;
 
+const ProjectPage = Schema.Struct({ cursor: NonNegativeInt, limit: NonNegativeInt });
+
 const ProjectDbRow = Schema.Struct({
   ...ProjectRow.fields,
   defaultModelSelection: Schema.NullOr(Schema.fromJsonString(ModelSelection)),
@@ -95,6 +98,7 @@ export class ProjectStoreV2 extends Context.Service<
       readonly projectIds?: ReadonlyArray<ProjectId>;
       readonly workspaceRoots?: ReadonlyArray<string>;
       readonly includeDeleted?: boolean;
+      readonly page?: typeof ProjectPage.Type;
     }) => Effect.Effect<ReadonlyArray<ProjectRow>, ProjectStoreV2Error>;
     /** Workspace roots match by exact string; callers normalize before asking. */
     readonly findActiveByWorkspaceRoot: (
@@ -122,6 +126,7 @@ export const make = Effect.gen(function* () {
       workspaceRoot: Schema.optional(Schema.String),
       workspaceRoots: Schema.optional(Schema.Array(Schema.String)),
       includeDeleted: Schema.Boolean,
+      page: Schema.optional(ProjectPage),
     }),
     Result: ProjectDbRow,
     execute: (request) => sql`
@@ -155,6 +160,7 @@ export const make = Effect.gen(function* () {
           : [sql.in("workspace_root", request.workspaceRoots)]),
       ])}
       ORDER BY created_at ASC, project_id ASC
+      ${request.page === undefined ? sql`` : sql`LIMIT ${request.page.limit} OFFSET ${request.page.cursor}`}
     `,
   });
 
@@ -240,6 +246,7 @@ export const make = Effect.gen(function* () {
       ...(options?.projectIds === undefined ? {} : { projectIds: options.projectIds }),
       ...(options?.workspaceRoots === undefined ? {} : { workspaceRoots: options.workspaceRoots }),
       includeDeleted: options?.includeDeleted === true,
+      page: options?.page,
     }).pipe(NodeSqliteClient.readOnly, mapError("list"));
 
   const findActiveByWorkspaceRoot: ProjectStoreV2["Service"]["findActiveByWorkspaceRoot"] = (
