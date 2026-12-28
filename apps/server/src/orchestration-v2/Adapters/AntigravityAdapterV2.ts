@@ -603,10 +603,11 @@ export function makeAntigravityAcpAdapterFlavor(
               profileDirectory,
               makeAntigravitySubagentTranscriptBatch(),
             ),
-          hasPendingReply: (sessionId: string) =>
+          hasPendingReply: (sessionId, promptSentAt) =>
             readAntigravityPendingReply({
               profileDirectory,
               sessionId,
+              promptSentAt,
             }),
           executedModel: (sessionId: string) =>
             readAntigravityExecutedModel({ profileDirectory, sessionId }),
