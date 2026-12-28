@@ -4,10 +4,12 @@ import { EnvironmentId } from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import { TestClock } from "effect/testing";
 
+import { stubGlobal } from "../../test/render";
 import { makeThreadProjectionFixture } from "../test-fixtures";
 import * as ConnectionStorage from "./storage";
 
@@ -72,41 +74,143 @@ describe("IndexedDB query cache", () => {
   );
 });
 
-it.effect("opens a saved thread whose text is gzipped", () =>
-  Effect.gen(function* () {
-    const cache = yield* Persistence.EnvironmentCacheStore;
-    const environmentId = EnvironmentId.make("packed-thread");
-    const projection = makeThreadProjectionFixture();
-    yield* cache.saveThread(environmentId, { snapshotSequence: 7, projection });
-    yield* Effect.promise(async () => {
-      const settled = <A>(request: IDBRequest<A>) =>
-        new Promise<A>((resolve, reject) => {
-          request.addEventListener("success", () => resolve(request.result));
-          request.addEventListener("error", () => reject(request.error));
-        });
-      const database = await settled(indexedDB.open("t3code:connection-runtime"));
-      const key = `${environmentId}:${projection.thread.id}`;
-      const text: string = await settled(
-        database.transaction("thread").objectStore("thread").get(key),
-      );
-      const gzip = await new Response(
-        new Blob([text]).stream().pipeThrough(new CompressionStream("gzip")),
-      ).arrayBuffer();
-      const store = database.transaction("thread", "readwrite").objectStore("thread");
-      await settled(
-        store.put(
-          { head: text.slice(0, text.indexOf('"projection":')), gzip: new Uint8Array(gzip) },
-          key,
-        ),
-      );
-      database.close();
+describe("saved threads", () => {
+  const settled = <A>(request: IDBRequest<A>) =>
+    new Promise<A>((resolve, reject) => {
+      request.addEventListener("success", () => resolve(request.result));
+      request.addEventListener("error", () => reject(request.error));
     });
+  const withThreadRows = <A>(use: (rows: IDBObjectStore) => IDBRequest<A>) =>
+    Effect.promise(async () => {
+      const database = await settled(indexedDB.open("t3code:connection-runtime"));
+      try {
+        return await settled(
+          use(database.transaction("thread", "readwrite").objectStore("thread")),
+        );
+      } finally {
+        database.close();
+      }
+    });
+  const projection = makeThreadProjectionFixture();
+  const threadId = projection.thread.id;
 
-    const loaded = Option.getOrThrow(yield* cache.loadThread(environmentId, projection.thread.id));
-    expect(loaded.snapshotSequence).toBe(7);
-    expect(loaded.projection.thread.id).toBe(projection.thread.id);
-  }).pipe(Effect.provide(ConnectionStorage.layer)),
-);
+  it.effect("are stored gzipped, and replace a plain copy from an older version", () =>
+    Effect.gen(function* () {
+      const cache = yield* Persistence.EnvironmentCacheStore;
+      const environmentId = EnvironmentId.make("packed-thread");
+      const key = `${environmentId}:${threadId}`;
+      const snapshot = { snapshotSequence: 7, projection };
+      const packed = { head: expect.any(String), gzip: expect.any(Uint8Array) };
+
+      yield* cache.saveThread(environmentId, snapshot);
+      const row = yield* withThreadRows((rows) => rows.get(key));
+      expect(row).toEqual(packed);
+      expect(yield* cache.loadThread(environmentId, threadId)).toEqual(Option.some(snapshot));
+
+      const text = yield* Effect.promise(() =>
+        new Response(
+          new Blob([row.gzip]).stream().pipeThrough(new DecompressionStream("gzip")),
+        ).text(),
+      );
+      expect(text.startsWith(`${row.head}"projection":`)).toBe(true);
+      yield* withThreadRows((rows) => rows.put(text, key));
+      expect(yield* cache.loadThread(environmentId, threadId)).toEqual(Option.some(snapshot));
+
+      yield* cache.saveThread(environmentId, snapshot);
+      expect(yield* withThreadRows((rows) => rows.get(key))).toEqual(packed);
+    }).pipe(Effect.provide(ConnectionStorage.layer)),
+  );
+
+  /** Holds the first compression until released; later ones run as usual. */
+  const holdFirstCompression = () => {
+    const NativeCompressionStream = CompressionStream;
+    const started = Promise.withResolvers<void>();
+    const released = Promise.withResolvers<void>();
+    let held = false;
+    const stub = stubGlobal(
+      "CompressionStream",
+      function HeldCompressionStream(format: CompressionFormat) {
+        const native = new NativeCompressionStream(format);
+        if (held) return native;
+        held = true;
+        const gate = new TransformStream<Uint8Array<ArrayBuffer>, Uint8Array<ArrayBuffer>>({
+          transform: async (chunk, controller) => {
+            started.resolve();
+            await released.promise;
+            controller.enqueue(chunk);
+          },
+        });
+        void gate.readable.pipeTo(native.writable);
+        return { readable: native.readable, writable: gate.writable };
+      },
+    );
+    return {
+      started: started.promise,
+      release: released.resolve,
+      [Symbol.dispose]: () => stub[Symbol.dispose](),
+    };
+  };
+
+  it.effect.each([
+    { during: "a newer save", expected: Option.some(8) },
+    { during: "a removal", expected: Option.none() },
+    { during: "an environment clear", expected: Option.none() },
+  ])("a save still compressing does not undo $during", ({ during, expected }) =>
+    Effect.gen(function* () {
+      const cache = yield* Persistence.EnvironmentCacheStore;
+      const environmentId = EnvironmentId.make(`compressing during ${during}`);
+      using compression = holdFirstCompression();
+      const older = yield* Effect.forkChild(
+        cache.saveThread(environmentId, { snapshotSequence: 7, projection }),
+      );
+      yield* Effect.promise(() => compression.started);
+      yield* during === "a newer save"
+        ? cache.saveThread(environmentId, { snapshotSequence: 8, projection })
+        : during === "a removal"
+          ? cache.removeThread(environmentId, threadId)
+          : cache.clear(environmentId);
+      compression.release();
+      yield* Fiber.join(older);
+
+      const loaded = yield* cache.loadThread(environmentId, threadId);
+      expect(Option.map(loaded, (snapshot) => snapshot.snapshotSequence)).toEqual(expected);
+    }).pipe(Effect.provide(ConnectionStorage.layer)),
+  );
+
+  it.effect.each([
+    {
+      failure: "cannot start",
+      stub: function UnavailableCompressionStream() {
+        throw new Error("no compression");
+      },
+    },
+    {
+      failure: "breaks partway",
+      stub: class extends TransformStream {
+        constructor() {
+          super({ transform: () => Promise.reject(new Error("broken compression")) });
+        }
+      },
+    },
+  ])("a save whose compression $failure fails like any other and keeps the last copy", ({ stub }) =>
+    Effect.gen(function* () {
+      const cache = yield* Persistence.EnvironmentCacheStore;
+      const environmentId = EnvironmentId.make("failed-compression");
+      yield* cache.saveThread(environmentId, { snapshotSequence: 7, projection });
+      using _broken = stubGlobal("CompressionStream", stub);
+
+      const error = yield* Effect.flip(
+        cache.saveThread(environmentId, { snapshotSequence: 8, projection }),
+      );
+      expect(error).toMatchObject({
+        _tag: "ConnectionPersistenceError",
+        operation: "save-thread",
+      });
+      const loaded = yield* cache.loadThread(environmentId, threadId);
+      expect(Option.getOrThrow(loaded).snapshotSequence).toBe(7);
+    }).pipe(Effect.provide(ConnectionStorage.layer)),
+  );
+});
 
 it.effect("checks that a connection can be saved without leaving anything in the catalog", () =>
   Effect.gen(function* () {
