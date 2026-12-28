@@ -9,6 +9,10 @@ import { makeStdioRoute } from "./StdioMcp.ts";
 const rpc = (method: string, id = 1, params: object = {}) =>
   JSON.stringify({ jsonrpc: "2.0", id, method, params });
 
+/** A wait that a regression would leave hanging. */
+const soon = <A, E, R>(wait: Effect.Effect<A, E, R>) =>
+  wait.pipe(Effect.timeout("10 seconds"), TestClock.withLive);
+
 it.effect("limits cold starts to Claude's stdio probe and fallback despite HTTP retries", () =>
   Effect.gen(function* () {
     for (const exits of [true, false]) {
@@ -226,7 +230,7 @@ it.effect("drops cancelled and disconnected calls during a shared stdio handshak
         }),
       ),
     );
-    const response = HttpServerResponse.toWeb(yield* Fiber.join(cancelled));
+    const response = HttpServerResponse.toWeb(yield* soon(Fiber.join(cancelled)));
     assert.include(yield* Effect.promise(() => response.text()), "cancelled");
     yield* Fiber.interrupt(disconnected);
     handshake.resolve();
@@ -386,12 +390,59 @@ it.effect("starts a command again only once the one before it has stopped", () =
     // Its output ended, but it is still in its grace.
     first.closed = true;
     const next = yield* post("tools/call", 3).pipe(Effect.forkChild({ startImmediately: true }));
-    yield* Effect.promise(() => waiting.promise);
+    yield* soon(Effect.promise(() => waiting.promise));
     assert.strictEqual(starts, 1);
     stopped.resolve();
     const response = HttpServerResponse.toWeb(yield* Fiber.join(next));
     assert.include(yield* Effect.promise(() => response.text()), "content");
     assert.strictEqual(starts, 2);
     route.close();
+  }),
+);
+
+it.effect("an idle stop leaves a command alone while it starts or answers a call", () =>
+  Effect.gen(function* () {
+    const initialized = Promise.withResolvers<Record<string, unknown>>();
+    const answered = Promise.withResolvers<{ result: Record<string, unknown> }>();
+    const starting = Promise.withResolvers<void>();
+    const calling = Promise.withResolvers<void>();
+    let closed = false;
+    const route = yield* makeStdioRoute(
+      { name: "files", transport: { type: "stdio", command: "files-mcp", args: [], env: [] } },
+      () => ({
+        get closed() {
+          return closed;
+        },
+        stopped: Promise.resolve(),
+        close: () => void (closed = true),
+        send: () => {},
+        initialize: () => {
+          starting.resolve();
+          return initialized.promise;
+        },
+        ask: () => {
+          calling.resolve();
+          return answered.promise;
+        },
+      }),
+      { stateless: false, handshake: { capabilities: {} }, pages: {} },
+      () => "session",
+      Effect.void,
+    );
+    const post = (method: string) =>
+      route.handle("POST", "session", new TextEncoder().encode(rpc(method)));
+    yield* post("initialize");
+    const call = yield* post("tools/call").pipe(Effect.forkChild({ startImmediately: true }));
+    yield* Effect.promise(() => starting.promise);
+    route.stop();
+    assert.isFalse(closed, "starting");
+    initialized.resolve({});
+    yield* Effect.promise(() => calling.promise);
+    route.stop();
+    assert.isFalse(closed, "answering");
+    answered.resolve({ result: { content: [] } });
+    yield* Fiber.join(call);
+    route.stop();
+    assert.isTrue(closed, "idle");
   }),
 );

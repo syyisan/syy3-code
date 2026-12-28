@@ -4324,6 +4324,8 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     readonly hasListeningServer?: Effect.Effect<boolean>;
     /** Whether the first process has lost a command server's route. */
     readonly lostStdioRoute?: () => boolean;
+    readonly commandsEnded?: Effect.Effect<void>;
+    readonly serverStopping?: () => boolean;
     readonly backgroundTasks?: (
       toolUseId: string,
     ) => Effect.Effect<boolean, ClaudeAdapterV2.ClaudeAgentSdkQueryRunnerError>;
@@ -4487,6 +4489,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
               return {
                 messages,
                 ...(options?.lostStdioRoute && { lostStdioRoute: options.lostStdioRoute }),
+                ...(options?.commandsEnded && { commandsEnded: options.commandsEnded }),
                 offer: (message) =>
                   Effect.sync(() => {
                     offeredMessages.push(message);
@@ -4547,6 +4550,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         modelSelection: CLAUDE_TEST_MODEL_SELECTION,
         runtimePolicy: CLAUDE_TEST_RUNTIME_POLICY,
         promptSuggestions: Effect.succeed(options?.promptSuggestions === true),
+        ...(options?.serverStopping && { serverStopping: options.serverStopping }),
       });
       const providerThread = yield* runtime.ensureThread({
         threadId,
@@ -15843,6 +15847,54 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       }).pipe(Effect.provide(layer)),
     );
   });
+
+  it.effect.each([
+    { serverStopping: false, waits: 10_000 },
+    { serverStopping: true, waits: 1_000 },
+  ] as const)(
+    "closing waits $waits ms at most for MCP commands (server stopping: $serverStopping)",
+    ({ serverStopping, waits }) =>
+      Effect.gen(function* () {
+        const waiting = yield* Deferred.make<void>();
+        const gaveUp = yield* Deferred.make<number>();
+        const scope = yield* Scope.make();
+        const harness = yield* makeWakeHarnessWithOptions({
+          commandsEnded: Deferred.succeed(waiting, undefined).pipe(
+            Effect.andThen(Effect.never),
+            Effect.onInterrupt(() =>
+              Effect.flatMap(Clock.currentTimeMillis, (time) => Deferred.succeed(gaveUp, time)),
+            ),
+          ),
+          serverStopping: () => serverStopping,
+        }).pipe(Effect.provideService(Scope.Scope, scope));
+        yield* harness.runtime.startTurn(
+          makeClaudeTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make("attempt-close-waits"),
+            text: "Request",
+            attachments: [],
+          }),
+        );
+        const began = yield* Clock.currentTimeMillis;
+        const closing = yield* Scope.close(scope, Exit.void).pipe(Effect.forkChild);
+        yield* Deferred.await(waiting);
+        yield* TestClock.adjust(waits);
+        yield* TestClock.adjust("20 seconds");
+        yield* Fiber.join(closing);
+        assert.strictEqual((yield* Deferred.await(gaveUp)) - began, waits);
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            NodeServices.layer,
+            NodeCrypto.layer,
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+          ),
+        ),
+      ),
+  );
 
   // The passive row is the frame Claude 2.1.303 emits for a Stop hook returning a systemMessage.
   it.effect.each([

@@ -38,9 +38,27 @@ shift 2`;
 
 // fd 3 is a pipe only the server holds, so the watcher stops the command's group on EOF when the
 // server crashes. It waits first: a well-behaved command exits by itself once its stdin closes.
+// It leaves as soon as it is alone, so the server sees an empty group without waiting any longer.
 // The shell enters the cwd itself: as a native cwd, a mount that hangs chdir freezes the server.
 const RUN_WATCHED = `
-{ PATH=/usr/bin:/bin\${PATH:+:$PATH}; read -r _ <&3; sleep 2; [ -z "$t3_mcp_group" ] || echo 1 > "$t3_mcp_group/cgroup.kill"; kill -KILL 0; } </dev/null >/dev/null 2>&1 &
+alone() {
+  if [ -n "$t3_mcp_group" ]; then
+    while read -r t3_pid; do [ "$t3_pid" = "$t3_me" ] || return 1; done < "$t3_mcp_group/cgroup.procs"
+    return
+  fi
+  t3_seen=
+  while read -r t3_pid t3_parent t3_pgid t3_state; do
+    case "$t3_state" in Z*) continue ;; esac
+    if [ "$t3_pid" = "$t3_me" ]; then t3_seen=1
+    elif [ "$t3_pgid" = "$$" ] && [ "$t3_parent" != "$t3_me" ]; then return 1; fi
+  done <<T3_PROCESSES
+$(exec ps -A -o pid= -o ppid= -o pgid= -o stat=)
+T3_PROCESSES
+  [ -n "$t3_seen" ]
+}
+{ PATH=/usr/bin:/bin\${PATH:+:$PATH}; read -r _ <&3; t3_me=$(exec sh -c 'echo $PPID')
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do alone && exit; sleep 0.1 || sleep 1; done
+[ -z "$t3_mcp_group" ] || echo 1 > "$t3_mcp_group/cgroup.kill"; kill -KILL 0; } </dev/null >/dev/null 2>&1 &
 cd -P -- "$1" || exit 125
 shift
 exec "$@" 3<&- 2>/dev/null`;
@@ -96,13 +114,24 @@ export function spawnStdioCommand(
     // Node keeps a pipe past stdio open after the child exits, and the watcher waits on it.
     child.once("exit", () => watch.end());
   }
-  /** Kills what the command left in its group in the scope, in or out of its process group. */
-  const killDetached = () => {
-    const group = /^\/sys\/fs\/cgroup\/.+\/t3-mcp-\d+$/m.exec(report)?.[0];
-    if (group === undefined) return;
-    try {
-      NodeFS.writeFileSync(`${group}/cgroup.kill`, "1");
-    } catch {}
-  };
-  return Object.assign(child, { killDetached });
+  const ownGroup = () => /^\/sys\/fs\/cgroup\/.+\/t3-mcp-\d+$/m.exec(report)?.[0];
+  return Object.assign(child, {
+    /** Kills what the command left in its group in the scope, in or out of its process group. */
+    killDetached: () => {
+      const group = ownGroup();
+      if (group === undefined) return;
+      try {
+        NodeFS.writeFileSync(`${group}/cgroup.kill`, "1");
+      } catch {}
+    },
+    detachedRuns: () => {
+      const group = ownGroup();
+      if (group === undefined) return false;
+      try {
+        return NodeFS.readFileSync(`${group}/cgroup.events`, "utf8").includes("populated 1");
+      } catch {
+        return false;
+      }
+    },
+  });
 }

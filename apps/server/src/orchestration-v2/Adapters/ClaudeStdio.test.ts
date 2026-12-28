@@ -236,7 +236,7 @@ it.effect("uses a saved tool list only for the same folder and program", () =>
       Queue.take(savedLists).pipe(
         Effect.repeat({ until: (text) => text.includes(`"name":"${name}"`) }),
       );
-    const open = Effect.fn(function* (cwd: string) {
+    const open = Effect.fn(function* (cwd: string, PATH = home) {
       const route = yield* openCatalogRoute({
         server: {
           name: "files",
@@ -245,7 +245,7 @@ it.effect("uses a saved tool list only for the same folder and program", () =>
         session: makeMcpSession(ThreadId.make("thread-key")),
         directory: path.join(home, "lists"),
         cwd,
-        environment: { PATH: home },
+        environment: { PATH },
         connect: () => {
           starts++;
           return {
@@ -301,5 +301,18 @@ it.effect("uses a saved tool list only for the same folder and program", () =>
     yield* fs.writeFileString(bin, "version 2");
     yield* open(one);
     assert.strictEqual(starts, 4, "an updated program");
+
+    // The command is looked up from the folder it starts in, and so is the program in the key.
+    const local = path.join(one, "tools", "files-mcp");
+    yield* fs.makeDirectory(path.dirname(local));
+    yield* fs.writeFileString(local, "v1");
+    yield* fs.chmod(local, 0o755);
+    yield* open(one, "tools");
+    yield* saved("second");
+    yield* open(one, "tools");
+    assert.strictEqual(starts, 5);
+    yield* fs.writeFileString(local, "version 2");
+    yield* open(one, "tools");
+    assert.strictEqual(starts, 6, "an updated program in a relative PATH folder");
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );

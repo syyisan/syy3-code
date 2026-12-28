@@ -25,6 +25,8 @@ const canMakeScopes =
 const post = (method: string, id = 1) =>
   new TextEncoder().encode(JSON.stringify({ jsonrpc: "2.0", id, method, params: {} }));
 
+const soon = <A>(wait: Promise<A>) => Effect.promise(() => wait).pipe(Effect.timeout("10 seconds"));
+
 /** A folder whose FIFO stays open while anything a command started still runs. */
 const makeFixture = Effect.gen(function* () {
   const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-stdio-command-"));
@@ -76,9 +78,9 @@ describe.skipIf(platform === "win32")("MCP command process", () => {
       const { start, started, stopped } = yield* makeFixture;
       const connection = connectStdio(start(stubborn), () => {});
       yield* Effect.promise(() => connection.initialize({ method: "initialize", id: 1 }));
-      yield* Effect.promise(() => started);
+      yield* soon(started);
       connection.close();
-      yield* Effect.promise(() => stopped);
+      yield* soon(stopped);
     }).pipe(Effect.scoped),
   );
 
@@ -86,10 +88,33 @@ describe.skipIf(platform === "win32")("MCP command process", () => {
     Effect.gen(function* () {
       const { start, started, stopped } = yield* makeFixture;
       const child = start(stubborn);
-      yield* Effect.promise(() => started);
+      yield* soon(started);
       // A dying server's descriptors close; the kernel would do this for it.
       for (const pipe of child.stdio) pipe?.destroy();
-      yield* Effect.promise(() => stopped);
+      yield* soon(stopped);
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("waits no longer than a command that ends on its own", () =>
+    Effect.gen(function* () {
+      const { start } = yield* makeFixture;
+      const connection = connectStdio(start(`read -r line; ${answer}; cat`), () => {});
+      yield* Effect.promise(() => connection.initialize({ method: "initialize", id: 1 }));
+      connection.close();
+      // The kill comes after 2 s, so an earlier end is the watcher's.
+      yield* Effect.promise(() => connection.stopped).pipe(Effect.timeout("1500 millis"));
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("gives up waiting for a command whose exit never arrives", () =>
+    Effect.gen(function* () {
+      const { start, started } = yield* makeFixture;
+      const child = start(stubborn);
+      const connection = connectStdio(child, () => {});
+      yield* soon(started);
+      child.removeAllListeners("exit");
+      connection.close();
+      yield* Effect.promise(() => connection.stopped).pipe(Effect.timeout("4 seconds"));
     }).pipe(Effect.scoped),
   );
 
@@ -97,8 +122,8 @@ describe.skipIf(platform === "win32")("MCP command process", () => {
     Effect.gen(function* () {
       const { start, started, stopped } = yield* makeFixture;
       connectStdio(start("sleep 600 > alive &\nread -r line"), () => {}).send({ method: "go" });
-      yield* Effect.promise(() => started);
-      yield* Effect.promise(() => stopped);
+      yield* soon(started);
+      yield* soon(stopped);
     }).pipe(Effect.scoped),
   );
 
@@ -108,9 +133,9 @@ describe.skipIf(platform === "win32")("MCP command process", () => {
       const spawn = LaunchedChild.makeLaunch(yield* ChildProcessSpawner.ChildProcessSpawner);
       const connection = connectStdio(start(stubborn, spawn), () => {});
       yield* Effect.promise(() => connection.initialize({ method: "initialize", id: 1 }));
-      yield* Effect.promise(() => started);
+      yield* soon(started);
       connection.close();
-      yield* Effect.promise(() => stopped);
+      yield* soon(stopped);
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
@@ -136,14 +161,14 @@ describe.skipIf(platform === "win32")("MCP command process", () => {
         (id) => route.handle("POST", "session", post("tools/call", id)),
         { concurrency: "unbounded" },
       );
-      yield* Effect.promise(() => started);
+      yield* soon(started);
       for (const reply of replies) {
         const text = yield* Effect.promise(() => HttpServerResponse.toWeb(reply).text());
         assert.include(text, "failed to start or timed out");
       }
       assert.strictEqual(starts, 1);
       assert.isTrue(route.failed());
-      yield* Effect.promise(() => stopped);
+      yield* soon(stopped);
     }).pipe(Effect.scoped),
   );
 
@@ -160,11 +185,11 @@ describe.skipIf(platform === "win32")("MCP command process", () => {
       const opening = yield* route
         .handle("POST", undefined, post("initialize"))
         .pipe(Effect.forkChild({ startImmediately: true }));
-      yield* Effect.promise(() => started);
+      yield* soon(started);
       yield* Effect.promise(route.close);
       // Closing waits for the group, so a caller can remove the folder next.
       for (const pid of pids) assert.throws(() => signalProcessGroup(pid, 0));
-      yield* Effect.promise(() => stopped);
+      yield* soon(stopped);
       yield* Fiber.await(opening);
       assert.strictEqual((yield* route.handle("POST", undefined, post("initialize"))).status, 404);
     }).pipe(Effect.scoped),
@@ -241,7 +266,7 @@ read -r line`),
       const broken = yield* Effect.promise(() => connection.ask({ method: "tools/call", id: 2 }));
       assert.include(JSON.stringify(broken.error), "invalid response");
       connection.close();
-      yield* Effect.promise(() => connection.stopped);
+      yield* soon(connection.stopped);
     }).pipe(Effect.scoped),
   );
 
@@ -255,7 +280,7 @@ while :; do printf '%s' xxxxxxxxxxxxxxxx; done`),
         () => {},
         1_000_000,
       );
-      yield* Effect.promise(() => started);
+      yield* soon(started);
       const failed = yield* Effect.promise(() =>
         connection.ask({ method: "tools/call", id: 1 }).then(
           () => undefined,
@@ -263,8 +288,8 @@ while :; do printf '%s' xxxxxxxxxxxxxxxx; done`),
         ),
       );
       assert.strictEqual(failed, "MCP server stopped");
-      yield* Effect.promise(() => connection.stopped);
-      yield* Effect.promise(() => stopped);
+      yield* soon(connection.stopped);
+      yield* soon(stopped);
     }).pipe(Effect.scoped),
   );
 
@@ -298,16 +323,33 @@ while :; do printf '%s' xxxxxxxxxxxxxxxx; done`),
         if (end === "close") {
           const connection = connectStdio(child, () => {});
           yield* Effect.promise(() => connection.initialize({ method: "initialize", id: 1 }));
-          yield* Effect.promise(() => started);
+          yield* soon(started);
           connection.close();
-          yield* Effect.promise(() => connection.stopped);
+          yield* soon(connection.stopped);
         } else {
-          yield* Effect.promise(() => started);
+          yield* soon(started);
           for (const pipe of child.stdio) pipe?.destroy();
         }
-        yield* Effect.promise(() => stopped);
+        yield* soon(stopped);
         assert.isNull(agent.exitCode, "the agent's own process keeps running");
       }
+      const { dir } = yield* makeFixture;
+      const polite = connectStdio(
+        spawnStdioCommand(
+          {
+            command: "/bin/sh",
+            args: ["-c", `read -r line; ${answer}; cat`],
+            shell: false,
+            cwd: dir,
+            env: process.env,
+          },
+          { platform, scope: { unit, agentPid: agent.pid } },
+        ),
+        () => {},
+      );
+      yield* Effect.promise(() => polite.initialize({ method: "initialize", id: 1 }));
+      polite.close();
+      yield* Effect.promise(() => polite.stopped).pipe(Effect.timeout("1500 millis"));
     }).pipe(Effect.scoped),
   );
 });

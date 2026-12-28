@@ -107,7 +107,7 @@ export class McpGateway extends Context.Service<
     readonly forgetThread: (threadId: ThreadId) => Effect.Effect<void>;
     readonly revokeCredential: (credentialId: string) => Effect.Effect<void>;
     /**
-     * Stops the commands of sessions whose credential expired. Their routes stay, since a turn
+     * Stops the idle commands of sessions whose credential expired. Their routes stay, since a turn
      * revives the credential and the next call then starts the command again.
      */
     readonly stopCommands: (credentialIds: ReadonlySet<string>) => Effect.Effect<void>;

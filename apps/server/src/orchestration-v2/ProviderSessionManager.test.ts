@@ -647,6 +647,7 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
       readonly providerSessionId: ProviderSessionId;
       readonly initialProviderItemIdentityVersion?: 2;
       readonly backgroundCompaction?: Effect.Effect<boolean>;
+      readonly serverStopping?: () => boolean;
     }) => Effect.Effect<void>;
     readonly hasPendingBackgroundWork?: Effect.Effect<boolean>;
     readonly hasPendingBackgroundWorkForThread?: Effect.Effect<boolean>;
@@ -931,6 +932,7 @@ function layerTest(input: {
     readonly providerSessionId: ProviderSessionId;
     readonly initialProviderItemIdentityVersion?: 2;
     readonly backgroundCompaction?: Effect.Effect<boolean>;
+    readonly serverStopping?: () => boolean;
   }) => Effect.Effect<void>;
   readonly failReleaseEventWrites?: boolean;
   readonly flakyReleaseWrites?: FlakyReleaseWrites;
@@ -4581,6 +4583,7 @@ it.effect.each(["completed", "interrupted"] as const)(
 it.effect("ProviderSessionManagerV2 interrupts event subscriptions on server shutdown", () =>
   Effect.gen(function* () {
     const state = yield* Ref.make(emptyState);
+    let serverStopping: (() => boolean) | undefined;
     const effect = Effect.gen(function* () {
       const eventSink = yield* EventSink.EventSinkV2;
       const idAllocator = yield* IdAllocator.IdAllocatorV2;
@@ -4611,13 +4614,26 @@ it.effect("ProviderSessionManagerV2 interrupts event subscriptions on server shu
       });
       assert.isTrue(Option.isSome(yield* activeSubscription.events.pipe(Stream.runHead)));
 
+      assert.isFalse(serverStopping?.());
       yield* manager.shutdown;
+      assert.isTrue(serverStopping?.(), "a closing session learns not to wait long");
 
       const exit = yield* bufferedSubscription.events.pipe(Stream.runCollect, Effect.exit);
       assert.isTrue(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause));
     });
 
-    yield* effect.pipe(Effect.provide(layerTest({ state, idleTimeoutMs: 60_000 })));
+    yield* effect.pipe(
+      Effect.provide(
+        layerTest({
+          state,
+          idleTimeoutMs: 60_000,
+          beforeOpen: (input) =>
+            Effect.sync(() => {
+              serverStopping = input.serverStopping;
+            }),
+        }),
+      ),
+    );
   }),
 );
 

@@ -3,6 +3,7 @@ import * as NodeCrypto from "node:crypto";
 
 import type { McpStdioTransport } from "@t3tools/contracts";
 import type { McpProviderSessionConfig } from "@t3tools/provider-core/server/mcpSession";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import { resolveCommandPath } from "@t3tools/shared/shell";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
@@ -49,6 +50,30 @@ const lastingVariables = (environment: NodeJS.ProcessEnv) =>
 const digest = (value: unknown) =>
   NodeCrypto.createHash("sha256").update(stringify(value)).digest("hex");
 
+/** Finds commands as a process started in `cwd` would, where `PATH` can name folders relative to it. */
+export const environmentIn = Effect.fn("StdioCatalog.environmentIn")(function* (
+  environment: NodeJS.ProcessEnv,
+  cwd: string,
+) {
+  const path = yield* Path.Path;
+  const windows = (yield* HostProcess.Platform) === "win32";
+  const delimiter = windows ? ";" : ":";
+  // An empty entry means the current folder, except on Windows, which can also quote one.
+  const isRelative = (folder: string) =>
+    folder === "" ? !windows : !path.isAbsolute(folder.replace(/^"/, ""));
+  return Object.fromEntries(
+    Object.entries(environment).map(([key, value]) => [
+      key,
+      /^path$/i.test(key) && value
+        ? value
+            .split(delimiter)
+            .map((folder) => (isRelative(folder) ? path.resolve(cwd, folder) : folder))
+            .join(delimiter)
+        : value,
+    ]),
+  );
+});
+
 /** Which file a command runs, so an updated program never gets the list of the one before it. */
 const executableIdentity = Effect.fn("StdioCatalog.executableIdentity")(
   function* (command: string, cwd: string, env: NodeJS.ProcessEnv) {
@@ -56,7 +81,7 @@ const executableIdentity = Effect.fn("StdioCatalog.executableIdentity")(
     const path = yield* Path.Path;
     const found = /[\\/]/.test(command)
       ? path.resolve(cwd, command)
-      : yield* resolveCommandPath(command, { env });
+      : yield* resolveCommandPath(command, { env: yield* environmentIn(env, cwd) });
     if (found === null) return null;
     const file = yield* fs.realPath(found);
     const { size, mtime, ino } = yield* fs.stat(file);

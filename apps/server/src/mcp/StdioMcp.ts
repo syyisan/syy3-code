@@ -97,61 +97,49 @@ export function connectStdio(
       else trackJob(job);
     });
   }
-  const killDetached = () => {
-    if ("killDetached" in child) child.killDetached();
+  const signal = (name: NodeJS.Signals | 0) => {
+    try {
+      if (child.pid) signalProcessGroup(child.pid, name);
+      else if (name) child.kill(name);
+      return child.pid !== undefined;
+    } catch {
+      return false;
+    }
   };
+  /** Whether anything the command started may still run. */
+  const leavesProcesses = () =>
+    "killsTree" in child
+      ? job === undefined || job.pids().length > 0
+      : signal(0) || child.detachedRuns();
+  const waitUntil = Effect.fnUntraced(function* (done: () => boolean, ms: number) {
+    for (let waited = 0; waited < ms && !done(); waited += 50) yield* Effect.sleep(50);
+  });
+  // Bounded throughout: a lost "exit" must not hold back the next start.
+  const stop = Effect.gen(function* () {
+    // npx can exit before its children. Give everything time to clean up after EOF and SIGINT.
+    yield* waitUntil(() => exited && !leavesProcesses(), 2_000);
+    if ("killsTree" in child) {
+      // A Windows tree kill is always forced.
+      const left = job?.pids() ?? [];
+      if (job) stopJob(job);
+      else child.kill("SIGKILL");
+      // They end after the call, and each keeps its folder in use until then.
+      yield* waitUntil(() => exited && !left.some(isRunning), 1_000);
+    } else if (!exited || leavesProcesses()) {
+      signal("SIGKILL");
+      child.killDetached();
+      yield* waitUntil(() => exited && !leavesProcesses(), 1_000);
+    }
+    stopped.resolve();
+  });
   const close = () => {
     if (closed) return;
     closed = true;
     for (const request of pending.values()) request.reject(new Error("MCP server stopped"));
     pending.clear();
     child.stdin?.end();
-    // npx can exit before its children. Give the whole group time to clean up after SIGINT.
-    const signal = (name: NodeJS.Signals) => {
-      try {
-        // A Windows tree kill is always forced. Give stdin EOF a chance first.
-        if ("killsTree" in child) {
-          if (name === "SIGKILL") {
-            if (job) stopJob(job);
-            else child.kill(name);
-          }
-        } else if (child.pid) signalProcessGroup(child.pid, name);
-        else child.kill(name);
-        return true;
-      } catch {
-        return false;
-      }
-    };
-    const waitUntil = Effect.fnUntraced(function* (done: () => boolean, ms: number) {
-      for (let waited = 0; waited < ms && !done(); waited += 50) yield* Effect.sleep(50);
-    });
-    const groupRuns = () => {
-      try {
-        if (!("killsTree" in child) && child.pid) signalProcessGroup(child.pid, 0);
-        else return false;
-        return true;
-      } catch {
-        return false;
-      }
-    };
-    if (signal("SIGINT")) {
-      Effect.runFork(
-        Effect.gen(function* () {
-          // Only a Windows job says that nothing is left. A Unix group still holds its watcher.
-          yield* waitUntil(() => exited && job?.pids().length === 0, 2_000);
-          const left = job?.pids() ?? [];
-          signal("SIGKILL");
-          killDetached();
-          // They end after the call, and on Windows each keeps its folder in use until then.
-          yield* waitUntil(() => !left.some(isRunning) && !groupRuns(), 1_000);
-          if (exited || child.pid === undefined) stopped.resolve();
-          else child.once("exit", () => stopped.resolve());
-        }),
-      );
-    } else {
-      killDetached();
-      stopped.resolve();
-    }
+    if (!("killsTree" in child)) signal("SIGINT");
+    Effect.runFork(stop);
   };
   // Allow a buffered final reply to drain, but a helper may keep stdout open after a crash.
   child.once("exit", () => {
@@ -160,7 +148,10 @@ export function connectStdio(
   });
   child.once("close", close).once("error", () => {
     // Without a pid it never ran, so no exit follows.
-    if (child.pid === undefined) stopped.resolve();
+    if (child.pid === undefined) {
+      exited = true;
+      stopped.resolve();
+    }
     close();
   });
   child.stdin!.on("error", close);
@@ -709,8 +700,10 @@ export const makeStdioRoute = Effect.fn("McpGateway.makeStdioRoute")(function* <
       session,
       post,
       close,
-      /** Stops the command but keeps the session, whose next call starts it again. */
-      stop: () => live?.close(),
+      /** Stops an idle command but keeps the session, whose next call starts it again. */
+      stop: () => {
+        if (hello && calls === 0) live?.close();
+      },
       initialized: () => !!hello,
       failed: () => ready !== undefined && live === undefined,
       busy: () => calls > 0,

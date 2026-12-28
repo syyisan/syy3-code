@@ -983,6 +983,7 @@ export const layerWithOptions = (
       const layerScope = yield* Effect.scope;
       // Group signals stop providers before restart capture; drop post-signal events so recovery owns that state.
       const shutdownSignal = { received: false };
+      let shuttingDown = false;
       const onShutdownSignal = () => {
         shutdownSignal.received = true;
       };
@@ -4606,6 +4607,7 @@ export const layerWithOptions = (
       // Shutdown must fit the launcher's 5 s deadline with up to 15 sessions.
       const sessionScopes = yield* Scope.make("parallel");
       const shutdown = Effect.gen(function* () {
+        shuttingDown = true;
         const activeSessions = [...(yield* Ref.get(sessions)).values()];
         yield* Effect.forEach(
           activeSessions,
@@ -4821,6 +4823,7 @@ export const layerWithOptions = (
                           modelSelection: input.modelSelection,
                           runtimePolicy: input.runtimePolicy,
                           promptSuggestions: promptSuggestionsEnabled,
+                          serverStopping: () => shuttingDown || shutdownSignal.received,
                           backgroundCompaction: BACKGROUND_COMPACTION_AWAITING_EVALS.has(
                             adapter.driver,
                           )

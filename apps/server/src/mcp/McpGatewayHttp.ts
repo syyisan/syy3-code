@@ -392,8 +392,7 @@ export const layerExpiryWatch = Layer.effectDiscard(
     const registry = yield* McpSessionRegistry.McpSessionRegistry;
     const gateway = yield* McpGateway.McpGateway;
     yield* Effect.sleep("5 minutes").pipe(
-      Effect.andThen(registry.expiredSessions),
-      Effect.flatMap(gateway.stopCommands),
+      Effect.andThen(registry.stopExpired(gateway.stopCommands)),
       Effect.forever,
       Effect.forkScoped,
     );

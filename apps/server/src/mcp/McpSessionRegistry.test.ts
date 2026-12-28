@@ -253,7 +253,7 @@ it.effect("does not keep credentials of other threads alive", () =>
   }),
 );
 
-it.effect("reports idle sessions without a request, until a turn revives them", () =>
+it.effect("stops idle sessions without a request, and revives none before it is stopped", () =>
   Effect.gen(function* () {
     let timestamp = 1_000;
     const registry = yield* makeRegistry(() => timestamp);
@@ -262,12 +262,22 @@ it.effect("reports idle sessions without a request, until a turn revives them", 
       threadId,
       providerInstanceId: ProviderInstanceId.make("claude"),
     });
+    const order: Array<string> = [];
+    const stop = (ids: ReadonlySet<string>) =>
+      Effect.yieldNow.pipe(Effect.andThen(Effect.sync(() => void order.push(...ids))));
     timestamp += 100;
-    expect([...(yield* registry.expiredSessions)]).toEqual([]);
+    yield* registry.stopExpired(stop);
+    expect(order).toEqual([]);
     timestamp += 1;
-    expect([...(yield* registry.expiredSessions)]).toEqual([config.providerSessionId]);
+    const stopping = yield* registry
+      .stopExpired(stop)
+      .pipe(Effect.forkChild({ startImmediately: true }));
     yield* registry.touch(threadId);
-    expect([...(yield* registry.expiredSessions)]).toEqual([]);
+    order.push("touched");
+    yield* Fiber.join(stopping);
+    expect(order).toEqual([config.providerSessionId, "touched"]);
+    yield* registry.stopExpired(stop);
+    expect(order).toHaveLength(2);
   }),
 );
 

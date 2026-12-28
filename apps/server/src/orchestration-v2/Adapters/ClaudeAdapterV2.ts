@@ -2220,7 +2220,7 @@ export const layerQueryRunner: Layer.Layer<
           // Stop polling the dead CLI's pid at once, but give MCP commands time to exit.
           descendants.retire();
           leftoversStopped = runFork(
-            startedStdio ? Effect.delay(descendants.stop, "2 seconds") : descendants.stop,
+            Effect.promise(async () => commandsClosed).pipe(Effect.andThen(descendants.stop)),
           );
         };
         child.once("exit", endCommands);
@@ -18332,8 +18332,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             yield* existing.query.close.pipe(Effect.ignore);
             // What follows can remove the folder they run in, which Windows refuses until they end.
             if (existing.query.commandsEnded !== undefined) {
+              // A stopping server has 5 s in all, and what it leaves stops without it.
               yield* Effect.interruptible(existing.query.commandsEnded).pipe(
-                Effect.timeoutOption("10 seconds"),
+                Effect.timeoutOption(input.serverStopping?.() ? "1 second" : "10 seconds"),
               );
             }
           }

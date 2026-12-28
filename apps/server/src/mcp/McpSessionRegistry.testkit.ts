@@ -30,7 +30,7 @@ export const layer = Layer.succeed(
     attributeHarnessSessions: () => Effect.void,
     harnessSessionThread: () => Effect.undefined,
     touch: () => Effect.void,
-    expiredSessions: Effect.succeed(new Set()),
+    stopExpired: () => Effect.void,
     revokeProviderSession: () => Effect.void,
     revokeThread: () => Effect.void,
     revokeAll: Effect.void,

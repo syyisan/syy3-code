@@ -102,7 +102,7 @@ const registry = Layer.succeed(
     harnessSessionThread: () => Effect.undefined,
     resolve: (token) => Effect.succeed(sessions.get(token)),
     touch: () => Effect.void,
-    expiredSessions: Effect.succeed(new Set()),
+    stopExpired: () => Effect.void,
     revokeProviderSession: () => Effect.void,
     revokeThread: () => Effect.void,
     revokeAll: Effect.void,
@@ -1359,7 +1359,7 @@ it.effect("stops the commands of an idle session whose credential expired", () =
         ),
         Layer.provide(
           Layer.mock(McpSessionRegistry.McpSessionRegistry)({
-            expiredSessions: Ref.get(expired),
+            stopExpired: (stop) => Ref.get(expired).pipe(Effect.flatMap(stop)),
           }),
         ),
       ),

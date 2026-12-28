@@ -596,6 +596,8 @@ export interface ProviderAdapterV2OpenSessionInput {
    */
   readonly requireExistingSession?: boolean;
   readonly initialProviderItemIdentityVersion?: 2;
+  /** The whole server is stopping, so closing the session must not wait long. */
+  readonly serverStopping?: () => boolean;
 }
 
 export interface ProviderAdapterV2EnsureThreadInput {

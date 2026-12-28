@@ -11,7 +11,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
-import { openCatalogRoute } from "../../mcp/StdioCatalog.ts";
+import { environmentIn, openCatalogRoute } from "../../mcp/StdioCatalog.ts";
 import { spawnStdioCommand } from "../../mcp/StdioCommand.ts";
 import { connectStdio, StdioRoutes, type StdioServer } from "../../mcp/StdioMcp.ts";
 import type * as LaunchedChild from "../../process/launchedChild.ts";
@@ -188,7 +188,7 @@ export const prepareClaudeStdio = Effect.fn("ClaudeAdapter.prepareStdio")(
         ...(input.cliMarker && { T3CODE_CLAUDE_CLI: input.cliMarker }),
       };
       const command = yield* resolveSpawnCommand(transport.command, transport.args, {
-        env: environment,
+        env: yield* environmentIn(environment, cwd),
       });
       const connect = (push: Parameters<typeof connectStdio>[1]) => {
         const child = spawnStdioCommand(
