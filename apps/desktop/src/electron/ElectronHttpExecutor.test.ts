@@ -228,7 +228,7 @@ describe("ElectronHttpExecutor idle timeout", () => {
   it("fails a file past the end of the release when the caller cancels its digest check", async () => {
     using download = startDownload("", LARGE_RELEASE);
 
-    const { request } = await download.stallAfterWriting(LARGE_RELEASE);
+    const { request } = await download.interruptAfterWriting(LARGE_RELEASE);
     const opened = download.readOpened();
     respond(request, 416, { "content-range": `bytes */${LARGE_RELEASE.length}` }, "");
     await opened;
@@ -240,7 +240,7 @@ describe("ElectronHttpExecutor idle timeout", () => {
   it("fails a file past the end of the release whose bytes do not match it", async () => {
     using download = startDownload("", LARGE_RELEASE);
 
-    const { request } = await download.stallAfterWriting(`b${LARGE_RELEASE.slice(1)}`);
+    const { request } = await download.interruptAfterWriting(`b${LARGE_RELEASE.slice(1)}`);
     respond(request, 416, { "content-range": `bytes */${LARGE_RELEASE.length}` }, "");
 
     await expect(download.result).rejects.toMatchObject({ code: "ERR_CHECKSUM_MISMATCH" });

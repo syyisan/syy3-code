@@ -804,7 +804,7 @@ export class WindowsPackagedPayloadValidationError extends Schema.TaggedError<Wi
       return `Windows packaged payload contains ${String(this.fileCount)} files; expected at most ${String(this.fileLimit)}.`;
     }
     if (this.reason === "unpacked-native-missing") {
-      return `Windows server sidecar is missing ${String(this.missingFiles?.length ?? 0)} unpacked native files.`;
+      return `Windows server sidecar is missing ${String(this.missingFiles?.length ?? 0)} unpacked files.`;
     }
     if (this.reason === "resource-monitor-missing") {
       return "Windows packaged payload is missing the resource monitor executable.";
@@ -3109,6 +3109,8 @@ export const stageWslRuntimeArchive = Effect.fn("stageWslRuntimeArchive")(functi
   readonly sourceArchivePath: string;
   readonly archivePath: string;
   readonly hashPath: string;
+  readonly appVersion: string;
+  readonly arch: typeof BuildArch.Type;
 }) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -3117,6 +3119,13 @@ export const stageWslRuntimeArchive = Effect.fn("stageWslRuntimeArchive")(functi
     .pipe(Effect.orElseSucceed(() => false));
   if (!sourceExists) {
     return yield* new WslRuntimeArchiveMissingError({ archivePath: input.sourceArchivePath });
+  }
+  const expectedName = `t3-${input.appVersion}-linux-${input.arch}.tar.gz`;
+  if (path.basename(input.sourceArchivePath) !== expectedName) {
+    return yield* new WslRuntimeArchiveNameError({
+      archivePath: input.sourceArchivePath,
+      expectedName,
+    });
   }
   yield* fs.makeDirectory(path.dirname(input.archivePath), { recursive: true });
   yield* fs.copyFile(input.sourceArchivePath, input.archivePath);
@@ -4259,18 +4268,12 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
     options.wslRuntime !== undefined &&
     bundlesWslRuntime({ platform: options.platform, runtimeArchivePath: options.wslRuntime })
   ) {
-    // Only the file name carries the archive's version.
-    const expectedName = `t3-${appVersion}-linux-${options.arch}.tar.gz`;
-    if (path.basename(options.wslRuntime) !== expectedName) {
-      return yield* new WslRuntimeArchiveNameError({
-        archivePath: options.wslRuntime,
-        expectedName,
-      });
-    }
     yield* stageWslRuntimeArchive({
       sourceArchivePath: options.wslRuntime,
       archivePath: path.join(stageAppDir, WSL_RUNTIME_ARCHIVE_EXTRA_RESOURCE.from),
       hashPath: path.join(stageAppDir, WSL_RUNTIME_ARCHIVE_HASH_EXTRA_RESOURCE.from),
+      appVersion,
+      arch: options.arch,
     });
   }
 
