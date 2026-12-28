@@ -26,6 +26,64 @@ const project = (id: string, repository: string, origin?: string) =>
 describe("resolveIssueLinkTarget", () => {
   const projects = [project("p1", "acme/api"), project("p2", "acme/web")];
 
+  it("opens a Jira link through the bound account on that exact site", () => {
+    const jira = IssueTrackerKind.make("jira");
+    const accountId = IssueTrackerAccountId.make("jira-company");
+    const primary = {
+      tracker: jira,
+      displayName: "Jira",
+      host: "acme.atlassian.net",
+      scopeNoun: "project",
+      credential: { label: "API token", helpUrl: null },
+      connected: true,
+      account: "First account",
+      detail: null,
+      workspace: "acme.atlassian.net",
+      scopes: [],
+    };
+    const trackers = {
+      trackers: [primary],
+      accounts: [
+        {
+          ...primary,
+          accountId,
+          host: "company.atlassian.net",
+          workspace: "company.atlassian.net",
+        },
+      ],
+      bindings: {
+        [ProjectId.make("p1")]: { tracker: jira, scope: "ENG" },
+      },
+      accountBindings: {
+        [ProjectId.make("p2")]: { tracker: jira, accountId, scope: "ENG" },
+      },
+    };
+    expect(
+      resolveIssueLinkTarget({
+        url: "https://company.atlassian.net/browse/ENG-123?focusedCommentId=15",
+        projects,
+        trackers,
+        preferredProjectId: ProjectId.make("p1"),
+      })?.ref,
+    ).toEqual({
+      projectId: "p2",
+      tracker: jira,
+      host: "company.atlassian.net",
+      scope: "ENG",
+      key: "ENG-123",
+    });
+    expect(
+      resolveIssueLinkTarget({
+        url: "https://foreign.atlassian.net/browse/ENG-123",
+        projects,
+        trackers,
+      }),
+    ).toBeNull();
+    expect(mayContainStandaloneIssueLink("https://company.atlassian.net/browse/ENG-123")).toBe(
+      true,
+    );
+  });
+
   it.each([
     {
       name: "reads an issue through the project bound to its repository",

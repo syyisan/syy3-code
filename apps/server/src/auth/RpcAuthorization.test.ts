@@ -48,6 +48,13 @@ describe("RPC authorization scopes", () => {
     expect(new Set(Object.keys(RPC_REQUIRED_SCOPES))).toEqual(new Set(WsRpcGroup.requests.keys()));
   });
 
+  it("requires settings write access to change issue tracker credentials or bindings", () => {
+    expect(requiredScopeForRpcMethod(WS_METHODS.issueTrackersConnect)).toBe(AuthSettingsWriteScope);
+    expect(requiredScopeForRpcMethod(WS_METHODS.issueTrackersBindProject)).toBe(
+      AuthSettingsWriteScope,
+    );
+  });
+
   it("keeps webhook delivery logs, which hold request bodies, behind operate scope", () => {
     for (const method of [
       WS_METHODS.scheduledTasksListWebhookDeliveries,
