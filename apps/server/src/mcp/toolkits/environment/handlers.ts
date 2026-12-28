@@ -6,7 +6,9 @@ import * as ThreadCommandExecutor from "../../../orchestration-v2/ThreadCommandE
 import * as Settings from "../../../serverSettings.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
-import { readCaller, unavailable } from "../../threadAccess.ts";
+import { assertNotLinked } from "../../linkOrigin.ts";
+import { assertFullAccess, readCaller, unavailable } from "../../threadAccess.ts";
+import { readMcpServers, updateMcpServer } from "./mcpServers.ts";
 import { EnvironmentToolkit } from "./tools.ts";
 
 export function preferences(settings: ServerSettings) {
@@ -94,6 +96,37 @@ export const layer = McpToolAccess.toLayer(EnvironmentToolkit, {
         return preferences(
           yield* settings.updateSettings(patch).pipe(Effect.mapError(unavailable)),
         );
+      });
+      return yield* scope.thread === undefined
+        ? update
+        : executor.withLock(scope.thread.threadId, update);
+    }),
+  ),
+  // Commands, arguments and addresses can name what the user would not show a narrower caller.
+  t3_mcp_servers_read: McpToolAccess.reads(({ projectId }) =>
+    Effect.gen(function* () {
+      const caller = yield* access;
+      yield* assertNotLinked(caller, "read this environment's MCP servers");
+      yield* assertFullAccess(
+        caller,
+        "Reading MCP servers needs a full-access/default calling thread or a full-access client.",
+      );
+      return yield* readMcpServers(projectId);
+    }),
+  ),
+  t3_mcp_server_update: McpToolAccess.writesEnvironment(({ projectId, name, server }, check) =>
+    Effect.gen(function* () {
+      const scope = yield* McpInvocationContext.McpInvocationContext;
+      const executor = yield* ThreadCommandExecutor.ThreadCommandExecutor;
+      const update = Effect.gen(function* () {
+        const { caller } = yield* check;
+        yield* access;
+        return yield* updateMcpServer({
+          projectId,
+          name,
+          server,
+          callerProjectId: caller?.projectId,
+        });
       });
       return yield* scope.thread === undefined
         ? update

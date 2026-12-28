@@ -18,6 +18,8 @@ import * as Environment from "../../../environment/ServerEnvironment.ts";
 import * as HostResources from "../../../resourceMonitor/HostResources.ts";
 import * as ThreadCommandExecutor from "../../../orchestration-v2/ThreadCommandExecutor.ts";
 import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
+import * as Project from "../../../project/ProjectService.ts";
+import * as SecretRequests from "../../../secrets/SecretRequests.ts";
 import * as Settings from "../../../serverSettings.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
@@ -64,6 +66,8 @@ const layerEnvironment = (overrides: {
         ? {}
         : { updateSettings: overrides.updateSettings }),
     }),
+    Layer.mock(Project.ProjectService)({}),
+    Layer.mock(SecretRequests.SecretRequests)({}),
     Layer.mock(HostResources.HostResources)({
       read: Effect.succeed({
         sampledAt: 0,
