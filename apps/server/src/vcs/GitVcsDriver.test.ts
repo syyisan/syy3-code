@@ -642,19 +642,43 @@ it.effect.each(["interrupt", "timeout"] as const)(
 );
 
 const checkpointLfsStorageCases = [
-  undefined,
-  "lfs objects\u00a0",
-  " lfs objects",
-  ...(HostProcess.Platform.defaultValue() === "win32" ? [] : ["lfs objects "]),
+  { configuredStorage: undefined, prepared: false },
+  { configuredStorage: undefined, prepared: true },
+  ...[
+    "lfs objects\u00a0",
+    " lfs objects",
+    ...(HostProcess.Platform.defaultValue() === "win32" ? [] : ["lfs objects "]),
+  ].map((configuredStorage) => ({ configuredStorage, prepared: false })),
 ];
 
+/** Fails `git add` as the staging deadline would while `state.timeOut` is set. */
+const makeDriverTimingOut = Effect.fnUntraced(function* (state: { timeOut: boolean }) {
+  const live = yield* VcsProcess.VcsProcess;
+  return yield* GitVcsDriver.makeVcsDriverShape().pipe(
+    Effect.provideService(VcsProcess.VcsProcess, {
+      run: (input) =>
+        state.timeOut && input.args.includes("add") && (input.timeoutMs ?? 30_000) <= 30_000
+          ? Effect.fail(
+              new VcsProcessTimeoutError({
+                operation: input.operation,
+                command: "git",
+                cwd: input.cwd,
+                timeoutMs: 30_000,
+              }),
+            )
+          : live.run(input),
+    }),
+  );
+});
+
 it.effect.each(checkpointLfsStorageCases)(
-  "checkpoint staging moves Git LFS objects into configured storage %s",
-  (configuredStorage) =>
+  "checkpoint staging moves Git LFS objects into configured storage $configuredStorage (prepared after a timeout: $prepared)",
+  ({ configuredStorage, prepared }) =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
-      const driver = yield* GitVcsDriver.makeVcsDriverShape();
+      const state = { timeOut: false };
+      const driver = yield* makeDriverTimingOut(state);
       const sandbox = yield* fs.makeTempDirectoryScoped({ prefix: "t3-lfs-checkpoint-" });
       const cwd = path.join(sandbox, "repo");
       yield* fs.makeDirectory(cwd);
@@ -682,7 +706,22 @@ it.effect.each(checkpointLfsStorageCases)(
       if (configuredStorage !== undefined) yield* git(["config", "lfs.storage", configuredStorage]);
       yield* fs.writeFileString(path.join(cwd, ".gitattributes"), "*.npz filter=lfs-standin\n");
       yield* fs.writeFileString(path.join(cwd, "weights.npz"), "large untracked data\n");
+      // Older than the index, so Git trusts its stat data instead of filtering it again.
+      yield* fs.utimes(path.join(cwd, "weights.npz"), 1_700_000_000, 1_700_000_000);
 
+      if (prepared) {
+        const jobs: Array<Effect.Effect<void, VcsError>> = [];
+        state.timeOut = true;
+        yield* Effect.flip(
+          driver.checkpoints.captureCheckpoint({
+            cwd,
+            checkpointRef,
+            onStagingTimeout: (job) => jobs.push(job),
+          }),
+        );
+        yield* jobs[0]!;
+        state.timeOut = false;
+      }
       yield* driver.checkpoints.captureCheckpoint({ cwd, checkpointRef });
 
       const pointer = yield* git(["show", `${checkpointRef}:weights.npz`]);
@@ -4336,6 +4375,66 @@ it.effect("a timed-out first checkpoint prepares blobs without publishing a stal
       yield* git(["show", `${checkpointRef}:work.txt`]),
       "edited since preparation",
     );
+  }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
+);
+
+it.effect("a capture after a timed-out one does not filter unchanged files again", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const sandbox = yield* fs.makeTempDirectoryScoped({ prefix: "t3-timeout-filter-" });
+    const cwd = path.join(sandbox, "repo");
+    yield* fs.makeDirectory(cwd);
+    const filtered = path.join(sandbox, "filtered.log");
+    const filter = path.join(sandbox, "clean.cjs");
+    yield* fs.writeFileString(
+      filter,
+      `require('node:fs').appendFileSync(${JSON.stringify(filtered)}, 'run\\n'); process.stdin.pipe(process.stdout);`,
+    );
+    const state = { timeOut: false };
+    const driver = yield* makeDriverTimingOut(state);
+    yield* runGit(cwd, ["init"]);
+    yield* runGit(cwd, ["config", "user.email", "test@test.com"]);
+    yield* runGit(cwd, ["config", "user.name", "Test"]);
+    yield* runGit(cwd, ["config", "filter.counted.clean", `"${process.execPath}" "${filter}"`]);
+    yield* fs.writeFileString(path.join(cwd, ".gitattributes"), "*.bin filter=counted\n");
+    const asset = path.join(cwd, "asset.bin");
+    yield* fs.writeFileString(asset, "asset\n");
+    yield* fs.utimes(asset, 1_700_000_000, 1_700_000_000);
+    yield* runGit(cwd, ["add", "-A"]);
+    yield* runGit(cwd, ["commit", "-m", "initial"]);
+
+    const jobs: Array<Effect.Effect<void, VcsError>> = [];
+    const checkpoint = (turn: number) =>
+      driver.checkpoints.captureCheckpoint({
+        cwd,
+        checkpointRef: CheckpointRef.make(`refs/t3/checkpoints/filtered/turn/${turn}`),
+        onStagingTimeout: (job) => jobs.push(job),
+      });
+    yield* checkpoint(1);
+
+    // Same content with new stat data. The user's index is refreshed; the kept one is not.
+    yield* fs.utimes(asset, 1_700_000_100, 1_700_000_100);
+    yield* runGit(cwd, ["status"]);
+    state.timeOut = true;
+    assert.strictEqual((yield* Effect.flip(checkpoint(2)))._tag, "VcsProcessTimeoutError");
+    assert.lengthOf(jobs, 1);
+    yield* jobs[0]!;
+    state.timeOut = false;
+
+    yield* fs.writeFileString(filtered, "");
+    yield* checkpoint(3);
+    assert.strictEqual(yield* fs.readFileString(filtered), "");
+
+    // An edit made after the preparation still reaches the next checkpoint.
+    yield* fs.writeFileString(asset, "edited since\n");
+    yield* checkpoint(4);
+    const captured = yield* driver.execute({
+      operation: "test",
+      cwd,
+      args: ["show", "refs/t3/checkpoints/filtered/turn/4:asset.bin"],
+    });
+    assert.strictEqual(captured.stdout, "edited since\n");
   }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
 );
 
