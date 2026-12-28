@@ -14786,5 +14786,9 @@
   "b45f0b467e9406d0": "Responder ao cliente",
   "78909ed5f7b2b3ce": "Preencha todos os campos de credenciais.",
   "c541590ddeba4273": "Site",
-  "85ee419ba6315715": "E-mail da conta"
+  "85ee419ba6315715": "E-mail da conta",
+  "1c51cc6b000c4ced": "Adicione a URL do seu servidor Bitbucket e um token de acesso HTTP em Configurações → Controle de versão e issues.",
+  "85912b13636575fa": "Token de acesso HTTP",
+  "15a3cd5d6b4bcc7e": "O endereço em que você abre o Bitbucket, incluindo qualquer caminho depois do host.",
+  "8e2990dfd4ca414f": "Crie-o no Bitbucket em Manage account → HTTP access tokens, com acesso de gravação aos repositórios."
 }

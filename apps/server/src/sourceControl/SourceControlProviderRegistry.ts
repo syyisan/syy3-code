@@ -286,19 +286,25 @@ export const makeWithProviders = Effect.fn("makeSourceControlProviderRegistryWit
 
     let lastDiscovery: string | undefined;
 
+    const configuredBitbucket = discoverySpecs.filter(
+      ({ kind }) => kind === "bitbucket-data-center",
+    );
     const refineContext = (
       cwd: string,
       context: SourceControlProvider.SourceControlProviderContext | null,
-    ): Effect.Effect<SourceControlProvider.SourceControlProviderContext | null> =>
-      context === null || context.provider.kind !== "unknown"
-        ? Effect.succeed(context)
-        : Cache.get(
-            unknownRemoteCache,
-            new UnknownRemoteLookup(
-              context,
-              refineUnknownRemoteProvider({ specs: discoverySpecs, process, cwd, context }),
-            ),
-          ).pipe(Effect.map(({ provider }) => (provider ? { ...context, provider } : context)));
+    ): Effect.Effect<SourceControlProvider.SourceControlProviderContext | null> => {
+      const kind = context?.provider.kind;
+      const specs =
+        kind === "unknown" ? discoverySpecs : kind === "bitbucket" ? configuredBitbucket : [];
+      if (context === null || specs.length === 0) return Effect.succeed(context);
+      return Cache.get(
+        unknownRemoteCache,
+        new UnknownRemoteLookup(
+          context,
+          refineUnknownRemoteProvider({ specs, process, cwd, context }),
+        ),
+      ).pipe(Effect.map(({ provider }) => (provider ? { ...context, provider } : context)));
+    };
 
     const detectProviderContext = Effect.fn("SourceControlProviderRegistry.detectProviderContext")(
       function* (cwd: string) {

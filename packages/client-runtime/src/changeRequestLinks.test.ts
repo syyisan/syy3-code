@@ -293,6 +293,23 @@ describe("projectChangeRequestUrl", () => {
     );
   });
 
+  it("keeps a Bitbucket Data Center's port and path for a parsed link in an SSH checkout", () => {
+    const bitbucket: RepositoryIdentity = {
+      canonicalKey: "git.acme.test/web/shop",
+      provider: SourceControlProviderKind.make("bitbucket-data-center"),
+      displayName: "WEB/shop",
+      webUrl: "https://git.acme.test:8443/bitbucket/projects/WEB/repos/shop",
+      locator: {
+        source: "git-remote",
+        remoteName: "origin",
+        remoteUrl: "ssh://git@ssh.acme.test:7999/web/shop.git",
+      },
+    };
+    expect(projectChangeRequestUrl(bitbucket, "web/shop", 7)).toBe(
+      "https://git.acme.test:8443/bitbucket/projects/WEB/repos/shop/pull-requests/7",
+    );
+  });
+
   it("builds nothing without a project host that knows its URL shape", () => {
     expect(projectChangeRequestUrl(null, "acme/repository", 1)).toBeNull();
     expect(projectChangeRequestUrl(identity("unknown"), "acme/repository", 1)).toBeNull();

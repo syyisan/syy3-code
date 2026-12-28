@@ -130,6 +130,7 @@ export interface PullRequestProviderFailure {
 }
 
 export interface ProviderChangeRequest {
+  readonly providerVersion?: number;
   readonly stack?: PullRequestStackMembership;
   readonly number: number;
   readonly title: string;
@@ -157,6 +158,7 @@ export interface ProviderChangeRequest {
 }
 
 export interface ProviderChangeRequestSummary {
+  readonly providerVersion?: number;
   readonly number: number;
   readonly title: string;
   readonly url: string;
@@ -691,6 +693,7 @@ export interface PullRequestProviderApi {
       readonly expectedStackHeads?: ReadonlyArray<PullRequestStackHead>;
       /** Hosts that can pin a merge to a head commit do; the caller has already checked it. */
       readonly expectedHeadSha?: string;
+      readonly expectedProviderVersion?: number;
       readonly removeAgentCreditsOnMerge?: boolean;
       readonly mergeMethod?: PullRequestMergeMethod;
       readonly updateMethod?: PullRequestUpdateMethod;

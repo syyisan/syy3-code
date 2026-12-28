@@ -2883,6 +2883,10 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
 
   it.each([
     [
+      "https://git.acme.test:8443/bitbucket/projects/WEB/repos/shop/pull-requests/7",
+      "git.acme.test:8443/web/shop",
+    ],
+    [
       "https://github.example.com/team/repository/pull/42?tab=files",
       "github.example.com/team/repository",
     ],

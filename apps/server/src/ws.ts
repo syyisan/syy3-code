@@ -1656,13 +1656,15 @@ export const layerWsRpc = (
   currentSession: EnvironmentAuth.AuthenticatedSession,
   serverBrowser: ServerBrowser.ServerBrowser["Service"],
   reportProfiles: ServerBrowser.ProfileReporter,
-  settingsClient: ServerSettings.SettingsClient,
+  settingsCapabilities: ServerSettings.SettingsClient,
   /** A direct connection can upload files above the usual limit. */
   directFileAttachments?: ExecutionEnvironmentCapabilities["fileAttachments"],
 ) =>
   Layer.effectContext(
     Effect.gen(function* () {
       const currentSessionId = currentSession.sessionId;
+      const canManageSettings = currentSession.scopes.includes(AuthSettingsWriteScope);
+      const settingsClient = { ...settingsCapabilities, sourceControlSettings: canManageSettings };
       const sql = yield* SqlClient.SqlClient;
       const threadManagement = yield* ThreadManagementService.ThreadManagementService;
       const intakeContext = yield* Effect.context<
@@ -3367,7 +3369,19 @@ export const layerWsRpc = (
             if (refused) return yield* rpcAuthorizationError(AuthProvidersManageScope);
             return ServerSettings.redactServerSettingsForClient(settings, settingsClient);
           }),
-        [WS_METHODS.serverDiscoverSourceControl]: (_input) => sourceControlDiscovery.discover,
+        [WS_METHODS.serverDiscoverSourceControl]: () =>
+          sourceControlDiscovery.discover.pipe(
+            Effect.map((discovery) =>
+              canManageSettings
+                ? discovery
+                : {
+                    ...discovery,
+                    sourceControlProviders: discovery.sourceControlProviders.filter(
+                      ({ kind }) => kind !== "bitbucket-data-center",
+                    ),
+                  },
+            ),
+          ),
         [WS_METHODS.serverCheckSecretSource]: (input) => secretCheck.check(input.source),
         [WS_METHODS.serverSendTestNotification]: () =>
           webhookNotifications.sendTest().pipe(Effect.as({})),

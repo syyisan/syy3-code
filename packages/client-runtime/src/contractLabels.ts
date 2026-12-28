@@ -314,6 +314,9 @@ const INSTALL_HINTS = [
     },
   ),
   msg("Add a Bitbucket token in Settings → Source control & issues."),
+  msg(
+    "Add your Bitbucket server URL and an HTTP access token in Settings → Source control & issues.",
+  ),
   msg("Install the Origin CLI with {install}, then run {login}.", {
     install: "`curl -fsSL https://downloads.cursor.com/origin/install.sh | sh`",
     login: "`origin auth login`",

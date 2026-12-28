@@ -14794,5 +14794,9 @@
   "b45f0b467e9406d0": "Svara kunden",
   "78909ed5f7b2b3ce": "Fyll i alla fält för autentiseringsuppgifter.",
   "c541590ddeba4273": "Webbplats",
-  "85ee419ba6315715": "Kontots e-postadress"
+  "85ee419ba6315715": "Kontots e-postadress",
+  "1c51cc6b000c4ced": "Lägg till din Bitbucket-servers URL och en HTTP-åtkomsttoken i Inställningar → Versionshantering och ärenden.",
+  "85912b13636575fa": "HTTP-åtkomsttoken",
+  "15a3cd5d6b4bcc7e": "Adressen där du öppnar Bitbucket, inklusive en eventuell sökväg efter värdnamnet.",
+  "8e2990dfd4ca414f": "Skapa den i Bitbucket under Manage account → HTTP access tokens, med skrivåtkomst till repon."
 }
