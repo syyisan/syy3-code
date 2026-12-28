@@ -15,6 +15,7 @@ import {
   type ScheduledTask,
 } from "@t3tools/contracts";
 import { getTranslationsSnapshot, GTProvider } from "gt-react";
+import { useSyncExternalStore } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
@@ -63,6 +64,7 @@ const threadFamilyRead = {
   ],
 };
 
+const taskReaders = vi.hoisted(() => new Set<() => void>());
 const state = vi.hoisted(() => ({
   connected: true,
   capabilities: {} as Record<string, boolean>,
@@ -71,7 +73,14 @@ const state = vi.hoisted(() => ({
   pendingPhase: null as "connecting" | "connected" | null,
   tasksLoaded: true,
   remove: vi.fn(),
-  tasks: [] as ScheduledTask[],
+  taskRows: [] as ScheduledTask[],
+  get tasks() {
+    return this.taskRows;
+  },
+  set tasks(rows: ScheduledTask[]) {
+    this.taskRows = rows;
+    for (const notify of taskReaders) notify();
+  },
   secondary: false,
   providers: null as unknown as Atom.Writable<ReadonlyArray<ServerProvider>>,
   settings: null as unknown as UnifiedSettings,
@@ -190,18 +199,26 @@ vi.mock(import("../../state/threads"), async (original) => {
     threadFamilies: { ...actual.threadFamilies, familyAtom: (() => threadFamilyRead) as never },
   };
 });
-// Mirrors the real query: a null request (disconnected environment) has no data.
+function subscribeToTasks(notify: () => void) {
+  taskReaders.add(notify);
+  return () => void taskReaders.delete(notify);
+}
+// Mirrors the real query: a null request (disconnected environment) has no data, and a changed
+// list re-renders its readers.
 vi.mock(import("../../state/query"), async (original) => ({
   ...(await original()),
-  useEnvironmentQuery: ((request: unknown) => ({
-    data:
-      request === null || request === threadFamilyRead
-        ? request
-        : { tasks: state.tasksLoaded ? state.tasks : [] },
-    error: null,
-    isPending: false,
-    refresh: vi.fn(),
-  })) as never,
+  useEnvironmentQuery: ((request: unknown) => {
+    const tasks = useSyncExternalStore(subscribeToTasks, () => state.tasks);
+    return {
+      data:
+        request === null || request === threadFamilyRead
+          ? request
+          : { tasks: state.tasksLoaded ? tasks : [] },
+      error: null,
+      isPending: false,
+      refresh: vi.fn(),
+    };
+  }) as never,
 }));
 vi.mock(import("../../state/environments"), async (original) => ({
   ...(await original()),
@@ -382,6 +399,25 @@ describe("ScheduledTasksSettings", () => {
     await expect
       .element(page.getByRole("button", { name, exact: true }), { timeout: 3_000 })
       .toBeVisible();
+  });
+
+  it("keeps changes another client saved while the form was open", async () => {
+    setupEffortTask();
+    await using screen = await render(<ScheduledTasksSettings taskId={task.id} />);
+    await userEvent.fill(page.getByRole("textbox", { name: "Name" }), "New title");
+    const live = { ...state.tasks[0]!, prompt: "Prompt from another client", enabled: false };
+    state.tasks = [live];
+    await screen.rerender(
+      <ScheduledTasksSettings environmentId={environmentId} taskId={task.id} />,
+    );
+    await page.getByRole("button", { name: "Save task" }).click();
+    await vi.waitFor(() => expect(state.upsert).toHaveBeenCalledOnce());
+    // Fields left out of the request keep their stored value.
+    expect({ ...live, ...state.upsert.mock.lastCall?.[1].input }).toMatchObject({
+      title: "New title",
+      prompt: live.prompt,
+      enabled: false,
+    });
   });
 
   it("shows loading instead of disconnected while a machine's config is pending", async () => {
