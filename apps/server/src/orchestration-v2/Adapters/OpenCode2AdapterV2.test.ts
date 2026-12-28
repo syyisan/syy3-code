@@ -30,11 +30,13 @@ import {
   type ProviderReplayEntry,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
+import * as Latch from "effect/Latch";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
@@ -9736,6 +9738,48 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
       );
       assert.isTrue(Option.isSome(terminal), "the turn is still retrying after the retry budget");
       assert.deepInclude(Option.getOrThrow(terminal), { status: "failed" });
+    }),
+  );
+
+  it.effect("does not count host sleep toward the retry budget", () =>
+    Effect.gen(function* () {
+      const testClock = yield* TestClock.testClockWith(Effect.succeed);
+      const awake = yield* Latch.make(true);
+      const hostClock: TestClock.TestClock = {
+        ...testClock,
+        sleep: (duration) => testClock.sleep(duration).pipe(Effect.andThen(awake.await)),
+      };
+      yield* Effect.gen(function* () {
+        const tickMs = 30_000;
+        const asleep = Array.from(
+          { length: PROVIDER_RETRY_BUDGET_MS / tickMs + 4 },
+          (_, index) => `asleep ${index}`,
+        );
+        const gate = makeProviderReplayGate([...asleep, "next attempt"]);
+        const { runtime, thread } = yield* resumed(
+          [
+            ...promptSeq(),
+            event("session.execution.started", { sessionID: SESSION }),
+            retryAnnounced(2, 5_000, {
+              type: "provider.transport",
+              message: "Can't reach the provider.",
+            }),
+            ...heartbeats(asleep),
+            assistantText("ended", "next attempt"),
+            execOk(),
+          ],
+          { replayGate: gate },
+        );
+        const turn = yield* watchRetryTurn(runtime, thread);
+        yield* turn.nextErrorRow;
+        yield* awake.close;
+        yield* passHeartbeats(gate, tickMs, asleep, "next attempt");
+        yield* awake.open;
+        yield* TestClock.adjust("1 second");
+        assert.lengthOf(turn.terminals, 0, "the turn ended on wake");
+        gate.release("next attempt");
+        assert.deepInclude(yield* turn.ended, { status: "completed", failure: null });
+      }).pipe(Effect.provideService(Clock.Clock, hostClock));
     }),
   );
 
