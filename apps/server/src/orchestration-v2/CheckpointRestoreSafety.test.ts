@@ -170,6 +170,7 @@ it.effect.each([
         .execute({ threadId, providerThreadId, checkpointId, scopeId, restoreFiles })
         .pipe(Effect.flip);
       assert.equal(error.reason, "shared-workspace");
+      assert.equal(CheckpointRollbackService.rollbackFailureClientMessage(error), error.message);
       assert.deepEqual(calls, []);
       assert.equal(yield* fs.readFileString(otherFile), "other thread's uncommitted work");
     } else {

@@ -4261,7 +4261,7 @@ it.effect("a timed-out first checkpoint prepares blobs without publishing a stal
   }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
 );
 
-it.effect("restores a checkpoint before the first commit without staging its files", () =>
+it.effect("restores a checkpoint with a non-ASCII filename before the first commit", () =>
   Effect.gen(function* () {
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
@@ -4277,10 +4277,10 @@ it.effect("restores a checkpoint before the first commit without staging its fil
       }
       const cwd = nested ? path.join(root, "nested") : root;
       yield* fileSystem.makeDirectory(cwd, { recursive: true });
-      yield* fileSystem.writeFileString(path.join(cwd, "file.txt"), "original\n");
+      yield* fileSystem.writeFileString(path.join(cwd, "说明.txt"), "original\n");
       const checkpointRef = CheckpointRef.make("refs/t3/checkpoints/unborn");
       yield* driver.checkpoints.captureCheckpoint({ cwd, checkpointRef });
-      yield* fileSystem.writeFileString(path.join(cwd, "file.txt"), "changed\n");
+      yield* fileSystem.writeFileString(path.join(cwd, "说明.txt"), "changed\n");
       yield* fileSystem.writeFileString(path.join(cwd, "added.txt"), "new\n");
 
       assert.isTrue(
@@ -4288,7 +4288,7 @@ it.effect("restores a checkpoint before the first commit without staging its fil
       );
 
       assert.strictEqual(
-        yield* fileSystem.readFileString(path.join(cwd, "file.txt")),
+        yield* fileSystem.readFileString(path.join(cwd, "说明.txt")),
         "original\n",
       );
       assert.isFalse(yield* fileSystem.exists(path.join(cwd, "added.txt")));

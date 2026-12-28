@@ -903,6 +903,7 @@ it.effect("keeps the pre-rewind snapshot of a folder a failed rewind could not p
                 preRewindRefs.set(input.cwd, input.checkpointRef);
                 return null;
               }),
+            checkRestoreIndex: () => Effect.void,
             snapshotIndex: () => Effect.succeed(Effect.void),
             // The second folder's rewind fails, and then so does putting the first one back.
             restoreCheckpoint: (input) =>

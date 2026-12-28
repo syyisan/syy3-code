@@ -170,6 +170,8 @@ export interface VcsCheckpointOps {
   readonly restoreCheckpoint: (
     input: VcsRestoreCheckpointInput,
   ) => Effect.Effect<boolean, VcsError>;
+  /** Refuses a rewind when another process already holds the index lock. */
+  readonly checkRestoreIndex?: (cwd: string) => Effect.Effect<void, VcsError>;
   /**
    * Copies what is staged in the folder and its submodules for the scope's lifetime, and returns
    * how to stage it again. Checkpoints record files only, and putting a failed restore back unstages everything.

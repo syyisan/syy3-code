@@ -868,7 +868,7 @@ it.live("refuses to recreate a repository's worktree moved to a drive that is aw
   ),
 );
 
-it.live("puts restored folders back when a later folder's restore fails", () =>
+it.live("stops before rewinding the provider when a task folder index is locked", () =>
   withThread({ projectIsRepository: true }, (thread) =>
     Effect.gen(function* () {
       const { path, folders, write, read, taskFolder } = thread;
@@ -880,7 +880,7 @@ it.live("puts restored folders back when a later folder's restore fails", () =>
         ]);
       yield* thread.turn(1, edit("1"));
       yield* thread.turn(2, edit("2"));
-      // Repositories restore in the order the task folder lists them: the last one's fails.
+      // The lock is in a tracked repository, beyond the project checkout.
       const last = taskFolder.repositories.at(-1)!.worktreePath;
       const lock = path.resolve(
         last,
@@ -891,6 +891,11 @@ it.live("puts restored folders back when a later folder's restore fails", () =>
       const failed = yield* thread.rewind(1).pipe(Effect.flip);
 
       assert.equal(failed.reason, "unexpected-failure");
+      assert.include(
+        CheckpointRollbackService.rollbackFailureClientMessage(failed),
+        "Git's index is locked",
+      );
+      assert.equal(thread.conversationRewinds(), 0);
       assert.deepEqual(
         yield* Effect.all([
           read(path.join(folders.shop, "a.txt")),

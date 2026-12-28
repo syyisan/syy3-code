@@ -122,10 +122,8 @@ const isCheckpointRestoreError = Schema.is(CheckpointRestoreError);
 const isRuntimePolicyAboveCeilingError = Schema.is(RuntimePolicyAboveCeilingError);
 
 /**
- * The message clients see when a rollback fails. Only a held Git index lock, a worktree folder in
- * use, a branch another worktree holds, a snapshot another home replaced, files a restore would
- * lose and a folder in a worktree's place get their own explanation; other reasons carry internal ids or raw Git output, so they fall back to the
- * generic message.
+ * Actionable failures retain their explanation. Internal identifiers and raw Git
+ * output fall back to the generic message.
  */
 export function rollbackFailureClientMessage(error: CheckpointRollbackExecutionError): string {
   const notPutBack = isCheckpointRestoreError(error.cause) ? (error.cause.notPutBack ?? []) : [];
@@ -142,7 +140,8 @@ export function rollbackFailureClientMessage(error: CheckpointRollbackExecutionE
 }
 
 function rollbackFailureReason(error: CheckpointRollbackExecutionError): string {
-  if (error.reason === "workspace-in-use") return error.message;
+  if (error.reason === "workspace-in-use" || error.reason === "shared-workspace")
+    return error.message;
   if (isRuntimePolicyAboveCeilingError(error.cause)) return error.cause.message;
   if (isBranchHeldByWorktreeError(error.cause)) return error.cause.message;
   const refusal = TaskFolders.taskFolderRefusal(error.cause);

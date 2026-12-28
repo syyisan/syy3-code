@@ -2708,7 +2708,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
             maxOutputBytes: 1,
             outputMode: "truncate",
           });
-          if (tracked.stdout.length === 0) {
+          if (!tracked.stdoutTruncated) {
             return yield* new VcsUnsupportedOperationError({
               operation,
               kind: "git",
@@ -3453,6 +3453,27 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
       },
     ),
 
+    checkRestoreIndex: Effect.fn("GitVcsDriver.checkpoints.checkRestoreIndex")(function* (cwd) {
+      const operation = "GitVcsDriver.checkpoints.checkRestoreIndex";
+      const { stdout } = yield* execute({
+        operation,
+        cwd,
+        args: ["rev-parse", "--path-format=absolute", "--git-path", "index"],
+      });
+      const lock = `${stdout.replace(/\r?\n$/, "")}.lock`;
+      const refused = (detail: string) =>
+        new VcsProcessExitError({ operation, command: "git restore", cwd, exitCode: 128, detail });
+      const exists = yield* fileSystem.lstat(lock).pipe(
+        Effect.as(true),
+        Effect.catch((cause) =>
+          cause.reason._tag === "NotFound"
+            ? Effect.succeed(false)
+            : Effect.fail(refused(`Could not check the Git index lock: ${cause.message}`)),
+        ),
+      );
+      if (exists) return yield* refused(VcsProcess.GIT_INDEX_LOCKED_DETAIL);
+    }),
+
     restoreCheckpoint: Effect.fn("GitVcsDriver.checkpoints.restoreCheckpoint")(function* (input) {
       const operation = "GitVcsDriver.checkpoints.restoreCheckpoint";
 
@@ -3824,8 +3845,8 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         maxOutputBytes: 1,
         outputMode: "truncate",
       });
-      // An empty index and checkpoint have nothing for git restore's pathspec to match.
-      if (tracked.stdout.length > 0) {
+      // A single byte can decode to an empty string at the start of a non-ASCII path.
+      if (tracked.stdoutTruncated) {
         const restore = [
           ...restoreConfig,
           "restore",
@@ -3873,7 +3894,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
             maxOutputBytes: 1,
             outputMode: "truncate",
           });
-          if (missing.stdout.length > 0) yield* restoreAll;
+          if (missing.stdoutTruncated) yield* restoreAll;
         }
         if (sparseCheckout) {
           // Sparse exclusions stay excluded; only skip-worktree paths the rules select are manual.
