@@ -2565,6 +2565,9 @@ export function threadShellFromProjection(
     ...(projection.thread.handoff === undefined
       ? {}
       : { handoff: projectThreadHandoffForWire(projection.thread).handoff }),
+    ...(projection.thread.movedFrom === undefined
+      ? {}
+      : { movedFrom: projection.thread.movedFrom }),
     latestRunId: latestRun?.id ?? null,
     latestRunRequestedAt: latestRun?.requestedAt ?? null,
     latestRunStartedAt: latestRun?.startedAt ?? null,
@@ -2880,6 +2883,9 @@ function shellFromState(input: {
     ...(input.state.thread.handoff === undefined
       ? {}
       : { handoff: projectThreadHandoffForWire(input.state.thread).handoff }),
+    ...(input.state.thread.movedFrom === undefined
+      ? {}
+      : { movedFrom: input.state.thread.movedFrom }),
     latestRunId: input.state.latestRunId,
     latestRunRequestedAt: input.state.latestRunRequestedAt,
     latestRunStartedAt: input.state.latestRunStartedAt,

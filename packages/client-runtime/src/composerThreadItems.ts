@@ -9,7 +9,11 @@ import { foldSearchQuery, rankSearchItems, scoreThreadSearch } from "@t3tools/sh
 import { fileBasename } from "@t3tools/shared/path";
 
 import type { EnvironmentProject, EnvironmentThreadShell } from "./state/models.ts";
-import { threadSearchSubject, type ThreadSearchShell } from "./state/threadSearch.ts";
+import {
+  filterWithoutMovedCopies,
+  threadSearchSubject,
+  type ThreadSearchShell,
+} from "./state/threadSearch.ts";
 import { mFallback, msg } from "gt-i18n";
 import type { MFunctionType } from "gt-i18n/types";
 
@@ -49,7 +53,7 @@ export function matchComposerProjectItems(input: {
 
 export type ComposerThreadCandidate = ThreadSearchShell &
   Pick<EnvironmentThreadShell, "archivedAt" | "lineage"> &
-  Partial<Pick<EnvironmentThreadShell, "delegatedFrom" | "handoff">>;
+  Partial<Pick<EnvironmentThreadShell, "delegatedFrom" | "handoff" | "movedFrom">>;
 
 export interface ComposerThreadItem {
   readonly id: string;
@@ -88,13 +92,13 @@ export function matchComposerThreadItems(
     shell.environmentId === input.environmentId &&
     shell.lineage.parentThreadId === input.excludeThreadId &&
     shell.latestUserMessageAt !== null;
-  const candidates = input.shells.filter(
+  const candidates = filterWithoutMovedCopies(
+    input.shells,
     (shell) =>
       (shell.environmentId === input.environmentId ||
         input.linkedEnvironments.has(shell.environmentId)) &&
       !(shell.environmentId === input.environmentId && shell.id === input.excludeThreadId) &&
       shell.archivedAt === null &&
-      shell.handoff?.state !== "departed" &&
       shell.delegatedFrom == null &&
       (isListedThreadLineage(shell.lineage) || isOwnSideChat(shell)),
   );

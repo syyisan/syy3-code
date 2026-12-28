@@ -467,6 +467,7 @@ export type BuildThreadActionItemsThread = Pick<
       | "opens"
       | "delegatedFrom"
       | "handoff"
+      | "movedFrom"
     >
   > & {
     updatedAt: string;

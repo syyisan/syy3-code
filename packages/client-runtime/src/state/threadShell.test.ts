@@ -1610,6 +1610,20 @@ describe("movedThreadCopyKeys", () => {
       threadKey({ environmentId, threadId: ThreadId.make("thread-followed") }),
     ]);
   });
+
+  it("hides a copy that only its continuation names, as after its machine went offline", () => {
+    const box = EnvironmentId.make("environment-box");
+    const stale = { environmentId, id: ThreadId.make("thread-stale"), handoff: null };
+    const keys = movedThreadCopyKeys([
+      stale,
+      {
+        environmentId: box,
+        id: ThreadId.make("thread-continued"),
+        movedFrom: { environmentId, threadId: stale.id },
+      },
+    ]);
+    expect([...keys]).toEqual([threadKey({ environmentId, threadId: stale.id })]);
+  });
 });
 
 describe("resolveListedAncestorThreadRef", () => {
