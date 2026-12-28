@@ -930,6 +930,8 @@ export const OrchestratorMcpThreadImportInput = Schema.Struct({
       Schema.isMaxLength(PROVIDER_SEND_TURN_MAX_ATTACHMENTS),
     ),
   ),
+  /** Set by newer senders when a message has `context`. Accepted so that they send it. */
+  messageContext: Schema.optional(Schema.Boolean),
   /** Sent as the thread's first message here, so its agent picks up where it left off. */
   continuationPrompt: Schema.optional(OrchestratorMcpPrompt),
 });

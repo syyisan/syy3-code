@@ -647,22 +647,38 @@ const make = Effect.gen(function* () {
   const portableHistory = (shown: ReadonlyArray<ShownMessage>) => {
     const messages: OrchestratorMcpImportedMessage[] = [];
     let bytes = 0;
+    // Newest first, so recent context outlasts old messages. The cap keeps it from taking the
+    // whole conversation's place.
+    let contextRoom = 2 * 1024 * 1024;
+    const maxBytes = 3 * 1024 * 1024;
+    const sizeOf = (value: unknown) => Buffer.byteLength(JSON.stringify(value)) + 1;
     for (const message of shown) {
-      const records = message.context?.records.filter(
+      const all = message.context?.records ?? [];
+      const bindings = all.filter(
         ({ kind }) => kind === "image" || kind === "file" || kind === "response",
       );
-      const imported: OrchestratorMcpImportedMessage = {
+      const withRecords = (records: typeof all): OrchestratorMcpImportedMessage => ({
         role: message.role,
         text: message.text,
         createdAt: message.createdAt,
         sourceMessageId: message.id,
         attachmentIds: message.attachments.map(({ id }) => id),
-        ...(records?.length ? { context: { version: 1, records } } : {}),
-      };
-      bytes += Buffer.byteLength(JSON.stringify(imported)) + 1;
+        ...(records.length > 0 ? { context: { version: 1, records } } : {}),
+      });
+      const base = withRecords(bindings);
+      const baseBytes = sizeOf(base);
       // Leave room for the subagent reports and attachment manifest.
-      if (messages.length === 1_900 || bytes > 3 * 1024 * 1024) break;
-      messages.push(imported);
+      if (messages.length === 1_900 || bytes + baseBytes > maxBytes) break;
+      bytes += baseBytes;
+      const whole = withRecords(all);
+      const extraBytes = sizeOf(whole) - baseBytes;
+      if (extraBytes > Math.min(maxBytes - bytes, contextRoom)) {
+        messages.push(base);
+        continue;
+      }
+      bytes += extraBytes;
+      contextRoom -= extraBytes;
+      messages.push(whole);
     }
     return messages;
   };

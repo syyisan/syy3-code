@@ -724,7 +724,51 @@ it.live.each([
         const contextId = ComposerContextId.make("image-login");
         const answerId = MessageId.make("message:laptop-answer");
         const replyId = ComposerContextId.make("reply-login");
-        const text = "This is the screenshot: [screenshot](t3-context://v1/image/image-login)";
+        const text =
+          "This is the screenshot: [screenshot](t3-context://v1/image/image-login), fix [cart.js L2](t3-context://v1/review-comment/comment)";
+        const comment = {
+          version: 1 as const,
+          kind: "review-comment" as const,
+          contextId: ComposerContextId.make("comment"),
+          label: "cart.js L2",
+          sectionId: "section",
+          sectionTitle: "Changes",
+          filePath: "cart.js",
+          startIndex: 1,
+          endIndex: 1,
+          rangeLabel: "L2",
+          text: "Rename this to grandTotal73.",
+          diff: "+const total = 0;",
+        };
+        const annotation = {
+          version: 1 as const,
+          kind: "preview-annotation" as const,
+          contextId: ComposerContextId.make("annotation"),
+          label: "Login form",
+          annotationId: "annotation-1",
+          pageUrl: "https://example.test/login",
+          pageTitle: "Login",
+          comment: "Center the submit button.",
+          targetSummary: "button.submit",
+          styleChanges: [],
+          screenshotContextId: contextId,
+        };
+        const withoutScreenshot = {
+          ...annotation,
+          contextId: ComposerContextId.make("annotation-alone"),
+          screenshotContextId: ComposerContextId.make("image-that-stays"),
+        };
+        const oversized = Array.from({ length: 64 }, (_, index) => ({
+          version: 1 as const,
+          kind: "terminal" as const,
+          contextId: ComposerContextId.make(`terminal-${index}`),
+          label: "Terminal",
+          terminalId: "terminal",
+          terminalLabel: "Terminal",
+          lineStart: 1,
+          lineEnd: 1,
+          text: "x".repeat(64_000),
+        }));
         const fileText = "Saved notes for this thread.";
         const fileId = ChatAttachmentId.make(
           "thread-laptop-login-bbbbbbbb-bbbb-cccc-dddd-eeeeeeeeeeee-txt",
@@ -795,6 +839,9 @@ it.live.each([
                       suffix: "",
                     },
                   },
+                  comment,
+                  annotation,
+                  withoutScreenshot,
                 ],
               },
               attachments: [image],
@@ -813,6 +860,17 @@ it.live.each([
               attachments: [file],
               createdAt: DateTime.add(now, { milliseconds: 2 }),
               updatedAt: DateTime.add(now, { milliseconds: 2 }),
+            }),
+            ...shownMessage(4, {
+              ...common,
+              id: MessageId.make("message:laptop-oversized"),
+              role: "user",
+              createdBy: "user",
+              text: "Explain this output",
+              attachments: [],
+              context: { version: 1, records: oversized },
+              createdAt: DateTime.add(now, { milliseconds: 3 }),
+              updatedAt: DateTime.add(now, { milliseconds: 3 }),
             }),
           ],
         });
@@ -850,7 +908,15 @@ it.live.each([
               messageId: answer.id,
             },
           },
+          comment,
+          annotation,
+          { contextId: withoutScreenshot.contextId, comment: withoutScreenshot.comment },
         ]);
+        expect(message?.context?.records.at(-1)).not.toHaveProperty("screenshotContextId");
+        // More context than a move carries stays behind; its message does not.
+        const explain = received.messages.find(({ text }) => text === "Explain this output");
+        expect(explain).toBeDefined();
+        expect(explain?.context).toBeUndefined();
         const fileMessage = received.messages.find(({ attachments }) =>
           attachments.some(({ name }) => name === file.name),
         )!;
