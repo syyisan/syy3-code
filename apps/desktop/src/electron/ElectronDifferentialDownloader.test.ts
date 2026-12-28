@@ -159,14 +159,16 @@ function nsisFeed(fault?: "missing-map" | "no-range" | "bad-range" | "bad-bytes"
       abort: () => {
         abortRange();
         response.destroy();
+        queueMicrotask(() => request.emit("abort"));
       },
       end: () =>
         queueMicrotask(() => {
-          callback(response as unknown as Electron.IncomingMessage);
           if ((partial && fault === "bad-bytes") || fault === "bad-full") body.fill("x");
+          request.emit("response", response);
           response.end(body);
         }),
     });
+    request.on("response", callback);
     return request as unknown as Electron.ClientRequest;
   };
 
