@@ -115,7 +115,11 @@ export class Workflows extends Context.Service<
       runId: string,
       name: string,
       value: Schema.Json,
-      answeredBy?: string,
+      /**
+       * Who answered, as the server knows them; kept with the answer. Looked up as part of
+       * answering, so a caller that leaves during the lookup does not take the answer with it.
+       */
+      answeredBy?: Effect.Effect<string>,
     ) => Effect.Effect<void, WorkflowInputError>;
     /** Run a paused run's failed step again. */
     readonly resume: (runId: string) => Effect.Effect<void, WorkflowError>;

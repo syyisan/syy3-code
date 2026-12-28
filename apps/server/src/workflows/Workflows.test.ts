@@ -1808,7 +1808,12 @@ it.effect(
             .pipe(Effect.flip);
           assert.include(refused.message, "merge waits for");
           const missingReason = yield* workflows
-            .answer(runId, "merge", { choice: "Request changes", reason: " " }, "Browser")
+            .answer(
+              runId,
+              "merge",
+              { choice: "Request changes", reason: " " },
+              Effect.succeed("Browser"),
+            )
             .pipe(Effect.flip);
           assert.include(missingReason.message, "needs a reason");
           const answeredAt = DateTime.formatIso(yield* DateTime.now);
@@ -1819,13 +1824,13 @@ it.effect(
                 runId,
                 "merge",
                 { choice: "Merge", answeredBy: "forged" },
-                "Browser",
+                Effect.succeed("Browser"),
               ),
               workflows.answer(
                 runId,
                 "merge",
                 { choice: "Merge", answeredBy: "forged" },
-                "Browser",
+                Effect.succeed("Browser"),
               ),
             ],
             { concurrency: "unbounded" },
