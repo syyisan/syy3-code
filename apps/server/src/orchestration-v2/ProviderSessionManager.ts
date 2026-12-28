@@ -22,6 +22,7 @@ import {
   type OrchestrationV2Run,
   OrchestrationV2RuntimeRequest,
   OrchestrationV2Subagent,
+  type ProviderDriverKind,
   ProviderInstanceId,
   ProviderSessionId,
   type RunId,
@@ -332,7 +333,7 @@ export interface ProviderSessionManagerV2Shape {
   /**
    * Releases the instances' idle sessions whose release would lose nothing, so an update can
    * replace the files their processes hold. Never stops a turn. Succeeds with how many of the
-   * instances' sessions stay open.
+   * instances' sessions still hold the installation, including while starting or stopping.
    */
   readonly releaseIdleInstances: (
     instanceIds: ReadonlyArray<ProviderInstanceId>,
@@ -640,6 +641,9 @@ export const layerWithOptions = (
               .hasAgentServerForThreads(threadIds)
               .pipe(Effect.catchCause(() => Effect.succeed(false)));
       const installationGate = yield* ProviderInstallationGate.ProviderInstallationGate;
+      const platform = yield* HostProcess.Platform;
+      const tracksInstallation = (driver: ProviderDriverKind) =>
+        platform === "win32" && driver === "antigravity";
       // Labs flag, read live: Codex per turn (its shared session outlives a toggle), Claude per query.
       // Unreadable settings keep it off.
       const promptSuggestionsEnabled = Option.isNone(serverSettings)
@@ -999,6 +1003,7 @@ export const layerWithOptions = (
           }),
       );
       const sessions = yield* Ref.make(new Map<string, LiveSessionEntry>());
+      const windowsAntigravityScopes = new Map<Scope.Closeable, ProviderInstanceId>();
       // Retry per released entry; reusing ids must not lose cleanup for earlier threads.
       const releaseRecordRetries = yield* FiberSet.make();
       const releaseCleanups = yield* FiberSet.make();
@@ -2310,6 +2315,7 @@ export const layerWithOptions = (
         function* (input: {
           readonly providerSessionId: ProviderSessionId;
           readonly onlyIfIdleGeneration?: number;
+          readonly keepIfOpening?: boolean;
           readonly keepIfBusyOtherThan?: OwnBusyTurns;
           readonly keepIf?: Effect.Effect<boolean>;
         }): Effect.fn.Return<readonly [Option.Option<LiveSessionEntry>, DateTime.Utc]> {
@@ -2335,6 +2341,8 @@ export const layerWithOptions = (
                 const own = input.keepIfBusyOtherThan;
                 if (
                   keepRequested ||
+                  (input.keepIfOpening === true &&
+                    (existing.openScopes.size > 0 || existing.attachesInProgress > 0)) ||
                   (own !== undefined &&
                     [...existing.busyTurns].some((turnKey) => !isOwnBusyTurn(turnKey, own)))
                 ) {
@@ -2412,6 +2420,7 @@ export const layerWithOptions = (
         readonly reportStoppedWork?: boolean;
         readonly cancelIdleFiber?: boolean;
         readonly onlyIfIdleGeneration?: number;
+        readonly keepIfOpening?: boolean;
         readonly keepIfBusyOtherThan?: OwnBusyTurns;
         readonly keepIf?: Effect.Effect<boolean>;
         readonly retireProcess?: boolean;
@@ -3569,7 +3578,7 @@ export const layerWithOptions = (
       );
 
       const releaseIfNothingLost = Effect.fn("ProviderSessionManager.releaseIfNothingLost")(
-        function* (entry: LiveSessionEntry, detail: string) {
+        function* (entry: LiveSessionEntry, detail: string, keepIfOpening = false) {
           if (entry.runtime.canResumeAfterRestart === false || entry.busyTurns.size > 0) {
             return;
           }
@@ -3624,7 +3633,13 @@ export const layerWithOptions = (
             reason: "idle_timeout",
             detail,
             onlyIfIdleGeneration: generation,
-            keepIf: hasUnfinishedRecords,
+            keepIfOpening,
+            keepIf: keepIfOpening
+              ? Effect.gen(function* () {
+                  const current = (yield* Ref.get(sessions)).get(sessionKey(providerSessionId));
+                  return current?.runtime !== entry.runtime || (yield* hasUnfinishedRecords);
+                })
+              : hasUnfinishedRecords,
           }).pipe(logReleaseFailure(providerSessionId));
         },
       );
@@ -4761,7 +4776,12 @@ export const layerWithOptions = (
                 const live = (yield* Ref.get(sessions)).get(key);
                 if (live?.runtime === existing.runtime) {
                   yield* holdOpen(live);
-                  return existing.exposedRuntime;
+                  if (
+                    !tracksInstallation(live.runtime.driver) ||
+                    (yield* Ref.get(sessions)).get(key)?.runtime === live.runtime
+                  ) {
+                    return existing.exposedRuntime;
+                  }
                 }
                 // Released before the attach could hold it: open a fresh session instead.
               }
@@ -4792,6 +4812,7 @@ export const layerWithOptions = (
               });
               // Interruptible only while a cleanup is attached: deleting the thread interrupts this open,
               // and a runtime no one has recorded yet would keep running.
+              const trackInstallation = tracksInstallation(adapter.driver);
               const { runtime, entry, exposedRuntime, sessionClosed, attachedSession } =
                 yield* Effect.uninterruptibleMask((restore) =>
                   Effect.gen(function* () {
@@ -4814,37 +4835,48 @@ export const layerWithOptions = (
                     );
                     yield* agentScope.clear(input.threadId);
                     const viewedIdlePolicy = adapter.viewedIdlePolicy?.();
+                    const openAdapter = adapter.openSession({
+                      threadId: input.threadId,
+                      providerSessionId: input.providerSessionId,
+                      modelSelection: input.modelSelection,
+                      runtimePolicy: input.runtimePolicy,
+                      promptSuggestions: promptSuggestionsEnabled,
+                      serverStopping: () => shuttingDown || shutdownSignal.received,
+                      backgroundCompaction: BACKGROUND_COMPACTION_AWAITING_EVALS.has(adapter.driver)
+                        ? Effect.succeed(false)
+                        : backgroundCompactionEnabled,
+                      ...(input.resumeFromSession === undefined
+                        ? {}
+                        : { resumeFromSession: input.resumeFromSession }),
+                      ...(input.initialNativeThreadId === undefined
+                        ? {}
+                        : { initialNativeThreadId: input.initialNativeThreadId }),
+                      ...(input.requireExistingSession === true
+                        ? { requireExistingSession: true }
+                        : {}),
+                      ...(input.initialProviderItemIdentityVersion === undefined
+                        ? {}
+                        : {
+                            initialProviderItemIdentityVersion:
+                              input.initialProviderItemIdentityVersion,
+                          }),
+                    });
+                    // Track from inside the gate until after the adapter's process finalizers.
+                    const openWithInstallation = trackInstallation
+                      ? Effect.acquireRelease(
+                          Effect.sync(() =>
+                            windowsAntigravityScopes.set(
+                              sessionScope,
+                              input.modelSelection.instanceId,
+                            ),
+                          ),
+                          () => Effect.sync(() => windowsAntigravityScopes.delete(sessionScope)),
+                        ).pipe(Effect.andThen(openAdapter))
+                      : openAdapter;
                     const runtime = yield* restore(
                       installationGate.execute(
                         input.modelSelection.instanceId,
-                        adapter.openSession({
-                          threadId: input.threadId,
-                          providerSessionId: input.providerSessionId,
-                          modelSelection: input.modelSelection,
-                          runtimePolicy: input.runtimePolicy,
-                          promptSuggestions: promptSuggestionsEnabled,
-                          serverStopping: () => shuttingDown || shutdownSignal.received,
-                          backgroundCompaction: BACKGROUND_COMPACTION_AWAITING_EVALS.has(
-                            adapter.driver,
-                          )
-                            ? Effect.succeed(false)
-                            : backgroundCompactionEnabled,
-                          ...(input.resumeFromSession === undefined
-                            ? {}
-                            : { resumeFromSession: input.resumeFromSession }),
-                          ...(input.initialNativeThreadId === undefined
-                            ? {}
-                            : { initialNativeThreadId: input.initialNativeThreadId }),
-                          ...(input.requireExistingSession === true
-                            ? { requireExistingSession: true }
-                            : {}),
-                          ...(input.initialProviderItemIdentityVersion === undefined
-                            ? {}
-                            : {
-                                initialProviderItemIdentityVersion:
-                                  input.initialProviderItemIdentityVersion,
-                              }),
-                        }),
+                        openWithInstallation,
                       ),
                     ).pipe(
                       Effect.provideService(Scope.Scope, sessionScope),
@@ -4919,6 +4951,7 @@ export const layerWithOptions = (
                       openScopes: new Set(),
                       internetAddressByThread: new Map(),
                     };
+                    if (trackInstallation) yield* holdOpen(entry);
                     // Publish the entry and its generation in one step, so an interruption cannot leave a
                     // live replacement whose release still looks stale.
                     yield* Ref.update(sessions, (current) => {
@@ -4981,7 +5014,7 @@ export const layerWithOptions = (
                 yield* releaseWhenRetired(entry, adapter.retired, sessionClosed);
               }
               yield* scheduleIdleRelease(input.providerSessionId);
-              yield* holdOpen(entry);
+              if (!trackInstallation) yield* holdOpen(entry);
               if (runtime.releaseOnNetworkChange)
                 entry.internetAddressByThread.set(input.threadId, yield* internetAddress);
               return exposedRuntime;
@@ -5063,10 +5096,20 @@ export const layerWithOptions = (
             yield* Effect.forEach(
               ofInstances(yield* Ref.get(sessions)),
               (entry) =>
-                releaseIfNothingLost(entry, "Released before a provider installation update."),
+                releaseIfNothingLost(
+                  entry,
+                  "Released before a provider installation update.",
+                  windowsAntigravityScopes.has(entry.scope),
+                ),
               { concurrency: "unbounded", discard: true },
             );
-            return ofInstances(yield* Ref.get(sessions)).length;
+            const remaining = new Set(
+              ofInstances(yield* Ref.get(sessions)).map((entry) => entry.scope),
+            );
+            for (const [scope, instanceId] of windowsAntigravityScopes) {
+              if (instanceIds.includes(instanceId)) remaining.add(scope);
+            }
+            return remaining.size;
           },
         ),
         release: releaseEntry,
