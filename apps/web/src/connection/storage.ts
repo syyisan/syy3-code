@@ -88,8 +88,7 @@ const StoredVcsRefsJson = Schema.fromJsonString(StoredVcsRefs);
 const isStoredQuery = Schema.is(
   Schema.Struct({ environmentId: Schema.String, payload: Schema.String, updatedAt: Schema.Number }),
 );
-// Nothing here writes gzipped threads yet. Reading them first lets the version that does be
-// downgraded to this one without losing saved threads.
+/** A saved thread whose text is gzipped. `head` repeats the start of that text, up to the projection. */
 const isPackedThread = Schema.is(
   Schema.Struct({ head: Schema.String, gzip: Schema.instanceOf(Uint8Array<ArrayBuffer>) }),
 );
@@ -526,6 +525,30 @@ const unpackThread = (gzip: Uint8Array<ArrayBuffer>) =>
     catch: (cause) => persistenceError("load-thread", cause),
   });
 
+const tryPackThread = <A>(run: () => Promise<A>) =>
+  Effect.tryPromise({ try: run, catch: (cause) => persistenceError("save-thread", cause) });
+
+// In steps, because Chromium compresses a whole page in one main-thread task.
+const packThread = Effect.fn("web.connectionStorage.packThread")(function* (text: string) {
+  const { writer, gzip } = yield* tryPackThread(async () => {
+    const { readable, writable } = new CompressionStream("gzip");
+    const compressed = new Response(readable).arrayBuffer();
+    // A failed write also rejects this, and that failure is the one reported.
+    compressed.catch(() => undefined);
+    return { writer: writable.getWriter(), gzip: () => compressed };
+  });
+  const bytes = new TextEncoder().encode(text);
+  for (let start = 0; start < bytes.length; start += 65_536) {
+    yield* tryPackThread(() => writer.write(bytes.subarray(start, start + 65_536)));
+    yield* yieldToBrowserTask;
+  }
+  yield* tryPackThread(() => writer.close());
+  return {
+    head: text.slice(0, text.indexOf('"projection":')),
+    gzip: new Uint8Array(yield* tryPackThread(gzip)),
+  };
+});
+
 function threadCacheKey(environmentId: EnvironmentId, threadId: ThreadId) {
   return `${environmentId}:${threadId}`;
 }
@@ -809,10 +832,14 @@ export const layer = Layer.effectContext(
     const encodeStoredShellSnapshot = makeStoredShellSnapshotEncoder({
       yieldToHost: yieldToBrowserTask,
     });
-    const encodeStoredThreadSnapshot = makeStoredThreadSnapshotEncoder({
+    const encodeThreadText = makeStoredThreadSnapshotEncoder({
       format: "full",
       yieldToHost: yieldToBrowserTask,
     });
+    const encodeStoredThreadSnapshot = (stored: Parameters<typeof encodeThreadText>[0]) =>
+      encodeThreadText(stored).pipe(
+        Effect.flatMap((text) => Effect.transposeOption(Option.map(text, packThread))),
+      );
     const threadWriteOrder = makeThreadCacheWriteOrder();
 
     const targetStore = Persistence.ConnectionTargetStore.of({
@@ -1068,7 +1095,8 @@ export const layer = Layer.effectContext(
                 environmentId,
                 threadId,
                 snapshot,
-              }).pipe(Effect.mapError((cause) => persistenceError("save-thread", cause)));
+              });
+              // Encoding and compressing both yield, so only a check after them is current.
               if (!isLatest()) return;
               // An older copy of a thread now too large to keep would paint stale on reopen.
               yield* Option.match(encoded, {
