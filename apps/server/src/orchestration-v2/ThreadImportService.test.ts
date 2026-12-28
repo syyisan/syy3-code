@@ -14,7 +14,9 @@ import {
 } from "@t3tools/contracts";
 import * as Digest from "effect/crypto/Digest";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Hex from "effect/encoding/Hex";
 import * as Layer from "effect/Layer";
@@ -635,4 +637,64 @@ it.effect.each([false, true])(
         ),
       );
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect("an import whose request is cut finishes once, and a retry gets its outcome", () =>
+  Effect.gen(function* () {
+    const dispatched = yield* Ref.make<ReadonlyArray<CommandId>>([]);
+    yield* Effect.gen(function* () {
+      const imports = yield* ThreadImportService.ThreadImportService;
+      const cutThenRetry = Effect.fnUntraced(function* (
+        handoffId: string,
+        checkout: Effect.Effect<ThreadImportService.ImportedWorkspace, OrchestratorMcpFailure>,
+      ) {
+        const started = yield* Deferred.make<void>();
+        const finish = yield* Deferred.make<void>();
+        const checkouts = yield* Ref.make(0);
+        const move = {
+          ...request,
+          source: { ...source, handoffId },
+          bundle: { attachmentId: `pending-${handoffId}`, branch: null, tip: "a", snapshot: "b" },
+          workspace: () =>
+            Ref.update(checkouts, (count) => count + 1).pipe(
+              Effect.andThen(Deferred.succeed(started, undefined)),
+              Effect.andThen(Deferred.await(finish)),
+              Effect.andThen(checkout),
+            ),
+        };
+        const cut = yield* Effect.forkChild(imports.importThread(move));
+        yield* Deferred.await(started);
+        yield* Fiber.interrupt(cut);
+        const waiting = yield* Effect.forkChild(Effect.result(imports.importThread(move)), {
+          startImmediately: true,
+        });
+        yield* Deferred.succeed(finish, undefined);
+        const outcomes = [
+          yield* Fiber.join(waiting),
+          yield* Effect.result(imports.importThread(move)),
+        ];
+        assert.equal(yield* Ref.get(checkouts), 1);
+        return outcomes;
+      });
+
+      const landed = yield* cutThenRetry(
+        "cut-lands",
+        Effect.succeed({ worktreePath: "/box/worktree", branch: null, undo: Effect.succeed(null) }),
+      );
+      assert.deepEqual(
+        landed.map((outcome) => outcome._tag),
+        ["Success", "Success"],
+      );
+
+      const failure = new OrchestratorMcpFailure({
+        code: "invalid_request",
+        message: "Checking out submodule lib took too long.",
+      });
+      const failed = yield* cutThenRetry("cut-fails", Effect.fail(failure));
+      assert.deepEqual(
+        failed.map((outcome) => outcome._tag === "Failure" && outcome.failure.message),
+        [failure.message, failure.message],
+      );
+    }).pipe(Effect.provide(layerFor(dispatched)));
+  }),
 );

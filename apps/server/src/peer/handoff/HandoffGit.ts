@@ -32,6 +32,7 @@ import { withWorkspaceLease } from "../../workspace/workspaceLease.ts";
 /** A bundle larger than one upload can carry is refused; push the branch first. */
 export const MAX_HANDOFF_BUNDLE_BYTES = 50 * 1024 * 1024;
 
+/** For each submodule, so a repository with many of them still arrives. */
 const SUBMODULE_CHECKOUT_TIMEOUT_MS = 120_000;
 const MAX_SUBMODULE_DEPTH = 16;
 
@@ -2243,12 +2244,11 @@ const make = Effect.gen(function* () {
     submodules: ReadonlyArray<PlannedSubmodule>,
     mode: Exclude<WorktreeSubmodules, "none">,
     fenced: boolean,
-    deadlineMs: number,
     hookDisables: ReadonlyArray<readonly [string, string]>,
     parentPrefix: string,
     depth: number,
   ) => Effect.Effect<void, HandoffGitError> = Effect.fn("HandoffGit.checkOutAndVerifySubmodules")(
-    function* (parentDir, submodules, mode, fenced, deadlineMs, hookDisables, parentPrefix, depth) {
+    function* (parentDir, submodules, mode, fenced, hookDisables, parentPrefix, depth) {
       if (depth > MAX_SUBMODULE_DEPTH) {
         return yield* new HandoffGitStepError({
           step: "submodule",
@@ -2266,6 +2266,7 @@ const make = Effect.gen(function* () {
       ]);
       for (const sub of submodules) {
         const displayPath = parentPrefix === "" ? sub.path : `${parentPrefix}/${sub.path}`;
+        const deadlineMs = (yield* Clock.currentTimeMillis) + SUBMODULE_CHECKOUT_TIMEOUT_MS;
         const timeoutFailure = (cause?: unknown) =>
           new HandoffGitStepError({
             step: "submodule",
@@ -2444,7 +2445,6 @@ const make = Effect.gen(function* () {
               nestedPlanned,
               mode,
               fenced,
-              deadlineMs,
               subHookDisables,
               displayPath,
               depth + 1,
@@ -2904,13 +2904,11 @@ const make = Effect.gen(function* () {
         );
       }
       if (submoduleMode !== "none" && plannedSubmodules.length > 0) {
-        const deadlineMs = (yield* Clock.currentTimeMillis) + SUBMODULE_CHECKOUT_TIMEOUT_MS;
         yield* checkOutAndVerifySubmodules(
           input.worktreePath,
           plannedSubmodules,
           submoduleMode,
           input.fenced === true,
-          deadlineMs,
           worktreeHookDisables,
           "",
           0,
