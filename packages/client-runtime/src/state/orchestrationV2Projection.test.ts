@@ -730,33 +730,33 @@ describe("applyOrchestrationV2ProjectionEvent", () => {
     const projection = { ...emptyProjection, runs: [run] };
 
     const withFirst = applyOrchestrationV2ProjectionEvent(projection, {
-      id: "event-reply-1",
+      id: EventId.make("event-reply-1"),
       type: "run.updated",
       threadId,
       runId,
       occurredAt: now,
       payload: { ...run, replySuggestions: first },
-    } as OrchestrationV2DomainEvent);
+    });
     expect(withFirst?.runs[0]?.replySuggestions).toEqual(first);
 
     const withSecond = applyOrchestrationV2ProjectionEvent(withFirst!, {
-      id: "event-reply-2",
+      id: EventId.make("event-reply-2"),
       type: "run.updated",
       threadId,
       runId,
       occurredAt: now,
       payload: { ...run, replySuggestions: second },
-    } as OrchestrationV2DomainEvent);
+    });
     expect(withSecond?.runs[0]?.replySuggestions).toEqual(second);
 
     const completed = applyOrchestrationV2ProjectionEvent(withSecond!, {
-      id: "event-run-completed",
+      id: EventId.make("event-run-completed"),
       type: "run.updated",
       threadId,
       runId,
       occurredAt: now,
       payload: { ...run, status: "completed", completedAt: now },
-    } as OrchestrationV2DomainEvent);
+    });
     expect(completed?.runs[0]?.status).toBe("completed");
     expect(completed?.runs[0]?.replySuggestions).toEqual(second);
   });

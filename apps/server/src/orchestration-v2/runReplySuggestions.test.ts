@@ -2,6 +2,7 @@ import { expect, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import {
   CommandId,
+  EnvironmentId,
   EventId,
   MessageId,
   NodeId,
@@ -18,7 +19,6 @@ import {
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 
 import { makeGuestProjection } from "../guest/guestProjection.ts";
@@ -130,8 +130,9 @@ it("excludes delegated children, subagents, and workflow steps from reply sugges
     isThreadEligibleForReplySuggestions(
       makeThread({
         delegatedFrom: {
-          parentThreadId: ThreadId.make("parent"),
-          taskId: NodeId.make("task:1"),
+          environmentId: EnvironmentId.make("env-1"),
+          threadId: ThreadId.make("parent"),
+          title: "Parent",
         },
       }),
     ),
@@ -264,7 +265,7 @@ it.effect("ThreadManagementService.suggestRunReplies validates caller state and 
       Layer.provide(ServerSettings.layerTest()),
       Layer.provide(
         Layer.mock(CommandReceiptStore.CommandReceiptStoreV2)({
-          getByCommandId: () => Effect.succeed(Option.none()),
+          getByCommandId: () => Effect.succeedNone,
         }),
       ),
     );
@@ -317,8 +318,9 @@ it.effect("ThreadManagementService.suggestRunReplies validates caller state and 
     currentRuns = [makeRun({ status: "running" })];
     currentThread = makeThread({
       delegatedFrom: {
-        parentThreadId: ThreadId.make("parent"),
-        taskId: NodeId.make("task:1"),
+        environmentId: EnvironmentId.make("env-1"),
+        threadId: ThreadId.make("parent"),
+        title: "Parent",
       },
     });
     const delegated = yield* service

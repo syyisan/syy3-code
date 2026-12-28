@@ -2042,7 +2042,7 @@ export function useComposerSend(input: ComposerSendInput) {
       !activeThread ||
       !activeProject ||
       activeEnvironmentUnavailable ||
-      workspaceMissing ||
+      input.workspaceMissing ||
       isRevertingCheckpoint ||
       threadDetailLoading ||
       isSendBusy ||
@@ -2067,15 +2067,21 @@ export function useComposerSend(input: ComposerSendInput) {
     const threadIdForSend = activeThread.id;
     const messageIdForSend = newMessageId();
     const messageCreatedAt = new Date().toISOString();
-    const optimisticMessage = {
+    const optimisticMessage: ChatMessage = {
       id: messageIdForSend,
-      role: "user" as const,
+      role: "user",
       text: trimmed,
+      runId: null,
       createdAt: messageCreatedAt,
+      updatedAt: messageCreatedAt,
       streaming: false,
     };
 
     sendInFlightRef.current = true;
+    anchorNewTurn(
+      scopedThreadKey(scopeThreadRef(activeThread.environmentId, threadIdForSend)),
+      messageIdForSend,
+    );
     setOptimisticUserMessages((existing) => [...existing, optimisticMessage]);
     setThreadError(threadIdForSend, null);
 
@@ -2106,7 +2112,7 @@ export function useComposerSend(input: ComposerSendInput) {
           titleSeed: trimmed,
           runtimeMode,
           interactionMode: DEFAULT_INTERACTION_MODE,
-          dispatchMode: "default",
+          dispatchMode: "auto",
           createdAt: messageCreatedAt,
           waitForSession: true,
         },
@@ -2135,7 +2141,6 @@ export function useComposerSend(input: ComposerSendInput) {
 
     clearUsageLimitsFor(routeThreadKey);
     acknowledgeActiveThreadWoke();
-    scrollToEnd();
     void recordPromptSent(environmentId);
     return true;
   };
