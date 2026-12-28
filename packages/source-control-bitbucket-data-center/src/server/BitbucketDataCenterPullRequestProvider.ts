@@ -431,9 +431,12 @@ export const make = Effect.gen(function* () {
     return viewerPermissions({ ...read, canWrite: base, canWriteHead: head ?? base, autoMerge });
   });
 
-  const readChecks = (target: Resolved, pullRequest: PullRequest) => {
+  const readChecks = Effect.fn("BitbucketDataCenterPullRequestProvider.readChecks")(function* (
+    target: Resolved,
+    pullRequest: PullRequest,
+  ) {
     const head = pullRequest.fromRef;
-    if (!head.latestCommit) return Effect.succeed([]);
+    if (!head.latestCommit) return [];
     const commit = encodeURIComponent(head.latestCommit);
     const repository = repositoryPath({
       mount: "",
@@ -449,14 +452,14 @@ export const make = Effect.gen(function* () {
         },
         BuildStatus,
       );
-    return read(`${repository}/commits/${commit}/builds`).pipe(
+    return yield* read(`${repository}/commits/${commit}/builds`).pipe(
       Effect.catchIf(
         ({ reason }) => reason === "not-found",
         () => read(`/rest/build-status/latest/commits/${commit}`),
       ),
       Effect.map(({ items }) => sortChecks(items.map(toCheck))),
     );
-  };
+  });
 
   /** One request when nothing moved, since the diff and the conflicts depend on the commits alone. */
   const readCommitFacts = Effect.fnUntraced(function* (target: Resolved, pullRequest: PullRequest) {

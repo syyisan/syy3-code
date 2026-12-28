@@ -12,6 +12,7 @@ import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 
 import { driver } from "./driver.ts";
 import { withGitPrefixes } from "./gitPatchPrefixes.ts";
@@ -37,7 +38,9 @@ const withDriver = <A, E>(
   const sent: Array<Sent> = [];
   const http = HttpClient.make((request) =>
     Effect.gen(function* () {
-      expect((yield* FetchHttpClient.RequestInit).redirect).toBe("manual");
+      expect(
+        Option.getOrUndefined(yield* Effect.serviceOption(FetchHttpClient.RequestInit))?.redirect,
+      ).toBe("manual");
       const url = new URL(request.url);
       const entry: Sent = {
         method: request.method,
