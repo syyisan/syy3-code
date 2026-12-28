@@ -34,6 +34,7 @@ import {
   type ModelSelection,
   type PreviewAnnotationPayload,
   type ResponseContextRecord,
+  type RunId,
   type ScopedThreadRef,
   type ThreadContextRecord,
   type ThreadId,
@@ -2031,5 +2032,113 @@ export function useComposerSend(input: ComposerSendInput) {
   // No load-balancing refresh: it bails once the draft is no longer displayed, which is the
   // only time a detached send runs, so the draft keeps the environment it was dictated for.
   const captureDetachedSend = useStableCallback(() => onSend);
-  return { onSend: onSendWithRouting, captureDetachedSend };
+
+  const sendReplySuggestion = async (replyText: string, expectedRunId: RunId): Promise<boolean> => {
+    const trimmed = replyText.trim();
+    if (trimmed.length === 0) return false;
+    if (
+      !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope) ||
+      !isServerThread ||
+      !activeThread ||
+      !activeProject ||
+      activeEnvironmentUnavailable ||
+      workspaceMissing ||
+      isRevertingCheckpoint ||
+      threadDetailLoading ||
+      isSendBusy ||
+      sendInFlightRef.current ||
+      currentRouteThreadKeyRef.current !== routeThreadKey ||
+      phase === "running"
+    ) {
+      return false;
+    }
+    const latestRun = activeThread.latestRun;
+    const matchesRun =
+      latestRun != null &&
+      ((latestRun.status === "completed" && latestRun.runId === expectedRunId) ||
+        (latestRun.status === "cancelled" && latestRun.startedAt === null));
+    if (!matchesRun) {
+      return false;
+    }
+    const sendCtx = composerRef.current?.getSendContext();
+    if (!sendCtx || !sendCtx.providerAvailable) {
+      return false;
+    }
+    const threadIdForSend = activeThread.id;
+    const messageIdForSend = newMessageId();
+    const messageCreatedAt = new Date().toISOString();
+    const optimisticMessage = {
+      id: messageIdForSend,
+      role: "user" as const,
+      text: trimmed,
+      createdAt: messageCreatedAt,
+      streaming: false,
+    };
+
+    sendInFlightRef.current = true;
+    setOptimisticUserMessages((existing) => [...existing, optimisticMessage]);
+    setThreadError(threadIdForSend, null);
+
+    let failure: AtomCommandResult<unknown, unknown> | null = null;
+    const settingsResult = await persistThreadSettingsForNextTurn({
+      threadId: threadIdForSend,
+      createdAt: messageCreatedAt,
+      ...(localCheckoutBranchMismatch ? { branch: localCheckoutBranchMismatch.currentBranch } : {}),
+      runtimeMode,
+      interactionMode: DEFAULT_INTERACTION_MODE,
+    });
+    if (settingsResult._tag === "Failure") {
+      failure = settingsResult;
+    }
+
+    if (failure === null) {
+      const startResult = await startThreadTurn({
+        environmentId,
+        input: {
+          threadId: threadIdForSend,
+          message: {
+            messageId: messageIdForSend,
+            role: "user",
+            text: trimmed,
+            attachments: [],
+          },
+          modelSelection: sendCtx.selectedModelSelection,
+          titleSeed: trimmed,
+          runtimeMode,
+          interactionMode: DEFAULT_INTERACTION_MODE,
+          dispatchMode: "default",
+          createdAt: messageCreatedAt,
+          waitForSession: true,
+        },
+      });
+      if (startResult._tag === "Failure") {
+        failure = startResult;
+      }
+    }
+
+    sendInFlightRef.current = false;
+
+    if (failure !== null) {
+      setOptimisticUserMessages((existing) => {
+        const next = existing.filter((message) => message.id !== messageIdForSend);
+        return next.length === existing.length ? existing : next;
+      });
+      if (!isAtomCommandInterrupted(failure)) {
+        const error = squashAtomCommandFailure(failure);
+        setThreadError(
+          threadIdForSend,
+          thrownErrorMessage(error, m) ?? m(msg("Failed to send message.")),
+        );
+      }
+      return false;
+    }
+
+    clearUsageLimitsFor(routeThreadKey);
+    acknowledgeActiveThreadWoke();
+    scrollToEnd();
+    void recordPromptSent(environmentId);
+    return true;
+  };
+
+  return { onSend: onSendWithRouting, captureDetachedSend, sendReplySuggestion };
 }
