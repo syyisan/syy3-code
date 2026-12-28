@@ -4,17 +4,18 @@ import { issueEventSentence, issueWriteAccess } from "@t3tools/client-runtime/is
 import { createIssueCommentPager } from "@t3tools/client-runtime/state/issues";
 import {
   issueAssigneeHeld,
+  issueAssigneeSearchView,
   issueAssigneesAfterPicks,
   issueLabelsAfterPicks,
   issuePicksAfterFailedWrite,
   issuePicksFor,
   issueWriteAfterPicks,
-  matchingIssueAssignees,
   matchingIssueLabels,
   noIssuePicks,
 } from "@t3tools/client-runtime/issue-selection";
 import { isSelected, toggleSelection } from "@t3tools/client-runtime/pull-request-selection";
 import { executeAtomQuery, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import { ISSUE_CANDIDATES_QUERY_MAX_LENGTH } from "@t3tools/contracts";
 import type {
   EnvironmentId,
   IssueAssigneeCandidate,
@@ -49,6 +50,7 @@ import { useFormattingLocale } from "~/i18n/I18nProvider";
 import { m } from "~/i18n/messages";
 import { issueEnvironment, refreshIssueLists } from "~/state/issues";
 import { useProjects } from "~/state/entities";
+import { useDebouncedValue } from "~/state/queries";
 import { useEnvironmentQuery } from "~/state/query";
 import { useOpenLink } from "~/browser/useOpenLink";
 import { WebLink } from "~/browser/WebLink";
@@ -56,6 +58,7 @@ import { useAtomCommand } from "~/state/use-atom-command";
 import { RelativeTime } from "~/components/RelativeTime";
 
 import { Alert, AlertDescription, AlertTitle } from "../ui/alert";
+import { Badge } from "../ui/badge";
 import { Button, InlineButton } from "../ui/button";
 import { Input } from "../ui/input";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
@@ -266,7 +269,29 @@ function IssueAssigneePicker({
     open ? issueEnvironment.candidates({ environmentId, input: reference }) : null,
   );
   const update = useAtomCommand(issueEnvironment.update, { reportFailure: false });
-  const candidates = matchingIssueAssignees(candidatesQuery.data?.assignees ?? [], query);
+  const trimmed = query.trim();
+  const searchQuery =
+    candidatesQuery.data?.assigneeSearch === true &&
+    trimmed.length <= ISSUE_CANDIDATES_QUERY_MAX_LENGTH
+      ? trimmed
+      : "";
+  const debouncedQuery = useDebouncedValue(searchQuery, 250);
+  const search = useEnvironmentQuery(
+    open && searchQuery.length > 0 && searchQuery === debouncedQuery
+      ? issueEnvironment.candidates({
+          environmentId,
+          input: { ...reference, query: debouncedQuery },
+        })
+      : null,
+  );
+  const view = issueAssigneeSearchView({
+    loaded: candidatesQuery.data?.assignees ?? [],
+    query,
+    searchQuery,
+    debouncedQuery,
+    search,
+  });
+  const candidates = view.candidates;
   const onOpenChange = (nextOpen: boolean) => {
     setOpen(nextOpen);
     if (nextOpen) {
@@ -309,8 +334,8 @@ function IssueAssigneePicker({
       query={query}
       onQueryChange={setQuery}
       searchLabel={gt("Search people")}
-      isPending={candidatesQuery.isPending && candidatesQuery.data === null}
-      error={candidatesQuery.data === null ? candidatesQuery.error : null}
+      isPending={(candidatesQuery.isPending && candidatesQuery.data === null) || view.pending}
+      error={candidatesQuery.data === null ? candidatesQuery.error : view.error}
       candidates={candidates}
       emptyLabel={gt("Nobody can be assigned here.")}
       noMatchLabel={gt("Nobody matches that.")}
@@ -1033,11 +1058,19 @@ export function IssueDetailPanel({
               item.kind === "comment" ? (
                 <article
                   key={`c:${item.comment.id}`}
-                  className="flex flex-col gap-2 rounded-lg border border-border/60 p-3"
+                  className={cn(
+                    "flex flex-col gap-2 rounded-lg border border-border/60 p-3",
+                    item.comment.internal && "border-warning/32 bg-warning-surface",
+                  )}
                 >
                   <h3>
                     <PullRequestMetaLine className="text-xs text-muted-foreground">
                       <PullRequestActorLabel actor={item.comment.author} />
+                      {item.comment.internal ? (
+                        <Badge size="sm" variant="warning">
+                          {gt("Internal note")}
+                        </Badge>
+                      ) : null}
                       {item.comment.url ? (
                         <InlineButton
                           tone="muted"
@@ -1098,9 +1131,18 @@ export function IssueDetailPanel({
 
       {detail.capabilities.comment ? (
         <IssueCommentComposer
+          key={JSON.stringify([
+            environmentId,
+            reference.projectId,
+            reference.tracker,
+            reference.host,
+            reference.scope,
+            reference.key,
+          ])}
           environmentId={environmentId}
           reference={reference}
           blocked={canComment ? null : (blocked ?? gt("You cannot comment here."))}
+          audiences={detail.commentAudiences === true}
         />
       ) : null}
     </div>

@@ -1,8 +1,8 @@
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
-import type { EnvironmentId, IssueRef } from "@t3tools/contracts";
+import type { EnvironmentId, IssueCommentAudience, IssueRef } from "@t3tools/contracts";
 import { msg, useGT } from "gt-react";
-import { ArrowUpIcon } from "lucide-react";
-import { useRef } from "react";
+import { ArrowUpIcon, ChevronDownIcon } from "lucide-react";
+import { useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { create } from "zustand";
 
@@ -14,8 +14,11 @@ import { useAtomCommand } from "~/state/use-atom-command";
 import { ComposerSurface } from "../chat/ComposerSurface";
 import { readableFailure } from "../pullRequest/pullRequestDetail.logic";
 import { usePullRequestReviewStore } from "../pullRequest/pullRequestReviewStore";
+import { Button } from "../ui/button";
+import { Menu, MenuPopup, MenuRadioGroup, MenuRadioItem, MenuTrigger } from "../ui/menu";
 import { Spinner } from "../ui/spinner";
 import { toastManager } from "../ui/toast";
+import { cn } from "~/lib/utils";
 import { markdownProseDirection } from "~/textDirection";
 
 // Closing the issue unmounts the composer, so its draft and a running post live outside it.
@@ -26,13 +29,21 @@ export function IssueCommentComposer({
   environmentId,
   reference,
   blocked,
+  audiences,
 }: {
   environmentId: EnvironmentId;
   reference: IssueRef;
   /** Why the viewer cannot comment here; null when they can. */
   blocked: string | null;
+  audiences: boolean;
 }) {
   const gt = useGT();
+  const [audience, setAudience] = useState<IssueCommentAudience>("internal");
+  const latestAudience = useRef<IssueCommentAudience>("internal");
+  const changeAudience = (value: IssueCommentAudience) => {
+    latestAudience.current = value;
+    setAudience(value);
+  };
   const draftKey = JSON.stringify([
     "issue-comment",
     environmentId,
@@ -67,10 +78,20 @@ export function IssueCommentComposer({
     // Dictated text can arrive before the field reports it.
     setBody(text);
     usePostingComments.setState({ [draftKey]: true });
-    const result = await comment({ environmentId, input: { ...reference, body: text } });
+    const result = await comment({
+      environmentId,
+      input: {
+        ...reference,
+        body: text,
+        ...(audiences ? { audience: latestAudience.current } : {}),
+      },
+    });
     flushSync(() => {
       usePostingComments.setState({ [draftKey]: false });
-      if (result._tag === "Success") clearCommentBody(draftKey, text);
+      if (result._tag === "Success") {
+        clearCommentBody(draftKey, text);
+        changeAudience("internal");
+      }
     });
     if (document.activeElement === form) textareaRef.current?.focus({ preventScroll: true });
     if (result._tag === "Success") refreshIssueLists(environmentId);
@@ -92,7 +113,9 @@ export function IssueCommentComposer({
   return (
     <div className="pointer-events-none absolute inset-x-0 bottom-0 z-10 px-3">
       <ComposerSurface.Shell className="pointer-events-auto">
-        <ComposerSurface.Host>
+        <ComposerSurface.Host
+          className={audiences && audience === "internal" ? "bg-warning-surface" : undefined}
+        >
           <form
             tabIndex={-1}
             className="relative z-10 flex flex-col outline-none"
@@ -104,7 +127,10 @@ export function IssueCommentComposer({
             <textarea
               ref={textareaRef}
               rows={2}
-              className="field-sizing-content max-h-64 min-h-[2lh] w-full resize-none bg-transparent px-3.5 pt-3 pb-1 text-base text-foreground outline-none wrap-anywhere placeholder:text-muted-foreground/70 disabled:opacity-64 sm:text-sm"
+              className={cn(
+                "field-sizing-content max-h-64 w-full resize-none bg-transparent px-3.5 pt-3 pb-1 text-base text-foreground outline-none wrap-anywhere placeholder:text-muted-foreground/70 disabled:opacity-64 sm:text-sm",
+                audiences ? "min-h-[calc(2lh+1rem)]" : "min-h-[2lh]",
+              )}
               aria-label={gt("Add a comment")}
               placeholder={blocked ?? gt("Leave a comment")}
               dir={markdownProseDirection(body) ?? "auto"}
@@ -127,6 +153,37 @@ export function IssueCommentComposer({
               }}
             />
             <div className="flex flex-wrap items-center justify-end gap-2 px-2.5 pb-2.5">
+              {audiences ? (
+                <Menu>
+                  <MenuTrigger
+                    render={
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="ghost"
+                        className="mr-auto"
+                        disabled={locked}
+                      />
+                    }
+                  >
+                    {audience === "internal" ? gt("Internal note") : gt("Reply to customer")}
+                    <ChevronDownIcon aria-hidden className="size-3" />
+                  </MenuTrigger>
+                  <MenuPopup align="start">
+                    <MenuRadioGroup
+                      value={audience}
+                      onValueChange={(value: IssueCommentAudience) => changeAudience(value)}
+                    >
+                      <MenuRadioItem value="internal" closeOnClick>
+                        {gt("Internal note")}
+                      </MenuRadioItem>
+                      <MenuRadioItem value="public" closeOnClick>
+                        {gt("Reply to customer")}
+                      </MenuRadioItem>
+                    </MenuRadioGroup>
+                  </MenuPopup>
+                </Menu>
+              ) : null}
               <TextFieldSpeechControls speech={speech} disabled={locked} />
               <button
                 type="submit"

@@ -57,6 +57,14 @@ describe("issueFilterAssigneeChoices", () => {
     ]);
   });
 
+  it("includes server-side email matches without requiring the email in the display name", () => {
+    const alice = KNOWN_ASSIGNEES[0]!;
+    const charlie = { login: "charlie", name: "Charlie Jones" };
+    expect(
+      issueFilterAssigneeChoices(KNOWN_ASSIGNEES, undefined, "@example.test", [alice, charlie]),
+    ).toEqual([alice, charlie]);
+  });
+
   it("leads with a selected assignee the tracker did not offer, unless the search excludes them", () => {
     expect(issueFilterAssigneeChoices(KNOWN_ASSIGNEES, "ghost", "")).toEqual([
       { login: "ghost", name: null },
