@@ -1803,56 +1803,92 @@ it.effect("a Windows Antigravity update counts a session whose process is still 
   }),
 );
 
-it.effect("a Windows Antigravity update keeps a turn that starts during the idle check", () =>
-  Effect.gen(function* () {
-    const state = yield* Ref.make(emptyState);
-    const checking = yield* Deferred.make<void>();
-    const checked = yield* Deferred.make<void>();
-    const starting = yield* Deferred.make<void>();
-    const started = yield* Deferred.make<void>();
-    yield* Effect.gen(function* () {
-      const idAllocator = yield* IdAllocator.IdAllocatorV2;
-      const { manager, idleProviderSessionId } = yield* Effect.scoped(openIdleAndBusySessions);
-      const updating = yield* Effect.forkChild(
-        manager.releaseIdleInstances([modelSelection.instanceId]),
-      );
-      yield* Deferred.await(checking);
-      const turn = yield* Effect.forkChild(
-        manager.holdForTurnStart(
-          {
-            providerSessionId: idleProviderSessionId,
-            providerThreadId: idAllocator.derive.providerThread({
-              driver: ProviderDriverKind.make("antigravity"),
-              providerInstanceId: modelSelection.instanceId,
-              nativeThreadId: "native-racing-turn",
+it.effect.each([
+  { kind: "new open", closeDuringAttach: false },
+  { kind: "reused attachment", closeDuringAttach: false },
+  { kind: "reused open scope", closeDuringAttach: false },
+  { kind: "reused attachment followed by an explicit close", closeDuringAttach: true },
+] as const)(
+  "a Windows Antigravity update keeps the session during $kind",
+  ({ kind, closeDuringAttach }) =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const armed = yield* Ref.make(false);
+      const paused = yield* Deferred.make<void>();
+      const resume = yield* Deferred.make<void, EventSink.EventSinkWriteError>();
+      yield* Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const threadId = ThreadId.make("thread-antigravity-installation-open");
+        const otherThreadId = ThreadId.make("thread-antigravity-installation-attach");
+        const providerSessionId = yield* idAllocator.allocate.providerSession({
+          providerInstanceId: modelSelection.instanceId,
+          threadId,
+        });
+        yield* eventSink.write({
+          events: [
+            yield* makeThreadCreatedEvent({ idAllocator, threadId, now: yield* DateTime.now }),
+            yield* makeThreadCreatedEvent({
+              idAllocator,
+              threadId: otherThreadId,
+              now: yield* DateTime.now,
             }),
-            runOrdinal: 1,
-          },
-          Deferred.succeed(starting, undefined).pipe(Effect.andThen(Deferred.await(started))),
-        ),
-      );
-      yield* Deferred.await(starting);
-      yield* Deferred.succeed(checked, undefined);
-      assert.equal(yield* Fiber.join(updating), 2);
-      assert.isTrue(yield* manager.isLive(idleProviderSessionId));
-      assert.equal((yield* Ref.get(state)).closeCount, 0);
-      yield* Deferred.succeed(started, undefined);
-      yield* Fiber.join(turn);
-    }).pipe(
-      Effect.provide(
-        layerTest({
-          state,
-          driver: ProviderDriverKind.make("antigravity"),
-          idleTimeoutMs: 60_000,
-          hasPendingBackgroundWork: Deferred.succeed(checking, undefined).pipe(
-            Effect.andThen(Deferred.await(checked)),
-            Effect.as(false),
+          ],
+        });
+        const open = manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
+        const original = kind === "new open" ? undefined : yield* Effect.scoped(open);
+        yield* Ref.set(armed, kind !== "reused open scope");
+        const nextOpen =
+          kind === "reused attachment" || closeDuringAttach
+            ? manager.open({
+                threadId: otherThreadId,
+                providerSessionId,
+                modelSelection,
+                runtimePolicy,
+              })
+            : open;
+        const opening = yield* Effect.forkChild(
+          nextOpen.pipe(
+            Effect.tap(() =>
+              kind === "reused open scope"
+                ? Deferred.succeed(paused, undefined).pipe(Effect.andThen(Deferred.await(resume)))
+                : Effect.void,
+            ),
+            Effect.scoped,
           ),
-        }),
-      ),
-      Effect.provideService(HostProcess.Platform, "win32"),
-    );
-  }),
+        );
+        yield* Deferred.await(paused);
+        assert.isTrue(yield* manager.isLive(providerSessionId));
+        const remaining = yield* manager.releaseIdleInstances([modelSelection.instanceId]);
+        const live = yield* manager.isLive(providerSessionId);
+        const closes = (yield* Ref.get(state)).closeCount;
+        if (closeDuringAttach) yield* manager.close(providerSessionId);
+        yield* Deferred.succeed(resume, undefined);
+        const runtime = yield* Fiber.join(opening);
+        if (closeDuringAttach) {
+          assert.notStrictEqual(runtime, original);
+          assert.isTrue(yield* manager.isLive(providerSessionId));
+        } else if (original) {
+          assert.strictEqual(runtime, original);
+        }
+
+        assert.equal(remaining, 1);
+        assert.isTrue(live);
+        assert.equal(closes, 0);
+        assert.equal(yield* manager.releaseIdleInstances([modelSelection.instanceId]), 0);
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            driver: ProviderDriverKind.make("antigravity"),
+            idleTimeoutMs: 60_000,
+            pauseAttachWrite: { armed, paused, resume },
+          }),
+        ),
+        Effect.provideService(HostProcess.Platform, "win32"),
+      );
+    }),
 );
 
 it.effect(

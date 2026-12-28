@@ -4654,10 +4654,17 @@ export const layerWithOptions = (
             input.providerSessionId,
             Effect.gen(function* () {
               const openScope = yield* Effect.scope;
-              const holdOpen = ({ openScopes }: LiveSessionEntry) =>
+              const key = sessionKey(input.providerSessionId);
+              const holdOpen = (entry: LiveSessionEntry, reuse = false) =>
                 Effect.acquireRelease(
-                  Effect.sync(() => openScopes.add(openScope)),
-                  () => Effect.sync(() => openScopes.delete(openScope)),
+                  Effect.sync(() => {
+                    // An update may have removed the entry while its attachment was being prepared.
+                    const current = reuse ? Ref.getUnsafe(sessions).get(key) : entry;
+                    if (current?.runtime !== entry.runtime) return undefined;
+                    current.openScopes.add(openScope);
+                    return current;
+                  }),
+                  (held) => Effect.sync(() => held?.openScopes.delete(openScope)),
                 );
               const cwd = input.runtimePolicy.cwd;
               if (cwd !== null) {
@@ -4672,7 +4679,6 @@ export const layerWithOptions = (
                   });
                 }
               }
-              const key = sessionKey(input.providerSessionId);
               const live = (yield* Ref.get(sessions)).get(key);
               if (live !== undefined) yield* releaseForMcpSetup(live, input.threadId);
               let existing = (yield* Ref.get(sessions)).get(key);
@@ -4773,16 +4779,8 @@ export const layerWithOptions = (
                   providerInstanceId: existing.runtime.instanceId,
                 });
                 yield* touchActivity(input.providerSessionId);
-                const live = (yield* Ref.get(sessions)).get(key);
-                if (live?.runtime === existing.runtime) {
-                  yield* holdOpen(live);
-                  if (
-                    !tracksInstallation(live.runtime.driver) ||
-                    (yield* Ref.get(sessions)).get(key)?.runtime === live.runtime
-                  ) {
-                    return existing.exposedRuntime;
-                  }
-                }
+                const held = yield* holdOpen(existing, true);
+                if (held !== undefined) return held.exposedRuntime;
                 // Released before the attach could hold it: open a fresh session instead.
               }
 
