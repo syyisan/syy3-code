@@ -3,6 +3,7 @@ import { APP_NAME } from "@t3tools/shared/appIdentity";
 import * as NodeBuffer from "node:buffer";
 import type * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
+import * as NodeZlib from "node:zlib";
 
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
@@ -927,12 +928,81 @@ const HEAD_MARK_TRAILER = "T3-Head-Moved-At";
 const HEAD_MARK_TRAILER_PATTERN = new RegExp(`^${HEAD_MARK_TRAILER}: (\\d+) (\\d+)$`, "m");
 const CAPTURED_AT_TRAILER = "T3-Captured-At";
 const CAPTURED_AT_TRAILER_PATTERN = new RegExp(`^${CAPTURED_AT_TRAILER}: (\\d+)$`, "m");
+const PARENT_IGNORE_TRAILER = "T3-Parent-Ignore";
+const PARENT_IGNORE_TRAILER_PATTERN = new RegExp(`^${PARENT_IGNORE_TRAILER}: (\\S+)$`, "m");
+const PARENT_IGNORE_MAX_RAW_BYTES = 512 * 1024;
+const PARENT_IGNORE_MAX_ENCODED_CHARS = 128 * 1024;
+
+type ParsedParentIgnore =
+  | { readonly kind: "absent" }
+  | { readonly kind: "unknown" }
+  | { readonly kind: "recorded"; readonly entries: ReadonlyMap<string, Uint8Array | null> };
+
+const parentIgnorePaths = (prefix: string): ReadonlyArray<string> =>
+  prefix
+    .split("/")
+    .filter(Boolean)
+    .map((_, depth, parts) => [...parts.slice(0, depth), ".gitignore"].join("/"));
+
+const encodeParentIgnoreTrailer = (
+  entries: ReadonlyArray<readonly [string, Uint8Array | null]> | "overflow",
+): string => {
+  if (entries === "overflow") return "v1:overflow";
+  if (entries.every(([, content]) => content === null)) return "v1:none";
+  const json = JSON.stringify(
+    entries.map(([relPath, content]) => [
+      relPath,
+      content === null ? null : Buffer.from(content).toString("base64"),
+    ]),
+  );
+  const encoded = NodeZlib.gzipSync(Buffer.from(json, "utf8")).toString("base64");
+  return encoded.length > PARENT_IGNORE_MAX_ENCODED_CHARS ? "v1:overflow" : `v1:gz:${encoded}`;
+};
+
+const parseParentIgnoreTrailer = (message: string): ParsedParentIgnore => {
+  const raw = PARENT_IGNORE_TRAILER_PATTERN.exec(message)?.[1];
+  if (raw === undefined) return { kind: "absent" };
+  if (raw === "v1:none") return { kind: "recorded", entries: new Map() };
+  if (!raw.startsWith("v1:gz:")) return { kind: "unknown" };
+  try {
+    const inflated = NodeZlib.gunzipSync(Buffer.from(raw.slice(6), "base64"), {
+      maxOutputLength: PARENT_IGNORE_MAX_RAW_BYTES * 4,
+    });
+    const decoded: unknown = JSON.parse(inflated.toString("utf8"));
+    if (!Array.isArray(decoded)) return { kind: "unknown" };
+    const entries = new Map<string, Uint8Array | null>();
+    for (const item of decoded) {
+      if (
+        !Array.isArray(item) ||
+        item.length !== 2 ||
+        typeof item[0] !== "string" ||
+        (item[1] !== null && typeof item[1] !== "string")
+      ) {
+        return { kind: "unknown" };
+      }
+      entries.set(item[0], item[1] === null ? null : Buffer.from(item[1], "base64"));
+    }
+    return { kind: "recorded", entries };
+  } catch {
+    return { kind: "unknown" };
+  }
+};
+
+const sameOptionalBytes = (left: Uint8Array | null, right: Uint8Array | null): boolean =>
+  left === null && right === null
+    ? true
+    : left !== null && right !== null && Buffer.from(left).equals(right);
 
 // The commit timestamp only has seconds, too coarse to distinguish links made around capture.
-const checkpointMessage = (ref: string, capturedAt: number, headMark: string | undefined) =>
+const checkpointMessage = (
+  ref: string,
+  capturedAt: number,
+  headMark: string | undefined,
+  parentIgnore?: string,
+) =>
   `t3 checkpoint ref=${ref}\n\n${CAPTURED_AT_TRAILER}: ${capturedAt}${
     headMark === undefined ? "" : `\n${HEAD_MARK_TRAILER}: ${headMark}`
-  }`;
+  }${parentIgnore === undefined ? "" : `\n${PARENT_IGNORE_TRAILER}: ${parentIgnore}`}`;
 
 // Parses "git version 2.34.1" or "git version 2.45.1.windows.1".
 const gitSupportsRemergeDiff = (versionOutput: string): boolean => {
@@ -1541,6 +1611,43 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
           : input.fromCheckpointRef;
       }),
     );
+
+  const readParentIgnoreFiles = Effect.fnUntraced(function* (
+    repositoryRoot: string,
+    prefix: string,
+  ) {
+    const entries: Array<readonly [string, Uint8Array | null]> = [];
+    let totalBytes = 0;
+    for (const relPath of parentIgnorePaths(prefix)) {
+      const fullPath = path.join(repositoryRoot, relPath);
+      const info = yield* fileSystem.stat(fullPath).pipe(
+        Effect.catchIf(
+          (cause) => cause.reason._tag === "NotFound" || cause.reason._tag === "BadResource",
+          () => Effect.succeed(null),
+        ),
+        Effect.orElseSucceed(() => "unreadable" as const),
+      );
+      if (info === "unreadable") return "overflow" as const;
+      if (info === null || info.type !== "File") {
+        entries.push([relPath, null]);
+        continue;
+      }
+      const size = Number(info.size);
+      if (!Number.isFinite(size) || size > PARENT_IGNORE_MAX_RAW_BYTES) return "overflow" as const;
+      totalBytes += size;
+      if (totalBytes > PARENT_IGNORE_MAX_RAW_BYTES) return "overflow" as const;
+      const bytes = yield* fileSystem.readFile(fullPath).pipe(
+        Effect.catchIf(
+          (cause) => cause.reason._tag === "NotFound",
+          () => Effect.succeed(null),
+        ),
+        Effect.orElseSucceed(() => "unreadable" as const),
+      );
+      if (bytes === "unreadable") return "overflow" as const;
+      entries.push([relPath, bytes]);
+    }
+    return entries;
+  });
 
   // Nested checkouts have their own checkpoints; unexcluded, the outer one records them as gitlinks.
   const excludedPathspecs = (excludePaths: ReadonlyArray<string> | undefined) =>
@@ -3195,7 +3302,26 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
                 ),
               );
 
-        const message = checkpointMessage(input.checkpointRef, treeWrittenAt, headMark);
+        const parentIgnore =
+          prefix === ""
+            ? undefined
+            : encodeParentIgnoreTrailer(
+                yield* readParentIgnoreFiles(
+                  topLevel ??
+                    (yield* execute({
+                      operation,
+                      cwd: input.cwd,
+                      args: ["rev-parse", "--show-toplevel"],
+                    })).stdout.replace(/\r?\n$/, ""),
+                  prefix,
+                ),
+              );
+        const message = checkpointMessage(
+          input.checkpointRef,
+          treeWrittenAt,
+          headMark,
+          parentIgnore,
+        );
         // Git before 2.31 leaves `head` unread; a range names the parent the commit got.
         const parentHead =
           !headExists || head !== undefined
@@ -3213,9 +3339,8 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
             treeOid,
             ...(headExists ? ["-p", parentHead || "HEAD"] : []),
             ...(turnStart === null ? [] : ["-p", turnStart.commit]),
-            "-m",
-            message,
           ],
+          stdin: message,
           env: commitEnv,
         });
         const commitOid = commitTreeResult.stdout.trim();
@@ -3366,18 +3491,33 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
           lastMove !== undefined && lastMove.to === input.head
             ? `${lastMove.at} ${headMoves.filter((move) => move.at === lastMove.at).length}`
             : undefined;
+        const hasDirectGit =
+          (yield* NamedRepository) === null &&
+          (yield* fileSystem.lstat(path.join(input.cwd, ".git")).pipe(
+            Effect.as(true),
+            Effect.orElseSucceed(() => false),
+          ));
+        const parentIgnore = hasDirectGit
+          ? undefined
+          : yield* Effect.gen(function* () {
+              const { prefix, topLevel } = yield* resolveCaptureRepository(input.cwd, operation);
+              if (prefix === "") return undefined;
+              const repositoryRoot =
+                topLevel ??
+                (yield* execute({
+                  operation,
+                  cwd: input.cwd,
+                  args: ["rev-parse", "--show-toplevel"],
+                })).stdout.replace(/\r?\n$/, "");
+              return encodeParentIgnoreTrailer(
+                yield* readParentIgnoreFiles(repositoryRoot, prefix),
+              );
+            });
         const commit = yield* execute({
           operation,
           cwd: input.cwd,
-          args: [
-            ...durableWrite,
-            "commit-tree",
-            `${input.head}^{tree}`,
-            "-p",
-            input.head,
-            "-m",
-            checkpointMessage(input.checkpointRef, capturedAt, headMark),
-          ],
+          args: [...durableWrite, "commit-tree", `${input.head}^{tree}`, "-p", input.head],
+          stdin: checkpointMessage(input.checkpointRef, capturedAt, headMark, parentIgnore),
           env:
             input.seenAt === undefined
               ? checkpointIdentity
@@ -3548,7 +3688,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         cwd: input.cwd,
         args: ["rev-parse", "--git-path", "index"],
       }).pipe(Effect.map(({ stdout }) => stdout.replace(/\r?\n$/, "")));
-      const checkpointTime = yield* Effect.cached(
+      const checkpointCommitInfo = yield* Effect.cached(
         execute({
           operation,
           cwd: input.cwd,
@@ -3560,16 +3700,20 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
             "--format=%ct%n%B",
             commitOid,
           ],
+          maxOutputBytes: Number.POSITIVE_INFINITY,
         }).pipe(
           Effect.map(({ stdout }) => {
-            const capturedAt = CAPTURED_AT_TRAILER_PATTERN.exec(stdout)?.[1];
+            const newline = stdout.indexOf("\n");
+            const body = newline === -1 ? "" : stdout.slice(newline + 1);
+            const capturedAt = CAPTURED_AT_TRAILER_PATTERN.exec(body)?.[1];
             // Older checkpoints use the start of the commit's second to err on the side of unlinking.
-            return capturedAt === undefined
-              ? Number.parseInt(stdout, 10) * 1000
-              : Number(capturedAt);
+            const timestamp =
+              capturedAt === undefined ? Number.parseInt(stdout, 10) * 1000 : Number(capturedAt);
+            return { timestamp, body };
           }),
         ),
       );
+      const checkpointTime = checkpointCommitInfo.pipe(Effect.map(({ timestamp }) => timestamp));
       const removeNewFolderLinks = Effect.fnUntraced(function* (
         quotedPaths: ReadonlyArray<string>,
       ) {
@@ -3786,6 +3930,160 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         ]);
         return { now, changed, visible: new Set(visible.map(pathKey)) };
       });
+      // Parent rules are outside a nested restore. Resolve and stage them before any file or index
+      // mutation so a failure aborts cleanly and unchanged parent rules skip the temp checkout.
+      type ParentIgnoreCheck =
+        | { readonly kind: "keep-all-untracked" }
+        | {
+            readonly kind: "rules";
+            readonly workTree: string;
+            readonly env: NodeJS.ProcessEnv;
+            readonly repositoryRoot: string;
+          };
+      const hasDirectGit =
+        (yield* NamedRepository) === null &&
+        (yield* fileSystem.lstat(path.join(input.cwd, ".git")).pipe(
+          Effect.as(true),
+          Effect.orElseSucceed(() => false),
+        ));
+      const parentIgnore: ParentIgnoreCheck | null = hasDirectGit
+        ? null
+        : yield* Effect.gen(function* () {
+            const { prefix, topLevel, gitCommonDir } = yield* resolveCaptureRepository(
+              input.cwd,
+              operation,
+            );
+            if (prefix === "") return null;
+            const repositoryRoot =
+              topLevel ??
+              (yield* execute({
+                operation,
+                cwd: input.cwd,
+                args: ["rev-parse", "--show-toplevel"],
+              })).stdout.replace(/\r?\n$/, "");
+            const parentPaths = parentIgnorePaths(prefix);
+            const parentPathspecs = parentPaths.map((relPath) => `:(top,literal,icase)${relPath}`);
+            const { body } = yield* checkpointCommitInfo;
+            const parsed = parseParentIgnoreTrailer(body);
+            if (parsed.kind === "unknown") return { kind: "keep-all-untracked" as const };
+            const current = yield* readParentIgnoreFiles(repositoryRoot, prefix);
+            if (current === "overflow") {
+              return yield* new VcsCheckpointStorageError({
+                operation,
+                cwd: input.cwd,
+                stage: "isolate",
+                cause: "Could not read parent .gitignore files.",
+              });
+            }
+            const currentMap = new Map(current);
+            let parentChanged = false;
+            if (parsed.kind === "recorded") {
+              parentChanged = parentPaths.some(
+                (relPath) =>
+                  !sameOptionalBytes(
+                    parsed.entries.get(relPath) ?? null,
+                    currentMap.get(relPath) ?? null,
+                  ),
+              );
+            } else {
+              const lsTreeTargets = ignoreCase
+                ? parentPaths.map((relPath) =>
+                    relPath === ".gitignore" ? "./" : relPath.slice(0, -".gitignore".length),
+                  )
+                : parentPaths;
+              const committed = yield* execute({
+                operation,
+                cwd: repositoryRoot,
+                args: ["ls-tree", "--full-tree", "-z", commitOid, "--", ...lsTreeTargets],
+                maxOutputBytes: Number.POSITIVE_INFINITY,
+              });
+              const committedEntries = committed.stdout
+                .split("\0")
+                .filter((line) => line !== "")
+                .flatMap((line) => {
+                  const match = /^[0-7]{6} blob ([0-9a-f]+)\t(.*)$/.exec(line);
+                  if (match === null) return [];
+                  const relPath = match[2]!;
+                  return /(?:^|\/)\.gitignore$/i.test(relPath) ? [{ oid: match[1]!, relPath }] : [];
+                });
+              if (committedEntries.length > 0) {
+                const present = committedEntries.filter(
+                  ({ relPath }) => (currentMap.get(relPath) ?? null) !== null,
+                );
+                if (
+                  present.length !== committedEntries.length ||
+                  present.some(({ relPath }) => relPath.includes("\n"))
+                ) {
+                  parentChanged = true;
+                } else {
+                  const hashed = yield* execute({
+                    operation,
+                    cwd: repositoryRoot,
+                    args: ["hash-object", "--stdin-paths"],
+                    stdin: present.map(({ relPath }) => `${relPath}\n`).join(""),
+                  });
+                  const diskOids = hashed.stdout.split("\n");
+                  parentChanged = present.some(({ oid }, index) => diskOids[index] !== oid);
+                }
+              }
+            }
+            if (!parentChanged) return null;
+            const directory = yield* fileSystem.makeTempDirectoryScoped({
+              directory: gitCommonDir,
+              prefix: "t3-checkpoint-ignore-",
+            });
+            const workTree = path.join(directory, "rules");
+            yield* fileSystem.makeDirectory(workTree);
+            const env = { GIT_INDEX_FILE: path.join(directory, "index") };
+            const args = [...restoreConfig, ...indexConfig, "-c", "core.sparseCheckout=false"];
+            yield* execute({
+              operation,
+              cwd: input.cwd,
+              args: [
+                ...args,
+                "reset",
+                "--quiet",
+                commitOid,
+                "--",
+                ":(glob,icase)**/.gitignore",
+                ...excludedPathspecs(input.excludePaths),
+                ...(parsed.kind === "absent" ? parentPathspecs : []),
+              ],
+              env,
+            });
+            yield* execute({
+              operation,
+              cwd: repositoryRoot,
+              args: [...args, "checkout-index", "--all", `--prefix=${workTree}/`],
+              env,
+            });
+            if (parsed.kind === "recorded") {
+              for (const relPath of parentPaths) {
+                const saved = parsed.entries.get(relPath) ?? null;
+                if (saved === null) continue;
+                const target = path.join(workTree, relPath);
+                yield* fileSystem.makeDirectory(path.dirname(target), { recursive: true });
+                yield* fileSystem.writeFile(target, saved);
+              }
+            }
+            return { kind: "rules" as const, workTree, env, repositoryRoot };
+          }).pipe(
+            Effect.tapError((cause) =>
+              Effect.logWarning("A rewind could not read the parent folder's ignore rules", {
+                cwd: input.cwd,
+                cause,
+              }),
+            ),
+            Effect.mapError(
+              () =>
+                new VcsUnsupportedOperationError({
+                  operation: VcsDriver.RESTORE_REFUSED_OPERATION,
+                  kind: "git",
+                  detail:
+                    "Files could not be reverted because the parent folder's ignore rules could not be read.",
+                }),
+            ),
+          );
       let mutationStarted = false;
       const onSpawn = () => {
         mutationStarted = true;
@@ -3978,74 +4276,6 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
           }
         }
       }
-      // Parent rules are outside a nested restore. Read the checkpoint's rules in a private
-      // worktree so a file exposed by an edit outside the scope can still be kept.
-      const checkpointIgnoreRules = yield* Effect.cached(
-        Effect.gen(function* () {
-          const { prefix, topLevel, gitCommonDir } = yield* resolveCaptureRepository(
-            input.cwd,
-            operation,
-          );
-          if (prefix === "") return null;
-          const repositoryRoot =
-            topLevel ??
-            (yield* execute({
-              operation,
-              cwd: input.cwd,
-              args: ["rev-parse", "--show-toplevel"],
-            })).stdout.replace(/\r?\n$/, "");
-          const parents = prefix
-            .split("/")
-            .filter(Boolean)
-            .map(
-              (_, depth, parts) =>
-                `:(top,literal,icase)${[...parts.slice(0, depth), ".gitignore"].join("/")}`,
-            );
-          const { directory, workTree } = yield* Effect.gen(function* () {
-            const directory = yield* fileSystem.makeTempDirectoryScoped({
-              directory: gitCommonDir,
-              prefix: "t3-checkpoint-ignore-",
-            });
-            const workTree = path.join(directory, "rules");
-            yield* fileSystem.makeDirectory(workTree);
-            return { directory, workTree };
-          }).pipe(
-            Effect.mapError(
-              (cause) =>
-                new VcsCheckpointStorageError({
-                  operation,
-                  cwd: input.cwd,
-                  stage: "isolate",
-                  cause,
-                }),
-            ),
-          );
-          const env = { GIT_INDEX_FILE: path.join(directory, "index") };
-          const args = [...restoreConfig, ...indexConfig, "-c", "core.sparseCheckout=false"];
-          yield* execute({
-            operation,
-            cwd: input.cwd,
-            args: [
-              ...args,
-              "reset",
-              "--quiet",
-              commitOid,
-              "--",
-              ":(glob,icase)**/.gitignore",
-              ...excludedPathspecs(input.excludePaths),
-              ...parents,
-            ],
-            env,
-          });
-          yield* execute({
-            operation,
-            cwd: repositoryRoot,
-            args: [...args, "checkout-index", "--all", `--prefix=${workTree}/`],
-            env,
-          });
-          return { workTree, env, repositoryRoot };
-        }),
-      );
       const indexCleanPaths = Effect.fnUntraced(function* (
         cwd: string,
         env: NodeJS.ProcessEnv,
@@ -4112,8 +4342,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
             ...scope,
           ]);
         if (hostPlatform === "win32") yield* removeNewFolderLinks(yield* listUntracked(false));
-        if (input.recoverableFrom === undefined && (yield* checkpointIgnoreRules) === null)
-          return env;
+        if (input.recoverableFrom === undefined && parentIgnore === null) return env;
         const untracked = (yield* listUntracked(true)).filter(
           // Clean skips nested repositories, and Git for Windows takes no device name in an index.
           (quoted) =>
@@ -4124,34 +4353,37 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
             ),
         );
         if (untracked.length === 0) return env;
-        const recoverable = input.recoverableFrom === undefined ? null : yield* recoverablePaths;
-        const rules = yield* checkpointIgnoreRules;
-        const ignored = new Set<string>();
-        if (rules !== null) {
-          yield* indexCleanPaths(rules.repositoryRoot, rules.env, untracked);
-          const listed = yield* execute({
-            operation,
-            cwd: rules.repositoryRoot,
-            args: [
-              `--work-tree=${rules.workTree}`,
-              "-c",
-              "core.quotePath=true",
-              "ls-files",
-              "--cached",
-              "--ignored",
-              "--exclude-standard",
-              "--full-name",
-            ],
-            env: rules.env,
-            maxOutputBytes: Number.POSITIVE_INFINITY,
-          });
-          for (const quoted of listed.stdout.split("\n")) ignored.add(pathKey(quoted));
+        if (parentIgnore?.kind === "keep-all-untracked") {
+          kept = untracked;
+        } else {
+          const recoverable = input.recoverableFrom === undefined ? null : yield* recoverablePaths;
+          const ignored = new Set<string>();
+          if (parentIgnore?.kind === "rules") {
+            yield* indexCleanPaths(parentIgnore.repositoryRoot, parentIgnore.env, untracked);
+            const listed = yield* execute({
+              operation,
+              cwd: parentIgnore.repositoryRoot,
+              args: [
+                `--work-tree=${parentIgnore.workTree}`,
+                "-c",
+                "core.quotePath=true",
+                "ls-files",
+                "--cached",
+                "--ignored",
+                "--exclude-standard",
+                "--full-name",
+              ],
+              env: parentIgnore.env,
+              maxOutputBytes: Number.POSITIVE_INFINITY,
+            });
+            for (const quoted of listed.stdout.split("\n")) ignored.add(pathKey(quoted));
+          }
+          kept = untracked.filter(
+            (quoted) =>
+              ignored.has(pathKey(quoted)) ||
+              (recoverable !== null && !recoverable.has(pathKey(quoted))),
+          );
         }
-        kept = untracked.filter(
-          (quoted) =>
-            ignored.has(pathKey(quoted)) ||
-            (recoverable !== null && !recoverable.has(pathKey(quoted))),
-        );
         if (kept.length === 0) return env;
         yield* Effect.logWarning("A rewind kept local files during cleanup", {
           cwd: input.cwd,

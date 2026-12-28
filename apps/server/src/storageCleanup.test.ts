@@ -6618,6 +6618,75 @@ describe("settled worktree rechecks", () => {
       }),
     ),
   );
+  it.live(
+    "keeps a task folder's checkout when a paused Git operation starts while it is measured",
+    () =>
+      runCleanupTest(
+        Effect.gen(function* () {
+          const fixture = yield* pausedMeasurementFixture();
+          fixture.setSettings({
+            autoResumeLimitedThreads: false,
+            storageCleanup: {
+              ...DEFAULT_SERVER_SETTINGS.storageCleanup,
+              worktreeSettledAfterDays: 0,
+            },
+          });
+          fixture.setThreads([
+            shell({ branch: "feature", worktreePath: fixture.worktree, settledAt: at(0) }),
+          ]);
+          fixture.setTaskFolders({
+            find: () =>
+              Effect.succeed({
+                root: fixture.worktree,
+                projectId: ProjectId.make("project-1"),
+                projectRoot: fixture.repo,
+                anchor: fixture.repo,
+                projectPath: fixture.worktree,
+                projectIsWorktree: true,
+                repositories: [],
+              }),
+            remove: (input) =>
+              Effect.gen(function* () {
+                const verdict = yield* input.inspect!(
+                  {
+                    worktreePath: fixture.worktree,
+                    repositoryPath: fixture.repo,
+                  },
+                  "remove",
+                );
+                return {
+                  removed: [],
+                  kept:
+                    verdict.keep === null ? [] : [{ path: fixture.worktree, reason: verdict.keep }],
+                };
+              }),
+          });
+          const run = yield* fixture.service.runNow.pipe(Effect.forkChild);
+          yield* Deferred.await(fixture.measuring);
+          yield* fixture.fs.writeFileString(
+            fixture.join(fixture.worktree, "tracked.txt"),
+            "edit\n",
+          );
+          yield* fixture.command(fixture.worktree, [
+            "-c",
+            "sequence.editor=echo break >",
+            "rebase",
+            "--interactive",
+            "--autostash",
+            "HEAD",
+          ]);
+          expect((yield* fixture.command(fixture.worktree, ["status", "--porcelain"])).stdout).toBe(
+            "",
+          );
+          yield* Deferred.succeed(fixture.resume, undefined);
+          const report = yield* Fiber.join(run);
+          expect(report.entries[0]).toMatchObject({
+            outcome: "kept",
+            reason: "Repository or branch changed since check",
+          });
+        }),
+      ),
+  );
   it.effect.each([{ settledAt: null }, { settledAt: at(DAY_MS) }])(
     "keeps a checkout changed during measurement (%j)",
     (change) =>

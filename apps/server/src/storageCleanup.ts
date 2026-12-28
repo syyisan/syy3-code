@@ -1710,6 +1710,8 @@ const make = Effect.gen(function* () {
         // Measuring takes time, and what follows deletes ignored files under these rules.
         if (yield* settingsChanged)
           return { keep: "settings changed since check", force: false, bytes };
+        if (yield* branchChanged(checkoutPath, undefined, mergedHead))
+          return { keep: "repository or branch changed since check", force: false, bytes };
         // Before anything is deleted: a submodule may be the reason this checkout stays whole.
         const submodules = yield* submoduleRemoval(
           checkoutPath,

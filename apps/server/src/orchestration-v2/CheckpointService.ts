@@ -1102,9 +1102,10 @@ export const layer: Layer.Layer<
               new CheckpointReplacedError({ checkpointRef: target.checkpoint.ref }),
             ),
           );
-        yield* checkpointStore
-          .checkRestoreIndex(target.scope.cwd)
-          .pipe(Effect.catch((cause) => Effect.flip(restoreFailed(target, cause))));
+        yield* withWorkspaceLock(
+          target.scope.cwd,
+          Effect.suspend(() => checkpointStore.checkRestoreIndex(target.scope.cwd)),
+        ).pipe(Effect.catch((cause) => Effect.flip(restoreFailed(target, cause))));
       }
     });
 

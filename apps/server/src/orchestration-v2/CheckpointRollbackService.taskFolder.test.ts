@@ -911,6 +911,44 @@ it.live("stops before rewinding the provider when a task folder index is locked"
   ),
 );
 
+it.live("puts restored folders back when a later folder's restore fails", () =>
+  withThread({ projectIsRepository: true }, (thread) =>
+    Effect.gen(function* () {
+      const { path, folders, write, read, taskFolder, fileSystem } = thread;
+      const edit = (contents: string) =>
+        Effect.all([
+          write(path.join(folders.shop, "a.txt"), contents),
+          write(path.join(folders.api, "a.txt"), contents),
+          write(path.join(folders.web, "a.txt"), contents),
+        ]);
+      yield* thread.turn(1, edit("1"));
+      yield* thread.turn(2, edit("2"));
+      // Repositories restore in the order the task folder lists them: the last one fails after
+      // preflight checks pass because an ignored Git repository occupies a tracked file's path.
+      const earlier = [
+        folders.shop,
+        ...taskFolder.repositories.slice(0, -1).map((repository) => repository.worktreePath),
+      ];
+      const last = taskFolder.repositories.at(-1)!.worktreePath;
+      yield* fileSystem.remove(path.join(last, "a.txt"));
+      yield* write(path.join(last, ".gitignore"), "a.txt\n");
+      yield* write(path.join(last, "a.txt", ".git", "HEAD"), "ref: refs/heads/main\n");
+
+      const failed = yield* thread.rewind(1).pipe(Effect.flip);
+
+      assert.equal(failed.reason, "unexpected-failure");
+      assert.deepEqual(
+        yield* Effect.forEach(earlier, (folder) => read(path.join(folder, "a.txt"))),
+        earlier.map(() => "2"),
+      );
+      assert.equal(yield* read(path.join(last, "a.txt", ".git", "HEAD")), "ref: refs/heads/main\n");
+      const recorded = yield* thread.recorded;
+      assert.deepEqual(recorded.runs, ["completed", "completed"]);
+      assert.deepEqual(recorded.checkpoints.api, { 0: "ready", 1: "ready", 2: "ready" });
+    }),
+  ),
+);
+
 it.live.each([{ projectIsRepository: true }, { projectIsRepository: false }])(
   "restores a task folder storage cleanup removed before rewinding it, project is a repository=$projectIsRepository",
   (options) =>
