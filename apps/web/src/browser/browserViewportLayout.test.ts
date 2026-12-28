@@ -7,6 +7,7 @@ import {
   resolveFittedBrowserViewport,
   resolveHiddenBrowserViewportFitScale,
   resolveHiddenBrowserViewportSize,
+  resolveResponsiveBrowserViewportSize,
 } from "./browserViewportLayout";
 
 describe("resolveBrowserViewportLayout", () => {
@@ -83,6 +84,13 @@ describe("resolveBrowserViewportLayout", () => {
       expect(resolveHiddenBrowserViewportFitScale(hidden, window)).toBe(scale);
     },
   );
+
+  it.each([
+    ["dimension", { width: 1920, height: 1080 }, { width: 3840, height: 2086 }],
+    ["area", { width: 1280, height: 800 }, { width: 3727, height: 2225 }],
+  ])("keeps the panel's shape at the %s limit when zoomed out", (_limit, container, expected) => {
+    expect(resolveResponsiveBrowserViewportSize(container, 0.25)).toEqual(expected);
+  });
 });
 
 describe("resolveBrowserViewportTransform", () => {
