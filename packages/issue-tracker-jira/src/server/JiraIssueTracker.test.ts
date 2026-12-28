@@ -206,7 +206,7 @@ describe("JiraIssueTracker", () => {
           Layer.provide(FetchHttpClient.layer),
           Layer.provide(
             Layer.succeed(IssueTrackerHost.IssueTrackerHost, {
-              credentials: { get: () => Effect.succeed(Option.none()) },
+              credentials: { get: () => Effect.succeedNone },
             }),
           ),
         ),

@@ -248,8 +248,11 @@ export const make = Effect.gen(function* () {
     );
 
   const activeSite = (operation: string) =>
-    Effect.flatMap(ActiveSite, (site) =>
-      site === null ? storedSite(operation) : Effect.succeed(site),
+    ActiveSite.pipe(
+      Effect.filterOrElse(
+        (site) => site !== null,
+        () => storedSite(operation),
+      ),
     );
 
   const withSite: JiraApi["Service"]["withSite"] = (host, operation) =>

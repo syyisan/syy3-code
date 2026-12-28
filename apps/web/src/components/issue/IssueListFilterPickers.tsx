@@ -317,7 +317,10 @@ function AssigneeChoices(props: {
   const [query, setQuery] = useState("");
   const known = useIssueFilterCandidates(props.scopes);
   const trimmed = query.trim();
-  const searchQuery = trimmed.length <= ISSUE_CANDIDATES_QUERY_MAX_LENGTH ? trimmed : "";
+  const searchQuery =
+    known.assigneeSearch.length > 0 && trimmed.length <= ISSUE_CANDIDATES_QUERY_MAX_LENGTH
+      ? trimmed
+      : "";
   const debouncedQuery = useDebouncedValue(searchQuery, 250);
   const current = searchQuery.length > 0 && searchQuery === debouncedQuery;
   const searched = useIssueFilterCandidates(
@@ -332,10 +335,9 @@ function AssigneeChoices(props: {
     known.assignees,
     props.value,
     query,
-    searched.assignees,
+    current ? searched.assignees : [],
   );
-  const searching =
-    searchQuery.length > 0 && known.assigneeSearch.length > 0 && (!current || searched.isPending);
+  const searching = searchQuery.length > 0 && (!current || searched.isPending);
   const error = known.error ?? (current ? searched.error : null);
   return (
     <>

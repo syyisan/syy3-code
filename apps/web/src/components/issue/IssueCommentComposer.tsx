@@ -29,13 +29,13 @@ export function IssueCommentComposer({
   environmentId,
   reference,
   blocked,
-  audiences,
+  audiences = false,
 }: {
   environmentId: EnvironmentId;
   reference: IssueRef;
   /** Why the viewer cannot comment here; null when they can. */
   blocked: string | null;
-  audiences: boolean;
+  audiences?: boolean;
 }) {
   const gt = useGT();
   const [audience, setAudience] = useState<IssueCommentAudience>("internal");

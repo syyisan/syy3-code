@@ -424,7 +424,7 @@ const make = Effect.gen(function* () {
           );
         }
         return accountId;
-      }),
+      }).pipe(Effect.uninterruptible),
     );
     return {
       ...api.standalone,
