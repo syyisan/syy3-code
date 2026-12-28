@@ -27,6 +27,7 @@ import {
   ComposerItalicExtension,
   ComposerStrikeExtension,
   ComposerTaskItemExtension,
+  endsWithDividerOrClosedCodeBlock,
   flatToMarkdown,
   flatToPm,
   markdownToFlat,
@@ -764,6 +765,15 @@ describe("composer rich text document model", () => {
     });
     const blocks = buildDocJson(prompt, labelFor).content.map((node) => node.type);
     expect(blocks).toEqual(["horizontalRule", "paragraph"]);
+  });
+
+  it.each([
+    ["a divider", "text\n---", true],
+    ["a closed code block", "```ts\nx\n```", true],
+    ["an indented fence, which is code", "```ts\nx\n  ```", false],
+    ["an opening fence", "text\n```", false],
+  ])("knows whether text appended after %s needs a new line", (_ending, value, expected) => {
+    expect(endsWithDividerOrClosedCodeBlock(value)).toBe(expected);
   });
 
   it.each([

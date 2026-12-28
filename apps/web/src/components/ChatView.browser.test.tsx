@@ -3432,6 +3432,26 @@ it("folds large logs containing thread links in both focused and redirected past
   expect(editor.element().textContent).not.toContain("retrying build job");
 });
 
+it("text pasted while the composer is unfocused starts below a divider at its end", async () => {
+  const thread = threadWithHistory("paste-below-divider", 1);
+  using _environment = installFakeEnvironment([thread]);
+  const threadRef = scopeThreadRef(ENVIRONMENT_ID, thread.id);
+  useComposerDraftStore.getState().setPrompt(threadRef, "above\n---");
+  await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
+  const editor = page.getByTestId("composer-editor");
+  await expect.element(editor).toHaveTextContent("above");
+  (editor.element() as HTMLElement).blur();
+  const clipboardData = new DataTransfer();
+  clipboardData.setData("text/plain", "below");
+  document.body.dispatchEvent(
+    new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }),
+  );
+  await expect.element(editor).toHaveTextContent("abovebelow");
+  expect(useComposerDraftStore.getState().getComposerDraft(threadRef)?.prompt).toBe(
+    "above\n---\nbelow",
+  );
+});
+
 // ChatView calls this once per render, so its calls count the screen's renders.
 vi.mock(import("~/components/ChatView.logic"), async (original) => {
   const logic = await original();
