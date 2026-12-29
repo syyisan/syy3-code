@@ -14796,5 +14796,13 @@
   "1c51cc6b000c4ced": "Ajoutez l’URL de votre serveur Bitbucket et un jeton d’accès HTTP dans Paramètres → Gestion de versions et tickets.",
   "85912b13636575fa": "Jeton d’accès HTTP",
   "15a3cd5d6b4bcc7e": "L’adresse à laquelle vous ouvrez Bitbucket, y compris tout chemin après l’hôte.",
-  "8e2990dfd4ca414f": "Créez-le dans Bitbucket sous Manage account → HTTP access tokens, avec un accès en écriture aux dépôts."
+  "8e2990dfd4ca414f": "Créez-le dans Bitbucket sous Manage account → HTTP access tokens, avec un accès en écriture aux dépôts.",
+  "7aed2649287bf3dc": "You do not have permission to send messages in this environment.",
+  "f5311a7b793694d3": "Cancelled sending \"{reply}\"",
+  "1603bb87f3670694": "Sending \"{reply}\" in {seconds, plural, one {{seconds} second} other {{seconds} seconds}}",
+  "a9c69d7a72cf871a": "Sent \"{reply}\"",
+  "145a343680336790": "Could not send \"{reply}\"",
+  "ce7d78e07d8c4785": "Suggested replies",
+  "90e121a5c829d347": "Sending in {seconds}s",
+  "050b3ddfc248144b": "Dismiss suggested replies"
 }
