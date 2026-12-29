@@ -90,6 +90,7 @@ import * as ModelManifest from "../provider/ModelManifest.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
+import * as GitManager from "../git/GitManager.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
@@ -5867,6 +5868,9 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       const service = yield* PullRequestWatchService.PullRequestWatchService.pipe(
         Effect.provide(
           PullRequestWatchService.layer.pipe(
+            Layer.provide(Layer.mock(GitManager.GitManager)({})),
+            Layer.provide(Layer.mock(ProjectService.ProjectService)({})),
+            Layer.provide(Layer.mock(GitVcsDriver.GitVcsDriver)({})),
             Layer.provide(NodeCrypto.layerSecureRandom),
             Layer.provide(
               Layer.succeed(Orchestrator.OrchestratorV2, {
@@ -5928,6 +5932,9 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       const service = yield* PullRequestWatchService.PullRequestWatchService.pipe(
         Effect.provide(
           PullRequestWatchService.layer.pipe(
+            Layer.provide(Layer.mock(GitManager.GitManager)({})),
+            Layer.provide(Layer.mock(ProjectService.ProjectService)({})),
+            Layer.provide(Layer.mock(GitVcsDriver.GitVcsDriver)({})),
             Layer.provide(NodeCrypto.layerSecureRandom),
             Layer.provide(
               Layer.mock(PullRequestService.PullRequestService)({
@@ -6000,6 +6007,9 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       const service = yield* PullRequestWatchService.PullRequestWatchService.pipe(
         Effect.provide(
           PullRequestWatchService.layer.pipe(
+            Layer.provide(Layer.mock(GitManager.GitManager)({})),
+            Layer.provide(Layer.mock(ProjectService.ProjectService)({})),
+            Layer.provide(Layer.mock(GitVcsDriver.GitVcsDriver)({})),
             Layer.provide(NodeCrypto.layerSecureRandom),
             Layer.provide(
               Layer.mock(PullRequestService.PullRequestService)({

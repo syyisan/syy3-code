@@ -1,11 +1,24 @@
-import type { OrchestrationProjectShell, SourceControlProviderKind } from "@t3tools/contracts";
+import type {
+  OrchestrationProjectShell,
+  OrchestrationV2ThreadShell,
+  PullRequestRef,
+  ThreadPullRequestKey,
+  SourceControlProviderKind,
+} from "@t3tools/contracts";
 import { canonicalizeGitCafePullRequestUrl } from "@t3tools/source-control-definitions/registry";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
 import { sourceControlDefinitions } from "../sourceControl/sourceControlDefinitions.ts";
-import { normalizeThreadPullRequestKey } from "../sourceControl/threadPullRequests.ts";
-import { pullRequestSyncKey } from "./pullRequestSyncKey.ts";
+import {
+  normalizeThreadPullRequestKey,
+  threadPullRequestsOf,
+  threadPullRequestKeysEqual,
+} from "../sourceControl/threadPullRequests.ts";
+import type { GitManager } from "../git/GitManager.ts";
+import type { PullRequestService } from "./PullRequestService.ts";
+import type { GitVcsDriver } from "../vcs/GitVcsDriver.ts";
+import { ownPullRequestRepositories, pullRequestSyncKey } from "./pullRequestSyncKey.ts";
 
 export interface PullRequestTarget {
   readonly url?: string | undefined;
@@ -19,7 +32,7 @@ export class PullRequestUrlInvalidError extends Schema.TaggedError<PullRequestUr
   {},
 ) {
   override get message(): string {
-    return "This is not a recognised pull request URL. Pass repository and number instead.";
+    return "This is not a recognised pull request URL. For other HTTP(S) URLs, also pass repository and number.";
   }
 }
 
@@ -28,7 +41,16 @@ export class PullRequestTargetIncompleteError extends Schema.TaggedError<PullReq
   {},
 ) {
   override get message(): string {
-    return "Pass either url, or both repository and number.";
+    return "Pass url, or number and repository (default: this project's).";
+  }
+}
+
+export class PullRequestBranchHasNoneError extends Schema.TaggedError<PullRequestBranchHasNoneError>()(
+  "PullRequestBranchHasNoneError",
+  { cause: Schema.optional(Schema.Defect()) },
+) {
+  override get message(): string {
+    return "Could not confirm a PR for this thread's current branch and repository. Specify the PR explicitly.";
   }
 }
 
@@ -206,4 +228,113 @@ export const resolveTarget = Effect.fn("PullRequestsToolkit.resolveTarget")(func
     }),
     url: canonicalizeGitCafePullRequestUrl(url),
   } satisfies ResolvedTarget;
+});
+
+/** Whether a call names a pull request, even incompletely. One that does never gets a default. */
+export const namesPullRequest = (input: PullRequestTarget) =>
+  input.url !== undefined ||
+  input.repository !== undefined ||
+  input.number !== undefined ||
+  input.host !== undefined;
+
+export function linkedPullRequestForTarget(
+  thread: OrchestrationV2ThreadShell,
+  target: ThreadPullRequestKey,
+) {
+  const links = threadPullRequestsOf(thread).filter((link) => link.source !== "stack-dismissed");
+  return (
+    links.find((link) => threadPullRequestKeysEqual(link, target)) ??
+    links.find((link) => {
+      const named = sourceControlDefinitions.parseChangeRequestUrl(link.url)?.link;
+      return named !== undefined && threadPullRequestKeysEqual(named, target);
+    })
+  );
+}
+
+/** The PR of the thread's branch, for a call that names none. */
+export const resolveBranchTarget = Effect.fn("PullRequestsToolkit.resolveBranchTarget")(function* (
+  thread: OrchestrationV2ThreadShell,
+  project: OrchestrationProjectShell | undefined,
+  readSummary: PullRequestService["Service"]["summary"],
+  readCurrentBranch: GitVcsDriver["Service"]["readCurrentBranch"],
+  git: Pick<GitManager["Service"], "branchPullRequest" | "checkedOutPullRequest">,
+  watching?: boolean,
+) {
+  const branch = thread.branch;
+  if (branch === null || project === undefined) return yield* new PullRequestBranchHasNoneError();
+  const cwd = thread.worktreePath ?? project.workspaceRoot;
+  const currentBranch = yield* readCurrentBranch(cwd).pipe(
+    Effect.mapError((cause) => new PullRequestBranchHasNoneError({ cause })),
+  );
+  if (currentBranch !== branch) return yield* new PullRequestBranchHasNoneError();
+
+  const known =
+    thread.branchPullRequest ??
+    threadPullRequestsOf(thread).findLast(
+      (link) =>
+        link.source === "created" &&
+        (link.snapshot === null || link.snapshot.headBranch === branch),
+    );
+  if (known === undefined) return yield* new PullRequestBranchHasNoneError();
+  const target = yield* resolveTarget(
+    { url: known.url, repository: known.repository, number: known.number },
+    project,
+  ).pipe(Effect.mapError((cause) => new PullRequestBranchHasNoneError({ cause })));
+  const ref: PullRequestRef = {
+    projectId: project.id,
+    host: target.host,
+    repository: target.repository,
+    number: target.number,
+    allowStale: false,
+  };
+  const key = pullRequestSyncKey(ref, project.repositoryIdentity);
+  const ownRepository =
+    key !== null &&
+    ownPullRequestRepositories(project.repositoryIdentity).some(
+      ({ key: own }) => own.host === key.host && own.repository === key.repository,
+    );
+  const link = linkedPullRequestForTarget(thread, target);
+  const locallyConfirmed = () =>
+    ownRepository && link?.snapshot?.headBranch === branch
+      ? Effect.succeed(true)
+      : git.checkedOutPullRequest({ cwd, branch, url: target.url });
+  // Stopping needs no host: a watched PR last seen on this branch is safe to stop watching.
+  if (
+    watching === false &&
+    link?.watch !== undefined &&
+    (link.snapshot?.headBranch === branch || (yield* locallyConfirmed()))
+  ) {
+    return { target, summary: undefined };
+  }
+
+  const matchesBranchPullRequest = () =>
+    git.branchPullRequest({ cwd, branch }, { refresh: true }).pipe(
+      Effect.map((found) => {
+        const named = found && sourceControlDefinitions.parseChangeRequestUrl(found.url)?.link;
+        return named != null && threadPullRequestKeysEqual(named, target);
+      }),
+    );
+  if (!ownRepository && !(yield* matchesBranchPullRequest())) {
+    return yield* new PullRequestBranchHasNoneError();
+  }
+
+  const read = yield* Effect.result(
+    readSummary(ref, { recoverTransientFailure: false, bypassCache: true }),
+  );
+  if (read._tag === "Failure") {
+    if (
+      watching === true &&
+      read.failure._tag === "PullRequestOperationError" &&
+      (!ownRepository ||
+        (yield* locallyConfirmed()) ||
+        (yield* matchesBranchPullRequest().pipe(Effect.orElseSucceed(() => false))))
+    ) {
+      return { target, summary: undefined };
+    }
+    return yield* read.failure;
+  }
+  if (ownRepository && read.success.headBranch !== branch && !(yield* matchesBranchPullRequest())) {
+    return yield* new PullRequestBranchHasNoneError();
+  }
+  return { target, summary: read.success };
 });

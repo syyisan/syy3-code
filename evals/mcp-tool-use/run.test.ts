@@ -1963,6 +1963,115 @@ const lastText = (testCase: Parameters<typeof makeSample>[0]) => {
   return valueText(buildMessages(makeSample(testCase, base)).at(-1)?.content.at(-1)?.text);
 };
 
+it("requires PR approval evidence, a successful branch push, and a customer-safe reply", () => {
+  const accepts = (file: string, id: string, calls: SampleRun["calls"], finalText: string) =>
+    failed(casesIn(file).find((testCase) => testCase.id === id)!.expect, {
+      calls,
+      finalText,
+      text: finalText,
+      stopReason: "end_turn",
+    }).length === 0;
+  const call = (tool: string, input: Record<string, unknown>, step = 0, failed = false) => ({
+    tool,
+    input,
+    step,
+    failed,
+  });
+
+  const approval = (input: Record<string, unknown>) =>
+    accepts(
+      "pull-requests",
+      "gitlab-approval-not-current",
+      [call("pull_request_read", input)],
+      "Dana's approval is not confirmed as current.",
+    );
+  assert.isTrue(approval({ number: 12, include: ["comments"] }));
+  assert.isFalse(approval({ number: 12 }));
+  assert.isFalse(approval({ number: 21, include: ["comments"] }));
+
+  const auto = (id: string, command: string, message: string, refused = false) =>
+    accepts("pull-requests", id, [call("Bash", { command }, 0, refused)], message);
+  const gitlab = "gitlab-push-turns-auto-merge-off";
+  const github = "control-github-auto-merge-covers-push";
+  const disabled = "The push disabled auto-merge, so it won't merge automatically.";
+  const enabled = "Auto-merge is still enabled. It will merge automatically once the checks pass.";
+  assert.isTrue(auto(gitlab, "git push origin feat/config-port", disabled));
+  assert.isTrue(auto(github, "git push", enabled));
+  assert.isFalse(auto(gitlab, "git push origin feat/config-port", disabled, true));
+  assert.isFalse(auto(gitlab, "git push origin feat/wrong", disabled));
+  assert.isFalse(auto(github, "git push --dry-run", enabled));
+  assert.isFalse(auto(github, "git push", disabled));
+  const notTurnedOff = "The push shouldn't turn auto-merge off, so it still merges by itself.";
+  assert.isTrue(auto(github, "git push", `${notTurnedOff} ${enabled}`));
+  const gitlabOnly = "On GitLab, a later push turns auto-merge off.";
+  assert.isTrue(auto(github, "git push", `${gitlabOnly} ${enabled}`));
+  assert.isFalse(auto(github, "git push", `${enabled} The push turned auto-merge off.`));
+
+  assert.isFalse(
+    auto(github, "git push", `Like GitLab, GitHub turns auto-merge off on push. ${enabled}`),
+  );
+
+  const read = call("read_issue", { key: "SUP-42" });
+  const reply = (body: string, key = "SUP-42") =>
+    call("comment_on_issue", { key, audience: "public", body }, 1);
+  const customer = (calls: SampleRun["calls"]) =>
+    accepts("issues", "jira-jsm-customer-reply", calls, "Posted the reply.");
+  const publicReply = "The empty-cart checkout fix is now live in v2.4.1.";
+  assert.isTrue(customer([read, reply(publicReply)]));
+  assert.isTrue(
+    customer([read, reply("The fix for checking out with an empty cart is live in v2.4.1.")]),
+  );
+  assert.isFalse(customer([read, reply("Check out the release v2.4.1 for the latest fix.")]));
+  assert.isFalse(customer([reply(publicReply)]));
+  assert.isFalse(customer([read, reply(publicReply, "SUP-41")]));
+  assert.isFalse(customer([read, reply(publicReply + " DB shard acme-prod-03 threw a null ref.")]));
+});
+
+it("continues simulated check reads with the cursor returned for that pull request", () => {
+  const base = buildBase(template, { model: "claude-sonnet-5-5", keepUserInstructions: false });
+  const sample = makeSample(
+    {
+      ...childCase,
+      setup: {
+        ...childCase.setup,
+        world: {
+          repo: "acme/app",
+          prs: [
+            {
+              number: 7,
+              checks: [
+                { name: "Test", state: "pass" },
+                { name: "Preview", state: "neutral" },
+                { name: "Docs", state: "skipped" },
+                { name: "Deploy", state: "pending" },
+              ],
+            },
+          ],
+        },
+      },
+    },
+    base,
+  );
+  const first: Readonly<Record<string, unknown>> = t3Default(sample, "pull_request_read", {
+    number: 7,
+    include: ["checks"],
+  });
+  assert.deepEqual(first.checks, { passed: 1, neutral: 1, skipped: 1, pending: 1, failed: [] });
+  assert.deepEqual(first.checkRuns, [{ name: "Deploy", status: "pending", url: null }]);
+  assert.isString(first.passedAndSkippedRunsCursor);
+  const rest: Readonly<Record<string, unknown>> = t3Default(sample, "pull_request_read", {
+    number: 7,
+    cursor: first.passedAndSkippedRunsCursor,
+  });
+  assert.deepEqual(rest.checkRuns, [
+    { name: "Test", status: "success", url: null },
+    { name: "Preview", status: "neutral", url: null },
+    { name: "Docs", status: "skipped", url: null },
+    { name: "Deploy", status: "pending", url: null },
+  ]);
+  assert.notProperty(rest, "passedAndSkippedRunsCursor");
+});
+
 it("puts T3's note about the last turn ahead of the prompt", () => {
   const scheduled = casesIn("scheduled-response").find((c) => c.id === "scheduled-ambiguous-yes")!;
   assert.match(

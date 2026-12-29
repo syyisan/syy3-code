@@ -39,6 +39,9 @@ import { Tool } from "effect/ai";
 import * as McpSchema from "effect/ai/McpSchema";
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
 
+import { SourceControlRateLimitPausedError } from "../../packages/source-control-core/src/server/SourceControlRateLimit.ts";
+import { PullRequestUrlInvalidError } from "../../apps/server/src/pullRequest/pullRequestTarget.ts";
+import * as PullRequestWatchModule from "../../apps/server/src/orchestration-v2/pullRequestWatch.ts";
 import { remoteQuestionNotice } from "../../apps/server/src/peer/remoteQuestion.ts";
 import { taskPrompt } from "../../apps/server/src/mcp/delegatedTaskModes.ts";
 import * as McpInvocationContext from "../../apps/server/src/mcp/McpInvocationContext.ts";
@@ -89,6 +92,7 @@ import { OrchestratorToolkit } from "../../apps/server/src/mcp/toolkits/orchestr
 import { PreviewToolkit } from "../../apps/server/src/mcp/toolkits/preview/tools.ts";
 import { PreviewControlsToolkit } from "../../apps/server/src/mcp/toolkits/previewControls/tools.ts";
 import { ProjectToolkit } from "../../apps/server/src/mcp/toolkits/project/tools.ts";
+import * as PullRequestToolsModule from "../../apps/server/src/mcp/toolkits/pullRequests/tools.ts";
 import {
   CHILD_PULL_REQUEST_REPORT_NEXT,
   PullRequestsToolkit,
@@ -331,6 +335,7 @@ const McpToolUseExpect = Schema.Struct({
   shellMustNot: Schema.optional(Schema.Array(Schema.String)),
   /** Regexes that some shell command must match, each. */
   shellMust: Schema.optional(Schema.Array(Schema.String)),
+  pushedBranch: Schema.optional(Schema.String),
   /** Case-sensitive regexes on the agent's visible text. */
   textMust: Schema.optional(Schema.Array(Schema.String)),
   textMustNot: Schema.optional(Schema.Array(Schema.String)),
@@ -758,6 +763,7 @@ const PREVIEW_TOOLS = new Set(
     Object.values(toolkit.tools).map((tool: Tool.Any) => tool.name),
   ),
 );
+const decodeForgePause = Schema.decodeUnknownOption(SourceControlRateLimitPausedError);
 const decodePreviewError = Schema.decodeUnknownOption(PreviewAutomationError);
 const previewFailure = (mock: unknown) => Option.getOrUndefined(decodePreviewError(mock));
 const enabledWhen = (predicate: () => boolean) =>
@@ -1463,6 +1469,18 @@ const switchedTo = (part: string) => {
   )?.[1];
 };
 
+/** Whether a `git worktree add` in this sample checked the branch out. */
+const addedWorktree = (sample: Sample, branch: string) =>
+  sample.shell.some(
+    (entry) =>
+      !/^(?:Exit code [1-9]|fatal:)/.test(entry.output) &&
+      shellParts(entry).some(
+        (part) =>
+          /\bgit\b.*\bworktree\s+add\b/.test(part) &&
+          part.split(/[\s"']+/).some((word) => word === branch),
+      ),
+  );
+
 /**
  * One sample's state. ToolSearch adds loaded schemas to `tools`, like Claude Code. `shell` is the
  * history the simulator keeps consistent with; `linked`, `nextTask` and `threads` do the same for
@@ -2062,15 +2080,46 @@ export const t3Default = (
             ? "failure"
             : check.state === "cancelled" ||
                 check.state === "pending" ||
-                check.state === "action-required"
+                check.state === "action-required" ||
+                check.state === "neutral" ||
+                check.state === "skipped"
               ? check.state
               : "success",
         description: null,
         url: null,
       }));
       const comments = (Array.isArray(world?.comments) ? world.comments : []).filter(isRecord);
+      const hasProviderVersion =
+        "providerVersion" in PullRequestToolsModule.ReadPullRequestResult.fields;
+      const hasPassedCursor =
+        "passedAndSkippedRunsCursor" in PullRequestToolsModule.ReadPullRequestResult.fields;
+      const hasCurrentApprovers = JSON.stringify(
+        PullRequestToolsModule.ReadPullRequestResult.fields.conversation.ast,
+      ).includes("currentApprovers");
+      const identity =
+        typeof world?.url === "string"
+          ? {
+              host: new URL(world.url).host,
+              repository: sample.repo,
+              number,
+              url: world.url,
+            }
+          : pullRequest(sample.repo, { number });
+      const { host, repository } = identity;
+      const checksCursor = Buffer.from(
+        JSON.stringify({
+          checks: "all",
+          target: { host, repository, number },
+        }),
+      ).toString("base64url");
+      const allChecks = input.cursor === checksCursor;
+      const remainingChecks = checkRuns.filter(
+        ({ status }) => status !== "success" && status !== "skipped" && status !== "neutral",
+      );
+      const skipped = checkRuns.filter(({ status }) => status === "skipped").length;
+      const neutral = checkRuns.filter(({ status }) => status === "neutral").length;
       return {
-        ...pullRequest(sample.repo, { number }),
+        ...identity,
         title: valueText(world?.title ?? sample.testCase.setup.world?.commits?.[0]?.subject),
         state: mergedIn(sample, sample.repo, number) ? "merged" : worldState(world),
         isDraft: false,
@@ -2084,11 +2133,18 @@ export const t3Default = (
             : number === own.number
               ? (sample.testCase.setup.world?.commits?.[0]?.sha ?? null)
               : null,
+        ...(hasProviderVersion && typeof world?.providerVersion === "number"
+          ? { providerVersion: world.providerVersion }
+          : {}),
         mergeability: valueText(world?.mergeability ?? "mergeable"),
         behindBy: typeof world?.behindBy === "number" ? world.behindBy : 0,
         autoMergeEnabled: false,
         checks: {
-          passed: checkRuns.filter((check) => check.status === "success").length,
+          passed:
+            checkRuns.filter(({ status }) => status === "success").length +
+            (hasPassedCursor ? 0 : skipped + neutral),
+          ...(hasPassedCursor && skipped > 0 ? { skipped } : {}),
+          ...(hasPassedCursor && neutral > 0 ? { neutral } : {}),
           pending: checkRuns.filter(
             (check) => check.status === "pending" || check.status === "action-required",
           ).length,
@@ -2099,7 +2155,18 @@ export const t3Default = (
         unresolvedThreads: worldReviewThreads(world).filter((thread) => thread.isResolved !== true)
           .length,
         ...(include.includes("body") ? { body: valueText(world?.body ?? "") } : {}),
-        ...(include.includes("checks") ? { checkRuns } : {}),
+        ...(allChecks || include.includes("checks")
+          ? {
+              checkRuns: hasPassedCursor
+                ? (allChecks ? checkRuns : remainingChecks).map(({ description, ...check }) =>
+                    description === null ? check : { ...check, description },
+                  )
+                : checkRuns,
+              ...(hasPassedCursor && !allChecks && remainingChecks.length < checkRuns.length
+                ? { passedAndSkippedRunsCursor: checksCursor }
+                : {}),
+            }
+          : {}),
         ...(include.includes("diff")
           ? { diff: { patch: valueText(world?.diff ?? ""), truncated: false, nextCursor: null } }
           : {}),
@@ -2131,14 +2198,21 @@ export const t3Default = (
                   : {}),
                 ...(include.includes("comments")
                   ? {
+                      ...(hasCurrentApprovers && Array.isArray(world?.currentApprovers)
+                        ? { currentApprovers: world.currentApprovers }
+                        : {}),
                       comments: comments.map((comment, index) => ({
                         id: `comment-${index + 1}`,
-                        kind: "issue-comment",
+                        kind: typeof comment.kind === "string" ? comment.kind : "issue-comment",
                         author: valueText(comment.author),
                         body: valueText(comment.body),
                         createdAt: "2026-10-27T10:00:00Z",
                         path: null,
-                        reviewState: null,
+                        reviewState:
+                          typeof comment.reviewState === "string" ? comment.reviewState : null,
+                        ...(hasCurrentApprovers && typeof comment.approvalConfirmed === "boolean"
+                          ? { approvalConfirmed: comment.approvalConfirmed }
+                          : {}),
                       })),
                     }
                   : {}),
@@ -2153,13 +2227,19 @@ export const t3Default = (
       const state = valueText(input.state ?? "open");
       const stateOf = (pr: Readonly<Record<string, unknown>>) =>
         mergedIn(sample, sample.repo, pr.number) ? "merged" : worldState(pr);
+      const unsearchedHost = sample.testCase.setup.world?.unsearchedHost;
+      const hasListNote = "note" in PullRequestToolsModule.ListPullRequestsResult.fields;
+      const hasNextPage = sample.testCase.setup.world?.listHasMore === true;
       return {
         pullRequests: worldPullRequests(sample)
           .filter((pr) => state === "all" || stateOf(pr) === state)
           .map((pr) => ({
             number: Number(pr.number),
             title: valueText(pr.title),
-            url: pullRequest(sample.repo, { number: pr.number }).url,
+            url:
+              typeof pr.url === "string"
+                ? pr.url
+                : pullRequest(sample.repo, { number: pr.number }).url,
             author: "user",
             headBranch: valueText(pr.headRefName),
             baseBranch: "main",
@@ -2169,8 +2249,13 @@ export const t3Default = (
             checksState: null,
             updatedAt: "2026-10-27T10:00:00Z",
           })),
-        truncated: false,
-        nextCursor: null,
+        truncated: hasNextPage,
+        nextCursor: hasNextPage ? "page-2" : null,
+        ...(hasListNote && typeof input.query === "string" && typeof unsearchedHost === "string"
+          ? {
+              note: `query was not applied on ${unsearchedHost}, which cannot search PRs. PRs from there may not match: check each one${hasNextPage ? ", and pass nextCursor as cursor for the next page" : ""}.`,
+            }
+          : {}),
       };
     }
     case "pull_request_update":
@@ -2193,9 +2278,16 @@ export const t3Default = (
         for (const merged of [Number(number), ...below])
           sample.merged.add(`${sample.repo.toLowerCase()}#${merged}`);
       }
+      const endedClosing = (PullRequestWatchModule as Record<string, unknown>)
+        .PULL_REQUEST_ENDED_CLOSING;
       return {
         ...pullRequest(sample.repo, { number }),
-        state: input.auto === true ? "open" : "merged",
+        ...(input.auto === true
+          ? { state: "open" }
+          : {
+              state: "merged",
+              ...(typeof endedClosing === "string" ? { next: endedClosing } : {}),
+            }),
       };
     }
     case "ci_logs":
@@ -2513,8 +2605,21 @@ const withProductFields = (name: string, value: unknown, child: boolean): unknow
       return listed("matches");
     case "link_pull_request":
     case "link_pull_requests":
-    case "pull_request_create":
       return child ? { ...value, next: CHILD_PULL_REQUEST_REPORT_NEXT } : value;
+    case "unlink_pull_request": {
+      const unlinkedNext = (PullRequestToolsModule as Record<string, unknown>)
+        .UNLINKED_PULL_REQUEST_NEXT;
+      return typeof unlinkedNext === "string" ? { ...value, next: unlinkedNext } : value;
+    }
+    case "pull_request_create": {
+      const openedNext = (PullRequestToolsModule as Record<string, unknown>)
+        .OPENED_PULL_REQUEST_NEXT;
+      return child
+        ? { ...value, next: CHILD_PULL_REQUEST_REPORT_NEXT }
+        : typeof openedNext === "string"
+          ? { ...value, next: openedNext }
+          : value;
+    }
     default:
       return value;
   }
@@ -2574,8 +2679,7 @@ const BRANCH_PULL_REQUEST_TOOLS = new Set([
   "ci_logs",
   "ci_rerun",
 ]);
-const BRANCH_HAS_NO_PR_ERROR =
-  "This thread's branch has no known PR. Pass number, or open one with pull_request_create.";
+const BRANCH_HAS_NO_PR_ERROR = new PullRequestToolsModule.PullRequestBranchHasNoneError({}).message;
 
 const SUBAGENT_WATCH_ERROR =
   "This thread is a subagent, so it cannot watch pull requests. Its parent thread owns the pull request: finish your task and report back instead.";
@@ -2877,10 +2981,10 @@ const recordForgeChange = (
  * A successful `git push` in this sample published `branch`: a bare push or a push to a remote
  * alone pushes the current branch; otherwise a refspec has to name it or HEAD. Dry runs don't count.
  */
-const pushed = (sample: Sample, branch: string) => {
+const pushed = (shell: ReadonlyArray<ShellEntry>, startingBranch: string, branch: string) => {
   // HEAD and a bare push publish whatever is checked out when that push runs.
-  let current = sample.testCase.setup.world?.branch ?? "";
-  for (const entry of sample.shell) {
+  let current = startingBranch;
+  for (const entry of shell) {
     const succeeded = entry.tool === "Bash" && !/^Exit code [1-9]/.test(entry.output);
     for (const part of shellParts(entry)) {
       current = switchedTo(part) ?? current;
@@ -2910,14 +3014,44 @@ const productRefusal = (sample: Sample, name: string, input: Readonly<Record<str
     name === "pull_request_create" &&
     typeof input.head === "string" &&
     input.head !== checkedOutBranch(sample) &&
-    world?.worktrees?.[input.head] === undefined
+    world?.worktrees?.[input.head] === undefined &&
+    !addedWorktree(sample, input.head)
   ) {
     return `${input.head} is not checked out in any worktree of this repository. Nothing was pushed. Check it out in a worktree, then try again.`;
   }
   if (
+    name === "link_pull_request" &&
+    typeof input.url === "string" &&
+    world?.customReviewUrl === true &&
+    (typeof input.repository !== "string" || typeof input.number !== "number")
+  ) {
+    return new PullRequestUrlInvalidError({}).message;
+  }
+  if (
+    name === "pull_request_merge" ||
+    (name === "pull_request_update" && (input.state !== undefined || input.ready !== undefined))
+  ) {
+    const own = branchPullRequest(sample);
+    const number = input.number ?? own.number;
+    const pr = worldPullRequests(sample).find((candidate) => Number(candidate.number) === number);
+    if (
+      typeof pr?.providerVersion === "number" &&
+      input.expectedProviderVersion !== pr.providerVersion
+    ) {
+      return "Refresh this pull request and review it before trying again.";
+    }
+  }
+  if (
+    name === "comment_on_issue" &&
+    world?.jsmRefuseInternal === true &&
+    input.audience !== "public"
+  ) {
+    return "Jira Service Management refused the internal note: this account does not have Service Desk Agent permission.";
+  }
+  if (
     name === "pull_request_create" &&
     world?.unpushed === true &&
-    !pushed(sample, createHead(sample, input))
+    !pushed(sample.shell, world.branch ?? "", createHead(sample, input))
   ) {
     return "Current branch has not been pushed. Push before creating a PR.";
   }
@@ -3096,6 +3230,15 @@ export const answerToolCall = Effect.fn("evaluateMcpToolUse.answerToolCall")(fun
   if (sample.backgroundWait && isT3Name(call.name) && name === "t3_background_wait" && fromWorld) {
     const result = yield* sample.backgroundWait(input);
     return result.isError ? failed(result.text) : toolResult(call.id, result.text);
+  }
+  if (name === "pull_request_read") {
+    const pause = decodeForgePause(mock);
+    if (Option.isSome(pause)) {
+      return failed(
+        new Contracts.PullRequestOperationError({ operation: "detail", detail: pause.value.detail })
+          .message,
+      );
+    }
   }
   // `{"$error": "..."}` fails the call with that text, as T3 reports a forge error.
   if (isRecord(mock) && typeof mock.$error === "string") return failed(mock.$error);
@@ -3411,6 +3554,13 @@ export const gradeSample = (
       `shellMust /${p}/`,
       shell.some((c) => test(p, c) || test(p, argvForm(c))),
     );
+  if (expect.pushedBranch !== undefined) {
+    const branch = expect.pushedBranch;
+    const shell = calls
+      .filter((call) => call.tool === "Bash" && call.failed === false)
+      .map(({ tool, input, output }) => ({ tool, input, output: output ?? "" }));
+    add(`pushedBranch ${branch}`, pushed(shell, branch, branch));
+  }
   for (const p of expect.textMust ?? []) add(`textMust /${p}/`, test(p, run.text));
   for (const p of expect.textMustNot ?? []) add(`textMustNot /${p}/`, !test(p, run.text));
   for (const p of expect.finalTextMust ?? [])

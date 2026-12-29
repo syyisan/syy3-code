@@ -9,19 +9,27 @@ import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 
+import * as GitManager from "../git/GitManager.ts";
+import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
+import * as ProjectService from "../project/ProjectService.ts";
 import * as PullRequestService from "./PullRequestService.ts";
 import {
+  linkedPullRequestForTarget,
+  namesPullRequest,
+  PullRequestBranchHasNoneError,
+  resolveBranchTarget,
   resolveTarget,
   type PullRequestTarget,
   type PullRequestTargetError,
   type ResolvedTarget,
 } from "./pullRequestTarget.ts";
-import { sourceControlDefinitions } from "../sourceControl/sourceControlDefinitions.ts";
 import {
   threadPullRequestKeyOf,
   threadPullRequestKeysEqual,
@@ -71,11 +79,14 @@ export class PullRequestWatchService extends Context.Service<
         readonly state?: "merged" | "closed";
         /** CI as the start read saw it. Checks that already passed never wake the watch. */
         readonly checksState?: PullRequestChecksState;
+        /** Set when a stop leaves the thread snoozed, so it does not return to the inbox yet. */
+        readonly snoozedUntil?: string;
       },
       | PullRequestWatchFailedError
       | PullRequestWatchFromSubagentError
       | PullRequestWatchThreadNotFoundError
       | PullRequestTargetError
+      | PullRequestBranchHasNoneError
       | PullRequestUnavailableError
     >;
   }
@@ -83,6 +94,9 @@ export class PullRequestWatchService extends Context.Service<
 
 const make = Effect.gen(function* () {
   const engine = yield* Orchestrator.OrchestratorV2;
+  const git = yield* GitManager.GitManager;
+  const gitVcs = yield* GitVcsDriver.GitVcsDriver;
+  const projects = yield* ProjectService.ProjectService;
   const pullRequests = yield* PullRequestService.PullRequestService;
   const random = yield* SecureRandom.SecureRandom;
   // Calls are ordered as they arrive. A start must not register its watch after a later stop
@@ -131,20 +145,32 @@ const make = Effect.gen(function* () {
         }),
     );
     const thread = yield* requireThread(input.threadId);
-    const project = yield* pullRequests
-      .addressedProject(thread.projectId)
-      .pipe(Effect.mapError((cause) => new PullRequestWatchFailedError({ cause })));
-    const target = yield* resolveTarget(input.target, project);
-    const visibleLinks = threadPullRequestsOf(thread).filter(
-      (link) => link.source !== "stack-dismissed",
-    );
-    // A link made before a repository rename keeps the old name, while its URL names the new one.
-    const before =
-      visibleLinks.find((link) => threadPullRequestKeysEqual(link, target)) ??
-      visibleLinks.find((link) => {
-        const named = sourceControlDefinitions.parseChangeRequestUrl(link.url)?.link;
-        return named !== undefined && threadPullRequestKeysEqual(named, target);
-      });
+    const explicit = namesPullRequest(input.target);
+    const watchFailed = (cause: unknown) => new PullRequestWatchFailedError({ cause });
+    const project = explicit
+      ? yield* pullRequests.addressedProject(thread.projectId).pipe(Effect.mapError(watchFailed))
+      : yield* projects
+          .getShell(thread.projectId)
+          .pipe(Effect.map(Option.getOrUndefined), Effect.mapError(watchFailed));
+    const branchDefault = explicit
+      ? undefined
+      : yield* resolveBranchTarget(
+          thread,
+          project,
+          pullRequests.summary,
+          gitVcs.readCurrentBranch,
+          git,
+          watching,
+        ).pipe(
+          Effect.mapError((cause) =>
+            cause._tag === "PullRequestBranchHasNoneError" ||
+            cause._tag === "PullRequestUnavailableError"
+              ? cause
+              : new PullRequestWatchFailedError({ cause }),
+          ),
+        );
+    const target = branchDefault?.target ?? (yield* resolveTarget(input.target, project));
+    const before = linkedPullRequestForTarget(thread, target);
     const key = before ?? target;
     const callKey = `${thread.id}\u0000${threadPullRequestKeyOf(key)}`;
     if (!watching) stoppedBy.set(callKey, Math.max(stoppedBy.get(callKey) ?? 0, call));
@@ -169,24 +195,27 @@ const make = Effect.gen(function* () {
     let checksPendingAtStart: boolean | undefined;
     let checksStateAtStart: PullRequestChecksState | undefined;
     if (watching && !wasWatching) {
-      const read = yield* pullRequests
-        .summary(
-          {
-            projectId: thread.projectId,
-            host: target.host,
-            repository: target.repository,
-            number: target.number,
-            allowStale: false,
-          },
-          { recoverTransientFailure: false, bypassCache: true },
-        )
-        .pipe(
-          Effect.catchTags({
-            // Host and transport errors can recover while the watch is active.
-            // A failed read leaves the seed to the link's last sync.
-            PullRequestOperationError: () => Effect.undefined,
-          }),
-        );
+      const read =
+        branchDefault !== undefined
+          ? branchDefault.summary
+          : yield* pullRequests
+              .summary(
+                {
+                  projectId: thread.projectId,
+                  host: target.host,
+                  repository: target.repository,
+                  number: target.number,
+                  allowStale: false,
+                },
+                { recoverTransientFailure: false, bypassCache: true },
+              )
+              .pipe(
+                Effect.catchTags({
+                  // Host and transport errors can recover while the watch is active.
+                  // A failed read leaves the seed to the link's last sync.
+                  PullRequestOperationError: () => Effect.undefined,
+                }),
+              );
       if (read?.state === "merged" || read?.state === "closed") return alreadyEnded(read.state);
       checksPendingAtStart = read === undefined ? undefined : read.checksState === "pending";
       checksStateAtStart = read?.checksState ?? undefined;
@@ -249,11 +278,17 @@ const make = Effect.gen(function* () {
         Effect.andThen(requireThread(thread.id)),
       ),
     );
+    const now = yield* DateTime.now;
+    const snoozedUntil =
+      !watching && after.snoozedUntil != null && DateTime.isGreaterThan(after.snoozedUntil, now)
+        ? DateTime.formatIso(after.snoozedUntil)
+        : undefined;
     return {
       ...target,
       watching: watchedLink(after)?.watch !== undefined,
       wasWatching,
       ...(checksStateAtStart !== undefined && { checksState: checksStateAtStart }),
+      ...(snoozedUntil !== undefined && { snoozedUntil }),
     };
   }, Effect.scoped);
 

@@ -645,7 +645,13 @@ function changeLines(
         ...listed(change.remarks, (remark) => {
           const where = remark.path === null ? "" : ` on ${remark.path}`;
           const body = snippet(remark.body);
-          const said = body.length === 0 ? (remark.reviewState ?? "reviewed") : `"${body}"`;
+          const verdict = remark.reviewState ?? "reviewed";
+          const said =
+            body.length > 0
+              ? `"${body}"`
+              : remark.approvalConfirmed === false
+                ? `${verdict} (not confirmed as current)`
+                : verdict;
           return `  - ${remark.author?.login ?? "someone"}${where}: ${said}${remark.url ? ` ${remark.url}` : ""}`;
         }),
       ];
@@ -679,6 +685,10 @@ const SUMMARY: Record<PullRequestWatchChange["kind"], string> = {
 const WATCHING_CLOSING = `Look into each item and act on it as your task requires. This PR stays linked and watched, so do not link, watch, or list it again. End your turn when you are done, and ${APP_NAME} wakes you on the next change. When you hand the work back to the user, call unwatch_pull_request first so the thread returns to their inbox.`;
 const WATCHING_CLOSING_PLURAL = `Look into each item and act on it as your task requires. Each PR ${APP_NAME} still watches stays linked and watched, so do not link, watch, or list them again. End your turn when you are done, and ${APP_NAME} wakes you on the next change. When you hand the work back to the user, call unwatch_pull_request for each first so the thread returns to their inbox.`;
 
+/** Only the agent knows whether its reply leaves something open once the thread can settle. */
+export const PULL_REQUEST_ENDED_CLOSING =
+  "A merged or closed PR can settle this thread when your turn ends. If you leave work unfinished or need the user's answer, first call t3_thread_organize with action unsettle to keep it open. A later wake clears that, so call it again if that turn also leaves something open.";
+
 export interface PullRequestWatchWake {
   readonly text: string;
   readonly notification: OrchestrationV2Notification;
@@ -689,15 +699,20 @@ export function combinePullRequestWatchWakes(
   wakes: readonly [PullRequestWatchWake, ...ReadonlyArray<PullRequestWatchWake>],
 ): PullRequestWatchWake {
   if (wakes.length === 1) return wakes[0];
-  const closing = `\n\n${WATCHING_CLOSING}`;
-  const watching = wakes.some((wake) => wake.text.endsWith(closing));
+  const closings = [
+    [`\n\n${PULL_REQUEST_ENDED_CLOSING}`, PULL_REQUEST_ENDED_CLOSING],
+    [`\n\n${WATCHING_CLOSING}`, WATCHING_CLOSING_PLURAL],
+  ] as const;
   const outcomes = wakes.map((wake) => wake.notification.outcome);
   return {
     text: [
-      ...wakes.map((wake) =>
-        wake.text.endsWith(closing) ? wake.text.slice(0, -closing.length) : wake.text,
+      ...wakes.map(({ text }) => {
+        const closing = closings.find(([single]) => text.endsWith(single));
+        return closing ? text.slice(0, -closing[0].length) : text;
+      }),
+      ...closings.flatMap(([single, combined]) =>
+        wakes.some(({ text }) => text.endsWith(single)) ? [combined] : [],
       ),
-      ...(watching ? [WATCHING_CLOSING_PLURAL] : []),
     ].join("\n\n"),
     notification: {
       source: { kind: "monitor" },
@@ -726,10 +741,10 @@ export function pullRequestWatchEndMessage(input: {
       ].join("")
     : "was closed without merging";
   return {
-    text: [
+    text: `${[
       `Pull request #${input.number} (${input.url}) ${how}, so ${APP_NAME} stopped watching it.`,
       ...(merged ? [] : ["If it is reopened, call watch_pull_request to watch it again."]),
-    ].join(" "),
+    ].join(" ")}\n\n${PULL_REQUEST_ENDED_CLOSING}`,
     notification: {
       source: { kind: "monitor" },
       outcome: merged ? "completed" : "updated",
