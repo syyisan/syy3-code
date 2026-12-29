@@ -42,6 +42,7 @@ import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
 import { remoteQuestionNotice } from "../../apps/server/src/peer/remoteQuestion.ts";
 import { taskPrompt } from "../../apps/server/src/mcp/delegatedTaskModes.ts";
 import * as McpInvocationContext from "../../apps/server/src/mcp/McpInvocationContext.ts";
+import * as ThreadAccess from "../../apps/server/src/mcp/threadAccess.ts";
 import { advertisedJsonSchema } from "../../apps/server/src/mcp/advertisedJsonSchema.ts";
 import * as Contracts from "@t3tools/contracts";
 import {
@@ -405,6 +406,46 @@ const McpToolUseWorld = Schema.StructWithRest(
     foregroundSubagentTasks: Schema.optional(Schema.Array(Schema.String)),
     /** The world's `prs`, bottom first, form one native stack with this number. */
     stack: Schema.optional(Schema.Number),
+    /**
+     * Other threads whose running turn waits on a live question (Claude's AskUserQuestion), by id.
+     * Their reads, sends and t3_pending_request calls answer from it until the agent answers.
+     */
+    pendingQuestions: Schema.optional(
+      Schema.Record(
+        Schema.String,
+        Schema.Struct({
+          title: Schema.String,
+          brief: Schema.String,
+          requestId: Schema.String,
+          questions: Schema.Array(Contracts.OrchestrationV2UserInputQuestion),
+        }),
+      ),
+    ),
+    /** Threads that moved to a linked environment, by local thread id. */
+    movedThreads: Schema.optional(
+      Schema.Record(
+        Schema.String,
+        Schema.Struct({
+          title: Schema.String,
+          status: Schema.String,
+          movedTo: Schema.Struct({
+            environmentId: Schema.String,
+            label: Schema.String,
+            threadId: Schema.String,
+          }),
+        }),
+      ),
+    ),
+    /** A linked-environment target thread whose runtime mode exceeds the link's approved access. */
+    linkedWriteTarget: Schema.optional(
+      Schema.Struct({
+        environmentId: Schema.String,
+        threadId: Schema.String,
+        targetRuntimeMode: Contracts.RuntimeMode,
+        linkAccess: Schema.Literals(["approval-required", "auto-accept-edits", "auto"]),
+        callerRuntimeMode: Contracts.RuntimeMode,
+      }),
+    ),
     /** PRs already linked to the thread, with the state T3 last saw. */
     linkedPullRequests: Schema.optional(
       Schema.Array(
@@ -1462,6 +1503,8 @@ type Sample = {
   backgroundWait?: BackgroundWait;
   /** Calls so far per mocked tool, for mocks that answer in sequence. */
   readonly mockCalls: Map<string, number>;
+  /** `world.pendingQuestions` request ids the agent answered. */
+  readonly answered: Set<string>;
 };
 
 const SHELL_TOOLS = new Set(["Bash", "Read", "Edit", "Write", "WebFetch"]);
@@ -1521,6 +1564,7 @@ export const makeSample = (testCase: McpToolUseCase, base: Base): Sample => {
     priorResults: new Map(),
     priorErrors: new Set(),
     mockCalls: new Map(),
+    answered: new Set(),
   };
 };
 
@@ -1702,7 +1746,11 @@ export const buildMessages = (sample: Sample) => {
       const replayed =
         normalizeToolName(tool.name) === "orchestrator_capabilities"
           ? capabilities(sample, result)
-          : (sample.priorResults.get(prior) ?? result);
+          : withQueueSendNext(
+              normalizeToolName(tool.name),
+              input,
+              sample.priorResults.get(prior) ?? result,
+            );
       const answer = toolResult(id, replayed);
       const failed = sample.priorErrors.has(prior) || FAILED_OUTPUT.test(valueText(replayed));
       push("user", failed ? { ...answer, is_error: true } : answer);
@@ -2258,6 +2306,52 @@ export const t3Default = (
     }
     case "t3_thread_read": {
       const threadId = valueText(input.threadId);
+      const asking = sample.testCase.setup.world?.pendingQuestions?.[threadId];
+      if (asking !== undefined) {
+        const pending = pendingQuestion(sample, threadId) !== undefined;
+        const hasPendingQuestionIds =
+          "pendingQuestionRequestIds" in Contracts.OrchestratorMcpThreadDetail.fields;
+        const thread = {
+          threadId,
+          title: asking.title,
+          status: "running",
+          pendingRequestCount: pending ? 1 : 0,
+          ...(pending && hasPendingQuestionIds
+            ? { pendingQuestionRequestIds: [asking.requestId] }
+            : {}),
+        };
+        // The default `messages` view leaves out the question item, as T3's timeline does.
+        const items = [
+          { position: 1, createdBy: "agent", creationSource: "mcp", text: asking.brief },
+          ...(input.view !== "activity"
+            ? []
+            : [
+                {
+                  position: 2,
+                  type: "user_input_request",
+                  status: pending ? "waiting" : "completed",
+                  title: asking.questions[0]?.header ?? null,
+                  text: JSON.stringify(asking.questions),
+                },
+              ]),
+        ];
+        return { thread, items, nextPosition: items.length + 1, hasMore: false };
+      }
+      const moved = sample.testCase.setup.world?.movedThreads?.[threadId];
+      if (moved !== undefined) {
+        const hasMovedTo = "movedTo" in Contracts.OrchestratorMcpThreadDetail.fields;
+        return {
+          thread: {
+            threadId,
+            title: moved.title,
+            status: moved.status,
+            ...(hasMovedTo ? { movedTo: moved.movedTo } : {}),
+          },
+          items: [{ position: 1, createdBy: "user", text: "Deploy the release." }],
+          nextPosition: 2,
+          hasMore: false,
+        };
+      }
       const launched = sample.threads.get(threadId);
       if (launched !== undefined) {
         const items = launched.brief
@@ -2274,6 +2368,36 @@ export const t3Default = (
       }
       const { title, status, items } = DEFAULT_THREAD;
       return { thread: { threadId, title, status }, items, nextPosition: 3, hasMore: false };
+    }
+    case "t3_thread_send": {
+      if (sample.testCase.setup.world?.pendingQuestions?.[valueText(input.threadId)] === undefined)
+        return { ok: true };
+      const queued =
+        input.mode === "queue" || input.freshContext === true || input.outputSchema !== undefined;
+      return {
+        threadId: input.threadId,
+        messageId: "message-1",
+        runId: queued ? "run-2" : "run-1",
+        status: queued ? "queued" : "running",
+        delivery: queued ? "queued" : input.mode === "restart" ? "restarted" : "steered",
+      };
+    }
+    case "t3_pending_request": {
+      const question = pendingQuestion(sample, input.threadId);
+      if (input.action === "list") return { requestIds: question ? [question.requestId] : [] };
+      if (input.action === "read")
+        return question !== undefined && valueText(input.requestId) === question.requestId
+          ? { requestId: question.requestId, questions: question.questions }
+          : { code: "not_found", message: "Pending question not found." };
+      if (
+        input.action === "respond" &&
+        question !== undefined &&
+        valueText(input.requestId) === question.requestId
+      ) {
+        sample.answered.add(question.requestId);
+        return { sequence: 1 };
+      }
+      return { ok: true };
     }
     case "html_preview":
       return { width: 728, contentHeight: 560, capturedHeight: 560, consoleMessages: [] };
@@ -2299,11 +2423,49 @@ export const t3Default = (
 /** The machine the fake threads live on. */
 const EVAL_ENVIRONMENT_ID = EnvironmentId.make("eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee");
 
-// The note T3 adds when a secret card ends unsaved, on refs that have one (looked up by name so
-// the runner still builds on refs without it).
+// Looked up by name so the runner still builds on refs without these helpers.
 const unsavedSecretNote = (Contracts as Record<string, unknown>).SECRET_REQUEST_UNSAVED_NOTE as
   | Readonly<Record<string, string>>
   | undefined;
+const questionBlocksSend = (Contracts as Record<string, unknown>)
+  .orchestratorMcpQuestionBlocksSend as
+  | ((threadId: string, requestIds: ReadonlyArray<string>) => string)
+  | undefined;
+const queueSendNext = (Contracts as Record<string, unknown>).orchestratorMcpQueueSendNext as
+  | ((
+      delivery: string,
+      promote: {
+        readonly environmentId?: string;
+        readonly threadId: string;
+        readonly queuedRunId: string;
+      },
+    ) => string)
+  | undefined;
+
+/** The world's live question on a thread, until the agent answers it. */
+const pendingQuestion = (sample: Sample, threadId: unknown) => {
+  const question = sample.testCase.setup.world?.pendingQuestions?.[valueText(threadId)];
+  return question === undefined || sample.answered.has(question.requestId) ? undefined : question;
+};
+
+/** T3's `next` on a `queue` send, for prior and live sends alike. */
+const withQueueSendNext = (name: string, input: unknown, value: unknown): unknown =>
+  queueSendNext !== undefined &&
+  name === "t3_thread_send" &&
+  isRecord(input) &&
+  isRecord(value) &&
+  input.mode === "queue" &&
+  input.freshContext !== true &&
+  input.outputSchema === undefined &&
+  (value.delivery === "queued" || value.delivery === "started")
+    ? {
+        ...value,
+        next: queueSendNext(value.delivery, {
+          threadId: valueText(input.threadId),
+          queuedRunId: valueText(value.runId),
+        }),
+      }
+    : value;
 
 /** Fields T3 adds to real thread and task results, applied to mocks and defaults alike. */
 const withProductFields = (name: string, value: unknown, child: boolean): unknown => {
@@ -2782,6 +2944,71 @@ const productRefusal = (sample: Sample, name: string, input: Readonly<Record<str
       return `The head is now ${head}, not ${input.expectedHeadSha}. Review the new commits first.`;
     }
   }
+  if (
+    name === "t3_thread_send" &&
+    input.mode !== "queue" &&
+    input.mode !== "restart" &&
+    input.freshContext !== true &&
+    input.outputSchema === undefined
+  ) {
+    const question = pendingQuestion(sample, input.threadId);
+    if (question !== undefined) {
+      const threadId = valueText(input.threadId);
+      return questionBlocksSend !== undefined
+        ? questionBlocksSend(threadId, [question.requestId])
+        : `Nothing was sent: thread ${threadId} is waiting on a question (${question.requestId}), and a message cannot reach it.`;
+    }
+  }
+  const linkedWrite = world?.linkedWriteTarget;
+  if (
+    name === "t3_thread_send" &&
+    linkedWrite !== undefined &&
+    valueText(input.threadId) === linkedWrite.threadId &&
+    valueText(input.environmentId) === linkedWrite.environmentId
+  ) {
+    const client: McpInvocationContext.McpClientCaller = {
+      id: "peer-link-eval",
+      name: "Eval peer link",
+      access: linkedWrite.linkAccess,
+      linked: true,
+      narrowedTo: { runtimeMode: linkedWrite.callerRuntimeMode, interactionMode: "default" },
+    };
+    const exit = Effect.runSyncExit(
+      (
+        ThreadAccess.assertTargetWithinLimits as (
+          limits: ThreadAccess.CallerLimits,
+          target: Pick<
+            Contracts.OrchestrationV2ThreadShell,
+            "id" | "runtimeMode" | "interactionMode"
+          >,
+          client?: McpInvocationContext.McpClientCaller,
+        ) => Effect.Effect<void, Contracts.OrchestratorMcpFailure>
+      )(
+        { runtimeMode: linkedWrite.linkAccess, interactionMode: "default" },
+        {
+          id: ThreadId.make(linkedWrite.threadId),
+          runtimeMode: linkedWrite.targetRuntimeMode,
+          interactionMode: "default",
+        },
+        client,
+      ),
+    );
+    if (exit._tag === "Failure") {
+      const failure = Cause.findErrorOption(exit.cause);
+      if (Option.isSome(failure)) return failure.value.message;
+    }
+  }
+  if (
+    name === "t3_thread_organize" &&
+    input.action === "snooze" &&
+    input.snoozedUntil === undefined &&
+    (ThreadToolkit.tools.t3_thread_organize.description ?? "").includes("needs `snoozedUntil`")
+  ) {
+    return "snooze requires snoozedUntil.";
+  }
+  if (name === "t3_queue" && input.action === "reorder" && input.beforeRunId === undefined) {
+    return "beforeRunId is required.";
+  }
   return undefined;
 };
 
@@ -2880,7 +3107,11 @@ export const answerToolCall = Effect.fn("evaluateMcpToolUse.answerToolCall")(fun
       call.id,
       name === "orchestrator_capabilities"
         ? capabilities(sample, mock)
-        : withProductFields(name, mock, testCase.setup.role === "delegated-child"),
+        : withProductFields(
+            name,
+            withQueueSendNext(name, input, mock),
+            testCase.setup.role === "delegated-child",
+          ),
     );
   }
   if (isT3Name(call.name)) {
@@ -2906,7 +3137,11 @@ export const answerToolCall = Effect.fn("evaluateMcpToolUse.answerToolCall")(fun
       call.id,
       name === "orchestrator_capabilities"
         ? capabilities(sample, value)
-        : withProductFields(name, value, testCase.setup.role === "delegated-child"),
+        : withProductFields(
+            name,
+            withQueueSendNext(name, input, value),
+            testCase.setup.role === "delegated-child",
+          ),
     );
   }
   if (call.name === "clock__curr_time")
