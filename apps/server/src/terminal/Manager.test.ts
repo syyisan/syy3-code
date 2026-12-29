@@ -672,6 +672,7 @@ it.layer(
                 layerNoTaskFolders,
                 Layer.mock(GitWorkflowService.GitWorkflowService)({
                   pruneWorktrees: () => Effect.void,
+                  findSavedWorktreeHead: () => Effect.succeed(null),
                   listLocalBranchNames: () => Effect.succeed(["feature"]),
                   createWorktree: () =>
                     Effect.gen(function* () {

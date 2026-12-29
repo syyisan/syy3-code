@@ -107,6 +107,8 @@ export const layerTaskFoldersWithGit = (
             Effect.tap(() => Effect.suspend(() => state.onBranchListing ?? Effect.void)),
           ),
         pruneWorktrees: git.pruneWorktrees,
+        findSavedWorktreeHead: git.findSavedWorktreeHead,
+        forgetWorktreeHead: git.forgetWorktreeHead,
         renameBranch: git.renameBranch,
         fetchWorktreeBaseCommit: git.fetchWorktreeBaseCommit,
         remoteExists: git.remoteExists,

@@ -163,6 +163,8 @@ export class GitWorkflowService extends Context.Service<
     ) => Effect.Effect<string | null, GitCommandError>;
     readonly removeWorktree: GitVcsDriver.GitVcsDriver["Service"]["removeWorktree"];
     readonly pruneWorktrees: GitVcsDriver.GitVcsDriver["Service"]["pruneWorktrees"];
+    readonly findSavedWorktreeHead: GitVcsDriver.GitVcsDriver["Service"]["findSavedWorktreeHead"];
+    readonly forgetWorktreeHead: GitVcsDriver.GitVcsDriver["Service"]["forgetWorktreeHead"];
     readonly deleteLocalBranch: (
       input: GitVcsDriver.GitDeleteLocalBranchInput,
     ) => Effect.Effect<void, GitCommandError>;
@@ -638,6 +640,16 @@ export const make = Effect.gen(function* () {
     pruneWorktrees: Effect.fn("GitWorkflowService.pruneWorktrees")(function (input) {
       return ensureGitCommand("GitWorkflowService.pruneWorktrees", input.cwd).pipe(
         Effect.andThen(git.pruneWorktrees(input)),
+      );
+    }),
+    findSavedWorktreeHead: Effect.fn("GitWorkflowService.findSavedWorktreeHead")(function (input) {
+      return ensureGitCommand("GitWorkflowService.findSavedWorktreeHead", input.cwd).pipe(
+        Effect.andThen(git.findSavedWorktreeHead(input)),
+      );
+    }),
+    forgetWorktreeHead: Effect.fn("GitWorkflowService.forgetWorktreeHead")(function (input) {
+      return ensureGitCommand("GitWorkflowService.forgetWorktreeHead", input.cwd).pipe(
+        Effect.andThen(git.forgetWorktreeHead(input)),
       );
     }),
     deleteLocalBranch: Effect.fn("GitWorkflowService.deleteLocalBranch")(function (input) {

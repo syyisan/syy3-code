@@ -751,6 +751,7 @@ const leftoverRewind = Effect.fn(function* (options: {
         layerNoTaskFolders,
         Layer.mock(GitWorkflowService.GitWorkflowService)({
           pruneWorktrees: () => Effect.void,
+          findSavedWorktreeHead: () => Effect.succeed(null),
           createWorktree: (input: { path: string }) =>
             fs
               .makeDirectory(input.path, { recursive: true })

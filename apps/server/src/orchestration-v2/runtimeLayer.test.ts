@@ -187,6 +187,7 @@ const layerCheckpointStoreTest = CheckpointStore.layer.pipe(
 const layerGitWorkflowTest = Layer.merge(
   Layer.mock(GitWorkflow.GitWorkflowService)({
     pruneWorktrees: () => Effect.void,
+    findSavedWorktreeHead: () => Effect.succeed(null),
     createWorktree: () => Effect.succeed({} as never),
   }),
   layerNoTaskFolders,

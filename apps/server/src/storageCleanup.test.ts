@@ -1697,7 +1697,7 @@ const taskFolderCleanupFixture = () =>
     const webCheckout = join(root, "dist", "web");
     setTaskFolders(taskFolders);
     setThreads([shell({ branch: "task", worktreePath: root })]);
-    return { ...fixture, api, apiCheckout, webCheckout, root, taskFolders };
+    return { ...fixture, api, web, apiCheckout, webCheckout, root, taskFolders };
   });
 
 it.live("removes a task folder's clean worktrees and keeps the one with uncommitted work", () =>
@@ -1710,6 +1710,7 @@ it.live("removes a task folder's clean worktrees and keeps the one with uncommit
         setThreads,
         setPolicy,
         api,
+        web,
         apiCheckout,
         webCheckout,
         root,
@@ -1739,6 +1740,7 @@ it.live("removes a task folder's clean worktrees and keeps the one with uncommit
       setThreads([shell({ branch: "task", worktreePath: root })]);
       // A nested worktree's uncommitted work must survive its thread's cleanup.
       yield* fs.writeFileString(`${apiCheckout}/tracked.txt`, "uncommitted\n");
+      yield* command(webCheckout, ["switch", "-c", "feature/web"]);
 
       const report = yield* service.runNow;
 
@@ -1759,6 +1761,9 @@ it.live("removes a task folder's clean worktrees and keeps the one with uncommit
       expect(report.entries.find((entry) => entry.path === webCheckout)?.bytes).toBeGreaterThan(0);
       expect(yield* fs.readFileString(`${apiCheckout}/tracked.txt`)).toBe("uncommitted\n");
       expect(yield* fs.exists(webCheckout)).toBe(false);
+      expect(
+        (yield* command(web.path, ["for-each-ref", "refs/t3/removed-worktrees/"])).stdout,
+      ).toMatch(/\/heads\/feature\/web\n$/);
       // The thread is alive, so the record keeps the whole layout for when it resumes.
       expect((yield* taskFolders.find(root))?.repositories).toHaveLength(2);
 
@@ -5587,7 +5592,7 @@ describe("storage cleanup reports and local file policies", () => {
   it.live("removes a clean detached worktree only when every commit is on a branch", () =>
     runCleanupTest(
       Effect.gen(function* () {
-        const { service, fs, worktree, command } = yield* cleanupFixture();
+        const { service, fs, repo, worktree, command } = yield* cleanupFixture();
         yield* command(worktree, ["checkout", "--detach"]);
         yield* fs.writeFileString(`${worktree}/tracked.txt`, "unpushed\n");
         yield* command(worktree, ["commit", "-am", "unpushed"]);
@@ -5609,6 +5614,10 @@ describe("storage cleanup reports and local file policies", () => {
         expect((yield* service.runNow).entries[0]).toMatchObject({ outcome: "kept" });
         yield* command(worktree, ["bisect", "reset"]);
         expect((yield* service.runNow).entries[0]).toMatchObject({ outcome: "removed" });
+        // Kept for a resume, which knows only the thread's branch.
+        expect(
+          (yield* command(repo, ["for-each-ref", "refs/t3/removed-worktrees/"])).stdout,
+        ).toMatch(/\/detached\n$/);
       }),
     ),
   );
