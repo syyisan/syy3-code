@@ -878,7 +878,7 @@ it.layer(NodeServices.layer)("t3 update with a service whose home it cannot read
         ),
       );
 
-      assert.notInclude(output, "another T3 home");
+      assert.notInclude(output, "another syy3code home");
       assert.include(
         output,
         `A background service definition was found, but its data folder could not be determined, so it was left unchanged. Check ${unitPath}.`,
