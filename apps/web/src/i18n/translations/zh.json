@@ -14808,5 +14808,13 @@
   "1c51cc6b000c4ced": "请在“设置 → 版本控制与 issue”中添加 Bitbucket 服务器 URL 和 HTTP 访问令牌。",
   "85912b13636575fa": "HTTP 访问令牌",
   "15a3cd5d6b4bcc7e": "打开 Bitbucket 时使用的地址，包括主机名后面的路径（如果有）。",
-  "8e2990dfd4ca414f": "在 Bitbucket 的 Manage account → HTTP access tokens 中创建，并授予仓库写入权限。"
+  "8e2990dfd4ca414f": "在 Bitbucket 的 Manage account → HTTP access tokens 中创建，并授予仓库写入权限。",
+  "7aed2649287bf3dc": "You do not have permission to send messages in this environment.",
+  "f5311a7b793694d3": "Cancelled sending \"{reply}\"",
+  "1603bb87f3670694": "Sending \"{reply}\" in {seconds, plural, one {{seconds} second} other {{seconds} seconds}}",
+  "a9c69d7a72cf871a": "Sent \"{reply}\"",
+  "145a343680336790": "Could not send \"{reply}\"",
+  "ce7d78e07d8c4785": "Suggested replies",
+  "90e121a5c829d347": "Sending in {seconds}s",
+  "050b3ddfc248144b": "Dismiss suggested replies"
 }

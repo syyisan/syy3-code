@@ -196,6 +196,24 @@ thread and near usage limits. Codex needs version 0.165 or later; if syy3code ma
 Codex, update it in Settings > Providers. Codex follows a change to the setting at once; open Claude
 threads follow it after they restart. Suggestions show on web and desktop.
 
+## Suggested replies
+
+An agent can attach up to three short reply buttons to its latest completed response when a brief
+confirmation or choice is natural, such as **OK** or **Wait**. Unlike a question card, the turn
+finishes normally and you do not have to use a button: you can ignore them, dismiss them, or write
+any other reply.
+
+Each button shows the exact text it will send. Selecting one starts a five-second countdown before
+sending it as an ordinary message with the thread's current model and permission settings. Choose
+**Cancel** or press `Escape` during the countdown to stop it. Switching threads, sending another
+message, starting a new turn, or closing the view also cancels the send automatically. Any text or
+attachments already in the composer are left untouched and are not sent with the suggested reply.
+
+Suggested replies appear on web and desktop when the provider can call syy3code's built-in MCP
+tools (such as Claude, Codex, Antigravity, Cursor, OpenCode, Pi, Grok, Kiro, Muse, fx, and ACP
+agents with MCP enabled). They are unavailable in read-only sessions and guest links, and are not
+used for permission approvals.
+
 ## Edit an earlier prompt
 
 On web and desktop, choose **Edit from here** beneath a sent message to rewind
