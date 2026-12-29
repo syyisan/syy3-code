@@ -4449,7 +4449,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
             operation,
             cwd: input.cwd,
             args: [...longPaths, "clean", "-dn", ...keepDeviceFiles, "--", ...scope],
-            env,
+            env: yield* cleanEnv,
           });
           if (/^Would remove (?!\.\/$)/m.test(remaining.stdout)) {
             yield* resetIndex;

@@ -700,9 +700,15 @@ export const layerExecutor: Layer.Layer<
                       ),
                     );
                 }),
+                // Settled, not failed: a retry would rewind the conversation again.
                 Effect.catchIf(
                   (cause) => cause.conversationRewound === true,
-                  () => Effect.void,
+                  (cause) =>
+                    Effect.logWarning("File restore failed after the conversation rewound", {
+                      effectId: effect.id,
+                      threadId: effect.threadId,
+                      cause,
+                    }),
                 ),
                 Effect.mapError(
                   (cause) =>
