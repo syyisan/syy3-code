@@ -1128,6 +1128,36 @@ Third}`;
     expect(read).toHaveBeenCalledTimes(5);
   });
 
+  it("shows the saved equation or JSON that a notebook output only labels", () => {
+    const big = "a".repeat(256_001);
+    const label = (name: string) => `<IPython.core.display.${name} object>`;
+    for (const [data, text] of [
+      [
+        { "text/plain": label("Math"), "text/latex": ["$\\displaystyle ", "x^2$"] },
+        "$\\displaystyle x^2$",
+      ],
+      [{ "text/plain": label("Latex"), "text/latex": "$y$" }, "$y$"],
+      [{ "text/plain": "x**2", "text/latex": "$x^{2}$" }, "x**2"],
+      [{ "text/latex": ["$$\\frac{a}", "{b}$$"] }, "$$\\frac{a}{b}$$"],
+      [
+        { "text/plain": label("JSON"), "application/json": { rows: ["a", "b"] } },
+        '{"rows":["a","b"]}',
+      ],
+      [{ "text/plain": label("JSON"), "application/json": big }, label("JSON")],
+      [{ "text/plain": label("Latex"), "text/latex": big }, label("Latex")],
+      [{ "application/json": ["a", "b"] }, '["a","b"]'],
+    ] as const) {
+      const cell = {
+        cell_type: "code",
+        source: "",
+        outputs: [{ output_type: "display_data", data }],
+      };
+      expect(
+        openNotebook(bytes(JSON.stringify({ nbformat: 4, metadata: {}, cells: [cell] }))),
+      ).toMatchObject({ cells: [{ outputs: [{ kind: "text", text }] }] });
+    }
+  });
+
   it("reads saved notebook cells and preferred outputs without executing code", () => {
     const result = openNotebook(
       bytes(

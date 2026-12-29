@@ -643,12 +643,14 @@ it.effect("names the screenshot destination when saving it fails", () =>
     Effect.gen(function* () {
       const config = yield* ServerConfig.ServerConfig;
       yield* (yield* FileSystem.FileSystem).writeFileString(config.browserArtifactsDir, "occupied");
-      const inputs = yield* serveSnapshots("mcp-save-failure-client", snapshotResult);
+      const requests = yield* serveSnapshots("mcp-save-failure-client", snapshotResult);
 
       const snapshot = yield* callSnapshot({ tabId: alternateTabId, save: true });
       const text = snapshot.content[0]?.type === "text" ? snapshot.content[0].text : "";
 
-      expect(inputs).toEqual([{ fullScreenshot: true, pageDetailsRequired: false }]);
+      expect(requests.map(({ input }) => input)).toEqual([
+        { fullScreenshot: true, pageDetailsRequired: false },
+      ]);
       expect(snapshot.isError).toBe(true);
       expect(text).toMatch(/^Preview snapshot failed: Could not save preview screenshot to /);
       expect(text).toContain(config.browserArtifactsDir);
@@ -723,11 +725,11 @@ it.effect("checks each preview_act action against that action's own input", () =
 it.effect("rejects a hand-registered tool's undeclared argument before asking the browser", () =>
   Effect.scoped(
     Effect.gen(function* () {
-      const inputs = yield* serveSnapshots("mcp-excess-argument-client", snapshotResult);
+      const requests = yield* serveSnapshots("mcp-excess-argument-client", snapshotResult);
 
       const snapshot = yield* callSnapshot({ includeImages: true });
 
-      expect(inputs).toEqual([]);
+      expect(requests).toEqual([]);
       expect(snapshot.isError).toBe(true);
       expect(snapshot.content).toEqual([
         { type: "text", text: expect.stringContaining('Unknown argument "includeImages"') },

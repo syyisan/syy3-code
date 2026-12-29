@@ -684,9 +684,12 @@
       "default": "./src/threadPullRequestCompatibility.ts"
     },
     "./file-preview": {
-    "./signed-number": "./src/signedNumber.ts",
       "types": "./src/filePreview.ts",
       "default": "./src/filePreview.ts"
+    },
+    "./signed-number": {
+      "types": "./src/signedNumber.ts",
+      "default": "./src/signedNumber.ts"
     },
     "./device/frame": {
       "types": "./src/device/frame.ts",
