@@ -1747,6 +1747,26 @@ it.effect("does not reuse a clean ref when an excluded parent .gitignore is adde
   }).pipe(Effect.scoped, Effect.provide(layerRealGit)),
 );
 
+it.effect("keeps an ignored staged name distinct from a deleted uppercase name", () =>
+  Effect.gen(function* () {
+    const folder = yield* makeRewindFixture("case-sensitive-staging");
+    yield* folder.git(["config", "core.ignoreCase", "false"]);
+    yield* folder.write(".gitignore", "foo.txt\n");
+    yield* folder.write("Foo.txt", "tracked");
+    if ((yield* folder.read("foo.txt")) === "tracked") return;
+    yield* folder.git(["add", "."]);
+    yield* folder.git(["commit", "-m", "uppercase name"]);
+    yield* folder.write("foo.txt", "only copy");
+    const ref = yield* folder.capture(2);
+    yield* folder.git(["rm", "Foo.txt"]);
+    yield* folder.git(["add", "-f", "foo.txt"]);
+
+    assert.strictEqual((yield* folder.restore(ref))._tag, "Success");
+    assert.strictEqual(yield* folder.read("Foo.txt"), "tracked");
+    assert.strictEqual(yield* folder.read("foo.txt"), "only copy");
+  }).pipe(Effect.scoped, Effect.provide(layerRealGit)),
+);
+
 it.effect("a rewind restores .gitignore when it hides nothing the rewind keeps", () =>
   Effect.gen(function* () {
     const folder = yield* makeRewindFixture("plain-rules");

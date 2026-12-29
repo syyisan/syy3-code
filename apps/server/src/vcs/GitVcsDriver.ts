@@ -1676,7 +1676,15 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
       args: ["-c", "log.showSignature=false", "log", "--no-walk", "--format=%B", commit],
     }).pipe(Effect.map(({ stdout }) => stdout));
 
-  const unstageBeforeRestore = (staged: ReadonlyArray<string>) => {
+  const readIgnoreCase = (cwd: string, operation: string) =>
+    execute({
+      operation,
+      cwd,
+      args: ["config", "--bool", "--get", "core.ignoreCase"],
+      allowNonZeroExit: true,
+    }).pipe(Effect.map(({ stdout }) => stdout.trim() === "true"));
+
+  const unstageBeforeRestore = (staged: ReadonlyArray<string>, ignoreCase: boolean) => {
     const additions: Array<{ readonly oid: string; readonly quoted: string }> = [];
     const missing = new Set<string>();
     for (const line of staged) {
@@ -1687,7 +1695,9 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
       else if (mode !== "160000") additions.push({ oid, quoted });
     }
     // A case-only rename stays staged so restore can put its spelling back.
-    return additions.filter(({ quoted }) => !missing.has(foldAsciiCase(quoted)));
+    return ignoreCase
+      ? additions.filter(({ quoted }) => !missing.has(foldAsciiCase(quoted)))
+      : additions;
   };
 
   const prepareRestore = Effect.fn("GitVcsDriver.checkpoints.prepareRestore")(function* (
@@ -1695,6 +1705,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
     commit: string,
   ) {
     const operation = "GitVcsDriver.checkpoints.prepareRestore";
+    const ignoreCase = yield* readIgnoreCase(input.cwd, operation);
     const repository = yield* resolveCaptureRepository(input.cwd, operation);
     const body = yield* readCheckpointBody(input.cwd, commit);
     const saved = EXTERNAL_IGNORE_PATTERN.exec(body)?.[1];
@@ -1733,13 +1744,13 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
           "--no-ext-diff",
           "--no-textconv",
           "--ita-visible-in-index",
-          "--diff-filter=AD",
+          `--diff-filter=${ignoreCase ? "AD" : "A"}`,
           commit,
         ]),
       ],
       { concurrency: 2 },
     );
-    const unstaged = unstageBeforeRestore(staged);
+    const unstaged = unstageBeforeRestore(staged, ignoreCase);
     let candidates = [...new Set([...untracked, ...unstaged.map(({ quoted }) => quoted)])];
     if (keepUntracked && candidates.length > 0) {
       const paths = (yield* execute({
