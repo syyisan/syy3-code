@@ -1557,6 +1557,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
       Effect.Success<ReturnType<typeof resolveCaptureRepository>>,
       "topLevel" | "prefix" | "gitCommonDir"
     >,
+    captureIgnoreCase?: boolean,
   ) {
     return yield* Effect.gen(function* () {
       const env = yield* HostProcess.Environment;
@@ -1578,6 +1579,9 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
       });
       if (configured.exitCode !== 0 && configured.exitCode !== 1) return null;
       if (configured.stdoutTruncated) return null;
+      const ignoreCase =
+        captureIgnoreCase ??
+        (yield* readIgnoreCase(root, "GitVcsDriver.checkpoints.externalIgnoreFingerprint"));
       const home = env.HOME || (yield* HostProcess.HomeDirectory);
       const global =
         configured.exitCode === 0
@@ -1595,6 +1599,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         catch: () => "unreadable" as const,
         try: async () => {
           const hash = NodeCrypto.createHash("sha256");
+          hash.update(ignoreCase ? "ignorecase:true\0" : "ignorecase:false\0");
           let remaining = EXTERNAL_IGNORE_MAX_BYTES;
           for (const source of sources) {
             const stat =
@@ -1710,7 +1715,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
     const repository = yield* resolveCaptureRepository(input.cwd, operation);
     const body = yield* readCheckpointBody(input.cwd, commit);
     const saved = EXTERNAL_IGNORE_PATTERN.exec(body)?.[1];
-    const current = yield* externalIgnoreFingerprint(input.cwd, repository);
+    const current = yield* externalIgnoreFingerprint(input.cwd, repository, ignoreCase);
     const keepUntracked =
       keepFromPreflight ||
       (saved === undefined
@@ -2371,9 +2376,6 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         yield* resolveCaptureRepository(input.cwd);
       const preparing = input.prepareObjectsIn !== undefined;
       if (preparing && input.prepareObjectsIn !== gitCommonDir) return null;
-      const fingerprint = preparing
-        ? null
-        : yield* externalIgnoreFingerprint(input.cwd, { gitCommonDir, topLevel, prefix });
       // Read the reflog alongside scratch index preparation, but finish before staging so a
       // branch switch during staging still belongs to the next checkpoint.
       const moves = yield* Effect.forkScoped(
@@ -2387,6 +2389,14 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         },
         { concurrency: "unbounded" },
       );
+      const ignoreCase = CheckpointCaptureIndex.lastConfigValue(config.stdout, "core.ignorecase");
+      const fingerprint = preparing
+        ? null
+        : yield* externalIgnoreFingerprint(
+            input.cwd,
+            { gitCommonDir, topLevel, prefix },
+            ignoreCase !== undefined && CheckpointCaptureIndex.gitBool(ignoreCase),
+          );
       const hostEnv = yield* HostProcess.Environment;
       // VcsProcess clears inherited object selectors, so every other command uses this store.
       const sharedObjects = path.join(gitCommonDir, "objects");

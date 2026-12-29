@@ -1717,6 +1717,23 @@ it.effect.each([
   }).pipe(Effect.scoped, Effect.provide(layerRealGit)),
 );
 
+it.effect("a rewind keeps files exposed by changing core.ignoreCase", () =>
+  Effect.gen(function* () {
+    const folder = yield* makeRewindFixture("external-ignore-case");
+    yield* folder.git(["config", "core.ignoreCase", "true"]);
+    yield* folder.write(".git/info/exclude", "*.LOCAL\n");
+    yield* folder.write("private.local", "only copy");
+    assert.strictEqual(yield* folder.git(["check-ignore", "private.local"]), "private.local");
+    const ref = yield* folder.capture(2);
+    yield* folder.git(["config", "core.ignoreCase", "false"]);
+    yield* folder.write("file.txt", "turn edit");
+
+    assert.strictEqual((yield* folder.restore(ref))._tag, "Success");
+    assert.strictEqual(yield* folder.read("file.txt"), "committed\n");
+    assert.strictEqual(yield* folder.read("private.local"), "only copy");
+  }).pipe(Effect.scoped, Effect.provide(layerRealGit)),
+);
+
 it.effect("does not reuse a clean ref when an excluded parent .gitignore is added", () =>
   Effect.gen(function* () {
     const folder = yield* makeRewindFixture("external-ignore-copy");
