@@ -1473,8 +1473,9 @@ it.effect.each(["stays live", "expires", "is delivered concurrently"] as const)(
           if (how === "expires") yield* TestClock.adjust("1 millis");
           if (how === "is delivered concurrently") assert.equal(yield* send, "delivered");
           yield* Deferred.succeed(claim, undefined);
-          assert.equal(yield* Fiber.join(sent), how === "expires" ? "buffered" : "delivered");
           if (how === "expires") {
+            const refused = yield* Effect.flip(Fiber.join(sent));
+            assert.equal(refused.problem, "Buffered signal expired or was removed.");
             const sql = yield* Effect.provide(SqlClient.SqlClient, database);
             assert.lengthOf(yield* sql`SELECT 1 FROM workflow_mail WHERE signal_id = 's9'`, 1);
             assert.lengthOf(yield* sql`SELECT 1 FROM workflow_signals WHERE signal_id = 's9'`, 0);
@@ -1482,6 +1483,8 @@ it.effect.each(["stays live", "expires", "is delivered concurrently"] as const)(
               yield* workflows.signal(address, { merge: false }, { id: "replacement" }),
               "delivered",
             );
+          } else {
+            assert.equal(yield* Fiber.join(sent), "delivered");
           }
           yield* clock.open;
           const done = yield* workflows.waitFor(runId, status("completed"));
@@ -1958,7 +1961,10 @@ it.effect(
           // Left for whichever wait on the channel reads it, another version's perhaps.
           assert.equal((yield* kept!.mailNext([key]))?.signalId, "bad");
           // The sender retries the signal that was already delivered from the mail.
-          assert.equal(yield* workflows.signal(key, { merge: true }, { id: "good" }), "delivered");
+          assert.equal(
+            yield* workflows.signal(key, { merge: true }, { id: "good" }),
+            "already_delivered",
+          );
 
           const second = yield* workflows.start(
             "review",

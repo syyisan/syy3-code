@@ -1221,9 +1221,9 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     value: Parameters<Workflows["Service"]["signal"]>[1],
     options: Parameters<Workflows["Service"]["signal"]>[2],
     questionToken?: string,
-  ) {
+  ): Effect.fn.Return<"delivered" | "buffered" | "already_delivered", WorkflowInputError> {
     // A sender's retry of a signal that already woke a wait is not a second signal.
-    if (yield* store.signalSeen(options.id)) return "delivered" as const;
+    if (yield* store.signalSeen(options.id)) return "already_delivered" as const;
     const valueJson = WorkflowStore.jsonText(value);
     const arrived = {
       answeredAt: DateTime.formatIso(yield* DateTime.now),
@@ -1256,7 +1256,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
         return "delivered" as const;
       }
       // Refused for its id: the same signal, sent again at once, woke a wait.
-      if (yield* store.signalSeen(options.id)) return "delivered" as const;
+      if (yield* store.signalSeen(options.id)) return "already_delivered" as const;
     }
     const ttl = Duration.fromInputUnsafe(options.ttl ?? DEFAULT_SIGNAL_TTL);
     const now = yield* DateTime.now;
@@ -1266,7 +1266,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       : Duration.isNegative(ttl)
         ? DateTime.formatIso(now)
         : "9999-12-31T23:59:59.999Z";
-    if (yield* store.signalSeen(options.id)) return "delivered" as const;
+    if (yield* store.signalSeen(options.id)) return "already_delivered" as const;
     yield* store.mailPut({ signalId: options.id, address, valueJson, expiresAt, sender });
     sender = (yield* store.mailSender(options.id)) ?? sender;
     // The wait may have opened and looked for mail between the look above and this write.
@@ -1295,8 +1295,9 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
         return "delivered" as const;
       }
       if (outcome === "claimed") continue;
-      // Not delivered when its `ttl` ran out first: it was only ever kept.
-      return (yield* store.signalSeen(options.id)) ? ("delivered" as const) : ("buffered" as const);
+      // Not called a repeat: the opening wait may have taken this call's own kept copy.
+      if (yield* store.signalSeen(options.id)) return "delivered" as const;
+      return yield* new WorkflowInputError({ problem: "Buffered signal expired or was removed." });
     }
   });
   const signal: Workflows["Service"]["signal"] = Effect.fn("Workflows.signal")(
@@ -1491,7 +1492,11 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     );
   // Steps were registered before this engine existed; now they can reach it.
   link.current = {
-    signal,
+    // A retried step sends its numbered signals again; to its code they were delivered.
+    signal: (address, value, options) =>
+      Effect.map(signal(address, value, options), (delivery) =>
+        delivery === "already_delivered" ? "delivered" : delivery,
+      ),
     signalAll,
     start,
     ended,
