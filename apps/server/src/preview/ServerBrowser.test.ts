@@ -32,7 +32,7 @@ import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
-import { chromium, type BrowserContext, type Page } from "playwright-core";
+import { chromium, type Browser, type BrowserContext, type Page } from "playwright-core";
 import { beforeEach, expect, vi } from "vite-plus/test";
 
 import * as ServerConfig from "../config.ts";
@@ -72,6 +72,7 @@ vi.mock("./ServerBrowserContexts.ts", async (importOriginal) => ({
       return encoderPageOverride ?? (makeEncoderPage() as unknown as Page);
     }
     async connectDesktopPage(endpoint: string) {
+      if (realDesktopPage) return realDesktopPage();
       const context = makeContext(undefined, desktopPageUrl);
       context.page.viewportSize.mockReturnValue(null);
       const setup = desktopSetup;
@@ -250,12 +251,13 @@ function makeContext(onClose?: (context: BrowserContext) => void, initialUrl = "
     reload: vi.fn(async () => {}),
     emulateMedia: vi.fn(async () => {}),
     waitForLoadState: vi.fn(async (_state?: string, _options?: { timeout?: number }) => {}),
-    evaluate: vi.fn(async () => ({
-      url,
-      title: "test page",
-      loading: false,
-      visibleText: "delete",
-    })),
+    consoleMessages: vi.fn(async () => []),
+    pageErrors: vi.fn(async () => []),
+    evaluate: vi.fn(async (script?: unknown) =>
+      String(script).includes("getEntriesByType")
+        ? []
+        : { url, title: "test page", loading: false, visibleText: "delete" },
+    ),
     ariaSnapshot: vi.fn(async () => '- button "delete" [ref=e1]'),
     locator: vi.fn((): unknown => {
       throw new Error("Unexpected locator action");
@@ -420,6 +422,7 @@ let encoderPageOverride: Page | undefined;
 let realContextOverride: BrowserContext | undefined;
 const encoderStreams: Array<{ frameRate: number | undefined; bitsPerSecond: number }> = [];
 let decodeGate: PromiseWithResolvers<void> | null = null;
+let realDesktopPage: (() => Promise<{ browser: Browser; page: Page }>) | undefined;
 const contextRequests: Array<{ profileId: string; isolated: boolean }> = [];
 let contextGate: PromiseWithResolvers<void> | null = null;
 let heldStill: (() => Promise<void>) | null = null;
@@ -639,6 +642,7 @@ beforeEach(() => {
   realContextOverride = undefined;
   encoderStreams.length = 0;
   decodeGate = null;
+  realDesktopPage = undefined;
   contextRequests.length = 0;
   contextGate = null;
   heldStill = null;
@@ -4736,6 +4740,96 @@ it.live("a select that page handlers leave empty or unopenable offers no menu", 
       expect(yield* output("selectMenu"), "every option was hidden").toEqual([]);
       yield* click(140, 175);
       expect(yield* output("selectMenu"), "the select was disabled").toEqual([]);
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
+it.live("a snapshot's console entries include what the page threw and never caught", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const chromiumBrowser = yield* Effect.acquireRelease(
+        Effect.promise(() => chromium.launch({ headless: true })),
+        (launched) => Effect.promise(() => launched.close()),
+      );
+      const context = yield* Effect.promise(() => chromiumBrowser.newContext());
+      realContextOverride = context;
+      const { broker, tabId } = yield* ready;
+      const page = context.pages()[0]!;
+      yield* Effect.promise(() =>
+        page.setContent(`<button onclick="cart.total()">Total</button>
+          <script>console.error("Cart failed to load")</script>`),
+      );
+      yield* Effect.promise(() =>
+        Promise.all([page.waitForEvent("pageerror"), page.click("button")]),
+      );
+      const { consoleEntries } = yield* broker.invoke<PreviewAutomationSnapshotMetadata>({
+        scope,
+        tabId,
+        operation: "snapshot",
+        input: { pixelsRequired: false },
+      });
+      expect(consoleEntries.map(({ level, text }) => ({ level, text }))).toEqual([
+        { level: "error", text: "Cart failed to load" },
+        { level: "error", text: "Uncaught ReferenceError: cart is not defined" },
+      ]);
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
+it.live("a desktop tab's first snapshot lists what its page logged and requested on load", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const profile = yield* fs.makeTempDirectoryScoped();
+      const desktop = yield* Effect.acquireRelease(
+        Effect.promise(() =>
+          chromium.launchPersistentContext(profile, {
+            headless: true,
+            args: ["--remote-debugging-port=0"],
+          }),
+        ),
+        (context) => Effect.promise(() => context.close()),
+      );
+      const url = "http://preview.test/";
+      yield* Effect.promise(() =>
+        desktop.route(`${url}**`, (route) =>
+          route.request().url() === url
+            ? route.fulfill({
+                contentType: "text/html",
+                body: `<h1>Probe</h1><script>console.error("boom-load"); fetch("/missing.json")</script>`,
+              })
+            : route.fulfill({ status: 404 }),
+        ),
+      );
+      const [port] = (yield* fs.readFileString(`${profile}/DevToolsActivePort`)).split("\n");
+      // The desktop loads the page itself, before the server connects to it.
+      realDesktopPage = async () => {
+        await desktop.pages()[0]!.goto(url, { waitUntil: "networkidle" });
+        const browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`);
+        return { browser, page: browser.contexts()[0]!.pages()[0]! };
+      };
+      const broker = yield* Broker.PreviewAutomationBroker;
+      yield* Effect.yieldNow;
+      desktopRendersNext = true;
+      const { tabId } = yield* broker.invoke<PreviewAutomationStatus>({
+        scope,
+        operation: "open",
+        input: { url, reuseExistingTab: false, open: false },
+      });
+      const snapshot = yield* broker.invoke<PreviewAutomationSnapshotMetadata>({
+        scope,
+        tabId: PreviewTabId.make(tabId!),
+        operation: "snapshot",
+        input: { pixelsRequired: false },
+      });
+      expect(snapshot.visibleText).toBe("Probe");
+      expect.soft(snapshot.consoleEntries.map(({ text }) => text)).toContain("boom-load");
+      expect(snapshot.networkEntries.map((entry) => [entry.url, entry.status])).toEqual(
+        expect.arrayContaining([
+          [url, 200],
+          [`${url}missing.json`, 404],
+        ]),
+      );
     }),
   ).pipe(Effect.provide(layer)),
 );
