@@ -98,8 +98,14 @@ it("validates count, length, emptiness, duplicates, invisible chars, and emoji s
     Result.succeed(["OK", "Wait", "Show diff"]),
   );
   expect(validateReplySuggestions(["Run   tests"])).toEqual(Result.succeed(["Run tests"]));
-  expect(validateReplySuggestions(["👩‍💻 Ship it", "✅️ Looks good", "👨‍👩‍👧‍👦 Team"])).toEqual(
-    Result.succeed(["👩‍💻 Ship it", "✅️ Looks good", "👨‍👩‍👧‍👦 Team"]),
+  expect(validateReplySuggestions(["👨‍👩‍👧‍👦 Team", "👍🏽 Ship it", "👩🏽‍💻 Review"])).toEqual(
+    Result.succeed(["👨‍👩‍👧‍👦 Team", "👍🏽 Ship it", "👩🏽‍💻 Review"]),
+  );
+  expect(validateReplySuggestions(["❤️ Love it", "❤︎ Plain heart", "1️⃣ Option 1"])).toEqual(
+    Result.succeed(["❤️ Love it", "❤︎ Plain heart", "1️⃣ Option 1"]),
+  );
+  expect(validateReplySuggestions(["🇯🇵 Japan", "🏴󠁧󠁢󠁥󠁮󠁧󠁿 England"])).toEqual(
+    Result.succeed(["🇯🇵 Japan", "🏴󠁧󠁢󠁥󠁮󠁧󠁿 England"]),
   );
   expect(validateReplySuggestions(["x".repeat(REPLY_SUGGESTION_MAX_CHARS)])).toEqual(
     Result.succeed(["x".repeat(REPLY_SUGGESTION_MAX_CHARS)]),
@@ -112,12 +118,20 @@ it("validates count, length, emptiness, duplicates, invisible chars, and emoji s
     ["   "],
     ["\u200B"],
     ["O\u200BK"],
+    ["O\u200DK"],
+    ["OK", "O\u200DK"],
+    ["OK\uFE0F"],
+    ["OK\uFE0E"],
+    ["1\uFE0F"],
+    ["1\uFE0E"],
+    ["❤️\uFE0F"],
     ["\uFEFF"],
     ["soft\u00ADhyphen"],
     ["ltr\u200Emark"],
     ["rtl\u200Fmark"],
     ["alm\u061Cmark"],
     ["\u200D"],
+    ["\uFE0E"],
     ["\uFE0F"],
     [" \u200D\uFE0F "],
     ["x".repeat(REPLY_SUGGESTION_MAX_CHARS + 1)],
