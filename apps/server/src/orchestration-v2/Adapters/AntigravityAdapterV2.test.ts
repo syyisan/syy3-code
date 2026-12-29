@@ -3034,6 +3034,24 @@ const writeAntigravityStep = (
     step.type === 15
       ? Buffer.concat([Buffer.from([0xa2, 0x01, planner.length]), planner])
       : Buffer.from(step.text);
+  insertAntigravityStep(databasePath, index, step.type, step.status ?? 3, payload);
+};
+
+/** agy 1.6.4's `run_command` step: metadata{4: tool call{1: id}}. */
+const writeAntigravityCommandStep = (databasePath: string, index: number, toolCallId: string) => {
+  const field = (number: number, body: Uint8Array) =>
+    Buffer.concat([Buffer.from([(number << 3) | 2, body.length]), body]);
+  const payload = field(5, field(4, field(1, Buffer.from(toolCallId))));
+  insertAntigravityStep(databasePath, index, 132, 6, payload);
+};
+
+const insertAntigravityStep = (
+  databasePath: string,
+  index: number,
+  type: number,
+  status: number,
+  payload: Uint8Array,
+) => {
   const database = new NodeSqlite.DatabaseSync(databasePath);
   try {
     database.exec(
@@ -3041,7 +3059,7 @@ const writeAntigravityStep = (
     );
     database
       .prepare("INSERT INTO steps VALUES (?, ?, ?, ?, ?)")
-      .run(index, step.type, step.status ?? 3, 0, payload);
+      .run(index, type, status, 0, payload);
   } finally {
     database.close();
   }
@@ -10227,6 +10245,64 @@ describe("AntigravityAdapterV2 mid-turn restart recovery", () => {
         assert.deepEqual(cleared?.pendingBackgroundTasks, []);
         assert.equal(cleared?.status, "active", "the later turn still runs");
       }).pipe(Effect.provide(layerSession)),
+  );
+
+  // regression: a later turn could not wait on a command an earlier turn left running
+  it.effect.each([
+    { last: "waits again on", awaited: true },
+    { last: "releases", awaited: false },
+  ])("from a later turn, $last only the released command it names", ({ awaited }) =>
+    Effect.gen(function* () {
+      const endFollowUp = yield* Deferred.make<void>();
+      const agy = yield* openDetachedCommand(
+        () =>
+          ({ send }) =>
+            send({
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: "On it." },
+            }).pipe(
+              Effect.andThen(Deferred.await(endFollowUp)),
+              Effect.as({ stopReason: "end_turn" as const }),
+            ),
+      );
+      // The post-settle hold passes in silence, so the command is no longer awaited.
+      yield* TestClock.adjust("3 hours");
+      assert.deepEqual((yield* agy.threads).at(-1)?.pendingBackgroundTasks, []);
+      // agy names a command's task after the step that started it.
+      writeAntigravityCommandStep(agy.databasePath, 1, "call_finished");
+      writeAntigravityCommandStep(agy.databasePath, 2, agy.command.toolCallId);
+
+      yield* agy.startTurn(2, false);
+      yield* agy.until((event) => JSON.stringify(event).includes("On it."));
+      const wait = (taskIds: ReadonlyArray<string>, awaited: boolean) =>
+        agy.session.awaitBackgroundTasks!({
+          providerThread: agy.providerThread,
+          taskIds,
+          awaited,
+        }).pipe(Effect.map(({ matched }) => matched));
+      assert.deepEqual(yield* wait(["task-1"], true), []);
+      assert.deepEqual(yield* wait(["other-session/task-2"], true), []);
+      assert.deepEqual(yield* wait(["mock-session-1/task-1", "mock-session-1/task-2"], true), [
+        "mock-session-1/task-2",
+      ]);
+      assert.deepEqual(yield* wait(["task-1"], false), []);
+      if (!awaited) assert.deepEqual(yield* wait(["task-2"], false), ["task-2"]);
+      yield* Deferred.succeed(endFollowUp, undefined);
+      yield* agy.send(agy.usage);
+      yield* TestClock.adjust("11 seconds");
+      const events = yield* agy.throughTerminal;
+      const terminal = events.at(-1);
+      assert.equal(terminal?.type === "turn.terminal" && terminal.status, "completed");
+      const thread = events.findLast((event) => event.type === "provider_thread.updated");
+      assert.deepEqual(
+        thread?.type === "provider_thread.updated" &&
+          (thread.providerThread.pendingBackgroundTasks ?? []).map(({ taskId, awaited }) => ({
+            taskId,
+            awaited,
+          })),
+        awaited ? [{ taskId: agy.command.toolCallId, awaited: true }] : [],
+      );
+    }).pipe(Effect.provide(layerSession)),
   );
 
   // regression: a restarted agent left its earlier turn's command running forever

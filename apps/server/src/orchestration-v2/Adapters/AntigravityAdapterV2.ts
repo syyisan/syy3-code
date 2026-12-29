@@ -42,6 +42,7 @@ import {
   antigravitySubagentLaunches,
   describeAntigravitySubagentLaunches,
   makeAntigravitySubagentTranscriptBatch,
+  readAntigravityBackgroundTaskToolCallId,
   readAntigravityChildrenAtWork,
   readAntigravityDetachedChildrenAtWork,
   readAntigravityExecutedModel,
@@ -580,6 +581,8 @@ export function makeAntigravityAcpAdapterFlavor(
     // Antigravity can leave a prompt open without updates; long tools and approvals pause this.
     promptInactivityTimeout: "15 minutes",
     geminiPromptUsage: true,
+    backgroundTaskToolCallId: (sessionId, taskId) =>
+      readAntigravityBackgroundTaskToolCallId({ profileDirectory, sessionId, taskId }),
     ...(profileDirectory === undefined
       ? {}
       : {
