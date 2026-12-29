@@ -111,6 +111,7 @@ const reviewCommentId = (review: typeof ForgejoReview.Type) =>
   /#issuecomment-([1-9]\d*)$/.exec(review.html_url ?? "")?.[1];
 
 const decodePullRequest = decodeJsonResult(ForgejoPullRequest);
+const quoteTitle = Schema.encodeSync(Schema.fromJsonString(Schema.String));
 
 function forgejoActionSummaryFromPullRequest(
   pr: typeof ForgejoPullRequest.Type,
@@ -475,7 +476,7 @@ export const make = Effect.gen(function* () {
         "ready",
         updated.title === pr.title
           ? "Forgejo did not update the pull request title when removing the WIP prefix."
-          : `Forgejo changed the title to ${JSON.stringify(updated.title)} but still marks the pull request as a draft. Edit the pull request title to remove any remaining server WIP prefix.`,
+          : `Forgejo changed the title to ${quoteTitle(updated.title)} but still marks the pull request as a draft. Edit the pull request title to remove any remaining server WIP prefix.`,
       );
     }
     return forgejoActionSummaryFromPullRequest(updated);
