@@ -69,13 +69,10 @@ export interface VcsSubmoduleLeft {
   readonly intact: boolean;
 }
 
-export interface VcsRestorePreparation {
+export interface VcsRestorePreflight {
   readonly commit: string;
-  readonly prefix: string;
   readonly keepUntracked: boolean;
-  readonly candidates: ReadonlyArray<string>;
-  readonly unstaged: ReadonlyArray<{ readonly oid: string; readonly quoted: string }>;
-  readonly submodules?: ReadonlyMap<string, VcsRestorePreparation>;
+  readonly submodules?: ReadonlyMap<string, VcsRestorePreflight>;
 }
 
 export interface VcsRestoreCheckpointInput {
@@ -98,7 +95,8 @@ export interface VcsRestoreCheckpointInput {
   /** Called for each submodule that keeps changes the restore should have undone. */
   readonly onSubmoduleLeft?: (left: VcsSubmoduleLeft) => void;
   readonly onUntrackedKept?: (count: number) => void;
-  readonly prepared?: VcsRestorePreparation;
+  readonly preflight?: VcsRestorePreflight;
+  readonly onPreparationRefused?: () => void;
 }
 
 /**
@@ -185,7 +183,7 @@ export interface VcsCheckpointOps {
   readonly readExternalIgnoreFingerprint?: (cwd: string) => Effect.Effect<string | null>;
   readonly prepareRestore?: (
     input: Pick<VcsRestoreCheckpointInput, "cwd" | "checkpointRef" | "excludePaths">,
-  ) => Effect.Effect<VcsRestorePreparation | undefined, VcsError>;
+  ) => Effect.Effect<VcsRestorePreflight | undefined, VcsError>;
   /** Refuses a rewind when another process already holds the index lock. */
   readonly checkRestoreIndex?: (cwd: string) => Effect.Effect<void, VcsError>;
   /**

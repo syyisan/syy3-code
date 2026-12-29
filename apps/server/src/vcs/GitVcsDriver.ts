@@ -1703,6 +1703,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
   const prepareRestore = Effect.fn("GitVcsDriver.checkpoints.prepareRestore")(function* (
     input: Pick<VcsDriver.VcsRestoreCheckpointInput, "cwd" | "excludePaths">,
     commit: string,
+    keepFromPreflight = false,
   ) {
     const operation = "GitVcsDriver.checkpoints.prepareRestore";
     const ignoreCase = yield* readIgnoreCase(input.cwd, operation);
@@ -1711,9 +1712,10 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
     const saved = EXTERNAL_IGNORE_PATTERN.exec(body)?.[1];
     const current = yield* externalIgnoreFingerprint(input.cwd, repository);
     const keepUntracked =
-      saved === undefined
+      keepFromPreflight ||
+      (saved === undefined
         ? repository.prefix !== "" || /^T3-External-Ignore:/m.test(body)
-        : current === null || saved !== current;
+        : current === null || saved !== current);
     const read = (args: ReadonlyArray<string>) =>
       execute({
         operation,
@@ -1795,23 +1797,27 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
     return { commit, prefix: repository.prefix, keepUntracked, candidates, unstaged };
   });
 
+  const isRestoreSubmodule = (
+    input: Pick<VcsDriver.VcsRestoreCheckpointInput, "cwd" | "excludePaths">,
+    cwd: string,
+  ) =>
+    cwd !== input.cwd &&
+    isWithinRoot(path, cwd, input.cwd) &&
+    !(input.excludePaths ?? []).some((relative) => {
+      const excluded = path.resolve(input.cwd, relative);
+      return cwd === excluded || isWithinRoot(path, cwd, excluded);
+    });
+
   const prepareRestoreTree = Effect.fn("GitVcsDriver.checkpoints.prepareRestoreTree")(function* (
     input: Pick<VcsDriver.VcsRestoreCheckpointInput, "cwd" | "excludePaths" | "checkpointRef">,
     commit: string,
-  ): Effect.fn.Return<VcsDriver.VcsRestorePreparation, VcsError> {
-    const prepared = yield* prepareRestore(input, commit);
-    if (!(yield* hasGitlinks(input.cwd))) return prepared;
-    const submodules = new Map<string, VcsDriver.VcsRestorePreparation>();
-    const excluded = (input.excludePaths ?? []).map((relative) =>
-      path.resolve(input.cwd, relative),
-    );
+  ): Effect.fn.Return<VcsDriver.VcsRestorePreflight, VcsError> {
+    const { keepUntracked } = yield* prepareRestore(input, commit);
+    const preflight = { commit, keepUntracked };
+    if (!(yield* hasGitlinks(input.cwd))) return preflight;
+    const submodules = new Map<string, VcsDriver.VcsRestorePreflight>();
     for (const cwd of yield* listNestedCheckouts(input.cwd)) {
-      if (
-        cwd === input.cwd ||
-        excluded.some((folder) => cwd === folder || isWithinRoot(path, cwd, folder))
-      )
-        continue;
-      if (!isWithinRoot(path, cwd, input.cwd)) continue;
+      if (!isRestoreSubmodule(input, cwd)) continue;
       const oid = yield* resolveCheckpointCommit(cwd, input.checkpointRef);
       if (oid !== null)
         submodules.set(
@@ -1819,7 +1825,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
           yield* prepareRestoreTree({ cwd, checkpointRef: input.checkpointRef }, oid),
         );
     }
-    return { ...prepared, submodules };
+    return { ...preflight, submodules };
   });
 
   // Nested checkouts have their own checkpoints; unexcluded, the outer one records them as gitlinks.
@@ -3972,6 +3978,17 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
           yield* fileSystem.remove(link, { force: true }).pipe(Effect.mapError(failed(link)));
         }
       });
+      if (input.preflight !== undefined && input.preflight.commit !== commitOid) {
+        input.onPreparationRefused?.();
+        return yield* new VcsUnsupportedOperationError({
+          operation: VcsDriver.RESTORE_REFUSED_OPERATION,
+          kind: "git",
+          detail: "The checkpoint changed while preparing to rewind. Try again.",
+        });
+      }
+      const prepared = yield* prepareRestore(input, commitOid, input.preflight?.keepUntracked).pipe(
+        Effect.tapError(() => Effect.sync(() => input.onPreparationRefused?.())),
+      );
       const now =
         input.keepIgnoreRulesOf === undefined
           ? null
@@ -4100,14 +4117,6 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         ]);
         return { now, changed, visible: new Set(visible.map(pathKey)) };
       });
-      if (input.prepared !== undefined && input.prepared.commit !== commitOid) {
-        return yield* new VcsUnsupportedOperationError({
-          operation: VcsDriver.RESTORE_REFUSED_OPERATION,
-          kind: "git",
-          detail: "The checkpoint changed while preparing to rewind. Try again.",
-        });
-      }
-      const prepared = input.prepared ?? (yield* prepareRestoreTree(input, commitOid));
       let mutationStarted = false;
       const onSpawn = () => {
         mutationStarted = true;
@@ -4485,6 +4494,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
             submodules,
             (cwd) =>
               Effect.gen(function* () {
+                if (!isRestoreSubmodule(input, cwd)) return;
                 const { recoverableFrom, keepIgnoreRulesOf, onSubmoduleLeft, onUntrackedKept } =
                   input;
                 if ((yield* resolveCheckpointCommit(cwd, input.checkpointRef)) === null) {
@@ -4505,8 +4515,8 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
                     onSubmoduleLeft({ cwd, intact: true });
                   return;
                 }
-                const child = prepared.submodules?.get(cwd);
-                if (child === undefined) {
+                const child = input.preflight?.submodules?.get(cwd);
+                if (input.preflight !== undefined && child === undefined) {
                   onSubmoduleLeft?.({ cwd, intact: true });
                   return;
                 }
@@ -4522,12 +4532,16 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
                   }
                 }
                 const nestedLeft: Array<VcsDriver.VcsSubmoduleLeft> = [];
+                let preparationRefused = false;
                 yield* checkpoints
                   .restoreCheckpoint({
                     cwd,
                     checkpointRef: input.checkpointRef,
                     fallbackToHead: false,
-                    prepared: child,
+                    ...(child === undefined ? {} : { preflight: child }),
+                    onPreparationRefused: () => {
+                      preparationRefused = true;
+                    },
                     ...(recoverableFrom === undefined ? {} : { recoverableFrom }),
                     ...(keepIgnoreRulesOf === undefined ? {} : { keepIgnoreRulesOf }),
                     ...(onUntrackedKept === undefined ? {} : { onUntrackedKept }),
@@ -4539,6 +4553,8 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
                     // Half restored, it would hold neither the old files nor the new ones.
                     Effect.tapError(() => {
                       if (onSubmoduleLeft === undefined) return Effect.void;
+                      if (preparationRefused)
+                        return Effect.sync(() => onSubmoduleLeft({ cwd, intact: true }));
                       const before = keepIgnoreRulesOf;
                       // Already putting a failed restore back, there is nothing else to go to.
                       if (before === undefined)

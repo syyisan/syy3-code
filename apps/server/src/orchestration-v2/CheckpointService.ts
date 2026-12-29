@@ -31,7 +31,7 @@ import * as Semaphore from "effect/Semaphore";
 import { isGitImport, parseTurnDiffFilesFromNumstat } from "../checkpointing/Diffs.ts";
 import type { CheckpointStoreError } from "../checkpointing/Errors.ts";
 import * as CheckpointRefs from "../checkpointing/CheckpointRefs.ts";
-import type { VcsRestorePreparation } from "../vcs/VcsDriver.ts";
+import type { VcsRestorePreflight } from "../vcs/VcsDriver.ts";
 import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { parseGitfileTarget } from "../project/worktreeContainer.ts";
@@ -316,10 +316,7 @@ export interface CheckpointServiceV2Shape {
   readonly checkRestorable: (
     targets: ReadonlyArray<CheckpointRestoreTarget>,
     scopes: ReadonlyArray<Pick<OrchestrationV2CheckpointScope, "id" | "cwd">>,
-  ) => Effect.Effect<
-    ReadonlyMap<CheckpointScopeId, VcsRestorePreparation>,
-    CheckpointServiceV2Error
-  >;
+  ) => Effect.Effect<ReadonlyMap<CheckpointScopeId, VcsRestorePreflight>, CheckpointServiceV2Error>;
   /**
    * Restores a thread's folders together. Every snapshot is checked before a folder changes and
    * each folder is snapshotted first, so a restore that fails puts back the ones already
@@ -332,7 +329,7 @@ export interface CheckpointServiceV2Shape {
     /** Called once the restore succeeded, for a submodule that keeps changes it should have undone. */
     readonly onSubmoduleLeft?: (cwd: string) => void;
     readonly onUntrackedKept?: (count: number) => void;
-    readonly prepared?: ReadonlyMap<CheckpointScopeId, VcsRestorePreparation>;
+    readonly preflight?: ReadonlyMap<CheckpointScopeId, VcsRestorePreflight>;
   }) => Effect.Effect<void, CheckpointServiceV2Error>;
   /** The paths a restore of this checkpoint writes, relative to the scope's folder. */
   readonly listCheckpointPaths: (input: {
@@ -1104,7 +1101,7 @@ export const layer: Layer.Layer<
     const checkRestorable: CheckpointServiceV2Shape["checkRestorable"] = Effect.fn(
       "CheckpointService.checkRestorable",
     )(function* (targets, scopes) {
-      const preparations = new Map<CheckpointScopeId, VcsRestorePreparation>();
+      const preparations = new Map<CheckpointScopeId, VcsRestorePreflight>();
       const nested = yield* resolveNestedScopePaths(scopes);
       for (const target of targets) {
         const refuse = (cause: unknown) =>
@@ -1171,13 +1168,14 @@ export const layer: Layer.Layer<
 
     const restore: CheckpointServiceV2Shape["restore"] = Effect.fn("CheckpointService.restore")(
       function* (input) {
-        const prepared = input.prepared ?? (yield* checkRestorable(input.targets, input.scopes));
+        const preflight = input.preflight ?? (yield* checkRestorable(input.targets, input.scopes));
         const nested = yield* resolveNestedScopePaths(input.scopes);
         const realPath = (cwd: string) =>
           fileSystem.realPath(cwd).pipe(Effect.orElseSucceed(() => path.resolve(cwd)));
         const snapshots: Array<{
           readonly folder: Omit<CheckpointStore.RestoreCheckpointInput, "fallbackToHead">;
           readonly restoreIndex: Effect.Effect<void, CheckpointStoreError>;
+          preparationRefused: boolean;
           /** Named now: a rewind to before one was added makes Git forget it, and its ref stays. */
           readonly submodules: ReadonlyArray<string>;
         }> = [];
@@ -1217,7 +1215,7 @@ export const layer: Layer.Layer<
                   beforeRestoring: target.checkpoint.ref,
                 });
                 yield* Cache.invalidate(preparationAttempts, folder.cwd);
-                snapshots.push({
+                const snapshot = {
                   folder: {
                     ...folder,
                     checkpointRef: preRewindRef,
@@ -1225,18 +1223,23 @@ export const layer: Layer.Layer<
                   },
                   restoreIndex,
                   submodules,
-                });
+                  preparationRefused: false,
+                };
                 // What this process knew of the folder no longer holds.
                 repositoryStates.delete(target.scope.id);
                 yield* checkpointStore.checkRestoreIndex(folder.cwd);
-                const plan = prepared.get(target.scope.id);
+                snapshots.push(snapshot);
+                const plan = preflight.get(target.scope.id);
                 const restored = yield* checkpointStore.restoreCheckpoint({
                   ...folder,
                   checkpointRef: target.checkpoint.ref,
                   fallbackToHead: false,
                   recoverableFrom: [preRewindRef],
                   keepIgnoreRulesOf: preRewindRef,
-                  ...(plan === undefined ? {} : { prepared: plan }),
+                  ...(plan === undefined ? {} : { preflight: plan }),
+                  onPreparationRefused: () => {
+                    snapshot.preparationRefused = true;
+                  },
                   ...(input.onUntrackedKept === undefined
                     ? {}
                     : { onUntrackedKept: input.onUntrackedKept }),
@@ -1252,7 +1255,7 @@ export const layer: Layer.Layer<
         ).pipe(
           Effect.onError(() =>
             Effect.forEach(
-              snapshots.toReversed(),
+              snapshots.filter(({ preparationRefused }) => !preparationRefused).toReversed(),
               ({ folder: snapshot, restoreIndex }) =>
                 withWorkspaceLock(
                   snapshot.cwd,

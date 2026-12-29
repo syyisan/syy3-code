@@ -673,28 +673,36 @@ export const layerExecutor: Layer.Layer<
                   : { restoreFiles: effect.request.restoreFiles }),
               })
               .pipe(
-                Effect.tapCause((cause) =>
-                  willRetry || Cause.hasInterruptsOnly(cause)
-                    ? Effect.void
-                    : threads
-                        .dispatch({
-                          type: "checkpoint.rollback.fail",
-                          commandId: CommandId.make(`${effect.commandId}:rollback-failed`),
-                          threadId: effect.threadId,
-                          requestId: effect.commandId,
-                          message: Option.match(Cause.findErrorOption(cause), {
-                            onNone: () => CheckpointRollbackService.ROLLBACK_FAILED_MESSAGE,
-                            onSome: CheckpointRollbackService.rollbackFailureClientMessage,
-                          }),
-                        })
-                        .pipe(
-                          Effect.catchCause((recordCause) =>
-                            Effect.logWarning("Failed to record rollback failure", {
-                              effectId: effect.id,
-                              cause: recordCause,
-                            }),
-                          ),
-                        ),
+                Effect.tapCause((cause) => {
+                  const failure = Cause.findErrorOption(cause);
+                  if (
+                    Cause.hasInterruptsOnly(cause) ||
+                    (willRetry && Option.getOrUndefined(failure)?.conversationRewound !== true)
+                  )
+                    return Effect.void;
+                  return threads
+                    .dispatch({
+                      type: "checkpoint.rollback.fail",
+                      commandId: CommandId.make(`${effect.commandId}:rollback-failed`),
+                      threadId: effect.threadId,
+                      requestId: effect.commandId,
+                      message: Option.match(failure, {
+                        onNone: () => CheckpointRollbackService.ROLLBACK_FAILED_MESSAGE,
+                        onSome: CheckpointRollbackService.rollbackFailureClientMessage,
+                      }),
+                    })
+                    .pipe(
+                      Effect.catchCause((recordCause) =>
+                        Effect.logWarning("Failed to record rollback failure", {
+                          effectId: effect.id,
+                          cause: recordCause,
+                        }),
+                      ),
+                    );
+                }),
+                Effect.catchIf(
+                  (cause) => cause.conversationRewound === true,
+                  () => Effect.void,
                 ),
                 Effect.mapError(
                   (cause) =>

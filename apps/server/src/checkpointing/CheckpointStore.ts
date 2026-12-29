@@ -9,7 +9,7 @@ import type { CheckpointStoreError } from "./Errors.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import type {
   VcsCaptureCheckpointInput,
-  VcsRestorePreparation,
+  VcsRestorePreflight,
   VcsSubmoduleLeft,
   VcsCheckpointOps,
   VcsCheckpointRange,
@@ -46,7 +46,8 @@ export interface RestoreCheckpointInput {
   readonly keepIgnoreRulesOf?: CheckpointRef;
   readonly onSubmoduleLeft?: (left: VcsSubmoduleLeft) => void;
   readonly onUntrackedKept?: (count: number) => void;
-  readonly prepared?: VcsRestorePreparation;
+  readonly preflight?: VcsRestorePreflight;
+  readonly onPreparationRefused?: () => void;
 }
 
 export interface DiffCheckpointsInput {

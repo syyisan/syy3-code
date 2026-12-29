@@ -93,6 +93,7 @@ export class CheckpointRollbackExecutionError extends Schema.TaggedError<Checkpo
     /** Folders that still hold files of the worktree a failed rewind replaced. */
     setAside: Schema.optional(Schema.Array(Schema.String)),
     cause: Schema.optional(Schema.Defect()),
+    conversationRewound: Schema.optional(Schema.Boolean),
   },
 ) {
   override get message(): string {
@@ -128,6 +129,9 @@ const isRuntimePolicyAboveCeilingError = Schema.is(RuntimePolicyAboveCeilingErro
 export function rollbackFailureClientMessage(error: CheckpointRollbackExecutionError): string {
   const notPutBack = isCheckpointRestoreError(error.cause) ? (error.cause.notPutBack ?? []) : [];
   const message = [
+    ...(error.conversationRewound === true
+      ? ["The conversation was rewound, but the file restore failed."]
+      : []),
     rollbackFailureReason(error),
     ...notPutBack.map(
       ({ cwd, checkpointRef }) =>
@@ -155,7 +159,9 @@ function rollbackFailureReason(error: CheckpointRollbackExecutionError): string 
     return restoreCause.detail;
   return isVcsProcessExitError(restoreCause) && restoreCause.detail === GIT_INDEX_LOCKED_DETAIL
     ? GIT_INDEX_LOCKED_DETAIL
-    : ROLLBACK_FAILED_MESSAGE;
+    : error.conversationRewound === true
+      ? "The server could not finish reverting the files. Check the server logs before retrying."
+      : ROLLBACK_FAILED_MESSAGE;
 }
 
 const isInUse = ({ reason }: PlatformError.PlatformError) =>
@@ -775,7 +781,7 @@ export const layer: Layer.Layer<
       ];
       if (restoreFiles && restoreTargets.length === 0) return yield* invalidTarget();
       const restoreScopes = [scope, ...repositories];
-      const prepared = restoreFiles
+      const preflight = restoreFiles
         ? yield* checkpoints.checkRestorable(restoreTargets, restoreScopes)
         : undefined;
 
@@ -868,24 +874,38 @@ export const layer: Layer.Layer<
       );
       let untrackedFilesKept = 0;
       if (restoreFiles) {
-        yield* checkpoints.restore({
-          targets: restoreTargets,
-          scopes: restoreScopes,
-          ...(prepared === undefined ? {} : { prepared }),
-          onUntrackedKept: (count) => {
-            untrackedFilesKept += count;
-          },
-          onSubmoduleLeft: (cwd) => {
-            const relative = path.relative(scope.cwd, cwd);
-            // One in a linked repository elsewhere: its path would name folders outside this one.
-            const outside = relative === "" || /^\.\.(?:[\\/]|$)/.test(relative);
-            unrestored.push(
-              outside || path.isAbsolute(relative)
-                ? path.basename(cwd)
-                : relative.split(path.sep).join("/"),
-            );
-          },
-        });
+        yield* checkpoints
+          .restore({
+            targets: restoreTargets,
+            scopes: restoreScopes,
+            ...(preflight === undefined ? {} : { preflight }),
+            onUntrackedKept: (count) => {
+              untrackedFilesKept += count;
+            },
+            onSubmoduleLeft: (cwd) => {
+              const relative = path.relative(scope.cwd, cwd);
+              // One in a linked repository elsewhere: its path would name folders outside this one.
+              const outside = relative === "" || /^\.\.(?:[\\/]|$)/.test(relative);
+              unrestored.push(
+                outside || path.isAbsolute(relative)
+                  ? path.basename(cwd)
+                  : relative.split(path.sep).join("/"),
+              );
+            },
+          })
+          .pipe(
+            Effect.mapError(
+              (cause) =>
+                new CheckpointRollbackExecutionError({
+                  reason: "unexpected-failure",
+                  threadId: input.threadId,
+                  providerThreadId: input.providerThreadId,
+                  checkpointId: input.checkpointId,
+                  conversationRewound: runsToRollback.length > 0 && !providerNeverStarted,
+                  cause,
+                }),
+            ),
+          );
       }
       // Only now: until the restore succeeds, these hold the only copy of edits to tracked files.
       for (const aside of emptied) {
@@ -1214,6 +1234,7 @@ export const layer: Layer.Layer<
               checkpointId: input.checkpointId,
               ...(setAside.size === 0 ? {} : { setAside: [...setAside] }),
               ...(underlying === undefined ? {} : { cause: underlying }),
+              ...(known?.conversationRewound === true ? { conversationRewound: true } : {}),
             });
           }),
         );

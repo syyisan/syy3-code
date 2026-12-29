@@ -77,6 +77,7 @@ interface State extends TaskFoldersTestState {
   readonly committed: Array<OrchestrationV2DomainEvent>;
   conversationRewinds: number;
   rejectCandidateListing?: boolean;
+  beforeProviderRewind?: Effect.Effect<void>;
 }
 
 const layerFor = (state: State, options: Options) => {
@@ -227,10 +228,14 @@ const layerFor = (state: State, options: Options) => {
             open: () =>
               Effect.succeed({
                 rollbackThread: (input: { readonly providerThread: unknown }) =>
-                  Effect.sync(() => {
-                    state.conversationRewinds += 1;
-                    return { providerThread: input.providerThread };
-                  }),
+                  (state.beforeProviderRewind ?? Effect.void).pipe(
+                    Effect.andThen(
+                      Effect.sync(() => {
+                        state.conversationRewinds += 1;
+                        return { providerThread: input.providerThread };
+                      }),
+                    ),
+                  ),
               } as never),
           }),
           Layer.mock(RuntimePolicy.RuntimePolicyV2)({ resolve: () => Effect.succeed({} as never) }),
@@ -955,6 +960,56 @@ it.live(
         assert.strictEqual(yield* run(folders.web, "ls-files", "--stage"), staged);
         assert.strictEqual(yield* read(tracked), "after");
         assert.strictEqual(yield* read(loose), "keep");
+      }),
+    ),
+);
+
+it.live.each(["remove rule", "force add", "restore rule", "fail recheck"] as const)(
+  "rechecks the files after the provider rewind (%s)",
+  (change) =>
+    withThread({ projectIsRepository: true }, (thread) =>
+      Effect.gen(function* () {
+        const { path, folders, write, read, run } = thread;
+        const cwd = folders.web;
+        const tracked = path.join(cwd, "README.md");
+        const local = path.join(cwd, "private.local");
+        const rules = path.resolve(cwd, yield* run(cwd, "rev-parse", "--git-path", "info/exclude"));
+        yield* write(rules, "*.local\n");
+        yield* write(local, "only copy");
+        yield* thread.turn(1, write(tracked, "before"));
+        yield* thread.turn(2, write(tracked, "after"));
+        if (change === "restore rule") {
+          yield* write(rules, "");
+          yield* write(path.join(cwd, "added.txt"), "keep too");
+        }
+        yield* run(cwd, "add", "README.md");
+        const index = yield* run(cwd, "ls-files", "--stage");
+        thread.state.beforeProviderRewind = Effect.gen(function* () {
+          if (change === "remove rule") yield* write(rules, "");
+          if (change === "force add") yield* run(cwd, "add", "-f", "private.local");
+          if (change === "restore rule") yield* write(rules, "*.local\n");
+          if (change === "fail recheck") thread.state.rejectCandidateListing = true;
+        });
+
+        const result = yield* Effect.result(thread.rewind(1, CommandId.make("rewind:recheck")));
+        assert.strictEqual(thread.conversationRewinds(), 1);
+        assert.strictEqual(yield* read(local), "only copy");
+        if (change === "fail recheck") {
+          assert.strictEqual(result._tag, "Failure");
+          if (result._tag === "Failure")
+            assert.include(
+              CheckpointRollbackService.rollbackFailureClientMessage(result.failure),
+              "The conversation was rewound",
+            );
+          assert.strictEqual(yield* read(tracked), "after");
+          assert.strictEqual(yield* run(cwd, "ls-files", "--stage"), index);
+          assert.deepEqual((yield* thread.recorded).runs, ["completed", "completed"]);
+        } else {
+          assert.strictEqual(result._tag, "Success");
+          assert.strictEqual(yield* read(tracked), "before");
+          if (change === "restore rule")
+            assert.strictEqual(yield* read(path.join(cwd, "added.txt")), "keep too");
+        }
       }),
     ),
 );
