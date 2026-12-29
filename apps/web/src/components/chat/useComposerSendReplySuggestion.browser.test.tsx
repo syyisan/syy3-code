@@ -75,12 +75,14 @@ function resetHarness() {
 }
 
 function ReplySendHarness(props: {
+  readonly routeThreadKey?: string;
   readonly activeEnvironmentUnavailable?: boolean;
   readonly resumeCompactionTokens?: number | null;
   readonly persistSettings?: () => Promise<AtomCommandResult<void, unknown>>;
   readonly setThreadError?: (threadId: ThreadId, error: string | null) => void;
   readonly onResult: (result: unknown) => void;
 }) {
+  const activeRouteKey = props.routeThreadKey ?? routeThreadKey;
   const composerRef: ComposerHandleRef = {
     current: {
       getSendContext: () => ({
@@ -110,8 +112,8 @@ function ReplySendHarness(props: {
 
   const { sendReplySuggestion } = useComposerSend({
     environmentId,
-    routeThreadKey,
-    currentRouteThreadKeyRef: { current: routeThreadKey },
+    routeThreadKey: activeRouteKey,
+    currentRouteThreadKeyRef: { current: activeRouteKey },
     draftId: null,
     draftThread: null,
     activeThread: {
@@ -291,6 +293,94 @@ it("discards unsent suggested reply if connection drops during settings persiste
   await completed.promise;
 
   expect(harness.dispatchedTurns).toHaveLength(0);
+});
+
+it("discards unsent suggested reply if connection drops and reconnects during settings persistence, keeping draft intact", async () => {
+  resetHarness();
+  const draftTarget = { environmentId, threadId };
+  useComposerDraftStore.getState().setPrompt(draftTarget, "Keep this draft");
+  const settingsPending = deferred<AtomCommandResult<void, unknown>>();
+  const completed = deferred<unknown>();
+
+  try {
+    await using screen = await render(
+      <ReplySendHarness
+        activeEnvironmentUnavailable={false}
+        persistSettings={() => settingsPending.promise}
+        onResult={completed.resolve}
+      />,
+    );
+
+    await screen.getByRole("button", { name: "Send suggested reply" }).click();
+    // Disconnect and reconnect before persistThreadSettingsForNextTurn resolves.
+    await screen.rerender(
+      <ReplySendHarness
+        activeEnvironmentUnavailable={true}
+        persistSettings={() => settingsPending.promise}
+        onResult={completed.resolve}
+      />,
+    );
+    await screen.rerender(
+      <ReplySendHarness
+        activeEnvironmentUnavailable={false}
+        persistSettings={() => settingsPending.promise}
+        onResult={completed.resolve}
+      />,
+    );
+    settingsPending.resolve(AsyncResult.success(undefined));
+    await completed.promise;
+
+    expect(harness.dispatchedTurns).toHaveLength(0);
+    const draft =
+      useComposerDraftStore.getState().draftsByThreadKey[composerTargetKey(draftTarget)];
+    expect(draft?.prompt).toBe("Keep this draft");
+  } finally {
+    useComposerDraftStore.getState().clearDraftThread(draftTarget);
+  }
+});
+
+it("discards unsent suggested reply if thread switches A -> B -> A during settings persistence, keeping draft intact", async () => {
+  resetHarness();
+  const draftTarget = { environmentId, threadId };
+  useComposerDraftStore.getState().setPrompt(draftTarget, "Keep draft across route switch");
+  const settingsPending = deferred<AtomCommandResult<void, unknown>>();
+  const completed = deferred<unknown>();
+
+  try {
+    await using screen = await render(
+      <ReplySendHarness
+        routeThreadKey={routeThreadKey}
+        persistSettings={() => settingsPending.promise}
+        onResult={completed.resolve}
+      />,
+    );
+
+    await screen.getByRole("button", { name: "Send suggested reply" }).click();
+    // Switch A -> B -> A before persistThreadSettingsForNextTurn resolves.
+    await screen.rerender(
+      <ReplySendHarness
+        routeThreadKey={`${environmentId}:thread:other`}
+        persistSettings={() => settingsPending.promise}
+        onResult={completed.resolve}
+      />,
+    );
+    await screen.rerender(
+      <ReplySendHarness
+        routeThreadKey={routeThreadKey}
+        persistSettings={() => settingsPending.promise}
+        onResult={completed.resolve}
+      />,
+    );
+    settingsPending.resolve(AsyncResult.success(undefined));
+    await completed.promise;
+
+    expect(harness.dispatchedTurns).toHaveLength(0);
+    const draft =
+      useComposerDraftStore.getState().draftsByThreadKey[composerTargetKey(draftTarget)];
+    expect(draft?.prompt).toBe("Keep draft across route switch");
+  } finally {
+    useComposerDraftStore.getState().clearDraftThread(draftTarget);
+  }
 });
 
 it("surfaces the server rejection reason when a suggested reply is rejected", async () => {

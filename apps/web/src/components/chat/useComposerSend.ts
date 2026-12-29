@@ -455,12 +455,29 @@ export function useComposerSend(input: ComposerSendInput) {
   const pendingApprovalsRef = useRef(pendingApprovals);
   const respondingRequestIdsRef = useRef(respondingRequestIds);
   const activeEnvironmentUnavailableRef = useRef(activeEnvironmentUnavailable);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- mirrors approvals and connection state into refs read across async send waits
+  const replySendDisconnectSeqRef = useRef(0);
+  const replySendRouteSeqRef = useRef(0);
+  const prevRouteThreadKeyRef = useRef(routeThreadKey);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- mirrors approvals, disconnect transitions, and route switches into refs read across async send waits
   useLayoutEffect(() => {
     pendingApprovalsRef.current = pendingApprovals;
     respondingRequestIdsRef.current = respondingRequestIds;
+    if (activeEnvironmentUnavailable && !activeEnvironmentUnavailableRef.current) {
+      replySendDisconnectSeqRef.current += 1;
+    }
     activeEnvironmentUnavailableRef.current = activeEnvironmentUnavailable;
-  }, [activeEnvironmentUnavailable, pendingApprovals, respondingRequestIds]);
+    if (prevRouteThreadKeyRef.current !== routeThreadKey) {
+      prevRouteThreadKeyRef.current = routeThreadKey;
+      replySendRouteSeqRef.current += 1;
+    }
+  }, [activeEnvironmentUnavailable, pendingApprovals, respondingRequestIds, routeThreadKey]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- invalidates any in-flight suggested reply preparation if the composer unmounts
+  useLayoutEffect(
+    () => () => {
+      replySendRouteSeqRef.current += 1;
+    },
+    [],
+  );
 
   type AtomCommandFailure = Extract<
     AtomCommandResult<unknown, unknown>,
@@ -2167,8 +2184,12 @@ export function useComposerSend(input: ComposerSendInput) {
       });
     };
 
+    const startedDisconnectSeq = replySendDisconnectSeqRef.current;
+    const startedRouteSeq = replySendRouteSeqRef.current;
     const shouldAbortSend = () =>
       activeEnvironmentUnavailableRef.current ||
+      replySendDisconnectSeqRef.current !== startedDisconnectSeq ||
+      replySendRouteSeqRef.current !== startedRouteSeq ||
       currentRouteThreadKeyRef.current !== routeThreadKey;
 
     sendInFlightRef.current = true;
