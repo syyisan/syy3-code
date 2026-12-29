@@ -335,7 +335,8 @@ it.effect("scans the server's own folder for a worktree only limited links' thre
 
     // One read answers for a removed worktree too, and a failed one leaves the folder as it was.
     const { worktreesDir } = yield* ServerConfig.ServerConfig;
-    const removed = `${worktreesDir}/app/gone`;
+    const path = yield* Path.Path;
+    const removed = path.join(worktreesDir, "app", "gone");
     const projectId = ProjectId.make("project:limited-scan");
     reads = 0;
     assert.equal(yield* scanned(removed, [{ branch: "gone", projectId }]), root);
