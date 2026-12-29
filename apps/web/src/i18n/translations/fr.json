@@ -1,4 +1,10 @@
 {
+  "60d11c2dc4593469": "{count, plural, one {Serveurs MCP vérifiés {count} fois} other {Serveurs MCP vérifiés {count} fois}}",
+  "eec9ef4f29ad82f3": "{count, plural, one {Tentative de vérification des serveurs MCP {count} fois} other {Tentative de vérification des serveurs MCP {count} fois}}",
+  "23c9f68bbc9f9e76": "{count, plural, one {{count} serveur MCP configuré} other {{count} serveurs MCP configurés}}",
+  "50cd78a89548d43b": "{count, plural, one {Tentative de configuration de {count} serveur MCP} other {Tentative de configuration de {count} serveurs MCP}}",
+  "6cac9c4db577aeda": "{count, plural, one {{count} serveur MCP retiré} other {{count} serveurs MCP retirés}}",
+  "a273108f90c684a6": "{count, plural, one {Tentative de retrait de {count} serveur MCP} other {Tentative de retrait de {count} serveurs MCP}}",
   "d4637fcad6c19417": "{count, plural, one {{count} autre question attend dans cette exécution} many {{count} autres questions attendent dans cette exécution} other {{count} autres questions attendent dans cette exécution}}",
   "5d05fdadd6a610e3": [
     "Impossible de charger ce que l’exécution a fait : ",

@@ -59,6 +59,12 @@ model.
   save replaces, under the write lock. `requiredScopesForServerSettingsPatch` sees only the patch
   and cannot tell: a new entry point that calls `updateSettings` for a client must pass the same
   `guard` as [`ws.ts`](../../apps/server/src/ws.ts).
+- **MCP tools that touch MCP servers need full access in both directions.** An update chooses a
+  command to run, and a read shows commands, arguments and addresses, so a thread below full access
+  and work from a limited link get neither. A kept secret is bound to where it was entered for. The
+  settings write enforces that for headers and OAuth clients only, so
+  [`mcpServers.ts`](../../apps/server/src/mcp/toolkits/environment/mcpServers.ts) also refuses to
+  carry an environment variable's secret to another command or other arguments.
 - **Backward-compatible scope evolution.** Token exchange intersects requested scopes with the
   pairing grant, dropping retired/unknown names and failing before consuming a link if none remain.
   Stored grants are never expanded when scopes split. Auth responses preserve legacy `scopes`

@@ -1,4 +1,10 @@
 {
+  "60d11c2dc4593469": "{count, plural, other {MCP 서버 {count}회 확인함}}",
+  "eec9ef4f29ad82f3": "{count, plural, other {MCP 서버 확인을 {count}회 시도함}}",
+  "23c9f68bbc9f9e76": "{count, plural, other {MCP 서버 {count}개 설정함}}",
+  "50cd78a89548d43b": "{count, plural, other {MCP 서버 {count}개 설정을 시도함}}",
+  "6cac9c4db577aeda": "{count, plural, other {MCP 서버 {count}개 제거함}}",
+  "a273108f90c684a6": "{count, plural, other {MCP 서버 {count}개 제거를 시도함}}",
   "d4637fcad6c19417": "{count, plural, other {이 실행에 질문 {count}개가 더 기다리고 있습니다}}",
   "5d05fdadd6a610e3": [
     "실행 내용을 불러오지 못했습니다: ",

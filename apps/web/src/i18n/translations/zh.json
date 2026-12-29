@@ -1,4 +1,10 @@
 {
+  "60d11c2dc4593469": "{count, plural, other {已检查 MCP 服务器 {count} 次}}",
+  "eec9ef4f29ad82f3": "{count, plural, other {尝试检查 MCP 服务器 {count} 次}}",
+  "23c9f68bbc9f9e76": "{count, plural, other {已设置 {count} 个 MCP 服务器}}",
+  "50cd78a89548d43b": "{count, plural, other {尝试设置 {count} 个 MCP 服务器}}",
+  "6cac9c4db577aeda": "{count, plural, other {已移除 {count} 个 MCP 服务器}}",
+  "a273108f90c684a6": "{count, plural, other {尝试移除 {count} 个 MCP 服务器}}",
   "d4637fcad6c19417": "{count, plural, other {此运行中还有 {count} 个问题在等待}}",
   "5d05fdadd6a610e3": [
     "无法加载运行所做的内容：",

@@ -1,4 +1,10 @@
 {
+  "60d11c2dc4593469": "{count, plural, one {Kontrollerade MCP-servrar {count} gång} other {Kontrollerade MCP-servrar {count} gånger}}",
+  "eec9ef4f29ad82f3": "{count, plural, one {Försökte kontrollera MCP-servrar {count} gång} other {Försökte kontrollera MCP-servrar {count} gånger}}",
+  "23c9f68bbc9f9e76": "{count, plural, one {Konfigurerade {count} MCP-server} other {Konfigurerade {count} MCP-servrar}}",
+  "50cd78a89548d43b": "{count, plural, one {Försökte konfigurera {count} MCP-server} other {Försökte konfigurera {count} MCP-servrar}}",
+  "6cac9c4db577aeda": "{count, plural, one {Tog bort {count} MCP-server} other {Tog bort {count} MCP-servrar}}",
+  "a273108f90c684a6": "{count, plural, one {Försökte ta bort {count} MCP-server} other {Försökte ta bort {count} MCP-servrar}}",
   "d4637fcad6c19417": "{count, plural, one {{count} fråga till väntar i den här körningen} other {{count} frågor till väntar i den här körningen}}",
   "5d05fdadd6a610e3": [
     "Det gick inte att läsa in vad körningen gjorde: ",

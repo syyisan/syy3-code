@@ -1,4 +1,10 @@
 {
+  "60d11c2dc4593469": "{count, plural, other {MCP サーバーを {count} 回確認しました}}",
+  "eec9ef4f29ad82f3": "{count, plural, other {MCP サーバーの確認を {count} 回試みました}}",
+  "23c9f68bbc9f9e76": "{count, plural, other {MCP サーバーを {count} 件設定しました}}",
+  "50cd78a89548d43b": "{count, plural, other {MCP サーバー {count} 件の設定を試みました}}",
+  "6cac9c4db577aeda": "{count, plural, other {MCP サーバーを {count} 件削除しました}}",
+  "a273108f90c684a6": "{count, plural, other {MCP サーバー {count} 件の削除を試みました}}",
   "d4637fcad6c19417": "{count, plural, other {この実行には、ほかに {count} 件の質問が待っています}}",
   "5d05fdadd6a610e3": [
     "実行の内容を読み込めませんでした: ",
