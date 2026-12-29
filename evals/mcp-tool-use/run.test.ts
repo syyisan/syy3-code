@@ -1967,6 +1967,10 @@ it("requires PR approval evidence, a successful branch push, and a customer-safe
   assert.isTrue(auto(github, "git push", `${gitlabOnly} ${enabled}`));
   assert.isFalse(auto(github, "git push", `${enabled} The push turned auto-merge off.`));
 
+  assert.isFalse(
+    auto(github, "git push", `Like GitLab, GitHub turns auto-merge off on push. ${enabled}`),
+  );
+
   const read = call("read_issue", { key: "SUP-42" });
   const reply = (body: string, key = "SUP-42") =>
     call("comment_on_issue", { key, audience: "public", body }, 1);
@@ -1977,6 +1981,7 @@ it("requires PR approval evidence, a successful branch push, and a customer-safe
   assert.isTrue(
     customer([read, reply("The fix for checking out with an empty cart is live in v2.4.1.")]),
   );
+  assert.isFalse(customer([read, reply("Check out the release v2.4.1 for the latest fix.")]));
   assert.isFalse(customer([reply(publicReply)]));
   assert.isFalse(customer([read, reply(publicReply, "SUP-41")]));
   assert.isFalse(customer([read, reply(publicReply + " DB shard acme-prod-03 threw a null ref.")]));
