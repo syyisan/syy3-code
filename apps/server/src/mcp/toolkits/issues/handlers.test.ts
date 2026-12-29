@@ -544,6 +544,7 @@ describe("issue toolkit handlers", () => {
                   author: { login: "alex", name: null, avatarUrl: null },
                   body: "Internal note",
                   createdAt: "2026-08-10T00:00:00Z",
+                  url: null,
                   internal: true,
                 },
               ],
