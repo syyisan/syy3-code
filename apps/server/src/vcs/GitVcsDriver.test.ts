@@ -3223,7 +3223,6 @@ it.effect.each(["committed", "prepared", "configured hook", "unborn"] as const)(
 
       assert.deepStrictEqual(commands, [
         "rev-parse",
-        "config",
         ...(head !== "unborn" ? ["log"] : []),
         "config",
         ...(head === "committed" || head === "configured hook" ? ["read-tree"] : []),
@@ -3246,6 +3245,46 @@ it.effect.each(["committed", "prepared", "configured hook", "unborn"] as const)(
         parents,
         head !== "unborn" ? [(yield* git(["rev-parse", "HEAD"])).stdout.trim()] : [],
       );
+    }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
+);
+
+it.effect.each([".git/global-ignore", "~/.git/global-ignore"])(
+  "checkpoint capture resolves core.excludesFile %s from a nested workspace",
+  (excludesFile) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const env = yield* HostProcess.Environment;
+      const process = yield* VcsProcess.VcsProcess;
+      const root = yield* fs.realPath(
+        yield* fs.makeTempDirectoryScoped({ prefix: "t3-ignore-path-" }),
+      );
+      yield* Effect.gen(function* () {
+        const driver = yield* GitVcsDriver.makeVcsDriverShape().pipe(
+          Effect.provideService(VcsProcess.VcsProcess, {
+            ...process,
+            run: (input) => process.run({ ...input, env: { ...input.env, HOME: root } }),
+          }),
+        );
+        const { git, checkpointRef } = yield* makeCheckpointFixture(driver, root);
+        const cwd = path.join(root, "nested");
+        yield* fs.makeDirectory(cwd);
+        yield* fs.writeFileString(path.join(cwd, "tracked.txt"), "before");
+        yield* git(["add", "nested"]);
+        yield* git(["commit", "-m", "nested workspace"]);
+        yield* git(["config", "core.excludesFile", excludesFile]);
+        const rules = path.join(root, ".git", "global-ignore");
+        yield* fs.writeFileString(rules, "*.local\n");
+        const local = path.join(cwd, "only.local");
+        yield* fs.writeFileString(local, "only copy");
+        yield* git(["check-ignore", "nested/only.local"]);
+        yield* driver.checkpoints.captureCheckpoint({ cwd, checkpointRef });
+        const body = (yield* git(["log", "-1", "--format=%B", checkpointRef])).stdout;
+        assert.match(body, /T3-External-Ignore: [0-9a-f]{64}/);
+        yield* fs.remove(rules);
+        assert.isTrue(yield* driver.checkpoints.restoreCheckpoint({ cwd, checkpointRef }));
+        assert.strictEqual(yield* fs.readFileString(local), "only copy");
+      }).pipe(Effect.provideService(HostProcess.Environment, { ...env, HOME: root }));
     }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
 );
 
@@ -3397,7 +3436,6 @@ it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
         "rev-parse",
         "rev-parse",
         "rev-parse",
-        "config",
         "config",
         "rev-parse",
         "read-tree",

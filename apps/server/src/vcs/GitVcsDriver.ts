@@ -1551,13 +1551,31 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
       }),
     );
 
+  const readRestoreConfig = (cwd: string, operation: string) =>
+    execute({
+      operation,
+      cwd,
+      args: [
+        "config",
+        "--null",
+        "--get-regexp",
+        "^core\\.(sparsecheckout|ignorecase|excludesfile)$",
+      ],
+      allowNonZeroExit: true,
+    });
+
+  const configBool = (config: VcsProcess.VcsProcessOutput, key: string) => {
+    const value = CheckpointCaptureIndex.lastConfigValue(config.stdout, key);
+    return value !== undefined && CheckpointCaptureIndex.gitBool(value);
+  };
+
   const externalIgnoreFingerprint = Effect.fnUntraced(function* (
     cwd: string,
     repository: Pick<
       Effect.Success<ReturnType<typeof resolveCaptureRepository>>,
       "topLevel" | "prefix" | "gitCommonDir"
     >,
-    captureIgnoreCase?: boolean,
+    captureConfig?: VcsProcess.VcsProcessOutput,
   ) {
     return yield* Effect.gen(function* () {
       const env = yield* HostProcess.Environment;
@@ -1571,22 +1589,36 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
               cwd,
               args: ["rev-parse", "--show-toplevel"],
             })).stdout.replace(/\r?\n$/, ""));
-      const configured = yield* execute({
-        operation: "GitVcsDriver.checkpoints.externalIgnoreFingerprint",
-        cwd: root,
-        args: ["config", "--null", "--type=path", "--get", "core.excludesFile"],
-        allowNonZeroExit: true,
-      });
-      if (configured.exitCode !== 0 && configured.exitCode !== 1) return null;
-      if (configured.stdoutTruncated) return null;
-      const ignoreCase =
-        captureIgnoreCase ??
-        (yield* readIgnoreCase(root, "GitVcsDriver.checkpoints.externalIgnoreFingerprint"));
+      const operation = "GitVcsDriver.checkpoints.externalIgnoreFingerprint";
+      const config = captureConfig ?? (yield* readRestoreConfig(root, operation));
+      if (
+        (config.exitCode !== 0 && config.exitCode !== 1) ||
+        config.stdoutTruncated ||
+        config.stdoutInvalidUtf8
+      )
+        return null;
+      const ignoreCase = configBool(config, "core.ignorecase");
+      const configured = CheckpointCaptureIndex.lastConfigValue(config.stdout, "core.excludesfile");
+      if (configured === null) return null;
       const home = env.HOME || (yield* HostProcess.HomeDirectory);
-      const global =
-        configured.exitCode === 0
-          ? configured.stdout.replace(/\0$/, "")
-          : path.join(env.XDG_CONFIG_HOME || path.join(home, ".config"), "git", "ignore");
+      let global =
+        configured ?? path.join(env.XDG_CONFIG_HOME || path.join(home, ".config"), "git", "ignore");
+      if (configured !== undefined) {
+        if (env.HOME && (configured === "~" || configured.startsWith("~/"))) {
+          global = configured === "~" ? env.HOME : path.join(env.HOME, configured.slice(2));
+        } else if (configured.startsWith("~") || configured.startsWith("%(prefix)/")) {
+          // Only Git knows its installation prefix and other users' home directories.
+          const expanded = yield* execute({
+            operation,
+            cwd: root,
+            args: ["config", "--null", "--type=path", "--get", "core.excludesFile"],
+            allowNonZeroExit: true,
+          });
+          if (expanded.exitCode !== 0 || expanded.stdoutTruncated || expanded.stdoutInvalidUtf8)
+            return null;
+          global = expanded.stdout.replace(/\0$/, "");
+        }
+      }
       const sources = [
         ...repository.prefix
           .split("/")
@@ -1681,14 +1713,6 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
       args: ["-c", "log.showSignature=false", "log", "--no-walk", "--format=%B", commit],
     }).pipe(Effect.map(({ stdout }) => stdout));
 
-  const readIgnoreCase = (cwd: string, operation: string) =>
-    execute({
-      operation,
-      cwd,
-      args: ["config", "--bool", "--get", "core.ignoreCase"],
-      allowNonZeroExit: true,
-    }).pipe(Effect.map(({ stdout }) => stdout.trim() === "true"));
-
   const unstageBeforeRestore = (staged: ReadonlyArray<string>, ignoreCase: boolean) => {
     const additions: Array<{ readonly oid: string; readonly quoted: string }> = [];
     const missing = new Set<string>();
@@ -1709,13 +1733,15 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
     input: Pick<VcsDriver.VcsRestoreCheckpointInput, "cwd" | "excludePaths">,
     commit: string,
     keepFromPreflight = false,
+    restoreConfig?: VcsProcess.VcsProcessOutput,
   ) {
     const operation = "GitVcsDriver.checkpoints.prepareRestore";
-    const ignoreCase = yield* readIgnoreCase(input.cwd, operation);
+    const config = restoreConfig ?? (yield* readRestoreConfig(input.cwd, operation));
+    const ignoreCase = configBool(config, "core.ignorecase");
     const repository = yield* resolveCaptureRepository(input.cwd, operation);
     const body = yield* readCheckpointBody(input.cwd, commit);
     const saved = EXTERNAL_IGNORE_PATTERN.exec(body)?.[1];
-    const current = yield* externalIgnoreFingerprint(input.cwd, repository, ignoreCase);
+    const current = yield* externalIgnoreFingerprint(input.cwd, repository, config);
     const keepUntracked =
       keepFromPreflight ||
       (saved === undefined
@@ -1956,7 +1982,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         "config",
         "--null",
         "--get-regexp",
-        "^(core\\.(sparsecheckout|autocrlf|eol|filemode|symlinks|ignorecase|precomposeunicode|checkstat|trustctime|ignorestat|attributesfile|checkroundtripencoding)|filter\\..*)$",
+        "^(core\\.(sparsecheckout|autocrlf|eol|filemode|symlinks|ignorecase|precomposeunicode|checkstat|trustctime|ignorestat|attributesfile|excludesfile|checkroundtripencoding)|filter\\..*)$",
       ],
       allowNonZeroExit: true,
     });
@@ -2389,14 +2415,9 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         },
         { concurrency: "unbounded" },
       );
-      const ignoreCase = CheckpointCaptureIndex.lastConfigValue(config.stdout, "core.ignorecase");
       const fingerprint = preparing
         ? null
-        : yield* externalIgnoreFingerprint(
-            input.cwd,
-            { gitCommonDir, topLevel, prefix },
-            ignoreCase !== undefined && CheckpointCaptureIndex.gitBool(ignoreCase),
-          );
+        : yield* externalIgnoreFingerprint(input.cwd, { gitCommonDir, topLevel, prefix }, config);
       const hostEnv = yield* HostProcess.Environment;
       // VcsProcess clears inherited object selectors, so every other command uses this store.
       const sharedObjects = path.join(gitCommonDir, "objects");
@@ -3833,18 +3854,9 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
       // Folders with checkpoints of their own are another restore's to change.
       const scope = [".", ...excludedPathspecs(input.excludePaths)];
 
-      const config = yield* execute({
-        operation,
-        cwd: input.cwd,
-        args: ["config", "--null", "--get-regexp", "^core\\.(sparsecheckout|ignorecase)$"],
-        allowNonZeroExit: true,
-      });
-      const configEnabled = (key: string) => {
-        const value = CheckpointCaptureIndex.lastConfigValue(config.stdout, key);
-        return value !== undefined && CheckpointCaptureIndex.gitBool(value);
-      };
-      const sparseCheckout = configEnabled("core.sparsecheckout");
-      const ignoreCase = configEnabled("core.ignorecase");
+      const config = yield* readRestoreConfig(input.cwd, operation);
+      const sparseCheckout = configBool(config, "core.sparsecheckout");
+      const ignoreCase = configBool(config, "core.ignorecase");
       // Restoring away the last tracked file can remove a nested workspace directory.
       const recreateWorkspace = fileSystem.makeDirectory(input.cwd, { recursive: true }).pipe(
         Effect.mapError(
@@ -4002,9 +4014,12 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
           detail: "The checkpoint changed while preparing to rewind. Try again.",
         });
       }
-      const prepared = yield* prepareRestore(input, commitOid, input.preflight?.keepUntracked).pipe(
-        Effect.tapError(() => Effect.sync(() => input.onPreparationRefused?.())),
-      );
+      const prepared = yield* prepareRestore(
+        input,
+        commitOid,
+        input.preflight?.keepUntracked,
+        config,
+      ).pipe(Effect.tapError(() => Effect.sync(() => input.onPreparationRefused?.())));
       const now =
         input.keepIgnoreRulesOf === undefined
           ? null
