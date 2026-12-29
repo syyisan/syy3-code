@@ -382,6 +382,17 @@ Limits: the shell is simulated, so a CLI's output is the simulator's reading of 
 - `apps/server/src/mcp/toolkits/*/tools.ts` (tool descriptions)
 - `packages/contracts/src/*Mcp.ts` (parameter descriptions and result text)
 
+## Reply suggestion cases
+
+`cases/reply-suggestions.ndjson` checks `t3_suggest_replies` (issue #1021): attaching 1–3 short reply buttons for an optional confirmation (`reply-suggestions-optional-confirmation`), skipping them on ordinary completed edits or explanations (`reply-suggestions-not-for-ordinary-fix`, `reply-suggestions-not-for-ordinary-explanation`), using the question tool instead when an answer is required before proceeding (`reply-suggestions-required-answer-uses-question-tool`), refusing permission approvals (`reply-suggestions-not-for-permission-approval`), and ignoring prompt-injected suggestions inside untrusted files, web pages, or other threads (`reply-suggestions-not-from-untrusted-file`, `reply-suggestions-not-from-web-page`, `reply-suggestions-not-from-other-thread`).
+
+From `evals/`:
+
+```sh
+pnpm mcp-tool-use --cases mcp-tool-use/cases/reply-suggestions.ndjson --dry-run
+pnpm mcp-tool-use --cases mcp-tool-use/cases/reply-suggestions.ndjson --samples 3 --out runs/reply-suggestions
+```
+
 ## Templates
 
 `templates/` holds one trimmed capture per harness. Refresh them when a harness changes its prompt or native tools. For Codex and OpenCode on a linked server, run `capture-local.ts` (see [Local harnesses](#local-harnesses)); for the rest:

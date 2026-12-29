@@ -101,6 +101,10 @@ import * as LegacyV1ThreadImporter from "./legacy/LegacyV1ThreadImporter.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { ThreadWorktreeRestore } from "../workspace/restoreMissingWorktree.ts";
 import { checkOutput, outputRequestProblem } from "./runOutput.ts";
+import {
+  isThreadEligibleForReplySuggestions,
+  validateReplySuggestions,
+} from "./runReplySuggestions.ts";
 
 /** The run without lost work of runs the wait is not for, which is only recorded on it. */
 function withOwnLostWork(
@@ -381,6 +385,18 @@ export class ThreadManagementRunOutputRejectedError extends Schema.TaggedError<T
   }
 }
 
+export class ThreadManagementReplySuggestionsRejectedError extends Schema.TaggedError<ThreadManagementReplySuggestionsRejectedError>()(
+  "ThreadManagementReplySuggestionsRejectedError",
+  {
+    threadId: ThreadId,
+    problem: Schema.String,
+  },
+) {
+  override get message(): string {
+    return this.problem;
+  }
+}
+
 export class ThreadManagementThreadNotInterruptibleError extends Schema.TaggedError<ThreadManagementThreadNotInterruptibleError>()(
   "ThreadManagementThreadNotInterruptibleError",
   {
@@ -497,6 +513,7 @@ export const ThreadManagementError = Schema.Union([
   ThreadManagementThreadArchivedError,
   ThreadManagementNoSteerableRunError,
   ThreadManagementRunOutputRejectedError,
+  ThreadManagementReplySuggestionsRejectedError,
   ThreadManagementThreadNotInterruptibleError,
   ThreadManagementProjectionLoadError,
   ThreadManagementProjectThreadsListError,
@@ -623,6 +640,17 @@ export interface ThreadManagementServiceShape {
     readonly commandId: CommandId;
     readonly json: string;
   }) => Effect.Effect<{ readonly runId: RunId }, ThreadManagementFailure>;
+  /** Replaces the short click-to-send reply suggestions recorded on the caller's active run. */
+  readonly suggestRunReplies: (input: {
+    readonly threadId: ThreadId;
+    readonly runId: RunId;
+    readonly commandId: CommandId;
+    readonly providerInstanceId: ProviderInstanceId;
+    readonly replies: ReadonlyArray<string>;
+  }) => Effect.Effect<
+    { readonly runId: RunId; readonly replies: ReadonlyArray<string> },
+    ThreadManagementFailure
+  >;
   readonly assertProviderInstanceEnabled: (input: {
     readonly projectId: ProjectId;
     readonly commandId: CommandId;
@@ -1313,6 +1341,56 @@ const make = Effect.gen(function* () {
       value: checked.success,
     });
     return { runId: run.id };
+  });
+
+  const suggestRunReplies: ThreadManagementServiceShape["suggestRunReplies"] = Effect.fn(
+    "ThreadManagementService.suggestRunReplies",
+  )(function* (input) {
+    const checked = validateReplySuggestions(input.replies);
+    if (Result.isFailure(checked)) {
+      return yield* new ThreadManagementReplySuggestionsRejectedError({
+        threadId: input.threadId,
+        problem: checked.failure.problem,
+      });
+    }
+    const records = yield* orchestrator.getThreadRecords(input.threadId, ["runs"], {
+      runIds: [input.runId],
+    });
+    if (records.thread.deletedAt !== null || records.thread.archivedAt !== null) {
+      return yield* new ThreadManagementReplySuggestionsRejectedError({
+        threadId: input.threadId,
+        problem:
+          records.thread.deletedAt !== null
+            ? "Cannot suggest replies on a deleted thread."
+            : "Cannot suggest replies on an archived thread.",
+      });
+    }
+    if (!isThreadEligibleForReplySuggestions(records.thread)) {
+      return yield* new ThreadManagementReplySuggestionsRejectedError({
+        threadId: input.threadId,
+        problem: "Reply suggestions are not available in delegated child or workflow threads.",
+      });
+    }
+    const target = records.runs.find((candidate) => candidate.id === input.runId);
+    if (
+      target === undefined ||
+      !isActiveRun(target) ||
+      target.providerInstanceId !== input.providerInstanceId
+    ) {
+      return yield* new ThreadManagementReplySuggestionsRejectedError({
+        threadId: input.threadId,
+        problem: "Reply suggestions can only be set during this thread's active turn.",
+      });
+    }
+    yield* dispatch({
+      type: "run.reply-suggestions.set",
+      commandId: input.commandId,
+      threadId: input.threadId,
+      runId: target.id,
+      providerInstanceId: input.providerInstanceId,
+      replies: checked.success,
+    });
+    return { runId: target.id, replies: checked.success };
   });
 
   const waitForThread: ThreadManagementServiceShape["waitForThread"] = Effect.fn(
@@ -2821,6 +2899,7 @@ const make = Effect.gen(function* () {
     sendToThread,
     steerQueuedRun,
     submitRunOutput,
+    suggestRunReplies,
     assertProviderInstanceEnabled,
     isProviderInstanceEnabledForProject,
     hasReceipt,

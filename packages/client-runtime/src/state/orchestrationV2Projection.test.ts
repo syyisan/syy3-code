@@ -723,6 +723,43 @@ describe("applyOrchestrationV2ProjectionEvent", () => {
     expect(next?.visibleTurnItems).toEqual([inheritedRow]);
     expect(next?.visibleTurnItems[0]).toBe(inheritedRow);
   });
+
+  it("preserves and replaces replySuggestions across run.updated events", () => {
+    const first = { replies: ["OK", "Wait"], updatedAt: "2026-01-01T00:00:01.000Z" };
+    const second = { replies: ["Proceed"], updatedAt: "2026-01-01T00:00:02.000Z" };
+    const projection = { ...emptyProjection, runs: [run] };
+
+    const withFirst = applyOrchestrationV2ProjectionEvent(projection, {
+      id: EventId.make("event-reply-1"),
+      type: "run.updated",
+      threadId,
+      runId,
+      occurredAt: now,
+      payload: { ...run, replySuggestions: first },
+    });
+    expect(withFirst?.runs[0]?.replySuggestions).toEqual(first);
+
+    const withSecond = applyOrchestrationV2ProjectionEvent(withFirst!, {
+      id: EventId.make("event-reply-2"),
+      type: "run.updated",
+      threadId,
+      runId,
+      occurredAt: now,
+      payload: { ...run, replySuggestions: second },
+    });
+    expect(withSecond?.runs[0]?.replySuggestions).toEqual(second);
+
+    const completed = applyOrchestrationV2ProjectionEvent(withSecond!, {
+      id: EventId.make("event-run-completed"),
+      type: "run.updated",
+      threadId,
+      runId,
+      occurredAt: now,
+      payload: { ...run, status: "completed", completedAt: now },
+    });
+    expect(completed?.runs[0]?.status).toBe("completed");
+    expect(completed?.runs[0]?.replySuggestions).toEqual(second);
+  });
 });
 
 it("does not scan every row against every run for a streaming item update", () => {

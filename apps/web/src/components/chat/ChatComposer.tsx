@@ -51,6 +51,7 @@ import type {
   ResolvedKeybindingsConfig,
   RuntimeMode,
   RuntimeRequestId,
+  RunId,
   ScopedThreadRef,
   ServerProvider,
   ThreadId,
@@ -420,6 +421,11 @@ import { HELD_COMPOSER_SEND_BANNER_ID } from "./ComposerHeldSendBanner";
 import { ComposerControlsBar } from "./ComposerControlsBar";
 import { composerCommandKeyHandler } from "./composerCommandKey";
 import { promptSuggestionToAccept, usePromptSuggestion } from "./usePromptSuggestion";
+import {
+  ComposerReplySuggestions,
+  type ReplySuggestionSendResult,
+} from "./ComposerReplySuggestions";
+import { useReplySuggestions } from "./useReplySuggestions";
 import { useFreshSessionArmed } from "./freshSessionArms";
 import { fillPendingSecretRequest } from "./SecretRequestCard";
 
@@ -633,6 +639,7 @@ export interface ChatComposerProps {
     dispatchMode?: ComposerDispatchMode,
     submissionIntent?: ComposerSubmissionIntent,
   ) => void;
+  onSendReplySuggestion?: (reply: string, runId: RunId) => Promise<ReplySuggestionSendResult>;
   onSteerNextQueuedMessage: () => boolean;
   /** Queued messages, or background work the thread waits on. */
   threadOwesWork: () => boolean;
@@ -830,6 +837,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     onPageScrollRelease,
     onCompactContext,
     onSend,
+    onSendReplySuggestion,
     onSteerNextQueuedMessage,
     threadOwesWork,
     captureDetachedSend,
@@ -1442,6 +1450,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const hasSoftwareKeyboard = useHasSoftwareKeyboard();
   const [isComposerFocused, setIsComposerFocused] = useState(false);
   const [composerSubmissionError, setComposerSubmissionError] = useState<string | null>(null);
+  const [replySuggestionCancelSeq, setReplySuggestionCancelSeq] = useState(0);
   const [composerMenuAnchor, setComposerMenuAnchor] = useState<HTMLDivElement | null>(null);
   const [hasWrappedPrompt, observeWrappedPrompt] = useComposerMultilinePrompt();
   const hasMultilinePrompt = prompt.includes("\n") || hasWrappedPrompt;
@@ -3097,6 +3106,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     });
     setComposerSubmissionError(submission.validationMessage);
     if (!submission.didDispatch) return false;
+    setReplySuggestionCancelSeq((current) => current + 1);
     onTypingGuardSend();
     if (shouldBlurMobileComposerOnSubmit()) {
       blurMobileComposerAfterSend();
@@ -3246,10 +3256,32 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     activeThread,
     activeThreadRuns,
   );
+  const { suggestions: replySuggestions, dismiss: dismissReplySuggestions } = useReplySuggestions(
+    environmentId,
+    activeThread,
+    activeThreadRuns,
+  );
   // After /clear the next message starts a fresh session that cannot see what the suggestion refers to.
   const freshSessionArmed = useFreshSessionArmed(scopedThreadKey(routeThreadRef));
-  // Offered only where the default placeholder would show, so it never hides a pending question.
+  const offeredReplySuggestions =
+    routeKind === "server" &&
+    activeThreadId !== null &&
+    phase !== "running" &&
+    !isSendBusy &&
+    !freshSessionArmed &&
+    !voiceInputActive &&
+    !isComposerApprovalState &&
+    !activePendingProgress &&
+    pendingUserInputs.length === 0 &&
+    !isEditingQueuedMessage &&
+    !projectSelectionRequired &&
+    !showProviderUnavailable
+      ? replySuggestions
+      : null;
+  // Offered only where the default placeholder would show, so it never hides a pending question
+  // or competes with explicit agent-provided reply buttons.
   const offeredPromptSuggestion =
+    offeredReplySuggestions === null &&
     phase !== "running" &&
     !isSendBusy &&
     !freshSessionArmed &&
@@ -5138,6 +5170,31 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       <ComposerBanner.Dock>
         <ComposerBanner.Column>
           <ComposerBannerStack items={shelfItems} />
+          {!showComposerTopDrawer && offeredReplySuggestions !== null ? (
+            <ComposerReplySuggestions
+              key={`${scopedThreadKey(routeThreadRef)}\u0000${offeredReplySuggestions.runId}`}
+              threadKey={scopedThreadKey(routeThreadRef)}
+              runId={offeredReplySuggestions.runId}
+              replies={offeredReplySuggestions.replies}
+              canSend={
+                canOperateThread &&
+                !operateScopeDenied &&
+                !submissionBlocked &&
+                onSendReplySuggestion !== undefined
+              }
+              isConnected={environmentUnavailable === null}
+              sendDisabledReason={
+                operateScopeDenied
+                  ? gt("You do not have permission to send messages in this environment.")
+                  : environmentUnavailable !== null
+                    ? gt("Reconnecting to the environment. Try again once it is connected.")
+                    : undefined
+              }
+              cancelTrigger={replySuggestionCancelSeq}
+              onSendReply={onSendReplySuggestion ?? (() => ({ ok: false }))}
+              onDismiss={dismissReplySuggestions}
+            />
+          ) : null}
           {showComposerTopDrawer ? (
             <ComposerBanner.Attachment>
               <ComposerBanner.Root data-chat-composer-top-drawer="true" variant="info">

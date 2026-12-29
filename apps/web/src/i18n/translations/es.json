@@ -14786,5 +14786,13 @@
   "1c51cc6b000c4ced": "Añade la URL de tu servidor de Bitbucket y un token de acceso HTTP en Ajustes → Control de versiones e issues.",
   "85912b13636575fa": "Token de acceso HTTP",
   "15a3cd5d6b4bcc7e": "La dirección en la que abres Bitbucket, incluida cualquier ruta después del host.",
-  "8e2990dfd4ca414f": "Créalo en Bitbucket, en Manage account → HTTP access tokens, con acceso de escritura a los repositorios."
+  "8e2990dfd4ca414f": "Créalo en Bitbucket, en Manage account → HTTP access tokens, con acceso de escritura a los repositorios.",
+  "7aed2649287bf3dc": "You do not have permission to send messages in this environment.",
+  "f5311a7b793694d3": "Cancelled sending \"{reply}\"",
+  "1603bb87f3670694": "Sending \"{reply}\" in {seconds, plural, one {{seconds} second} other {{seconds} seconds}}",
+  "a9c69d7a72cf871a": "Sent \"{reply}\"",
+  "145a343680336790": "Could not send \"{reply}\"",
+  "ce7d78e07d8c4785": "Suggested replies",
+  "90e121a5c829d347": "Sending in {seconds}s",
+  "050b3ddfc248144b": "Dismiss suggested replies"
 }

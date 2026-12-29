@@ -457,13 +457,18 @@ export function applyOrchestrationV2ProjectionEvent(
       };
     case "run.created":
     case "run.updated": {
-      // Lifecycle updates carry the run as it was when the turn started. What the run returned
-      // is written by its own event, and an update without it must not take it away.
+      // Lifecycle updates carry the run as it was when the turn started. Fields recorded mid-turn
+      // are preserved when a lifecycle update omits them, and replaced when explicitly provided.
       const known = findEntity(base.runs, event.payload.id);
-      const run =
-        event.payload.output === undefined && known?.output !== undefined
-          ? { ...event.payload, output: known.output }
-          : event.payload;
+      const run = {
+        ...event.payload,
+        ...(event.payload.output === undefined && known?.output !== undefined
+          ? { output: known.output }
+          : {}),
+        ...(event.payload.replySuggestions === undefined && known?.replySuggestions !== undefined
+          ? { replySuggestions: known.replySuggestions }
+          : {}),
+      };
       const next = { ...base, runs: upsertEntity(base.runs, run) };
       const leftQueue = known?.status === "queued" && run.status !== "queued";
       return {

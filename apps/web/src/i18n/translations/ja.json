@@ -14691,5 +14691,13 @@
   "1c51cc6b000c4ced": "設定 → ソース管理と Issue で Bitbucket サーバーの URL と HTTP アクセストークンを追加してください。",
   "85912b13636575fa": "HTTP アクセストークン",
   "15a3cd5d6b4bcc7e": "Bitbucket を開くときのアドレス。ホストの後にパスがある場合はそれも含めます。",
-  "8e2990dfd4ca414f": "Bitbucket の Manage account → HTTP access tokens で、リポジトリへの書き込み権限を付けて作成します。"
+  "8e2990dfd4ca414f": "Bitbucket の Manage account → HTTP access tokens で、リポジトリへの書き込み権限を付けて作成します。",
+  "7aed2649287bf3dc": "この環境ではメッセージを送信する権限がありません。",
+  "f5311a7b793694d3": "「{reply}」の送信を取り消しました",
+  "1603bb87f3670694": "「{reply}」を{seconds}秒後に送信します",
+  "a9c69d7a72cf871a": "「{reply}」を送信しました",
+  "145a343680336790": "「{reply}」を送信できませんでした",
+  "ce7d78e07d8c4785": "返事の候補",
+  "90e121a5c829d347": "{seconds}秒後に送信",
+  "050b3ddfc248144b": "返事の候補を閉じる"
 }

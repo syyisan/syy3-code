@@ -14791,5 +14791,13 @@
   "1c51cc6b000c4ced": "Добавьте URL вашего сервера Bitbucket и токен доступа HTTP в Настройки → Контроль версий и issue.",
   "85912b13636575fa": "Токен доступа HTTP",
   "15a3cd5d6b4bcc7e": "Адрес, по которому вы открываете Bitbucket, включая путь после имени хоста, если он есть.",
-  "8e2990dfd4ca414f": "Создайте его в Bitbucket в разделе Manage account → HTTP access tokens с правом записи в репозитории."
+  "8e2990dfd4ca414f": "Создайте его в Bitbucket в разделе Manage account → HTTP access tokens с правом записи в репозитории.",
+  "7aed2649287bf3dc": "You do not have permission to send messages in this environment.",
+  "f5311a7b793694d3": "Cancelled sending \"{reply}\"",
+  "1603bb87f3670694": "Sending \"{reply}\" in {seconds, plural, one {{seconds} second} other {{seconds} seconds}}",
+  "a9c69d7a72cf871a": "Sent \"{reply}\"",
+  "145a343680336790": "Could not send \"{reply}\"",
+  "ce7d78e07d8c4785": "Suggested replies",
+  "90e121a5c829d347": "Sending in {seconds}s",
+  "050b3ddfc248144b": "Dismiss suggested replies"
 }
