@@ -767,11 +767,13 @@ const CLIPBOARD_SCRIPT = `(() => {
   let keying = false;
   // One entry per copy or cut key, oldest first, so a later key cannot overwrite an unread copy.
   const copies = [];
-  // The same Ctrl or Cmd + C or X that editingCommand sends as copy or cut.
+  // Match the copy and cut keys tracked by ServerBrowser, including native Shift+Delete.
   addEventListener("keydown", (event) => {
-    if (!event.isTrusted || event.altKey || event.ctrlKey === event.metaKey) return;
+    if (!event.isTrusted || event.altKey) return;
     const key = event.key.toLowerCase();
-    if (key !== "c" && key !== "x") return;
+    const shortcut = event.ctrlKey !== event.metaKey && (key === "c" || key === "x");
+    const shiftDelete = event.key === "Delete" && event.shiftKey && !event.ctrlKey && !event.metaKey;
+    if (!shortcut && !shiftDelete) return;
     keying = true;
     copies.push({ at: Date.now(), text: "" });
     setTimeout(() => { keying = false; });
@@ -3961,7 +3963,10 @@ const make = Effect.gen(function* () {
         }
         const command = editingCommand(key, modifiers);
         const copying =
-          !tab.desktop && (command?.commands[0] === "copy" || command?.commands[0] === "cut");
+          !tab.desktop &&
+          (command?.commands[0] === "copy" ||
+            command?.commands[0] === "cut" ||
+            (key === "Delete" && modifiers === 8));
 
         // Copy keys get disjoint millisecond windows so each frame's copy belongs to one key.
         if (copying)

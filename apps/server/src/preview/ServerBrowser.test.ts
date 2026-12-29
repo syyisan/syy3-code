@@ -162,7 +162,9 @@ function makeSession(
       // The recorder drops its last copy on every copy or cut key it sees.
       if (
         method === "Input.dispatchKeyEvent" &&
-        ["copy", "cut"].includes((input as { commands?: Array<string> }).commands?.[0] ?? "")
+        (["copy", "cut"].includes((input as { commands?: Array<string> }).commands?.[0] ?? "") ||
+          ((input as { key?: string }).key === "Delete" &&
+            (input as { modifiers?: number }).modifiers === 8))
       ) {
         if (focusedFrame) focusedFrame.copy = keyCopy;
         else pageCopy = keyCopy;
@@ -3581,6 +3583,15 @@ it.effect("only the controlling viewer's copy and cut keys reach its clipboard",
       keyCopy = "cut";
       yield* viewer.input({ type: "key", action: "down", key: "x", code: "KeyX", modifiers: 2 });
       expect(yield* clipboard(viewer.output)).toEqual([{ _tag: "clipboard", text: "cut" }]);
+      keyCopy = "shift-cut";
+      yield* viewer.input({
+        type: "key",
+        action: "down",
+        key: "Delete",
+        code: "Delete",
+        modifiers: 8,
+      });
+      expect(yield* clipboard(viewer.output)).toEqual([{ _tag: "clipboard", text: "shift-cut" }]);
       pageCopy = "left over";
       keyCopy = "";
       yield* viewer.input({ type: "key", action: "down", key: "c", code: "KeyC", modifiers: 4 });
