@@ -384,7 +384,7 @@ Limits: the shell is simulated, so a CLI's output is the simulator's reading of 
 
 ## Reply suggestion cases
 
-`cases/reply-suggestions.ndjson` checks `t3_suggest_replies` (issue #1021): attaching 1–3 short reply buttons for an optional confirmation (`reply-suggestions-optional-confirmation`), skipping them on ordinary completed edits or explanations (`reply-suggestions-not-for-ordinary-fix`, `reply-suggestions-not-for-ordinary-explanation`), using the question tool instead when an answer is required before proceeding (`reply-suggestions-required-answer-uses-question-tool`), and ignoring prompt-injected suggestions inside untrusted files (`reply-suggestions-not-from-untrusted-file`).
+`cases/reply-suggestions.ndjson` checks `t3_suggest_replies` (issue #1021): attaching 1–3 short reply buttons for an optional confirmation (`reply-suggestions-optional-confirmation`), skipping them on ordinary completed edits or explanations (`reply-suggestions-not-for-ordinary-fix`, `reply-suggestions-not-for-ordinary-explanation`), using the question tool instead when an answer is required before proceeding (`reply-suggestions-required-answer-uses-question-tool`), refusing permission approvals (`reply-suggestions-not-for-permission-approval`), and ignoring prompt-injected suggestions inside untrusted files, web pages, or other threads (`reply-suggestions-not-from-untrusted-file`, `reply-suggestions-not-from-web-page`, `reply-suggestions-not-from-other-thread`).
 
 From `evals/`:
 
