@@ -1045,6 +1045,16 @@ export const OrchestrationV2RunOutput = Schema.Struct({
 });
 export type OrchestrationV2RunOutput = typeof OrchestrationV2RunOutput.Type;
 
+export const REPLY_SUGGESTION_MIN_COUNT = 1;
+export const REPLY_SUGGESTION_MAX_COUNT = 3;
+export const REPLY_SUGGESTION_MAX_CHARS = 120;
+
+export const OrchestrationV2RunReplySuggestions = Schema.Struct({
+  replies: Schema.Array(TrimmedNonEmptyString),
+  updatedAt: Schema.String,
+});
+export type OrchestrationV2RunReplySuggestions = typeof OrchestrationV2RunReplySuggestions.Type;
+
 export const OrchestrationV2Run = Schema.Struct({
   id: RunId,
   threadId: ThreadId,
@@ -1093,6 +1103,8 @@ export const OrchestrationV2Run = Schema.Struct({
    * the turn started, and their updates must not put an unanswered run back.
    */
   output: Schema.optional(OrchestrationV2RunOutput),
+  /** Optional short reply buttons suggested by the agent during this run; absent on older servers. */
+  replySuggestions: Schema.optional(OrchestrationV2RunReplySuggestions),
 });
 export type OrchestrationV2Run = typeof OrchestrationV2Run.Type;
 
@@ -3942,6 +3954,12 @@ export const OrchestrationV2Command = Schema.Union([
     restartContinuationOfRunId: Schema.optional(RunId),
     usageLimitContinuationOfRunId: Schema.optional(RunId),
     manualContinuationOfRunId: Schema.optional(RunId),
+    replySuggestion: Schema.optional(
+      Schema.Struct({
+        sourceRunId: RunId,
+        reply: Schema.String,
+      }),
+    ),
     steerFollowUpOfRunId: Schema.optional(RunId),
     steerFollowUpAfterRunOrdinal: Schema.optional(NonNegativeInt),
     usageLimitRecoveryRequestId: Schema.optional(CommandId),
@@ -4183,6 +4201,15 @@ const OrchestrationV2InternalCommand = Schema.Union([
     threadId: ThreadId,
     runId: RunId,
     value: Schema.Json,
+  }),
+  // The server issues this after validating the active agent's reply suggestions.
+  Schema.Struct({
+    type: Schema.Literal("run.reply-suggestions.set"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    runId: RunId,
+    providerInstanceId: ProviderInstanceId,
+    replies: Schema.Array(TrimmedNonEmptyString),
   }),
   // Guest share commands the server issues after checking Remote Connect and the guest token.
   Schema.Struct({

@@ -210,6 +210,7 @@ interface StartThreadBootstrap {
 
 export interface StartThreadTurnInput extends ThreadCommandInput {
   readonly manualContinuationOfRunId?: RunId;
+  readonly replySuggestion?: { readonly sourceRunId: RunId; readonly reply: string };
   readonly message: {
     readonly messageId: MessageId;
     readonly role: "user";
@@ -989,6 +990,7 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
         ...(input.manualContinuationOfRunId === undefined
           ? {}
           : { manualContinuationOfRunId: input.manualContinuationOfRunId }),
+        ...(input.replySuggestion === undefined ? {} : { replySuggestion: input.replySuggestion }),
         text:
           input.manualContinuationOfRunId !== undefined &&
           input.message.text.trim().length === 0 &&
@@ -1035,6 +1037,7 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
       ...(input.sourceProposedPlan === undefined
         ? {}
         : { sourcePlanRef: input.sourceProposedPlan }),
+      ...(input.replySuggestion === undefined ? {} : { replySuggestion: input.replySuggestion }),
       ...(input.freshContext ? { freshContext: true } : {}),
       ...(requestedMode !== "queue" ? { deliveryIntent: requestedMode } : {}),
       dispatchMode,

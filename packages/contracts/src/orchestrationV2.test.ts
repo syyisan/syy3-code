@@ -28,6 +28,7 @@ import {
   OrchestrationV2ProviderCapabilities,
   OrchestrationV2ProviderThread,
   OrchestrationV2ProviderThreadJson,
+  OrchestrationV2RunJson,
   OrchestrationV2RpcSchemas,
   OrchestrationV2SettledDelegation,
   OrchestrationV2Subagent,
@@ -1036,5 +1037,73 @@ describe("checkpoint scope and turn diff repository paths", () => {
     expect(() => decodeScopeJson({ ...scope, cwd: " ", repositoryPath: "/tmp/repo" })).toThrow();
     expect(() => decodeScopeJson({ ...scope, cwd: "/tmp/repo", repositoryPath: "\t" })).toThrow();
     expect(() => decodeRepoDiff({ ...repoDiff, repositoryPath: " " })).toThrow();
+  });
+});
+
+describe("run replySuggestions wire compatibility", () => {
+  const decode = Schema.decodeUnknownSync(OrchestrationV2RunJson);
+  const decodeLegacy = Schema.decodeUnknownSync(
+    OrchestrationV2RunJson.mapFields(Struct.omit(["replySuggestions"])),
+  );
+  const baseRun = {
+    id: "run-1",
+    threadId: "thread-1",
+    ordinal: 1,
+    providerInstanceId: "codex",
+    modelSelection: { instanceId: "codex", model: "gpt-5" },
+    providerThreadId: null,
+    userMessageId: "message-1",
+    rootNodeId: null,
+    activeAttemptId: null,
+    status: "completed",
+    requestedAt: "2026-04-20T00:00:00.000Z",
+    startedAt: "2026-04-20T00:00:01.000Z",
+    completedAt: "2026-04-20T00:00:05.000Z",
+    checkpointId: null,
+    contextHandoffId: null,
+  };
+  const replySuggestions = {
+    replies: ["OK", "Wait"],
+    updatedAt: "2026-04-20T00:00:04.000Z",
+  };
+
+  it("decodes an older run without replySuggestions", () => {
+    expect(decode(baseRun).replySuggestions).toBeUndefined();
+  });
+
+  it("lets a legacy client or mobile app decode a run carrying replySuggestions", () => {
+    const withSuggestions = { ...baseRun, replySuggestions };
+    expect(decode(withSuggestions).replySuggestions).toEqual(replySuggestions);
+    expect(decodeLegacy(withSuggestions)).toEqual(decode(baseRun));
+  });
+
+  it("decodes message.dispatch with and without optional replySuggestion metadata", () => {
+    const decodeCommand = Schema.decodeUnknownSync(OrchestrationV2Command);
+    const baseCommand = {
+      type: "message.dispatch",
+      createdBy: "user",
+      creationSource: "web",
+      commandId: "cmd-1",
+      threadId: "thread-1",
+      messageId: "message-1",
+      text: "OK",
+      attachments: [],
+      dispatchMode: { type: "start_immediately" },
+    };
+    expect(decodeCommand(baseCommand)).toMatchObject({
+      type: "message.dispatch",
+      text: "OK",
+    });
+    const withReplySuggestion = decodeCommand({
+      ...baseCommand,
+      replySuggestion: { sourceRunId: "run-1", reply: "OK" },
+    });
+    expect(withReplySuggestion.type).toBe("message.dispatch");
+    if (withReplySuggestion.type === "message.dispatch") {
+      expect(withReplySuggestion.replySuggestion).toEqual({
+        sourceRunId: RunId.make("run-1"),
+        reply: "OK",
+      });
+    }
   });
 });

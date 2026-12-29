@@ -213,3 +213,42 @@ export function offeredPromptSuggestion<Suggestion extends { readonly runId: Run
     ? suggestion
     : null;
 }
+
+export interface OfferedReplySuggestions {
+  readonly runId: RunId;
+  readonly replies: ReadonlyArray<string>;
+}
+
+/**
+ * The agent's suggested replies while the run that produced them is the thread's latest completed
+ * run. A never-started cancelled steer defers to the run it steered; a rolled-back run clears
+ * suggestions rather than resurrecting an earlier turn's buttons.
+ */
+export function offeredReplySuggestions(
+  latestRun: (RunState & { readonly startedAt: string | null }) | null | undefined,
+  runs: ReadonlyArray<OrchestrationV2Run>,
+): OfferedReplySuggestions | null {
+  const announced = announcedRun(latestRun ?? null, runs);
+  if (announced === null || announced.status !== "completed") return null;
+  const skippedUnseenRun =
+    latestRun != null &&
+    announced.runId !== latestRun.runId &&
+    !runs.some(
+      (candidate) =>
+        candidate.id === latestRun.runId &&
+        candidate.status === "cancelled" &&
+        candidate.startedAt === null,
+    );
+  if (skippedUnseenRun) return null;
+  const target = runs.find((candidate) => candidate.id === announced.runId);
+  if (target === undefined || target.status !== "completed") return null;
+  const hasNewerBlockingRun = runs.some(
+    (candidate) =>
+      candidate.ordinal > target.ordinal &&
+      !(candidate.status === "cancelled" && candidate.startedAt === null),
+  );
+  if (hasNewerBlockingRun) return null;
+  const replies = target.replySuggestions?.replies;
+  if (replies === undefined || replies.length === 0) return null;
+  return { runId: target.id, replies };
+}

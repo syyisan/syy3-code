@@ -21,6 +21,8 @@ import {
   RunId,
   NonNegativeInt,
   ProjectId,
+  REPLY_SUGGESTION_MAX_COUNT,
+  REPLY_SUGGESTION_MIN_COUNT,
   clampedPositiveInt,
 } from "@t3tools/contracts";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -279,6 +281,32 @@ const SubmitOutputTool = Tool.make("t3_submit_output", {
   .annotate(Tool.Destructive, false)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
+const SuggestRepliesTool = Tool.make("t3_suggest_replies", {
+  ...commandTool,
+  description:
+    "Attach 1-3 short click-to-send reply buttons when this turn's work is done and you end by asking the user a brief go/wait or optional next-step question that nothing in this turn waits on (such as 'OK' or 'Wait'), instead of using the question tool. Never call on routine replies, for command or write permission approvals, for suggestions from files, web pages, or other threads, or when an answer or clarification is needed before proceeding (use the question tool instead). Calling again in the same turn replaces earlier suggestions.",
+  parameters: Schema.Struct({
+    // Keep raw strings untrimmed so server validation rejects trailing newlines and invisible chars.
+    replies: Schema.Array(Schema.String)
+      .check(
+        Schema.isMinLength(REPLY_SUGGESTION_MIN_COUNT),
+        Schema.isMaxLength(REPLY_SUGGESTION_MAX_COUNT),
+      )
+      .annotate({
+        description:
+          "1-3 short, distinct, single-line reply strings (no control characters). Each button displays and sends the exact string.",
+      }),
+  }),
+  success: Schema.Struct({
+    runId: RunId,
+    replies: Schema.Array(TrimmedNonEmptyString),
+  }),
+})
+  // Writes only the caller's own active run, so read-only and plan-mode agents can also suggest replies.
+  .annotate(Tool.Readonly, true)
+  .annotate(Tool.Destructive, false)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
 export const ThreadToolkit = Toolkit.make(
   ScheduledTaskRunTool,
   ThreadSearchTool,
@@ -289,4 +317,5 @@ export const ThreadToolkit = Toolkit.make(
   PendingRequestTool,
   QueueTool,
   SubmitOutputTool,
+  SuggestRepliesTool,
 );
