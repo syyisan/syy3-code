@@ -1473,8 +1473,9 @@ it.effect.each(["stays live", "expires", "is delivered concurrently"] as const)(
           if (how === "expires") yield* TestClock.adjust("1 millis");
           if (how === "is delivered concurrently") assert.equal(yield* send, "delivered");
           yield* Deferred.succeed(claim, undefined);
-          assert.equal(yield* Fiber.join(sent), how === "expires" ? "buffered" : "delivered");
           if (how === "expires") {
+            const refused = yield* Effect.flip(Fiber.join(sent));
+            assert.equal(refused.problem, "Buffered signal expired or was removed.");
             const sql = yield* Effect.provide(SqlClient.SqlClient, database);
             assert.lengthOf(yield* sql`SELECT 1 FROM workflow_mail WHERE signal_id = 's9'`, 1);
             assert.lengthOf(yield* sql`SELECT 1 FROM workflow_signals WHERE signal_id = 's9'`, 0);
@@ -1482,6 +1483,8 @@ it.effect.each(["stays live", "expires", "is delivered concurrently"] as const)(
               yield* workflows.signal(address, { merge: false }, { id: "replacement" }),
               "delivered",
             );
+          } else {
+            assert.equal(yield* Fiber.join(sent), "delivered");
           }
           yield* clock.open;
           const done = yield* workflows.waitFor(runId, status("completed"));
@@ -1958,7 +1961,10 @@ it.effect(
           // Left for whichever wait on the channel reads it, another version's perhaps.
           assert.equal((yield* kept!.mailNext([key]))?.signalId, "bad");
           // The sender retries the signal that was already delivered from the mail.
-          assert.equal(yield* workflows.signal(key, { merge: true }, { id: "good" }), "delivered");
+          assert.equal(
+            yield* workflows.signal(key, { merge: true }, { id: "good" }),
+            "already_delivered",
+          );
 
           const second = yield* workflows.start(
             "review",
@@ -4047,11 +4053,13 @@ it.effect("a step finds runs by their key, wakes everyone at a key, and cancels 
           .list({ before: "no-such-run", limit: 2 })
           .pipe(Effect.flip);
         assert.equal(unknown._tag, "WorkflowInputError");
-        for (const limit of [-1, 0, 1.5, 501, Number.NaN]) {
+        for (const limit of [-1, 0, 1.5, 502, Number.NaN]) {
           const refused = yield* workflows.list({ limit }).pipe(Effect.flip);
           assert.equal(refused._tag, "WorkflowInputError", String(limit));
         }
         assert.lengthOf(yield* workflows.list({ limit: 1 }), 1);
+        // The look-ahead of the largest page `t3_workflow` allows.
+        assert.lengthOf(yield* workflows.list({ limit: 501 }), 6);
         // Both at the north gate go through on one signal; the one at the south gate stays.
         assert.equal((yield* keeper("open")).result, 2);
         for (const run of [one, two]) {
