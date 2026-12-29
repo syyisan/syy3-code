@@ -783,6 +783,159 @@ for (const { full, atRoot } of [
   );
 }
 
+const SUBVOLUME = "app/node_modules";
+/**
+ * Makes `app/node_modules` act as a Btrfs subvolume that holds a second one: each has its own
+ * device number, and no file can be renamed or hard-linked out of it.
+ */
+const makeSubvolume = Effect.fn("makeSubvolume")(function* (input: {
+  readonly isFull?: (folder: string) => boolean;
+  /** What is mounted, given where the subvolume is now. */
+  readonly mounts?: (subvolume: string) => ReadonlyArray<string>;
+  readonly onRename?: (from: string, worktreePath: string) => void;
+}) {
+  const made = yield* makeFullDisk(input.isFull ?? (() => false));
+  const { root, worktreePath, outside } = made;
+  const subvolume = NodePath.join(worktreePath, SUBVOLUME);
+  const files = ["pkg/index.js", "nested/old.js"];
+  for (const file of files) {
+    NodeFS.mkdirSync(NodePath.dirname(NodePath.join(subvolume, file)), { recursive: true });
+    NodeFS.writeFileSync(NodePath.join(subvolume, file), "content");
+  }
+  NodeFS.symlinkSync(outside, NodePath.join(subvolume, "pkg", "linked"));
+  const volumeOf = (target: string) =>
+    /\/(?:app\/node_modules\/nested|empty-snapshot)(?:\/|$)/.test(target)
+      ? 2
+      : /\/app\/node_modules(?:\/|$)/.test(target)
+        ? 1
+        : 0;
+  const fs = process.getBuiltinModule("node:fs");
+  const { lstatSync } = fs;
+  const spy = vi.spyOn(fs, "lstatSync").mockImplementation(((target: string, options?: object) => {
+    const stat = lstatSync(target, options);
+    if (stat) stat.dev = Number(stat.dev) + volumeOf(target);
+    return stat;
+  }) as typeof fs.lstatSync);
+  yield* Effect.addFinalizer(() => Effect.sync(() => spy.mockRestore()));
+  // Only the folder a subvolume was made as is one, so whatever leaves it reaches another device.
+  const leaves = (from: string) => volumeOf(NodePath.dirname(from)) !== 0;
+  yield* spyOnFs("linkSync", (from) => (leaves(from) ? refuseWith("EXDEV") : undefined));
+  yield* spyOnFs("renameSync", (from) => {
+    if (leaves(from)) refuseWith("EXDEV");
+    input.onRename?.(from, worktreePath);
+    return undefined;
+  });
+  yield* spyOnFs("readFileSync", (target) => {
+    if (target !== "/proc/self/mountinfo") return undefined;
+    const folder = NodeFS.readdirSync(root)
+      .map((name) => NodePath.join(root, name, SUBVOLUME))
+      .find((candidate) => NodeFS.existsSync(NodePath.join(candidate, "pkg")));
+    return (input.mounts?.(folder ?? subvolume) ?? [])
+      .map((mount) => `36 35 0:31 / ${mount} rw - btrfs /dev/sda rw\n`)
+      .join("");
+  });
+  return {
+    ...made,
+    subvolume,
+    assertUntouched: () => {
+      made.assertUntouched();
+      for (const file of files)
+        assert.equal(NodeFS.readFileSync(NodePath.join(subvolume, file), "utf8"), "content");
+      assert.equal(NodeFS.realpathSync(NodePath.join(subvolume, "pkg", "linked")), outside);
+      assert.equal(NodeFS.readFileSync(NodePath.join(outside, "kept"), "utf8"), "outside");
+    },
+  };
+});
+
+const onLinux = it.effect.skipIf(HostProcess.Platform.defaultValue() !== "linux");
+
+for (const full of [false, true]) {
+  onLinux(
+    `removes a worktree with Btrfs subvolumes, but not what they link to (disk full: ${full})`,
+    () =>
+      Effect.gen(function* () {
+        const { root, worktreePath, outside } = yield* makeSubvolume({ isFull: () => full });
+        if (!full) {
+          // A read-only snapshot refuses a new mode, but an empty one can still be removed.
+          const snapshot = NodePath.join(worktreePath, "empty-snapshot");
+          NodeFS.mkdirSync(snapshot);
+          yield* spyOnFs("chmodSync", (target) =>
+            target === snapshot ? refuseWith("EROFS") : undefined,
+          );
+        }
+
+        removeWorktreeContents(worktreePath);
+
+        assert.deepEqual(NodeFS.readdirSync(root), ["outside"]);
+        assert.equal(NodeFS.readFileSync(NodePath.join(outside, "kept"), "utf8"), "outside");
+      }).pipe(Effect.scoped),
+  );
+
+  onLinux(`keeps what is mounted inside a Btrfs subvolume (disk full: ${full})`, () =>
+    Effect.gen(function* () {
+      const { worktreePath, assertUntouched } = yield* makeSubvolume({
+        isFull: () => full,
+        mounts: (subvolume) => [NodePath.join(subvolume, "pkg")],
+      });
+
+      assert.throws(() => removeWorktreeContents(worktreePath), /pkg' is a mount point/);
+
+      assertUntouched();
+    }).pipe(Effect.scoped),
+  );
+}
+
+onLinux("keeps what is mounted inside a Btrfs subvolume just before it moves", () =>
+  Effect.gen(function* () {
+    let mounted = false;
+    const { worktreePath, assertUntouched } = yield* makeSubvolume({
+      onRename: (from) => {
+        if (from.endsWith(`/${SUBVOLUME}`)) mounted = true;
+      },
+      mounts: (subvolume) => (mounted ? [NodePath.join(subvolume, "pkg")] : []),
+    });
+
+    assert.throws(() => removeWorktreeContents(worktreePath), /pkg' is a mount point/);
+
+    assertUntouched();
+  }).pipe(Effect.scoped),
+);
+
+onLinux("puts a moved Btrfs subvolume back when a later file cannot move", () =>
+  Effect.gen(function* () {
+    const { worktreePath, assertUntouched } = yield* makeSubvolume({
+      // `.git` moves last, so the subvolume is already aside.
+      onRename: (from, tree) => {
+        if (from === NodePath.join(tree, ".git")) refuseWith("EXDEV");
+      },
+    });
+
+    assert.throws(() => removeWorktreeContents(worktreePath), /EXDEV/);
+
+    assertUntouched();
+  }).pipe(Effect.scoped),
+);
+
+onLinux("keeps a moved Btrfs subvolume aside when a newer folder took its place", () =>
+  Effect.gen(function* () {
+    const { root, worktreePath, subvolume } = yield* makeSubvolume({
+      onRename: (from, tree) => {
+        if (from !== NodePath.join(tree, ".git")) return;
+        NodeFS.mkdirSync(NodePath.join(tree, SUBVOLUME), { recursive: true });
+        NodeFS.writeFileSync(NodePath.join(tree, SUBVOLUME, "fresh.js"), "newer");
+        refuseWith("EXDEV");
+      },
+    });
+
+    assert.throws(() => removeWorktreeContents(worktreePath), /could not put back/);
+
+    assert.deepEqual(NodeFS.readdirSync(subvolume), ["fresh.js"]);
+    assert.isTrue(NodeFS.existsSync(NodePath.join(worktreePath, "src", "index.ts")));
+    const aside = NodeFS.readdirSync(root).find((entry) => entry.includes(".removing-"))!;
+    assert.isTrue(NodeFS.existsSync(NodePath.join(root, aside, SUBVOLUME, "pkg", "index.js")));
+  }).pipe(Effect.scoped),
+);
+
 it.effect.each(["read-only Git object", "loaded DLL"] as const)(
   "removes a worktree when Electron's recursive delete refuses a hard link to a %s",
   (file) =>

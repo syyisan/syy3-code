@@ -262,12 +262,16 @@ const putBack = Effect.fnUntraced(function* (
         if (!(yield* moveIfAbsent(source, target))) conflict = true;
         continue;
       }
-      const existing = yield* fileSystem.lstat(target).pipe(
-        Effect.map((info) => info.type),
-        Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(null)),
-      );
+      const existing = yield* fileSystem
+        .lstat(target)
+        .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(null)));
       if (existing === null) yield* renameFolder(source, target);
-      else if (existing !== "Directory") conflict = true;
+      else if (
+        existing.type !== "Directory" ||
+        // Files cannot be renamed into or out of a Btrfs subvolume, which has its own device number.
+        (yield* fileSystem.lstat(source)).dev !== existing.dev
+      )
+        conflict = true;
       else {
         const result = yield* putBack(source, target);
         if (result === "conflict") conflict = true;
