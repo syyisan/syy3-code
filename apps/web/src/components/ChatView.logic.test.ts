@@ -1184,6 +1184,29 @@ describe("waitForRevertedMessage", () => {
     expect(draft.prompt).toBe(prompt);
   });
 
+  it("returns the number of files kept by a completed rewind", async () => {
+    const { state, projection } = projectionAtom();
+    const waiting = waitForRevertedMessage(threadRef, 1, requestId, async () => {});
+    appAtomRegistry.set(state, {
+      data: Option.some({
+        ...projection,
+        thread: {
+          ...projection.thread,
+          rollbackUnrestored: { requestId, repositories: [], untrackedFilesKept: 2 },
+        },
+        providerThreads: projection.providerThreads.map((providerThread) => ({
+          ...providerThread,
+          lastRunOrdinal: 1,
+        })),
+        runs: projection.runs.map((run) =>
+          run.ordinal > 1 ? { ...run, status: "rolled_back" as const } : run,
+        ),
+      }),
+    });
+
+    await expect(waiting).resolves.toEqual({ repositories: [], untrackedFilesKept: 2 });
+  });
+
   it("rejects with the projected reason when the rollback fails for good", async () => {
     const { state, projection } = projectionAtom();
     const waiting = waitForRevertedMessage(threadRef, 1, requestId, async () => {});

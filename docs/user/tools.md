@@ -29,6 +29,16 @@ the form and open it again to start from the current server.
 Editing servers needs permission to manage providers and to change settings. Without it, the page
 shows the servers and says why they can't be changed.
 
+### Ask an agent to set one up
+
+An agent can add, change, switch off or remove a server for you, for every project or just one. It
+asks for a key in a private card, and the environment stores the key without showing it to the agent.
+Only a thread with full access, outside plan mode, can do this or list the servers. Work started from
+a linked environment without full access can't.
+
+If the agent moves a server to another site, or changes its command or arguments, it has to ask for
+the stored keys again.
+
 ### When a command server starts
 
 Claude starts a command server when it first uses one of its tools. The first session gets the list

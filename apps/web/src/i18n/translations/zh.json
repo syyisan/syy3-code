@@ -1,4 +1,10 @@
 {
+  "60d11c2dc4593469": "{count, plural, other {已检查 MCP 服务器 {count} 次}}",
+  "eec9ef4f29ad82f3": "{count, plural, other {尝试检查 MCP 服务器 {count} 次}}",
+  "23c9f68bbc9f9e76": "{count, plural, other {已设置 {count} 个 MCP 服务器}}",
+  "50cd78a89548d43b": "{count, plural, other {尝试设置 {count} 个 MCP 服务器}}",
+  "6cac9c4db577aeda": "{count, plural, other {已移除 {count} 个 MCP 服务器}}",
+  "a273108f90c684a6": "{count, plural, other {尝试移除 {count} 个 MCP 服务器}}",
   "d4637fcad6c19417": "{count, plural, other {此运行中还有 {count} 个问题在等待}}",
   "5d05fdadd6a610e3": [
     "无法加载运行所做的内容：",
@@ -3940,6 +3946,8 @@
   "164ccef2f6f8f0e0": "回退前请在输入框中为这条消息的附件腾出位置。",
   "a1a6c1ef08a738c3": "部分仓库未回退",
   "4715a999372050e7": "{count, plural, other {{repositories} 无法回退，因此保留了更改。请在那里检查未提交的更改。}}",
+  "2c216d9c0526e23f": "已保留未跟踪的文件",
+  "95a12b4b1077a0b8": "无法验证忽略规则，因此保留了 {count} 个未跟踪的文件。",
   "52d1d17102318779": "无法回退会话状态。",
   "08160f331ed1531c": "{model} 的提供方不可用。",
   "59362fd6489ab5f9": "附件 ''{name}'' 上传失败。",

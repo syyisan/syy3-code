@@ -155,6 +155,13 @@ export function summarizeT3ToolCalls(
       id(asRecord(call.output?.thread)?.threadId) ??
       id(call.input?.threadId),
   );
+  // A name means one server per environment and project: the same name elsewhere is another.
+  const mcpServerIds = selected.map((call) => {
+    const name = id(call.input?.name);
+    return name === undefined
+      ? undefined
+      : `${id(call.input?.environmentId) ?? ""}\n${id(call.input?.projectId) ?? ""}\n${name}`;
+  });
   let label: string;
   switch (action) {
     case "delegate": {
@@ -1216,6 +1223,57 @@ export function summarizeT3ToolCalls(
         : resolve(
             msg(
               "{count, plural, one {Tried to set the theme {count} time} other {Tried to set the theme {count} times}}",
+              { count },
+            ),
+          );
+      break;
+    }
+    case "mcp-server-list": {
+      const count = selected.length;
+      label = done
+        ? resolve(
+            msg(
+              "{count, plural, one {Checked MCP servers {count} time} other {Checked MCP servers {count} times}}",
+              { count },
+            ),
+          )
+        : resolve(
+            msg(
+              "{count, plural, one {Tried to check MCP servers {count} time} other {Tried to check MCP servers {count} times}}",
+              { count },
+            ),
+          );
+      break;
+    }
+    case "mcp-server-update": {
+      const count = countEntities(mcpServerIds);
+      label = done
+        ? resolve(
+            msg(
+              "{count, plural, one {Set up {count} MCP server} other {Set up {count} MCP servers}}",
+              { count },
+            ),
+          )
+        : resolve(
+            msg(
+              "{count, plural, one {Tried to set up {count} MCP server} other {Tried to set up {count} MCP servers}}",
+              { count },
+            ),
+          );
+      break;
+    }
+    case "mcp-server-remove": {
+      const count = countEntities(mcpServerIds);
+      label = done
+        ? resolve(
+            msg(
+              "{count, plural, one {Removed {count} MCP server} other {Removed {count} MCP servers}}",
+              { count },
+            ),
+          )
+        : resolve(
+            msg(
+              "{count, plural, one {Tried to remove {count} MCP server} other {Tried to remove {count} MCP servers}}",
               { count },
             ),
           );

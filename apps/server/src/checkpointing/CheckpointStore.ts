@@ -9,6 +9,7 @@ import type { CheckpointStoreError } from "./Errors.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import type {
   VcsCaptureCheckpointInput,
+  VcsRestorePreflight,
   VcsSubmoduleLeft,
   VcsCheckpointOps,
   VcsCheckpointRange,
@@ -30,6 +31,7 @@ export interface CaptureHeadCheckpointInput {
    * after a checkpoint count as the turn's own work, so a late snapshot must not postdate them.
    */
   readonly seenAt?: number;
+  readonly externalIgnoreFingerprint?: string | null;
 }
 
 export interface RestoreCheckpointInput {
@@ -43,6 +45,9 @@ export interface RestoreCheckpointInput {
   /** The folder as it is now: its `.gitignore`s keep hiding the files that stay, staging too. */
   readonly keepIgnoreRulesOf?: CheckpointRef;
   readonly onSubmoduleLeft?: (left: VcsSubmoduleLeft) => void;
+  readonly onUntrackedKept?: (count: number) => void;
+  readonly preflight?: VcsRestorePreflight;
+  readonly onPreparationRefused?: () => void;
 }
 
 export interface DiffCheckpointsInput {
@@ -105,6 +110,11 @@ export class CheckpointStore extends Context.Service<
     ) => Effect.Effect<boolean, CheckpointStoreError>;
 
     readonly checkpointCommittedAt: VcsCheckpointOps["checkpointCommittedAt"];
+
+    readonly readExternalIgnoreFingerprint: (cwd: string) => Effect.Effect<string | null>;
+    readonly prepareRestore: NonNullable<VcsCheckpointOps["prepareRestore"]>;
+
+    readonly checkRestoreIndex: NonNullable<VcsCheckpointOps["checkRestoreIndex"]>;
 
     readonly copyCheckpointRef: VcsCheckpointOps["copyCheckpointRef"];
 
@@ -222,6 +232,20 @@ export const make = Effect.gen(function* () {
     return yield* checkpoints.restoreCheckpoint(input);
   });
 
+  const prepareRestore: CheckpointStore["Service"]["prepareRestore"] = Effect.fn(
+    "CheckpointStore.prepareRestore",
+  )(function* (input) {
+    const checkpoints = yield* resolveCheckpoints(input.cwd);
+    return yield* checkpoints.prepareRestore?.(input) ?? Effect.undefined;
+  });
+
+  const checkRestoreIndex: CheckpointStore["Service"]["checkRestoreIndex"] = Effect.fn(
+    "CheckpointStore.checkRestoreIndex",
+  )(function* (cwd) {
+    const checkpoints = yield* resolveCheckpoints(cwd);
+    yield* checkpoints.checkRestoreIndex?.(cwd) ?? Effect.void;
+  });
+
   const listCheckpointPaths: CheckpointStore["Service"]["listCheckpointPaths"] = Effect.fn(
     "CheckpointStore.listCheckpointPaths",
   )(function* (input) {
@@ -274,6 +298,19 @@ export const make = Effect.gen(function* () {
     checkpointCommittedAt,
     copyCheckpointRef,
     restoreCheckpoint,
+    checkRestoreIndex,
+    prepareRestore,
+    readExternalIgnoreFingerprint: Effect.fn("CheckpointStore.readExternalIgnoreFingerprint")(
+      function* (cwd) {
+        return yield* resolveCheckpoints(cwd).pipe(
+          Effect.flatMap(
+            (checkpoints) =>
+              checkpoints.readExternalIgnoreFingerprint?.(cwd) ?? Effect.succeed(null),
+          ),
+          Effect.orElseSucceed(() => null),
+        );
+      },
+    ),
     listCheckpointPaths,
     snapshotIndex,
     diffCheckpoints,

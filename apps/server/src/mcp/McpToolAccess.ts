@@ -374,9 +374,7 @@ export const either = <P, A, E, R, A2, E2, R2>(
  */
 export const requiring = <P, A, E, R>(
   declaration: Declaration<(params: P) => Effect.Effect<A, E, R>>,
-  check: (
-    params: P,
-  ) => Effect.Effect<void, OrchestratorMcpFailure, McpInvocationContext.McpInvocationContext>,
+  check: (params: P) => Effect.Effect<void, OrchestratorMcpFailure, CheckServices>,
 ) => {
   const handle = checkedHandler(declaration);
   const remote = remoteCheckOf(declaration) as RemoteCheck<P> | undefined;

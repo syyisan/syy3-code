@@ -2,6 +2,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
+  VcsProcessExitError,
   CheckpointRef,
   CommandId,
   EventId,
@@ -75,6 +76,8 @@ interface Options {
 interface State extends TaskFoldersTestState {
   readonly committed: Array<OrchestrationV2DomainEvent>;
   conversationRewinds: number;
+  rejectCandidateListing?: boolean;
+  beforeProviderRewind?: Effect.Effect<void>;
 }
 
 const layerFor = (state: State, options: Options) => {
@@ -110,10 +113,31 @@ const layerFor = (state: State, options: Options) => {
   const layerProjects = Layer.mock(ProjectStore.ProjectStoreV2)({
     get: () => Effect.succeedNone,
   });
+  const layerProcess = Layer.effect(
+    VcsProcess.VcsProcess,
+    Effect.gen(function* () {
+      const process = yield* VcsProcess.VcsProcess;
+      return VcsProcess.VcsProcess.of({
+        ...process,
+        run: (input) =>
+          state.rejectCandidateListing === true &&
+          input.args.includes("ls-files") &&
+          input.args.includes("--others")
+            ? Effect.fail(
+                new VcsProcessExitError({
+                  operation: input.operation,
+                  command: input.command,
+                  cwd: input.cwd,
+                  exitCode: 128,
+                  detail: "cannot list rewind candidates",
+                }),
+              )
+            : process.run(input),
+      });
+    }),
+  ).pipe(Layer.provide(VcsProcess.layer), Layer.provide(layerNode));
   const layerCheckpointStore = CheckpointStore.layer.pipe(
-    Layer.provide(
-      VcsDriverRegistry.layer.pipe(Layer.provide(VcsProcess.layer.pipe(Layer.provide(layerNode)))),
-    ),
+    Layer.provide(VcsDriverRegistry.layer.pipe(Layer.provide(layerProcess))),
     Layer.provide(layerNode),
   );
   const layerCheckpoints = CheckpointService.layer.pipe(
@@ -204,10 +228,14 @@ const layerFor = (state: State, options: Options) => {
             open: () =>
               Effect.succeed({
                 rollbackThread: (input: { readonly providerThread: unknown }) =>
-                  Effect.sync(() => {
-                    state.conversationRewinds += 1;
-                    return { providerThread: input.providerThread };
-                  }),
+                  (state.beforeProviderRewind ?? Effect.void).pipe(
+                    Effect.andThen(
+                      Effect.sync(() => {
+                        state.conversationRewinds += 1;
+                        return { providerThread: input.providerThread };
+                      }),
+                    ),
+                  ),
               } as never),
           }),
           Layer.mock(RuntimePolicy.RuntimePolicyV2)({ resolve: () => Effect.succeed({} as never) }),
@@ -868,7 +896,7 @@ it.live("refuses to recreate a repository's worktree moved to a drive that is aw
   ),
 );
 
-it.live("puts restored folders back when a later folder's restore fails", () =>
+it.live("stops before rewinding the provider when a task folder index is locked", () =>
   withThread({ projectIsRepository: true }, (thread) =>
     Effect.gen(function* () {
       const { path, folders, write, read, taskFolder } = thread;
@@ -880,7 +908,7 @@ it.live("puts restored folders back when a later folder's restore fails", () =>
         ]);
       yield* thread.turn(1, edit("1"));
       yield* thread.turn(2, edit("2"));
-      // Repositories restore in the order the task folder lists them: the last one's fails.
+      // The lock is in a tracked repository, beyond the project checkout.
       const last = taskFolder.repositories.at(-1)!.worktreePath;
       const lock = path.resolve(
         last,
@@ -891,6 +919,11 @@ it.live("puts restored folders back when a later folder's restore fails", () =>
       const failed = yield* thread.rewind(1).pipe(Effect.flip);
 
       assert.equal(failed.reason, "unexpected-failure");
+      assert.include(
+        CheckpointRollbackService.rollbackFailureClientMessage(failed),
+        "Git's index is locked",
+      );
+      assert.equal(thread.conversationRewinds(), 0);
       assert.deepEqual(
         yield* Effect.all([
           read(path.join(folders.shop, "a.txt")),
@@ -899,6 +932,149 @@ it.live("puts restored folders back when a later folder's restore fails", () =>
         ]),
         ["2", "2", "2"],
       );
+      const recorded = yield* thread.recorded;
+      assert.deepEqual(recorded.runs, ["completed", "completed"]);
+      assert.deepEqual(recorded.checkpoints.api, { 0: "ready", 1: "ready", 2: "ready" });
+    }),
+  ),
+);
+
+it.live(
+  "leaves files, staging and conversation alone when rewind candidates cannot be listed",
+  () =>
+    withThread({ projectIsRepository: true }, (thread) =>
+      Effect.gen(function* () {
+        const { path, folders, write, read, run } = thread;
+        const tracked = path.join(folders.web, "tracked.txt");
+        const loose = path.join(folders.web, "loose.txt");
+        yield* thread.turn(1, write(tracked, "before"));
+        yield* thread.turn(2, write(tracked, "after"));
+        yield* write(loose, "keep");
+        yield* run(folders.web, "add", "tracked.txt");
+        const staged = yield* run(folders.web, "ls-files", "--stage");
+
+        thread.state.rejectCandidateListing = true;
+        const result = yield* Effect.result(thread.rewind(1));
+        assert.strictEqual(thread.conversationRewinds(), 0);
+        assert.strictEqual(result._tag, "Failure");
+        assert.strictEqual(yield* run(folders.web, "ls-files", "--stage"), staged);
+        assert.strictEqual(yield* read(tracked), "after");
+        assert.strictEqual(yield* read(loose), "keep");
+      }),
+    ),
+);
+
+it.live.each(["remove rule", "force add", "restore rule", "fail recheck"] as const)(
+  "rechecks the files after the provider rewind (%s)",
+  (change) =>
+    withThread({ projectIsRepository: true }, (thread) =>
+      Effect.gen(function* () {
+        const { path, folders, write, read, run } = thread;
+        const cwd = folders.web;
+        const tracked = path.join(cwd, "README.md");
+        const local = path.join(cwd, "private.local");
+        const rules = path.resolve(cwd, yield* run(cwd, "rev-parse", "--git-path", "info/exclude"));
+        yield* write(rules, "*.local\n");
+        yield* write(local, "only copy");
+        yield* thread.turn(1, write(tracked, "before"));
+        yield* thread.turn(2, write(tracked, "after"));
+        if (change === "restore rule") {
+          yield* write(rules, "");
+          yield* write(path.join(cwd, "added.txt"), "keep too");
+        }
+        yield* run(cwd, "add", "README.md");
+        const index = yield* run(cwd, "ls-files", "--stage");
+        thread.state.beforeProviderRewind = Effect.gen(function* () {
+          if (change === "remove rule") yield* write(rules, "");
+          if (change === "force add") yield* run(cwd, "add", "-f", "private.local");
+          if (change === "restore rule") yield* write(rules, "*.local\n");
+          if (change === "fail recheck") thread.state.rejectCandidateListing = true;
+        });
+
+        const result = yield* Effect.result(thread.rewind(1, CommandId.make("rewind:recheck")));
+        assert.strictEqual(thread.conversationRewinds(), 1);
+        assert.strictEqual(yield* read(local), "only copy");
+        if (change === "fail recheck") {
+          assert.strictEqual(result._tag, "Failure");
+          if (result._tag === "Failure")
+            assert.include(
+              CheckpointRollbackService.rollbackFailureClientMessage(result.failure),
+              "The conversation was rewound",
+            );
+          assert.strictEqual(yield* read(tracked), "after");
+          assert.strictEqual(yield* run(cwd, "ls-files", "--stage"), index);
+          assert.deepEqual((yield* thread.recorded).runs, ["completed", "completed"]);
+        } else {
+          assert.strictEqual(result._tag, "Success");
+          assert.strictEqual(yield* read(tracked), "before");
+          if (change === "restore rule")
+            assert.strictEqual(yield* read(path.join(cwd, "added.txt")), "keep too");
+        }
+      }),
+    ),
+);
+
+it.live("reports the number of files kept when external ignore rules changed", () =>
+  withThread({ projectIsRepository: true }, (thread) =>
+    Effect.gen(function* () {
+      const { path, folders, write, read, run } = thread;
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const tracked = path.join(folders.api, "a.txt");
+      const local = path.join(folders.api, "private.local");
+      const rules = path.resolve(
+        folders.api,
+        yield* run(folders.api, "rev-parse", "--git-path", "info/exclude"),
+      );
+      yield* write(rules, "*.local\n");
+      yield* write(local, "only copy");
+      yield* thread.turn(1, write(tracked, "before"));
+      yield* thread.turn(2, Effect.all([write(rules, ""), write(tracked, "after")]));
+
+      const requestId = CommandId.make("rewind:keep-files");
+      yield* thread.rewind(1, requestId);
+
+      assert.strictEqual(yield* read(tracked), "before");
+      assert.strictEqual(yield* read(local), "only copy");
+      assert.deepEqual((yield* store.getThread(threadId)).rollbackUnrestored, {
+        requestId,
+        repositories: [],
+        untrackedFilesKept: 1,
+      });
+    }),
+  ),
+);
+
+it.live("puts restored folders back when a later folder's restore fails", () =>
+  withThread({ projectIsRepository: true }, (thread) =>
+    Effect.gen(function* () {
+      const { path, folders, write, read, taskFolder, fileSystem } = thread;
+      const edit = (contents: string) =>
+        Effect.all([
+          write(path.join(folders.shop, "a.txt"), contents),
+          write(path.join(folders.api, "a.txt"), contents),
+          write(path.join(folders.web, "a.txt"), contents),
+        ]);
+      yield* thread.turn(1, edit("1"));
+      yield* thread.turn(2, edit("2"));
+      // Repositories restore in the order the task folder lists them: the last one fails after
+      // preflight checks pass because an ignored Git repository occupies a tracked file's path.
+      const earlier = [
+        folders.shop,
+        ...taskFolder.repositories.slice(0, -1).map((repository) => repository.worktreePath),
+      ];
+      const last = taskFolder.repositories.at(-1)!.worktreePath;
+      yield* fileSystem.remove(path.join(last, "a.txt"));
+      yield* write(path.join(last, ".gitignore"), "a.txt\n");
+      yield* write(path.join(last, "a.txt", ".git", "HEAD"), "ref: refs/heads/main\n");
+
+      const failed = yield* thread.rewind(1).pipe(Effect.flip);
+
+      assert.equal(failed.reason, "unexpected-failure");
+      assert.deepEqual(
+        yield* Effect.forEach(earlier, (folder) => read(path.join(folder, "a.txt"))),
+        earlier.map(() => "2"),
+      );
+      assert.equal(yield* read(path.join(last, "a.txt", ".git", "HEAD")), "ref: refs/heads/main\n");
       const recorded = yield* thread.recorded;
       assert.deepEqual(recorded.runs, ["completed", "completed"]);
       assert.deepEqual(recorded.checkpoints.api, { 0: "ready", 1: "ready", 2: "ready" });

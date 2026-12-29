@@ -197,7 +197,7 @@ function formatServiceStatus(
   if (status.otherBaseDir !== undefined) {
     return [
       `${APP_NAME} service`,
-      "  Status: installed for another T3 home",
+      `  Status: installed for another ${APP_NAME} home`,
       `  Base dir: ${status.otherBaseDir}`,
       `  Next: Pass \`${BootService.formatBootServiceBaseDirOption(status.otherBaseDir)}\` to manage it.`,
     ].join("\n");

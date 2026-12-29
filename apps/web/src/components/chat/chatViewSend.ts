@@ -231,7 +231,7 @@ export async function rewindToMessage(input: {
       );
     }
     const commandId = CommandId.make(randomUUID());
-    const unrestored = await waitForRevertedMessage(
+    const { repositories: unrestored, untrackedFilesKept } = await waitForRevertedMessage(
       input.routeThreadRef,
       input.turnCount,
       commandId,
@@ -259,6 +259,18 @@ export async function rewindToMessage(input: {
           msg(
             "{count, plural, one {{repositories} could not be rewound, so it keeps the changes. Check the uncommitted changes there.} other {{repositories} could not be rewound, so they keep the changes. Check the uncommitted changes there.}}",
             { repositories: unrestored.join(", "), count: unrestored.length },
+          ),
+        ),
+      });
+    }
+    if (untrackedFilesKept > 0) {
+      toastManager.add({
+        type: "warning",
+        title: m(msg("Untracked files were kept")),
+        description: m(
+          msg(
+            "{count, plural, one {{count} untracked file was kept because the ignore rules could not be verified.} other {{count} untracked files were kept because the ignore rules could not be verified.}}",
+            { count: untrackedFilesKept },
           ),
         ),
       });

@@ -150,7 +150,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NetService.layer))("t3 uninstall com
       installedBaseDir: "/home/me/.t3",
       otherFromRead: 2,
       removed: [],
-      output: "Left the background service: it now serves another T3 home.",
+      output: "Left the background service: it now serves another syy3code home.",
     },
     {
       // A unit that names no home T3 Code can read, such as a quoted Environment= line.
