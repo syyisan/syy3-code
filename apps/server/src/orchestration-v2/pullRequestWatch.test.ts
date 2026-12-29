@@ -6,6 +6,7 @@ import {
 import { assert, describe, it } from "@effect/vitest";
 
 import {
+  PULL_REQUEST_ENDED_CLOSING,
   PULL_REQUEST_WATCH_WAKE_LIMIT,
   evaluatePullRequestWatch as evaluate,
   pullRequestWatchEndMessage,
@@ -1721,7 +1722,7 @@ describe("pullRequestWatchEndMessage", () => {
     });
     assert.equal(
       merged.text,
-      `Pull request #7 (${url}) was merged into main by juliusmarminge as 3b2f958, so syy3code stopped watching it.`,
+      `Pull request #7 (${url}) was merged into main by juliusmarminge as 3b2f958, so syy3code stopped watching it.\n\n${PULL_REQUEST_ENDED_CLOSING}`,
     );
     assert.deepEqual(merged.notification, {
       source: { kind: "monitor" },
@@ -1731,13 +1732,13 @@ describe("pullRequestWatchEndMessage", () => {
     // GitCafe reports a merge made on GitHub without who made it.
     assert.equal(
       end({ mergeCommitSha }).text,
-      `Pull request #7 (${url}) was merged into main as 3b2f958, so syy3code stopped watching it.`,
+      `Pull request #7 (${url}) was merged into main as 3b2f958, so syy3code stopped watching it.\n\n${PULL_REQUEST_ENDED_CLOSING}`,
     );
 
     const closed = end({ state: "closed" });
     assert.equal(
       closed.text,
-      `Pull request #7 (${url}) was closed without merging, so syy3code stopped watching it. If it is reopened, call watch_pull_request to watch it again.`,
+      `Pull request #7 (${url}) was closed without merging, so syy3code stopped watching it. If it is reopened, call watch_pull_request to watch it again.\n\n${PULL_REQUEST_ENDED_CLOSING}`,
     );
     assert.equal(closed.notification.summary, "#7: closed, stopped watching");
   });

@@ -2040,13 +2040,9 @@ export const t3Default = (
         "providerVersion" in PullRequestToolsModule.ReadPullRequestResult.fields;
       const hasPassedCursor =
         "passedAndSkippedRunsCursor" in PullRequestToolsModule.ReadPullRequestResult.fields;
-      const conversationFields = (
-        PullRequestToolsModule.ReadPullRequestResult.fields.conversation as {
-          readonly schema?: { readonly fields?: Record<string, unknown> };
-        }
-      )?.schema?.fields;
-      const hasCurrentApprovers =
-        conversationFields !== undefined && "currentApprovers" in conversationFields;
+      const hasCurrentApprovers = JSON.stringify(
+        PullRequestToolsModule.ReadPullRequestResult.fields.conversation.ast,
+      ).includes("currentApprovers");
       const identity =
         typeof world?.url === "string"
           ? {

@@ -467,6 +467,13 @@ describe("issue toolkit handlers", () => {
       const harness = yield* makeHarness(
         [],
         Layer.mock(IssueService.IssueService)({
+          projectScope: (projectId) =>
+            Effect.succeed({
+              projectId,
+              tracker: GITHUB,
+              host: "github.com",
+              scope: "t3tools/t3code",
+            }),
           detail: () => Effect.succeed(lent),
           linkMetadata: () => Effect.succeed(lent),
           resolveUrl: (url) =>
@@ -512,6 +519,92 @@ describe("issue toolkit handlers", () => {
       expect(result.issues).toMatchObject([{ key: "7", title: "Seven", displayKey: "#7" }]);
       const unlinked = yield* harness.call("unlink_issue", { key: "#7" });
       expect(unlinked).toMatchObject({ key: "7", wasLinked: true });
+    }),
+  );
+
+  it.effect("forwards comment audience and surfaces internal flag on read_issue", () =>
+    Effect.gen(function* () {
+      const posted: Array<{ readonly body: string; readonly audience?: string | undefined }> = [];
+      const harness = yield* makeHarness(
+        [],
+        Layer.mock(IssueService.IssueService)({
+          projectScope: (projectId) =>
+            Effect.succeed({
+              projectId,
+              tracker: GITHUB,
+              host: "github.com",
+              scope: "t3tools/t3code",
+            }),
+          detail: () =>
+            Effect.succeed({
+              ...detail,
+              comments: [
+                {
+                  id: "c-1",
+                  author: { login: "alex", name: null, avatarUrl: null },
+                  body: "Internal note",
+                  createdAt: "2026-08-10T00:00:00Z",
+                  internal: true,
+                },
+              ],
+            }),
+          comment: (input) =>
+            Effect.sync(() => {
+              posted.push({ body: input.body, audience: input.audience });
+            }),
+        }),
+      );
+      const read = yield* harness.call("read_issue", { key: "7" });
+      expect(read.comments[0]?.internal).toBe(true);
+      yield* harness.call("comment_on_issue", {
+        key: "7",
+        body: "Customer reply",
+        audience: "public",
+      });
+      yield* harness.call("comment_on_issue", { key: "7", body: "Default note" });
+      expect(posted).toEqual([
+        { body: "Customer reply", audience: "public" },
+        { body: "Default note", audience: undefined },
+      ]);
+    }),
+  );
+
+  it.effect("link_issue returns immediately without fetching when already linked", () =>
+    Effect.gen(function* () {
+      let metadataCalls = 0;
+      const harness = yield* makeHarness(
+        [
+          {
+            tracker: GITHUB,
+            host: "github.com",
+            scope: "t3tools/t3code",
+            key: "7",
+            projectId: PROJECT_ID,
+            url: detail.url,
+            source: "manual",
+            linkedAt: "2026-08-10T00:00:00.000Z",
+            displayKey: "#7",
+            title: "Seven",
+          },
+        ],
+        Layer.mock(IssueService.IssueService)({
+          projectScope: (projectId) =>
+            Effect.succeed({
+              projectId,
+              tracker: GITHUB,
+              host: "github.com",
+              scope: "t3tools/t3code",
+            }),
+          linkMetadata: () =>
+            Effect.sync(() => {
+              metadataCalls += 1;
+              return detail;
+            }),
+        }),
+      );
+      const result = yield* harness.call("link_issue", { key: "7" });
+      expect(result.alreadyLinked).toBe(true);
+      expect(metadataCalls).toBe(0);
     }),
   );
 });
