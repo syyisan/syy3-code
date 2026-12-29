@@ -144,7 +144,7 @@ const McpServersReadTool = Tool.make("t3_mcp_servers_read", {
 const McpServerUpdateTool = Tool.make("t3_mcp_server_update", {
   ...mcpShared,
   description:
-    "Add, replace or remove (`server: null`) an environment MCP server. Full-access/default callers only. `command` (+ `args`, `env`) or `url` (+ `headers`, `oauth` for a client the user registered, as Google's need; `issuer`, and `tokenEndpoint` if elsewhere, when sign-in isn't on `url`'s origin). `eager`: start `command` with every session, not on first use (watchers, ports). A secret is `${ENV_VAR}`, `{ secretRef, prefix? }` from `request_secret`, or `{ stored: true }` to keep one while its command or origin stays the same. With `projectId`, that project's; `{ enabled }` alone switches the environment's there.",
+    "Add, replace or remove (`server: null`) an environment MCP server. Full-access/default callers only. `command` (+ `args`, `env`) or `url` (+ `headers`, `oauth` for a client the user registered, as Google's need). When sign-in isn't on `url`'s origin, set `issuer`, and `tokenEndpoint` if not on `issuer`'s origin (e.g. Google: `https://accounts.google.com` and `https://oauth2.googleapis.com/token`). `eager`: start `command` with every session, not on first use (watchers, ports). A secret is `${ENV_VAR}`, `{ secretRef, prefix? }` from `request_secret`, or `{ stored: true }` to keep one while its command or origin stays the same. With `projectId`, that project's; `{ enabled }` alone switches the environment's there.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     projectId: Schema.optional(ProjectId),
