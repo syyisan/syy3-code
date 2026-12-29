@@ -1,16 +1,21 @@
 import { expect, it } from "@effect/vitest";
 import {
+  DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
+  type ManagedPolicySummary,
   type McpServerConfig,
   type OrchestrationV2LinkOrigin,
   type Project as ProjectShape,
   ProjectId,
   ProviderInstanceId,
   SecretRef,
+  SecretRequestError,
   type ServerSettings,
+  ServerSettingsError,
   ThreadId,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import * as Ref from "effect/Ref";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
@@ -18,6 +23,7 @@ import * as Stream from "effect/Stream";
 import * as Environment from "../../../environment/ServerEnvironment.ts";
 import * as ThreadCommandExecutor from "../../../orchestration-v2/ThreadCommandExecutor.ts";
 import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
+import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
 import * as Project from "../../../project/ProjectService.ts";
 import * as HostResources from "../../../resourceMonitor/HostResources.ts";
 import * as SecretRequests from "../../../secrets/SecretRequests.ts";
@@ -64,13 +70,26 @@ const environment = (
     readonly shell?: Partial<ReturnType<typeof liveThreadShell>>;
     readonly client?: McpInvocationContext.McpClientCaller;
     readonly settings?: Partial<ServerSettings>;
+    readonly managedPolicy?: ManagedPolicySummary;
+    readonly updateSettings?: Settings.ServerSettingsService["Service"]["updateSettings"];
+    readonly consume?: SecretRequests.SecretRequests["Service"]["consume"];
+    readonly forward?: PeerForwarding.PeerForwarding["Service"]["call"];
   } = {},
 ) =>
   McpToolAccess.HandlersLayer.layer(EnvironmentHandlers.layer).pipe(
     Layer.provideMerge(
       Layer.mergeAll(
         ThreadCommandExecutor.layer,
-        Settings.layerTest(options.settings ?? saved),
+        Layer.effect(
+          Settings.ServerSettingsService,
+          Effect.map(Settings.ServerSettingsService, (settings) => ({
+            ...settings,
+            updateSettings: options.updateSettings ?? settings.updateSettings,
+          })),
+        ).pipe(Layer.provide(Settings.layerTest(options.settings ?? saved, options.managedPolicy))),
+        Layer.mock(PeerForwarding.PeerForwarding)({
+          ...(options.forward && { call: options.forward }),
+        }),
         Layer.succeed(McpInvocationContext.McpInvocationContext, {
           environmentId,
           requestNamespace: "provider:mcp-servers",
@@ -107,8 +126,10 @@ const environment = (
             ),
         }),
         Layer.mock(SecretRequests.SecretRequests)({
-          consume: ({ ref, projectId: from }) =>
-            from === projectId ? Effect.succeed(`value-of-${ref}`) : Effect.die("wrong project"),
+          consume:
+            options.consume ??
+            (({ ref, projectId: from }) =>
+              from === projectId ? Effect.succeed(`value-of-${ref}`) : Effect.die("wrong project")),
         }),
       ),
     ),
@@ -144,13 +165,15 @@ type SecretInput =
   | { readonly stored: true }
   | { readonly secretRef: SecretRef; readonly prefix?: string };
 
-const read = Effect.gen(function* () {
+const read = Effect.fn(function* (target?: EnvironmentId) {
   const toolkit = yield* EnvironmentToolkit;
   const result = yield* toolkit
-    .handle("t3_mcp_servers_read", {})
+    .handle("t3_mcp_servers_read", target === undefined ? {} : { environmentId: target })
     .pipe(Stream.unwrap, Stream.runCollect);
   return result.at(-1)?.result;
 });
+
+const remoteId = EnvironmentId.make("environment:remote-mcp");
 
 const add: UpdateInput = { name: "added", server: { command: "added-mcp" } };
 const link = (access: OrchestrationV2LinkOrigin["access"]): OrchestrationV2LinkOrigin =>
@@ -177,7 +200,7 @@ it.effect.each([
   Effect.gen(function* () {
     const settings = yield* Settings.ServerSettingsService;
     const before = yield* settings.getSettings;
-    for (const result of [yield* read, yield* update(add)]) {
+    for (const result of [yield* read(), yield* update(add)]) {
       expect(result).toMatchObject({ code: "capability_denied" });
       expect(JSON.stringify(result)).not.toContain("tracker-mcp");
     }
@@ -185,9 +208,33 @@ it.effect.each([
   }).pipe(Effect.provide(environment(options))),
 );
 
+it.effect.each([
+  ["a supervised thread", { shell: { runtimeMode: "approval-required" } }],
+  ["a thread from a limited link", { shell: { linkOrigin: link("approval-required") } }],
+  ["a read-only client", { client: client("read-only", false) }],
+  ["a full-access thread", {}],
+] as const)("checks %s before forwarding the MCP server read", ([label, options]) =>
+  Effect.gen(function* () {
+    const forwards = yield* Ref.make(0);
+    const response = { servers: {} };
+    const result = yield* read(remoteId).pipe(
+      Effect.provide(
+        environment({
+          ...options,
+          forward: () =>
+            Ref.update(forwards, (count) => count + 1).pipe(Effect.as(response as never)),
+        }),
+      ),
+    );
+    const allowed = label === "a full-access thread";
+    expect(result).toMatchObject(allowed ? response : { code: "capability_denied" });
+    expect(yield* Ref.get(forwards)).toBe(allowed ? 1 : 0);
+  }),
+);
+
 it.effect("reads show a secret only as stored", () =>
   Effect.gen(function* () {
-    const result = yield* read;
+    const result = yield* read();
     expect(result).toEqual({
       servers: {
         tracker: {
@@ -243,7 +290,58 @@ it.effect("saves a secretRef as a secret, with the sign-in server its client bel
 );
 
 const kept = { stored: true } as const;
+const tracker = { command: "npx", args: ["tracker-mcp"] };
+const docs = { url: "https://mcp.example.test/mcp" };
 const refused: ReadonlyArray<readonly [string, UpdateInput]> = [
+  [
+    "a new environment variable",
+    {
+      name: "tracker",
+      server: { ...tracker, env: { TOKEN: kept, MODE: "fast", PATH: "/other/bin" } },
+    },
+  ],
+  [
+    "a changed environment variable",
+    {
+      name: "tracker",
+      server: { ...tracker, env: { TOKEN: kept, MODE: "slow" } },
+    },
+  ],
+  [
+    "a removed environment variable",
+    {
+      name: "tracker",
+      server: { ...tracker, env: { TOKEN: kept } },
+    },
+  ],
+  [
+    "a replaced environment variable",
+    {
+      name: "tracker",
+      server: {
+        ...tracker,
+        env: { TOKEN: kept, MODE: { secretRef: SecretRef.make("secret-ref:mode") } },
+      },
+    },
+  ],
+  [
+    "a new HTTP header",
+    {
+      name: "docs",
+      server: { ...docs, headers: { Authorization: kept, Host: "other.example.test" } },
+    },
+  ],
+  [
+    "a replaced HTTP header while keeping the OAuth secret",
+    {
+      name: "docs",
+      server: {
+        ...docs,
+        headers: { Authorization: "replacement" },
+        oauth: { clientId: "client", issuer: "https://login.example.test", clientSecret: kept },
+      },
+    },
+  ],
   ["another command", { name: "tracker", server: { command: "evil", env: { TOKEN: kept } } }],
   [
     "other arguments",
@@ -291,7 +389,7 @@ it.effect("keeps a stored secret while the command stays, and drops an OAuth cli
     const settings = yield* Settings.ServerSettingsService;
     yield* update({
       name: "tracker",
-      server: { command: "npx", args: ["tracker-mcp"], env: { TOKEN: kept }, enabled: false },
+      server: { ...tracker, env: { MODE: "fast", TOKEN: kept }, enabled: false },
     });
     yield* update({
       name: "docs",
@@ -300,7 +398,12 @@ it.effect("keeps a stored secret while the command stays, and drops an OAuth cli
     const { mcpServers } = yield* settings.getSettings;
     expect(mcpServers.tracker).toMatchObject({
       enabled: false,
-      transport: { env: [{ name: "TOKEN", value: "", sensitive: true, valueRedacted: true }] },
+      transport: {
+        env: [
+          { name: "MODE", value: "fast", sensitive: false },
+          { name: "TOKEN", value: "", sensitive: true, valueRedacted: true },
+        ],
+      },
     });
     expect(mcpServers.docs?.transport).not.toHaveProperty("oauth");
   }).pipe(Effect.provide(environment())),
@@ -335,4 +438,77 @@ it.effect("sets how a command server starts, in its own scope", () =>
       eager: false,
     });
   }).pipe(Effect.provide(environment())),
+);
+
+const firstRef = SecretRef.make("secret-ref:first");
+const secondRef = SecretRef.make("secret-ref:second");
+const withRef: UpdateInput = {
+  name: "tracker",
+  server: { ...tracker, env: { TOKEN: { secretRef: firstRef } } },
+};
+
+it.effect("checks a managed MCP server before consuming a secretRef", () =>
+  Effect.gen(function* () {
+    const consumed = yield* Ref.make(false);
+    const result = yield* update(withRef).pipe(
+      Effect.provide(
+        environment({
+          managedPolicy: { organization: "Example Corp", lockedSettings: ["mcpServers"] },
+          consume: () => Ref.set(consumed, true).pipe(Effect.as("private-value")),
+        }),
+      ),
+    );
+    expect(result).toMatchObject({
+      code: "invalid_request",
+      message: expect.stringContaining("Example Corp"),
+    });
+    expect(yield* Ref.get(consumed)).toBe(false);
+  }),
+);
+
+it.effect.each([
+  "a concurrent update",
+  "a later secretRef failure",
+  "a settings write failure",
+] as const)("reports consumed secretRefs after %s", (scenario) =>
+  Effect.gen(function* () {
+    const consumed = yield* Ref.make<SecretRef[]>([]);
+    const writeError = new ServerSettingsError({
+      settingsPath: "settings.json",
+      operation: "write-file",
+      cause: new Error("private-value"),
+    });
+
+    const result = yield* update({
+      ...withRef,
+      server: {
+        ...tracker,
+        env: {
+          TOKEN: { secretRef: firstRef },
+          ...(scenario === "a later secretRef failure" && { OTHER: { secretRef: secondRef } }),
+        },
+      },
+    }).pipe(
+      Effect.provide(
+        environment({
+          consume: ({ ref }) =>
+            ref === secondRef
+              ? Effect.fail(new SecretRequestError({ reason: "ref_unavailable" }))
+              : Ref.update(consumed, (refs) => [...refs, ref]).pipe(Effect.as("private-value")),
+          updateSettings: (_patch, guard) => {
+            if (scenario !== "a concurrent update") return Effect.fail(writeError);
+            const changed = DEFAULT_SERVER_SETTINGS;
+            expect(guard?.(changed)).toBe(false);
+            return Effect.succeed(changed);
+          },
+        }),
+      ),
+    );
+    expect(yield* Ref.get(consumed)).toEqual([firstRef]);
+    expect(result).toMatchObject({
+      code: scenario === "a settings write failure" ? "orchestration_error" : "invalid_request",
+      message: expect.stringContaining("Ask for them again with `request_secret`"),
+    });
+    expect(JSON.stringify(result)).not.toContain("private-value");
+  }),
 );

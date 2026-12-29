@@ -124,17 +124,36 @@ function fieldProblem(server: McpServerWrite): string | undefined {
 const MOVED =
   "A stored secret belongs to the command and arguments, or the site, it was entered for, and this changes that. Ask for it again with `request_secret`, or name an environment variable.";
 
-/**
- * Why a `{ stored: true }` can't be kept. The settings write drops a header's secret when its
- * server moves, but would hand an environment variable's to any new command.
- */
-function storedProblem(server: McpServerWrite, existing: Entry | undefined): string | undefined {
-  const wants = (value: McpValueWrite | undefined) =>
-    typeof value === "object" && "stored" in value;
-  const kept = Object.entries(server.env ?? server.headers ?? {}).flatMap(([name, value]) =>
-    wants(value) ? [name] : [],
+const VARIABLES_CHANGED =
+  "Keeping a stored secret requires the same environment variables or HTTP headers. Ask for the secret again with `request_secret`, or name an environment variable.";
+
+const wantsStored = (value: McpValueWrite | undefined) =>
+  typeof value === "object" && "stored" in value;
+
+// Removing a variable can restore an inherited value. Headers can also change routing.
+function sameVariables(
+  values: Readonly<Record<string, McpValueWrite>> | undefined,
+  saved: ReadonlyArray<McpServerVariable>,
+) {
+  const byName = (a: string, b: string) => a.toLowerCase().localeCompare(b.toLowerCase());
+  const next = Object.entries(values ?? {}).toSorted(([a], [b]) => byName(a, b));
+  return (
+    next.length === saved.length &&
+    saved
+      .toSorted((a, b) => byName(a.name, b.name))
+      .every(({ name, sensitive, value }, index) => {
+        const entry = next[index];
+        return entry?.[0] === name && (sensitive ? wantsStored(entry[1]) : entry[1] === value);
+      })
   );
-  const keepsClientSecret = wants(server.oauth?.clientSecret);
+}
+
+/** Why a `{ stored: true }` can't be kept. */
+function storedProblem(server: McpServerWrite, existing: Entry | undefined): string | undefined {
+  const kept = Object.entries(server.env ?? server.headers ?? {}).flatMap(([name, value]) =>
+    wantsStored(value) ? [name] : [],
+  );
+  const keepsClientSecret = wantsStored(server.oauth?.clientSecret);
   if (kept.length === 0 && !keepsClientSecret) return undefined;
   const saved = existing?.transport;
   const variables = saved === undefined ? [] : saved.type === "stdio" ? saved.env : saved.headers;
@@ -145,12 +164,15 @@ function storedProblem(server: McpServerWrite, existing: Entry | undefined): str
     return `No secret is stored for ${missing ?? "this server"}.`;
   }
   if (saved.type === "stdio") {
-    return server.command === saved.command &&
-      JSON.stringify(server.args ?? []) === JSON.stringify(saved.args)
-      ? undefined
-      : MOVED;
+    if (
+      server.command !== saved.command ||
+      JSON.stringify(server.args ?? []) !== JSON.stringify(saved.args)
+    )
+      return MOVED;
+    return sameVariables(server.env, saved.env) ? undefined : VARIABLES_CHANGED;
   }
   if (server.url === undefined || !sameMcpServerOrigin(saved.url, server.url)) return MOVED;
+  if (!sameVariables(server.headers, saved.headers)) return VARIABLES_CHANGED;
   if (!keepsClientSecret) return undefined;
   const secret = saved.oauth?.clientSecret;
   if (secret === undefined || !isStored({ ...secret, sensitive: true })) {
@@ -167,6 +189,7 @@ const mcpServerConfig = Effect.fn("EnvironmentToolkit.mcpServerConfig")(function
   server: McpServerWrite,
   existing: Entry | undefined,
   callerProjectId: ProjectId | undefined,
+  markConsumed: () => void,
 ) {
   const problem = fieldProblem(server) ?? storedProblem(server, existing);
   if (problem !== undefined) return yield* invalid(problem);
@@ -184,7 +207,10 @@ const mcpServerConfig = Effect.fn("EnvironmentToolkit.mcpServerConfig")(function
     return secretRequests.consume({ ref: value.secretRef, projectId: callerProjectId }).pipe(
       Effect.mapBoth({
         onFailure: (error) => invalid(error.message),
-        onSuccess: (secret) => ({ value: (value.prefix ?? "") + secret, sensitive: true }),
+        onSuccess: (secret) => {
+          markConsumed();
+          return { value: (value.prefix ?? "") + secret, sensitive: true };
+        },
       }),
     );
   };
@@ -228,10 +254,11 @@ const projectServerEntry = Effect.fn("EnvironmentToolkit.projectServerEntry")(fu
   existing: Entry | undefined,
   inherited: Entry | undefined,
   callerProjectId: ProjectId | undefined,
+  markConsumed: () => void,
 ) {
   const { enabled, ...definition } = server;
   if (Object.keys(definition).length > 0) {
-    const config = yield* mcpServerConfig(server, existing, callerProjectId);
+    const config = yield* mcpServerConfig(server, existing, callerProjectId, markConsumed);
     return {
       ...config,
       ...(server.eager !== undefined && { eager: server.eager }),
@@ -248,14 +275,23 @@ const projectServerEntry = Effect.fn("EnvironmentToolkit.projectServerEntry")(fu
   return { enabled: enabled ?? true } satisfies McpServerProjectOverrideWrite;
 });
 
-export const updateMcpServer = Effect.fn("EnvironmentToolkit.updateMcpServer")(function* (input: {
+interface UpdateMcpServerInput {
   readonly projectId: ProjectId | undefined;
   readonly name: McpServerName;
   readonly server: McpServerWrite | null;
   readonly callerProjectId: ProjectId | undefined;
-}) {
-  const { projectId, name, server, callerProjectId } = input;
+}
+
+const saveMcpServer = Effect.fn("EnvironmentToolkit.saveMcpServer")(function* (
+  { projectId, name, server, callerProjectId }: UpdateMcpServerInput,
+  markConsumed: () => void,
+) {
   const settings = yield* Settings.ServerSettingsService;
+  if (isManagedSettingPath(settings.managedPolicy, `mcpServers.${name}`)) {
+    return yield* invalid(
+      `This MCP server is managed by ${settings.managedPolicy?.organization ?? "your organization"} and cannot be changed.`,
+    );
+  }
   if (
     server?.eager !== undefined &&
     isManagedSettingPath(settings.managedPolicy, "eagerMcpServers")
@@ -268,7 +304,10 @@ export const updateMcpServer = Effect.fn("EnvironmentToolkit.updateMcpServer")(f
   if (projectId === undefined) {
     patch = {
       mcpServers: {
-        [name]: server === null ? null : yield* mcpServerConfig(server, existing, callerProjectId),
+        [name]:
+          server === null
+            ? null
+            : yield* mcpServerConfig(server, existing, callerProjectId, markConsumed),
       },
       ...(server?.eager !== undefined && { setMcpServerEager: { name, eager: server.eager } }),
     };
@@ -286,6 +325,7 @@ export const updateMcpServer = Effect.fn("EnvironmentToolkit.updateMcpServer")(f
                 existing,
                 entryNamed(current.mcpServers, name),
                 callerProjectId,
+                markConsumed,
               ),
             },
           };
@@ -306,4 +346,22 @@ export const updateMcpServer = Effect.fn("EnvironmentToolkit.updateMcpServer")(f
     return yield* invalid("The server changed meanwhile. Read it again, then retry.");
   }
   return mcpServersView(saved, projectId);
+});
+
+export const updateMcpServer = Effect.fn("EnvironmentToolkit.updateMcpServer")(function* (
+  input: UpdateMcpServerInput,
+) {
+  let consumed = false;
+  return yield* saveMcpServer(input, () => {
+    consumed = true;
+  }).pipe(
+    Effect.mapError((error) =>
+      consumed
+        ? new OrchestratorMcpFailure({
+            code: error.code,
+            message: `${error.message} Any secretRefs already used by this update were consumed. Ask for them again with \`request_secret\` before retrying.`,
+          })
+        : error,
+    ),
+  );
 });
