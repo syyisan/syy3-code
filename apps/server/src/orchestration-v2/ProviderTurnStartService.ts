@@ -3,6 +3,7 @@ import {
   classifyCodexManagedError,
   isCodexRejectedAudioInput,
 } from "../provider/CodexManagedErrors.ts";
+import { runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 import { resolveT3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
 import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
@@ -85,6 +86,7 @@ import {
   handoffBudget,
   attachmentTokenAllowance,
   estimateTextTokens,
+  compactionSinceUsage,
   contextUsageForHandoff,
   historicalMessage,
   latestNativeContextUsage,
@@ -2454,18 +2456,43 @@ export const layer: Layer.Layer<
             .map((source) => source.id),
         );
         // Row identity survives recovery; only accepted native input and delivered history occupy the new session.
-        const nativeContextEstimate = Effect.gen(function* () {
+        // A completed /compact rewrote what came before it, so only what follows still counts.
+        const nativeContextEstimate = Effect.fnUntraced(function* (
+          compactedBy: OrchestrationV2Run | undefined,
+        ) {
+          const compactedRunIds = new Set(
+            compactedBy === undefined
+              ? []
+              : projection.runs
+                  .filter((source) => !runRanAfter(source, compactedBy))
+                  .map((source) => source.id),
+          );
+          const nativeHandoffItemIds =
+            compactedBy === undefined
+              ? deliveredItemIds
+              : new Set(
+                  settledHandoffs
+                    .filter(
+                      (handoff) =>
+                        !compactedRunIds.has(handoff.delivery?.runId ?? handoff.targetRunId),
+                    )
+                    .flatMap((handoff) => handoff.delivery?.itemIds ?? []),
+                );
           return sameNativeThread
             ? yield* projectionStore.sumTurnStartHistory(input.threadId, (item) => {
                 const acceptedNatively =
                   item.providerThreadId === providerThread.id &&
                   item.runId !== null &&
+                  !compactedRunIds.has(item.runId) &&
                   (nativeInputRunIds.has(item.runId) ||
                     (legacyInputRunIds.has(item.runId) &&
                       !coveredItemIds.has(item.id) &&
                       !legacyRecoveredRunIds.has(item.runId) &&
                       !rolledBackRunIds.has(item.runId)));
-                if (item.runId === run.id || (!acceptedNatively && !deliveredItemIds.has(item.id)))
+                if (
+                  item.runId === run.id ||
+                  (!acceptedNatively && !nativeHandoffItemIds.has(item.id))
+                )
                   return 0;
                 const text =
                   (acceptedNatively ? undefined : deliveredText.get(item.id)) ??
@@ -2481,10 +2508,6 @@ export const layer: Layer.Layer<
         const modelContextWindow =
           knownModelWindow ??
           (handoffUsage !== null || reuseReportedWindow ? previousUsage?.maxTokens : undefined);
-        const budgetProviderThread = {
-          ...loadedProviderThread,
-          contextUsage: handoffUsage,
-        };
         const missedRuns = projection.runs.filter(
           (source) =>
             source.ordinal < run.ordinal &&
@@ -2506,6 +2529,15 @@ export const layer: Layer.Layer<
           missedRuns,
           missedRunIds,
           budget: Effect.gen(function* () {
+            // Adapters that report usage on the provider thread reset it there when they compact.
+            const compactedBy =
+              handoffUsage === null || measuredContext === undefined
+                ? undefined
+                : compactionSinceUsage(projection, providerThread.id, measuredContext.reportedAt);
+            const budgetProviderThread = {
+              ...loadedProviderThread,
+              contextUsage: compactedBy === undefined ? handoffUsage : null,
+            };
             return handoffBudget({
               tokenCap,
               modelContextWindow,
@@ -2514,7 +2546,7 @@ export const layer: Layer.Layer<
               providerThread: budgetProviderThread,
               nativeContextEstimate:
                 budgetProviderThread.contextUsage?.usedTokens === undefined
-                  ? yield* nativeContextEstimate
+                  ? yield* nativeContextEstimate(compactedBy)
                   : 0,
             });
           }),
