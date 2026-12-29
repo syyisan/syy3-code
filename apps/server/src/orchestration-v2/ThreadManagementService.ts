@@ -640,9 +640,10 @@ export interface ThreadManagementServiceShape {
     readonly commandId: CommandId;
     readonly json: string;
   }) => Effect.Effect<{ readonly runId: RunId }, ThreadManagementFailure>;
-  /** Replaces the short click-to-send reply suggestions recorded on the thread's active run. */
+  /** Replaces the short click-to-send reply suggestions recorded on the caller's active run. */
   readonly suggestRunReplies: (input: {
     readonly threadId: ThreadId;
+    readonly runId: RunId;
     readonly commandId: CommandId;
     readonly providerInstanceId: ProviderInstanceId;
     readonly replies: ReadonlyArray<string>;
@@ -1352,7 +1353,9 @@ const make = Effect.gen(function* () {
         problem: checked.failure.problem,
       });
     }
-    const records = yield* orchestrator.getThreadRecords(input.threadId, ["runs"]);
+    const records = yield* orchestrator.getThreadRecords(input.threadId, ["runs"], {
+      runIds: [input.runId],
+    });
     if (records.thread.deletedAt !== null || records.thread.archivedAt !== null) {
       return yield* new ThreadManagementReplySuggestionsRejectedError({
         threadId: input.threadId,
@@ -1368,8 +1371,12 @@ const make = Effect.gen(function* () {
         problem: "Reply suggestions are not available in delegated child or workflow threads.",
       });
     }
-    const active = latestActiveRun(records);
-    if (active === undefined || active.providerInstanceId !== input.providerInstanceId) {
+    const target = records.runs.find((candidate) => candidate.id === input.runId);
+    if (
+      target === undefined ||
+      !isActiveRun(target) ||
+      target.providerInstanceId !== input.providerInstanceId
+    ) {
       return yield* new ThreadManagementReplySuggestionsRejectedError({
         threadId: input.threadId,
         problem: "Reply suggestions can only be set during this thread's active turn.",
@@ -1379,11 +1386,11 @@ const make = Effect.gen(function* () {
       type: "run.reply-suggestions.set",
       commandId: input.commandId,
       threadId: input.threadId,
-      runId: active.id,
+      runId: target.id,
       providerInstanceId: input.providerInstanceId,
       replies: checked.success,
     });
-    return { runId: active.id, replies: checked.success };
+    return { runId: target.id, replies: checked.success };
   });
 
   const waitForThread: ThreadManagementServiceShape["waitForThread"] = Effect.fn(

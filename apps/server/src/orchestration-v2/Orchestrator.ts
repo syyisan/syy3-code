@@ -9305,6 +9305,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               command.manualContinuationOfRunId,
               command.restartContinuationOfRunId,
               command.usageLimitContinuationOfRunId,
+              command.replySuggestion?.sourceRunId,
               command.steerFollowUpOfRunId,
               command.delegatedCompletion?.parentRunId,
               ...(command.dispatchMode.type === "steer_active" ||
@@ -9595,6 +9596,55 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             ? `Thread ${command.threadId} is deleted.`
             : `Thread ${command.threadId} is archived.`,
       });
+    }
+
+    if (command.replySuggestion !== undefined) {
+      const requested = command.replySuggestion;
+      const sourceRun = projection.runs.find((run) => run.id === requested.sourceRunId);
+      const newerCandidates =
+        sourceRun === undefined
+          ? []
+          : projection.runs.filter(
+              (candidate) =>
+                candidate.id !== sourceRun.id &&
+                !(candidate.status === "cancelled" && candidate.startedAt === null) &&
+                (candidate.ordinal > sourceRun.ordinal ||
+                  isActiveRun(candidate) ||
+                  candidate.status === "queued"),
+            );
+      const missingCandidateMessageIds = newerCandidates
+        .map((candidate) => candidate.userMessageId)
+        .filter((messageId) => !projection.messages.some((message) => message.id === messageId));
+      const extraMessages =
+        missingCandidateMessageIds.length === 0
+          ? []
+          : (yield* projectionStore
+              .getThreadRecords(command.threadId, ["messages"], {
+                messageIds: missingCandidateMessageIds,
+              })
+              .pipe(mapDispatchError(command))).messages;
+      const messagesById = new Map(
+        [...projection.messages, ...extraMessages].map((message) => [message.id, message]),
+      );
+      const hasBlockingRun = newerCandidates.some((candidate) => {
+        if (candidate.status === "rolled_back") return true;
+        const message = messagesById.get(candidate.userMessageId);
+        return message?.idleCompaction !== "onReturn";
+      });
+      if (
+        sourceRun === undefined ||
+        sourceRun.status !== "completed" ||
+        hasBlockingRun ||
+        projection.runtimeRequests.some((request) => request.status === "pending") ||
+        command.text !== requested.reply ||
+        sourceRun.replySuggestions?.replies.includes(requested.reply) !== true
+      ) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: "This suggested reply is no longer available.",
+        });
+      }
     }
 
     if (projection.thread.lastVisitedAt === null && !isNativeMaintenanceCommand(command)) {

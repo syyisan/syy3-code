@@ -73,13 +73,14 @@ it.effect(
       const runId = RunId.make("run:suggest:1");
       const recordedCalls: Array<{
         readonly threadId: ThreadId;
+        readonly runId: RunId;
         readonly providerInstanceId: ProviderInstanceId;
         readonly replies: ReadonlyArray<string>;
       }> = [];
       let rejectReason: string | null = null;
 
       const shells = new Map([
-        [activeThreadId, liveThreadShell(activeThreadId)],
+        [activeThreadId, liveThreadShell(activeThreadId, { activeRunId: runId })],
         [idleThreadId, liveThreadShell(idleThreadId, { activeRunId: null })],
       ]);
 
@@ -96,10 +97,11 @@ it.effect(
           }
           recordedCalls.push({
             threadId: input.threadId,
+            runId: input.runId,
             providerInstanceId: input.providerInstanceId,
             replies: input.replies,
           });
-          return Effect.succeed({ runId, replies: input.replies });
+          return Effect.succeed({ runId: input.runId, replies: input.replies });
         },
       });
 
@@ -174,12 +176,16 @@ it.effect(
       };
 
       const runProgram = Effect.gen(function* () {
-        // Active in-thread caller succeeds and always targets its own thread.
+        // Active in-thread caller succeeds and always targets its own verified active run.
         const ok = yield* call(activeScope, { replies: ["OK", "Wait"] });
         expect(ok).toEqual({ runId, replies: ["OK", "Wait"] });
         expect(recordedCalls).toEqual([
-          { threadId: activeThreadId, providerInstanceId, replies: ["OK", "Wait"] },
+          { threadId: activeThreadId, runId, providerInstanceId, replies: ["OK", "Wait"] },
         ]);
+
+        // Raw trailing newlines must reach server validation untouched (not trimmed by schema).
+        yield* call(activeScope, { replies: ["OK\n"] });
+        expect(recordedCalls.at(-1)?.replies).toEqual(["OK\n"]);
 
         // Outside MCP client is hidden from seeing or calling the tool.
         const outside = yield* call(outsideScope, { replies: ["OK"] }).pipe(Effect.flip);

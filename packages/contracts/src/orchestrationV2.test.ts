@@ -1076,4 +1076,34 @@ describe("run replySuggestions wire compatibility", () => {
     expect(decode(withSuggestions).replySuggestions).toEqual(replySuggestions);
     expect(decodeLegacy(withSuggestions)).toEqual(decode(baseRun));
   });
+
+  it("decodes message.dispatch with and without optional replySuggestion metadata", () => {
+    const decodeCommand = Schema.decodeUnknownSync(OrchestrationV2Command);
+    const baseCommand = {
+      type: "message.dispatch",
+      createdBy: "user",
+      creationSource: "web",
+      commandId: "cmd-1",
+      threadId: "thread-1",
+      messageId: "message-1",
+      text: "OK",
+      attachments: [],
+      dispatchMode: { type: "start_immediately" },
+    };
+    expect(decodeCommand(baseCommand)).toMatchObject({
+      type: "message.dispatch",
+      text: "OK",
+    });
+    const withReplySuggestion = decodeCommand({
+      ...baseCommand,
+      replySuggestion: { sourceRunId: "run-1", reply: "OK" },
+    });
+    expect(withReplySuggestion.type).toBe("message.dispatch");
+    if (withReplySuggestion.type === "message.dispatch") {
+      expect(withReplySuggestion.replySuggestion).toEqual({
+        sourceRunId: RunId.make("run-1"),
+        reply: "OK",
+      });
+    }
+  });
 });

@@ -398,13 +398,20 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
         );
     }),
   ),
-  t3_suggest_replies: McpToolAccess.actsAsCaller((input) =>
+  t3_suggest_replies: McpToolAccess.actsAsCaller((input, activeRunId) =>
     Effect.gen(function* () {
       const { scope, threads } = yield* readCaller();
       if (scope.thread === undefined) return yield* unavailable();
+      if (activeRunId === null) {
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: "Reply suggestions can only be set during this thread's active turn.",
+        });
+      }
       return yield* threads
         .suggestRunReplies({
           threadId: scope.thread.threadId,
+          runId: activeRunId,
           commandId: yield* newCommandId(),
           providerInstanceId: scope.thread.providerInstanceId,
           replies: input.replies,
