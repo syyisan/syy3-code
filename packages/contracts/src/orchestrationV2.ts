@@ -1448,14 +1448,12 @@ const PendingBackgroundTaskFields = {
   itemId: Schema.optional(TurnItemId),
   sourceThreadId: Schema.optional(ThreadId),
   taskId: TrimmedNonEmptyString,
-  /** The run that started this task, when known. It can precede the latest run. */
-  runId: Schema.optional(RunId),
   description: Schema.optional(TrimmedNonEmptyString),
   /** The subagent task that started this work and waits on it. */
   parentTaskId: Schema.optional(TrimmedNonEmptyString),
   /** Native id of the turn item that started this work, when it is not `taskId`. */
   nativeItemId: Schema.optional(TrimmedNonEmptyString),
-  /** The run that was executing when the work first appeared, stamped by the projection. */
+  /** The run that started this task, when known. It can precede the latest run. */
   runId: Schema.optional(RunId),
   /**
    * The agent declared it resumes when this work ends, so the thread holds like it does for a

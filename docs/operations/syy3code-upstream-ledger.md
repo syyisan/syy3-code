@@ -367,6 +367,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#1116 Windows のデスクトップ更新で変わった部分だけをダウンロードする](upstream-ledger/1116.md)
 - [#1034 コマンド出力を行単位で表示する](upstream-ledger/syy3-1034.md)
 - [#1150 Windows のファイル差し戻しでジャンクションの参照先を保護する](upstream-ledger/1150.md)
+- [#954 の組 C: スレッドのツールの説明・引数・返す内容](upstream-ledger/syy3-954-c.md)
 
 ## 台帳の書き方
 

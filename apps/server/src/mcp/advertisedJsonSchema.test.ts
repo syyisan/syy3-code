@@ -102,7 +102,7 @@ it("advertises null for t3_queue beforeRunId", () => {
     readonly properties?: Readonly<Record<string, unknown>>;
   };
   expect(schema.properties?.beforeRunId).toEqual({
-    anyOf: [{ type: "string", minLength: 1 }, { type: "null" }],
+    anyOf: [{ type: "string" }, { type: "null" }],
   });
 });
 

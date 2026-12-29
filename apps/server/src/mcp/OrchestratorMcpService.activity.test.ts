@@ -2,7 +2,7 @@ import {
   EnvironmentId,
   MessageId,
   NodeId,
-  type OrchestratorMcpThreadReadResult,
+  type OrchestratorMcpThreadReadPage,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2ThreadShell,
   ProjectId,
@@ -533,7 +533,11 @@ it("readThread preserves emoji and pages the user reply before quoted excerpts",
       beforePosition: 1,
     });
     expect(paged.recentRuns).toEqual([]);
-    expect(paged.thread).toMatchObject({ status: "running", latestRunId: activeRunId });
+    expect(paged.thread).toEqual({
+      threadId: parentThreadId,
+      title: "Parent",
+      link: first.thread.link,
+    });
 
     const explicit = yield* service.readThread(makeScope(), {
       threadId: parentThreadId,
@@ -1194,7 +1198,7 @@ it("readThread keeps an activity page within an MCP client's output limit and pa
     const pages: Array<string> = [];
     let textOffset: number | null = 0;
     while (textOffset !== null) {
-      const result: OrchestratorMcpThreadReadResult = yield* service.readThread(makeScope(), {
+      const result: OrchestratorMcpThreadReadPage = yield* service.readThread(makeScope(), {
         threadId: parentThreadId,
         view: "activity",
         itemId: rows[0]!.sourceItemId,

@@ -699,6 +699,7 @@ it.live.each(["pooled", "exclusive"] as const)(
             Effect.forkScoped,
           );
         // What t3_worktree_handoff dispatches while the calling turn is still running.
+        const runId = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!.id;
         const bound = yield* orchestrator.dispatch({
           type: "thread.metadata.update",
           commandId: CommandId.make("command:workspace-handoff:rebind"),
@@ -707,7 +708,7 @@ it.live.each(["pooled", "exclusive"] as const)(
           worktreePath: handoffCwd,
           continuation: {
             messageId: MessageId.make("message:workspace-handoff:continuation"),
-            text: "continue in the worktree",
+            resumeRunId: runId,
           },
         });
         // The detach can settle the run at once, so its follow-up must exist in the same commit.
@@ -820,7 +821,6 @@ it.live.each([
         worktreePath: handoffCwd,
         continuation: {
           messageId: MessageId.make("message:handoff-stop:continuation"),
-          text: "continue in the worktree",
           resumeRunId: runId,
         },
       });

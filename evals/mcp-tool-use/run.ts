@@ -2967,8 +2967,8 @@ const productRefusal = (sample: Sample, name: string, input: Readonly<Record<str
     valueText(input.environmentId) === linkedWrite.environmentId
   ) {
     const client: McpInvocationContext.McpClientCaller = {
-      id: "peer-link-eval",
-      name: "Eval peer link",
+      sessionId: "peer-link-eval",
+      label: "Eval peer link",
       access: linkedWrite.linkAccess,
       linked: true,
       narrowedTo: { runtimeMode: linkedWrite.callerRuntimeMode, interactionMode: "default" },
