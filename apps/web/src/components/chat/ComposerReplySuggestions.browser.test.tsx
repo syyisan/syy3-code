@@ -69,11 +69,14 @@ it("counts down 5 seconds, announces text and seconds, and sends once without do
     expect(onSendReply).not.toHaveBeenCalled();
     await expect.element(screen.getByText(`Sending in ${second}s`)).toBeVisible();
   }
-  await expect.element(status).toHaveTextContent('Sending "OK" in 1 second');
+  await expect
+    .element(status)
+    .toHaveTextContent(`Sending "OK" in ${REPLY_SUGGESTION_SEND_DELAY_SECONDS} seconds`);
 
   await vi.advanceTimersByTimeAsync(1_000);
   expect(onSendReply).toHaveBeenCalledTimes(1);
   expect(onSendReply).toHaveBeenCalledWith("OK", run1);
+  await expect.element(status).toHaveTextContent('Sent "OK"');
 
   await vi.advanceTimersByTimeAsync(10_000);
   expect(onSendReply).toHaveBeenCalledTimes(1);
@@ -343,4 +346,236 @@ it("keeps dismissed reply suggestions hidden across remounts for the same run", 
     await using remounted = await render(<Harness />, { router: false });
     await expect.element(remounted.getByTestId("empty")).toBeVisible();
   }
+});
+
+it("permanently discards countdown on permission loss, disconnect, or A -> B -> A switch", async () => {
+  const onSendReply = vi.fn().mockResolvedValue(true);
+
+  await using screen = await render(
+    <ComposerReplySuggestions
+      threadKey={threadA}
+      runId={run1}
+      replies={["OK"]}
+      canSend
+      isConnected
+      onSendReply={onSendReply}
+      onDismiss={vi.fn()}
+    />,
+    { router: false },
+  );
+  await expect.element(screen.getByRole("button", { name: "OK" })).toBeVisible();
+
+  using _timers = fakeTimers();
+
+  // 1. Losing and regaining permission must NOT resume countdown.
+  await userEvent.click(screen.getByRole("button", { name: "OK" }));
+  await expect.element(screen.getByRole("button", { name: "Cancel" })).toBeVisible();
+  await vi.advanceTimersByTimeAsync(2_000);
+  await screen.rerender(
+    <ComposerReplySuggestions
+      threadKey={threadA}
+      runId={run1}
+      replies={["OK"]}
+      canSend={false}
+      isConnected
+      onSendReply={onSendReply}
+      onDismiss={vi.fn()}
+    />,
+  );
+  await screen.rerender(
+    <ComposerReplySuggestions
+      threadKey={threadA}
+      runId={run1}
+      replies={["OK"]}
+      canSend
+      isConnected
+      onSendReply={onSendReply}
+      onDismiss={vi.fn()}
+    />,
+  );
+  await expect.element(screen.getByRole("button", { name: "OK" })).toBeVisible();
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(onSendReply).not.toHaveBeenCalled();
+
+  // 2. Switching A -> B -> A must NOT resume countdown.
+  await userEvent.click(screen.getByRole("button", { name: "OK" }));
+  await expect.element(screen.getByRole("button", { name: "Cancel" })).toBeVisible();
+  await vi.advanceTimersByTimeAsync(2_000);
+  await screen.rerender(
+    <ComposerReplySuggestions
+      threadKey={threadB}
+      runId={run1}
+      replies={["OK"]}
+      canSend
+      isConnected
+      onSendReply={onSendReply}
+      onDismiss={vi.fn()}
+    />,
+  );
+  await screen.rerender(
+    <ComposerReplySuggestions
+      threadKey={threadA}
+      runId={run1}
+      replies={["OK"]}
+      canSend
+      isConnected
+      onSendReply={onSendReply}
+      onDismiss={vi.fn()}
+    />,
+  );
+  await expect.element(screen.getByRole("button", { name: "OK" })).toBeVisible();
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(onSendReply).not.toHaveBeenCalled();
+
+  // 3. Disconnecting and reconnecting must NOT resume countdown.
+  await userEvent.click(screen.getByRole("button", { name: "OK" }));
+  await expect.element(screen.getByRole("button", { name: "Cancel" })).toBeVisible();
+  await vi.advanceTimersByTimeAsync(2_000);
+  await screen.rerender(
+    <ComposerReplySuggestions
+      threadKey={threadA}
+      runId={run1}
+      replies={["OK"]}
+      canSend
+      isConnected={false}
+      onSendReply={onSendReply}
+      onDismiss={vi.fn()}
+    />,
+  );
+  await screen.rerender(
+    <ComposerReplySuggestions
+      threadKey={threadA}
+      runId={run1}
+      replies={["OK"]}
+      canSend
+      isConnected
+      onSendReply={onSendReply}
+      onDismiss={vi.fn()}
+    />,
+  );
+  await expect.element(screen.getByRole("button", { name: "OK" })).toBeVisible();
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(onSendReply).not.toHaveBeenCalled();
+});
+
+it("yields Escape to open menus, dialogs, IME, and inner handlers instead of capturing on window", async () => {
+  const onSendReply = vi.fn().mockResolvedValue(true);
+
+  await using screen = await render(
+    <div>
+      <div
+        data-testid="inner-layer"
+        tabIndex={0}
+        onKeyDown={(event) => {
+          if (event.key === "Escape") event.preventDefault();
+        }}
+      >
+        inner
+      </div>
+      <ComposerReplySuggestions
+        threadKey={threadA}
+        runId={run1}
+        replies={["OK"]}
+        canSend
+        onSendReply={onSendReply}
+        onDismiss={vi.fn()}
+      />
+    </div>,
+    { router: false },
+  );
+  await expect.element(screen.getByRole("button", { name: "OK" })).toBeVisible();
+
+  using _timers = fakeTimers();
+  await userEvent.click(screen.getByRole("button", { name: "OK" }));
+  await expect.element(screen.getByRole("button", { name: "Cancel" })).toBeVisible();
+
+  // An inner element's Escape handler must run before any window listener (no window capture).
+  const inner = screen.getByTestId("inner-layer").element() as HTMLElement;
+  inner.focus();
+  inner.dispatchEvent(
+    new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+  );
+  await expect.element(screen.getByRole("button", { name: "Cancel" })).toBeVisible();
+
+  // An open menu popup takes Escape priority.
+  const menu = document.createElement("div");
+  menu.setAttribute("data-slot", "menu-popup");
+  menu.setAttribute("data-open", "");
+  document.body.append(menu);
+  try {
+    window.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+    );
+    await expect.element(screen.getByRole("button", { name: "Cancel" })).toBeVisible();
+  } finally {
+    menu.remove();
+  }
+
+  // IME composition Escape (keyCode 229) must not cancel.
+  const imeEvent = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+  Object.defineProperty(imeEvent, "keyCode", { value: 229 });
+  window.dispatchEvent(imeEvent);
+  await expect.element(screen.getByRole("button", { name: "Cancel" })).toBeVisible();
+
+  // Plain Escape with no open layer and focus outside inner-layer cancels.
+  (screen.getByRole("button", { name: "Cancel" }).element() as HTMLButtonElement).focus();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(screen.getByRole("button", { name: "OK" })).toBeVisible();
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(onSendReply).not.toHaveBeenCalled();
+});
+
+it("tracks deadline under render stalls, announces only start/cancel/result, and wraps long labels", async () => {
+  const longReply = "Continue with the migration and run the targeted server tests before pushing";
+  const onSendReply = vi
+    .fn()
+    .mockResolvedValueOnce({ ok: false, reason: "This suggested reply is no longer available." })
+    .mockResolvedValueOnce({ ok: true });
+
+  await using screen = await render(
+    <div style={{ width: "220px" }}>
+      <ComposerReplySuggestions
+        threadKey={threadA}
+        runId={run1}
+        replies={[longReply]}
+        canSend
+        onSendReply={onSendReply}
+        onDismiss={vi.fn()}
+      />
+    </div>,
+    { router: false },
+  );
+
+  const replyButton = screen
+    .getByRole("button", { name: longReply })
+    .element() as HTMLButtonElement;
+  const computed = window.getComputedStyle(replyButton);
+  expect(computed.whiteSpace).toBe("normal");
+  expect(computed.textOverflow).not.toBe("ellipsis");
+
+  using _timers = fakeTimers();
+  await userEvent.click(screen.getByRole("button", { name: longReply }));
+
+  const status = screen.getByRole("status");
+  await expect
+    .element(status)
+    .toHaveTextContent(`Sending "${longReply}" in ${REPLY_SUGGESTION_SEND_DELAY_SECONDS} seconds`);
+
+  // Intermediate visual ticks must NOT change the screen-reader status announcement.
+  await vi.advanceTimersByTimeAsync(1_000);
+  await expect.element(screen.getByText("Sending in 4s")).toBeVisible();
+  await expect
+    .element(status)
+    .toHaveTextContent(`Sending "${longReply}" in ${REPLY_SUGGESTION_SEND_DELAY_SECONDS} seconds`);
+
+  // Simulate a 3.5s main-thread stall; one more 1s tick passes the 5s deadline and sends immediately.
+  vi.setSystemTime(Date.now() + 3_500);
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(onSendReply).toHaveBeenCalledTimes(1);
+
+  // Rejection reason is announced and shown cleanly.
+  await expect.element(status).toHaveTextContent("This suggested reply is no longer available.");
+  await expect
+    .element(screen.getByText("This suggested reply is no longer available.").nth(1))
+    .toBeVisible();
 });

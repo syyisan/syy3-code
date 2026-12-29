@@ -421,7 +421,10 @@ import { HELD_COMPOSER_SEND_BANNER_ID } from "./ComposerHeldSendBanner";
 import { ComposerControlsBar } from "./ComposerControlsBar";
 import { composerCommandKeyHandler } from "./composerCommandKey";
 import { promptSuggestionToAccept, usePromptSuggestion } from "./usePromptSuggestion";
-import { ComposerReplySuggestions } from "./ComposerReplySuggestions";
+import {
+  ComposerReplySuggestions,
+  type ReplySuggestionSendResult,
+} from "./ComposerReplySuggestions";
 import { useReplySuggestions } from "./useReplySuggestions";
 import { useFreshSessionArmed } from "./freshSessionArms";
 import { fillPendingSecretRequest } from "./SecretRequestCard";
@@ -636,7 +639,7 @@ export interface ChatComposerProps {
     dispatchMode?: ComposerDispatchMode,
     submissionIntent?: ComposerSubmissionIntent,
   ) => void;
-  onSendReplySuggestion?: (reply: string, runId: RunId) => Promise<boolean>;
+  onSendReplySuggestion?: (reply: string, runId: RunId) => Promise<ReplySuggestionSendResult>;
   onSteerNextQueuedMessage: () => boolean;
   /** Queued messages, or background work the thread waits on. */
   threadOwesWork: () => boolean;
@@ -5169,6 +5172,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           <ComposerBannerStack items={shelfItems} />
           {!showComposerTopDrawer && offeredReplySuggestions !== null ? (
             <ComposerReplySuggestions
+              key={`${scopedThreadKey(routeThreadRef)}\u0000${offeredReplySuggestions.runId}`}
               threadKey={scopedThreadKey(routeThreadRef)}
               runId={offeredReplySuggestions.runId}
               replies={offeredReplySuggestions.replies}
@@ -5178,13 +5182,16 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                 !submissionBlocked &&
                 onSendReplySuggestion !== undefined
               }
+              isConnected={environmentUnavailable === null}
               sendDisabledReason={
                 operateScopeDenied
                   ? gt("You do not have permission to send messages in this environment.")
-                  : undefined
+                  : environmentUnavailable !== null
+                    ? gt("Reconnecting to the environment. Try again once it is connected.")
+                    : undefined
               }
               cancelTrigger={replySuggestionCancelSeq}
-              onSendReply={onSendReplySuggestion ?? (() => false)}
+              onSendReply={onSendReplySuggestion ?? (() => ({ ok: false }))}
               onDismiss={dismissReplySuggestions}
             />
           ) : null}
