@@ -775,12 +775,13 @@ export const OrchestrationV2AppThread = Schema.Struct({
       }),
     ),
   ),
-  /** Repositories and submodules a completed rewind could not restore, so they keep their changes. */
+  /** Repositories or local files a completed rewind left in place. */
   rollbackUnrestored: Schema.optional(
     Schema.NullOr(
       Schema.Struct({
         requestId: CommandId,
         repositories: Schema.Array(TrimmedNonEmptyString),
+        untrackedFilesKept: Schema.optional(Schema.Int),
       }),
     ),
   ),

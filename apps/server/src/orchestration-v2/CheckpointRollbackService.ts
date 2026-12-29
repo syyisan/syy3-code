@@ -774,8 +774,10 @@ export const layer: Layer.Layer<
         ...repositoryTargets,
       ];
       if (restoreFiles && restoreTargets.length === 0) return yield* invalidTarget();
-      // A lost snapshot fails the restore, by then with the provider's conversation rewound.
-      if (restoreFiles) yield* checkpoints.checkRestorable(restoreTargets);
+      const restoreScopes = [scope, ...repositories];
+      const prepared = restoreFiles
+        ? yield* checkpoints.checkRestorable(restoreTargets, restoreScopes)
+        : undefined;
 
       const modelSelection = context.thread.modelSelection;
       const resolvedRuntimePolicy = yield* runtimePolicy.resolve({
@@ -864,10 +866,15 @@ export const layer: Layer.Layer<
       const unrestored = unrestorable.map(
         (repository) => repository.label ?? path.basename(repository.cwd),
       );
+      let untrackedFilesKept = 0;
       if (restoreFiles) {
         yield* checkpoints.restore({
           targets: restoreTargets,
-          scopes: [scope, ...repositories],
+          scopes: restoreScopes,
+          ...(prepared === undefined ? {} : { prepared }),
+          onUntrackedKept: (count) => {
+            untrackedFilesKept += count;
+          },
           onSubmoduleLeft: (cwd) => {
             const relative = path.relative(scope.cwd, cwd);
             // One in a linked repository elsewhere: its path would name folders outside this one.
@@ -942,12 +949,13 @@ export const layer: Layer.Layer<
           // Each thread event replaces the whole row, so a later one builds on the earlier.
           let thread = freshContext.thread;
           // First, so a client that sees the runs rolled back already knows what was left.
-          if (input.requestId !== undefined && unrestored.length > 0) {
+          if (input.requestId !== undefined && (unrestored.length > 0 || untrackedFilesKept > 0)) {
             thread = {
               ...thread,
               rollbackUnrestored: {
                 requestId: input.requestId,
                 repositories: unrestored,
+                ...(untrackedFilesKept === 0 ? {} : { untrackedFilesKept }),
               },
               updatedAt: now,
             };

@@ -31,6 +31,7 @@ import * as Semaphore from "effect/Semaphore";
 import { isGitImport, parseTurnDiffFilesFromNumstat } from "../checkpointing/Diffs.ts";
 import type { CheckpointStoreError } from "../checkpointing/Errors.ts";
 import * as CheckpointRefs from "../checkpointing/CheckpointRefs.ts";
+import type { VcsRestorePreparation } from "../vcs/VcsDriver.ts";
 import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { parseGitfileTarget } from "../project/worktreeContainer.ts";
@@ -314,7 +315,11 @@ export interface CheckpointServiceV2Shape {
    */
   readonly checkRestorable: (
     targets: ReadonlyArray<CheckpointRestoreTarget>,
-  ) => Effect.Effect<void, CheckpointServiceV2Error>;
+    scopes: ReadonlyArray<Pick<OrchestrationV2CheckpointScope, "id" | "cwd">>,
+  ) => Effect.Effect<
+    ReadonlyMap<CheckpointScopeId, VcsRestorePreparation>,
+    CheckpointServiceV2Error
+  >;
   /**
    * Restores a thread's folders together. Every snapshot is checked before a folder changes and
    * each folder is snapshotted first, so a restore that fails puts back the ones already
@@ -326,6 +331,8 @@ export interface CheckpointServiceV2Shape {
     readonly scopes: ReadonlyArray<Pick<OrchestrationV2CheckpointScope, "id" | "cwd">>;
     /** Called once the restore succeeded, for a submodule that keeps changes it should have undone. */
     readonly onSubmoduleLeft?: (cwd: string) => void;
+    readonly onUntrackedKept?: (count: number) => void;
+    readonly prepared?: ReadonlyMap<CheckpointScopeId, VcsRestorePreparation>;
   }) => Effect.Effect<void, CheckpointServiceV2Error>;
   /** The paths a restore of this checkpoint writes, relative to the scope's folder. */
   readonly listCheckpointPaths: (input: {
@@ -620,11 +627,16 @@ export const layer: Layer.Layer<
         readonly cleanHead: string | null;
         /** Epoch milliseconds. */
         readonly seenAt: number;
+        readonly externalIgnoreFingerprint: string | null;
       }
     >();
     const noteRepositoryState = Effect.fnUntraced(function* (
       scopeId: CheckpointScopeId,
-      state: { readonly ordinal: number; readonly cleanHead: string | null },
+      state: {
+        readonly ordinal: number;
+        readonly cleanHead: string | null;
+        readonly externalIgnoreFingerprint: string | null;
+      },
     ) {
       const seenAt = yield* Clock.currentTimeMillis;
       repositoryStates.set(scopeId, { ...state, seenAt });
@@ -742,7 +754,16 @@ export const layer: Layer.Layer<
         Effect.gen(function* () {
           const { cwd, id } = input.scope;
           // Usually the state its last run ended with, so most turns start without asking Git.
-          if (repositoryStates.get(id)?.ordinal === input.ordinalWithinScope) return;
+          const known = repositoryStates.get(id);
+          if (known?.ordinal === input.ordinalWithinScope) {
+            if (known.cleanHead !== null)
+              yield* noteRepositoryState(id, {
+                ...known,
+                externalIgnoreFingerprint:
+                  yield* checkpointStore.readExternalIgnoreFingerprint(cwd),
+              });
+            return;
+          }
           const cleanHead = yield* checkpointStore.resolveCleanHead(cwd);
           if (cleanHead === null) {
             const checkpointRef = yield* checkpointRefFor({
@@ -764,7 +785,12 @@ export const layer: Layer.Layer<
               yield* Cache.invalidate(preparationAttempts, cwd);
             }
           }
-          yield* noteRepositoryState(id, { ordinal: input.ordinalWithinScope, cleanHead });
+          yield* noteRepositoryState(id, {
+            ordinal: input.ordinalWithinScope,
+            cleanHead,
+            externalIgnoreFingerprint:
+              cleanHead === null ? null : yield* checkpointStore.readExternalIgnoreFingerprint(cwd),
+          });
         }),
       );
 
@@ -1077,36 +1103,44 @@ export const layer: Layer.Layer<
 
     const checkRestorable: CheckpointServiceV2Shape["checkRestorable"] = Effect.fn(
       "CheckpointService.checkRestorable",
-    )(function* (targets) {
+    )(function* (targets, scopes) {
+      const preparations = new Map<CheckpointScopeId, VcsRestorePreparation>();
+      const nested = yield* resolveNestedScopePaths(scopes);
       for (const target of targets) {
+        const refuse = (cause: unknown) =>
+          restoreFailed(target, cause).pipe(Effect.orDie, Effect.flatMap(Effect.fail));
         if (target.checkpoint.status !== "ready") {
-          return yield* Effect.flip(
-            restoreFailed(target, `Checkpoint status is ${target.checkpoint.status}.`),
-          );
+          return yield* refuse(`Checkpoint status is ${target.checkpoint.status}.`);
         }
         const exists = yield* checkpointStore
           .hasCheckpointRef({ cwd: target.scope.cwd, checkpointRef: target.checkpoint.ref })
-          .pipe(Effect.catch((cause) => Effect.flip(restoreFailed(target, cause))));
-        if (!exists)
-          return yield* Effect.flip(restoreFailed(target, "Checkpoint ref is unavailable."));
+          .pipe(Effect.catch(refuse));
+        if (!exists) return yield* refuse("Checkpoint ref is unavailable.");
         const replaced = yield* isReplaced({
           cwd: target.scope.cwd,
           scopeId: target.scope.id,
           ordinalWithinScope: target.checkpoint.ordinalWithinScope,
           ref: target.checkpoint.ref,
-        }).pipe(Effect.catch((cause) => Effect.flip(restoreFailed(target, cause))));
+        }).pipe(Effect.catch(refuse));
         if (replaced)
-          return yield* Effect.flip(
-            restoreFailed(
-              target,
-              new CheckpointReplacedError({ checkpointRef: target.checkpoint.ref }),
-            ),
+          return yield* refuse(
+            new CheckpointReplacedError({ checkpointRef: target.checkpoint.ref }),
           );
-        yield* withWorkspaceLock(
+        const prepared = yield* withWorkspaceLock(
           target.scope.cwd,
-          Effect.suspend(() => checkpointStore.checkRestoreIndex(target.scope.cwd)),
-        ).pipe(Effect.catch((cause) => Effect.flip(restoreFailed(target, cause))));
+          Effect.gen(function* () {
+            yield* checkpointStore.checkRestoreIndex(target.scope.cwd);
+            const excludePaths = nested.get(target.scope.id);
+            return yield* checkpointStore.prepareRestore({
+              cwd: target.scope.cwd,
+              checkpointRef: target.checkpoint.ref,
+              ...(excludePaths === undefined ? {} : { excludePaths }),
+            });
+          }),
+        ).pipe(Effect.catch(refuse));
+        if (prepared !== undefined) preparations.set(target.scope.id, prepared);
       }
+      return preparations;
     });
 
     // A ref a failed or stopped rewind left can be the only copy of how the folder was, but not of
@@ -1137,7 +1171,7 @@ export const layer: Layer.Layer<
 
     const restore: CheckpointServiceV2Shape["restore"] = Effect.fn("CheckpointService.restore")(
       function* (input) {
-        yield* checkRestorable(input.targets);
+        const prepared = input.prepared ?? (yield* checkRestorable(input.targets, input.scopes));
         const nested = yield* resolveNestedScopePaths(input.scopes);
         const realPath = (cwd: string) =>
           fileSystem.realPath(cwd).pipe(Effect.orElseSucceed(() => path.resolve(cwd)));
@@ -1194,12 +1228,18 @@ export const layer: Layer.Layer<
                 });
                 // What this process knew of the folder no longer holds.
                 repositoryStates.delete(target.scope.id);
+                yield* checkpointStore.checkRestoreIndex(folder.cwd);
+                const plan = prepared.get(target.scope.id);
                 const restored = yield* checkpointStore.restoreCheckpoint({
                   ...folder,
                   checkpointRef: target.checkpoint.ref,
                   fallbackToHead: false,
                   recoverableFrom: [preRewindRef],
                   keepIgnoreRulesOf: preRewindRef,
+                  ...(plan === undefined ? {} : { prepared: plan }),
+                  ...(input.onUntrackedKept === undefined
+                    ? {}
+                    : { onUntrackedKept: input.onUntrackedKept }),
                   onSubmoduleLeft: ({ cwd, intact }) => {
                     left.push(cwd);
                     if (!intact) unrecovered.add(preRewindRef);
@@ -1430,7 +1470,9 @@ export const layer: Layer.Layer<
           const stored = repositoryStates.get(id);
           const known = stored?.ordinal === baselineOrdinal ? stored : undefined;
           const cleanAtStart = known?.cleanHead ?? null;
-          const unchanged = { changed: false as const, cleanHead };
+          const externalIgnoreFingerprint =
+            cleanHead === null ? null : yield* checkpointStore.readExternalIgnoreFingerprint(cwd);
+          const unchanged = { changed: false as const, cleanHead, externalIgnoreFingerprint };
           if (cleanHead !== null && cleanAtStart === cleanHead) return unchanged;
           const baselineRef = yield* checkpointRefFor({
             scopeId: id,
@@ -1455,6 +1497,7 @@ export const layer: Layer.Layer<
                   checkpointRef: baselineRef,
                   head: cleanAtStart,
                   seenAt: known.seenAt,
+                  externalIgnoreFingerprint: known.externalIgnoreFingerprint,
                 })
                 .pipe(Effect.ignore);
             } else if (cleanHead !== null) {
@@ -1462,10 +1505,14 @@ export const layer: Layer.Layer<
               return unchanged;
             }
           }
-          return { changed: true as const, cleanHead };
+          return { changed: true as const, cleanHead, externalIgnoreFingerprint };
         }),
       );
-      const settled = { ordinal: input.ordinalWithinScope, cleanHead: start.cleanHead };
+      const settled = {
+        ordinal: input.ordinalWithinScope,
+        cleanHead: start.cleanHead,
+        externalIgnoreFingerprint: start.externalIgnoreFingerprint,
+      };
       if (!start.changed) {
         yield* noteRepositoryState(id, settled);
         return Option.none();

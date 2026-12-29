@@ -3223,6 +3223,7 @@ it.effect.each(["committed", "prepared", "configured hook", "unborn"] as const)(
 
       assert.deepStrictEqual(commands, [
         "rev-parse",
+        "config",
         ...(head !== "unborn" ? ["log"] : []),
         "config",
         ...(head === "committed" || head === "configured hook" ? ["read-tree"] : []),
@@ -3396,6 +3397,7 @@ it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
         "rev-parse",
         "rev-parse",
         "rev-parse",
+        "config",
         "config",
         "rev-parse",
         "read-tree",
@@ -4119,6 +4121,10 @@ it.effect("restores empty checkpoints without changing paths outside the workspa
       yield* runGit(root, ["commit", "--allow-empty", "-m", "initial"]);
       const cwd = nested ? path.join(root, "nested") : root;
       yield* fileSystem.makeDirectory(cwd, { recursive: true });
+      yield* fileSystem.writeFileString(
+        path.join(root, ".git", "info", "exclude"),
+        "ignored.txt\n",
+      );
       const checkpointRef = CheckpointRef.make("refs/t3/checkpoints/empty");
       yield* driver.checkpoints.captureCheckpoint({ cwd, checkpointRef });
       if (nested) {
@@ -4139,10 +4145,6 @@ it.effect("restores empty checkpoints without changing paths outside the workspa
         assert.isTrue(yield* fileSystem.exists(cwd));
         assert.isFalse(yield* fileSystem.exists(addedPath));
       }
-      yield* fileSystem.writeFileString(
-        path.join(root, ".git", "info", "exclude"),
-        "ignored.txt\n",
-      );
       yield* fileSystem.writeFileString(path.join(cwd, "ignored.txt"), "keep\n");
       yield* fileSystem.makeDirectory(path.join(cwd, "untracked"));
       yield* fileSystem.writeFileString(path.join(cwd, "untracked", "file.txt"), "remove\n");

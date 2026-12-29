@@ -60,12 +60,22 @@ export interface VcsCaptureHeadCheckpointInput {
    * after a checkpoint count as the turn's own work, so a late snapshot must not postdate them.
    */
   readonly seenAt?: number;
+  readonly externalIgnoreFingerprint?: string | null;
 }
 
 export interface VcsSubmoduleLeft {
   readonly cwd: string;
   /** False if it may be half restored, so the snapshots are the only copy of how it was. */
   readonly intact: boolean;
+}
+
+export interface VcsRestorePreparation {
+  readonly commit: string;
+  readonly prefix: string;
+  readonly keepUntracked: boolean;
+  readonly candidates: ReadonlyArray<string>;
+  readonly unstaged: ReadonlyArray<{ readonly oid: string; readonly quoted: string }>;
+  readonly submodules?: ReadonlyMap<string, VcsRestorePreparation>;
 }
 
 export interface VcsRestoreCheckpointInput {
@@ -87,6 +97,8 @@ export interface VcsRestoreCheckpointInput {
   readonly keepIgnoreRulesOf?: CheckpointRef;
   /** Called for each submodule that keeps changes the restore should have undone. */
   readonly onSubmoduleLeft?: (left: VcsSubmoduleLeft) => void;
+  readonly onUntrackedKept?: (count: number) => void;
+  readonly prepared?: VcsRestorePreparation;
 }
 
 /**
@@ -170,6 +182,10 @@ export interface VcsCheckpointOps {
   readonly restoreCheckpoint: (
     input: VcsRestoreCheckpointInput,
   ) => Effect.Effect<boolean, VcsError>;
+  readonly readExternalIgnoreFingerprint?: (cwd: string) => Effect.Effect<string | null>;
+  readonly prepareRestore?: (
+    input: Pick<VcsRestoreCheckpointInput, "cwd" | "checkpointRef" | "excludePaths">,
+  ) => Effect.Effect<VcsRestorePreparation | undefined, VcsError>;
   /** Refuses a rewind when another process already holds the index lock. */
   readonly checkRestoreIndex?: (cwd: string) => Effect.Effect<void, VcsError>;
   /**

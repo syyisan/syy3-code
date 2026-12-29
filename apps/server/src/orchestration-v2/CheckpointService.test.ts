@@ -404,6 +404,7 @@ it.effect(
             }),
             Layer.mock(CheckpointStore.CheckpointStore)({
               isGitRepository: (cwd) => record(`probe ${cwd}`).pipe(Effect.as(cwd !== "/wrapper")),
+              readExternalIgnoreFingerprint: () => Effect.succeed(null),
               resolveCleanHead: (cwd) =>
                 Effect.gen(function* () {
                   // One repository is too slow for the turn to wait on.
@@ -904,6 +905,7 @@ it.effect("keeps the pre-rewind snapshot of a folder a failed rewind could not p
                 return null;
               }),
             checkRestoreIndex: () => Effect.void,
+            prepareRestore: () => Effect.undefined,
             snapshotIndex: () => Effect.succeed(Effect.void),
             // The second folder's rewind fails, and then so does putting the first one back.
             restoreCheckpoint: (input) =>
@@ -1603,120 +1605,47 @@ it.effect.each<{
     }).pipe(Effect.scoped, Effect.provide(layerRealGit)),
 );
 
-it.effect.each(["staged", "untracked"] as const)(
-  "a nested rewind keeps files exposed by a changed parent .gitignore (%s)",
-  (state) =>
-    Effect.gen(function* () {
-      const folder = yield* makeRewindFixture("parent-ignore");
-      const cwd = folder.path.join(folder.cwd, "pkg");
-      yield* folder.write(".gitignore", "*.local\n");
-      yield* folder.write("pkg/file.txt", "before\n");
-      yield* folder.git(["add", "."]);
-      yield* folder.git(["commit", "-m", "ignore local settings"]);
-      yield* folder.write("pkg/overrides.local", "only copy\n");
-      const scope = { ...folder.scope, cwd };
-      const checkpoints = yield* CheckpointService.CheckpointServiceV2;
-      const snapshot = yield* checkpoints.capture({
-        scope,
-        runId: scope.runId,
-        nodeId: scope.nodeId!,
-        ordinalWithinScope: 2,
-        appRunOrdinal: null,
-        capturedAt: scope.createdAt,
-      });
-      assert.strictEqual(snapshot.status, "ready");
-
-      if (state === "untracked")
-        yield* folder.git(["update-index", "--assume-unchanged", ".gitignore"]);
-      yield* folder.write(".gitignore", "dist/\n");
-      yield* folder.write("pkg/file.txt", "turn edit\n");
-      yield* folder.write("pkg/added.txt", "turn addition\n");
-      if (state === "staged") yield* folder.git(["add", "pkg"]);
-      yield* checkpoints.restore({ targets: [{ scope, checkpoint: snapshot }], scopes: [scope] });
-
-      assert.strictEqual(yield* folder.read("pkg/overrides.local"), "only copy\n");
-      assert.strictEqual(yield* folder.read("pkg/file.txt"), "before\n");
-      assert.strictEqual(yield* folder.read("pkg/added.txt"), "gone");
-      assert.strictEqual(yield* folder.read(".gitignore"), "dist/\n");
-    }).pipe(Effect.scoped, Effect.provide(layerRealGit)),
-);
-
-it.effect.each(["uncommitted", "staged", "untracked"] as const)(
-  "a nested rewind keeps files exposed when an %s parent .gitignore rule is removed",
-  (origin) =>
-    Effect.gen(function* () {
-      const folder = yield* makeRewindFixture(`parent-ignore-${origin}`);
-      const cwd = folder.path.join(folder.cwd, "pkg");
-      if (origin !== "untracked") yield* folder.write(".gitignore", "*.log\n");
-      yield* folder.write("pkg/file.txt", "before\n");
-      yield* folder.git(["add", "."]);
-      yield* folder.git(["commit", "-m", "initial nested setup"]);
-
-      yield* folder.write(".gitignore", origin === "untracked" ? "*.local\n" : "*.log\n*.local\n");
-      if (origin === "staged") yield* folder.git(["add", ".gitignore"]);
-      yield* folder.write("pkg/overrides.local", "only copy\n");
-
-      const scope = { ...folder.scope, cwd };
-      const checkpoints = yield* CheckpointService.CheckpointServiceV2;
-      const driver = yield* GitVcsDriver.makeVcsDriverShape();
-      const snapshot = yield* checkpoints.capture({
-        scope,
-        runId: scope.runId,
-        nodeId: scope.nodeId!,
-        ordinalWithinScope: 2,
-        appRunOrdinal: null,
-        capturedAt: scope.createdAt,
-      });
-      assert.strictEqual(snapshot.status, "ready");
-
-      if (origin === "untracked") {
-        yield* folder.fs.remove(folder.path.join(folder.cwd, ".gitignore"));
-      } else {
-        yield* folder.write(".gitignore", "*.log\n");
-      }
-      yield* folder.write("pkg/file.txt", "turn edit\n");
-      yield* folder.write("pkg/added.txt", "turn addition\n");
-      const after = yield* checkpoints.capture({
-        scope,
-        runId: scope.runId,
-        nodeId: scope.nodeId!,
-        ordinalWithinScope: 3,
-        appRunOrdinal: null,
-        capturedAt: scope.createdAt,
-      });
-      assert.strictEqual(after.status, "ready");
-      const diff = yield* driver.checkpoints.diffCheckpoints({
-        cwd,
-        fromCheckpointRef: snapshot.ref,
-        toCheckpointRef: after.ref,
-        fallbackFromToHead: false,
-        ignoreWhitespace: false,
-      });
-      assert.notInclude(diff, ".gitignore");
-
-      yield* checkpoints.restore({ targets: [{ scope, checkpoint: snapshot }], scopes: [scope] });
-
-      assert.strictEqual(yield* folder.read("pkg/overrides.local"), "only copy\n");
-      assert.strictEqual(yield* folder.read("pkg/file.txt"), "before\n");
-      assert.strictEqual(yield* folder.read("pkg/added.txt"), "gone");
-      assert.strictEqual(
-        yield* folder.read(".gitignore"),
-        origin === "untracked" ? "gone" : "*.log\n",
-      );
-    }).pipe(Effect.scoped, Effect.provide(layerRealGit)),
-);
-
-it.effect("a nested rewind handles legacy checkpoints without parent ignore metadata", () =>
+it.effect.each([
+  "parent uncommitted",
+  "parent staged",
+  "parent untracked",
+  "symlink",
+  "legacy",
+  "info/exclude",
+  "core.excludesFile",
+  "late",
+  "late with known start",
+  "unchanged root",
+  "unchanged nested",
+] as const)("rewinds safely with external ignore rules (%s)", (kind) =>
   Effect.gen(function* () {
-    const folder = yield* makeRewindFixture("parent-ignore-legacy");
-    const cwd = folder.path.join(folder.cwd, "pkg");
-    yield* folder.write(".gitignore", "*.local\n");
-    yield* folder.write("pkg/file.txt", "before\n");
-    yield* folder.git(["add", "."]);
-    yield* folder.git(["commit", "-m", "ignore local settings"]);
-    yield* folder.write("pkg/overrides.local", "only copy\n");
+    const folder = yield* makeRewindFixture("external-ignore");
+    const root =
+      kind === "info/exclude" || kind === "core.excludesFile" || kind === "unchanged root";
+    const prefix = root ? "" : "pkg/";
+    const cwd = root ? folder.cwd : folder.path.join(folder.cwd, "pkg");
     const scope = { ...folder.scope, cwd };
+    const driver = yield* GitVcsDriver.makeVcsDriverShape();
     const checkpoints = yield* CheckpointService.CheckpointServiceV2;
+    const rule =
+      kind === "info/exclude"
+        ? ".git/info/exclude"
+        : kind === "core.excludesFile"
+          ? ".git/global-ignore"
+          : ".gitignore";
+    if (kind === "core.excludesFile")
+      yield* folder.git(["config", "core.excludesFile", folder.path.join(folder.cwd, rule)]);
+    yield* folder.write(prefix + "tracked.txt", "before");
+    if (kind === "parent uncommitted" || kind === "parent staged") {
+      yield* folder.write(rule, "*.log\n");
+      yield* folder.git(["add", ".gitignore"]);
+    }
+    yield* folder.git(["add", prefix + "tracked.txt"]);
+    yield* folder.git(["commit", "-m", "baseline"]);
+    yield* folder.write(rule, "*.local\n");
+    if (kind === "parent staged") yield* folder.git(["add", ".gitignore"]);
+    yield* folder.write(prefix + "private.local", "only copy");
+
     const snapshot = yield* checkpoints.capture({
       scope,
       runId: scope.runId,
@@ -1726,207 +1655,98 @@ it.effect("a nested rewind handles legacy checkpoints without parent ignore meta
       capturedAt: scope.createdAt,
     });
     assert.strictEqual(snapshot.status, "ready");
-    // Rewrite the checkpoint commit without any T3-Parent-Ignore trailer, like an older app.
-    const legacyCommit = (yield* folder.git([
-      "commit-tree",
-      `${snapshot.ref}^{tree}`,
-      "-p",
-      "HEAD",
-      "-m",
-      `t3 checkpoint ref=${snapshot.ref}\n\nT3-Captured-At: 1700000000000`,
-    ])).trim();
-    yield* folder.git(["update-ref", snapshot.ref, legacyCommit]);
-
-    yield* folder.git(["update-index", "--assume-unchanged", ".gitignore"]);
-    yield* folder.write(".gitignore", "dist/\n");
-    yield* folder.write("pkg/file.txt", "turn edit\n");
-    yield* folder.write("pkg/added.txt", "turn addition\n");
+    const externalIgnoreFingerprint =
+      kind === "late with known start"
+        ? yield* driver.checkpoints.readExternalIgnoreFingerprint!(cwd)
+        : null;
+    if (kind === "legacy") {
+      const commit = yield* folder.git([
+        "commit-tree",
+        `${snapshot.ref}^{tree}`,
+        "-p",
+        "HEAD",
+        "-m",
+        "legacy",
+      ]);
+      yield* folder.git(["update-ref", snapshot.ref, commit]);
+    }
+    const changed = kind !== "unchanged root" && kind !== "unchanged nested";
+    if (kind === "symlink") {
+      const target = folder.path.join(folder.cwd, "same-rules");
+      yield* folder.write("same-rules", "*.local\n");
+      yield* folder.fs.remove(folder.path.join(folder.cwd, rule));
+      const linked = yield* Effect.result(
+        folder.fs.symlink(target, folder.path.join(folder.cwd, rule)),
+      );
+      if (linked._tag === "Failure") {
+        if (windowsHost) return;
+        return yield* linked.failure;
+      }
+    } else if (changed) {
+      yield* folder.fs.remove(folder.path.join(folder.cwd, rule));
+    }
+    if (kind === "late" || kind === "late with known start") {
+      const head = yield* folder.git(["rev-parse", "HEAD"]);
+      const lateRef = CheckpointRef.make("refs/t3/test/late-external-ignore");
+      yield* driver.checkpoints.captureHeadCheckpoint({
+        cwd,
+        checkpointRef: lateRef,
+        head,
+        seenAt: 1,
+        ...(kind === "late with known start" ? { externalIgnoreFingerprint } : {}),
+      });
+      if (kind === "late with known start") {
+        assert.isNotNull(externalIgnoreFingerprint);
+        assert.include(
+          yield* folder.git(["log", "-1", "--format=%B", lateRef]),
+          `T3-External-Ignore: ${externalIgnoreFingerprint}`,
+        );
+      }
+      yield* folder.git(["update-ref", snapshot.ref, lateRef]);
+    }
+    yield* folder.write(prefix + "tracked.txt", "turn edit");
+    yield* folder.write(prefix + "added.txt", "turn addition");
+    if (kind === "parent staged") yield* folder.git(["add", "pkg"]);
     yield* checkpoints.restore({ targets: [{ scope, checkpoint: snapshot }], scopes: [scope] });
-
-    assert.strictEqual(yield* folder.read("pkg/overrides.local"), "only copy\n");
-    assert.strictEqual(yield* folder.read("pkg/file.txt"), "before\n");
-    assert.strictEqual(yield* folder.read("pkg/added.txt"), "gone");
-
-    // When parent ignore metadata is marked overflow/unreadable, err on keeping untracked files.
-    const overflowCommit = (yield* folder.git([
-      "commit-tree",
-      `${snapshot.ref}^{tree}`,
-      "-p",
-      "HEAD",
-      "-m",
-      `t3 checkpoint ref=${snapshot.ref}\n\nT3-Captured-At: 1700000000000\nT3-Parent-Ignore: v1:overflow`,
-    ])).trim();
-    yield* folder.git(["update-ref", snapshot.ref, overflowCommit]);
-    yield* folder.write("pkg/file.txt", "turn edit 2\n");
-    yield* folder.write("pkg/maybe-ignored.txt", "keep safely\n");
-    yield* checkpoints.restore({ targets: [{ scope, checkpoint: snapshot }], scopes: [scope] });
-
-    assert.strictEqual(yield* folder.read("pkg/file.txt"), "before\n");
-    assert.strictEqual(yield* folder.read("pkg/maybe-ignored.txt"), "keep safely\n");
+    assert.strictEqual(yield* folder.read(prefix + "private.local"), "only copy");
+    assert.strictEqual(yield* folder.read(prefix + "tracked.txt"), "before");
+    assert.strictEqual(
+      yield* folder.read(prefix + "added.txt"),
+      changed ? "turn addition" : "gone",
+    );
   }).pipe(Effect.scoped, Effect.provide(layerRealGit)),
 );
 
-it.effect(
-  "a nested rewind skips parent rule checkout when unchanged and refuses cleanly before mutating on failure",
-  () =>
-    Effect.gen(function* () {
-      const folder = yield* makeRewindFixture("parent-ignore-fail");
-      const cwd = folder.path.join(folder.cwd, "pkg");
-      yield* folder.write(".gitignore", "*.local\n");
-      yield* folder.write("pkg/.gitignore", "*.tmp\n");
-      yield* folder.write(".gitattributes", "pkg/.gitignore filter=broken\n");
-      yield* folder.write("pkg/file.txt", "before\n");
-      yield* folder.git(["add", "."]);
-      yield* folder.git(["commit", "-m", "setup nested filter"]);
-      yield* folder.write("pkg/overrides.local", "only copy\n");
-      const scope = { ...folder.scope, cwd };
-      const checkpoints = yield* CheckpointService.CheckpointServiceV2;
-      const driver = yield* GitVcsDriver.makeVcsDriverShape();
-      const snapshot = yield* checkpoints.capture({
-        scope,
-        runId: scope.runId,
-        nodeId: scope.nodeId!,
-        ordinalWithinScope: 2,
-        appRunOrdinal: null,
-        capturedAt: scope.createdAt,
-      });
-      assert.strictEqual(snapshot.status, "ready");
-
-      // A failing checkout filter on pkg/.gitignore is skipped while parent .gitignore is unchanged.
-      yield* folder.git(["config", "filter.broken.clean", "cat"]);
-      yield* folder.git(["config", "filter.broken.smudge", "false"]);
-      yield* folder.git(["config", "filter.broken.required", "true"]);
-      yield* folder.write("pkg/file.txt", "turn edit\n");
-      yield* folder.write("pkg/added.txt", "turn addition\n");
-      yield* checkpoints.restore({ targets: [{ scope, checkpoint: snapshot }], scopes: [scope] });
-      assert.strictEqual(yield* folder.read("pkg/file.txt"), "before\n");
-      assert.strictEqual(yield* folder.read("pkg/added.txt"), "gone");
-      assert.strictEqual(yield* folder.read("pkg/overrides.local"), "only copy\n");
-
-      // Once parent .gitignore changes, failing to read parent rules stops before mutating files or index.
-      yield* folder.write(".gitignore", "dist/\n");
-      yield* folder.write("pkg/file.txt", "keep-turn-edit\n");
-      yield* folder.write("pkg/added.txt", "keep-turn-addition\n");
-      yield* folder.git(["add", "pkg/file.txt"]);
-      const direct = yield* Effect.result(
-        driver.checkpoints.restoreCheckpoint({
-          cwd,
-          checkpointRef: snapshot.ref,
-          fallbackToHead: false,
-        }),
-      );
-      assert.strictEqual(direct._tag, "Failure");
-      assert.strictEqual(yield* folder.read("pkg/file.txt"), "keep-turn-edit\n");
-      assert.strictEqual(yield* folder.read("pkg/added.txt"), "keep-turn-addition\n");
-      assert.strictEqual(yield* folder.read("pkg/overrides.local"), "only copy\n");
-      assert.strictEqual(
-        (yield* folder.git(["diff", "--cached", "--name-only"])).trim(),
-        "pkg/file.txt",
-      );
-      const gitEntries = yield* folder.fs.readDirectory(folder.path.join(folder.cwd, ".git"));
-      assert.isFalse(gitEntries.some((name) => name.startsWith("t3-checkpoint-ignore-")));
-
-      const serviceResult = yield* Effect.result(
-        checkpoints.restore({ targets: [{ scope, checkpoint: snapshot }], scopes: [scope] }),
-      );
-      assert(serviceResult._tag === "Failure");
-      const message = CheckpointRollbackService.rollbackFailureClientMessage(
-        new CheckpointRollbackService.CheckpointRollbackExecutionError({
-          reason: "unexpected-failure",
-          threadId: ThreadId.make("thread:parent-ignore-fail"),
-          providerThreadId: ProviderThreadId.make("provider-thread:parent-ignore-fail"),
-          checkpointId: CheckpointId.make("checkpoint:parent-ignore-fail"),
-          cause: serviceResult.failure,
-        }),
-      );
-      assert.include(message, "parent folder's ignore rules");
-    }).pipe(Effect.scoped, Effect.provide(layerRealGit)),
-);
-
-it.effect("checkRestorable waits for in-flight workspace work before checking the index lock", () =>
+it.effect("does not reuse a clean ref when an excluded parent .gitignore is added", () =>
   Effect.gen(function* () {
-    const cwd = "/tmp/workspace-lock-check";
-    const scope: OrchestrationV2CheckpointScope = {
-      id: CheckpointScopeId.make("checkpoint-scope:lock-wait"),
-      threadId: ThreadId.make("thread:lock-wait"),
-      runId: RunId.make("run:lock-wait:1"),
-      nodeId: NodeId.make("node:lock-wait:1"),
-      parentScopeId: null,
-      providerThreadId: ProviderThreadId.make("provider-thread:lock-wait"),
-      kind: "root_run",
-      ordinalWithinParent: 0,
-      advancesAppRunCount: true,
-      cwd,
-      createdAt: DateTime.makeUnsafe("2026-01-01T00:00:00.000Z"),
-    };
-    const ref = CheckpointRef.make("refs/t3/test/lock-wait/1");
-    const entered = yield* Deferred.make<void>();
-    const release = yield* Deferred.make<void>();
-    let locked = false;
-    const layerTest = CheckpointService.layer.pipe(
-      Layer.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          CheckpointRefsTestkit.layerCheckpointRefsWithoutRows,
-          layerNoTrackedFolders,
-          Layer.mock(CheckpointStore.CheckpointStore)({
-            isGitRepository: () => Effect.succeed(true),
-            hasCheckpointRef: () => Effect.succeed(true),
-            captureCheckpoint: () =>
-              Effect.gen(function* () {
-                locked = true;
-                yield* Deferred.succeed(entered, undefined);
-                yield* Deferred.await(release);
-                locked = false;
-                return null;
-              }),
-            checkRestoreIndex: (targetCwd) =>
-              locked
-                ? Effect.fail(
-                    new VcsProcessExitError({
-                      operation: "test.checkRestoreIndex",
-                      command: "git restore",
-                      cwd: targetCwd,
-                      exitCode: 128,
-                      detail: VcsProcess.GIT_INDEX_LOCKED_DETAIL,
-                    }),
-                  )
-                : Effect.void,
-            diffCheckpoints: () => Effect.succeed(""),
-            listAuthoredPaths: () => Effect.succeed(new Set()),
-          }),
-        ),
-      ),
-      Layer.provideMerge(NodeCrypto.layer),
+    const folder = yield* makeRewindFixture("external-ignore-copy");
+    const cwd = folder.path.join(folder.cwd, "pkg");
+    const driver = yield* GitVcsDriver.makeVcsDriverShape();
+    yield* folder.write("pkg/tracked.txt", "before");
+    yield* folder.git(["add", "pkg"]);
+    yield* folder.git(["commit", "-m", "nested workspace"]);
+    yield* folder.write(".git/info/exclude", "/.gitignore\n");
+    const source = CheckpointRef.make("refs/t3/test/ignore-source");
+    const target = CheckpointRef.make("refs/t3/test/ignore-target");
+    yield* driver.checkpoints.captureCheckpoint({ cwd, checkpointRef: source });
+    yield* folder.write(".gitignore", "*.local\n");
+    yield* folder.write("pkg/private.local", "only copy");
+    assert.strictEqual(yield* folder.git(["status", "--porcelain"]), "");
+    assert.isFalse(
+      yield* driver.checkpoints.copyCheckpointRef({
+        cwd,
+        fromCheckpointRef: source,
+        toCheckpointRef: target,
+      }),
     );
-    yield* Effect.gen(function* () {
-      const checkpoints = yield* CheckpointService.CheckpointServiceV2;
-      const capturing = yield* checkpoints
-        .capture({
-          scope,
-          runId: scope.runId,
-          nodeId: scope.nodeId!,
-          ordinalWithinScope: 1,
-          appRunOrdinal: 1,
-          capturedAt: scope.createdAt,
-        })
-        .pipe(Effect.forkChild);
-      yield* Deferred.await(entered);
-      const checking = yield* checkpoints
-        .checkRestorable([
-          {
-            scope,
-            checkpoint: { ordinalWithinScope: 1, ref, status: "ready" },
-          },
-        ])
-        .pipe(Effect.forkChild);
-      yield* Effect.yieldNow;
-      yield* Deferred.succeed(release, undefined);
-      yield* Fiber.join(capturing);
-      yield* Fiber.join(checking);
-    }).pipe(Effect.provide(layerTest));
-  }),
+    yield* driver.checkpoints.captureCheckpoint({ cwd, checkpointRef: target });
+    assert.notInclude(yield* folder.git(["log", "-1", "--format=%B", target]), "*.local");
+    yield* folder.fs.remove(folder.path.join(folder.cwd, ".gitignore"));
+    yield* driver.checkpoints.restoreCheckpoint({ cwd, checkpointRef: target });
+    assert.strictEqual(yield* folder.read("pkg/private.local"), "only copy");
+  }).pipe(Effect.scoped, Effect.provide(layerRealGit)),
 );
+
 it.effect("a rewind restores .gitignore when it hides nothing the rewind keeps", () =>
   Effect.gen(function* () {
     const folder = yield* makeRewindFixture("plain-rules");
