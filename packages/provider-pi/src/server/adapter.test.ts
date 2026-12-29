@@ -217,6 +217,7 @@ interface FakePi {
   readonly lastSpawn: () => {
     readonly command: string;
     readonly args: ReadonlyArray<string>;
+    readonly cwd?: string | undefined;
     readonly env: NonNullable<ChildProcess.CommandOptions["env"]>;
   };
 }
@@ -459,6 +460,7 @@ const makeFakePiWithResponses = Effect.fnUntraced(function* (
         lastSpawn = {
           command: command.command,
           args: command.args.map(String),
+          cwd: command.options.cwd,
           env: command.options.env ?? {},
         };
       }
@@ -2333,6 +2335,56 @@ describe("PiAdapterV2", () => {
         }
       }
       assert.equal(itemIds.size, 4);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("starts without the folder's configuration only when it is withheld", () =>
+    Effect.gen(function* () {
+      const cwd = "/workspace";
+      const { providerStatusCacheDir } = (yield* ProviderHost.ProviderHost).paths;
+      const open = Effect.fnUntraced(function* (
+        withholdProjectConfig: boolean,
+        flavor?: PiAdapterV2Options["withholdProjectConfig"],
+      ) {
+        const fake = yield* makeFakePi;
+        const adapter = yield* makePiAdapterV2({
+          instanceId: PI_INSTANCE_ID,
+          settings: {
+            enabled: true,
+            binaryPath: "pi",
+            launchArgs: "--approve",
+            toolProfile: "auto",
+            customModels: [],
+          },
+          environment: {},
+          ...(flavor === undefined ? {} : { withholdProjectConfig: flavor }),
+        }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, fake.spawner));
+        yield* adapter.openSession({
+          threadId: THREAD_ID,
+          providerSessionId: SESSION_ID,
+          modelSelection: modelSelection("default"),
+          runtimePolicy: {
+            ...runtimePolicy,
+            cwd,
+            ...(withholdProjectConfig ? { withholdProjectConfig: true as const } : {}),
+          },
+        });
+        return fake.lastSpawn();
+      }, Effect.scoped);
+
+      const normal = yield* open(false);
+      assert.notInclude(normal.args, "--no-approve");
+      assert.equal(normal.cwd, cwd);
+      const withheld = yield* open(true);
+      // Pi obeys the last of the two flags.
+      assert.isAbove(withheld.args.indexOf("--no-approve"), withheld.args.indexOf("--approve"));
+      assert.equal(withheld.cwd, cwd);
+      const elsewhere = yield* open(true, {
+        args: (folder) => ["--cwd", folder],
+        startsOutsideProject: true,
+      });
+      assert.equal(elsewhere.args[elsewhere.args.indexOf("--cwd") + 1], cwd);
+      assert.equal(elsewhere.cwd, providerStatusCacheDir);
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 

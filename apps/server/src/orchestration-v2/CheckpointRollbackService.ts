@@ -57,6 +57,7 @@ import { GIT_INDEX_LOCKED_DETAIL } from "../vcs/VcsProcess.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { ProviderSessionManagerV2 } from "./ProviderSessionManager.ts";
+import { isProviderLoadsProjectConfigError } from "./ProjectConfigWithholding.ts";
 import { RuntimePolicyAboveCeilingError, RuntimePolicyV2 } from "./RuntimePolicy.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 
@@ -146,7 +147,11 @@ export function rollbackFailureClientMessage(error: CheckpointRollbackExecutionE
 function rollbackFailureReason(error: CheckpointRollbackExecutionError): string {
   if (error.reason === "workspace-in-use" || error.reason === "shared-workspace")
     return error.message;
-  if (isRuntimePolicyAboveCeilingError(error.cause)) return error.cause.message;
+  if (
+    isRuntimePolicyAboveCeilingError(error.cause) ||
+    isProviderLoadsProjectConfigError(error.cause)
+  )
+    return error.cause.message;
   if (isBranchHeldByWorktreeError(error.cause)) return error.cause.message;
   const refusal = TaskFolders.taskFolderRefusal(error.cause);
   if (refusal !== undefined) return refusal;
@@ -826,6 +831,7 @@ export const layer: Layer.Layer<
               providerThread,
               target: rollbackTarget,
               providerThreadTurns,
+              runtimePolicy: resolvedRuntimePolicy,
             });
       // The conversation has changed, so the new checkout stays from here on.
       replaced = undefined;

@@ -497,6 +497,12 @@ an address you trust: the code is sent there.
   access, the link's agents can change only threads it started, not that
   machine's own threads, projects or settings, and they skip its project setup
   scripts.
+  In threads such a link starts, Claude, Codex, Cursor, Muse, OMP, OpenCode 1, and Pi also skip the
+  settings, hooks, plugins, and MCP servers stored in the project's folder, and Claude skips files
+  there that its launch arguments name. Kiro, OpenCode 2, and OpenCode 1 connected to a server you
+  run yourself always load them, and Antigravity, Grok, fx, NoName, and agents added through ACP may.
+  None of these can run in these threads: pick another agent, or link with full access. Claude then does not read the project's `CLAUDE.md` either, so
+  put what the agent needs to know in the prompt. OMP needs version 19.8.15 or later there.
 - The link shows up in that machine's **Settings → Sharing & access** like any
   outside agent, and can be revoked there. **Forget** on this machine also ends
   it there when that machine confirms it. If it can't, such as when it is

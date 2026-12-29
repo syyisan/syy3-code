@@ -342,7 +342,10 @@ function cursorLoadsProjectConfig(
 ): boolean {
   const policy = cursorRuntimeAgentPolicy(runtimePolicy, platform);
   return (
-    runtimePolicy.runtimeMode === "full-access" && !policy.autoReview && !policy.sandboxEnabled
+    runtimePolicy.withholdProjectConfig !== true &&
+    runtimePolicy.runtimeMode === "full-access" &&
+    !policy.autoReview &&
+    !policy.sandboxEnabled
   );
 }
 
@@ -1212,6 +1215,7 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
   const apiKey = adapterOptions.environment.CURSOR_API_KEY?.trim() || undefined;
 
   return ProviderAdapter.ProviderAdapterV2.of({
+    withholdsProjectConfig: true,
     instanceId: adapterOptions.instanceId,
     driver: CursorAgentSdk.CURSOR_PROVIDER,
     threadTools: Effect.succeed({ mcpServers: true, skills: false }),

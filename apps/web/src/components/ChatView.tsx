@@ -334,6 +334,7 @@ import { environmentThreadDetails, threadEnvironment } from "../state/threads";
 import {
   resolveProviderSkillsForCwd,
   resolveProvidersForCwd,
+  providerScanCwd,
 } from "@t3tools/client-runtime/providerSkills";
 import { vcsEnvironment } from "../state/vcs";
 import {
@@ -1542,11 +1543,12 @@ export default function ChatView(props: ChatViewProps) {
         worktreePath: activeThread?.worktreePath ?? null,
       })
     : null;
+  const providerCwd = providerScanCwd(activeThread, gitCwd);
   const providerStatuses = resolveProvidersForCwd(
     (providerEnvironmentId === undefined
       ? undefined
       : providersByEnvironment.get(providerEnvironmentId)) ?? EMPTY_PROVIDERS,
-    gitCwd,
+    providerCwd,
   );
   const composerModelSelectionApplies = draftModelSelectionApplies(
     { modelSelectionExplicit: composerModelSelectionExplicit },
@@ -2133,7 +2135,7 @@ export default function ChatView(props: ChatViewProps) {
   // The composer loads the skills and commands its thread shows. A thread without one loads its own.
   useProviderWorkspaceSnapshotRefresh({
     environmentId,
-    gitCwd: composerMounted ? null : gitCwd,
+    gitCwd: composerMounted ? null : providerCwd,
     instanceId: selectedProviderEntry?.instanceId,
   });
   const providerSubagentModels = selectedProviderEntry?.models ?? EMPTY_PROVIDER_MODELS;
@@ -3316,7 +3318,7 @@ export default function ChatView(props: ChatViewProps) {
   };
   const getShortcutContextStable = useStableCallback(getShortcutContext);
   const timelineSkills = activeProviderStatus
-    ? resolveProviderSkillsForCwd(activeProviderStatus, gitCwd)
+    ? resolveProviderSkillsForCwd(activeProviderStatus, providerCwd)
     : EMPTY_PROVIDER_SKILLS;
   const threadFindEnabled = isServerThread && serverConfig?.threadFind === true;
   const isThreadFindActive = useThreadFindOpen(activeThreadRef, threadFindEnabled);

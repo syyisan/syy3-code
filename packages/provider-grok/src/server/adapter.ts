@@ -369,6 +369,8 @@ export function makeGrokAcpAdapterFlavor(
 ): AcpAdapterV2Flavor {
   return {
     driver: GROK_PROVIDER,
+    // Not checked whether the agent reads the project's own settings, or can be told not to.
+    withholdsProjectConfig: "unknown",
     runtimeHarness: "Grok",
     capabilities: GrokProviderCapabilitiesV2,
     interruptPromptOnCancel: false,

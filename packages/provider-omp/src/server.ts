@@ -21,6 +21,12 @@ export const OMP_FLAVOR: PiFlavor = {
   defaultAgentDirSegments: [".omp", "agent"],
   usageProvider: "omp",
   subagentToolName: "task",
+  // Bun runs the preloads and reads the .env of its start folder before OMP sees its arguments.
+  // OMP before 19.8.15 rejects the flag, so the thread fails to start instead of running unprotected.
+  withholdProjectConfig: {
+    args: (cwd) => ["--untrusted-project", "--cwd", cwd],
+    startsOutsideProject: true,
+  },
 };
 
 const DEFAULT_OMP_SETTINGS = Schema.decodeSync(OmpSettings)({});

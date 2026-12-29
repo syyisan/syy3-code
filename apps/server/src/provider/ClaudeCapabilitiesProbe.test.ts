@@ -305,7 +305,7 @@ it.effect.each([
     const workspace = yield* fileSystem.makeTempDirectoryScoped();
     const value = JSON.stringify(launchSettings);
     yield* fileSystem.writeFileString(`${workspace}/work-settings.json`, value);
-    yield* probeClaudeCapabilities(
+    const capabilities = yield* probeClaudeCapabilities(
       yield* decodeClaudeSettings({
         binaryPath: "claude",
         launchArgs: `--settings ${inFile ? "work-settings.json" : `'${value}'`}`,
@@ -315,6 +315,7 @@ it.effect.each([
       false,
     );
     assert.deepEqual(JSON.parse(settings ?? ""), expected);
+    assert.equal(capabilities.usedLaunchAuth, "env" in expected ? true : undefined);
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 

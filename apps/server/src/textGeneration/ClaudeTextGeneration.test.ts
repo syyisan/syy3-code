@@ -71,6 +71,7 @@ function withFakeClaudeEnv<A, E, R>(
     cwdMustNotBe?: string;
     settingsLog?: string;
     claudeConfig?: Partial<ClaudeSettings>;
+    routeModelCatalog?: Parameters<typeof makeClaudeTextGeneration>[3];
   },
   effectFn: (textGeneration: TextGeneration.TextGeneration["Service"]) => Effect.Effect<A, E, R>,
 ) {
@@ -112,6 +113,7 @@ function withFakeClaudeEnv<A, E, R>(
       config,
       environment,
       Effect.succeed(SYNTHETIC_CLAUDE_MODEL_CATALOG),
+      input.routeModelCatalog,
     );
     return yield* effectFn(textGeneration);
   }).pipe(Effect.scoped);
@@ -167,6 +169,33 @@ it.layer(layerClaudeTextGenerationTest)("ClaudeTextGeneration", (it) => {
         env: { ORIGIN: "project" },
         disableAllHooks: true,
       });
+    }),
+  );
+
+  it.effect("skips a relative settings path when it runs from the server's own folder", () =>
+    Effect.gen(function* () {
+      const { providerStatusCacheDir } = yield* ServerConfig.ServerConfig;
+      const routedWith: Array<unknown> = [];
+      const result = yield* withFakeClaudeEnv(
+        {
+          output: JSON.stringify({ structured_output: { title: "Kept title" } }),
+          claudeConfig: { launchArgs: "--settings claude.json" },
+          routeModelCatalog: (catalog, _cwd, launchSettings) =>
+            Effect.sync(() => {
+              routedWith.push(launchSettings);
+              return catalog;
+            }),
+        },
+        (textGeneration) =>
+          textGeneration.generateThreadTitle({
+            cwd: providerStatusCacheDir,
+            message: "Name this thread",
+            modelSelection: reviewGuideInput.modelSelection,
+          }),
+      );
+      expect(result.title).toBe("Kept title");
+      // Says the file was left out, so routes from a probe that read it do not apply.
+      expect(routedWith).toEqual([{}]);
     }),
   );
 

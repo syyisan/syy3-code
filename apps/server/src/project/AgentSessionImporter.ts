@@ -4,6 +4,7 @@ import {
   DEFAULT_PROVIDER_INTERACTION_MODE,
   DEFAULT_RUNTIME_MODE,
   isRuntimeModeAbove,
+  linkOriginIsFenced,
   AgentSessionImportProjectChangedError,
   AgentSessionImportProjectNotFoundError,
   AgentSessionRestoreError,
@@ -797,6 +798,9 @@ const make = Effect.gen(function* () {
           runtimeMode: thread.runtimeMode,
           interactionMode: thread.interactionMode,
           cwd: thread.worktreePath ?? input.workspaceRoot,
+          ...(thread.linkOrigin !== undefined && linkOriginIsFenced(thread.linkOrigin)
+            ? { withholdProjectConfig: true as const }
+            : {}),
         },
         initialNativeThreadId: nativeThreadId,
         requireExistingSession: true,

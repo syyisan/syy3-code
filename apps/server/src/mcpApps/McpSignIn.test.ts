@@ -103,8 +103,14 @@ const makeHarness = Effect.fn("makeHarness")(function* (
     ...(options.toolOverrides === undefined ? {} : { toolOverrides: options.toolOverrides }),
   };
   const agent: Array<string> = [];
+  const withheld: Array<boolean | undefined> = [];
   const mcpSignIn: ProviderAdapter.ProviderAdapterV2McpSignIn = {
-    start: () => Effect.sync(() => (agent.push("start"), { authorizationUrl: AGENT_PAGE })),
+    start: ({ withholdProjectConfig }) =>
+      Effect.sync(() => {
+        agent.push("start");
+        withheld.push(withholdProjectConfig);
+        return { authorizationUrl: AGENT_PAGE };
+      }),
     complete: ({ callbackUrl }) => Effect.sync(() => void agent.push(callbackUrl)),
   };
   const signedOut = yield* Queue.unbounded<string>();
@@ -279,6 +285,7 @@ const makeHarness = Effect.fn("makeHarness")(function* (
       .pipe(Effect.map(({ servers: rows }) => rows.find(({ name }) => name === server)?.signIn));
   return {
     agent,
+    withheld,
     gateway,
     holds,
     mcpSessions,
@@ -484,12 +491,13 @@ it.live.each<{
 ])("T3 signs in for $name: $t3", ({ options, t3 }) =>
   Effect.gen(function* () {
     // Only T3 could sign this one in, so nothing but the thread rules it out.
-    const { agent, signIn, upstream } = yield* makeHarness(options, (base) => ({
+    const { agent, signIn, upstream, withheld } = yield* makeHarness(options, (base) => ({
       logs: http(`${base}/mcp`, { oauth: { clientId: "registered" } }),
     }));
     const { authorizationUrl } = yield* signIn.start(card, mine);
     assert.equal(authorizationUrl!.startsWith(upstream.base), t3);
     assert.deepEqual(agent, t3 ? [] : ["start"]);
+    assert.deepEqual(withheld, t3 ? [] : [options.linkOrigin !== undefined]);
     if (!t3) assert.equal(upstream.discoveries(), 0);
   }).pipe(Effect.scoped, Effect.provide(nodeLayer)),
 );

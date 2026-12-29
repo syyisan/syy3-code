@@ -136,6 +136,7 @@ const otherProject = {
 const adapter = {
   instanceId: modelSelection.instanceId,
   driver: ProviderDriverKind.make("codex"),
+  withholdsProjectConfig: true,
   getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
   planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
   openSession: () => Effect.die("provider execution is disabled in launch tests"),
@@ -148,6 +149,7 @@ const claudeModelSelection = {
 const claudeAdapter = {
   instanceId: claudeModelSelection.instanceId,
   driver: ProviderDriverKind.make("claudeAgent"),
+  withholdsProjectConfig: true,
   getCapabilities: () => Effect.succeed(ClaudeProviderCapabilitiesV2),
   planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
   openSession: () => Effect.die("provider execution is disabled in launch tests"),
@@ -4979,6 +4981,9 @@ const hangingTextGeneration = (started: Deferred.Deferred<void>) => {
         }),
         Layer.mock(TextGenerators.TextGenerators)({ runner: () => Effect.undefined }),
         ServerSettings.layerTest({ textGenerationFallback: "any" }),
+        ServerConfig.layerTest("/server", { prefix: "t3-launch-text-" }).pipe(
+          Layer.provide(NodeServices.layer),
+        ),
       ),
     ),
   );

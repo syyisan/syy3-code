@@ -97,6 +97,7 @@ import type {
   SDKResultMessage,
   SDKUserMessage,
   SessionCronSummary,
+  SettingSource,
 } from "@anthropic-ai/claude-agent-sdk";
 import { loadClaudeAgentSdk } from "../../provider/providerSdkImports.ts";
 import type {
@@ -230,6 +231,7 @@ import {
   discoverClaudeSkills,
   readClaudeLaunchArgSettings,
   readClaudeSettingsEnv,
+  withoutClaudeLaunchArgPathsIn,
 } from "../../provider/Drivers/ClaudeSkills.ts";
 import {
   compileClaudeModelSelection,
@@ -240,6 +242,8 @@ import * as McpGateway from "../../mcp/McpGateway.ts";
 import { cleanStdioCatalogs } from "../../mcp/StdioCatalog.ts";
 import {
   claudeProjectSettingsWithheld,
+  claudeThreadSettingSources,
+  claudeWithheldSettingSources,
   claudeSettingSourcesFor,
 } from "../../provider/claudeProjectSettings.ts";
 import * as PortScanner from "../../preview/PortScanner.ts";
@@ -3105,6 +3109,7 @@ export function makeClaudeQueryOptions(input: {
   readonly appendSystemPromptFileText?: string;
   // Flag settings, because a user's settings.json env beats the process env in Claude Code.
   readonly toolSearchOverride?: "true";
+  readonly withholdProjectConfig?: boolean;
 }): ClaudeAgentSdkQueryOptions {
   const compiledSelection = compileClaudeModelSelection(input.modelSelection, input.modelCatalog);
   const {
@@ -3134,6 +3139,12 @@ export function makeClaudeQueryOptions(input: {
     extraArgs["thinking-display"] !== "omitted";
   if (requestThinkingSummaries && extraArgs["thinking-display"] === undefined) {
     extraArgs["thinking-display"] = "summarized";
+  }
+  let settingSources: Array<SettingSource> | undefined;
+  if (input.withholdProjectConfig === true) {
+    // Claude Code obeys the last --setting-sources, so a launch argument would bring the project back.
+    delete extraArgs["setting-sources"];
+    settingSources = claudeWithheldSettingSources(input.settings);
   }
   const pluginDirectories =
     input.settings === undefined ? [] : claudeLaunchArgPluginDirectories(input.settings.launchArgs);
@@ -3282,6 +3293,7 @@ export function makeClaudeQueryOptions(input: {
     ...(pluginDirectories.length === 0
       ? {}
       : { plugins: pluginDirectories.map((path) => ({ type: "local" as const, path })) }),
+    ...(settingSources === undefined ? {} : { settingSources }),
     ...(Object.keys(extraArgs).length === 0 ? {} : { extraArgs }),
   };
   const additionalDirectories = [
@@ -4716,6 +4728,7 @@ export const resolveClaudeModeAvailability = Effect.fn("ClaudeAdapterV2.resolveM
     /** The SDK's user source is the host's home, so a custom one is read here. */
     readonly customHome: boolean;
     readonly cwd: string | null;
+    readonly withholdProjectConfig?: boolean;
     readonly fileSystem: FileSystem.FileSystem;
     readonly path: Path.Path;
   }) {
@@ -4730,9 +4743,16 @@ export const resolveClaudeModeAvailability = Effect.fn("ClaudeAdapterV2.resolveM
     // resolveSettings does not initialize remote-cache eligibility in the SDK host.
     // Keep the payload intact so the SDK also honors managedSourcesBehavior.
     const remote = yield* readBypassSettings(path.join(homePath, "remote-settings.json"));
-    const home = customHome ? yield* readBypassSettings(path.join(homePath, "settings.json")) : {};
+    const requested = claudeThreadSettingSources({
+      settings: input.settings,
+      customHome,
+      withholdProjectConfig: input.withholdProjectConfig === true,
+    });
+    const home = requested.readsHome
+      ? yield* readBypassSettings(path.join(homePath, "settings.json"))
+      : {};
     const { settingSources, withheld } = yield* claudeSettingSourcesFor(
-      customHome ? ["project", "local"] : ["user", "project", "local"],
+      requested.settingSources,
       cwd,
     ).pipe(
       Effect.provideService(FileSystem.FileSystem, fileSystem),
@@ -4829,6 +4849,10 @@ function requiresClaudeApproval(context: ActiveClaudeTurnContext): boolean {
   return policy.installPermissionCallback || policy.permissionMode === "bypassPermissions";
 }
 
+/** The folder whose own settings and skills apply to a turn, or null when only the user's do. */
+const claudeSettingsCwd = (policy: ProviderAdapter.ProviderAdapterV2RuntimePolicy) =>
+  policy.withholdProjectConfig === true ? null : policy.cwd;
+
 function claudeRuntimeQueryPolicyKey(policy: ClaudeRuntimeQueryPolicy): string {
   return JSON.stringify({
     permissionMode: policy.permissionMode,
@@ -4849,9 +4873,12 @@ export function claudeEffectiveQueryPolicyKey(
   },
   // Folders are fixed when a query starts, so a changed list needs a new one.
   workspace?: ProviderAdapter.ProviderAdapterV2RuntimePolicy["workspace"],
+  // Setting sources are fixed too; adopting a moved thread lifts this one.
+  withholdProjectConfig?: boolean,
 ): string {
   return JSON.stringify({
     workspace,
+    withholdProjectConfig,
     runtimePolicy: claudeRuntimeQueryPolicyKey({
       ...queryPolicy,
       ...(mcpOverrides.allowedTools === undefined
@@ -7208,6 +7235,7 @@ export interface ClaudeAdapterV2Options {
     catalog: ClaudeModelCatalog,
     cwd: string | null,
     launchSettings?: ClaudeSdkSettings,
+    withholdProjectConfig?: boolean,
   ) => Effect.Effect<ClaudeModelCatalog>;
   readonly continuationRequests?: {
     readonly offer: (
@@ -7291,15 +7319,30 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
   // Sessions Claude Code reported gone on resume; resumeThread fails them into a fresh session.
   // Adapter-wide because an idle provider session closes before the user resends.
   const missingNativeThreads = new Set<string>();
-  const resolveBypassAvailability = (cwd: string | null) =>
-    resolveClaudeModeAvailability({
-      settings: adapterOptions.settings,
+  const threadSettings = Effect.fnUntraced(
+    function* ({ cwd, withholdProjectConfig }: ProviderAdapter.ProviderAdapterV2RuntimePolicy) {
+      if (withholdProjectConfig !== true) return adapterOptions.settings;
+      return {
+        ...adapterOptions.settings,
+        launchArgs: yield* withoutClaudeLaunchArgPathsIn(adapterOptions.settings.launchArgs, cwd),
+      };
+    },
+    Effect.provideService(FileSystem.FileSystem, fileSystem),
+    Effect.provideService(Path.Path, path),
+  );
+  const resolveBypassAvailability = Effect.fnUntraced(function* (
+    policy: ProviderAdapter.ProviderAdapterV2RuntimePolicy,
+  ) {
+    return yield* resolveClaudeModeAvailability({
+      settings: yield* threadSettings(policy),
       homePath,
       customHome,
-      cwd,
+      cwd: policy.cwd,
+      withholdProjectConfig: policy.withholdProjectConfig === true,
       fileSystem,
       path,
     });
+  });
   const routeModelCatalog = adapterOptions.routeModelCatalog ?? Effect.succeed;
 
   const projectSettingsFile = Effect.fnUntraced(
@@ -7315,15 +7358,17 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
   // Claude Code's own subagent TTL setting, in its precedence order. Unset or unreadable means
   // Anthropic's default applies.
   const resolveSubagentPromptCacheTtl = Effect.fn("ClaudeAdapterV2.resolveSubagentPromptCacheTtl")(
-    function* (cwd: string | null) {
+    function* ({ cwd, withholdProjectConfig }: ProviderAdapter.ProviderAdapterV2RuntimePolicy) {
       const fromEnvironment = decodeClaudePromptCacheTtl(
         adapterOptions.environment.CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL,
       );
       if (Option.isSome(fromEnvironment)) return fromEnvironment.value;
-      const { settingSources } = yield* claudeSettingSourcesFor(
-        customHome ? ["project", "local"] : ["user", "project", "local"],
-        cwd,
-      ).pipe(
+      const requested = claudeThreadSettingSources({
+        settings: adapterOptions.settings,
+        customHome,
+        withholdProjectConfig: withholdProjectConfig === true,
+      });
+      const { settingSources } = yield* claudeSettingSourcesFor(requested.settingSources, cwd).pipe(
         Effect.provideService(FileSystem.FileSystem, fileSystem),
         Effect.provideService(Path.Path, path),
       );
@@ -7335,7 +7380,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           }),
         catch: (cause) => queryRunnerError(cause, "resolveSettings"),
       }).pipe(Effect.orElseSucceed(() => undefined));
-      const home = customHome
+      const home = requested.readsHome
         ? yield* fileSystem.readFileString(path.join(homePath, "settings.json")).pipe(
             Effect.flatMap(decodeClaudeSubagentCacheSettings),
             Effect.orElseSucceed(() => ({ subagentPromptCacheTtl: undefined })),
@@ -7364,7 +7409,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 : yield* projectSettingsFile(cwd, "settings.local.json")),
               ...(yield* projectSettingsFile(cwd, "settings.json")),
             ]),
-        path.join(homePath, "settings.json"),
+        ...(cwd === null && !claudeWithheldSettingSources(adapterOptions.settings).includes("user")
+          ? []
+          : [path.join(homePath, "settings.json")]),
       ];
     },
   );
@@ -7485,12 +7532,15 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
     return "";
   });
 
-  const userInvocableSkills = (cwd: string | null) =>
-    discoverClaudeSkills(
-      adapterOptions.settings,
-      cwd ?? undefined,
-      adapterOptions.environment,
-    ).pipe(
+  const userInvocableSkills = (policy: ProviderAdapter.ProviderAdapterV2RuntimePolicy) =>
+    threadSettings(policy).pipe(
+      Effect.flatMap((settings) =>
+        discoverClaudeSkills(
+          settings,
+          claudeSettingsCwd(policy) ?? undefined,
+          adapterOptions.environment,
+        ),
+      ),
       Effect.map(
         (skills) =>
           new Map(
@@ -7512,6 +7562,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
     `${nativeThreadId}\u0000${server}`;
 
   return ProviderAdapter.ProviderAdapterV2.of({
+    withholdsProjectConfig: true,
     instanceId: adapterOptions.instanceId,
     driver: CLAUDE_PROVIDER,
     // A restart drops the state of stdio MCP servers, and can miss the prompt cache behind a
@@ -7607,8 +7658,11 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
         const resultLedgerUsage = new WeakMap<SDKMessage, ClaudeLedgerUsage>();
         const resultsReportingNewContextWindow = new WeakSet<SDKMessage>();
         // A worktree handoff changes the project settings even within one session.
-        let bypassCache: { cwd: string | null; availability: ClaudeBypassAvailability } | null =
-          null;
+        let bypassCache: {
+          cwd: string | null;
+          withholdProjectConfig: true | undefined;
+          availability: ClaudeBypassAvailability;
+        } | null = null;
         const queryPolicyForTurn = Effect.fnUntraced(function* (
           turnInput: ProviderAdapter.ProviderAdapterV2TurnInput,
         ) {
@@ -7617,16 +7671,22 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           ) {
             return claudeRuntimeQueryPolicyForRuntimePolicy(turnInput.runtimePolicy);
           }
-          const cwd = turnInput.runtimePolicy.cwd;
-          if (bypassCache === null || bypassCache.cwd !== cwd) {
-            const resolved = yield* resolveBypassAvailability(cwd).pipe(Effect.option);
+          const { cwd, withholdProjectConfig } = turnInput.runtimePolicy;
+          if (
+            bypassCache === null ||
+            bypassCache.cwd !== cwd ||
+            bypassCache.withholdProjectConfig !== withholdProjectConfig
+          ) {
+            const resolved = yield* resolveBypassAvailability(turnInput.runtimePolicy).pipe(
+              Effect.option,
+            );
             if (Option.isNone(resolved)) {
               return claudeRuntimeQueryPolicyForRuntimePolicy(turnInput.runtimePolicy, {
                 bypassDisabled: true,
                 autoDisabled: false,
               });
             }
-            bypassCache = { cwd, availability: resolved.value };
+            bypassCache = { cwd, withholdProjectConfig, availability: resolved.value };
           }
           return claudeRuntimeQueryPolicyForRuntimePolicy(
             turnInput.runtimePolicy,
@@ -7655,7 +7715,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             const oldest = announcedAutoFallbacks.values().next().value;
             if (oldest !== undefined) announcedAutoFallbacks.delete(oldest);
           }
-          const availability = yield* resolveBypassAvailability(turn.input.runtimePolicy.cwd).pipe(
+          const availability = yield* resolveBypassAvailability(turn.input.runtimePolicy).pipe(
             Effect.option,
           );
           const notice = claudeAutoModeUnavailableNotice(
@@ -15379,8 +15439,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 ? undefined
                 : customClaudeApiEndpointHost(
                     (yield* readClaudeSettingsEnv(
-                      adapterOptions.settings,
-                      context.input.runtimePolicy.cwd ?? undefined,
+                      yield* threadSettings(context.input.runtimePolicy),
+                      claudeSettingsCwd(context.input.runtimePolicy) ?? undefined,
                       adapterOptions.environment,
                     ).pipe(
                       Effect.provideService(FileSystem.FileSystem, fileSystem),
@@ -16542,7 +16602,12 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
         );
 
         const routedCatalogFor = (live: ClaudeLiveQueryContext) =>
-          routeModelCatalog(modelCatalog, live.settingsCwd, live.launchArgSettings);
+          routeModelCatalog(
+            modelCatalog,
+            live.settingsCwd,
+            live.launchArgSettings ?? {},
+            live.runtimePolicy.withholdProjectConfig,
+          );
 
         const applySelectionLiveUnlocked = Effect.fnUntraced(function* (
           live: ClaudeLiveQueryContext,
@@ -16676,10 +16741,13 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             queryPolicy,
             mcpOverrides,
             turnInput.runtimePolicy.workspace,
+            turnInput.runtimePolicy.withholdProjectConfig,
           );
           const queryPolicyKeyWithoutWorkspace = claudeEffectiveQueryPolicyKey(
             queryPolicy,
             mcpOverrides,
+            undefined,
+            turnInput.runtimePolicy.withholdProjectConfig,
           );
           const resumeSessionAt = yield* getNativeConversationHeadId(turnInput.providerThread);
           // Continuations keep the live process regardless of selection; one the process can
@@ -16744,8 +16812,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             existing.nativeThreadId === nativeThreadId &&
             existing.queryPolicyKey === queryPolicyKey &&
             !hasClaudeQueryEnded(existing);
+          const claudeSettings = yield* threadSettings(turnInput.runtimePolicy);
           const readLaunchSettings = readClaudeLaunchArgSettings({
-            settings: adapterOptions.settings,
+            settings: claudeSettings,
             cwd: turnInput.runtimePolicy.cwd,
             fileSystem,
             path,
@@ -16753,10 +16822,12 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           let launchArgSettings = reuseLaunchSettings
             ? existing.launchArgSettings
             : yield* readLaunchSettings;
+          const settingsCwd = claudeSettingsCwd(turnInput.runtimePolicy);
           let catalog = yield* routeModelCatalog(
             modelCatalog,
-            turnInput.runtimePolicy.cwd,
-            launchArgSettings,
+            settingsCwd,
+            launchArgSettings ?? {},
+            turnInput.runtimePolicy.withholdProjectConfig,
           );
           let compiledSelection = compileClaudeModelSelection(turnInput.modelSelection, catalog);
           yield* awaitSelectionApply;
@@ -16855,8 +16926,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             launchArgSettings = yield* readLaunchSettings;
             catalog = yield* routeModelCatalog(
               modelCatalog,
-              turnInput.runtimePolicy.cwd,
-              launchArgSettings,
+              settingsCwd,
+              launchArgSettings ?? {},
+              turnInput.runtimePolicy.withholdProjectConfig,
             );
             compiledSelection = compileClaudeModelSelection(turnInput.modelSelection, catalog);
           }
@@ -16865,12 +16937,12 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           const [appendSystemPromptFileText, startupEnvSettings] = yield* Effect.all(
             [
               readClaudeAppendSystemPromptFile({
-                settings: adapterOptions.settings,
+                settings: claudeSettings,
                 cwd: turnInput.runtimePolicy.cwd,
                 fileSystem,
                 path,
               }),
-              resolveStartupSettings(turnInput.runtimePolicy.cwd, launchArgSettings),
+              resolveStartupSettings(settingsCwd, launchArgSettings),
             ],
             { concurrency: "unbounded" },
           );
@@ -16936,7 +17008,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               ? {}
               : { workspace: turnInput.runtimePolicy.workspace }),
             attachmentsDir,
-            settings: adapterOptions.settings,
+            settings: claudeSettings,
             // Delegated threads have no one typing, so they never ask for suggestions.
             promptSuggestions:
               !isDelegatedAppThread(turnInput.appThread) && (yield* promptSuggestionsEnabled),
@@ -16945,7 +17017,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               adapterOptions.environment,
               turnInput.appThread,
               turnInput.appThread.lineage.relationshipToParent === "subagent"
-                ? yield* resolveSubagentPromptCacheTtl(turnInput.runtimePolicy.cwd)
+                ? yield* resolveSubagentPromptCacheTtl(turnInput.runtimePolicy)
                 : undefined,
               shouldResume,
             ),
@@ -16970,6 +17042,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             supportedDialogKinds: ["resume_return"],
             ...(appendSystemPromptFileText === undefined ? {} : { appendSystemPromptFileText }),
             ...(toolSearchOverride === undefined ? {} : { toolSearchOverride }),
+            withholdProjectConfig: turnInput.runtimePolicy.withholdProjectConfig === true,
           });
           if (shouldResume) {
             yield* adoptClaudeSessionTaskList({
@@ -17048,7 +17121,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             options: queryOptions,
             queryPolicy,
             nativeThreadId,
-            settingsCwd: turnInput.runtimePolicy.cwd,
+            settingsCwd,
             launchArgSettings,
             query: querySession,
             queryPolicyKey: openedQueryPolicyKey,
@@ -17236,7 +17309,11 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                       !context.stopping && (yield* Ref.get(queryContext))?.query === querySession;
                     if (live) {
                       yield* markOpenedNativeThread(context.nativeThreadId);
-                      if (reportedCwd !== null && adapterOptions.onSessionInit) {
+                      if (
+                        reportedCwd !== null &&
+                        turnInput.runtimePolicy.withholdProjectConfig !== true &&
+                        adapterOptions.onSessionInit
+                      ) {
                         yield* adapterOptions.onSessionInit(reportedCwd);
                       }
                     }
@@ -17411,7 +17488,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 appliedSessionTitles.set(nativeThreadId, recordedTitle);
               }
             }
-            const loadTurnSkills = userInvocableSkills(turnInput.runtimePolicy.cwd).pipe(
+            const loadTurnSkills = userInvocableSkills(turnInput.runtimePolicy).pipe(
               Effect.tap((loaded) =>
                 Effect.sync(() => {
                   runningTurnSkills.set(turnInput.providerThread.id, {
@@ -18158,7 +18235,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             }
             // A skill expands only from a `/name` block, which Claude Code holds for a turn of its own,
             // so a steer naming one would sit unread until this turn ends. Declining runs it next.
-            const skills = yield* userInvocableSkills(currentTurn.input.runtimePolicy.cwd);
+            const skills = yield* userInvocableSkills(currentTurn.input.runtimePolicy);
             if (planClaudeSkillDispatch(turnInput.message.text, skills) !== undefined) {
               return yield* new ProviderAdapter.ProviderAdapterSteerDeclinedError({
                 driver: CLAUDE_PROVIDER,

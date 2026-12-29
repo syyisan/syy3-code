@@ -1385,6 +1385,8 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
   });
 
   return ProviderAdapter.ProviderAdapterV2.of({
+    // A server the user runs has read its own config; T3 only sets the environment of one it starts.
+    withholdsProjectConfig: options.settings.serverUrl.trim().length === 0,
     instanceId: options.instanceId,
     driver: OPENCODE_PROVIDER,
     checksVersionAtHandshake: true,
@@ -1405,6 +1407,10 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
         const cwd = input.runtimePolicy.cwd ?? host.paths.cwd;
         const mcpSession = yield* mcpSessions.read(input.threadId);
         const backgroundCompactionEnabled = input.backgroundCompaction ?? Effect.succeed(false);
+        const environment = yield* (options.gateway ?? unmanagedOpenCodeGatewaySource).forSession(
+          options.environment,
+          mcpSession,
+        );
         const connection = yield* runtime.connectToOpenCodeServer({
           binaryPath: options.settings.binaryPath,
           directory: cwd,
@@ -1412,10 +1418,10 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
           ...(settingsSecretLiteral(options.settings.serverPassword)
             ? { serverPassword: settingsSecretLiteral(options.settings.serverPassword) }
             : {}),
-          environment: yield* (options.gateway ?? unmanagedOpenCodeGatewaySource).forSession(
-            options.environment,
-            mcpSession,
-          ),
+          environment:
+            input.runtimePolicy.withholdProjectConfig === true
+              ? { ...environment, OPENCODE_DISABLE_PROJECT_CONFIG: "1" }
+              : environment,
         });
         const broken = brokenVersionDetail({
           name: "OpenCode",

@@ -696,6 +696,7 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
     instanceId: ProviderInstanceId.make("codex"),
     driver: options.driver ?? CODEX_DRIVER,
     ...(options.viewedIdlePolicy ? { viewedIdlePolicy: options.viewedIdlePolicy } : {}),
+    withholdsProjectConfig: true,
     getCapabilities: () => Effect.succeed(options.capabilities ?? CodexCapabilities),
     threadTools: options.threadTools ?? Effect.succeed({ mcpServers: true, skills: true }),
     planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" }),

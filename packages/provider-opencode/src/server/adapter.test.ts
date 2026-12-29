@@ -230,6 +230,8 @@ const makeOpenCodeRuntimeHarness = Effect.fn("makeOpenCodeRuntimeHarness")(funct
     readonly interactionMode?: ProviderAdapter.ProviderAdapterV2RuntimePolicy["interactionMode"];
     readonly attachments?: ProviderAdapter.ProviderAdapterV2TurnInput["message"]["attachments"];
     readonly backgroundCompaction?: boolean | Effect.Effect<boolean>;
+    readonly withholdProjectConfig?: true;
+    readonly onConnect?: (environment: NodeJS.ProcessEnv | undefined) => void;
   } = {},
 ) {
   const instanceId = ProviderInstanceId.make(`opencode-${suffix}`);
@@ -242,6 +244,7 @@ const makeOpenCodeRuntimeHarness = Effect.fn("makeOpenCodeRuntimeHarness")(funct
   const policy = runtimePolicy("full-access", {
     cwd: "/workspace",
     interactionMode: turnSettings.interactionMode ?? "default",
+    ...(turnSettings.withholdProjectConfig ? { withholdProjectConfig: true } : {}),
   });
   const adapter = yield* makeOpenCodeAdapterV2({
     instanceId,
@@ -249,12 +252,15 @@ const makeOpenCodeRuntimeHarness = Effect.fn("makeOpenCodeRuntimeHarness")(funct
     environment: {},
   }).pipe(
     Effect.provideService(OpenCodeRuntime.OpenCodeRuntime, {
-      connectToOpenCodeServer: () =>
-        Effect.succeed({
-          url: "http://test.invalid",
-          version: "1.14.19",
-          external: turnSettings.exitCode === undefined,
-          exitCode: turnSettings.exitCode ?? null,
+      connectToOpenCodeServer: (server: { readonly environment?: NodeJS.ProcessEnv }) =>
+        Effect.sync(() => {
+          turnSettings.onConnect?.(server.environment);
+          return {
+            url: "http://test.invalid",
+            version: "1.14.19",
+            external: turnSettings.exitCode === undefined,
+            exitCode: turnSettings.exitCode ?? null,
+          };
         }),
       createOpenCodeSdkClient: () => client,
     } as unknown as OpenCodeRuntime.OpenCodeRuntime["Service"]),
@@ -633,6 +639,36 @@ const makeBackgroundCompactionHarness = Effect.fn("makeBackgroundCompactionHarne
 });
 
 describe("OpenCodeAdapterV2", () => {
+  it.effect("starts without the folder's configuration only when it is withheld", () =>
+    Effect.gen(function* () {
+      const disabled: Array<string | undefined> = [];
+      for (const settings of [{}, { withholdProjectConfig: true as const }]) {
+        yield* makeOpenCodeRuntimeHarness(
+          `project-config-${disabled.length}`,
+          "ses_project_config",
+          {
+            event: { subscribe: async () => ({ stream: asyncEventStream().stream }) },
+            session: {
+              create: async () => ({
+                data: { id: "ses_project_config", time: { created: 1, updated: 1 } },
+              }),
+            },
+          },
+          {},
+          {
+            ...settings,
+            onConnect: (environment) =>
+              disabled.push(environment?.["OPENCODE_DISABLE_PROJECT_CONFIG"]),
+          },
+        );
+      }
+      assert.deepEqual(disabled, [undefined, "1"]);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(Layer.merge(IdAllocator.layer, McpProviderSessions.layer)),
+    ),
+  );
+
   it.effect("cleans abandoned native descendants before registering their root thread", () =>
     Effect.gen(function* () {
       const aborted: string[] = [];

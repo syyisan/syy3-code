@@ -3,6 +3,7 @@ import { useTimelineTurnAction } from "./chat/timelineTurnAction";
 import { switchToRecentThread } from "./recentThreads/recentThreadVisitsStore";
 import { commandLabel } from "./settings/KeybindingsSettings.logic";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import { providerScanCwd } from "@t3tools/client-runtime/providerSkills";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { m, type MessageResolver } from "../i18n/messages";
 import { ThreadContextDragGhost } from "./chat/ThreadContextDragGhost";
@@ -1925,11 +1926,12 @@ function OpenCommandPaletteDialog(props: {
         });
         const project = projectByKey.get(`${environmentId}:${thread.projectId}`);
         if (!project) return;
+        const cwd = providerScanCwd(thread, thread.worktreePath ?? project.workspaceRoot);
         const refreshed = await refreshProviders({
           environmentId,
           input: {
             instanceId: thread.runtime?.providerInstanceId ?? thread.modelSelection.instanceId,
-            cwd: thread.worktreePath ?? project.workspaceRoot,
+            ...(cwd === null ? {} : { cwd }),
             fresh: true,
           },
         });

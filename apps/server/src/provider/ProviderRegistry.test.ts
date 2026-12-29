@@ -10,6 +10,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import type { ModelInfo } from "@anthropic-ai/claude-agent-sdk";
 import { describe, it, assert, expect } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
+import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -294,6 +295,7 @@ const makeWorkspaceRescanHarness = Effect.gen(function* () {
     instances,
     changes,
     registry,
+    serverFolder: Context.get(services, ServerConfig.ServerConfig).providerStatusCacheDir,
     gate,
     scans,
     nextScan,
@@ -3190,6 +3192,26 @@ it.layer(
         yield* h.drainRescans;
         assert.deepEqual(yield* h.skillsOf("/workspace"), ["linked"]);
         assert.isString(yield* h.rescannedAtOf);
+      }),
+    );
+
+    it.effect("leaves a cwd alone that the server's own folder stands in for", () =>
+      Effect.gen(function* () {
+        const h = yield* makeWorkspaceRescanHarness;
+        yield* h.seed("/barrier");
+        const pending = yield* h.registry
+          .refreshWorkspaceSnapshot({
+            instanceId: h.first.instance.instanceId,
+            cwd: "/workspace",
+            scanCwd: h.serverFolder,
+          })
+          .pipe(Effect.forkChild);
+        const complete = yield* h.nextScan(h.serverFolder);
+        yield* complete("environment");
+        yield* Fiber.join(pending);
+        yield* h.registry.rescanWorkspace("/workspace");
+        yield* h.drainRescans;
+        assert.deepEqual(yield* h.skillsOf("/workspace"), ["environment"]);
       }),
     );
 

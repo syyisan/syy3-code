@@ -924,6 +924,7 @@ it.effect.each(PREFLIGHT_PRIMARY_STATES)("text generation preflight: %s", (prima
             resolveLink: () => Effect.die("unused"),
           }),
           ProviderInstallationGate.layer,
+          layerCodexTextGenerationTest,
         ),
       ),
     );
@@ -1045,6 +1046,7 @@ it.effect.each(["openrouter", "opencode"] as const)(
                 resolveLink: () => Effect.die("unused"),
               }),
               ProviderInstallationGate.layer,
+              layerCodexTextGenerationTest,
             ),
           ),
         );

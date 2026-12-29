@@ -79,6 +79,8 @@ function buildNoNameAcpSpawnInput(
 function makeNoNameAcpAdapterFlavor(options: NoNameAdapterV2Options): AcpAdapterV2Flavor {
   return {
     driver: NONAME_PROVIDER,
+    // Not checked whether the agent reads the project's own settings, or can be told not to.
+    withholdsProjectConfig: "unknown",
     runtimeHarness: "NoName",
     capabilities: NoNameProviderCapabilitiesV2,
     ignoresMcpServers: true,

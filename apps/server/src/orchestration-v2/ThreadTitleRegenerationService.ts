@@ -3,6 +3,7 @@ import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { isAttachmentOnlyBootstrapPrompt } from "@t3tools/shared/composerContextReferences";
 import {
   CommandId,
+  linkOriginIsFenced,
   type ChatAttachment,
   type MessageId,
   type OrchestrationV2AppThread,
@@ -230,6 +231,9 @@ const make = Effect.gen(function* () {
         instructions: settings.threadTitleInstructions,
         modelSelection: settings.textGenerationModelSelection,
         projectId: projection.thread.projectId,
+        withholdProjectConfig:
+          projection.thread.linkOrigin !== undefined &&
+          linkOriginIsFenced(projection.thread.linkOrigin),
       });
       const generatedTitle = result.title.trim();
       return generatedTitle === "New thread" ||

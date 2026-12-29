@@ -48,7 +48,10 @@ export const resolveClaudeModelSettingsKey = Effect.fn("resolveClaudeModelSettin
 ) {
   // The SDK reads the local file from cwd, Claude Code from the main checkout's root. No key, so
   // no routes, when that root file touches model settings.
-  const localDirectory = cwd === null ? null : yield* claudeLocalSettingsDirectory(cwd);
+  const localDirectory =
+    cwd === null || !settingSources.includes("local")
+      ? null
+      : yield* claudeLocalSettingsDirectory(cwd);
   // A project file left unread may point an alias at another model, so there is no key either.
   // Checking cwd is enough: only Windows withholds files, and there `localDirectory` is cwd.
   if ((yield* claudeSettingSourcesFor(settingSources, cwd)).withheld) return undefined;
@@ -87,25 +90,36 @@ type ReportedModel = Pick<ClaudeModelInfo, "value" | "resolvedModel">;
  * as the probe's cwd did. `settle` releases turns waiting for the first probe, whatever its outcome.
  */
 export const makeClaudeCodeModelRoutes = Effect.fn("makeClaudeCodeModelRoutes")(function* (
-  settingsKey: (cwd: string | null) => Effect.Effect<string | undefined>,
+  settingsKey: (
+    cwd: string | null,
+    withholdProjectConfig: boolean,
+  ) => Effect.Effect<string | undefined>,
   probeCwd: string,
 ) {
   const firstProbeSettled = yield* Deferred.make<void>();
   const reported = yield* Ref.make<{
     readonly models: ReadonlyArray<ReportedModel>;
     readonly settingsKey: string | undefined;
-  }>({ models: [], settingsKey: undefined });
+    readonly usedLaunchAuth: boolean;
+  }>({ models: [], settingsKey: undefined, usedLaunchAuth: false });
   return {
     record: Effect.fn("ClaudeCodeModelRoutes.record")(function* (
       models: ReadonlyArray<ReportedModel>,
+      usedLaunchAuth = false,
     ) {
-      yield* Ref.set(reported, { models, settingsKey: yield* settingsKey(probeCwd) });
+      yield* Ref.set(reported, {
+        models,
+        settingsKey: yield* settingsKey(probeCwd, false),
+        usedLaunchAuth,
+      });
     }),
     settle: Deferred.succeed(firstProbeSettled, undefined).pipe(Effect.asVoid),
     route: Effect.fn("ClaudeCodeModelRoutes.route")(function* (
       base: ClaudeModelCatalog,
       cwd: string | null,
+      /** Undefined when the caller has not read them, `{}` when there are none. */
       launchSettings?: ClaudeSdkSettings,
+      withholdProjectConfig = false,
     ) {
       // Leave room for the sequential version and capability probes before falling back once;
       // an expired wait counts as settled so later calls do not wait again.
@@ -114,12 +128,14 @@ export const makeClaudeCodeModelRoutes = Effect.fn("makeClaudeCodeModelRoutes")(
         Effect.andThen(Deferred.succeed(firstProbeSettled, undefined)),
       );
       if (claudeModelSettingsKey(launchSettings ?? {}) !== NO_MODEL_SETTINGS_KEY) return base;
-      const { models, settingsKey: probeKey } = yield* Ref.get(reported);
+      const { models, settingsKey: probeKey, usedLaunchAuth } = yield* Ref.get(reported);
+      // The turn's own launch settings name no endpoint, so the probe asked another backend.
+      if (launchSettings !== undefined && usedLaunchAuth) return base;
       const routed = withClaudeCodeModelRoutes(base, models);
       // Project settings can point an alias at another model, so routes hold only where the
       // cwd resolves the same model settings as the probe's.
       if (routed === base || probeKey === undefined) return base;
-      return (yield* settingsKey(cwd)) === probeKey ? routed : base;
+      return (yield* settingsKey(cwd, withholdProjectConfig)) === probeKey ? routed : base;
     }),
   };
 });

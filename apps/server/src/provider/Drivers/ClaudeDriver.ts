@@ -53,6 +53,7 @@ import {
   makeClaudeCodeModelRoutes,
   resolveClaudeModelSettingsKey,
 } from "../ClaudeCodeModelRoutes.ts";
+import { claudeThreadSettingSources } from "../claudeProjectSettings.ts";
 import {
   defaultProviderContinuationIdentity,
   type ProviderDriver,
@@ -182,9 +183,13 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
     // Only a successful probe records routes, so a failed one never sends turns back to slugs
     // the backend rejects.
     const modelRoutes = yield* makeClaudeCodeModelRoutes(
-      (cwd) =>
+      (cwd, withholdProjectConfig) =>
         resolveClaudeModelSettingsKey(
-          customHome ? ["project", "local"] : ["user", "project", "local"],
+          claudeThreadSettingSources({
+            settings: effectiveConfig,
+            customHome,
+            withholdProjectConfig,
+          }).settingSources,
           cwd,
         ).pipe(
           Effect.provideService(FileSystem.FileSystem, fileSystem),
@@ -246,7 +251,9 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
         ),
         Effect.tap(({ capabilities }) =>
           Ref.set(lastGoodCapabilities, capabilities).pipe(
-            Effect.andThen(modelRoutes.record(capabilities.models ?? [])),
+            Effect.andThen(
+              modelRoutes.record(capabilities.models ?? [], capabilities.usedLaunchAuth),
+            ),
           ),
         ),
         Effect.ensuring(modelRoutes.settle),

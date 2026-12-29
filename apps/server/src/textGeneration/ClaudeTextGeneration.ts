@@ -1,3 +1,4 @@
+import type { Settings as ClaudeSdkSettings } from "@anthropic-ai/claude-agent-sdk";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
@@ -39,6 +40,7 @@ import {
 import {
   readClaudeLaunchArgSettings,
   readClaudeUserSettings,
+  withoutClaudeLaunchArgPathsIn,
 } from "../provider/Drivers/ClaudeSkills.ts";
 import { resolveAttachmentPath } from "../attachmentStore.ts";
 import * as ServerConfig from "../config.ts";
@@ -133,6 +135,7 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
   routeModelCatalog: (
     catalog: ClaudeModelCatalog,
     cwd: string,
+    launchSettings?: ClaudeSdkSettings,
   ) => Effect.Effect<ClaudeModelCatalog> = Effect.succeed,
 ) {
   const commandSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
@@ -145,6 +148,14 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
   );
   // Models that failed with images and then succeeded without them; later runs skip the image attempt.
   const textOnlyModels = new Set<string>();
+
+  const withoutServerFolderPaths = withoutClaudeLaunchArgPathsIn(
+    claudeSettings.launchArgs,
+    serverConfig.providerStatusCacheDir,
+  ).pipe(
+    Effect.provideService(FileSystem.FileSystem, fileSystem),
+    Effect.provideService(Path.Path, path),
+  );
 
   const readStreamAsString = <E>(
     operation: string,
@@ -231,7 +242,27 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
             ),
           )
         : cwd;
-    const catalog = yield* routeModelCatalog(yield* scopedModelCatalog, workingDirectory);
+    const runsInServerFolder = cwd === serverConfig.providerStatusCacheDir;
+    const launchArgSettings = yield* readClaudeLaunchArgSettings({
+      // Run from the server's own folder, a relative path in the launch arguments names nothing.
+      settings: runsInServerFolder
+        ? { launchArgs: yield* withoutServerFolderPaths }
+        : claudeSettings,
+      // The investigated checkout holds the change under review, not the user's files.
+      cwd: investigate?.projectCwd ?? cwd,
+      fileSystem,
+      path,
+    }).pipe(
+      Effect.mapError(
+        (cause) => new TextGenerationError({ operation, detail: cause.message, cause }),
+      ),
+    );
+    const catalog = yield* routeModelCatalog(
+      yield* scopedModelCatalog,
+      workingDirectory,
+      // Without its relative paths the run may miss the endpoint that the model probe used.
+      runsInServerFolder ? (launchArgSettings ?? {}) : undefined,
+    );
     const resolvedModelSelection = {
       ...modelSelection,
       model: resolveClaudeModelSlug(catalog, modelSelection.model),
@@ -268,17 +299,6 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
         : undefined;
     const fastMode =
       fastModeDescriptor?.type === "boolean" ? fastModeDescriptor.currentValue : undefined;
-    const launchArgSettings = yield* readClaudeLaunchArgSettings({
-      settings: claudeSettings,
-      // The investigated checkout holds the change under review, not the user's files.
-      cwd: investigate?.projectCwd ?? cwd,
-      fileSystem,
-      path,
-    }).pipe(
-      Effect.mapError(
-        (cause) => new TextGenerationError({ operation, detail: cause.message, cause }),
-      ),
-    );
     const settings = {
       ...(investigate
         ? investigationSettings(

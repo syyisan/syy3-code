@@ -18,6 +18,7 @@ import {
   makeMuseEnvironment,
   museApprovalMode,
   museLaunch,
+  museServeArgs,
   museVerbatimPath,
   museWorkspaceRoot,
   type MuseSdkHost,
@@ -84,6 +85,17 @@ describe("Muse SDK host", () => {
       expect(Object.keys(source)).toContain(key);
     },
   );
+
+  it("leaves the workspace untrusted when its configuration is withheld", () => {
+    const trusted = (withholdProjectConfig?: boolean) =>
+      museServeArgs({
+        runtimeMode: "full-access",
+        ...(withholdProjectConfig === undefined ? {} : { withholdProjectConfig }),
+      }).includes("--trust-workspace");
+    expect(trusted()).toBe(true);
+    expect(trusted(false)).toBe(true);
+    expect(trusted(true)).toBe(false);
+  });
 
   it("selects full access explicitly and keeps other runtime modes sandboxed", async () => {
     for (const mode of ["approval-required", "auto-accept-edits", "auto", "full-access"] as const) {

@@ -550,6 +550,8 @@ function makeKiroAcpAdapterFlavor(options: KiroAdapterV2Options): AcpAdapterV2Fl
   const stripSteeringNote = makeKiroSteeringNoteFilter();
   return {
     driver: KIRO_PROVIDER,
+    // Kiro has no switch for the workspace's `.kiro` settings.
+    withholdsProjectConfig: false,
     runtimeHarness: "Kiro",
     capabilities: KiroProviderCapabilitiesV2,
     // Kiro V3 loads the user's hooks only when the client opts in. `v2` makes

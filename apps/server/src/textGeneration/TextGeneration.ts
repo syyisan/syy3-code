@@ -23,6 +23,7 @@ import {
   localTextGenerationModelSelection,
   withLowReasoningOption,
 } from "@t3tools/shared/serverSettings";
+import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import type { ProviderTextGeneration } from "@t3tools/provider-core/server/textGeneration";
 import { TextGenerationError } from "@t3tools/contracts";
@@ -88,6 +89,14 @@ export const make = Effect.gen(function* () {
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const installationGate = yield* ProviderInstallationGate.ProviderInstallationGate;
   const textGenerators = yield* TextGenerators.TextGenerators;
+  const { providerStatusCacheDir } = yield* ServerConfig.ServerConfig;
+  // The prompt carries all the context, so any provider can write it from the server's own folder.
+  const providerInput = <
+    I extends { readonly cwd: string; readonly withholdProjectConfig?: boolean | undefined },
+  >(
+    input: I,
+  ): I =>
+    input.withholdProjectConfig === true ? { ...input, cwd: providerStatusCacheDir } : input;
   const generate = Effect.fn("TextGeneration.generate")(function* <A>(
     operation: TextGenerationOp,
     requested: ModelSelection,
@@ -249,7 +258,8 @@ export const make = Effect.gen(function* () {
         "generateCommitMessage",
         input.modelSelection,
         input.projectId,
-        (service, modelSelection) => service.generateCommitMessage({ ...input, modelSelection }),
+        (service, modelSelection) =>
+          service.generateCommitMessage({ ...providerInput(input), modelSelection }),
       );
     }),
     generatePrContent: Effect.fn("TextGeneration.generatePrContent")(function (input) {
@@ -257,7 +267,8 @@ export const make = Effect.gen(function* () {
         "generatePrContent",
         input.modelSelection,
         input.projectId,
-        (service, modelSelection) => service.generatePrContent({ ...input, modelSelection }),
+        (service, modelSelection) =>
+          service.generatePrContent({ ...providerInput(input), modelSelection }),
       );
     }),
     generateBranchName: Effect.fn("TextGeneration.generateBranchName")(function (input) {
@@ -265,7 +276,8 @@ export const make = Effect.gen(function* () {
         "generateBranchName",
         input.modelSelection,
         input.projectId,
-        (service, modelSelection) => service.generateBranchName({ ...input, modelSelection }),
+        (service, modelSelection) =>
+          service.generateBranchName({ ...providerInput(input), modelSelection }),
         input.responseTimeout,
       );
     }),
@@ -304,7 +316,7 @@ export const make = Effect.gen(function* () {
                 ),
               ));
             return yield* textGeneration.generateThreadTitle({
-              ...input,
+              ...providerInput(input),
               linkedContext,
               modelSelection,
             });

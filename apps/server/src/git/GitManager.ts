@@ -77,6 +77,7 @@ import { sourceControlDefinitions } from "../sourceControl/sourceControlDefiniti
 
 import {
   GitManagerError,
+  linkOriginIsFenced,
   GitPullRequestMaterializationError,
   trimAsciiWhitespace,
 } from "@t3tools/contracts";
@@ -153,6 +154,7 @@ interface SourceControlTextGenerationSettings {
   readonly modelSelection: ModelSelection;
   readonly projectId: ProjectId | null;
   readonly style: SourceControlWritingStyleSettings;
+  readonly withholdProjectConfig: boolean;
 }
 
 const isBranchHeldByWorktreeError = Schema.is(GitVcsDriver.BranchHeldByWorktreeError);
@@ -1056,6 +1058,16 @@ export const make = Effect.gen(function* () {
       ));
     return { settings: resolveProjectSettings(settings, projectId).settings, projectId };
   });
+  // A thread that cannot be read may be one a restricted link started.
+  const withholdsProjectConfig = (threadId: ThreadId | undefined) =>
+    threadId === undefined
+      ? Effect.succeed(false)
+      : threads.getThreadShell(threadId).pipe(
+          Effect.map(
+            (thread) => thread?.linkOrigin !== undefined && linkOriginIsFenced(thread.linkOrigin),
+          ),
+          Effect.orElseSucceed(() => true),
+        );
   const readThreadContext = Effect.fnUntraced(
     function* (threadId: ThreadId | undefined) {
       if (threadId === undefined) return NO_THREAD_CONTEXT;
@@ -3288,6 +3300,7 @@ export const make = Effect.gen(function* () {
           ...(policy ? { policy } : {}),
           modelSelection: input.settings.modelSelection,
           projectId: input.settings.projectId,
+          withholdProjectConfig: input.settings.withholdProjectConfig,
         })
         .pipe(
           Effect.map((result) =>
@@ -3762,6 +3775,7 @@ export const make = Effect.gen(function* () {
             ...(policy ? { policy } : {}),
             modelSelection: settings.modelSelection,
             projectId: settings.projectId,
+            withholdProjectConfig: settings.withholdProjectConfig,
           });
         }),
       expectedBranch,
@@ -5491,6 +5505,7 @@ export const make = Effect.gen(function* () {
         let commitMessageForStep = input.commitMessage;
         let preResolvedCommitSuggestion: CommitAndBranchSuggestion | undefined = undefined;
 
+        const withholdProjectConfig = yield* withholdsProjectConfig(input.threadId);
         const textGenerationSettings = yield* projectSettingsFor(input).pipe(
           Effect.flatMap(({ settings, projectId }) =>
             settings.sourceControlWriterModelSelection === null
@@ -5498,6 +5513,7 @@ export const make = Effect.gen(function* () {
                   modelSelection: settings.textGenerationModelSelection,
                   projectId,
                   style: settings.sourceControlWritingStyle,
+                  withholdProjectConfig,
                 })
               : providerRegistry.getProviders.pipe(
                   Effect.map((providers) => ({
@@ -5508,6 +5524,7 @@ export const make = Effect.gen(function* () {
                     ),
                     projectId,
                     style: settings.sourceControlWritingStyle,
+                    withholdProjectConfig,
                   })),
                 ),
           ),

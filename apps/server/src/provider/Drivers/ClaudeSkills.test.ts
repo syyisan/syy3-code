@@ -1,11 +1,17 @@
+import * as NodePath from "@effect/platform-node/NodePath";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { tokenizeCliArgs } from "@t3tools/shared/cliArgs";
 
-import { discoverClaudeSkills as discoverSkills } from "./ClaudeSkills.ts";
+import { claudeThreadSettingSources } from "../claudeProjectSettings.ts";
+import {
+  discoverClaudeSkills as discoverSkills,
+  withoutClaudeLaunchArgPathsIn,
+} from "./ClaudeSkills.ts";
 import { planClaudeSkillDispatch } from "./ClaudeSkillDispatch.ts";
 
 // Windows makes the managed directory fixture-controlled without reading host policy or skills.
@@ -1297,6 +1303,103 @@ it.layer(NodeServices.layer)("discoverClaudeSkills", (it) => {
       ]);
     }),
   );
+
+  it.effect("drops launch argument paths that lead into a withheld folder", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-claude-launch-args-" });
+      const cwd = path.join(root, "work");
+      const own = path.join(root, "work-own");
+      yield* fs.makeDirectory(cwd);
+      yield* fs.makeDirectory(own);
+      yield* fs.writeFileString(path.join(cwd, "flags.json"), "{}");
+      yield* fs.symlink(cwd, path.join(root, "alias"));
+      const rewrite = (launchArgs: string, folder: string | null = cwd) =>
+        withoutClaudeLaunchArgPathsIn(launchArgs, folder).pipe(
+          Effect.provideService(HostProcess.HomeDirectory, root),
+        );
+      for (const launchArgs of [
+        "--settings flags.json",
+        "--settings=./flags.json",
+        "--settings ../other/flags.json",
+        `--settings ${cwd}/flags.json`,
+        `--settings ${root}/alias/flags.json`,
+        "--settings ~/work/flags.json",
+        "--mcp-config .mcp.json",
+        "--agents agents.json",
+        "--plugin-dir plugins --plugin-dir=more",
+        "--add-dir one two --add-dir=three",
+        "--system-prompt-file prompt.md --append-system-prompt-file more.md",
+        "-- --settings flags.json",
+      ]) {
+        assert.equal(yield* rewrite(launchArgs), "", launchArgs);
+      }
+      assert.equal(yield* rewrite("--settings flags.json", null), "");
+      const kept = yield* rewrite(
+        [
+          `--settings '{"note":"it\\u0027s"}' --mcp-config ~/mcp.json --plugin-dir ${own}`,
+          `--add-dir ${own} inside --append-system-prompt "--don't stop" --chrome --model opus`,
+          "--append-system-prompt-file=",
+        ].join(" "),
+      );
+      assert.deepEqual(tokenizeCliArgs(kept), [
+        `--settings={"note":"it\\u0027s"}`,
+        `--mcp-config=${root}/mcp.json`,
+        `--plugin-dir=${own}`,
+        `--add-dir=${own}`,
+        "--append-system-prompt=--don't stop",
+        "--chrome",
+        "--model=opus",
+        "--append-system-prompt-file=",
+      ]);
+    }),
+  );
+
+  it.effect("reads a Windows path without a drive on the withheld folder's drive", () =>
+    Effect.gen(function* () {
+      const rewrite = (value: string) =>
+        withoutClaudeLaunchArgPathsIn(`--settings='${value}'`, "D:\\work").pipe(
+          Effect.map(tokenizeCliArgs),
+        );
+      for (const inside of [
+        "\\work\\settings.json",
+        "/WORK/settings.json",
+        "\\other\\..\\work\\settings.json",
+        "D:settings.json",
+        "D:\\work\\settings.json",
+      ]) {
+        assert.deepEqual(yield* rewrite(inside), [], inside);
+      }
+      assert.deepEqual(yield* rewrite("\\other\\settings.json"), [
+        "--settings=D:\\other\\settings.json",
+      ]);
+      assert.deepEqual(yield* rewrite("C:\\work\\settings.json"), [
+        "--settings=C:\\work\\settings.json",
+      ]);
+    }).pipe(
+      Effect.provideService(HostProcess.HomeDirectory, "C:\\Users\\me"),
+      Effect.provide([NodePath.layerWin32, FileSystem.layerNoop({ realPath: Effect.succeed })]),
+    ),
+  );
+
+  it("counts the user's settings only when the launch arguments keep them", () => {
+    const sources = (launchArgs: string, customHome: boolean, withholdProjectConfig: boolean) => {
+      const result = claudeThreadSettingSources({
+        settings: { launchArgs },
+        customHome,
+        withholdProjectConfig,
+      });
+      return [result.settingSources.join(), result.readsHome];
+    };
+    const project = "--setting-sources project,local";
+    assert.deepEqual(sources("", false, true), ["user", false]);
+    assert.deepEqual(sources("", true, true), ["", true]);
+    assert.deepEqual(sources(project, false, true), ["", false]);
+    assert.deepEqual(sources(project, true, true), ["", false]);
+    assert.deepEqual(sources(project, false, false), ["user,project,local", false]);
+    assert.deepEqual(sources(project, true, false), ["project,local", true]);
+  });
 
   it.effect("discovers skills from the instance's --add-dir launch args", () =>
     Effect.gen(function* () {

@@ -287,6 +287,12 @@ import {
   queuedRunsInDeliveryOrder,
   steerQueuePosition,
 } from "./QueuedRunOrder.ts";
+import {
+  isProviderLoadsProjectConfigError,
+  mayLoadProjectConfig,
+  ProviderLoadsProjectConfigError,
+  refuseProviderForThread,
+} from "./ProjectConfigWithholding.ts";
 import { isRuntimePolicyAboveCeilingError, RuntimePolicyV2 } from "./RuntimePolicy.ts";
 import {
   endOrphanedNativeSubagent,
@@ -455,11 +461,13 @@ export class OrchestratorSteerBlockedByQuestionError extends Schema.TaggedError<
 
 const isOrchestratorDispatchError = Schema.is(OrchestratorDispatchError);
 
-/** The ceiling refusal under however many dispatch errors wrapped it on the way out. */
-function runtimePolicyCeilingCause(error: unknown) {
+/** What refused a turn's policy, under however many dispatch errors wrapped it on the way out. */
+function runtimePolicyRefusalCause(error: unknown) {
   let current = error;
   while (isOrchestratorDispatchError(current)) current = current.cause;
-  return isRuntimePolicyAboveCeilingError(current) ? current : undefined;
+  return isRuntimePolicyAboveCeilingError(current) || isProviderLoadsProjectConfigError(current)
+    ? current
+    : undefined;
 }
 
 export class OrchestratorRuntimeModeAboveCeilingError extends Schema.TaggedError<OrchestratorRuntimeModeAboveCeilingError>()(
@@ -522,6 +530,7 @@ export const OrchestratorV2Error = Schema.Union([
   OrchestratorProviderSelectionBusyError,
   OrchestratorRuntimeModeAboveCeilingError,
   OrchestratorSteerBlockedByQuestionError,
+  ProviderLoadsProjectConfigError,
 ]);
 export type OrchestratorV2Error = typeof OrchestratorV2Error.Type;
 
@@ -7951,6 +7960,43 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ...runtimeModeCeiling,
     });
   });
+
+  /**
+   * Turn start refuses these too. Here a new thread, a provider switch or a queued message is
+   * refused before it exists, instead of failing once its worktree is ready or its turn comes.
+   */
+  const refuseLoadedProjectConfig = Effect.fn("orchestrationV2.dispatch.refuseLoadedProjectConfig")(
+    function* (
+      command: OrchestrationV2ServerCommand,
+      events: ReadonlyArray<OrchestrationV2DomainEvent>,
+    ) {
+      const created = new Map<ThreadId, OrchestrationV2AppThread>();
+      const chosen: Array<readonly [ThreadId, ProviderInstanceId]> = [];
+      for (const event of events) {
+        if (event.type === "thread.created") {
+          created.set(event.threadId, event.payload);
+          chosen.push([event.threadId, event.payload.modelSelection.instanceId]);
+        } else if (event.type === "run.created") {
+          chosen.push([event.threadId, event.payload.modelSelection.instanceId]);
+        }
+      }
+      if (
+        events.length > 0 &&
+        (command.type === "thread.model-selection.set" ||
+          command.type === "provider.switch" ||
+          command.type === "queued-run.edit") &&
+        command.modelSelection !== undefined
+      ) {
+        chosen.push([command.threadId, command.modelSelection.instanceId]);
+      }
+      for (const [threadId, instanceId] of chosen) {
+        const adapter = yield* providerAdapters.get(instanceId).pipe(Effect.option);
+        if (Option.isNone(adapter) || !mayLoadProjectConfig(adapter.value)) continue;
+        const thread = created.get(threadId) ?? (yield* findThread(threadId));
+        if (thread !== null) yield* refuseProviderForThread(adapter.value, thread);
+      }
+    },
+  );
 
   const dispatchThreadFork = Effect.fn("orchestrationV2.dispatch.threadFork")(function* (
     command: Extract<OrchestrationV2Command, { readonly type: "thread.fork" }>,
@@ -20783,6 +20829,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
     const plan = yield* dispatchOnce(command, cascadeIds).pipe(
       Effect.tap((planned) => refuseAboveRuntimeModeCeiling(command, planned.events)),
+      Effect.tap((planned) => refuseLoadedProjectConfig(command, planned.events)),
       Effect.filterOrFail(
         (planned) =>
           planned.events.length > 0 ||
@@ -20823,14 +20870,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           if (
             cause._tag === "OrchestratorThreadAboveModeLimitError" ||
             cause._tag === "OrchestratorRuntimeModeAboveCeilingError" ||
+            cause._tag === "ProviderLoadsProjectConfigError" ||
             cause._tag === "OrchestratorSteerBlockedByQuestionError"
           ) {
             return yield* cause;
           }
           // Resolving a turn's policy refuses the same way, from inside the decision.
-          const ceiling = runtimePolicyCeilingCause(cause);
-          if (ceiling !== undefined) {
-            const { threadId, runtimeMode, maxRuntimeMode, organization } = ceiling;
+          const refusal = runtimePolicyRefusalCause(cause);
+          if (refusal?._tag === "ProviderLoadsProjectConfigError") return yield* refusal;
+          if (refusal !== undefined) {
+            const { threadId, runtimeMode, maxRuntimeMode, organization } = refusal;
             return yield* new OrchestratorRuntimeModeAboveCeilingError({
               commandId: command.commandId,
               threadId,

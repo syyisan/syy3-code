@@ -291,6 +291,65 @@ it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
     }).pipe(Effect.provide(layerProjectServiceDependencies)),
 );
 
+it.effect("scans the server's own folder for a worktree only limited links' threads use", () =>
+  Effect.gen(function* () {
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const { providerStatusCacheDir } = yield* ServerConfig.ServerConfig;
+    const link = { sessionId: "laptop", label: "laptop" };
+    const limited = { linkOrigin: { ...link, access: "auto" } };
+    const root = "/projects/app";
+    let reads = 0;
+    const scanned = Effect.fnUntraced(function* (
+      cwd: string,
+      threads: ReadonlyArray<object>,
+      archivedThreads: ReadonlyArray<object> = [],
+    ) {
+      const service = yield* ProjectService.make.pipe(
+        Effect.provideService(ProjectionStore.ProjectionStoreV2, {
+          ...store,
+          readShellSnapshot: () => {
+            reads++;
+            return Effect.succeed(Effect.succeed({ threads, archivedThreads } as never));
+          },
+        }),
+      );
+      return yield* service.workspaceScanDirectory(cwd);
+    });
+    const service = yield* ProjectService.make;
+    yield* service.create({
+      commandId: CommandId.make("command:limited-scan"),
+      projectId: ProjectId.make("project:limited-scan"),
+      title: "App",
+      workspaceRoot: root,
+    });
+    const tree = "/projects/tree";
+    assert.equal(yield* scanned(tree, [limited], [limited]), providerStatusCacheDir);
+    assert.equal(yield* scanned(tree, []), tree);
+    assert.equal(yield* scanned(tree, [{}]), tree);
+    assert.equal(yield* scanned(tree, [limited], [{}]), tree);
+    const full = { linkOrigin: { ...link, access: "full-access" } };
+    const adopted = { linkOrigin: { ...limited.linkOrigin, adopted: true } };
+    assert.equal(yield* scanned(tree, [full]), tree);
+    assert.equal(yield* scanned(tree, [limited, adopted]), tree);
+    assert.equal(yield* scanned(root, [limited]), root);
+
+    // One read answers for a removed worktree too, and a failed one leaves the folder as it was.
+    const { worktreesDir } = yield* ServerConfig.ServerConfig;
+    const removed = `${worktreesDir}/app/gone`;
+    const projectId = ProjectId.make("project:limited-scan");
+    reads = 0;
+    assert.equal(yield* scanned(removed, [{ branch: "gone", projectId }]), root);
+    assert.equal(reads, 1);
+    const failing = yield* ProjectService.make.pipe(
+      Effect.provideService(ProjectionStore.ProjectionStoreV2, {
+        ...store,
+        readShellSnapshot: () => Effect.fail("unreadable" as never),
+      }),
+    );
+    assert.equal(yield* failing.workspaceScanDirectory(tree), tree);
+  }).pipe(Effect.provide(layerProjectServiceDependencies)),
+);
+
 it.effect.skipIf(!symlinksSupported)(
   "changes a project that already tracks folders under two names each",
   () =>

@@ -235,6 +235,7 @@ export interface PiAdapterV2Options {
   readonly defaultBinary?: string;
   /** Tool name projecting subagent cards; pi-subagents uses "subagent", OMP uses "task". */
   readonly subagentToolName?: string;
+  readonly withholdProjectConfig?: PiFlavor["withholdProjectConfig"];
   readonly continuationRequests?: {
     readonly offer: (
       request: ProviderContinuationRequests.ProviderContinuationRequest,
@@ -549,6 +550,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
     });
 
   return ProviderAdapter.ProviderAdapterV2.of({
+    withholdsProjectConfig: true,
     instanceId: options.instanceId,
     driver: PI_PROVIDER,
     getCapabilities: Effect.fn("PiAdapter.getCapabilities")(function () {
@@ -564,6 +566,12 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
         return yield* protocolError(`${displayName} does not support dedicated Plan mode`);
       const scope = yield* Effect.scope;
       const cwd = input.runtimePolicy.cwd ?? host.paths.cwd;
+      const withheld =
+        input.runtimePolicy.withholdProjectConfig === true
+          ? (options.withholdProjectConfig ?? PI_FLAVOR.withholdProjectConfig)
+          : undefined;
+      const withheldArgs = withheld?.args(cwd) ?? [];
+      const processCwd = withheld?.startsOutsideProject ? host.paths.providerStatusCacheDir : cwd;
       const mcpSession = yield* mcpSessions.read(input.threadId);
       const backgroundCompactionEnabled = input.backgroundCompaction ?? Effect.succeed(false);
       const provideCacheFs = <A, E>(effect: Effect.Effect<A, E, FileSystem.FileSystem>) =>
@@ -633,7 +641,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
           });
           const scopedLaunch = yield* agentScope.wrap({
             command: options.settings.binaryPath || defaultBinary,
-            args: launch.args,
+            args: [...launch.args, ...withheldArgs],
             name: defaultBinary,
             threadId: input.threadId,
             env: launch.env,
@@ -646,7 +654,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
             displayName,
             command: scopedLaunch.command,
             args: scopedLaunch.args,
-            cwd,
+            cwd: processCwd,
             env: launch.env,
             hold: scopeUnit === undefined ? undefined : (pid) => agentScope.hold(scopeUnit, pid),
           });
@@ -3707,8 +3715,8 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
             const forkConnection = yield* makePiRpcConnection({
               displayName,
               command: options.settings.binaryPath || defaultBinary,
-              args: [...forkLaunch.args, "--fork", sourceFile],
-              cwd,
+              args: [...forkLaunch.args, ...withheldArgs, "--fork", sourceFile],
+              cwd: processCwd,
               env: forkLaunch.env,
             });
             yield* Stream.fromQueue(forkConnection.events).pipe(
@@ -3856,8 +3864,17 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
             const copy = yield* makePiRpcConnection({
               displayName,
               command: options.settings.binaryPath || defaultBinary,
-              args: [...launch.args, "--extension", hook, "--session-dir", dir, "--fork", snapshot],
-              cwd,
+              args: [
+                ...launch.args,
+                ...withheldArgs,
+                "--extension",
+                hook,
+                "--session-dir",
+                dir,
+                "--fork",
+                snapshot,
+              ],
+              cwd: processCwd,
               env: launch.env,
             });
             yield* Stream.fromQueue(copy.events).pipe(
@@ -6171,6 +6188,7 @@ export function createPiAdapterV2Driver(options: {
           driverKind: flavor.driverKind,
           displayName: flavor.displayName,
           defaultBinary: flavor.binaryName,
+          withholdProjectConfig: flavor.withholdProjectConfig,
           ...(flavor.subagentToolName === undefined
             ? {}
             : { subagentToolName: flavor.subagentToolName }),

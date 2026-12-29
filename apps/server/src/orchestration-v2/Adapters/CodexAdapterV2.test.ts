@@ -2108,6 +2108,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       "windowsShellThreads" | "watchProgram"
     > = {},
     backgroundCompaction: Effect.Effect<boolean> = Effect.succeed(false),
+    runtimePolicy = CODEX_TEST_RUNTIME_POLICY,
   ) =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
@@ -2193,14 +2194,14 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         threadId,
         providerSessionId: ProviderSessionId.make(`provider-session-${transcript.scenario}`),
         modelSelection: CODEX_TEST_MODEL_SELECTION,
-        runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
+        runtimePolicy,
         promptSuggestions,
         backgroundCompaction,
       });
       const providerThread = yield* runtime.ensureThread({
         threadId,
         modelSelection: CODEX_TEST_MODEL_SELECTION,
-        runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
+        runtimePolicy,
       });
       const events: Array<ProviderAdapter.ProviderAdapterV2Event> = [];
       const firstTerminal = yield* Deferred.make<void>();
@@ -15277,123 +15278,158 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     ],
   });
 
-  it.effect("resumes an unloaded native thread and retries an MCP resource read", () =>
-    Effect.scoped(
-      Effect.gen(function* () {
-        const scenario = "mcp-resource-thread-recovery";
-        const nativeThreadId = `native-${scenario}`;
-        const preamble = codexReplayPreamble({
-          nativeThreadId,
-          nativeTurnId: "unused-turn",
-          prompt: "unused-prompt",
-        }).slice(0, 5);
+  const codexReplayThreadResult = (input: {
+    readonly nativeThreadId: string;
+    readonly forkedFromId: string | null;
+  }) => ({
+    thread: {
+      id: input.nativeThreadId,
+      sessionId: input.nativeThreadId,
+      forkedFromId: input.forkedFromId,
+      preview: "",
+      ephemeral: false,
+      modelProvider: "openai",
+      createdAt: 1782622440,
+      updatedAt: 1782622440,
+      status: { type: "idle" },
+      path: `/tmp/${input.nativeThreadId}.jsonl`,
+      cwd: "/workspace",
+      cliVersion: "0.144.0",
+      source: "vscode",
+      threadSource: null,
+      agentNickname: null,
+      agentRole: null,
+      gitInfo: null,
+      name: null,
+      turns: [],
+    },
+    model: "gpt-5.4",
+    modelProvider: "openai",
+    serviceTier: null,
+    cwd: "/workspace",
+    instructionSources: [],
+    approvalPolicy: "on-request",
+    approvalsReviewer: "user",
+    sandbox: { type: "workspaceWrite", writableRoots: [], networkAccess: false },
+    reasoningEffort: "medium",
+  });
 
-        const resourceResult = {
-          contents: [
-            {
+  it.effect.each([
+    { withholdProjectConfig: false, read: "unused" },
+    { withholdProjectConfig: true, read: "answered" },
+    { withholdProjectConfig: undefined, read: "answered" },
+    { withholdProjectConfig: true, read: "refused" },
+  ] as const)(
+    "loads a thread it has not seen for an MCP read (withhold $withholdProjectConfig, folder $read)",
+    ({ withholdProjectConfig, read }) =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const scenario = "mcp-resource-unseen-thread";
+          const nativeThreadId = "native-from-before-restart";
+          const contents = [{ uri: MCP_APP_RESOURCE, text: MCP_APP_HTML }];
+          const resource = { threadId: nativeThreadId, server: "weather", uri: MCP_APP_RESOURCE };
+          const untrusted = { trust_level: "untrusted" };
+          const expected: Array<{ method: string; params: unknown; result?: unknown }> = [
+            { method: "mcpServer/resource/read", params: resource },
+            ...(read === "unused"
+              ? []
+              : [
+                  {
+                    method: "thread/read",
+                    params: { threadId: nativeThreadId, includeTurns: false },
+                    ...(read === "refused"
+                      ? {}
+                      : {
+                          result: {
+                            thread: {
+                              ...codexReplayThreadResult({ nativeThreadId, forkedFromId: null })
+                                .thread,
+                              cwd: "/saved",
+                            },
+                          },
+                        }),
+                  },
+                ]),
+            ...(read === "refused"
+              ? []
+              : [
+                  {
+                    method: "thread/resume",
+                    params: {
+                      threadId: nativeThreadId,
+                      excludeTurns: true,
+                      config: {
+                        ...CodexAdapterV2.CODEX_THREAD_CONFIG,
+                        ...(read === "unused"
+                          ? {}
+                          : { projects: { "/saved": untrusted, "/": untrusted } }),
+                      },
+                    },
+                    result: { thread: { id: nativeThreadId, updatedAt: 1782622450 } },
+                  },
+                  { method: "mcpServer/resource/read", params: resource, result: { contents } },
+                ]),
+          ];
+          const harness = yield* makeCodexReplayHarness(
+            makeCodexReplayTranscript({
+              scenario,
+              entries: [
+                ...codexReplayPreamble({
+                  nativeThreadId: "native-session-thread",
+                  nativeTurnId: "unused-turn",
+                  prompt: "unused-prompt",
+                }).slice(0, 5),
+                ...expected.flatMap(({ method, params, result }, index) => [
+                  {
+                    type: "expect_outbound" as const,
+                    label: method,
+                    frame: { id: index + 3, method, params },
+                  },
+                  {
+                    type: "emit_inbound" as const,
+                    label: method,
+                    frame: {
+                      id: index + 3,
+                      ...(result === undefined
+                        ? {
+                            error: {
+                              code: -32600,
+                              message: `thread not found: ${nativeThreadId}`,
+                            },
+                          }
+                        : { result }),
+                    },
+                  },
+                ]),
+              ],
+            }),
+          );
+          const outcome = yield* harness.runtime
+            .mcpApps!.readResource({
+              providerThread: {
+                ...harness.providerThread,
+                nativeThreadRef: {
+                  ...harness.providerThread.nativeThreadRef!,
+                  nativeId: nativeThreadId,
+                },
+              },
+              server: "weather",
               uri: MCP_APP_RESOURCE,
-              mimeType: "text/html;profile=mcp-app",
-              text: MCP_APP_HTML,
-              _meta: { ui: { csp: { connectDomains: ["https://api.weather.test"] } } },
-            },
-          ],
-        };
-
-        const transcript = makeCodexReplayTranscript({
-          scenario,
-          entries: [
-            ...preamble,
-            {
-              type: "expect_outbound",
-              label: "initial MCP resource read",
-              frame: {
-                id: 3,
-                method: "mcpServer/resource/read",
-                params: {
-                  threadId: nativeThreadId,
-                  server: "weather",
-                  uri: MCP_APP_RESOURCE,
-                },
-              },
-            },
-            {
-              type: "emit_inbound",
-              label: "native thread is unloaded",
-              frame: {
-                id: 3,
-                error: {
-                  code: -32600,
-                  message: `thread not found: ${nativeThreadId}`,
-                },
-              },
-            },
-            {
-              type: "expect_outbound",
-              label: "resume unloaded native thread",
-              frame: {
-                id: 4,
-                method: "thread/resume",
-                params: {
-                  threadId: nativeThreadId,
-                  excludeTurns: true,
-                  config: CodexAdapterV2.CODEX_THREAD_CONFIG,
-                },
-              },
-            },
-            {
-              type: "emit_inbound",
-              label: "native thread resumed",
-              frame: {
-                id: 4,
-                result: {
-                  thread: { id: nativeThreadId, updatedAt: 1782622450 },
-                },
-              },
-            },
-            {
-              type: "expect_outbound",
-              label: "retry MCP resource read",
-              frame: {
-                id: 5,
-                method: "mcpServer/resource/read",
-                params: {
-                  threadId: nativeThreadId,
-                  server: "weather",
-                  uri: MCP_APP_RESOURCE,
-                },
-              },
-            },
-            {
-              type: "emit_inbound",
-              label: "MCP resource read succeeds",
-              frame: { id: 5, result: resourceResult },
-            },
-          ],
-        });
-
-        const resumeParams: Array<unknown> = [];
-        const harness = yield* makeCodexReplayHarness(transcript, undefined, (method, params) =>
-          Effect.sync(() => {
-            if (method === "thread/resume") resumeParams.push(params);
-          }),
-        );
-        const mcpApps = harness.runtime.mcpApps;
-        assert.ok(mcpApps, "Codex runtime should expose MCP apps");
-
-        const result = yield* mcpApps.readResource({
-          providerThread: harness.providerThread,
-          server: "weather",
-          uri: MCP_APP_RESOURCE,
-        });
-
-        assert.deepEqual(result, resourceResult);
-        // The shared app-server session's cwd and model belong to whichever thread opened it.
-        // Codex must resume this thread with its own saved cwd, or it loads another
-        // project's MCP servers and drops this project's.
-        assert.equal(resumeParams.length, 1);
-        assert.ok(!Predicate.hasProperty(resumeParams[0], "cwd"), "resume must not send a cwd");
-        assert.ok(!Predicate.hasProperty(resumeParams[0], "model"), "resume must not send a model");
-      }).pipe(
+              withholdProjectConfig,
+            })
+            .pipe(Effect.result);
+          if (outcome._tag === "Failure") {
+            assert.equal(read, "refused");
+            assert.include(
+              errorCauseChainText(Reflect.get(outcome.failure, "payload")),
+              "thread not found",
+            );
+          } else {
+            assert.notEqual(read, "refused");
+            assert.deepEqual(outcome.success, { contents });
+          }
+        }),
+      ).pipe(
         Effect.provide(
           Layer.mergeAll(
             IdAllocator.layer,
@@ -15403,7 +15439,183 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           ),
         ),
       ),
-    ),
+  );
+
+  it.effect.each([
+    { folder: "loads", runtimePolicy: CODEX_TEST_RUNTIME_POLICY },
+    {
+      folder: "withholds",
+      runtimePolicy: { ...CODEX_TEST_RUNTIME_POLICY, withholdProjectConfig: true as const },
+    },
+  ])(
+    "resumes an unloaded thread that $folder its folder's config for an MCP read",
+    ({ runtimePolicy }) =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const scenario = "mcp-resource-thread-recovery";
+          const nativeThreadId = `native-${scenario}`;
+          const preamble = codexReplayPreamble({
+            nativeThreadId,
+            nativeTurnId: "unused-turn",
+            prompt: "unused-prompt",
+          }).slice(0, 5);
+
+          const untrusted =
+            "withholdProjectConfig" in runtimePolicy
+              ? { "/workspace": { trust_level: "untrusted" }, "/": { trust_level: "untrusted" } }
+              : undefined;
+          const threadConfig = {
+            ...CodexAdapterV2.CODEX_THREAD_CONFIG,
+            ...(untrusted === undefined ? {} : { projects: untrusted }),
+          };
+          const resourceResult = {
+            contents: [
+              {
+                uri: MCP_APP_RESOURCE,
+                mimeType: "text/html;profile=mcp-app",
+                text: MCP_APP_HTML,
+                _meta: { ui: { csp: { connectDomains: ["https://api.weather.test"] } } },
+              },
+            ],
+          };
+
+          const transcript = makeCodexReplayTranscript({
+            scenario,
+            entries: [
+              ...preamble.map((entry) =>
+                entry.type === "expect_outbound" && entry.label === "thread/start"
+                  ? {
+                      ...entry,
+                      frame: { id: 2, method: "thread/start", params: { config: threadConfig } },
+                    }
+                  : entry,
+              ),
+              {
+                type: "expect_outbound",
+                label: "initial MCP resource read",
+                frame: {
+                  id: 3,
+                  method: "mcpServer/resource/read",
+                  params: {
+                    threadId: nativeThreadId,
+                    server: "weather",
+                    uri: MCP_APP_RESOURCE,
+                  },
+                },
+              },
+              {
+                type: "emit_inbound",
+                label: "native thread is unloaded",
+                frame: {
+                  id: 3,
+                  error: {
+                    code: -32600,
+                    message: `thread not found: ${nativeThreadId}`,
+                  },
+                },
+              },
+              {
+                type: "expect_outbound",
+                label: "resume unloaded native thread",
+                frame: {
+                  id: 4,
+                  method: "thread/resume",
+                  params: {
+                    threadId: nativeThreadId,
+                    excludeTurns: true,
+                    config: threadConfig,
+                  },
+                },
+              },
+              {
+                type: "emit_inbound",
+                label: "native thread resumed",
+                frame: {
+                  id: 4,
+                  result: {
+                    thread: { id: nativeThreadId, updatedAt: 1782622450 },
+                  },
+                },
+              },
+              {
+                type: "expect_outbound",
+                label: "retry MCP resource read",
+                frame: {
+                  id: 5,
+                  method: "mcpServer/resource/read",
+                  params: {
+                    threadId: nativeThreadId,
+                    server: "weather",
+                    uri: MCP_APP_RESOURCE,
+                  },
+                },
+              },
+              {
+                type: "emit_inbound",
+                label: "MCP resource read succeeds",
+                frame: { id: 5, result: resourceResult },
+              },
+            ],
+          });
+
+          const resumeParams: Array<unknown> = [];
+          const projects: Array<unknown> = [];
+          const configFolders: Array<unknown> = [];
+          const harness = yield* makeCodexReplayHarness(
+            transcript,
+            undefined,
+            (method, params) =>
+              Effect.sync(() => {
+                if (method === "thread/resume") resumeParams.push(params);
+                if (method === "config/read") {
+                  configFolders.push((params as { readonly cwd?: string }).cwd);
+                }
+                if (method === "thread/start" || method === "thread/resume") {
+                  projects.push((params as { config: Record<string, unknown> }).config["projects"]);
+                }
+              }),
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            runtimePolicy,
+          );
+          const mcpApps = harness.runtime.mcpApps;
+          assert.ok(mcpApps, "Codex runtime should expose MCP apps");
+
+          const result = yield* mcpApps.readResource({
+            providerThread: harness.providerThread,
+            server: "weather",
+            uri: MCP_APP_RESOURCE,
+          });
+
+          assert.deepEqual(result, resourceResult);
+          assert.deepEqual(projects, [untrusted, untrusted]);
+          assert.equal(configFolders[0], untrusted === undefined ? "/workspace" : undefined);
+          // The shared app-server session's cwd and model belong to whichever thread opened it.
+          // Codex must resume this thread with its own saved cwd, or it loads another
+          // project's MCP servers and drops this project's.
+          assert.equal(resumeParams.length, 1);
+          assert.ok(!Predicate.hasProperty(resumeParams[0], "cwd"), "resume must not send a cwd");
+          assert.ok(
+            !Predicate.hasProperty(resumeParams[0], "model"),
+            "resume must not send a model",
+          );
+        }).pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              IdAllocator.layer,
+              layerAdapterServices,
+              NodeServices.layer,
+              NodeCrypto.layer,
+            ),
+          ),
+        ),
+      ),
   );
 
   it.effect("captures an MCP app's resource and holds the turn open until it lands", () =>
@@ -17390,42 +17602,6 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       ),
   );
 
-  const codexReplayThreadResult = (input: {
-    readonly nativeThreadId: string;
-    readonly forkedFromId: string | null;
-  }) => ({
-    thread: {
-      id: input.nativeThreadId,
-      sessionId: input.nativeThreadId,
-      forkedFromId: input.forkedFromId,
-      preview: "",
-      ephemeral: false,
-      modelProvider: "openai",
-      createdAt: 1782622440,
-      updatedAt: 1782622440,
-      status: { type: "idle" },
-      path: `/tmp/${input.nativeThreadId}.jsonl`,
-      cwd: "/workspace",
-      cliVersion: "0.144.0",
-      source: "vscode",
-      threadSource: null,
-      agentNickname: null,
-      agentRole: null,
-      gitInfo: null,
-      name: null,
-      turns: [],
-    },
-    model: "gpt-5.4",
-    modelProvider: "openai",
-    serviceTier: null,
-    cwd: "/workspace",
-    instructionSources: [],
-    approvalPolicy: "on-request",
-    approvalsReviewer: "user",
-    sandbox: { type: "workspaceWrite", writableRoots: [], networkAccess: false },
-    reasoningEffort: "medium",
-  });
-
   const errorCauseChainText = (error: unknown): string =>
     error instanceof Error ? `${error.message} ${errorCauseChainText(error.cause)}` : String(error);
 
@@ -17647,6 +17823,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           appRunOrdinal: 1,
           providerTurn: firstTurn,
         },
+        runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
         providerThreadTurns: [firstTurn, secondTurn],
       });
 

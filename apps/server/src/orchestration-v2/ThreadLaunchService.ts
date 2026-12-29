@@ -25,6 +25,7 @@ import {
   type ProviderInteractionMode,
   type ThreadToolOverrides,
   type ThreadGroup,
+  linkOriginIsFenced,
   ProjectId,
   type RunId,
   type RuntimeMode,
@@ -1050,6 +1051,8 @@ const make = Effect.gen(function* () {
             modelSelection,
             projectId: input.projectId,
             responseTimeout: BRANCH_NAME_TIMEOUT,
+            withholdProjectConfig:
+              input.linkOrigin !== undefined && linkOriginIsFenced(input.linkOrigin),
           });
         },
       );

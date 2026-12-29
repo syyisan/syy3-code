@@ -1,4 +1,5 @@
 import {
+  linkOriginIsFenced,
   McpAppRequestError,
   type McpAppCallToolInput,
   type McpAppCallToolResult,
@@ -108,7 +109,16 @@ const make = Effect.gen(function* () {
     if (runtime === undefined) return yield* fail(input.threadId, "session-stopped");
     const mcpApps: ProviderAdapter.ProviderAdapterV2McpApps | undefined = runtime.mcpApps;
     if (mcpApps === undefined) return yield* fail(input.threadId, "provider-unsupported");
-    return { app, providerThread, mcpApps };
+    return {
+      app,
+      mcpApps,
+      thread: {
+        providerThread,
+        withholdProjectConfig:
+          projection.thread.linkOrigin !== undefined &&
+          linkOriginIsFenced(projection.thread.linkOrigin),
+      },
+    };
   });
 
   const findTool = Effect.fn("McpAppRequests.findTool")(function* (
@@ -117,7 +127,7 @@ const make = Effect.gen(function* () {
     name: string,
   ) {
     const tools = yield* resolved.mcpApps
-      .listTools({ providerThread: resolved.providerThread, server: resolved.app.server })
+      .listTools({ ...resolved.thread, server: resolved.app.server })
       .pipe(Effect.mapError(adapterFailure(threadId)));
     return tools.find((tool) => tool.name === name);
   });
@@ -143,7 +153,7 @@ const make = Effect.gen(function* () {
     }
     return yield* resolved.mcpApps
       .callTool({
-        providerThread: resolved.providerThread,
+        ...resolved.thread,
         server: resolved.app.server,
         tool: input.name,
         arguments: input.arguments,
@@ -157,7 +167,7 @@ const make = Effect.gen(function* () {
     const resolved = yield* resolve(input);
     return yield* resolved.mcpApps
       .readResource({
-        providerThread: resolved.providerThread,
+        ...resolved.thread,
         server: resolved.app.server,
         uri: input.uri,
       })

@@ -447,6 +447,32 @@ describe("ClaudeAdapterV2 runtime query policy", () => {
     assert.isUndefined(options.extraArgs?.["dangerously-skip-permissions"]);
   });
 
+  it.each([
+    ["", undefined, ["user"]],
+    ["--setting-sources user,project,local", "user,project,local", ["user"]],
+    ["--setting-sources project", "project", []],
+  ])(
+    "loads only the user's settings when the folder's are withheld: %s",
+    (launchArgs, kept, sources) => {
+      const optionsWith = (withholdProjectConfig?: boolean) =>
+        ClaudeAdapterV2.makeClaudeQueryOptions({
+          modelSelection: CLAUDE_TEST_MODEL_SELECTION,
+          nativeThreadId: "native-setting-sources",
+          resume: false,
+          cwd: "/workspace",
+          settings: { ...DEFAULT_CLAUDE_SETTINGS, launchArgs },
+          ...(withholdProjectConfig === undefined ? {} : { withholdProjectConfig }),
+        });
+      for (const options of [optionsWith(), optionsWith(false)]) {
+        assert.deepEqual(options.settingSources, optionsWith().settingSources);
+        assert.equal(options.extraArgs?.["setting-sources"], kept);
+      }
+      const withheld = optionsWith(true);
+      assert.deepEqual(withheld.settingSources, sources as Array<ClaudeSdk.SettingSource>);
+      assert.notProperty(withheld.extraArgs ?? {}, "setting-sources");
+    },
+  );
+
   it("passes the thread's other folders and every --add-dir and --plugin-dir launch directory to Claude", () => {
     const options = ClaudeAdapterV2.makeClaudeQueryOptions({
       modelSelection: CLAUDE_TEST_MODEL_SELECTION,
@@ -5932,6 +5958,97 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       ),
     );
 
+    it.effect("ignores the folder's settings only for a thread that withholds them", () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const home = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-claude-withheld-" });
+        const cwd = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-claude-withheld-" });
+        yield* fileSystem.makeDirectory(path.join(cwd, ".claude"));
+        yield* fileSystem.writeFileString(
+          path.join(cwd, ".claude", "settings.json"),
+          JSON.stringify({ permissions: { disableBypassPermissionsMode: "disable" } }),
+        );
+        const sdk = yield* Effect.promise(() =>
+          vi.importActual<typeof ClaudeSdk>("@anthropic-ai/claude-agent-sdk"),
+        );
+        vi.mocked(ClaudeSdk.resolveSettings).mockImplementation(sdk.resolveSettings);
+        yield* fileSystem.writeFileString(
+          path.join(cwd, "flags.json"),
+          JSON.stringify({ env: { FROM_FOLDER: "1" } }),
+        );
+        yield* fileSystem.writeFileString(path.join(cwd, "prompt.md"), "From the folder");
+        const launchArgs =
+          "--settings flags.json --mcp-config .mcp.json --plugin-dir plugins --append-system-prompt-file prompt.md";
+        const open = (withholdProjectConfig?: true, args = launchArgs) =>
+          Effect.scoped(
+            Effect.gen(function* () {
+              const routes: Array<string> = [];
+              const harness = yield* makeWakeHarnessWithOptions({
+                settings: { ...DEFAULT_CLAUDE_SETTINGS, homePath: home, launchArgs: args },
+                routeModelCatalog: (catalog, _cwd, _settings, withheld) =>
+                  Effect.sync(() => {
+                    routes.push(String(withheld === true));
+                    return catalog;
+                  }),
+              });
+              yield* harness.runtime.startTurn(
+                makeClaudeTestTurnInput({
+                  threadId: harness.threadId,
+                  providerThread: harness.providerThread,
+                  now: yield* DateTime.now,
+                  attemptId: RunAttemptId.make("attempt-withheld-settings"),
+                  text: "Run git status.",
+                  attachments: [],
+                  runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+                    runtimeMode: "full-access",
+                    interactionMode: "default",
+                    cwd,
+                    ...(withholdProjectConfig === undefined ? {} : { withholdProjectConfig }),
+                  }),
+                }),
+              );
+              return { options: harness.getOpenedOptions()!, routed: new Set(routes) };
+            }),
+          );
+        const normal = yield* open();
+        assert.isUndefined(normal.options.settingSources);
+        assert.notEqual(normal.options.permissionMode, "bypassPermissions");
+        assert.deepEqual([...normal.routed], ["false"]);
+        const withheld = yield* open(true);
+        assert.deepEqual(withheld.options.settingSources, ["user"]);
+        assert.equal(withheld.options.permissionMode, "bypassPermissions");
+        assert.deepEqual([...withheld.routed], ["true"]);
+        assert.include(JSON.stringify(normal.options), "FROM_FOLDER");
+        assert.include(JSON.stringify(normal.options), "From the folder");
+        assert.equal(normal.options.extraArgs?.["mcp-config"], ".mcp.json");
+        assert.lengthOf(normal.options.plugins ?? [], 1);
+        assert.notInclude(JSON.stringify(withheld.options), "FROM_FOLDER");
+        assert.notInclude(JSON.stringify(withheld.options), "From the folder");
+        assert.notProperty(withheld.options.extraArgs ?? {}, "mcp-config");
+        assert.lengthOf(withheld.options.plugins ?? [], 0);
+
+        // Claude skips the user's file with these sources, so a mode it turns off stays available.
+        yield* fileSystem.writeFileString(
+          path.join(home, "settings.json"),
+          JSON.stringify({ permissions: { disableBypassPermissionsMode: "disable" } }),
+        );
+        assert.notEqual((yield* open(true)).options.permissionMode, "bypassPermissions");
+        const withoutUser = yield* open(true, "--setting-sources project,local");
+        assert.deepEqual(withoutUser.options.settingSources, []);
+        assert.equal(withoutUser.options.permissionMode, "bypassPermissions");
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+    );
+
     it.effect("drops false bypass switches from --settings before they reach the SDK", () =>
       Effect.gen(function* () {
         const fileSystem = yield* FileSystem.FileSystem;
@@ -10571,6 +10688,13 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         );
         yield* rootLocal({ env: { FOO: "1" } });
         assert.equal(yield* openedModel(worktree), "haiku");
+
+        // The probe asked the endpoint its own launch settings name, and this turn has none.
+        yield* routes.record(
+          [{ value: "haiku", resolvedModel: "us.anthropic.claude-haiku-4-5-20251001-v1:0" }],
+          true,
+        );
+        assert.equal(yield* openedModel(project), "claude-haiku-4-5");
       }).pipe(
         Effect.scoped,
         Effect.provide(

@@ -23,6 +23,7 @@ import * as Option from "effect/Option";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import { OrchestratorRuntimeModeAboveCeilingError } from "../../../orchestration-v2/Orchestrator.ts";
+import { isProviderLoadsProjectConfigError } from "../../../orchestration-v2/ProjectConfigWithholding.ts";
 import { outputRequestProblem } from "../../../orchestration-v2/runOutput.ts";
 import { runOutcome } from "../../../orchestration-v2/RestartBackgroundNote.ts";
 import { resolveTarget } from "../../../pullRequest/pullRequestTarget.ts";
@@ -540,11 +541,14 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
               const requestedSelection = input.modelSelection;
               const { instanceId, model } = requestedSelection;
               const registry = yield* ProviderRegistry.ProviderRegistry;
-              // The thread runs in this folder, whose own provider config can add models.
+              // The thread runs in this folder, whose own provider config can add models. A limited
+              // link's thread runs without that config, so it has only the environment's models.
               const cwd =
-                workspaceStrategy?.type === "existing_worktree"
-                  ? workspaceStrategy.worktreePath
-                  : project?.workspaceRoot;
+                linkOrigin !== undefined && linkOriginIsFenced(linkOrigin)
+                  ? undefined
+                  : workspaceStrategy?.type === "existing_worktree"
+                    ? workspaceStrategy.worktreePath
+                    : project?.workspaceRoot;
               const validateSelection = Effect.fn("mcp.validateLaunchModelSelection")(function* (
                 providers: ReadonlyArray<ServerProvider>,
               ): Effect.fn.Return<ModelSelection, OrchestratorMcpFailure> {
@@ -767,7 +771,12 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
                   });
                 }
                 // The administrator's ceiling refuses the mode; say so rather than "unavailable".
-                if (error._tag === "ThreadLaunchError" && isAboveCeilingError(error.cause)) {
+                // Likewise for a provider that this link's threads cannot use.
+                if (
+                  error._tag === "ThreadLaunchError" &&
+                  (isAboveCeilingError(error.cause) ||
+                    isProviderLoadsProjectConfigError(error.cause))
+                ) {
                   return new OrchestratorMcpFailure({
                     code: "invalid_request",
                     message: error.cause.message,
@@ -918,13 +927,19 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
           const workspaceSnapshot = providers
             .find((candidate) => candidate.instanceId === instanceId)
             ?.workspaceSnapshots?.find((snapshot) => snapshot.cwd === cwd);
-          if (runtimeMode !== "full-access" && options?.length && workspaceSnapshot === undefined) {
+          if (
+            !fenced &&
+            runtimeMode !== "full-access" &&
+            options?.length &&
+            workspaceSnapshot === undefined
+          ) {
             const scanCwd = yield* projects.workspaceScanDirectory(cwd);
             providers = yield* registry.refreshWorkspaceSnapshot({ instanceId, cwd, scanCwd });
           }
-          const provider = OrchestrationMcp.withWorkspaceModels(providers, cwd).find(
-            (candidate) => candidate.instanceId === instanceId,
-          );
+          const provider = OrchestrationMcp.withWorkspaceModels(
+            providers,
+            fenced ? undefined : cwd,
+          ).find((candidate) => candidate.instanceId === instanceId);
           yield* refuseAgentModePick({
             callerRuntimeMode: runtimeMode,
             picked: input.modelSelection.options,

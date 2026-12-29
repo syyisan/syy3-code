@@ -276,6 +276,8 @@ export const makeAcpRegistryAdapterV2 = Effect.fn("makeAcpRegistryAdapterV2")(fu
     copilotRouting !== undefined || prefersHttpMcpTransport(options.settings);
   const flavor: AcpAdapterV2Flavor = {
     driver: ACP_REGISTRY_PROVIDER,
+    // Not checked whether the agent reads the project's own settings, or can be told not to.
+    withholdsProjectConfig: "unknown",
     // Cancelling a Copilot prompt also kills the background agents it started.
     capabilities: isCopilot
       ? {
