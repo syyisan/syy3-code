@@ -117,6 +117,7 @@ export function renderedMarkdownText(
     breaks: false,
     escapeHtml: false,
     insights: false,
+    mathSearch: math && /[$\\]/.test(markdown),
     extensions,
   });
   const chips = new Map<Nodes, MarkdownFileLinkMeta>();
@@ -146,17 +147,28 @@ export function renderedMarkdownText(
     if (text) blocks.push(text);
     text = "";
   };
-  const visit = (node: Nodes, inPre: boolean, inLink = false) => {
-    if (node.type === "text") {
-      if (inPre) text += node.value;
-      else {
-        const value = node.value.replace(/[ \t\n\r\f]+/g, " ");
-        text += text.endsWith(" ") && value.startsWith(" ") ? value.slice(1) : value;
-      }
-      return;
+  const append = (raw: string, inPre: boolean) => {
+    if (inPre) text += raw;
+    else {
+      const value = raw.replace(/[ \t\n\r\f]+/g, " ");
+      text += text.endsWith(" ") && value.startsWith(" ") ? value.slice(1) : value;
     }
+  };
+  const visit = (node: Nodes, inPre: boolean, inLink = false, parentTag = "") => {
+    if (node.type === "text") return append(node.value, inPre);
     if (node.type !== "element" && node.type !== "root") return;
     const tag = node.type === "element" ? node.tagName : "";
+    if (node.type === "element" && node.properties.dataMarkdownMath !== undefined) {
+      const standalone = node.properties.dataMarkdownMath === "display" && parentTag !== "p";
+      if (standalone) flush();
+      const value = String(node.properties.dataThreadFindMath ?? "");
+      for (const [index, part] of value.split("\u001e").entries()) {
+        if (index > 0) flush();
+        if (part) append(part, inPre);
+      }
+      if (standalone) flush();
+      return;
+    }
     if (tag === "svg") return;
     // Text only screen readers get, such as the footnotes heading, is not shown, so find skips it.
     const className = node.type === "element" ? node.properties.className : undefined;
@@ -180,13 +192,14 @@ export function renderedMarkdownText(
       if (isMarkdownFileLinkLabel(plainText(node), normalizeMarkdownLinkHrefKey(href))) {
         text += chipLabel(meta);
       } else {
-        for (const child of node.children) visit(child, inPre, true);
+        for (const child of node.children) visit(child, inPre, true, tag);
       }
       return;
     }
     const block = THREAD_FIND_BLOCK_TAGS.has(tag);
     if (block) flush();
-    for (const child of node.children) visit(child, inPre || tag === "pre", inLink || tag === "a");
+    for (const child of node.children)
+      visit(child, inPre || tag === "pre", inLink || tag === "a", tag);
     if (block) flush();
   };
   visit(root, false);
