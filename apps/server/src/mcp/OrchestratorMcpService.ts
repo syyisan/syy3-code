@@ -177,7 +177,12 @@ import {
   threadNotFound,
   validateThreadWaitTimeoutMs,
 } from "./threadAccess.ts";
-import { WITHHELD, withoutWebhookUrlToken } from "../scheduledTasks/webhookUrlToken.ts";
+import {
+  hasSplitWebhookUrlToken,
+  hasWebhookTokenShape,
+  WITHHELD,
+  withoutWebhookUrlToken,
+} from "../scheduledTasks/webhookUrlToken.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import * as RemoteDelegation from "../peer/RemoteDelegation.ts";
@@ -1426,7 +1431,25 @@ function withoutWebhookSigningSecret(toolInput: unknown): unknown {
 
 const COMMAND_PREFIX = "$ ";
 
-function turnItemText(item: OrchestrationV2TurnItem): string | null {
+type CommandItem = Extract<OrchestrationV2TurnItem, { type: "command_execution" }>;
+
+function commandReadText(item: CommandItem) {
+  const input = withoutWebhookUrlToken(item.input);
+  const output = item.output === undefined ? undefined : withoutWebhookUrlToken(item.output);
+  const description = item.description ?? "";
+  if (hasSplitWebhookUrlToken(item.input, item.output ?? "", description)) {
+    // A URL can cross a field boundary. Keep its pieces out of both command views.
+    return { input: WITHHELD, output: output === undefined ? undefined : WITHHELD };
+  }
+  const sensitive =
+    input !== item.input ||
+    output !== item.output ||
+    withoutWebhookUrlToken(description) !== description ||
+    hasWebhookTokenShape(description);
+  return { input, output, description: sensitive ? undefined : item.description };
+}
+
+function turnItemText(item: Exclude<OrchestrationV2TurnItem, CommandItem>): string | null {
   switch (item.type) {
     case "notification":
       return [item.summary, item.detail].filter((part) => part !== undefined).join("\n");
@@ -1476,10 +1499,6 @@ function turnItemText(item: OrchestrationV2TurnItem): string | null {
           : `+${item.additions ?? 0} -${item.deletions ?? 0}`,
         item.diffStr ?? item.newStr,
       ]
-        .filter((line): line is string => line !== undefined)
-        .join("\n");
-    case "command_execution":
-      return [COMMAND_PREFIX + item.input, item.output]
         .filter((line): line is string => line !== undefined)
         .join("\n");
     case "file_search":
@@ -1545,30 +1564,42 @@ function textPageStart(text: string | null, offset: number): number {
 }
 
 function commandPage(
-  item: Extract<OrchestrationV2TurnItem, { type: "command_execution" }>,
+  command: ReturnType<typeof commandReadText>,
   text: string,
   offset: number,
   end: number,
 ) {
   // The legacy cursor counts "$ " and the separating newline, after redaction.
-  const inputEnd = COMMAND_PREFIX.length + withoutWebhookUrlToken(item.input).length;
+  const inputEnd = COMMAND_PREFIX.length + command.input.length;
   return {
     commandInput: text.slice(Math.max(offset, COMMAND_PREFIX.length), Math.min(end, inputEnd)),
-    ...(item.output !== undefined && end > inputEnd
+    ...(command.output !== undefined && end > inputEnd
       ? { commandOutput: text.slice(Math.max(offset, inputEnd + 1), end) }
       : {}),
   };
+}
+
+function timelineItemText(item: OrchestrationV2TurnItem) {
+  if (item.type === "command_execution") {
+    const command = commandReadText(item);
+    const text = [COMMAND_PREFIX + command.input, command.output]
+      .filter((part) => part !== undefined)
+      .join("\n");
+    return { text, command };
+  }
+  const raw = turnItemText(item);
+  return { text: raw === null ? null : withoutWebhookUrlToken(raw) };
 }
 
 function timelineItem(input: {
   readonly row: OrchestrationV2ThreadProjection["visibleTurnItems"][number];
   readonly maxChars: number;
   readonly textOffset?: number;
+  readonly body: ReturnType<typeof timelineItemText>;
   readonly messagesByThreadId: ReadonlyMap<ThreadId, OrchestrationV2ThreadProjection["messages"]>;
 }): OrchestratorMcpThreadTimelineItem {
   const { item } = input.row;
-  const itemText = turnItemText(item);
-  const text = itemText === null ? null : withoutWebhookUrlToken(itemText);
+  const { text, command } = input.body;
   const offset = textPageStart(text, input.textOffset ?? 0);
   const end = textPageEnd(text, offset, input.maxChars);
   const textTruncated = text !== null && text.length > end;
@@ -1581,10 +1612,8 @@ function timelineItem(input: {
       : input.messagesByThreadId
           .get(input.row.sourceThreadId)
           ?.find((candidate) => candidate.id === messageId);
-  const description =
-    offset === 0 && item.type === "command_execution" && item.description !== undefined
-      ? withoutWebhookUrlToken(item.description)
-      : undefined;
+  // The description is a preview. The text cursor pages only the input and output.
+  const description = offset === 0 ? command?.description : undefined;
   const descriptionEnd = textPageEnd(description ?? null, 0, input.maxChars);
   return {
     position: input.row.position,
@@ -1609,9 +1638,7 @@ function timelineItem(input: {
       ? { commandDescriptionTruncated: true }
       : {}),
     text: text === null ? null : text.slice(offset, end),
-    ...(item.type === "command_execution" && text !== null
-      ? commandPage(item, text, offset, end)
-      : {}),
+    ...(command !== undefined && text !== null ? commandPage(command, text, offset, end) : {}),
     textTruncated,
     ...(textTruncated ? { nextTextOffset: end } : {}),
     updatedAt: DateTime.formatIso(item.updatedAt),
@@ -1667,7 +1694,7 @@ function timelineItemWithin(
  */
 function timelineItemsWithinBudget(
   envelope: Omit<OrchestratorMcpThreadReadResult, "items">,
-  inputs: ReadonlyArray<Parameters<typeof timelineItem>[0]>,
+  inputs: ReadonlyArray<Omit<Parameters<typeof timelineItem>[0], "body">>,
   newestFirst: boolean,
   pageFor: (read: OrchestratorMcpThreadReadResult) => OrchestratorMcpThreadReadPage,
 ): { readonly items: Array<OrchestratorMcpThreadTimelineItem>; readonly start: number } {
@@ -1678,7 +1705,8 @@ function timelineItemsWithinBudget(
     jsonBytes(pageFor({ ...envelope, items: [item] }).items[0]);
   const items: Array<OrchestratorMcpThreadTimelineItem> = [];
   let bytes = 0;
-  for (const input of newestFirst ? inputs.toReversed() : inputs) {
+  for (const row of newestFirst ? inputs.toReversed() : inputs) {
+    const input = { ...row, body: timelineItemText(row.row.item) };
     const item = timelineItem(input);
     bytes += itemBytes(item) + (items.length === 0 ? 0 : 1);
     if (bytes <= budget) {

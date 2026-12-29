@@ -12,6 +12,7 @@ import {
   OrchestratorMcpThreadInterruptResult,
   OrchestratorMcpThreadSendResult,
   OrchestratorMcpThreadReadPage,
+  OrchestratorMcpThreadReadResult,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -87,6 +88,7 @@ const cancellationPrompt = "Remain active until the parent cancels this delegate
 const queuedFollowupPrompt = "Complete the queued follow-up and return the final result.";
 const queuedFollowupResult = "Queued delegated follow-up completed.";
 const decodeThreadRead = Schema.decodeUnknownEffect(OrchestratorMcpThreadReadPage);
+const decodeFullThreadRead = Schema.decodeUnknownEffect(OrchestratorMcpThreadReadResult);
 const longFollowupResult = "Long delegated follow-up line. ".repeat(1_500);
 
 const decodeDelegateTaskResult = Schema.decodeUnknownEffect(OrchestratorMcpDelegateTaskResult);
@@ -766,7 +768,7 @@ describe("orchestrator MCP toolkit", () => {
             textOffset: result.length,
           });
         } else {
-          const parentlessPage = yield* decodeThreadRead(parentlessRead.structuredContent);
+          const parentlessPage = yield* decodeFullThreadRead(parentlessRead.structuredContent);
           expect(firstPage.items.map((item) => [item.itemId, item.text])).toEqual(
             parentlessPage.items.map((item) => [item.itemId, item.text]),
           );
