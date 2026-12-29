@@ -11,6 +11,7 @@ import {
   type OrchestrationV2AppThread,
   type OrchestrationV2CheckpointScope,
   type OrchestrationV2ContextHandoff,
+  type OrchestrationV2ConversationMessage,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2ExecutionNode,
   type OrchestrationV2ProviderFailure,
@@ -174,6 +175,13 @@ type OpenRunOwnedSubagentProjection = {
 
 export type UnsettledWork = {
   readonly subagents: ReadonlyArray<OrchestrationV2Subagent>;
+  readonly nodes: ReadonlyArray<OrchestrationV2ExecutionNode>;
+  readonly turnItems: ReadonlyArray<OrchestrationV2TurnItem>;
+};
+
+/** Stored replies, reasoning and compactions of one provider turn that have not ended. */
+export type OpenStreamedSteps = {
+  readonly messages: ReadonlyArray<OrchestrationV2ConversationMessage>;
   readonly nodes: ReadonlyArray<OrchestrationV2ExecutionNode>;
   readonly turnItems: ReadonlyArray<OrchestrationV2TurnItem>;
 };
@@ -374,6 +382,46 @@ const interruptLostToolCalls = Effect.fn("RunExecutionService.interruptLostToolC
       });
     }
     return events;
+  },
+);
+
+const interruptStreamedSteps = Effect.fn("RunExecutionService.interruptStreamedSteps")(
+  function* (input: {
+    readonly run: OrchestrationV2Run;
+    readonly steps: OpenStreamedSteps;
+    readonly completedAt: DateTime.Utc;
+    readonly allocateEventId: () => Effect.Effect<
+      EventId,
+      IdAllocator.IdAllocatorV2AllocationError
+    >;
+  }) {
+    const { completedAt, run, steps } = input;
+    const events: Array<OrchestrationV2DomainEvent> = [];
+    for (const message of steps.messages) {
+      events.push({
+        id: yield* input.allocateEventId(),
+        type: "message.updated",
+        threadId: run.threadId,
+        runId: run.id,
+        ...(message.nodeId === null ? {} : { nodeId: message.nodeId }),
+        providerInstanceId: run.providerInstanceId,
+        occurredAt: completedAt,
+        payload: { ...message, streaming: false, updatedAt: completedAt },
+      });
+    }
+    const ended = yield* cascadeTerminalizeRunOwnedSubagents({
+      run,
+      open: {
+        ...emptyOpenRunOwnedSubagentProjection(),
+        nodes: new Map(steps.nodes.map((node) => [node.id, node])),
+        childTurnItems: new Map(steps.turnItems.map((item) => [item.id, item])),
+        linkedChildThreadIds: new Set([run.threadId]),
+      },
+      status: "interrupted",
+      completedAt,
+      allocateEventId: input.allocateEventId,
+    });
+    return [...events, ...ended];
   },
 );
 
@@ -762,6 +810,10 @@ export interface RunExecutionServiceV2StartRootRunInput {
     threadId: ThreadId,
     nodeIds: ReadonlyArray<NodeId>,
   ) => Effect.Effect<UnsettledWork, ProjectionStoreV2Error>;
+  /** Read when the event stream fails, since a streamed snapshot may never have been stored. */
+  readonly loadOpenStreamedSteps?: (
+    providerTurnId: ProviderTurnId,
+  ) => Effect.Effect<OpenStreamedSteps, ProjectionStoreV2Error>;
   /**
    * Runs the turn in a fresh native session when its start found the native session gone,
    * returning that session's thread, or undefined to let the start fail.
@@ -842,6 +894,7 @@ export const layer: Layer.Layer<
         readonly abandonedProviderTurn?: OrchestrationV2ProviderTurn;
         // Stored root tool calls whose endings can no longer be recorded; nothing else ends them.
         readonly lostToolCalls?: ReadonlyArray<OrchestrationV2TurnItem>;
+        readonly openStreamedSteps?: OpenStreamedSteps | undefined;
         readonly handoffTool?: WorktreeHandoffTool;
         readonly restoredHandoffs?: ReadonlyArray<OrchestrationV2ContextHandoff>;
         readonly terminal: ProviderTerminalEvent;
@@ -1034,6 +1087,14 @@ export const layer: Layer.Layer<
               completedAt,
               allocateEventId,
             })),
+            ...(input.openStreamedSteps === undefined
+              ? []
+              : yield* interruptStreamedSteps({
+                  run: input.run,
+                  steps: input.openStreamedSteps,
+                  completedAt,
+                  allocateEventId,
+                })),
             ...(input.abandonedProviderTurn === undefined
               ? []
               : [
@@ -2511,6 +2572,24 @@ export const layer: Layer.Layer<
                     ...(terminal ?? failedTerminal),
                     ...(droppedPrompt ? { promptDropped: true as const } : {}),
                   };
+                  let stepsReadFailureLogged = false;
+                  const loadOpenStreamedSteps =
+                    routing.rootProviderTurnId === null || input.loadOpenStreamedSteps === undefined
+                      ? Effect.undefined
+                      : input.loadOpenStreamedSteps(routing.rootProviderTurnId).pipe(
+                          Effect.catchCauseIf(
+                            (loadCause) => !Cause.hasInterruptsOnly(loadCause),
+                            (loadCause) => {
+                              // Each write retry reads again; only the first failure is logged.
+                              if (stepsReadFailureLogged) return Effect.undefined;
+                              stepsReadFailureLogged = true;
+                              return Effect.logWarning(
+                                "orchestration V2 failed to read steps cut off by a failed event stream",
+                                { runId: input.run.id, cause: loadCause },
+                              ).pipe(Effect.as(undefined));
+                            },
+                          ),
+                        );
                   const writeFailedRun = Effect.fnUntraced(function* (
                     snapshot: typeof abandonedProviderTurn,
                   ) {
@@ -2546,6 +2625,7 @@ export const layer: Layer.Layer<
                         ? {}
                         : { restoredHandoffs: recoveredHandoffs }),
                       lostToolCalls,
+                      openStreamedSteps: yield* loadOpenStreamedSteps,
                       completedAt,
                       terminal: settledTerminal,
                       failureItemPersisted:
