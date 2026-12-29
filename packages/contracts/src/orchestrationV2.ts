@@ -1436,6 +1436,8 @@ const PendingBackgroundTaskFields = {
   itemId: Schema.optional(TurnItemId),
   sourceThreadId: Schema.optional(ThreadId),
   taskId: TrimmedNonEmptyString,
+  /** The run that started this task, when known. It can precede the latest run. */
+  runId: Schema.optional(RunId),
   description: Schema.optional(TrimmedNonEmptyString),
   /** The subagent task that started this work and waits on it. */
   parentTaskId: Schema.optional(TrimmedNonEmptyString),
@@ -1471,8 +1473,9 @@ export const OrchestrationV2PendingBackgroundTask = kindUnionWithFallback(
     Schema.Struct({ ...PendingBackgroundTaskFields, kind: Schema.Literal("background_task") }),
   ],
   (kind) => Schema.Struct({ ...PendingBackgroundTaskFields, kind }),
-  ({ taskId, description, parentTaskId }) => ({
+  ({ taskId, runId, description, parentTaskId }) => ({
     taskId,
+    ...(runId === undefined ? {} : { runId }),
     ...(description === undefined ? {} : { description }),
     ...(parentTaskId === undefined ? {} : { parentTaskId }),
     kind: "background_task",

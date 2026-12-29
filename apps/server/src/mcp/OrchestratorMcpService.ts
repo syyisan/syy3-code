@@ -46,6 +46,8 @@ import {
   type OrchestratorMcpThreadListResult,
   type OrchestratorMcpThreadListRow,
   type OrchestratorMcpThreadReadInput,
+  type OrchestratorMcpThreadReadItem,
+  type OrchestratorMcpThreadReadPage,
   type OrchestratorMcpThreadReadResult,
   type OrchestratorMcpThreadRun,
   type OrchestratorMcpThreadSendInput,
@@ -91,6 +93,7 @@ import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { resolveModelFavoriteSlug } from "@t3tools/shared/serverSettings";
 import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import { threadPullRequestUpdatedAtMs } from "@t3tools/shared/threadPullRequests";
+import { fileChangeOperation } from "@t3tools/shared/toolActivity";
 import {
   normalizeThreadPullRequestKey,
   visibleThreadPullRequests,
@@ -259,7 +262,7 @@ export interface OrchestratorMcpServiceShape {
   readonly readThread: (
     scope: McpInvocationScope,
     input: OrchestratorMcpThreadReadInput,
-  ) => Effect.Effect<OrchestratorMcpThreadReadResult, OrchestratorMcpFailure>;
+  ) => Effect.Effect<OrchestratorMcpThreadReadPage, OrchestratorMcpFailure>;
   readonly sendToThread: (
     scope: McpInvocationScope,
     input: OrchestratorMcpThreadSendInput,
@@ -1065,6 +1068,7 @@ function threadBackgroundWork(
     blockedOnThreadWait: thread.blockedOnThreadWait === true,
     pendingBackgroundTasks: (thread.pendingBackgroundTasks ?? []).map((task) => ({
       taskId: task.taskId,
+      ...(task.runId === undefined ? {} : { runId: task.runId }),
       kind: task.kind,
       ...(task.description === undefined
         ? {}
@@ -1226,6 +1230,56 @@ export function threadListRowFor(
   };
 }
 
+function agentReadItem(
+  threadId: ThreadId,
+  {
+    visibility,
+    sourceThreadId,
+    messageId,
+    createdBy,
+    creationSource,
+    status,
+    title,
+    text,
+    textTruncated,
+    ...item
+  }: OrchestratorMcpThreadReadItem,
+): OrchestratorMcpThreadReadItem {
+  return {
+    ...item,
+    ...(visibility === "local" ? {} : { visibility }),
+    ...(sourceThreadId === threadId ? {} : { sourceThreadId }),
+    ...(status === "completed" ? {} : { status }),
+    // The command fields hold this text without its "$ " and separating newline.
+    ...(item.commandInput || item.commandOutput ? {} : { text }),
+    ...withoutUnset({ messageId, createdBy, creationSource, title, textTruncated }),
+  };
+}
+
+/**
+ * A thread read for the caller. As for {@link threadListRowFor}, only a thread's agent gets the
+ * short one. A forward read that reaches the end keeps the thread's details: agents catch up on a
+ * running thread that way.
+ */
+export function threadReadPageFor(
+  scope: Pick<McpInvocationScope, "thread">,
+  input: Pick<OrchestratorMcpThreadReadInput, "itemId" | "afterPosition" | "beforePosition">,
+  read: OrchestratorMcpThreadReadPage,
+): OrchestratorMcpThreadReadPage {
+  if (scope.thread === undefined) return read;
+  const { threadId, title, link, itemCount = 0 } = read.thread;
+  const laterPage =
+    input.itemId !== undefined ||
+    (input.beforePosition === undefined
+      ? (input.afterPosition ?? -1) >= 0 && read.hasMore
+      : input.beforePosition < itemCount);
+  return {
+    ...read,
+    thread: laterPage ? { threadId, title, ...(link === undefined ? {} : { link }) } : read.thread,
+    items: read.items.map((item) => agentReadItem(threadId, item)),
+  };
+}
+
 function threadDetailPullRequests(
   links: OrchestrationV2ThreadShell["pullRequests"],
   firstPage: boolean,
@@ -1263,6 +1317,8 @@ function threadDetail(
     creationSource: projection.thread.creationSource,
     status: threadStatus(active?.status, latest?.status ?? "idle", shell.pendingBackgroundTasks),
     latestRunId: latest?.id ?? null,
+    ...(shell.lastErrorClass == null ? {} : { lastErrorClass: shell.lastErrorClass }),
+    ...(shell.usageLimitResetAt == null ? {} : { usageLimitResetAt: shell.usageLimitResetAt }),
     activeRunId: active?.id ?? null,
     providerInstanceId: projection.thread.modelSelection.instanceId,
     model: projection.thread.modelSelection.model,
@@ -1367,6 +1423,8 @@ function withoutWebhookSigningSecret(toolInput: unknown): unknown {
   return { ...input, schedule: { ...schedule, signature: { ...signature, secret: WITHHELD } } };
 }
 
+const COMMAND_PREFIX = "$ ";
+
 function turnItemText(item: OrchestrationV2TurnItem): string | null {
   switch (item.type) {
     case "notification":
@@ -1420,7 +1478,7 @@ function turnItemText(item: OrchestrationV2TurnItem): string | null {
         .filter((line): line is string => line !== undefined)
         .join("\n");
     case "command_execution":
-      return [`$ ${item.input}`, item.output]
+      return [COMMAND_PREFIX + item.input, item.output]
         .filter((line): line is string => line !== undefined)
         .join("\n");
     case "file_search":
@@ -1466,6 +1524,7 @@ function turnItemText(item: OrchestrationV2TurnItem): string | null {
         toolName: item.toolName,
         input: withoutWebhookSigningSecret(item.input),
         output: item.output,
+        outputExpired: item.outputExpired,
       });
   }
 }
@@ -1484,46 +1543,77 @@ function textPageStart(text: string | null, offset: number): number {
   return text !== null && splitsSurrogatePair(text, offset) ? offset - 1 : offset;
 }
 
+function commandPage(
+  item: Extract<OrchestrationV2TurnItem, { type: "command_execution" }>,
+  text: string,
+  offset: number,
+  end: number,
+) {
+  // The legacy cursor counts "$ " and the separating newline, after redaction.
+  const inputEnd = COMMAND_PREFIX.length + withoutWebhookUrlToken(item.input).length;
+  return {
+    commandInput: text.slice(Math.max(offset, COMMAND_PREFIX.length), Math.min(end, inputEnd)),
+    ...(item.output !== undefined && end > inputEnd
+      ? { commandOutput: text.slice(Math.max(offset, inputEnd + 1), end) }
+      : {}),
+  };
+}
+
 function timelineItem(input: {
   readonly row: OrchestrationV2ThreadProjection["visibleTurnItems"][number];
   readonly maxChars: number;
   readonly textOffset?: number;
   readonly messagesByThreadId: ReadonlyMap<ThreadId, OrchestrationV2ThreadProjection["messages"]>;
 }): OrchestratorMcpThreadTimelineItem {
-  const itemText = turnItemText(input.row.item);
+  const { item } = input.row;
+  const itemText = turnItemText(item);
   const text = itemText === null ? null : withoutWebhookUrlToken(itemText);
   const offset = textPageStart(text, input.textOffset ?? 0);
   const end = textPageEnd(text, offset, input.maxChars);
   const textTruncated = text !== null && text.length > end;
+  const operation = item.type === "file_change" ? fileChangeOperation(item) : undefined;
   const messageId =
-    input.row.item.type === "user_message" || input.row.item.type === "assistant_message"
-      ? input.row.item.messageId
-      : null;
+    item.type === "user_message" || item.type === "assistant_message" ? item.messageId : null;
   const message =
     messageId === null
       ? undefined
       : input.messagesByThreadId
           .get(input.row.sourceThreadId)
           ?.find((candidate) => candidate.id === messageId);
+  const description =
+    offset === 0 && item.type === "command_execution" && item.description !== undefined
+      ? withoutWebhookUrlToken(item.description)
+      : undefined;
+  const descriptionEnd = textPageEnd(description ?? null, 0, input.maxChars);
   return {
     position: input.row.position,
     visibility: input.row.visibility,
     sourceThreadId: input.row.sourceThreadId,
     itemId: input.row.sourceItemId,
-    ...(input.row.item.type === "subagent" ? { subagentId: input.row.item.subagentId } : {}),
-    runId: input.row.item.runId,
+    ...(item.type === "subagent" ? { subagentId: item.subagentId } : {}),
+    runId: item.runId,
     messageId,
     createdBy:
       message === undefined ? null : idleCompactionOf(message) ? "system" : message.createdBy,
     creationSource: message?.creationSource ?? null,
     ...(message?.senderThreadId === undefined ? {} : { senderThreadId: message.senderThreadId }),
-    type: input.row.item.type,
-    status: input.row.item.status,
-    title: input.row.item.title,
+    type: item.type,
+    ...(operation === undefined ? {} : { fileOperation: operation }),
+    status: item.status,
+    title: item.title,
+    ...(description === undefined
+      ? {}
+      : { commandDescription: description.slice(0, descriptionEnd) }),
+    ...(description !== undefined && description.length > descriptionEnd
+      ? { commandDescriptionTruncated: true }
+      : {}),
     text: text === null ? null : text.slice(offset, end),
+    ...(item.type === "command_execution" && text !== null
+      ? commandPage(item, text, offset, end)
+      : {}),
     textTruncated,
     ...(textTruncated ? { nextTextOffset: end } : {}),
-    updatedAt: DateTime.formatIso(input.row.item.updatedAt),
+    updatedAt: DateTime.formatIso(item.updatedAt),
   };
 }
 
@@ -1548,50 +1638,53 @@ function longestFitting(low: number, high: number, fits: (length: number) => boo
 function timelineItemWithin(
   input: Parameters<typeof timelineItem>[0],
   maxBytes: number,
+  itemBytes: (item: OrchestratorMcpThreadTimelineItem) => number,
 ): OrchestratorMcpThreadTimelineItem {
   const longestText = (title: string | null) => {
     const withText = (maxChars: number) => ({ ...timelineItem({ ...input, maxChars }), title });
-    const chars = longestFitting(2, input.maxChars - 1, (n) => jsonBytes(withText(n)) <= maxBytes);
+    const chars = longestFitting(2, input.maxChars - 1, (n) => itemBytes(withText(n)) <= maxBytes);
     return withText(Math.max(chars, 1));
   };
   const item = longestText(input.row.item.title);
   const title = item.title;
-  if (title === null || jsonBytes(item) <= maxBytes) return item;
+  if (title === null || itemBytes(item) <= maxBytes) return item;
   // Half the budget for the title keeps `textOffset` pages of the text useful.
   const cutTitle = (chars: number) =>
     title.slice(0, chars === 0 ? 0 : textPageEnd(title, 0, chars));
   const titleChars = longestFitting(
     1,
     title.length - 1,
-    (n) => jsonBytes({ ...item, title: cutTitle(n) }) <= maxBytes / 2,
+    (n) => itemBytes({ ...item, title: cutTitle(n) }) <= maxBytes / 2,
   );
   return longestText(cutTitle(Math.max(titleChars, 0)));
 }
 
 /**
  * The items, read from the end the caller pages toward, whose result fits
- * THREAD_RESULT_MAX_BYTES; `start` is the first kept index. Never empty for a non-empty page.
+ * THREAD_RESULT_MAX_BYTES as `pageFor` returns it; `start` is the first kept index. Never empty
+ * for a non-empty page.
  */
 function timelineItemsWithinBudget(
   envelope: Omit<OrchestratorMcpThreadReadResult, "items">,
   inputs: ReadonlyArray<Parameters<typeof timelineItem>[0]>,
   newestFirst: boolean,
+  pageFor: (read: OrchestratorMcpThreadReadResult) => OrchestratorMcpThreadReadPage,
 ): { readonly items: Array<OrchestratorMcpThreadTimelineItem>; readonly start: number } {
   // An oversized envelope (say, a huge thread title) must not starve items to one char per read.
-  const budget = Math.max(
-    THREAD_RESULT_MAX_BYTES - jsonBytes({ ...envelope, items: [] }),
-    THREAD_RESULT_MAX_BYTES / 2,
-  );
+  const emptyBytes = jsonBytes(pageFor({ ...envelope, items: [] }));
+  const budget = Math.max(THREAD_RESULT_MAX_BYTES - emptyBytes, THREAD_RESULT_MAX_BYTES / 2);
+  const itemBytes = (item: OrchestratorMcpThreadTimelineItem) =>
+    jsonBytes(pageFor({ ...envelope, items: [item] }).items[0]);
   const items: Array<OrchestratorMcpThreadTimelineItem> = [];
   let bytes = 0;
   for (const input of newestFirst ? inputs.toReversed() : inputs) {
     const item = timelineItem(input);
-    bytes += jsonBytes(item) + (items.length === 0 ? 0 : 1);
+    bytes += itemBytes(item) + (items.length === 0 ? 0 : 1);
     if (bytes <= budget) {
       items.push(item);
       continue;
     }
-    if (items.length === 0) items.push(timelineItemWithin(input, budget));
+    if (items.length === 0) items.push(timelineItemWithin(input, budget, itemBytes));
     break;
   }
   return newestFirst
@@ -4230,12 +4323,14 @@ const make = Effect.gen(function* () {
         .toSorted((left, right) => right.ordinal - left.ordinal)
         .slice(0, effectiveRunLimit)
         .map((run) => threadRun(scope, target, run));
+      const pageFor = (read: OrchestratorMcpThreadReadResult) =>
+        threadReadPageFor(scope, input, read);
       const { items, start } = timelineItemsWithinBudget(
         {
           thread,
           recentRuns,
           nextPosition: null,
-          hasMore: false,
+          hasMore: timeline.hasMore,
           ...(timeline.hasEarlier ? { earlierPosition: 0 } : {}),
         },
         timeline.items.map((row) => ({
@@ -4245,6 +4340,7 @@ const make = Effect.gen(function* () {
           ...(input.itemId === undefined ? {} : { textOffset: input.textOffset ?? 0 }),
         })),
         newestFirst,
+        pageFor,
       );
       const page = timeline.items.slice(start, start + items.length);
       const returnedRunIds = new Set(
@@ -4299,14 +4395,14 @@ const make = Effect.gen(function* () {
       }
       const earlierPosition =
         timeline.hasEarlier || start > 0 ? (items[0]?.position ?? null) : null;
-      return {
+      return pageFor({
         thread,
         recentRuns,
         items,
         nextPosition: items.at(-1)?.position ?? null,
         hasMore: timeline.hasMore || (!newestFirst && items.length < timeline.items.length),
         ...(earlierPosition === null ? {} : { earlierPosition }),
-      } satisfies OrchestratorMcpThreadReadResult;
+      });
     }),
     sendToThread: Effect.fn("OrchestratorMcpService.sendToThread")(function* (scope, input) {
       const { parent, limits, target } = yield* loadScopedThread(scope, input.threadId, ["runs"]);

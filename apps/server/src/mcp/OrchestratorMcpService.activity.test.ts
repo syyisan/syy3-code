@@ -482,10 +482,8 @@ it("readThread preserves emoji and pages the user reply before quoted excerpts",
           maxCharsPerItem,
         });
         textOffset += text.length;
-        expect(result.items[0]).toMatchObject({
-          text,
-          textTruncated: index < expected.length - 1,
-        });
+        expect(result.items[0]?.text).toBe(text);
+        expect(result.items[0]?.textTruncated ?? false).toBe(index < expected.length - 1);
         expect(result.items[0]?.nextTextOffset).toBe(
           index < expected.length - 1 ? textOffset : undefined,
         );
@@ -493,7 +491,7 @@ it("readThread preserves emoji and pages the user reply before quoted excerpts",
     }
     for (const [maxCharsPerItem, expected] of [
       [1, { text: "😀", textTruncated: true, nextTextOffset: 3 }],
-      [5, { text: "😀bc", textTruncated: false }],
+      [5, { text: "😀bc", textTruncated: undefined }],
     ] as const) {
       const midPair = yield* service.readThread(makeScope(), {
         threadId: parentThreadId,
@@ -502,7 +500,8 @@ it("readThread preserves emoji and pages the user reply before quoted excerpts",
         textOffset: 2,
         maxCharsPerItem,
       });
-      expect(midPair.items[0]).toMatchObject(expected);
+      expect(midPair.items[0]?.text).toBe(expected.text);
+      expect(midPair.items[0]?.textTruncated).toBe(expected.textTruncated);
     }
     const first = yield* service.readThread(makeScope(), {
       threadId: parentThreadId,
@@ -552,7 +551,7 @@ it("readThread preserves emoji and pages the user reply before quoted excerpts",
       ...read,
       textOffset: page.nextTextOffset!,
     });
-    expect(rest.items[0]?.textTruncated).toBe(false);
+    expect(rest.items[0]?.textTruncated).toBeUndefined();
     expect([page.text, rest.items[0]?.text].join("")).toBe(
       expandAssistantCitationsForProvider(reply),
     );
@@ -571,6 +570,111 @@ it("readThread preserves emoji and pages the user reply before quoted excerpts",
     expect(webhookToolText).not.toContain('\n  "');
     expect(webhookTool.recentRuns).toEqual([]);
     expect(webhookTool.earlierPosition).toBeUndefined();
+  }).pipe(Effect.provide(layer), Effect.runPromise);
+});
+
+it("readThread redacts webhook tokens in commandDescription, commandInput, commandOutput, and escaped forms", async () => {
+  const commandItemId = TurnItemId.make("turn-item-mcp-redacted-command");
+  const secretToken = "SecretTok_9876543210-ABCD";
+  const escapedOutput = `{"url":"https:\\/\\/relay.test\\/v1\\/hooks\\/0123456789abcdef\\/task-9\\/${secretToken}%2Dtail"}`;
+  const row = {
+    position: 0,
+    visibility: "local" as const,
+    sourceThreadId: parentThreadId,
+    sourceItemId: commandItemId,
+    item: {
+      id: commandItemId,
+      threadId: parentThreadId,
+      runId: activeRunId,
+      nodeId: null,
+      type: "command_execution" as const,
+      status: "completed" as const,
+      title: "Run webhook curl",
+      description: `Post to https://relay.test/api/hooks/task-9/${secretToken}`,
+      input: `curl -X POST https://relay.test/v1/hooks/0123456789abcdef/task-9/${secretToken}`,
+      output: escapedOutput,
+      startedAt: now,
+      completedAt: now,
+      updatedAt: now,
+    },
+  };
+  const projection = {
+    thread: baseThread({
+      threadId: parentThreadId,
+      title: "Parent",
+      instanceId: parentInstanceId,
+      model: "gpt-5.4",
+    }),
+    runs: [makeRun({ id: activeRunId, ordinal: 1, status: "completed" })],
+    visibleTurnItems: [],
+    providerTurns: [],
+    runtimeRequests: [],
+    messages: [],
+    contextTransfers: [],
+    subagents: [],
+    updatedAt: now,
+  } as unknown as OrchestrationV2ThreadProjection;
+  const layer = layerOrchestratorService.pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        Layer.mock(ThreadManagementService.ThreadManagementService)({
+          getThreadShell: () =>
+            Effect.succeed(projection.thread as unknown as OrchestrationV2ThreadShell),
+          getThreadRecords: () => Effect.succeed(projection),
+          getProjectThreadRecords: () => Effect.succeed(projection),
+          getRunCount: () => Effect.succeed(1),
+          getTimelinePage: () =>
+            Effect.succeed({
+              items: [row] as unknown as OrchestrationV2ThreadProjection["visibleTurnItems"],
+              totalItems: 1,
+              hasMore: false,
+              hasEarlier: false,
+            }),
+        } satisfies Partial<ThreadManagementService.ThreadManagementService["Service"]>),
+        ServerSettings.layerTest(),
+        Layer.mock(ProviderRegistry.ProviderRegistry)({
+          getProviders: Effect.succeed([]),
+        } satisfies Partial<ProviderRegistry.ProviderRegistry["Service"]>),
+        Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({
+          list: () => Effect.succeed([]),
+        } satisfies Partial<ProviderAdapterRegistry.ProviderAdapterRegistryV2["Service"]>),
+        Layer.mock(ScheduledTaskService.ScheduledTaskService)({
+          list: () => Effect.succeed({ tasks: [] }),
+        } satisfies Partial<ScheduledTaskService.ScheduledTaskService["Service"]>),
+        Layer.mock(ProjectService.ProjectService)({}),
+        Layer.mock(SecretRequests.SecretRequests)({}),
+        Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+        NodeCrypto.layer,
+      ),
+    ),
+  );
+  await Effect.gen(function* () {
+    const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+    const agentRead = yield* service.readThread(makeScope(), {
+      threadId: parentThreadId,
+      view: "activity",
+      itemId: commandItemId,
+    });
+    const agentItem = agentRead.items[0]!;
+    expect(agentItem.commandDescription).toContain("/api/hooks/task-9/[withheld]");
+    expect(agentItem.commandDescription).not.toContain(secretToken);
+    expect(agentItem.commandInput).toContain("/v1/hooks/0123456789abcdef/task-9/[withheld]");
+    expect(agentItem.commandInput).not.toContain(secretToken);
+    expect(agentItem.commandOutput).toContain("[withheld]");
+    expect(agentItem.commandOutput).not.toContain(secretToken);
+    expect(agentItem.commandOutput).not.toContain("%2Dtail");
+    expect(agentItem.text).toBeUndefined();
+
+    const outsideRead = yield* service.readThread(
+      { ...makeScope(), thread: undefined },
+      { threadId: parentThreadId, view: "activity", itemId: commandItemId },
+    );
+    const outsideItem = outsideRead.items[0]!;
+    expect(outsideItem.text).toContain("[withheld]");
+    expect(outsideItem.text).not.toContain(secretToken);
+    expect(outsideItem.commandDescription).not.toContain(secretToken);
+    expect(outsideItem.commandInput).not.toContain(secretToken);
+    expect(outsideItem.commandOutput).not.toContain(secretToken);
   }).pipe(Effect.provide(layer), Effect.runPromise);
 });
 
