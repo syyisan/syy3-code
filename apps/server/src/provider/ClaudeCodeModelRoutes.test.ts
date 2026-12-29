@@ -64,4 +64,25 @@ describe("Claude Code model routes", () => {
         assert.deepStrictEqual(yield* Fiber.join(later), Option.some(BUNDLED_CLAUDE_MODEL_CATALOG));
       }),
   );
+
+  it.effect("drops routes the probe asked another endpoint for", () =>
+    Effect.gen(function* () {
+      const routes = yield* makeClaudeCodeModelRoutes(
+        () => Effect.succeed("same settings"),
+        "/state",
+      );
+      const models = [
+        { value: "haiku", resolvedModel: "us.anthropic.claude-haiku-4-5-20251001-v1:0" },
+      ];
+      const isRouted = (launchSettings?: Record<string, never>) =>
+        routes
+          .route(BUNDLED_CLAUDE_MODEL_CATALOG, "/project", launchSettings)
+          .pipe(Effect.map((catalog) => catalog !== BUNDLED_CLAUDE_MODEL_CATALOG));
+      yield* routes.settle;
+      yield* routes.record(models);
+      assert.deepStrictEqual([yield* isRouted(), yield* isRouted({})], [true, true]);
+      yield* routes.record(models, true);
+      assert.deepStrictEqual([yield* isRouted(), yield* isRouted({})], [true, false]);
+    }),
+  );
 });

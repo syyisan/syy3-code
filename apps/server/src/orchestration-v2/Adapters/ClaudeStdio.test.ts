@@ -16,6 +16,7 @@ import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { openCatalogRoute } from "../../mcp/StdioCatalog.ts";
 import { StdioRoutes } from "../../mcp/StdioMcp.ts";
 import { agentTools } from "../../mcp/resolveAgentTools.ts";
+import { claudeWithheldSettingSources } from "../../provider/claudeProjectSettings.ts";
 import type { ClaudeAgentSdkQueryOptions } from "./ClaudeAdapterV2.ts";
 import { prepareClaudeStdio } from "./ClaudeStdio.ts";
 
@@ -203,6 +204,8 @@ it.effect("lets Claude start the servers where its own rules decide what they ge
       { settings: { allowedMcpServers: [{ serverName: "files" }] } },
       { settings: { deniedMcpServers: [{ serverName: "other" }] } },
       { strictMcpConfig: true },
+      // A thread kept from its folder's settings, which picking the environment would read.
+      { settingSources: claudeWithheldSettingSources(undefined) },
       { extraArgs: { "mcp-config": "servers.json" } },
       { env: { CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1" } },
     ];

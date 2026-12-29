@@ -11,6 +11,7 @@ import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { AVAILABLE_CONNECTION_STATE, type SupervisorConnectionState } from "./connection/model.ts";
 import {
   createProviderWorkspaceSnapshotRefreshAtomFamily,
+  providerScanCwd,
   dedupeSlashMenuItems,
   getProviderSkillsForSlashMenu,
   getProviderSlashCommandsForSlashMenu,
@@ -645,5 +646,19 @@ describe("provider workspace snapshot refresh atom", () => {
     registry.set(providersAtom, withSnapshot("2026-01-01T00:00:00.000Z"));
     expect(run).not.toHaveBeenCalled();
     unmount();
+  });
+});
+
+describe("providerScanCwd", () => {
+  it("offers no shared folder to scan for a limited link's thread", () => {
+    const link = { sessionId: "laptop", label: "laptop" };
+    const scanCwd = (linkOrigin: object | null | undefined, worktreePath: string | null = null) =>
+      providerScanCwd({ linkOrigin: linkOrigin as never, worktreePath }, worktreePath ?? "/app");
+    expect(scanCwd({ ...link, access: "auto" })).toBeNull();
+    expect(scanCwd({ ...link, access: "auto" }, "/tree")).toBe("/tree");
+    expect(scanCwd({ ...link, access: "auto", adopted: true })).toBe("/app");
+    expect(scanCwd({ ...link, access: "full-access" })).toBe("/app");
+    expect(scanCwd(null)).toBe("/app");
+    expect(providerScanCwd(undefined, "/app")).toBe("/app");
   });
 });

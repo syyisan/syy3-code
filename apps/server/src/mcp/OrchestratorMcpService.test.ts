@@ -2976,6 +2976,79 @@ describe("OrchestratorMcpService provider resolution", () => {
     }),
   );
 
+  it.effect.each([
+    { access: undefined, scans: ["/work/uni"] },
+    { access: "full-access", scans: ["/work/uni"] },
+    { access: "auto", scans: [] },
+  ] as const)("scans the parent's folder for models with link access $access: $scans", (testCase) =>
+    Effect.gen(function* () {
+      const instanceId = ProviderInstanceId.make("opencode");
+      const provider = providerSnapshot({
+        instanceId,
+        driver: ProviderDriverKind.make("opencode"),
+        model: "opencode/big-pickle",
+      });
+      const scanned: Array<string> = [];
+      const dependencies = Layer.mergeAll(
+        NodeServices.layer,
+        NodeCrypto.layer,
+        Layer.mock(ThreadManagementService.ThreadManagementService)({
+          hasReceipt: () => Effect.succeed(false),
+          getThreadRecords: () => {
+            const parent = parentProjection([]);
+            return Effect.succeed({
+              ...parent,
+              thread: {
+                ...parent.thread,
+                ...(testCase.access === undefined
+                  ? {}
+                  : {
+                      linkOrigin: {
+                        sessionId: "laptop",
+                        label: "laptop",
+                        access: testCase.access,
+                      },
+                    }),
+              },
+            });
+          },
+        }),
+        ServerSettings.layerTest(),
+        Layer.mock(ProviderRegistry.ProviderRegistry)({
+          getProviders: Effect.succeed([provider]),
+          refreshInstance: () => Effect.succeed([provider]),
+          refreshWorkspaceSnapshot: ({ cwd }) =>
+            Effect.sync(() => {
+              scanned.push(cwd);
+              return [provider];
+            }),
+        }),
+        adapterRegistryLayer([instanceId]),
+        Layer.mock(ProjectService.ProjectService)({
+          getById: () => Effect.succeedSome({ id: projectId, workspaceRoot: "/work/uni" } as never),
+          workspaceScanDirectory: Effect.succeed,
+        }),
+        Layer.mock(SecretRequests.SecretRequests)({}),
+        Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+        Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
+      );
+      yield* Effect.gen(function* () {
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        yield* service.capabilities(scope, {});
+        assert.deepEqual(scanned, [...testCase.scans]);
+        yield* service
+          .delegateTask(scope, {
+            task: "Review the change.",
+            target: { providerInstanceId: instanceId, model: "folder/model" },
+            mode: "async",
+            clientRequestId: "folder-model",
+          })
+          .pipe(Effect.flip);
+        assert.deepEqual(scanned, [...testCase.scans, ...testCase.scans]);
+      }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(dependencies))));
+    }),
+  );
+
   it.effect("gives a worktree child in a project whose folder holds several repositories", () =>
     Effect.gen(function* () {
       // A plain project folder: Git finds no repository at its root, only in a/ and b/.

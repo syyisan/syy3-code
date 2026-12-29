@@ -3,6 +3,8 @@ import {
   type ProjectReadFileResult,
   isProviderWorkspaceSnapshotCurrent,
   isProviderWorkspaceSnapshotPending,
+  linkOriginIsFenced,
+  type OrchestrationV2LinkOrigin,
   PROVIDER_WORKSPACE_SNAPSHOT_TTL_MS,
   type ProviderInstanceId,
   type ServerProvider,
@@ -166,6 +168,27 @@ function hasCurrentProviderWorkspaceSnapshot(
     !isProviderWorkspaceSnapshotPending(snapshot) &&
     isProviderWorkspaceSnapshotCurrent(snapshot, nowMs),
   );
+}
+
+/**
+ * The folder whose models, skills and commands a thread's screens show, and may ask the server to
+ * scan. A limited link's thread runs without its folder's config, and a scan can run what that
+ * configures. For a worktree the server lists the environment's instead; it cannot tell who asks
+ * about a folder shared with other threads.
+ */
+export function providerScanCwd(
+  thread:
+    | {
+        readonly linkOrigin?: OrchestrationV2LinkOrigin | null | undefined;
+        readonly worktreePath: string | null;
+      }
+    | null
+    | undefined,
+  cwd: string | null,
+): string | null {
+  return thread?.linkOrigin && linkOriginIsFenced(thread.linkOrigin) && !thread.worktreePath
+    ? null
+    : cwd;
 }
 
 // The agent reloads skills on these, but the composer's per-cwd skill list is cached separately.

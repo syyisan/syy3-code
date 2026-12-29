@@ -5,6 +5,7 @@ import {
   ThreadId,
   TurnItemId,
   type McpAppRequestError,
+  type OrchestrationV2LinkOrigin,
   type OrchestrationV2ProviderThread,
   type OrchestrationV2TurnItem,
 } from "@t3tools/contracts";
@@ -21,6 +22,7 @@ import * as ThreadManagementService from "../orchestration-v2/ThreadManagementSe
 import * as McpAppModelContext from "./McpAppModelContext.ts";
 import * as McpAppRequests from "./McpAppRequests.ts";
 
+const link = { sessionId: "laptop", label: "laptop" };
 const threadId = ThreadId.make("thread-app");
 const itemId = TurnItemId.make("item-app");
 const providerThreadId = ProviderThreadId.make("provider-thread-app");
@@ -69,6 +71,7 @@ function makeLayer(input: {
   readonly item: OrchestrationV2TurnItem | null;
   readonly mcpApps?: ProviderAdapter.ProviderAdapterV2McpApps;
   readonly live?: boolean;
+  readonly linkOrigin?: OrchestrationV2LinkOrigin;
 }) {
   return McpAppRequests.layer.pipe(
     Layer.provide(
@@ -88,6 +91,7 @@ function makeLayer(input: {
           getThreadRecords: (id: ThreadId) =>
             Effect.succeed({
               thread: {
+                linkOrigin: input.linkOrigin,
                 lineage:
                   deepParent(id) !== null
                     ? {
@@ -175,6 +179,34 @@ describe("McpAppRequests", () => {
       });
     }).pipe(Effect.provide(makeLayer({ item: appItem({ t3McpApp: app }), mcpApps }))),
   );
+
+  it.effect.each([
+    { name: "no link", linkOrigin: undefined, withheld: false },
+    { name: "a full-access link", linkOrigin: { ...link, access: "full-access" }, withheld: false },
+    { name: "a limited link", linkOrigin: { ...link, access: "auto" }, withheld: true },
+  ] as const)("tells the agent whether the folder's config is withheld: $name", (testCase) => {
+    const seen: Array<boolean | undefined> = [];
+    const record = (input: { readonly withholdProjectConfig?: boolean | undefined }) =>
+      Effect.sync(() => void seen.push(input.withholdProjectConfig));
+    return Effect.gen(function* () {
+      const requests = yield* McpAppRequests.McpAppRequests;
+      yield* requests.callTool({ threadId, itemId, name: "refresh", arguments: {} });
+      yield* requests.readResource({ threadId, itemId, uri: "ui://weather/app.html" });
+      assert.deepEqual(seen, [testCase.withheld, testCase.withheld, testCase.withheld]);
+    }).pipe(
+      Effect.provide(
+        makeLayer({
+          item: appItem({ t3McpApp: app }),
+          ...(testCase.linkOrigin === undefined ? {} : { linkOrigin: testCase.linkOrigin }),
+          mcpApps: {
+            listTools: (input) => Effect.andThen(record(input), mcpApps.listTools(input)),
+            callTool: (input) => Effect.andThen(record(input), mcpApps.callTool(input)),
+            readResource: (input) => Effect.andThen(record(input), mcpApps.readResource(input)),
+          },
+        }),
+      ),
+    );
+  });
 
   it.effect("refuses tools hidden from apps or missing from the server", () =>
     Effect.gen(function* () {

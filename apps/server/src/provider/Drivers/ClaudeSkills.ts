@@ -1122,6 +1122,88 @@ export function claudeLaunchArgPluginDirectories(launchArgs?: string): ReadonlyA
   return directories;
 }
 
+const CLAUDE_LAUNCH_ARG_PATH_FLAGS: ReadonlySet<string> = new Set([
+  "add-dir",
+  "agents",
+  "append-system-prompt-file",
+  "mcp-config",
+  "plugin-dir",
+  "settings",
+  "system-prompt-file",
+]);
+
+const quoteCliToken = (token: string) => `'${token.replaceAll("'", `'"'"'`)}'`;
+
+/**
+ * The launch arguments without the values that name something in `cwd`, for a thread that must not
+ * load what the folder holds. Paths come out absolute, since Claude resolves the rest against its cwd.
+ */
+export const withoutClaudeLaunchArgPathsIn = Effect.fn("withoutClaudeLaunchArgPathsIn")(function* (
+  launchArgs: string,
+  cwd: string | null,
+) {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const home = yield* HostProcess.HomeDirectory;
+  const realPath = (value: string) =>
+    fileSystem.realPath(value).pipe(Effect.orElseSucceed(() => value));
+  const contains = (folder: string, value: string) => {
+    const relative = path.relative(folder, value);
+    return relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
+  };
+  const tokens = tokenizeCliArgs(launchArgs);
+  const kept: Array<string> = [];
+  const keep = (flag: string, value: string) => kept.push(quoteCliToken(`--${flag}=${value}`));
+  const keepOutside = Effect.fnUntraced(function* (flag: string, value: string) {
+    const trimmed = value.trim();
+    // Empty values keep their error, and inline JSON names no file.
+    if (trimmed === "" || trimmed.startsWith("{")) {
+      keep(flag, value);
+      return;
+    }
+    const expanded = expandHomePath(trimmed, home);
+    if (!path.isAbsolute(expanded)) return;
+    // On Windows `\folder` names no drive, so the check and Claude must get the same full path.
+    const target = path.resolve(cwd ?? ".", expanded);
+    if (
+      cwd !== null &&
+      (contains(path.resolve(cwd), target) ||
+        contains(yield* realPath(cwd), yield* realPath(target)))
+    ) {
+      return;
+    }
+    keep(flag, target);
+  });
+  for (let index = 0; index < tokens.length && tokens[index] !== "--"; index++) {
+    const token = tokens[index]!;
+    if (!token.startsWith("--")) continue;
+    const equals = token.indexOf("=");
+    const flag = token.slice(2, equals === -1 ? undefined : equals);
+    const values: Array<string> = [];
+    if (equals !== -1) {
+      values.push(token.slice(equals + 1));
+    } else if (flag === "add-dir") {
+      while (tokens[index + 1]?.startsWith("-") === false) values.push(tokens[++index]!);
+      if (values.length === 0) continue;
+    } else {
+      const next = tokens[index + 1];
+      if (
+        next !== undefined &&
+        (!next.startsWith("--") || claudeLaunchArgParseOptions.valueFlags.includes(flag))
+      ) {
+        values.push(next);
+        index++;
+      }
+    }
+    if (values.length === 0) kept.push(quoteCliToken(token));
+    for (const value of values) {
+      if (CLAUDE_LAUNCH_ARG_PATH_FLAGS.has(flag)) yield* keepOutside(flag, value);
+      else keep(flag, value);
+    }
+  }
+  return kept.join(" ");
+});
+
 /** First name wins: managed skills, then user skills, then project skills. */
 export const discoverClaudeSkills = Effect.fn("discoverClaudeSkills")(function* (
   config: Pick<ClaudeSettings, "homePath"> & Partial<Pick<ClaudeSettings, "launchArgs">>,

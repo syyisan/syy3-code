@@ -81,13 +81,16 @@ const stores = Layer.mergeAll(EventStore.layer, ProjectionStore.layer).pipe(
 );
 
 /** This environment's provider instances, which a test can take away. */
-const layerProviders = (installed: Effect.Effect<ReadonlyArray<ProviderInstanceId>>) =>
+const layerProviders = (
+  installed: Effect.Effect<ReadonlyArray<ProviderInstanceId>>,
+  withholdsProjectConfig = true,
+) =>
   Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({
     get: (instanceId) =>
       installed.pipe(
         Effect.flatMap((ids) =>
           ids.includes(instanceId)
-            ? Effect.succeed({} as never)
+            ? Effect.succeed({ driver: "kiro", withholdsProjectConfig } as never)
             : Effect.fail(
                 new ProviderAdapterRegistry.ProviderAdapterRegistryLookupError({ instanceId }),
               ),
@@ -101,9 +104,10 @@ const layerService = (
   rejectContinuation = false,
   installed = Effect.succeed<ReadonlyArray<ProviderInstanceId>>([modelSelection.instanceId]),
   beforeLookup: Effect.Effect<void, OrchestratorProjectionError> = Effect.void,
+  withholdsProjectConfig = true,
 ) =>
   ThreadImportService.layer.pipe(
-    Layer.provide(layerProviders(installed)),
+    Layer.provide(layerProviders(installed, withholdsProjectConfig)),
     Layer.provide(
       Layer.unwrap(
         Effect.gen(function* () {
@@ -291,6 +295,28 @@ it.effect("a handoff refused for a missing provider stays refused; a new one lan
       assert.deepEqual(retried, { ...first, created: false });
     }).pipe(Effect.provide(layerFor(dispatched, false, Ref.get(installed))));
   }),
+);
+
+it.effect(
+  "a limited link cannot move a thread to a provider that loads the folder's settings",
+  () =>
+    Effect.gen(function* () {
+      const dispatched = yield* Ref.make<ReadonlyArray<CommandId>>([]);
+      yield* Effect.gen(function* () {
+        const imports = yield* ThreadImportService.ThreadImportService;
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        const refused = yield* imports.importThread(request).pipe(Effect.flip);
+        assert.equal(refused._tag, "ThreadImportRefusedError");
+        assert.include(refused.message, "Switch to another provider");
+        assert.deepEqual((yield* projections.getShellSnapshot()).threads, []);
+        const full = yield* imports.importThread({
+          ...request,
+          source: { ...source, handoffId: "handoff-full" },
+          linkOrigin: { ...request.linkOrigin, access: "full-access" },
+        });
+        assert.isTrue(full.created);
+      }).pipe(Effect.provide(layerFor(dispatched, false, undefined, undefined, false)));
+    }),
 );
 
 it.effect("an unusable upload refuses only its own request, a failed checkout the handoff", () =>

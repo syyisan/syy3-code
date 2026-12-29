@@ -43,6 +43,7 @@ const modelSelection = { instanceId, model: "gpt-5.4" };
 const adapter = {
   instanceId,
   driver,
+  withholdsProjectConfig: true,
   getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
   planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
   openSession: () => Effect.die("No provider process needed for delegated task records"),

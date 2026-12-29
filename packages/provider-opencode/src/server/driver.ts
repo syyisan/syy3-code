@@ -34,7 +34,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import { compareSemverVersions } from "@t3tools/shared/semver";
 import * as OpenCodeAdapterV2 from "./adapter.ts";
 import * as OpenCode2AdapterV2 from "./v2/adapter.ts";
-import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import type { ProviderTextGeneration } from "@t3tools/provider-core/server/textGeneration";
 import { ProviderDriverError } from "@t3tools/provider-core/server/errors";
 import { openCodeUsageReader, type OpenCodeUsageReaderEnv } from "./usage.ts";
@@ -194,6 +194,15 @@ function selectOpenCodeRuntimeAdapter(input: {
       hot,
       (adapter) => adapter.threadTools ?? Effect.succeed({ mcpServers: false, skills: false }),
     ),
+    // Both generations load it on an external server, so only a spawned one needs the probe.
+    withholdsProjectConfig:
+      input.v1.withholdsProjectConfig === false
+        ? false
+        : input.resolve.pipe(
+            Effect.map(({ generation }) => generation === "v1"),
+            // Refused until a probe answers.
+            Effect.orElseSucceed(() => "unknown" as const),
+          ),
     getCapabilities: Effect.fn("OpenCodeDriver.getCapabilities")(function* () {
       const probed = Option.getOrUndefined(yield* input.probe.lastSuccess);
       const adapter = yield* pick(Effect.succeed(probed));
@@ -211,7 +220,24 @@ function selectOpenCodeRuntimeAdapter(input: {
     planSelectionTransition: (transition) =>
       Effect.flatMap(hot, (adapter) => adapter.planSelectionTransition(transition)),
     openSession: (session) =>
-      Effect.flatMap(pick(input.resolve), (adapter) => adapter.openSession(session)),
+      session.runtimePolicy.withholdProjectConfig === true
+        ? input.resolve.pipe(
+            // The binary may have changed since the host asked, and a failed probe falls back to 1.x.
+            Effect.filterOrFail(
+              ({ generation }) => generation === "v1",
+              () => "OpenCode 2 always loads the settings in the project's folder.",
+            ),
+            Effect.mapError(
+              (cause) =>
+                new ProviderAdapter.ProviderAdapterOpenSessionError({
+                  driver: DRIVER_KIND,
+                  providerSessionId: session.providerSessionId,
+                  cause,
+                }),
+            ),
+            Effect.andThen(input.v1.openSession(session)),
+          )
+        : Effect.flatMap(pick(input.resolve), (adapter) => adapter.openSession(session)),
   };
 }
 

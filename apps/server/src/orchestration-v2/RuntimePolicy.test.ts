@@ -4,6 +4,7 @@ import {
   type ManagedPolicySummary,
   type ModelSelection,
   type OrchestrationV2AppThread,
+  type OrchestrationV2LinkOrigin,
   ProjectId,
   ProviderInstanceId,
   type RuntimeMode,
@@ -73,6 +74,17 @@ const supportedRuntimeModesByInstance = new Map<ProviderInstanceId, ReadonlyArra
   [grokInstanceId, ["approval-required", "auto", "full-access"]],
   [antigravityInstanceId, ["approval-required", "auto-accept-edits", "full-access"]],
 ]);
+const kiroInstanceId = ProviderInstanceId.make("kiro");
+const openCodeInstanceId = ProviderInstanceId.make("opencode");
+const withholdsProjectConfigByInstance = new Map<
+  ProviderInstanceId,
+  ProviderInstance["orchestrationAdapter"]["withholdsProjectConfig"]
+>([
+  [providerInstanceId, true],
+  [grokInstanceId, "unknown"],
+  [kiroInstanceId, false],
+  [openCodeInstanceId, Effect.succeed(false)],
+]);
 const providerInstanceFor = (instanceId: ProviderInstanceId) =>
   ({
     snapshot: {
@@ -80,7 +92,11 @@ const providerInstanceFor = (instanceId: ProviderInstanceId) =>
         supportedRuntimeModes: supportedRuntimeModesByInstance.get(instanceId),
       } as ServerProvider),
     },
-  }) as ProviderInstance;
+    orchestrationAdapter: {
+      driver: instanceId,
+      withholdsProjectConfig: withholdsProjectConfigByInstance.get(instanceId),
+    },
+  }) as unknown as ProviderInstance;
 
 const noWorkspace = { folders: [], extraRoots: [] };
 const trackedWorkspace = {
@@ -188,6 +204,57 @@ it.effect("resolves the checkpoint root without walking the workspace until turn
 });
 
 it.layer(layerTest)("RuntimePolicyV2", (it) => {
+  it.effect("withholds the folder's configuration only from a restricted link's thread", () =>
+    Effect.gen(function* () {
+      const policy = yield* RuntimePolicy.RuntimePolicyV2;
+      const now = yield* DateTime.now;
+      const link = { sessionId: "link-session", label: "Laptop" };
+      const withheld = (linkOrigin?: OrchestrationV2LinkOrigin) =>
+        policy
+          .resolve({
+            thread: {
+              ...makeThread({ now, worktreePath: "/work" }),
+              ...(linkOrigin === undefined ? {} : { linkOrigin }),
+            },
+            modelSelection,
+          })
+          .pipe(Effect.map((resolved) => resolved.withholdProjectConfig));
+
+      assert.isTrue(yield* withheld(link));
+      assert.isTrue(yield* withheld({ ...link, access: "approval-required" }));
+      assert.isUndefined(yield* withheld({ ...link, access: "full-access" }));
+      assert.isUndefined(yield* withheld({ ...link, access: "approval-required", adopted: true }));
+      assert.isUndefined(yield* withheld());
+    }),
+  );
+
+  it.effect("refuses a limited link's turn on a provider that loads the folder's settings", () =>
+    Effect.gen(function* () {
+      const policy = yield* RuntimePolicy.RuntimePolicyV2;
+      const now = yield* DateTime.now;
+      const limited = { sessionId: "link-session", label: "Laptop" };
+      const resolve = (instanceId: ProviderInstanceId, linkOrigin?: OrchestrationV2LinkOrigin) =>
+        policy
+          .resolve({
+            thread: {
+              ...makeThread({ now, worktreePath: "/work" }),
+              ...(linkOrigin === undefined ? {} : { linkOrigin }),
+            },
+            modelSelection: { instanceId, model: "test-model" },
+          })
+          .pipe(
+            Effect.as("resolved"),
+            Effect.catch((error) => Effect.succeed(error._tag)),
+          );
+      for (const instanceId of [kiroInstanceId, openCodeInstanceId, grokInstanceId]) {
+        assert.equal(yield* resolve(instanceId, limited), "ProviderLoadsProjectConfigError");
+        assert.equal(yield* resolve(instanceId), "resolved");
+        assert.equal(yield* resolve(instanceId, { ...limited, access: "full-access" }), "resolved");
+      }
+      assert.equal(yield* resolve(providerInstanceId, limited), "resolved");
+    }),
+  );
+
   it.effect("asks for Antigravity command approval when a stored Auto thread falls back", () =>
     Effect.gen(function* () {
       const policy = yield* RuntimePolicy.RuntimePolicyV2;

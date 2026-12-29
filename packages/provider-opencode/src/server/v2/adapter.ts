@@ -6840,6 +6840,8 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
   });
 
   return ProviderAdapter.ProviderAdapterV2.of({
+    // 2.x has no switch for project config, and one server answers for every folder.
+    withholdsProjectConfig: false,
     instanceId,
     driver,
     ...(server.retired === undefined ? {} : { retired: server.retired }),

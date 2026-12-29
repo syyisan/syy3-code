@@ -254,6 +254,8 @@ function makeFxAcpAdapterFlavor(options: FxAdapterV2Options): AcpAdapterV2Flavor
   const runtimeCwds = new WeakMap<AcpSessionRuntime.AcpSessionRuntime["Service"], string>();
   return {
     driver: FX_DRIVER_KIND,
+    // Not checked whether the agent reads the project's own settings, or can be told not to.
+    withholdsProjectConfig: "unknown",
     runtimeHarness: "fx",
     capabilities: FxProviderCapabilitiesV2,
     makeRuntime: (input) =>

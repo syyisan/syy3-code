@@ -94,6 +94,7 @@ import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter"
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import * as ProviderTurnStart from "./ProviderTurnStartService.ts";
 import * as RunExecutionService from "./RunExecutionService.ts";
+import { ProviderLoadsProjectConfigError } from "./ProjectConfigWithholding.ts";
 import * as RuntimePolicy from "./RuntimePolicy.ts";
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
 
@@ -4307,6 +4308,25 @@ effectIt.effect("reads current startup state after waiting for the workspace lea
     yield* Fiber.join(startup);
     expect(harness.open).not.toHaveBeenCalled();
     expect(harness.startRootRun).not.toHaveBeenCalled();
+  }),
+);
+
+effectIt.effect("settles a resumed run whose provider loads project config it must not", () =>
+  Effect.gen(function* () {
+    const harness = makeLocalCommandHarness({ text: "Continue" });
+    const { thread } = harness.projection();
+    harness.resolveRuntimePolicy.mockReturnValue(
+      Effect.fail(
+        new ProviderLoadsProjectConfigError({
+          threadId: thread.id,
+          driver: ProviderDriverKind.make("kiro"),
+        }),
+      ) as never,
+    );
+    yield* harness.start;
+    expect(harness.open).not.toHaveBeenCalled();
+    expect(harness.projection().runs.at(-1)?.status).toBe("failed");
+    expect(JSON.stringify(harness.events)).toContain("Kiro can't run in this thread.");
   }),
 );
 

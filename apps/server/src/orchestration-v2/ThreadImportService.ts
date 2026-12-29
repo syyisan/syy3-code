@@ -32,6 +32,7 @@ import * as AttachmentClaims from "./AttachmentClaims.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ImportedHistory from "./importedHistory.ts";
+import { refuseProviderForThread } from "./ProjectConfigWithholding.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
 
@@ -267,7 +268,7 @@ const make = Effect.gen(function* () {
           // Refused before anything is written: the source would be left read-only for a thread
           // that cannot run. A retry of an import that landed still confirms it.
           const { instanceId } = input.modelSelection;
-          yield* providers
+          const adapter = yield* providers
             .get(instanceId)
             .pipe(
               Effect.catch(() =>
@@ -277,6 +278,10 @@ const make = Effect.gen(function* () {
                 ),
               ),
             );
+          yield* refuseProviderForThread(adapter, {
+            id: threadId,
+            linkOrigin: input.linkOrigin,
+          }).pipe(Effect.catch((error) => refuse(threadId, error.message)));
           workspace =
             input.workspace === undefined
               ? undefined

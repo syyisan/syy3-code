@@ -1,5 +1,6 @@
 import {
   isRuntimeModeAbove,
+  linkOriginIsFenced,
   managedRuntimeModeCeilingMessage,
   ModelSelection,
   OrchestrationV2AppThread,
@@ -19,6 +20,10 @@ import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter"
 import * as ServerSettings from "../serverSettings.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
 import * as ProjectStore from "./ProjectStore.ts";
+import {
+  ProviderLoadsProjectConfigError,
+  refuseProviderForThread,
+} from "./ProjectConfigWithholding.ts";
 
 export class RuntimePolicyResolveError extends Schema.TaggedError<RuntimePolicyResolveError>()(
   "RuntimePolicyResolveError",
@@ -57,6 +62,7 @@ export const isRuntimePolicyAboveCeilingError = Schema.is(RuntimePolicyAboveCeil
 export const RuntimePolicyV2Error = Schema.Union([
   RuntimePolicyResolveError,
   RuntimePolicyAboveCeilingError,
+  ProviderLoadsProjectConfigError,
 ]);
 export type RuntimePolicyV2Error = typeof RuntimePolicyV2Error.Type;
 
@@ -149,6 +155,8 @@ export const layerFromProjectStore: Layer.Layer<
       resolve: Effect.fn("RuntimePolicyV2.resolve")(function* (input) {
         yield* refuseAboveCeiling(managedPolicy, input.thread);
         const instance = yield* providerInstances.getInstance(input.modelSelection.instanceId);
+        if (instance !== undefined)
+          yield* refuseProviderForThread(instance.orchestrationAdapter, input.thread);
         const supportedRuntimeModes =
           instance === undefined
             ? undefined
@@ -183,6 +191,9 @@ export const layerFromProjectStore: Layer.Layer<
           interactionMode: input.thread.interactionMode,
           cwd,
           ...(maxRuntimeMode === undefined ? {} : { maxRuntimeMode }),
+          ...(input.thread.linkOrigin !== undefined && linkOriginIsFenced(input.thread.linkOrigin)
+            ? { withholdProjectConfig: true as const }
+            : {}),
         };
         if (input.includeWorkspace === false)
           return ProviderAdapter.ProviderAdapterV2RuntimePolicy.make(policy);

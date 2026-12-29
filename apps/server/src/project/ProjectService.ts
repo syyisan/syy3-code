@@ -1,6 +1,7 @@
 import {
   CommandId,
   isListedThreadLineage,
+  linkOriginIsFenced,
   type OrchestrationProjectShell,
   PROJECT_TRACKED_FOLDERS_MAX,
   ProjectId,
@@ -40,6 +41,7 @@ import {
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ThreadCommandExecutor from "../orchestration-v2/ThreadCommandExecutor.ts";
 import { planThreadDeletion } from "../orchestration-v2/ThreadDeletion.ts";
+import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { deletedProjectOverridePatch } from "../provider/ProjectSettingsOverrideSweep.ts";
 import { makeIsManagedWorktreePath } from "../worktreesDirectory.ts";
@@ -182,7 +184,9 @@ export class ProjectService extends Context.Service<
     ) => Effect.Effect<Option.Option<Project>, ProjectOperationError>;
     /**
      * Where to scan `cwd`'s workspace inventory. A thread's removed managed worktree scans its
-     * project, which turn start recreates the worktree from; anything else, or a failure, is `cwd`.
+     * project, which turn start recreates the worktree from. A worktree only limited links' threads
+     * use is never scanned, since a scan can run what it configures: the server's own folder stands
+     * in. Anything else, or a failure, is `cwd`.
      */
     readonly workspaceScanDirectory: (cwd: string) => Effect.Effect<string>;
     /** The folders people chose: each project's own and the ones added to it by hand. */
@@ -220,6 +224,7 @@ export const make = Effect.gen(function* () {
   const legacyImporter = yield* LegacyV1ThreadImporter.LegacyV1ThreadImporter;
   const threadCommands = yield* ThreadCommandExecutor.ThreadCommandExecutor;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
+  const { providerStatusCacheDir } = yield* ServerConfig.ServerConfig;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const isManagedWorktreePath = yield* makeIsManagedWorktreePath;
@@ -595,14 +600,22 @@ export const make = Effect.gen(function* () {
 
   const workspaceScanDirectory = Effect.fn("ProjectService.workspaceScanDirectory")(
     function* (cwd: string) {
-      if (!(yield* isManagedWorktreePath(cwd))) return cwd;
-      if (yield* fileSystem.exists(cwd).pipe(Effect.orElseSucceed(() => true))) return cwd;
       const snapshot = yield* Effect.flatten(
         threadProjections.readShellSnapshot({ worktreePath: cwd }),
       );
-      const thread = [...snapshot.threads, ...snapshot.archivedThreads].find(
-        (candidate) => candidate.branch !== null,
-      );
+      const threads = [...snapshot.threads, ...snapshot.archivedThreads];
+      if (
+        threads.length > 0 &&
+        threads.every(
+          ({ linkOrigin }) => linkOrigin !== undefined && linkOriginIsFenced(linkOrigin),
+        ) &&
+        Option.isNone(yield* projects.findActiveByWorkspaceRoot(cwd))
+      ) {
+        return providerStatusCacheDir;
+      }
+      if (!(yield* isManagedWorktreePath(cwd))) return cwd;
+      if (yield* fileSystem.exists(cwd).pipe(Effect.orElseSucceed(() => true))) return cwd;
+      const thread = threads.find((candidate) => candidate.branch !== null);
       if (thread === undefined) return cwd;
       return Option.getOrUndefined(yield* readRow(thread.projectId))?.workspaceRoot ?? cwd;
     },

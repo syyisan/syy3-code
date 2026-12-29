@@ -1,6 +1,7 @@
 import { APP_NAME } from "@t3tools/shared/appIdentity";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import {
+  linkOriginIsFenced,
   managedCapabilityDenial,
   type McpGatewayServer,
   type McpGatewayServerInput,
@@ -198,16 +199,22 @@ const make = Effect.gen(function* () {
       yield* providerSessions.get(providerThread.providerSessionId),
     );
     if (runtime === undefined) return yield* stopped(input.server);
-    return { providerThread, mcpSignIn: runtime.mcpSignIn };
+    return {
+      providerThread,
+      mcpSignIn: runtime.mcpSignIn,
+      withholdProjectConfig:
+        projection.thread.linkOrigin !== undefined &&
+        linkOriginIsFenced(projection.thread.linkOrigin),
+    };
   });
   const resolveAgent = Effect.fn("McpSignIn.resolveAgent")(function* (
     input: ProviderMcpSignInStartInput,
   ) {
-    const { providerThread, mcpSignIn } = yield* resolve(input);
+    const { mcpSignIn, ...thread } = yield* resolve(input);
     if (mcpSignIn === undefined) {
       return yield* fail(input.server, `This agent can't sign MCP servers in from ${APP_NAME}.`);
     }
-    return { providerThread, mcpSignIn };
+    return { ...thread, mcpSignIn };
   });
 
   /**
@@ -292,9 +299,9 @@ const make = Effect.gen(function* () {
           }
         }
       }
-      const { providerThread, mcpSignIn } = yield* resolveAgent(input);
+      const { mcpSignIn, ...thread } = yield* resolveAgent(input);
       const { authorizationUrl } = yield* mcpSignIn.start({
-        providerThread,
+        ...thread,
         server: input.server,
       });
       owners.set(key, { owner: "agent", session });

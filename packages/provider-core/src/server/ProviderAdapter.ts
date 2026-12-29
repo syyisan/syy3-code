@@ -73,6 +73,11 @@ export const ProviderAdapterV2RuntimePolicy = Schema.Struct({
    * it; adapters use it to refuse native mode choices a user makes beside syy3code's own.
    */
   maxRuntimeMode: Schema.optional(RuntimeMode),
+  /**
+   * The provider must not load configuration from `cwd`: settings, hooks, MCP servers, plugins.
+   * Set for threads a link below full access started, since that link may choose the folder's files.
+   */
+  withholdProjectConfig: Schema.optional(Schema.Literal(true)),
   workspace: Schema.optional(ProviderAdapterV2RuntimeWorkspace),
 });
 export type ProviderAdapterV2RuntimePolicy = typeof ProviderAdapterV2RuntimePolicy.Type;
@@ -728,6 +733,8 @@ export interface ProviderAdapterV2RollbackThreadInput {
   readonly providerThread: OrchestrationV2ProviderThread;
   readonly target: ProviderAdapterV2RollbackTarget;
   readonly providerThreadTurns: ReadonlyArray<OrchestrationV2ProviderTurn>;
+  /** For an adapter that has to load the thread again before it can rewind it. */
+  readonly runtimePolicy?: ProviderAdapterV2RuntimePolicy;
 }
 
 export interface ProviderAdapterV2ForkThreadInput {
@@ -786,19 +793,26 @@ export interface ProviderAdapterV2McpCallToolResult {
   readonly _meta?: unknown;
 }
 
+/**
+ * `withholdProjectConfig` is the thread's current `ProviderAdapterV2RuntimePolicy` value, for a
+ * request that has to load the thread first. Left out, the adapter withholds what it cannot vouch for.
+ */
 export interface ProviderAdapterV2McpApps {
   readonly listTools: (input: {
     readonly providerThread: OrchestrationV2ProviderThread;
+    readonly withholdProjectConfig?: boolean | undefined;
     readonly server: string;
   }) => Effect.Effect<ReadonlyArray<ProviderAdapterV2McpTool>, ProviderAdapterV2Error>;
   readonly callTool: (input: {
     readonly providerThread: OrchestrationV2ProviderThread;
+    readonly withholdProjectConfig?: boolean | undefined;
     readonly server: string;
     readonly tool: string;
     readonly arguments: Record<string, unknown>;
   }) => Effect.Effect<ProviderAdapterV2McpCallToolResult, ProviderAdapterV2Error>;
   readonly readResource: (input: {
     readonly providerThread: OrchestrationV2ProviderThread;
+    readonly withholdProjectConfig?: boolean | undefined;
     readonly server: string;
     readonly uri: string;
   }) => Effect.Effect<{ readonly contents: ReadonlyArray<unknown> }, ProviderAdapterV2Error>;
@@ -812,6 +826,7 @@ export interface ProviderAdapterV2McpApps {
 export interface ProviderAdapterV2McpSignIn {
   readonly start: (input: {
     readonly providerThread: OrchestrationV2ProviderThread;
+    readonly withholdProjectConfig?: boolean | undefined;
     readonly server: string;
   }) => Effect.Effect<
     { readonly authorizationUrl: string | null },
@@ -1101,6 +1116,12 @@ export class ProviderAdapterV2 extends Context.Service<
       readonly mcpServers: boolean;
       readonly skills: boolean;
     }>;
+    /**
+     * Whether a session under `runtimePolicy.withholdProjectConfig` leaves the project folder's own
+     * settings unread. Anything but `true`, "unknown" and absent included, keeps the instance out of
+     * threads a limited link started. An effect is for an instance that must look, and may take a while.
+     */
+    readonly withholdsProjectConfig?: boolean | "unknown" | Effect.Effect<boolean | "unknown">;
     /** Captured before opening each runtime. */
     readonly viewedIdlePolicy?: () => ViewedIdlePolicy;
     readonly getCapabilities: () => Effect.Effect<

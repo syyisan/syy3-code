@@ -211,6 +211,7 @@ const layerProvider = (
       ...(holdTurn === undefined ? {} : { holdTurn }),
     }),
     instanceId: providerSelection.instanceId,
+    withholdsProjectConfig: true,
   });
 
 /** A real orchestrator on an in-memory database, with a capturing provider. */

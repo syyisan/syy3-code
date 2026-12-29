@@ -21,6 +21,8 @@ export interface CommitMessageGenerationInput {
   policy?: TextGenerationPolicy | undefined;
   modelSelection: ModelSelection;
   projectId?: ProjectId | null | undefined;
+  /** Run away from `cwd`, whose files a link below full access may have chosen. */
+  withholdProjectConfig?: boolean | undefined;
 }
 
 export interface CommitMessageGenerationResult {
@@ -42,6 +44,8 @@ export interface PrContentGenerationInput {
   policy?: TextGenerationPolicy | undefined;
   modelSelection: ModelSelection;
   projectId?: ProjectId | null | undefined;
+  /** Run away from `cwd`, whose files a link below full access may have chosen. */
+  withholdProjectConfig?: boolean | undefined;
 }
 
 export interface PrContentGenerationResult {
@@ -58,6 +62,8 @@ export interface BranchNameGenerationInput {
   projectId?: ProjectId | null | undefined;
   /** How long to wait for the model's answer once the provider is ready, not for it to start. */
   responseTimeout?: `${number} ${Duration.Unit}` | undefined;
+  /** Run away from `cwd`, whose files a link below full access may have chosen. */
+  withholdProjectConfig?: boolean | undefined;
 }
 
 export interface BranchNameGenerationResult {
@@ -75,6 +81,8 @@ export interface ThreadTitleGenerationInput {
   instructions?: string | undefined;
   modelSelection: ModelSelection;
   projectId?: ProjectId | null | undefined;
+  /** Run away from `cwd`, whose files a link below full access may have chosen. */
+  withholdProjectConfig?: boolean | undefined;
 }
 
 export interface ThreadTitleGenerationResult {

@@ -1,6 +1,7 @@
 import {
   AgentToolsListError,
   GitCommandError,
+  linkOriginIsFenced,
   OrchestrationDispatchCommandError,
 } from "@t3tools/contracts";
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- A synchronous digest inside the pure provider mapping.
@@ -3299,18 +3300,21 @@ export const layerWsRpc = (
                   )),
                 };
           // Some providers (Claude) scan skills per folder: the thread's worktree or project root.
+          // A limited link's thread runs without its folder's config, so it has none to scan.
           const cwd =
-            thread?.worktreePath ??
-            (projectId === null
+            thread?.linkOrigin !== undefined && linkOriginIsFenced(thread.linkOrigin)
               ? undefined
-              : Option.getOrUndefined(
-                  Option.map(
-                    yield* projectService
-                      .getById(projectId)
-                      .pipe(Effect.orElseSucceed(() => Option.none())),
-                    (project) => project.workspaceRoot,
-                  ),
-                ));
+              : (thread?.worktreePath ??
+                (projectId === null
+                  ? undefined
+                  : Option.getOrUndefined(
+                      Option.map(
+                        yield* projectService
+                          .getById(projectId)
+                          .pipe(Effect.orElseSucceed(() => Option.none())),
+                        (project) => project.workspaceRoot,
+                      ),
+                    )));
           if (cwd !== undefined) {
             const scanCwd = yield* projectService.workspaceScanDirectory(cwd);
             yield* Effect.forEach(

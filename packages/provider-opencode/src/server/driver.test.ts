@@ -647,6 +647,56 @@ it.layer(layer)("OpenCodeDriver runtime selection", (it) => {
     }),
   );
 
+  it.effect("withholds project config only on a 1.x server it starts itself", () =>
+    Effect.gen(function* () {
+      const versioned = (stdout: string) =>
+        ({
+          ...openCode2Runtime,
+          runOpenCodeCommand: () => Effect.succeed({ stdout, stderr: "", code: 0 }),
+        }) as OpenCodeRuntime.OpenCodeRuntime["Service"];
+      const declared = Effect.fnUntraced(function* (
+        config: Partial<OpenCodeSettings>,
+        stdout: string,
+      ) {
+        const instance = yield* create(
+          config,
+          HttpClient.make(() => Effect.never),
+        ).pipe(Effect.provideService(OpenCodeRuntime.OpenCodeRuntime, versioned(stdout)));
+        const { withholdsProjectConfig } = instance.orchestrationAdapter;
+        return {
+          instance,
+          withholds: Effect.isEffect(withholdsProjectConfig)
+            ? yield* withholdsProjectConfig
+            : withholdsProjectConfig,
+        };
+      });
+      const v1 = "opencode v1.18.32\n";
+      assert.isTrue((yield* declared({}, v1)).withholds);
+      assert.isFalse((yield* declared({ serverUrl: "http://127.0.0.1:9" }, v1)).withholds);
+      const { instance, withholds } = yield* declared({}, "opencode v2.0.18\n");
+      assert.isFalse(withholds);
+
+      // The session is refused too, in case OpenCode was upgraded after the host asked.
+      serverStarts.length = 0;
+      const refused = yield* instance.orchestrationAdapter
+        .openSession({
+          threadId: ThreadId.make("thread-withheld"),
+          providerSessionId: ProviderSessionId.make("session-withheld"),
+          modelSelection: { instanceId: instance.instanceId, model: "opencode/big-pickle" },
+          runtimePolicy: {
+            runtimeMode: "approval-required",
+            interactionMode: "default",
+            cwd: null,
+            withholdProjectConfig: true,
+          },
+        })
+        .pipe(Effect.scoped, Effect.flip);
+      assert.include(JSON.stringify(refused), "OpenCode 2 always loads");
+      assert.deepStrictEqual(serverStarts, []);
+      assert.strictEqual((yield* declared({}, "unrecognized")).withholds, "unknown");
+    }),
+  );
+
   it.effect("says which thread tools the running OpenCode generation and server take", () =>
     Effect.gen(function* () {
       const threadTools = (instance: Effect.Success<ReturnType<typeof create>>) =>

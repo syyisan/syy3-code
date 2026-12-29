@@ -306,6 +306,7 @@ export const makeMuseAdapterV2 = Effect.fn("makeMuseAdapterV2")(function* (
       ...(payload === undefined ? {} : { payload }),
     });
   return ProviderAdapter.ProviderAdapterV2.of({
+    withholdsProjectConfig: true,
     instanceId: options.instanceId,
     driver: MUSE_PROVIDER,
     getCapabilities: Effect.fn("MuseAdapter.getCapabilities")(function () {
@@ -1846,6 +1847,7 @@ export const makeMuseAdapterV2 = Effect.fn("makeMuseAdapterV2")(function* (
               cwd,
               environment,
               runtimeMode: input.runtimePolicy.runtimeMode,
+              withholdProjectConfig: input.runtimePolicy.withholdProjectConfig === true,
               onProcessExit: (exit) => {
                 stopAfterExit = stopper.stop(exit.signal === "SIGKILL");
                 Deferred.doneUnsafe(processExited, Effect.succeed(exit));

@@ -4,7 +4,7 @@ import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import type * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import { expect, it, vi } from "vite-plus/test";
-import { page } from "vite-plus/test/browser";
+import { page, userEvent } from "vite-plus/test/browser";
 
 import { AppRoot } from "~/AppRoot";
 // The route loads ChatView lazily, and its first transform (React Compiler over ~4k lines)
@@ -98,5 +98,65 @@ it.each(["subagent without a composer", "thread with a composer"])(
     await vi.waitFor(() => expect(requests).not.toHaveLength(0), { timeout: 10_000 });
     await expect.element(screen.getByRole("button", { name: /^Skill review-pr/ })).toBeVisible();
     expect(requests).toEqual([["codex", "/workspace/render"]]);
+  },
+);
+
+it.each([
+  { origin: "the user", access: undefined, listed: true },
+  { origin: "a full-access link", access: "full-access", listed: true },
+  { origin: "a limited link", access: "auto", listed: false },
+] as const)(
+  "a thread from $origin shows its folder's saved skills and commands: $listed",
+  async ({ origin, access, listed }) => {
+    const history = threadWithHistory(`saved-catalog-${origin.replaceAll(" ", "-")}`, 1);
+    const shown = {
+      ...history,
+      items: history.items.map((item) =>
+        item.type === "user_message" ? { ...item, text: "Run $review-pr on this" } : item,
+      ),
+      ...(access ? { linkOrigin: { sessionId: "laptop", label: "laptop", access } } : {}),
+    };
+    const provider = {
+      ...CODEX_PROVIDER,
+      slashCommands: [{ name: "shared-command", description: "The environment's" }],
+      skills: [],
+      workspaceSnapshots: [
+        {
+          cwd: "/workspace/render",
+          checkedAt: "2026-03-17T19:12:28.000Z",
+          slashCommands: [
+            { name: "shared-command", description: "The environment's" },
+            { name: "shared-folder-command", description: "The folder's" },
+          ],
+          skills: [{ name: "review-pr", path: "/skills/review-pr/SKILL.md", enabled: true }],
+        },
+      ],
+    };
+    using _refresh = answerRpc(WS_METHODS.serverRefreshProviders, () =>
+      Effect.succeed({ providers: [provider] }),
+    );
+    await page.viewport(1400, 900);
+    using _environment = installFakeEnvironment([shown], { providers: [provider] });
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+    });
+    const router = getRouter(
+      createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${shown.id}`] }),
+    );
+    await router.load();
+    await using screen = await render(<AppRoot router={router} />, {
+      // AppRoot brings its own router.
+      router: false,
+    });
+    await userEvent.click(screen.getByTestId("composer-editor"));
+    await userEvent.keyboard("/shared");
+    await expect.element(screen.getByText("/shared-command", { exact: true })).toBeVisible();
+    expect(screen.getByText("/shared-folder-command", { exact: true }).elements()).toHaveLength(
+      listed ? 1 : 0,
+    );
+    expect(screen.getByRole("button", { name: /^Skill review-pr/ }).elements()).toHaveLength(
+      listed ? 1 : 0,
+    );
   },
 );

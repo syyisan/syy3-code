@@ -26,7 +26,7 @@ import {
   makeThreadErrorSetter,
 } from "../ChatView.logic";
 import { isUsageLimitsCommand } from "@t3tools/shared/usageLimits";
-import { isSkillReloadCommand } from "@t3tools/client-runtime/providerSkills";
+import { isSkillReloadCommand, providerScanCwd } from "@t3tools/client-runtime/providerSkills";
 import {
   AuthOrchestrationOperateScope,
   type ComposerContextRecord,
@@ -1820,11 +1820,15 @@ export function useComposerSend(input: ComposerSendInput) {
       } else {
         turnStartSucceeded = true;
         if (isSkillReloadCommand(trimmed)) {
+          const cwd = providerScanCwd(
+            activeThread,
+            activeThread.worktreePath ?? activeProject.workspaceRoot,
+          );
           void refreshProviders({
             environmentId,
             input: {
               instanceId: ctxSelectedModelSelection.instanceId,
-              cwd: activeThread.worktreePath ?? activeProject.workspaceRoot,
+              ...(cwd === null ? {} : { cwd }),
               fresh: true,
             },
           });

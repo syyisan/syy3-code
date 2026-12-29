@@ -3848,6 +3848,11 @@ describe("CursorAdapterV2", () => {
         runtimeMode === "full-access",
       );
     }
+    const withheld = makeCursorAgentOptions({
+      ...input,
+      runtimePolicy: { ...policy, runtimeMode: "full-access", withholdProjectConfig: true },
+    });
+    assert.notInclude(withheld.local?.settingSources ?? [], "project");
     const unrestrictedOverrides = makeCursorAgentOptions({
       ...input,
       runtimePolicy: {

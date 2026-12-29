@@ -64,6 +64,8 @@ const clientLaunchHarness = (input: {
   readonly defaultThreadEnvMode?: "local" | "worktree";
   readonly fallbackModel?: ModelSelection;
   readonly providers?: readonly ServerProvider[];
+  /** The folders scanned for models. */
+  readonly scanned?: Array<string>;
   /** Where Settings saves a project's model; the legacy project field stays null. */
   readonly overrideModel?: ModelSelection;
   readonly overrideScripts?: readonly ProjectScript[];
@@ -98,7 +100,11 @@ const clientLaunchHarness = (input: {
   const layerDependencies = Layer.mergeAll(
     Layer.mock(ProviderRegistry.ProviderRegistry)({
       getProviders: Effect.succeed(input.providers ?? []),
-      refreshWorkspaceSnapshot: () => Effect.succeed(input.providers ?? []),
+      refreshWorkspaceSnapshot: ({ cwd }) =>
+        Effect.sync(() => {
+          input.scanned?.push(cwd);
+          return input.providers ?? [];
+        }),
     }),
     ServerSettings.layerTest({
       fallbackModelSelection: input.fallbackModel ?? null,
@@ -1730,6 +1736,191 @@ it.effect("a client that is not a linked environment cannot import a thread", ()
   }),
 );
 
+it.effect.each([
+  { caller: "a client", linked: false, access: "auto", scans: true },
+  { caller: "a full-access link", linked: true, access: "full-access", scans: true },
+  { caller: "a limited link", linked: true, access: "auto", scans: false },
+] as const)(
+  "looks for a launch's unknown model in the folder's config for $caller: $scans",
+  ({ linked, access, scans }) =>
+    Effect.gen(function* () {
+      const scanned: Array<string> = [];
+      const { projectId, modelSelection, dependencies } = clientLaunchHarness({
+        runtimeModeCeiling: access,
+        launched: [],
+        linked,
+        scanned,
+        providers: [
+          {
+            instanceId: ProviderInstanceId.make("claudeAgent"),
+            driver: ProviderDriverKind.make("claudeAgent"),
+            enabled: true,
+            installed: true,
+            version: "1.0.0",
+            status: "ready",
+            auth: { status: "authenticated" },
+            checkedAt: "2026-11-07T00:00:00.000Z",
+            models: [{ slug: "claude-opus", name: "Opus", isCustom: false, capabilities: null }],
+            slashCommands: [],
+            skills: [],
+          },
+        ],
+      });
+      const toolkit = yield* ProjectToolkit.pipe(
+        Effect.provide(
+          McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(
+            Layer.provide(dependencies),
+          ),
+        ),
+      );
+      const result = yield* toolkit
+        .handle("t3_thread_launch", {
+          projectId,
+          title: "Unknown model",
+          message: "Hello",
+          modelSelection: { ...modelSelection, model: "folder/model" },
+        })
+        .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies), Effect.exit);
+      expect(JSON.stringify(result)).toContain("folder/model");
+      expect(scanned).toEqual(scans ? ["/projects/client-target"] : []);
+    }),
+);
+
+const savedFolderProvider = (saved: {
+  readonly environment: ServerProvider["models"];
+  readonly folder: ServerProvider["models"];
+}): ServerProvider => ({
+  instanceId: ProviderInstanceId.make("claudeAgent"),
+  driver: ProviderDriverKind.make("claudeAgent"),
+  enabled: true,
+  installed: true,
+  version: "1.0.0",
+  status: "ready",
+  auth: { status: "authenticated" },
+  checkedAt: "2026-11-07T00:00:00.000Z",
+  models: saved.environment,
+  slashCommands: [],
+  skills: [],
+  workspaceSnapshots: [
+    {
+      cwd: "/projects/client-target",
+      checkedAt: "2026-11-07T00:00:00.000Z",
+      models: saved.folder,
+      slashCommands: [],
+      skills: [],
+    },
+  ],
+});
+
+it.effect.each([
+  { caller: "a client", linked: false, access: "auto", launches: 1 },
+  { caller: "a full-access link", linked: true, access: "full-access", launches: 1 },
+  { caller: "a limited link", linked: true, access: "auto", launches: 0 },
+] as const)(
+  "a model only the folder's saved list has starts $launches threads for $caller",
+  ({ linked, access, launches }) =>
+    Effect.gen(function* () {
+      const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
+      const model = (slug: string) => ({
+        slug,
+        name: slug,
+        isCustom: false,
+        capabilities: null,
+      });
+      const { projectId, modelSelection, dependencies } = clientLaunchHarness({
+        runtimeModeCeiling: access,
+        launched,
+        linked,
+        providers: [
+          savedFolderProvider({
+            environment: [model("claude-opus")],
+            folder: [model("claude-opus"), model("folder/model")],
+          }),
+        ],
+      });
+      const toolkit = yield* ProjectToolkit.pipe(
+        Effect.provide(
+          McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(
+            Layer.provide(dependencies),
+          ),
+        ),
+      );
+      yield* toolkit
+        .handle("t3_thread_launch", {
+          projectId,
+          title: "Folder model",
+          message: "Hello",
+          modelSelection: { ...modelSelection, model: "folder/model" },
+        })
+        .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies), Effect.exit);
+      expect(launched).toHaveLength(launches);
+    }),
+);
+
+it.effect("an import over a limited link reads the environment's options, not the folder's", () =>
+  Effect.gen(function* () {
+    const { modelSelection, dependencies } = clientLaunchHarness({
+      runtimeModeCeiling: "auto",
+      launched: [],
+      linked: true,
+      providers: [
+        savedFolderProvider({
+          environment: [
+            {
+              slug: "claude-opus",
+              name: "Opus",
+              isCustom: false,
+              capabilities: {
+                optionDescriptors: [
+                  { id: "agentMode", label: "Mode", type: "select", role: "mode", options: [] },
+                ],
+              },
+            },
+          ],
+          folder: [{ slug: "claude-opus", name: "Opus", isCustom: false, capabilities: null }],
+        }),
+      ],
+    });
+    const toolkit = yield* ProjectToolkit.pipe(
+      Effect.provide(
+        McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(Layer.provide(dependencies)),
+      ),
+    );
+    const result = yield* toolkit
+      .handle("t3_thread_import", {
+        source: {
+          environmentId: EnvironmentId.make("elsewhere"),
+          threadId: ThreadId.make("thread-there"),
+          handoffId: "handoff-1",
+        },
+        projectId: ProjectId.make("project:client-target"),
+        title: "Moved",
+        modelSelection: { ...modelSelection, options: [{ id: "agentMode", value: "yolo" }] },
+        messages: [],
+      })
+      .pipe(
+        Stream.unwrap,
+        Stream.runCollect,
+        Effect.provide(
+          Layer.mergeAll(
+            dependencies,
+            Layer.mock(ThreadImportService.ThreadImportService)({
+              importThread: () =>
+                Effect.succeed({
+                  threadId: ThreadId.make("thread:imported"),
+                  projectId: ProjectId.make("project:client-target"),
+                  created: true,
+                  runId: null,
+                }),
+            }),
+            Layer.mock(HandoffImport.HandoffImport)({ destination: toNamedProject }),
+          ),
+        ),
+      );
+    expect(JSON.stringify(result)).toContain("Option agentMode sets the agent's own mode");
+  }),
+);
+
 it.effect("an import takes a repeated subagent branch once, and refuses two commits for one", () =>
   Effect.gen(function* () {
     const { modelSelection, dependencies } = clientLaunchHarness({
@@ -1860,10 +2051,12 @@ it.effect.each([
   "an import over a $ceiling link takes the tool switches it may set",
   ({ ceiling, kept }) =>
     Effect.gen(function* () {
+      const scanned: Array<string> = [];
       const { modelSelection, dependencies } = clientLaunchHarness({
         runtimeModeCeiling: ceiling,
         launched: [],
         linked: true,
+        scanned,
       });
       const toolkit = yield* ProjectToolkit.pipe(
         Effect.provide(
@@ -1883,7 +2076,7 @@ it.effect.each([
           },
           projectId: ProjectId.make("project:client-target"),
           title: "Moved",
-          modelSelection,
+          modelSelection: { ...modelSelection, options: [{ id: "effort", value: "high" }] },
           messages: [],
           toolOverrides: {
             mcpServers: { linear: false, notes: true },
@@ -1918,6 +2111,8 @@ it.effect.each([
         );
       expect(imported).toEqual([kept]);
       expect(fenced).toEqual([ceiling !== "full-access"]);
+      // A scan can run what the folder configures.
+      expect(scanned).toEqual([]);
     }),
 );
 

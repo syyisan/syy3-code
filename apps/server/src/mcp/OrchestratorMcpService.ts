@@ -4,6 +4,7 @@ import {
   type RunId,
   idleCompactionOf,
   isProviderAvailable,
+  linkOriginIsFenced,
   MessageId,
   type ModelSelection,
   NodeId,
@@ -2072,16 +2073,21 @@ const make = Effect.gen(function* () {
     yield* Fiber.awaitAll(probes).pipe(Effect.timeoutOption(PROVIDER_RECHECK_WAIT));
   });
 
-  /** The folder the composer's model picker scans for this thread. */
+  /**
+   * The folder the composer's model picker scans for this thread. None for a limited link's thread,
+   * which runs without its folder's config.
+   */
   const parentWorkspaceCwd = (parent: Pick<OrchestrationV2ThreadProjection, "thread">) =>
-    parent.thread.worktreePath
-      ? Effect.succeed(parent.thread.worktreePath)
-      : projects.getById(parent.thread.projectId).pipe(
-          Effect.map((project) =>
-            Option.getOrUndefined(Option.map(project, ({ workspaceRoot }) => workspaceRoot)),
-          ),
-          Effect.orElseSucceed(() => undefined),
-        );
+    parent.thread.linkOrigin !== undefined && linkOriginIsFenced(parent.thread.linkOrigin)
+      ? Effect.undefined
+      : parent.thread.worktreePath
+        ? Effect.succeed(parent.thread.worktreePath)
+        : projects.getById(parent.thread.projectId).pipe(
+            Effect.map((project) =>
+              Option.getOrUndefined(Option.map(project, ({ workspaceRoot }) => workspaceRoot)),
+            ),
+            Effect.orElseSucceed(() => undefined),
+          );
 
   const scanWorkspace = (
     instanceId: ServerProvider["instanceId"],

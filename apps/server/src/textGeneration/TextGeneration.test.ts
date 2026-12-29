@@ -7,9 +7,11 @@ import {
 } from "@t3tools/contracts";
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 import { describe, expect, it } from "@effect/vitest";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
+import * as ServerConfig from "../config.ts";
 import * as ProviderInstallationGate from "../provider/ProviderInstallationGate.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -46,14 +48,22 @@ function setup(input: {
   readonly settings?: Parameters<typeof ServerSettings.ServerSettingsService.layerTest>[0];
 }) {
   const calls: Array<ModelSelection> = [];
+  const folders: Array<string> = [];
   const instance = (provider: ServerProvider) =>
     ({
       instanceId: provider.instanceId,
       investigatesCheckout: provider.driver === "codex" || provider.driver === "claudeAgent",
       snapshot: { getSnapshot: Effect.succeed(provider) },
       textGeneration: {
-        generateCommitMessage: ({ modelSelection }: { modelSelection: ModelSelection }) =>
+        generateCommitMessage: ({
+          cwd,
+          modelSelection,
+        }: {
+          cwd: string;
+          modelSelection: ModelSelection;
+        }) =>
           Effect.sync(() => {
+            folders.push(cwd);
             calls.push(modelSelection);
             return { subject: "s", body: "" };
           }),
@@ -84,8 +94,13 @@ function setup(input: {
         ServerSettings.ServerSettingsService.layerTest(input.settings ?? {}),
       ),
     ),
+    Layer.provideMerge(
+      ServerConfig.layerTest("/server", { prefix: "t3-text-generation-" }).pipe(
+        Layer.provide(NodeServices.layer),
+      ),
+    ),
   );
-  const commit = (modelSelection: ModelSelection) =>
+  const commit = (modelSelection: ModelSelection, withholdProjectConfig?: boolean) =>
     Effect.gen(function* () {
       const service = yield* TextGeneration.TextGeneration;
       return yield* service.generateCommitMessage({
@@ -94,6 +109,7 @@ function setup(input: {
         stagedSummary: "",
         stagedPatch: "",
         modelSelection,
+        withholdProjectConfig,
       });
     }).pipe(Effect.provide(layer));
   const reviewGuide = (modelSelection: ModelSelection) =>
@@ -104,7 +120,7 @@ function setup(input: {
         modelSelection,
       } as Parameters<typeof service.generateReviewGuide>[0]);
     }).pipe(Effect.provide(layer));
-  return { calls, commit, reviewGuide };
+  return { calls, folders, commit, reviewGuide };
 }
 
 const markedLocal = {
@@ -117,6 +133,21 @@ const markedLocal = {
   },
 };
 const builtIn = DEFAULT_SERVER_SETTINGS.textGenerationModelSelection;
+
+it.effect("writes away from a folder whose configuration is withheld", () => {
+  const fixture = setup({
+    providers: [snapshot(codex, "codex", ["gpt-6-luna"])],
+    settings: { textGenerationFallback: "any" },
+  });
+  const selection = { instanceId: codex, model: "gpt-6-luna" };
+  return Effect.gen(function* () {
+    yield* fixture.commit(selection);
+    yield* fixture.commit(selection, false);
+    yield* fixture.commit(selection, true);
+    expect(fixture.folders.slice(0, 2)).toEqual(["/repo", "/repo"]);
+    expect(fixture.folders[2]).toMatch(/t3-text-generation-/);
+  });
+});
 
 describe("TextGeneration local-first routing", () => {
   it.effect("sends the untouched default to a ready local model", () => {

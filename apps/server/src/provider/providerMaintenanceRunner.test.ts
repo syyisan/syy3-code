@@ -38,6 +38,7 @@ import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProviderSessionManager from "../orchestration-v2/ProviderSessionManager.ts";
+import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as SourceControlProviderRegistry from "../sourceControl/SourceControlProviderRegistry.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
@@ -2112,6 +2113,9 @@ describe("providerMaintenanceRunner", () => {
               getInstance: (id) => Effect.succeed(id === CODEX_INSTANCE_ID ? instance : undefined),
             }),
             ServerSettings.layerTest(),
+            ServerConfig.layerTest("/server", { prefix: "t3-maintenance-text-" }).pipe(
+              Layer.provide(NodeServices.layer),
+            ),
             Layer.mock(TextGenerators.TextGenerators)({ runner: () => Effect.undefined }),
             Layer.mock(SourceControlProviderRegistry.SourceControlProviderRegistry)({
               resolveLink: () => Effect.die("unused"),

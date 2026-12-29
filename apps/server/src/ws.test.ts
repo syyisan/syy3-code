@@ -52,6 +52,7 @@ import {
   type OrchestrationV2AppThread,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2StoredEvent,
+  type OrchestrationV2LinkOrigin,
   type OrchestrationV2ThreadShell,
   type OrchestrationProjectShell,
   type ServerConfig,
@@ -2866,6 +2867,7 @@ it.effect("a missing thread worktree gets its project's skills in the cwd snapsh
             }),
             Layer.mock(ProjectStore.ProjectStoreV2)({
               get: () => Effect.succeedSome(project as never),
+              findActiveByWorkspaceRoot: () => Effect.succeedNone,
             }),
             Layer.mock(ProjectEnrichment.ProjectEnrichmentService)({}),
             Layer.mock(WorkspacePaths.WorkspacePaths)({}),
@@ -3231,6 +3233,106 @@ it.effect("a gate script is set or changed only from a session that may use the 
       saved,
       Array.from({ length: 4 }, () => ["user", undefined]),
     );
+  }).pipe(
+    Effect.provide(
+      Layer.mergeAll(
+        Layer.fresh(layerConfigSources),
+        Layer.mock(PreviewAutomationBroker.PreviewAutomationBroker)({}),
+        Layer.mock(ServerBrowser.ServerBrowser)({}),
+      ),
+    ),
+  ),
+);
+
+it.effect("a thread's tools list scans its folder unless a limited link started it", () =>
+  Effect.gen(function* () {
+    const browser = yield* ServerBrowser.ServerBrowser;
+    const instanceId = ProviderInstanceId.make("claude");
+    const scannedFor = Effect.fnUntraced(function* (
+      linkOrigin: OrchestrationV2LinkOrigin | undefined,
+    ) {
+      const scanned: Array<string> = [];
+      const exits = yield* Queue.unbounded<string>();
+      const services = Layer.mergeAll(
+        layerUnusedConfigRpcServices,
+        Layer.mock(ThreadManagement.ThreadManagementService)({
+          getThreadRecords: () =>
+            Effect.succeed({
+              thread: {
+                projectId: ProjectId.make("project:tools"),
+                worktreePath: "/work/tree",
+                modelSelection: { instanceId, model: "claude-opus" },
+                linkOrigin,
+              },
+            } as never),
+        }),
+        Layer.mock(ProjectService.ProjectService)({ workspaceScanDirectory: Effect.succeed }),
+        Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
+          getInstance: () => Effect.undefined,
+        }),
+        Layer.mock(ProviderRegistry.ProviderRegistry)({
+          getProviders: Effect.succeed([
+            {
+              instanceId,
+              driver: ProviderDriverKind.make("claudeAgent"),
+              enabled: true,
+              installed: true,
+              version: "1.0.0",
+              status: "ready",
+              auth: { status: "authenticated" },
+              checkedAt: "2026-11-07T00:00:00.000Z",
+              models: [],
+              slashCommands: [],
+              skills: [],
+            },
+          ]),
+          refreshWorkspaceSnapshot: ({ cwd }) => Effect.sync(() => (scanned.push(cwd), [])),
+        }),
+        Layer.mock(VcsStatusBroadcaster.VcsStatusBroadcaster)({}),
+        Layer.mock(ExternalLauncher.ExternalLauncher)({}),
+        Layer.mock(UsageLimitSources.UsageLimitSources)({}),
+        Layer.mock(RemoteOpenTargets.RemoteOpenTargets)({}),
+        Layer.mock(DirectEndpoints.DirectEndpoints)({}),
+        Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({ namedProjectsRoot: "/unused" }),
+        Layer.mock(ThreadWorkspaceService.ThreadWorkspaceService)({}),
+        Layer.mock(ServerEnvironment.ServerEnvironment)({}),
+        Layer.mock(EnvironmentAuth.EnvironmentAuth)({}),
+      );
+      const scopes = [AuthOrchestrationReadScope, AuthOrchestrationOperateScope];
+      const server = yield* RpcServer.makeNoSerialization(WsRpcGroup, {
+        ...WS_RPC_SERVER_OPTIONS,
+        onFromServer: (response) =>
+          response._tag === "Exit" ? Queue.offer(exits, response.exit._tag) : Effect.void,
+      }).pipe(
+        Effect.provide(
+          layerWsRpc(
+            {
+              sessionId: AuthSessionId.make("tools-test"),
+              subject: "tools-test",
+              method: "browser-session-cookie",
+              scopes,
+            },
+            browser,
+            () => Effect.void,
+            { secretReferences: true },
+          ).pipe(Layer.provide(services), Layer.merge(RpcAuthorization.layer(scopes))),
+        ),
+      );
+      yield* server.write(0, {
+        _tag: "Request",
+        id: RpcMessage.RequestId("tools"),
+        tag: WS_METHODS.toolsList,
+        payload: { threadId: ThreadId.make("thread:tools") },
+        headers: Headers.empty,
+      });
+      assert.equal(yield* Queue.take(exits), "Success");
+      return scanned;
+    }, Effect.scoped);
+
+    const link = { sessionId: "laptop", label: "laptop" };
+    assert.deepEqual(yield* scannedFor(undefined), ["/work/tree"]);
+    assert.deepEqual(yield* scannedFor({ ...link, access: "full-access" }), ["/work/tree"]);
+    assert.deepEqual(yield* scannedFor({ ...link, access: "auto" }), []);
   }).pipe(
     Effect.provide(
       Layer.mergeAll(

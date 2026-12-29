@@ -1525,6 +1525,10 @@ export const layer = Layer.effect(
       if (input.rescan && (input.rescan !== instance || (!runningScan && !scannedFrom))) {
         return providers;
       }
+      // The server's own folder stands in for one that must not be scanned.
+      if (input.rescan && scannedFrom?.fallbackCwd === config.providerStatusCacheDir) {
+        return providers;
+      }
       const token = yield* Deferred.make<void>();
       // A machine refresh can change this cwd's snapshot, so the scan publishes against the result.
       const refreshMachineSnapshot = input.fresh

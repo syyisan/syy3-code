@@ -498,6 +498,8 @@ export interface AcpAdapterV2Flavor {
   readonly runsQuotedSlashCommands?: true;
   /** The flavor's runtime refuses a version the policy rates broken when it starts. */
   readonly checksVersionAtHandshake?: boolean;
+  /** See `ProviderAdapterV2`. */
+  readonly withholdsProjectConfig?: boolean | "unknown";
   /** The agent drops the MCP servers `session/new` hands it. */
   readonly ignoresMcpServers?: boolean;
   /**
@@ -3009,6 +3011,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
     driver,
     checksVersionAtHandshake: flavor.checksVersionAtHandshake === true,
     threadTools: Effect.succeed({ mcpServers: flavor.ignoresMcpServers !== true, skills: false }),
+    withholdsProjectConfig: flavor.withholdsProjectConfig ?? "unknown",
     getCapabilities: Effect.fn("AcpAdapter.getCapabilities")(function* () {
       return yield* readCapabilities;
     }),

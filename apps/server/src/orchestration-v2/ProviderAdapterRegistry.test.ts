@@ -115,7 +115,10 @@ it.effect("returns the same adapter until the instance is rebuilt", () =>
   }),
 );
 
-const openOn = Effect.fn("openOn")(function* (instance: ProviderInstance) {
+const openOn = Effect.fn("openOn")(function* (
+  instance: ProviderInstance,
+  withholdProjectConfig?: true,
+) {
   const registry = yield* Effect.service(ProviderAdapterRegistry.ProviderAdapterRegistryV2).pipe(
     Effect.provide(
       layerRegistry.pipe(
@@ -132,10 +135,29 @@ const openOn = Effect.fn("openOn")(function* (instance: ProviderInstance) {
       threadId: ThreadId.make("gated-thread"),
       providerSessionId: ProviderSessionId.make("gated-session"),
       modelSelection: { instanceId: instance.instanceId, model: "test-model" },
-      runtimePolicy: { runtimeMode: "full-access", interactionMode: "default", cwd: "/workspace" },
+      runtimePolicy: {
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        cwd: "/workspace",
+        ...(withholdProjectConfig ? { withholdProjectConfig } : {}),
+      },
     })
     .pipe(Effect.exit);
 });
+
+it.effect("opens no session that would load a project config it must withhold", () =>
+  Effect.gen(function* () {
+    const opened = { ...personalAdapter, openSession: () => Effect.succeed({} as never) };
+    const loads = makeInstance(personalId, { ...opened, withholdsProjectConfig: false });
+    assert.include(JSON.stringify(yield* openOn(loads, true)), "ProviderLoadsProjectConfigError");
+    assert.isTrue(Exit.isSuccess(yield* openOn(loads)));
+    const undeclared = makeInstance(personalId, opened);
+    assert.isTrue(Exit.isFailure(yield* openOn(undeclared, true)));
+    assert.isTrue(Exit.isSuccess(yield* openOn(undeclared)));
+    const withholds = makeInstance(personalId, { ...opened, withholdsProjectConfig: true });
+    assert.isTrue(Exit.isSuccess(yield* openOn(withholds, true)));
+  }),
+);
 
 it.effect("refuses a session only when a fresh probe still rates the version broken", () =>
   Effect.gen(function* () {
