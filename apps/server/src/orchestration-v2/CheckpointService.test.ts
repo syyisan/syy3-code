@@ -1767,6 +1767,54 @@ it.effect("keeps an ignored staged name distinct from a deleted uppercase name",
   }).pipe(Effect.scoped, Effect.provide(layerRealGit)),
 );
 
+it.effect("a rewind restores edited rules while an existing .env stays ignored", () =>
+  Effect.gen(function* () {
+    const folder = yield* makeRewindFixture("unchanged-ignore-visibility");
+    yield* folder.write(".gitignore", ".env\n");
+    yield* folder.write(".env", "only copy");
+    const ref = yield* folder.capture(2);
+    yield* folder.write(".gitignore", ".env\n*.tmp\n");
+    assert.strictEqual((yield* folder.restore(ref))._tag, "Success");
+    assert.strictEqual(yield* folder.read(".gitignore"), ".env\n");
+    assert.strictEqual(yield* folder.read(".env"), "only copy");
+  }).pipe(Effect.scoped, Effect.provide(layerRealGit)),
+);
+
+it.effect("a rewind reports no kept files when all five are still ignored", () =>
+  Effect.gen(function* () {
+    const folder = yield* makeRewindFixture("ignored-do-not-count");
+    yield* folder.write(".gitignore", "*.local\n");
+    for (let i = 0; i < 5; i++) yield* folder.write(`file${i}.local`, "only copy");
+    const ref = yield* folder.capture(2);
+    yield* folder.write(".git/info/exclude", "*.tmp\n");
+    const checkpoints = yield* CheckpointService.CheckpointServiceV2;
+    const notices: number[] = [];
+    yield* checkpoints.restore({
+      targets: [folder.target(ref)],
+      scopes: [folder.scope],
+      onUntrackedKept: (count) => void notices.push(count),
+    });
+    assert.deepEqual(notices, []);
+    assert.strictEqual(yield* folder.read("file4.local"), "only copy");
+  }).pipe(Effect.scoped, Effect.provide(layerRealGit)),
+);
+
+it.effect("a rewind leaves a large ignored folder out of the temporary index", () =>
+  Effect.gen(function* () {
+    const folder = yield* makeRewindFixture("ignored-outside-the-index");
+    yield* folder.git(["config", "core.protectNTFS", "true"]);
+    yield* folder.write(".gitignore", "node_modules/\n");
+    yield* folder.write("node_modules/GIT~1", "do not put in the index");
+    for (let i = 0; i < 300; i++) yield* folder.write(`node_modules/lib-${i}`, "ignored");
+    const ref = yield* folder.capture(2);
+    yield* folder.write("made.txt", "remove");
+    assert.strictEqual((yield* folder.restore(ref))._tag, "Success");
+    assert.strictEqual(yield* folder.read("node_modules/GIT~1"), "do not put in the index");
+    assert.strictEqual(yield* folder.read("node_modules/lib-299"), "ignored");
+    assert.strictEqual(yield* folder.read("made.txt"), "gone");
+  }).pipe(Effect.scoped, Effect.provide(layerRealGit)),
+);
+
 it.effect("a rewind restores .gitignore when it hides nothing the rewind keeps", () =>
   Effect.gen(function* () {
     const folder = yield* makeRewindFixture("plain-rules");

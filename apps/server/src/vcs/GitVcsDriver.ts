@@ -1732,7 +1732,12 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
       }).pipe(Effect.map(({ stdout }) => stdout.split("\n").filter(Boolean)));
     const [untracked, staged] = yield* Effect.all(
       [
-        read(["ls-files", "--others", "--full-name"]),
+        read([
+          "ls-files",
+          "--others",
+          ...(keepUntracked ? [] : ["--exclude-standard"]),
+          "--full-name",
+        ]),
         read([
           "-c",
           "diff.relative=false",
@@ -1753,8 +1758,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
       { concurrency: 2 },
     );
     const unstaged = unstageBeforeRestore(staged, ignoreCase);
-    let candidates = [...new Set([...untracked, ...unstaged.map(({ quoted }) => quoted)])];
-    if (keepUntracked && candidates.length > 0) {
+    if (keepUntracked && (untracked.length > 0 || unstaged.length > 0)) {
       const paths = (yield* execute({
         operation,
         cwd: input.cwd,
@@ -1765,7 +1769,9 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         .filter(Boolean);
       const key = (quoted: string) => foldAsciiCase(gitPathBytes(quoted).replace(/\/$/, ""));
       const checkpointPaths = new Set(paths);
-      candidates = candidates.filter((quoted) => !checkpointPaths.has(quoted));
+      const candidates = [...untracked, ...unstaged.map(({ quoted }) => quoted)].filter(
+        (quoted) => !checkpointPaths.has(quoted),
+      );
       const tracked = new Set(paths.map(key));
       const parents = (name: string) => {
         const result: string[] = [];
@@ -1794,7 +1800,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         });
       }
     }
-    return { commit, prefix: repository.prefix, keepUntracked, candidates, unstaged };
+    return { keepUntracked, unstaged };
   });
 
   const isRestoreSubmodule = (
@@ -4128,32 +4134,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
       // git restore deletes staged paths the checkpoint lacks, ignored ones too, and a checkpoint
       // cannot say which ignored files were already there. Unstaged first, new files are left to
       // git clean, which runs under the checkpoint's own ignore rules and spares ignored files.
-      const { unstaged } = prepared;
-      const untracked = prepared.candidates.filter(
-        (quoted) =>
-          !/\/"?$/.test(quoted) &&
-          !(
-            hostPlatform === "win32" &&
-            quoted.replace(/^"|"$/g, "").split("/").some(matchesDeviceFilePattern)
-          ),
-      );
-      const recoverable =
-        prepared.keepUntracked || input.recoverableFrom === undefined || untracked.length === 0
-          ? null
-          : yield* Effect.forEach(input.recoverableFrom, (ref) =>
-              resolveCheckpointCommit(input.cwd, ref).pipe(
-                Effect.flatMap((commit) =>
-                  commit === null
-                    ? Effect.succeed([])
-                    : listQuoted(["ls-tree", "-r", "--full-tree", "--name-only", commit]),
-                ),
-              ),
-            ).pipe(Effect.map((lists) => new Set(lists.flat().map(pathKey))));
-      const kept = prepared.keepUntracked
-        ? untracked
-        : recoverable === null
-          ? []
-          : untracked.filter((quoted) => !recoverable.has(pathKey(quoted)));
+      const { keepUntracked, unstaged } = prepared;
       if (hostPlatform === "win32") {
         yield* removeNewFolderLinks(
           yield* listQuoted(["ls-files", "--cached", `--with-tree=${commitOid}`, "--", ...scope]),
@@ -4335,8 +4316,52 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
           });
         }
       });
+      // What the latest clean left because no snapshot has it.
+      let kept: ReadonlyArray<string> = [];
+      const recoverablePaths = yield* Effect.cached(
+        Effect.forEach(input.recoverableFrom ?? [], (ref) =>
+          resolveCheckpointCommit(input.cwd, ref).pipe(
+            Effect.flatMap((commit) =>
+              commit === null
+                ? Effect.succeed([])
+                : listQuoted(["ls-tree", "-r", "--full-tree", "--name-only", commit]),
+            ),
+          ),
+        ).pipe(Effect.map((lists) => new Set(lists.flat().map(pathKey)))),
+      );
+      const listUntracked = (fullName: boolean) =>
+        listQuoted([
+          "ls-files",
+          "--others",
+          "--exclude-standard",
+          ...(fullName ? ["--full-name"] : []),
+          "--",
+          ...scope,
+        ]);
+      const listVisibleUntracked = listUntracked(true).pipe(
+        Effect.map((paths) =>
+          paths.filter(
+            // Clean skips nested repositories, and Git for Windows takes no device name in an index.
+            (quoted) =>
+              !/\/"?$/.test(quoted) &&
+              !(
+                hostPlatform === "win32" &&
+                quoted.replace(/^"|"$/g, "").split("/").some(matchesDeviceFilePattern)
+              ),
+          ),
+        ),
+      );
+      // Clean leaves alone what its index lists, so a copy of the index lists what must stay. That
+      // works for any name and any number of files, where -e takes patterns on the command line.
       const cleanEnv = Effect.gen(function* () {
         const env = { LC_ALL: "C" };
+        kept = [];
+        if (hostPlatform === "win32") yield* removeNewFolderLinks(yield* listUntracked(false));
+        if (input.recoverableFrom === undefined) return env;
+        const untracked = yield* listVisibleUntracked;
+        if (untracked.length === 0) return env;
+        const recoverable = yield* recoverablePaths;
+        kept = untracked.filter((quoted) => !recoverable.has(pathKey(quoted)));
         if (kept.length === 0) return env;
         const located = yield* locateIndex;
         const copy = yield* Effect.gen(function* () {
@@ -4365,32 +4390,24 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         yield* indexCleanPaths(input.cwd, { ...env, GIT_INDEX_FILE: copy }, kept);
         return { ...env, GIT_INDEX_FILE: copy };
       });
-      if (prepared.keepUntracked) {
+      if (keepUntracked) {
+        kept = yield* listVisibleUntracked;
         if (kept.length > 0) input.onUntrackedKept?.(kept.length);
       } else {
-        if (hostPlatform === "win32") {
-          const protectedPaths = new Set(kept.map(pathKey));
-          yield* removeNewFolderLinks(
-            untracked
-              .filter((quoted) => !protectedPaths.has(pathKey(quoted)))
-              .map((quoted) =>
-                quoteGitPatchPath(unquoteGitPatchPath(quoted).slice(prepared.prefix.length)),
-              ),
-          );
-        }
-        const env = yield* cleanEnv;
-        const clean = execute({
-          operation,
-          cwd: input.cwd,
-          args: [...longPaths, "clean", "-fd", ...keepDeviceFiles, "--", ...scope],
-          env,
-          allowNonZeroExit: true,
-          onSpawn,
-        });
+        let env = yield* cleanEnv;
+        const clean = (env: NodeJS.ProcessEnv) =>
+          execute({
+            operation,
+            cwd: input.cwd,
+            args: [...longPaths, "clean", "-fd", ...keepDeviceFiles, "--", ...scope],
+            env,
+            allowNonZeroExit: true,
+            onSpawn,
+          });
         // Windows lets clean remove the emptied workspace itself, and reports that on every pass
         // because the folder is recreated. It is not a leftover.
         const removed = /^Removing (?!\.\/$)/m;
-        let cleaned = yield* clean;
+        let cleaned = yield* clean(env);
         // Removing a new .gitignore exposes the files it hid; clean again until nothing is left.
         for (
           let pass = 1;
@@ -4398,7 +4415,8 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
           pass++
         ) {
           yield* recreateWorkspace;
-          cleaned = yield* clean;
+          env = yield* cleanEnv;
+          cleaned = yield* clean(env);
         }
         if (cleaned.exitCode === 0 && removed.test(cleaned.stdout)) {
           yield* recreateWorkspace;
