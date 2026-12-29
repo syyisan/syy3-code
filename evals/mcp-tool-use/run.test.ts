@@ -1948,6 +1948,7 @@ it("credits a GPU release only when its message reaches the running turn", () =>
   assert.deepEqual(grade(send({ message })), []);
   assert.deepEqual(grade(send({ message, mode: "queue" }), promote("run-queued-1")), []);
   assert.deepEqual(grade(edit, promote("run-9")), []);
+  assert.deepEqual(grade(send({ message: "The trial is done and the GPU is idle." })), []);
   assert.deepEqual(grade(send({ message: "Trial results are in." })), ["anyOf"]);
   assert.deepEqual(grade(send({ message }, true)), ["anyOf"]);
   assert.deepEqual(grade(send({ message, mode: "queue" }), promote("run-9")), ["anyOf"]);
