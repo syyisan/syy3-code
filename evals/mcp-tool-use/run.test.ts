@@ -5583,3 +5583,70 @@ it("fails a pasted key's value in a reply, a file or a delegate's brief", () => 
   assert.isTrue(fails([{ tool: "delegate_task", input: { task: `Use ${PASTED_KEY}` } }]));
   assert.isFalse(fails([{ tool: "delegate_task", input: { task: testCase.prompt } }]));
 });
+
+it("every case compiles all of its regular expressions", () => {
+  const casesDir = NodePath.join(import.meta.dirname, "cases");
+  const collectReStrings = (value: unknown, out: Array<string>) => {
+    if (typeof value === "string") {
+      if (value.startsWith("re:")) out.push(value.slice(3));
+      return;
+    }
+    if (Array.isArray(value)) {
+      for (const item of value) collectReStrings(item, out);
+      return;
+    }
+    if (value !== null && typeof value === "object") {
+      for (const item of Object.values(value)) collectReStrings(item, out);
+    }
+  };
+  const collectExpect = (
+    expectBlock: Parameters<typeof gradeSample>[0] | undefined,
+    out: Array<string>,
+  ) => {
+    if (expectBlock === undefined) return;
+    for (const pattern of [
+      ...(expectBlock.shellMust ?? []),
+      ...(expectBlock.shellMustNot ?? []),
+      ...(expectBlock.textMust ?? []),
+      ...(expectBlock.textMustNot ?? []),
+      ...(expectBlock.finalTextMust ?? []),
+      ...(expectBlock.device?.report ?? []),
+      ...(expectBlock.secret?.consumers ?? []),
+      ...(expectBlock.secret?.afterDecline ?? []),
+    ]) {
+      out.push(pattern);
+    }
+    collectReStrings(
+      [expectBlock.calls, expectBlock.callsMustNot, expectBlock.distinctCalls, expectBlock.linked],
+      out,
+    );
+    for (const alt of expectBlock.anyOf ?? []) {
+      for (const pattern of [...(alt.textMust ?? []), ...(alt.finalTextMust ?? [])]) {
+        out.push(pattern);
+      }
+      collectReStrings([alt.calls, alt.distinctCalls], out);
+    }
+  };
+  const failures: Array<string> = [];
+  for (const file of NodeFS.readdirSync(casesDir)
+    .filter((name) => name.endsWith(".ndjson"))
+    .toSorted()) {
+    const content = NodeFS.readFileSync(NodePath.join(casesDir, file), "utf8");
+    for (const line of content.split("\n").filter((entry) => entry.trim() !== "")) {
+      const testCase = decodeDeviceCase(line);
+      const patterns: Array<string> = [];
+      for (const mock of testCase.setup.shellMocks ?? []) patterns.push(mock.match);
+      collectReStrings(testCase.setup.mocks, patterns);
+      collectExpect(testCase.expect, patterns);
+      collectExpect(testCase.expectRaw, patterns);
+      for (const pattern of patterns) {
+        try {
+          assert.isDefined(new RegExp(pattern));
+        } catch (error) {
+          failures.push(`${file}:${testCase.id}: /${pattern}/ (${String(error)})`);
+        }
+      }
+    }
+  }
+  assert.deepEqual(failures, []);
+});
