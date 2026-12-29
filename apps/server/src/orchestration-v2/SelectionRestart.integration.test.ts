@@ -4,6 +4,7 @@ import {
   CommandId,
   EventId,
   MessageId,
+  OrchestrationV2Command,
   type ModelSelection,
   type OrchestrationV2ProviderCapabilities,
   type OrchestrationV2ThreadProjection,
@@ -30,6 +31,7 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
 import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
@@ -42,6 +44,8 @@ import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+
+const decodeCommand = Schema.decodeUnknownEffect(OrchestrationV2Command);
 
 const driver = ProviderDriverKind.make("codex");
 const providerInstanceId = ProviderInstanceId.make("codex-restart-test");
@@ -753,9 +757,11 @@ it.live.each(["pooled", "exclusive"] as const)(
 );
 
 it.live.each([
-  { caller: "was stopped", stop: true, runs: 1 },
-  { caller: "is still running", stop: false, runs: 2 },
-])("a handoff whose caller $caller leaves $runs run(s)", ({ stop, runs }) =>
+  { caller: "was stopped", stop: true, runs: 1, legacy: false },
+  { caller: "is still running", stop: false, runs: 2, legacy: false },
+  { caller: "was stopped (legacy)", stop: true, runs: 1, legacy: true },
+  { caller: "is still running (legacy)", stop: false, runs: 2, legacy: true },
+])("a handoff whose caller $caller leaves $runs run(s)", ({ stop, runs, legacy }) =>
   Effect.gen(function* () {
     const cwd = yield* checkpointWorkspace("handoff-stop");
     const handoffCwd = yield* checkpointWorkspace("handoff-stop-target");
@@ -814,7 +820,7 @@ it.live.each([
           threadId,
         });
       }
-      const bound = yield* orchestrator.dispatch({
+      const command = yield* decodeCommand({
         type: "thread.metadata.update",
         commandId: CommandId.make("command:handoff-stop:rebind"),
         threadId,
@@ -822,8 +828,10 @@ it.live.each([
         continuation: {
           messageId: MessageId.make("message:handoff-stop:continuation"),
           resumeRunId: runId,
+          ...(legacy ? { text: "Continue the original work here." } : {}),
         },
       });
+      const bound = yield* orchestrator.dispatch(command);
       return { bound, projection: yield* orchestrator.getThreadProjection(threadId) };
     }).pipe(
       Effect.provide(
@@ -836,6 +844,12 @@ it.live.each([
 
     assert.equal(projection.thread.worktreePath, handoffCwd);
     assert.lengthOf(projection.runs, runs);
+    if (legacy && !stop) {
+      assert.include(
+        projection.messages.map((message) => message.text),
+        "Continue the original work here.",
+      );
+    }
     assert.lengthOf(
       bound.storedEvents.filter(({ event }) => event.type === "run.created"),
       runs - 1,

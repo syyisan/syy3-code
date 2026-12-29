@@ -4,6 +4,7 @@ import {
   CommandId,
   isProviderNativeSubagentThread,
   MessageId,
+  OrchestrationV2Command,
   ProviderDriverKind,
   type ProviderReplayEntry,
   type ServerProvider,
@@ -12,6 +13,7 @@ import {
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
 
 import { ClaudeOrchestratorReplayHarness } from "../Adapters/ClaudeAdapterV2.testkit.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
@@ -36,6 +38,8 @@ import {
   type ReplayFixtureCase,
 } from "./ProviderReplayFixtures.ts";
 import { readProviderReplayTranscript } from "@t3tools/provider-testing/replayTranscript";
+
+const decodeCommand = Schema.decodeUnknownEffect(OrchestrationV2Command);
 
 const readTranscript = Effect.fn("readClaudeReplayFixture")(function* (file: URL) {
   return yield* readProviderReplayTranscript(file);
@@ -101,6 +105,18 @@ describe("Claude Agent SDK replay fixtures", () => {
           userFacingDispatchErrorMessage(refused),
           "This subagent is run by its provider and cannot take messages. Message the parent thread instead.",
         );
+        const legacyCommand = yield* decodeCommand({
+          type: "thread.metadata.update",
+          commandId: "command:subagent:continue-native-child",
+          threadId: child.thread.id,
+          title: "Renamed",
+          continuation: {
+            messageId: "message:subagent:continue-native-child",
+            text: "Also check the tests.",
+          },
+        });
+        const refusedContinuation = yield* orchestrator.dispatch(legacyCommand).pipe(Effect.flip);
+        assert.equal(refusedContinuation._tag, "OrchestratorSubagentThreadReadOnlyError");
         assert.equal(yield* orchestrator.getThreadEventSequence(child.thread.id), before);
         const after = yield* orchestrator.getThreadProjection(child.thread.id);
         assert.lengthOf(after.runs, 0);

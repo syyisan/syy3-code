@@ -1145,15 +1145,19 @@ function metadataUpdateContinuation(
     attachments: [],
     dispatchMode: { type: "queue_after_active" },
     createdBy: "agent",
-    text: "Handoff succeeded. You're in the new worktree. If work remains, continue here. Otherwise, confirm the move and stop.",
-    creationSource: "server",
-    senderThreadId: command.threadId,
-    notification: {
-      source: { kind: "system" },
-      outcome: "updated",
-      summary: "Resumed thread",
-      sourceRunId: continuation.resumeRunId,
-    },
+    ...("text" in continuation
+      ? { text: continuation.text, creationSource: "mcp" as const }
+      : {
+          text: "Handoff succeeded. You're in the new worktree. If work remains, continue here. Otherwise, confirm the move and stop.",
+          creationSource: "server" as const,
+          senderThreadId: command.threadId,
+          notification: {
+            source: { kind: "system" as const },
+            outcome: "updated" as const,
+            summary: "Resumed thread",
+            sourceRunId: continuation.resumeRunId,
+          },
+        }),
   };
 }
 
@@ -13188,16 +13192,44 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               (cause) => new OrchestratorProjectionError({ threadId: command.threadId, cause }),
             ),
           );
-        for (const request of turnItems) {
-          if (
-            request.type !== "handoff_request" ||
-            request.handoffStatus !== "accepted" ||
-            request.acceptedHandoffId !== failed.handoffId ||
-            request.failure !== undefined
-          ) {
-            continue;
+        const requests = turnItems.filter(
+          (item) => item.type === "handoff_request" && item.handoffStatus === "accepted",
+        );
+        // Old cards can belong to earlier moves to the same peer. The original command's
+        // events identify exactly which card this move accepted.
+        const legacyRequestIds = new Set<TurnItemId>();
+        if (requests.some((request) => request.acceptedHandoffId === undefined)) {
+          for (const step of ["pending", "departing"]) {
+            const accepted = yield* eventSink
+              .readByCommandId({
+                commandId: CommandId.make(
+                  `command:handoff:${command.threadId}:${failed.handoffId}:${step}`,
+                ),
+              })
+              .pipe(
+                Stream.filterMap(({ event }) =>
+                  event.type === "turn-item.updated" &&
+                  event.threadId === command.threadId &&
+                  event.payload.type === "handoff_request" &&
+                  event.payload.handoffStatus === "accepted"
+                    ? Result.succeed(event.payload.id)
+                    : Result.failVoid,
+                ),
+                Stream.runCollect,
+                mapDispatchError(command),
+              );
+            for (const id of accepted) legacyRequestIds.add(id);
           }
-          const run = projection.runs.find((candidate) => candidate.id === request.runId);
+        }
+        for (const request of requests) {
+          const belongsToMove =
+            request.acceptedHandoffId === undefined
+              ? legacyRequestIds.has(request.id)
+              : request.acceptedHandoffId === failed.handoffId;
+          if (!belongsToMove || request.failure !== undefined || request.runId === null) continue;
+          const run = yield* projectionStore
+            .getRun(command.threadId, request.runId)
+            .pipe(mapDispatchError(command));
           if (run === undefined) continue;
           yield* emit(
             events,
@@ -13211,6 +13243,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             occurredAt: now,
             payload: {
               ...request,
+              acceptedHandoffId: failed.handoffId,
               failure: failed.lastError,
               updatedAt: now,
             },
@@ -20298,24 +20331,28 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         break;
       case "thread.metadata.update": {
         let continuation = metadataUpdateContinuation(command);
-        if (command.continuation !== undefined) {
+        const requested = command.continuation;
+        if (requested !== undefined && "text" in requested) {
+          if (
+            requested.resumeRunId !== undefined &&
+            (yield* stopReachedRun(command, command.threadId, requested.resumeRunId))
+          ) {
+            continuation = undefined;
+          }
+        } else if (requested !== undefined) {
           const { runs } = yield* loadProjectionForCommand(command, ["runs"], {
             runStatuses: ["preparing", "starting", "running", "waiting"],
           });
           const run = runs[0];
           // A late workspace change would detach the replacement run's session.
-          if (run !== undefined && run.id !== command.continuation.resumeRunId) {
+          if (run !== undefined && run.id !== requested.resumeRunId) {
             return yield* new OrchestratorDispatchError({
               commandId: command.commandId,
               commandType: command.type,
               cause: "Another run took over the thread during the worktree handoff.",
             });
           }
-          const stopped = yield* stopReachedRun(
-            command,
-            command.threadId,
-            command.continuation.resumeRunId,
-          );
+          const stopped = yield* stopReachedRun(command, command.threadId, requested.resumeRunId);
           if (stopped || run?.status !== "running" || run.providerThreadId === null) {
             continuation = undefined;
           } else if (continuation !== undefined) {
