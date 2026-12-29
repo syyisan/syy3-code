@@ -604,22 +604,8 @@ it.effect("drafts and readies a pull request through Forgejo's WIP title prefix"
     assert.deepStrictEqual(patches, [
       { title: "WIP: Add the relay" },
       { title: "Add the relay" },
-      { title: "[WIP] Add the relay" },
       { title: "Add the relay" },
     ]);
-
-    // When a server recognizes only `[WIP]`, stripping stops once Forgejo marks it ready.
-    title = "[WIP] WIP: cleanup";
-    draft = true;
-    const onePrefixReady = yield* makeProvider((input) => {
-      if (input.method === "PATCH") {
-        title = (input.body as { title: string }).title;
-        draft = /^\[WIP\]/i.test(title);
-      }
-      return Effect.succeed(pullResponse(title, draft));
-    }).pipe(Effect.flatMap((custom) => custom.runAction({ ...pr, action: "ready" })));
-    assert.strictEqual(onePrefixReady?.title, "WIP: cleanup");
-    assert.strictEqual(onePrefixReady?.isDraft, false);
 
     title = "Draft: Add the relay";
     draft = true;
@@ -630,20 +616,20 @@ it.effect("drafts and readies a pull request through Forgejo's WIP title prefix"
     // A custom-prefix draft is already a draft, so drafting it again makes no edit.
     assert.strictEqual((yield* provider.runAction({ ...pr, action: "draft" }))?.isDraft, true);
 
-    title = "WIP:";
+    title = "WIP: [WIP]";
     draft = true;
     assert.strictEqual(
       (yield* Effect.exit(provider.runAction({ ...pr, action: "ready" })))._tag,
       "Failure",
     );
-    assert.strictEqual(patches.length, 4);
+    assert.strictEqual(patches.length, 3);
 
     title = "WIP: Draft: Add the relay";
     draft = true;
-    assert.strictEqual(
-      (yield* Effect.exit(provider.runAction({ ...pr, action: "ready" })))._tag,
-      "Failure",
-    );
+    const stillDraft = yield* Effect.flip(provider.runAction({ ...pr, action: "ready" }));
+    assert.include(stillDraft.detail, 'changed the title to "Draft: Add the relay"');
+    assert.include(stillDraft.detail, "still marks");
+
     assert.deepStrictEqual(patches.at(-1), { title: "Draft: Add the relay" });
 
     title = "Add the relay";
@@ -676,7 +662,7 @@ it.effect("drafts and readies a pull request through Forgejo's WIP title prefix"
       }
       return Effect.succeed(pullResponse(rereadTitle));
     }).pipe(Effect.flatMap((reread) => reread.runAction({ ...pr, action: "ready" })));
-    assert.strictEqual(rereadPatches, 2);
+    assert.strictEqual(rereadPatches, 1);
     assert.strictEqual(rereadReady?.title, "Add the relay");
     assert.strictEqual(rereadReady?.isDraft, false);
 

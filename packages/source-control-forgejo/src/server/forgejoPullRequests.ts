@@ -4,18 +4,18 @@ import * as Option from "effect/Option";
 import type { ChangeRequest } from "@t3tools/contracts";
 
 /** Forgejo marks a draft by its title; these are its default `WORK_IN_PROGRESS_PREFIXES`. */
-const FORGEJO_WIP_PREFIX = /^\s*(?:\[WIP\]|WIP:)\s*/iu;
+const FORGEJO_WIP_PREFIXES = /^(?:\s*(?:\[WIP\]|WIP:))+\s*/iu;
 
 /** Forgejo truncates pull request titles to 255 UTF-8 bytes on create and edit. */
 export const FORGEJO_TITLE_MAX_BYTES = 255;
 
-export const isForgejoWipTitle = (title: string): boolean => FORGEJO_WIP_PREFIX.test(title);
+export const isForgejoWipTitle = (title: string): boolean => FORGEJO_WIP_PREFIXES.test(title);
 
 export const addForgejoWipPrefix = (title: string): string =>
   isForgejoWipTitle(title) ? title : `WIP: ${title.trimStart()}`;
 
-export const stripForgejoWipPrefix = (title: string): string =>
-  title.replace(FORGEJO_WIP_PREFIX, "");
+export const stripForgejoWipPrefixes = (title: string): string =>
+  title.replace(FORGEJO_WIP_PREFIXES, "");
 
 export const exceedsForgejoTitleByteLimit = (title: string): boolean =>
   Buffer.byteLength(title, "utf8") > FORGEJO_TITLE_MAX_BYTES;

@@ -47,7 +47,7 @@ import {
   exceedsForgejoTitleByteLimit,
   FORGEJO_TITLE_MAX_BYTES,
   isForgejoWipTitle,
-  stripForgejoWipPrefix,
+  stripForgejoWipPrefixes,
 } from "./forgejoPullRequests.ts";
 import { ForgejoBranchStatusChecks, markRequiredForgejoChecks } from "./forgejoRequiredChecks.ts";
 import { definition } from "../shared/definition.ts";
@@ -455,41 +455,30 @@ export const make = Effect.gen(function* () {
       }
       return forgejoActionSummaryFromPullRequest(updated);
     }
-    let current = pr;
-    let patched = false;
-    while (current.draft ?? isForgejoWipTitle(current.title)) {
-      const title = stripForgejoWipPrefix(current.title);
-      if (title === current.title) {
-        return yield* failure(
-          "ready",
-          patched
-            ? "Forgejo still marks this pull request as a draft after removing the WIP prefix. Edit the pull request title to remove any remaining server WIP prefix."
-            : "Forgejo marks this pull request as a draft with a prefix T3 Code does not recognize. Edit the pull request title to remove the server's WIP prefix.",
-        );
-      }
-      if (title.trim() === "") {
-        return yield* failure(
-          "ready",
-          "Removing the WIP prefix would leave the pull request title empty. Edit the pull request title instead.",
-        );
-      }
-      const updated = yield* patchPullTitle(input, title);
-      patched = true;
-      if (
-        updated.title !== title &&
-        updated.title !== title.trim() &&
-        (updated.draft ?? isForgejoWipTitle(updated.title))
-      ) {
-        return yield* failure(
-          "ready",
-          updated.title === current.title
-            ? "Forgejo did not update the pull request title when removing the WIP prefix."
-            : "The pull request title changed while removing the WIP prefix and is still a draft. Try again.",
-        );
-      }
-      current = updated;
+    if (!isDraft) return forgejoActionSummaryFromPullRequest(pr);
+    const title = stripForgejoWipPrefixes(pr.title);
+    if (title === pr.title) {
+      return yield* failure(
+        "ready",
+        "Forgejo marks this pull request as a draft with a prefix T3 Code does not recognize. Edit the pull request title to remove the server's WIP prefix.",
+      );
     }
-    return forgejoActionSummaryFromPullRequest(current);
+    if (title.trim() === "") {
+      return yield* failure(
+        "ready",
+        "Removing the WIP prefix would leave the pull request title empty. Edit the pull request title instead.",
+      );
+    }
+    const updated = yield* patchPullTitle(input, title);
+    if (updated.draft ?? isForgejoWipTitle(updated.title)) {
+      return yield* failure(
+        "ready",
+        updated.title === pr.title
+          ? "Forgejo did not update the pull request title when removing the WIP prefix."
+          : `Forgejo changed the title to ${JSON.stringify(updated.title)} but still marks the pull request as a draft. Edit the pull request title to remove any remaining server WIP prefix.`,
+      );
+    }
+    return forgejoActionSummaryFromPullRequest(updated);
   });
   const unsupported = (operation: string) =>
     Effect.fail(failure(operation, `Forgejo does not expose ${operation} through its API.`));
