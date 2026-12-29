@@ -1,3 +1,5 @@
+// @effect-diagnostics-next-line nodeBuiltinImport:off - Effect's symlink cannot create a Windows junction.
+import * as NodeFSP from "node:fs/promises";
 import * as NodeNet from "node:net";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -2944,7 +2946,7 @@ it.effect.each([{ snapshot: "before the switch" }, { snapshot: "after the switch
           cwd,
           checkpointRef: first,
           head,
-          seenAt: 1_700_001_000,
+          seenAt: 1_700_001_000_000,
         });
       }
       yield* fileSystem.writeFileString(path.join(cwd, "b.txt"), "b\n");
@@ -3456,6 +3458,107 @@ it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
           (yield* git(path.join(cwd, "lib"), ["show", `${checkpointRef}:dirty.txt`])).stdout,
           "nested\n",
         );
+      }
+    }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
+);
+
+it.effect.each([
+  { operation: "restore", linkAge: "new", platformRules: "Windows" },
+  { operation: "clean", linkAge: "new", platformRules: "Windows" },
+  { operation: "restore", linkAge: "existing", platformRules: "Windows" },
+  { operation: "clean", linkAge: "new", platformRules: "host" },
+])(
+  "checkpoint $operation preserves the target of a $linkAge folder link under $platformRules rules",
+  ({ operation, linkAge, platformRules }) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const platform = yield* HostProcess.Platform;
+      const windowsRules = platformRules === "Windows";
+      const vcsProcess = yield* VcsProcess.VcsProcess;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-checkpoint-link-" });
+      const cwd = path.join(root, "repo");
+      const link = path.join(cwd, "nested", "共有 folder");
+      const shared = path.join(root, "shared");
+      const driver = yield* GitVcsDriver.makeVcsDriverShape().pipe(
+        Effect.provideService(HostProcess.Platform, windowsRules ? "win32" : platform),
+        Effect.provideService(VcsProcess.VcsProcess, {
+          run: (input) =>
+            Effect.gen(function* () {
+              // On Linux, check the Windows preflight before running Git, which handles links itself.
+              if (
+                platform !== "win32" &&
+                windowsRules &&
+                input.operation === "GitVcsDriver.checkpoints.restoreCheckpoint" &&
+                input.args.includes(operation)
+              ) {
+                const info = yield* fs.lstat(link).pipe(Effect.option);
+                assert.strictEqual(
+                  Option.exists(info, (entry) => entry.type === "SymbolicLink"),
+                  linkAge === "existing",
+                );
+              }
+              return yield* vcsProcess.run(input);
+            }),
+        }),
+      );
+      yield* fs.makeDirectory(cwd);
+      const { git, checkpointRef } = yield* makeCheckpointFixture(driver, cwd);
+      yield* git(["config", "core.autocrlf", "false"]);
+      yield* fs.makeDirectory(path.dirname(link), { recursive: true });
+      yield* fs.makeDirectory(shared);
+      yield* fs.writeFileString(path.join(shared, "note.txt"), "shared\n");
+      yield* fs.writeFileString(path.join(shared, "untouched.txt"), "keep\n");
+      const makeLink = Effect.promise(() => NodeFSP.symlink(shared, link, "junction"));
+      if (linkAge === "existing") {
+        yield* makeLink;
+        yield* git(["add", "nested"]);
+      } else if (operation === "restore") {
+        yield* fs.makeDirectory(link, { recursive: true });
+        yield* fs.writeFileString(path.join(link, "note.txt"), "checkpoint\n");
+        yield* git(["add", "nested"]);
+        yield* git(["commit", "-m", "track note"]);
+      }
+      yield* TestClock.setTime(linkAge === "existing" ? 4_102_444_800_000 : 946_684_800_000);
+      yield* driver.checkpoints.captureCheckpoint({ cwd, checkpointRef });
+      if (linkAge === "new") {
+        if (operation === "restore") yield* fs.remove(link, { recursive: true });
+        yield* makeLink;
+      }
+      const preRewindRef = CheckpointRef.make("refs/t3/checkpoints/pre-rewind-link");
+      yield* driver.checkpoints.captureCheckpoint({
+        cwd,
+        checkpointRef: preRewindRef,
+        beforeRestoring: checkpointRef,
+      });
+
+      const restore = driver.checkpoints.restoreCheckpoint({
+        cwd,
+        checkpointRef,
+        keepIgnoreRulesOf: preRewindRef,
+        recoverableFrom: [preRewindRef],
+      });
+      if (operation === "restore" && linkAge === "new") {
+        const lock = path.join(cwd, ".git", "index.lock");
+        yield* fs.writeFileString(lock, "");
+        const error = yield* Effect.flip(restore);
+        assert.strictEqual(error._tag, "VcsProcessExitError");
+        if (error._tag === "VcsProcessExitError") {
+          assert.strictEqual(error.detail, VcsProcess.GIT_INDEX_LOCKED_DETAIL);
+        }
+        assert.strictEqual((yield* fs.lstat(link)).type, "SymbolicLink");
+        yield* fs.remove(lock);
+      }
+      assert.isTrue(yield* restore);
+      assert.strictEqual(yield* fs.readFileString(path.join(shared, "note.txt")), "shared\n");
+      assert.strictEqual(yield* fs.readFileString(path.join(shared, "untouched.txt")), "keep\n");
+      if (linkAge === "existing") {
+        assert.strictEqual((yield* fs.lstat(link)).type, "SymbolicLink");
+      } else if (operation === "restore") {
+        assert.strictEqual((yield* fs.lstat(link)).type, "Directory");
+        assert.strictEqual(yield* fs.readFileString(path.join(link, "note.txt")), "checkpoint\n");
+      } else {
+        assert.isFalse(yield* fs.exists(link));
       }
     }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
 );

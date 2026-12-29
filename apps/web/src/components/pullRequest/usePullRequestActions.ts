@@ -189,6 +189,7 @@ export function usePullRequestActionRunner({
   environmentId,
   reference,
   headSha,
+  providerVersion,
   terminology,
   onSuccess,
   onFailure,
@@ -198,6 +199,7 @@ export function usePullRequestActionRunner({
   reference: PullRequestRef | null;
   /** The head on screen, which a merge is pinned to. */
   headSha?: string | undefined;
+  providerVersion?: number | undefined;
   onFailure?: (action: PullRequestAction) => void;
   terminology: ChangeRequestTerminology;
   onSuccess?: (action: PullRequestAction, reply: PullRequestSummary | undefined) => void;
@@ -234,6 +236,7 @@ export function usePullRequestActionRunner({
         ...reference,
         action,
         ...mergeHeadPin(action, headSha),
+        ...(providerVersion === undefined ? {} : { expectedProviderVersion: providerVersion }),
         ...(method ? { mergeMethod: method } : resolveMergeMethod ? { resolveMergeMethod } : {}),
       },
     });
@@ -287,6 +290,9 @@ export function usePullRequestCloseBatch(
             repository: entry.repository,
             number: entry.number,
             action: "close",
+            ...(entry.providerVersion === undefined
+              ? {}
+              : { expectedProviderVersion: entry.providerVersion }),
           },
         });
         pending.current.delete(pullRequestEntryKey(entry));

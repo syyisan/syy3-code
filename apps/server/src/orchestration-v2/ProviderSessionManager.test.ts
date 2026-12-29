@@ -643,12 +643,9 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
       ReadonlyArray<McpProviderSession.McpProviderSessionConfig | undefined>
     >;
     readonly onReadSession?: () => void;
-    readonly beforeOpen?: (input: {
-      readonly providerSessionId: ProviderSessionId;
-      readonly initialProviderItemIdentityVersion?: 2;
-      readonly backgroundCompaction?: Effect.Effect<boolean>;
-      readonly serverStopping?: () => boolean;
-    }) => Effect.Effect<void>;
+    readonly beforeOpen?: (
+      input: ProviderAdapter.ProviderAdapterV2OpenSessionInput,
+    ) => Effect.Effect<void>;
     readonly hasPendingBackgroundWork?: Effect.Effect<boolean>;
     readonly hasPendingBackgroundWorkForThread?: Effect.Effect<boolean>;
     readonly backgroundTasksEndWithProcess?: boolean;
@@ -928,12 +925,9 @@ function layerTest(input: {
     ReadonlyArray<McpProviderSession.McpProviderSessionConfig | undefined>
   >;
   readonly onReadSession?: () => void;
-  readonly beforeOpen?: (input: {
-    readonly providerSessionId: ProviderSessionId;
-    readonly initialProviderItemIdentityVersion?: 2;
-    readonly backgroundCompaction?: Effect.Effect<boolean>;
-    readonly serverStopping?: () => boolean;
-  }) => Effect.Effect<void>;
+  readonly beforeOpen?: (
+    input: ProviderAdapter.ProviderAdapterV2OpenSessionInput,
+  ) => Effect.Effect<void>;
   readonly failReleaseEventWrites?: boolean;
   readonly flakyReleaseWrites?: FlakyReleaseWrites;
   readonly pauseAttachWrite?: Parameters<typeof layerPausingAttachEventSink>[0];
@@ -1107,7 +1101,6 @@ function layerTest(input: {
           layerProviderEventIngestorTest,
           layerConfiguredMcpRegistry,
           layerTestStores,
-          input.installationGateLayer ?? ProviderInstallationGate.layer,
           ThreadCommandExecutor.layer,
           ...(input.serverSettingsLayer === undefined ? [] : [input.serverSettingsLayer]),
           ...(input.mcpGatewayLayer === undefined ? [] : [input.mcpGatewayLayer]),
@@ -1124,6 +1117,7 @@ function layerTest(input: {
     ),
   ).pipe(
     Layer.provideMerge(ThreadViewers.layer),
+    Layer.provideMerge(input.installationGateLayer ?? ProviderInstallationGate.layer),
     Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
   );
 }
@@ -1721,7 +1715,7 @@ const openIdleAndBusySessions = Effect.gen(function* () {
     modelSelection,
     runtimePolicy,
   });
-  return { manager, idleProviderSessionId, busyProviderSessionId };
+  return { manager, idleThreadId, idleProviderSessionId, busyProviderSessionId };
 });
 
 it.effect(
@@ -1747,6 +1741,206 @@ it.effect(
         assert.equal(closeCount, 1);
         assert.equal(interruptCount, 0);
       }).pipe(Effect.provide(layerTest({ state, idleTimeoutMs: 60_000 })));
+    }),
+);
+
+it.effect("a Windows Antigravity update counts a session whose process is still closing", () =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make(emptyState);
+    const scopeCloseReached = yield* Deferred.make<void>();
+    const scopeCloseGate = yield* Deferred.make<void>();
+    const closes = yield* Queue.unbounded<string>();
+    const resumedSession = yield* Ref.make<ProviderSessionId | undefined>(undefined);
+    yield* Effect.gen(function* () {
+      const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+      const { manager, idleThreadId, idleProviderSessionId } =
+        yield* Effect.scoped(openIdleAndBusySessions);
+      const release = manager.releaseIdleInstances([modelSelection.instanceId]);
+      const updating = yield* Effect.forkChild(release);
+      yield* Deferred.await(scopeCloseReached);
+      yield* TestClock.adjust("30 seconds");
+
+      const remaining = yield* Fiber.join(updating);
+      const duringRetry = yield* release;
+      assert.isFalse(yield* manager.isLive(idleProviderSessionId));
+      yield* Deferred.succeed(scopeCloseGate, undefined);
+      yield* Queue.take(closes);
+      yield* TestClock.adjust(0);
+
+      assert.equal(remaining, 2);
+      assert.equal(duringRetry, 2);
+      assert.equal(yield* release, 1);
+
+      const { providerSessions } = yield* projectionStore.getThreadProjection(idleThreadId);
+      const previous = providerSessions.find((session) => session.id === idleProviderSessionId);
+      assert.exists(previous);
+      yield* Effect.scoped(
+        manager.open({
+          threadId: idleThreadId,
+          providerSessionId: idleProviderSessionId,
+          modelSelection,
+          runtimePolicy,
+          resumeFromSession: previous!,
+        }),
+      );
+      assert.equal(yield* Ref.get(resumedSession), idleProviderSessionId);
+      assert.isTrue(yield* manager.isLive(idleProviderSessionId));
+    }).pipe(
+      Effect.provide(
+        layerTest({
+          state,
+          driver: ProviderDriverKind.make("antigravity"),
+          idleTimeoutMs: 60_000,
+          hangSessionScopeClose: true,
+          scopeCloseReached,
+          scopeCloseGate,
+          unloads: closes,
+          beforeOpen: (input) => Ref.set(resumedSession, input.resumeFromSession?.id),
+        }),
+      ),
+      Effect.provideService(HostProcess.Platform, "win32"),
+    );
+  }),
+);
+
+it.effect.each([
+  { kind: "new open", closeDuringAttach: false },
+  { kind: "reused attachment", closeDuringAttach: false },
+  { kind: "reused open scope", closeDuringAttach: false },
+  { kind: "reused attachment followed by an explicit close", closeDuringAttach: true },
+] as const)(
+  "a Windows Antigravity update keeps the session during $kind",
+  ({ kind, closeDuringAttach }) =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const armed = yield* Ref.make(false);
+      const paused = yield* Deferred.make<void>();
+      const resume = yield* Deferred.make<void, EventSink.EventSinkWriteError>();
+      yield* Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const threadId = ThreadId.make("thread-antigravity-installation-open");
+        const otherThreadId = ThreadId.make("thread-antigravity-installation-attach");
+        const providerSessionId = yield* idAllocator.allocate.providerSession({
+          providerInstanceId: modelSelection.instanceId,
+          threadId,
+        });
+        yield* eventSink.write({
+          events: [
+            yield* makeThreadCreatedEvent({ idAllocator, threadId, now: yield* DateTime.now }),
+            yield* makeThreadCreatedEvent({
+              idAllocator,
+              threadId: otherThreadId,
+              now: yield* DateTime.now,
+            }),
+          ],
+        });
+        const open = manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
+        const original = kind === "new open" ? undefined : yield* Effect.scoped(open);
+        yield* Ref.set(armed, kind !== "reused open scope");
+        const nextOpen =
+          kind === "reused attachment" || closeDuringAttach
+            ? manager.open({
+                threadId: otherThreadId,
+                providerSessionId,
+                modelSelection,
+                runtimePolicy,
+              })
+            : open;
+        const opening = yield* Effect.forkChild(
+          nextOpen.pipe(
+            Effect.tap(() =>
+              kind === "reused open scope"
+                ? Deferred.succeed(paused, undefined).pipe(Effect.andThen(Deferred.await(resume)))
+                : Effect.void,
+            ),
+            Effect.scoped,
+          ),
+        );
+        yield* Deferred.await(paused);
+        assert.isTrue(yield* manager.isLive(providerSessionId));
+        const remaining = yield* manager.releaseIdleInstances([modelSelection.instanceId]);
+        const live = yield* manager.isLive(providerSessionId);
+        const closes = (yield* Ref.get(state)).closeCount;
+        if (closeDuringAttach) yield* manager.close(providerSessionId);
+        yield* Deferred.succeed(resume, undefined);
+        const runtime = yield* Fiber.join(opening);
+        if (closeDuringAttach) {
+          assert.notStrictEqual(runtime, original);
+          assert.isTrue(yield* manager.isLive(providerSessionId));
+        } else if (original) {
+          assert.strictEqual(runtime, original);
+        }
+
+        assert.equal(remaining, 1);
+        assert.isTrue(live);
+        assert.equal(closes, 0);
+        assert.equal(yield* manager.releaseIdleInstances([modelSelection.instanceId]), 0);
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            driver: ProviderDriverKind.make("antigravity"),
+            idleTimeoutMs: 60_000,
+            pauseAttachWrite: { armed, paused, resume },
+          }),
+        ),
+        Effect.provideService(HostProcess.Platform, "win32"),
+      );
+    }),
+);
+
+it.effect(
+  "a Windows Antigravity update counts an opened process before the session is visible",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const afterSpawn = yield* Deferred.make<void>();
+      const allowRegistration = yield* Deferred.make<void>();
+      yield* Effect.gen(function* () {
+        const gate = yield* ProviderInstallationGate.ProviderInstallationGate;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const opening = yield* Effect.forkChild(Effect.scoped(openIdleAndBusySessions));
+        yield* Deferred.await(afterSpawn);
+        const remaining = yield* gate.update(
+          [modelSelection.instanceId],
+          manager.releaseIdleInstances([modelSelection.instanceId]),
+        );
+        yield* Deferred.succeed(allowRegistration, undefined);
+        const { idleProviderSessionId } = yield* Fiber.join(opening);
+
+        assert.equal(remaining, 1);
+        assert.isTrue(yield* manager.isLive(idleProviderSessionId));
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            driver: ProviderDriverKind.make("antigravity"),
+            idleTimeoutMs: 60_000,
+            installationGateLayer: Layer.effect(
+              ProviderInstallationGate.ProviderInstallationGate,
+              Effect.gen(function* () {
+                const gate = yield* ProviderInstallationGate.ProviderInstallationGate;
+                return {
+                  ...gate,
+                  execute: (instanceId, effect) =>
+                    gate
+                      .execute(instanceId, effect)
+                      .pipe(
+                        Effect.tap(() =>
+                          Deferred.succeed(afterSpawn, undefined).pipe(
+                            Effect.andThen(Deferred.await(allowRegistration)),
+                          ),
+                        ),
+                      ),
+                } satisfies ProviderInstallationGate.ProviderInstallationGate["Service"];
+              }),
+            ).pipe(Layer.provide(ProviderInstallationGate.layer)),
+          }),
+        ),
+        Effect.provideService(HostProcess.Platform, "win32"),
+      );
     }),
 );
 

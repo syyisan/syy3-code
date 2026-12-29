@@ -368,6 +368,7 @@ export const PullRequestVisibility = Schema.Literals(["public", "private"]);
 export type PullRequestVisibility = typeof PullRequestVisibility.Type;
 
 export const PullRequestListEntry = Schema.Struct({
+  providerVersion: Schema.optional(NonNegativeInt),
   stack: Schema.optional(PullRequestStackMembership),
   provider: SourceControlProviderKind,
   host: TrimmedNonEmptyString,
@@ -549,6 +550,7 @@ export const PullRequestPreview = Schema.Struct({
 export type PullRequestPreview = typeof PullRequestPreview.Type;
 
 export const PullRequestSummary = Schema.Struct({
+  providerVersion: Schema.optional(NonNegativeInt),
   provider: SourceControlProviderKind,
   projectId: ProjectId,
   repository: TrimmedNonEmptyString,
@@ -681,6 +683,7 @@ export const PullRequestMergeQueueRemoval = Schema.Struct({
 export type PullRequestMergeQueueRemoval = typeof PullRequestMergeQueueRemoval.Type;
 
 export const PullRequestDetail = Schema.Struct({
+  providerVersion: Schema.optional(NonNegativeInt),
   provider: SourceControlProviderKind,
   capabilities: PullRequestCapabilities,
   viewerPermissions: PullRequestViewerPermissions,
@@ -879,6 +882,7 @@ export const PullRequestStackHead = Schema.Struct({
 export type PullRequestStackHead = typeof PullRequestStackHead.Type;
 
 export const PullRequestActionInput = Schema.Struct({
+  expectedProviderVersion: Schema.optional(NonNegativeInt),
   /** Native stack scope; only send to environments advertising pullRequestStackActions. */
   stackNumber: Schema.optional(PositiveInt),
   expectedStackHeads: Schema.optional(Schema.Array(PullRequestStackHead)),

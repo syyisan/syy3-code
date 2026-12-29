@@ -14803,5 +14803,16 @@
   "bb1b1c48b259bbf1": "审阅新手引导文案",
   "567338e7c98df1d6": "将编辑器升级到新 API",
   "055669b2b8da8f6d": "找出在分屏视图中调整窗口大小时侧边栏跳动的原因",
-  "6a9f6e062d32e334": "{count, plural, other {# 个子代理正在运行}}"
+  "6a9f6e062d32e334": "{count, plural, other {# 个子代理正在运行}}",
+  "b40c70c4488dcebe": "未连接。添加 API 令牌即可查看事项。",
+  "c3ab6f9e8b29fbf1": "已连接为 {account} · 尚未关联项目。请选择一个 Jira 项目进行关联，以查看其中的事项。",
+  "eb1fd384ad5919dd": "内部备注",
+  "b45f0b467e9406d0": "回复客户",
+  "78909ed5f7b2b3ce": "请填写所有凭据字段。",
+  "c541590ddeba4273": "站点",
+  "85ee419ba6315715": "账户邮箱",
+  "1c51cc6b000c4ced": "请在“设置 → 版本控制与 issue”中添加 Bitbucket 服务器 URL 和 HTTP 访问令牌。",
+  "85912b13636575fa": "HTTP 访问令牌",
+  "15a3cd5d6b4bcc7e": "打开 Bitbucket 时使用的地址，包括主机名后面的路径（如果有）。",
+  "8e2990dfd4ca414f": "在 Bitbucket 的 Manage account → HTTP access tokens 中创建，并授予仓库写入权限。"
 }

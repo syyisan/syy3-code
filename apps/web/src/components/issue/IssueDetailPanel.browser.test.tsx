@@ -55,6 +55,7 @@ const detail = vi.hoisted(() => ({
 
 const state = vi.hoisted(() => ({
   openLink: vi.fn(async (_url: string) => {}),
+  comment: vi.fn(async (_value: unknown) => AsyncResult.success(undefined)),
   update: vi.fn(async (_value: unknown): Promise<AsyncResult.AsyncResult<void, string>> =>
     AsyncResult.success(undefined),
   ),
@@ -68,7 +69,9 @@ vi.mock(import("~/state/use-atom-command"), async (original) => {
     useAtomCommand: ((command, options) =>
       command.label === issueEnvironment.update.label
         ? state.update
-        : actual.useAtomCommand(command, options)) as typeof actual.useAtomCommand,
+        : command.label === issueEnvironment.comment.label
+          ? state.comment
+          : actual.useAtomCommand(command, options)) as typeof actual.useAtomCommand,
   };
 });
 vi.mock(import("~/browser/previewRuntime"), async (original) => ({
@@ -108,6 +111,7 @@ vi.mock(import("~/state/issues"), async (original) => {
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
 import { RightPanelSheet } from "../RightPanelSheet";
 import { IssueDetailPanel } from "./IssueDetailPanel";
+import { IssueCommentComposer } from "./IssueCommentComposer";
 
 const reference = {
   projectId: "project-1" as never,
@@ -363,6 +367,41 @@ describe("IssueDetailPanel", () => {
     await userEvent.keyboard("{Escape}");
     await expect.element(search).not.toBeInTheDocument();
     await expect.element(linkButton).toHaveFocus();
+  });
+
+  it("returns to an internal note after sending a Jira customer reply", async () => {
+    state.comment.mockClear();
+    const jiraRef = {
+      ...reference,
+      tracker: "jira" as never,
+      host: "company.atlassian.net",
+      scope: "HELP",
+      key: "HELP-17",
+    };
+    await using screen = await render(
+      <IssueCommentComposer
+        environmentId={"env-1" as never}
+        reference={jiraRef}
+        blocked={null}
+        audiences
+      />,
+    );
+    const input = screen.getByRole("textbox", { name: "Add a comment" });
+    await screen.getByRole("button", { name: "Internal note" }).click();
+    await page.getByRole("menuitemradio", { name: "Reply to customer" }).click();
+    await input.fill("Customer reply");
+    await screen.getByRole("button", { name: "Comment", exact: true }).click();
+    await expect.element(screen.getByRole("button", { name: "Internal note" })).toBeVisible();
+    expect(state.comment).toHaveBeenNthCalledWith(1, {
+      environmentId: "env-1",
+      input: { ...jiraRef, body: "Customer reply", audience: "public" },
+    });
+    await input.fill("Internal follow-up");
+    await screen.getByRole("button", { name: "Comment", exact: true }).click();
+    expect(state.comment).toHaveBeenNthCalledWith(2, {
+      environmentId: "env-1",
+      input: { ...jiraRef, body: "Internal follow-up", audience: "internal" },
+    });
   });
 
   it("keeps an expanded comment expanded after switching to another tab and back", async () => {

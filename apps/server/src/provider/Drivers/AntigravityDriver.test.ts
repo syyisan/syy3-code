@@ -1035,6 +1035,52 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
       }),
   );
 
+  it.effect.each([
+    { platform: "win32", source: "path", needsInstallation: true },
+    { platform: "linux", source: "path", needsInstallation: undefined },
+    { platform: "darwin", source: "path", needsInstallation: undefined },
+    { platform: "win32", source: "managed", needsInstallation: undefined },
+  ] as const)(
+    "$platform $source maintenance only defers in-place Windows updates",
+    ({ platform, source, needsInstallation }) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const home = yield* fs.makeTempDirectoryScoped({ prefix: "t3-agy-maintenance-" });
+        const windows = platform === "win32";
+        const bin = windows ? path.join(home, "agy", "bin") : path.join(home, ".local", "bin");
+        const executablePath = path.join(bin, windows ? "agy.exe" : "agy");
+        yield* fs.makeDirectory(bin, { recursive: true });
+        yield* fs.writeFileString(executablePath, "agy executable fixture", { mode: 0o755 });
+
+        const h = yield* makeHarness({
+          environment: [
+            { name: "HOME", value: home },
+            { name: "USERPROFILE", value: home },
+            { name: "LOCALAPPDATA", value: home },
+            { name: "TEMP", value: home },
+          ],
+          installState: outdatedManagedRuntime,
+        });
+        if (source === "path") {
+          h.controls.selected = {
+            executablePath,
+            source,
+            version: "1.5.11",
+            managedVersionDirectory: null,
+          };
+        }
+        const maintenance = yield* h.instance.snapshot.resolveMaintenance();
+        expect(maintenance.sessionsNeedInstallation).toBe(needsInstallation);
+        if (source === "path") {
+          expect(maintenance.update?.command).toBe("agy update");
+        } else {
+          expect(maintenance.update).toBeNull();
+          expect(maintenance.managedUpdate).toBeDefined();
+        }
+      }).pipe(Effect.provideService(HostProcess.Platform, platform)),
+  );
+
   it.effect.skipIf(windowsHost)(
     "a disabled instance does not pair the remembered PATH version with the managed runtime's update",
     () =>

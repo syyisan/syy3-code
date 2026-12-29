@@ -14786,5 +14786,16 @@
   "bb1b1c48b259bbf1": "Die Onboarding-Texte prüfen",
   "567338e7c98df1d6": "Den Editor auf die neue API umstellen",
   "055669b2b8da8f6d": "Herausfinden, warum die Seitenleiste springt, wenn das Fenster in der geteilten Ansicht skaliert wird",
-  "6a9f6e062d32e334": "{count, plural, one {# Subagent läuft} other {# Subagenten laufen}}"
+  "6a9f6e062d32e334": "{count, plural, one {# Subagent läuft} other {# Subagenten laufen}}",
+  "b40c70c4488dcebe": "Nicht verbunden. Füge dein API-Token hinzu, um die Vorgänge anzuzeigen.",
+  "c3ab6f9e8b29fbf1": "Verbunden als {account} · Es sind noch keine Projekte verknüpft. Verknüpfe eines mit einem Jira-Projekt, um dessen Vorgänge anzuzeigen.",
+  "eb1fd384ad5919dd": "Interne Notiz",
+  "b45f0b467e9406d0": "Dem Kunden antworten",
+  "78909ed5f7b2b3ce": "Fülle alle Felder für die Zugangsdaten aus.",
+  "c541590ddeba4273": "Website",
+  "85ee419ba6315715": "Konto-E-Mail-Adresse",
+  "1c51cc6b000c4ced": "Füge unter Einstellungen → Versionskontrolle & Issues die URL deines Bitbucket-Servers und ein HTTP-Zugriffstoken hinzu.",
+  "85912b13636575fa": "HTTP-Zugriffstoken",
+  "15a3cd5d6b4bcc7e": "Die Adresse, unter der du Bitbucket öffnest, einschließlich eines Pfads hinter dem Host.",
+  "8e2990dfd4ca414f": "Erstelle es in Bitbucket unter Manage account → HTTP access tokens, mit Schreibzugriff auf Repositorys."
 }

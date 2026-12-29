@@ -158,6 +158,7 @@ const normalizeServerSettings = (
 export interface SettingsClient {
   readonly secretReferences: boolean;
   readonly httpUsageLimitSources?: boolean;
+  readonly sourceControlSettings?: boolean;
 }
 
 export function redactServerSettingsForClient(
@@ -175,8 +176,11 @@ export function redactServerSettingsForClient(
     : mapSettingsSecretValues(redacted, (value) =>
         isSecretReference(value) ? SECRET_REDACTED : value,
       );
+  const { "bitbucket-data-center": _bitbucket, ...restrictedHosts } = shaped.sourceControlHosts;
   return redactMcpServerSecrets({
     ...shaped,
+    sourceControlHosts:
+      client.sourceControlSettings === false ? restrictedHosts : shaped.sourceControlHosts,
     secretProviders: withoutUnknownSecretProviderConfigs(shaped),
     // Older clients decode only "cliproxy" sources and reject the whole settings payload otherwise.
     usageLimitSources: client.httpUsageLimitSources

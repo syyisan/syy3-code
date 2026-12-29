@@ -68,7 +68,7 @@ diff --git a/out/AppImageUpdater.js b/out/AppImageUpdater.js
  //# sourceMappingURL=AppImageUpdater.js.map
 \ No newline at end of file
 diff --git a/out/differentialDownloader/DifferentialDownloader.js b/out/differentialDownloader/DifferentialDownloader.js
-index c6e948a79d1bb85122b21d8ddd61a5a842ca2e8d..9858d07cd5d3d59b70aeb26219066f243fff00bb 100644
+index c6e948a79d1..a9c647f676f 100644
 --- a/out/differentialDownloader/DifferentialDownloader.js
 +++ b/out/differentialDownloader/DifferentialDownloader.js
 @@ -98,7 +98,16 @@ class DifferentialDownloader {
@@ -79,17 +79,17 @@ index c6e948a79d1bb85122b21d8ddd61a5a842ca2e8d..9858d07cd5d3d59b70aeb26219066f24
 +        const cancellationToken = this.options.cancellationToken;
 +        let cancelDownload = null;
 +        await new Promise((resolve, rejectDownload) => {
-+            let cancelled = false;
++            let stopped = false;
 +            // Destroying the streams fails the writes still queued; only the closed file ends a cancel.
 +            const reject = (error) => {
-+                if (!cancelled) {
++                if (!stopped) {
 +                    rejectDownload(error);
 +                }
 +            };
              const streams = [];
              // Create our download info transformer if we have one
              let downloadInfoTransform = undefined;
-@@ -151,6 +160,28 @@ class DifferentialDownloader {
+@@ -151,6 +160,29 @@ class DifferentialDownloader {
              }
              const firstStream = streams[0];
              let w;
@@ -97,13 +97,13 @@ index c6e948a79d1bb85122b21d8ddd61a5a842ca2e8d..9858d07cd5d3d59b70aeb26219066f24
 +            // The stream closes newFile itself, after any write in progress, so nothing the request still
 +            // delivers can reach that file or a later one that reuses its descriptor.
 +            let activeRequest = null;
-+            cancelDownload = () => {
-+                if (fileOut.writableFinished) {
++            const stopDownload = error => {
++                if (stopped || fileOut.writableFinished) {
 +                    return;
 +                }
-+                cancelled = true;
++                stopped = true;
 +                fdList.splice(1, 1);
-+                fileOut.once("close", () => rejectDownload(new builder_util_runtime_1.CancellationError()));
++                fileOut.once("close", () => rejectDownload(error));
 +                for (const stream of streams) {
 +                    stream.destroy();
 +                }
@@ -111,24 +111,40 @@ index c6e948a79d1bb85122b21d8ddd61a5a842ca2e8d..9858d07cd5d3d59b70aeb26219066f24
 +                    activeRequest.abort();
 +                }
 +            };
++            cancelDownload = () => stopDownload(new builder_util_runtime_1.CancellationError());
 +            cancellationToken.onCancel(cancelDownload);
-+            if (cancelled) {
++            if (stopped) {
 +                return;
 +            }
              if (this.options.isUseMultipleRangeRequest) {
                  w = (0, multipleRangeDownloader_1.executeTasksUsingMultipleRangeRequests)(this, tasks, firstStream, oldFileFd, reject);
                  w(0);
-@@ -163,6 +194,9 @@ class DifferentialDownloader {
+@@ -163,6 +195,9 @@ class DifferentialDownloader {
              requestOptions.redirect = "manual";
              w = (index) => {
                  var _a, _b;
-+                if (cancelled) {
++                if (stopped) {
 +                    return;
 +                }
                  if (index >= tasks.length) {
                      if (this.fileMetadataBuffer != null) {
                          firstStream.write(this.fileMetadataBuffer);
-@@ -218,10 +252,15 @@ class DifferentialDownloader {
+@@ -191,9 +226,11 @@ class DifferentialDownloader {
+                     response.on("aborted", () => {
+                         reject(new Error("response has been aborted by the server"));
+                     });
+-                    // Electron net handles redirects automatically, our NodeJS test server doesn't use redirects - so, we don't check 3xx codes.
+-                    if (response.statusCode >= 400) {
+-                        reject((0, builder_util_runtime_1.createHttpError)(response));
++                    const contentRange = (0, builder_util_runtime_1.safeGetHeader)(response, "content-range");
++                    const expectedRange = `bytes ${operation.start}-${operation.end - 1}/${this.blockAwareFileInfo.size}`;
++                    if (response.statusCode !== 206 || contentRange !== expectedRange) {
++                        stopDownload(new Error(`Expected Content-Range "${expectedRange}", got HTTP ${response.statusCode} with "${contentRange}"`));
++                        return;
+                     }
+                     response.pipe(firstStream, {
+                         end: false,
+@@ -218,10 +255,15 @@ class DifferentialDownloader {
                      (0, builder_util_runtime_1.configureRequestUrl)(new url_1.URL(actualUrl), requestOptions);
                      request.followRedirect();
                  });
@@ -144,7 +160,7 @@ index c6e948a79d1bb85122b21d8ddd61a5a842ca2e8d..9858d07cd5d3d59b70aeb26219066f24
          });
      }
      async readRemoteBytes(start, endInclusive) {
-@@ -239,7 +278,7 @@ class DifferentialDownloader {
+@@ -239,7 +281,7 @@ class DifferentialDownloader {
          return buffer;
      }
      request(requestOptions, dataHandler) {
@@ -153,7 +169,7 @@ index c6e948a79d1bb85122b21d8ddd61a5a842ca2e8d..9858d07cd5d3d59b70aeb26219066f24
              const request = this.httpExecutor.createRequest(requestOptions, response => {
                  if (!(0, multipleRangeDownloader_1.checkIsRangesSupported)(response, reject)) {
                      return;
-@@ -251,6 +290,7 @@ class DifferentialDownloader {
+@@ -251,6 +293,7 @@ class DifferentialDownloader {
                  response.on("data", dataHandler);
                  response.on("end", () => resolve());
              });
@@ -162,20 +178,21 @@ index c6e948a79d1bb85122b21d8ddd61a5a842ca2e8d..9858d07cd5d3d59b70aeb26219066f24
              request.end();
          });
 diff --git a/out/electronHttpExecutor.js b/out/electronHttpExecutor.js
-index 0ae9e1126e1dc136977914ef1bfd46709fc9db1b..e6fb0b8aafda6ae0797d3127b5aa661b0d202ca5 100644
+index 0ae9e1126e1dc136977914ef1bfd46709fc9db1b..aa648aa5441b2b8b822405ba10ea3e086f97c284 100644
 --- a/out/electronHttpExecutor.js
 +++ b/out/electronHttpExecutor.js
-@@ -3,7 +3,34 @@ Object.defineProperty(exports, "__esModule", { value: true });
+@@ -3,7 +3,35 @@ Object.defineProperty(exports, "__esModule", { value: true });
  exports.ElectronHttpExecutor = exports.NET_SESSION_NAME = void 0;
  exports.getNetSession = getNetSession;
  const builder_util_runtime_1 = require("builder-util-runtime");
 +const fs_1 = require("fs");
 +const stream_1 = require("stream");
  exports.NET_SESSION_NAME = "electron-updater";
-+// A stall on a slow link is retried, resuming after the bytes earlier attempts wrote.
-+const DOWNLOAD_STALL_RETRIES = 3;
-+function isDownloadStall(error) {
-+    return error != null && (error.message === "Request timed out" || error.message === "net::ERR_TIMED_OUT");
++// A stalled or cut connection is retried, resuming after the bytes earlier attempts wrote.
++const DOWNLOAD_RETRIES = 3;
++function isRetryableDownloadError(error) {
++    return error != null && (error.message === "Request timed out" ||
++        /^net::ERR_(?:TIMED_OUT|CONNECTION_(?:RESET|CLOSED|ABORTED|TIMED_OUT)|CONTENT_LENGTH_MISMATCH|HTTP2_PROTOCOL_ERROR|NETWORK_CHANGED|INTERNET_DISCONNECTED)$/.test(error.message));
 +}
 +// doDownload turns any status >= 400 into this error before a response handler sees it.
 +function isRangeNotSatisfiable(error) {
@@ -200,7 +217,7 @@ index 0ae9e1126e1dc136977914ef1bfd46709fc9db1b..e6fb0b8aafda6ae0797d3127b5aa661b
  function getNetSession() {
      return require("electron").session.fromPartition(exports.NET_SESSION_NAME, {
          cache: false,
-@@ -16,27 +43,133 @@ class ElectronHttpExecutor extends builder_util_runtime_1.HttpExecutor {
+@@ -16,27 +44,133 @@ class ElectronHttpExecutor extends builder_util_runtime_1.HttpExecutor {
          this.cachedSession = null;
      }
      async download(url, destination, options) {
@@ -220,7 +237,7 @@ index 0ae9e1126e1dc136977914ef1bfd46709fc9db1b..e6fb0b8aafda6ae0797d3127b5aa661b
 +                    await verifyFile(destination, digest, options.cancellationToken);
 +                    return destination;
 +                }
-+                if (attempt >= DOWNLOAD_STALL_RETRIES || !isDownloadStall(e)) {
++                if (attempt >= DOWNLOAD_RETRIES || !isRetryableDownloadError(e)) {
 +                    throw e;
 +                }
 +            }
@@ -350,7 +367,7 @@ index 0ae9e1126e1dc136977914ef1bfd46709fc9db1b..e6fb0b8aafda6ae0797d3127b5aa661b
          });
      }
      createRequest(options, callback) {
-@@ -61,6 +194,35 @@ class ElectronHttpExecutor extends builder_util_runtime_1.HttpExecutor {
+@@ -61,6 +195,35 @@ class ElectronHttpExecutor extends builder_util_runtime_1.HttpExecutor {
          }
          return request;
      }

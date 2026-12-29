@@ -14793,5 +14793,16 @@
   "bb1b1c48b259bbf1": "Granska introduktionstexterna",
   "567338e7c98df1d6": "Uppgradera redigeraren till nya API:et",
   "055669b2b8da8f6d": "Ta reda på varför sidofältet hoppar när fönstret ändrar storlek i delad vy",
-  "6a9f6e062d32e334": "{count, plural, one {# subagent körs} other {# subagenter körs}}"
+  "6a9f6e062d32e334": "{count, plural, one {# subagent körs} other {# subagenter körs}}",
+  "b40c70c4488dcebe": "Inte ansluten. Lägg till din API-token för att visa ärendena.",
+  "c3ab6f9e8b29fbf1": "Ansluten som {account} · Inga projekt länkade ännu. Länka ett till ett Jira-projekt för att visa dess ärenden.",
+  "eb1fd384ad5919dd": "Intern anteckning",
+  "b45f0b467e9406d0": "Svara kunden",
+  "78909ed5f7b2b3ce": "Fyll i alla fält för autentiseringsuppgifter.",
+  "c541590ddeba4273": "Webbplats",
+  "85ee419ba6315715": "Kontots e-postadress",
+  "1c51cc6b000c4ced": "Lägg till din Bitbucket-servers URL och en HTTP-åtkomsttoken i Inställningar → Versionshantering och ärenden.",
+  "85912b13636575fa": "HTTP-åtkomsttoken",
+  "15a3cd5d6b4bcc7e": "Adressen där du öppnar Bitbucket, inklusive en eventuell sökväg efter värdnamnet.",
+  "8e2990dfd4ca414f": "Skapa den i Bitbucket under Manage account → HTTP access tokens, med skrivåtkomst till repon."
 }

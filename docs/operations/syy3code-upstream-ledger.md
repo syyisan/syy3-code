@@ -314,6 +314,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#1038 短くした文字列が、絵文字や結合文字の途中で切れないようにする（サーバー側）](upstream-ledger/syy3-1038.md)
 - [#1057 画面の短くした文字列が、絵文字や結合文字の途中で切れないようにする](upstream-ledger/syy3-1057.md)
 - [#1049 内蔵ブラウザーの録画、タブの一覧、準備の案内を直す](upstream-ledger/syy3-1049.md)
+- [#1071 Jira Cloud の課題連携](upstream-ledger/syy3-1071.md)
 - [#1072 スレッドとファイルのリンク、入力欄の札、Markdown の読み取り](upstream-ledger/syy3-1072.md)
 - [#1050 使用量の集計と上限の表示](upstream-ledger/syy3-1050.md)
 - [#1052 アイコン探しと、テーマ・キー割り当ての監視](upstream-ledger/syy3-1052.md)
@@ -344,6 +345,8 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#1061 使用量と診断の画面の表示](upstream-ledger/syy3-1061.md)
 - [#1058 ワークフローの画面の表示と操作](upstream-ledger/syy3-1058.md)
 - [#1055 ワークフローの画面を 1 つの作業場所にまとめる](upstream-ledger/syy3-1055.md)
+- [#1115 端末に保存するスレッドの写しの圧縮](upstream-ledger/syy3-1115.md)
+- [#1141 Bitbucket Data Center](upstream-ledger/syy3-1141.md)
 - [#1142 ワークフローの実行の画面を、広い画面の幅いっぱいに使う](upstream-ledger/syy3-1142.md)
 - [#1113 会話内の検索（数式と HTML の図）](upstream-ledger/syy3-1113.md)
 - [#1112 チャットのファイルのリンクを小窓で開く設定](upstream-ledger/syy3-1112.md)
@@ -361,7 +364,9 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#1101 DB を安全に戻せないランチャーからの遠隔更新を断る](upstream-ledger/syy3-1101.md)
 - [#1103 サイドバーの絞り込み・サイドチャットの通知・設定の一括反映・スレッドの詳細の行](upstream-ledger/syy3-1103.md)
 - [#1104 ファイルそのもののコピーと、起動待ちの秒数の表示](upstream-ledger/syy3-1104.md)
+- [#1116 Windows のデスクトップ更新で変わった部分だけをダウンロードする](upstream-ledger/1116.md)
 - [#1034 コマンド出力を行単位で表示する](upstream-ledger/syy3-1034.md)
+- [#1150 Windows のファイル差し戻しでジャンクションの参照先を保護する](upstream-ledger/1150.md)
 
 ## 台帳の書き方
 

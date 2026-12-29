@@ -820,6 +820,7 @@
   "dependencies": {
     "@pierre/diffs": "catalog:",
     "@t3tools/contracts": "workspace:*",
+    "@t3tools/issue-tracker-jira": "workspace:*",
     "@t3tools/issue-tracker-linear": "workspace:*",
     "@t3tools/issue-tracker-vikunja": "workspace:*",
     "@t3tools/provider-acp-registry": "workspace:*",
