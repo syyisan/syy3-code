@@ -9,6 +9,7 @@ import {
   ChatFileAttachment,
   EnvironmentId,
   MessageId,
+  type ModelSelection,
   NodeId,
   type OrchestrationV2TurnItem,
   ProjectId,
@@ -75,7 +76,7 @@ import {
   makeAntigravityAdapterV2,
 } from "./AntigravityAdapterV2.ts";
 
-const flavor = makeAntigravityAcpAdapterFlavor({
+const flavorOptions: Parameters<typeof makeAntigravityAcpAdapterFlavor>[0] = {
   instanceId: ProviderInstanceId.make("antigravity-test"),
   random: undefined as never,
   fileSystem: undefined as never,
@@ -85,7 +86,8 @@ const flavor = makeAntigravityAcpAdapterFlavor({
   makeRuntime: () => Effect.die("not spawned in this test"),
   withProcess: (_stop, task) => task,
   defaultModel: Effect.undefined,
-});
+};
+const flavor = makeAntigravityAcpAdapterFlavor(flavorOptions);
 
 function permissionRequest(
   toolCallId: string,
@@ -99,6 +101,77 @@ function permissionRequest(
 }
 
 describe("AntigravityAdapterV2 flavor", () => {
+  // regression: agy keeps the session's level when only the model is set
+  it.effect("runs at the catalog's default thinking level when the thread picked none", () =>
+    Effect.gen(function* () {
+      const levels = ["medium", "high"];
+      let level = "high";
+      const writes: Array<unknown> = [];
+      const runtime = {
+        getConfigOptions: Effect.sync(() => [
+          {
+            id: "model",
+            name: "Model",
+            category: "model",
+            type: "select" as const,
+            currentValue: "gemini-test-low",
+            options: [{ value: "gemini-test-low", name: "Gemini Test Low" }],
+          },
+          {
+            id: "thought_level",
+            name: "Thinking",
+            category: "thought_level",
+            type: "select" as const,
+            currentValue: level,
+            options: levels.map((value) => ({ value, name: value })),
+          },
+        ]),
+        setConfigOption: (id: string, value: string) =>
+          Effect.sync(() => {
+            if (id !== "thought_level") return;
+            writes.push(value);
+            level = value;
+          }),
+      } as unknown as AcpSessionRuntime.AcpSessionRuntime["Service"];
+      const { applyModelSelection } = makeAntigravityAcpAdapterFlavor({
+        ...flavorOptions,
+        models: Effect.succeed([
+          {
+            slug: "gemini-test-low",
+            name: "Gemini Test Low",
+            isCustom: false,
+            capabilities: {
+              optionDescriptors: [
+                {
+                  id: "thought_level",
+                  label: "Thinking",
+                  type: "select",
+                  role: "reasoning",
+                  currentValue: "medium",
+                  options: levels.map((id) => ({ id, label: id })),
+                },
+              ],
+            },
+          },
+        ]),
+      });
+      const apply = (options?: ModelSelection["options"]) =>
+        applyModelSelection!({
+          runtime,
+          startResult: undefined as never,
+          modelSelection: {
+            instanceId: flavorOptions.instanceId,
+            model: "gemini-test-low",
+            ...(options === undefined ? {} : { options }),
+          },
+        });
+      yield* apply();
+      yield* apply([{ id: "thought_level", value: "high" }]);
+      yield* apply();
+      assert.deepEqual(writes, ["medium", "high", "medium"]);
+    }),
+  );
+
   it("keeps an idle session open for 30 minutes so agy is not reopened", () => {
     assert.equal(flavor.idleTimeoutMs, 30 * 60_000);
   });
