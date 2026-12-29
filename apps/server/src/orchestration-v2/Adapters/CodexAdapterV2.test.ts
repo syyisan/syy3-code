@@ -90,6 +90,7 @@ import type * as ProviderContinuationRequests from "@t3tools/provider-core/serve
 import * as ModelManifest from "../../provider/ModelManifest.ts";
 import * as ServerSettings from "../../serverSettings.ts";
 import * as PortScanner from "../../preview/PortScanner.ts";
+import { codexUntrustedProjects } from "../../provider/codexUntrustedProjects.ts";
 import { resolveProviderCompatibility } from "../../provider/providerCompatibility.ts";
 import * as ProviderSdkImports from "../../provider/providerSdkImports.ts";
 import * as CodexAdapterV2 from "./CodexAdapterV2.ts";
@@ -15328,7 +15329,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           const nativeThreadId = "native-from-before-restart";
           const contents = [{ uri: MCP_APP_RESOURCE, text: MCP_APP_HTML }];
           const resource = { threadId: nativeThreadId, server: "weather", uri: MCP_APP_RESOURCE };
-          const untrusted = { trust_level: "untrusted" };
+          const projects = yield* codexUntrustedProjects("/saved");
           const expected: Array<{ method: string; params: unknown; result?: unknown }> = [
             { method: "mcpServer/resource/read", params: resource },
             ...(read === "unused"
@@ -15360,9 +15361,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
                       excludeTurns: true,
                       config: {
                         ...CodexAdapterV2.CODEX_THREAD_CONFIG,
-                        ...(read === "unused"
-                          ? {}
-                          : { projects: { "/saved": untrusted, "/": untrusted } }),
+                        ...(read === "unused" ? {} : { projects }),
                       },
                     },
                     result: { thread: { id: nativeThreadId, updatedAt: 1782622450 } },
@@ -15462,7 +15461,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
 
           const untrusted =
             "withholdProjectConfig" in runtimePolicy
-              ? { "/workspace": { trust_level: "untrusted" }, "/": { trust_level: "untrusted" } }
+              ? yield* codexUntrustedProjects("/workspace")
               : undefined;
           const threadConfig = {
             ...CodexAdapterV2.CODEX_THREAD_CONFIG,

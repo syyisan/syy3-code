@@ -1345,7 +1345,7 @@ it.layer(NodeServices.layer)("discoverClaudeSkills", (it) => {
       );
       assert.deepEqual(tokenizeCliArgs(kept), [
         `--settings={"note":"it\\u0027s"}`,
-        `--mcp-config=${root}/mcp.json`,
+        `--mcp-config=${path.join(root, "mcp.json")}`,
         `--plugin-dir=${own}`,
         `--add-dir=${own}`,
         "--append-system-prompt=--don't stop",
