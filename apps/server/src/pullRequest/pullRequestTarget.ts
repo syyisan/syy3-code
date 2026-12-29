@@ -326,7 +326,7 @@ export const resolveBranchTarget = Effect.fn("PullRequestsToolkit.resolveBranchT
     ) {
       return { target, summary: undefined };
     }
-    return yield* Effect.fail(read.failure);
+    return yield* read.failure;
   }
   if (ownRepository && read.success.headBranch !== branch && !(yield* matchesBranchPullRequest())) {
     return yield* new PullRequestBranchHasNoneError();

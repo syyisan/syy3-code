@@ -5869,6 +5869,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         Effect.provide(
           PullRequestWatchService.layer.pipe(
             Layer.provide(Layer.mock(GitManager.GitManager)({})),
+            Layer.provide(Layer.mock(ProjectService.ProjectService)({})),
             Layer.provide(Layer.mock(GitVcsDriver.GitVcsDriver)({})),
             Layer.provide(NodeCrypto.layerSecureRandom),
             Layer.provide(
@@ -5932,6 +5933,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         Effect.provide(
           PullRequestWatchService.layer.pipe(
             Layer.provide(Layer.mock(GitManager.GitManager)({})),
+            Layer.provide(Layer.mock(ProjectService.ProjectService)({})),
             Layer.provide(Layer.mock(GitVcsDriver.GitVcsDriver)({})),
             Layer.provide(NodeCrypto.layerSecureRandom),
             Layer.provide(
@@ -6006,6 +6008,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         Effect.provide(
           PullRequestWatchService.layer.pipe(
             Layer.provide(Layer.mock(GitManager.GitManager)({})),
+            Layer.provide(Layer.mock(ProjectService.ProjectService)({})),
             Layer.provide(Layer.mock(GitVcsDriver.GitVcsDriver)({})),
             Layer.provide(NodeCrypto.layerSecureRandom),
             Layer.provide(

@@ -146,11 +146,12 @@ const make = Effect.gen(function* () {
     );
     const thread = yield* requireThread(input.threadId);
     const explicit = namesPullRequest(input.target);
-    const project = yield* (
-      explicit
-        ? pullRequests.addressedProject(thread.projectId)
-        : projects.getShell(thread.projectId).pipe(Effect.map(Option.getOrUndefined))
-    ).pipe(Effect.mapError((cause) => new PullRequestWatchFailedError({ cause })));
+    const watchFailed = (cause: unknown) => new PullRequestWatchFailedError({ cause });
+    const project = explicit
+      ? yield* pullRequests.addressedProject(thread.projectId).pipe(Effect.mapError(watchFailed))
+      : yield* projects
+          .getShell(thread.projectId)
+          .pipe(Effect.map(Option.getOrUndefined), Effect.mapError(watchFailed));
     const branchDefault = explicit
       ? undefined
       : yield* resolveBranchTarget(
