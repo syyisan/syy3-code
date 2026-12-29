@@ -345,6 +345,7 @@ function projectForPullRequest(
   return projects.find(matches);
 }
 
+const isPullRequestProviderError = Schema.is(PullRequestProviderError);
 const isPushHooksUnapproved = Schema.is(GitManager.GitPushHooksUnapprovedError);
 const isPullRequestNotOpened = Schema.is(GitManager.GitPullRequestNotOpenedError);
 
@@ -826,7 +827,7 @@ const make = Effect.gen(function* () {
           error.reason === "not-found" ||
           error.reason === "provider-unsupported" ||
           (error._tag === "PullRequestOperationError" &&
-            error.cause instanceof PullRequestProviderError &&
+            isPullRequestProviderError(error.cause) &&
             error.cause.reason === "forbidden")
             ? Effect.undefined
             : Effect.fail(forgeFailure(error)),

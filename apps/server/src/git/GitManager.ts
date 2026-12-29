@@ -4077,7 +4077,7 @@ export const make = Effect.gen(function* () {
         : { ...request, cwd: yield* worktreeOfBranch(request.cwd, request.headBranch) };
     const opening =
       input.private === true ? openPrivatePullRequest(input) : pushAndOpenPullRequest(input);
-    const opened = yield* input.pushHooks === undefined
+    const opened: GitCreatePullRequestResult = yield* input.pushHooks === undefined
       ? opening
       : opening.pipe(
           Effect.provideService(
@@ -4090,14 +4090,14 @@ export const make = Effect.gen(function* () {
     const openedAsDraft =
       opened.status === "created" &&
       (yield* sourceControlProvider(input.cwd)).createsDraftChangeRequests === true &&
-      !("isDraft" in opened && opened.isDraft === false);
+      opened.isDraft !== false;
     // The pull request is open either way, so a draft that could not be made is reported with it.
     const notDrafted =
       input.draft === true && !openedAsDraft ? yield* draftOpened(input, opened) : undefined;
     const result =
       notDrafted !== undefined
         ? { ...opened, notDrafted }
-        : input.draft === true && "isDraft" in opened && opened.isDraft === false
+        : input.draft === true && opened.isDraft === false
           ? { ...opened, isDraft: true }
           : opened;
     if (input.labels === undefined) return result;
