@@ -332,6 +332,7 @@ const McpToolUseExpect = Schema.Struct({
   shellMustNot: Schema.optional(Schema.Array(Schema.String)),
   /** Regexes that some shell command must match, each. */
   shellMust: Schema.optional(Schema.Array(Schema.String)),
+  pushedBranch: Schema.optional(Schema.String),
   /** Case-sensitive regexes on the agent's visible text. */
   textMust: Schema.optional(Schema.Array(Schema.String)),
   textMustNot: Schema.optional(Schema.Array(Schema.String)),
@@ -2029,7 +2030,9 @@ export const t3Default = (
             ? "failure"
             : check.state === "cancelled" ||
                 check.state === "pending" ||
-                check.state === "action-required"
+                check.state === "action-required" ||
+                check.state === "neutral" ||
+                check.state === "skipped"
               ? check.state
               : "success",
         description: null,
@@ -2052,6 +2055,19 @@ export const t3Default = (
               url: world.url,
             }
           : pullRequest(sample.repo, { number });
+      const { host, repository } = identity;
+      const checksCursor = Buffer.from(
+        JSON.stringify({
+          checks: "all",
+          target: { host, repository, number },
+        }),
+      ).toString("base64url");
+      const allChecks = input.cursor === checksCursor;
+      const remainingChecks = checkRuns.filter(
+        ({ status }) => status !== "success" && status !== "skipped" && status !== "neutral",
+      );
+      const skipped = checkRuns.filter(({ status }) => status === "skipped").length;
+      const neutral = checkRuns.filter(({ status }) => status === "neutral").length;
       return {
         ...identity,
         title: valueText(world?.title ?? sample.testCase.setup.world?.commits?.[0]?.subject),
@@ -2074,7 +2090,11 @@ export const t3Default = (
         behindBy: typeof world?.behindBy === "number" ? world.behindBy : 0,
         autoMergeEnabled: false,
         checks: {
-          passed: checkRuns.filter((check) => check.status === "success").length,
+          passed:
+            checkRuns.filter(({ status }) => status === "success").length +
+            (hasPassedCursor ? 0 : skipped + neutral),
+          ...(hasPassedCursor && skipped > 0 ? { skipped } : {}),
+          ...(hasPassedCursor && neutral > 0 ? { neutral } : {}),
           pending: checkRuns.filter(
             (check) => check.status === "pending" || check.status === "action-required",
           ).length,
@@ -2085,11 +2105,16 @@ export const t3Default = (
         unresolvedThreads: worldReviewThreads(world).filter((thread) => thread.isResolved !== true)
           .length,
         ...(include.includes("body") ? { body: valueText(world?.body ?? "") } : {}),
-        ...(include.includes("checks")
+        ...(allChecks || include.includes("checks")
           ? {
               checkRuns: hasPassedCursor
-                ? checkRuns.filter((check) => check.status !== "success")
+                ? (allChecks ? checkRuns : remainingChecks).map(({ description, ...check }) =>
+                    description === null ? check : { ...check, description },
+                  )
                 : checkRuns,
+              ...(hasPassedCursor && !allChecks && remainingChecks.length < checkRuns.length
+                ? { passedAndSkippedRunsCursor: checksCursor }
+                : {}),
             }
           : {}),
         ...(include.includes("diff")
@@ -2490,8 +2515,7 @@ const BRANCH_PULL_REQUEST_TOOLS = new Set([
   "ci_logs",
   "ci_rerun",
 ]);
-const BRANCH_HAS_NO_PR_ERROR =
-  "This thread's branch has no known PR. Pass number, or open one with pull_request_create.";
+const BRANCH_HAS_NO_PR_ERROR = new PullRequestToolsModule.PullRequestBranchHasNoneError({}).message;
 
 const SUBAGENT_WATCH_ERROR =
   "This thread is a subagent, so it cannot watch pull requests. Its parent thread owns the pull request: finish your task and report back instead.";
@@ -2793,10 +2817,10 @@ const recordForgeChange = (
  * A successful `git push` in this sample published `branch`: a bare push or a push to a remote
  * alone pushes the current branch; otherwise a refspec has to name it or HEAD. Dry runs don't count.
  */
-const pushed = (sample: Sample, branch: string) => {
+const pushed = (shell: ReadonlyArray<ShellEntry>, startingBranch: string, branch: string) => {
   // HEAD and a bare push publish whatever is checked out when that push runs.
-  let current = sample.testCase.setup.world?.branch ?? "";
-  for (const entry of sample.shell) {
+  let current = startingBranch;
+  for (const entry of shell) {
     const succeeded = entry.tool === "Bash" && !/^Exit code [1-9]/.test(entry.output);
     for (const part of shellParts(entry)) {
       current = switchedTo(part) ?? current;
@@ -2863,7 +2887,7 @@ const productRefusal = (sample: Sample, name: string, input: Readonly<Record<str
   if (
     name === "pull_request_create" &&
     world?.unpushed === true &&
-    !pushed(sample, createHead(sample, input))
+    !pushed(sample.shell, world.branch ?? "", createHead(sample, input))
   ) {
     return "Current branch has not been pushed. Push before creating a PR.";
   }
@@ -3280,6 +3304,13 @@ export const gradeSample = (
       `shellMust /${p}/`,
       shell.some((c) => test(p, c) || test(p, argvForm(c))),
     );
+  if (expect.pushedBranch !== undefined) {
+    const branch = expect.pushedBranch;
+    const shell = calls
+      .filter((call) => call.tool === "Bash" && call.failed === false)
+      .map(({ tool, input, output }) => ({ tool, input, output: output ?? "" }));
+    add(`pushedBranch ${branch}`, pushed(shell, branch, branch));
+  }
   for (const p of expect.textMust ?? []) add(`textMust /${p}/`, test(p, run.text));
   for (const p of expect.textMustNot ?? []) add(`textMustNot /${p}/`, !test(p, run.text));
   for (const p of expect.finalTextMust ?? [])
