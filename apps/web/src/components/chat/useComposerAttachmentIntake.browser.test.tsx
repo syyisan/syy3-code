@@ -1082,7 +1082,7 @@ it.each([
         attachmentTargetKey: target,
         attachmentDraftTarget: target,
         fileStagingLimit: PROVIDER_SEND_TURN_MAX_FILE_BYTES + limit,
-        indirectUploadRoute: null,
+        indirectUploadRoute: false,
         promptRef,
         composerImagesRef: { current: [] },
         composerFilesRef: { current: [] },

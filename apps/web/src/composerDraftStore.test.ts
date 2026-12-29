@@ -1,3 +1,4 @@
+import { collectComposerContextReferences } from "@t3tools/shared/composerContextReferences";
 import { PrimaryConnectionTarget } from "@t3tools/client-runtime/connection";
 import {
   beginAttachmentAddition,
@@ -324,6 +325,30 @@ describe("composerDraftStore addImages", () => {
       "slow",
       "fast",
       "picked",
+    ]);
+  });
+
+  it("puts the chip of an earlier file ahead of the chip of a file that was ready first", () => {
+    const store = useComposerDraftStore.getState();
+    const slow = beginAttachmentAddition();
+    const fast = beginAttachmentAddition();
+    const add = (id: string, addition: ReturnType<typeof beginAttachmentAddition>) => {
+      const file = new File([id], `${id}.txt`, { type: "text/plain" });
+      store.addFiles(
+        threadRef,
+        [{ type: "file", id, name: file.name, mimeType: file.type, sizeBytes: file.size, file }],
+        { addition, appendReference: true },
+      );
+      endAttachmentAddition(addition);
+    };
+    add("fast", fast);
+    add("slow", slow);
+
+    const draft = draftFor(threadId, TEST_ENVIRONMENT_ID);
+    expect(draft?.files.map((file) => file.id)).toEqual(["slow", "fast"]);
+    expect(collectComposerContextReferences(draft!.prompt).map(({ label }) => label)).toEqual([
+      "slow.txt",
+      "fast.txt",
     ]);
   });
 
