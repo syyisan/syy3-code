@@ -207,7 +207,7 @@ const make = Effect.gen(function* () {
       arguments: args,
       limits,
       ...(toolName === "t3_thread_list" &&
-      (args.archived !== undefined || args.clientRequestId !== undefined)
+      (args.archived === true || args.clientRequestId !== undefined)
         ? {
             requiredCapability: {
               name: "mcpThreadListFilters",

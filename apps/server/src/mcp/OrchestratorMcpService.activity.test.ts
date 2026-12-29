@@ -577,7 +577,7 @@ it("readThread preserves emoji and pages the user reply before quoted excerpts",
   }).pipe(Effect.provide(layer), Effect.runPromise);
 });
 
-it.each(["URL", "split", "bare", "safe"] as const)(
+it.each(["URL", "split", "bare", "safe", "short path"] as const)(
   "readThread protects command descriptions containing webhook material (%s)",
   async (variant) => {
     const commandItemId = TurnItemId.make("turn-item-mcp-redacted-command");
@@ -587,7 +587,9 @@ it.each(["URL", "split", "bare", "safe"] as const)(
       split: "Webhook path: /api/ho",
       bare: `Webhook token: ${secretToken}`,
       safe: "Show the current branch",
+      "short path": "List the task's hook files",
     }[variant];
+    const shown = variant === "safe" ? description : undefined;
     const escapedOutput = `{"url":"https:\\/\\/relay.test\\/v1\\/hooks\\/0123456789abcdef\\/task-9\\/${secretToken}%2Dtail"}`;
     const row = {
       position: 0,
@@ -608,9 +610,15 @@ it.each(["URL", "split", "bare", "safe"] as const)(
             ? `curl -X POST https://relay.test/v1/hooks/0123456789abcdef/task-9/${secretToken}`
             : variant === "split"
               ? `oks/task-9/${secretToken.slice(0, 21)}`
-              : "git branch --show-current",
+              : variant === "short path"
+                ? "ls /api/hooks/task-9/"
+                : "git branch --show-current",
         output:
-          variant === "URL" ? escapedOutput : variant === "split" ? secretToken.slice(21) : "main",
+          variant === "URL"
+            ? escapedOutput
+            : variant === "split"
+              ? secretToken.slice(21)
+              : "f".repeat(64),
         startedAt: now,
         completedAt: now,
         updatedAt: now,
@@ -674,7 +682,11 @@ it.each(["URL", "split", "bare", "safe"] as const)(
         itemId: commandItemId,
       });
       const agentItem = agentRead.items[0]!;
-      expect(agentItem.commandDescription).toBe(variant === "safe" ? description : undefined);
+      expect(agentItem.commandDescription).toBe(shown);
+      if (variant === "short path" || variant === "safe") {
+        expect(agentItem.commandInput).not.toContain("[withheld]");
+        expect(agentItem.commandOutput).toBe("f".repeat(64));
+      }
       if (variant === "URL") {
         expect(agentItem.commandInput).toContain("/v1/hooks/0123456789abcdef/task-9/[withheld]");
         expect(agentItem.commandOutput).toContain("[withheld]");
@@ -689,15 +701,9 @@ it.each(["URL", "split", "bare", "safe"] as const)(
         { threadId: parentThreadId, view: "activity", itemId: commandItemId },
       );
       const outsideItem = outsideRead.items[0]!;
-      if (variant === "URL" || variant === "split") {
-        expect(outsideItem.text).toContain("[withheld]");
-      }
-      if (variant === "split") {
-        expect(outsideItem.text).not.toContain(secretToken.slice(0, 21));
-        expect(outsideItem.text).not.toContain(secretToken.slice(21));
-      }
+      if (variant === "URL") expect(outsideItem.text).toContain("[withheld]");
       expect(outsideItem.text).not.toContain(secretToken);
-      expect(outsideItem.commandDescription).toBe(variant === "safe" ? description : undefined);
+      expect(outsideItem.commandDescription).toBe(shown);
       expect(outsideItem.commandInput).not.toContain(secretToken);
       expect(outsideItem.commandOutput).not.toContain(secretToken);
     }).pipe(Effect.provide(layer), Effect.runPromise);

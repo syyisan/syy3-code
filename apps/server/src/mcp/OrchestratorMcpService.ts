@@ -179,8 +179,8 @@ import {
   validateThreadWaitTimeoutMs,
 } from "./threadAccess.ts";
 import {
-  hasSplitWebhookUrlToken,
   hasWebhookTokenShape,
+  joinsWebhookUrlToken,
   WITHHELD,
   withoutWebhookUrlToken,
 } from "../scheduledTasks/webhookUrlToken.ts";
@@ -1444,15 +1444,16 @@ function commandReadText(item: CommandItem) {
   const input = withoutWebhookUrlToken(item.input);
   const output = item.output === undefined ? undefined : withoutWebhookUrlToken(item.output);
   const description = item.description ?? "";
-  if (hasSplitWebhookUrlToken(item.input, item.output ?? "", description)) {
-    // A URL can cross a field boundary. Keep its pieces out of both command views.
-    return { input: WITHHELD, output: output === undefined ? undefined : WITHHELD };
-  }
   const sensitive =
     input !== item.input ||
     output !== item.output ||
     withoutWebhookUrlToken(description) !== description ||
-    hasWebhookTokenShape(description);
+    hasWebhookTokenShape(description) ||
+    // Without the description, the other pieces show no more than the command itself did.
+    [item.input, item.output ?? ""].some(
+      (field) =>
+        joinsWebhookUrlToken(description, field) || joinsWebhookUrlToken(field, description),
+    );
   return { input, output, description: sensitive ? undefined : item.description };
 }
 

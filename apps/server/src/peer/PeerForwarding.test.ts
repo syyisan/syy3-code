@@ -460,6 +460,12 @@ it.effect.each([false, true])(
             expect(failureOf(result)).toMatchObject({ code: "capability_denied" });
           }
         }
+        const active = yield* a.call("thread:laptop-full", "t3_thread_list", {
+          environmentId: box.environmentId,
+          projectId: boxProject,
+          archived: false,
+        });
+        expect(failureOf(active)).toBeUndefined();
       }),
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
