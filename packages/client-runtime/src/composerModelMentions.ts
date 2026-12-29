@@ -74,11 +74,14 @@ export interface ComposerModelMentionOccurrence {
 
 // Instance ids match ProviderInstanceId; model slugs may contain `/`, as in `opencode/anthropic/opus`.
 const INSTANCE_ID = "([a-zA-Z][a-zA-Z0-9_-]*)";
+// LRM and RLM can precede a mention that runs against the text direction.
+const DIRECTION_MARK = "[\\u200E\\u200F]";
 // A curly quote that opens a mention ends it too, as a straight one does. Elsewhere it may belong to a custom slug.
+// `(?=model:)` keeps the unbounded lookbehinds from running at every character.
 const MODEL_MENTION_PATTERN = new RegExp(
-  `(?<![^\\s,(["'])model:${INSTANCE_ID}\\/([^\\s,"']+)` +
-    `|(?<=“)model:${INSTANCE_ID}\\/([^\\s,"'”]+)` +
-    `|(?<=‘)model:${INSTANCE_ID}\\/([^\\s,"'’]+)`,
+  `(?=model:)(?:(?<![^\\s,(["'\\u200E\\u200F]${DIRECTION_MARK}*)model:${INSTANCE_ID}\\/([^\\s,"']+)` +
+    `|(?<=“${DIRECTION_MARK}*)model:${INSTANCE_ID}\\/([^\\s,"'”]+)` +
+    `|(?<=‘${DIRECTION_MARK}*)model:${INSTANCE_ID}\\/([^\\s,"'’]+))`,
   "gu",
 );
 const CURLY_TAIL = /[.;:!?]*(?:’s|[”’])$/u;
