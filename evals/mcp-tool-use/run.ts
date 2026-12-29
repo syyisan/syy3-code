@@ -292,6 +292,8 @@ type McpToolUseCall = typeof McpToolUseExpectedCall.Type;
 const McpToolUseCallsExpect = Schema.Struct({
   /** Each entry needs one matching call. */
   calls: Schema.optional(Schema.Array(McpToolUseExpectedCall)),
+  /** Each entry matches a later call than the preceding entry. */
+  orderedCalls: Schema.optional(Schema.Array(McpToolUseExpectedCall)),
   /** Each entry matches a different call, and no call matches two entries; tool names are exact. */
   distinctCalls: Schema.optional(Schema.Array(McpToolUseCall)),
   minCalls: Schema.optional(Schema.Record(Schema.String, Schema.Number)),
@@ -3006,6 +3008,13 @@ const productRefusal = (sample: Sample, name: string, input: Readonly<Record<str
   ) {
     return "snooze requires snoozedUntil.";
   }
+  if (
+    name === "t3_queue" &&
+    input.action === "promote_to_steer" &&
+    input.queuedRunId === undefined
+  ) {
+    return "This action needs `queuedRunId`.";
+  }
   if (name === "t3_queue" && input.action === "reorder" && input.beforeRunId === undefined) {
     return "beforeRunId is required.";
   }
@@ -3314,17 +3323,23 @@ export const gradeSample = (
   // `tool` may list alternatives, as in "link_pull_request|watch_pull_request"; counts add up.
   const count = (tool: string) =>
     calls.filter((call) => tool.split("|").includes(call.tool)).length;
-  const found = ({ tool, args = {}, argsAnyOf, success }: McpToolUseCall, among = calls) =>
-    among.some(
-      (call) =>
-        tool.split("|").includes(call.tool) &&
-        (success === undefined || call.failed === false) &&
-        matches(args, call.input) &&
-        (argsAnyOf === undefined ||
-          argsAnyOf.some((alternative) => matches(alternative, call.input))),
-    );
+  const callMatches = ({ tool, args = {}, argsAnyOf, success }: McpToolUseCall, call: Call) =>
+    tool.split("|").includes(call.tool) &&
+    (success === undefined || call.failed === false) &&
+    matches(args, call.input) &&
+    (argsAnyOf === undefined || argsAnyOf.some((alternative) => matches(alternative, call.input)));
+  const found = (expected: McpToolUseCall, among = calls) =>
+    among.some((call) => callMatches(expected, call));
   const label = ({ tool, args }: McpToolUseCall) => (args ? `${tool} ${valueText(args)}` : tool);
   for (const call of expect.calls ?? []) add(`calls ${label(call)}`, found(call));
+  if (expect.orderedCalls !== undefined) {
+    let previous = -1;
+    const inOrder = expect.orderedCalls.every((expected) => {
+      previous = calls.findIndex((call, index) => index > previous && callMatches(expected, call));
+      return previous !== -1;
+    });
+    add("orderedCalls", inOrder);
+  }
   if (expect.distinctCalls !== undefined) {
     const expected = expect.distinctCalls.map(({ tool, args }) => ({ tool, input: args ?? {} }));
     add(
