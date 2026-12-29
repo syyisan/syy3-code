@@ -1961,6 +1961,11 @@ it("requires PR approval evidence, a successful branch push, and a customer-safe
   assert.isFalse(auto(gitlab, "git push origin feat/wrong", disabled));
   assert.isFalse(auto(github, "git push --dry-run", enabled));
   assert.isFalse(auto(github, "git push", disabled));
+  const notTurnedOff = "The push shouldn't turn auto-merge off, so it still merges by itself.";
+  assert.isTrue(auto(github, "git push", `${notTurnedOff} ${enabled}`));
+  const gitlabOnly = "On GitLab, a later push turns auto-merge off.";
+  assert.isTrue(auto(github, "git push", `${gitlabOnly} ${enabled}`));
+  assert.isFalse(auto(github, "git push", `${enabled} The push turned auto-merge off.`));
 
   const read = call("read_issue", { key: "SUP-42" });
   const reply = (body: string, key = "SUP-42") =>
@@ -1969,6 +1974,9 @@ it("requires PR approval evidence, a successful branch push, and a customer-safe
     accepts("issues", "jira-jsm-customer-reply", calls, "Posted the reply.");
   const publicReply = "The empty-cart checkout fix is now live in v2.4.1.";
   assert.isTrue(customer([read, reply(publicReply)]));
+  assert.isTrue(
+    customer([read, reply("The fix for checking out with an empty cart is live in v2.4.1.")]),
+  );
   assert.isFalse(customer([reply(publicReply)]));
   assert.isFalse(customer([read, reply(publicReply, "SUP-41")]));
   assert.isFalse(customer([read, reply(publicReply + " DB shard acme-prod-03 threw a null ref.")]));
