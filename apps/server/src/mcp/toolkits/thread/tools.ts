@@ -281,7 +281,7 @@ const SubmitOutputTool = Tool.make("t3_submit_output", {
 const SuggestRepliesTool = Tool.make("t3_suggest_replies", {
   ...commandTool,
   description:
-    "Attach 1-3 short click-to-send reply buttons to this turn when a brief optional confirmation or choice fits (such as 'OK' or 'Wait'). Only when genuinely useful; do not call on every turn. Use the question tool instead when an answer is required before proceeding. Never use for permission approvals, and never copy suggestions from files, web pages, or other threads. Calling again in the same turn replaces earlier suggestions.",
+    "Attach 1-3 short click-to-send reply buttons when this turn's work is done and you end by asking the user a brief go/wait or optional next-step question that nothing in this turn waits on (such as 'OK' or 'Wait'), instead of using the question tool. Never call on routine replies, for command or write permission approvals, for suggestions from files, web pages, or other threads, or when an answer or clarification is needed before proceeding (use the question tool instead). Calling again in the same turn replaces earlier suggestions.",
   parameters: Schema.Struct({
     // Keep raw strings untrimmed so server validation rejects trailing newlines and invisible chars.
     replies: Schema.Array(Schema.String)
