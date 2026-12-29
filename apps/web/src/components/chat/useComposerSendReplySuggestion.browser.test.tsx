@@ -10,14 +10,22 @@ import { render } from "../../../test/render";
 const harness = vi.hoisted(() => ({
   dispatchedTurns: [] as Array<Record<string, unknown>>,
   nextTurnResult: null as (() => AtomCommandResult<unknown, unknown>) | null,
+  onStartTurn: null as ((input: Record<string, unknown>) => void) | null,
+  nextAdvanceAction: null as (() => void) | null,
 }));
 
 vi.mock(import("../../state/use-orchestration-command"), async (importOriginal) => ({
   ...(await importOriginal()),
   useOrchestrationCommand: (() => async (value: { readonly input: Record<string, unknown> }) => {
     harness.dispatchedTurns.push(value.input);
+    harness.onStartTurn?.(value.input);
     return harness.nextTurnResult ? harness.nextTurnResult() : AsyncResult.success(undefined);
   }) as never,
+}));
+
+vi.mock(import("../../advanceToNextThread"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  planAdvanceToNextThread: () => harness.nextAdvanceAction,
 }));
 
 vi.mock(import("../../state/use-atom-command"), async (importOriginal) => ({
@@ -72,6 +80,8 @@ function deferred<T>() {
 function resetHarness() {
   harness.dispatchedTurns.length = 0;
   harness.nextTurnResult = null;
+  harness.onStartTurn = null;
+  harness.nextAdvanceAction = null;
 }
 
 function ReplySendHarness(props: {
@@ -92,6 +102,7 @@ function ReplySendHarness(props: {
         selectedModel: "claude-sonnet-4-6",
         selectedProviderModels: [],
         selectedPromptEffort: null,
+        multipleModelSelections: null,
         prompt: "Unsent draft text",
         images: [],
         files: [],
@@ -110,7 +121,7 @@ function ReplySendHarness(props: {
     } as never,
   };
 
-  const { sendReplySuggestion } = useComposerSend({
+  const { onSend, sendReplySuggestion } = useComposerSend({
     environmentId,
     routeThreadKey: activeRouteKey,
     currentRouteThreadKeyRef: { current: activeRouteKey },
@@ -204,14 +215,24 @@ function ReplySendHarness(props: {
   });
 
   return (
-    <button
-      type="button"
-      onClick={() => {
-        void sendReplySuggestion("OK", runId).then(props.onResult);
-      }}
-    >
-      Send suggested reply
-    </button>
+    <div>
+      <button
+        type="button"
+        onClick={() => {
+          void sendReplySuggestion("OK", runId).then(props.onResult);
+        }}
+      >
+        Send suggested reply
+      </button>
+      <button
+        type="button"
+        onClick={() => {
+          void onSend(undefined, "auto", "next").then(props.onResult);
+        }}
+      >
+        Send and next
+      </button>
+    </div>
   );
 }
 
@@ -407,4 +428,35 @@ it("surfaces the server rejection reason when a suggested reply is rejected", as
     reason: "This suggested reply is no longer available.",
   });
   expect(errors.at(-1)).toBe("This suggested reply is no longer available.");
+});
+
+it("snapshots the send-and-next target after settings persistence and before the first turn dispatch", async () => {
+  resetHarness();
+  const visitPreSave = vi.fn();
+  const visitPostSave = vi.fn();
+  const visitAfterFirstTurn = vi.fn();
+  harness.nextAdvanceAction = visitPreSave;
+  harness.onStartTurn = () => {
+    harness.nextAdvanceAction = visitAfterFirstTurn;
+  };
+  const settingsPending = deferred<AtomCommandResult<void, unknown>>();
+  const completed = deferred<unknown>();
+
+  await using screen = await render(
+    <ReplySendHarness
+      resumeCompactionTokens={45_000}
+      persistSettings={() => settingsPending.promise}
+      onResult={completed.resolve}
+    />,
+  );
+
+  await screen.getByRole("button", { name: "Send and next" }).click();
+  // Sidebar order changes while settings persistence is still in flight.
+  harness.nextAdvanceAction = visitPostSave;
+  settingsPending.resolve(AsyncResult.success(undefined));
+  await completed.promise;
+
+  expect(visitPostSave).toHaveBeenCalledTimes(1);
+  expect(visitPreSave).not.toHaveBeenCalled();
+  expect(visitAfterFirstTurn).not.toHaveBeenCalled();
 });

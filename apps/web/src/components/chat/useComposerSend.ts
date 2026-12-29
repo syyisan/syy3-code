@@ -484,7 +484,7 @@ export function useComposerSend(input: ComposerSendInput) {
     { readonly _tag: "Failure" }
   >;
 
-  const prepareServerThreadForTurn = async <T = undefined>(params: {
+  const prepareServerThreadForTurn = async <T = undefined, M = undefined>(params: {
     readonly threadId: ThreadId;
     readonly createdAt: string;
     readonly modelSelection: ModelSelection;
@@ -494,10 +494,11 @@ export function useComposerSend(input: ComposerSendInput) {
     readonly abortIf?: (() => boolean) | undefined;
     readonly persistSettings?: boolean | undefined;
     readonly loadAttachments?: (() => Promise<AtomCommandResult<T, unknown>>) | undefined;
+    readonly snapshotBeforeFirstTurn?: (() => M) | undefined;
   }): Promise<
     | { readonly status: "aborted" }
     | { readonly status: "failed"; readonly failure: AtomCommandFailure }
-    | { readonly status: "ready"; readonly attachments: T }
+    | { readonly status: "ready"; readonly attachments: T; readonly beforeFirstTurn: M }
   > => {
     let failure: AtomCommandFailure | null = null;
     if (params.persistSettings !== false) {
@@ -528,6 +529,8 @@ export function useComposerSend(input: ComposerSendInput) {
     if (failure !== null) return { status: "failed", failure };
     if (params.abortIf?.()) return { status: "aborted" };
 
+    const beforeFirstTurn = params.snapshotBeforeFirstTurn?.() as M;
+
     if (params.compactBeforeSend) {
       const compactResult = await startThreadTurn({
         environmentId,
@@ -554,7 +557,7 @@ export function useComposerSend(input: ComposerSendInput) {
       }
       if (params.abortIf?.()) return { status: "aborted" };
     }
-    return { status: "ready", attachments: loadedAttachments };
+    return { status: "ready", attachments: loadedAttachments, beforeFirstTurn };
   };
 
   const completeServerTurnSuccess = (freshArm: number | undefined) => {
@@ -1676,12 +1679,6 @@ export function useComposerSend(input: ComposerSendInput) {
     );
 
     let failure: AtomCommandFailure | null = null;
-    // Snapshot the next thread now; starting a turn can move this thread in the list.
-    const advanceToNextThread =
-      submissionIntent === "next" && !isLocalDraftThread
-        ? (planAdvanceToNextThread(scopeThreadRef(environmentId, threadIdForSend)) ??
-          handleNewThreadInActiveProject)
-        : null;
 
     const prep = await prepareServerThreadForTurn({
       threadId: threadIdForSend,
@@ -1699,6 +1696,13 @@ export function useComposerSend(input: ComposerSendInput) {
           }
           return turnAttachments;
         }),
+      // Snapshot the next thread after settings and attachments settle, right before the first
+      // turn dispatch can move this thread in the list.
+      snapshotBeforeFirstTurn: () =>
+        submissionIntent === "next" && !isLocalDraftThread
+          ? (planAdvanceToNextThread(scopeThreadRef(environmentId, threadIdForSend)) ??
+            handleNewThreadInActiveProject)
+          : null,
     });
     if (prep.status === "failed") {
       failure = prep.failure;
@@ -1708,6 +1712,7 @@ export function useComposerSend(input: ComposerSendInput) {
     let turnStartSucceeded = false;
     if (failure === null && prep.status === "ready") {
       const turnAttachments = prep.attachments;
+      const advanceToNextThread = prep.beforeFirstTurn;
       const sendGroup = draftSendGroup(draftThread?.group, environmentId);
       const bootstrap =
         isLocalDraftThread || prepareWorktree
