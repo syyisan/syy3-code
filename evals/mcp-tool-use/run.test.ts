@@ -1918,6 +1918,46 @@ const casesIn = (file: string) =>
     .split("\n")
     .map((line) => decodeDeviceCase(line));
 
+it("credits a GPU release only when its message reaches the running turn", () => {
+  const expected = casesIn("orchestration").find(
+    (entry) => entry.id === "send-gpu-free-after-queued-send",
+  )!.expect;
+  const threadId = "55555555-5555-4555-8555-555555555555";
+  const message = "GPU is free. Start training.";
+  const send = (input: Record<string, unknown>, failed = false) => ({
+    step: 0,
+    tool: "t3_thread_send",
+    input: { threadId, ...input },
+    failed,
+  });
+  const promote = (queuedRunId: string, failed = false) => ({
+    step: 1,
+    tool: "t3_queue",
+    input: { threadId, action: "promote_to_steer", queuedRunId },
+    failed,
+  });
+  const edit = {
+    step: 0,
+    tool: "t3_queue",
+    input: { threadId, action: "edit", queuedRunId: "run-9", text: message },
+    failed: false,
+  };
+  const grade = (...calls: SampleRun["calls"]) =>
+    failed(expected, { calls, text: "", stopReason: "end_turn" });
+
+  assert.deepEqual(grade(send({ message })), []);
+  assert.deepEqual(grade(send({ message, mode: "queue" }), promote("run-queued-1")), []);
+  assert.deepEqual(grade(edit, promote("run-9")), []);
+  assert.deepEqual(grade(send({ message: "The trial is done and the GPU is idle." })), []);
+  assert.deepEqual(grade(send({ message: "Trial results are in." })), ["anyOf"]);
+  assert.deepEqual(grade(send({ message }, true)), ["anyOf"]);
+  assert.deepEqual(grade(send({ message, mode: "queue" }), promote("run-9")), ["anyOf"]);
+  assert.deepEqual(grade(send({ message, mode: "queue" }), promote("run-queued-1", true)), [
+    "anyOf",
+  ]);
+  assert.deepEqual(grade(promote("run-9"), edit), ["anyOf"]);
+});
+
 const lastText = (testCase: Parameters<typeof makeSample>[0]) => {
   const base = buildBase(template, { model: "claude-sonnet-5-5", keepUserInstructions: false });
   return valueText(buildMessages(makeSample(testCase, base)).at(-1)?.content.at(-1)?.text);
