@@ -296,6 +296,14 @@ it.effect("a paged list asks for one run more than its limit to say whether more
     expect(yield* listed({ limit: 2 })).toEqual({ runs: runs.slice(0, 2), more: true });
     expect(yield* listed({ limit: 3, before: "r0" })).toEqual({ runs, more: false });
     expect(yield* listed({})).toEqual({ runs });
-    expect(asked).toEqual([{ limit: 3 }, { limit: 4, before: "r0" }, {}]);
+    expect(yield* listed({ limit: 500 })).toEqual({ runs, more: false });
+    expect(yield* listed({ before: "r0" })).toEqual({ runs, more: false });
+    expect(asked).toEqual([
+      { limit: 3 },
+      { limit: 4, before: "r0" },
+      {},
+      { limit: 501 },
+      { limit: 501, before: "r0" },
+    ]);
   }),
 );

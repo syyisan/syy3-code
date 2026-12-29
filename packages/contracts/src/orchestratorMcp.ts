@@ -915,7 +915,7 @@ export const OrchestratorMcpSaveScheduledTaskInput = Schema.Struct({
   ...OrchestratorMcpScheduleTaskInput.fields,
   scheduledTaskId: Schema.optional(
     ScheduledTaskId.annotate({
-      description: "One task, with its `prompt`.",
+      description: "The task to update.",
     }),
   ),
   prompt: Schema.optional(OrchestratorMcpPrompt),

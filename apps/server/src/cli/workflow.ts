@@ -142,7 +142,10 @@ const listCommand = Command.make("list", {
         );
         const last = runs.at(-1);
         if (more === true && last !== undefined) {
-          yield* Console.error(`More runs follow: pass --before ${last.runId} for the next page.`);
+          const limit = Option.isSome(flags.limit) ? `--limit ${flags.limit.value} ` : "";
+          yield* Console.error(
+            `More runs follow: pass ${limit}--before ${last.runId} for the next page.`,
+          );
         }
         // A workflow skips what was never its to do, and that is most of what a trigger brings.
         const listed = Option.isSome(flags.status)

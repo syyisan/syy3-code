@@ -261,6 +261,9 @@ it.effect("list pages with --limit and --before, and says on stderr when more ru
 
     const first = yield* runCli(["list", "--limit", "1"], page(true));
     assert.deepStrictEqual(first.calls, [{ action: "list", limit: 1 }]);
-    assert.include(first.errors, "More runs follow: pass --before run-1 for the next page.");
+    assert.include(
+      first.errors,
+      "More runs follow: pass --limit 1 --before run-1 for the next page.",
+    );
   }),
 );
