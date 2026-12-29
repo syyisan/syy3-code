@@ -4421,6 +4421,13 @@ export const make = Effect.gen(function* () {
         detail: "This host cannot re-run checks.",
       });
     }
+    // A cached failed job may have been retried or superseded since it was displayed.
+    yield* (
+      project.api.forgetChangeRequestReads?.({
+        repository: project.repository,
+        number: input.number,
+      }) ?? Effect.void
+    );
     const checks = yield* selectChecks(project, input, "rerunChecks");
     if (checks.length === 0) return [];
     const ref = yield* canonicalRef(input);
