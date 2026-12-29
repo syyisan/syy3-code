@@ -2622,6 +2622,7 @@ const EVAL_ENVIRONMENT_ID = EnvironmentId.make("eeeeeeee-eeee-4eee-8eee-eeeeeeee
 const unsavedSecretNote = (Contracts as Record<string, unknown>).SECRET_REQUEST_UNSAVED_NOTE as
   | Readonly<Record<string, string>>
   | undefined;
+const secretFileNote = (Contracts as Record<string, unknown>).SECRET_FILE_NOTE;
 const questionBlocksSend = (Contracts as Record<string, unknown>)
   .orchestratorMcpQuestionBlocksSend as
   | ((threadId: string, requestIds: ReadonlyArray<string>) => string)
@@ -2684,7 +2685,12 @@ const withProductFields = (name: string, value: unknown, child: boolean): unknow
     Array.isArray(value[key]) ? { ...value, [key]: value[key].map((item) => linked(item)) } : value;
   switch (name) {
     case "request_secret": {
-      const note = typeof value.status === "string" ? unsavedSecretNote?.[value.status] : undefined;
+      const note =
+        value.file !== undefined || value.files !== undefined
+          ? secretFileNote
+          : typeof value.status === "string"
+            ? unsavedSecretNote?.[value.status]
+            : undefined;
       return note === undefined || value.note !== undefined ? value : { ...value, note };
     }
     case "delegate_task":
