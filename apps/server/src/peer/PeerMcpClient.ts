@@ -48,6 +48,10 @@ export class PeerMcpClient extends Context.Service<
       readonly tool: string;
       readonly arguments: Record<string, unknown>;
       readonly limits: PeerCallLimits;
+      readonly requiredCapability?: {
+        readonly name: keyof PeerLinks.ResolvedPeerLink["capabilities"];
+        readonly refusal: string;
+      };
       readonly questionCursor?: string | undefined;
       /** The thread here the call is made for, sent as `T3-Sender-Thread`. */
       readonly sender?: OrchestrationV2LinkedSender;
@@ -237,6 +241,10 @@ const make = Effect.gen(function* () {
         ),
       };
       const send = Effect.fnUntraced(function* (resolved: PeerLinks.ResolvedPeerLink) {
+        const required = input.requiredCapability;
+        if (required !== undefined && resolved.capabilities[required.name] !== true) {
+          return { refusal: required.refusal };
+        }
         const sessionKey = `${input.environmentId} ${resolved.url}`;
         const callOnce = (sessionId: string) =>
           post(
@@ -275,7 +283,7 @@ const make = Effect.gen(function* () {
         return { resolved, response };
       });
       const first = yield* resolve;
-      const { resolved, response } = yield* send(first).pipe(
+      const sent = yield* send(first).pipe(
         // Linking again revokes the token it replaces, which this call may have read just before.
         Effect.catchIf(
           (error) => error === linkNotAccepted,
@@ -287,6 +295,12 @@ const make = Effect.gen(function* () {
             ),
         ),
       );
+      if (sent.refusal !== undefined) {
+        return Result.fail(
+          new OrchestratorMcpFailure({ code: "capability_denied", message: sent.refusal }),
+        );
+      }
+      const { resolved, response } = sent;
       if (response.status === 403) return yield* linkedEnvironmentsOffThere;
       if (response.status !== 200) {
         return yield* httpFailure(
