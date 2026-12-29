@@ -14779,5 +14779,16 @@
   "bb1b1c48b259bbf1": "Revisar os textos de boas-vindas",
   "567338e7c98df1d6": "Atualizar o editor para a nova API",
   "055669b2b8da8f6d": "Descobrir por que a barra lateral pula ao redimensionar a janela na tela dividida",
-  "6a9f6e062d32e334": "{count, plural, one {# subagente em execução} other {# subagentes em execução}}"
+  "6a9f6e062d32e334": "{count, plural, one {# subagente em execução} other {# subagentes em execução}}",
+  "b40c70c4488dcebe": "Não conectado. Adicione seu token de API para listar os itens.",
+  "c3ab6f9e8b29fbf1": "Conectado como {account} · Nenhum projeto vinculado ainda. Vincule um a um projeto do Jira para listar seus itens.",
+  "eb1fd384ad5919dd": "Nota interna",
+  "b45f0b467e9406d0": "Responder ao cliente",
+  "78909ed5f7b2b3ce": "Preencha todos os campos de credenciais.",
+  "c541590ddeba4273": "Site",
+  "85ee419ba6315715": "E-mail da conta",
+  "1c51cc6b000c4ced": "Adicione a URL do seu servidor Bitbucket e um token de acesso HTTP em Configurações → Controle de versão e issues.",
+  "85912b13636575fa": "Token de acesso HTTP",
+  "15a3cd5d6b4bcc7e": "O endereço em que você abre o Bitbucket, incluindo qualquer caminho depois do host.",
+  "8e2990dfd4ca414f": "Crie-o no Bitbucket em Manage account → HTTP access tokens, com acesso de gravação aos repositórios."
 }

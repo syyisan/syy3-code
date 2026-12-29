@@ -26,6 +26,7 @@ import { ChildProcessSpawner } from "effect/process";
 
 import {
   GitCommandError,
+  VcsCheckpointLinkRemovalError,
   VcsCheckpointStorageError,
   VcsProcessExitError,
   VcsRepositoryDetectionError,
@@ -924,6 +925,14 @@ const gitCommand = Effect.fn("GitVcsDriver.gitCommand")(
 const HEAD_MOVES_SCAN_LIMIT = 512;
 const HEAD_MARK_TRAILER = "T3-Head-Moved-At";
 const HEAD_MARK_TRAILER_PATTERN = new RegExp(`^${HEAD_MARK_TRAILER}: (\\d+) (\\d+)$`, "m");
+const CAPTURED_AT_TRAILER = "T3-Captured-At";
+const CAPTURED_AT_TRAILER_PATTERN = new RegExp(`^${CAPTURED_AT_TRAILER}: (\\d+)$`, "m");
+
+// The commit timestamp only has seconds, too coarse to distinguish links made around capture.
+const checkpointMessage = (ref: string, capturedAt: number, headMark: string | undefined) =>
+  `t3 checkpoint ref=${ref}\n\n${CAPTURED_AT_TRAILER}: ${capturedAt}${
+    headMark === undefined ? "" : `\n${HEAD_MARK_TRAILER}: ${headMark}`
+  }`;
 
 // Parses "git version 2.34.1" or "git version 2.45.1.windows.1".
 const gitSupportsRemergeDiff = (versionOutput: string): boolean => {
@@ -3015,6 +3024,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
             detail: "git write-tree returned an empty tree oid.",
           });
         }
+        const treeWrittenAt = yield* Clock.currentTimeMillis;
         // Git converts a file whose stat is unchanged by the rules it was first hashed under.
         if (
           previousTree !== undefined &&
@@ -3185,9 +3195,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
                 ),
               );
 
-        const message = `t3 checkpoint ref=${input.checkpointRef}${
-          headMark === undefined ? "" : `\n\n${HEAD_MARK_TRAILER}: ${headMark}`
-        }`;
+        const message = checkpointMessage(input.checkpointRef, treeWrittenAt, headMark);
         // Git before 2.31 leaves `head` unread; a range names the parent the commit got.
         const parentHead =
           !headExists || head !== undefined
@@ -3348,9 +3356,10 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         const operation = VcsProcess.CHECKPOINT_CAPTURE_OPERATION;
         // Where HEAD's reflog stood when the folder was seen: the next capture needs the mark to
         // tell a branch switch. Later moves in that same second count only if they end on `head`.
-        const seenAt = input.seenAt;
+        const capturedAt = input.seenAt ?? (yield* Clock.currentTimeMillis);
+        const seenAt = Math.floor(capturedAt / 1000);
         const headMoves = (yield* readHeadMoves(input.cwd)).filter(
-          (move) => seenAt === undefined || Number(move.at) <= seenAt,
+          (move) => input.seenAt === undefined || Number(move.at) <= seenAt,
         );
         const lastMove = headMoves.at(0);
         const headMark =
@@ -3367,14 +3376,12 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
             "-p",
             input.head,
             "-m",
-            `t3 checkpoint ref=${input.checkpointRef}${
-              headMark === undefined ? "" : `\n\n${HEAD_MARK_TRAILER}: ${headMark}`
-            }`,
+            checkpointMessage(input.checkpointRef, capturedAt, headMark),
           ],
           env:
             input.seenAt === undefined
               ? checkpointIdentity
-              : { ...checkpointIdentity, GIT_COMMITTER_DATE: `@${input.seenAt} +0000` },
+              : { ...checkpointIdentity, GIT_COMMITTER_DATE: `@${seenAt} +0000` },
         });
         yield* execute({
           operation,
@@ -3503,6 +3510,121 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
           maxOutputBytes: Number.POSITIVE_INFINITY,
         }).pipe(Effect.map(({ stdout }) => stdout.split("\n").filter((line) => line !== "")));
       const pathKey = (quoted: string) => (ignoreCase ? foldAsciiCase(quoted) : quoted);
+      const locateIndex = execute({
+        operation,
+        cwd: input.cwd,
+        args: ["rev-parse", "--git-path", "index"],
+      }).pipe(Effect.map(({ stdout }) => stdout.replace(/\r?\n$/, "")));
+      const checkpointTime = yield* Effect.cached(
+        execute({
+          operation,
+          cwd: input.cwd,
+          args: [
+            "-c",
+            "log.showSignature=false",
+            "log",
+            "--no-walk",
+            "--format=%ct%n%B",
+            commitOid,
+          ],
+        }).pipe(
+          Effect.map(({ stdout }) => {
+            const capturedAt = CAPTURED_AT_TRAILER_PATTERN.exec(stdout)?.[1];
+            // Older checkpoints use the start of the commit's second to err on the side of unlinking.
+            return capturedAt === undefined
+              ? Number.parseInt(stdout, 10) * 1000
+              : Number(capturedAt);
+          }),
+        ),
+      );
+      const removeNewFolderLinks = Effect.fnUntraced(function* (
+        quotedPaths: ReadonlyArray<string>,
+      ) {
+        // Git for Windows can treat the files behind a junction as files in the worktree.
+        const candidates = new Set<string>();
+        const root = path.resolve(input.cwd);
+        const excluded = (input.excludePaths ?? []).map((entry) => path.resolve(root, entry));
+        for (const quoted of quotedPaths) {
+          let entry = path.resolve(root, unquoteGitPatchPath(quoted));
+          while (entry !== root && isWithinRoot(path, entry, root) && !candidates.has(entry)) {
+            candidates.add(entry);
+            entry = path.dirname(entry);
+          }
+        }
+        const failed = (linkPath: string) => (cause: unknown) =>
+          new VcsCheckpointLinkRemovalError({ operation, cwd: input.cwd, linkPath, cause });
+        const links = yield* Effect.filter(
+          candidates,
+          (entry) =>
+            fileSystem.lstat(entry).pipe(
+              Effect.map((info) => info.type === "SymbolicLink"),
+              Effect.catchIf(
+                (error) => error.reason._tag === "NotFound" || error.reason._tag === "BadResource",
+                () => Effect.succeed(false),
+              ),
+              Effect.mapError(failed(entry)),
+            ),
+          { concurrency: 32 },
+        );
+        if (links.length === 0) return;
+        const since = yield* checkpointTime;
+        const checkIndexLock = yield* Effect.cached(
+          Effect.gen(function* () {
+            const index = yield* locateIndex;
+            const cwd = yield* fileSystem.realPath(input.cwd);
+            if (yield* fileSystem.exists(path.resolve(cwd, `${index}.lock`))) {
+              return yield* new VcsProcessExitError({
+                operation,
+                command: "git restore",
+                cwd: input.cwd,
+                exitCode: 128,
+                detail: VcsProcess.GIT_INDEX_LOCKED_DETAIL,
+              });
+            }
+          }),
+        );
+        // Visit parents first. An lstat below a detached junction can no longer reach its target.
+        for (const link of links.toSorted((a, b) => a.length - b.length)) {
+          const info = yield* fileSystem.lstat(link).pipe(
+            Effect.catchIf(
+              (error) => error.reason._tag === "NotFound",
+              () => Effect.succeed(null),
+            ),
+            Effect.mapError(failed(link)),
+          );
+          if (info?.type !== "SymbolicLink") continue;
+          const madeAt = Option.getOrUndefined(info.birthtime)?.getTime();
+          if (madeAt !== undefined && madeAt > 0 && madeAt < since) continue;
+          const isDirectory = yield* fileSystem.stat(link).pipe(
+            Effect.map((info) => info.type === "Directory"),
+            Effect.catchIf(
+              (error) => error.reason._tag === "NotFound",
+              () => Effect.succeed(false),
+            ),
+            Effect.mapError(failed(link)),
+          );
+          if (!isDirectory) continue;
+          if (
+            madeAt === undefined ||
+            madeAt <= 0 ||
+            !Number.isFinite(madeAt) ||
+            !Number.isFinite(since)
+          ) {
+            return yield* failed(link)(
+              new Error("The link could not be dated against the checkpoint."),
+            );
+          }
+          if (excluded.some((entry) => isWithinRoot(path, entry, link))) {
+            return yield* failed(link)(
+              new Error("The link contains a separately restored folder."),
+            );
+          }
+          yield* checkIndexLock.pipe(
+            Effect.catchTags({ PlatformError: (cause) => Effect.fail(failed(link)(cause)) }),
+          );
+          yield* fileSystem.remove(link, { force: true }).pipe(Effect.mapError(failed(link)));
+        }
+      });
       const now =
         input.keepIgnoreRulesOf === undefined
           ? null
@@ -3639,6 +3761,11 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
       yield* Effect.addFinalizer((exit) =>
         mutationStarted && Exit.hasInterrupts(exit) ? resetIndex.pipe(Effect.ignore) : Effect.void,
       );
+      if (hostPlatform === "win32") {
+        yield* removeNewFolderLinks(
+          yield* listQuoted(["ls-files", "--cached", `--with-tree=${commitOid}`, "--", ...scope]),
+        );
+      }
       // git restore deletes staged paths the checkpoint lacks, ignored ones too, and a checkpoint
       // cannot say which ignored files were already there. Unstaged first, new files are left to
       // git clean, which runs under the checkpoint's own ignore rules and spares ignored files.
@@ -3836,15 +3963,18 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
       const cleanEnv = Effect.gen(function* () {
         const env = { LC_ALL: "C" };
         kept = [];
+        const listUntracked = (fullName: boolean) =>
+          listQuoted([
+            "ls-files",
+            "--others",
+            "--exclude-standard",
+            ...(fullName ? ["--full-name"] : []),
+            "--",
+            ...scope,
+          ]);
+        if (hostPlatform === "win32") yield* removeNewFolderLinks(yield* listUntracked(false));
         if (input.recoverableFrom === undefined) return env;
-        const untracked = (yield* listQuoted([
-          "ls-files",
-          "--others",
-          "--exclude-standard",
-          "--full-name",
-          "--",
-          ...scope,
-        ])).filter(
+        const untracked = (yield* listUntracked(true)).filter(
           // Clean skips nested repositories, and Git for Windows takes no device name in an index.
           (quoted) =>
             !/\/"?$/.test(quoted) &&
@@ -3862,16 +3992,9 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
           count: kept.length,
           paths: kept.slice(0, 20),
         });
-        const located = yield* execute({
-          operation,
-          cwd: input.cwd,
-          args: ["rev-parse", "--git-path", "index"],
-        });
+        const located = yield* locateIndex;
         const copy = yield* Effect.gen(function* () {
-          const indexPath = path.resolve(
-            yield* fileSystem.realPath(input.cwd),
-            located.stdout.replace(/\r?\n$/, ""),
-          );
+          const indexPath = path.resolve(yield* fileSystem.realPath(input.cwd), located);
           const directory = yield* fileSystem.makeTempDirectoryScoped({
             directory: path.dirname(indexPath),
             prefix: INDEX_COPY_PREFIX,

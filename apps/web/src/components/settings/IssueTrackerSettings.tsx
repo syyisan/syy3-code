@@ -23,7 +23,7 @@ import { useEnvironmentQuery } from "../../state/query";
 import { issueTrackerEnvironment } from "../../state/issueTrackers";
 import { useProjects, useServerConfigs } from "../../state/entities";
 import { useAtomCommand } from "../../state/use-atom-command";
-import { LinearIcon, VikunjaIcon } from "../Icons";
+import { JiraIcon, LinearIcon, VikunjaIcon } from "../Icons";
 import { cn } from "~/lib/utils";
 
 import { Badge } from "../ui/badge";
@@ -41,6 +41,7 @@ type TrackerIcon = ElementType<{ className?: string }>;
 
 /** Web art per tracker kind; the server supplies everything else about a tracker. */
 const TRACKER_ICONS: Partial<Record<string, TrackerIcon>> = {
+  jira: JiraIcon,
   linear: LinearIcon,
   vikunja: VikunjaIcon,
 };
@@ -48,7 +49,7 @@ const TRACKER_ICONS: Partial<Record<string, TrackerIcon>> = {
 /**
  * Standalone issue trackers for one environment: connect each with a credential, and bind the
  * environment's projects to the tracker's scopes so their issues list beside the git
- * host's. Generic over the trackers the server reports; nothing here names Linear but its icon.
+ * host's.
  */
 export function IssueTrackerSettings({ environmentId }: { readonly environmentId: EnvironmentId }) {
   const gt = useGT();
@@ -133,14 +134,34 @@ function TrackerRow({
     label: `connect ${tracker.displayName}`,
   });
   const [busy, setBusy] = useState(false);
-  const [failure, setFailure] = useState<string | null>(null);
+  const [failure, setFailure] = useState<{ text: string; adding: boolean } | null>(null);
   const [isExpanded, setIsExpanded] = useState(false);
   const [baseUrlDraft, setBaseUrlDraft] = useState(tracker.baseUrl ?? "");
 
-  const submit = async (token: string | null, addAccount = false, baseUrlOverride?: string) => {
-    const trimmedBaseUrl = (addAccount ? (baseUrlOverride ?? "") : baseUrlDraft).trim();
+  const [credentialFields, setCredentialFields] = useState<CredentialFields>(
+    tracker.credential.fields?.some(({ key }) => key === "site") && tracker.baseUrl
+      ? { site: tracker.baseUrl }
+      : {},
+  );
+
+  const submit = async (
+    token: string | null,
+    added?: { readonly baseUrl: string; readonly fields: CredentialFields },
+  ) => {
+    const addAccount = added !== undefined;
+    const trimmedBaseUrl = (added?.baseUrl ?? baseUrlDraft).trim();
+    const fields = Object.fromEntries(
+      Object.entries(added?.fields ?? credentialFields).map(([key, value]) => [key, value.trim()]),
+    );
     if (token !== null && tracker.requiresBaseUrl && !trimmedBaseUrl) {
-      setFailure(gt("Enter your {tracker} server URL first.", { tracker: tracker.displayName }));
+      setFailure({
+        text: gt("Enter your {tracker} server URL first.", { tracker: tracker.displayName }),
+        adding: addAccount,
+      });
+      return false;
+    }
+    if (token !== null && tracker.credential.fields?.some(({ key }) => !fields[key])) {
+      setFailure({ text: gt("Fill in all credential fields."), adding: addAccount });
       return false;
     }
     setBusy(true);
@@ -149,16 +170,29 @@ function TrackerRow({
       tracker.requiresBaseUrl && token !== null && trimmedBaseUrl
         ? { baseUrl: trimmedBaseUrl }
         : {};
+    const input = {
+      tracker: tracker.tracker,
+      token,
+      ...baseUrlField,
+      ...(token !== null && tracker.credential.fields !== undefined ? { fields } : {}),
+    };
     const result = await connect({
       environmentId,
-      input: addAccount
-        ? { tracker: tracker.tracker, token, addAccount, ...baseUrlField }
-        : { tracker: tracker.tracker, accountId: tracker.accountId, token, ...baseUrlField },
+      input: addAccount ? { ...input, addAccount } : { ...input, accountId: tracker.accountId },
     });
     setBusy(false);
-    if (result._tag === "Success") return true;
+    if (result._tag === "Success") {
+      if (!addAccount)
+        setCredentialFields(
+          token === null || fields["site"] === undefined ? {} : { site: fields["site"] },
+        );
+      return true;
+    }
     const error = squashAtomCommandFailure(result);
-    setFailure(error instanceof Error ? error.message : gt("The request failed."));
+    setFailure({
+      text: error instanceof Error ? error.message : gt("The request failed."),
+      adding: addAccount,
+    });
     return false;
   };
 
@@ -233,8 +267,20 @@ function TrackerRow({
                   }
                 />
               ) : null}
+              <TrackerCredentialFields
+                tracker={tracker}
+                idPrefix={inputId}
+                fields={credentialFields}
+                onChange={setCredentialFields}
+              />
               <SettingsRow
-                title={<label htmlFor={inputId}>{tracker.credential.label}</label>}
+                title={
+                  <label htmlFor={inputId}>
+                    {tracker.credential.label === "API token"
+                      ? gt("API token")
+                      : tracker.credential.label}
+                  </label>
+                }
                 description={
                   <>
                     <T>Stored on the server.</T>
@@ -255,9 +301,9 @@ function TrackerRow({
                         </InlineButton>
                       </>
                     ) : null}
-                    {failure ? (
+                    {failure && !failure.adding ? (
                       <span role="alert" className="block text-destructive">
-                        {failure}
+                        {failure.text}
                       </span>
                     ) : null}
                   </>
@@ -300,7 +346,8 @@ function TrackerRow({
               {canAddAccount ? (
                 <AddAccountRow
                   tracker={tracker}
-                  onAdd={(token, baseUrl) => submit(token, true, baseUrl)}
+                  failure={failure?.adding ? failure.text : null}
+                  onAdd={(token, baseUrl, fields) => submit(token, { baseUrl, fields })}
                 />
               ) : null}
             </div>
@@ -424,17 +471,58 @@ function ProjectBindings({
   );
 }
 
+type CredentialFields = Readonly<Record<string, string>>;
+
+function TrackerCredentialFields({
+  tracker,
+  idPrefix,
+  fields,
+  onChange,
+}: {
+  readonly tracker: IssueTrackerConnection;
+  readonly idPrefix: string;
+  readonly fields: CredentialFields;
+  readonly onChange: (fields: CredentialFields) => void;
+}) {
+  const gt = useGT();
+  return tracker.credential.fields?.map(({ key, label, placeholder }) => {
+    const id = `${idPrefix}-${key}`;
+    const title =
+      label === "Site" ? gt("Site") : label === "Account email" ? gt("Account email") : label;
+    return (
+      <SettingsRow
+        key={key}
+        title={<label htmlFor={id}>{title}</label>}
+        control={
+          <Input
+            id={id}
+            size="sm"
+            type={key === "email" ? "email" : "text"}
+            className="w-full @min-[32rem]/settings-row:w-56"
+            placeholder={placeholder ?? undefined}
+            value={fields[key] ?? ""}
+            onChange={(event) => onChange({ ...fields, [key]: event.target.value })}
+          />
+        }
+      />
+    );
+  });
+}
+
 /** A credential for another account of the tracker, kept beside this one. */
 function AddAccountRow({
   tracker,
+  failure,
   onAdd,
 }: {
   readonly tracker: IssueTrackerConnection;
-  readonly onAdd: (token: string, baseUrl?: string) => Promise<boolean>;
+  readonly failure: string | null;
+  readonly onAdd: (token: string, baseUrl: string, fields: CredentialFields) => Promise<boolean>;
 }) {
   const gt = useGT();
   const [adding, setAdding] = useState(false);
   const [baseUrlDraft, setBaseUrlDraft] = useState("");
+  const [fields, setFields] = useState<CredentialFields>({});
   const urlInputId = `issue-tracker-${tracker.tracker}-add-account-url`;
   const inputId = `issue-tracker-${tracker.tracker}-add-account`;
   if (!adding) {
@@ -474,9 +562,28 @@ function AddAccountRow({
           }
         />
       ) : null}
+      <TrackerCredentialFields
+        tracker={tracker}
+        idPrefix={inputId}
+        fields={fields}
+        onChange={setFields}
+      />
       <SettingsRow
-        title={<label htmlFor={inputId}>{tracker.credential.label}</label>}
-        description={gt("For the new {tracker} account.", { tracker: tracker.displayName })}
+        title={
+          <label htmlFor={inputId}>
+            {tracker.credential.label === "API token" ? gt("API token") : tracker.credential.label}
+          </label>
+        }
+        description={
+          <>
+            {gt("For the new {tracker} account.", { tracker: tracker.displayName })}
+            {failure ? (
+              <span role="alert" className="block text-destructive">
+                {failure}
+              </span>
+            ) : null}
+          </>
+        }
         control={
           <SecretInput
             id={inputId}
@@ -485,10 +592,11 @@ function AddAccountRow({
             value=""
             onCommit={(next) => {
               if (next.trim()) {
-                void onAdd(next.trim(), baseUrlDraft).then((added) => {
+                void onAdd(next.trim(), baseUrlDraft, fields).then((added) => {
                   if (added) {
                     setAdding(false);
                     setBaseUrlDraft("");
+                    setFields({});
                   }
                 });
               }

@@ -1134,16 +1134,18 @@ export const make = Effect.gen(function* () {
           if (filter.projectIds !== undefined && !filter.projectIds.includes(project.id)) continue;
           const identity = project.repositoryIdentity;
           let kind = identity?.provider;
-          const repository = sourceControlDefinitions.repositorySelector(
-            project.repositoryIdentity,
-          );
-          if (!identity || kind === undefined || repository === null) continue;
+          if (!identity || kind === undefined) continue;
           const recognized = sourceControlDefinitions.recognizeRemote(identity.locator.remoteUrl);
           const remote =
             recognized === null
               ? undefined
               : remoteHosts.get(remoteHostKey(recognized, identity.locator.remoteUrl));
-          kind = remote?.kind ?? kind;
+          kind = kind === "bitbucket-data-center" ? kind : (remote?.kind ?? kind);
+          const repository = sourceControlDefinitions.repositorySelector({
+            ...identity,
+            provider: kind,
+          });
+          if (repository === null) continue;
           const host = remote?.host ?? sourceControlDefinitions.changeRequestHost(identity, kind);
           if (filter.host !== undefined && host !== filter.host.toLowerCase()) {
             continue;
@@ -1526,6 +1528,9 @@ export const make = Effect.gen(function* () {
       projectTitle: input.project.project.title,
       repository: input.project.repository,
       number: input.item.number,
+      ...(input.item.providerVersion === undefined
+        ? {}
+        : { providerVersion: input.item.providerVersion }),
       title: input.item.title,
       url: input.item.url,
       author: input.item.author,
@@ -2055,6 +2060,9 @@ export const make = Effect.gen(function* () {
     projectId: project.project.id,
     repository: project.repository,
     number: changeRequest.number,
+    ...(changeRequest.providerVersion === undefined
+      ? {}
+      : { providerVersion: changeRequest.providerVersion }),
     title: changeRequest.title,
     url: changeRequest.url,
     state: changeRequest.state,
@@ -2169,6 +2177,9 @@ export const make = Effect.gen(function* () {
             workspaceRoot: project.project.workspaceRoot,
             repository: project.repository,
             number: changeRequest.number,
+            ...(changeRequest.providerVersion === undefined
+              ? {}
+              : { providerVersion: changeRequest.providerVersion }),
             title: changeRequest.title,
             body: changeRequest.body,
             url: changeRequest.url,
@@ -2536,6 +2547,9 @@ export const make = Effect.gen(function* () {
                       ? {}
                       : { expectedStackHeads: input.expectedStackHeads }),
                     ...(expectedHeadSha === undefined ? {} : { expectedHeadSha }),
+                    ...(input.expectedProviderVersion === undefined
+                      ? {}
+                      : { expectedProviderVersion: input.expectedProviderVersion }),
                     ...(input.mergeMethod === undefined ? {} : { mergeMethod: input.mergeMethod }),
                     ...(input.updateMethod === undefined
                       ? {}
@@ -3743,6 +3757,7 @@ export const make = Effect.gen(function* () {
     projectId: detail.projectId,
     repository: detail.repository,
     number: detail.number,
+    ...(detail.providerVersion === undefined ? {} : { providerVersion: detail.providerVersion }),
     title: detail.title,
     url: detail.url,
     state: detail.state,

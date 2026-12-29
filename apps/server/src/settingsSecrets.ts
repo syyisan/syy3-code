@@ -19,6 +19,7 @@ import {
   secretSettingsFields,
 } from "@t3tools/contracts";
 import * as Predicate from "effect/Predicate";
+import { normalizeBitbucketDataCenterUrl } from "@t3tools/source-control-bitbucket-data-center/shared/definition";
 import { acpRegistryClient } from "@t3tools/provider-acp-registry/client";
 import { cursorClient } from "@t3tools/provider-cursor/client";
 import { grokClient } from "@t3tools/provider-grok/client";
@@ -199,7 +200,14 @@ function mapSecretFieldGroups(
     Object.entries(settings.sourceControlHosts).map(([kind, fields]) => [
       kind,
       mapFields(fields, SOURCE_CONTROL_HOST_SECRET_FIELDS.get(kind) ?? [], (field, serverHost) =>
-        sourceControlHostSecretName({ kind, field, serverHost }),
+        sourceControlHostSecretName({
+          kind,
+          field,
+          serverHost:
+            kind === "bitbucket-data-center"
+              ? (normalizeBitbucketDataCenterUrl(fields.serverUrl) ?? "")
+              : serverHost,
+        }),
       ),
     ]),
   ) as ServerSettings["sourceControlHosts"];
@@ -352,18 +360,33 @@ export function withoutRedirectedSecrets(
     previous: object | null | undefined,
     secret: string,
     url: string,
+    normalize = destination,
   ): T => {
     if (previous === null || previous === undefined) return entry;
     const fields = entry as Readonly<Record<string, unknown>>;
     const saved = previous as Readonly<Record<string, unknown>>;
-    return destination(saved[url]) !== destination(fields[url]) &&
-      kept(fields[secret], saved[secret])
+    return normalize(saved[url]) !== normalize(fields[url]) && kept(fields[secret], saved[secret])
       ? { ...entry, [secret]: "" }
       : entry;
   };
   const simlockHosts = new Map(current.simlockDeviceHosts.map((host) => [host.id, host]));
+  const bitbucket = next.sourceControlHosts["bitbucket-data-center"];
   return {
     ...next,
+    ...(bitbucket === undefined
+      ? {}
+      : {
+          sourceControlHosts: {
+            ...next.sourceControlHosts,
+            "bitbucket-data-center": rebound(
+              bitbucket,
+              current.sourceControlHosts["bitbucket-data-center"],
+              "accessToken",
+              "serverUrl",
+              normalizeBitbucketDataCenterUrl,
+            ),
+          },
+        }),
     providerInstances: Object.fromEntries(
       Object.entries(next.providerInstances).map(([instanceId, instance]) => {
         const fields = providerSecretDestinations.get(instance.driver);

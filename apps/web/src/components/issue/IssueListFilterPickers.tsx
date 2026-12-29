@@ -1,5 +1,6 @@
 import { Menu as MenuPrimitive } from "@base-ui/react/menu";
 import type { IssueCandidatesTarget } from "@t3tools/client-runtime/state/issues";
+import { ISSUE_CANDIDATES_QUERY_MAX_LENGTH } from "@t3tools/contracts";
 import type {
   EnvironmentId,
   IssueInvolvement,
@@ -26,6 +27,7 @@ import {
   MenuTrigger,
 } from "~/components/ui/menu";
 import { useIssueFilterCandidates } from "~/state/issues";
+import { useDebouncedValue } from "~/state/queries";
 
 import { ProjectFavicon, type ProjectFaviconProject } from "../ProjectFavicon";
 
@@ -314,13 +316,35 @@ function AssigneeChoices(props: {
   const gt = useGT();
   const [query, setQuery] = useState("");
   const known = useIssueFilterCandidates(props.scopes);
-  const visible = issueFilterAssigneeChoices(known.assignees, props.value, query);
+  const trimmed = query.trim();
+  const searchQuery =
+    known.assigneeSearch.length > 0 && trimmed.length <= ISSUE_CANDIDATES_QUERY_MAX_LENGTH
+      ? trimmed
+      : "";
+  const debouncedQuery = useDebouncedValue(searchQuery, 250);
+  const current = searchQuery.length > 0 && searchQuery === debouncedQuery;
+  const searched = useIssueFilterCandidates(
+    current
+      ? known.assigneeSearch.map((target) => ({
+          ...target,
+          input: { ...target.input, query: debouncedQuery },
+        }))
+      : [],
+  );
+  const visible = issueFilterAssigneeChoices(
+    known.assignees,
+    props.value,
+    query,
+    current ? searched.assignees : [],
+  );
+  const searching = searchQuery.length > 0 && (!current || searched.isPending);
+  const error = known.error ?? (current ? searched.error : null);
   return (
     <>
       <MenuSearchInput
         autoFocus
         render={<MenuPrimitive.Input />}
-        busy={known.isPending}
+        busy={known.isPending || searching}
         value={query}
         onChange={(event) => setQuery(event.currentTarget.value)}
         placeholder={gt("Search people")}
@@ -346,7 +370,7 @@ function AssigneeChoices(props: {
             </MenuRadioItem>
           ))}
         </MenuRadioGroup>
-        {visible.length === 0 && !known.isPending && known.error !== null ? (
+        {visible.length === 0 && !known.isPending && !searching && error !== null ? (
           <MenuItem disabled>
             <T>The people could not be read</T>
           </MenuItem>

@@ -959,6 +959,9 @@ export function PullRequestDetailPanel({
         ...reference,
         action,
         ...mergeHeadPin(action, shownHeadSha),
+        ...(detail?.providerVersion === undefined
+          ? {}
+          : { expectedProviderVersion: detail.providerVersion }),
         ...(method ? { mergeMethod: method } : {}),
         ...(updateMethod ? { updateMethod } : {}),
       },

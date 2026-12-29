@@ -6,9 +6,12 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as JiraDriver from "@t3tools/issue-tracker-jira/server/driver";
 import { IssueTrackerKind, type ProjectId } from "@t3tools/contracts";
 import {
   IssueTrackerError,
+  type IssueTrackerCredential,
   type StandaloneIssueTrackerApi,
 } from "@t3tools/source-control-core/server/IssueTracker";
 
@@ -16,6 +19,7 @@ import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as IssueTrackerBindings from "../persistence/IssueTrackerBindings.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as IssueTrackerConnections from "./IssueTrackerConnections.ts";
+import * as IssueTrackerHostLive from "./IssueTrackerHostLive.ts";
 import * as IssueTrackerRegistry from "./IssueTrackerRegistry.ts";
 
 const LINEAR = IssueTrackerKind.make("linear");
@@ -28,8 +32,14 @@ describe("IssueTrackerConnections", () => {
     let random = 0;
     const tracker = {
       kind: LINEAR,
-      standalone: { tracker: LINEAR, host: "linear.app" },
-      probeCredential: (token: string) =>
+      standalone: {
+        tracker: LINEAR,
+        displayName: "Linear",
+        host: "linear.app",
+        scopeNoun: "team",
+        credential: { label: "Personal API key", helpUrl: null },
+      },
+      probeCredential: ({ token }: IssueTrackerCredential) =>
         token === "bad"
           ? Effect.fail(
               new IssueTrackerError({
@@ -162,6 +172,83 @@ describe("IssueTrackerConnections", () => {
     }).pipe(Effect.provide(layer));
   });
 
+  it.effect(
+    "stores each Jira site's credential together and only returns connection metadata",
+    () => {
+      const jiraKind = IssueTrackerKind.make("jira");
+      const secrets = new Map<string, Uint8Array>();
+      const authorizationBySite = new Map<string, string | null>();
+      const fetch: typeof globalThis.fetch = (input, init) => {
+        const url = new URL(String(input));
+        authorizationBySite.set(url.hostname, new Headers(init?.headers).get("authorization"));
+        return Promise.resolve(
+          url.pathname.endsWith("/myself")
+            ? Response.json({ accountId: "user-id", displayName: "Jira User" })
+            : Response.json({ values: [{ key: "ENG", name: "Engineering" }] }),
+        );
+      };
+      const secretStore = Layer.mock(ServerSecretStore.ServerSecretStore)({
+        get: (name) => Effect.sync(() => Option.fromUndefinedOr(secrets.get(name))),
+        set: (name, value) => Effect.sync(() => void secrets.set(name, value)),
+        remove: (name) => Effect.sync(() => void secrets.delete(name)),
+      });
+      const registry = Layer.effect(
+        IssueTrackerRegistry.IssueTrackerRegistry,
+        JiraDriver.make.pipe(Effect.map((tracker) => IssueTrackerRegistry.fromTrackers([tracker]))),
+      ).pipe(
+        Layer.provide(IssueTrackerHostLive.layer.pipe(Layer.provide(secretStore))),
+        Layer.provide(FetchHttpClient.layer),
+      );
+      const layer = IssueTrackerConnections.layer.pipe(
+        Layer.provide(
+          IssueTrackerBindings.layer.pipe(Layer.provide(SqlitePersistence.layerMemory)),
+        ),
+        Layer.provide(registry),
+        Layer.provide(secretStore),
+        Layer.provide(
+          Layer.succeed(
+            SecureRandom.SecureRandom,
+            SecureRandom.make((size) => new Uint8Array(size)),
+          ),
+        ),
+      );
+      return Effect.gen(function* () {
+        const connections = yield* IssueTrackerConnections.IssueTrackerConnections;
+        const token = "test-jira-secret";
+        const email = "jira-user@example.test";
+        const primary = yield* connections.connect({
+          tracker: jiraKind,
+          token,
+          fields: { email, site: "work.atlassian.net", unexpected: "ignored-field" },
+        });
+        const added = yield* connections.connect({
+          tracker: jiraKind,
+          token,
+          addAccount: true,
+          fields: { email, site: "home.atlassian.net" },
+        });
+        const list = yield* connections.list;
+        expect(list.trackers[0]).toMatchObject({ host: "work.atlassian.net", connected: true });
+        expect(list.accounts?.[0]).toMatchObject({ host: "home.atlassian.net", connected: true });
+        const metadata = JSON.stringify({ primary, added, list });
+        expect(metadata).not.toContain(token);
+        expect(metadata).not.toContain(email);
+        expect(metadata).not.toContain("ignored-field");
+        expect([...authorizationBySite]).toEqual([
+          ["work.atlassian.net", `Basic ${btoa(`${email}:${token}`)}`],
+          ["home.atlassian.net", `Basic ${btoa(`${email}:${token}`)}`],
+        ]);
+        const saved = [...secrets.values()].map(IssueTrackerHostLive.decodeIssueTrackerCredential);
+        expect(saved).toEqual([
+          { token, fields: { email, site: "work.atlassian.net" } },
+          { token, fields: { email, site: "home.atlassian.net" } },
+        ]);
+        yield* connections.connect({ tracker: jiraKind, token: null, accountId: added.accountId });
+        expect(secrets.size).toBe(1);
+      }).pipe(Effect.provide(layer), Effect.provideService(FetchHttpClient.Fetch, fetch));
+    },
+  );
+
   it.effect("stores and removes self-hosted base URLs per account", () => {
     const VIKUNJA = IssueTrackerKind.make("vikunja");
     const secrets = new Map<string, string>();
@@ -186,7 +273,7 @@ describe("IssueTrackerConnections", () => {
         baseUrlPlaceholder: "https://vikunja.example.com",
         credential: { label: "API token", helpUrl: null },
       },
-      probeCredential: (token: string, baseUrl?: string) => {
+      probeCredential: ({ token }: IssueTrackerCredential, baseUrl?: string) => {
         if (!baseUrl) {
           return Effect.fail(
             new IssueTrackerError({

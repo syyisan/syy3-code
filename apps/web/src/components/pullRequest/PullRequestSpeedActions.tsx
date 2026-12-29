@@ -24,7 +24,14 @@ import { changeRequestTermKind } from "./changeRequestTerm";
 
 type PullRequestSpeedActionEntry = Pick<
   EnvironmentPullRequestEntry,
-  "environmentId" | "projectId" | "host" | "repository" | "number" | "state" | "isDraft"
+  | "environmentId"
+  | "projectId"
+  | "host"
+  | "repository"
+  | "number"
+  | "state"
+  | "isDraft"
+  | "providerVersion"
 > & { readonly stack?: object | undefined };
 
 export interface PullRequestSpeedActionResult<Entry = EnvironmentPullRequestEntry> {
@@ -68,6 +75,7 @@ export function PullRequestSpeedActions<Entry extends PullRequestSpeedActionEntr
   const { actionPending, perform } = usePullRequestActionRunner({
     environmentId: entry.environmentId,
     reference,
+    providerVersion: entry.providerVersion,
     terminology,
     onSuccess: (action, reply) => onActed?.({ entry, action, reply }),
     resolveMergeMethod: (detail) => {

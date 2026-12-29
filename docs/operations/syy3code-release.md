@@ -147,6 +147,11 @@ gh release view v1.2.0-rc.2 -R syyisan/syy3-code
   for the signature check.
 - Use an install of an earlier release that reads this feed, on Windows and on Linux, to verify that
   Nightly offers the new rc and Stable continues to offer only final releases.
+- On Windows, update through two successive releases. The first update can use the full installer
+  if it has no usable cached copy. After installing it, check the updater log for the next release's
+  range download and compare its byte count with the full installer size. On a test feed, repeat
+  with the new `.exe.blockmap` missing or the server ignoring `Range`, and verify that the full
+  installer downloads and installs.
 - On a Linux x64 machine with systemd user services that has an earlier release with a CLI archive,
   run `syy3code update 1.2.0-rc.2`, then `syy3code service status`. For a first install, follow
   [Install on a Linux server](../user/install.md#linux-without-the-desktop-app) and run

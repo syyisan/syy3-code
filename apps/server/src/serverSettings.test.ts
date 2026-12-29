@@ -2544,6 +2544,47 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
   );
 
   it.effect(
+    "keeps the Bitbucket Data Center token scoped to its saved REST address and settings managers",
+    () =>
+      Effect.gen(function* () {
+        const service = yield* ServerSettingsModule.ServerSettingsService;
+        const secrets = yield* ServerSecretStore.ServerSecretStore;
+        const config = yield* ServerConfig.ServerConfig;
+        const fs = yield* FileSystem.FileSystem;
+        const kind = "bitbucket-data-center";
+        const serverUrl = "https://git.example.test/Bitbucket";
+        const slot = sourceControlHostSecretName({
+          kind,
+          field: "accessToken",
+          serverHost: serverUrl,
+        });
+        const save = (fields: Record<string, unknown>) =>
+          service.updateSettings({ sourceControlHosts: { [kind]: fields } });
+        const saved = yield* save({ serverUrl, accessToken: "fixture-token" });
+        assert.isTrue(Option.isSome(yield* secrets.get(slot)));
+        assert.notInclude(yield* fs.readFileString(config.settingsPath), "fixture-token");
+        const client = ServerSettingsModule.redactServerSettingsForClient(saved, {
+          secretReferences: true,
+        });
+        assert.notInclude(JSON.stringify(client), "fixture-token");
+        const restricted = ServerSettingsModule.redactServerSettingsForClient(saved, {
+          secretReferences: true,
+          sourceControlSettings: false,
+        });
+        assert.notProperty(restricted.sourceControlHosts, kind);
+
+        const same = yield* save({ serverUrl: "git.example.test/Bitbucket/" });
+        assert.propertyVal(same.sourceControlHosts[kind], "accessToken", "fixture-token");
+        const moved = yield* save({
+          ...client.sourceControlHosts[kind],
+          serverUrl: "https://git.example.test/bitbucket",
+        });
+        assert.propertyVal(moved.sourceControlHosts[kind], "accessToken", "");
+        assert.isTrue(Option.isNone(yield* secrets.get(slot)));
+      }).pipe(Effect.provide(layerServerSettingsWithSecrets())),
+  );
+
+  it.effect(
     "keeps source control host secrets in the secret store and tells clients only that one is set",
     () =>
       Effect.gen(function* () {

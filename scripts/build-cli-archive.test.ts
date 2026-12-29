@@ -1,19 +1,87 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import * as ConfigProvider from "effect/ConfigProvider";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Random from "effect/Random";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 
 import {
   awaitCliNotarization,
   signMacArchiveContents,
   stageCliLicenseFile,
+  writeLinuxCliArchive,
 } from "./build-cli-archive.ts";
+
+it.layer(NodeServices.layer)("Linux CLI archive", (it) => {
+  it.effect.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
+    "reuses compressed bytes across releases and preserves the mtime of mutable web files",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const processes = yield* ChildProcessSpawner.ChildProcessSpawner;
+          const random = yield* Random.Random;
+          const stable = Uint8Array.from({ length: 256 * 1024 }, () =>
+            Math.floor(random.nextDoubleUnsafe() * 256),
+          );
+          const build = Effect.fn("test.makeLinuxRelease")(function* (
+            version: string,
+            mtime: Date,
+          ) {
+            const stageRoot = yield* fs.makeTempDirectoryScoped({ prefix: "t3-cli-delta-" });
+            const stem = "t3-linux-x64";
+            const assets = path.join(stageRoot, stem, "client/assets");
+            const wasm = path.join(assets, "engine-Abc12DeF.wasm");
+            const index = path.join(stageRoot, stem, "client/index.html");
+            yield* fs.makeDirectory(assets, { recursive: true });
+            yield* fs.writeFile(wasm, stable);
+            yield* fs.writeFileString(index, `<title>${version}</title>`);
+            yield* fs.writeFileString(path.join(stageRoot, stem, "t3"), version);
+            yield* fs.utimes(wasm, mtime, mtime);
+            yield* fs.utimes(index, mtime, mtime);
+            const archivePath = path.join(stageRoot, `t3-${version}-linux-x64.tar.gz`);
+            yield* writeLinuxCliArchive({ stageRoot, stem, archivePath });
+
+            const output = path.join(stageRoot, "extracted");
+            yield* fs.makeDirectory(output);
+            const extract = yield* processes.spawn(
+              ChildProcess.make("tar", ["-xzf", archivePath, "-C", output, "--strip-components=1"]),
+            );
+            assert.equal(Number(yield* extract.exitCode), 0);
+            assert.equal(yield* fs.readFileString(path.join(output, "t3")), version);
+            assert.deepEqual(
+              new Uint8Array(
+                yield* fs.readFile(path.join(output, "client/assets", path.basename(wasm))),
+              ),
+              stable,
+            );
+            const indexStat = yield* fs.stat(path.join(output, "client/index.html"));
+            assert.deepEqual(indexStat.mtime, Option.some(mtime));
+            return yield* fs.readFile(archivePath);
+          });
+
+          const previous = yield* build(
+            "1.2.2-rc.5",
+            DateTime.toDateUtc(DateTime.makeUnsafe("2026-12-25")),
+          );
+          const next = yield* build(
+            "1.2.2-rc.6",
+            DateTime.toDateUtc(DateTime.makeUnsafe("2026-12-26")),
+          );
+          assert.deepEqual(previous.subarray(0, 128 * 1024), next.subarray(0, 128 * 1024));
+          assert.notDeepEqual(previous, next);
+        }).pipe(Random.withSeed("cli-archive-bytes")),
+      ),
+  );
+});
 
 const signedEnv = {
   T3CODE_CLI_MAC_SIGN_IDENTITY: "Developer ID Application: Test (TEAM)",

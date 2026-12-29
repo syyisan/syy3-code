@@ -33,7 +33,7 @@ export function sourceControlHostSecretName(slot: SourceControlHostSecretSlot): 
   const encode = (value: string) => Buffer.from(value, "utf8").toString("base64url");
   return slot.serverHost === null
     ? `source-control-${encode(slot.kind)}-${encode(slot.field)}`
-    : `source-control-${encode(slot.kind)}-${encode(slot.field)}-${encode(slot.serverHost.trim().toLowerCase())}`;
+    : `source-control-${encode(slot.kind)}-${encode(slot.field)}-${encode(slot.kind === "bitbucket-data-center" ? slot.serverHost : slot.serverHost.trim().toLowerCase())}`;
 }
 
 export function readSecretFieldValues(

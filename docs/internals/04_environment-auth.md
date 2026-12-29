@@ -34,6 +34,13 @@ model.
   read needs `providers:manage` on top of its method's scope, whether the reference is saved in
   settings or used once, as in a secret request answered with a reference. Typed values need only
   the method's scope. Clients hide the secret provider picker from sessions without it.
+- **Jira Cloud settings use the environment's secret store.** As with other issue trackers,
+  changing the connection or its project bindings takes `settings:write`. The client reads
+  connection status and binding metadata for issue links. The account email and token stay on the
+  server after submission. Jira signs requests only to the account's configured HTTPS
+  `<site>.atlassian.net` origin, with TLS verification and redirects disabled. Jira issue links
+  select a matching configured account. Issue content and attachments cannot choose a request
+  destination for the credential.
 - **Project scripts need `orchestration:operate`.** The host runs a saved project script itself,
   on worktree creation and on settle, so saving one needs `orchestration:operate` on top of
   `settings:write`, whether it arrives in a settings patch or a project update. - **A scheduled task's gate script needs `terminal:operate` to set and Full access to run.** The

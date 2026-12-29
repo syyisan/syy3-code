@@ -1,6 +1,6 @@
 # Source control
 
-syy3code integrates with GitHub, GitLab, Forgejo, Gitea, Bitbucket, Azure DevOps, GitCafe, TanStack
+syy3code integrates with GitHub, GitLab, Forgejo, Gitea, Bitbucket Cloud, Bitbucket Data Center, Azure DevOps, GitCafe, TanStack
 Source, and Cursor Origin to clone and publish repositories, create pull requests, and review changes.
 
 ## Review turn changes
@@ -96,7 +96,7 @@ glab auth login
 Images and videos uploaded to a private project's merge requests load through this login on GitLab
 17.4 and later. Older versions show them as unavailable.
 
-### Bitbucket
+### Bitbucket Cloud
 
 Open **Settings → Source control & issues**, expand **Bitbucket**, and enter one of:
 
@@ -133,6 +133,25 @@ For a background service, put these `KEY=VALUE` entries in
 [`service.env`](./background-service.md#configure-the-service-environment)
 under syy3code home, then run `syy3code service restart`. Service installation and updates
 preserve that file.
+
+### Bitbucket Data Center
+
+In **Settings → Source control & issues → Bitbucket Data Center**, select the environment that can
+reach your server. Enter the address you use to open Bitbucket, including its port and context path,
+such as `https://git.example.com:8443/bitbucket`. An address without a scheme uses HTTPS. For a
+private certificate authority, set `NODE_EXTRA_CA_CERTS` on the syy3code server and restart it.
+Only use an explicit `http://` address on a network you trust, since it sends the token in cleartext.
+
+In Bitbucket, create a personal token under **Manage account → HTTP access tokens**. Give it
+repository read access to view pull requests and repository write access for the actions your
+account can take. Then enter it in **HTTP access token** and select **Rescan**. Each environment
+connects to one Data Center server. Changing the server address clears the saved token, so enter a
+token for the new address. Select **Remove** to clear the connection.
+
+Use `PROJECT/repository` for a project repository or `~user/repository` for a personal one.
+Git clone and push use the environment's Git credentials. Private attachments open in Bitbucket
+using your browser session. After a pull request changes, refresh it and review the current version
+before merging or declining it. Use an updated web or desktop client for version-checked actions.
 
 ### Azure DevOps
 
@@ -318,7 +337,7 @@ for ten minutes during a GitHub outage; new credentials must be verified first. 
 an uncertain result is never automatically retried elsewhere. Listings, diffs, and checkout or
 PR creation from Git actions continue to use the project's environment.
 
-For Azure DevOps, use the host website to change comments. Bitbucket does not support reopening a
+For Azure DevOps, use the host website to change comments. Bitbucket Cloud does not support reopening a
 declined pull request.
 
 ### Review guides
@@ -473,12 +492,23 @@ each can be loaded further on its own. Agents file new issues in the first team 
 connect another Linear workspace or user, add another account in the same place; each project
 reads its teams through the account you picked them under.
 
+To list Jira Cloud issues, open **Settings → Source control & issues → Issue trackers** on the
+environment that hosts your project. Enter your Jira site (for example, `yourteam.atlassian.net`)
+and the email of your Atlassian account. Create an API token without scopes in your
+[Atlassian account](https://support.atlassian.com/atlassian-account/docs/manage-api-tokens-for-your-atlassian-account/)
+and save it in the token field. Choose the Jira projects you want to list. Use **Add account** to
+connect another Jira site, or disconnect an account to remove its bindings.
+
+Comments on Jira Service Management issues start as **Internal note**. Choose **Reply to customer**
+to send the current comment to the customer. Open Jira to view attachments or edit descriptions
+that contain formatting the Markdown editor cannot preserve.
+
 Select an issue to open it beside the list: description, comments, state changes, linked pull
 requests, labels, assignees, and reactions. Linked pull requests open in the same panel. You can
 comment, edit the title and description, change labels and assignees, react, and move it to
 another state when the tracker and your account allow it. Where a GitHub repository has issue
 statuses (Backlog, Todo, In progress, and so on), those are the states you move between, as a
-Linear team's workflow states are; elsewhere you close or reopen, with a close reason where the
+Linear team’s or Jira project’s workflow states are; elsewhere you close or reopen, with a close reason where the
 tracker records one. An issue read through a project that does not own its repository is shown read-only.
 
 An issue can be kept with a thread the way a pull request can: open it beside the thread (issue

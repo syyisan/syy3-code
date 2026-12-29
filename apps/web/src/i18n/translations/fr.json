@@ -14779,5 +14779,16 @@
   "bb1b1c48b259bbf1": "Relire les textes d'accueil",
   "567338e7c98df1d6": "Passer l'éditeur à la nouvelle API",
   "055669b2b8da8f6d": "Comprendre pourquoi la barre latérale saute quand on redimensionne la fenêtre en vue partagée",
-  "6a9f6e062d32e334": "{count, plural, one {# sous-agent en cours} other {# sous-agents en cours}}"
+  "6a9f6e062d32e334": "{count, plural, one {# sous-agent en cours} other {# sous-agents en cours}}",
+  "b40c70c4488dcebe": "Non connecté. Ajoutez votre jeton d’API pour afficher les tickets.",
+  "c3ab6f9e8b29fbf1": "Connecté en tant que {account} · Aucun projet associé. Associez-en un à un projet Jira pour afficher ses tickets.",
+  "eb1fd384ad5919dd": "Note interne",
+  "b45f0b467e9406d0": "Répondre au client",
+  "78909ed5f7b2b3ce": "Renseignez tous les champs d’identification.",
+  "c541590ddeba4273": "Site",
+  "85ee419ba6315715": "Adresse e-mail du compte",
+  "1c51cc6b000c4ced": "Ajoutez l’URL de votre serveur Bitbucket et un jeton d’accès HTTP dans Paramètres → Gestion de versions et tickets.",
+  "85912b13636575fa": "Jeton d’accès HTTP",
+  "15a3cd5d6b4bcc7e": "L’adresse à laquelle vous ouvrez Bitbucket, y compris tout chemin après l’hôte.",
+  "8e2990dfd4ca414f": "Créez-le dans Bitbucket sous Manage account → HTTP access tokens, avec un accès en écriture aux dépôts."
 }

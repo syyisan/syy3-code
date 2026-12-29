@@ -156,7 +156,10 @@ describe("VikunjaIssueTracker", () => {
   it.effect("probes credentials and returns non-archived projects as scopes", () =>
     Effect.gen(function* () {
       const tracker = yield* VikunjaIssueTracker.make;
-      const result = yield* tracker.probeCredential("tk_secret", "https://vikunja.example.com/");
+      const result = yield* tracker.probeCredential(
+        { token: "tk_secret", fields: {} },
+        "https://vikunja.example.com/",
+      );
       expect(result).toEqual({
         account: "alice",
         host: "vikunja.example.com",

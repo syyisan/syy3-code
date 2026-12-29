@@ -7,7 +7,7 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import type * as Option from "effect/Option";
 
-import type { IssueTrackerApi, IssueTrackerError } from "./IssueTracker.ts";
+import type { IssueTrackerApi, IssueTrackerCredential, IssueTrackerError } from "./IssueTracker.ts";
 
 export class IssueTrackerHost extends Context.Service<
   IssueTrackerHost,
@@ -16,7 +16,7 @@ export class IssueTrackerHost extends Context.Service<
       /** Read fresh on each call, so a credential saved in Settings applies without a restart. */
       readonly get: (
         tracker: IssueTrackerKind,
-      ) => Effect.Effect<Option.Option<string>, IssueTrackerError>;
+      ) => Effect.Effect<Option.Option<IssueTrackerCredential>, IssueTrackerError>;
       /** Stored instance base URL for self-hosted standalone trackers, scoped to the active account. */
       readonly getBaseUrl?: (
         tracker: IssueTrackerKind,
@@ -58,6 +58,7 @@ export function asIssueTrackerAccount(
   const wrapped: { readonly [K in keyof IssueTrackerApi]-?: IssueTrackerApi[K] | undefined } = {
     kind: api.kind,
     capabilities: api.capabilities,
+    supportsCommentAudiences: api.supportsCommentAudiences,
     getViewer: (input) => as(api.getViewer(input)),
     listIssues: (input) => as(api.listIssues(input)),
     getIssueSummaries: getIssueSummaries && ((input) => as(getIssueSummaries(input))),

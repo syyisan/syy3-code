@@ -14775,5 +14775,16 @@
   "bb1b1c48b259bbf1": "Revisar los textos de bienvenida",
   "567338e7c98df1d6": "Actualizar el editor a la nueva API",
   "055669b2b8da8f6d": "Averiguar por qué la barra lateral salta al cambiar el tamaño de la ventana en vista dividida",
-  "6a9f6e062d32e334": "{count, plural, one {# subagente en ejecución} other {# subagentes en ejecución}}"
+  "6a9f6e062d32e334": "{count, plural, one {# subagente en ejecución} other {# subagentes en ejecución}}",
+  "b40c70c4488dcebe": "Sin conexión. Añade tu token de API para ver las incidencias.",
+  "c3ab6f9e8b29fbf1": "Conectado como {account} · Aún no hay proyectos vinculados. Vincula uno a un proyecto de Jira para ver sus incidencias.",
+  "eb1fd384ad5919dd": "Nota interna",
+  "b45f0b467e9406d0": "Responder al cliente",
+  "78909ed5f7b2b3ce": "Completa todos los campos de credenciales.",
+  "c541590ddeba4273": "Sitio",
+  "85ee419ba6315715": "Correo de la cuenta",
+  "1c51cc6b000c4ced": "Añade la URL de tu servidor de Bitbucket y un token de acceso HTTP en Ajustes → Control de versiones e issues.",
+  "85912b13636575fa": "Token de acceso HTTP",
+  "15a3cd5d6b4bcc7e": "La dirección en la que abres Bitbucket, incluida cualquier ruta después del host.",
+  "8e2990dfd4ca414f": "Créalo en Bitbucket, en Manage account → HTTP access tokens, con acceso de escritura a los repositorios."
 }

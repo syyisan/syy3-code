@@ -1,3 +1,4 @@
+import { JIRA_KIND, parseJiraIssueUrl } from "@t3tools/issue-tracker-jira/shared/issueUrl";
 import {
   IssueTrackerKind,
   issueTrackerBindingScopes,
@@ -71,6 +72,8 @@ function parseStandaloneIssueLink(url: string, trackers?: IssueTrackerConnection
   }
   const linear = parseLinearIssueUrl(parsedUrl);
   if (linear !== null) return { tracker: LINEAR_KIND, link: linear };
+  const jira = parseJiraIssueUrl(parsedUrl);
+  if (jira !== null) return { tracker: JIRA_KIND, link: jira };
   if (trackers !== undefined) {
     for (const connection of [...trackers.trackers, ...(trackers.accounts ?? [])]) {
       if (
@@ -98,7 +101,11 @@ const LINEAR_LINK_HINT_PATTERN = new RegExp(
 
 /** A cheap pre-check, so text without such a link never asks for the bindings. */
 export function mayContainStandaloneIssueLink(text: string): boolean {
-  return LINEAR_LINK_HINT_PATTERN.test(text) || /\/tasks\/[1-9]\d*/u.test(text);
+  return (
+    LINEAR_LINK_HINT_PATTERN.test(text) ||
+    /\.atlassian\.net(?::443)?\/browse\//iu.test(text) ||
+    /\/tasks\/[1-9]\d*/u.test(text)
+  );
 }
 
 /**
