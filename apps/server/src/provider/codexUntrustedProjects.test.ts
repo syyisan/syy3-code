@@ -7,6 +7,10 @@ import * as Path from "effect/Path";
 
 import { codexUntrustedProjects } from "./codexUntrustedProjects.ts";
 
+/** How the keys spell a folder on the machine running the test. */
+const keyOf = (folder: string) =>
+  HostProcess.Platform.defaultValue() === "win32" ? folder.toLowerCase() : folder;
+
 it.layer(NodeServices.layer)("codexUntrustedProjects", (it) => {
   it.effect("covers every parent of the folder and of the folder a link leads to", () =>
     Effect.gen(function* () {
@@ -22,7 +26,7 @@ it.layer(NodeServices.layer)("codexUntrustedProjects", (it) => {
 
       const projects = yield* codexUntrustedProjects(link);
       for (const folder of [link, target, path.join(root, "repo"), root, path.parse(root).root]) {
-        assert.deepEqual(projects[folder], { trust_level: "untrusted" });
+        assert.deepEqual(projects[keyOf(folder)], { trust_level: "untrusted" });
       }
     }),
   );
@@ -46,7 +50,10 @@ it.layer(NodeServices.layer)("codexUntrustedProjects", (it) => {
       yield* fileSystem.symlink(path.join(outside, "app"), path.join(repo, "app"));
 
       const projects = yield* codexUntrustedProjects(path.join(start, "middle", "app"));
-      assert.containsAllKeys(projects, [repo, outside, path.join(outside, "app"), start]);
+      assert.containsAllKeys(
+        projects,
+        [repo, outside, path.join(outside, "app"), start].map(keyOf),
+      );
     }),
   );
 
