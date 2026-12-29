@@ -298,7 +298,12 @@ export const resolveBranchTarget = Effect.fn("PullRequestsToolkit.resolveBranchT
     ownRepository && link?.snapshot?.headBranch === branch
       ? Effect.succeed(true)
       : git.checkedOutPullRequest({ cwd, branch, url: target.url });
-  if (watching === false && link?.watch !== undefined && (yield* locallyConfirmed())) {
+  // Stopping needs no host: a watched PR last seen on this branch is safe to stop watching.
+  if (
+    watching === false &&
+    link?.watch !== undefined &&
+    (link.snapshot?.headBranch === branch || (yield* locallyConfirmed()))
+  ) {
     return { target, summary: undefined };
   }
 

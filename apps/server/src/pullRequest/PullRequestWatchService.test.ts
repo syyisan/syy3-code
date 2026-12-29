@@ -333,14 +333,21 @@ describe("PullRequestWatchService", () => {
           wakes: 0,
         },
       });
-      const offline = yield* makeHarness({
-        thread: { ...branchThread, pullRequests: [watched] },
-        readFailure: authFailure,
-      });
-      expect(yield* offline.setWatching(false, {})).toMatchObject({ number: 9, wasWatching: true });
-      expect(offline.reads()).toBe(0);
-      expect(offline.addressedLookups()).toBe(0);
-      expect(yield* Ref.get(offline.commands)).toMatchObject([{ number: 9, watching: false }]);
+      // The repository can still be unread right after the server starts.
+      for (const project of [makeProject(), { ...makeProject(), repositoryIdentity: null }]) {
+        const offline = yield* makeHarness({
+          thread: { ...branchThread, pullRequests: [watched] },
+          project,
+          readFailure: authFailure,
+        });
+        expect(yield* offline.setWatching(false, {})).toMatchObject({
+          number: 9,
+          wasWatching: true,
+        });
+        expect(offline.reads()).toBe(0);
+        expect(offline.addressedLookups()).toBe(0);
+        expect(yield* Ref.get(offline.commands)).toMatchObject([{ number: 9, watching: false }]);
+      }
     }),
   );
 
