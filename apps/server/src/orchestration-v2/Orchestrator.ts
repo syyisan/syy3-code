@@ -13192,9 +13192,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               (cause) => new OrchestratorProjectionError({ threadId: command.threadId, cause }),
             ),
           );
-        const requests = turnItems.filter(
-          (item) => item.type === "handoff_request" && item.handoffStatus === "accepted",
-        );
+        const requests = turnItems
+          .filter((item) => item.type === "handoff_request")
+          .filter((item) => item.handoffStatus === "accepted");
         // Old cards can belong to earlier moves to the same peer. The original command's
         // events identify exactly which card this move accepted.
         const legacyRequestIds = new Set<TurnItemId>();
