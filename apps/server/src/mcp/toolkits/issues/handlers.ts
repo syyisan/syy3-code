@@ -14,6 +14,7 @@ import * as Option from "effect/Option";
 import * as IssueService from "../../../issue/IssueService.ts";
 import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
 import * as ThreadIssueService from "../../../orchestration-v2/ThreadIssueService.ts";
+import { endedNote } from "../../../sourceControl/mergedListPage.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import {
@@ -177,6 +178,7 @@ const make = Effect.gen(function* () {
           state: input.state ?? "open",
           ...(input.query === undefined ? {} : { query: input.query }),
           ...(input.limit === undefined ? {} : { limit: input.limit }),
+          cutToLimit: true,
           ...(input.cursors === undefined ? {} : { cursors: input.cursors }),
         });
         return {
@@ -197,10 +199,26 @@ const make = Effect.gen(function* () {
             commentCount: entry.commentCount,
           })),
           nextCursors: result.nextCursors,
-          errors: result.errors.map((error) => ({
-            projectId: error.projectId,
-            message: error.message,
-          })),
+          errors: [
+            ...result.errors.map((error) => ({
+              projectId: error.projectId,
+              message: error.message,
+            })),
+            ...(result.ended ?? []).map(({ projectId, host, scope }) => ({
+              projectId,
+              message: endedNote({
+                name: scope,
+                rows: "issues",
+                cursorField: Object.keys(result.nextCursors).length === 0 ? null : "nextCursors",
+                searches:
+                  result.trackers.find((tracker) => tracker.host === host)?.capabilities?.search ===
+                  true,
+                query: input.query,
+                state: input.state,
+                limit: input.limit,
+              }),
+            })),
+          ],
         };
       }),
     ),
@@ -229,6 +247,7 @@ const make = Effect.gen(function* () {
             author: comment.author?.login ?? null,
             body: comment.body,
             createdAt: comment.createdAt,
+            ...(comment.internal === true ? { internal: true } : {}),
           })),
           commentsTruncated: detail.commentsCursor !== null || detail.commentsUnavailable === true,
           linkedPullRequests: detail.linkedPullRequests.map((pullRequest) => ({
@@ -267,7 +286,11 @@ const make = Effect.gen(function* () {
     comment_on_issue: McpToolAccess.writesWithCapability((input) =>
       Effect.gen(function* () {
         const target = yield* resolveTarget(input);
-        yield* issues.comment({ ...refOf(target), body: input.body });
+        yield* issues.comment({
+          ...refOf(target),
+          body: input.body,
+          ...(input.audience === undefined ? {} : { audience: input.audience }),
+        });
         return identityOf(target);
       }),
     ),
@@ -293,6 +316,11 @@ const make = Effect.gen(function* () {
             operation: "link",
             detail: `Project ${projectId} has no ${target.host} issue tracker for ${target.scope}.`,
           });
+        }
+        // The linked row already has its name, and linking again changes nothing.
+        const linked = thread.issues?.find((link) => threadIssueKeysEqual(link, target));
+        if (linked !== undefined) {
+          return { ...identityOf(target), url: target.url ?? linked.url, alreadyLinked: true };
         }
         // Reading the issue proves it exists and names it for the thread's row.
         const issue = target.issue ?? (yield* issues.linkMetadata(refOf(target)));

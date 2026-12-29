@@ -45,7 +45,6 @@ import {
   type ProviderRemarkCursor,
   PullRequestProviderError,
 } from "@t3tools/source-control-core/server/PullRequestProvider";
-import { agentPullRequestActivity } from "../pullRequest/agentPullRequestActivity.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
@@ -820,11 +819,7 @@ export const make = Effect.gen(function* () {
     };
     if (Exit.isFailure(activityRead)) yield* readFailed(activityRead.cause);
     const page = Exit.isSuccess(activityRead)
-      ? Option.getOrUndefined(
-          Option.map(activityRead.value, (activity) =>
-            agentPullRequestActivity(activity, detail.provider),
-          ),
-        )
+      ? Option.getOrUndefined(activityRead.value)
       : undefined;
     let remarks: ReadonlyArray<PullRequestComment> | null = null;
     let reread = false;
