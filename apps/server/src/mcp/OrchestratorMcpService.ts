@@ -44,6 +44,7 @@ import {
   type OrchestratorMcpThreadListInput,
   type OrchestratorMcpThreadListItem,
   type OrchestratorMcpThreadListResult,
+  type OrchestratorMcpThreadListRow,
   type OrchestratorMcpThreadReadInput,
   type OrchestratorMcpThreadReadResult,
   type OrchestratorMcpThreadRun,
@@ -52,6 +53,8 @@ import {
   type OrchestratorMcpThreadTimelineItem,
   type OrchestratorMcpThreadWaitInput,
   type OrchestratorMcpThreadWaitResult,
+  liveQuestionRequestIds,
+  orchestratorMcpQueueSendNext,
   type ProviderInteractionMode,
   type ProviderOptionDescriptor,
   type ProviderOptionSelection,
@@ -93,6 +96,7 @@ import {
 } from "../sourceControl/threadPullRequests.ts";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
+import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
@@ -159,19 +163,20 @@ import {
   withoutAgentModePicks,
 } from "./delegatedTaskModes.ts";
 import {
+  DEFAULT_WAIT_TIMEOUT_MS,
+  MAX_WAIT_TIMEOUT_MS,
   assertTargetWithinLimits,
   isLiveCallerShell,
+  launchCommandId,
   readableDelegatedTaskId,
   threadNotFound,
+  validateThreadWaitTimeoutMs,
 } from "./threadAccess.ts";
 import { WITHHELD, withoutWebhookUrlToken } from "../scheduledTasks/webhookUrlToken.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import * as RemoteDelegation from "../peer/RemoteDelegation.ts";
 
-// Return recoverable handles before common MCP client timeouts expire.
-const DEFAULT_WAIT_TIMEOUT_MS = 30_000;
-const MAX_WAIT_TIMEOUT_MS = 45_000;
 const DEFAULT_SECRET_REQUEST_TIMEOUT_MS = 10 * 60 * 1_000;
 const MAX_SECRET_REQUEST_TIMEOUT_MS = 60 * 60 * 1_000;
 const TASK_WAKE_EVENTS = [
@@ -1157,9 +1162,64 @@ function listItemFromShell(
     parentThreadId: shell.lineage.parentThreadId,
     relationshipToParent: shell.lineage.relationshipToParent,
     ...(shell.delegatedFrom == null ? {} : { delegatedFrom: shell.delegatedFrom }),
+    ...(shell.archivedAt == null ? {} : { archivedAt: DateTime.formatIso(shell.archivedAt) }),
     itemCount: shell.visibleItemCount,
     createdAt: DateTime.formatIso(shell.createdAt),
     updatedAt: DateTime.formatIso(shell.updatedAt),
+  };
+}
+
+const withoutUnset = <T extends object>(fields: T) =>
+  Object.fromEntries(
+    Object.entries(fields).filter(
+      ([, value]) => Boolean(value) && !(Array.isArray(value) && value.length === 0),
+    ),
+  ) as Partial<T>;
+
+/**
+ * A listed thread for the caller. Only a thread's agent gets the short row: the CLI and linked
+ * environments can run an older version, whose schema needs every field.
+ */
+export function threadListRowFor(
+  scope: Pick<McpInvocationScope, "thread">,
+  listedProjectId: ProjectId | null,
+  item: OrchestratorMcpThreadListRow,
+): OrchestratorMcpThreadListRow {
+  if (scope.thread === undefined) return item;
+  const {
+    projectId,
+    latestRunId: _latestRunId,
+    interactionMode,
+    linkedPullRequest,
+    pullRequests,
+    pullRequestCount,
+    openPullRequestCount,
+    settled: _settled,
+    snoozed: _snoozed,
+    pinned,
+    blockedOnThreadWait,
+    pendingBackgroundTasks,
+    waitingForInput,
+    parentThreadId,
+    relationshipToParent,
+    ...row
+  } = item;
+  return {
+    ...row,
+    ...(projectId === listedProjectId ? {} : { projectId }),
+    ...(interactionMode === "default" ? {} : { interactionMode }),
+    ...withoutUnset({
+      linkedPullRequest,
+      pullRequests,
+      pullRequestCount,
+      openPullRequestCount,
+      pinned,
+      blockedOnThreadWait,
+      pendingBackgroundTasks,
+      waitingForInput,
+      parentThreadId,
+      relationshipToParent,
+    }),
   };
 }
 
@@ -1177,7 +1237,10 @@ function threadDetailPullRequests(
 
 function threadDetail(
   scope: McpInvocationScope,
-  projection: Pick<OrchestrationV2ThreadProjection, "thread" | "runs" | "runtimeRequests">,
+  projection: Pick<
+    OrchestrationV2ThreadProjection,
+    "thread" | "runs" | "runtimeRequests" | "providerTurns"
+  >,
   runCount: number,
   itemCount: number,
   shell: OrchestrationV2ThreadShell,
@@ -1187,6 +1250,7 @@ function threadDetail(
   const latest = ThreadManagementService.latestRun(projection);
   const active = ThreadManagementService.latestActiveRun(projection);
   const { blockedOnThreadWait, pendingBackgroundTasks = [] } = threadBackgroundWork(shell);
+  const pendingQuestionRequestIds = liveQuestionRequestIds(projection);
   return {
     threadId: projection.thread.id,
     projectId: projection.thread.projectId,
@@ -1231,6 +1295,7 @@ function threadDetail(
     pendingRequestCount: projection.runtimeRequests.filter(
       (request) => request.status === "pending",
     ).length,
+    ...(pendingQuestionRequestIds.length === 0 ? {} : { pendingQuestionRequestIds }),
     archived: projection.thread.archivedAt !== null,
     ...threadSettlement(projection.thread),
     ...threadSnooze(shell, nowMs),
@@ -1532,7 +1597,7 @@ function timelineItemsWithinBudget(
  */
 function threadListRowsWithinBudget(
   envelope: Omit<OrchestratorMcpThreadListResult, "threads" | "nextCursor">,
-  rows: ReadonlyArray<OrchestratorMcpThreadListItem>,
+  rows: ReadonlyArray<OrchestratorMcpThreadListRow>,
 ): number {
   // The page ends with `null` or a cursor below `total`: count the wider of the two.
   let bytes = Math.max(
@@ -1553,6 +1618,7 @@ const PROVIDER_RECHECK_INTERVAL_MS = 15_000;
 
 const make = Effect.gen(function* () {
   const random = yield* SecureRandom.SecureRandom;
+  const digest = yield* Digest.Digest;
   const threadManagement = yield* ThreadManagementService.ThreadManagementService;
   const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
   const providerAdapters = yield* ProviderAdapterRegistry.ProviderAdapterRegistryV2;
@@ -3990,17 +4056,29 @@ const make = Effect.gen(function* () {
       }
       const listFailure = (error: unknown) =>
         failure("orchestration_error", `Unable to list threads: ${errorMessage(error)}`);
+      const archived = input.archived === true;
       // An empty list is no filter: clients that fill every optional field send `[]`.
       const statuses =
         input.statuses === undefined || input.statuses.length === 0
           ? null
           : new Set(input.statuses);
+      const threadId =
+        input.clientRequestId === undefined
+          ? undefined
+          : ThreadId.make(
+              yield* launchCommandId(scope.requestNamespace, input.clientRequestId).pipe(
+                Effect.provideService(Digest.Digest, digest),
+              ),
+            );
       const projectThreads = yield* threadManagement
         .listProjectThreads({
+          threadId,
           projectId: projectId ?? undefined,
           includeSubagents: input.includeSubagents !== false,
+          archived,
           // The index can rule out inactive threads. Shells still determine the exact status.
           liveCandidatesOnly:
+            !archived &&
             statuses !== null &&
             [...statuses].every((status) => LIVE_LISTED_THREAD_STATUSES.has(status)),
         })
@@ -4028,10 +4106,14 @@ const make = Effect.gen(function* () {
         threads.length === 0
           ? Effect.succeed([])
           : threadManagement
-              .getShellSnapshot({ location: "active", threadIds: threads.map(({ id }) => id) })
+              .getShellSnapshot({
+                location: archived ? "archive" : "active",
+                threadIds: threads.map(({ id }) => id),
+              })
               .pipe(
                 Effect.map((snapshot) => {
-                  const shellsById = new Map(snapshot.threads.map((shell) => [shell.id, shell]));
+                  const shells = archived ? snapshot.archivedThreads : snapshot.threads;
+                  const shellsById = new Map(shells.map((shell) => [shell.id, shell]));
                   return threads.flatMap(({ id }) => shellsById.get(id) ?? []);
                 }),
                 Effect.mapError(listFailure),
@@ -4058,7 +4140,9 @@ const make = Effect.gen(function* () {
         counted = page;
       }
       const currentThreadId = parent?.thread.id ?? null;
-      const rows = page.map((shell) => listItemFromShell(scope, shell, nowMs));
+      const rows = page.map((shell) =>
+        threadListRowFor(scope, projectId, listItemFromShell(scope, shell, nowMs)),
+      );
       const kept = threadListRowsWithinBudget({ projectId, currentThreadId, total }, rows);
       // A page cut short for size resumes at the first thread left out.
       const leftOut = page.at(kept);
@@ -4280,20 +4364,36 @@ const make = Effect.gen(function* () {
         ...(result.run.delegatedTaskId === undefined ? {} : { taskId: result.run.delegatedTaskId }),
         status: result.run.status,
         delivery: result.delivery,
+        ...(result.read === undefined ? {} : { read: result.read }),
+        // Fresh and result-asking sends always wait for their own turn, so nothing can deliver them sooner.
+        ...(input.mode === "queue" &&
+        !input.freshContext &&
+        input.outputSchema === undefined &&
+        input.threadId !== parent?.thread.id
+          ? {
+              next: orchestratorMcpQueueSendNext(result.delivery, {
+                ...(scope.client?.linked === true ? { environmentId: scope.environmentId } : {}),
+                threadId: input.threadId,
+                queuedRunId: result.run.id,
+              }),
+            }
+          : {}),
       } satisfies OrchestratorMcpThreadSendResult;
     }),
     waitForThread: Effect.fn("OrchestratorMcpService.waitForThread")(function* (scope, input) {
       const { parent, target } = yield* loadScopedThread(scope, input.threadId, []);
+      // Older linked peers send 50 s wait slices and treat invalid_request as terminal.
+      const timeoutMs =
+        scope.client?.linked === true
+          ? Math.min(MAX_WAIT_TIMEOUT_MS, Math.max(1, input.timeoutMs ?? DEFAULT_WAIT_TIMEOUT_MS))
+          : yield* validateThreadWaitTimeoutMs(input.timeoutMs);
       const result = yield* threadManagement
         .waitForThread({
           projectId: target.thread.projectId,
           threadId: input.threadId,
           ...(input.runId === undefined ? {} : { runId: input.runId }),
           ...(scope.questionCursor !== undefined ? { questionCursor: scope.questionCursor } : {}),
-          timeoutMs: Math.min(
-            MAX_WAIT_TIMEOUT_MS,
-            Math.max(1, input.timeoutMs ?? DEFAULT_WAIT_TIMEOUT_MS),
-          ),
+          timeoutMs,
           ...(input.untilDelegatedWorkSettled === true ? { untilDelegatedWorkSettled: true } : {}),
           ...(input.untilOutput === true ? { untilOutput: true } : {}),
         })
@@ -4467,6 +4567,7 @@ export const layer: Layer.Layer<
   OrchestratorMcpService,
   never,
   | SecureRandom.SecureRandom
+  | Digest.Digest
   | ThreadManagementService.ThreadManagementService
   | ThreadLaunchService.ThreadLaunchService
   | GitVcsDriver.GitVcsDriver

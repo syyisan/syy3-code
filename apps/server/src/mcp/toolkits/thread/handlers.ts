@@ -1,5 +1,6 @@
 import {
   type CommandId,
+  INDEFINITE_SNOOZE_UNTIL,
   reportedScheduledRunStatus,
   type ProviderUserInputAnswers,
   type RuntimeRequestId,
@@ -473,7 +474,23 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
             }));
           }
           case "promote_to_steer": {
-            const targetRunId = yield* required(input.targetRunId, "targetRunId");
+            const { targetRunId } = input;
+            if (targetRunId === undefined) {
+              const { threads, projection } = yield* readThread(input.threadId);
+              const steered = yield* threads
+                .steerQueuedRun({
+                  threadId: projection.thread.id,
+                  commandId: yield* newCommandId(),
+                  queuedRunId: runId,
+                })
+                .pipe(Effect.mapError(dispatchFailure));
+              if (steered) return { delivery: "steered" as const };
+              return yield* new OrchestratorMcpFailure({
+                code: "invalid_request",
+                message:
+                  "The thread has no running turn that can take this message now, so it stays queued.",
+              });
+            }
             return yield* dispatch(input.threadId, (common) => ({
               ...common,
               type: "queued-message.promote-to-steer",
@@ -507,13 +524,11 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
       let command: OrchestrationV2Command;
       switch (input.action) {
         case "snooze":
-          if (input.snoozedUntil === undefined) {
-            return yield* new OrchestratorMcpFailure({
-              code: "invalid_request",
-              message: "snooze requires snoozedUntil.",
-            });
-          }
-          command = { ...common, type: "thread.snooze", snoozedUntil: input.snoozedUntil };
+          command = {
+            ...common,
+            type: "thread.snooze",
+            snoozedUntil: input.snoozedUntil ?? INDEFINITE_SNOOZE_UNTIL,
+          };
           break;
         case "unsnooze":
         case "unsettle":
