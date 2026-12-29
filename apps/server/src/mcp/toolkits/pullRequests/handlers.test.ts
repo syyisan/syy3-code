@@ -35,6 +35,7 @@ import { McpSchema, type Tool } from "effect/ai";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 
 import * as GitManager from "../../../git/GitManager.ts";
+import * as GitVcsDriver from "../../../vcs/GitVcsDriver.ts";
 import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
 import {
   type PullRequestTestThread,
@@ -233,6 +234,11 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
       withSharedProjectReads: (effect) => effect,
       addressedProject: () => Effect.succeed(project ?? undefined),
       ...options.pullRequests,
+      summary: (ref, readOptions) =>
+        readOptions?.bypassCache === true && thread?.branchPullRequest != null
+          ? Effect.succeed({ headBranch: "tools" } as never)
+          : (options.pullRequests?.summary?.(ref, readOptions) ??
+            Effect.die("pullRequests.summary is not mocked")),
     }),
     Layer.mock(GitManager.GitManager)({
       pullRequestDetail: ({ reference }) =>
@@ -263,6 +269,9 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
           return { detail, activity, diff: diffResult };
         }),
       ...options.git,
+    }),
+    Layer.mock(GitVcsDriver.GitVcsDriver)({
+      readCurrentBranch: () => Effect.succeed(thread?.branch ?? null),
     }),
     Layer.mock(WorkspaceFolders.WorkspaceFolders)({
       forThread: () =>
@@ -1042,6 +1051,7 @@ describe("source control tools", () => {
   const branchThread = {
     ...makeThread([]),
     worktreePath: "/workspace/worktree",
+    branch: "tools",
     branchPullRequest: {
       projectId: PROJECT_ID,
       repository: "t3tools/t3code",
@@ -1401,6 +1411,7 @@ describe("source control tools", () => {
         comments: [comment("x".repeat(20_000))],
       });
       const listed: Array<PullRequestListInput & { readonly brief?: boolean }> = [];
+      const longCursor = "resume:" + JSON.stringify({ cursor: "x".repeat(4096), sent: ["1"] });
       let firstResolved = false;
       const harness = yield* makeHarness({
         thread: branchThread,
@@ -1433,7 +1444,7 @@ describe("source control tools", () => {
                 entries: [],
                 errors: [],
                 truncated: input.cursors === undefined,
-                nextCursors: input.cursors === undefined ? { "t3tools/t3code": "page-2" } : {},
+                nextCursors: input.cursors === undefined ? { "t3tools/t3code": longCursor } : {},
               }),
             ),
         },
@@ -1461,7 +1472,7 @@ describe("source control tools", () => {
       yield* harness.call("pull_request_list", { cursor: page.nextCursor! });
       expect(listed.map((input) => input.cursors)).toEqual([
         undefined,
-        { "t3tools/t3code": "page-2" },
+        { "t3tools/t3code": longCursor },
       ]);
       expect(listed).toMatchObject([{ brief: true }, { brief: true }]);
       const invalid = yield* harness
@@ -1511,6 +1522,131 @@ describe("source control tools", () => {
         .call("pull_request_update", { title: "New title" })
         .pipe(Effect.flip);
       expect(error._tag).toBe("PullRequestBranchHasNoneError");
+    }),
+  );
+
+  it.effect("refuses a stale branch PR and an old project's same-named branch by default", () =>
+    Effect.gen(function* () {
+      const stale = yield* makeHarness({
+        thread: { ...branchThread, branch: "new" },
+        pullRequests: {
+          detail: () => Effect.succeed(detail),
+          activity: () => Effect.succeed(activity),
+        },
+      });
+      const guideError = yield* stale.call("read_pull_request_guide", {}).pipe(Effect.flip);
+      expect(guideError._tag).toBe("PullRequestBranchHasNoneError");
+
+      const oldProject = yield* makeHarness({
+        thread: {
+          ...makeThread([
+            makeLink(43, {
+              source: "created",
+              repository: "other/project",
+              url: "https://github.com/other/project/pull/43",
+              headBranch: "tools",
+            }),
+          ]),
+          branch: "tools",
+        },
+        pullRequests: {
+          detail: () => Effect.succeed(detail),
+          activity: () => Effect.succeed(activity),
+        },
+      });
+      const readError = yield* oldProject.call("pull_request_read", {}).pipe(Effect.flip);
+      expect(readError._tag).toBe("PullRequestBranchHasNoneError");
+    }),
+  );
+
+  it.effect("continues check, full comment and artifact reads only for their PR", () =>
+    Effect.gen(function* () {
+      const body =
+        "<details><summary>Details</summary>" + "Full finding. ".repeat(30) + "</details>";
+      const botComment = {
+        id: "status",
+        kind: "issue-comment" as const,
+        author: { login: "ci", name: null, avatarUrl: null, isBot: true },
+        body,
+        createdAt: "2026-11-01T00:00:00Z",
+        url: null,
+        path: null,
+        reviewState: null,
+      };
+      let present = true;
+      let artifactReads = 0;
+      const harness = yield* makeHarness({
+        thread: branchThread,
+        pullRequests: {
+          detail: ({ number }) =>
+            Effect.succeed({
+              ...detail,
+              number,
+              provider: SourceControlProviderKind.make("github"),
+              url: `https://github.com/t3tools/t3code/pull/${number}`,
+              capabilities: { ...detail.capabilities, artifacts: true },
+            }),
+          activity: () =>
+            Effect.sync(() => ({
+              ...activity,
+              comments: present ? [botComment] : [],
+            })),
+          artifacts: ({ page }) =>
+            Effect.sync(() => {
+              artifactReads++;
+              return {
+                items:
+                  page === 1
+                    ? []
+                    : [
+                        {
+                          number: 17,
+                          name: "Report",
+                          author: null,
+                          body: "Content",
+                          markdown: null,
+                          commitSha: "abc123",
+                          type: "generic",
+                          updatedAt: "2026-11-01T00:00:00Z",
+                          truncated: false,
+                        },
+                      ],
+                hasNextPage: page === 1,
+              };
+            }),
+        },
+      });
+      const first = yield* harness.call("pull_request_read", {
+        number: 42,
+        include: ["checks", "comments"],
+        artifact: 17,
+      });
+      const checks = first.passedAndSkippedRunsCursor!;
+      const full = first.conversation!.comments![0]!.fullTextCursor!;
+      const artifacts = first.artifacts!.nextCursor!;
+      for (const cursor of [checks, full, artifacts]) {
+        const error = yield* harness
+          .call("pull_request_read", { number: 43, cursor })
+          .pipe(Effect.flip);
+        expect(error._tag).toBe("PullRequestCursorInvalidError");
+      }
+      expect(artifactReads).toBe(1);
+      expect(
+        (yield* harness.call("pull_request_read", { number: 42, cursor: checks })).checkRuns,
+      ).toContainEqual(expect.objectContaining({ status: "success" }));
+      expect(
+        (yield* harness.call("pull_request_read", { number: 42, cursor: full })).conversation
+          ?.comments?.[0]?.body,
+      ).toBe(body);
+      expect(
+        (yield* harness.call("pull_request_read", { number: 42, cursor: artifacts })).artifacts
+          ?.items[0]?.body,
+      ).toBe("Content");
+      present = false;
+      const missing = yield* harness
+        .call("pull_request_read", { number: 42, cursor: full })
+        .pipe(Effect.flip);
+      expect(missing.message).toContain("The comment for this cursor was not found.");
     }),
   );
 
@@ -2963,6 +3099,8 @@ describe("source control tools", () => {
       const harness = yield* makeHarness({
         thread: branchThread,
         pullRequests: {
+          summary: () =>
+            Effect.succeed({ provider: SourceControlProviderKind.make("github") } as never),
           setLabels: (input) =>
             Effect.sync(() => void calls.push(["labels", input.labels, input.applied])),
           reviewerCandidates: (input) =>
@@ -3074,6 +3212,40 @@ describe("source control tools", () => {
           ["reopen", undefined],
         ]);
       }),
+  );
+
+  it.effect("refuses multiple writes on a versioned PR before editing it", () =>
+    Effect.gen(function* () {
+      const writes: string[] = [];
+      const harness = yield* makeHarness({
+        thread: branchThread,
+        pullRequests: {
+          summary: () => Effect.succeed({ providerVersion: 7, headBranch: "tools" } as never),
+          update: () => Effect.sync(() => void writes.push("update")),
+          runAction: ({ action }) => Effect.sync(() => void writes.push(action)),
+        },
+      });
+      for (const input of [
+        { title: "New title", state: "closed" },
+        { ready: false, state: "closed" },
+      ] as const) {
+        const error = yield* harness
+          .call("pull_request_update", {
+            ...input,
+            number: 42,
+            expectedProviderVersion: 7,
+          })
+          .pipe(Effect.flip);
+        expect(error.message).toContain("Update one operation at a time");
+      }
+      expect(writes).toEqual([]);
+      yield* harness.call("pull_request_update", {
+        number: 42,
+        state: "closed",
+        expectedProviderVersion: 7,
+      });
+      expect(writes).toEqual(["close"]);
+    }),
   );
 
   it.effect("returns OPENED_PULL_REQUEST_NEXT for top-level pull_request_create", () =>

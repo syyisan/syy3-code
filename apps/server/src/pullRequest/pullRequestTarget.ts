@@ -14,7 +14,8 @@ import {
   normalizeThreadPullRequestKey,
   threadPullRequestsOf,
 } from "../sourceControl/threadPullRequests.ts";
-import { pullRequestSyncKey } from "./pullRequestSyncKey.ts";
+import type { GitVcsDriver } from "../vcs/GitVcsDriver.ts";
+import { ownPullRequestRepositories, pullRequestSyncKey } from "./pullRequestSyncKey.ts";
 
 export interface PullRequestTarget {
   readonly url?: string | undefined;
@@ -43,10 +44,10 @@ export class PullRequestTargetIncompleteError extends Schema.TaggedError<PullReq
 
 export class PullRequestBranchHasNoneError extends Schema.TaggedError<PullRequestBranchHasNoneError>()(
   "PullRequestBranchHasNoneError",
-  {},
+  { cause: Schema.optional(Schema.Defect()) },
 ) {
   override get message(): string {
-    return "This thread's branch has no known PR. Pass number, or open one with pull_request_create.";
+    return "Could not confirm a PR for this thread's current branch and repository. Specify the PR explicitly.";
   }
 }
 
@@ -240,33 +241,45 @@ export const resolveBranchTarget = Effect.fn("PullRequestsToolkit.resolveBranchT
   thread: OrchestrationV2ThreadShell,
   project: OrchestrationProjectShell | undefined,
   readSummary: (ref: PullRequestRef) => Effect.Effect<PullRequestSummary, E>,
+  readCurrentBranch: GitVcsDriver["Service"]["readCurrentBranch"],
 ) {
-  // Status sync sets branchPullRequest later, so a PR this thread just opened counts too,
-  // unless it is another branch's.
-  const opened =
-    thread.branchPullRequest == null
-      ? threadPullRequestsOf(thread).findLast(
-          (link) =>
-            link.source === "created" &&
-            (link.snapshot === null || link.snapshot.headBranch === thread.branch),
-        )
-      : undefined;
-  const known = thread.branchPullRequest ?? opened;
+  if (thread.branch === null || project?.repositoryIdentity == null) {
+    return yield* new PullRequestBranchHasNoneError();
+  }
+  const known =
+    thread.branchPullRequest ??
+    threadPullRequestsOf(thread).findLast(
+      (link) =>
+        link.source === "created" &&
+        (link.snapshot === null || link.snapshot.headBranch === thread.branch),
+    );
   if (known === undefined) return yield* new PullRequestBranchHasNoneError();
-  // Its own URL names its host, which a project without a recognised remote cannot.
   const target = yield* resolveTarget(
     { url: known.url, repository: known.repository, number: known.number },
     project,
-  );
-  if (opened !== undefined && opened.snapshot === null) {
-    // Not synced yet, so only the host knows which branch it was opened from.
-    const summary = yield* readSummary({
-      projectId: thread.projectId,
-      host: target.host,
-      repository: target.repository,
-      number: target.number,
-    });
-    if (summary.headBranch !== thread.branch) return yield* new PullRequestBranchHasNoneError();
+  ).pipe(Effect.mapError((cause) => new PullRequestBranchHasNoneError({ cause })));
+  const ref = {
+    projectId: project.id,
+    host: target.host,
+    repository: target.repository,
+    number: target.number,
+  };
+  const key = pullRequestSyncKey(ref, project.repositoryIdentity);
+  if (
+    key === null ||
+    !ownPullRequestRepositories(project.repositoryIdentity).some(
+      ({ key: own }) => own.host === key.host && own.repository === key.repository,
+    )
+  ) {
+    return yield* new PullRequestBranchHasNoneError();
   }
+  const summary = yield* readSummary({ ...ref, allowStale: false }).pipe(
+    Effect.orElseSucceed(() => undefined),
+  );
+  if (summary?.headBranch !== thread.branch) return yield* new PullRequestBranchHasNoneError();
+  const currentBranch = yield* readCurrentBranch(thread.worktreePath ?? project.workspaceRoot).pipe(
+    Effect.orElseSucceed(() => null),
+  );
+  if (currentBranch !== thread.branch) return yield* new PullRequestBranchHasNoneError();
   return target;
 });

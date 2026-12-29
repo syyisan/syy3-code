@@ -14,6 +14,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 
+import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as PullRequestService from "./PullRequestService.ts";
 import {
@@ -90,6 +91,7 @@ export class PullRequestWatchService extends Context.Service<
 
 const make = Effect.gen(function* () {
   const engine = yield* Orchestrator.OrchestratorV2;
+  const gitVcs = yield* GitVcsDriver.GitVcsDriver;
   const pullRequests = yield* PullRequestService.PullRequestService;
   const random = yield* SecureRandom.SecureRandom;
   // Calls are ordered as they arrive. A start must not register its watch after a later stop
@@ -143,13 +145,11 @@ const make = Effect.gen(function* () {
       .pipe(Effect.mapError((cause) => new PullRequestWatchFailedError({ cause })));
     const target = namesPullRequest(input.target)
       ? yield* resolveTarget(input.target, project)
-      : yield* resolveBranchTarget(thread, project, (ref) =>
-          pullRequests.summary(ref).pipe(
-            Effect.catchTags({
-              PullRequestOperationError: (cause) =>
-                Effect.fail(new PullRequestWatchFailedError({ cause })),
-            }),
-          ),
+      : yield* resolveBranchTarget(
+          thread,
+          project,
+          (ref) => pullRequests.summary(ref, { recoverTransientFailure: false, bypassCache: true }),
+          gitVcs.readCurrentBranch,
         );
     const visibleLinks = threadPullRequestsOf(thread).filter(
       (link) => link.source !== "stack-dismissed",

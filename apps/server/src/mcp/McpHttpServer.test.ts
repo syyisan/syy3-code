@@ -118,6 +118,7 @@ const layerPullRequestsTest = McpHttpServer.layerPullRequestsToolkit.pipe(
       Layer.mock(PullRequestReviewGuideService.PullRequestReviewGuideService)({}),
       Layer.mock(PullRequestSyncReactor.PullRequestSyncReactor)({}),
       Layer.mock(PullRequestService.PullRequestService)({}),
+      Layer.mock(GitVcsDriver.GitVcsDriver)({}),
       Layer.mock(GitManager.GitManager)({}),
       Layer.mock(WorkspaceFolders.WorkspaceFolders)({}),
       Layer.mock(Orchestrator.OrchestratorV2)({}),
@@ -2076,6 +2077,7 @@ it.effect(
               Layer.mock(PullRequestService.PullRequestService)({
                 servesProject: (projectId) => Effect.succeed(projectId !== "project-noForgeToken"),
               }),
+              Layer.mock(GitVcsDriver.GitVcsDriver)({}),
               Layer.mock(GitManager.GitManager)({}),
               Layer.mock(WorkspaceFolders.WorkspaceFolders)({}),
               Layer.mock(Orchestrator.OrchestratorV2)({}),
@@ -2203,6 +2205,7 @@ it.effect("waits on a thread's unanswered forge lookup once, not once per MCP re
                     : Effect.succeed(false);
                 }),
             }),
+            Layer.mock(GitVcsDriver.GitVcsDriver)({}),
             Layer.mock(GitManager.GitManager)({}),
             Layer.mock(WorkspaceFolders.WorkspaceFolders)({}),
             Layer.mock(Orchestrator.OrchestratorV2)({}),

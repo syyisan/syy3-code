@@ -8,8 +8,6 @@ const ResumePoint = Schema.Struct({
   /** The host cursor the slice starts from; absent for the first slice. */
   cursor: Schema.optional(Schema.String),
   sent: Schema.Array(Schema.String),
-  /** A row of the slice that comes after every sent one, and when it was updated. */
-  last: Schema.optional(Schema.String),
 });
 type ResumePoint = typeof ResumePoint.Type;
 const ResumeJson = Schema.fromJsonString(ResumePoint);
@@ -34,7 +32,7 @@ export interface ListSlice<Row> {
  * Hosts resume only from their own cursors, some of them opaque. A slice the limit cuts is
  * therefore read again for the next page, without the rows already sent.
  */
-export function mergeListSlices<Row extends { readonly updatedAt: string }>(
+export function mergeListSlices<Row>(
   slices: ReadonlyArray<ListSlice<Row>>,
   options: {
     readonly limit: number | undefined;
@@ -53,14 +51,9 @@ export function mergeListSlices<Row extends { readonly updatedAt: string }>(
   /** Slices with more rows but no cursor short enough to reach them. */
   const ended: string[] = [];
   for (const slice of slices) {
-    const { cursor, sent, last } = slice.from;
+    const { cursor, sent } = slice.from;
     const read = new Set(slice.rows.map(options.idOf));
-    const marks = slice.rows.map((row) => `${options.idOf(row)} ${row.updatedAt}`);
-    // Newer rows push sent ones out of the slice, but only after `last`. While that one is still
-    // here, unchanged, a sent row that is missing has left the list.
-    const kept =
-      last !== undefined && marks.includes(last) ? sent.filter((id) => read.has(id)) : sent;
-    const pushedOut = kept.filter((id) => !read.has(id));
+    const pushedOut = sent.filter((id) => !read.has(id));
     let next = slice.nextCursor;
     if (cut.has(slice)) {
       const added = page.flatMap((entry) =>
@@ -68,14 +61,14 @@ export function mergeListSlices<Row extends { readonly updatedAt: string }>(
       );
       next = resumeCursor({
         cursor,
-        sent: [...kept, ...added],
-        last: pushedOut.length === 0 ? marks.at(-1) : last,
+        sent: [...sent, ...added],
       });
     } else if (next !== null && pushedOut.length > 0) {
       next = resumeCursor({ cursor: next, sent: pushedOut });
     }
     if (next === null) continue;
-    if (next.length > MAX_CURSOR_LENGTH) ended.push(slice.key);
+    // The capped MCP listing carries these inside its own cursor, outside the RPC size limit.
+    if (options.limit === undefined && next.length > MAX_CURSOR_LENGTH) ended.push(slice.key);
     else nextCursors[slice.key] = next;
   }
   return { rows: page.map(({ row }) => row), nextCursors, ended };

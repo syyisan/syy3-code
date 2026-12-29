@@ -18,6 +18,7 @@ import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 
+import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import {
   type PullRequestTestThread,
@@ -110,6 +111,7 @@ function makeLink(
 }
 
 interface HarnessOptions {
+  readonly checkedOutBranch?: string;
   readonly thread?: PullRequestTestThread | null;
   readonly project?: OrchestrationProjectShell | null;
   readonly readFailure?: PullRequestService.PullRequestError;
@@ -179,6 +181,9 @@ const makeHarness = Effect.fn("makePullRequestWatchHarness")(function* (
           ),
         ),
     }),
+    Layer.mock(GitVcsDriver.GitVcsDriver)({
+      readCurrentBranch: () => Effect.succeed(options.checkedOutBranch ?? thread?.branch ?? null),
+    }),
     Layer.succeed(SecureRandom.SecureRandom, testCrypto),
   );
   const service = yield* PullRequestWatchService.PullRequestWatchService.pipe(
@@ -192,6 +197,32 @@ const makeHarness = Effect.fn("makePullRequestWatchHarness")(function* (
 });
 
 describe("PullRequestWatchService", () => {
+  it.effect("refuses watch and unwatch of a saved PR after the checkout changes branches", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness({
+        thread: {
+          ...makeThread([]),
+          branch: "feature",
+          worktreePath: "/worktree",
+          branchPullRequest: {
+            projectId: PROJECT_ID,
+            repository: "t3tools/t3code",
+            number: 9,
+            url: "https://github.com/t3tools/t3code/pull/9",
+          },
+        },
+        checkedOutBranch: "other",
+      });
+      for (const watching of [true, false]) {
+        const error = yield* harness.setWatching(watching, {}).pipe(Effect.flip);
+        expect(error._tag).toBe("PullRequestBranchHasNoneError");
+      }
+      expect(yield* Ref.get(harness.commands)).toEqual([]);
+      yield* harness.setWatching(true, { number: 9 });
+      expect(yield* Ref.get(harness.commands)).toHaveLength(1);
+    }),
+  );
+
   it.effect("links an unlinked watch even while the host has a transient read failure", () =>
     Effect.gen(function* () {
       const cases: ReadonlyArray<readonly [HarnessOptions, boolean | undefined]> = [

@@ -5867,6 +5867,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       const service = yield* PullRequestWatchService.PullRequestWatchService.pipe(
         Effect.provide(
           PullRequestWatchService.layer.pipe(
+            Layer.provide(Layer.mock(GitVcsDriver.GitVcsDriver)({})),
             Layer.provide(NodeCrypto.layerSecureRandom),
             Layer.provide(
               Layer.succeed(Orchestrator.OrchestratorV2, {
@@ -5928,6 +5929,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       const service = yield* PullRequestWatchService.PullRequestWatchService.pipe(
         Effect.provide(
           PullRequestWatchService.layer.pipe(
+            Layer.provide(Layer.mock(GitVcsDriver.GitVcsDriver)({})),
             Layer.provide(NodeCrypto.layerSecureRandom),
             Layer.provide(
               Layer.mock(PullRequestService.PullRequestService)({
@@ -6000,6 +6002,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       const service = yield* PullRequestWatchService.PullRequestWatchService.pipe(
         Effect.provide(
           PullRequestWatchService.layer.pipe(
+            Layer.provide(Layer.mock(GitVcsDriver.GitVcsDriver)({})),
             Layer.provide(NodeCrypto.layerSecureRandom),
             Layer.provide(
               Layer.mock(PullRequestService.PullRequestService)({
