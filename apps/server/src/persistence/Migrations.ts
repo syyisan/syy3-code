@@ -203,6 +203,7 @@ import Migration200 from "./Migrations/200_ResumingMessageIndex.ts";
 import Migration201 from "./Migrations/201_RunningNativeSubagentIndex.ts";
 import Migration202 from "./Migrations/202_RefreshMultilineInlineCodeSearchText.ts";
 import Migration203 from "./Migrations/203_SharedSessionSubagentIndexes.ts";
+import Migration204 from "./Migrations/204_SubagentThreadIndex.ts";
 
 const migrationEntries = [
   [1, "OrchestrationEvents", Migration001],
@@ -389,6 +390,7 @@ const migrationEntries = [
   [201, "RunningNativeSubagentIndex", Migration201],
   [202, "RefreshMultilineInlineCodeSearchText", Migration202],
   [203, "SharedSessionSubagentIndexes", Migration203],
+  [204, "SubagentThreadIndex", Migration204],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);
