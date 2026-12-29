@@ -6,7 +6,9 @@ import * as ThreadCommandExecutor from "../../../orchestration-v2/ThreadCommandE
 import * as Settings from "../../../serverSettings.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
-import { readCaller, unavailable } from "../../threadAccess.ts";
+import { assertNotLinked } from "../../linkOrigin.ts";
+import { assertFullAccess, readCaller, unavailable } from "../../threadAccess.ts";
+import { readMcpServers, updateMcpServer } from "./mcpServers.ts";
 import { EnvironmentToolkit } from "./tools.ts";
 
 export function preferences(settings: ServerSettings) {
@@ -59,15 +61,20 @@ const machine = Effect.gen(function* () {
   };
 });
 
-const access = Effect.gen(function* () {
-  const context = yield* readCaller();
+const requireLocalEnvironment = Effect.gen(function* () {
+  const scope = yield* McpInvocationContext.McpInvocationContext;
   const environment = yield* Environment.ServerEnvironment;
   const descriptor = yield* environment.getDescriptor;
-  if (descriptor.environmentId !== context.scope.environmentId)
+  if (descriptor.environmentId !== scope.environmentId)
     return yield* new OrchestratorMcpFailure({
       code: "capability_denied",
       message: "This credential belongs to another environment.",
     });
+  return descriptor;
+});
+const access = Effect.gen(function* () {
+  const context = yield* readCaller();
+  const descriptor = yield* requireLocalEnvironment;
   return { ...context, descriptor, settings: yield* Settings.ServerSettingsService };
 });
 export const layer = McpToolAccess.toLayer(EnvironmentToolkit, {
@@ -96,6 +103,40 @@ export const layer = McpToolAccess.toLayer(EnvironmentToolkit, {
         return preferences(
           yield* settings.updateSettings(patch).pipe(Effect.mapError(unavailable)),
         );
+      });
+      return yield* scope.thread === undefined
+        ? update
+        : executor.withLock(scope.thread.threadId, update);
+    }),
+  ),
+  // Commands, arguments and addresses can name what the user would not show a narrower caller.
+  t3_mcp_servers_read: McpToolAccess.requiring(
+    McpToolAccess.reads(({ projectId }) =>
+      requireLocalEnvironment.pipe(Effect.andThen(readMcpServers(projectId))),
+    ),
+    () =>
+      Effect.gen(function* () {
+        const caller = yield* readCaller();
+        yield* assertNotLinked(caller, "read this environment's MCP servers");
+        yield* assertFullAccess(
+          caller,
+          "Reading MCP servers needs a full-access/default calling thread or a full-access client.",
+        );
+      }),
+  ),
+  t3_mcp_server_update: McpToolAccess.writesEnvironment(({ projectId, name, server }, check) =>
+    Effect.gen(function* () {
+      const scope = yield* McpInvocationContext.McpInvocationContext;
+      const executor = yield* ThreadCommandExecutor.ThreadCommandExecutor;
+      const update = Effect.gen(function* () {
+        const { caller } = yield* check;
+        yield* access;
+        return yield* updateMcpServer({
+          projectId,
+          name,
+          server,
+          callerProjectId: caller?.projectId,
+        });
       });
       return yield* scope.thread === undefined
         ? update

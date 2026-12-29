@@ -1,4 +1,10 @@
 {
+  "60d11c2dc4593469": "{count, plural, one {Revisó los servidores MCP {count} vez} other {Revisó los servidores MCP {count} veces}}",
+  "eec9ef4f29ad82f3": "{count, plural, one {Intentó revisar los servidores MCP {count} vez} other {Intentó revisar los servidores MCP {count} veces}}",
+  "23c9f68bbc9f9e76": "{count, plural, one {Configuró {count} servidor MCP} other {Configuró {count} servidores MCP}}",
+  "50cd78a89548d43b": "{count, plural, one {Intentó configurar {count} servidor MCP} other {Intentó configurar {count} servidores MCP}}",
+  "6cac9c4db577aeda": "{count, plural, one {Quitó {count} servidor MCP} other {Quitó {count} servidores MCP}}",
+  "a273108f90c684a6": "{count, plural, one {Intentó quitar {count} servidor MCP} other {Intentó quitar {count} servidores MCP}}",
   "d4637fcad6c19417": "{count, plural, one {{count} pregunta más espera en esta ejecución} many {{count} preguntas más esperan en esta ejecución} other {{count} preguntas más esperan en esta ejecución}}",
   "5d05fdadd6a610e3": [
     "No se pudo cargar lo que hizo la ejecución: ",
@@ -3937,6 +3943,8 @@
   "164ccef2f6f8f0e0": "Haz sitio en el cuadro de mensaje para los adjuntos de este mensaje antes de volver atrás.",
   "a1a6c1ef08a738c3": "Algunos repositorios no se revirtieron",
   "4715a999372050e7": "{count, plural, one {{repositories} no se pudo revertir, así que conserva los cambios. Revisa allí los cambios sin commit.} other {{repositories} no se pudieron revertir, así que conservan los cambios. Revisa allí los cambios sin commit.}}",
+  "2c216d9c0526e23f": "Se conservaron archivos sin seguimiento",
+  "95a12b4b1077a0b8": "{count, plural, one {Se conservó {count} archivo sin seguimiento porque no se pudieron verificar las reglas de exclusión.} other {Se conservaron {count} archivos sin seguimiento porque no se pudieron verificar las reglas de exclusión.}}",
   "52d1d17102318779": "No se pudo revertir el estado del hilo.",
   "08160f331ed1531c": "El proveedor de {model} no está disponible.",
   "59362fd6489ab5f9": "No se pudo subir el adjunto ''{name}''.",

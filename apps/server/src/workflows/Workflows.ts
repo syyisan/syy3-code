@@ -95,7 +95,8 @@ export class Workflows extends Context.Service<
     ) => Effect.Effect<{ readonly runId: string }, WorkflowError>;
     /**
      * Say that something a run waits on happened. `delivered` woke a wait; `buffered` is kept for
-     * a wait that has not opened yet, for `ttl` (seven days by default).
+     * a wait that has not opened yet, for `ttl` (seven days by default); `already_delivered` is a
+     * retry of an id that already woke a wait, so it woke nothing.
      */
     readonly signal: (
       address: WorkflowStore.SignalAddress,
@@ -105,7 +106,7 @@ export class Workflows extends Context.Service<
         readonly ttl?: Duration.Input;
         readonly answeredBy?: string;
       },
-    ) => Effect.Effect<"delivered" | "buffered", WorkflowInputError>;
+    ) => Effect.Effect<"delivered" | "buffered" | "already_delivered", WorkflowInputError>;
     /**
      * Answer the question a run asks a person. One answer per time it is asked: a second, a
      * double click, wakes nothing and is not kept for later.

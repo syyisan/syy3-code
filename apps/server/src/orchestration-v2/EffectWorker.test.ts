@@ -311,12 +311,13 @@ const lockedIndexMessage =
   "Git's index is locked. Wait for other Git operations to finish, then try again.";
 const rollbackCheckpointId = CheckpointId.make("checkpoint:effect-worker-rollback");
 const rollbackScopeId = CheckpointScopeId.make("checkpoint-scope:effect-worker-rollback");
-const restoreFailure = (detail: string) =>
+const restoreFailure = (detail: string, conversationRewound = false) =>
   new CheckpointRollbackService.CheckpointRollbackExecutionError({
     reason: "unexpected-failure",
     threadId,
     providerThreadId,
     checkpointId: rollbackCheckpointId,
+    conversationRewound,
     cause: new CheckpointService.CheckpointRestoreError({
       scopeId: rollbackScopeId,
       checkpointId: rollbackCheckpointId,
@@ -342,38 +343,49 @@ it.effect.each([
     failure: restoreFailure("error: could not clean /private/repo/secret.txt"),
     message: CheckpointRollbackService.ROLLBACK_FAILED_MESSAGE,
   },
-])("reports a rollback blocked by $name only after the last attempt", ({ failure, message }) =>
-  Effect.gen(function* () {
-    const now = yield* DateTime.now;
-    const failures = yield* Ref.make<ReadonlyArray<string>>([]);
-    const layer = layerExecutorFor({
-      events: yield* Ref.make<ReadonlyArray<string>>([]),
-      rollback: () => Effect.fail(failure),
-      threads: {
-        dispatch: (command) =>
-          Ref.update(failures, (current) =>
-            command.type === "checkpoint.rollback.fail" ? [...current, command.message] : current,
-          ).pipe(Effect.as({ sequence: 1, storedEvents: [] })),
-      },
-    });
-    yield* Effect.gen(function* () {
-      const executor = yield* EffectWorker.OrchestrationEffectExecutorV2;
-      const rollback: EffectOutbox.OrchestrationEffectV2 = {
-        ...restartEffect(now, { type: "detach" }),
-        request: {
-          type: "provider-thread.rollback",
-          providerThreadId,
-          checkpointId: rollbackCheckpointId,
-          scopeId: rollbackScopeId,
-          restoreFiles: true,
+  {
+    name: "a failure after the conversation rewound",
+    failure: restoreFailure(lockedIndexMessage, true),
+    message: `The conversation was rewound, but the file restore failed. ${lockedIndexMessage}`,
+  },
+])(
+  "reports a rollback blocked by $name without replaying completed stages",
+  ({ failure, message }) =>
+    Effect.gen(function* () {
+      const now = yield* DateTime.now;
+      const failures = yield* Ref.make<ReadonlyArray<string>>([]);
+      const layer = layerExecutorFor({
+        events: yield* Ref.make<ReadonlyArray<string>>([]),
+        rollback: () => Effect.fail(failure),
+        threads: {
+          dispatch: (command) =>
+            Ref.update(failures, (current) =>
+              command.type === "checkpoint.rollback.fail" ? [...current, command.message] : current,
+            ).pipe(Effect.as({ sequence: 1, storedEvents: [] })),
         },
-      };
-      yield* Effect.flip(executor.execute(rollback, { willRetry: true }));
-      assert.deepEqual(yield* Ref.get(failures), []);
-      yield* Effect.flip(executor.execute(rollback, { willRetry: false }));
-    }).pipe(Effect.provide(layer));
-    assert.deepEqual(yield* Ref.get(failures), [message]);
-  }),
+      });
+      yield* Effect.gen(function* () {
+        const executor = yield* EffectWorker.OrchestrationEffectExecutorV2;
+        const rollback: EffectOutbox.OrchestrationEffectV2 = {
+          ...restartEffect(now, { type: "detach" }),
+          request: {
+            type: "provider-thread.rollback",
+            providerThreadId,
+            checkpointId: rollbackCheckpointId,
+            scopeId: rollbackScopeId,
+            restoreFiles: true,
+          },
+        };
+        if (failure.conversationRewound) {
+          yield* executor.execute(rollback, { willRetry: true });
+          return;
+        }
+        yield* Effect.flip(executor.execute(rollback, { willRetry: true }));
+        assert.deepEqual(yield* Ref.get(failures), []);
+        yield* Effect.flip(executor.execute(rollback, { willRetry: false }));
+      }).pipe(Effect.provide(layer));
+      assert.deepEqual(yield* Ref.get(failures), [message]);
+    }),
 );
 
 it.effect("does not report an answer whose last delivery attempt is interrupted", () =>

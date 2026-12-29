@@ -1,4 +1,10 @@
 {
+  "60d11c2dc4593469": "{count, plural, one {Checked MCP servers {count} time} other {Checked MCP servers {count} times}}",
+  "eec9ef4f29ad82f3": "{count, plural, one {Tried to check MCP servers {count} time} other {Tried to check MCP servers {count} times}}",
+  "23c9f68bbc9f9e76": "{count, plural, one {Set up {count} MCP server} other {Set up {count} MCP servers}}",
+  "50cd78a89548d43b": "{count, plural, one {Tried to set up {count} MCP server} other {Tried to set up {count} MCP servers}}",
+  "6cac9c4db577aeda": "{count, plural, one {Removed {count} MCP server} other {Removed {count} MCP servers}}",
+  "a273108f90c684a6": "{count, plural, one {Tried to remove {count} MCP server} other {Tried to remove {count} MCP servers}}",
   "d4637fcad6c19417": "{count, plural, one {{count} more question waits in this run} other {{count} more questions wait in this run}}",
   "5d05fdadd6a610e3": [
     "Could not load what the run did: ",
@@ -3938,6 +3944,8 @@
   "164ccef2f6f8f0e0": "Make room for this message's attachments in the composer before rewinding.",
   "a1a6c1ef08a738c3": "Some repositories were not rewound",
   "4715a999372050e7": "{count, plural, one {{repositories} could not be rewound, so it keeps the changes. Check the uncommitted changes there.} other {{repositories} could not be rewound, so they keep the changes. Check the uncommitted changes there.}}",
+  "2c216d9c0526e23f": "Untracked files were kept",
+  "95a12b4b1077a0b8": "{count, plural, one {{count} untracked file was kept because the ignore rules could not be verified.} other {{count} untracked files were kept because the ignore rules could not be verified.}}",
   "52d1d17102318779": "Failed to revert thread state.",
   "08160f331ed1531c": "Provider for {model} is unavailable.",
   "59362fd6489ab5f9": "Attachment ''{name}'' failed to upload.",

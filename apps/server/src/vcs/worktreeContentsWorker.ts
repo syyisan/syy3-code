@@ -9,6 +9,49 @@ export const WORKTREE_IN_USE_EXIT_CODE = 75;
 const isInUse = (cause: unknown) =>
   ["EBUSY", "EPERM", "EACCES"].includes((cause as NodeJS.ErrnoException | null)?.code ?? "");
 
+// On Linux, a bind mount can share the worktree's device number.
+function refuseMountPoints(fs: typeof NodeFS, target: string) {
+  // oxlint-disable-next-line t3code/no-global-process-runtime -- This standalone worker runs before any Effect services are loaded.
+  if (process.platform !== "linux") {
+    if (fs.lstatSync(target).dev !== fs.lstatSync(NodePath.dirname(target)).dev)
+      throw new Error(`'${target}' is on another filesystem`);
+    return;
+  }
+  const root = fs.realpathSync(target);
+  for (const line of fs.readFileSync("/proc/self/mountinfo", "utf8").split("\n")) {
+    const mountPoint = line
+      .split(" ")[4]
+      ?.replace(/\\([0-7]{3})/g, (_, octal: string) => String.fromCharCode(parseInt(octal, 8)));
+    if (mountPoint === root || mountPoint?.startsWith(`${root}/`))
+      throw new Error(`'${mountPoint}' is a mount point`);
+  }
+}
+
+// Electron on Windows can refuse recursive removal of a read-only file or a hard link to a
+// loaded DLL. Unlinking preserves the permissions and contents of its other hard links.
+function deleteAside(fs: typeof NodeFS, target: string) {
+  const unlinkFiles = (entry: string) => {
+    try {
+      const stat = fs.lstatSync(entry);
+      if (stat.isDirectory()) {
+        if (!(stat.mode & 0o200)) fs.chmodSync(entry, stat.mode | 0o200);
+        for (const name of fs.readdirSync(entry)) unlinkFiles(NodePath.join(entry, name));
+      } else fs.unlinkSync(entry);
+    } catch (cause) {
+      if ((cause as NodeJS.ErrnoException).code !== "ENOENT") throw cause;
+    }
+  };
+  const remove = () => fs.rmSync(target, { recursive: true, force: true, maxRetries: 3 });
+  try {
+    remove();
+  } catch (cause) {
+    if ((cause as NodeJS.ErrnoException).code !== "EPERM") throw cause;
+    unlinkFiles(target);
+    remove();
+  }
+  if (fs.existsSync(target)) throw new Error(`'${target}' is still there after deleting it`);
+}
+
 /** The server that asked for a removal, and what the mark it finds after a crash needs. */
 export interface RemovalServer {
   readonly mark: string;
@@ -123,17 +166,7 @@ export function removeWorktreeContents(
   // A full disk has no room for new folders, but renaming what is left as one piece needs none.
   // Deleting it must not stop partway, so whatever would have refused to move refuses here.
   const moveWhole = (to: string) => {
-    // A bind mount has the worktree's own device number, and deleting would empty the folder it shows.
-    const mounts = "/proc/self/mountinfo";
-    if (fs.existsSync(mounts)) {
-      const root = `${fs.realpathSync(worktreePath)}/`;
-      for (const line of fs.readFileSync(mounts, "utf8").split("\n")) {
-        const mountPoint = line
-          .split(" ")[4]
-          ?.replace(/\\([0-7]{3})/g, (_, octal: string) => String.fromCharCode(parseInt(octal, 8)));
-        if (mountPoint?.startsWith(root)) throw new Error(`'${mountPoint}' is a mount point`);
-      }
-    }
+    refuseMountPoints(fs, worktreePath);
     const { dev } = fs.lstatSync(worktreePath);
     // Setting the mode a path already has fails for an immutable or append-only one and for another
     // user's, such as a sticky folder. Folder access does not show that these cannot be deleted.
@@ -186,6 +219,7 @@ export function removeWorktreeContents(
   };
   // Beside the worktree, so the moves stay on its filesystem.
   const prefix = `${worktreePath}.removing-`;
+  refuseMountPoints(fs, worktreePath);
   try {
     try {
       asides.push(fs.mkdtempSync(prefix));
@@ -236,10 +270,7 @@ export function removeWorktreeContents(
   // A link into the worktree, such as a junction Next.js keeps in `.next`, now points nowhere.
   // Electron 44's rmSync on Windows returns without deleting anything from a tree that holds one.
   for (const link of movedLinks) fs.unlinkSync(link);
-  for (const aside of asides) {
-    fs.rmSync(aside, { recursive: true, force: true, maxRetries: 3 });
-    if (fs.existsSync(aside)) throw new Error(`'${aside}' is still there after deleting it`);
-  }
+  for (const aside of asides) deleteAside(fs, aside);
 }
 
 /** Runs in the child process. Its caller keeps only the end of stderr, so where files are goes last. */
