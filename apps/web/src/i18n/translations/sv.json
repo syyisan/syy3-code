@@ -3937,6 +3937,8 @@
   "164ccef2f6f8f0e0": "Gör plats för meddelandets bilagor i inmatningsfältet innan du spolar tillbaka.",
   "a1a6c1ef08a738c3": "Vissa repon spolades inte tillbaka",
   "4715a999372050e7": "{count, plural, one {{repositories} kunde inte spolas tillbaka och behåller därför ändringarna. Kontrollera de ej committade ändringarna där.} other {{repositories} kunde inte spolas tillbaka och behåller därför ändringarna. Kontrollera de ej committade ändringarna där.}}",
+  "2c216d9c0526e23f": "Ospårade filer behölls",
+  "95a12b4b1077a0b8": "{count, plural, one {{count} ospårad fil behölls eftersom ignoreringsreglerna inte kunde verifieras.} other {{count} ospårade filer behölls eftersom ignoreringsreglerna inte kunde verifieras.}}",
   "52d1d17102318779": "Det gick inte att återställa trådens tillstånd.",
   "08160f331ed1531c": "Leverantören för {model} är inte tillgänglig.",
   "59362fd6489ab5f9": "Bilagan ''{name}'' kunde inte laddas upp.",

@@ -3248,6 +3248,46 @@ it.effect.each(["committed", "prepared", "configured hook", "unborn"] as const)(
     }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
 );
 
+it.effect.each([".git/global-ignore", "~/.git/global-ignore"])(
+  "checkpoint capture resolves core.excludesFile %s from a nested workspace",
+  (excludesFile) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const env = yield* HostProcess.Environment;
+      const process = yield* VcsProcess.VcsProcess;
+      const root = yield* fs.realPath(
+        yield* fs.makeTempDirectoryScoped({ prefix: "t3-ignore-path-" }),
+      );
+      yield* Effect.gen(function* () {
+        const driver = yield* GitVcsDriver.makeVcsDriverShape().pipe(
+          Effect.provideService(VcsProcess.VcsProcess, {
+            ...process,
+            run: (input) => process.run({ ...input, env: { ...input.env, HOME: root } }),
+          }),
+        );
+        const { git, checkpointRef } = yield* makeCheckpointFixture(driver, root);
+        const cwd = path.join(root, "nested");
+        yield* fs.makeDirectory(cwd);
+        yield* fs.writeFileString(path.join(cwd, "tracked.txt"), "before");
+        yield* git(["add", "nested"]);
+        yield* git(["commit", "-m", "nested workspace"]);
+        yield* git(["config", "core.excludesFile", excludesFile]);
+        const rules = path.join(root, ".git", "global-ignore");
+        yield* fs.writeFileString(rules, "*.local\n");
+        const local = path.join(cwd, "only.local");
+        yield* fs.writeFileString(local, "only copy");
+        yield* git(["check-ignore", "nested/only.local"]);
+        yield* driver.checkpoints.captureCheckpoint({ cwd, checkpointRef });
+        const body = (yield* git(["log", "-1", "--format=%B", checkpointRef])).stdout;
+        assert.match(body, /T3-External-Ignore: [0-9a-f]{64}/);
+        yield* fs.remove(rules);
+        assert.isTrue(yield* driver.checkpoints.restoreCheckpoint({ cwd, checkpointRef }));
+        assert.strictEqual(yield* fs.readFileString(local), "only copy");
+      }).pipe(Effect.provideService(HostProcess.Environment, { ...env, HOME: root }));
+    }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
+);
+
 it.effect("checkpoint capture drops a prepared index once the user's index changes", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
@@ -4119,6 +4159,10 @@ it.effect("restores empty checkpoints without changing paths outside the workspa
       yield* runGit(root, ["commit", "--allow-empty", "-m", "initial"]);
       const cwd = nested ? path.join(root, "nested") : root;
       yield* fileSystem.makeDirectory(cwd, { recursive: true });
+      yield* fileSystem.writeFileString(
+        path.join(root, ".git", "info", "exclude"),
+        "ignored.txt\n",
+      );
       const checkpointRef = CheckpointRef.make("refs/t3/checkpoints/empty");
       yield* driver.checkpoints.captureCheckpoint({ cwd, checkpointRef });
       if (nested) {
@@ -4139,10 +4183,6 @@ it.effect("restores empty checkpoints without changing paths outside the workspa
         assert.isTrue(yield* fileSystem.exists(cwd));
         assert.isFalse(yield* fileSystem.exists(addedPath));
       }
-      yield* fileSystem.writeFileString(
-        path.join(root, ".git", "info", "exclude"),
-        "ignored.txt\n",
-      );
       yield* fileSystem.writeFileString(path.join(cwd, "ignored.txt"), "keep\n");
       yield* fileSystem.makeDirectory(path.join(cwd, "untracked"));
       yield* fileSystem.writeFileString(path.join(cwd, "untracked", "file.txt"), "remove\n");
@@ -4261,7 +4301,7 @@ it.effect("a timed-out first checkpoint prepares blobs without publishing a stal
   }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
 );
 
-it.effect("restores a checkpoint before the first commit without staging its files", () =>
+it.effect("restores a checkpoint with a non-ASCII filename before the first commit", () =>
   Effect.gen(function* () {
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
@@ -4277,10 +4317,10 @@ it.effect("restores a checkpoint before the first commit without staging its fil
       }
       const cwd = nested ? path.join(root, "nested") : root;
       yield* fileSystem.makeDirectory(cwd, { recursive: true });
-      yield* fileSystem.writeFileString(path.join(cwd, "file.txt"), "original\n");
+      yield* fileSystem.writeFileString(path.join(cwd, "说明.txt"), "original\n");
       const checkpointRef = CheckpointRef.make("refs/t3/checkpoints/unborn");
       yield* driver.checkpoints.captureCheckpoint({ cwd, checkpointRef });
-      yield* fileSystem.writeFileString(path.join(cwd, "file.txt"), "changed\n");
+      yield* fileSystem.writeFileString(path.join(cwd, "说明.txt"), "changed\n");
       yield* fileSystem.writeFileString(path.join(cwd, "added.txt"), "new\n");
 
       assert.isTrue(
@@ -4288,7 +4328,7 @@ it.effect("restores a checkpoint before the first commit without staging its fil
       );
 
       assert.strictEqual(
-        yield* fileSystem.readFileString(path.join(cwd, "file.txt")),
+        yield* fileSystem.readFileString(path.join(cwd, "说明.txt")),
         "original\n",
       );
       assert.isFalse(yield* fileSystem.exists(path.join(cwd, "added.txt")));

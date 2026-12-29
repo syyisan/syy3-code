@@ -93,6 +93,7 @@ export class CheckpointRollbackExecutionError extends Schema.TaggedError<Checkpo
     /** Folders that still hold files of the worktree a failed rewind replaced. */
     setAside: Schema.optional(Schema.Array(Schema.String)),
     cause: Schema.optional(Schema.Defect()),
+    conversationRewound: Schema.optional(Schema.Boolean),
   },
 ) {
   override get message(): string {
@@ -122,14 +123,15 @@ const isCheckpointRestoreError = Schema.is(CheckpointRestoreError);
 const isRuntimePolicyAboveCeilingError = Schema.is(RuntimePolicyAboveCeilingError);
 
 /**
- * The message clients see when a rollback fails. Only a held Git index lock, a worktree folder in
- * use, a branch another worktree holds, a snapshot another home replaced, files a restore would
- * lose and a folder in a worktree's place get their own explanation; other reasons carry internal ids or raw Git output, so they fall back to the
- * generic message.
+ * Actionable failures retain their explanation. Internal identifiers and raw Git
+ * output fall back to the generic message.
  */
 export function rollbackFailureClientMessage(error: CheckpointRollbackExecutionError): string {
   const notPutBack = isCheckpointRestoreError(error.cause) ? (error.cause.notPutBack ?? []) : [];
   const message = [
+    ...(error.conversationRewound === true
+      ? ["The conversation was rewound, but the file restore failed."]
+      : []),
     rollbackFailureReason(error),
     ...notPutBack.map(
       ({ cwd, checkpointRef }) =>
@@ -142,7 +144,8 @@ export function rollbackFailureClientMessage(error: CheckpointRollbackExecutionE
 }
 
 function rollbackFailureReason(error: CheckpointRollbackExecutionError): string {
-  if (error.reason === "workspace-in-use") return error.message;
+  if (error.reason === "workspace-in-use" || error.reason === "shared-workspace")
+    return error.message;
   if (isRuntimePolicyAboveCeilingError(error.cause)) return error.cause.message;
   if (isBranchHeldByWorktreeError(error.cause)) return error.cause.message;
   const refusal = TaskFolders.taskFolderRefusal(error.cause);
@@ -156,7 +159,9 @@ function rollbackFailureReason(error: CheckpointRollbackExecutionError): string 
     return restoreCause.detail;
   return isVcsProcessExitError(restoreCause) && restoreCause.detail === GIT_INDEX_LOCKED_DETAIL
     ? GIT_INDEX_LOCKED_DETAIL
-    : ROLLBACK_FAILED_MESSAGE;
+    : error.conversationRewound === true
+      ? "The server could not finish reverting the files. Check the server logs before retrying."
+      : ROLLBACK_FAILED_MESSAGE;
 }
 
 const isInUse = ({ reason }: PlatformError.PlatformError) =>
@@ -775,8 +780,10 @@ export const layer: Layer.Layer<
         ...repositoryTargets,
       ];
       if (restoreFiles && restoreTargets.length === 0) return yield* invalidTarget();
-      // A lost snapshot fails the restore, by then with the provider's conversation rewound.
-      if (restoreFiles) yield* checkpoints.checkRestorable(restoreTargets);
+      const restoreScopes = [scope, ...repositories];
+      const preflight = restoreFiles
+        ? yield* checkpoints.checkRestorable(restoreTargets, restoreScopes)
+        : undefined;
 
       const modelSelection = context.thread.modelSelection;
       const resolvedRuntimePolicy = yield* runtimePolicy.resolve({
@@ -865,21 +872,40 @@ export const layer: Layer.Layer<
       const unrestored = unrestorable.map(
         (repository) => repository.label ?? path.basename(repository.cwd),
       );
+      let untrackedFilesKept = 0;
       if (restoreFiles) {
-        yield* checkpoints.restore({
-          targets: restoreTargets,
-          scopes: [scope, ...repositories],
-          onSubmoduleLeft: (cwd) => {
-            const relative = path.relative(scope.cwd, cwd);
-            // One in a linked repository elsewhere: its path would name folders outside this one.
-            const outside = relative === "" || /^\.\.(?:[\\/]|$)/.test(relative);
-            unrestored.push(
-              outside || path.isAbsolute(relative)
-                ? path.basename(cwd)
-                : relative.split(path.sep).join("/"),
-            );
-          },
-        });
+        yield* checkpoints
+          .restore({
+            targets: restoreTargets,
+            scopes: restoreScopes,
+            ...(preflight === undefined ? {} : { preflight }),
+            onUntrackedKept: (count) => {
+              untrackedFilesKept += count;
+            },
+            onSubmoduleLeft: (cwd) => {
+              const relative = path.relative(scope.cwd, cwd);
+              // One in a linked repository elsewhere: its path would name folders outside this one.
+              const outside = relative === "" || /^\.\.(?:[\\/]|$)/.test(relative);
+              unrestored.push(
+                outside || path.isAbsolute(relative)
+                  ? path.basename(cwd)
+                  : relative.split(path.sep).join("/"),
+              );
+            },
+          })
+          .pipe(
+            Effect.mapError(
+              (cause) =>
+                new CheckpointRollbackExecutionError({
+                  reason: "unexpected-failure",
+                  threadId: input.threadId,
+                  providerThreadId: input.providerThreadId,
+                  checkpointId: input.checkpointId,
+                  conversationRewound: runsToRollback.length > 0 && !providerNeverStarted,
+                  cause,
+                }),
+            ),
+          );
       }
       // Only now: until the restore succeeds, these hold the only copy of edits to tracked files.
       for (const aside of emptied) {
@@ -943,12 +969,13 @@ export const layer: Layer.Layer<
           // Each thread event replaces the whole row, so a later one builds on the earlier.
           let thread = freshContext.thread;
           // First, so a client that sees the runs rolled back already knows what was left.
-          if (input.requestId !== undefined && unrestored.length > 0) {
+          if (input.requestId !== undefined && (unrestored.length > 0 || untrackedFilesKept > 0)) {
             thread = {
               ...thread,
               rollbackUnrestored: {
                 requestId: input.requestId,
                 repositories: unrestored,
+                ...(untrackedFilesKept === 0 ? {} : { untrackedFilesKept }),
               },
               updatedAt: now,
             };
@@ -1207,6 +1234,7 @@ export const layer: Layer.Layer<
               checkpointId: input.checkpointId,
               ...(setAside.size === 0 ? {} : { setAside: [...setAside] }),
               ...(underlying === undefined ? {} : { cause: underlying }),
+              ...(known?.conversationRewound === true ? { conversationRewound: true } : {}),
             });
           }),
         );
