@@ -177,6 +177,7 @@ function antigravityPathMaintenanceCapabilities(input: {
     }),
     latestVersionCacheKey: `${DRIVER}-cli-manifest`,
     requireVerifiedLatestVersion: true,
+    ...(input.platform === "win32" ? { sessionsNeedInstallation: true } : {}),
   };
 }
 

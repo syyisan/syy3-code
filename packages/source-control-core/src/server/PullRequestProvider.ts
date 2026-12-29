@@ -254,7 +254,7 @@ export interface ProviderBatchedChangeRequestPage {
   readonly unresolved?: ReadonlyArray<string>;
 }
 
-/** A check as the change request's checks name it; the host finds its log or run from the URL. */
+/** A check as the change request's checks name it, with its host-specific identity when available. */
 export interface ProviderCheckReference {
   readonly name: string;
   readonly url: string | null;

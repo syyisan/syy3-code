@@ -14806,5 +14806,13 @@
   "1c51cc6b000c4ced": "Add your Bitbucket server URL and an HTTP access token in Settings → Source control & issues.",
   "85912b13636575fa": "HTTP access token",
   "15a3cd5d6b4bcc7e": "The address you open Bitbucket at, including any path below the host.",
-  "8e2990dfd4ca414f": "Create it in Bitbucket under Manage account → HTTP access tokens, with write access to repositories."
+  "8e2990dfd4ca414f": "Create it in Bitbucket under Manage account → HTTP access tokens, with write access to repositories.",
+  "7aed2649287bf3dc": "You do not have permission to send messages in this environment.",
+  "f5311a7b793694d3": "Cancelled sending \"{reply}\"",
+  "1603bb87f3670694": "Sending \"{reply}\" in {seconds, plural, one {{seconds} second} other {{seconds} seconds}}",
+  "a9c69d7a72cf871a": "Sent \"{reply}\"",
+  "145a343680336790": "Could not send \"{reply}\"",
+  "ce7d78e07d8c4785": "Suggested replies",
+  "90e121a5c829d347": "Sending in {seconds}s",
+  "050b3ddfc248144b": "Dismiss suggested replies"
 }

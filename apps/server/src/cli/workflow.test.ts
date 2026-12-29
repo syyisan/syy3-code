@@ -234,3 +234,36 @@ it.effect("list --tag and questions --kind ask the server for only those", () =>
     assert.include((yield* TestConsole.logLines).join("\n"), "run-1  wanted  feature");
   }),
 );
+
+it.effect("signal reports already delivered when alreadyDelivered is true", () =>
+  Effect.gen(function* () {
+    const { error } = yield* runCli(
+      ["signal", "{}", "--run", "run-1", "--wait", "approve", "--id", "s1"],
+      () =>
+        Effect.succeed({ structuredContent: { delivery: "delivered", alreadyDelivered: true } }),
+    ).pipe(Effect.provideService(HostProcess.Environment, {}));
+    assert.isUndefined(error);
+    assert.equal((yield* TestConsole.logLines).at(-1), "Already delivered.");
+  }),
+);
+
+it.effect("list pages with --limit and --before, and says on stderr when more runs follow", () =>
+  Effect.gen(function* () {
+    const page =
+      (more: boolean): McpBridge.McpToolSession["call"] =>
+      () =>
+        Effect.succeed({ structuredContent: { runs: [makeRun("completed")], more } });
+    // Stderr is kept across calls in a test, so the quiet last page goes first.
+    const last = yield* runCli(["list", "--limit", "1", "--before", "run-0"], page(false));
+    assert.isUndefined(last.error);
+    assert.deepStrictEqual(last.calls, [{ action: "list", limit: 1, before: "run-0" }]);
+    assert.deepStrictEqual(last.errors, []);
+
+    const first = yield* runCli(["list", "--limit", "1"], page(true));
+    assert.deepStrictEqual(first.calls, [{ action: "list", limit: 1 }]);
+    assert.include(
+      first.errors,
+      "More runs follow: pass --limit 1 --before run-1 for the next page.",
+    );
+  }),
+);

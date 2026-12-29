@@ -8,6 +8,7 @@ import {
   parseSideChatCommand,
 } from "@t3tools/shared/composerTrigger";
 import { readWorktreeBaseBranch } from "../../worktreeRepositoryChoiceStore";
+import type { ReplySuggestionSendResult } from "./ComposerReplySuggestions";
 import { armFreshSession, disarmFreshSession, readFreshSessionArm } from "./freshSessionArms";
 import {
   mergeDirectPreviewAnnotation,
@@ -34,6 +35,7 @@ import {
   type ModelSelection,
   type PreviewAnnotationPayload,
   type ResponseContextRecord,
+  type RunId,
   type ScopedThreadRef,
   type ThreadContextRecord,
   type ThreadId,
@@ -449,14 +451,123 @@ export function useComposerSend(input: ComposerSendInput) {
   const { sendInFlight: sendInFlightRef } = draftSendState(routeThreadKey);
   const composerSendGenerationRef = useRef(0);
   const environmentUnavailableSendToastSlotRef = useRef(0);
-  // A send awaits uploads before it declines, so it reads the approvals pending by then.
+  // A send awaits uploads/settings before dispatching, so it reads live approvals and connection state.
   const pendingApprovalsRef = useRef(pendingApprovals);
   const respondingRequestIdsRef = useRef(respondingRequestIds);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- mirrors approvals into refs that an async send reads after awaiting uploads
+  const activeEnvironmentUnavailableRef = useRef(activeEnvironmentUnavailable);
+  const replySendDisconnectSeqRef = useRef(0);
+  const replySendRouteSeqRef = useRef(0);
+  const prevRouteThreadKeyRef = useRef(routeThreadKey);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- mirrors approvals, disconnect transitions, and route switches into refs read across async send waits
   useLayoutEffect(() => {
     pendingApprovalsRef.current = pendingApprovals;
     respondingRequestIdsRef.current = respondingRequestIds;
-  }, [pendingApprovals, respondingRequestIds]);
+    if (activeEnvironmentUnavailable && !activeEnvironmentUnavailableRef.current) {
+      replySendDisconnectSeqRef.current += 1;
+    }
+    activeEnvironmentUnavailableRef.current = activeEnvironmentUnavailable;
+    if (prevRouteThreadKeyRef.current !== routeThreadKey) {
+      prevRouteThreadKeyRef.current = routeThreadKey;
+      replySendRouteSeqRef.current += 1;
+    }
+  }, [activeEnvironmentUnavailable, pendingApprovals, respondingRequestIds, routeThreadKey]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- invalidates any in-flight suggested reply preparation if the composer unmounts
+  useLayoutEffect(
+    () => () => {
+      replySendRouteSeqRef.current += 1;
+    },
+    [],
+  );
+
+  type AtomCommandFailure = Extract<
+    AtomCommandResult<unknown, unknown>,
+    { readonly _tag: "Failure" }
+  >;
+
+  const prepareServerThreadForTurn = async <T = undefined, M = undefined>(params: {
+    readonly threadId: ThreadId;
+    readonly createdAt: string;
+    readonly modelSelection: ModelSelection;
+    readonly compactBeforeSend: boolean;
+    readonly waitForSession: boolean;
+    readonly resendAfterSocketLoss?: boolean | undefined;
+    readonly abortIf?: (() => boolean) | undefined;
+    readonly persistSettings?: boolean | undefined;
+    readonly loadAttachments?: (() => Promise<AtomCommandResult<T, unknown>>) | undefined;
+    readonly snapshotBeforeFirstTurn?: (() => M) | undefined;
+  }): Promise<
+    | { readonly status: "aborted" }
+    | { readonly status: "failed"; readonly failure: AtomCommandFailure }
+    | { readonly status: "ready"; readonly attachments: T; readonly beforeFirstTurn: M }
+  > => {
+    let failure: AtomCommandFailure | null = null;
+    if (params.persistSettings !== false) {
+      const settingsResult = await persistThreadSettingsForNextTurn({
+        threadId: params.threadId,
+        createdAt: params.createdAt,
+        ...(localCheckoutBranchMismatch
+          ? { branch: localCheckoutBranchMismatch.currentBranch }
+          : {}),
+        runtimeMode,
+        interactionMode: DEFAULT_INTERACTION_MODE,
+      });
+      if (settingsResult._tag === "Failure") {
+        failure = settingsResult;
+      }
+    }
+    if (params.abortIf?.()) return { status: "aborted" };
+
+    let loadedAttachments: T = undefined as T;
+    if (params.loadAttachments !== undefined) {
+      const attachmentsResult = await params.loadAttachments();
+      if (attachmentsResult._tag === "Failure") {
+        if (failure === null) failure = attachmentsResult;
+      } else {
+        loadedAttachments = attachmentsResult.value;
+      }
+    }
+    if (failure !== null) return { status: "failed", failure };
+    if (params.abortIf?.()) return { status: "aborted" };
+
+    const beforeFirstTurn = params.snapshotBeforeFirstTurn?.() as M;
+
+    if (params.compactBeforeSend) {
+      const compactResult = await startThreadTurn({
+        environmentId,
+        input: {
+          threadId: params.threadId,
+          message: {
+            messageId: newMessageId(),
+            role: "user",
+            text: "/compact",
+            attachments: [],
+            idleCompaction: "onReturn",
+          },
+          modelSelection: params.modelSelection,
+          runtimeMode,
+          interactionMode: DEFAULT_INTERACTION_MODE,
+          waitForSession: params.waitForSession,
+          ...(params.resendAfterSocketLoss === undefined
+            ? {}
+            : { resendAfterSocketLoss: params.resendAfterSocketLoss }),
+        },
+      });
+      if (compactResult._tag === "Failure") {
+        return { status: "failed", failure: compactResult };
+      }
+      if (params.abortIf?.()) return { status: "aborted" };
+    }
+    return { status: "ready", attachments: loadedAttachments, beforeFirstTurn };
+  };
+
+  const completeServerTurnSuccess = (freshArm: number | undefined) => {
+    // Like the fresh-session arm, a toggle made during this send belongs to the next message.
+    if (keepFullHistory) setKeepFullHistory(routeThreadKey, false);
+    if (freshArm !== undefined) disarmFreshSession(routeThreadKey, freshArm);
+    clearUsageLimitsFor(routeThreadKey);
+    acknowledgeActiveThreadWoke();
+    void recordPromptSent(environmentId);
+  };
 
   // After a wait the composer can show another draft: another thread's, a question's answer, or a
   // queued message opened for an edit. Then only the store takes the prompt.
@@ -1567,67 +1678,41 @@ export function useComposerSend(input: ComposerSendInput) {
       ctxSelectedModelSelection.options,
     );
 
-    let failure: AtomCommandResult<unknown, unknown> | null = null;
+    let failure: AtomCommandFailure | null = null;
 
-    if (failure === null && isServerThread) {
-      const settingsResult = await persistThreadSettingsForNextTurn({
-        threadId: threadIdForSend,
-        createdAt: messageCreatedAt,
-        ...(localCheckoutBranchMismatch
-          ? { branch: localCheckoutBranchMismatch.currentBranch }
-          : {}),
-        runtimeMode,
-        interactionMode: DEFAULT_INTERACTION_MODE,
-      });
-      if (settingsResult._tag === "Failure") {
-        failure = settingsResult;
-      }
-    }
-
-    const turnAttachmentsResult = await settlePromise(async () => {
-      const turnAttachments = await turnAttachmentsPromise;
-      const liveFileBlockReason = readLiveAttachmentCapabilities().fileBlockReason;
-      if (liveFileBlockReason !== null) {
-        throw new Error(liveFileBlockReason);
-      }
-      return turnAttachments;
+    const prep = await prepareServerThreadForTurn({
+      threadId: threadIdForSend,
+      createdAt: messageCreatedAt,
+      modelSelection: ctxSelectedModelSelection,
+      compactBeforeSend,
+      waitForSession: true,
+      persistSettings: isServerThread,
+      loadAttachments: () =>
+        settlePromise(async () => {
+          const turnAttachments = await turnAttachmentsPromise;
+          const liveFileBlockReason = readLiveAttachmentCapabilities().fileBlockReason;
+          if (liveFileBlockReason !== null) {
+            throw new Error(liveFileBlockReason);
+          }
+          return turnAttachments;
+        }),
+      // Snapshot the next thread after settings and attachments settle, right before the first
+      // turn dispatch can move this thread in the list.
+      snapshotBeforeFirstTurn: () =>
+        submissionIntent === "next" && !isLocalDraftThread
+          ? (planAdvanceToNextThread(scopeThreadRef(environmentId, threadIdForSend)) ??
+            handleNewThreadInActiveProject)
+          : null,
     });
-    if (failure === null && turnAttachmentsResult._tag === "Failure") {
-      failure = turnAttachmentsResult;
-    }
-
-    // Snapshot the next thread now; starting a turn can move this thread in the list.
-    const advanceToNextThread =
-      submissionIntent === "next" && !isLocalDraftThread
-        ? (planAdvanceToNextThread(scopeThreadRef(environmentId, threadIdForSend)) ??
-          handleNewThreadInActiveProject)
-        : null;
-    if (failure === null && compactBeforeSend) {
-      const compactResult = await startThreadTurn({
-        environmentId,
-        input: {
-          threadId: threadIdForSend,
-          message: {
-            messageId: newMessageId(),
-            role: "user",
-            text: "/compact",
-            attachments: [],
-            idleCompaction: "onReturn",
-          },
-          modelSelection: ctxSelectedModelSelection,
-          runtimeMode,
-          interactionMode: DEFAULT_INTERACTION_MODE,
-          waitForSession: true,
-        },
-      });
-      if (compactResult._tag === "Failure") {
-        failure = compactResult;
-      }
+    if (prep.status === "failed") {
+      failure = prep.failure;
     }
 
     let backgroundDraftOpened = false;
     let turnStartSucceeded = false;
-    if (failure === null && turnAttachmentsResult._tag === "Success") {
+    if (failure === null && prep.status === "ready") {
+      const turnAttachments = prep.attachments;
+      const advanceToNextThread = prep.beforeFirstTurn;
       const sendGroup = draftSendGroup(draftThread?.group, environmentId);
       const bootstrap =
         isLocalDraftThread || prepareWorktree
@@ -1685,11 +1770,11 @@ export function useComposerSend(input: ComposerSendInput) {
           message: {
             messageId: messageIdForSend,
             role: "user",
-            attachments: turnAttachmentsResult.value,
+            attachments: turnAttachments,
             ...withMessageContext({
               text: outgoingMessageText,
               context: buildOutgoingMessageContext(
-                boundAttachmentIds(turnAttachmentsResult.value, composerAttachmentsSnapshot),
+                boundAttachmentIds(turnAttachments, composerAttachmentsSnapshot),
               ),
             }),
           },
@@ -1750,14 +1835,10 @@ export function useComposerSend(input: ComposerSendInput) {
             checkoutPullRequestUrl,
           );
         }
-        // Like the fresh-session arm, a toggle made during this send belongs to the next message.
-        if (keepFullHistory) setKeepFullHistory(routeThreadKey, false);
-        if (freshArm !== undefined) disarmFreshSession(routeThreadKey, freshArm);
-        clearUsageLimitsFor(routeThreadKey);
         if (turnUsesAttachmentUploads) {
           releaseDraftAttachments(composerAttachmentsSnapshot);
         }
-        acknowledgeActiveThreadWoke();
+        completeServerTurnSuccess(freshArm);
         // A draft still on screen finalizes once its thread route takes over.
         if (sentDraftThreadRef) {
           if (backgroundDraftOpened || currentRouteThreadKeyRef.current !== routeThreadKey) {
@@ -1787,7 +1868,6 @@ export function useComposerSend(input: ComposerSendInput) {
           if (submissionIntent === "background") handleNewThreadInActiveProject();
           else advanceToNextThread?.();
         }
-        void recordPromptSent(environmentId);
       }
     }
 
@@ -2031,5 +2111,173 @@ export function useComposerSend(input: ComposerSendInput) {
   // No load-balancing refresh: it bails once the draft is no longer displayed, which is the
   // only time a detached send runs, so the draft keeps the environment it was dictated for.
   const captureDetachedSend = useStableCallback(() => onSend);
-  return { onSend: onSendWithRouting, captureDetachedSend };
+
+  const sendReplySuggestion = async (
+    replyText: string,
+    expectedRunId: RunId,
+  ): Promise<ReplySuggestionSendResult> => {
+    const trimmed = replyText.trim();
+    if (trimmed.length === 0) return { ok: false };
+    if (
+      !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope) ||
+      !isServerThread ||
+      !activeThread ||
+      !activeProject ||
+      activeEnvironmentUnavailable ||
+      input.workspaceMissing ||
+      isRevertingCheckpoint ||
+      threadDetailLoading ||
+      isSendBusy ||
+      sendInFlightRef.current ||
+      currentRouteThreadKeyRef.current !== routeThreadKey ||
+      phase === "running"
+    ) {
+      return { ok: false };
+    }
+    const latestRun = activeThread.latestRun;
+    const matchesRun =
+      latestRun != null &&
+      ((latestRun.status === "completed" && latestRun.runId === expectedRunId) ||
+        (latestRun.status === "cancelled" && latestRun.startedAt === null));
+    if (!matchesRun) {
+      return { ok: false };
+    }
+    const sendCtx = composerRef.current?.getSendContext();
+    if (!sendCtx || !sendCtx.providerAvailable) {
+      return { ok: false };
+    }
+    if (composerRef.current?.validateProviderInput(trimmed) === false) {
+      return { ok: false };
+    }
+
+    const freshArm = readFreshSessionArm(routeThreadKey);
+    const { compactBeforeSend, turnDispatchMode, shouldQueueBehindActiveRun } = planComposerTurn({
+      messageText: trimmed,
+      sendQueuesBehindSetup,
+      isServerThread: true,
+      activeMessageCount,
+      sendEnvMode: "local",
+      worktreePath: activeThread.worktreePath,
+      activeThreadBranch,
+      projectIsGitRepo: knownIsGitRepo ?? true,
+      isScratchProject: activeProjectIsScratch,
+      resumeCompactionTokens,
+      keepFullHistory,
+      phase,
+      dispatchMode: "auto",
+      freshContext: freshArm !== undefined,
+    });
+
+    const threadIdForSend = activeThread.id;
+    const messageIdForSend = newMessageId();
+    const messageCreatedAt = new Date().toISOString();
+    const optimisticMessage: ChatMessage = {
+      id: messageIdForSend,
+      role: "user",
+      text: trimmed,
+      runId: null,
+      createdAt: messageCreatedAt,
+      updatedAt: messageCreatedAt,
+      streaming: false,
+      ...(shouldQueueBehindActiveRun ? { inputIntent: "queued_turn" as const } : {}),
+    };
+
+    const removeOptimisticMessage = () => {
+      setOptimisticUserMessages((existing) => {
+        const next = existing.filter((message) => message.id !== messageIdForSend);
+        return next.length === existing.length ? existing : next;
+      });
+    };
+
+    const startedDisconnectSeq = replySendDisconnectSeqRef.current;
+    const startedRouteSeq = replySendRouteSeqRef.current;
+    const shouldAbortSend = () =>
+      activeEnvironmentUnavailableRef.current ||
+      replySendDisconnectSeqRef.current !== startedDisconnectSeq ||
+      replySendRouteSeqRef.current !== startedRouteSeq ||
+      currentRouteThreadKeyRef.current !== routeThreadKey;
+
+    sendInFlightRef.current = true;
+    if (!shouldQueueBehindActiveRun) {
+      anchorNewTurn(
+        scopedThreadKey(scopeThreadRef(activeThread.environmentId, threadIdForSend)),
+        messageIdForSend,
+      );
+    }
+    setOptimisticUserMessages((existing) => [...existing, optimisticMessage]);
+    setThreadError(threadIdForSend, null);
+
+    let failure: AtomCommandFailure | null = null;
+    const prepResult = await prepareServerThreadForTurn({
+      threadId: threadIdForSend,
+      createdAt: messageCreatedAt,
+      modelSelection: sendCtx.selectedModelSelection,
+      compactBeforeSend,
+      waitForSession: false,
+      resendAfterSocketLoss: false,
+      abortIf: shouldAbortSend,
+    });
+    if (prepResult.status === "aborted") {
+      sendInFlightRef.current = false;
+      removeOptimisticMessage();
+      return { ok: false };
+    }
+    if (prepResult.status === "failed") {
+      failure = prepResult.failure;
+    }
+
+    if (failure === null) {
+      if (shouldAbortSend()) {
+        sendInFlightRef.current = false;
+        removeOptimisticMessage();
+        return { ok: false };
+      }
+      const startResult = await startThreadTurn({
+        environmentId,
+        input: {
+          threadId: threadIdForSend,
+          message: {
+            messageId: messageIdForSend,
+            role: "user",
+            text: trimmed,
+            attachments: [],
+          },
+          replySuggestion: {
+            sourceRunId: expectedRunId,
+            reply: trimmed,
+          },
+          modelSelection: sendCtx.selectedModelSelection,
+          titleSeed: trimmed,
+          runtimeMode,
+          interactionMode: DEFAULT_INTERACTION_MODE,
+          dispatchMode: turnDispatchMode,
+          ...(freshArm === undefined ? {} : { freshContext: true }),
+          createdAt: messageCreatedAt,
+          waitForSession: false,
+          resendAfterSocketLoss: false,
+        },
+      });
+      if (startResult._tag === "Failure") {
+        failure = startResult;
+      }
+    }
+
+    sendInFlightRef.current = false;
+
+    if (failure !== null) {
+      removeOptimisticMessage();
+      if (!isAtomCommandInterrupted(failure)) {
+        const error = squashAtomCommandFailure(failure);
+        const reason = thrownErrorMessage(error, m) ?? m(msg("Failed to send message."));
+        setThreadError(threadIdForSend, reason);
+        return { ok: false, reason };
+      }
+      return { ok: false };
+    }
+
+    completeServerTurnSuccess(freshArm);
+    return { ok: true };
+  };
+
+  return { onSend: onSendWithRouting, captureDetachedSend, sendReplySuggestion };
 }
