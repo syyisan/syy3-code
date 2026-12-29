@@ -121,7 +121,10 @@ const boxThreads = (seen: Ref.Ref<Seen>, linkSession: Ref.Ref<string>) => {
       Ref.update(seen, (current) => ({ ...current, reads: [...current.reads, options] })).pipe(
         Effect.as({ items: [], totalItems: 0, hasMore: false, hasEarlier: false }),
       ),
-    listProjectThreads: () => linked.pipe(Effect.map((shell) => [shell] as never)),
+    listProjectThreads: ({ archived, threadId }) =>
+      archived || (threadId !== undefined && threadId !== boxThread)
+        ? Effect.succeed([])
+        : linked.pipe(Effect.map((shell) => [shell] as never)),
     getShellSnapshot: () => linked.pipe(Effect.map((shell) => ({ threads: [shell] }) as never)),
     sendToThread: (input) =>
       Ref.update(seen, (current) => ({ ...current, sends: [...current.sends, input] })).pipe(
@@ -244,9 +247,9 @@ const boxProjects = (seen: Ref.Ref<Seen>) =>
  * OAuth. `linkSession` is filled in once A links, so B's fixture thread reads
  * as one that link started.
  */
-const serveBox = (seen: Ref.Ref<Seen>, linkSession: Ref.Ref<string>) =>
+const serveBox = (seen: Ref.Ref<Seen>, linkSession: Ref.Ref<string>, descriptor = box) =>
   servePeer(
-    box,
+    descriptor,
     Layer.mergeAll(
       McpHttpServer.layerOrchestratorToolkit,
       McpHttpServer.layerProjectRegistration,
@@ -427,6 +430,45 @@ const failureOf = (result: McpSchema.CallToolResult) => {
   const text = result.content[0];
   return result.isError === true && text?.type === "text" ? JSON.parse(text.text) : undefined;
 };
+
+it.effect.each([false, true])(
+  "requires the peer to advertise thread list filters (%s)",
+  (supported) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const seen = yield* Ref.make<Seen>(nothingSeen);
+        const linkSession = yield* Ref.make("");
+        const peer = yield* serveBox(
+          seen,
+          linkSession,
+          supported
+            ? { ...box, capabilities: { ...box.capabilities, mcpThreadListFilters: true } }
+            : box,
+        );
+        const a = yield* makeLaptop;
+        yield* linkTo(a.links, peer, "read-only");
+        for (const filters of [{ archived: true }, { clientRequestId: "timed-out-launch" }]) {
+          const result = yield* a.call("thread:laptop-full", "t3_thread_list", {
+            environmentId: box.environmentId,
+            projectId: boxProject,
+            ...filters,
+          });
+          if (supported) {
+            expect(failureOf(result)).toBeUndefined();
+            expect(result.structuredContent).toMatchObject({ threads: [], total: 0 });
+          } else {
+            expect(failureOf(result)).toMatchObject({ code: "capability_denied" });
+          }
+        }
+        const active = yield* a.call("thread:laptop-full", "t3_thread_list", {
+          environmentId: box.environmentId,
+          projectId: boxProject,
+          archived: false,
+        });
+        expect(failureOf(active)).toBeUndefined();
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
 
 it.effect("an agent here works on a linked environment's threads within its own modes", () =>
   Effect.scoped(

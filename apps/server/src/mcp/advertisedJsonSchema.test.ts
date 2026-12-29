@@ -5,6 +5,7 @@ import { Tool } from "effect/ai";
 import { advertisedJsonSchema } from "./advertisedJsonSchema.ts";
 import { ThemeToolkit } from "./toolkits/theme/tools.ts";
 import { ProjectToolkit } from "./toolkits/project/tools.ts";
+import { ThreadToolkit } from "./toolkits/thread/tools.ts";
 
 it("drops JSON noise, merges tagged unions, and keeps null where it is required", () => {
   const Every = Schema.Struct({ ms: Schema.Int });
@@ -94,4 +95,27 @@ it("advertises baseRef as required for worktree launch and decodes the same shap
       .workspaceStrategy,
   ).toEqual({ type: "worktree", baseRef: "main" });
   expect(() => decode({ title: "Fix", workspaceStrategy: { type: "worktree" } })).toThrow();
+});
+
+it("advertises null for t3_queue beforeRunId", () => {
+  const schema = advertisedJsonSchema(ThreadToolkit.tools.t3_queue) as {
+    readonly properties?: Readonly<Record<string, unknown>>;
+  };
+  expect(schema.properties?.beforeRunId).toEqual({
+    anyOf: [{ type: "string" }, { type: "null" }],
+  });
+});
+
+it("advertises instanceId and model as required for modelSelection overrides", () => {
+  for (const [tool, field] of [
+    [ProjectToolkit.tools.t3_thread_launch, "modelSelection"],
+    [ProjectToolkit.tools.t3_project_create, "defaultModelSelection"],
+    [ProjectToolkit.tools.t3_project_update, "defaultModelSelection"],
+    [ThreadToolkit.tools.t3_thread_configure, "modelSelection"],
+  ] as const) {
+    const schema = advertisedJsonSchema(tool) as {
+      readonly properties?: Readonly<Record<string, { readonly required?: ReadonlyArray<string> }>>;
+    };
+    expect(schema.properties?.[field]?.required).toEqual(["instanceId", "model"]);
+  }
 });

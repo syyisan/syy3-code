@@ -3569,6 +3569,135 @@ it.live("settling a thread with no move reads no runs or messages", () =>
   ).pipe(Effect.provide(layerTestHost)),
 );
 
+it.live.each(["current", "legacy"] as const)(
+  "a %s accepted move records its failure and wakes the agent once after its run ends",
+  (format) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-handoff-failure-" });
+        const laptopRepo = path.join(root, "laptop");
+        const boxRepo = path.join(root, "box");
+        yield* fs.makeDirectory(laptopRepo);
+        yield* fs.makeDirectory(boxRepo);
+        yield* git(laptopRepo, ["init", "--quiet", "--initial-branch=main"]);
+        const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+        const boxServer = yield* serveBox(boxRepo, path.join(root, "box-state"), turns);
+        const releases = yield* Queue.unbounded<void>();
+        const a = yield* makeLaptop(laptopRepo, turns, Queue.take(releases));
+        yield* linkTo(a.links, boxServer, "full-access");
+        yield* createThread(a, laptopRepo);
+        yield* a.orchestrator.dispatch({
+          type: "message.dispatch",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make("command:send:move-fails"),
+          threadId,
+          messageId: MessageId.make("message:move-fails"),
+          text: "Move this to the box.",
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+        });
+        yield* until(a.orchestrator, threadId, (projection) =>
+          projection.providerTurns.some((turn) => turn.status === "running"),
+        );
+        yield* a.handoff.propose(
+          {
+            environmentId: laptop.environmentId,
+            requestNamespace: "test",
+            thread: {
+              threadId,
+              providerSessionId: "session",
+              providerInstanceId: modelSelection.instanceId,
+            },
+            client: undefined,
+            capabilities: new Set(["orchestration"]),
+            issuedAt: 0,
+          },
+          { environmentId: box.environmentId },
+        );
+        const projection = yield* a.orchestrator.getThreadProjection(threadId);
+        const card = projection.turnItems.find((item) => item.type === "handoff_request");
+        if (card === undefined || card.runId === null) {
+          return yield* Effect.die("Expected a move card with a run.");
+        }
+
+        if (format === "current") {
+          expect(
+            (yield* a.handoff.start({
+              threadId,
+              environmentId: box.environmentId,
+              projectId: ProjectId.make("project:box"),
+              turnItemId: card.id,
+            })).state,
+          ).toBe("pending");
+        } else {
+          const now = yield* DateTime.now;
+          const handoffId = "legacy-accepted-move";
+          yield* a.sink.write({
+            commandId: CommandId.make(`command:handoff:${threadId}:${handoffId}:pending`),
+            events: [
+              {
+                type: "turn-item.updated",
+                id: EventId.make("event:legacy-move-card"),
+                threadId,
+                runId: card.runId,
+                occurredAt: now,
+                payload: {
+                  ...card,
+                  handoffStatus: "accepted",
+                  status: "completed",
+                  completedAt: now,
+                  updatedAt: now,
+                  acceptedEnvironmentId: box.environmentId,
+                  acceptedLabel: box.label,
+                },
+              },
+              {
+                type: "thread.metadata-updated",
+                id: EventId.make("event:legacy-move-accepted"),
+                threadId,
+                occurredAt: now,
+                payload: {
+                  ...projection.thread,
+                  handoff: {
+                    state: "pending",
+                    handoffId,
+                    environmentId: box.environmentId,
+                    label: box.label,
+                    projectId: ProjectId.make("project:box"),
+                    acceptedAt: DateTime.formatIso(now),
+                  },
+                  updatedAt: now,
+                },
+              },
+            ],
+          });
+        }
+        yield* Queue.offer(releases, undefined);
+        yield* until(a.orchestrator, threadId, (projection) =>
+          projection.runs.some((run) => run.id === card.runId && run.status === "completed"),
+        );
+        yield* a.handoff.settle(threadId);
+        yield* a.handoff.settle(threadId);
+        const failed = yield* a.orchestrator.getThreadProjection(threadId);
+        expect(failed.thread.handoff?.state).toBe("failed");
+        const lastError =
+          failed.thread.handoff?.state === "failed" ? failed.thread.handoff.lastError : "";
+        expect(failed.turnItems.find((item) => item.id === card.id)).toMatchObject({
+          handoffStatus: "accepted",
+          failure: lastError,
+        });
+        const notices = failed.messages.filter(
+          (message) => message.notification?.outcome === "failed",
+        );
+        expect(notices).toHaveLength(1);
+        expect(notices[0]?.text).toContain(lastError);
+      }),
+    ).pipe(Effect.provide(layerTestHost)),
+);
+
 it.live("a move accepted while startup recovery runs departs when its turn ends", () =>
   Effect.scoped(
     Effect.gen(function* () {

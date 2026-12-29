@@ -206,6 +206,16 @@ const make = Effect.gen(function* () {
       questionCursor,
       arguments: args,
       limits,
+      ...(toolName === "t3_thread_list" &&
+      (args.archived === true || args.clientRequestId !== undefined)
+        ? {
+            requiredCapability: {
+              name: "mcpThreadListFilters",
+              refusal:
+                "The linked environment does not support the archived or clientRequestId filters for t3_thread_list. Update the linked environment to use them.",
+            },
+          }
+        : {}),
       ...(sender === undefined ? {} : { sender }),
       success: success as Schema.Decoder<A>,
     });
