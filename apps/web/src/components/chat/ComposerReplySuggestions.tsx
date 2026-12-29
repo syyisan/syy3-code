@@ -309,7 +309,7 @@ export function ComposerReplySuggestions({
             </ComposerBanner.Actions>
           </ComposerBanner.Row>
         ) : (
-          <ComposerBanner.Row layout="wrap-actions">
+          <ComposerBanner.Row>
             <ComposerBanner.Icon className="h-(--composer-banner-icon-column) self-start">
               <MessageSquareReplyIcon />
             </ComposerBanner.Icon>
@@ -334,7 +334,7 @@ export function ComposerReplySuggestions({
                 </span>
               ) : null}
             </ComposerBanner.Content>
-            <ComposerBanner.Actions>
+            <ComposerBanner.Actions className="self-start">
               <ComposerBanner.Dismiss
                 aria-label={gt("Dismiss suggested replies")}
                 onClick={() => {
