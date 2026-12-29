@@ -11332,7 +11332,6 @@ it.effect(
           layerTest({
             state,
             capabilities: ExclusiveCapabilities,
-            canResumeAfterRestart: true,
             runtimeIdleTimeoutMs: 30 * 60_000,
             backgroundTasksEndWithProcess: false,
             hasPendingBackgroundWork: Queue.offer(probes, undefined).pipe(Effect.as(false)),

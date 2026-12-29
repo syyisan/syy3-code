@@ -518,6 +518,15 @@ export interface AcpAdapterV2Flavor {
     sessionId: string,
     turnStart?: AcpPromptOutcomeCheck,
   ) => Effect.Effect<AcpPromptOutcomeCheck>;
+  /**
+   * Whether the model answered with this steer in its context, by the agent's own record since
+   * `check` was made. ACP output cannot tell: a reply after a steer can predate reading it.
+   * `undefined` when there is no record to read.
+   */
+  readonly steerWasRead?: (
+    check: AcpPromptOutcomeCheck,
+    text: string,
+  ) => Effect.Effect<boolean> | undefined;
   readonly requiresSignIn?: (cause: unknown) => boolean;
   /**
    * Runs before attachment paths, T3 instructions and native slash-command detection,
@@ -2361,6 +2370,8 @@ interface ActiveAcpTurn {
    * when it wrote one; a tool-only step has none.
    */
   completedPreSteerStep: { readonly reply: ActiveTextSegment | null } | null;
+  /** Steers the server resends if unread, each with its read check until the read is reported. */
+  readonly launchNotices: Map<MessageId, Effect.Effect<boolean> | "read">;
 }
 
 const PROMPT_OUTCOME_CHECK_TIMEOUT = Duration.seconds(5);
@@ -5281,15 +5292,43 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           status: "pending" | "completed" | "cancelled",
           options?: { readonly atPromptStart?: true; readonly unconfirmed?: true },
         ) =>
-          emitProviderEvent({
-            type: "steer.updated",
-            driver,
-            threadId: context.input.threadId,
-            runId: context.input.runId,
-            messageId,
-            status,
-            ...options,
-          });
+          context.launchNotices.has(messageId)
+            ? Effect.void
+            : emitProviderEvent({
+                type: "steer.updated",
+                driver,
+                threadId: context.input.threadId,
+                runId: context.input.runId,
+                messageId,
+                status,
+                ...options,
+              });
+
+        const readLaunchNotices = Effect.fnUntraced(function* (context: ActiveAcpTurn) {
+          const read: Array<MessageId> = [];
+          for (const [messageId, wasRead] of context.launchNotices) {
+            if (wasRead !== "read" && (yield* wasRead)) read.push(messageId);
+          }
+          return read;
+        });
+
+        const reportReadLaunchNotices = Effect.fnUntraced(function* (
+          context: ActiveAcpTurn,
+          messageIds: ReadonlyArray<MessageId>,
+        ) {
+          for (const messageId of messageIds) {
+            if (context.launchNotices.get(messageId) === "read") continue;
+            context.launchNotices.set(messageId, "read");
+            yield* emitProviderEvent({
+              type: "steer.updated",
+              driver,
+              threadId: context.input.threadId,
+              runId: context.input.runId,
+              messageId,
+              status: "completed",
+            });
+          }
+        });
 
         const emitPendingSteer = Effect.fnUntraced(function* (
           context: ActiveAcpTurn,
@@ -5356,9 +5395,25 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           context: ActiveAcpTurn,
           notification: EffectAcpSchema.SessionNotification,
         ) {
+          const update = notification.update;
+          if (update.sessionUpdate === "usage_update" && context.launchNotices.size > 0) {
+            const generation = yield* Ref.get(runtimeCallbackGeneration);
+            yield* readLaunchNotices(context).pipe(
+              Effect.flatMap((read) =>
+                read.length === 0
+                  ? Effect.void
+                  : runRuntimeCallbackAtGeneration(
+                      generation,
+                      Effect.suspend(() =>
+                        context.finalized ? Effect.void : reportReadLaunchNotices(context, read),
+                      ),
+                    ),
+              ),
+              Effect.forkIn(sessionScope),
+            );
+          }
           const boundary = context.steerBoundary;
           if (boundary === undefined) return;
-          const update = notification.update;
           const isKnownToolCall =
             (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") &&
             context.tools.has(update.toolCallId);
@@ -12466,6 +12521,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           }
           yield* mcpSessions.clearToolResults(context.input.threadId);
           yield* settlePendingPromptSteers(context, settledStatus);
+          yield* reportReadLaunchNotices(context, yield* readLaunchNotices(context));
           yield* closeTextStreams(context);
           if (settledStatus === "completed") yield* markClosingAssistantSegments(context);
           // Ingestion may stop at turn.terminal, before a delayed flush would run.
@@ -14050,6 +14106,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               steerBoundary: flavor.promptSteerBoundary?.(),
               pendingPromptSteers: [],
               completedPreSteerStep: null,
+              launchNotices: new Map(),
             };
             const carryover = yield* Ref.getAndSet(carryoverSubagents, null);
             let rehydratedCarryoverSubagents: ReadonlyArray<ActiveAcpSubagent> = [];
@@ -14417,10 +14474,18 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 generation,
                 Effect.gen(function* () {
                   if (context.finalized || context.interrupted) return false;
+                  const needsReadCheck =
+                    turnInput.requeuedIfUnread === true && flavor.steerWasRead !== undefined;
+                  const noticeWasRead =
+                    needsReadCheck && checkPromptOutcome !== undefined
+                      ? flavor.steerWasRead?.(checkPromptOutcome, text)
+                      : undefined;
                   if (
                     trackSteer &&
-                    context.steerBoundary !== undefined &&
-                    ((yield* Ref.get(pendingRuntimeRequests)).size > 0 || agentRequests.size > 0)
+                    ((context.steerBoundary !== undefined &&
+                      ((yield* Ref.get(pendingRuntimeRequests)).size > 0 ||
+                        agentRequests.size > 0)) ||
+                      (needsReadCheck && noticeWasRead === undefined))
                   ) {
                     return yield* new ProviderAdapter.ProviderAdapterSteerDeclinedError({
                       driver,
@@ -14476,6 +14541,9 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   yield* cancelUnsettledReplyVerification(context);
                   context.promptSentAt = yield* Clock.currentTimeMillis;
                   const previousPromptSettled = yield* Deferred.isDone(context.promptWireSettled);
+                  if (noticeWasRead !== undefined) {
+                    context.launchNotices.set(turnInput.message.messageId, noticeWasRead);
+                  }
                   if (trackSteer && context.steerBoundary !== undefined) {
                     const existingReply = lastAssistantReply(context);
                     const decision = context.steerBoundary.onSteerQueued({
@@ -15072,6 +15140,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 }),
               }
             : {}),
+          reportsSteerAcceptance: steersWithPrompt && flavor.steerWasRead !== undefined,
           steerTurn: Effect.fn("AcpAdapterV2.steerTurn")(
             function* (turnInput) {
               if (steersWithPrompt) return yield* steerWithPrompt(turnInput);

@@ -52,7 +52,10 @@ import {
 import { readAntigravityClientTextFile } from "../../provider/acp/AntigravityClientFiles.ts";
 import { readAntigravityPreEditFile } from "../../provider/acp/AntigravityEditLocation.ts";
 import { antigravitySessionBelongsToOtherWorkspace } from "../../provider/acp/AntigravitySessionFiles.ts";
-import { watchAntigravityPromptOutcome } from "../../provider/acp/AntigravityTurnOutcome.ts";
+import {
+  antigravitySteerWasRead,
+  watchAntigravityPromptOutcome,
+} from "../../provider/acp/AntigravityTurnOutcome.ts";
 import {
   antigravityApprovalOptions,
   antigravityChildToolSessionId,
@@ -581,15 +584,16 @@ export function makeAntigravityAcpAdapterFlavor(
     // Antigravity can leave a prompt open without updates; long tools and approvals pause this.
     promptInactivityTimeout: "15 minutes",
     geminiPromptUsage: true,
-    backgroundTaskToolCallId: (sessionId, taskId) =>
-      readAntigravityBackgroundTaskToolCallId({ profileDirectory, sessionId, taskId }),
     ...(profileDirectory === undefined
       ? {}
       : {
+          backgroundTaskToolCallId: (sessionId, taskId) =>
+            readAntigravityBackgroundTaskToolCallId({ profileDirectory, sessionId, taskId }),
           // Verify silent prompts shortly after usage_update closes a reply instead of waiting 15m.
           unsettledReplyVerifyGrace: "10 seconds",
           watchPromptOutcome: (sessionId, turnStart) =>
             watchAntigravityPromptOutcome(profileDirectory, sessionId, turnStart),
+          steerWasRead: antigravitySteerWasRead,
           subagentsOutlivingPrompt: ({
             sessionId,
             nativeTaskIds,

@@ -4388,6 +4388,128 @@ describe("AntigravityAdapterV2 work after the prompt ends", () => {
     }).pipe(Effect.provide(layerSession)),
   );
 
+  // Step order recorded from agy 1.6.5: a steer becomes user input only once agy takes it.
+  it.effect.each([
+    { label: "keeps a launch notice unread through the old step's own tool call", read: false },
+    { label: "reports a launch notice answered in one reply after a tool", read: true },
+  ])("$label", ({ read }) =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const profileDirectory = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "t3-antigravity-notice-",
+      });
+      const conversations = path.join(profileDirectory, "antigravity-acp", "conversations");
+      yield* fileSystem.makeDirectory(conversations, { recursive: true });
+      const appendStep = (type: number, payload: string) => {
+        const database = new NodeSqlite.DatabaseSync(path.join(conversations, "mock-session-1.db"));
+        try {
+          database.exec(
+            "CREATE TABLE IF NOT EXISTS steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, step_payload BLOB)",
+          );
+          database
+            .prepare("INSERT INTO steps (step_type, status, step_payload) VALUES (?, 3, ?)")
+            .run(type, Buffer.from(payload));
+        } finally {
+          database.close();
+        }
+      };
+      appendStep(14, "prompt 1");
+      const reply = (text: string) =>
+        ({ sessionUpdate: "agent_message_chunk", content: { type: "text", text } }) as const;
+      const agy = yield* openSessionWithRunningCommand(
+        {},
+        undefined,
+        { agentVersion: "1.6.5", holdsFirstPrompt: true },
+        {
+          profileDirectory,
+          initialToolCalls: [reply("Running the tests.")],
+          skipInitialReply: true,
+          skipInitialUsage: true,
+          hasPendingReply: () => Effect.succeed(false),
+        },
+      );
+      assert.isTrue(agy.session.reportsSteerAcceptance);
+      const notice = "The thread you launched ended.";
+      const messageId = MessageId.make("launch-completed");
+      yield* agy.startTurn(1, false);
+      const seen = yield* agy.until(
+        (event) =>
+          event.type === "turn_item.updated" && event.turnItem.type === "assistant_message",
+      );
+      const running = seen.find((event) => event.type === "provider_turn.updated");
+      if (running === undefined) throw new Error("Missing provider turn");
+      const providerTurnId = running.providerTurn.id;
+      const tool = (status: "in_progress" | "completed") =>
+        ({
+          sessionUpdate: status === "completed" ? "tool_call_update" : "tool_call",
+          toolCallId: "call_tests",
+          kind: "execute",
+          title: "vp test",
+          status,
+          rawInput: { CommandLine: "vp test" },
+        }) as const;
+      const steer = agy.session.steerTurn({
+        threadId: agy.threadId,
+        runId: RunId.make("run-antigravity-wake-1"),
+        providerThread: agy.providerThread,
+        providerTurnId,
+        requeuedIfUnread: true,
+        message: {
+          createdBy: "agent",
+          creationSource: "server",
+          messageId,
+          text: notice,
+          attachments: [],
+        },
+      });
+
+      if (!read) yield* steer;
+      appendStep(15, "Running the tests.");
+      yield* agy.send(agy.usage);
+      yield* agy.send(tool("in_progress"));
+      seen.push(
+        ...(yield* agy.until(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.nativeItemRef?.nativeId === "call_tests",
+        )),
+      );
+      if (read) {
+        yield* steer;
+        yield* agy.send(tool("completed"));
+        appendStep(14, notice);
+        appendStep(15, "The launched thread is done.");
+        yield* agy.send(reply("The launched thread is done."));
+        yield* agy.send(agy.usage);
+        // Reported while the turn runs, not only when it settles.
+        seen.push(
+          ...(yield* agy.until(
+            (event) => event.type === "steer.updated" && event.status === "completed",
+          )),
+        );
+        yield* agy.releaseSteer;
+      } else {
+        const stop = yield* agy.session
+          .interruptTurn({
+            providerThread: agy.providerThread,
+            providerTurnId,
+            requestRuntimeRestart: true,
+          })
+          .pipe(Effect.forkScoped({ startImmediately: true }));
+        yield* agy.releaseSteer;
+        yield* Fiber.join(stop);
+      }
+      seen.push(...(yield* agy.until((event) => event.type === "turn.terminal")));
+      assert.deepEqual(
+        seen.flatMap((event) =>
+          event.type === "steer.updated" ? [[event.messageId, event.status] as const] : [],
+        ),
+        read ? [[messageId, "completed"]] : [],
+      );
+    }).pipe(Effect.provide(layerSession)),
+  );
+
   describe("deferred mid-turn prompt steers", () => {
     const steerEvents = (events: ReadonlyArray<ProviderAdapter.ProviderAdapterV2Event>) =>
       events.flatMap((event) =>
