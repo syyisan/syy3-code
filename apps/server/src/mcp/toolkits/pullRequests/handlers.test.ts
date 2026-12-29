@@ -241,6 +241,8 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
             Effect.die("pullRequests.summary is not mocked")),
     }),
     Layer.mock(GitManager.GitManager)({
+      branchPullRequest: () => Effect.succeed(null),
+      checkedOutPullRequest: () => Effect.succeed(false),
       pullRequestDetail: ({ reference }) =>
         options.pullRequests?.detail?.({ ...reference, allowStale: false }) ??
         Effect.die("pullRequests.detail is not mocked"),
@@ -1455,6 +1457,10 @@ describe("source control tools", () => {
       ]);
       const cursor = first.conversation?.nextCursor;
       expect(cursor).toEqual(expect.any(String));
+      const wrongPr = yield* harness
+        .call("pull_request_read", { number: 43, cursor: cursor! })
+        .pipe(Effect.flip);
+      expect(wrongPr._tag).toBe("PullRequestCursorInvalidError");
       // The agent resolves what it read; the next page still starts at the next thread.
       firstResolved = true;
       const second = yield* harness.call("pull_request_read", { cursor: cursor! });
@@ -1463,7 +1469,12 @@ describe("source control tools", () => {
       expect(second.conversation?.nextCursor).toBeNull();
       // A cursor past the current end finishes instead of repeating an empty page.
       const stale = Base64Url.encode(
-        JSON.stringify({ threads: 99, comments: null, includeResolved: false }),
+        JSON.stringify({
+          threads: 99,
+          comments: null,
+          includeResolved: false,
+          target: { host: "github.com", repository: "t3tools/t3code", number: 42 },
+        }),
       );
       const past = yield* harness.call("pull_request_read", { cursor: stale });
       expect(past.conversation).toMatchObject({ reviewThreads: [], nextCursor: null });
@@ -1559,7 +1570,27 @@ describe("source control tools", () => {
     }),
   );
 
-  it.effect("continues check, full comment and artifact reads only for their PR", () =>
+  it.effect("reports the host failure while resolving an implicit guide target", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness({
+        thread: { ...makeThread([makeLink(43, { source: "created" })]), branch: "tools" },
+        pullRequests: {
+          summary: () =>
+            Effect.fail(
+              new PullRequestOperationError({
+                operation: "summary",
+                detail: "The host is rate-limited. Retry later.",
+              }),
+            ),
+        },
+      });
+      const error = yield* harness.call("read_pull_request_guide", {}).pipe(Effect.flip);
+      expect(error._tag).toBe("PullRequestForgeError");
+      expect(error.message).toContain("The host is rate-limited.");
+    }),
+  );
+
+  it.effect("continues reads only for their PR", () =>
     Effect.gen(function* () {
       const body =
         "<details><summary>Details</summary>" + "Full finding. ".repeat(30) + "</details>";
@@ -1591,6 +1622,12 @@ describe("source control tools", () => {
               ...activity,
               comments: present ? [botComment] : [],
             })),
+          diff: ({ cursor }) =>
+            Effect.succeed(
+              cursor === undefined
+                ? { patch: "first", truncated: true, nextCursor: "second" }
+                : { patch: "second", truncated: false, nextCursor: null },
+            ),
           artifacts: ({ page }) =>
             Effect.sync(() => {
               artifactReads++;
@@ -1618,13 +1655,14 @@ describe("source control tools", () => {
       });
       const first = yield* harness.call("pull_request_read", {
         number: 42,
-        include: ["checks", "comments"],
+        include: ["checks", "comments", "diff"],
         artifact: 17,
       });
       const checks = first.passedAndSkippedRunsCursor!;
       const full = first.conversation!.comments![0]!.fullTextCursor!;
       const artifacts = first.artifacts!.nextCursor!;
-      for (const cursor of [checks, full, artifacts]) {
+      const diff = first.diff!.nextCursor!;
+      for (const cursor of [checks, full, artifacts, diff]) {
         const error = yield* harness
           .call("pull_request_read", { number: 43, cursor })
           .pipe(Effect.flip);
@@ -1642,6 +1680,9 @@ describe("source control tools", () => {
         (yield* harness.call("pull_request_read", { number: 42, cursor: artifacts })).artifacts
           ?.items[0]?.body,
       ).toBe("Content");
+      expect(
+        (yield* harness.call("pull_request_read", { number: 42, cursor: diff })).diff?.patch,
+      ).toBe("second");
       present = false;
       const missing = yield* harness
         .call("pull_request_read", { number: 42, cursor: full })

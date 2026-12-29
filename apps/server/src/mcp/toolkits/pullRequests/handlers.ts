@@ -97,7 +97,7 @@ import {
 import { shortenStatusComment } from "./shortenStatusComment.ts";
 
 const ReadCursor = Schema.Union([
-  Schema.Struct({ diff: TrimmedNonEmptyString }),
+  Schema.Struct({ diff: TrimmedNonEmptyString, target: ThreadPullRequestKey }),
   Schema.Struct({ checks: Schema.Literal("all"), target: ThreadPullRequestKey }),
   Schema.Struct({ fullComment: TrimmedNonEmptyString, target: ThreadPullRequestKey }),
   Schema.Struct({
@@ -111,6 +111,7 @@ const ReadCursor = Schema.Union([
     threads: Schema.NullOr(NonNegativeInt),
     comments: Schema.NullOr(NonNegativeInt),
     includeResolved: Schema.Boolean,
+    target: ThreadPullRequestKey,
   }),
 ]);
 type ReadCursor = typeof ReadCursor.Type;
@@ -228,7 +229,7 @@ function conversationPage(
   return {
     threads: pageThreads,
     comments: pageComments,
-    next: done ? null : { threads: thread, comments: comment, includeResolved },
+    next: done ? null : { threads: thread, comments: comment, includeResolved, target },
   };
 }
 
@@ -743,21 +744,29 @@ const make = Effect.gen(function* () {
     return comments.map((comment) => placed.get(comment)!);
   });
 
+  const localProjectOf = (thread: OrchestrationV2ThreadShell) =>
+    projects
+      .getShell(thread.projectId)
+      .pipe(Effect.map(Option.getOrUndefined), Effect.mapError(forgeFailure));
+
   const branchTarget = (
     thread: OrchestrationV2ThreadShell,
     project: OrchestrationProjectShell | undefined,
   ) =>
-    resolveBranchTarget(
-      thread,
-      project,
-      (ref) => pullRequests.summary(ref, { recoverTransientFailure: false, bypassCache: true }),
-      gitVcs.readCurrentBranch,
+    resolveBranchTarget(thread, project, pullRequests.summary, gitVcs.readCurrentBranch, git).pipe(
+      Effect.map(({ target }) => target),
+      Effect.mapError((error) =>
+        error._tag === "PullRequestBranchHasNoneError" ? error : forgeFailure(error),
+      ),
     );
 
   /** The thread's checkout, its project, and the PR the input names (default: the branch's). */
   const locate = Effect.fn("PullRequestsToolkit.locate")(function* (input: ThreadPullRequestInput) {
     const thread = yield* requireThread(PullRequestForgeError, undefined, false);
-    const project = yield* projectOf(thread, PullRequestForgeError);
+    const project =
+      input.number === undefined
+        ? yield* localProjectOf(thread)
+        : yield* projectOf(thread, PullRequestForgeError);
     if (project === undefined) {
       return yield* new PullRequestProjectNotFoundError({ repository: input.repository ?? "" });
     }
@@ -1019,7 +1028,7 @@ const make = Effect.gen(function* () {
               nextCursor:
                 diff.value.nextCursor === null
                   ? null
-                  : readCursors.encode({ diff: diff.value.nextCursor }),
+                  : readCursors.encode({ diff: diff.value.nextCursor, target }),
             },
           }
         : {}),
@@ -1280,7 +1289,7 @@ const make = Effect.gen(function* () {
         let named: Parameters<typeof locateAll>[0][number] = input;
         if (scope.thread !== undefined && !namesPullRequest(input)) {
           const thread = yield* requireThread(PullRequestForgeError, undefined, false);
-          named = yield* branchTarget(thread, yield* projectOf(thread, PullRequestForgeError));
+          named = yield* branchTarget(thread, yield* localProjectOf(thread));
         }
         const [entry] = yield* locateAll([named]);
         if (entry !== undefined && entry.target === null) {
@@ -1328,11 +1337,7 @@ const make = Effect.gen(function* () {
         const cursor =
           input.cursor === undefined ? undefined : yield* readCursors.decode(input.cursor);
         const { thread, project, target, ref } = yield* locate(input);
-        if (
-          cursor !== undefined &&
-          "target" in cursor &&
-          !threadPullRequestKeysEqual(cursor.target, target)
-        ) {
+        if (cursor !== undefined && !threadPullRequestKeysEqual(cursor.target, target)) {
           return yield* new PullRequestCursorInvalidError({});
         }
         // A cursor continues the one section it came from, with that read's options.

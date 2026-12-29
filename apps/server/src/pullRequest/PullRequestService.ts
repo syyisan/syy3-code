@@ -1956,15 +1956,17 @@ export const make = Effect.gen(function* () {
       if (viewers[host] === undefined && cursor !== undefined) nextCursors[cursorKey] = cursor;
     }
     const hostUnread = Object.keys(nextCursors).length > 0;
+    const failedSlice = (batch: RepositoryBatch) =>
+      batch.errors.some((error) => error.partial !== true);
     for (const batch of batches) {
-      if (batch.errors.length > 0 && !batch.refillFailed && batch.nextCursor !== null) {
+      if (failedSlice(batch) && batch.nextCursor !== null) {
         nextCursors[batch.key] = batch.nextCursor;
       }
     }
     const merged = mergeListSlices(
       batches
         // A failed refill still has the rows read before it.
-        .filter((batch) => batch.errors.length === 0 || batch.refillFailed)
+        .filter((batch) => !failedSlice(batch))
         .map((batch) => ({
           key: batch.key,
           from: parseResumePoint(input.cursors?.[batch.key])!,

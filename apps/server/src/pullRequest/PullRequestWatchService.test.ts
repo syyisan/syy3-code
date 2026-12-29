@@ -16,14 +16,17 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 
+import * as GitManager from "../git/GitManager.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import {
   type PullRequestTestThread,
   v2PullRequestThread,
 } from "../orchestration-v2/testkit/pullRequestFixtures.ts";
+import * as ProjectService from "../project/ProjectService.ts";
 import * as PullRequestService from "./PullRequestService.ts";
 import * as PullRequestWatchService from "./PullRequestWatchService.ts";
 import type { PullRequestTarget } from "./pullRequestTarget.ts";
@@ -111,7 +114,9 @@ function makeLink(
 }
 
 interface HarnessOptions {
-  readonly checkedOutBranch?: string;
+  readonly checkedOutBranch?: string | null;
+  readonly branchPullRequest?: GitManager.GitBranchPullRequest;
+  readonly matchesCheckout?: boolean;
   readonly thread?: PullRequestTestThread | null;
   readonly project?: OrchestrationProjectShell | null;
   readonly readFailure?: PullRequestService.PullRequestError;
@@ -132,7 +137,7 @@ const makeHarness = Effect.fn("makePullRequestWatchHarness")(function* (
   const commands = yield* Ref.make<ReadonlyArray<OrchestrationCommand>>([]);
   const thread = options.thread === undefined ? makeThread([]) : options.thread;
   const project = options.project === undefined ? makeProject() : options.project;
-  let projectLookups = 0;
+  let addressedLookups = 0;
   const { holdReadsUntil } = options;
   let reads = 0;
   const readsArrived = yield* Deferred.make<void>();
@@ -145,44 +150,50 @@ const makeHarness = Effect.fn("makePullRequestWatchHarness")(function* (
           Effect.as({ sequence: 1, storedEvents: [] }),
         ),
     }),
+    Layer.mock(ProjectService.ProjectService)({
+      getShell: () => Effect.succeed(Option.fromNullishOr(project)),
+    }),
     Layer.mock(PullRequestService.PullRequestService)({
       addressedProject: () =>
-        (options.holdProject === undefined || projectLookups++ > 0
-          ? Effect.void
-          : Deferred.succeed(options.holdProject.reached, undefined).pipe(
-              Effect.andThen(Deferred.await(options.holdProject.release)),
-            )
-        ).pipe(Effect.as(project ?? undefined)),
-      summary: (input) =>
-        (holdReadsUntil === undefined
-          ? Effect.void
-          : Effect.suspend(() =>
-              ++reads >= holdReadsUntil
-                ? Deferred.succeed(readsArrived, undefined)
-                : Deferred.await(readsArrived),
-            )
-        ).pipe(
-          Effect.andThen(() =>
-            options.readFailure !== undefined
-              ? Effect.fail(options.readFailure)
-              : Effect.succeed({
-                  ...input,
-                  provider: SourceControlProviderKind.make("github"),
-                  title: "Pull request",
-                  url: `https://github.com/${input.repository}/pull/${input.number}`,
-                  state: options.readState ?? "open",
-                  ...(options.readChecksState !== undefined && {
-                    checksState: options.readChecksState,
-                  }),
-                  headBranch: "feature",
-                  baseBranch: "main",
-                  updatedAt: "2026-08-20T00:00:00.000Z",
-                }),
-          ),
+        Effect.suspend(() =>
+          (++addressedLookups > 1 || options.holdProject === undefined
+            ? Effect.void
+            : Deferred.succeed(options.holdProject.reached, undefined).pipe(
+                Effect.andThen(Deferred.await(options.holdProject.release)),
+              )
+          ).pipe(Effect.as(project ?? undefined)),
         ),
+      summary: Effect.fnUntraced(function* (input) {
+        reads += 1;
+        if (holdReadsUntil !== undefined) {
+          if (reads >= holdReadsUntil) yield* Deferred.succeed(readsArrived, undefined);
+          else yield* Deferred.await(readsArrived);
+        }
+        if (options.readFailure !== undefined) return yield* options.readFailure;
+        return {
+          ...input,
+          provider: SourceControlProviderKind.make("github"),
+          title: "Pull request",
+          url: `https://github.com/${input.repository}/pull/${input.number}`,
+          state: options.readState ?? "open",
+          ...(options.readChecksState !== undefined && { checksState: options.readChecksState }),
+          headBranch: "feature",
+          baseBranch: "main",
+          updatedAt: "2026-08-20T00:00:00.000Z",
+        };
+      }),
     }),
     Layer.mock(GitVcsDriver.GitVcsDriver)({
-      readCurrentBranch: () => Effect.succeed(options.checkedOutBranch ?? thread?.branch ?? null),
+      readCurrentBranch: () =>
+        Effect.succeed(
+          options.checkedOutBranch === undefined
+            ? (thread?.branch ?? null)
+            : options.checkedOutBranch,
+        ),
+    }),
+    Layer.mock(GitManager.GitManager)({
+      branchPullRequest: () => Effect.succeed(options.branchPullRequest ?? null),
+      checkedOutPullRequest: () => Effect.succeed(options.matchesCheckout ?? false),
     }),
     Layer.succeed(SecureRandom.SecureRandom, testCrypto),
   );
@@ -191,6 +202,8 @@ const makeHarness = Effect.fn("makePullRequestWatchHarness")(function* (
   );
   return {
     commands,
+    reads: () => reads,
+    addressedLookups: () => addressedLookups,
     setWatching: (watching: boolean, target: PullRequestTarget) =>
       service.setWatching({ threadId: THREAD_ID, target, watching }),
   };
@@ -220,6 +233,114 @@ describe("PullRequestWatchService", () => {
       expect(yield* Ref.get(harness.commands)).toEqual([]);
       yield* harness.setWatching(true, { number: 9 });
       expect(yield* Ref.get(harness.commands)).toHaveLength(1);
+    }),
+  );
+
+  const reference = {
+    projectId: PROJECT_ID,
+    repository: "t3tools/t3code",
+    number: 9,
+    url: "https://github.com/t3tools/t3code/pull/9",
+  };
+  const branchThread = {
+    ...makeThread([]),
+    branch: "feature",
+    worktreePath: "/worktree",
+    branchPullRequest: reference,
+  };
+
+  it.effect("confirms a fork checkout or an upstream PR with the branch lookup", () =>
+    Effect.gen(function* () {
+      for (const { branch, repository } of [
+        { branch: "t3code/pr-9/feature", repository: reference.repository },
+        { branch: "feature", repository: "upstream/project" },
+      ]) {
+        const url = `https://github.com/${repository}/pull/9`;
+        const discovered: GitManager.GitBranchPullRequest = {
+          number: 9,
+          url,
+          repositoryKey: `github.com/${repository}`,
+          state: "open",
+          title: "Feature",
+          baseRef: "main",
+          headRef: "feature",
+          updatedAt: null,
+        };
+        const thread = {
+          ...branchThread,
+          branch,
+          branchPullRequest: { ...reference, repository, url },
+        };
+        const harness = yield* makeHarness({ thread, branchPullRequest: discovered });
+        expect(yield* harness.setWatching(true, {})).toMatchObject({ repository, number: 9 });
+        expect(harness.reads()).toBe(1);
+        const stale = yield* makeHarness({
+          thread,
+          branchPullRequest: {
+            ...discovered,
+            number: 10,
+            url: `https://github.com/${repository}/pull/10`,
+          },
+        });
+        expect((yield* stale.setWatching(true, {}).pipe(Effect.flip))._tag).toBe(
+          "PullRequestBranchHasNoneError",
+        );
+        expect(yield* Ref.get(stale.commands)).toEqual([]);
+      }
+    }),
+  );
+
+  it.effect("rejects detached HEAD before reading the host", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness({ thread: branchThread, checkedOutBranch: null });
+      expect((yield* harness.setWatching(true, {}).pipe(Effect.flip))._tag).toBe(
+        "PullRequestBranchHasNoneError",
+      );
+      expect(harness.reads()).toBe(0);
+      expect(harness.addressedLookups()).toBe(0);
+    }),
+  );
+
+  it.effect("keeps default watch errors and stops a confirmed watch offline", () =>
+    Effect.gen(function* () {
+      const readFailure = new PullRequestOperationError({
+        operation: "summary",
+        detail: "The host is temporarily unavailable.",
+      });
+      const checkedOut = yield* makeHarness({
+        thread: branchThread,
+        readFailure,
+        matchesCheckout: true,
+      });
+      expect(yield* checkedOut.setWatching(true, {})).toMatchObject({ number: 9 });
+      expect(checkedOut.reads()).toBe(1);
+
+      const authFailure = new PullRequestUnavailableError({ reason: "cli-unauthenticated" });
+      const unavailable = yield* makeHarness({ thread: branchThread, readFailure: authFailure });
+      expect(yield* unavailable.setWatching(true, {}).pipe(Effect.flip)).toBe(authFailure);
+
+      const watched = makeLink(9, {
+        headBranch: "feature",
+        watch: {
+          startedAt: "2026-08-20T00:00:00.000Z",
+          headSha: null,
+          failedChecks: [],
+          passed: false,
+          passedChecks: [],
+          remarksThrough: "2026-08-20T00:00:00.000Z",
+          remarkIds: [],
+          conflicting: false,
+          wakes: 0,
+        },
+      });
+      const offline = yield* makeHarness({
+        thread: { ...branchThread, pullRequests: [watched] },
+        readFailure: authFailure,
+      });
+      expect(yield* offline.setWatching(false, {})).toMatchObject({ number: 9, wasWatching: true });
+      expect(offline.reads()).toBe(0);
+      expect(offline.addressedLookups()).toBe(0);
+      expect(yield* Ref.get(offline.commands)).toMatchObject([{ number: 9, watching: false }]);
     }),
   );
 

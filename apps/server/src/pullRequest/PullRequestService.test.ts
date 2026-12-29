@@ -1101,6 +1101,49 @@ it.effect("cuts a merged page to its limit and still sends every row once", () =
   }),
 );
 
+it.effect("retries an already-cut slice from the same cursor after its first read fails", () =>
+  Effect.gen(function* () {
+    let failRead = false;
+    const service = yield* makeService({
+      projects: [
+        project({ id: "web", title: "web", workspaceRoot: "/web", repository: "acme/web" }),
+      ],
+      providers: [
+        fakePullRequestProvider(SourceControlProviderKind.make("github"), {
+          listChangeRequests: () =>
+            failRead
+              ? Effect.fail(requestFailed)
+              : Effect.succeed({
+                  items: [
+                    changeRequest(2, "2026-07-02T00:00:00Z"),
+                    changeRequest(1, "2026-07-01T00:00:00Z"),
+                  ],
+                  truncated: false,
+                  continues: false,
+                }),
+        }),
+      ],
+    });
+    const input = { state: "open", limit: 1, cutToLimit: true } as const;
+    const first = yield* service.list(input);
+    assert.deepStrictEqual(
+      first.entries.map(({ number }) => number),
+      [2],
+    );
+    failRead = true;
+    const failed = yield* service.list({ ...input, cursors: first.nextCursors });
+    assert.isEmpty(failed.entries);
+    assert.deepStrictEqual(failed.nextCursors, first.nextCursors);
+    failRead = false;
+    const recovered = yield* service.list({ ...input, cursors: failed.nextCursors });
+    assert.deepStrictEqual(
+      recovered.entries.map(({ number }) => number),
+      [1],
+    );
+    assert.deepStrictEqual(recovered.nextCursors, {});
+  }),
+);
+
 it.effect("keeps a row already sent at the boundary instant from arriving twice", () =>
   Effect.gen(function* () {
     const service = yield* makeService({
