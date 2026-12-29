@@ -9,6 +9,7 @@ import { useGT } from "gt-react";
 import { PencilIcon, QuoteIcon } from "lucide-react";
 import {
   useEffect,
+  useId,
   useRef,
   useState,
   type MouseEvent as ReactMouseEvent,
@@ -242,6 +243,7 @@ export function AssistantCitationChip({
   const commentInputRef = useRef<HTMLTextAreaElement>(null);
   const commentPopupRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
+  const anchorName = `--citation-${useId()}`;
   const [scrolledSource, setScrolledSource] = useState<AssistantCitationSourceAnchor>();
   const [pencil, setPencil] = useState<{
     source: AssistantCitationSourceAnchor | null;
@@ -320,6 +322,7 @@ export function AssistantCitationChip({
     const { viewport, range, source: message } = source;
     const stopObserving = observeAssistantCitationCommentSource({
       anchor: source,
+      anchorName,
       citation,
       onUnavailable: () => setPencil({ ...fallback, source: null }),
     });
@@ -363,7 +366,7 @@ export function AssistantCitationChip({
       stopResize();
       stopObserving();
     };
-  }, [citation, commentOpen, source, sourceAnchor, view]);
+  }, [anchorName, citation, commentOpen, source, sourceAnchor, view]);
   const popupAnchor = activeSourceAnchor
     ? {
         // Cite can sit in the margin outside the clipped text column.
@@ -470,6 +473,9 @@ export function AssistantCitationChip({
                 return Math.max(shifts ? 4 : -offset.y, clearance);
               }}
               anchor={popupAnchor}
+              scrollAnchor={
+                activeSourceAnchor && { element: activeSourceAnchor.source, name: anchorName }
+              }
               initialFocus={() => {
                 const input = commentInputRef.current;
                 if (input) {
