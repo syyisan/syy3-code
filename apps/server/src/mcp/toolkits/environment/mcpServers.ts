@@ -135,7 +135,7 @@ function sameVariables(
   values: Readonly<Record<string, McpValueWrite>> | undefined,
   saved: ReadonlyArray<McpServerVariable>,
 ) {
-  const byName = (a: string, b: string) => a.toLowerCase().localeCompare(b.toLowerCase());
+  const byName = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
   const next = Object.entries(values ?? {}).toSorted(([a], [b]) => byName(a, b));
   return (
     next.length === saved.length &&
