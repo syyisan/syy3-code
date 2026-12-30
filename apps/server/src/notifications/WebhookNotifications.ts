@@ -44,7 +44,7 @@ const REQUEST_TIMEOUT = "10 seconds";
 const SHUTDOWN_FLUSH_LIMIT = "2 seconds";
 const MAX_CONCURRENT_SENDS = 4;
 const MAX_PENDING_PER_THREAD = 20;
-// `notify_user` calls accepted in one window, from one thread and from the whole environment.
+// `syy3_notify_user` calls accepted in one window, from one thread and from the whole environment.
 const NOTIFY_WINDOW = Duration.minutes(10);
 const MAX_NOTIFY_PER_THREAD = 5;
 const MAX_NOTIFY = 30;

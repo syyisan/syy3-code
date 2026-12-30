@@ -1,3 +1,4 @@
+import { currentMcpToolName } from "@t3tools/contracts";
 import type { McpToolExposureMode } from "@t3tools/provider-core/server/mcpSession";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -112,7 +113,8 @@ export const make = (
       const terms = query
         .toLowerCase()
         .split(/[^a-z0-9_]+/u)
-        .filter(Boolean);
+        .filter(Boolean)
+        .map(currentMcpToolName);
       if (
         options?.mode === "deferred-proxy" &&
         terms.some((term) => term === "remind" || term === "reminder" || term === "reminders")

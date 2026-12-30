@@ -177,6 +177,7 @@ import {
   type ThreadId,
   resolveIdleCompaction,
   isDelegatedAppThread,
+  withCurrentMcpToolNames,
 } from "@t3tools/contracts";
 
 import { FILE_HEADERS_ONLY, formatPatch, structuredPatch } from "diff";
@@ -3099,7 +3100,7 @@ const subagentDeviceInstructions: HookCallback = () =>
     },
   });
 
-// Claude Code's own notifier, which the model picks over T3's notify_user and which skips the
+// Claude Code's own notifier, which the model picks over T3's syy3_notify_user and which skips the
 // environment's notification settings.
 const CLAUDE_PUSH_NOTIFICATION_TOOL = "PushNotification";
 
@@ -3151,7 +3152,11 @@ export function makeClaudeQueryOptions(input: {
     ...extraArgs
   } = input.settings === undefined
     ? {}
-    : parseCliArgs(input.settings.launchArgs, claudeLaunchArgParseOptions).flags;
+    : parseCliArgs(
+        // A saved --disallowedTools rule may name a tool as it was before a rename.
+        withCurrentMcpToolNames(input.settings.launchArgs),
+        claudeLaunchArgParseOptions,
+      ).flags;
   // Claude Code overwrites its CLI append text with the SDK's initialize
   // appendSystemPrompt, so launch-argument text has to travel in that value.
   // The CLI puts file text before inline text and trims one trailing newline.
@@ -3231,7 +3236,7 @@ export function makeClaudeQueryOptions(input: {
           },
         } as ClaudeSdkSettings);
   const deviceInstructions = input.mcpServers !== undefined && input.deviceToolsAvailable === true;
-  // T3's MCP server is the only one passed here, and it always lists notify_user to Claude.
+  // T3's MCP server is the only one passed here, and it always lists syy3_notify_user to Claude.
   const disallowedTools =
     input.mcpServers === undefined
       ? input.disallowedTools
@@ -3395,7 +3400,7 @@ export const CLAUDE_READ_ONLY_T3_MCP_ALLOWED_TOOLS: ReadonlyArray<string> = [
   "mcp__t3-code__html_render",
   "mcp__t3-code__send_to_user",
   "mcp__t3-code__t3_submit_output",
-  "mcp__t3-code__t3_suggest_replies",
+  "mcp__t3-code__syy3_suggest_replies",
 ];
 
 // The name this adapter registers T3's MCP server under, and so the one Claude gives for it.

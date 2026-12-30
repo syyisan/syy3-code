@@ -36,7 +36,9 @@ import {
   ProviderInteractionMode,
   RuntimeMode,
   OrchestrationV2LinkedSender,
+  RENAMED_MCP_TOOLS,
   ThreadId,
+  currentMcpToolName,
 } from "@t3tools/contracts";
 
 import packageJson from "../../package.json" with { type: "json" };
@@ -1485,6 +1487,65 @@ export const layerMcpTransport = <RA, RE, RR>(registrations: Layer.Layer<RA, RE,
     registrations,
   }).pipe(Layer.provide(layerMcpAuthMiddleware));
 
+const enabledWhenFallbackClient = {
+  protocolVersion: "2025-06-18",
+  capabilities: {},
+  clientInfo: { name: "t3-code", version: packageJson.version },
+} as const;
+
+/** The client `McpServer.callTool` needs, also for a stateless request, which carries none. */
+const callingClient = (context: Context.Context<never>) => {
+  const requestContext = Context.getOrUndefined(context, McpSchema.McpRequestContext);
+  return (
+    Context.getOrUndefined(context, McpSchema.McpServerClient) ??
+    McpSchema.McpServerClient.of({
+      clientId: 0,
+      clientCapabilities: requestContext?.clientCapabilities ?? {},
+      clientInfo: requestContext?.clientInfo ?? enabledWhenFallbackClient.clientInfo,
+      protocolVersion: enabledWhenFallbackClient.protocolVersion,
+      initializePayload: {
+        protocolVersion: enabledWhenFallbackClient.protocolVersion,
+        capabilities: requestContext?.clientCapabilities ?? {},
+        clientInfo: requestContext?.clientInfo ?? enabledWhenFallbackClient.clientInfo,
+      },
+      getClient: Effect.die("Stateless MCP requests do not expose a client RPC handle."),
+    })
+  );
+};
+
+const isMcpInvalidParams = Schema.is(McpSchema.InvalidParams);
+const isMcpInternalError = Schema.is(McpSchema.InternalError);
+
+/** `McpServer.callTool` can fail with any MCP error; a tool's own handler with these two. */
+const asToolCallError = (error: McpSchema.McpErrorBase) =>
+  isMcpInvalidParams(error) || isMcpInternalError(error)
+    ? error
+    : new McpSchema.InternalError({ message: error.message });
+
+/**
+ * Runs a call by a tool's name before a rename as a call by its name now, with the same checks.
+ * It lists nothing, so those names are answered and never offered.
+ */
+const layerRenamedTools = Layer.effectDiscard(
+  Effect.gen(function* () {
+    const server = yield* McpServer.McpServer;
+    const renamed = new Map(RENAMED_MCP_TOOLS);
+    yield* server.addToolSource({
+      owns: (name) => renamed.has(name),
+      list: Effect.succeed([]),
+      call: (name, args) =>
+        Effect.withFiber((fiber) =>
+          server
+            .callTool({ name: currentMcpToolName(name), arguments: args })
+            .pipe(
+              Effect.provideService(McpSchema.McpServerClient, callingClient(fiber.context)),
+              Effect.mapError(asToolCallError),
+            ),
+        ),
+    });
+  }),
+).pipe(Layer.provide(McpServer.McpServer.layer));
+
 /** Every tool the T3 MCP server advertises. AgentContextBudget.test.ts measures this set. */
 export const layerTools = Layer.mergeAll(
   layerPreviewToolkit,
@@ -1504,13 +1565,8 @@ export const layerTools = Layer.mergeAll(
   layerDeviceToolkit,
   layerHtmlToolkit,
   layerMessageToolkit,
+  layerRenamedTools,
 );
-
-const enabledWhenFallbackClient = {
-  protocolVersion: "2025-06-18",
-  capabilities: {},
-  clientInfo: { name: "t3-code", version: packageJson.version },
-} as const;
 
 const isToolRegistrationEnabled = (
   annotations: Context.Context<never>,
@@ -1542,9 +1598,6 @@ const layerToolExposure = Layer.effect(
     );
   }),
 );
-
-const isMcpInvalidParams = Schema.is(McpSchema.InvalidParams);
-const isMcpInternalError = Schema.is(McpSchema.InternalError);
 
 /**
  * agy requires a display-only `toolSummary` on every MCP call and models copy it into the
@@ -1608,7 +1661,7 @@ const registerToolCall = Effect.fn("McpHttpServer.registerToolCall")(function* (
           typeof payload === "object" && payload !== null && !Array.isArray(payload)
             ? (payload as Record<string, unknown>)
             : undefined;
-        const name = typeof record?.name === "string" ? record.name.trim() : "";
+        const name = currentMcpToolName(typeof record?.name === "string" ? record.name.trim() : "");
         if (name.length === 0) {
           return Effect.fail(new McpSchema.InvalidParams({ message: "name is required." }));
         }
@@ -1626,21 +1679,7 @@ const registerToolCall = Effect.fn("McpHttpServer.registerToolCall")(function* (
             new McpSchema.InvalidParams({ message: "arguments must be a JSON object." }),
           );
         }
-        const requestContext = Context.getOrUndefined(fiber.context, McpSchema.McpRequestContext);
-        const client =
-          Context.getOrUndefined(fiber.context, McpSchema.McpServerClient) ??
-          McpSchema.McpServerClient.of({
-            clientId: 0,
-            clientCapabilities: requestContext?.clientCapabilities ?? {},
-            clientInfo: requestContext?.clientInfo ?? enabledWhenFallbackClient.clientInfo,
-            protocolVersion: enabledWhenFallbackClient.protocolVersion,
-            initializePayload: {
-              protocolVersion: enabledWhenFallbackClient.protocolVersion,
-              capabilities: requestContext?.clientCapabilities ?? {},
-              clientInfo: requestContext?.clientInfo ?? enabledWhenFallbackClient.clientInfo,
-            },
-            getClient: Effect.die("Stateless MCP requests do not expose a client RPC handle."),
-          });
+        const client = callingClient(fiber.context);
         return server
           .callTool({
             name,
@@ -1680,11 +1719,7 @@ const registerToolCall = Effect.fn("McpHttpServer.registerToolCall")(function* (
                   }
                   return Effect.fail(error);
                 }
-                return Effect.fail(
-                  isMcpInternalError(error)
-                    ? error
-                    : new McpSchema.InternalError({ message: error.message }),
-                );
+                return Effect.fail(asToolCallError(error));
               },
             ),
           );

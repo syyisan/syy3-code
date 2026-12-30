@@ -403,7 +403,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
         );
     }),
   ),
-  t3_suggest_replies: McpToolAccess.actsAsCaller((input, activeRunId) =>
+  syy3_suggest_replies: McpToolAccess.actsAsCaller((input, activeRunId) =>
     Effect.gen(function* () {
       const { scope, threads } = yield* readCaller();
       if (scope.thread === undefined) return yield* unavailable();

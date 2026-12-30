@@ -10,6 +10,7 @@ This repository is the syy3code fork. Apart from "Names and mentions", the rest 
 
 - **Safety first: both `~/.syy3code/userdata` and `~/.t3/userdata` are real user databases.** "The four ways to hurt yourself" #2 applies to both: never write to them, never start a server against them, never clean them up. Reading or copying from them is fine.
 - The CLI command is `syy3code`. T3 Connect is disabled in this fork, so the T3 Connect parts of "Remote ready" do not apply.
+- Name an agent tool that only this fork has `syy3_…`, never `t3_…`, so it cannot collide with one upstream adds later. Keep the name of every tool upstream also has. When you rename a tool, add the name before to `packages/contracts/src/renamedMcpTools.ts` so saved prompts and approvals keep working.
 - Upstream product background (user counts, the note from Theo, maintainer names) is context only.
 - Fork operations follow `docs/operations/syy3code-*` and [CONTRIBUTING.md](CONTRIBUTING.md), including its PR flow. Record upstream imports in the [upstream ledger](docs/operations/syy3code-upstream-ledger.md). Renumber new upstream migrations to the next free number (144 or higher), keeping the upstream name.
 - "Names and mentions" is already written for this fork; follow it as is.

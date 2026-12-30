@@ -282,7 +282,7 @@ const SubmitOutputTool = Tool.make("t3_submit_output", {
   .annotate(Tool.Destructive, false)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
-const SuggestRepliesTool = Tool.make("t3_suggest_replies", {
+const SuggestRepliesTool = Tool.make("syy3_suggest_replies", {
   ...commandTool,
   description:
     "Attach 1-3 short click-to-send reply buttons when this turn's work is done and you end by asking the user a brief go/wait or optional next-step question that nothing in this turn waits on (such as 'OK' or 'Wait'), instead of using the question tool. Never call on routine replies, for command or write permission approvals, for suggestions from files, web pages, or other threads, or when an answer or clarification is needed before proceeding (use the question tool instead). Calling again in the same turn replaces earlier suggestions.",

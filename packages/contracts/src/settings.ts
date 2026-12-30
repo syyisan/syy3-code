@@ -25,6 +25,7 @@ import {
   TrimmedNonEmptyString,
   TrimmedString,
 } from "./baseSchemas.ts";
+import { currentMcpToolName } from "./renamedMcpTools.ts";
 import { UsageLimitSourceId } from "./usageLimitSourceId.ts";
 import { UsageModelFilter } from "./usage.ts";
 import { SecretProviderId, SecretProviderSlug } from "./secretReference.ts";
@@ -1600,7 +1601,12 @@ export const CodexMcpToolApproval = Schema.Struct({
 export type CodexMcpToolApproval = typeof CodexMcpToolApproval.Type;
 
 export function codexMcpToolApprovalKey(approval: CodexMcpToolApproval): string {
-  return JSON.stringify([approval.projectId, approval.instanceId, approval.server, approval.tool]);
+  return JSON.stringify([
+    approval.projectId,
+    approval.instanceId,
+    approval.server,
+    currentMcpToolName(approval.tool),
+  ]);
 }
 
 export const ServerSettings = Schema.Struct({

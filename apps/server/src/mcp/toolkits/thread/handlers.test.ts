@@ -64,7 +64,7 @@ const decodeReplyResult = Schema.decodeUnknownEffect(
 );
 
 it.effect(
-  "t3_suggest_replies routes through ThreadManagementService and rejects outside or inactive callers",
+  "syy3_suggest_replies routes through ThreadManagementService and rejects outside or inactive callers",
   () =>
     Effect.gen(function* () {
       const activeThreadId = ThreadId.make("thread:suggest:active");
@@ -134,7 +134,7 @@ it.effect(
       ) =>
         McpServer.McpServer.pipe(
           Effect.flatMap((server) =>
-            server.callTool({ name: "t3_suggest_replies", arguments: args }),
+            server.callTool({ name: "syy3_suggest_replies", arguments: args }),
           ),
           Effect.flatMap(({ content }) =>
             decodeReplyResult(

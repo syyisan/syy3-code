@@ -1,4 +1,4 @@
-import { trimUnescapedCliArgEdges } from "@t3tools/contracts";
+import { trimUnescapedCliArgEdges, withCurrentMcpToolNames } from "@t3tools/contracts";
 import { isWindowsRenameLock } from "@t3tools/shared/atomicWrite";
 import { APP_NAME } from "@t3tools/shared/appIdentity";
 import { tokenizeCliArgs } from "@t3tools/shared/cliArgs";
@@ -393,8 +393,11 @@ export function buildPiRpcLaunch(input: {
     input.disableExtensions === true
       ? withoutExplicitExtensions(input.launchArgs)
       : input.launchArgs;
-  const launchArgs =
-    input.disableTools === true ? withoutToolSelectionArgs(extensionSafeArgs) : extensionSafeArgs;
+  const launchArgs = (
+    input.disableTools === true ? withoutToolSelectionArgs(extensionSafeArgs) : extensionSafeArgs
+  )
+    // A saved --tools or --exclude-tools may name a tool as it was before a rename.
+    .map(withCurrentMcpToolNames);
   const args = [
     "--mode",
     "rpc",

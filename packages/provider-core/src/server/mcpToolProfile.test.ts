@@ -15,7 +15,7 @@ const tool = (name: string) => ({
 
 const advertised = [
   "orchestrator_capabilities",
-  "t3_usage_read",
+  "syy3_usage_read",
   "delegate_task",
   "task_status",
   "task_cancel",
@@ -46,7 +46,7 @@ describe("MCP tool profiles", () => {
     const names = toolsForMcpProfile(advertised, "lean").map(({ name }) => name);
     assert.deepStrictEqual(names, [
       "orchestrator_capabilities",
-      "t3_usage_read",
+      "syy3_usage_read",
       "delegate_task",
       "task_status",
       "task_cancel",

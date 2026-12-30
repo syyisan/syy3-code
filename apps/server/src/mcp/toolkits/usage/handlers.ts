@@ -5,7 +5,7 @@ import * as McpToolAccess from "../../McpToolAccess.ts";
 import { UsageToolkit } from "./tools.ts";
 
 export const layer = McpToolAccess.toLayer(UsageToolkit, {
-  t3_usage_read: McpToolAccess.reads(() =>
+  syy3_usage_read: McpToolAccess.reads(() =>
     ProviderUsageService.ProviderUsageService.pipe(Effect.flatMap((usage) => usage.read())),
   ),
 });

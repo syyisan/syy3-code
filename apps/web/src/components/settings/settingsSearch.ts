@@ -1246,7 +1246,7 @@ export const SETTINGS_SEARCH_ITEMS = [
     title: msg("Messages from agents"),
     to: "/settings/syy3code",
     scope: "environment-defaults",
-    searchTerms: ["notification webhook notify_user important"],
+    searchTerms: ["notification webhook syy3_notify_user important"],
     environmentOnly: true,
   },
   {
