@@ -1,5 +1,8 @@
 import { assert, describe, it } from "@effect/vitest";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as Option from "effect/Option";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientError from "effect/http/HttpClientError";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
@@ -182,6 +185,29 @@ describe("OpenCode version probe", () => {
         assert.notInclude(error.detail, secret, serverUrl);
         assert.notInclude(error.detail, "10.0.0.1", serverUrl);
       }
+    }),
+  );
+
+  it.effect("keeps the session's version when a pending refresh fails", () =>
+    Effect.gen(function* () {
+      const started = yield* Deferred.make<void>();
+      const finish = yield* Deferred.make<void>();
+      const probe = yield* makeOpenCodeRuntimeProbe(
+        Effect.gen(function* () {
+          yield* Deferred.succeed(started, undefined);
+          yield* Deferred.await(finish);
+          return yield* Effect.fail("Version probe failed");
+        }),
+      );
+      yield* probe.record({ generation: "v2", version: "2.0.18" });
+      const refresh = yield* Effect.forkChild(probe.refresh);
+      yield* Deferred.await(started);
+      const sessionVersion = { generation: "v2", version: "2.2.5" } as const;
+      yield* probe.record(sessionVersion);
+      yield* Deferred.succeed(finish, undefined);
+
+      assert.strictEqual(yield* Effect.flip(Fiber.join(refresh)), "Version probe failed");
+      assert.deepStrictEqual(yield* probe.lastSuccess, Option.some(sessionVersion));
     }),
   );
 
