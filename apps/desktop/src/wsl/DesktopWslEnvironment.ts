@@ -471,8 +471,11 @@ const formatNodePtyProbeFailureReason = (exitCode: number): string | null =>
 
 // Capture login-shell PATH because the server launches provider CLIs by name.
 const RESOLVED_PATH_LINE = `printf 'resolvedPath:%s\\n' "$PATH"`;
+// A profile can export a quoted tilde, which the shell leaves untouched.
+export const EXPAND_T3_HOME_LINE = `case "\${T3CODE_HOME:-}" in "~") T3CODE_HOME="$HOME" ;; "~/"* | '~\\'*) T3CODE_HOME="$HOME/\${T3CODE_HOME#??}" ;; esac`;
 // wsl.exe --exec skips the profile, so the server only sees a profile-exported T3CODE_HOME if passed on.
-const T3_HOME_LINE = `printf 't3Home:%s\\n' "\${T3CODE_HOME:-}"`;
+const T3_HOME_LINE = `${EXPAND_T3_HOME_LINE}
+printf 't3Home:%s\\n' "\${T3CODE_HOME:-}"`;
 
 // Nothing in the distro can read the ledger before the runtime is there, so this looks for the name
 // of a migration in every release of this app. The name can also turn up in a conversation; the

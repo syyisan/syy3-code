@@ -3,6 +3,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 
 import * as DesktopEnvironment from "./DesktopEnvironment.ts";
 import * as DesktopConfig from "./DesktopConfig.ts";
@@ -70,6 +71,18 @@ describe("DesktopEnvironment", () => {
 
       assert.equal(development.stateDir, "/Users/alice/.syy3code/dev");
       assert.equal(production.stateDir, "/Users/alice/.syy3code/userdata");
+    }),
+  );
+
+  it.effect.each([
+    ["~", "/Users/alice"],
+    ["~/data", "/Users/alice/data"],
+    ["~\\data", "/Users/alice/data"],
+  ])("expands %s in T3CODE_HOME before resolving state paths", ([t3Home, baseDir]) =>
+    Effect.gen(function* () {
+      const environment = yield* makeEnvironment({}, { T3CODE_HOME: t3Home });
+      assert.equal(environment.stateDir, `${baseDir}/userdata`);
+      assert.deepEqual(environment.configuredT3Home, Option.some(baseDir));
     }),
   );
 

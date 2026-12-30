@@ -205,23 +205,29 @@ describe.skipIf(posixShellRunner === null)("WSL runtime install script (executed
     expect(provider.stdout).toBe("linux-node-provider\n");
   });
 
-  it("stages the runtime under the login shell's T3CODE_HOME and reports it to the launcher", () => {
-    const fixture = createFixture();
-    const t3Home = `${fixture.work}/home/.config/t3 home`;
-    const install = fixture.install(undefined, undefined, t3Home);
-    expect(install.status, install.stderr).toBe(0);
-    expect(parseWslRuntimeRoot(install.stdout)).toBe(`${t3Home}/wsl-runtime/${fixture.runtimeId}`);
-    expect(runShell(`test ! -e ${sh(`${fixture.work}/home/.syy3code`)}`).status).toBe(0);
+  it.each([".config/t3 home", "~/.config/t3 home", "~\\.config/t3 home"])(
+    "reports login-shell T3CODE_HOME %s and stages the runtime under its resolved path",
+    (configured) => {
+      const fixture = createFixture();
+      const home = `${fixture.work}/home`;
+      const t3Home = `${home}/.config/t3 home`;
+      const install = fixture.install(undefined, undefined, t3Home);
+      expect(install.status, install.stderr).toBe(0);
+      expect(parseWslRuntimeRoot(install.stdout)).toBe(
+        `${t3Home}/wsl-runtime/${fixture.runtimeId}`,
+      );
+      expect(runShell(`test ! -e ${sh(`${fixture.work}/home/.syy3code`)}`).status).toBe(0);
 
-    const probe = runShell(
-      [
-        `bash() { ( export T3CODE_HOME=${sh(t3Home)}; eval "$2" ); }`,
-        buildWslRuntimeProbeScript(),
-      ].join("\n"),
-    );
-    expect(probe.status, probe.stderr).toBe(0);
-    expect(parseT3Home(probe.stdout)).toBe(t3Home);
-  });
+      const probe = runShell(
+        [
+          `bash() { ( export HOME=${sh(home)} T3CODE_HOME=${sh(configured.startsWith("~") ? configured : t3Home)}; eval "$2" ); }`,
+          buildWslRuntimeProbeScript(),
+        ].join("\n"),
+      );
+      expect(probe.status, probe.stderr).toBe(0);
+      expect(parseT3Home(probe.stdout)).toBe(t3Home);
+    },
+  );
 
   it("reports a data home that leads to T3 Code's or M3 Code's own, before anything is staged", () => {
     const fixture = createFixture();
