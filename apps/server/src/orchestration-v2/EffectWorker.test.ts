@@ -495,7 +495,11 @@ it.effect("requeues a claim when a pre-execution worker check fails", () =>
   }),
 );
 
-it.effect("keeps requeueing a failed claim while the database is locked", () =>
+it.effect.each([
+  ["locked", new SqlError.LockTimeoutError({ cause: null }), false],
+  ["full", SqlError.classifySqliteError({ errcode: 13 }), false],
+  ["full beyond the retry budget", SqlError.classifySqliteError({ errcode: 13 }), true],
+] as const)("keeps requeueing a failed claim while the database is %s", ([state, reason, defers]) =>
   Effect.gen(function* () {
     const now = DateTime.formatIso(yield* DateTime.now);
     const effectId = "effect:worker-requeue-lock-timeout";
@@ -514,24 +518,28 @@ it.effect("keeps requeueing a failed claim while the database is locked", () =>
       completedAt: null,
       lastError: null,
     };
-    const lockedWrites = yield* Ref.make(3);
+    const lockedWrites = yield* Ref.make(defers ? 100 : 3);
+    const retryWrites = yield* Ref.make(0);
+    const claimed = yield* Ref.make(false);
     const requeued = yield* Ref.make(false);
     const firstLockTimeout = yield* Deferred.make<void>();
     const layerOutbox = Layer.mock(EffectOutbox.EffectOutboxV2)({
-      claimNext: () => Effect.succeedSome(claimedEffect),
+      claimNext: () =>
+        Ref.getAndSet(claimed, true).pipe(
+          Effect.map((previous) => (previous ? Option.none() : Option.some(claimedEffect))),
+        ),
       get: () => Effect.succeedSome(claimedEffect),
       awaitCancellation: () => Effect.never,
       clearCancellation: () => Effect.void,
       retry: () =>
         Effect.gen(function* () {
+          yield* Ref.update(retryWrites, (count) => count + 1);
           if ((yield* Ref.getAndUpdate(lockedWrites, (count) => count - 1)) > 0) {
             yield* Deferred.succeed(firstLockTimeout, undefined);
             return yield* new EffectOutbox.EffectOutboxError({
               operation: "retry",
               effectId,
-              cause: new SqlError.SqlError({
-                reason: new SqlError.LockTimeoutError({ cause: null }),
-              }),
+              cause: new SqlError.SqlError({ reason }),
             });
           }
           yield* Ref.set(requeued, true);
@@ -546,7 +554,7 @@ it.effect("keeps requeueing a failed claim while the database is locked", () =>
             new EffectWorker.OrchestrationEffectExecutionError({
               effectId,
               effectType: "provider-runtime.continue",
-              cause: "simulated database is locked",
+              cause: `simulated database is ${state}`,
             }),
           ),
       }),
@@ -555,18 +563,26 @@ it.effect("keeps requeueing a failed claim while the database is locked", () =>
       Layer.provide(Layer.merge(layerOutbox, layerExecutor)),
     );
 
-    const workerFiber = yield* EffectWorker.OrchestrationEffectWorkerV2.pipe(
-      Effect.flatMap((worker) => worker.runOnce()),
-      Effect.provide(layerWorker),
-      Effect.forkChild,
-    );
-    yield* Deferred.await(firstLockTimeout);
-    yield* TestClock.adjust(Duration.millis(99));
-    assert.isFalse(yield* Ref.get(requeued));
-    yield* TestClock.adjust(Duration.seconds(1));
-    yield* Effect.exit(Fiber.join(workerFiber));
+    yield* Effect.gen(function* () {
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const workerFiber = yield* worker.runOnce().pipe(Effect.forkChild);
+      yield* Deferred.await(firstLockTimeout);
+      yield* TestClock.adjust(Duration.millis(99));
+      assert.equal(yield* Ref.get(retryWrites), 2);
+      yield* TestClock.adjust(Duration.seconds(1));
+      yield* Effect.exit(Fiber.join(workerFiber));
 
-    assert.isTrue(yield* Ref.get(requeued));
+      if (defers) {
+        assert.equal(yield* Ref.get(retryWrites), 7);
+        yield* Ref.set(lockedWrites, 0);
+        yield* worker.runOnce();
+        assert.isFalse(yield* Ref.get(requeued));
+        yield* TestClock.adjust(Duration.seconds(30));
+        yield* worker.runOnce();
+        assert.equal(yield* Ref.get(retryWrites), 8);
+      }
+      assert.isTrue(yield* Ref.get(requeued));
+    }).pipe(Effect.provide(layerWorker));
   }),
 );
 
