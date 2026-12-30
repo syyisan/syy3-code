@@ -64,6 +64,14 @@ export class ProviderRuntimeRecoveryError extends Schema.TaggedError<ProviderRun
 }
 
 const isProviderRuntimeRecoveryError = Schema.is(ProviderRuntimeRecoveryError);
+const isProjectionStoreReadError = Schema.is(ProjectionStore.ProjectionStoreReadError);
+
+function isUnreadableThread(error: ProviderRuntimeRecoveryError): boolean {
+  if (error.operation !== "read-projections") return false;
+  let cause: unknown = error.cause;
+  while (isProjectionStoreReadError(cause)) cause = cause.cause;
+  return Schema.isSchemaError(cause);
+}
 
 export interface ProviderRuntimeRecoverySummary {
   readonly terminalizedRuns: number;
@@ -1331,27 +1339,38 @@ export const make = Effect.gen(function* () {
       // Read and decide on the writer so shared sessions see earlier updates in this group.
       const reconcileGroup = Effect.gen(function* () {
         for (const threadId of threadIds.slice(offset, offset + groupSize)) {
-          const projection = yield* projections.getRuntimeRecoveryProjection(threadId).pipe(
-            Effect.mapError(
-              (cause) =>
-                new ProviderRuntimeRecoveryError({
-                  operation: "read-projections",
-                  threadId,
-                  cause,
-                }),
+          const reconciled = yield* Effect.gen(function* () {
+            const projection = yield* projections.getRuntimeRecoveryProjection(threadId).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new ProviderRuntimeRecoveryError({
+                    operation: "read-projections",
+                    threadId,
+                    cause,
+                  }),
+              ),
+            );
+            const enabled =
+              continueAfterRestart !== null &&
+              resolveProjectSettings(continueAfterRestart, projection.thread.projectId).settings
+                .continueThreadsAfterServerUpdate;
+            const result = yield* reconcileProjection(
+              projection,
+              trigger,
+              enabled,
+              stoppedThisPass,
+              options?.plannedRestart === true,
+            );
+            return { projection, result };
+          }).pipe(
+            Effect.catchIf(isUnreadableThread, () =>
+              Effect.logWarning("Skipped an unreadable thread during runtime recovery", {
+                threadId,
+              }).pipe(Effect.as(undefined)),
             ),
           );
-          const enabled =
-            continueAfterRestart !== null &&
-            resolveProjectSettings(continueAfterRestart, projection.thread.projectId).settings
-              .continueThreadsAfterServerUpdate;
-          const result = yield* reconcileProjection(
-            projection,
-            trigger,
-            enabled,
-            stoppedThisPass,
-            options?.plannedRestart === true,
-          );
+          if (reconciled === undefined) continue;
+          const { projection, result } = reconciled;
           for (const session of projection.providerSessions) {
             if (session.status !== "stopped" && session.status !== "error") {
               stoppedThisPass.set(session.id, session);

@@ -14584,6 +14584,50 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       session_id: WAKE_NATIVE_SESSION,
       uuid: "usage-stream-frame",
     });
+  it.effect("starts a streamed tool with empty input when the start frame omits it", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeWakeHarness;
+      yield* harness.runtime.startTurn(
+        makeClaudeTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make("streamed-tool-no-input"),
+          text: "Read the notes",
+          attachments: [],
+        }),
+      );
+      yield* harness.offerAndWait(
+        usageStreamFrame({ type: "message_start", message: { id: "tool-message" } }),
+      );
+      yield* harness.offerAndWait(
+        usageStreamFrame({
+          type: "content_block_start",
+          index: 0,
+          content_block: { type: "tool_use", id: "toolu_no_input", name: "Read" },
+        }),
+      );
+      yield* harness.offerAndWait(turnOneResult);
+      yield* Queue.take(harness.terminalReceipts);
+      const [started] = harness.events.flatMap((event) =>
+        event.type === "turn_item.updated" && event.turnItem.type === "dynamic_tool"
+          ? [event.turnItem]
+          : [],
+      );
+      assert.equal(started?.status, "running");
+      assert.deepEqual(started?.input, {});
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
   it.effect("shows a tool call while it is written, in a bounded number of updates", () =>
     Effect.gen(function* () {
       const harness = yield* makeWakeHarnessWithOptions({});

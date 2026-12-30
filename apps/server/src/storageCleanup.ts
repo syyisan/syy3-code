@@ -51,6 +51,7 @@ import * as GitWorkflowService from "./git/GitWorkflowService.ts";
 import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
 import { scratchFolderRoot } from "./project/ManagedProjectFolders.ts";
 import * as Orchestrator from "./orchestration-v2/Orchestrator.ts";
+import { runForkAncestry } from "./orchestration-v2/forkRetention.ts";
 import * as ProjectionStore from "./orchestration-v2/ProjectionStore.ts";
 import * as ProviderSessionManager from "./orchestration-v2/ProviderSessionManager.ts";
 import { providerThreadLogPath } from "./provider/EventNdjsonLogger.ts";
@@ -2768,33 +2769,23 @@ const make = Effect.gen(function* () {
       cwd: string | null;
       repositoryScope: number | null;
     }>`
-      WITH RECURSIVE retained_checkpoint_threads(thread_id) AS MATERIALIZED (
-        -- Only deleted threads are cleaned, so seed from what live run forks show.
-        SELECT CASE WHEN json_valid(payload_json)
-          THEN json_extract(payload_json, '$.forkedFrom.threadId') END
-        FROM orchestration_v2_projection_threads
-        WHERE deleted_at IS NULL
-          AND (CASE WHEN json_valid(payload_json)
-            THEN json_extract(payload_json, '$.forkedFrom.type') END) = 'run'
-        UNION
-        SELECT json_extract(t.payload_json, '$.forkedFrom.threadId')
-        FROM orchestration_v2_projection_threads t
-        JOIN retained_checkpoint_threads retained ON retained.thread_id = t.thread_id
-        WHERE json_extract(t.payload_json, '$.forkedFrom.type') = 'run'
-      )
+      WITH RECURSIVE ${runForkAncestry(sql)}
       SELECT t.thread_id AS "threadId", t.deleted_at AS "deletedAt",
-        json_extract(t.payload_json, '$.lineage.parentThreadId') AS "parentThreadId",
-        json_extract(t.payload_json, '$.worktreePath') AS "worktreePath",
+        CASE WHEN json_valid(t.payload_json)
+          THEN json_extract(t.payload_json, '$.lineage.parentThreadId') END AS "parentThreadId",
+        CASE WHEN json_valid(t.payload_json)
+          THEN json_extract(t.payload_json, '$.worktreePath') END AS "worktreePath",
         p.workspace_root AS "workspaceRoot", s.scope_id AS "scopeId",
-        json_extract(s.payload_json, '$.cwd') AS cwd,
-        json_type(s.payload_json, '$.repositoryPath') = 'text' AS "repositoryScope"
+        CASE WHEN json_valid(s.payload_json) THEN json_extract(s.payload_json, '$.cwd') END AS cwd,
+        CASE WHEN json_valid(s.payload_json)
+          THEN json_type(s.payload_json, '$.repositoryPath') = 'text' END AS "repositoryScope"
       FROM orchestration_v2_projection_threads t
       LEFT JOIN projection_projects p ON p.project_id = t.project_id
       LEFT JOIN orchestration_v2_projection_checkpoint_scopes s ON s.thread_id = t.thread_id
       WHERE t.deleted_at IS NOT NULL
-        AND t.thread_id NOT IN (
-          SELECT thread_id FROM retained_checkpoint_threads WHERE thread_id IS NOT NULL
-        )
+        AND json_valid(t.payload_json)
+        AND (s.scope_id IS NULL OR json_valid(s.payload_json))
+        AND t.thread_id NOT IN (SELECT thread_id FROM shown_fork_ancestry)
         AND NOT EXISTS (
           SELECT 1 FROM orchestration_v2_effect_outbox e
           WHERE e.thread_id = t.thread_id AND e.status IN ('pending', 'running')

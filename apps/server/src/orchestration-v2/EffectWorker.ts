@@ -1,6 +1,7 @@
 import { CommandId, type RunId } from "@t3tools/contracts";
 import { causeErrorTag, errorTag } from "@t3tools/shared/errorTag";
 import * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -9,6 +10,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Predicate from "effect/Predicate";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
@@ -897,16 +899,19 @@ export class OrchestrationEffectWorkerError extends Schema.TaggedError<Orchestra
 
 const isOrchestrationEffectWorkerError = Schema.is(OrchestrationEffectWorkerError);
 
-// Only the claiming worker settles its row, and a running row blocks every later effect on its
-// thread until the server restarts. onError masks interruption, so retries must restore it.
-const isLockTimeout = (error: EffectOutbox.EffectOutboxError) =>
-  SqlError.isSqlError(error.cause) && error.cause.reason._tag === "LockTimeoutError";
-const lockRetrySchedule = Schedule.spaced(Duration.millis(100));
-const retryWhileLocked = <A>(settlement: Effect.Effect<A, EffectOutbox.EffectOutboxError>) =>
-  Effect.interruptible(
-    // oxlint-disable-next-line t3code/no-unbounded-retry -- an unsettled row blocks its thread until restart, so this waits out the lock
-    Effect.retry(settlement, { schedule: lockRetrySchedule, while: isLockTimeout }),
+const isSettlementBlocked = ({ cause }: EffectOutbox.EffectOutboxError) => {
+  if (!SqlError.isSqlError(cause)) return false;
+  if (cause.reason._tag === "LockTimeoutError") return true;
+  const driverError = cause.reason.cause;
+  return (
+    Predicate.hasProperty(driverError, "errcode") &&
+    typeof driverError.errcode === "number" &&
+    (driverError.errcode & 0xff) === 13 // SQLITE_FULL
   );
+};
+const SETTLEMENT_RETRY_LIMIT = 5;
+const DEFERRED_SETTLEMENT_INTERVAL_MS = 30_000;
+const settlementRetrySchedule = Schedule.spaced(Duration.millis(100));
 
 type ClaimFilter = Omit<Parameters<EffectOutbox.EffectOutboxV2Shape["claimNext"]>[0], "workerId">;
 
@@ -955,78 +960,138 @@ export const layerWithOptions = (
             }),
           ),
         );
+      // A running row blocks its own thread. Keep its settlement after the fast retry budget
+      // runs out, and service at most one deferred write per normal worker liveness interval.
+      const deferredSettlements = new Map<
+        string,
+        Effect.Effect<void, EffectOutbox.EffectOutboxError>
+      >();
+      let nextDeferredSettlementAt = 0;
+      let settlingDeferred = false;
+      const settleClaim = (
+        effectId: string,
+        settlement: Effect.Effect<void, EffectOutbox.EffectOutboxError>,
+      ) =>
+        Effect.retry(settlement, {
+          schedule: settlementRetrySchedule,
+          times: SETTLEMENT_RETRY_LIMIT,
+          while: isSettlementBlocked,
+        }).pipe(
+          // onError masks interruption, including while waiting to retry a write.
+          Effect.interruptible,
+          Effect.catchIf(isSettlementBlocked, () =>
+            Effect.gen(function* () {
+              const now = yield* Clock.currentTimeMillis;
+              if (deferredSettlements.size === 0) {
+                nextDeferredSettlementAt = now + DEFERRED_SETTLEMENT_INTERVAL_MS;
+              }
+              deferredSettlements.set(effectId, settlement);
+            }),
+          ),
+        );
+      const settleDeferredClaim = Effect.fnUntraced(function* () {
+        if (settlingDeferred || deferredSettlements.size === 0) return;
+        const now = yield* Clock.currentTimeMillis;
+        if (settlingDeferred || now < nextDeferredSettlementAt) return;
+        const first = deferredSettlements.entries().next();
+        if (first.done) return;
+        const [effectId, settlement] = first.value;
+        settlingDeferred = true;
+        nextDeferredSettlementAt = now + DEFERRED_SETTLEMENT_INTERVAL_MS;
+        yield* settlement.pipe(
+          Effect.tap(() => Effect.sync(() => void deferredSettlements.delete(effectId))),
+          Effect.catch((error) => {
+            deferredSettlements.delete(effectId);
+            if (isSettlementBlocked(error)) {
+              deferredSettlements.set(effectId, settlement);
+              return Effect.void;
+            }
+            return Effect.logError("Failed to settle a deferred orchestration effect", {
+              effectId,
+            });
+          }),
+          Effect.ensuring(
+            Effect.sync(() => {
+              settlingDeferred = false;
+            }),
+          ),
+        );
+      });
       const requeueClaim = (
         effect: EffectOutbox.OrchestrationEffectV2,
         cause: Cause.Cause<unknown>,
       ) =>
         Cause.hasInterruptsOnly(cause)
           ? Effect.void
-          : outbox
-              .retry({
-                effectId: effect.id,
-                workerId,
-                error: `Worker failed before settling the claimed effect: ${Cause.pretty(cause)}`,
-                delayMs: 0,
-              })
-              .pipe(
-                retryWhileLocked,
-                Effect.flatMap((requeued) =>
-                  requeued
-                    ? Effect.logWarning("Requeued effect after unexpected worker failure", {
-                        effectId: effect.id,
-                        effectType: effect.request.type,
-                      })
-                    : Effect.logWarning("Could not requeue effect after worker lost its lease", {
-                        effectId: effect.id,
-                        effectType: effect.request.type,
-                      }),
+          : settleClaim(
+              effect.id,
+              outbox
+                .retry({
+                  effectId: effect.id,
+                  workerId,
+                  error: `Worker failed before settling the claimed effect: ${Cause.pretty(cause)}`,
+                  delayMs: 0,
+                })
+                .pipe(
+                  Effect.flatMap((requeued) =>
+                    requeued
+                      ? Effect.logWarning("Requeued effect after unexpected worker failure", {
+                          effectId: effect.id,
+                          effectType: effect.request.type,
+                        })
+                      : Effect.logWarning("Could not requeue effect after worker lost its lease", {
+                          effectId: effect.id,
+                          effectType: effect.request.type,
+                        }),
+                  ),
                 ),
-                Effect.catchCause((requeueCause) =>
-                  Effect.logError("Failed to requeue effect after unexpected worker failure", {
-                    effectId: effect.id,
-                    effectType: effect.request.type,
-                    error: Cause.pretty(requeueCause),
-                  }),
-                ),
-              );
+            ).pipe(
+              Effect.catchCause((requeueCause) =>
+                Effect.logError("Failed to requeue effect after unexpected worker failure", {
+                  effectId: effect.id,
+                  effectType: effect.request.type,
+                  error: Cause.pretty(requeueCause),
+                }),
+              ),
+            );
       const terminalizeClaim = (
         effect: EffectOutbox.OrchestrationEffectV2,
         cause: Cause.Cause<unknown>,
       ) => {
         if (Cause.hasInterruptsOnly(cause)) return Effect.void;
-        return outbox
-          .fail({
-            effectId: effect.id,
-            workerId,
-            error: `Worker failed to settle a process-bound effect after execution started: ${Cause.pretty(cause)}`,
-          })
-          .pipe(
-            retryWhileLocked,
-            Effect.flatMap((failed) =>
-              failed
-                ? Effect.logError("Terminalized process-bound effect after settlement failure", {
-                    effectId: effect.id,
-                    effectType: effect.request.type,
-                  })
-                : Effect.logWarning(
-                    "Could not terminalize process-bound effect after worker lost its lease",
-                    {
+        return settleClaim(
+          effect.id,
+          outbox
+            .fail({
+              effectId: effect.id,
+              workerId,
+              error: `Worker failed to settle a process-bound effect after execution started: ${Cause.pretty(cause)}`,
+            })
+            .pipe(
+              Effect.flatMap((failed) =>
+                failed
+                  ? Effect.logError("Terminalized process-bound effect after settlement failure", {
                       effectId: effect.id,
                       effectType: effect.request.type,
-                    },
-                  ),
-            ),
-            Effect.catchCause((failCause) =>
-              Effect.logError(
-                "Failed to terminalize process-bound effect after settlement failure",
-                {
-                  effectId: effect.id,
-                  effectType: effect.request.type,
-                  error: Cause.pretty(failCause),
-                },
+                    })
+                  : Effect.logWarning(
+                      "Could not terminalize process-bound effect after worker lost its lease",
+                      {
+                        effectId: effect.id,
+                        effectType: effect.request.type,
+                      },
+                    ),
               ),
             ),
-          );
+        ).pipe(
+          Effect.catchCause((failCause) =>
+            Effect.logError("Failed to terminalize process-bound effect after settlement failure", {
+              effectId: effect.id,
+              effectType: effect.request.type,
+              error: Cause.pretty(failCause),
+            }),
+          ),
+        );
       };
       const recoverPostSuccessSettlement = (
         effect: EffectOutbox.OrchestrationEffectV2,
@@ -1041,6 +1106,7 @@ export const layerWithOptions = (
       // The worker probes for work repeatedly, including when the outbox is empty.
       const runOnce = Effect.fnUntraced(
         function* (filter: ClaimFilter = {}) {
+          yield* settleDeferredClaim();
           const claimExit = yield* Effect.exit(outbox.claimNext({ workerId, ...filter }));
           if (Exit.isFailure(claimExit)) return yield* Effect.failCause(claimExit.cause);
           const claimed = claimExit.value;

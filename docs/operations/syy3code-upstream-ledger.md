@@ -369,6 +369,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#1150 Windows のファイル差し戻しでジャンクションの参照先を保護する](upstream-ledger/1150.md)
 - [#954 組 E: PR・CI・Issue のツールの eval 取り込み](upstream-ledger/syy3-954-e.md)
 - [#954 の組 C: スレッドのツールの説明・引数・返す内容](upstream-ledger/syy3-954-c.md)
+- [#1159 DB の破損行、容量不足、書き込みワーカーの停止からの復旧](upstream-ledger/syy3-1159.md)
 - [#1160 チェックポイント復元と作業ツリー掃除でファイルを守る](upstream-ledger/syy3-1160.md)
 - [#1163 画面クラッシュと入力・設定の消失を防ぐ](upstream-ledger/syy3-1163.md)
 - [#1161 Linux の起動、終了、更新の修正](upstream-ledger/syy3-1161.md)

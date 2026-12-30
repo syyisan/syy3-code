@@ -1607,7 +1607,7 @@ describe("MessagesTimeline messages", () => {
       message("Answer", { role: "assistant" }, "a"),
     ];
     const timeline = (
-      phase: "syncing" | null,
+      phase: "syncing" | "failed" | null,
       timelineEntries: TimelineProps["timelineEntries"],
       hideEmptyPlaceholder = false,
     ) => (
@@ -1616,7 +1616,14 @@ describe("MessagesTimeline messages", () => {
         timelineEntries={timelineEntries}
         contentInsetEndAdjustment={120}
         hideEmptyPlaceholder={hideEmptyPlaceholder}
-        footerStatus={phase === null ? null : <ThreadSyncStatus phase={phase} />}
+        footerStatus={
+          phase === null ? null : (
+            <ThreadSyncStatus
+              phase={phase}
+              error={phase === "failed" ? "Database unreadable" : null}
+            />
+          )
+        }
       />
     );
     await using screen = await renderElement(timeline(null, entries));
@@ -1636,6 +1643,9 @@ describe("MessagesTimeline messages", () => {
     await screen.rerender(timeline("syncing", [], true));
     await vi.waitFor(() => expect(screen.text()).not.toContain("No messages yet"));
     expect(status()).not.toBeNull();
+
+    await screen.rerender(timeline("failed", [], true));
+    await expect.element(screen.getByRole("alert").getByText("Database unreadable")).toBeVisible();
   });
 
   it("settles when equally long messages have very different rendered heights", async () => {

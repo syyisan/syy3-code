@@ -89,6 +89,7 @@ import * as Ws from "./ws.ts";
 import { RpcGroup, RpcMessage, RpcServer } from "effect/rpc";
 import * as RpcTest from "effect/rpc/RpcTest";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as SqlError from "effect/sql/SqlError";
 import * as Statement from "effect/sql/Statement";
 import { vi } from "vite-plus/test";
 
@@ -1328,6 +1329,33 @@ it.effect("shares each live event item across subscribers and dedupes bodies per
       stringify.mock.calls.filter(([value]) => value?.kind === "event"),
       live.length,
     );
+  }).pipe(Effect.scoped, Effect.provide(ReplayTestLayer)),
+);
+
+it.effect("a thread subscription that reads a corrupt database reports the recovery advice", () =>
+  Effect.gen(function* () {
+    const cause = Object.assign(new Error("database disk image is malformed"), {
+      code: "ERR_SQLITE_ERROR",
+      errcode: 11,
+    });
+    const error = yield* subscribeOrchestrationV2Thread({
+      threadId: ThreadId.make("thread-corrupt"),
+    }).pipe(
+      Effect.provide(
+        Layer.mock(ThreadManagement.ThreadManagementService)({
+          ensureLegacyTranscript: () => Effect.void,
+          getThreadSnapshot: (threadId) =>
+            Effect.fail(
+              new Orchestrator.OrchestratorProjectionError({
+                threadId,
+                cause: new SqlError.SqlError({ reason: SqlError.classifySqliteError(cause) }),
+              }),
+            ),
+        }),
+      ),
+      Effect.flip,
+    );
+    assert.include(error.message, "SQLITE_CORRUPT");
   }).pipe(Effect.scoped, Effect.provide(ReplayTestLayer)),
 );
 
