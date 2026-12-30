@@ -4503,6 +4503,20 @@ describe("AcpAdapterV2", () => {
         ["assistant_message", "B1"],
       ],
     },
+    // regression: text past the display limit was cut when an agent sent it in one piece
+    {
+      label: "one chunk or whole message is long",
+      steps: [
+        thought("thought", `${"t".repeat(70_000)}END`),
+        answer("a", `${"a".repeat(70_000)}END`),
+        agentMessage("b", `${"b".repeat(70_000)}END`),
+      ],
+      expected: [
+        ["reasoning", `${"t".repeat(70_000)}END`],
+        ["assistant_message", `${"a".repeat(70_000)}END`],
+        ["assistant_message", `${"b".repeat(70_000)}END`],
+      ],
+    },
     {
       label: "a resumed message continues from authoritative text",
       steps: [
@@ -5184,7 +5198,8 @@ describe("AcpAdapterV2", () => {
         'Monitor "019f44a5-87d1-7640-8e35-6a4667ffc873" ended: exit 0',
       );
       const first = yield* runtime.readThreadSnapshot({ providerThread });
-      yield* replay("agent_message_chunk", "a2", "done");
+      // regression: one chunk longer than the display limit lost its end
+      yield* replay("agent_message_chunk", "a2", `${"x".repeat(70_000)}done`);
       yield* replay("user_message_chunk", "u2", "\n");
       yield* replay("user_message_chunk", "u2", "\tone");
       yield* sessionUpdateHandler({
@@ -5211,7 +5226,7 @@ describe("AcpAdapterV2", () => {
         "user:next\n\tone",
         "assistant:\tcode with <monitor-event>",
         "user:Why did Monitor 0123abcd ended appear?",
-        "assistant:done",
+        `assistant:${"x".repeat(70_000)}done`,
       ]);
     }).pipe(Effect.provide(layerTest), Effect.scoped),
   );
