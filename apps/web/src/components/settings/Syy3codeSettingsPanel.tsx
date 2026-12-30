@@ -19,8 +19,12 @@ import {
 } from "@t3tools/contracts/settings";
 import { msg, T, useGT, useMessages } from "gt-react";
 
+import { APP_BASE_NAME } from "~/branding";
 import { isElectron } from "~/env";
 import { updateClientSettings, useClientSettings, useMergedSettings } from "~/hooks/useSettings";
+import { isMacPlatform } from "~/lib/utils";
+import { hasDesktopNotifications, hasNotificationSound } from "~/threadNotifications";
+import { Button } from "../ui/button";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { NumberField, NumberFieldGroup, NumberFieldInput } from "../ui/number-field";
 import { ScopedSwitch } from "./ScopedSwitch";
@@ -33,6 +37,7 @@ import {
 import { isConnectedWithConfig } from "./scopedSettings";
 import { useSettingsScope } from "./SettingsScopeContext";
 import { useSearchableSetting } from "./settingsSearch";
+import { useNotificationMode } from "./useNotificationMode";
 import {
   useScopedSettings,
   useScopedSettingsMixed,
@@ -44,10 +49,97 @@ const WINDOW_CLOSE_BEHAVIOR_LABELS: Record<WindowCloseBehavior, string> = {
   ask: msg("Ask", { $context: "window close behavior setting" }),
   close: msg("Always close", { $context: "window close behavior setting" }),
   minimize: msg("Always minimize", { $context: "window close behavior setting" }),
+  tray: msg("Keep in tray", { $context: "window close behavior setting" }),
 };
 
 function isWindowCloseBehavior(value: unknown): value is WindowCloseBehavior {
-  return value === "ask" || value === "close" || value === "minimize";
+  return typeof value === "string" && Object.hasOwn(WINDOW_CLOSE_BEHAVIOR_LABELS, value);
+}
+
+function WindowCloseBehaviorRow() {
+  const behavior = useClientSettings((settings) => settings.windowCloseBehavior);
+  const { mode, setMode, requesting, permissionMessage } = useNotificationMode();
+  const setting = useSearchableSetting();
+  const gt = useGT();
+  const m = useMessages();
+  // macOS keeps the app running without a window, so it has no tray icon.
+  const offered = Object.keys(WINDOW_CLOSE_BEHAVIOR_LABELS)
+    .filter(isWindowCloseBehavior)
+    .filter((value) => value !== "tray" || !isMacPlatform(navigator.platform));
+
+  return (
+    <SettingsRow
+      {...setting("window-close-behavior")}
+      devicePreference
+      description={
+        behavior === "tray" ? (
+          gt(
+            "Closing the main window always keeps {appName} running in the system tray, so agents and remote connections keep working. Open or quit it from the tray icon. If your desktop has no system tray, the window is minimized instead.",
+            { appName: APP_BASE_NAME },
+          )
+        ) : (
+          <T>
+            When work is running or a scheduled task is pending, choose what happens when you close
+            the main window.
+          </T>
+        )
+      }
+      status={permissionMessage}
+      resetAction={
+        behavior !== DEFAULT_CLIENT_SETTINGS.windowCloseBehavior ? (
+          <SettingResetButton
+            ariaLabel={gt("Reset window close behavior to default")}
+            onClick={() =>
+              void updateClientSettings({
+                windowCloseBehavior: DEFAULT_CLIENT_SETTINGS.windowCloseBehavior,
+              })
+            }
+          />
+        ) : null
+      }
+      control={
+        <>
+          {behavior === "tray" && !hasDesktopNotifications(mode) ? (
+            <Button
+              size="xs"
+              variant="secondary"
+              disabled={requesting}
+              onClick={() =>
+                void setMode(
+                  hasNotificationSound(mode) ? "notifications-and-sound" : "notifications",
+                )
+              }
+            >
+              <T>Turn on notifications</T>
+            </Button>
+          ) : null}
+          <Select
+            value={behavior}
+            onValueChange={(value) => {
+              if (isWindowCloseBehavior(value)) {
+                void updateClientSettings({ windowCloseBehavior: value });
+              }
+            }}
+          >
+            <SelectTrigger
+              size="sm"
+              className="w-full sm:w-44"
+              aria-label={gt("When closing the window")}
+            >
+              <SelectValue>{m(WINDOW_CLOSE_BEHAVIOR_LABELS[behavior])}</SelectValue>
+            </SelectTrigger>
+            <SelectPopup align="end" alignItemWithTrigger={false}>
+              {offered.map((value) => (
+                <SelectItem hideIndicator key={value} value={value}>
+                  {m(WINDOW_CLOSE_BEHAVIOR_LABELS[value])}
+                </SelectItem>
+              ))}
+            </SelectPopup>
+          </Select>
+        </>
+      }
+    />
+  );
 }
 
 const NO_GROUPING = { useGrouping: false } as const;
@@ -141,7 +233,6 @@ function UsageRefreshSettings() {
 }
 
 export function Syy3codeSettingsPanel({ desktop = isElectron }: { readonly desktop?: boolean }) {
-  const windowCloseBehavior = useClientSettings((settings) => settings.windowCloseBehavior);
   const serverSettings = useScopedSettings();
   const updateServerSettings = useUpdateScopedSettings();
   const sideChatModel = useClientSettings((settings) => settings.sideChatDefaultModelSelection);
@@ -170,7 +261,6 @@ export function Syy3codeSettingsPanel({ desktop = isElectron }: { readonly deskt
   const pickerInstanceId = sideChatModel?.instanceId ?? firstEntry?.instanceId;
   const setting = useSearchableSetting();
   const gt = useGT();
-  const m = useMessages();
   const activeEntry = entries.find((entry) => entry.instanceId === pickerInstanceId);
   // The picker shows its first model for one it does not list, but a side chat here would inherit.
   const sideChatModelMissing =
@@ -194,55 +284,7 @@ export function Syy3codeSettingsPanel({ desktop = isElectron }: { readonly deskt
       {desktop ? (
         <>
           <SettingsSection id="desktop" title={gt("Desktop")}>
-            <SettingsRow
-              {...setting("window-close-behavior")}
-              devicePreference
-              description={
-                <T>
-                  When work is running or a scheduled task is pending, choose what happens when you
-                  close the main window.
-                </T>
-              }
-              resetAction={
-                windowCloseBehavior !== DEFAULT_CLIENT_SETTINGS.windowCloseBehavior ? (
-                  <SettingResetButton
-                    ariaLabel={gt("Reset window close behavior to default")}
-                    onClick={() =>
-                      void updateClientSettings({
-                        windowCloseBehavior: DEFAULT_CLIENT_SETTINGS.windowCloseBehavior,
-                      })
-                    }
-                  />
-                ) : null
-              }
-              control={
-                <Select
-                  value={windowCloseBehavior}
-                  onValueChange={(value) => {
-                    if (isWindowCloseBehavior(value)) {
-                      void updateClientSettings({ windowCloseBehavior: value });
-                    }
-                  }}
-                >
-                  <SelectTrigger
-                    size="sm"
-                    className="w-full sm:w-44"
-                    aria-label={gt("When closing the window")}
-                  >
-                    <SelectValue>
-                      {m(WINDOW_CLOSE_BEHAVIOR_LABELS[windowCloseBehavior])}
-                    </SelectValue>
-                  </SelectTrigger>
-                  <SelectPopup align="end" alignItemWithTrigger={false}>
-                    {Object.entries(WINDOW_CLOSE_BEHAVIOR_LABELS).map(([value, label]) => (
-                      <SelectItem hideIndicator key={value} value={value}>
-                        {m(label)}
-                      </SelectItem>
-                    ))}
-                  </SelectPopup>
-                </Select>
-              }
-            />
+            <WindowCloseBehaviorRow />
           </SettingsSection>
           <SettingsSection id="automations" title={gt("Automations")}>
             <SettingsRow

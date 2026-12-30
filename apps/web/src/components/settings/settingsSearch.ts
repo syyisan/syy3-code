@@ -1166,6 +1166,7 @@ export const SETTINGS_SEARCH_ITEMS = [
     to: "/settings/syy3code",
     searchTerms: [
       msg("minimize taskbar close button running work active turn workflow scheduled task"),
+      msg("system tray background hide keep running agents remote"),
     ],
     desktopOnly: true,
   },

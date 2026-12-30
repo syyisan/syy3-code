@@ -310,7 +310,7 @@ export const QuitConfirmationMode = Schema.Literals(["direct", "hold", "double-c
 export type QuitConfirmationMode = typeof QuitConfirmationMode.Type;
 const DEFAULT_QUIT_CONFIRMATION_MODE: QuitConfirmationMode = "hold";
 
-export const WindowCloseBehavior = Schema.Literals(["ask", "close", "minimize"]);
+export const WindowCloseBehavior = Schema.Literals(["ask", "close", "minimize", "tray"]);
 export type WindowCloseBehavior = typeof WindowCloseBehavior.Type;
 const DEFAULT_WINDOW_CLOSE_BEHAVIOR: WindowCloseBehavior = "ask";
 
