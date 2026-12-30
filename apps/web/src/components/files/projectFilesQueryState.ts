@@ -211,7 +211,16 @@ export function updateUnsavedProjectFile(
 
 /** Whether any edit is not on disk yet: refused, failed, unanswered, or typed a moment ago. */
 export const hasUnsavedProjectFile = (): boolean =>
-  [...unsavedFileMounts.keys()].some((atom) => appAtomRegistry.get(atom)?.saved === false);
+  [...unsavedFileMounts.keys()].some((atom) => {
+    const draft = appAtomRegistry.get(atom);
+    if (draft?.saved !== false) return false;
+    const revision = fileContentRevision(draft.data.contents);
+    return (
+      draft.changedOnDisk ||
+      !draft.replaces?.length ||
+      draft.replaces.some((replaced) => replaced !== revision)
+    );
+  });
 
 export function confirmProjectFileQueryData(
   environmentId: EnvironmentId,

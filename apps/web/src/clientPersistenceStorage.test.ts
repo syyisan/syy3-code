@@ -38,7 +38,7 @@ afterEach(() => {
 });
 
 describe("clientPersistenceStorage", () => {
-  it.each(["not-json", '{"wordWrap":"invalid"}'])(
+  it.each(["not-json", "null"])(
     "does not treat invalid saved settings as absent: %s",
     async (value) => {
       const testWindow = getTestWindow();
@@ -55,6 +55,18 @@ describe("clientPersistenceStorage", () => {
       expect(testWindow.localStorage.getItem("t3code:client-settings:v1")).toBe(value);
     },
   );
+
+  it("loads the readable settings without rewriting the stored document", async () => {
+    const { localStorage } = getTestWindow();
+    const document = '{"wordWrap":"invalid","timestampFormat":"12-hour"}';
+    localStorage.setItem("t3code:client-settings:v1", document);
+    const { readBrowserClientSettings } = await import("./clientPersistenceStorage");
+    expect(readBrowserClientSettings()).toEqual({
+      ...DEFAULT_CLIENT_SETTINGS,
+      timestampFormat: "12-hour",
+    });
+    expect(localStorage.getItem("t3code:client-settings:v1")).toBe(document);
+  });
 
   it("preserves saved settings across a transient read failure", async () => {
     const testWindow = getTestWindow();

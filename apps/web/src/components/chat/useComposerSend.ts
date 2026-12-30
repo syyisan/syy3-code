@@ -2005,15 +2005,18 @@ export function useComposerSend(input: ComposerSendInput) {
           }),
         );
       } else {
-        const retryComposerImages = restoreComposerDraft(composerDraftTarget, sendSnapshot);
-        const cursor = collapseExpandedComposerCursor(
-          sendSnapshot.draftText,
-          sendSnapshot.draftText.length,
-        );
-        if (writeToEditor(sendSnapshot.draftText, { cursor, detectTrigger: true })) {
-          composerImagesRef.current = retryComposerImages;
-          composerFilesRef.current = composerFilesSnapshot;
-          composerTerminalContextsRef.current = composerTerminalContextsSnapshot;
+        restoreComposerDraft(composerDraftTarget, sendSnapshot);
+        const retryDraft = useComposerDraftStore.getState().getComposerDraft(composerDraftTarget);
+        if (retryDraft) {
+          const cursor = collapseExpandedComposerCursor(
+            retryDraft.prompt,
+            retryDraft.prompt.length,
+          );
+          if (writeToEditor(retryDraft.prompt, { cursor, detectTrigger: true })) {
+            composerImagesRef.current = retryDraft.images;
+            composerFilesRef.current = retryDraft.files;
+            composerTerminalContextsRef.current = retryDraft.terminalContexts;
+          }
         }
       }
       if (!isAtomCommandInterrupted(failure)) {

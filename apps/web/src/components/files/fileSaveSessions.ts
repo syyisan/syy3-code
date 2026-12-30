@@ -209,6 +209,12 @@ export function createFileSaveSessions(deps: FileSaveSessionDeps) {
     },
     /** Saves the file's unsaved draft at once, also when no surface holds the file open. */
     save,
+    isWritingOlderDraft(): boolean {
+      return [...sessions.values()].some(({ coordinator }) => coordinator.isWritingOlderDraft);
+    },
+    flushAll(): void {
+      for (const session of sessions.values()) session.coordinator.flush();
+    },
     /** Forgets the file's unsaved draft and its visible failure. */
     discard(target: FileSaveTarget): void {
       const key = fileSaveKey(target);
@@ -358,10 +364,14 @@ if (typeof window !== "undefined") {
   if (window.desktopBridge !== undefined) {
     // A prevented unload keeps a desktop window open without a word, so its drafts are stored instead.
     restoreUnsavedProjectFiles();
-  } else {
-    // A browser keeps drafts in memory only, so leaving the page drops them.
-    window.addEventListener?.("beforeunload", (event) => {
-      if (hasUnsavedProjectFile()) event.preventDefault();
-    });
   }
+  window.addEventListener?.("beforeunload", (event) => {
+    fileSaveSessions.flushAll();
+    // Browser drafts live in memory and may still be awaiting a disk write.
+    if (
+      window.desktopBridge === undefined &&
+      (hasUnsavedProjectFile() || fileSaveSessions.isWritingOlderDraft())
+    )
+      event.preventDefault();
+  });
 }

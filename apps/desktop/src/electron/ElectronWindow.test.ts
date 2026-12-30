@@ -3,6 +3,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as TestClock from "effect/testing/TestClock";
 import * as Layer from "effect/Layer";
 import type * as Electron from "electron";
 import { beforeEach, vi } from "vite-plus/test";
@@ -90,6 +91,41 @@ function makeWindowsRevealWindow() {
 }
 
 describe("ElectronWindow", () => {
+  it.effect("lets the main page unload before destroying windows, with a deadline", () =>
+    Effect.gen(function* () {
+      const close = vi.fn();
+      const destroy = vi.fn();
+      let onClosed: (() => void) | undefined;
+      const main = {
+        isDestroyed: () => false,
+        once: (_event: "closed", listener: () => void) => {
+          onClosed = listener;
+        },
+        removeListener: (_event: "closed", listener: () => void) => {
+          if (onClosed === listener) onClosed = undefined;
+        },
+        close,
+        destroy,
+      } as unknown as Electron.BrowserWindow;
+      getAllWindowsMock.mockReturnValue([main]);
+      const windows = yield* ElectronWindow.ElectronWindow;
+      yield* windows.setMain(main);
+
+      const normal = yield* Effect.forkChild(windows.destroyAll, { startImmediately: true });
+      assert.equal(close.mock.calls.length, 1);
+      assert.equal(destroy.mock.calls.length, 0);
+      onClosed?.();
+      yield* Fiber.join(normal);
+      assert.equal(destroy.mock.calls.length, 1);
+
+      const hung = yield* Effect.forkChild(windows.destroyAll, { startImmediately: true });
+      yield* TestClock.adjust("1 second");
+      yield* Fiber.join(hung);
+      assert.equal(destroy.mock.calls.length, 2);
+      assert.isUndefined(onClosed);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
   beforeEach(() => {
     activateWindowsForegroundMock.mockReset().mockResolvedValue(undefined);
     appFocusMock.mockReset();

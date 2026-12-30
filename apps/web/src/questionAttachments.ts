@@ -21,6 +21,7 @@ import {
 import { create } from "zustand";
 import { movePendingKeys, pendingKeyOwners } from "./components/chat/pendingKeys";
 import {
+  type ComposerFileAttachment,
   type ComposerThreadTarget,
   composerTargetKey,
   DraftId,
@@ -33,6 +34,7 @@ import {
   getPreparingComposerImages,
   movePreparingComposerImagesToThread,
 } from "./components/chat/preparingComposerImages";
+import { restoreDraftAttachments } from "./components/chat/restoreDraftAttachments";
 import { releaseDraftAttachments } from "./lib/attachmentUploadQueue";
 import {
   carryDisplacedCustomAnswerIntoPrompt,
@@ -277,15 +279,36 @@ export function changeQuestionAttachmentPreparation(key: DraftId, delta: number)
   );
 }
 
+function holdsFileUpload(
+  files: ReadonlyArray<ComposerFileAttachment>,
+  file: ComposerFileAttachment,
+) {
+  return (
+    file.uploadedAttachmentId !== undefined &&
+    files.some(
+      (held) =>
+        held.uploadedAttachmentId === file.uploadedAttachmentId &&
+        held.uploadEnvironmentId === file.uploadEnvironmentId,
+    )
+  );
+}
+
 /** Releases the draft's attachments except `keepIds`, which have moved to another draft. */
 export function clearQuestionAttachmentDraft(
   key: DraftId,
   keepIds: ReadonlySet<string> = new Set(),
+  keepFiles: ReadonlyArray<ComposerFileAttachment> = [],
 ): void {
   const store = useComposerDraftStore.getState();
   const draft = store.getComposerDraft(key);
   if (draft) {
-    releaseDraftAttachments([...draft.images, ...draft.files].filter(({ id }) => !keepIds.has(id)));
+    releaseDraftAttachments(
+      [...draft.images, ...draft.files].filter(
+        (attachment) =>
+          !keepIds.has(attachment.id) &&
+          (attachment.type === "image" || !holdsFileUpload(keepFiles, attachment)),
+      ),
+    );
     for (const image of draft.images) {
       if (!keepIds.has(image.id) && image.previewUrl.startsWith("blob:")) {
         URL.revokeObjectURL(image.previewUrl);
@@ -300,7 +323,8 @@ export function clearQuestionAttachmentDraft(
 /**
  * Moves a draft's files and images (only `ids`, when given) to another draft and returns the
  * ids that arrived. One the destination has no room for, or already holds a copy of, is
- * released. Thread chips stay behind: an answer restored with undo still references them.
+ * released, and a toast names the ones without room. Thread chips stay behind: an answer
+ * restored with undo still references them.
  */
 export function moveDraftAttachments(
   from: ComposerThreadTarget,
@@ -314,15 +338,20 @@ export function moveDraftAttachments(
   const files = draft?.files.filter(wanted) ?? [];
   const attachments = [...images, ...files];
   if (!draft || attachments.length === 0) return [];
-  store.addImages(to, images);
-  store.addFiles(to, files);
+  restoreDraftAttachments(to, images, files);
   const destination = useComposerDraftStore.getState().getComposerDraft(to);
   const arrived = new Set(
     [...(destination?.images ?? []), ...(destination?.files ?? [])].map(({ id }) => id),
   );
   // Only a mounted composer re-serializes images, so carry their saved copies for a reload.
   void store.appendPersistedAttachments(to, images, draft.persistedAttachments);
-  releaseDraftAttachments(attachments.filter(({ id }) => !arrived.has(id)));
+  releaseDraftAttachments(
+    attachments.filter(
+      (attachment) =>
+        !arrived.has(attachment.id) &&
+        (attachment.type === "image" || !holdsFileUpload(destination?.files ?? [], attachment)),
+    ),
+  );
   store.removeMovedAttachments(from, new Set(attachments.map(({ id }) => id)));
   return attachments.filter(({ id }) => arrived.has(id)).map(({ id }) => id);
 }
@@ -443,8 +472,7 @@ function returnUnsentAnswersToThreadDraft(
   const images = questionDrafts.flatMap(([, draft]) => draft.images);
   const files = questionDrafts.flatMap(([, draft]) => draft.files);
   if (images.length === 0 && files.length === 0) return;
-  store.addImages(target, images);
-  store.addFiles(target, files);
+  restoreDraftAttachments(target, images, files);
   const moved = useComposerDraftStore.getState().getComposerDraft(target);
   const movedIds = new Set([...(moved?.images ?? []), ...(moved?.files ?? [])].map(({ id }) => id));
   // Only a mounted composer re-serializes images, so carry their saved copies for a reload.
@@ -453,7 +481,8 @@ function returnUnsentAnswersToThreadDraft(
     images,
     questionDrafts.flatMap(([, draft]) => draft.persistedAttachments),
   );
-  for (const [key] of questionDrafts) clearQuestionAttachmentDraft(DraftId.make(key), movedIds);
+  for (const [key] of questionDrafts)
+    clearQuestionAttachmentDraft(DraftId.make(key), movedIds, moved?.files);
 }
 
 // Resolution can come from anywhere: another device, an interrupt, the turn

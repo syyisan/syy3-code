@@ -324,15 +324,36 @@ describe("file save sessions in React", () => {
     expect(asks()).toBe(false);
     edit("typed just now", "read");
     expect(asks()).toBe(true);
-    await vi.advanceTimersByTimeAsync(500);
     expect(runAtomCommand).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(500);
     expect(asks()).toBe(true);
     edit("typed just now, more", "typed just now");
     await vi.advanceTimersByTimeAsync(500);
     expect(asks()).toBe(true);
+    runAtomCommand.mockResolvedValue(AsyncResult.success(undefined));
     answer(AsyncResult.success(undefined));
     await vi.runAllTimersAsync();
     expect(asks()).toBe(false);
+  });
+
+  it("allows leaving after undo unless an older write could still reach the disk", async () => {
+    const asks = () => !window.dispatchEvent(new Event("beforeunload", { cancelable: true }));
+    const save = Promise.withResolvers<unknown>();
+    runAtomCommand
+      .mockReset()
+      .mockReturnValueOnce(save.promise)
+      .mockResolvedValue(AsyncResult.failure(Cause.fail("not connected")));
+    await using _screen = await render(<EditorSurface />, { router: false });
+    using _timers = fakeTimers();
+    edit("mine", "read");
+    expect(asks()).toBe(true);
+    edit("read", "mine");
+    expect(asks()).toBe(true);
+    save.resolve(AsyncResult.failure(Cause.fail("not connected")));
+    await vi.runAllTimersAsync();
+    expect(asks()).toBe(false);
+    await vi.runAllTimersAsync();
+    dropFileDraft(target);
   });
 
   it("says the disk is full when that is why a save failed", async () => {

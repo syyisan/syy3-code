@@ -91,6 +91,7 @@ catalog:
   unified: 11.0.5
 
 overrides:
+  prosemirror-view: 1.42.3
   # Stay within the SDK's supported range while fixing GHSA-rmxm-3fg6-px4f.
   "@modelcontextprotocol/sdk>@hono/node-server": 2.1.6
   # got > cacheable-request resolves 4.2.0, which mishandles `Vary: *` (GHSA-f27v-pv5m-c5g6).
@@ -216,6 +217,8 @@ patchedDependencies:
   mdast-util-math@3.0.0: patches/mdast-util-math@3.0.0.patch
   micromark-extension-llm-math@3.1.0: patches/micromark-extension-llm-math@3.1.0.patch
   "@legendapp/list@3.9.0": patches/@legendapp__list@3.9.0.patch
+  "@pierre/trees@1.0.0-beta.6": patches/@pierre__trees@1.0.0-beta.6.patch
+  prosemirror-view@1.42.3: patches/prosemirror-view@1.42.3.patch
   micromark-extension-gfm-table@2.1.1: patches/micromark-extension-gfm-table@2.1.1.patch
   micromark@4.0.2: patches/micromark@4.0.2.patch
   micromark-core-commonmark@2.0.3: patches/micromark-core-commonmark@2.0.3.patch
