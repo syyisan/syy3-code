@@ -500,6 +500,29 @@ it.effect("logs an unreadable shell once across repeated reads", () => {
   }).pipe(Effect.provide(Layer.merge(layerTest, Logger.layer([logger]))));
 });
 
+it.effect.each([
+  ["an invalid timestamp", "$.settledAt", '"invalid"'],
+  ["an invalid pull request link", "$.pullRequests", '["invalid"]'],
+])("keeps the active shell index usable with %s", ([_name, path, payload]) =>
+  Effect.gen(function* () {
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const sql = yield* SqlClient.SqlClient;
+    const healthy = yield* createThread("healthy");
+    const damaged = yield* createThread("damaged");
+    yield* sql`
+      UPDATE orchestration_v2_projection_threads
+      SET payload_json = json_set(payload_json, ${path}, json(${payload}))
+      WHERE thread_id = ${damaged}
+    `;
+    const index = yield* projections.listActiveShellIndex();
+    assert.sameMembers(
+      index.map((row) => row.id),
+      [healthy, damaged],
+    );
+    assert.isNull(index.find((row) => row.id === damaged)?.settledAt);
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("startup keeps other usage limits when one limited thread cannot be decoded", () =>
   Effect.gen(function* () {
     const projections = yield* ProjectionStore.ProjectionStoreV2;

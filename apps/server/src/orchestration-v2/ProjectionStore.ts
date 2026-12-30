@@ -12680,7 +12680,12 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
     const PENDING_ITEMS_INDEX = sql.literal(
       "INDEXED BY orchestration_v2_projection_turn_items_shell_pending_idx",
     );
-    const mayBeLiveSql = sql`
+    const mayBeLiveSql = (isolateUnreadable = false) => {
+      const watchType = sql`json_type(link.value, '$.watch')`;
+      const linkWatch = isolateUnreadable
+        ? sql`CASE WHEN link.type = 'object' THEN ${watchType} END`
+        : watchType;
+      return sql`
       t.thread_id IN (
         SELECT r.thread_id FROM orchestration_v2_projection_runs r
         WHERE r.status IN ('queued', 'preparing', 'starting', 'running', 'waiting')
@@ -12718,10 +12723,15 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       OR CASE WHEN ${indexedField("$.pullRequests[0]", "json_type")} IS NOT NULL
         THEN EXISTS (
           SELECT 1 FROM json_each(t.payload_json, '$.pullRequests') link
-          WHERE json_type(link.value, '$.watch') IS NOT NULL
+          WHERE ${linkWatch} IS NOT NULL
         )
         ELSE 0 END
-    `;
+      `;
+    };
+    const decodeShellIndexDate = Schema.decodeUnknownOption(Schema.DateTimeUtcFromString);
+    const shellIndexDate = (value: string | null) =>
+      value === null ? null : Option.getOrNull(decodeShellIndexDate(value));
+
     const listActiveShellIndex = Effect.fn("ProjectionStore.listActiveShellIndex")(function* () {
       const rows = yield* sql<{
         readonly thread_id: string;
@@ -12761,7 +12771,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           -- A superset of isLiveSubagentShell: the sources of its run status, pending request,
           -- and pending background work. Each source is one list for the whole read, found
           -- through its partial index, so finished threads cost no lookups.
-          (${mayBeLiveSql}) AS may_be_live,
+          (${mayBeLiveSql(true)}) AS may_be_live,
           -- One list for the whole read, from the partial index alone. Pinned: SQLite otherwise
           -- picks child_thread_idx and parses every remote task's payload.
           t.thread_id IN (
@@ -12791,10 +12801,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           row.settled_override === "settled" || row.settled_override === "active"
             ? row.settled_override
             : null,
-        settledAt: row.settled_at === null ? null : DateTime.makeUnsafe(row.settled_at),
-        pinnedAt: row.pinned_at === null ? null : DateTime.makeUnsafe(row.pinned_at),
+        settledAt: shellIndexDate(row.settled_at),
+        pinnedAt: shellIndexDate(row.pinned_at),
         pinOrderKey: row.pin_order_key,
-        snoozedUntil: row.snoozed_until === null ? null : DateTime.makeUnsafe(row.snoozed_until),
+        snoozedUntil: shellIndexDate(row.snoozed_until),
         mayBeLive: row.may_be_live === 1,
         hasRemoteTasks: row.has_remote_tasks === 1,
       }));
@@ -12850,7 +12860,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           ${archived ? sql`AND t.archived_at IS NOT NULL` : sql`AND t.archived_at IS NULL`}
           ${projectId === undefined ? sql`` : sql`AND t.project_id = ${projectId}`}
           ${threadId === undefined ? sql`` : sql`AND t.thread_id = ${threadId}`}
-          ${liveCandidatesOnly ? sql`AND (${mayBeLiveSql})` : sql``}
+          ${liveCandidatesOnly ? sql`AND (${mayBeLiveSql()})` : sql``}
       `;
       return rows.map((row): ActiveThreadListEntry => ({
         id: ThreadId.make(row.thread_id),
