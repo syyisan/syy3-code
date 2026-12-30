@@ -191,10 +191,14 @@ export const makeOpenCodeRuntimeProbe = <E>(probe: Effect.Effect<ProbedOpenCode,
       timeToLive: (exit) =>
         Exit.isSuccess(exit) && exit.value.generation === "v2" ? Duration.infinity : Duration.zero,
     }),
-    (cache) => ({
-      get: Cache.get(cache, undefined),
-      refresh: Cache.refresh(cache, undefined),
-      lastSuccess: Cache.getSuccess(cache, undefined),
-      record: (probed: ProbedOpenCode) => Cache.set(cache, undefined, probed),
-    }),
+    (cache) => {
+      const record = (result: ProbedOpenCode) => Cache.set(cache, undefined, result);
+      return {
+        get: Cache.get(cache, undefined),
+        // A failed refresh must leave the version a session may have recorded during the probe.
+        refresh: probe.pipe(Effect.tap(record)),
+        lastSuccess: Cache.getSuccess(cache, undefined),
+        record,
+      };
+    },
   );

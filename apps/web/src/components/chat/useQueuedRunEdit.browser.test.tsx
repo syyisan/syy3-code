@@ -12,6 +12,7 @@ import {
   type ScopedThreadRef,
 } from "@t3tools/contracts";
 import { useImperativeHandle, useLayoutEffect, useRef, type RefObject } from "react";
+import { Cause } from "effect";
 import { describe, expect, it, vi } from "vite-plus/test";
 import {
   ATTACHMENT_ONLY_BOOTSTRAP_PROMPT,
@@ -51,10 +52,14 @@ interface RunStatus {
   readonly userMessageId?: MessageId;
 }
 
+type EditResult =
+  | { readonly _tag: "Success" }
+  | { readonly _tag: "Failure"; readonly cause: Cause.Cause<unknown> };
+
 const mocks = await vi.hoisted(async () => {
   const { Atom } = await import("effect/reactivity");
   return {
-    editQueuedRun: vi.fn<(value: unknown) => Promise<{ readonly _tag: "Success" | "Failure" }>>(),
+    editQueuedRun: vi.fn<(value: unknown) => Promise<EditResult>>(),
     promoteQueuedRun: vi.fn<(value: unknown) => Promise<{ readonly _tag: "Success" }>>(),
     promoteCommand: {},
     cancelQueuedRun: vi.fn<(value: unknown) => Promise<{ readonly _tag: "Success" | "Failure" }>>(),
@@ -377,6 +382,22 @@ describe("useQueuedRunEdit", () => {
     ).toBe("polish it $ui-taste ");
     await act(() => setRuns(THREAD_A, "running"));
     expect(toast).not.toHaveBeenCalled();
+  });
+
+  it("shows the server's reason when saving a queued edit is refused", async () => {
+    const { hook } = setup();
+    const reason = "This model is unavailable in this thread.";
+    mocks.editQueuedRun.mockResolvedValue({
+      _tag: "Failure",
+      cause: Cause.fail(new Error(reason)),
+    });
+    await using _screen = await render(view(THREAD_A, "queued", hook));
+    await beginChangedEdit(hook);
+
+    const setThreadError = vi.fn();
+    await act(() => requireHook(hook).saveEdit(savedContent("changed"), setThreadError));
+
+    expect(setThreadError).toHaveBeenCalledExactlyOnceWith(THREAD_A.threadId, reason);
   });
 
   it("saves an edited code fragment with its first line's indentation", async () => {
@@ -1050,7 +1071,7 @@ describe("useQueuedRunEdit", () => {
       { id: RUN, status: "queued" },
       { id: RUN_2, status: "queued" },
     ]);
-    let finishSave: (result: { readonly _tag: "Success" | "Failure" }) => void = () => {};
+    let finishSave: (result: EditResult) => void = () => {};
     mocks.editQueuedRun.mockReturnValue(
       new Promise((resolve) => {
         finishSave = resolve;
@@ -1065,7 +1086,11 @@ describe("useQueuedRunEdit", () => {
     await vi.waitFor(() => expect(mocks.editQueuedRun).toHaveBeenCalledOnce());
     // The server applied the edit; the projection or the user moves on before its acknowledgement.
     await scenario.act({ hook, screen });
-    finishSave({ _tag: scenario.reply ?? "Success" });
+    finishSave(
+      scenario.reply === "Failure"
+        ? { _tag: "Failure", cause: Cause.fail(new Error()) }
+        : { _tag: "Success" },
+    );
     await act(() => saved);
 
     expect(setThreadError.mock.calls).toEqual(
@@ -1083,9 +1108,9 @@ describe("useQueuedRunEdit", () => {
     "settles saved attachments after $transition and $result",
     async ({ transition, result }) => {
       const { hook } = setup();
-      let finishSave!: (result: { readonly _tag: "Success" | "Failure" }) => void;
+      let finishSave!: (result: EditResult) => void;
       let started!: () => void;
-      const saving = new Promise<{ readonly _tag: "Success" | "Failure" }>((resolve) => {
+      const saving = new Promise<EditResult>((resolve) => {
         finishSave = resolve;
       });
       const requested = new Promise<void>((resolve) => {
@@ -1132,7 +1157,11 @@ describe("useQueuedRunEdit", () => {
       }
       expect(readAttachmentUpload(image.id)).toBeDefined();
       expect(revoke).not.toHaveBeenCalled();
-      finishSave({ _tag: result });
+      finishSave(
+        result === "Failure"
+          ? { _tag: "Failure", cause: Cause.fail(new Error()) }
+          : { _tag: "Success" },
+      );
       await act(() => saved);
       // Cancelling and replacing are refused mid-save, so the save closes the edit it sent.
       if (transition !== "recover") {
