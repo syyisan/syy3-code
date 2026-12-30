@@ -32,6 +32,7 @@ import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAda
 import * as Effect from "effect/Effect";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
@@ -476,6 +477,28 @@ it.effect("fails the shell read when it cannot preserve an unreadable thread's e
     assert.strictEqual(result._tag, "Failure");
   }).pipe(Effect.provide(layerTest)),
 );
+
+it.effect("logs an unreadable shell once across repeated reads", () => {
+  const logged: Array<unknown> = [];
+  const logger = Logger.make(({ message }) => void logged.push(message));
+  return Effect.gen(function* () {
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const sql = yield* SqlClient.SqlClient;
+    const damaged = yield* createThread("damaged");
+    yield* sql`
+      UPDATE orchestration_v2_projection_threads SET payload_json = '{}'
+      WHERE thread_id = ${damaged}
+    `;
+    yield* projections.getShellSnapshot({ isolateUnreadable: true });
+    yield* projections.getShellSnapshot({ isolateUnreadable: true, threadIds: [damaged] });
+    assert.deepEqual(logged, [
+      [
+        "Listing threads with unreadable rows using their available details",
+        { threadIds: [damaged] },
+      ],
+    ]);
+  }).pipe(Effect.provide(Layer.merge(layerTest, Logger.layer([logger]))));
+});
 
 it.effect("startup keeps other usage limits when one limited thread cannot be decoded", () =>
   Effect.gen(function* () {

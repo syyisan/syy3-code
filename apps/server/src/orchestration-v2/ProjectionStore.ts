@@ -12298,13 +12298,26 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           AND thread_id IN (SELECT value FROM json_each(${encodeIdList(threadIds)}))
       `;
 
+    const loggedUnreadableShellIds = new Set<string>();
+
     /** Placeholders for unreadable threads; opening one reports why it cannot be read. */
     const decodeUnreadableShells = Effect.fn("ProjectionStore.decodeUnreadableShells")(function* (
       rows: ReadonlyArray<ShellThreadIdentityRow>,
     ) {
-      yield* Effect.logWarning("Listed threads with unreadable rows without their details", {
-        threadIds: rows.map((row) => row.thread_id),
-      });
+      const threadIds: Array<string> = [];
+      for (const { thread_id } of rows) {
+        if (loggedUnreadableShellIds.has(thread_id)) continue;
+        loggedUnreadableShellIds.add(thread_id);
+        threadIds.push(thread_id);
+      }
+      if (threadIds.length > 0) {
+        yield* Effect.logWarning(
+          "Listing threads with unreadable rows using their available details",
+          {
+            threadIds,
+          },
+        );
+      }
       return yield* Effect.forEach(rows, (row) =>
         decodeThreadRow(row).pipe(
           Effect.catch(() =>
