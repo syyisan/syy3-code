@@ -4141,70 +4141,105 @@ it.effect.each([
 );
 
 it.effect.each([
-  { name: "the provider takes it", ends: "interrupted", asked: 3 },
-  { name: "the turn ends by itself", ends: "completed", asked: 2 },
-] as const)("keeps interrupting a turn that starts after Stop until $name", ({ ends, asked }) =>
-  Effect.gen(function* () {
-    const now = yield* DateTime.now;
-    const key = `turn-after-stop-refused:${ends}`;
-    const ids = backgroundScenarioIds(key);
-    const stopped = yield* Ref.make(false);
-    const accepted = yield* Deferred.make<void>();
-    const ended = yield* Deferred.make<void>();
-    const calls = yield* Queue.unbounded<number>();
-    let count = 0;
-    const execution = yield* captureRootRunTermination({
-      key,
-      initialProviderTurnId: null,
-      shouldFinalizeRun: () => Ref.get(stopped).pipe(Effect.map((value) => !value)),
-      shouldStartProviderTurn: () => Ref.get(stopped).pipe(Effect.map((value) => !value)),
-      startTurn: () =>
-        Ref.set(stopped, true).pipe(Effect.andThen(Deferred.succeed(accepted, undefined))),
-      events: () =>
-        Stream.fromEffect(
-          Deferred.await(accepted).pipe(
-            Effect.as({
-              type: "provider_turn.updated" as const,
+  { name: "the provider takes it", ends: "interrupted", asked: 3, snapshotFirst: false },
+  { name: "the turn ends by itself", ends: "completed", asked: 2, snapshotFirst: false },
+  {
+    name: "the provider reports completion before its terminal event",
+    ends: "completed",
+    asked: 2,
+    snapshotFirst: true,
+  },
+] as const)(
+  "keeps interrupting a turn that starts after Stop until $name",
+  ({ ends, asked, snapshotFirst }) =>
+    Effect.gen(function* () {
+      const now = yield* DateTime.now;
+      const key = `turn-after-stop-refused:${ends}`;
+      const ids = backgroundScenarioIds(key);
+      const stopped = yield* Ref.make(false);
+      const accepted = yield* Deferred.make<void>();
+      const ended = yield* Deferred.make<void>();
+      const calls = yield* Queue.unbounded<number>();
+      const sendEndSnapshot = yield* Deferred.make<void>();
+      const providerTurn = {
+        id: ids.rootProviderTurnId,
+        providerThreadId: ids.providerThreadId,
+        nodeId: ids.rootNodeId,
+        runAttemptId: ids.attemptId,
+        nativeTurnRef: null,
+        ordinal: 1,
+        status: "running" as const,
+        startedAt: now,
+        completedAt: null,
+      };
+      let count = 0;
+      const execution = yield* captureRootRunTermination({
+        key,
+        initialProviderTurnId: null,
+        shouldFinalizeRun: () => Ref.get(stopped).pipe(Effect.map((value) => !value)),
+        shouldStartProviderTurn: () => Ref.get(stopped).pipe(Effect.map((value) => !value)),
+        startTurn: () =>
+          Ref.set(stopped, true).pipe(Effect.andThen(Deferred.succeed(accepted, undefined))),
+        events: () =>
+          Stream.fromEffect(
+            Deferred.await(accepted).pipe(
+              Effect.as({
+                type: "provider_turn.updated" as const,
+                driver,
+                providerTurn,
+              }),
+            ),
+          ).pipe(
+            Stream.concat(
+              snapshotFirst
+                ? Stream.fromEffect(
+                    Deferred.await(sendEndSnapshot).pipe(
+                      Effect.as({
+                        type: "provider_turn.updated" as const,
+                        driver,
+                        providerTurn: {
+                          ...providerTurn,
+                          status: "completed" as const,
+                          completedAt: now,
+                        },
+                      }),
+                    ),
+                  )
+                : Stream.empty,
+            ),
+            Stream.concat(
+              Stream.fromEffect(
+                Deferred.await(ended).pipe(Effect.as(rootTerminalEvent(ids, ends))),
+              ),
+            ),
+          ),
+        interruptTurn: ({ providerThread, providerTurnId }) =>
+          Effect.gen(function* () {
+            count += 1;
+            yield* Queue.offer(calls, count);
+            if (count === 3) return yield* Deferred.succeed(ended, undefined).pipe(Effect.asVoid);
+            return yield* new ProviderAdapter.ProviderAdapterInterruptError({
               driver,
-              providerTurn: {
-                id: ids.rootProviderTurnId,
-                providerThreadId: ids.providerThreadId,
-                nodeId: ids.rootNodeId,
-                runAttemptId: ids.attemptId,
-                nativeTurnRef: null,
-                ordinal: 1,
-                status: "running" as const,
-                startedAt: now,
-                completedAt: null,
-              },
-            }),
-          ),
-        ).pipe(
-          Stream.concat(
-            Stream.fromEffect(Deferred.await(ended).pipe(Effect.as(rootTerminalEvent(ids, ends)))),
-          ),
-        ),
-      interruptTurn: ({ providerThread, providerTurnId }) =>
-        Effect.gen(function* () {
-          count += 1;
-          yield* Queue.offer(calls, count);
-          if (count === 3) return yield* Deferred.succeed(ended, undefined).pipe(Effect.asVoid);
-          return yield* new ProviderAdapter.ProviderAdapterInterruptError({
-            driver,
-            providerThreadId: providerThread.id,
-            providerTurnId,
-            cause: "Provider is busy.",
-          });
-        }),
-    }).pipe(Effect.forkScoped);
-    assert.equal(yield* Queue.take(calls), 1);
-    yield* TestClock.adjust("15 seconds");
-    assert.equal(yield* Queue.take(calls), 2);
-    if (ends === "completed") yield* Deferred.succeed(ended, undefined);
-    yield* TestClock.adjust("15 seconds");
-    yield* Fiber.join(execution);
-    assert.equal(count, asked);
-  }),
+              providerThreadId: providerThread.id,
+              providerTurnId,
+              cause: "Provider is busy.",
+            });
+          }),
+      }).pipe(Effect.forkScoped);
+      assert.equal(yield* Queue.take(calls), 1);
+      yield* TestClock.adjust("15 seconds");
+      assert.equal(yield* Queue.take(calls), 2);
+      if (snapshotFirst) {
+        yield* Deferred.succeed(sendEndSnapshot, undefined);
+        yield* TestClock.adjust(0);
+      } else if (ends === "completed") {
+        yield* Deferred.succeed(ended, undefined);
+      }
+      yield* TestClock.adjust("15 seconds");
+      yield* Deferred.succeed(ended, undefined);
+      yield* Fiber.join(execution);
+      assert.equal(count, asked);
+    }),
 );
 
 it.effect.each([

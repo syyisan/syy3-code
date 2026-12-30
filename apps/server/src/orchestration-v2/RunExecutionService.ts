@@ -2170,7 +2170,7 @@ export const layer: Layer.Layer<
                 input.session.closeSessionOnStop === true &&
                 (yield* input.loadRunInterruptReason?.() ?? Effect.undefined) !== undefined;
               yield* Effect.gen(function* () {
-                if ((yield* Ref.get(terminalEvent)) !== null) return;
+                if (yield* rootTurnReportedEnded) return;
                 yield* input.session.interruptTurn({
                   providerThread: yield* Ref.get(latestProviderThread),
                   providerTurnId: startedRootTurn.id,
