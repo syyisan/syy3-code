@@ -163,10 +163,6 @@ const DRIVE_INDEX_REFRESH_RETRY_INTERVAL = Duration.minutes(15);
 const DEFAULT_MAX_OUTPUT_BYTES = 1_000_000;
 const REF_SNAPSHOT_MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
 const OUTPUT_TRUNCATED_MARKER = "\n\n[truncated]";
-// `git worktree add` creates this file of a new worktree and fills it a moment later. Another
-// `git worktree add` that reads it in between stops before it makes anything or runs a hook.
-const STOPPED_AT_UNFINISHED_WORKTREE =
-  /^(?:Preparing worktree [^\n]*\n)?fatal: failed to read (?:[^\n]*\/)?worktrees\/[^/\n]+\/commondir: [^\n]*\n?$/;
 const PREPARED_COMMIT_PATCH_MAX_OUTPUT_BYTES = 49_000;
 const RANGE_COMMIT_SUMMARY_MAX_OUTPUT_BYTES = 19_000;
 const RANGE_DIFF_SUMMARY_MAX_OUTPUT_BYTES = 19_000;
@@ -358,7 +354,8 @@ interface ExecuteGitOptions {
   progress?: GitVcsDriver.ExecuteGitProgress | undefined;
   writesSharedConfig?: boolean | undefined;
   pushes?: boolean | undefined;
-  // Runs once more when it failed and printed only this. For a failure that changed nothing.
+  // Runs again, a limited number of times, when it failed and printed only this. For a failure
+  // that left nothing behind.
   runsAgainAfter?: RegExp | undefined;
   raisesOomScore?: boolean | undefined;
 }
@@ -933,12 +930,20 @@ function gitFailureDetail(reason: GitCommandFailureReason | null): string {
 }
 
 // On Windows a Git that opens a config file while another Git replaces it is refused. It dies
-// loading config, before it acts, with only these two lines. A real permission problem prints
-// the same, so the retry is short.
-const CONFIG_READ_DENIED_PATTERN =
-  /^warning: unable to access '[^'\n]+': Permission denied\r?\nfatal: unknown error occurred while reading the configuration files\r?\n?$/;
+// loading config, before it acts, with only these lines: it opens the file up to three times and
+// warns each time. A real permission problem prints the same, so the retry is short.
+const CONFIG_READ_DENIED =
+  /(?:warning: unable to access '[^\n]+': Permission denied\r?\n){1,3}fatal: unknown error occurred while reading the configuration files\r?\n?/;
+const CONFIG_READ_DENIED_PATTERN = new RegExp(`^${CONFIG_READ_DENIED.source}$`);
 const CONFIG_READ_RETRIES = 10;
 const CONFIG_READ_RETRY_DELAY = "50 millis";
+// Two ways `git worktree add` stops because of another Git, with no worktree and no checkout hook:
+// - Another add created its `commondir` and has not filled it yet.
+// - The `git reset --hard` it starts was refused the config; the add then removes what it made.
+//   A finished checkout prints "HEAD is now at" on stdout, so a failed hook never matches.
+const WORKTREE_ADD_STOPPED_BY_ANOTHER_GIT = new RegExp(
+  `^(?:(?:Preparing worktree [^\\n]*\\n)?fatal: failed to read (?:[^\\n]*/)?worktrees/[^/\\n]+/commondir: [^\\n]*\\n?|Preparing worktree [^\\n]*\\n${CONFIG_READ_DENIED.source})$`,
+);
 
 function isConfigReadDenied(stderr: string): boolean {
   return CONFIG_READ_DENIED_PATTERN.test(stderr);
@@ -2269,11 +2274,12 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       ...(options.raisesOomScore ? { raisesOomScore: true } : {}),
     });
     return run.pipe(
-      Effect.filterOrElse(
-        ({ exitCode, stdout, stderr }) =>
-          exitCode === 0 || options.runsAgainAfter?.test(stdout + stderr) !== true,
-        () => Effect.delay(run, "50 millis"),
-      ),
+      Effect.repeat({
+        while: ({ exitCode, stdout, stderr }) =>
+          exitCode !== 0 && options.runsAgainAfter?.test(stdout + stderr) === true,
+        times: CONFIG_READ_RETRIES,
+        schedule: Schedule.spaced(CONFIG_READ_RETRY_DELAY),
+      }),
       Effect.flatMap((result) => {
         const allowNonZeroExit = options.allowNonZeroExit;
         if (
@@ -10562,7 +10568,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           ],
           {
             fallbackErrorDetail: "git worktree add failed",
-            runsAgainAfter: STOPPED_AT_UNFINISHED_WORKTREE,
+            runsAgainAfter: WORKTREE_ADD_STOPPED_BY_ANOTHER_GIT,
             // Large checkouts and post-checkout hooks can legitimately run for many
             // minutes; a fixed deadline kills them and leaves an orphaned worktree.
             timeoutMs: null,
