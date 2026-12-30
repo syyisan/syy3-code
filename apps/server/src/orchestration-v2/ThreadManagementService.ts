@@ -1494,6 +1494,7 @@ const make = Effect.gen(function* () {
     // Runs per matching event and is already covered by the waitForThread span.
     let targetRunId = selectedRun.id;
     // Work counts from the run that answers, so sends queued after it are left out.
+    // Refreshed on each read: a queued run gets a later ordinal when it starts behind a newer one.
     let anchorRun = selectedRun;
     const untilDelegatedWorkSettled = input.untilDelegatedWorkSettled === true;
     const owesOutput = (run: OrchestrationV2Run) =>
@@ -1553,7 +1554,6 @@ const make = Effect.gen(function* () {
           chain = yield* readRunsWith([movedTo]);
           current = chain.find((run) => run.id === movedTo) ?? found;
         }
-        anchorRun = current;
       }
       // A queued wake may become blocked while this wait is already in progress.
       // Keep explicit run targets and user messages, just as delegated progress does.
@@ -1569,6 +1569,7 @@ const make = Effect.gen(function* () {
         }
       }
       targetRunId = current.id;
+      anchorRun = current;
       // A named wait follows only the continuations that carry on that run's own work.
       const followed = new Set([current.id]);
       const follows = (source: OrchestrationV2Run) =>
