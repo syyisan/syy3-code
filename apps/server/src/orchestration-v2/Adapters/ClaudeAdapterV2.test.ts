@@ -859,6 +859,24 @@ describe("ClaudeAdapterV2 MCP query overrides", () => {
     assert.deepEqual(disallowedTools(undefined), ["WebSearch"]);
   });
 
+  it("applies a launch argument's tool rule to the tool's name since its rename", () => {
+    const { extraArgs } = ClaudeAdapterV2.makeClaudeQueryOptions({
+      modelSelection: CLAUDE_TEST_MODEL_SELECTION,
+      nativeThreadId: "native-renamed-rule",
+      resume: false,
+      cwd: "/workspace",
+      settings: {
+        ...AUTO_COMPACT_CLAUDE_SETTINGS,
+        launchArgs:
+          "--disallowedTools mcp__t3-code__notify_user,mcp__other__notify_user,mcp__t3-code__syy3_usage_read",
+      },
+    });
+    assert.strictEqual(
+      extraArgs?.disallowedTools,
+      "mcp__t3-code__syy3_notify_user,mcp__other__notify_user,mcp__t3-code__syy3_usage_read",
+    );
+  });
+
   it("invalidates live-query reuse when MCP credentials rotate or tracked folders change", () => {
     const threadId = ThreadId.make("thread-claude-mcp-credential-rotation");
     const mcpSession = mcpSessionFor(threadId);

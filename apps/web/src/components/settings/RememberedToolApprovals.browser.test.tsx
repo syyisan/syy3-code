@@ -1,4 +1,5 @@
 import {
+  type CodexMcpToolApproval,
   DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
   ProjectId,
@@ -46,12 +47,17 @@ const first = {
   server: "t3-code-direct",
   tool: "delegate_task",
 } as const;
+const renamed = { ...first, tool: "notify_user" };
 const second = { ...first, projectId: ProjectId.make("second") };
 
-function renderApprovals(projectIds: readonly ProjectId[], canWrite = true) {
+function renderApprovals(
+  projectIds: readonly ProjectId[],
+  canWrite = true,
+  approvals: readonly CodexMcpToolApproval[] = [first, second],
+) {
   state.canWrite = canWrite;
   state.updateSettings.mockReset();
-  state.settings = { ...DEFAULT_SERVER_SETTINGS, codexMcpToolApprovals: [first, second] };
+  state.settings = { ...DEFAULT_SERVER_SETTINGS, codexMcpToolApprovals: approvals };
   return render(<RememberedToolApprovals environmentId={environmentId} projectIds={projectIds} />, {
     router: false,
   });
@@ -84,4 +90,18 @@ it("shows the approvals but revokes none without permission to change settings",
   await using screen = await renderApprovals([], false);
   await screen.getByRole("button", { name: /2 always allowed/ }).click();
   await expect.element(screen.getByRole("button", { name: "Reset all" })).toBeDisabled();
+});
+
+it("shows an approval saved before the tool's rename under its name now", async () => {
+  await using screen = await renderApprovals([], true, [renamed]);
+  await screen.getByRole("button", { name: /1 always allowed/ }).click();
+  await screen
+    .getByRole("button", {
+      name: "Revoke approval for syy3_notify_user · First project · Codex",
+    })
+    .click();
+  expect(state.updateSettings).toHaveBeenCalledExactlyOnceWith({
+    environmentId,
+    input: { patch: { revokeCodexMcpToolApprovals: [renamed] } },
+  });
 });

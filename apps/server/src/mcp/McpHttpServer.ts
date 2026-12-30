@@ -1526,7 +1526,7 @@ const asToolCallError = (error: McpSchema.McpErrorBase) =>
  * Runs a call by a tool's name before a rename as a call by its name now, with the same checks.
  * It lists nothing, so those names are answered and never offered.
  */
-const layerRenamedTools = Layer.effectDiscard(
+export const layerRenamedTools = Layer.effectDiscard(
   Effect.gen(function* () {
     const server = yield* McpServer.McpServer;
     const renamed = new Map(RENAMED_MCP_TOOLS);

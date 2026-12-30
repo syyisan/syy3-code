@@ -2938,6 +2938,20 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       assert.deepEqual((yield* call("revoked", "accept")).always, always);
       assert.isEmpty((yield* serverSettings.getSettings).codexMcpToolApprovals);
 
+      // An approval saved before the tool's rename holds for its name now, and one revoke ends both.
+      const renamed = { ...approval, tool: "notify_user" };
+      yield* serverSettings.updateSettings({ rememberCodexMcpToolApproval: renamed });
+      for (const tool of ["syy3_notify_user", "notify_user"]) {
+        assert.isNull((yield* call(`renamed-${tool}`, "accept", { tool })).always);
+      }
+      assert.deepEqual((yield* serverSettings.getSettings).codexMcpToolApprovals, [renamed]);
+      yield* serverSettings.updateSettings({
+        revokeCodexMcpToolApprovals: [{ ...renamed, tool: "syy3_notify_user" }],
+      });
+      for (const tool of ["syy3_notify_user", "notify_user"]) {
+        assert.deepEqual((yield* call(`revoked-${tool}`, "accept", { tool })).always, always);
+      }
+
       const unsaved = yield* call("unsaved", "acceptAlways").pipe(
         Effect.provideService(ServerSettings.ServerSettingsService, {
           ...serverSettings,
