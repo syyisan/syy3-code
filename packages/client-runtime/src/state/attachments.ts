@@ -23,6 +23,23 @@ import {
   type AtomCommand,
 } from "./runtime.ts";
 
+interface AttachmentSource {
+  /** The client's own handle on the bytes, compared by identity. */
+  readonly file?: object | null | undefined;
+  readonly uploadedAttachmentId?: string | undefined;
+  readonly uploadEnvironmentId?: EnvironmentId | undefined;
+}
+
+/** Name, type and size can match an edited copy; only these prove two attachments are one file. */
+export function isSameAttachmentFile(a: AttachmentSource, b: AttachmentSource): boolean {
+  return (
+    (a.file != null && a.file === b.file) ||
+    (a.uploadedAttachmentId !== undefined &&
+      a.uploadedAttachmentId === b.uploadedAttachmentId &&
+      a.uploadEnvironmentId === b.uploadEnvironmentId)
+  );
+}
+
 export function createAttachmentEnvironmentAtoms<R, E>(
   runtime: Atom.AtomRuntime<EnvironmentRegistry | R, E>,
 ) {

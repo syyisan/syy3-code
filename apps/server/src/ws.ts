@@ -63,7 +63,6 @@ import {
   type GitManagerServiceError,
   type GitRunStackedActionInput,
   type GitRunStackedActionResult,
-  type MessageId,
   type AcpRegistryDeleteSessionInput,
   type AcpRegistryDisableProviderInput,
   type AcpRegistryListProvidersInput,
@@ -116,6 +115,8 @@ import {
   SOURCE_CONTROL_MEDIA_ASSET,
   ChatAttachmentId,
   PersistChatAttachmentsError,
+  type PersistChatAttachmentsInput,
+  getProviderAttachmentLimitError,
   RpcClientId,
   EnvironmentAuthorizationError,
   ThreadId,
@@ -708,17 +709,13 @@ function unexpectedCompatibilityError(error: never): never {
   throw new Error(`Unhandled compatibility error: ${String(error)}`);
 }
 
-const persistChatAttachments = Effect.fn("ws.assets.persistChatAttachments")(function* (input: {
-  readonly threadId: ThreadId;
-  readonly messageId: MessageId;
-  readonly attachments: ReadonlyArray<{
-    readonly type: "image";
-    readonly name: string;
-    readonly mimeType: string;
-    readonly sizeBytes: number;
-    readonly dataUrl: string;
-  }>;
-}) {
+const persistChatAttachments = Effect.fn("ws.assets.persistChatAttachments")(function* (
+  input: PersistChatAttachmentsInput,
+) {
+  const limitError = getProviderAttachmentLimitError(input.attachments);
+  if (limitError !== undefined) {
+    return yield* new PersistChatAttachmentsError({ message: limitError });
+  }
   const config = yield* ServerConfig.ServerConfig;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;

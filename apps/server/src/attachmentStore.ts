@@ -4,6 +4,8 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
 import type { ChatAttachment } from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+import type * as FileSystem from "effect/FileSystem";
 import {
   htmlRenderFromToolItem,
   mcpAppFromToolItem,
@@ -25,6 +27,7 @@ const ATTACHMENT_ID_PATTERN = new RegExp(
   `^(${ATTACHMENT_ID_THREAD_SEGMENT_PATTERN})-(${ATTACHMENT_ID_UUID_PATTERN})(?:-(${ATTACHMENT_ID_FILE_EXTENSION_PATTERN}))?$`,
   "i",
 );
+const THREAD_UUID_PATTERN = new RegExp(`^${ATTACHMENT_ID_UUID_PATTERN}$`);
 
 export const PENDING_ATTACHMENT_THREAD_SEGMENT = "pending";
 const PENDING_ATTACHMENT_MAX_AGE_MS = 24 * 60 * 60 * 1000;
@@ -128,6 +131,25 @@ export function parseThreadSegmentFromAttachmentId(attachmentId: string): string
   }
   return match[1]?.toLowerCase() ?? null;
 }
+
+export const canReadThreadAttachment = (
+  fileSystem: FileSystem.FileSystem,
+  attachmentsDir: string,
+) =>
+  Effect.fn("canReadThreadAttachment")(
+    function* (threadId: string, attachmentPath: string) {
+      if (!THREAD_UUID_PATTERN.test(threadId)) return false;
+      const file = yield* fileSystem.realPath(attachmentPath);
+      const directory = yield* fileSystem.realPath(attachmentsDir);
+      const attachmentId = NodePath.basename(file).split(".", 1)[0] ?? "";
+      return (
+        NodePath.relative(directory, NodePath.dirname(file)) === "" &&
+        parseThreadSegmentFromAttachmentId(attachmentId) === threadId &&
+        (yield* fileSystem.stat(file)).type === "File"
+      );
+    },
+    Effect.orElseSucceed(() => false),
+  );
 
 /** Only this thread's ids qualify, preserving source pages when deleting a fork. */
 export function threadHtmlRenderAttachmentIds(

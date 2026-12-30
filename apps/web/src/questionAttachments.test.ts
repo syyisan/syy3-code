@@ -13,6 +13,9 @@ import {
 } from "@t3tools/contracts";
 import { threadContextRecord } from "@t3tools/shared/composerContextReferences";
 import { beforeEach, expect, it, onTestFinished, vi } from "vite-plus/test";
+import { restoreComposerDraft } from "./components/chat/chatViewSend";
+import { toastManager } from "./components/ui/toast";
+import { shouldRenderThreadScopedToast } from "./components/ui/toast.logic";
 import {
   addPreparingComposerImages,
   cancelPreparingComposerImages,
@@ -26,7 +29,7 @@ import {
   useComposerDraftStore,
 } from "./composerDraftStore";
 import { formatInlineContextReference } from "./lib/composerContextReferences";
-import { threadContextReference } from "./lib/composerContextRecords";
+import { fileContextReference, threadContextReference } from "./lib/composerContextRecords";
 import {
   createPendingUserInputVoicePersistentDraft,
   questionAttachmentDraftId,
@@ -364,6 +367,118 @@ it.each(["cancelled", "expired"] as const)(
     ]);
     expect(keys.slice(0, 3).flatMap(getPreparingComposerImages)).toEqual([]);
     expect(getPreparingComposerImages(keys[3]!).map(({ id }) => id)).toEqual(["stay"]);
+  },
+);
+
+it.each(["failed send", "stopped question"] as const)(
+  "a %s never drops images past the attachment limit without saying so",
+  (path) => {
+    const notify = vi.spyOn(toastManager, "add");
+    onTestFinished(() => notify.mockRestore());
+    const store = useComposerDraftStore.getState();
+    const thread = { environmentId, threadId };
+    const image = (id: string) => ({
+      type: "image" as const,
+      id,
+      name: `${id}.png`,
+      mimeType: "image/png",
+      sizeBytes: 1,
+      previewUrl: `blob:${id}`,
+      file: new File(["x"], `${id}.png`, { type: "image/png" }),
+    });
+    const newer = Array.from({ length: PROVIDER_SEND_TURN_MAX_ATTACHMENTS - 1 }, (_, i) =>
+      image(`newer-${i}`),
+    );
+    const returning = [image("returning-1"), image("returning-2")];
+    store.addImages(thread, newer);
+
+    if (path === "failed send") {
+      restoreComposerDraft(thread, {
+        draftText: "Unsent",
+        messageText: "Unsent",
+        images: returning,
+        files: [],
+        attachments: returning,
+        terminalContexts: [],
+        previewAnnotations: [],
+        reviewComments: [],
+        threadContexts: [],
+        environmentContexts: [],
+        replyTo: null,
+      });
+    } else {
+      const request = RuntimeRequestId.make("stopped-full");
+      store.addImages(
+        questionAttachmentDraftId(environmentId, threadId, request, "first"),
+        returning,
+      );
+      makeThreadRequestsResolvedAnnouncer(
+        environmentId,
+        threadId,
+      )([{ id: request, status: "cancelled" }]);
+    }
+
+    const kept = store.getComposerDraft(thread)?.images.map(({ name }) => name) ?? [];
+    const dropped = returning.filter(({ name }) => !kept.includes(name));
+    // The composer can be a side chat docked beside the thread the route names.
+    const parent = { environmentId, threadId: ThreadId.make("parent-thread") };
+    const visible = notify.mock.calls.filter(([toast]) =>
+      shouldRenderThreadScopedToast(toast.data, parent),
+    );
+    expect(dropped.length === 0 || visible.length > 0).toBe(true);
+  },
+);
+
+// A chip pasted into both answers shares the copied File; a same-size edit has its own.
+it.each(["the same file", "a same-size edit", "the same upload"] as const)(
+  "stopping a question with chips for a file and %s keeps every chip on its own bytes",
+  (second) => {
+    const store = useComposerDraftStore.getState();
+    const request = RuntimeRequestId.make("stopped-duplicate");
+    const original = new File(["notes"], "notes.txt", { type: "text/plain" });
+    const other =
+      second === "the same file"
+        ? original
+        : new File(["edits"], "notes.txt", { type: "text/plain" });
+    const attach = (questionId: string, bytes: File) => {
+      const file = {
+        type: "file" as const,
+        id: `notes-${questionId}`,
+        name: "notes.txt",
+        mimeType: "text/plain",
+        sizeBytes: 5,
+        file: bytes,
+        ...(second === "the same upload"
+          ? { uploadedAttachmentId: "shared-upload", uploadEnvironmentId: environmentId }
+          : {}),
+      };
+      store.addFiles(questionAttachmentDraftId(environmentId, threadId, request, questionId), [
+        file,
+      ]);
+      return formatInlineContextReference(fileContextReference(file));
+    };
+    usePendingUserInputAnswers.setState({
+      [userInputDraftKey(environmentId, threadId, request)]: {
+        first: { customAnswer: `Like ${attach("first", original)}` },
+        second: { customAnswer: `Also ${attach("second", other)}` },
+      },
+    });
+
+    makeThreadRequestsResolvedAnnouncer(
+      environmentId,
+      threadId,
+    )([{ id: request, status: "cancelled" }]);
+
+    const draft = store.getComposerDraft({ environmentId, threadId });
+    const files = draft?.files ?? [];
+    const secondBytes = second === "the same upload" ? original : other;
+    expect(files.map(({ file }) => file)).toEqual([...new Set([original, secondBytes])]);
+    if (second === "the same upload") {
+      expect(release.mock.calls.flatMap(([attachments]) => attachments)).toEqual([]);
+    }
+    const chip = (bytes: File) =>
+      formatInlineContextReference(fileContextReference(files.find(({ file }) => file === bytes)!));
+    expect(draft?.prompt).toBe(`Like ${chip(original)}\n\nAlso ${chip(secondBytes)}`);
   },
 );
 
