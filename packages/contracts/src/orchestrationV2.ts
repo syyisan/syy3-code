@@ -2681,7 +2681,8 @@ const OrchestrationV2EventBase = Schema.Struct({
   providerInstanceId: Schema.optional(ProviderInstanceId),
   rawEventId: Schema.optional(RawEventId),
   // Ends runtime state no work is driving (restart recovery, Stop on something stale), or adds
-  // image sizes to a stored item: the records change, the thread's activity time does not.
+  // image sizes to a stored item: the records change, the thread's activity time and active provider thread
+  // do not.
   cleanup: Schema.optional(Schema.Literal(true)),
   occurredAt: Schema.DateTimeUtc,
 });
